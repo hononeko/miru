@@ -579,7 +579,12 @@ class SessionStateEngine(
     ): String {
         val existing = userRepository.findByExternalId(serverId, user.externalId).bind()
         if (existing != null) {
-            userRepository.updateLastSeen(existing.id, lastSeenAtMs = nowMs).bind()
+            if (existing.isDeactivated) {
+                // Someone who is streaming has access again; the next user sync would reactivate them anyway.
+                userRepository.upsert(existing.copy(deactivatedAtMs = null, lastSeenAtMs = nowMs, updatedAtMs = nowMs)).bind()
+            } else {
+                userRepository.updateLastSeen(existing.id, lastSeenAtMs = nowMs).bind()
+            }
             return existing.id
         }
 

@@ -183,6 +183,37 @@ class SessionStateEngineTest :
             }
         }
 
+        test("a deactivated user who starts streaming is reactivated under the same id") {
+            runTest {
+                newEnv().use { env ->
+                    env.seedServer()
+                    env.users
+                        .upsert(
+                            UserRecord(
+                                id = "alice-id",
+                                serverId = DEFAULT_SERVER_ID,
+                                externalUserId = "ext-user-1",
+                                username = "alice",
+                                createdAtMs = 1_000L,
+                                updatedAtMs = 2_000L,
+                                deactivatedAtMs = 2_000L,
+                            ),
+                        ).shouldBeRight()
+                    val engine = env.createEngine()
+
+                    env.nowMs = 10_000L
+                    engine.reconcile(listOf(sampleSnapshot()), ReconcileTrigger.NOTIFICATION).shouldBeRight()
+
+                    val alice = env.users.findByExternalId(DEFAULT_SERVER_ID, "ext-user-1").shouldBeRight()!!
+                    alice.id shouldBe "alice-id"
+                    alice.deactivatedAtMs shouldBe null
+                    alice.lastSeenAtMs shouldBe 10_000L
+                    env.users.findByServer(DEFAULT_SERVER_ID).shouldBeRight() shouldHaveSize 1
+                    env.sessions.findByServer(DEFAULT_SERVER_ID).shouldBeRight().single().userId shouldBe "alice-id"
+                }
+            }
+        }
+
         test("normal play, update, and explicit stop creates history and emits SessionStarted/Updated/Stopped") {
             runTest {
                 newEnv().use { env ->

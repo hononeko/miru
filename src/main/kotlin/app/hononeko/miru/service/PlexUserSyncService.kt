@@ -81,7 +81,7 @@ class PlexUserSyncService(
     private suspend fun syncOnceLocked(): Either<MiruError, Int> =
         either {
             val serverId = serverIdProvider().bind()
-            val mediaUsers = adapter.fetchUsers().bind()
+            val roster = adapter.fetchUserRoster().bind()
             val existingByExternalId =
                 userRepository
                     .findByServer(serverId)
@@ -90,7 +90,8 @@ class PlexUserSyncService(
 
             val nowMs = clock()
             var syncedCount = 0
-            for (mediaUser in mediaUsers) {
+            val listedExternalIds = HashSet<String>()
+            for (mediaUser in roster.users) {
                 val externalId = mediaUser.externalId.trim()
                 if (externalId.isEmpty()) continue
 
@@ -105,9 +106,39 @@ class PlexUserSyncService(
                     )
                 val saved = userRepository.upsert(merged).bind()
                 existingByExternalId[externalId] = saved
+                listedExternalIds += externalId
                 syncedCount++
             }
+            if (roster.complete) {
+                deactivateUsersWithoutAccess(existingByExternalId.values, listedExternalIds, nowMs).bind()
+            }
             syncedCount
+        }
+
+    /**
+     * Marks users the complete roster no longer lists as deactivated, so they disappear from user lists while their
+     * history stays. Admins are never deactivated: the owner can show up under an older ID, such as the local id "1".
+     */
+    private suspend fun deactivateUsersWithoutAccess(
+        knownUsers: Collection<UserRecord>,
+        listedExternalIds: Set<String>,
+        nowMs: Long,
+    ): Either<MiruError, Unit> =
+        either {
+            val lostAccess =
+                knownUsers.filter { user ->
+                    user.externalUserId !in listedExternalIds && !user.isAdmin && !user.isDeactivated
+                }
+            for (user in lostAccess) {
+                userRepository.upsert(user.copy(deactivatedAtMs = nowMs, updatedAtMs = nowMs)).bind()
+            }
+            if (lostAccess.isNotEmpty()) {
+                logger.info(
+                    "Deactivated {} {} user(s) who no longer have access to the server",
+                    lostAccess.size,
+                    adapter.serverType,
+                )
+            }
         }
 
     private fun mergeUserRecord(
@@ -143,6 +174,8 @@ class PlexUserSyncService(
             lastSeenAtMs = existing?.lastSeenAtMs,
             createdAtMs = existing?.createdAtMs ?: nowMs,
             updatedAtMs = nowMs,
+            // Listed by the media server, so they have access (again).
+            deactivatedAtMs = null,
         )
     }
 

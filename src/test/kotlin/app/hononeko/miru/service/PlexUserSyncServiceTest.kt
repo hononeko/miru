@@ -8,6 +8,7 @@ import app.hononeko.miru.adapter.MediaItemDetails
 import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.MediaServerEvent
 import app.hononeko.miru.adapter.MediaUser
+import app.hononeko.miru.adapter.MediaUserRoster
 import app.hononeko.miru.adapter.ServerIdentity
 import app.hononeko.miru.adapter.plex.PlexMediaServerAdapter
 import app.hononeko.miru.adapter.plex.PlexRuntimeManager
@@ -83,10 +84,14 @@ private class InMemorySyncUserRepository : UserRepository {
 }
 
 private class FakeUserAdapter(
+    var rosterComplete: Boolean = false,
     var nextResult: () -> Either<MiruError, List<MediaUser>>,
 ) : MediaServerAdapter {
     override val serverType: String = "plex"
     val fetchCalls = AtomicInteger(0)
+
+    override suspend fun fetchUserRoster(): Either<MiruError, MediaUserRoster> =
+        fetchUsers().map { MediaUserRoster(users = it, complete = rosterComplete) }
 
     override suspend fun checkHealth(): Either<MiruError, ServerIdentity> =
         ServerIdentity("mach-1", "Main Plex", "1.41.0").right()
@@ -337,10 +342,79 @@ class PlexUserSyncServiceTest :
             users.map { it.externalUserId }.toSet() shouldBe setOf("4004", "99887766", "2002")
             userRepo.findByExternalId("srv-1", "5005").shouldBeRight() shouldBe null
 
+            // Kept with the same id, so their history stays attached, but deactivated by the first sync and left so.
             val oldRoommate = userRepo.findByExternalId("srv-1", "4004").shouldBeRight()!!
             oldRoommate.id shouldBe "old-roommate-id"
             oldRoommate.lastSeenAtMs shouldBe 40_000L
-            oldRoommate.updatedAtMs shouldBe 10_000L
+            oldRoommate.deactivatedAtMs shouldBe 100_000L
+            oldRoommate.updatedAtMs shouldBe 100_000L
+            users.filterNot { it.isDeactivated }.map { it.externalUserId }.toSet() shouldBe setOf("99887766", "2002")
+        }
+
+        test("syncOnce deactivates users a complete roster leaves out, never admins, and reactivates them when listed again") {
+            val userRepo = InMemorySyncUserRepository()
+            fun seed(
+                id: String,
+                externalId: String,
+                isAdmin: Boolean = false,
+                deactivatedAtMs: Long? = null,
+            ) = UserRecord(
+                id = id,
+                serverId = "srv-1",
+                externalUserId = externalId,
+                username = id,
+                isAdmin = isAdmin,
+                createdAtMs = 1_000L,
+                updatedAtMs = 1_000L,
+                deactivatedAtMs = deactivatedAtMs,
+            )
+            // The owner under the local id "1" from before plex.tv was reachable: never deactivated.
+            userRepo.upsert(seed("legacy-owner", "1", isAdmin = true)).shouldBeRight()
+            userRepo.upsert(seed("yuki", "2002")).shouldBeRight()
+            userRepo.upsert(seed("roommate", "4004")).shouldBeRight()
+            userRepo.upsert(seed("ex-friend", "5005", deactivatedAtMs = 2_000L)).shouldBeRight()
+            // Another server's users are not this sync's business.
+            userRepo.upsert(seed("other-server-user", "4004").copy(id = "other", serverId = "srv-2")).shouldBeRight()
+
+            val owner = MediaUser(externalId = "99887766", username = "kerrlab", displayName = "Alex", isAdmin = true)
+            val yuki = MediaUser(externalId = "2002", username = "yuki", displayName = "Yuki")
+            val roommate = MediaUser(externalId = "4004", username = "roommate", displayName = "Roommate")
+            var listed = listOf(owner, yuki)
+            val adapter = FakeUserAdapter(nextResult = { listed.right() }, rosterComplete = true)
+            val nowMs = AtomicLong(10_000L)
+            val service =
+                PlexUserSyncService(
+                    adapter = adapter,
+                    serverIdProvider = { "srv-1".right() },
+                    userRepository = userRepo,
+                    clock = { nowMs.get() },
+                )
+            suspend fun deactivatedAt(externalId: String, serverId: String = "srv-1") =
+                userRepo.findByExternalId(serverId, externalId).shouldBeRight()!!.deactivatedAtMs
+
+            service.syncOnce().shouldBeRight() shouldBe 2
+            deactivatedAt("4004") shouldBe 10_000L
+            deactivatedAt("5005") shouldBe 2_000L
+            deactivatedAt("1") shouldBe null
+            deactivatedAt("2002") shouldBe null
+            deactivatedAt("99887766") shouldBe null
+            deactivatedAt("4004", serverId = "srv-2") shouldBe null
+
+            // An incomplete roster (plex.tv unreachable) deactivates no one, not even the owner it leaves out.
+            nowMs.set(20_000L)
+            adapter.rosterComplete = false
+            listed = listOf(yuki)
+            service.syncOnce().shouldBeRight() shouldBe 1
+            deactivatedAt("99887766") shouldBe null
+            deactivatedAt("4004") shouldBe 10_000L
+
+            // Listed again: access is back.
+            nowMs.set(30_000L)
+            adapter.rosterComplete = true
+            listed = listOf(owner, yuki, roommate)
+            service.syncOnce().shouldBeRight() shouldBe 3
+            deactivatedAt("4004") shouldBe null
+            userRepo.findByExternalId("srv-1", "4004").shouldBeRight()!!.id shouldBe "roommate"
         }
 
         test("handles unconfigured or failing adapter cleanly and runs periodic 1-hour loop") {

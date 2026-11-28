@@ -10,6 +10,7 @@ function makeDetail(overrides: Partial<HistoryDetailResponse> = {}): HistoryDeta
 		userId: 'u-1',
 		username: 'alice',
 		displayName: 'Alice',
+		userDeactivated: false,
 		media: {
 			ratingKey: 'rk-1',
 			mediaType: 'movie',
@@ -72,5 +73,22 @@ describe('PlayDetailContent', () => {
 		});
 
 		expect(screen.getByText('u-fallback')).toBeTruthy();
+	});
+
+	it('links the user to their page while they have access', () => {
+		render(PlayDetailContent, { props: { detail: makeDetail(), onopenMedia: () => {} } });
+
+		const link = screen.getByText('Alice').closest('a');
+		expect(link?.getAttribute('href')).toBe('/users/u-1');
+	});
+
+	it('labels a user who lost access as deactivated and does not link to their hidden page', () => {
+		render(PlayDetailContent, {
+			props: { detail: makeDetail({ userDeactivated: true }), onopenMedia: () => {} }
+		});
+
+		const label = screen.getByText('Alice (deactivated)');
+		expect(label.closest('a')).toBeNull();
+		expect(document.querySelector('a[href^="/users/"]')).toBeNull();
 	});
 });

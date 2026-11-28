@@ -458,6 +458,52 @@ class PlexMediaServerAdapterTest :
             adapter.fetchUsers().shouldBeRight().map { it.externalId } shouldBe listOf("99887766", "2002", "3003")
         }
 
+        test("fetchUserRoster is complete only when plex.tv answered with the share list or the friends list") {
+            var sharesUp = true
+            var rosterUp = true
+            val (adapter, _) =
+                adapterWithMock(plexTvBaseUrl = TEST_PLEX_TV_URL) { request ->
+                    when {
+                        request.url.host == "plex.tv" && request.url.encodedPath == "/api/v2/user" ->
+                            respondJson(PlexFixtures.plexTvUserJson)
+                        request.url.host == "plex.tv" && request.url.encodedPath == "/api/users" ->
+                            if (rosterUp) {
+                                respondXml(PlexFixtures.plexTvUsersWithUnsharedFriendXml)
+                            } else {
+                                respond("down", HttpStatusCode.ServiceUnavailable)
+                            }
+                        request.url.host == "plex.tv" && request.url.encodedPath.endsWith("/shared_servers") ->
+                            if (sharesUp) respondXml(PlexFixtures.sharedServersXml) else respond("down", HttpStatusCode.ServiceUnavailable)
+                        request.url.encodedPath == "/" -> respondJson(PlexFixtures.serverRootJson)
+                        request.url.encodedPath == "/accounts" -> respondJson(PlexFixtures.accountsWithFormerUsersJson)
+                        else -> error("Unexpected path: ${request.url}")
+                    }
+                }
+
+            adapter.fetchUserRoster().shouldBeRight().complete shouldBe true
+            sharesUp = false
+            adapter.fetchUserRoster().shouldBeRight().complete shouldBe true
+            rosterUp = false
+            val unknown = adapter.fetchUserRoster().shouldBeRight()
+            unknown.complete shouldBe false
+            unknown.users.map { it.externalId } shouldBe listOf("99887766", "2002", "3003", "4004", "5005")
+            sharesUp = true
+            adapter.fetchUserRoster().shouldBeRight().complete shouldBe true
+
+            // fetchUsers returns the same users without the flag.
+            adapter.fetchUsers().shouldBeRight().map { it.externalId } shouldBe listOf("99887766", "2002", "3003")
+
+            val (offlineAdapter, offlineRequests) =
+                adapterWithMock(plexTvBaseUrl = null) { request ->
+                    when (request.url.encodedPath) {
+                        "/accounts" -> respondJson(PlexFixtures.accountsWithFormerUsersJson)
+                        else -> error("Unexpected path: ${request.url}")
+                    }
+                }
+            offlineAdapter.fetchUserRoster().shouldBeRight().complete shouldBe false
+            offlineRequests.none { it.url.host == "plex.tv" } shouldBe true
+        }
+
         test("without a share list, fetchUsers trusts an empty plex.tv roster but keeps every named account when it fails") {
             var rosterResponse: MockRequestHandleScope.() -> HttpResponseData = { respondXml(PlexFixtures.plexTvEmptyUsersXml) }
             val (adapter, _) =

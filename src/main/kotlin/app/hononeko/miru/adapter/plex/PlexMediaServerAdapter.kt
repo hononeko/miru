@@ -12,6 +12,7 @@ import app.hononeko.miru.adapter.MediaTechnicalSpecs
 import app.hononeko.miru.adapter.MediaType
 import app.hononeko.miru.adapter.MediaUser
 import app.hononeko.miru.adapter.MediaUserLibraryAccess
+import app.hononeko.miru.adapter.MediaUserRoster
 import app.hononeko.miru.adapter.ServerIdentity
 import app.hononeko.miru.adapter.StreamDecision
 import app.hononeko.miru.config.PlexConfig
@@ -63,6 +64,10 @@ private data class CachedSourceSpecs(
     val fetchedAtMs: Long,
 )
 private const val DEFAULT_CONNECT_TIMEOUT_MS = 5_000L
+private const val ASCII_SPACE = 0x20
+private const val ASCII_DEL = 0x7F
+
+private fun hasControlChars(value: String): Boolean = value.any { ch -> ch.code < ASCII_SPACE || ch.code == ASCII_DEL }
 
 fun createPlexHttpClient(
     engine: HttpClientEngine = Java.create(),
@@ -208,7 +213,14 @@ class PlexMediaServerAdapter(
         )
     }
 
-    override suspend fun fetchUsers(): Either<MiruError, List<MediaUser>> =
+    override suspend fun fetchUsers(): Either<MiruError, List<MediaUser>> = fetchUserRoster().map { it.users }
+
+    /**
+     * Complete when plex.tv answered with the share list or the friends list: everyone with access is on either list, so a
+     * user who is on neither lost access. Without plex.tv the roster is `/accounts` alone, which also lists former users
+     * but misses users who never opened the server, so it is incomplete.
+     */
+    override suspend fun fetchUserRoster(): Either<MiruError, MediaUserRoster> =
         either {
             val accountsResponse =
                 executeJsonGet<PlexAccountsResponse>(
@@ -242,11 +254,15 @@ class PlexMediaServerAdapter(
                 }
             }
 
-            PlexMapper.mapUsers(
-                accounts = accounts,
-                plexTvUser = plexTvUser,
-                plexTvFriends = plexTvFriends,
-                sharedUserIds = sharedUserIds,
+            MediaUserRoster(
+                users =
+                    PlexMapper.mapUsers(
+                        accounts = accounts,
+                        plexTvUser = plexTvUser,
+                        plexTvFriends = plexTvFriends,
+                        sharedUserIds = sharedUserIds,
+                    ),
+                complete = sharedUserIds != null || plexTvFriends != null,
             )
         }
 
@@ -962,9 +978,6 @@ class PlexMediaServerAdapter(
             trimmedSessionId to trimmedReason
         }
 
-    private fun hasControlChars(value: String): Boolean =
-        value.any { ch -> ch.code < ASCII_SPACE || ch.code == ASCII_DEL }
-
     private fun sanitizeMessage(raw: String?): String {
         val text = raw?.takeIf { it.isNotBlank() } ?: "unexpected upstream error"
         return if (config.token.isNotEmpty()) {
@@ -985,8 +998,6 @@ class PlexMediaServerAdapter(
         private const val LOCAL_OWNER_USER_ID = "1"
         private const val ARTWORK_ACCEPT_HEADER = "image/*, */*;q=0.8"
         private const val DEFAULT_ARTWORK_CONTENT_TYPE = "application/octet-stream"
-        private const val ASCII_SPACE = 0x20
-        private const val ASCII_DEL = 0x7F
         private const val MAX_TERMINATION_SESSION_ID_LENGTH = 256
         private const val MAX_TERMINATION_REASON_LENGTH = 500
         private const val TERMINATION_NOT_ENABLED_DETAIL =

@@ -57,6 +57,7 @@ internal fun ResultRow.toUserRecord(): UserRecord =
         lastSeenAtMs = this[UsersTable.lastSeenAtMs],
         createdAtMs = this[UsersTable.createdAtMs],
         updatedAtMs = this[UsersTable.updatedAtMs],
+        deactivatedAtMs = this[UsersTable.deactivatedAtMs],
     )
 
 internal fun ResultRow.toActiveSessionRecord(): ActiveSessionRecord =

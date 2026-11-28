@@ -201,19 +201,20 @@ class StreamsAndUsersService(
             principal.requireAdmin().bind()
 
             val normalizedServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
+            val linksByMediaUser = authAccountRepository?.findAllMediaUserLinks()?.bind().orEmpty()
+            // Users who lost access to their server are hidden, unless they belong to a Miru account.
             val users =
                 if (normalizedServerId != null) {
                     userRepository.findByServer(normalizedServerId).bind()
                 } else {
                     userRepository.findAll().bind()
-                }
+                }.filter { user -> !user.isDeactivated || user.id in linksByMediaUser }
 
             if (users.isEmpty()) {
                 return@either UsersListResponse(users = emptyList())
             }
 
             val serversById = loadServersById()
-            val linksByMediaUser = authAccountRepository?.findAllMediaUserLinks()?.bind().orEmpty()
             val accountProfilesById =
                 if (merged && authAccountRepository != null) {
                     authAccountRepository.findAllAccountProfiles().bind()

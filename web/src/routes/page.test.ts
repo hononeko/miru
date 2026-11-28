@@ -69,10 +69,10 @@ function makeOverview(): OverviewStatsResponse {
 			],
 			users: isPeak
 				? [
-						{ userId: 'u-1', username: 'vehkiya', displayName: 'Vehkiya', playCount: 3, watchDurationSec: 3_600 },
-						{ userId: 'u-2', username: 'alice', displayName: 'Alice', playCount: 2, watchDurationSec: 1_800 }
+						{ userId: 'u-1', username: 'vehkiya', displayName: 'Vehkiya', deactivated: false, playCount: 3, watchDurationSec: 3_600 },
+						{ userId: 'u-2', username: 'alice', displayName: 'Alice', deactivated: false, playCount: 2, watchDurationSec: 1_800 }
 					]
-				: [{ userId: 'u-1', username: 'vehkiya', displayName: 'Vehkiya', playCount: 1, watchDurationSec: 1_200 }]
+				: [{ userId: 'u-1', username: 'vehkiya', displayName: 'Vehkiya', deactivated: false, playCount: 1, watchDurationSec: 1_200 }]
 		};
 	});
 	return {
@@ -372,8 +372,8 @@ describe('Live Activity page fixes', () => {
 						}
 					],
 					users: [
-						{ userId: 'acc-elena', username: 'elena', displayName: 'Elena', playCount: 4, watchDurationSec: 4_200 },
-						{ userId: 'u-bob', username: 'bob', displayName: 'Bob', playCount: 1, watchDurationSec: 1_200 }
+						{ userId: 'acc-elena', username: 'elena', displayName: 'Elena', deactivated: false, playCount: 4, watchDurationSec: 4_200 },
+						{ userId: 'u-bob', username: 'bob', displayName: 'Bob', deactivated: false, playCount: 1, watchDurationSec: 1_200 }
 					]
 				}
 			],
@@ -421,6 +421,63 @@ describe('Live Activity page fixes', () => {
 			expect(screen.getAllByText('5 plays · 1h 30m').length).toBeGreaterThanOrEqual(1);
 			expect(screen.getAllByText('Elena').length).toBeGreaterThanOrEqual(2);
 			expect(screen.getAllByText('4').length).toBeGreaterThanOrEqual(1);
+		});
+	});
+
+	it('labels a viewer who lost access to the server as deactivated in the legend and the day popover', async () => {
+		const overview: OverviewStatsResponse = {
+			range: '30d',
+			fromMs: 1_700_000_000_000,
+			totalPlays: 3,
+			totalWatchDurationSec: 3_600,
+			activeUsers: 2,
+			playsPerDay: [
+				{
+					date: '2026-11-18',
+					playCount: 3,
+					watchDurationSec: 3_600,
+					media: [],
+					users: [
+						{ userId: 'u-yuki', username: 'yuki', displayName: 'Yuki', deactivated: false, playCount: 2, watchDurationSec: 2_400 },
+						{ userId: 'u-old', username: 'old_roommate', displayName: 'Old Roommate', deactivated: true, playCount: 1, watchDurationSec: 1_200 }
+					]
+				}
+			],
+			topMovies: [],
+			topShows: [],
+			decisionBreakdown: {
+				directPlay: 3,
+				directStream: 0,
+				transcode: 0,
+				hwTranscode: 0,
+				total: 3,
+				directPlayPercent: 100,
+				directStreamPercent: 0,
+				transcodePercent: 0,
+				hwTranscodePercent: 0
+			}
+		};
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/stats/overview') {
+				return { data: overview, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/stats/clients') {
+				return { data: emptyClients, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/stats/heatmap') {
+				return { data: emptyHeatmap, response: new Response(null, { status: 200 }) };
+			}
+			return { data: { configured: true, connected: true, credentialSource: 'OAUTH' }, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		render(LiveActivityPage);
+
+		await waitFor(() => expect(screen.getAllByText('Old Roommate (deactivated)').length).toBeGreaterThanOrEqual(1));
+		await fireEvent.click(screen.getByRole('button', { name: /2026-11-18: 3 plays/ }));
+		await waitFor(() => {
+			expect(screen.getByText('Viewers')).toBeTruthy();
+			expect(screen.getAllByText('Old Roommate (deactivated)').length).toBeGreaterThanOrEqual(2);
+			expect(screen.queryByText('Yuki (deactivated)')).toBeNull();
 		});
 	});
 });

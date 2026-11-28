@@ -413,6 +413,8 @@ class TautulliImporterService(
                                 lastSeenAtMs = effectiveLastSeen,
                                 createdAtMs = existing?.createdAtMs ?: nowMs,
                                 updatedAtMs = nowMs,
+                                // Only the media server's user sync knows who has access; the import leaves that alone.
+                                deactivatedAtMs = existing?.deactivatedAtMs,
                             ),
                         ).bind()
                 idMap[user.externalUserId] = saved.id

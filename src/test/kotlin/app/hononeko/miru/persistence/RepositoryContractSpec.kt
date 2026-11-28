@@ -458,6 +458,37 @@ private fun FunSpecRootScope.userTests(ctxProvider: () -> ContractContext) {
                 .map { it.id }
                 .sorted() shouldContainExactly listOf("user-1", "user-2")
         }
+
+        test("stores, keeps, and clears deactivatedAtMs through both upsert paths") {
+            val ctx = ctxProvider()
+            ctx.servers.upsert(sampleServer(id = "srv-1")).shouldBeRight()
+            val active = sampleUser(id = "user-1", serverId = "srv-1", externalUserId = "ext-7", username = "roommate")
+            ctx.users.upsert(active).shouldBeRight().deactivatedAtMs shouldBe null
+
+            // Same id: the row is updated in place.
+            val deactivated = ctx.users.upsert(active.copy(deactivatedAtMs = 5_000L, updatedAtMs = 5_000L)).shouldBeRight()
+            deactivated.deactivatedAtMs shouldBe 5_000L
+            deactivated.isDeactivated shouldBe true
+            ctx.users.findByExternalId("srv-1", "ext-7").shouldBeRight()?.deactivatedAtMs shouldBe 5_000L
+            ctx.users.findByServer("srv-1").shouldBeRight().single().deactivatedAtMs shouldBe 5_000L
+
+            // Last-seen updates do not touch it.
+            ctx.users.updateLastSeen("user-1", lastSeenAtMs = 6_000L, updatedAtMs = 6_000L).shouldBeRight() shouldBe true
+            ctx.users.findById("user-1").shouldBeRight()?.deactivatedAtMs shouldBe 5_000L
+
+            // Another id for the same server and external id: the existing row is updated on conflict.
+            val viaConflict =
+                ctx.users
+                    .upsert(active.copy(id = "user-other-id", deactivatedAtMs = 7_000L, updatedAtMs = 7_000L))
+                    .shouldBeRight()
+            viaConflict.id shouldBe "user-1"
+            viaConflict.deactivatedAtMs shouldBe 7_000L
+
+            val reactivated = ctx.users.upsert(active.copy(deactivatedAtMs = null, updatedAtMs = 8_000L)).shouldBeRight()
+            reactivated.deactivatedAtMs shouldBe null
+            reactivated.isDeactivated shouldBe false
+            ctx.users.findAll().shouldBeRight().single().deactivatedAtMs shouldBe null
+        }
     }
 }
 

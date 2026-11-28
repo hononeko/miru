@@ -373,7 +373,10 @@ class TautulliImporterTest :
                             isAdmin = false,
                         ),
                     ).shouldBeRight()
-                harness.userRepo.upsert(user("102").copy(thumbUrl = "https://plex.tv/users/102/avatar")).shouldBeRight()
+                // ... and found that Bob lost access to the server.
+                harness.userRepo
+                    .upsert(user("102").copy(thumbUrl = "https://plex.tv/users/102/avatar", deactivatedAtMs = 7_000L))
+                    .shouldBeRight()
 
                 harness.service.import(fixture, TautulliImportOptions(dryRun = false)).shouldBeRight()
                 val alice = user("101")
@@ -384,6 +387,9 @@ class TautulliImporterTest :
                 val bob = user("102")
                 bob.thumbUrl shouldBe "https://plex.tv/users/102/avatar"
                 bob.email shouldBe null
+                // Only the user sync knows who has access, so a re-import does not reactivate Bob.
+                bob.deactivatedAtMs shouldBe 7_000L
+                alice.deactivatedAtMs shouldBe null
 
                 // A server name that only repeats the username gives way to Tautulli's friendly name
                 harness.userRepo.upsert(alice.copy(displayName = "alice")).shouldBeRight()

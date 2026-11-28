@@ -145,6 +145,7 @@ internal class DailyStatsAccumulator(
                     userId = userId,
                     username = user?.username ?: userId,
                     displayName = user?.displayName.normalizedDisplayName(),
+                    deactivated = user?.isDeactivated == true,
                     playCount = stats.playCount,
                     watchDurationSec = stats.watchDurationSec,
                 )

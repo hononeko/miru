@@ -37,6 +37,7 @@
 		formatRelativeTime,
 		formatStatPercent,
 		getCalendarDateAxisParts,
+		mediaUserLabel,
 		statBarWidth,
 		streamKey
 	} from '$lib/utils';
@@ -263,8 +264,12 @@
 	const DAILY_USER_COLORS = ['bg-chart-1', 'bg-chart-2', 'bg-chart-3', 'bg-chart-4'] as const;
 	const DAILY_OTHER_COLOR = 'bg-fg-muted';
 
-	function userDisplayLabel(user: { displayName?: string | null; username: string }): string {
-		return user.displayName?.trim() || user.username;
+	function userDisplayLabel(user: {
+		displayName?: string | null;
+		username: string;
+		deactivated?: boolean;
+	}): string {
+		return mediaUserLabel(user.displayName?.trim() || user.username, user.deactivated);
 	}
 
 	function dailyMediaKindLabel(mediaType: string): string {

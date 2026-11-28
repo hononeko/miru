@@ -22,7 +22,8 @@
 		formatDurationSec,
 		formatMediaTitle,
 		formatShortDateTime,
-		getDecisionMeta
+		getDecisionMeta,
+		mediaUserLabel
 	} from '$lib/utils';
 
 	type MediaFilter = '' | 'movie' | 'episode' | 'track' | 'clip' | 'live_tv';
@@ -538,7 +539,7 @@
 									{formatShortDateTime(item.stoppedAtMs, preferencesStore.prefs)}
 								</td>
 								<td class="whitespace-nowrap px-4 py-3 font-heading text-xs font-semibold text-fg-primary">
-									{item.displayName || item.username || item.userId}
+									{mediaUserLabel(item.displayName || item.username || item.userId, item.userDeactivated)}
 								</td>
 								<td class="max-w-[300px] px-4 py-3">
 									<button
@@ -628,7 +629,7 @@
 								</p>
 							</button>
 							<p class="truncate text-[11px] text-fg-secondary">
-								{titles.secondary} · {item.displayName || item.username || item.userId}
+								{titles.secondary} · {mediaUserLabel(item.displayName || item.username || item.userId, item.userDeactivated)}
 							</p>
 							{#if serversStore.hasMultipleServers || serversStore.isDisconnected(item.serverId)}
 								<div class="mt-1">

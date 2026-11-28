@@ -98,4 +98,5 @@ class PostgresRepositoryIntegrationTest :
         include(referenceSnapshotContractSpec { requireHandle() })
         include(statsCacheContractSpec { requireHandle() })
         include(analyticsPushdownParitySpec { requireHandle() })
+        include(limitBoundaryContractSpec { requireHandle() })
     })

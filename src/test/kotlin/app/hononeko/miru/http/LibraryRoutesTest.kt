@@ -760,6 +760,60 @@ class LibraryRoutesTest :
             }
         }
 
+        test("accepts library stats, recent and stale limits at their bounds, and rejects one past them with a 400") {
+            createLibraryRouteHarness().use { harness ->
+                seedSampleLibraryData(harness)
+                val adminLogin = harness.authService.setupInitialAdmin("admin", "Admin-password-123").shouldBeRight()
+
+                testApplication {
+                    setupLibraryApp(harness)
+
+                    suspend fun get(path: String) =
+                        client.get("/api/v1/libraries/1/$path") { cookie(SESSION_COOKIE_NAME, adminLogin.signedToken) }
+
+                    val accepted =
+                        listOf(
+                            "stats?limit=1",
+                            "stats?limit=${LibraryQueryService.MAX_STATS_LIMIT}",
+                            "stats?from=0&to=0",
+                            "stats?from=0&to=${Long.MAX_VALUE}",
+                            "recent?limit=1",
+                            "recent?limit=${LibraryQueryService.MAX_RECENT_LIMIT}",
+                            "stale?limit=1",
+                            "stale?limit=${LibraryQueryService.MAX_STALE_LIMIT}",
+                            "stale?unwatchedDays=0",
+                            "stale?unwatchedDays=${LibraryQueryService.MAX_STALE_UNWATCHED_DAYS}",
+                        )
+                    for (path in accepted) {
+                        get(path).shouldHaveStatus(HttpStatusCode.OK)
+                    }
+
+                    val rejected =
+                        listOf(
+                            "stats?limit=0" to "limit",
+                            "stats?limit=${LibraryQueryService.MAX_STATS_LIMIT + 1}" to "limit",
+                            "stats?limit=2147483648" to "limit",
+                            "stats?from=-1" to "from",
+                            "stats?to=-1" to "to",
+                            "stats?from=1&to=0" to "from",
+                            "stats?from=9223372036854775808" to "from",
+                            "stats?to=1e3" to "to",
+                            "recent?limit=0" to "limit",
+                            "recent?limit=${LibraryQueryService.MAX_RECENT_LIMIT + 1}" to "limit",
+                            "recent?limit=-1" to "limit",
+                            "stale?limit=0" to "limit",
+                            "stale?limit=${LibraryQueryService.MAX_STALE_LIMIT + 1}" to "limit",
+                            "stale?unwatchedDays=-1" to "unwatchedDays",
+                            "stale?unwatchedDays=${LibraryQueryService.MAX_STALE_UNWATCHED_DAYS + 1}" to "unwatchedDays",
+                            "stale?unwatchedDays=2147483648" to "unwatchedDays",
+                        )
+                    for ((path, field) in rejected) {
+                        get(path).shouldBeProblem(field = field)
+                    }
+                }
+            }
+        }
+
         test("POST /api/v1/libraries/sync requires ADMIN role, validates params, and maps errors") {
             createLibraryRouteHarness().use { harness ->
                 val adminLogin = harness.authService.setupInitialAdmin("admin", "Admin-password-123").shouldBeRight()

@@ -600,6 +600,18 @@ class PlexOAuthRoutesTest :
                     client.get("/api/v1/admin/plex/oauth/servers") { header("X-Api-Key", adminKey) }.status shouldBe
                         HttpStatusCode.NotFound
 
+                    // A PIN ID is a positive 64-bit integer: the smallest and largest are only unknown, one past them invalid
+                    for (pinId in listOf("1", "${Long.MAX_VALUE}")) {
+                        client.get("/api/v1/admin/plex/oauth/poll/$pinId") { header("X-Api-Key", adminKey) }
+                            .shouldBeProblem(status = HttpStatusCode.NotFound)
+                    }
+                    for (pinId in listOf("0", "-1", "9223372036854775808", "1.5")) {
+                        client.get("/api/v1/admin/plex/oauth/poll/$pinId") { header("X-Api-Key", adminKey) }
+                            .shouldBeProblem(field = "pinId")
+                        client.get("/api/v1/admin/plex/oauth/servers?pinId=$pinId") { header("X-Api-Key", adminKey) }
+                            .shouldBeProblem(field = "pinId")
+                    }
+
                     val start =
                         MiruJson.decodeFromString<PlexOAuthStartResponse>(
                             client.post("/api/v1/admin/plex/oauth/start") { header("X-Api-Key", adminKey) }.bodyAsText(),

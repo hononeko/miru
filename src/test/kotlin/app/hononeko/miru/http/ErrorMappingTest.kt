@@ -22,13 +22,18 @@ import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import io.ktor.client.request.get
+import io.ktor.client.request.header
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.server.plugins.BadRequestException
+import io.ktor.server.request.receive
 import io.ktor.server.routing.get
+import io.ktor.server.routing.post
 import io.ktor.server.routing.routing
 import io.ktor.server.testing.testApplication
 import kotlinx.serialization.Serializable
@@ -37,6 +42,11 @@ import org.slf4j.LoggerFactory
 @Serializable
 private data class SamplePayload(
     val id: String,
+)
+
+@Serializable
+private data class SampleCountPayload(
+    val count: Int,
 )
 
 class ErrorMappingTest :
@@ -58,6 +68,7 @@ class ErrorMappingTest :
                     MiruError.Forbidden() to HttpStatusCode.Forbidden,
                     MiruError.NotFound("User", "42") to HttpStatusCode.NotFound,
                     MiruError.Conflict("already exists") to HttpStatusCode.Conflict,
+                    MiruError.PayloadTooLarge(maxBytes = 1024L, message = "too large") to HttpStatusCode.PayloadTooLarge,
                     MiruError.TooManyRequests("slow down", 15L) to HttpStatusCode.TooManyRequests,
                     MiruError.UpstreamAuthError("plex", "invalid token") to HttpStatusCode.BadGateway,
                     MiruError.UpstreamUnavailable("plex", "connection refused") to HttpStatusCode.BadGateway,
@@ -111,6 +122,51 @@ class ErrorMappingTest :
             val log = appender.list.joinToString("\n") { it.formattedMessage }
             errors.indices.forEach { log shouldContain "/test/error/$it" }
             log shouldNotContain "query-secret"
+        }
+
+        test("answers every JSON body it cannot read with a 400 problem, never a 500") {
+            testApplication {
+                application {
+                    miruModule(config = testConfig)
+                    routing {
+                        post("/test/json") { call.respondEither(call.receive<SampleCountPayload>().right()) }
+                    }
+                }
+
+                suspend fun send(
+                    contentType: String?,
+                    body: String,
+                ) = client.post("/test/json") {
+                    contentType?.let { header(HttpHeaders.ContentType, it) }
+                    setBody(body)
+                }
+
+                send("application/json", """{"count":2147483647}""").shouldHaveStatus(HttpStatusCode.OK)
+                send("application/json; charset=utf-8", """{"count":-2147483648}""").shouldHaveStatus(HttpStatusCode.OK)
+
+                // Not sent as JSON: Ktor throws IOExceptions here, which are not BadRequestExceptions
+                for (contentType in listOf(null, "text/plain", "application/xml", "application/x-www-form-urlencoded")) {
+                    val problem = send(contentType, """{"count":1}""").shouldBeProblem(field = HttpHeaders.ContentType)
+                    problem.detail shouldContain "application/json"
+                }
+
+                val unreadable =
+                    listOf(
+                        "",
+                        "{",
+                        "[]",
+                        "null",
+                        """{"count":"one"}""",
+                        """{"count":1.5}""",
+                        """{"count":2147483648}""",
+                        """{"count":-2147483649}""",
+                        """{"count":99999999999999999999999999}""",
+                        """{}""",
+                    )
+                for (body in unreadable) {
+                    send("application/json", body).shouldBeProblem()
+                }
+            }
         }
 
         test("respondEither serializes Right payload and RFC 7807 ProblemDetails for Left") {

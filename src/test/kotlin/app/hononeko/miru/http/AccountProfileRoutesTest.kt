@@ -60,6 +60,7 @@ import io.ktor.http.contentType
 import io.ktor.http.headersOf
 import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
+import io.ktor.utils.io.ByteReadChannel
 import kotlinx.coroutines.runBlocking
 import java.net.InetAddress
 import java.nio.file.Files
@@ -322,6 +323,31 @@ private suspend fun HttpResponse.fieldErrors(): Map<String, String> {
 
 class AccountProfileRoutesTest :
     FunSpec({
+        test("accepts an avatar of exactly 512 KiB and rejects one byte more, whether or not its length is declared") {
+            createProfileHarness().use { harness ->
+                val seeded = seedAccounts(harness)
+                testApplication {
+                    setupProfileApp(harness)
+
+                    suspend fun putAvatar(
+                        bytes: ByteArray,
+                        declareLength: Boolean,
+                    ) = client.put("/api/v1/auth/me/avatar") {
+                        header("X-Api-Key", seeded.elenaKey)
+                        contentType(ContentType.Image.PNG)
+                        if (declareLength) setBody(bytes) else setBody(ByteReadChannel(bytes))
+                    }
+
+                    for (declareLength in listOf(true, false)) {
+                        putAvatar(png(marker = 5, size = AvatarImageValidator.MAX_AVATAR_BYTES), declareLength).shouldHaveStatus()
+                        putAvatar(png(marker = 6, size = AvatarImageValidator.MAX_AVATAR_BYTES + 1), declareLength)
+                            .shouldBeProblem(field = "avatar")
+                    }
+                    putAvatar(ByteArray(0), declareLength = true).shouldBeProblem(field = "avatar")
+                }
+            }
+        }
+
         test("users set and clear their own display name and avatar, and admins import them from a linked server") {
             createProfileHarness().use { harness ->
                 val seeded = seedAccounts(harness)

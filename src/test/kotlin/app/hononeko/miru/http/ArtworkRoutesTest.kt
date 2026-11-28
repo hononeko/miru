@@ -448,6 +448,44 @@ class ArtworkRoutesTest :
             }
         }
 
+        test("proxies artwork at 1 and 2000 pixels, and rejects sizes past them before asking Plex") {
+            val jpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte())
+            createArtworkHarness(
+                plexHandler = {
+                    respond(content = jpeg, status = HttpStatusCode.OK, headers = headersOf(HttpHeaders.ContentType, "image/jpeg"))
+                },
+            ).use { harness ->
+                val (adminKey, _) = seedAuthAndUsers(harness)
+                testApplication {
+                    setupArtworkApp(harness)
+
+                    for ((w, h) in listOf(1 to 1, 2000 to 2000, 1 to 2000)) {
+                        client.get("/api/v1/media/42/thumb?w=$w&h=$h") { header("X-Api-Key", adminKey) }.shouldHaveStatus()
+                        val sent = harness.plexRequests.last().url.parameters
+                        sent["width"] shouldBe "$w"
+                        sent["height"] shouldBe "$h"
+                    }
+                    val requestsBefore = harness.plexRequests.size
+
+                    val rejected =
+                        listOf(
+                            "w=2001" to "w",
+                            "h=2001" to "h",
+                            "w=0" to "w",
+                            "h=-0" to "h",
+                            "w=-2147483648" to "w",
+                            "w=2147483648" to "w",
+                            "h=1.5" to "h",
+                        )
+                    for ((query, field) in rejected) {
+                        client.get("/api/v1/media/42/thumb?$query") { header("X-Api-Key", adminKey) }.shouldBeProblem(field = field)
+                        client.get("/api/v1/media/42/art?$query") { header("X-Api-Key", adminKey) }.shouldBeProblem(field = field)
+                    }
+                    harness.plexRequests shouldHaveSize requestsBefore
+                }
+            }
+        }
+
         test("validates dimensions and ratingKey with 400 ProblemDetails") {
             createArtworkHarness().use { harness ->
                 val (adminKey, _) = seedAuthAndUsers(harness)

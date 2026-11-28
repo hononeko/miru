@@ -454,6 +454,80 @@ class StreamControlRoutesTest :
             }
         }
 
+        test("accepts guardrail thresholds, messages, audit pages and termination inputs at their limits, and rejects one past them") {
+            createHarness().use { harness ->
+                seedStreamFixture(harness)
+                val adminLogin = harness.authService.setupInitialAdmin("admin", "Admin-password-123").shouldBeRight()
+
+                testApplication {
+                    setupControlApp(harness)
+
+                    suspend fun putRule(
+                        rule: String,
+                        body: String,
+                    ) = client.put("/api/v1/admin/guardrails/$rule") {
+                        cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                        contentType(ContentType.Application.Json)
+                        setBody(body)
+                    }
+
+                    val minutes = GuardrailsConfig.MIN_PAUSED_TIMEOUT_MINUTES..GuardrailsConfig.MAX_PAUSED_TIMEOUT_MINUTES
+                    val streams = GuardrailsConfig.MIN_CONCURRENT_STREAMS_MAX..GuardrailsConfig.MAX_CONCURRENT_STREAMS_MAX
+                    val longest = "m".repeat(GuardrailsConfig.MAX_MESSAGE_LENGTH)
+                    for (threshold in listOf(minutes.first, minutes.last)) {
+                        putRule("PAUSED_TIMEOUT", """{"mode":"WARN","threshold":$threshold}""").shouldHaveStatus()
+                    }
+                    for (threshold in listOf(streams.first, streams.last)) {
+                        putRule("CONCURRENT_STREAMS", """{"mode":"WARN","threshold":$threshold}""").shouldHaveStatus()
+                    }
+                    putRule("TRANSCODE_4K", """{"mode":"WARN","message":"$longest"}""").shouldHaveStatus()
+
+                    val rejectedRules =
+                        listOf(
+                            "PAUSED_TIMEOUT" to """{"mode":"WARN","threshold":${minutes.first - 1}}""",
+                            "PAUSED_TIMEOUT" to """{"mode":"WARN","threshold":${minutes.last + 1}}""",
+                            "CONCURRENT_STREAMS" to """{"mode":"WARN","threshold":${streams.first - 1}}""",
+                            "CONCURRENT_STREAMS" to """{"mode":"WARN","threshold":${streams.last + 1}}""",
+                            "CONCURRENT_STREAMS" to """{"mode":"WARN","threshold":-2147483648}""",
+                            "TRANSCODE_4K" to """{"mode":"WARN","threshold":1}""",
+                        )
+                    for ((rule, body) in rejectedRules) {
+                        putRule(rule, body).shouldBeProblem(field = "threshold")
+                    }
+                    putRule("TRANSCODE_4K", """{"mode":"WARN","message":"${longest}m"}""").shouldBeProblem(field = "message")
+                    putRule("PAUSED_TIMEOUT", """{"mode":"WARN","threshold":2147483648}""").shouldBeProblem()
+
+                    suspend fun audit(query: String) =
+                        client.get("/api/v1/admin/guardrails/audit?$query") { cookie(SESSION_COOKIE_NAME, adminLogin.signedToken) }
+
+                    for (query in listOf("limit=1", "limit=100", "offset=0", "offset=${Int.MAX_VALUE}")) {
+                        audit(query).shouldHaveStatus()
+                    }
+                    val rejectedPages =
+                        listOf("limit=0" to "limit", "limit=101" to "limit", "offset=-1" to "offset", "offset=2147483648" to "offset")
+                    for ((query, field) in rejectedPages) {
+                        audit(query).shouldBeProblem(field = field)
+                    }
+
+                    suspend fun terminate(
+                        sessionId: String,
+                        body: String = "",
+                    ) = client.post("/api/v1/streams/$sessionId/terminate") {
+                        cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                        contentType(ContentType.Application.Json)
+                        setBody(body)
+                    }
+
+                    // A session ID of 256 characters is valid, but no stream has it
+                    terminate("s".repeat(256)).shouldBeProblem(status = HttpStatusCode.NotFound)
+                    terminate("s".repeat(257)).shouldBeProblem(field = "sessionId")
+                    terminate("plex-sess-10", """{"reason":"${"r".repeat(GuardrailsConfig.MAX_MESSAGE_LENGTH + 1)}"}""")
+                        .shouldBeProblem(field = "reason")
+                    terminate("plex-sess-10", """{"reason":"${"r".repeat(GuardrailsConfig.MAX_MESSAGE_LENGTH)}"}""").shouldHaveStatus()
+                }
+            }
+        }
+
         test("guardrail configuration and audit endpoints enforce RBAC, validate rules, and persist changes") {
             createHarness().use { harness ->
                 val adminLogin = harness.authService.setupInitialAdmin("admin", "Admin-password-123").shouldBeRight()

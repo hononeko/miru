@@ -2901,6 +2901,15 @@ export interface operations {
                     "application/json": components["schemas"]["PrincipalResponse"];
                 };
             };
+            /** @description Request body is not JSON sent with Content-Type application/json, or cannot be read as a LoginRequest */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
             /** @description Invalid credentials or disabled account */
             401: {
                 headers: {
@@ -3680,6 +3689,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AccountResponse"];
+                };
+            };
+            /** @description Request body is not JSON sent with Content-Type application/json, or mode is not AUTO or MANUAL */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
             /** @description Authentication required */

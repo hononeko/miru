@@ -243,4 +243,5 @@ class SqliteRepositoryTest :
         include(referenceSnapshotContractSpec { requireHandle() })
         include(statsCacheContractSpec { requireHandle() })
         include(analyticsPushdownParitySpec { requireHandle() })
+        include(limitBoundaryContractSpec { requireHandle() })
     })

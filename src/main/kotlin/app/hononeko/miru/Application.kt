@@ -115,6 +115,8 @@ import io.ktor.server.engine.embeddedServer
 import io.ktor.server.netty.Netty
 import io.ktor.server.netty.NettyApplicationEngine
 import io.ktor.server.plugins.BadRequestException
+import io.ktor.server.plugins.CannotTransformContentToTypeException
+import io.ktor.server.plugins.UnsupportedMediaTypeException
 import io.ktor.server.plugins.compression.Compression
 import io.ktor.server.plugins.compression.condition
 import io.ktor.server.plugins.compression.deflate
@@ -1488,6 +1490,9 @@ private fun Application.installDefaultStatusPages() {
                 ),
             )
         }
+        // Both are IOExceptions, not BadRequestExceptions: without these, a body that is not JSON is a 500
+        exception<UnsupportedMediaTypeException> { call, _ -> call.respondError(nonJsonRequestBodyError()) }
+        exception<CannotTransformContentToTypeException> { call, _ -> call.respondError(nonJsonRequestBodyError()) }
         exception<Throwable> { call, cause ->
             call.respondError(
                 MiruError.InternalError(
@@ -1498,6 +1503,13 @@ private fun Application.installDefaultStatusPages() {
         }
     }
 }
+
+/** The 400 for a JSON endpoint whose request body is sent without `Content-Type: application/json`. */
+internal fun nonJsonRequestBodyError(): MiruError.ValidationError =
+    MiruError.ValidationError(
+        message = "The request body must be JSON, sent with Content-Type: application/json",
+        fieldErrors = mapOf(HttpHeaders.ContentType to "must be application/json"),
+    )
 
 internal class LazyCloseableHttpClient(
     private val factory: () -> io.ktor.client.HttpClient,

@@ -268,6 +268,14 @@ export function formatMediaTitle(media: {
 	};
 }
 
+/**
+ * Name shown for a media user in history and stats. A user who no longer has access to their server keeps their history
+ * but has no user page, so they are labelled "(deactivated)" and callers render no link.
+ */
+export function mediaUserLabel(name: string, deactivated: boolean | null | undefined): string {
+	return deactivated ? `${name} (deactivated)` : name;
+}
+
 export function safeInitial(name: string | null | undefined): string {
 	const trimmed = (name ?? '').trim();
 	return trimmed ? trimmed[0].toUpperCase() : '?';

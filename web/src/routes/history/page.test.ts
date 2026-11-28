@@ -97,3 +97,74 @@ describe('History time window from the URL', () => {
 		await waitFor(() => expect(screen.queryByTestId('history-time-window')).toBeNull());
 	});
 });
+
+describe('History rows for users who lost access', () => {
+	beforeEach(() => {
+		authStore.loading = false;
+		authStore.principal = {
+			accountId: 'acc-1',
+			username: 'admin',
+			email: null,
+			role: 'ADMIN',
+			linkedMediaUserIds: [],
+			authSource: 'SESSION_COOKIE',
+			authProvider: 'LOCAL',
+			avatarUrl: null
+		};
+	});
+
+	afterEach(() => {
+		vi.restoreAllMocks();
+		cleanup();
+		authStore.principal = null;
+	});
+
+	function historyItem(id: string, user: { userId: string; displayName: string; userDeactivated: boolean }) {
+		return {
+			id,
+			serverId: 'srv-plex',
+			...user,
+			username: user.displayName.toLowerCase(),
+			ratingKey: `rk-${id}`,
+			mediaType: 'movie',
+			title: `Movie ${id}`,
+			durationMs: 6_000_000,
+			viewOffsetMs: 6_000_000,
+			watchedDurationSec: 6_000,
+			pausedDurationSec: 0,
+			completionPercent: 100,
+			isWatched: true,
+			streamDecision: 'direct_play',
+			hwTranscode: false,
+			startedAtMs: 1_795_000_000_000,
+			stoppedAtMs: 1_795_006_000_000
+		};
+	}
+
+	it('keeps the history of a deactivated user and labels their name', async () => {
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/users') {
+				return { data: { users: [] }, response: new Response(null, { status: 200 }) };
+			}
+			return {
+				data: {
+					items: [
+						historyItem('h-1', { userId: 'u-yuki', displayName: 'Yuki', userDeactivated: false }),
+						historyItem('h-2', { userId: 'u-old', displayName: 'Old Roommate', userDeactivated: true })
+					],
+					page: 1,
+					pageSize: 25,
+					totalCount: 2,
+					totalPages: 1
+				},
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
+
+		render(HistoryPage);
+
+		expect((await screen.findAllByText('Old Roommate (deactivated)')).length).toBeGreaterThan(0);
+		expect(screen.getAllByText('Yuki').length).toBeGreaterThan(0);
+		expect(screen.queryByText('Yuki (deactivated)')).toBeNull();
+	});
+});

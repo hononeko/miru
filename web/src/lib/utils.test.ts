@@ -17,6 +17,7 @@ import {
 	getApiKeyStatus,
 	getCalendarDateAxisParts,
 	getDecisionMeta,
+	mediaUserLabel,
 	resolveApiKeyExpiresAtMs,
 	safeInitial,
 	validatePassword
@@ -236,5 +237,17 @@ describe('statistic percentages', () => {
 		expect(getCalendarDateAxisParts('2025-12-31', '2025-12-28')).toEqual({ dayLabel: '31' });
 		expect(getCalendarDateAxisParts('2026-01-02', '2025-12-31')).toEqual({ dayLabel: '02', monthLabel: "Jan '26" });
 		expect(getCalendarDateAxisParts('2026-02-01', '2026-01-02')).toEqual({ dayLabel: '01', monthLabel: 'Feb' });
+	});
+});
+
+describe('mediaUserLabel', () => {
+	it('returns the name for a user who has access', () => {
+		expect(mediaUserLabel('Alice', false)).toBe('Alice');
+		expect(mediaUserLabel('Alice', undefined)).toBe('Alice');
+		expect(mediaUserLabel('Alice', null)).toBe('Alice');
+	});
+
+	it('labels a user who lost access as deactivated', () => {
+		expect(mediaUserLabel('Alice', true)).toBe('Alice (deactivated)');
 	});
 });

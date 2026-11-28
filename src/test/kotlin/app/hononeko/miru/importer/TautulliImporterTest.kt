@@ -373,7 +373,10 @@ class TautulliImporterTest :
                             isAdmin = false,
                         ),
                     ).shouldBeRight()
-                harness.userRepo.upsert(user("102").copy(thumbUrl = "https://plex.tv/users/102/avatar")).shouldBeRight()
+                // ... and found that Bob lost access to the server.
+                harness.userRepo
+                    .upsert(user("102").copy(thumbUrl = "https://plex.tv/users/102/avatar", deactivatedAtMs = 7_000L))
+                    .shouldBeRight()
 
                 harness.service.import(fixture, TautulliImportOptions(dryRun = false)).shouldBeRight()
                 val alice = user("101")
@@ -384,6 +387,9 @@ class TautulliImporterTest :
                 val bob = user("102")
                 bob.thumbUrl shouldBe "https://plex.tv/users/102/avatar"
                 bob.email shouldBe null
+                // Only the user sync knows who has access, so a re-import does not reactivate Bob.
+                bob.deactivatedAtMs shouldBe 7_000L
+                alice.deactivatedAtMs shouldBe null
 
                 // A server name that only repeats the username gives way to Tautulli's friendly name
                 harness.userRepo.upsert(alice.copy(displayName = "alice")).shouldBeRight()
@@ -677,6 +683,78 @@ class TautulliImporterTest :
                 item.viewOffsetMs shouldBe 1_290_048L
                 item.completionPercent shouldBe 100.0
                 item.isWatched shouldBe true
+            }
+        }
+
+        test("imports only Tautulli users that playback history needs, whatever Tautulli's deleted flag says") {
+            createImporterHarness().use { harness ->
+                val dbFile = harness.tempDir.resolve("users-without-history.db")
+                DriverManager.getConnection("jdbc:sqlite:${dbFile.toAbsolutePath()}").use { conn ->
+                    conn.createStatement().use { stmt ->
+                        createRichTautulliSchema(stmt)
+                        stmt.executeUpdate("ALTER TABLE users ADD COLUMN deleted_user INTEGER DEFAULT 0")
+                        val insertUser = "INSERT INTO users (user_id, username, friendly_name, is_admin, deleted_user) VALUES "
+                        stmt.executeUpdate("$insertUser (101, 'alice', 'Alice', 1, 0)")
+                        // Deleted in Tautulli, but has history: kept so the history keeps its user.
+                        stmt.executeUpdate("$insertUser (102, 'bob', 'Bob', 0, 1)")
+                        // Deleted and never played anything: left out.
+                        stmt.executeUpdate("$insertUser (103, 'carol', 'Carol', 0, 1)")
+                        // Not deleted, but never played anything: left out too; the Plex user sync adds dave if he has access.
+                        stmt.executeUpdate("$insertUser (104, 'dave', 'Dave', 0, 0)")
+                        // Only an unusable history row (no rating_key, no metadata): nothing is imported for erin.
+                        stmt.executeUpdate("$insertUser (105, 'erin', 'Erin', 0, NULL)")
+
+                        stmt.executeUpdate(
+                            "INSERT INTO session_history VALUES (1, 1, 1700000000, 1700000600, 'rk-a', 101, 'alice', " +
+                                "'10.0.0.10', 0, 'TV', 'Plex', 'tvOS', 'atv-1', 'LAN', 'movie', 600000, '1')",
+                        )
+                        stmt.executeUpdate(
+                            "INSERT INTO session_history VALUES (2, 2, 1700001000, 1700001600, 'rk-b', 102, 'bob', " +
+                                "'10.0.0.11', 0, 'Shield', 'Plex', 'Android', 'shield-1', 'LAN', 'movie', 600000, '1')",
+                        )
+                        stmt.executeUpdate(
+                            "INSERT INTO session_history VALUES (3, 3, 1700002000, 1700002600, NULL, 105, 'erin', " +
+                                "NULL, 0, NULL, NULL, NULL, NULL, NULL, 'movie', 0, '1')",
+                        )
+                        for ((id, ratingKey) in listOf(1 to "rk-a", 2 to "rk-b")) {
+                            stmt.executeUpdate(
+                                "INSERT INTO session_history_metadata VALUES " +
+                                    "($id, '$ratingKey', 'Movie $id', 'Movie $id', NULL, NULL, NULL, NULL, 2020, NULL, 600000)",
+                            )
+                            stmt.executeUpdate(
+                                "INSERT INTO session_history_media_info VALUES " +
+                                    "($id, 'direct play', NULL, NULL, 0, 0, 'h264', 'aac', '1080', NULL, NULL, NULL, 8000, 8000, " +
+                                    "NULL, NULL, NULL, NULL, NULL)",
+                            )
+                        }
+                    }
+                }
+
+                val preview = harness.service.import(dbFile, TautulliImportOptions(dryRun = true)).shouldBeRight()
+                preview.usersDiscovered shouldBe 2
+                harness.userRepo.findAll().shouldBeRight().shouldBeEmpty()
+
+                val report = harness.service.import(dbFile).shouldBeRight()
+                report.usersDiscovered shouldBe 2
+                report.usersUpserted shouldBe 2
+                report.historyImported shouldBe 2
+                report.warnings.filter { it.contains("no playback history") } shouldBe
+                    listOf(
+                        "Skipped 3 Tautulli user(s) with no playback history; " +
+                            "the media server's user sync adds the ones who still have access",
+                    )
+
+                val users = harness.userRepo.findAll().shouldBeRight()
+                users.map { it.username }.sorted() shouldBe listOf("alice", "bob")
+
+                val bob = users.single { it.externalUserId == "102" }
+                val bobItem =
+                    harness.historyRepo
+                        .query(HistoryFilter())
+                        .shouldBeRight()
+                        .items
+                        .single { it.externalImportKey == "tautulli:2" }
+                bobItem.userId shouldBe bob.id
             }
         }
 

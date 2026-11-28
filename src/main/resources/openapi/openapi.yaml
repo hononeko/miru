@@ -2603,6 +2603,8 @@ paths:
         `accountId`, aggregating counts, watch time, active streams, and surfacing `linkedProfiles`.
         Unlinked media users remain standalone entries keyed by `users.id`. When `serverId` is
         provided or `merged=false`, returns per-server rows keyed by `users.id`.
+        Media users who no longer have access to their server (deactivated by the user sync) are
+        left out unless they are linked to a Miru account; their playback history is kept.
       security:
         - CookieAuth: []
         - ApiKeyAuth: []
@@ -2648,6 +2650,8 @@ paths:
       description: >-
         Accepts either a canonical Miru `accountId` or any linked media server `users.id`.
         Aggregates across all linked media user profiles unless narrowed with `serverId`.
+        Returns 404 for a media user who no longer has access to their server, unless they are
+        linked to a Miru account.
       security:
         - CookieAuth: []
         - ApiKeyAuth: []
@@ -4887,6 +4891,12 @@ components:
           type: string
           nullable: true
           description: The user's name from the media server (e.g. a Plex friend's first name), when it has one.
+        userDeactivated:
+          type: boolean
+          default: false
+          description: >-
+            True when the user no longer has access to the server. Their user page is hidden
+            (`GET /api/v1/users/{id}` returns 404), so clients show the name without a link.
         ratingKey:
           type: string
         mediaType:
@@ -5105,6 +5115,12 @@ components:
           type: string
           nullable: true
           description: The user's name from the media server (e.g. a Plex friend's first name), when it has one.
+        userDeactivated:
+          type: boolean
+          default: false
+          description: >-
+            True when the user no longer has access to the server. Their user page is hidden
+            (`GET /api/v1/users/{id}` returns 404), so clients show the name without a link.
         externalImportKey:
           type: string
           nullable: true
@@ -5165,6 +5181,10 @@ components:
         displayName:
           type: string
           nullable: true
+        deactivated:
+          type: boolean
+          default: false
+          description: True when the user no longer has access to the server.
         playCount:
           type: integer
           format: int64

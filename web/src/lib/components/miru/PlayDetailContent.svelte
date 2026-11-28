@@ -11,7 +11,8 @@
 		formatDateTime,
 		formatDurationSec,
 		formatMediaTitle,
-		getDecisionMeta
+		getDecisionMeta,
+		mediaUserLabel
 	} from '$lib/utils';
 
 	type Props = {
@@ -24,7 +25,9 @@
 	const titles = $derived(formatMediaTitle(detail.media));
 	const decision = $derived(getDecisionMeta(detail.streamTech.streamDecision, detail.streamTech.hwTranscode));
 	const pct = $derived(Math.min(100, Math.max(0, detail.completionPercent)));
-	const userLabel = $derived(detail.displayName || detail.username || detail.userId);
+	const userLabel = $derived(
+		mediaUserLabel(detail.displayName || detail.username || detail.userId, detail.userDeactivated)
+	);
 
 	function formatCodecFlow(source: string | null | undefined, target: string | null | undefined): string | null {
 		const src = source?.trim().toUpperCase() || null;
@@ -107,7 +110,10 @@
 						serverName={detail.serverName}
 					/>
 				{/if}
-				{#if userLabel}
+				{#if detail.userDeactivated}
+					<!-- No user page exists for a user who lost access, so there is nothing to link to. -->
+					<Badge tone="neutral">{userLabel}</Badge>
+				{:else if userLabel}
 					<a href={`/users/${encodeURIComponent(detail.userId)}`}>
 						<Badge tone="primary">{userLabel}</Badge>
 					</a>

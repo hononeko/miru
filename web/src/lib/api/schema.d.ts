@@ -919,7 +919,7 @@ export interface paths {
         };
         /**
          * List media users with live streaming status and aggregate playback stats (admin only)
-         * @description When `serverId` is omitted and `merged` is `true` (default), media user profiles linked to the same Miru account (`auth_accounts`) are merged into one viewer entry keyed by canonical `accountId`, aggregating counts, watch time, active streams, and surfacing `linkedProfiles`. Unlinked media users remain standalone entries keyed by `users.id`. When `serverId` is provided or `merged=false`, returns per-server rows keyed by `users.id`.
+         * @description When `serverId` is omitted and `merged` is `true` (default), media user profiles linked to the same Miru account (`auth_accounts`) are merged into one viewer entry keyed by canonical `accountId`, aggregating counts, watch time, active streams, and surfacing `linkedProfiles`. Unlinked media users remain standalone entries keyed by `users.id`. When `serverId` is provided or `merged=false`, returns per-server rows keyed by `users.id`. Media users who no longer have access to their server (deactivated by the user sync) are left out unless they are linked to a Miru account; their playback history is kept.
          */
         get: operations["listUsers"];
         put?: never;
@@ -939,7 +939,7 @@ export interface paths {
         };
         /**
          * Get detailed playback statistics, active streams, and recent plays for a user
-         * @description Accepts either a canonical Miru `accountId` or any linked media server `users.id`. Aggregates across all linked media user profiles unless narrowed with `serverId`.
+         * @description Accepts either a canonical Miru `accountId` or any linked media server `users.id`. Aggregates across all linked media user profiles unless narrowed with `serverId`. Returns 404 for a media user who no longer has access to their server, unless they are linked to a Miru account.
          */
         get: operations["getUserDetail"];
         put?: never;
@@ -1720,6 +1720,11 @@ export interface components {
             username?: string | null;
             /** @description The user's name from the media server (e.g. a Plex friend's first name), when it has one. */
             displayName?: string | null;
+            /**
+             * @description True when the user no longer has access to the server. Their user page is hidden (`GET /api/v1/users/{id}` returns 404), so clients show the name without a link.
+             * @default false
+             */
+            userDeactivated: boolean;
             ratingKey: string;
             mediaType: string;
             title: string;
@@ -1804,6 +1809,11 @@ export interface components {
             username?: string | null;
             /** @description The user's name from the media server (e.g. a Plex friend's first name), when it has one. */
             displayName?: string | null;
+            /**
+             * @description True when the user no longer has access to the server. Their user page is hidden (`GET /api/v1/users/{id}` returns 404), so clients show the name without a link.
+             * @default false
+             */
+            userDeactivated: boolean;
             externalImportKey?: string | null;
             media: components["schemas"]["HistoryMediaDto"];
             /** Format: int64 */
@@ -1834,6 +1844,11 @@ export interface components {
             userId: string;
             username: string;
             displayName?: string | null;
+            /**
+             * @description True when the user no longer has access to the server.
+             * @default false
+             */
+            deactivated: boolean;
             /** Format: int64 */
             playCount: number;
             /** Format: int64 */

@@ -19,6 +19,13 @@ interface MediaServerAdapter {
 
     suspend fun fetchUsers(): Either<MiruError, List<MediaUser>>
 
+    /**
+     * The server's users, and whether the list is known to hold everyone who has access, so that users missing from it
+     * have lost access. Adapters that cannot tell report an incomplete roster, and the user sync then deactivates no one.
+     */
+    suspend fun fetchUserRoster(): Either<MiruError, MediaUserRoster> =
+        fetchUsers().map { users -> MediaUserRoster(users = users, complete = false) }
+
     suspend fun fetchUserLibraryAccess(): Either<MiruError, List<MediaUserLibraryAccess>> =
         Either.Right(emptyList())
 

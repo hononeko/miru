@@ -69,6 +69,10 @@ internal object ViewerIdentityResolver {
             val rawProfiles: List<UserRecord>
             if (directUser != null) {
                 accountId = authAccountRepository?.findAccountIdByMediaUserId(directUser.id)?.bind()
+                // A user who lost access is hidden, unless they belong to a Miru account.
+                if (directUser.isDeactivated && accountId == null) {
+                    raise(MiruError.NotFound(resource = "User", id = targetId))
+                }
                 rawProfiles =
                     if (accountId != null) {
                         val linkedIds = authAccountRepository.findLinkedMediaUserIds(accountId).bind()

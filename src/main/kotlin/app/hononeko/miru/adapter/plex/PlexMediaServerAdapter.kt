@@ -12,6 +12,7 @@ import app.hononeko.miru.adapter.MediaTechnicalSpecs
 import app.hononeko.miru.adapter.MediaType
 import app.hononeko.miru.adapter.MediaUser
 import app.hononeko.miru.adapter.MediaUserLibraryAccess
+import app.hononeko.miru.adapter.MediaUserRoster
 import app.hononeko.miru.adapter.ServerIdentity
 import app.hononeko.miru.adapter.StreamDecision
 import app.hononeko.miru.config.PlexConfig
@@ -63,6 +64,10 @@ private data class CachedSourceSpecs(
     val fetchedAtMs: Long,
 )
 private const val DEFAULT_CONNECT_TIMEOUT_MS = 5_000L
+private const val ASCII_SPACE = 0x20
+private const val ASCII_DEL = 0x7F
+
+private fun hasControlChars(value: String): Boolean = value.any { ch -> ch.code < ASCII_SPACE || ch.code == ASCII_DEL }
 
 fun createPlexHttpClient(
     engine: HttpClientEngine = Java.create(),
@@ -208,7 +213,14 @@ class PlexMediaServerAdapter(
         )
     }
 
-    override suspend fun fetchUsers(): Either<MiruError, List<MediaUser>> =
+    override suspend fun fetchUsers(): Either<MiruError, List<MediaUser>> = fetchUserRoster().map { it.users }
+
+    /**
+     * Complete when plex.tv answered with the share list or the friends list: everyone with access is on either list, so a
+     * user who is on neither lost access. Without plex.tv the roster is `/accounts` alone, which also lists former users
+     * but misses users who never opened the server, so it is incomplete.
+     */
+    override suspend fun fetchUserRoster(): Either<MiruError, MediaUserRoster> =
         either {
             val accountsResponse =
                 executeJsonGet<PlexAccountsResponse>(
@@ -220,6 +232,20 @@ class PlexMediaServerAdapter(
             val accounts = accountsResponse.mediaContainer.account.orEmpty()
             val plexTvUser = fetchOptionalPlexTvUser()
             val plexTvFriends = fetchOptionalPlexTvFriends()
+            // Who the server is shared with right now; null (not configured or failed) is not the same as nobody.
+            val sharedUserIds =
+                normalizedPlexTvBaseUrl?.let { tvBase ->
+                    fetchSharedServers(tvBase).fold(
+                        ifLeft = { error ->
+                            logger.warn(
+                                "Optional plex.tv shared servers lookup failed; falling back to the plex.tv friends list this sync: {}",
+                                sanitizeMessage(error.message),
+                            )
+                            null
+                        },
+                        ifRight = { shares -> shares.mapNotNullTo(linkedSetOf()) { it.externalUserId.toLongOrNull() } },
+                    )
+                }
 
             val resolvedOwner = PlexMapper.resolveOwnerUser(accounts, plexTvUser)
             if (resolvedOwner != null) {
@@ -228,10 +254,15 @@ class PlexMediaServerAdapter(
                 }
             }
 
-            PlexMapper.mapUsers(
-                accounts = accounts,
-                plexTvUser = plexTvUser,
-                plexTvFriends = plexTvFriends,
+            MediaUserRoster(
+                users =
+                    PlexMapper.mapUsers(
+                        accounts = accounts,
+                        plexTvUser = plexTvUser,
+                        plexTvFriends = plexTvFriends,
+                        sharedUserIds = sharedUserIds,
+                    ),
+                complete = sharedUserIds != null || plexTvFriends != null,
             )
         }
 
@@ -250,6 +281,29 @@ class PlexMediaServerAdapter(
             }
 
             val tvBase = normalizedPlexTvBaseUrl ?: return@either accessByUserId.values.toList()
+            val parsedShares = fetchSharedServers(tvBase).bind()
+
+            for (entry in parsedShares) {
+                val existing = accessByUserId[entry.externalUserId]
+                accessByUserId[entry.externalUserId] =
+                    if (existing == null) {
+                        entry
+                    } else {
+                        val combinedAll = existing.allLibraries || entry.allLibraries
+                        MediaUserLibraryAccess(
+                            externalUserId = entry.externalUserId,
+                            allLibraries = combinedAll,
+                            sectionKeys = if (combinedAll) emptySet() else existing.sectionKeys + entry.sectionKeys,
+                        )
+                    }
+            }
+
+            accessByUserId.values.toList()
+        }
+
+    /** The users this server is shared with, from plex.tv `/api/servers/{machineId}/shared_servers`. */
+    private suspend fun fetchSharedServers(tvBase: String): Either<MiruError, List<MediaUserLibraryAccess>> =
+        either {
             val machineId = resolveMachineIdentifier().bind()
             ensure(MACHINE_ID_REGEX.matches(machineId)) {
                 MiruError.UpstreamUnavailable(
@@ -284,35 +338,17 @@ class PlexMediaServerAdapter(
                     )
                 }
 
-            val parsedShares =
-                try {
-                    PlexTvSharedServersXmlParser.parse(bodyText)
-                } catch (e: IllegalArgumentException) {
-                    raise(
-                        MiruError.UpstreamUnavailable(
-                            provider = PROVIDER_NAME,
-                            message = "Malformed Plex.tv shared servers XML payload: ${sanitizeMessage(e.message)}",
-                            cause = e,
-                        ),
-                    )
-                }
-
-            for (entry in parsedShares) {
-                val existing = accessByUserId[entry.externalUserId]
-                accessByUserId[entry.externalUserId] =
-                    if (existing == null) {
-                        entry
-                    } else {
-                        val combinedAll = existing.allLibraries || entry.allLibraries
-                        MediaUserLibraryAccess(
-                            externalUserId = entry.externalUserId,
-                            allLibraries = combinedAll,
-                            sectionKeys = if (combinedAll) emptySet() else existing.sectionKeys + entry.sectionKeys,
-                        )
-                    }
+            try {
+                PlexTvSharedServersXmlParser.parse(bodyText)
+            } catch (e: IllegalArgumentException) {
+                raise(
+                    MiruError.UpstreamUnavailable(
+                        provider = PROVIDER_NAME,
+                        message = "Malformed Plex.tv shared servers XML payload: ${sanitizeMessage(e.message)}",
+                        cause = e,
+                    ),
+                )
             }
-
-            accessByUserId.values.toList()
         }
 
     private suspend fun resolveMachineIdentifier(): Either<MiruError, String> {
@@ -646,8 +682,12 @@ class PlexMediaServerAdapter(
         )
     }
 
-    private suspend fun fetchOptionalPlexTvFriends(): List<PlexTvFriendDto> {
-        val tvBase = normalizedPlexTvBaseUrl ?: return emptyList()
+    /**
+     * Returns the plex.tv friends roster (`/api/users`), or null when plex.tv is not configured or the roster could not be
+     * fetched or parsed. An empty list means plex.tv answered with no friends, which [PlexMapper.mapUsers] treats differently.
+     */
+    private suspend fun fetchOptionalPlexTvFriends(): List<PlexTvFriendDto>? {
+        val tvBase = normalizedPlexTvBaseUrl ?: return null
         return executeRequest(
             url = "$tvBase/api/users",
             acceptHeader = ContentType.Application.Xml.toString(),
@@ -657,8 +697,11 @@ class PlexMediaServerAdapter(
             applyPlexTvHeaders()
         }.fold(
             ifLeft = { error ->
-                logger.warn("Optional plex.tv users lookup failed: {}", sanitizeMessage(error.message))
-                emptyList()
+                logger.warn(
+                    "Optional plex.tv users lookup failed; keeping every named /accounts entry this sync: {}",
+                    sanitizeMessage(error.message),
+                )
+                null
             },
             ifRight = { response ->
                 try {
@@ -667,8 +710,11 @@ class PlexMediaServerAdapter(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    logger.warn("Failed to parse plex.tv users XML: {}", sanitizeMessage(e.message))
-                    emptyList()
+                    logger.warn(
+                        "Failed to parse plex.tv users XML; keeping every named /accounts entry this sync: {}",
+                        sanitizeMessage(e.message),
+                    )
+                    null
                 }
             },
         )
@@ -932,9 +978,6 @@ class PlexMediaServerAdapter(
             trimmedSessionId to trimmedReason
         }
 
-    private fun hasControlChars(value: String): Boolean =
-        value.any { ch -> ch.code < ASCII_SPACE || ch.code == ASCII_DEL }
-
     private fun sanitizeMessage(raw: String?): String {
         val text = raw?.takeIf { it.isNotBlank() } ?: "unexpected upstream error"
         return if (config.token.isNotEmpty()) {
@@ -955,8 +998,6 @@ class PlexMediaServerAdapter(
         private const val LOCAL_OWNER_USER_ID = "1"
         private const val ARTWORK_ACCEPT_HEADER = "image/*, */*;q=0.8"
         private const val DEFAULT_ARTWORK_CONTENT_TYPE = "application/octet-stream"
-        private const val ASCII_SPACE = 0x20
-        private const val ASCII_DEL = 0x7F
         private const val MAX_TERMINATION_SESSION_ID_LENGTH = 256
         private const val MAX_TERMINATION_REASON_LENGTH = 500
         private const val TERMINATION_NOT_ENABLED_DETAIL =

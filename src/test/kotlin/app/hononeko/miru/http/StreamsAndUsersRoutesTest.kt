@@ -7,6 +7,8 @@ import app.hononeko.miru.adapter.StreamTechnicalInfo
 import app.hononeko.miru.auth.Argon2Params
 import app.hononeko.miru.auth.Argon2idPasswordHasher
 import app.hononeko.miru.auth.AuthService
+import app.hononeko.miru.auth.AuthSource
+import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.auth.MiruRole
 import app.hononeko.miru.auth.SESSION_COOKIE_NAME
 import app.hononeko.miru.config.AppConfig
@@ -16,11 +18,13 @@ import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.config.PlexConfig
 import app.hononeko.miru.config.ServerConfig
 import app.hononeko.miru.config.SessionConfig
+import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.miruModule
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.model.ActiveSessionKey
 import app.hononeko.miru.persistence.model.ActiveSessionRecord
+import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.model.MediaMetadataRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
@@ -31,23 +35,26 @@ import app.hononeko.miru.persistence.repository.ExposedActiveSessionRepository
 import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
 import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
 import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
-import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
 import app.hononeko.miru.service.StreamsAndUsersService
 import app.hononeko.miru.session.SessionEvent
 import app.hononeko.miru.session.StopReason
+import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.collections.shouldHaveSize
+import io.kotest.matchers.collections.shouldNotContain
 import io.kotest.matchers.doubles.shouldBeWithinPercentageOf
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldNotContain
+import io.kotest.matchers.types.shouldBeInstanceOf
 import io.ktor.client.request.cookie
 import io.ktor.client.request.get
 import io.ktor.client.request.header
@@ -61,18 +68,18 @@ import io.ktor.http.contentType
 import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
 import io.ktor.utils.io.readLine
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.async
-import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.withTimeout
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.withTimeout
 
 private const val SECRET_PLEX_TOKEN = "plex-secret-token-xyz"
 private const val INTERNAL_PLEX_URL = "http://plex.internal.local:32400"
@@ -960,6 +967,94 @@ class StreamsAndUsersRoutesTest :
                             percent = 41.67,
                         )
                 }
+            }
+        }
+
+        test("hides users who lost access from the user list and their page, unless a Miru account owns them") {
+            createStreamsUsersHarness().use { harness ->
+                seedTestFixtureData(harness)
+                fun lostAccess(
+                    id: String,
+                    externalId: String,
+                    username: String,
+                ) = UserRecord(
+                    id = id,
+                    serverId = "srv-1",
+                    externalUserId = externalId,
+                    username = username,
+                    createdAtMs = 1_000L,
+                    updatedAtMs = 5_000L,
+                    deactivatedAtMs = 5_000L,
+                )
+                harness.userRepo.upsert(lostAccess("mu-carol", "300", "carol")).shouldBeRight()
+                harness.userRepo.upsert(lostAccess("mu-dave", "400", "dave")).shouldBeRight()
+                harness.accountRepo
+                    .insert(
+                        AuthAccountRecord(
+                            id = "acc-dave",
+                            username = "dave",
+                            usernameNormalized = "dave",
+                            passwordHash = "",
+                            role = "USER",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                harness.accountRepo.replaceLinkedMediaUserIds("acc-dave", setOf("mu-dave"), createdAtMs = 1_000L).shouldBeRight()
+                val carolPlay =
+                    PlaybackHistoryRecord(
+                        id = "hist-carol",
+                        serverId = "srv-1",
+                        userId = "mu-carol",
+                        media = MediaMetadataRecord(ratingKey = "rk-1", mediaType = "movie", title = "Dune", durationMs = 1_000_000L),
+                        viewOffsetMs = 900_000L,
+                        watchedDurationSec = 900,
+                        completionPercent = 90.0,
+                        isWatched = true,
+                        streamTech = StreamTechRecord(streamDecision = "direct_play"),
+                        player = PlayerRecord(playerName = "TV"),
+                        startedAtMs = 1_000L,
+                        stoppedAtMs = 901_000L,
+                    )
+                harness.historyRepo.insert(carolPlay).shouldBeRight()
+                val admin =
+                    MiruPrincipal(
+                        accountId = "acc-admin",
+                        username = "admin",
+                        role = MiruRole.ADMIN,
+                        authSource = AuthSource.SESSION_COOKIE,
+                    )
+
+                harness.service
+                    .listUsers(admin, merged = false)
+                    .shouldBeRight()
+                    .users
+                    .map { it.id }
+                    .sorted() shouldBe listOf("mu-alice", "mu-bob", "mu-dave")
+                harness.service
+                    .listUsers(admin, serverId = "srv-1")
+                    .shouldBeRight()
+                    .users
+                    .map { it.id } shouldNotContain "mu-carol"
+                harness.service
+                    .listUsers(admin)
+                    .shouldBeRight()
+                    .users
+                    .map { it.id }
+                    .sorted() shouldBe listOf("acc-dave", "mu-alice", "mu-bob")
+
+                harness.service.getUserDetail(admin, "mu-carol").shouldBeLeft().shouldBeInstanceOf<MiruError.NotFound>()
+                harness.service.getUserDetail(admin, "mu-dave").shouldBeRight()
+                harness.service.getUserDetail(admin, "mu-bob").shouldBeRight()
+
+                // The play is kept, and history marks its user as deactivated.
+                val carol = harness.userRepo.findById("mu-carol").shouldBeRight()
+                val item = carolPlay.toHistoryItemDto(user = carol)
+                item.username shouldBe "carol"
+                item.userDeactivated shouldBe true
+                carolPlay.toHistoryDetailResponse(user = carol).userDeactivated shouldBe true
+                carolPlay.toHistoryItemDto(user = harness.userRepo.findById("mu-bob").shouldBeRight()).userDeactivated shouldBe false
+                carolPlay.toHistoryItemDto(user = null).userDeactivated shouldBe false
             }
         }
 

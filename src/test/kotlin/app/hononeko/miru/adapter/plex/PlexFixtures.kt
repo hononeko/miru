@@ -487,18 +487,22 @@ internal object PlexFixtures {
         }
         """.trimIndent()
 
-    val plexTvFriendsJson =
+    /** `/accounts` after the owner stopped sharing with 4004 and removed 5005 as a friend: Plex still lists both. */
+    val accountsWithFormerUsersJson =
         """
-        [
-          {
-            "id": 2002,
-            "uuid": "yuki-uuid-2",
-            "username": "yuki",
-            "title": "Yuki Tanaka",
-            "email": "yuki@example.com",
-            "thumb": "https://plex.tv/users/yuki/avatar"
+        {
+          "MediaContainer": {
+            "size": 6,
+            "Account": [
+              { "id": 0, "name": "" },
+              { "id": 1, "name": "kerrlab" },
+              { "id": 2002, "name": "yuki" },
+              { "id": 3003, "name": "managed_kid" },
+              { "id": 4004, "name": "old_roommate" },
+              { "id": 5005, "name": "ex_friend", "thumb": "https://plex.tv/users/ex/avatar" }
+            ]
           }
-        ]
+        }
         """.trimIndent()
 
     val plexTvUsersXml =
@@ -510,6 +514,34 @@ internal object PlexFixtures {
           <User id="0" uuid="" title="" username="" email="" guest="1" />
           <User id="999999" uuid="" title="" username="" email="" guest="1" />
         </MediaContainer>
+        """.trimIndent()
+
+    /**
+     * plex.tv `/api/users` where 4004 is still a friend although the server is no longer shared with them, next to the
+     * shared friend 2002 and the managed Home user 3003.
+     */
+    val plexTvUsersWithUnsharedFriendXml =
+        """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <MediaContainer size="3" friendlyName="myPlex" identifier="com.plexapp.plugins.myplex">
+          <User id="2002" uuid="yuki-uuid-2" title="Yuki Tanaka" username="yuki" email="yuki@example.com" home="0" restricted="0" />
+          <User id="3003" uuid="" title="managed_kid" username="" email="" home="1" restricted="1" />
+          <User id="4004" uuid="roommate-uuid" title="Old Roommate" username="old_roommate" home="0" restricted="0" />
+        </MediaContainer>
+        """.trimIndent()
+
+    /** plex.tv `shared_servers` for a server that is shared with nobody. */
+    val emptySharedServersXml =
+        """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <MediaContainer size="0" friendlyName="myPlex" identifier="com.plexapp.plugins.myplex" />
+        """.trimIndent()
+
+    /** plex.tv `/api/users` for an owner who shares with nobody: a valid, empty roster. */
+    val plexTvEmptyUsersXml =
+        """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <MediaContainer size="0" friendlyName="myPlex" identifier="com.plexapp.plugins.myplex" />
         """.trimIndent()
 
     val librarySectionsJson =

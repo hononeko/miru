@@ -41,7 +41,14 @@ data class UserRecord(
     val lastSeenAtMs: Long? = null,
     val createdAtMs: Long,
     val updatedAtMs: Long,
-)
+    /**
+     * When the user lost access to the server, or null while they have access. A deactivated user keeps their history
+     * but is hidden from user lists; history shows them as deactivated.
+     */
+    val deactivatedAtMs: Long? = null,
+) {
+    val isDeactivated: Boolean get() = deactivatedAtMs != null
+}
 
 data class MediaMetadataRecord(
     val ratingKey: String,

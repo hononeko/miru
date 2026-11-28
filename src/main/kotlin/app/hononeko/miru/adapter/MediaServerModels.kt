@@ -121,6 +121,15 @@ data class MediaUser(
     val isAdmin: Boolean = false,
 )
 
+/**
+ * Users returned by [MediaServerAdapter.fetchUserRoster]. [complete] is true when everyone who has access to the server is
+ * in [users], so a known user who is missing has lost access.
+ */
+data class MediaUserRoster(
+    val users: List<MediaUser>,
+    val complete: Boolean,
+)
+
 data class MediaUserLibraryAccess(
     val externalUserId: String,
     val allLibraries: Boolean,

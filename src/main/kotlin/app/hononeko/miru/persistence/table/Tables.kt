@@ -29,6 +29,7 @@ object UsersTable : Table("users") {
     val lastSeenAtMs = long("last_seen_at_ms").nullable()
     val createdAtMs = long("created_at_ms")
     val updatedAtMs = long("updated_at_ms")
+    val deactivatedAtMs = long("deactivated_at_ms").nullable()
 
     override val primaryKey = PrimaryKey(id)
 

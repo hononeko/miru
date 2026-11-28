@@ -9,6 +9,7 @@ import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.MediaServerEvent
 import app.hononeko.miru.adapter.MediaType
 import app.hononeko.miru.adapter.MediaUser
+import app.hononeko.miru.adapter.MediaUserRoster
 import app.hononeko.miru.adapter.MediaUserLibraryAccess
 import app.hononeko.miru.adapter.PlaybackState
 import app.hononeko.miru.adapter.ServerIdentity
@@ -69,6 +70,9 @@ private class DelegatingTestStubAdapter(
 
     override suspend fun fetchUsers(): Either<MiruError, List<MediaUser>> = emptyList<MediaUser>().right()
 
+    override suspend fun fetchUserRoster(): Either<MiruError, MediaUserRoster> =
+        MediaUserRoster(users = listOf(MediaUser(externalId = "2002", username = "yuki", displayName = "Yuki")), complete = true).right()
+
     override suspend fun fetchLibrarySections(): Either<MiruError, List<LibrarySectionInfo>> = emptyList<LibrarySectionInfo>().right()
 
     override suspend fun fetchLibraryCount(
@@ -110,6 +114,7 @@ class PlexRuntimeManagerTest :
             adapter.checkHealth().shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
             adapter.fetchActiveSessions().shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
             adapter.fetchUsers().shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+            adapter.fetchUserRoster().shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
             adapter.fetchLibrarySections().shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
             adapter.fetchLibraryCount("1").shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
             adapter.fetchLibraryItems("1").shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
@@ -124,6 +129,9 @@ class PlexRuntimeManagerTest :
             adapter.checkHealth().shouldBeRight().machineIdentifier shouldBe "mach-stub"
             adapter.fetchActiveSessions().shouldBeRight().shouldBeEmpty()
             adapter.fetchUsers().shouldBeRight().shouldBeEmpty()
+            // The roster, and whether it is complete, comes from the delegate rather than the incomplete default.
+            adapter.fetchUserRoster().shouldBeRight() shouldBe
+                MediaUserRoster(users = listOf(MediaUser(externalId = "2002", username = "yuki", displayName = "Yuki")), complete = true)
             adapter.fetchLibrarySections().shouldBeRight().shouldBeEmpty()
             adapter.fetchLibraryCount("1").shouldBeRight() shouldBe 42
             adapter.fetchLibraryItems("1").shouldBeRight().totalSize shouldBe 0

@@ -66,6 +66,7 @@ class ExposedUserRepository(
                         it[lastSeenAtMs] = user.lastSeenAtMs
                     }
                     it[updatedAtMs] = user.updatedAtMs
+                    it[deactivatedAtMs] = user.deactivatedAtMs
                 }
 
             if (updatedRows > 0) {
@@ -87,6 +88,7 @@ class ExposedUserRepository(
                         it[UsersTable.isAdmin] = insertValue(UsersTable.isAdmin)
                         it[UsersTable.lastSeenAtMs] = coalesce(insertValue(UsersTable.lastSeenAtMs), UsersTable.lastSeenAtMs)
                         it[UsersTable.updatedAtMs] = insertValue(UsersTable.updatedAtMs)
+                        it[UsersTable.deactivatedAtMs] = insertValue(UsersTable.deactivatedAtMs)
                     },
                 ) {
                     it[id] = user.id
@@ -100,6 +102,7 @@ class ExposedUserRepository(
                     it[lastSeenAtMs] = user.lastSeenAtMs
                     it[createdAtMs] = user.createdAtMs
                     it[updatedAtMs] = user.updatedAtMs
+                    it[deactivatedAtMs] = user.deactivatedAtMs
                 }
                 UsersTable
                     .selectAll()

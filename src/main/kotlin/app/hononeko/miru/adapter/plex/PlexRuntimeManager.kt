@@ -10,6 +10,7 @@ import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.MediaServerEvent
 import app.hononeko.miru.adapter.MediaUser
 import app.hononeko.miru.adapter.MediaUserLibraryAccess
+import app.hononeko.miru.adapter.MediaUserRoster
 import app.hononeko.miru.adapter.ServerIdentity
 import app.hononeko.miru.auth.CredentialCrypto
 import app.hononeko.miru.config.PlexConfig
@@ -100,6 +101,9 @@ class DelegatingMediaServerAdapter(
 
     override suspend fun fetchUsers(): Either<MiruError, List<MediaUser>> =
         withDelegate { it.fetchUsers() }
+
+    override suspend fun fetchUserRoster(): Either<MiruError, MediaUserRoster> =
+        withDelegate { it.fetchUserRoster() }
 
     override suspend fun fetchUserLibraryAccess(): Either<MiruError, List<MediaUserLibraryAccess>> =
         withDelegate { it.fetchUserLibraryAccess() }

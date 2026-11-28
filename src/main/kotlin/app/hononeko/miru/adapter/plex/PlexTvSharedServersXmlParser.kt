@@ -39,6 +39,9 @@ internal object PlexTvSharedServersXmlParser {
                 throw IllegalArgumentException("Invalid Plex.tv shared servers XML payload", e)
             }
 
+        // The share list decides which users are synced, so only a MediaContainer counts as an answer (even an empty one).
+        require(document.documentElement?.tagName == "MediaContainer") { "Unexpected Plex.tv shared servers XML root element" }
+
         val upperNodes = document.getElementsByTagName("SharedServer")
         val nodes = if (upperNodes.length > 0) upperNodes else document.getElementsByTagName("sharedServer")
         if (nodes.length == 0) return emptyList()

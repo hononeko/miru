@@ -2,6 +2,7 @@ package app.hononeko.miru.config
 
 import app.hononeko.miru.persistence.model.GuardrailMode
 import io.kotest.assertions.arrow.core.shouldBeLeft
+import io.kotest.assertions.withClue
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.maps.shouldContainKey
@@ -20,6 +21,88 @@ class AppConfigLoaderTest :
                 "PLEX_TOKEN" to "super-secret-plex-token",
                 "AUTH_SESSION_SECRET" to validSecret,
             ) + overrides
+
+        test("accepts every bounded setting at its limits and rejects the value one past each limit") {
+            val postgres =
+                mapOf(
+                    "DB_ENGINE" to "postgres",
+                    "DATABASE_URL" to "jdbc:postgresql://db.local:5432/miru",
+                    "DATABASE_USER" to "miru",
+                    "DATABASE_PASSWORD" to "db-password",
+                )
+            val message = "m".repeat(GuardrailsConfig.MAX_MESSAGE_LENGTH)
+
+            /** A setting, the values at its limits, the values one past them, and the other settings it needs. */
+            data class Bound(
+                val key: String,
+                val accepted: List<String>,
+                val rejected: List<String>,
+                val with: Map<String, String> = emptyMap(),
+            )
+            val bounds =
+                listOf(
+                    Bound("MIRU_PORT", listOf("1", "65535"), listOf("0", "65536", "-1", "2147483648", "80.0")),
+                    Bound("METRICS_PORT", listOf("1", "65535"), listOf("0", "65536")),
+                    Bound("SQLITE_READ_POOL_SIZE", listOf("1"), listOf("0", "-1")),
+                    Bound("DATABASE_MAX_POOL_SIZE", listOf("1"), listOf("0", "-1"), with = postgres),
+                    Bound("PLEX_POLL_INTERVAL_SECONDS", listOf("5", "${Int.MAX_VALUE}"), listOf("4", "0", "2147483648")),
+                    Bound(
+                        "JELLYFIN_POLL_INTERVAL_SECONDS",
+                        listOf("5"),
+                        listOf("4"),
+                        with = mapOf("JELLYFIN_URL" to "http://jellyfin.local:8096", "JELLYFIN_API_KEY" to "jellyfin-key"),
+                    ),
+                    Bound(
+                        "STATS_CACHE_MAX_MB",
+                        listOf("0", "${StatsCacheConfig.MAX_MEGABYTES}"),
+                        listOf("-1", "${StatsCacheConfig.MAX_MEGABYTES + 1}"),
+                    ),
+                    Bound(
+                        "STATS_CACHE_TTL_SECONDS",
+                        listOf("1", "${StatsCacheConfig.MAX_TTL_SECONDS}"),
+                        listOf("0", "${StatsCacheConfig.MAX_TTL_SECONDS + 1}"),
+                    ),
+                    Bound("MIN_PLAY_DURATION_SECONDS", listOf("0"), listOf("-1")),
+                    Bound("RESUME_MERGE_WINDOW_SECONDS", listOf("0"), listOf("-1")),
+                    Bound("WATCHED_THRESHOLD_PERCENT", listOf("1", "100"), listOf("0", "101")),
+                    Bound("AUTH_SESSION_SECRET", listOf("s".repeat(32)), listOf("s".repeat(31), "")),
+                    Bound("MIRU_ENCRYPTION_KEY", listOf("k".repeat(32)), listOf("k".repeat(31))),
+                    Bound("AUTH_RATE_LIMIT_WINDOW_SECONDS", listOf("1", "3600"), listOf("0", "3601")),
+                    Bound("AUTH_RATE_LIMIT_LOGIN_MAX_ATTEMPTS", listOf("1", "10000"), listOf("0", "10001")),
+                    Bound("AUTH_RATE_LIMIT_ACCOUNT_MAX_FAILURES", listOf("1", "10000"), listOf("0", "10001")),
+                    Bound("AUTH_RATE_LIMIT_SETUP_MAX_ATTEMPTS", listOf("1", "10000"), listOf("0", "10001")),
+                    Bound(
+                        "GUARDRAIL_PAUSED_TIMEOUT_MINUTES",
+                        listOf("${GuardrailsConfig.MIN_PAUSED_TIMEOUT_MINUTES}", "${GuardrailsConfig.MAX_PAUSED_TIMEOUT_MINUTES}"),
+                        listOf("${GuardrailsConfig.MIN_PAUSED_TIMEOUT_MINUTES - 1}", "${GuardrailsConfig.MAX_PAUSED_TIMEOUT_MINUTES + 1}"),
+                    ),
+                    Bound(
+                        "GUARDRAIL_CONCURRENT_STREAMS_MAX",
+                        listOf("${GuardrailsConfig.MIN_CONCURRENT_STREAMS_MAX}", "${GuardrailsConfig.MAX_CONCURRENT_STREAMS_MAX}"),
+                        listOf("${GuardrailsConfig.MIN_CONCURRENT_STREAMS_MAX - 1}", "${GuardrailsConfig.MAX_CONCURRENT_STREAMS_MAX + 1}"),
+                    ),
+                    Bound("GUARDRAIL_4K_TRANSCODE_MESSAGE", listOf(message), listOf(message + "m")),
+                    Bound("GUARDRAIL_PAUSED_TIMEOUT_MESSAGE", listOf(message), listOf(message + "m")),
+                    Bound("GUARDRAIL_CONCURRENT_STREAMS_MESSAGE", listOf(message), listOf(message + "m")),
+                )
+
+            for (bound in bounds) {
+                for (value in bound.accepted) {
+                    withClue("${bound.key}=${value.take(40)} (${value.length} characters)") {
+                        AppConfigLoader.load(env = baseSqliteEnv(bound.with + (bound.key to value))).shouldBeRight()
+                    }
+                }
+                for (value in bound.rejected) {
+                    withClue("${bound.key}=${value.take(40)} (${value.length} characters)") {
+                        AppConfigLoader
+                            .load(env = baseSqliteEnv(bound.with + (bound.key to value)))
+                            .shouldBeLeft()
+                            .fieldErrors
+                            .keys shouldBe setOf(bound.key)
+                    }
+                }
+            }
+        }
 
         test("loads valid sqlite configuration with defaults") {
             val config = AppConfigLoader.load(env = baseSqliteEnv()).shouldBeRight()

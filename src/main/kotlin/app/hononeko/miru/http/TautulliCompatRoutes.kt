@@ -255,12 +255,18 @@ private fun Raise<MiruError>.date(
     name: String,
 ): LocalDate? {
     val raw = params.text(name) ?: return null
+    // ISO dates also have signed years of up to 9 digits, whose start of day overflows epoch milliseconds
+    ensure(TAUTULLI_DATE_REGEX.matches(raw)) { invalidDate(name) }
     return try {
         LocalDate.parse(raw)
     } catch (_: DateTimeParseException) {
-        raise(MiruError.ValidationError("$name must be a date like 2026-01-31"))
+        raise(invalidDate(name))
     }
 }
+
+private val TAUTULLI_DATE_REGEX = Regex("""\d{4}-\d{2}-\d{2}""")
+
+private fun invalidDate(name: String): MiruError = MiruError.ValidationError("$name must be a date like 2026-01-31")
 
 private fun unsupported(parameter: String): MiruError =
     MiruError.ValidationError("Parameter $parameter is not supported by Miru, or not with this value")

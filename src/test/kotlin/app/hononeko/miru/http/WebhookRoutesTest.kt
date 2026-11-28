@@ -17,7 +17,9 @@ import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.miruModule
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle
+import app.hononeko.miru.persistence.model.WebhookDeliveryFilter
 import app.hononeko.miru.persistence.model.WebhookDeliveryStatus
+import app.hononeko.miru.persistence.model.WebhookTargetRecord
 import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
 import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
 import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
@@ -396,6 +398,110 @@ class WebhookRoutesTest :
                             )
                         }
                     badThresholdRes.status shouldBe HttpStatusCode.BadRequest
+                }
+            }
+        }
+
+        test("accepts every webhook field and delivery page at its limits, and rejects one past them with a 400") {
+            createWebhookRoutesHarness().use { h ->
+                val adminLogin = h.authService.setupInitialAdmin("admin", "AdminPass1234").shouldBeRight()
+
+                testApplication {
+                    application {
+                        miruModule(config = h.appConfig, authService = h.authService, webhookService = h.webhookService)
+                    }
+
+                    suspend fun create(body: String) =
+                        client.post("/api/v1/admin/webhooks") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            contentType(ContentType.Application.Json)
+                            setBody(body)
+                        }
+
+                    fun json(request: CreateWebhookTargetRequest) =
+                        MiruJson.encodeToString(CreateWebhookTargetRequest.serializer(), request)
+
+                    val base =
+                        CreateWebhookTargetRequest(
+                            name = "Hook",
+                            url = "http://192.168.1.50/h",
+                            subscribedEvents = listOf("transcode.started"),
+                        )
+                    val urlPrefix = "http://192.168.1.50/"
+                    val accepted =
+                        listOf(
+                            base.copy(name = "n".repeat(100)),
+                            base.copy(url = urlPrefix + "a".repeat(2048 - urlPrefix.length)),
+                            base.copy(url = "http://192.168.1.50:1/h"),
+                            base.copy(url = "http://192.168.1.50:65535/h"),
+                            base.copy(signingSecret = "s"),
+                            base.copy(signingSecret = "s".repeat(512)),
+                            base.copy(authHeaderName = "X", authHeaderValue = "v"),
+                            base.copy(authHeaderName = "X".repeat(128), authHeaderValue = "v".repeat(2048)),
+                            base.copy(cooldownSeconds = WebhookTargetRecord.MIN_COOLDOWN_SECONDS),
+                            base.copy(cooldownSeconds = WebhookTargetRecord.MAX_COOLDOWN_SECONDS),
+                            base.copy(concurrentStreamThreshold = WebhookTargetRecord.MIN_CONCURRENT_STREAM_THRESHOLD),
+                            base.copy(concurrentStreamThreshold = WebhookTargetRecord.MAX_CONCURRENT_STREAM_THRESHOLD),
+                            base.copy(bufferingSpikeThreshold = WebhookTargetRecord.MIN_BUFFERING_SPIKE_THRESHOLD),
+                            base.copy(bufferingSpikeThreshold = WebhookTargetRecord.MAX_BUFFERING_SPIKE_THRESHOLD),
+                            base.copy(bufferingWindowSeconds = WebhookTargetRecord.MIN_BUFFERING_WINDOW_SECONDS),
+                            base.copy(bufferingWindowSeconds = WebhookTargetRecord.MAX_BUFFERING_WINDOW_SECONDS),
+                        )
+                    for (request in accepted) {
+                        create(json(request)).shouldHaveStatus(HttpStatusCode.Created)
+                    }
+
+                    val rejected =
+                        listOf(
+                            base.copy(name = "") to "name",
+                            base.copy(name = "n".repeat(101)) to "name",
+                            base.copy(url = "") to "url",
+                            base.copy(url = urlPrefix + "a".repeat(2049 - urlPrefix.length)) to "url",
+                            base.copy(url = "http://192.168.1.50:0/h") to "url",
+                            base.copy(url = "http://192.168.1.50:65536/h") to "url",
+                            base.copy(signingSecret = "   ") to "signingSecret",
+                            base.copy(signingSecret = "s".repeat(513)) to "signingSecret",
+                            base.copy(authHeaderName = "X".repeat(129), authHeaderValue = "v") to "authHeaderName",
+                            base.copy(authHeaderName = "X", authHeaderValue = "v".repeat(2049)) to "authHeaderValue",
+                            base.copy(cooldownSeconds = WebhookTargetRecord.MIN_COOLDOWN_SECONDS - 1) to "cooldownSeconds",
+                            base.copy(cooldownSeconds = WebhookTargetRecord.MAX_COOLDOWN_SECONDS + 1) to "cooldownSeconds",
+                            base.copy(concurrentStreamThreshold = WebhookTargetRecord.MIN_CONCURRENT_STREAM_THRESHOLD - 1) to
+                                "concurrentStreamThreshold",
+                            base.copy(concurrentStreamThreshold = WebhookTargetRecord.MAX_CONCURRENT_STREAM_THRESHOLD + 1) to
+                                "concurrentStreamThreshold",
+                            base.copy(bufferingSpikeThreshold = WebhookTargetRecord.MIN_BUFFERING_SPIKE_THRESHOLD - 1) to
+                                "bufferingSpikeThreshold",
+                            base.copy(bufferingSpikeThreshold = WebhookTargetRecord.MAX_BUFFERING_SPIKE_THRESHOLD + 1) to
+                                "bufferingSpikeThreshold",
+                            base.copy(bufferingWindowSeconds = WebhookTargetRecord.MIN_BUFFERING_WINDOW_SECONDS - 1) to
+                                "bufferingWindowSeconds",
+                            base.copy(bufferingWindowSeconds = WebhookTargetRecord.MAX_BUFFERING_WINDOW_SECONDS + 1) to
+                                "bufferingWindowSeconds",
+                        )
+                    for ((request, field) in rejected) {
+                        create(json(request)).shouldBeProblem(field = field)
+                    }
+                    // Numbers that do not fit an Int never reach validation
+                    create(json(base).replace("\"name\":", "\"cooldownSeconds\":2147483648,\"name\":")).shouldBeProblem()
+                    h.targetRepo.findAll().shouldBeRight() shouldHaveSize accepted.size
+
+                    suspend fun deliveries(query: String) =
+                        client.get("/api/v1/admin/webhooks/deliveries?$query") { cookie(SESSION_COOKIE_NAME, adminLogin.signedToken) }
+
+                    for (query in listOf("limit=1", "limit=${WebhookDeliveryFilter.MAX_LIMIT}", "offset=0", "offset=${Int.MAX_VALUE}")) {
+                        deliveries(query).shouldHaveStatus(HttpStatusCode.OK)
+                    }
+                    val rejectedPages =
+                        listOf(
+                            "limit=0" to "limit",
+                            "limit=${WebhookDeliveryFilter.MAX_LIMIT + 1}" to "limit",
+                            "limit=2147483648" to "limit",
+                            "offset=-1" to "offset",
+                            "offset=2147483648" to "offset",
+                        )
+                    for ((query, field) in rejectedPages) {
+                        deliveries(query).shouldBeProblem(field = field)
+                    }
                 }
             }
         }

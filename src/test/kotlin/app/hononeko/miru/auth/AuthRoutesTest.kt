@@ -27,6 +27,8 @@ import app.hononeko.miru.http.UpdateAccountRequest
 import app.hononeko.miru.http.UpdateUserPreferencesRequest
 import app.hononeko.miru.http.UserPreferencesResponse
 import app.hononeko.miru.http.respondEither
+import app.hononeko.miru.http.shouldBeProblem
+import app.hononeko.miru.http.shouldHaveStatus
 import app.hononeko.miru.miruModule
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle
@@ -387,6 +389,96 @@ class AuthRoutesTest :
                 for (weak in weakPasswords) {
                     val accErr = harness.authService.createAccount("viewer", weak).shouldBeLeft()
                     accErr.shouldBeInstanceOf<MiruError.ValidationError>().fieldErrors.keys shouldContainExactly setOf("password")
+                }
+            }
+        }
+
+        test("accepts usernames, passwords, display names and API key names at their limits, and rejects one past them") {
+            createHarness().use { harness ->
+                val admin = harness.authService.setupInitialAdmin("admin", "Admin-password-123").shouldBeRight()
+                testApplication {
+                    setupAuthApp(harness)
+
+                    suspend fun post(
+                        path: String,
+                        body: String,
+                    ) = client.post(path) {
+                        cookie(SESSION_COOKIE_NAME, admin.signedToken)
+                        contentType(ContentType.Application.Json)
+                        setBody(body)
+                    }
+
+                    suspend fun patch(
+                        path: String,
+                        body: String,
+                    ) = client.patch(path) {
+                        cookie(SESSION_COOKIE_NAME, admin.signedToken)
+                        contentType(ContentType.Application.Json)
+                        setBody(body)
+                    }
+
+                    fun account(
+                        username: String,
+                        password: String = "Valid-pass-123",
+                        displayName: String? = null,
+                    ) = MiruJson.encodeToString(
+                        CreateAccountRequest.serializer(),
+                        CreateAccountRequest(username = username, password = password, displayName = displayName),
+                    )
+
+                    val minUsername = "u".repeat(AuthService.MIN_USERNAME_LENGTH)
+                    val maxUsername = "v".repeat(AuthService.MAX_USERNAME_LENGTH)
+                    // Twelve characters, with a lowercase and an uppercase letter and a digit
+                    val shortestPassword = "Abcdefghij1k".also { it.length shouldBe AuthService.MIN_PASSWORD_LENGTH }
+                    val longestName = "d".repeat(AuthService.MAX_DISPLAY_NAME_LENGTH)
+                    post("/api/v1/admin/accounts", account(minUsername)).shouldHaveStatus(HttpStatusCode.Created)
+                    post("/api/v1/admin/accounts", account(maxUsername)).shouldHaveStatus(HttpStatusCode.Created)
+                    post("/api/v1/admin/accounts", account("pw-user", password = shortestPassword)).shouldHaveStatus(HttpStatusCode.Created)
+                    post("/api/v1/admin/accounts", account("named", displayName = longestName)).shouldHaveStatus(HttpStatusCode.Created)
+
+                    val rejectedAccounts =
+                        listOf(
+                            account("u".repeat(AuthService.MIN_USERNAME_LENGTH - 1)) to "username",
+                            account("w".repeat(AuthService.MAX_USERNAME_LENGTH + 1)) to "username",
+                            // Trimmed before it is counted
+                            account("  ab  ") to "username",
+                            account("short-pw", password = shortestPassword.drop(1)) to "password",
+                            account("long-name", displayName = longestName + "d") to "displayName",
+                        )
+                    for ((body, field) in rejectedAccounts) {
+                        post("/api/v1/admin/accounts", body).shouldBeProblem(field = field)
+                    }
+
+                    patch("/api/v1/auth/me/profile", """{"displayName":"$longestName"}""").shouldHaveStatus()
+                    patch("/api/v1/auth/me/profile", """{"displayName":"${longestName}d"}""").shouldBeProblem(field = "displayName")
+
+                    fun apiKey(
+                        name: String,
+                        expiresAtMs: Long? = null,
+                    ) = MiruJson.encodeToString(
+                        CreateApiKeyRequest.serializer(),
+                        CreateApiKeyRequest(name = name, role = MiruRole.USER, expiresAtMs = expiresAtMs),
+                    )
+                    val now = harness.nowMs.get()
+                    for (body in listOf(apiKey("k"), apiKey("k".repeat(AuthService.MAX_API_KEY_NAME_LENGTH)), apiKey("soon", now + 1))) {
+                        post("/api/v1/admin/api-keys", body).shouldHaveStatus(HttpStatusCode.Created)
+                    }
+                    val rejectedKeys =
+                        listOf(
+                            apiKey("") to "name",
+                            apiKey("   ") to "name",
+                            apiKey("k".repeat(AuthService.MAX_API_KEY_NAME_LENGTH + 1)) to "name",
+                            apiKey("now", now) to "expiresAtMs",
+                            apiKey("never-valid", Long.MIN_VALUE) to "expiresAtMs",
+                        )
+                    for ((body, field) in rejectedKeys) {
+                        post("/api/v1/admin/api-keys", body).shouldBeProblem(field = field)
+                    }
+                    post("/api/v1/admin/api-keys", """{"name":"k","expiresAtMs":9223372036854775808}""").shouldBeProblem()
+
+                    // A real JSON route, sent without the JSON content type
+                    client.post("/api/v1/auth/login") { setBody("""{"username":"admin","password":"Admin-password-123"}""") }
+                        .shouldBeProblem(field = HttpHeaders.ContentType)
                 }
             }
         }

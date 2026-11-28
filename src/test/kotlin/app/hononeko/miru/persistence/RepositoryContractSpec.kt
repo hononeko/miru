@@ -3342,7 +3342,7 @@ private suspend fun seedHistoryForServiceTests(ctx: ContractContext) {
     plays.forEach { ctx.history.insert(it).shouldBeRight() }
 }
 
-private fun sampleServer(
+internal fun sampleServer(
     id: String = UUID.randomUUID().toString(),
     name: String = "Primary Plex",
     machineId: String = "machine-$id",
@@ -3359,7 +3359,7 @@ private fun sampleServer(
         updatedAtMs = updatedAtMs,
     )
 
-private fun sampleUser(
+internal fun sampleUser(
     id: String,
     serverId: String,
     externalUserId: String = "ext-$id",
@@ -3441,7 +3441,7 @@ private fun StreamTechRecord.withDistinctConversionDetails(): StreamTechRecord =
     )
 
 @Suppress("LongParameterList")
-private fun sampleHistory(
+internal fun sampleHistory(
     id: String,
     serverId: String = "srv-1",
     userId: String,
@@ -3953,7 +3953,7 @@ private fun FunSpecRootScope.webhookTests(ctxProvider: () -> ContractContext) {
     }
 }
 
-private fun sampleWebhookTarget(
+internal fun sampleWebhookTarget(
     id: String,
     name: String,
     enabled: Boolean,

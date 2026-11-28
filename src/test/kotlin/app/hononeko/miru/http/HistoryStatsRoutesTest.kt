@@ -865,6 +865,55 @@ class HistoryStatsRoutesTest :
             }
         }
 
+        test("accepts history pages and wrapped years at their limits, and rejects one past them with a 400") {
+            createHistoryHarness(authMode = AuthMode.NONE).use { harness ->
+                seedUsersAndHistory(harness)
+                testApplication {
+                    setupApp(harness)
+
+                    suspend fun page(query: String): HistoryListResponse {
+                        val response = client.get("/api/v1/history?$query")
+                        response.shouldHaveStatus(HttpStatusCode.OK)
+                        return MiruJson.decodeFromString<HistoryListResponse>(response.bodyAsText())
+                    }
+
+                    val total = page("").totalCount
+                    page("pageSize=1").let { it.pageSize shouldBe 1; it.items shouldHaveSize 1 }
+                    page("pageSize=100").let { it.pageSize shouldBe 100; it.items.size.toLong() shouldBe total }
+                    page("page=1&pageSize=1").page shouldBe 1
+                    // The last page whose offset is an Int: empty, but still counted
+                    page("page=2147483647&pageSize=1").let { it.items.shouldBeEmpty(); it.totalCount shouldBe total }
+                    page("from=2026-04-15T00:00:00Z&to=2026-04-15T00:00:00Z").totalCount shouldBe 0L
+
+                    val rejected =
+                        listOf(
+                            "pageSize=0" to "pageSize",
+                            "pageSize=101" to "pageSize",
+                            "pageSize=-1" to "pageSize",
+                            "pageSize=2147483648" to "pageSize",
+                            "page=0" to "page",
+                            "page=-1" to "page",
+                            "page=1.5" to "page",
+                            "page=2147483648" to "page",
+                            "page=2147483647&pageSize=2" to "page",
+                            "from=%2B1000000000-01-01T00:00:00Z" to "from",
+                            "to=-1000000000-01-01T00:00:00Z" to "to",
+                            "from=2026-04-15T00:00:00.001Z&to=2026-04-15T00:00:00Z" to "to",
+                        )
+                    for ((query, field) in rejected) {
+                        client.get("/api/v1/history?$query").shouldBeProblem(field = field)
+                    }
+
+                    for (year in listOf(1970, 2100)) {
+                        client.get("/api/v1/stats/wrapped/$year").shouldHaveStatus(HttpStatusCode.OK)
+                    }
+                    for (year in listOf("1969", "2101", "-1", "2026.0", "99999999999")) {
+                        client.get("/api/v1/stats/wrapped/$year").shouldBeProblem(field = "year")
+                    }
+                }
+            }
+        }
+
         test("breaks user stats down by library, without a section key for plays whose section is not known") {
             createHistoryHarness().use { harness ->
                 seedUsersAndHistory(harness)

@@ -83,20 +83,32 @@ object PlexMapper {
     }
 
     /**
-     * Maps the server's `/accounts` list, the optional plex.tv owner, and the optional plex.tv friends roster to media users.
+     * Maps the server's `/accounts` list, the optional plex.tv owner, friends roster, and share list to media users, keeping
+     * only people who have access to this server now.
      *
      * Plex keeps an account in `/accounts` after the owner stops sharing the server with that person or removes them as a
-     * friend. When [plexTvFriends] is known (non-null, even if empty), non-owner accounts that are missing from it are
-     * former users and are left out. When it is null (plex.tv is not configured, or the roster could not be fetched), every
-     * named account is kept, because a failed lookup must not look like an empty roster.
+     * friend, so `/accounts` alone cannot tell current users from former ones. Who counts as having access, from the best
+     * information available:
+     * - [sharedUserIds] known: the owner, users the server is shared with, and members of the owner's Plex Home.
+     * - Only [plexTvFriends] known: the owner and the owner's plex.tv friends.
+     * - Neither known (plex.tv not configured, or both lookups failed): every named account, so an outage cannot hide users.
+     *
+     * Null means a lookup is unavailable; an empty list or set is a real answer.
      */
     fun mapUsers(
         accounts: List<PlexAccountDto>,
         plexTvUser: PlexTvUserDto? = null,
         plexTvFriends: List<PlexTvFriendDto>? = null,
+        sharedUserIds: Set<Long>? = null,
     ): List<MediaUser> {
         val friendsById = plexTvFriends.orEmpty().associateBy { it.id }
-        val rosterKnown = plexTvFriends != null
+        val accessibleUserIds: Set<Long>? =
+            when {
+                sharedUserIds != null -> sharedUserIds + plexTvFriends.orEmpty().filter { it.home }.map { it.id }
+                plexTvFriends != null -> friendsById.keys
+                else -> null
+            }
+        val hasAccess = { userId: Long -> accessibleUserIds?.contains(userId) ?: true }
         val seenIds = linkedSetOf<String>()
         val users = mutableListOf<MediaUser>()
 
@@ -108,7 +120,7 @@ object PlexMapper {
                         mergeOwnerAccount(account = account, plexTvUser = plexTvUser)
                     } else {
                         val friend = friendsById[account.id]
-                        if (friend == null && (rosterKnown || isUnnamedOrPlaceholderAccount(account))) {
+                        if (!hasAccess(account.id) || (friend == null && isUnnamedOrPlaceholderAccount(account))) {
                             return@forEach
                         }
                         mergeFriendAccount(account = account, friend = friend)
@@ -124,7 +136,7 @@ object PlexMapper {
 
         plexTvFriends
             .orEmpty()
-            .filter { it.id > 0L }
+            .filter { it.id > 0L && hasAccess(it.id) }
             .forEach { friend ->
                 val hasIdentity =
                     !friend.username.isNullOrBlank() ||

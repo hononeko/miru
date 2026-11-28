@@ -516,6 +516,27 @@ internal object PlexFixtures {
         </MediaContainer>
         """.trimIndent()
 
+    /**
+     * plex.tv `/api/users` where 4004 is still a friend although the server is no longer shared with them, next to the
+     * shared friend 2002 and the managed Home user 3003.
+     */
+    val plexTvUsersWithUnsharedFriendXml =
+        """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <MediaContainer size="3" friendlyName="myPlex" identifier="com.plexapp.plugins.myplex">
+          <User id="2002" uuid="yuki-uuid-2" title="Yuki Tanaka" username="yuki" email="yuki@example.com" home="0" restricted="0" />
+          <User id="3003" uuid="" title="managed_kid" username="" email="" home="1" restricted="1" />
+          <User id="4004" uuid="roommate-uuid" title="Old Roommate" username="old_roommate" home="0" restricted="0" />
+        </MediaContainer>
+        """.trimIndent()
+
+    /** plex.tv `shared_servers` for a server that is shared with nobody. */
+    val emptySharedServersXml =
+        """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <MediaContainer size="0" friendlyName="myPlex" identifier="com.plexapp.plugins.myplex" />
+        """.trimIndent()
+
     /** plex.tv `/api/users` for an owner who shares with nobody: a valid, empty roster. */
     val plexTvEmptyUsersXml =
         """

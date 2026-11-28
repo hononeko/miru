@@ -318,7 +318,7 @@ class TautulliImporterService(
     ): Map<String, DiscoveredUser> {
         val lastSeenByExternalId = historyUsers.lastSeenByExternalId
         val discovered = linkedMapOf<String, DiscoveredUser>()
-        var skippedDeleted = 0
+        var skippedWithoutHistory = 0
         for (user in rawUsers) {
             val externalId =
                 user.userId?.trim()?.takeIf { it.isNotEmpty() }
@@ -331,13 +331,11 @@ class TautulliImporterService(
                 user.username?.trim()?.takeIf { it.isNotEmpty() }
                     ?: user.friendlyName?.trim()?.takeIf { it.isNotEmpty() }
                     ?: "user-$externalId"
-            // Skip Tautulli's seeded dummy local account (user_id=0 / Local) when it has no playback history.
-            if (externalId == "0" && username.equals("Local", ignoreCase = true) && externalId !in lastSeenByExternalId) {
-                continue
-            }
-            // Users deleted in Tautulli are usually people who lost access; import them only when history needs them.
-            if (user.isDeleted && externalId !in lastSeenByExternalId) {
-                skippedDeleted++
+            // Tautulli keeps users who no longer have access to the server (and its dummy "Local" account), and an offline
+            // database cannot say who has access today. Import users only when their history needs them; the media
+            // server's user sync adds everyone who currently has access.
+            if (externalId !in lastSeenByExternalId) {
+                skippedWithoutHistory++
                 continue
             }
             val displayName = user.friendlyName?.trim()?.takeIf { it.isNotEmpty() } ?: username
@@ -368,9 +366,10 @@ class TautulliImporterService(
                     )
             }
         }
-        if (skippedDeleted > 0) {
+        if (skippedWithoutHistory > 0) {
             warnings.addBoundedWarning(
-                "Skipped $skippedDeleted Tautulli user(s) marked as deleted that have no playback history",
+                "Skipped $skippedWithoutHistory Tautulli user(s) with no playback history; " +
+                    "the media server's user sync adds the ones who still have access",
             )
         }
         return discovered

@@ -680,25 +680,23 @@ class TautulliImporterTest :
             }
         }
 
-        test("skips users Tautulli marks as deleted unless their playback history needs them") {
+        test("imports only Tautulli users that playback history needs, whatever Tautulli's deleted flag says") {
             createImporterHarness().use { harness ->
-                val dbFile = harness.tempDir.resolve("deleted-users.db")
+                val dbFile = harness.tempDir.resolve("users-without-history.db")
                 DriverManager.getConnection("jdbc:sqlite:${dbFile.toAbsolutePath()}").use { conn ->
                     conn.createStatement().use { stmt ->
                         createRichTautulliSchema(stmt)
                         stmt.executeUpdate("ALTER TABLE users ADD COLUMN deleted_user INTEGER DEFAULT 0")
                         val insertUser = "INSERT INTO users (user_id, username, friendly_name, is_admin, deleted_user) VALUES "
                         stmt.executeUpdate("$insertUser (101, 'alice', 'Alice', 1, 0)")
-                        // Deleted, but has history: kept so the history keeps its user.
+                        // Deleted in Tautulli, but has history: kept so the history keeps its user.
                         stmt.executeUpdate("$insertUser (102, 'bob', 'Bob', 0, 1)")
                         // Deleted and never played anything: left out.
                         stmt.executeUpdate("$insertUser (103, 'carol', 'Carol', 0, 1)")
-                        // Not deleted and never played anything: still imported, as before.
+                        // Not deleted, but never played anything: left out too; the Plex user sync adds dave if he has access.
                         stmt.executeUpdate("$insertUser (104, 'dave', 'Dave', 0, 0)")
-                        // Deleted with only an unusable history row (no rating_key, no metadata): nothing is imported for it.
-                        stmt.executeUpdate("$insertUser (105, 'erin', 'Erin', 0, 1)")
-                        // NULL flag counts as not deleted.
-                        stmt.executeUpdate("$insertUser (106, 'frank', 'Frank', 0, NULL)")
+                        // Only an unusable history row (no rating_key, no metadata): nothing is imported for erin.
+                        stmt.executeUpdate("$insertUser (105, 'erin', 'Erin', 0, NULL)")
 
                         stmt.executeUpdate(
                             "INSERT INTO session_history VALUES (1, 1, 1700000000, 1700000600, 'rk-a', 101, 'alice', " +
@@ -727,18 +725,21 @@ class TautulliImporterTest :
                 }
 
                 val preview = harness.service.import(dbFile, TautulliImportOptions(dryRun = true)).shouldBeRight()
-                preview.usersDiscovered shouldBe 4
+                preview.usersDiscovered shouldBe 2
                 harness.userRepo.findAll().shouldBeRight().shouldBeEmpty()
 
                 val report = harness.service.import(dbFile).shouldBeRight()
-                report.usersDiscovered shouldBe 4
-                report.usersUpserted shouldBe 4
+                report.usersDiscovered shouldBe 2
+                report.usersUpserted shouldBe 2
                 report.historyImported shouldBe 2
-                report.warnings.filter { it.contains("marked as deleted") } shouldBe
-                    listOf("Skipped 2 Tautulli user(s) marked as deleted that have no playback history")
+                report.warnings.filter { it.contains("no playback history") } shouldBe
+                    listOf(
+                        "Skipped 3 Tautulli user(s) with no playback history; " +
+                            "the media server's user sync adds the ones who still have access",
+                    )
 
                 val users = harness.userRepo.findAll().shouldBeRight()
-                users.map { it.username }.sorted() shouldBe listOf("alice", "bob", "dave", "frank")
+                users.map { it.username }.sorted() shouldBe listOf("alice", "bob")
 
                 val bob = users.single { it.externalUserId == "102" }
                 val bobItem =

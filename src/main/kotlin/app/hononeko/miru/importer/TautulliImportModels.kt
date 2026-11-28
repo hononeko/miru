@@ -33,8 +33,6 @@ internal data class TautulliUserRow(
     val email: String?,
     val thumb: String?,
     val isAdmin: Boolean,
-    /** Tautulli's `deleted_user` flag, set when the user is deleted in Tautulli; false when the column is absent. */
-    val isDeleted: Boolean = false,
 )
 
 internal data class TautulliHistoryRow(

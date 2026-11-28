@@ -286,7 +286,66 @@ class PlexMapperTest :
                 )
         }
 
-        test("leaves out non-owner /accounts entries that a known plex.tv roster no longer lists") {
+        test("keeps only the owner, users the server is shared with, and Plex Home members when the share list is known") {
+            val accounts =
+                MiruJson
+                    .decodeFromString<PlexAccountsResponse>(PlexFixtures.accountsWithFormerUsersJson)
+                    .mediaContainer
+                    .account
+                    .orEmpty()
+            val tvUser = MiruJson.decodeFromString<PlexTvUserDto>(PlexFixtures.plexTvUserJson)
+            // 4004 is still a plex.tv friend but lost the share; 5005 is neither a friend nor shared.
+            val roster =
+                PlexTvUsersXmlParser.parse(PlexFixtures.plexTvUsersWithUnsharedFriendXml) +
+                    listOf(
+                        PlexTvFriendDto(id = 6006L, username = "friend_without_share"),
+                        PlexTvFriendDto(id = 7007L, username = "shared_not_yet_seen", title = "Shared Not Yet Seen"),
+                    )
+            // 3003 has no share of its own here: Plex Home members are kept anyway.
+            val shares = setOf(2002L, 7007L)
+
+            val mapped = PlexMapper.mapUsers(accounts = accounts, plexTvUser = tvUser, plexTvFriends = roster, sharedUserIds = shares)
+
+            mapped.map { it.externalId to it.isAdmin } shouldBe
+                listOf(
+                    "99887766" to true,
+                    "2002" to false,
+                    "3003" to false,
+                    "7007" to false,
+                )
+            mapped.first { it.externalId == "7007" }.displayName shouldBe "Shared Not Yet Seen"
+        }
+
+        test("an empty share list keeps only the owner and Plex Home members") {
+            val accounts =
+                MiruJson
+                    .decodeFromString<PlexAccountsResponse>(PlexFixtures.accountsWithFormerUsersJson)
+                    .mediaContainer
+                    .account
+                    .orEmpty()
+            val tvUser = MiruJson.decodeFromString<PlexTvUserDto>(PlexFixtures.plexTvUserJson)
+            val roster = PlexTvUsersXmlParser.parse(PlexFixtures.plexTvUsersWithUnsharedFriendXml)
+
+            PlexMapper
+                .mapUsers(accounts = accounts, plexTvUser = tvUser, plexTvFriends = roster, sharedUserIds = emptySet())
+                .map { it.externalId } shouldBe listOf("99887766", "3003")
+        }
+
+        test("uses the share list on its own when the plex.tv friends list is unavailable") {
+            val accounts =
+                MiruJson
+                    .decodeFromString<PlexAccountsResponse>(PlexFixtures.accountsWithFormerUsersJson)
+                    .mediaContainer
+                    .account
+                    .orEmpty()
+
+            val mapped = PlexMapper.mapUsers(accounts = accounts, plexTvFriends = null, sharedUserIds = setOf(2002L, 5005L))
+
+            mapped.map { it.externalId } shouldBe listOf("1", "2002", "5005")
+            mapped.first { it.externalId == "5005" }.thumbUrl shouldBe "https://plex.tv/users/ex/avatar"
+        }
+
+        test("falls back to the plex.tv friends list when the share list is unavailable") {
             val accounts =
                 MiruJson
                     .decodeFromString<PlexAccountsResponse>(PlexFixtures.accountsWithFormerUsersJson)
@@ -307,7 +366,7 @@ class PlexMapperTest :
                 )
         }
 
-        test("keeps only the owner for an empty plex.tv roster, but every named account when the roster is unknown") {
+        test("without a share list, an empty roster keeps only the owner and an unknown one keeps every named account") {
             val accounts =
                 MiruJson
                     .decodeFromString<PlexAccountsResponse>(PlexFixtures.accountsWithFormerUsersJson)
@@ -380,6 +439,7 @@ class PlexMapperTest :
                     title = "managed_kid",
                     email = null,
                     thumb = "https://plex.tv/users/managed/avatar",
+                    home = true,
                 )
 
             val xxeXml =

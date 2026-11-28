@@ -64,6 +64,7 @@ internal object PlexTvUsersXmlParser {
                     title = title,
                     email = element.attrOrNull("email"),
                     thumb = element.attrOrNull("thumb"),
+                    home = element.attrOrNull("home").let { it == "1" || it.equals("true", ignoreCase = true) },
                 )
         }
         return friends

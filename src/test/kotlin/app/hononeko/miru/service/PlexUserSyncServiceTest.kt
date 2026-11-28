@@ -260,7 +260,7 @@ class PlexUserSyncServiceTest :
             }
         }
 
-        test("syncOnce does not re-create Plex users the plex.tv roster no longer lists and never deletes existing ones") {
+        test("syncOnce does not re-create Plex users who lost access to the server and never deletes existing ones") {
             val userRepo = InMemorySyncUserRepository()
             // A former user who watched something before access was removed: kept so the history stays attached.
             userRepo
@@ -287,10 +287,22 @@ class PlexUserSyncServiceTest :
                     when {
                         request.url.host == "plex.tv" && request.url.encodedPath == "/api/v2/user" ->
                             respond("""{"id":99887766,"username":"kerrlab","title":"Alex Kerr"}""", headers = json)
+                        // old_roommate (4004) is still a plex.tv friend, but the server is no longer shared with them.
                         request.url.host == "plex.tv" && request.url.encodedPath == "/api/users" ->
                             respond(
-                                """<MediaContainer size="1"><User id="2002" username="yuki" title="Yuki"/></MediaContainer>""",
+                                """<MediaContainer size="2"><User id="2002" username="yuki" title="Yuki"/>""" +
+                                    """<User id="4004" username="old_roommate" title="Old Roommate"/></MediaContainer>""",
                                 headers = xml,
+                            )
+                        request.url.host == "plex.tv" && request.url.encodedPath == "/api/servers/mach-1/shared_servers" ->
+                            respond(
+                                """<MediaContainer size="1"><SharedServer userID="2002" allLibraries="1" shared="1"/></MediaContainer>""",
+                                headers = xml,
+                            )
+                        request.url.encodedPath == "/" ->
+                            respond(
+                                """{"MediaContainer":{"machineIdentifier":"mach-1","friendlyName":"Main Plex","version":"1.41.0"}}""",
+                                headers = json,
                             )
                         request.url.encodedPath == "/accounts" ->
                             respond(

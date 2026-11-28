@@ -326,4 +326,6 @@ data class PlexTvFriendDto(
     val title: String? = null,
     val email: String? = null,
     val thumb: String? = null,
+    /** True for a member of the owner's Plex Home (`home="1"`), including managed users. */
+    val home: Boolean = false,
 )

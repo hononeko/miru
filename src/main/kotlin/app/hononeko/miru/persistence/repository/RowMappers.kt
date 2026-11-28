@@ -228,6 +228,7 @@ internal fun ResultRow.toMediaPlayRow(): MediaPlayRow =
         grandparentRatingKey = this.getOrNull(MediaItemsCacheTable.grandparentRatingKey),
         watchedDurationSec = this[PlaybackHistoryTable.watchedDurationSec],
         startedAtMs = this[PlaybackHistoryTable.startedAtMs],
+        stoppedAtMs = this[PlaybackHistoryTable.stoppedAtMs],
     )
 
 internal fun ResultRow.toClientStatsRow(): ClientStatsRow =

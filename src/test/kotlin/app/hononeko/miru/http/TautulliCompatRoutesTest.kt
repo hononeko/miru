@@ -57,6 +57,7 @@ import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.isSuccess
 import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
 import kotlinx.serialization.json.JsonArray
@@ -69,6 +70,7 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import org.slf4j.LoggerFactory
 import java.nio.file.Files
 import java.nio.file.Path
@@ -399,6 +401,213 @@ private class KometaTautulli private constructor(
             val hasSection = version.split(".")[1].toInt() > 11
             return KometaTautulli(client, apiKey, sectionKey, libraryKind, plexItems, hasSection)
         }
+    }
+}
+
+/** A movie or TV show in Seerr's own database, by its Plex rating key. */
+private data class SeerrMedia(
+    val ratingKey: String,
+    val type: String,
+)
+
+private data class SeerrMediaWatchData(
+    val plexIds: List<Long>,
+    val playCount: Int,
+    val playCount7Days: Int,
+    val playCount30Days: Int,
+)
+
+private data class SeerrUserWatchData(
+    val playCount: Int?,
+    val recentlyWatched: List<SeerrMedia>,
+    val watchHistory: List<JsonObject>,
+)
+
+/**
+ * What Seerr (develop at f9be068) does with Tautulli's answers: `server/api/tautulli.ts`, the settings test of
+ * `routes/settings`, and the watch data of `routes/media.ts` and `routes/user/index.ts`. It is JavaScript, so IDs are
+ * compared with `===` and must be numbers, and an empty key is false.
+ */
+private class SeerrTautulli(
+    private val client: HttpClient,
+    private val apiKey: String,
+) {
+    var historyRequests = 0
+        private set
+
+    /** Seerr saves its Tautulli settings only when Tautulli answers and is 2.9.0 or later. */
+    suspend fun testConnection(): Boolean {
+        val response = client.tautulli("apikey" to apiKey, "cmd" to "get_tautulli_info")
+        if (!response.status.isSuccess()) return false
+        val version = response.envelope().data.jsonObject["tautulli_version"]?.jsonPrimitive?.content ?: return false
+        // semver.coerce
+        val parts = Regex("""(\d+)(?:\.(\d+))?(?:\.(\d+))?""").find(version)?.groupValues?.drop(1) ?: return false
+        val (major, minor, patch) = parts.map { it.ifEmpty { "0" }.toInt() }
+        return compareValuesBy(Triple(major, minor, patch), Triple(2, 9, 0), { it.first }, { it.second }, { it.third }) >= 0
+    }
+
+    suspend fun mediaWatchData(ratingKey: String): SeerrMediaWatchData {
+        val stats = data("get_item_watch_time_stats", "rating_key" to ratingKey, "grouping" to 1).jsonArray.map { it.jsonObject }
+        val users = data("get_item_user_stats", "rating_key" to ratingKey, "grouping" to 1).jsonArray.map { it.jsonObject }
+
+        fun plays(days: Long) = stats.firstOrNull { it.number("query_days") == days }?.number("total_plays")?.toInt() ?: 0
+        return SeerrMediaWatchData(users.mapNotNull { it.number("user_id") }, plays(0), plays(7), plays(30))
+    }
+
+    suspend fun userWatchData(
+        plexId: Long,
+        library: List<SeerrMedia>,
+    ): SeerrUserWatchData {
+        val stats = data("get_user_watch_time_stats", "user_id" to plexId, "query_days" to 0, "grouping" to 1).jsonArray
+        val playCount = stats.firstOrNull()?.jsonObject?.number("total_plays")?.toInt()
+        val history = watchHistory(plexId)
+
+        fun watchedKey(record: JsonObject): JsonElement? =
+            if (record.text("media_type") == "movie") record["rating_key"] else record["grandparent_rating_key"]
+
+        // The database query compares loosely, the order uses parseInt(media.ratingKey) === key
+        val watched =
+            library.filter { media ->
+                history.any { record ->
+                    (record.text("media_type") == if (media.type == "movie") "movie" else "episode") &&
+                        watchedKey(record)?.jsonPrimitive?.content == media.ratingKey
+                }
+            }
+        val recentlyWatched =
+            watched.sortedBy { media ->
+                history.indexOfFirst { record ->
+                    val key = watchedKey(record)
+                    key is JsonPrimitive && !key.isString && key.longOrNull == media.ratingKey.toLong()
+                }
+            }
+        return SeerrUserWatchData(playCount, recentlyWatched, history)
+    }
+
+    /** Pages of 100 until there are 20 different movies and shows, or no more plays. */
+    private suspend fun watchHistory(plexId: Long): List<JsonObject> {
+        var results = emptyList<JsonObject>()
+        var start = 0
+        while (results.size < 20) {
+            historyRequests++
+            val page =
+                data(
+                    "get_history",
+                    "grouping" to 1,
+                    "order_column" to "date",
+                    "order_dir" to "desc",
+                    "user_id" to plexId,
+                    "media_type" to "movie,episode",
+                    "length" to 100,
+                    "start" to start,
+                ).jsonObject
+                    .getValue("data")
+                    .jsonArray
+                    .map { it.jsonObject }
+            if (page.isEmpty()) return results
+            results = uniqWith(results + page)
+            start += 100
+        }
+        return results.take(20)
+    }
+
+    /** lodash's uniqWith with Seerr's comparator: the same show, else the same season, else the same item. */
+    private fun uniqWith(records: List<JsonObject>): List<JsonObject> {
+        fun same(
+            a: JsonObject,
+            b: JsonObject,
+        ): Boolean =
+            when {
+                truthy(a["grandparent_rating_key"]) && truthy(b["grandparent_rating_key"]) ->
+                    strictEquals(a["grandparent_rating_key"], b["grandparent_rating_key"])
+                truthy(a["parent_rating_key"]) && truthy(b["parent_rating_key"]) ->
+                    strictEquals(a["parent_rating_key"], b["parent_rating_key"])
+                else -> strictEquals(a["rating_key"], b["rating_key"])
+            }
+        val kept = mutableListOf<JsonObject>()
+        records.forEach { record -> if (kept.none { same(it, record) }) kept += record }
+        return kept
+    }
+
+    private fun truthy(value: JsonElement?): Boolean =
+        value is JsonPrimitive && value !is JsonNull && if (value.isString) value.content.isNotEmpty() else value.content != "0"
+
+    private fun strictEquals(
+        a: JsonElement?,
+        b: JsonElement?,
+    ): Boolean = a is JsonPrimitive && b is JsonPrimitive && a.isString == b.isString && a.content == b.content
+
+    private fun JsonObject.number(name: String): Long? = (this[name] as? JsonPrimitive)?.takeUnless { it.isString }?.longOrNull
+
+    private fun JsonObject.text(name: String): String? = (this[name] as? JsonPrimitive)?.content
+
+    /** axios throws on an error status, and Seerr then answers 500. */
+    private suspend fun data(
+        command: String,
+        vararg params: Pair<String, Any>,
+    ): JsonElement {
+        val response = client.tautulli("apikey" to apiKey, "cmd" to command, *params)
+        if (!response.status.isSuccess()) throw IllegalStateException("$command failed: ${response.status} ${response.bodyAsText()}")
+        return response.envelope().data
+    }
+}
+
+/**
+ * Plays for the watch time commands, on windows of 1, 7 and 30 days and all time. A play [daysAgo] days ago stopped at
+ * the start of that window, so it is in it. All plays are 600 seconds unless said otherwise.
+ */
+private suspend fun seedWatchTime(harness: TautulliHarness) {
+    harness.cacheItem("501", "episode", "2", "Severance", "500")
+    harness.cacheItem("502", "episode", "2", "Severance", "500")
+    // Another show with the same title, in another section
+    harness.cacheItem("601", "episode", "3", "Severance", "600")
+
+    harness.play("100", "Arrival", userId = "u-1", daysAgo = 1)
+    harness.play("100", "Arrival", userId = "u-2", daysAgo = 7, watchedSec = 300)
+    harness.play("100", "Arrival", userId = "u-1", daysAgo = 30, watchedSec = 120)
+    harness.play("100", "Arrival", userId = "u-3", daysAgo = 31, watchedSec = 60)
+    harness.play("100", "Arrival", userId = "u-other", daysAgo = 1, serverId = OTHER_SERVER_ID)
+    // Plays without watched time, like some imported from Tautulli
+    harness.play("150", "Heat", userId = "u-1", daysAgo = 1, watchedSec = 0)
+    harness.play("150", "Heat", userId = "u-1", daysAgo = 10)
+
+    harness.play("501", "Good News", "episode", grandparentTitle = "Severance", sectionKey = "2", userId = "u-1", daysAgo = 2)
+    harness.play("502", "Half Loop", "episode", grandparentTitle = "Severance", sectionKey = "2", userId = "u-2", daysAgo = 10)
+    // No longer in the library, but its show has a unique title in the section
+    harness.play("503", "In Perpetuity", "episode", grandparentTitle = "Severance", sectionKey = "2", userId = "u-1", daysAgo = 40)
+    harness.play("601", "Other Pilot", "episode", grandparentTitle = "Severance", sectionKey = "3", userId = "u-3", daysAgo = 1)
+    harness.play("699", "Other Gone", "episode", grandparentTitle = "Severance", sectionKey = "3", userId = "u-3", daysAgo = 1)
+}
+
+private fun userStat(
+    friendlyName: String,
+    userId: Int,
+    thumb: String,
+    username: String,
+    plays: Int,
+    seconds: Int,
+): JsonObject =
+    JsonObject(
+        mapOf(
+            "friendly_name" to JsonPrimitive(friendlyName),
+            "user_id" to JsonPrimitive(userId),
+            "user_thumb" to JsonPrimitive(thumb),
+            "username" to JsonPrimitive(username),
+            "total_plays" to JsonPrimitive(plays),
+            "total_time" to JsonPrimitive(seconds),
+        ),
+    )
+
+/** The windows of a watch time answer, as query days, seconds and plays. */
+private suspend fun HttpResponse.windows(): List<Triple<Int, Long, Int>> {
+    status shouldBe HttpStatusCode.OK
+    return envelope().data.jsonArray.map { window ->
+        val row = window.jsonObject
+        row.keys shouldBe setOf("query_days", "total_time", "total_plays")
+        Triple(
+            row.getValue("query_days").jsonPrimitive.int,
+            row.getValue("total_time").jsonPrimitive.longOrNull!!,
+            row.getValue("total_plays").jsonPrimitive.int,
+        )
     }
 }
 
@@ -827,6 +1036,200 @@ class TautulliCompatRoutesTest :
                         answer.shouldHaveStatus(HttpStatusCode.BadRequest)
                         answer.envelope().result shouldBe "error"
                         answer.envelope().message shouldContain param.first
+                    }
+                }
+            }
+        }
+
+        test("get_item_watch_time_stats sums up the plays of a movie, an episode or a show in Tautulli's windows") {
+            createTautulliHarness().use { harness ->
+                seedWatchTime(harness)
+                testApplication {
+                    setupTautulliApp(harness)
+
+                    suspend fun windows(vararg params: Pair<String, Any>) =
+                        client.tautulli("apikey" to harness.adminKey, "cmd" to "get_item_watch_time_stats", *params).windows()
+
+                    windows("rating_key" to 100) shouldContainExactly
+                        listOf(Triple(1, 600L, 1), Triple(7, 900L, 2), Triple(30, 1020L, 3), Triple(0, 1080L, 4))
+                    // A window without watched time has no plays either, as in Tautulli
+                    windows("rating_key" to 150) shouldContainExactly
+                        listOf(Triple(1, 0L, 0), Triple(7, 0L, 0), Triple(30, 600L, 2), Triple(0, 600L, 2))
+                    // A show: its cached episodes, and one no longer in the library, but not the other show of that title
+                    windows("rating_key" to 500, "grouping" to 1) shouldContainExactly
+                        listOf(Triple(1, 0L, 0), Triple(7, 600L, 1), Triple(30, 1200L, 2), Triple(0, 1800L, 3))
+                    windows("rating_key" to 600) shouldContainExactly
+                        listOf(Triple(1, 1200L, 2), Triple(7, 1200L, 2), Triple(30, 1200L, 2), Triple(0, 1200L, 2))
+                    windows("rating_key" to 501, "query_days" to "0") shouldContainExactly listOf(Triple(0, 600L, 1))
+                    windows("rating_key" to 100, "query_days" to "0, 365,1,1") shouldContainExactly
+                        listOf(Triple(0, 1080L, 4), Triple(365, 1080L, 4), Triple(1, 600L, 1), Triple(1, 600L, 1))
+                    windows("rating_key" to 999_999) shouldContainExactly
+                        listOf(Triple(1, 0L, 0), Triple(7, 0L, 0), Triple(30, 0L, 0), Triple(0, 0L, 0))
+
+                    // Shows are found as in get_home_stats
+                    val topTv =
+                        client
+                            .tautulli("apikey" to harness.adminKey, "cmd" to "get_home_stats", "stat_id" to "top_tv", "time_range" to 30)
+                            .envelope()
+                            .data.jsonArray
+                            .single()
+                            .jsonObject
+                            .getValue("rows")
+                            .jsonArray
+                            .map { it.jsonObject }
+                    topTv.single { it.getValue("rating_key") == JsonPrimitive(500) }.getValue("total_plays") shouldBe JsonPrimitive(2)
+                }
+            }
+        }
+
+        test("get_item_user_stats answers who played an item, most plays and then most watched time first") {
+            createTautulliHarness().use { harness ->
+                seedWatchTime(harness)
+                harness.users.findById("u-2").shouldBeRight()!!.let { bob ->
+                    harness.users.upsert(bob.copy(displayName = " ", thumbUrl = "https://plex.tv/users/b0b/avatar")).shouldBeRight()
+                }
+                harness.users.findById("u-3").shouldBeRight()!!.let { carol ->
+                    harness.users.upsert(carol.copy(thumbUrl = "/library/metadata/1/thumb")).shouldBeRight()
+                }
+                testApplication {
+                    setupTautulliApp(harness)
+
+                    suspend fun users(ratingKey: Int): List<JsonObject> {
+                        val response =
+                            client.tautulli("apikey" to harness.adminKey, "cmd" to "get_item_user_stats", "rating_key" to ratingKey)
+                        response.status shouldBe HttpStatusCode.OK
+                        return response.envelope().data.jsonArray.map { it.jsonObject }
+                    }
+
+                    users(100) shouldContainExactly
+                        listOf(
+                            userStat("Alice", 1001, "", "alice", plays = 2, seconds = 720),
+                            // A blank display name falls back to the username
+                            userStat("bob", 1002, "https://plex.tv/users/b0b/avatar", "bob", plays = 1, seconds = 300),
+                            userStat("Carol", 1003, "", "carol", plays = 1, seconds = 60),
+                        )
+                    users(500).map { it.getValue("user_id") to it.getValue("total_plays") } shouldContainExactly
+                        listOf(JsonPrimitive(1001) to JsonPrimitive(2), JsonPrimitive(1002) to JsonPrimitive(1))
+                    users(999_999).shouldBeEmpty()
+                }
+            }
+        }
+
+        test("get_user_watch_time_stats sums up the plays of a Plex account on the connected server") {
+            createTautulliHarness().use { harness ->
+                seedWatchTime(harness)
+                testApplication {
+                    setupTautulliApp(harness)
+
+                    suspend fun windows(vararg params: Pair<String, Any>) =
+                        client.tautulli("apikey" to harness.adminKey, "cmd" to "get_user_watch_time_stats", *params).windows()
+
+                    // Alice's plays on the other server, under the same Plex account, are not counted
+                    windows("user_id" to 1001) shouldContainExactly
+                        listOf(Triple(1, 600L, 2), Triple(7, 1200L, 3), Triple(30, 1920L, 5), Triple(0, 2520L, 6))
+                    windows("user_id" to 1001, "query_days" to 0, "grouping" to 1) shouldContainExactly listOf(Triple(0, 2520L, 6))
+                    windows("user_id" to 4242) shouldContainExactly
+                        listOf(Triple(1, 0L, 0), Triple(7, 0L, 0), Triple(30, 0L, 0), Triple(0, 0L, 0))
+                }
+            }
+        }
+
+        test("the watch time commands refuse what they cannot answer, and accept what has no effect in Miru") {
+            createTautulliHarness().use { harness ->
+                testApplication {
+                    setupTautulliApp(harness)
+                    val refused =
+                        listOf(
+                            listOf("cmd" to "get_item_watch_time_stats") to "rating_key",
+                            listOf("cmd" to "get_item_watch_time_stats", "rating_key" to "abc") to "rating_key",
+                            listOf("cmd" to "get_item_watch_time_stats", "rating_key" to "-1") to "rating_key",
+                            listOf("cmd" to "get_item_watch_time_stats", "rating_key" to 1, "media_type" to "collection") to "media_type",
+                            listOf("cmd" to "get_item_user_stats", "rating_key" to 1, "media_type" to "playlist") to "media_type",
+                            listOf("cmd" to "get_item_watch_time_stats", "rating_key" to 1, "query_days" to "-1") to "query_days",
+                            listOf("cmd" to "get_item_watch_time_stats", "rating_key" to 1, "query_days" to "36501") to "query_days",
+                            listOf("cmd" to "get_item_watch_time_stats", "rating_key" to 1, "query_days" to "1,,x") to "query_days",
+                            listOf("cmd" to "get_user_watch_time_stats", "user_id" to 1, "query_days" to "1.5") to "query_days",
+                            listOf("cmd" to "get_item_user_stats") to "rating_key",
+                            listOf("cmd" to "get_user_watch_time_stats") to "user_id",
+                            listOf("cmd" to "get_user_watch_time_stats", "user_id" to "alice") to "user_id",
+                        )
+                    for ((params, parameter) in refused) {
+                        val answer = client.tautulli("apikey" to harness.adminKey, *params.toTypedArray())
+                        answer.status shouldBe HttpStatusCode.BadRequest
+                        answer.envelope().result shouldBe "error"
+                        answer.envelope().message shouldContain parameter
+                    }
+
+                    val accepted =
+                        listOf(
+                            listOf("cmd" to "get_item_watch_time_stats", "rating_key" to 1, "grouping" to 0, "include_archived" to 1),
+                            listOf(
+                                "cmd" to "get_item_watch_time_stats",
+                                "rating_key" to 1,
+                                "media_type" to "movie",
+                                "query_days" to 36_500,
+                            ),
+                            listOf("cmd" to "get_item_user_stats", "rating_key" to 1, "grouping" to 1, "include_archived" to 0),
+                            listOf("cmd" to "get_user_watch_time_stats", "user_id" to 1, "include_archived" to 1),
+                        )
+                    for (params in accepted) {
+                        client.tautulli("apikey" to harness.adminKey, *params.toTypedArray()).status shouldBe HttpStatusCode.OK
+                    }
+
+                    for (command in listOf("get_item_watch_time_stats", "get_item_user_stats", "get_user_watch_time_stats")) {
+                        client
+                            .tautulli("apikey" to harness.userKey, "cmd" to command, "rating_key" to 1, "user_id" to 1)
+                            .status shouldBe HttpStatusCode.Forbidden
+                    }
+                }
+            }
+        }
+
+        test("Seerr connects, and shows the watch data of movies, shows and users") {
+            createTautulliHarness().use { harness ->
+                harness.cacheItem("501", "episode", "2", "Severance", "500")
+                harness.cacheItem("502", "episode", "2", "Severance", "500")
+                harness.play("100", "Arrival", userId = "u-1", daysAgo = 1)
+                harness.play("900", "Song", "track", grandparentTitle = "Artist", sectionKey = "4", userId = "u-1", daysAgo = 1)
+                harness.play("501", "Good News", "episode", grandparentTitle = "Severance", sectionKey = "2", userId = "u-1", daysAgo = 2)
+                harness.play("502", "Half Loop", "episode", grandparentTitle = "Severance", sectionKey = "2", userId = "u-1", daysAgo = 3)
+                // More than a page of one movie, so that Seerr has to read on to find more titles
+                for (daysAgo in 4..113) harness.play("200", "Dune", userId = "u-1", daysAgo = daysAgo)
+                harness.play("300", "Heat", userId = "u-1", daysAgo = 200)
+                harness.play("501", "Good News", "episode", grandparentTitle = "Severance", sectionKey = "2", userId = "u-2", daysAgo = 5)
+                harness.play("100", "Arrival", userId = "u-2", daysAgo = 40)
+
+                testApplication {
+                    setupTautulliApp(harness)
+                    SeerrTautulli(client, "wrong-key").testConnection() shouldBe false
+                    val seerr = SeerrTautulli(client, harness.adminKey)
+                    seerr.testConnection() shouldBe true
+
+                    seerr.mediaWatchData("100") shouldBe SeerrMediaWatchData(listOf(1001, 1002), 2, 1, 1)
+                    seerr.mediaWatchData("500") shouldBe SeerrMediaWatchData(listOf(1001, 1002), 3, 3, 3)
+                    seerr.mediaWatchData("200") shouldBe SeerrMediaWatchData(listOf(1001), 110, 4, 27)
+                    seerr.mediaWatchData("777") shouldBe SeerrMediaWatchData(emptyList(), 0, 0, 0)
+
+                    val arrival = SeerrMedia("100", "movie")
+                    val dune = SeerrMedia("200", "movie")
+                    val heat = SeerrMedia("300", "movie")
+                    val severance = SeerrMedia("500", "tv")
+                    val library = listOf(heat, SeerrMedia("400", "movie"), dune, severance, arrival)
+
+                    val alice = seerr.userWatchData(1001, library)
+                    alice.playCount shouldBe 115
+                    alice.recentlyWatched shouldContainExactly listOf(arrival, severance, dune, heat)
+                    alice.watchHistory.map { it.getValue("media_type").jsonPrimitive.content }.toSet() shouldBe setOf("movie", "episode")
+                    // Two full pages, and an empty one
+                    seerr.historyRequests shouldBe 3
+
+                    seerr.userWatchData(1002, library).let { bob ->
+                        bob.playCount shouldBe 2
+                        bob.recentlyWatched shouldContainExactly listOf(severance, arrival)
+                    }
+                    seerr.userWatchData(4242, library).let { nobody ->
+                        nobody.playCount shouldBe 0
+                        nobody.recentlyWatched.shouldBeEmpty()
                     }
                 }
             }

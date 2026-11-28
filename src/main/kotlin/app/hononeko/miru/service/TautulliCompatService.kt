@@ -91,6 +91,23 @@ data class TautulliHistoryRow(
     val grandparentRatingKey: String?,
 )
 
+/** Tautulli's days for a watch time window when none are asked for: the last day, week and month, and all time. */
+val TAUTULLI_DEFAULT_QUERY_DAYS: List<Int> = listOf(1, 7, 30, 0)
+
+/** The plays and watched time of the last [queryDays] days, or of all time when it is 0. */
+data class TautulliWatchTime(
+    val queryDays: Int,
+    val totalTimeSec: Long,
+    val totalPlays: Int,
+)
+
+/** How often and how long one user played an item. */
+data class TautulliItemUserStat(
+    val user: UserRecord,
+    val totalPlays: Int,
+    val totalTimeSec: Long,
+)
+
 /**
  * Answers the questions of Tautulli's API that Kometa and similar tools ask, from Miru's own history.
  *
@@ -173,6 +190,76 @@ class TautulliCompatService(
             )
         }
 
+    /**
+     * The watch time of an item in each window of [queryDays]. The item is a movie, episode or track by its own rating
+     * key, or a show or artist, whose plays are those of its episodes or tracks.
+     */
+    suspend fun itemWatchTimeStats(
+        ratingKey: String,
+        queryDays: List<Int> = TAUTULLI_DEFAULT_QUERY_DAYS,
+    ): Either<MiruError, List<TautulliWatchTime>> =
+        either {
+            val windows = WatchTimeWindows(queryDays, clock())
+            forEachItemPlay(serverIdProvider().bind(), ratingKey, windows::record)
+            windows.result()
+        }
+
+    /** The users who played an item, most plays first, then most watched time. */
+    suspend fun itemUserStats(ratingKey: String): Either<MiruError, List<TautulliItemUserStat>> =
+        either {
+            val serverId = serverIdProvider().bind()
+            val plays = HashMap<String, Int>()
+            val seconds = HashMap<String, Long>()
+            forEachItemPlay(serverId, ratingKey) { row ->
+                plays.merge(row.userId, 1, Int::plus)
+                seconds.merge(row.userId, row.watchedDurationSec.toLong(), Long::plus)
+            }
+            userRepository
+                .findByIds(plays.keys)
+                .bind()
+                .map { user -> TautulliItemUserStat(user, plays.getValue(user.id), seconds.getValue(user.id)) }
+                .sortedWith(
+                    compareByDescending<TautulliItemUserStat> { it.totalPlays }
+                        .thenByDescending { it.totalTimeSec }
+                        .thenBy { it.user.externalUserId },
+                )
+        }
+
+    /** The watch time of the user with the Plex account ID [externalUserId] in each window of [queryDays]. */
+    suspend fun userWatchTimeStats(
+        externalUserId: String,
+        queryDays: List<Int> = TAUTULLI_DEFAULT_QUERY_DAYS,
+    ): Either<MiruError, List<TautulliWatchTime>> =
+        either {
+            val serverId = serverIdProvider().bind()
+            val windows = WatchTimeWindows(queryDays, clock())
+            val user = userRepository.findByExternalId(serverId, externalUserId).bind()
+            if (user != null) {
+                playbackHistoryRepository.forEachWatchTimePlay(serverId, userId = user.id, onRow = windows::record).bind()
+            }
+            windows.result()
+        }
+
+    /** The plays of a movie, episode or track, or of the episodes or tracks of a show or artist. */
+    private suspend fun Raise<MiruError>.forEachItemPlay(
+        serverId: String,
+        ratingKey: String,
+        onPlay: (MediaPlayRow) -> Unit,
+    ) {
+        val grandparents = GrandparentResolver(libraryRepository.findGrandparents(serverId).bind())
+        playbackHistoryRepository
+            .forEachWatchTimePlay(
+                serverId = serverId,
+                itemRatingKey = ratingKey,
+                grandparentTitle = grandparents.titleOf(ratingKey),
+            ) { row ->
+                // The query also finds plays of other shows or artists with the same title
+                if (row.ratingKey == ratingKey || grandparents.resolve(row) == ratingKey) {
+                    onPlay(row)
+                }
+            }.bind()
+    }
+
     private suspend fun Raise<MiruError>.resolveUserIds(
         serverId: String,
         externalUserIds: Set<String>,
@@ -204,11 +291,64 @@ class TautulliCompatService(
 }
 
 /**
- * Sums up plays per movie, show and artist. Plays have to be recorded oldest first.
- *
- * The history only has the rating key of the episode or track. Its show or artist comes from the library cache: by that
- * key, or by title when the item is no longer in the library. Plays of shows and artists that are not in the library,
- * or whose title is ambiguous there, are left out, as there is no rating key to report them with.
+ * Finds the show or artist of a play of an episode or track. The history only has the rating key of the episode or
+ * track. Its show or artist comes from the library cache: by that key, or by title when the item is no longer in the
+ * library. Shows and artists that are not in the library, or whose title is ambiguous there, are not found.
+ */
+private class GrandparentResolver(
+    grandparents: List<GrandparentItemRecord>,
+) {
+    private val keysBySectionAndTitle = grandparents.groupBy({ it.sectionKey to it.title }, { it.ratingKey })
+    private val keysByTitle = grandparents.groupBy({ it.title }, { it.ratingKey })
+    private val titlesByKey = grandparents.associate { it.ratingKey to it.title }
+
+    /** The title of the show or artist with [ratingKey], or null when it is not one in the library. */
+    fun titleOf(ratingKey: String): String? = titlesByKey[ratingKey]
+
+    fun resolve(row: MediaPlayRow): String? {
+        row.grandparentRatingKey?.let { return it }
+        val title = row.grandparentTitle ?: return null
+        val candidates =
+            if (row.sectionKey != null) {
+                keysBySectionAndTitle[row.sectionKey to title]
+            } else {
+                keysByTitle[title]
+            }
+        return candidates?.distinct()?.singleOrNull()
+    }
+}
+
+/**
+ * Sums up plays and watched time in windows of days back from [nowMs], like Tautulli: a window counts the plays that
+ * stopped in it, 0 days is all time, and a window without watched time has no plays either.
+ */
+private class WatchTimeWindows(
+    private val queryDays: List<Int>,
+    nowMs: Long,
+) {
+    private val fromMs = queryDays.map { days -> if (days > 0) nowMs - days * MILLIS_PER_DAY else Long.MIN_VALUE }
+    private val seconds = LongArray(queryDays.size)
+    private val plays = IntArray(queryDays.size)
+
+    fun record(row: MediaPlayRow) {
+        fromMs.forEachIndexed { index, from ->
+            if (row.stoppedAtMs >= from) {
+                seconds[index] += row.watchedDurationSec.toLong()
+                plays[index]++
+            }
+        }
+    }
+
+    fun result(): List<TautulliWatchTime> =
+        queryDays.mapIndexed { index, days ->
+            val totalTimeSec = seconds[index]
+            TautulliWatchTime(days, totalTimeSec, totalPlays = if (totalTimeSec > 0L) plays[index] else 0)
+        }
+}
+
+/**
+ * Sums up plays per movie, show and artist. Plays have to be recorded oldest first. Plays of shows and artists that
+ * [GrandparentResolver] does not find are left out, as there is no rating key to report them with.
  */
 private class MediaStatAccumulator(
     grandparents: List<GrandparentItemRecord>,
@@ -230,15 +370,14 @@ private class MediaStatAccumulator(
     }
 
     private val groups = LinkedHashMap<GroupKey, Group>()
-    private val keysBySectionAndTitle = grandparents.groupBy({ it.sectionKey to it.title }, { it.ratingKey })
-    private val keysByTitle = grandparents.groupBy({ it.title }, { it.ratingKey })
+    private val resolver = GrandparentResolver(grandparents)
 
     fun record(row: MediaPlayRow) {
         val group =
             if (row.mediaType == MOVIE) {
                 groups.getOrPut(GroupKey(MOVIE, row.title, row.year)) { Group(MOVIE, ratingKeyOfGroup = null) }
             } else {
-                val ratingKey = resolveGrandparentKey(row) ?: return
+                val ratingKey = resolver.resolve(row) ?: return
                 groups.getOrPut(GroupKey(row.mediaType, ratingKey, year = null)) { Group(row.mediaType, ratingKey) }
             }
         group.latest = row
@@ -266,18 +405,6 @@ private class MediaStatAccumulator(
                     lastStartedAtMs = latest.startedAtMs,
                 )
             }
-
-    private fun resolveGrandparentKey(row: MediaPlayRow): String? {
-        row.grandparentRatingKey?.let { return it }
-        val title = row.grandparentTitle ?: return null
-        val candidates =
-            if (row.sectionKey != null) {
-                keysBySectionAndTitle[row.sectionKey to title]
-            } else {
-                keysByTitle[title]
-            }
-        return candidates?.distinct()?.singleOrNull()
-    }
 
     private companion object {
         const val MOVIE = "movie"

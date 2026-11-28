@@ -212,7 +212,7 @@ class PlexMapperTest :
         test("merges /accounts with optional plex.tv user and friends and filters dummy id 0") {
             val accounts = MiruJson.decodeFromString<PlexAccountsResponse>(PlexFixtures.accountsJson).mediaContainer.account.orEmpty()
             val tvUser = MiruJson.decodeFromString<PlexTvUserDto>(PlexFixtures.plexTvUserJson)
-            val tvFriends = MiruJson.decodeFromString<List<PlexTvFriendDto>>(PlexFixtures.plexTvFriendsJson)
+            val tvFriends = PlexTvUsersXmlParser.parse(PlexFixtures.plexTvUsersXml)
 
             val offlineUsers = PlexMapper.mapUsers(accounts)
             offlineUsers shouldHaveSize 3
@@ -284,6 +284,80 @@ class PlexMapperTest :
                     "1" to "kerrlab",
                     "3003" to "managed_kid",
                 )
+        }
+
+        test("leaves out non-owner /accounts entries that a known plex.tv roster no longer lists") {
+            val accounts =
+                MiruJson
+                    .decodeFromString<PlexAccountsResponse>(PlexFixtures.accountsWithFormerUsersJson)
+                    .mediaContainer
+                    .account
+                    .orEmpty()
+            val tvUser = MiruJson.decodeFromString<PlexTvUserDto>(PlexFixtures.plexTvUserJson)
+            // The roster lists the shared friend 2002 and the managed Home user 3003, but not 4004 or 5005.
+            val roster = PlexTvUsersXmlParser.parse(PlexFixtures.plexTvUsersXml)
+
+            val mapped = PlexMapper.mapUsers(accounts = accounts, plexTvUser = tvUser, plexTvFriends = roster)
+
+            mapped.map { it.externalId to it.isAdmin } shouldBe
+                listOf(
+                    "99887766" to true,
+                    "2002" to false,
+                    "3003" to false,
+                )
+        }
+
+        test("keeps only the owner for an empty plex.tv roster, but every named account when the roster is unknown") {
+            val accounts =
+                MiruJson
+                    .decodeFromString<PlexAccountsResponse>(PlexFixtures.accountsWithFormerUsersJson)
+                    .mediaContainer
+                    .account
+                    .orEmpty()
+            val tvUser = MiruJson.decodeFromString<PlexTvUserDto>(PlexFixtures.plexTvUserJson)
+
+            val emptyRoster = PlexMapper.mapUsers(accounts = accounts, plexTvUser = tvUser, plexTvFriends = emptyList())
+            emptyRoster.map { it.externalId } shouldBe listOf("99887766")
+            emptyRoster.single().isAdmin shouldBe true
+
+            val unknownRoster = PlexMapper.mapUsers(accounts = accounts, plexTvUser = tvUser, plexTvFriends = null)
+            unknownRoster.map { it.externalId } shouldBe listOf("99887766", "2002", "3003", "4004", "5005")
+            unknownRoster.first { it.externalId == "5005" }.thumbUrl shouldBe "https://plex.tv/users/ex/avatar"
+
+            // Without plex.tv at all the local owner keeps id "1" and nothing is filtered by roster.
+            PlexMapper.mapUsers(accounts = accounts).map { it.externalId } shouldBe listOf("1", "2002", "3003", "4004", "5005")
+        }
+
+        test("adds plex.tv roster friends who are not in /accounts yet and keeps their merged identity") {
+            val accounts = listOf(PlexAccountDto(id = 1L, name = "kerrlab"))
+            val roster =
+                listOf(
+                    PlexTvFriendDto(id = 6006L, username = "new_friend", title = "New Friend", email = "new@example.com"),
+                    PlexTvFriendDto(id = 7007L),
+                )
+
+            val mapped = PlexMapper.mapUsers(accounts = accounts, plexTvFriends = roster)
+
+            mapped.map { it.externalId } shouldBe listOf("1", "6006")
+            mapped[1] shouldBe
+                MediaUser(
+                    externalId = "6006",
+                    username = "new_friend",
+                    displayName = "New Friend",
+                    email = "new@example.com",
+                    isAdmin = false,
+                )
+        }
+
+        test("PlexTvUsersXmlParser returns an empty roster for an empty MediaContainer and rejects other root elements") {
+            PlexTvUsersXmlParser.parse(PlexFixtures.plexTvEmptyUsersXml).shouldBeEmpty()
+
+            shouldThrow<IllegalArgumentException> {
+                PlexTvUsersXmlParser.parse("""<errors><error code="1001" message="User could not be authenticated"/></errors>""")
+            }
+            shouldThrow<IllegalArgumentException> {
+                PlexTvUsersXmlParser.parse("""<users><user id="2002" username="yuki"/></users>""")
+            }
         }
 
         test("PlexTvUsersXmlParser parses shared/managed users and rejects XXE DOCTYPE declarations") {

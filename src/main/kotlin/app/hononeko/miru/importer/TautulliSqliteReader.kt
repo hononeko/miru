@@ -44,7 +44,7 @@ internal class TautulliSqliteSession(
         runSqlite {
             val userCols = tableColumns.getValue("users")
             val selectColumns =
-                listOf("user_id", "username", "friendly_name", "email", "thumb", "is_admin")
+                listOf("user_id", "username", "friendly_name", "email", "thumb", "is_admin", "deleted_user")
                     .joinToString(", ") { col ->
                         if (col in userCols) col else "NULL AS $col"
                     }
@@ -66,6 +66,7 @@ internal class TautulliSqliteSession(
                                     email = rs.readOptionalString("email"),
                                     thumb = rs.readOptionalString("thumb"),
                                     isAdmin = rs.readOptionalBooleanFlag("is_admin"),
+                                    isDeleted = rs.readOptionalBooleanFlag("deleted_user"),
                                 )
                         } catch (ex: Exception) {
                             malformed++

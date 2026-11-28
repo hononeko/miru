@@ -318,6 +318,7 @@ class TautulliImporterService(
     ): Map<String, DiscoveredUser> {
         val lastSeenByExternalId = historyUsers.lastSeenByExternalId
         val discovered = linkedMapOf<String, DiscoveredUser>()
+        var skippedDeleted = 0
         for (user in rawUsers) {
             val externalId =
                 user.userId?.trim()?.takeIf { it.isNotEmpty() }
@@ -332,6 +333,11 @@ class TautulliImporterService(
                     ?: "user-$externalId"
             // Skip Tautulli's seeded dummy local account (user_id=0 / Local) when it has no playback history.
             if (externalId == "0" && username.equals("Local", ignoreCase = true) && externalId !in lastSeenByExternalId) {
+                continue
+            }
+            // Users deleted in Tautulli are usually people who lost access; import them only when history needs them.
+            if (user.isDeleted && externalId !in lastSeenByExternalId) {
+                skippedDeleted++
                 continue
             }
             val displayName = user.friendlyName?.trim()?.takeIf { it.isNotEmpty() } ?: username
@@ -361,6 +367,11 @@ class TautulliImporterService(
                         lastSeenAtMs = lastSeenByExternalId[externalUserId],
                     )
             }
+        }
+        if (skippedDeleted > 0) {
+            warnings.addBoundedWarning(
+                "Skipped $skippedDeleted Tautulli user(s) marked as deleted that have no playback history",
+            )
         }
         return discovered
     }

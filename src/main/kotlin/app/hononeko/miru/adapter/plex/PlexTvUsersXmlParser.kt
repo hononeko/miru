@@ -37,6 +37,9 @@ internal object PlexTvUsersXmlParser {
                 throw IllegalArgumentException("Invalid Plex.tv users XML payload", e)
             }
 
+        // The roster decides which /accounts entries are kept, so only a MediaContainer counts as an answer (even an empty one).
+        require(document.documentElement?.tagName == "MediaContainer") { "Unexpected Plex.tv users XML root element" }
+
         val upperNodes = document.getElementsByTagName("User")
         val nodes = if (upperNodes.length > 0) upperNodes else document.getElementsByTagName("user")
         if (nodes.length == 0) return emptyList()

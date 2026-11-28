@@ -54,6 +54,13 @@ private fun MockRequestHandleScope.respondJson(
     status: HttpStatusCode = HttpStatusCode.OK,
 ): HttpResponseData = respond(content = json, status = status, headers = jsonHeaders())
 
+private fun MockRequestHandleScope.respondXml(xml: String): HttpResponseData =
+    respond(
+        content = xml,
+        status = HttpStatusCode.OK,
+        headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Xml.toString()),
+    )
+
 private fun assertTokenHeaderAndSafeUrl(request: HttpRequestData) {
     request.headers["X-Plex-Token"] shouldBe TEST_TOKEN
     request.url.toString() shouldNotContain TEST_TOKEN
@@ -382,6 +389,63 @@ class PlexMediaServerAdapterTest :
 
             val users = adapter.fetchUsers().shouldBeRight()
             users.map { it.externalId } shouldBe listOf("99887766", "3003")
+        }
+
+        test("fetchUsers leaves out /accounts entries for people the plex.tv roster no longer lists") {
+            val (adapter, requests) =
+                adapterWithMock(plexTvBaseUrl = TEST_PLEX_TV_URL) { request ->
+                    when {
+                        request.url.host == "plex.tv" && request.url.encodedPath == "/api/v2/user" ->
+                            respondJson(PlexFixtures.plexTvUserJson)
+                        request.url.host == "plex.tv" && request.url.encodedPath == "/api/users" ->
+                            respondXml(PlexFixtures.plexTvUsersXml)
+                        request.url.encodedPath == "/accounts" ->
+                            respondJson(PlexFixtures.accountsWithFormerUsersJson)
+                        else -> error("Unexpected path: ${request.url}")
+                    }
+                }
+
+            val users = adapter.fetchUsers().shouldBeRight()
+
+            users.map { it.externalId } shouldBe listOf("99887766", "2002", "3003")
+            requests.any { it.url.host == "plex.tv" && it.url.encodedPath == "/api/users" } shouldBe true
+        }
+
+        test("fetchUsers trusts an empty plex.tv roster but keeps every named account when the roster is unavailable") {
+            var rosterResponse: MockRequestHandleScope.() -> HttpResponseData = { respondXml(PlexFixtures.plexTvEmptyUsersXml) }
+            val (adapter, _) =
+                adapterWithMock(plexTvBaseUrl = TEST_PLEX_TV_URL) { request ->
+                    when {
+                        request.url.host == "plex.tv" && request.url.encodedPath == "/api/v2/user" ->
+                            respondJson(PlexFixtures.plexTvUserJson)
+                        request.url.host == "plex.tv" && request.url.encodedPath == "/api/users" ->
+                            rosterResponse()
+                        request.url.encodedPath == "/accounts" ->
+                            respondJson(PlexFixtures.accountsWithFormerUsersJson)
+                        else -> error("Unexpected path: ${request.url}")
+                    }
+                }
+            val everyNamedAccount = listOf("99887766", "2002", "3003", "4004", "5005")
+
+            // A valid empty roster means the owner shares with nobody: only the owner is synced.
+            adapter.fetchUsers().shouldBeRight().map { it.externalId } shouldBe listOf("99887766")
+
+            // A failed lookup must not look like an empty roster, or a plex.tv outage would hide every friend.
+            rosterResponse = { respond("upstream down", HttpStatusCode.ServiceUnavailable) }
+            adapter.fetchUsers().shouldBeRight().map { it.externalId } shouldBe everyNamedAccount
+
+            rosterResponse = { respond("unauthorized", HttpStatusCode.Unauthorized) }
+            adapter.fetchUsers().shouldBeRight().map { it.externalId } shouldBe everyNamedAccount
+
+            rosterResponse = { respondXml("""<errors><error code="1001" message="User could not be authenticated"/></errors>""") }
+            adapter.fetchUsers().shouldBeRight().map { it.externalId } shouldBe everyNamedAccount
+
+            rosterResponse = { respondXml("<MediaContainer><User id=\"2002\"") }
+            adapter.fetchUsers().shouldBeRight().map { it.externalId } shouldBe everyNamedAccount
+
+            // Once plex.tv answers again the former users drop out on the next sync.
+            rosterResponse = { respondXml(PlexFixtures.plexTvUsersXml) }
+            adapter.fetchUsers().shouldBeRight().map { it.externalId } shouldBe listOf("99887766", "2002", "3003")
         }
 
         test("does not poison owner cache when plex.tv fails transiently and recovers on subsequent poll") {

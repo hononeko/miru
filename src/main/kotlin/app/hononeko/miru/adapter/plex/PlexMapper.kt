@@ -82,12 +82,21 @@ object PlexMapper {
         )
     }
 
+    /**
+     * Maps the server's `/accounts` list, the optional plex.tv owner, and the optional plex.tv friends roster to media users.
+     *
+     * Plex keeps an account in `/accounts` after the owner stops sharing the server with that person or removes them as a
+     * friend. When [plexTvFriends] is known (non-null, even if empty), non-owner accounts that are missing from it are
+     * former users and are left out. When it is null (plex.tv is not configured, or the roster could not be fetched), every
+     * named account is kept, because a failed lookup must not look like an empty roster.
+     */
     fun mapUsers(
         accounts: List<PlexAccountDto>,
         plexTvUser: PlexTvUserDto? = null,
-        plexTvFriends: List<PlexTvFriendDto> = emptyList(),
+        plexTvFriends: List<PlexTvFriendDto>? = null,
     ): List<MediaUser> {
-        val friendsById = plexTvFriends.associateBy { it.id }
+        val friendsById = plexTvFriends.orEmpty().associateBy { it.id }
+        val rosterKnown = plexTvFriends != null
         val seenIds = linkedSetOf<String>()
         val users = mutableListOf<MediaUser>()
 
@@ -99,7 +108,7 @@ object PlexMapper {
                         mergeOwnerAccount(account = account, plexTvUser = plexTvUser)
                     } else {
                         val friend = friendsById[account.id]
-                        if (friend == null && isUnnamedOrPlaceholderAccount(account)) {
+                        if (friend == null && (rosterKnown || isUnnamedOrPlaceholderAccount(account))) {
                             return@forEach
                         }
                         mergeFriendAccount(account = account, friend = friend)
@@ -114,6 +123,7 @@ object PlexMapper {
         }
 
         plexTvFriends
+            .orEmpty()
             .filter { it.id > 0L }
             .forEach { friend ->
                 val hasIdentity =

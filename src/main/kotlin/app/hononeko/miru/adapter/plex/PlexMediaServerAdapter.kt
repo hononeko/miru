@@ -646,8 +646,12 @@ class PlexMediaServerAdapter(
         )
     }
 
-    private suspend fun fetchOptionalPlexTvFriends(): List<PlexTvFriendDto> {
-        val tvBase = normalizedPlexTvBaseUrl ?: return emptyList()
+    /**
+     * Returns the plex.tv friends roster (`/api/users`), or null when plex.tv is not configured or the roster could not be
+     * fetched or parsed. An empty list means plex.tv answered with no friends, which [PlexMapper.mapUsers] treats differently.
+     */
+    private suspend fun fetchOptionalPlexTvFriends(): List<PlexTvFriendDto>? {
+        val tvBase = normalizedPlexTvBaseUrl ?: return null
         return executeRequest(
             url = "$tvBase/api/users",
             acceptHeader = ContentType.Application.Xml.toString(),
@@ -657,8 +661,11 @@ class PlexMediaServerAdapter(
             applyPlexTvHeaders()
         }.fold(
             ifLeft = { error ->
-                logger.warn("Optional plex.tv users lookup failed: {}", sanitizeMessage(error.message))
-                emptyList()
+                logger.warn(
+                    "Optional plex.tv users lookup failed; keeping every named /accounts entry this sync: {}",
+                    sanitizeMessage(error.message),
+                )
+                null
             },
             ifRight = { response ->
                 try {
@@ -667,8 +674,11 @@ class PlexMediaServerAdapter(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    logger.warn("Failed to parse plex.tv users XML: {}", sanitizeMessage(e.message))
-                    emptyList()
+                    logger.warn(
+                        "Failed to parse plex.tv users XML; keeping every named /accounts entry this sync: {}",
+                        sanitizeMessage(e.message),
+                    )
+                    null
                 }
             },
         )

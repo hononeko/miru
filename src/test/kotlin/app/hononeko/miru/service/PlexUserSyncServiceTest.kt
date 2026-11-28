@@ -9,7 +9,9 @@ import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.MediaServerEvent
 import app.hononeko.miru.adapter.MediaUser
 import app.hononeko.miru.adapter.ServerIdentity
+import app.hononeko.miru.adapter.plex.PlexMediaServerAdapter
 import app.hononeko.miru.adapter.plex.PlexRuntimeManager
+import app.hononeko.miru.adapter.plex.createPlexHttpClient
 import app.hononeko.miru.cleanupOnStartupFailure
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.config.PlexConfig
@@ -32,6 +34,11 @@ import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
+import io.ktor.http.headersOf
 import io.ktor.server.testing.testApplication
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -251,6 +258,77 @@ class PlexUserSyncServiceTest :
                 handle.close()
                 dir.toFile().deleteRecursively()
             }
+        }
+
+        test("syncOnce does not re-create Plex users the plex.tv roster no longer lists and never deletes existing ones") {
+            val userRepo = InMemorySyncUserRepository()
+            // A former user who watched something before access was removed: kept so the history stays attached.
+            userRepo
+                .upsert(
+                    UserRecord(
+                        id = "old-roommate-id",
+                        serverId = "srv-1",
+                        externalUserId = "4004",
+                        username = "old_roommate",
+                        displayName = "Old Roommate",
+                        email = null,
+                        thumbUrl = null,
+                        isAdmin = false,
+                        lastSeenAtMs = 40_000L,
+                        createdAtMs = 10_000L,
+                        updatedAtMs = 10_000L,
+                    ),
+                ).shouldBeRight()
+
+            val xml = headersOf(HttpHeaders.ContentType, ContentType.Application.Xml.toString())
+            val json = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+            val engine =
+                MockEngine { request ->
+                    when {
+                        request.url.host == "plex.tv" && request.url.encodedPath == "/api/v2/user" ->
+                            respond("""{"id":99887766,"username":"kerrlab","title":"Alex Kerr"}""", headers = json)
+                        request.url.host == "plex.tv" && request.url.encodedPath == "/api/users" ->
+                            respond(
+                                """<MediaContainer size="1"><User id="2002" username="yuki" title="Yuki"/></MediaContainer>""",
+                                headers = xml,
+                            )
+                        request.url.encodedPath == "/accounts" ->
+                            respond(
+                                """{"MediaContainer":{"Account":[{"id":0,"name":""},{"id":1,"name":"kerrlab"},""" +
+                                    """{"id":2002,"name":"yuki"},{"id":4004,"name":"old_roommate"},{"id":5005,"name":"ex_friend"}]}}""",
+                                headers = json,
+                            )
+                        else -> error("Unexpected path: ${request.url}")
+                    }
+                }
+            val adapter =
+                PlexMediaServerAdapter(
+                    config = PlexConfig(baseUrl = "http://plex.local:32400", token = "sync-test-token"),
+                    httpClient = createPlexHttpClient(engine = engine),
+                    plexTvBaseUrl = "https://plex.tv",
+                )
+            val nowMs = AtomicLong(100_000L)
+            val service =
+                PlexUserSyncService(
+                    adapter = adapter,
+                    serverIdProvider = { "srv-1".right() },
+                    userRepository = userRepo,
+                    clock = { nowMs.get() },
+                )
+
+            // Two hourly syncs in a row: the former users must not come back on either one.
+            service.syncOnce().shouldBeRight() shouldBe 2
+            nowMs.set(3_700_000L)
+            service.syncOnce().shouldBeRight() shouldBe 2
+
+            val users = userRepo.findByServer("srv-1").shouldBeRight()
+            users.map { it.externalUserId }.toSet() shouldBe setOf("4004", "99887766", "2002")
+            userRepo.findByExternalId("srv-1", "5005").shouldBeRight() shouldBe null
+
+            val oldRoommate = userRepo.findByExternalId("srv-1", "4004").shouldBeRight()!!
+            oldRoommate.id shouldBe "old-roommate-id"
+            oldRoommate.lastSeenAtMs shouldBe 40_000L
+            oldRoommate.updatedAtMs shouldBe 10_000L
         }
 
         test("handles unconfigured or failing adapter cleanly and runs periodic 1-hour loop") {

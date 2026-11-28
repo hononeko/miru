@@ -3940,6 +3940,15 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            /** @description The uploaded Tautulli database exceeds the 256 MiB upload limit. SQLite keeps the space of deleted rows until a VACUUM, so running VACUUM on a copy of tautulli.db often brings it under the limit. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
         };
     };
     listGuardrails: {

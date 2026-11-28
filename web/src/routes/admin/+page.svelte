@@ -22,7 +22,15 @@
 		Upload,
 		X
 	} from '@lucide/svelte';
-	import { api, MiruApiError, unwrap, uploadBinaryAvatar, validateAvatarFile } from '$api/client';
+	import {
+		api,
+		MiruApiError,
+		tautulliImportTooLargeMessage,
+		unwrap,
+		uploadBinaryAvatar,
+		validateAvatarFile,
+		validateTautulliImportFile
+	} from '$api/client';
 	import type {
 		AccountResponse,
 		AdminServerStatusDto,
@@ -171,15 +179,27 @@
 	let importError = $state<string | null>(null);
 	let importReport = $state<TautulliImportResponse | null>(null);
 	let warningsOpen = $state(false);
+	let importFileInvalid = $state(false);
 
 	function handleImportFileChange(e: Event) {
 		const input = e.currentTarget as HTMLInputElement;
 		selectedImportFile = input.files?.[0] ?? null;
-		importError = null;
+		const validationError = selectedImportFile ? validateTautulliImportFile(selectedImportFile) : null;
+		importFileInvalid = validationError !== null;
+		importError = validationError;
+		if (validationError) {
+			importReport = null;
+		}
 	}
 
 	async function runTautulliImport(dryRun: boolean) {
 		if (!selectedImportFile) return;
+		const validationError = validateTautulliImportFile(selectedImportFile);
+		if (validationError) {
+			importFileInvalid = true;
+			importError = validationError;
+			return;
+		}
 		importSubmitting = true;
 		importError = null;
 		warningsOpen = false;
@@ -202,7 +222,17 @@
 				await loadAll();
 			}
 		} catch (err) {
-			importError = err instanceof MiruApiError ? err.detail : 'Failed to import Tautulli database';
+			if (err instanceof MiruApiError) {
+				// A 413 from a reverse proxy has no Miru problem body; explain the limit ourselves.
+				importError =
+					err.status === 413 && err.title !== 'Payload Too Large'
+						? tautulliImportTooLargeMessage(selectedImportFile?.size)
+						: err.detail;
+			} else {
+				// A server or proxy may reset the connection on a too-large body before fetch reads a response.
+				importError =
+					'Upload failed before Miru responded. The file may exceed the 256 MiB upload limit, or the connection was interrupted.';
+			}
 		} finally {
 			importSubmitting = false;
 		}
@@ -1975,7 +2005,7 @@
 					Data Import (Tautulli)
 				</h2>
 				<p class="mt-0.5 text-[11px] text-fg-muted">
-					Upload a <span class="font-mono">tautulli.db</span> SQLite database to import historical users and playback sessions.
+					Upload a <span class="font-mono">tautulli.db</span> SQLite database (max 256 MiB) to import historical users and playback sessions.
 				</p>
 			</div>
 			<Badge tone="neutral" mono>IDEMPOTENT · tautulli:&lt;id&gt;</Badge>
@@ -2011,7 +2041,7 @@
 				<Button
 					variant="outline"
 					size="md"
-					disabled={!selectedImportFile || importSubmitting}
+					disabled={!selectedImportFile || importFileInvalid || importSubmitting}
 					onclick={() => runTautulliImport(true)}
 				>
 					<FileSpreadsheet class="h-3.5 w-3.5" />
@@ -2020,7 +2050,7 @@
 				<Button
 					variant="primary"
 					size="md"
-					disabled={!selectedImportFile || importSubmitting}
+					disabled={!selectedImportFile || importFileInvalid || importSubmitting}
 					onclick={() => runTautulliImport(false)}
 				>
 					<Upload class="h-3.5 w-3.5" />

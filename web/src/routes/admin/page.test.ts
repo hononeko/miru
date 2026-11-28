@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api, MiruApiError } from '$api/client';
 import type { AccountResponse, AdminServerStatusDto, GuardrailRuleDto, JellyfinConnectionStatus, TerminationAuditEntryDto } from '$api/types';
@@ -666,6 +666,89 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 
 		const select = screen.getByLabelText('Account Role') as HTMLSelectElement;
 		expect([...select.options].map((option) => option.value)).toEqual(['USER', 'ADMIN']);
+	});
+
+	describe('Tautulli import size limit', () => {
+		const importSection = () =>
+			screen.getByRole('heading', { name: 'Data Import (Tautulli)' }).closest('section') as HTMLElement;
+
+		/** A File whose reported size is [size] without allocating it. */
+		const sizedFile = (size: number) => {
+			const file = new File([new Uint8Array(8)], 'tautulli.db');
+			Object.defineProperty(file, 'size', { value: size });
+			return file;
+		};
+
+		const chooseFile = async (file: File) => {
+			const input = importSection().querySelector('input[type="file"]') as HTMLInputElement;
+			Object.defineProperty(input, 'files', { value: [file], configurable: true });
+			await fireEvent.change(input);
+		};
+
+		const importButtons = () => [
+			screen.getByRole('button', { name: /Dry Run Preview/ }) as HTMLButtonElement,
+			screen.getByRole('button', { name: /Run Import/ }) as HTMLButtonElement
+		];
+
+		afterEach(() => {
+			vi.unstubAllGlobals();
+		});
+
+		it('states the 256 MiB limit and refuses an oversized file without uploading it', async () => {
+			const fetchMock = vi.fn();
+			vi.stubGlobal('fetch', fetchMock);
+			render(AdminPage);
+			await waitFor(() => expect(screen.getByRole('heading', { name: 'Data Import (Tautulli)' })).toBeTruthy());
+			expect(importSection().textContent).toContain('max 256 MiB');
+
+			await chooseFile(sizedFile(565 * 1000 * 1000));
+
+			const alert = await waitFor(() => within(importSection()).getByRole('alert'));
+			expect(alert.textContent).toContain('538.8 MiB');
+			expect(alert.textContent).toContain('256 MiB');
+			expect(alert.textContent).toContain('VACUUM');
+			for (const button of importButtons()) {
+				expect(button.disabled).toBe(true);
+			}
+			expect(fetchMock).not.toHaveBeenCalledWith(expect.stringContaining('/imports/tautulli'), expect.anything());
+
+			await chooseFile(sizedFile(1024));
+			await waitFor(() => expect(within(importSection()).queryByRole('alert')).toBeNull());
+			for (const button of importButtons()) {
+				expect(button.disabled).toBe(false);
+			}
+		});
+
+		it("shows the server's 413 explanation, and explains an upload the connection dropped", async () => {
+			const detail =
+				'The Tautulli database upload is larger than 256 MiB, which exceeds the maximum upload size of 256 MiB.';
+			vi.stubGlobal(
+				'fetch',
+				vi.fn(
+					async () =>
+						new Response(JSON.stringify({ title: 'Payload Too Large', status: 413, detail }), {
+							status: 413,
+							headers: { 'Content-Type': 'application/problem+json' }
+						})
+				)
+			);
+			render(AdminPage);
+			await waitFor(() => expect(screen.getByRole('heading', { name: 'Data Import (Tautulli)' })).toBeTruthy());
+			await chooseFile(sizedFile(1024));
+			await fireEvent.click(importButtons()[0]);
+			await waitFor(() => expect(within(importSection()).getByRole('alert').textContent).toContain(detail));
+
+			vi.stubGlobal(
+				'fetch',
+				vi.fn(async () => {
+					throw new TypeError('Failed to fetch');
+				})
+			);
+			await fireEvent.click(importButtons()[1]);
+			await waitFor(() =>
+				expect(within(importSection()).getByRole('alert').textContent).toContain('256 MiB upload limit')
+			);
+		});
 	});
 });
 

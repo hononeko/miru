@@ -1,7 +1,40 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AVATAR_MAX_BYTES, MiruApiError, uploadBinaryAvatar, validateAvatarFile } from './client';
+import {
+	AVATAR_MAX_BYTES,
+	MiruApiError,
+	TAUTULLI_IMPORT_MAX_BYTES,
+	tautulliImportTooLargeMessage,
+	uploadBinaryAvatar,
+	validateAvatarFile,
+	validateTautulliImportFile
+} from './client';
 
 const file = (size: number, type: string) => new File([new Uint8Array(size)], 'avatar', { type });
+
+/** A File reporting [size] bytes without allocating them. */
+const sizedFile = (size: number) => {
+	const f = new File([], 'tautulli.db');
+	Object.defineProperty(f, 'size', { value: size });
+	return f;
+};
+
+describe('Tautulli import file validation', () => {
+	it('accepts databases up to 256 MiB and explains larger or empty ones', () => {
+		expect(TAUTULLI_IMPORT_MAX_BYTES).toBe(256 * 1024 * 1024);
+		expect(validateTautulliImportFile(sizedFile(1024))).toBeNull();
+		expect(validateTautulliImportFile(sizedFile(TAUTULLI_IMPORT_MAX_BYTES))).toBeNull();
+
+		const tooLarge = validateTautulliImportFile(sizedFile(TAUTULLI_IMPORT_MAX_BYTES + 1));
+		expect(tooLarge).toContain('256 MiB');
+		expect(tooLarge).toContain('VACUUM');
+		expect(validateTautulliImportFile(sizedFile(565 * 1000 * 1000))).toContain('538.8 MiB');
+		expect(validateTautulliImportFile(sizedFile(0))).toContain('empty');
+	});
+
+	it('explains the limit without a size when the size is unknown', () => {
+		expect(tautulliImportTooLargeMessage()).toMatch(/^This Tautulli database exceeds the maximum upload size of 256 MiB\./);
+	});
+});
 
 describe('avatar uploads', () => {
 	afterEach(() => {

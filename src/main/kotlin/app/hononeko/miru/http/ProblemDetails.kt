@@ -44,6 +44,7 @@ fun MiruError.toHttpStatus(): HttpStatusCode =
         is MiruError.Forbidden -> HttpStatusCode.Forbidden
         is MiruError.NotFound -> HttpStatusCode.NotFound
         is MiruError.Conflict -> HttpStatusCode.Conflict
+        is MiruError.PayloadTooLarge -> HttpStatusCode.PayloadTooLarge
         is MiruError.TooManyRequests -> HttpStatusCode.TooManyRequests
         is MiruError.UpstreamAuthError -> HttpStatusCode.BadGateway
         is MiruError.UpstreamUnavailable -> HttpStatusCode.BadGateway
@@ -100,6 +101,16 @@ fun MiruError.toProblemDetails(instance: String? = null): ProblemDetails {
                 instance = instance,
             )
 
+        is MiruError.PayloadTooLarge ->
+            ProblemDetails(
+                type = "https://miru.hononeko.app/errors/payload-too-large",
+                title = "Payload Too Large",
+                status = status.value,
+                detail = message,
+                instance = instance,
+                errors = field?.let { mapOf(it to "must be <= ${formatBinarySize(maxBytes)}") },
+            )
+
         is MiruError.TooManyRequests ->
             ProblemDetails(
                 type = "https://miru.hononeko.app/errors/too-many-requests",
@@ -144,6 +155,18 @@ fun MiruError.toProblemDetails(instance: String? = null): ProblemDetails {
                 detail = "An unexpected internal error occurred",
                 instance = instance,
             )
+    }
+}
+
+private const val BYTES_PER_KIB = 1024L
+
+/** Formats [bytes] as a whole MiB, KiB, or byte count when exact, e.g. `256 MiB`. */
+internal fun formatBinarySize(bytes: Long): String {
+    val mib = BYTES_PER_KIB * BYTES_PER_KIB
+    return when {
+        bytes >= mib && bytes % mib == 0L -> "${bytes / mib} MiB"
+        bytes >= BYTES_PER_KIB && bytes % BYTES_PER_KIB == 0L -> "${bytes / BYTES_PER_KIB} KiB"
+        else -> "$bytes bytes"
     }
 }
 

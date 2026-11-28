@@ -56,6 +56,28 @@ export function validateAvatarFile(file: File): string | null {
 	return null;
 }
 
+/** Largest Tautulli database the server accepts (`MAX_TAUTULLI_UPLOAD_BYTES` in AdminImportRoutes.kt). */
+export const TAUTULLI_IMPORT_MAX_BYTES = 256 * 1024 * 1024;
+
+const VACUUM_HINT =
+	'SQLite keeps the space of deleted rows until a VACUUM, so run VACUUM on a copy of tautulli.db (or prune its history) and upload the smaller copy.';
+
+export function tautulliImportTooLargeMessage(sizeBytes?: number): string {
+	const received =
+		sizeBytes !== undefined ? ` is ${(sizeBytes / (1024 * 1024)).toFixed(1)} MiB, which` : '';
+	return `This Tautulli database${received} exceeds the maximum upload size of 256 MiB. ${VACUUM_HINT}`;
+}
+
+export function validateTautulliImportFile(file: File): string | null {
+	if (file.size <= 0) {
+		return 'Tautulli database file must not be empty.';
+	}
+	if (file.size > TAUTULLI_IMPORT_MAX_BYTES) {
+		return tautulliImportTooLargeMessage(file.size);
+	}
+	return null;
+}
+
 export async function uploadBinaryAvatar<T>(path: string, file: File): Promise<T> {
 	const validationError = validateAvatarFile(file);
 	if (validationError) {

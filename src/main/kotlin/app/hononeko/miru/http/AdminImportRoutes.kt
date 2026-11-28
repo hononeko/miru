@@ -13,25 +13,39 @@ import arrow.core.raise.either
 import arrow.core.raise.ensure
 import io.ktor.http.ContentType
 import io.ktor.http.Parameters
+import io.ktor.http.content.MultiPartData
 import io.ktor.http.content.PartData
-import io.ktor.http.content.forEachPart
+import io.ktor.server.request.contentLength
 import io.ktor.server.request.contentType
 import io.ktor.server.request.receiveMultipart
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.post
 import io.ktor.server.routing.route
 import io.ktor.utils.io.readAvailable
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.Locale
 
-private const val MAX_TAUTULLI_UPLOAD_BYTES: Long = 256L * 1024L * 1024L
+/** Largest Tautulli database the admin import endpoint accepts. */
+const val MAX_TAUTULLI_UPLOAD_BYTES: Long = 256L * 1024L * 1024L
+
+/**
+ * Headroom above the file limit for Ktor's own multipart limit. It covers boundaries, part headers,
+ * and the small form fields, and also the parser reading ahead of the file copy: Ktor's limit must
+ * never trip before Miru's own check, because its failure surfaces as an unhandled 500.
+ */
+private const val MULTIPART_OVERHEAD_BYTES: Long = 16L * 1024L * 1024L
 private const val STREAM_BUFFER_SIZE = 16 * 1024
+private const val BYTES_PER_MIB = 1024.0 * 1024.0
 
+@Suppress("LongMethod")
 fun Route.adminImportRoutes(
     tautulliImporterService: TautulliImporterService,
     authService: AuthService,
     authMode: AuthMode,
     watchedThresholdPercent: Int = DEFAULT_TAUTULLI_WATCHED_THRESHOLD_PERCENT,
+    maxUploadBytes: Long = MAX_TAUTULLI_UPLOAD_BYTES,
 ) {
     authenticated(authService = authService, authMode = authMode, requiredRole = MiruRole.ADMIN) {
         route("/api/v1/admin/imports") {
@@ -54,10 +68,21 @@ fun Route.adminImportRoutes(
                     return@post
                 }
 
+                // Ktor's multipart limit (50 MiB by default) must stay looser than Miru's file limit.
+                val requestLimit = maxUploadBytes + MULTIPART_OVERHEAD_BYTES
+                val declaredLength = call.request.contentLength()
+                if (declaredLength != null && declaredLength > requestLimit) {
+                    call.respondError(tautulliUploadTooLarge(maxUploadBytes, receivedBytes = declaredLength))
+                    return@post
+                }
+
                 var tempFile: Path? = null
                 try {
                     val upload =
-                        readMultipartUpload(call.receiveMultipart()) {
+                        readMultipartUpload(
+                            multipart = call.receiveMultipart(formFieldLimit = requestLimit),
+                            maxUploadBytes = maxUploadBytes,
+                        ) {
                             Files.createTempFile("miru-tautulli-", ".db").also { tempFile = it }
                         }
                     val result =
@@ -87,35 +112,65 @@ fun Route.adminImportRoutes(
     }
 }
 
+/** The 413 returned when a Tautulli database is larger than [maxBytes]. */
+internal fun tautulliUploadTooLarge(
+    maxBytes: Long,
+    receivedBytes: Long? = null,
+): MiruError.PayloadTooLarge {
+    val limit = formatBinarySize(maxBytes)
+    val received =
+        if (receivedBytes != null) {
+            "is about ${formatMebibytes(receivedBytes)}"
+        } else {
+            "is larger than $limit"
+        }
+    return MiruError.PayloadTooLarge(
+        maxBytes = maxBytes,
+        field = "file",
+        message =
+            "The Tautulli database upload $received, which exceeds the maximum upload size of $limit. " +
+                "SQLite keeps the space of deleted rows until a VACUUM, so run VACUUM on a copy of " +
+                "tautulli.db (or prune its history) and upload the smaller copy.",
+    )
+}
+
+private fun formatMebibytes(bytes: Long): String = String.format(Locale.ROOT, "%.1f MiB", bytes / BYTES_PER_MIB)
+
 private data class ParsedMultipartUpload(
     val file: Path,
     val formDryRun: Boolean?,
     val formServerId: String?,
 )
 
+/**
+ * Reads the multipart body part by part, and stops at the first error so that an oversized file is
+ * not drained to its end before Miru answers.
+ */
+@Suppress("CyclomaticComplexMethod", "NestedBlockDepth", "LongMethod")
 private suspend fun readMultipartUpload(
-    multipart: io.ktor.http.content.MultiPartData,
+    multipart: MultiPartData,
+    maxUploadBytes: Long,
     tempFileSupplier: () -> Path,
-): Either<MiruError.ValidationError, ParsedMultipartUpload> {
+): Either<MiruError, ParsedMultipartUpload> {
     var tempFile: Path? = null
     var bytesWritten = 0L
     var hasFilePart = false
     var formDryRun: Boolean? = null
     var formServerId: String? = null
-    var validationError: MiruError.ValidationError? = null
+    var uploadError: MiruError? = null
 
-    multipart.forEachPart { part ->
-        try {
-            if (validationError == null) {
+    try {
+        while (uploadError == null) {
+            val part = multipart.readPart() ?: break
+            try {
                 when (part) {
                     is PartData.FileItem -> {
                         if (part.name == "file" && !hasFilePart) {
                             hasFilePart = true
                             val target = tempFileSupplier()
                             tempFile = target
-                            val copyResult = copyPartWithLimit(part, target)
-                            copyResult.fold(
-                                ifLeft = { validationError = it },
+                            copyPartWithLimit(part, target, maxUploadBytes).fold(
+                                ifLeft = { uploadError = it },
                                 ifRight = { bytesWritten = it },
                             )
                         }
@@ -125,7 +180,7 @@ private suspend fun readMultipartUpload(
                         when (part.name) {
                             "dryRun" -> {
                                 parseBooleanString(part.value, "dryRun").fold(
-                                    ifLeft = { validationError = it },
+                                    ifLeft = { uploadError = it },
                                     ifRight = { formDryRun = it },
                                 )
                             }
@@ -138,14 +193,18 @@ private suspend fun readMultipartUpload(
 
                     else -> Unit
                 }
+            } finally {
+                part.release()
             }
-        } finally {
-            part.release()
         }
+    } catch (e: IOException) {
+        // Ktor's multipart parser throws once a part exceeds `formFieldLimit`; any other failure stays a 500.
+        if (!e.isMultipartLimitExceeded()) throw e
+        uploadError = tautulliUploadTooLarge(maxUploadBytes)
     }
 
     return either {
-        validationError?.let { raise(it) }
+        uploadError?.let { raise(it) }
         val file = tempFile
         ensure(hasFilePart && file != null && bytesWritten > 0L) {
             MiruError.ValidationError(
@@ -161,10 +220,17 @@ private suspend fun readMultipartUpload(
     }
 }
 
+private fun Throwable.isMultipartLimitExceeded(): Boolean =
+    generateSequence(this) { it.cause }.any { cause ->
+        val message = cause.message.orEmpty()
+        message.contains("limit", ignoreCase = true) && message.contains("exceeded", ignoreCase = true)
+    }
+
 private suspend fun copyPartWithLimit(
     part: PartData.FileItem,
     target: Path,
-): Either<MiruError.ValidationError, Long> =
+    maxUploadBytes: Long,
+): Either<MiruError, Long> =
     either {
         var totalBytes = 0L
         val buffer = ByteArray(STREAM_BUFFER_SIZE)
@@ -176,12 +242,7 @@ private suspend fun copyPartWithLimit(
                 if (read < 0) break
                 if (read == 0) continue
                 totalBytes += read
-                ensure(totalBytes <= MAX_TAUTULLI_UPLOAD_BYTES) {
-                    MiruError.ValidationError(
-                        message = "Uploaded file exceeds maximum allowed size of 256 MiB",
-                        fieldErrors = mapOf("file" to "must be <= 256 MiB"),
-                    )
-                }
+                ensure(totalBytes <= maxUploadBytes) { tautulliUploadTooLarge(maxUploadBytes) }
                 output.write(buffer, 0, read)
             }
         }

@@ -32,6 +32,13 @@ sealed interface MiruError {
         override val message: String,
     ) : MiruError
 
+    /** A request body (such as an uploaded file) exceeds the largest size Miru accepts, [maxBytes]. */
+    data class PayloadTooLarge(
+        val maxBytes: Long,
+        override val message: String,
+        val field: String? = null,
+    ) : MiruError
+
     data class TooManyRequests(
         override val message: String = "Too many requests; please try again later",
         val retryAfterSeconds: Long = 60L,

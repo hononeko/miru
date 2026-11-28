@@ -1134,6 +1134,14 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '413':
+          description: >-
+            The uploaded Tautulli database exceeds the 256 MiB upload limit. SQLite keeps the space of
+            deleted rows until a VACUUM, so running VACUUM on a copy of tautulli.db often brings it under the limit.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
         '401':
           description: Authentication required
           content:

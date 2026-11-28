@@ -30,10 +30,13 @@ import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.ktor.client.request.cookie
+import io.ktor.client.request.forms.ChannelProvider
+import io.ktor.client.request.forms.FormBuilder
 import io.ktor.client.request.forms.MultiPartFormDataContent
 import io.ktor.client.request.forms.formData
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
+import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.Headers
@@ -41,6 +44,10 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.server.testing.testApplication
+import io.ktor.utils.io.writeFully
+import io.ktor.utils.io.writer
+import kotlinx.coroutines.DelicateCoroutinesApi
+import kotlinx.coroutines.GlobalScope
 import java.nio.file.Files
 import java.nio.file.Path
 import java.sql.DriverManager
@@ -270,4 +277,148 @@ class AdminImportRoutesTest :
                 }
             }
         }
+
+        test("rejects an oversized Tautulli upload with 413 problem details, whether or not its length is declared") {
+            createAdminImportHarness().use { harness ->
+                val adminLogin = harness.authService.setupInitialAdmin("admin", "Admin-password-123").shouldBeRight()
+                // Beyond the limit plus Ktor's 16 MiB multipart headroom, so the Content-Length check applies.
+                val oversized = ByteArray(17 * 1024 * 1024) { 7 }
+
+                testApplication {
+                    application {
+                        miruModule(
+                            config = harness.appConfig,
+                            authService = harness.authService,
+                            tautulliImporterService = harness.importerService,
+                            tautulliMaxUploadBytes = 1024L,
+                        )
+                    }
+                    val tempFilesBefore = tautulliTempFiles()
+
+                    // Content-Length is known: rejected before the body is read.
+                    val declaredResp =
+                        client.post("/api/v1/admin/imports/tautulli?dryRun=true") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            setBody(MultiPartFormDataContent(formData { appendTautulliFile(oversized) }))
+                        }
+                    declaredResp.assertPayloadTooLarge(limitText = "1 KiB")
+
+                    // Streamed without a Content-Length: rejected while copying the file part.
+                    val streamedResp =
+                        client.post("/api/v1/admin/imports/tautulli?dryRun=true") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            setBody(
+                                MultiPartFormDataContent(
+                                    formData { appendStreamedTautulliFile(size = 4L * 1024L) },
+                                ),
+                            )
+                        }
+                    streamedResp.assertPayloadTooLarge(limitText = "1 KiB")
+
+                    harness.historyRepo.query(HistoryFilter()).shouldBeRight().totalCount shouldBe 0L
+                    tautulliTempFiles() shouldBe tempFilesBefore
+                }
+            }
+        }
+
+        test("accepts uploads above Ktor's 50 MiB multipart default and returns 413 above 256 MiB, never 500") {
+            createAdminImportHarness().use { harness ->
+                val adminLogin = harness.authService.setupInitialAdmin("admin", "Admin-password-123").shouldBeRight()
+
+                testApplication {
+                    application {
+                        miruModule(
+                            config = harness.appConfig,
+                            authService = harness.authService,
+                            tautulliImporterService = harness.importerService,
+                        )
+                    }
+
+                    // 60 MiB of non-SQLite bytes passes the size limits and reaches SQLite validation.
+                    val midSizeResp =
+                        client.post("/api/v1/admin/imports/tautulli?dryRun=true") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            setBody(
+                                MultiPartFormDataContent(
+                                    formData { appendStreamedTautulliFile(size = 60L * 1024L * 1024L) },
+                                ),
+                            )
+                        }
+                    midSizeResp.status shouldBe HttpStatusCode.BadRequest
+                    midSizeResp.bodyAsText() shouldContain "Invalid SQLite"
+
+                    // Just over 256 MiB, streamed: a clear 413, as for the reported 565 MB database.
+                    val oversizedResp =
+                        client.post("/api/v1/admin/imports/tautulli?dryRun=true") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            setBody(
+                                MultiPartFormDataContent(
+                                    formData { appendStreamedTautulliFile(size = MAX_TAUTULLI_UPLOAD_BYTES + 1024L * 1024L) },
+                                ),
+                            )
+                        }
+                    oversizedResp.assertPayloadTooLarge(limitText = "256 MiB")
+                }
+            }
+        }
+
+        test("maps PayloadTooLarge to a 413 problem with the file field error") {
+            val problem = tautulliUploadTooLarge(MAX_TAUTULLI_UPLOAD_BYTES, receivedBytes = 565L * 1000L * 1000L).toProblemDetails()
+            problem.status shouldBe 413
+            problem.title shouldBe "Payload Too Large"
+            problem.type shouldBe "https://miru.hononeko.app/errors/payload-too-large"
+            problem.detail shouldContain "538.8 MiB"
+            problem.detail shouldContain "256 MiB"
+            problem.detail shouldContain "VACUUM"
+            problem.errors shouldBe mapOf("file" to "must be <= 256 MiB")
+        }
     })
+
+private val tautulliFileHeaders =
+    Headers.build {
+        append(HttpHeaders.ContentDisposition, "form-data; name=\"file\"; filename=\"tautulli.db\"")
+    }
+
+private fun FormBuilder.appendTautulliFile(bytes: ByteArray) {
+    append("file", bytes, tautulliFileHeaders)
+}
+
+/** Appends a file part of [size] bytes with no declared length, so the request is sent chunked. */
+@OptIn(DelicateCoroutinesApi::class)
+private fun FormBuilder.appendStreamedTautulliFile(size: Long) {
+    append(
+        "file",
+        ChannelProvider(size = null) {
+            GlobalScope
+                .writer {
+                    val chunk = ByteArray(64 * 1024) { 1 }
+                    var remaining = size
+                    while (remaining > 0) {
+                        val length = minOf(remaining, chunk.size.toLong()).toInt()
+                        channel.writeFully(chunk, 0, length)
+                        remaining -= length
+                    }
+                }.channel
+        },
+        tautulliFileHeaders,
+    )
+}
+
+private suspend fun HttpResponse.assertPayloadTooLarge(limitText: String) {
+    status shouldBe HttpStatusCode.PayloadTooLarge
+    contentType()?.withoutParameters() shouldBe ContentType.Application.ProblemJson
+    val problem = MiruJson.decodeFromString<ProblemDetails>(bodyAsText())
+    problem.status shouldBe 413
+    problem.type shouldBe "https://miru.hononeko.app/errors/payload-too-large"
+    problem.detail shouldContain limitText
+    problem.errors shouldBe mapOf("file" to "must be <= $limitText")
+}
+
+private fun tautulliTempFiles(): Set<String> =
+    Files.list(Path.of(System.getProperty("java.io.tmpdir"))).use { paths ->
+        paths
+            .map { it.fileName.toString() }
+            .filter { it.startsWith("miru-tautulli-") }
+            .toList()
+            .toSet()
+    }

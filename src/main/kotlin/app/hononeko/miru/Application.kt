@@ -26,6 +26,7 @@ import app.hononeko.miru.config.AppConfigLoader
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.health.NamedReadinessCheck
 import app.hononeko.miru.health.ReadinessService
+import app.hononeko.miru.http.MAX_TAUTULLI_UPLOAD_BYTES
 import app.hononeko.miru.http.adminImportRoutes
 import app.hononeko.miru.http.artworkRoutes
 import app.hononeko.miru.http.authRoutes
@@ -1233,6 +1234,7 @@ fun Application.miruModule(
     mediaServerRegistry: MediaServerRegistry? = null,
     mediaServerManagementService: MediaServerManagementService? = null,
     syncServerUsers: (suspend (serverId: String) -> Unit)? = null,
+    tautulliMaxUploadBytes: Long = MAX_TAUTULLI_UPLOAD_BYTES,
 ) {
     if (realtime != null) {
         monitor.subscribe(ApplicationStarted) {
@@ -1291,6 +1293,7 @@ fun Application.miruModule(
                 mediaServerRegistry = mediaServerRegistry,
                 mediaServerManagementService = mediaServerManagementService,
                 syncServerUsers = syncServerUsers,
+                tautulliMaxUploadBytes = tautulliMaxUploadBytes,
             )
         }
         if (metricsService != null && config.metrics.enabled && config.metrics.port == config.server.port) {
@@ -1324,6 +1327,7 @@ private fun io.ktor.server.routing.Routing.registerAuthenticatedRoutes(
     mediaServerRegistry: MediaServerRegistry?,
     mediaServerManagementService: MediaServerManagementService?,
     syncServerUsers: (suspend (serverId: String) -> Unit)?,
+    tautulliMaxUploadBytes: Long,
 ) {
     authRoutes(
         authService = authService,
@@ -1414,6 +1418,7 @@ private fun io.ktor.server.routing.Routing.registerAuthenticatedRoutes(
             authService = authService,
             authMode = config.auth.mode,
             watchedThresholdPercent = config.session.watchedThresholdPercent,
+            maxUploadBytes = tautulliMaxUploadBytes,
         )
     }
     if (tautulliCompatService != null && config.tautulliCompat.enabled) {

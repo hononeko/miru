@@ -279,6 +279,7 @@ data class MediaPlayRow(
     val grandparentRatingKey: String?,
     val watchedDurationSec: Int,
     val startedAtMs: Long,
+    val stoppedAtMs: Long,
 )
 
 data class ClientStatsRow(

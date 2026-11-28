@@ -152,6 +152,7 @@ fun repositoryContractSpec(handleProvider: () -> DatabaseHandle): TestFactory =
         libraryGrowthTests { ctx }
         libraryGrandparentTests { ctx }
         mediaPlayTests { ctx }
+        watchTimePlayTests { ctx }
         staleMediaTests { ctx }
         staleMediaOrderingTests { ctx }
         queryIndexTests { ctx }
@@ -782,6 +783,79 @@ private fun FunSpecRootScope.mediaPlaySummaryTests(ctxProvider: () -> ContractCo
 }
 
 @Suppress("LongParameterList")
+private fun FunSpecRootScope.watchTimePlayTests(ctxProvider: () -> ContractContext) {
+    context("PlaybackHistoryRepository plays for watch time") {
+        test("streams the watch time plays of a user, or of an item by its key, its cached show, or its show's title") {
+            val ctx = ctxProvider()
+            ctx.servers.upsert(sampleServer(id = "srv-1")).shouldBeRight()
+            ctx.servers.upsert(sampleServer(id = "srv-2", machineId = "mach-2")).shouldBeRight()
+            ctx.users.upsert(sampleUser(id = "u-1", serverId = "srv-1")).shouldBeRight()
+            ctx.users.upsert(sampleUser(id = "u-2", serverId = "srv-1", username = "bob")).shouldBeRight()
+            ctx.users.upsert(sampleUser(id = "u-9", serverId = "srv-2", username = "other")).shouldBeRight()
+            ctx.library
+                .upsertMediaItems(
+                    listOf(
+                        cachedItem("201", "episode", "2", "Severance", "200"),
+                        cachedItem("202", "episode", "2", "Severance", "200"),
+                        // Another show with the same title, in another section
+                        cachedItem("301", "episode", "3", "Severance", "300"),
+                        cachedItem("201", "episode", "8", "Elsewhere", "900", serverId = "srv-2"),
+                    ),
+                ).shouldBeRight()
+
+            fun episode(
+                id: String,
+                userId: String,
+                ratingKey: String,
+                sectionKey: String,
+                startedAtMs: Long,
+                serverId: String = "srv-1",
+            ) = sampleHistory(
+                id = id, serverId = serverId, userId = userId, ratingKey = ratingKey, mediaType = "episode",
+                grandparentTitle = "Severance", sectionKey = sectionKey, startedAtMs = startedAtMs, stoppedAtMs = startedAtMs + 500L,
+            )
+            listOf(
+                sampleHistory(id = "h-movie", userId = "u-1", ratingKey = "11", startedAtMs = 1_000L, stoppedAtMs = 1_500L),
+                episode("h-201", "u-1", "201", "2", startedAtMs = 2_000L),
+                episode("h-202", "u-2", "202", "2", startedAtMs = 3_000L),
+                // No longer in the library: found by the title of its show
+                episode("h-gone", "u-1", "299", "2", startedAtMs = 4_000L),
+                episode("h-301", "u-2", "301", "3", startedAtMs = 5_000L),
+                episode("h-other", "u-9", "201", "8", startedAtMs = 6_000L, serverId = "srv-2"),
+            ).forEach { ctx.history.insert(it).shouldBeRight() }
+
+            suspend fun started(
+                userId: String? = null,
+                itemRatingKey: String? = null,
+                grandparentTitle: String? = null,
+            ): List<Long> {
+                val rows = mutableListOf<MediaPlayRow>()
+                ctx.history.forEachWatchTimePlay("srv-1", userId, itemRatingKey, grandparentTitle) { rows += it }.shouldBeRight()
+                return rows.map { it.startedAtMs }
+            }
+
+            started() shouldContainExactly listOf(1_000L, 2_000L, 3_000L, 4_000L, 5_000L)
+            started(itemRatingKey = "11") shouldContainExactly listOf(1_000L)
+            started(itemRatingKey = "201") shouldContainExactly listOf(2_000L)
+            started(itemRatingKey = "200") shouldContainExactly listOf(2_000L, 3_000L)
+            started(itemRatingKey = "200", grandparentTitle = "Severance") shouldContainExactly listOf(2_000L, 3_000L, 4_000L, 5_000L)
+            started(userId = "u-2") shouldContainExactly listOf(3_000L, 5_000L)
+            started(userId = "u-2", itemRatingKey = "200") shouldContainExactly listOf(3_000L)
+            started(userId = "u-9") shouldHaveSize 0
+            started(itemRatingKey = "404") shouldHaveSize 0
+
+            val rows = mutableListOf<MediaPlayRow>()
+            ctx.history.forEachWatchTimePlay("srv-1", itemRatingKey = "202") { rows += it }.shouldBeRight()
+            rows.single().let { row ->
+                row.stoppedAtMs shouldBe 3_500L
+                row.watchedDurationSec shouldBe 100
+                row.grandparentRatingKey shouldBe "200"
+                row.sectionKey shouldBe "2"
+            }
+        }
+    }
+}
+
 private fun contractMediaPlay(
     id: String,
     userId: String,

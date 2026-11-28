@@ -5,6 +5,7 @@ import app.hononeko.miru.config.AuthMode
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.HistorySortDirection
 import app.hononeko.miru.persistence.model.HistorySortField
+import app.hononeko.miru.service.TAUTULLI_DEFAULT_QUERY_DAYS
 import app.hononeko.miru.service.TautulliCompatService
 import app.hononeko.miru.service.TautulliHistoryQuery
 import app.hononeko.miru.service.TautulliHomeStatsQuery
@@ -38,7 +39,20 @@ private const val MAX_STATS_COUNT = 10_000
 private const val MAX_HISTORY_LENGTH = 1_000
 private const val DEFAULT_HISTORY_LENGTH = 25
 
-private val COMMANDS = listOf("arnold", "get_history", "get_home_stats", "get_tautulli_info", "status")
+private val COMMANDS =
+    listOf(
+        "arnold",
+        "get_history",
+        "get_home_stats",
+        "get_item_user_stats",
+        "get_item_watch_time_stats",
+        "get_tautulli_info",
+        "get_user_watch_time_stats",
+        "status",
+    )
+
+/** Media types that Tautulli expands to their items by asking Plex, which Miru cannot do. */
+private val ITEM_CONTAINER_TYPES = setOf("collection", "playlist")
 
 private val EMPTY_DATA = JsonObject(emptyMap())
 
@@ -98,6 +112,9 @@ fun Route.tautulliCompatRoutes(
                         "get_tautulli_info" -> TautulliAnswer(tautulliInfoJson(appVersion))
                         "get_home_stats" -> homeStats(params, tautulliCompatService)
                         "get_history" -> history(params, tautulliCompatService, watchedThresholdPercent)
+                        "get_item_watch_time_stats" -> itemWatchTimeStats(params, tautulliCompatService)
+                        "get_item_user_stats" -> itemUserStats(params, tautulliCompatService)
+                        "get_user_watch_time_stats" -> userWatchTimeStats(params, tautulliCompatService)
                         "status" -> TautulliAnswer(EMPTY_DATA, message = "Ok")
                         else -> TautulliAnswer(JsonPrimitive("Get to the chopper!"))
                     }
@@ -225,14 +242,67 @@ private suspend fun Raise<MiruError>.history(
     return TautulliAnswer(service.history(query).bind().toTautulliJson(draw, watchedThresholdPercent))
 }
 
+private suspend fun Raise<MiruError>.itemWatchTimeStats(
+    params: Parameters,
+    service: TautulliCompatService,
+): TautulliAnswer {
+    val ratingKey = itemRatingKey(params)
+    val queryDays = queryDays(params)
+    return TautulliAnswer(service.itemWatchTimeStats(ratingKey, queryDays).bind().toWatchTimeJson())
+}
+
+private suspend fun Raise<MiruError>.itemUserStats(
+    params: Parameters,
+    service: TautulliCompatService,
+): TautulliAnswer = TautulliAnswer(service.itemUserStats(itemRatingKey(params)).bind().toUserStatsJson())
+
+private suspend fun Raise<MiruError>.userWatchTimeStats(
+    params: Parameters,
+    service: TautulliCompatService,
+): TautulliAnswer {
+    val userId = requiredId(params, "user_id")
+    val queryDays = queryDays(params)
+    return TautulliAnswer(service.userWatchTimeStats(userId, queryDays).bind().toWatchTimeJson())
+}
+
+/** The rating key of the item that a command is about. Collections and playlists would need Plex to list their items. */
+private fun Raise<MiruError>.itemRatingKey(params: Parameters): String {
+    ensure(params.text("media_type")?.lowercase() !in ITEM_CONTAINER_TYPES) { unsupported("media_type") }
+    return requiredId(params, "rating_key")
+}
+
+/** A required ID, which in Tautulli is always a number. */
+private fun Raise<MiruError>.requiredId(
+    params: Parameters,
+    name: String,
+): String {
+    val raw = ensureNotNull(params.text(name)) { MiruError.ValidationError("Parameter $name is required") }
+    ensure(raw.all { it in '0'..'9' }) { MiruError.ValidationError("$name must be a number") }
+    return raw
+}
+
+/** Days of the watch time windows, like "1,7,30,0", where 0 is all time. */
+private fun Raise<MiruError>.queryDays(params: Parameters): List<Int> {
+    val raw = params.values("query_days") ?: return TAUTULLI_DEFAULT_QUERY_DAYS
+    return raw.map { value ->
+        val days = value.toIntOrNull()
+        ensure(days != null && days in 0..MAX_DAYS) {
+            MiruError.ValidationError("query_days must be numbers from 0 to $MAX_DAYS separated by commas")
+        }
+        days
+    }
+}
+
 private fun Parameters.text(name: String): String? = this[name]?.trim()?.takeIf { it.isNotEmpty() }
 
-private fun Parameters.list(name: String): Set<String>? =
+private fun Parameters.list(name: String): Set<String>? = values(name)?.toSet()
+
+/** The comma-separated values of [name] in their order, or null without any. */
+private fun Parameters.values(name: String): List<String>? =
     text(name)
         ?.split(',')
         ?.map { it.trim() }
         ?.filter { it.isNotEmpty() }
-        ?.toSet()
         ?.takeIf { it.isNotEmpty() }
 
 private fun Raise<MiruError>.int(

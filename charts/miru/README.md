@@ -190,7 +190,7 @@ auth:
 If an external proxy (Authelia, Authentik Outpost, oauth2-proxy, Cloudflare Access, Tailscale, etc.) handles authentication in front of Miru, set `auth.mode: none` so users are not prompted twice. No `auth.sessionSecret` is required (keep `security.encryptionKey` if you sign into Plex from the Admin UI).
 
 > [!IMPORTANT]
-> With `auth.mode: none`, any pod in the cluster can reach `svc/miru:8080` directly and bypass your forward-auth proxy unless you keep `service.type: ClusterIP` and restrict `networkPolicy.ingressFrom` to the ingress controller or gateway namespace (plus Kometa if `tautulliCompat.enabled: true`).
+> With `auth.mode: none`, any pod in the cluster can reach `svc/miru:8080` directly and bypass your forward-auth proxy unless you keep `service.type: ClusterIP` and restrict `networkPolicy.ingressFrom` to the ingress controller or gateway namespace (plus Kometa or Seerr if `tautulliCompat.enabled: true`).
 
 ```yaml
 auth:

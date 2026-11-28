@@ -1186,7 +1186,7 @@ export interface paths {
         };
         /**
          * Answer a command of Tautulli's API (administrator API keys only)
-         * @description Only there with ENABLE_TAUTULLI_COMPAT_API=true. Errors have Tautulli's format instead of Problem Details. Filters of Tautulli that Miru does not support are refused rather than ignored. See https://github.com/hononeko/miru/blob/main/docs/tautulli-api.md.
+         * @description Only there with ENABLE_TAUTULLI_COMPAT_API=true. Errors have Tautulli's format instead of Problem Details. Filters of Tautulli that Miru does not support are refused rather than ignored. Kometa and Seerr use it. See https://github.com/hononeko/miru/blob/main/docs/tautulli-api.md.
          */
         get: operations["tautulliApi"];
         put?: never;
@@ -6448,7 +6448,7 @@ export interface operations {
     tautulliApi: {
         parameters: {
             query: {
-                cmd: "arnold" | "get_history" | "get_home_stats" | "get_tautulli_info" | "status";
+                cmd: "arnold" | "get_history" | "get_home_stats" | "get_item_user_stats" | "get_item_watch_time_stats" | "get_tautulli_info" | "get_user_watch_time_stats" | "status";
                 /** @description Days (get_home_stats) */
                 time_range?: number;
                 /** @description Rows per statistic (get_home_stats) */
@@ -6461,12 +6461,18 @@ export interface operations {
                 stat_id?: "top_movies" | "popular_movies" | "top_tv" | "popular_tv" | "top_music" | "popular_music";
                 /** @description Key of a library section; several separated by commas in get_history */
                 section_id?: string;
-                /** @description ID of a Plex account, or several separated by commas */
+                /** @description ID of a Plex account, or several separated by commas. Required by get_user_watch_time_stats, which takes one. */
                 user_id?: string;
-                /** @description Rating key of an item, or several separated by commas (get_history) */
+                /** @description Rating key of an item, or several separated by commas in get_history. Required by get_item_watch_time_stats and get_item_user_stats, which take the key of a movie, episode, track, show or artist. */
                 rating_key?: string;
-                /** @description movie, episode, track, clip, live or all, or several separated by commas (get_history) */
+                /** @description movie, episode, track, clip, live or all, or several separated by commas (get_history). The item commands refuse collection and playlist and ignore other values. */
                 media_type?: string;
+                /** @description Days of each watch time window, separated by commas, where 0 is all time (get_item_watch_time_stats, get_user_watch_time_stats). Each is from 0 to 36500. */
+                query_days?: string;
+                /** @description Accepted and without effect, as Miru keeps a resumed play as one */
+                grouping?: 0 | 1;
+                /** @description Accepted and without effect, as Miru has no archived users or libraries */
+                include_archived?: 0 | 1;
                 /** @description First day, in UTC (get_history) */
                 after?: string;
                 /** @description Last day, in UTC (get_history) */

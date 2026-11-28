@@ -4,7 +4,9 @@ import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.service.TautulliHistory
 import app.hononeko.miru.service.TautulliHistoryRow
 import app.hononeko.miru.service.TautulliHomeStat
+import app.hononeko.miru.service.TautulliItemUserStat
 import app.hononeko.miru.service.TautulliMediaStat
+import app.hononeko.miru.service.TautulliWatchTime
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -173,6 +175,37 @@ private fun TautulliHistoryRow.toTautulliJson(watchedThresholdPercent: Int): Jso
         put("session_key", JsonNull)
     }
 }
+
+internal fun List<TautulliWatchTime>.toWatchTimeJson(): JsonArray =
+    buildJsonArray {
+        for (window in this@toWatchTimeJson) {
+            add(
+                buildJsonObject {
+                    put("query_days", window.queryDays)
+                    put("total_time", window.totalTimeSec)
+                    put("total_plays", window.totalPlays)
+                },
+            )
+        }
+    }
+
+internal fun List<TautulliItemUserStat>.toUserStatsJson(): JsonArray =
+    buildJsonArray {
+        for (stat in this@toUserStatsJson) {
+            val user = stat.user
+            add(
+                buildJsonObject {
+                    put("friendly_name", user.displayName?.takeIf { it.isNotBlank() } ?: user.username)
+                    put("user_id", tautulliId(user.externalUserId))
+                    // A Plex avatar is a plex.tv URL; anything else would not load outside Miru
+                    put("user_thumb", user.thumbUrl?.takeIf { it.startsWith("https://") || it.startsWith("http://") }.orEmpty())
+                    put("username", user.username)
+                    put("total_plays", stat.totalPlays)
+                    put("total_time", stat.totalTimeSec)
+                },
+            )
+        }
+    }
 
 /** Tautulli's IDs are numbers, and tools compare them as such. */
 internal fun tautulliId(raw: String?): JsonElement =

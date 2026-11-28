@@ -175,6 +175,20 @@ interface PlaybackHistoryRepository {
         onRow: (MediaPlayRow) -> Unit,
     ): Either<MiruError.PersistenceError, Unit> = Either.Right(Unit)
 
+    /**
+     * Plays on a server that a question about watch time is about, oldest first: those of [userId] when it is given, and
+     * those of an item when [itemRatingKey] is. An item's plays are the ones with its rating key and the ones of cached
+     * items whose show or artist it is. With [grandparentTitle], also the ones whose show or artist has that title, so that
+     * episodes and tracks that are no longer in the library are found too: callers decide which of those are the item's.
+     */
+    suspend fun forEachWatchTimePlay(
+        serverId: String,
+        userId: String? = null,
+        itemRatingKey: String? = null,
+        grandparentTitle: String? = null,
+        onRow: (MediaPlayRow) -> Unit,
+    ): Either<MiruError.PersistenceError, Unit> = Either.Right(Unit)
+
     suspend fun forEachClientStatsRow(
         serverId: String? = null,
         userIds: Set<String>? = null,
@@ -545,32 +559,60 @@ class ExposedPlaybackHistoryRepository(
         return readDatabase.exposedReadQuery("playback_history_stream_media_plays") {
             val condition =
                 buildStatsCondition(serverId, userIds, fromMs, null) and (PlaybackHistoryTable.mediaType inList mediaTypes)
-            PlaybackHistoryTable
-                .join(
-                    otherTable = MediaItemsCacheTable,
-                    joinType = JoinType.LEFT,
-                    additionalConstraint = {
-                        (MediaItemsCacheTable.serverId eq PlaybackHistoryTable.serverId) and
-                            (MediaItemsCacheTable.ratingKey eq PlaybackHistoryTable.ratingKey)
-                    },
-                ).select(
-                    PlaybackHistoryTable.userId,
-                    PlaybackHistoryTable.mediaType,
-                    PlaybackHistoryTable.ratingKey,
-                    PlaybackHistoryTable.title,
-                    PlaybackHistoryTable.grandparentTitle,
-                    PlaybackHistoryTable.year,
-                    PlaybackHistoryTable.thumbPath,
-                    PlaybackHistoryTable.librarySectionKey,
-                    PlaybackHistoryTable.watchedDurationSec,
-                    PlaybackHistoryTable.startedAtMs,
-                    MediaItemsCacheTable.sectionKey,
-                    MediaItemsCacheTable.grandparentRatingKey,
-                ).where { condition }
-                .orderBy(PlaybackHistoryTable.startedAtMs to SortOrder.ASC, PlaybackHistoryTable.id to SortOrder.ASC)
-                .fetchSize(STATS_STREAM_FETCH_SIZE)
-                .forEach { row -> onRow(row.toMediaPlayRow()) }
+            streamMediaPlays(condition, onRow)
         }
+    }
+
+    override suspend fun forEachWatchTimePlay(
+        serverId: String,
+        userId: String?,
+        itemRatingKey: String?,
+        grandparentTitle: String?,
+        onRow: (MediaPlayRow) -> Unit,
+    ): Either<MiruError.PersistenceError, Unit> =
+        readDatabase.exposedReadQuery("playback_history_stream_watch_time_plays") {
+            var condition: Op<Boolean> = PlaybackHistoryTable.serverId eq serverId
+            userId?.let { condition = condition and (PlaybackHistoryTable.userId eq it) }
+            itemRatingKey?.let { key ->
+                var ofItem: Op<Boolean> =
+                    (PlaybackHistoryTable.ratingKey eq key) or (MediaItemsCacheTable.grandparentRatingKey eq key)
+                grandparentTitle?.let { title -> ofItem = ofItem or (PlaybackHistoryTable.grandparentTitle eq title) }
+                condition = condition and ofItem
+            }
+            streamMediaPlays(condition, onRow)
+        }
+
+    /** Plays with their cached library item, oldest first. */
+    private fun streamMediaPlays(
+        condition: Op<Boolean>,
+        onRow: (MediaPlayRow) -> Unit,
+    ) {
+        PlaybackHistoryTable
+            .join(
+                otherTable = MediaItemsCacheTable,
+                joinType = JoinType.LEFT,
+                additionalConstraint = {
+                    (MediaItemsCacheTable.serverId eq PlaybackHistoryTable.serverId) and
+                        (MediaItemsCacheTable.ratingKey eq PlaybackHistoryTable.ratingKey)
+                },
+            ).select(
+                PlaybackHistoryTable.userId,
+                PlaybackHistoryTable.mediaType,
+                PlaybackHistoryTable.ratingKey,
+                PlaybackHistoryTable.title,
+                PlaybackHistoryTable.grandparentTitle,
+                PlaybackHistoryTable.year,
+                PlaybackHistoryTable.thumbPath,
+                PlaybackHistoryTable.librarySectionKey,
+                PlaybackHistoryTable.watchedDurationSec,
+                PlaybackHistoryTable.startedAtMs,
+                PlaybackHistoryTable.stoppedAtMs,
+                MediaItemsCacheTable.sectionKey,
+                MediaItemsCacheTable.grandparentRatingKey,
+            ).where { condition }
+            .orderBy(PlaybackHistoryTable.startedAtMs to SortOrder.ASC, PlaybackHistoryTable.id to SortOrder.ASC)
+            .fetchSize(STATS_STREAM_FETCH_SIZE)
+            .forEach { row -> onRow(row.toMediaPlayRow()) }
     }
 
     override suspend fun forEachClientStatsRow(

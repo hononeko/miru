@@ -143,8 +143,8 @@ private data class ParsedMultipartUpload(
 )
 
 /**
- * Reads the multipart body part by part, and stops at the first error so that an oversized file is
- * not drained to its end before Miru answers.
+ * Reads the multipart body part by part. It stops at a size error, so that an oversized file is not
+ * drained to its end before Miru answers.
  */
 @Suppress("CyclomaticComplexMethod", "NestedBlockDepth", "LongMethod")
 private suspend fun readMultipartUpload(
@@ -160,9 +160,11 @@ private suspend fun readMultipartUpload(
     var uploadError: MiruError? = null
 
     try {
-        while (uploadError == null) {
+        // Other errors still read (and discard) the remaining parts, so the client can finish sending.
+        while (uploadError !is MiruError.PayloadTooLarge) {
             val part = multipart.readPart() ?: break
             try {
+                if (uploadError != null) continue
                 when (part) {
                     is PartData.FileItem -> {
                         if (part.name == "file" && !hasFilePart) {
@@ -198,9 +200,7 @@ private suspend fun readMultipartUpload(
             }
         }
     } catch (e: IOException) {
-        // Ktor's multipart parser throws once a part exceeds `formFieldLimit`; any other failure stays a 500.
-        if (!e.isMultipartLimitExceeded()) throw e
-        uploadError = tautulliUploadTooLarge(maxUploadBytes)
+        uploadError = multipartLimitError(e, maxUploadBytes) ?: throw e
     }
 
     return either {
@@ -220,11 +220,21 @@ private suspend fun readMultipartUpload(
     }
 }
 
-private fun Throwable.isMultipartLimitExceeded(): Boolean =
-    generateSequence(this) { it.cause }.any { cause ->
-        val message = cause.message.orEmpty()
-        message.contains("limit", ignoreCase = true) && message.contains("exceeded", ignoreCase = true)
-    }
+/**
+ * The 413 for an [IOException] that Ktor's multipart parser throws once a part exceeds
+ * `formFieldLimit`, or null for any other failure, which must stay a 500.
+ */
+internal fun multipartLimitError(
+    error: IOException,
+    maxUploadBytes: Long,
+): MiruError.PayloadTooLarge? {
+    val limitExceeded =
+        generateSequence<Throwable>(error) { it.cause }.any { cause ->
+            val message = cause.message.orEmpty()
+            message.contains("limit", ignoreCase = true) && message.contains("exceeded", ignoreCase = true)
+        }
+    return if (limitExceeded) tautulliUploadTooLarge(maxUploadBytes) else null
+}
 
 private suspend fun copyPartWithLimit(
     part: PartData.FileItem,

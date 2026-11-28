@@ -48,6 +48,7 @@ import io.ktor.utils.io.writeFully
 import io.ktor.utils.io.writer
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.GlobalScope
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.sql.DriverManager
@@ -371,6 +372,72 @@ class AdminImportRoutesTest :
             problem.detail shouldContain "256 MiB"
             problem.detail shouldContain "VACUUM"
             problem.errors shouldBe mapOf("file" to "must be <= 256 MiB")
+        }
+
+        test("turns only Ktor's multipart limit failure into a 413") {
+            val limitFailure =
+                IOException("Limit of 268500992 bytes exceeded while searching for \"\\r\\n--boundary\"")
+            multipartLimitError(limitFailure, MAX_TAUTULLI_UPLOAD_BYTES)?.maxBytes shouldBe MAX_TAUTULLI_UPLOAD_BYTES
+            multipartLimitError(IOException("wrapped", limitFailure), 1024L)?.field shouldBe "file"
+            multipartLimitError(IOException("Connection reset by peer"), MAX_TAUTULLI_UPLOAD_BYTES) shouldBe null
+            multipartLimitError(IOException(), MAX_TAUTULLI_UPLOAD_BYTES) shouldBe null
+        }
+
+        test("formats sizes as whole MiB, KiB, or bytes") {
+            formatBinarySize(MAX_TAUTULLI_UPLOAD_BYTES) shouldBe "256 MiB"
+            formatBinarySize(1024L) shouldBe "1 KiB"
+            formatBinarySize(1536L * 1024L) shouldBe "1536 KiB"
+            formatBinarySize(1000L) shouldBe "1000 bytes"
+            formatBinarySize(1025L) shouldBe "1025 bytes"
+        }
+
+        test("reads the dryRun and serverId form fields, and rejects an invalid dryRun field") {
+            createAdminImportHarness().use { harness ->
+                val adminLogin = harness.authService.setupInitialAdmin("admin", "Admin-password-123").shouldBeRight()
+                val dbBytes = createSampleTautulliBytes(harness.tempDir)
+
+                testApplication {
+                    application {
+                        miruModule(
+                            config = harness.appConfig,
+                            authService = harness.authService,
+                            tautulliImporterService = harness.importerService,
+                        )
+                    }
+
+                    val invalidDryRunResp =
+                        client.post("/api/v1/admin/imports/tautulli") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            setBody(
+                                MultiPartFormDataContent(
+                                    formData {
+                                        append("dryRun", "maybe")
+                                        appendTautulliFile(dbBytes)
+                                    },
+                                ),
+                            )
+                        }
+                    invalidDryRunResp.status shouldBe HttpStatusCode.BadRequest
+                    invalidDryRunResp.bodyAsText() shouldContain "dryRun"
+
+                    val formFieldsResp =
+                        client.post("/api/v1/admin/imports/tautulli") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            setBody(
+                                MultiPartFormDataContent(
+                                    formData {
+                                        append("dryRun", "true")
+                                        append("serverId", "  ")
+                                        appendTautulliFile(dbBytes)
+                                    },
+                                ),
+                            )
+                        }
+                    formFieldsResp.status shouldBe HttpStatusCode.OK
+                    MiruJson.decodeFromString<TautulliImportReport>(formFieldsResp.bodyAsText()).dryRun shouldBe true
+                    harness.historyRepo.query(HistoryFilter()).shouldBeRight().totalCount shouldBe 0L
+                }
+            }
         }
     })
 

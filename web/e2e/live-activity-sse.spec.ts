@@ -36,10 +36,14 @@ test.describe('Live Activity SSE, stream lifecycle, KPI strip & Top Watched rang
 	}) => {
 		await loginViaUi(page, miru.baseUrl, E2E_ADMIN_USERNAME, E2E_ADMIN_PASSWORD);
 
-		// Verify SSE connected + server name displayed in sidebar
-		await expect(page.getByText('SSE connected')).toBeVisible();
+		// Verify the live connection + server name displayed in sidebar
+		await expect(page.getByTestId('live-page-connection')).toHaveAttribute('data-status', 'connected');
+		await expect(page.getByTestId('live-page-connection')).toContainText('Live');
 		await expect(page.locator('aside').first()).toContainText('Miru Lab Plex');
-		await expect(page.locator('aside').first()).toContainText('SSE');
+		await expect(page.locator('aside').first().getByTestId('live-connection-status')).toHaveAttribute(
+			'data-status',
+			'connected'
+		);
 
 		const kpiSection = page.getByRole('region', { name: 'Key telemetry metrics' });
 		await expect(page.getByRole('heading', { name: 'Active Streams (0)' })).toBeVisible();
@@ -167,7 +171,7 @@ test.describe('Live Activity SSE, stream lifecycle, KPI strip & Top Watched rang
 		});
 
 		await loginViaUi(page, miru.baseUrl, E2E_ADMIN_USERNAME, E2E_ADMIN_PASSWORD);
-		await expect(page.getByText('SSE connected')).toBeVisible();
+		await expect(page.getByTestId('live-page-connection')).toHaveAttribute('data-status', 'connected');
 
 		mockPlex.clearTerminatedSessions();
 		const activeSession: MockPlexSession = {
@@ -260,5 +264,69 @@ test.describe('Live Activity SSE, stream lifecycle, KPI strip & Top Watched rang
 		await expect(guardrailsSection).toContainText('Please switch to 1080p for now');
 		await expect(guardrailsSection).toContainText('FAILED');
 		await expect(guardrailsSection).toContainText('Alice Admin');
+	});
+
+	test('says so when live updates stop arriving, keeps the last streams dimmed, and recovers on its own', async ({
+		page
+	}) => {
+		// The page's clock can jump ahead of the server's 15 s heartbeat, which looks exactly like a stalled stream
+		await page.clock.install();
+		await loginViaUi(page, miru.baseUrl, E2E_ADMIN_USERNAME, E2E_ADMIN_PASSWORD);
+		const connection = page.getByTestId('live-page-connection');
+		await expect(connection).toHaveAttribute('data-status', 'connected');
+
+		const session: MockPlexSession = {
+			sessionKey: 'stall-sess-1',
+			sessionId: 'stall-id-1',
+			ratingKey: '101',
+			type: 'movie',
+			title: 'Spirited Away',
+			year: 2001,
+			durationMs: 7_500_000,
+			viewOffsetMs: 1_200_000,
+			state: 'playing',
+			user: { id: '1001', title: 'alice' },
+			player: {
+				machineIdentifier: 'stall-player',
+				product: 'Plex for Apple TV',
+				platform: 'tvOS',
+				device: 'Apple TV',
+				title: 'Living Room',
+				address: '192.168.1.42',
+				local: true
+			},
+			bandwidthKbps: 12_000,
+			location: 'lan',
+			decision: 'direct_play',
+			videoResolution: '1080',
+			videoCodec: 'h264',
+			audioCodec: 'aac'
+		};
+		mockPlex.setActiveSessions([session]);
+		mockPlex.pushPlayingNotification(session.sessionKey, session.ratingKey, 'playing', session.viewOffsetMs);
+		const card = page.locator('article').filter({ hasText: 'Spirited Away' });
+		await expect(card).toBeVisible();
+		await expect(page.getByTestId('live-stale-notice')).toHaveCount(0);
+
+		// 40 s without any event: two heartbeats missed
+		await page.clock.fastForward(40_000);
+		const notice = page.getByTestId('live-stale-notice');
+		await expect(notice).toBeVisible();
+		await expect(notice).toContainText('Not receiving live updates');
+		await expect(notice).toContainText(/what was playing \d+s ago/);
+		await expect(connection).not.toHaveAttribute('data-status', 'connected');
+		await expect(connection).toContainText(/Last update \d+s ago/);
+		await expect(card).toBeVisible();
+		await expect(card).toHaveClass(/opacity-60/);
+
+		// Past the reconnect backoff, a fresh connection's snapshot makes the page live again
+		await page.clock.fastForward(3_000);
+		await expect(connection).toHaveAttribute('data-status', 'connected');
+		await expect(notice).toHaveCount(0);
+		await expect(card).not.toHaveClass(/opacity-60/);
+
+		mockPlex.setActiveSessions([]);
+		mockPlex.pushPlayingNotification(session.sessionKey, session.ratingKey, 'stopped', 2_000_000);
+		await expect(card).toHaveCount(0);
 	});
 });

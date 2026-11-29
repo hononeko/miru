@@ -50,6 +50,7 @@ import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.collections.shouldNotContain
 import io.kotest.matchers.doubles.shouldBeWithinPercentageOf
+import io.kotest.matchers.longs.shouldBeGreaterThan
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
@@ -444,7 +445,7 @@ class StreamsAndUsersRoutesTest :
             }
         }
 
-        test("GET /api/v1/streams/events delivers snapshot, scoped session events, ping keepalive, and cleans up on disconnect") {
+        test("GET /api/v1/streams/events delivers snapshot, scoped session events, heartbeat events, and cleans up on disconnect") {
             createStreamsUsersHarness().use { harness ->
                 seedTestFixtureData(harness)
                 val adminLogin = harness.authService.setupInitialAdmin("admin", "Admin-password-123").shouldBeRight()
@@ -502,7 +503,7 @@ class StreamsAndUsersRoutesTest :
                     val unauthSse = client.get("/api/v1/streams/events")
                     unauthSse.status shouldBe HttpStatusCode.Unauthorized
 
-                    // Connect as USER bob and collect frames until we observe snapshot, ping, start/update/stop for bob
+                    // Connect as USER bob and collect frames until we observe snapshot, heartbeat, start/update/stop for bob
                     val bobFrames = Channel<ParsedSseFrame>(capacity = Channel.UNLIMITED)
                     val bobConnected = CompletableDeferred<Unit>()
                     val bobJob =
@@ -610,11 +611,15 @@ class StreamsAndUsersRoutesTest :
                         )
 
                         val collectedEvents = mutableListOf<ParsedSseFrame>()
-                        var sawPing = false
-                        while (!sawPing || collectedEvents.size < 3) {
+                        var sawHeartbeat = false
+                        while (!sawHeartbeat || collectedEvents.size < 3) {
                             val frame = bobFrames.receive()
-                            if (frame.comment == "ping") {
-                                sawPing = true
+                            // Browsers never pass SSE comments on, so the keepalive has to be a named event
+                            frame.comment.shouldBeNull()
+                            if (frame.event == "heartbeat") {
+                                val heartbeat = MiruJson.decodeFromString<HeartbeatEventDto>(frame.data.shouldNotBeNull())
+                                heartbeat.serverTimeMs shouldBeGreaterThan 0L
+                                sawHeartbeat = true
                             } else if (frame.event != null) {
                                 collectedEvents += frame
                             }
@@ -644,7 +649,7 @@ class StreamsAndUsersRoutesTest :
                     // Disconnect client
                     bobJob.cancel()
 
-                    // Also verify unlinked USER receives empty snapshot, ping, and zero stream events
+                    // Also verify unlinked USER receives empty snapshot, heartbeat, and zero stream events
                     val unlinkedFrames = Channel<ParsedSseFrame>(capacity = Channel.UNLIMITED)
                     val unlinkedConnected = CompletableDeferred<Unit>()
                     val unlinkedJob =
@@ -704,8 +709,8 @@ class StreamsAndUsersRoutesTest :
                             ),
                         )
                         val nextFrame = unlinkedFrames.receive()
-                        nextFrame.comment shouldBe "ping"
-                        nextFrame.event.shouldBeNull()
+                        nextFrame.event shouldBe "heartbeat"
+                        nextFrame.comment.shouldBeNull()
                     }
                     unlinkedJob.cancel()
 

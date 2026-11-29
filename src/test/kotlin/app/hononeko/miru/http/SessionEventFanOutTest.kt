@@ -553,10 +553,11 @@ class SessionEventFanOutTest :
                                                 line.startsWith("event:") -> event = line.removePrefix("event:").trim()
                                                 line.startsWith("data:") -> data += line.removePrefix("data:").trim()
                                                 line.isEmpty() && event != null -> {
-                                                    if (event == "snapshot") {
-                                                        subscriber.connected.complete(Unit)
-                                                    } else {
-                                                        subscriber.frames.trySend(ReceivedFrame(event, data.joinToString("\n")))
+                                                    when (event) {
+                                                        "snapshot" -> subscriber.connected.complete(Unit)
+                                                        // Keepalives reach every subscriber and carry no session
+                                                        "heartbeat" -> Unit
+                                                        else -> subscriber.frames.trySend(ReceivedFrame(event, data.joinToString("\n")))
                                                     }
                                                     event = null
                                                     data.clear()

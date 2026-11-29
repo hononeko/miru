@@ -879,7 +879,7 @@ export interface paths {
         };
         /**
          * Subscribe to real-time active stream Server-Sent Events (SSE)
-         * @description Streams an initial `snapshot` event followed by `session_started`, `session_updated`, and `session_stopped` events scoped to the authenticated principal, plus periodic `: ping` keepalive comments.
+         * @description Streams an initial `snapshot` event followed by `session_started`, `session_updated`, and `session_stopped` events scoped to the authenticated principal. A `heartbeat` event (`HeartbeatEventDto`) follows every 15 seconds, whether or not anything changed, so a client can tell a quiet stream from one that has stopped arriving.
          */
         get: operations["streamEvents"];
         put?: never;
@@ -1568,6 +1568,14 @@ export interface components {
             previousState: string;
             previousStreamDecision: string;
             streamDecisionChanged: boolean;
+        };
+        /** @description Data of the `heartbeat` event on `/api/v1/streams/events`, sent every 15 seconds. A client that receives no event at all for two intervals can treat the stream as stalled and reconnect. */
+        HeartbeatEventDto: {
+            /**
+             * Format: int64
+             * @description The server's clock when the heartbeat was sent, in milliseconds since the epoch.
+             */
+            serverTimeMs: number;
         };
         SessionStoppedEventDto: {
             /** Format: int64 */

@@ -21,9 +21,11 @@
 		class?: string;
 		onTerminate?: (stream: ActiveStreamDto) => void;
 		terminating?: boolean;
+		/** Miru is not receiving live updates, so this is the last known state rather than the current one */
+		stale?: boolean;
 	};
 
-	let { stream, class: className = '', onTerminate, terminating = false }: Props = $props();
+	let { stream, class: className = '', onTerminate, terminating = false, stale = false }: Props = $props();
 
 	const titles = $derived(formatMediaTitle(stream.media));
 	const decision = $derived(getDecisionMeta(stream.technical.streamDecision, stream.technical.hwTranscode));
@@ -72,7 +74,8 @@
 <article
 	class={cn(
 		'miru-card-hover flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs hover:border-border-strong hover:shadow-sm dark:shadow-none dark:hover:shadow-none',
-		!isPaused && 'stream-card-live',
+		!isPaused && !stale && 'stream-card-live',
+		stale && 'opacity-60 saturate-50',
 		className
 	)}
 >
@@ -125,9 +128,9 @@
 					{#if isPaused}
 						<Badge tone="neutral" dot>Paused</Badge>
 					{:else if isBuffering}
-						<Badge tone="warning" dot pulse>Buffering</Badge>
+						<Badge tone="warning" dot pulse={!stale}>Buffering</Badge>
 					{:else}
-						<Badge tone="direct-play" dot pulse>Playing</Badge>
+						<Badge tone="direct-play" dot pulse={!stale}>Playing</Badge>
 					{/if}
 				</div>
 			</div>
@@ -196,7 +199,7 @@
 			<div
 				class={cn(
 					'absolute inset-y-0 left-0 rounded-full transition-[width,background-color] duration-500 ease-[var(--ease-out-quart)]',
-					isPaused ? 'bg-fg-muted' : 'stream-progress-live bg-primary'
+					isPaused || stale ? 'bg-fg-muted' : 'stream-progress-live bg-primary'
 				)}
 				style:width={`${progressPct}%`}
 			></div>

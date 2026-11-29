@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ActiveStreamDto } from '$api/types';
-import { StreamsStore } from './streams.svelte';
+import { HEARTBEAT_INTERVAL_MS, STALL_AFTER_MS, StreamsStore } from './streams.svelte';
 
 function makeStream(overrides: Partial<ActiveStreamDto> = {}): ActiveStreamDto {
 	return {
@@ -105,5 +105,136 @@ describe('StreamsStore SSE state transitions', () => {
 		expect(store.serverName).toBe('Kerrlab Plex');
 		store.disconnect();
 		expect(store.serverName).toBeNull();
+	});
+});
+
+vi.mock('$app/env', () => ({ browser: true }));
+
+/** Stands in for the browser's EventSource so a test can deliver events, or stop delivering them */
+class FakeEventSource {
+	static instances: FakeEventSource[] = [];
+	readonly listeners = new Map<string, Array<(ev: MessageEvent) => void>>();
+	onerror: (() => void) | null = null;
+	closed = false;
+
+	constructor(readonly url: string) {
+		FakeEventSource.instances.push(this);
+	}
+
+	addEventListener(type: string, listener: (ev: MessageEvent) => void): void {
+		this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener]);
+	}
+
+	emit(type: string, data: unknown = {}): void {
+		for (const listener of this.listeners.get(type) ?? []) {
+			listener({ data: JSON.stringify(data) } as MessageEvent);
+		}
+	}
+
+	close(): void {
+		this.closed = true;
+	}
+
+	static latest(): FakeEventSource {
+		return FakeEventSource.instances[FakeEventSource.instances.length - 1];
+	}
+}
+
+describe('StreamsStore live connection watchdog', () => {
+	const snapshot = { totalCount: 1, streams: [makeStream()] };
+
+	beforeEach(() => {
+		vi.useFakeTimers();
+		FakeEventSource.instances = [];
+		vi.stubGlobal('EventSource', FakeEventSource);
+	});
+
+	afterEach(() => {
+		vi.useRealTimers();
+		vi.unstubAllGlobals();
+	});
+
+	it('counts as live only once the snapshot arrives, not when the connection opens', () => {
+		const store = new StreamsStore();
+		store.connect();
+		const es = FakeEventSource.latest();
+
+		es.emit('open');
+		expect(store.status).toBe('connecting');
+		expect(store.isLive).toBe(false);
+
+		es.emit('snapshot', snapshot);
+		expect(store.status).toBe('connected');
+		expect(store.isLive).toBe(true);
+		expect(store.lastEventAtMs).toBe(Date.now());
+		store.disconnect();
+	});
+
+	it('stays live while heartbeats arrive, even with nothing else to report', () => {
+		const store = new StreamsStore();
+		store.connect();
+		FakeEventSource.latest().emit('snapshot', snapshot);
+
+		for (let i = 0; i < 6; i++) {
+			vi.advanceTimersByTime(HEARTBEAT_INTERVAL_MS);
+			FakeEventSource.latest().emit('heartbeat', { serverTimeMs: Date.now() });
+		}
+
+		expect(store.status).toBe('connected');
+		expect(FakeEventSource.instances).toHaveLength(1);
+		expect(FakeEventSource.latest().closed).toBe(false);
+		store.disconnect();
+	});
+
+	it('stops claiming to be live and reconnects when events stop arriving on an open connection', () => {
+		const store = new StreamsStore();
+		store.connect();
+		const stalled = FakeEventSource.latest();
+		stalled.emit('snapshot', snapshot);
+		const lastEventAtMs = store.lastEventAtMs;
+
+		vi.advanceTimersByTime(STALL_AFTER_MS - 1_000);
+		expect(store.status).toBe('connected');
+
+		vi.advanceTimersByTime(2_000);
+		expect(store.status).toBe('reconnecting');
+		expect(store.isLive).toBe(false);
+		expect(stalled.closed).toBe(true);
+		// The last known streams stay on screen, and so does when they were last heard of
+		expect(store.totalCount).toBe(1);
+		expect(store.lastEventAtMs).toBe(lastEventAtMs);
+
+		// After the backoff a new connection replaces the stalled one, and its snapshot makes the page live again
+		vi.advanceTimersByTime(1_000);
+		const fresh = FakeEventSource.latest();
+		expect(fresh).not.toBe(stalled);
+		fresh.emit('snapshot', snapshot);
+		expect(store.status).toBe('connected');
+		store.disconnect();
+	});
+
+	it('gives up on a connection that opens but never sends its snapshot', () => {
+		const store = new StreamsStore();
+		store.connect();
+		const silent = FakeEventSource.latest();
+		silent.emit('open');
+
+		vi.advanceTimersByTime(STALL_AFTER_MS + 1_000);
+
+		expect(silent.closed).toBe(true);
+		expect(store.status).toBe('reconnecting');
+		store.disconnect();
+	});
+
+	it('stops watching once disconnected', () => {
+		const store = new StreamsStore();
+		store.connect();
+		FakeEventSource.latest().emit('snapshot', snapshot);
+		store.disconnect();
+
+		vi.advanceTimersByTime(STALL_AFTER_MS * 3);
+
+		expect(store.status).toBe('offline');
+		expect(FakeEventSource.instances).toHaveLength(1);
 	});
 });

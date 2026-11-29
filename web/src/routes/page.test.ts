@@ -163,27 +163,51 @@ describe('Live Activity page fixes', () => {
 		cleanup();
 		streamsStore.streams = [];
 		streamsStore.lastUpdatedAtMs = null;
+		streamsStore.lastEventAtMs = null;
+		streamsStore.status = 'offline';
 		authStore.principal = null;
 	});
 
-	it('keeps Live Session Breakdown visible for even active stream counts and shows Updated only after >10s', async () => {
+	it('keeps Live Session Breakdown visible for even active stream counts', () => {
 		streamsStore.streams = [
 			makeStream('s-1', 'rk-1', 'Ep 1'),
 			makeStream('s-2', 'rk-2', 'Ep 2')
 		];
-		streamsStore.lastUpdatedAtMs = Date.now() - 4_000;
 
 		render(LiveActivityPage);
 
 		const breakdownHeading = screen.getByRole('heading', { name: 'Live Session Breakdown' });
 		expect(breakdownHeading).toBeTruthy();
 		expect(breakdownHeading.closest('div.rounded-xl')?.className).toContain('xl:col-span-2');
-		expect(screen.queryByText(/^Updated /)).toBeNull();
+	});
 
-		streamsStore.lastUpdatedAtMs = Date.now() - 15_000;
-		await waitFor(() => {
-			expect(screen.getByText(/^Updated 1[5-9]s ago$/)).toBeTruthy();
-		});
+	it('says plainly when it is not receiving live updates, and how old the streams it shows are', async () => {
+		streamsStore.streams = [makeStream('s-1', 'rk-1', 'Ep 1')];
+		streamsStore.status = 'connected';
+		streamsStore.lastEventAtMs = Date.now();
+
+		render(LiveActivityPage);
+
+		const header = screen.getByTestId('live-page-connection');
+		expect(header.dataset.status).toBe('connected');
+		expect(header.textContent).toContain('Live');
+		expect(screen.queryByTestId('live-stale-notice')).toBeNull();
+		expect(document.querySelector('article')?.className).not.toContain('opacity-60');
+
+		streamsStore.lastEventAtMs = Date.now() - 41_000;
+		streamsStore.status = 'reconnecting';
+
+		const notice = await waitFor(() => screen.getByTestId('live-stale-notice'));
+		expect(notice.getAttribute('role')).toBe('status');
+		expect(notice.textContent).toContain('Not receiving live updates');
+		expect(notice.textContent).toMatch(/what was playing 4[1-3]s ago/);
+		expect(header.textContent).toContain('Reconnecting');
+		expect(header.textContent).toMatch(/Last update 4[1-3]s ago/);
+		expect(document.querySelector('article')?.className).toContain('opacity-60');
+
+		streamsStore.status = 'connected';
+		streamsStore.lastEventAtMs = Date.now();
+		await waitFor(() => expect(screen.queryByTestId('live-stale-notice')).toBeNull());
 	});
 
 	async function terminateFirstStream() {

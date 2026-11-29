@@ -14,16 +14,33 @@ export type SseStatus = 'connecting' | 'connected' | 'reconnecting' | 'offline';
 const BASE_BACKOFF_MS = 1_000;
 const MAX_BACKOFF_MS = 30_000;
 
+/** The server sends a `heartbeat` event this often (DEFAULT_SSE_KEEPALIVE_INTERVAL in Application.kt) */
+export const HEARTBEAT_INTERVAL_MS = 15_000;
+/**
+ * With no event at all for two heartbeats, the stream has stalled even if the connection still looks open: a proxy
+ * that stopped forwarding, or a network that dropped without closing the socket. The UI then stops claiming it is live.
+ */
+export const STALL_AFTER_MS = 2 * HEARTBEAT_INTERVAL_MS + 2_000;
+const STALL_CHECK_INTERVAL_MS = 1_000;
+
 export class StreamsStore {
 	streams = $state<ActiveStreamDto[]>([]);
 	status = $state<SseStatus>('offline');
 	serverName = $state<string | null>(null);
 	lastUpdatedAtMs = $state<number | null>(null);
+	/** When the last event of any kind arrived, heartbeats included: how fresh what the UI shows is */
+	lastEventAtMs = $state<number | null>(null);
 
 	private es: EventSource | null = null;
 	private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+	private stallTimer: ReturnType<typeof setInterval> | null = null;
+	private openedAtMs = 0;
 	private attempt = 0;
 	private active = false;
+
+	get isLive(): boolean {
+		return this.status === 'connected';
+	}
 
 	get totalCount(): number {
 		return this.streams.length;
@@ -50,6 +67,7 @@ export class StreamsStore {
 		this.active = true;
 		this.attempt = 0;
 		this.openEventSource();
+		this.stallTimer = setInterval(() => this.checkForStall(), STALL_CHECK_INTERVAL_MS);
 	}
 
 	disconnect(): void {
@@ -57,6 +75,10 @@ export class StreamsStore {
 		if (this.reconnectTimer !== null) {
 			clearTimeout(this.reconnectTimer);
 			this.reconnectTimer = null;
+		}
+		if (this.stallTimer !== null) {
+			clearInterval(this.stallTimer);
+			this.stallTimer = null;
 		}
 		if (this.es) {
 			this.es.close();
@@ -107,22 +129,37 @@ export class StreamsStore {
 		}
 	}
 
+	/**
+	 * Replaces a stream that has gone quiet for longer than two heartbeats with a new one. Runs every second while
+	 * connected; a connection that opened but never sent its snapshot counts as quiet from the moment it opened.
+	 */
+	checkForStall(nowMs: number = Date.now()): void {
+		if (!this.active || this.es === null) return;
+		const lastSignOfLife = Math.max(this.lastEventAtMs ?? 0, this.openedAtMs);
+		if (nowMs - lastSignOfLife <= STALL_AFTER_MS) return;
+		this.es.close();
+		this.es = null;
+		this.scheduleReconnect();
+	}
+
+	private markEvent(): void {
+		this.lastEventAtMs = Date.now();
+	}
+
 	private openEventSource(): void {
 		if (!this.active || !browser) return;
 		this.status = this.attempt === 0 ? 'connecting' : 'reconnecting';
 
 		const es = new EventSource('/api/v1/streams/events', { withCredentials: true });
 		this.es = es;
+		this.openedAtMs = Date.now();
 
-		es.addEventListener('open', () => {
-			this.attempt = 0;
-			this.status = 'connected';
-		});
-
+		// Live only once the snapshot arrives: a proxy can accept the connection and still forward nothing
 		es.addEventListener('snapshot', (ev) => {
 			try {
 				const parsed = JSON.parse((ev as MessageEvent).data) as ActiveStreamsResponse;
 				this.applySnapshot(parsed);
+				this.markEvent();
 				this.status = 'connected';
 				this.attempt = 0;
 			} catch {
@@ -130,10 +167,13 @@ export class StreamsStore {
 			}
 		});
 
+		es.addEventListener('heartbeat', () => this.markEvent());
+
 		es.addEventListener('session_started', (ev) => {
 			try {
 				const parsed = JSON.parse((ev as MessageEvent).data) as SessionStartedEventDto;
 				this.applyStarted(parsed);
+				this.markEvent();
 			} catch {
 				// Ignore malformed frame
 			}
@@ -143,6 +183,7 @@ export class StreamsStore {
 			try {
 				const parsed = JSON.parse((ev as MessageEvent).data) as SessionUpdatedEventDto;
 				this.applyUpdated(parsed);
+				this.markEvent();
 			} catch {
 				// Ignore malformed frame
 			}
@@ -152,6 +193,7 @@ export class StreamsStore {
 			try {
 				const parsed = JSON.parse((ev as MessageEvent).data) as SessionStoppedEventDto;
 				this.applyStopped(parsed);
+				this.markEvent();
 			} catch {
 				// Ignore malformed frame
 			}

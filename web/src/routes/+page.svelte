@@ -41,7 +41,8 @@
 		statBarWidth,
 		streamKey
 	} from '$lib/utils';
-	import { CircleAlert, CheckCircle2, Link2, Radio, Server, Tv, X } from '@lucide/svelte';
+	import { CircleAlert, CheckCircle2, Link2, Radio, Server, Tv, WifiOff, X } from '@lucide/svelte';
+	import { describeLiveConnection } from '$lib/liveConnection';
 
 	let lastDefaultRange = preferencesStore.prefs.defaultStatsRange;
 	let range = $state<StatsRange>(lastDefaultRange);
@@ -211,10 +212,12 @@
 		visibleStreams.filter((s) => s.state.toLowerCase() === 'paused').length
 	);
 
+	const connection = $derived(describeLiveConnection(streamsStore.status));
 	let nowMs = $state(Date.now());
 
+	// Ticks only while the page is not live, to say how old what it shows is
 	$effect(() => {
-		if (streamsStore.lastUpdatedAtMs === null) return;
+		if (connection.live) return;
 		nowMs = Date.now();
 		const timer = setInterval(() => {
 			nowMs = Date.now();
@@ -222,8 +225,10 @@
 		return () => clearInterval(timer);
 	});
 
-	const showLastUpdated = $derived(
-		streamsStore.lastUpdatedAtMs !== null && nowMs - streamsStore.lastUpdatedAtMs > 10_000
+	const lastUpdateLabel = $derived(
+		streamsStore.lastEventAtMs === null
+			? null
+			: formatRelativeTime(streamsStore.lastEventAtMs, nowMs, preferencesStore.prefs)
 	);
 
 	const liveBreakdown = $derived.by(() => {
@@ -414,18 +419,16 @@
 			</p>
 		</div>
 		<div class="flex items-center gap-2.5">
-			<Badge
-				tone={streamsStore.status === 'connected'
-					? 'direct-play'
-					: streamsStore.status === 'offline'
-						? 'danger'
-						: 'warning'}
-				dot
-				pulse={streamsStore.status === 'connected'}
-				class="hidden sm:inline-flex"
+			<span
+				class="hidden items-center gap-2 sm:inline-flex"
+				data-testid="live-page-connection"
+				data-status={streamsStore.status}
 			>
-				SSE {streamsStore.status}
-			</Badge>
+				<Badge tone={connection.tone} dot pulse={connection.live}>{connection.label}</Badge>
+				{#if !connection.live && lastUpdateLabel}
+					<span class="text-xs text-fg-secondary">Last update {lastUpdateLabel}</span>
+				{/if}
+			</span>
 			{#if !authStore.isUnlinkedUser}
 				<RangeTabs value={range} onchange={(r) => (range = r)} />
 			{/if}
@@ -512,12 +515,24 @@
 			<h2 class="font-heading text-base font-semibold text-fg-primary">
 				Active Streams ({selectedServerId ? visibleStreams.length : streamsStore.totalCount})
 			</h2>
-			{#if showLastUpdated && streamsStore.lastUpdatedAtMs}
-				<span class="font-mono text-[11px] text-fg-muted">
-					Updated {formatRelativeTime(streamsStore.lastUpdatedAtMs, nowMs, preferencesStore.prefs)}
-				</span>
-			{/if}
 		</div>
+
+		{#if !connection.live && streamsStore.lastEventAtMs !== null}
+			<!-- The cards below are what Miru last heard; say so rather than present them as current -->
+			<div
+				role="status"
+				class="flex items-start gap-2.5 rounded-xl border border-warning/40 bg-warning-soft px-3.5 py-2.5 text-xs"
+				data-testid="live-stale-notice"
+			>
+				<WifiOff class="mt-0.5 h-4 w-4 shrink-0 text-warning" />
+				<div>
+					<p class="font-heading font-semibold text-fg-primary">Not receiving live updates</p>
+					<p class="mt-0.5 text-fg-secondary">
+						This shows what was playing {lastUpdateLabel}. Miru is reconnecting and will catch up on its own.
+					</p>
+				</div>
+			</div>
+		{/if}
 
 		{#each terminations.notices as notice (notice.key)}
 			{@const NoticeIcon = notice.overdue ? CircleAlert : CheckCircle2}
@@ -566,10 +581,17 @@
 				<div class="flex h-11 w-11 items-center justify-center rounded-full bg-elevated text-cyan-hi">
 					<Tv class="h-5 w-5" />
 				</div>
-				<p class="font-heading text-sm font-semibold text-fg-primary">No active streams right now</p>
-				<p class="max-w-sm text-xs text-fg-secondary">
-					Miru is subscribed to live server events. New playback sessions will appear here automatically without refreshing.
-				</p>
+				{#if connection.live}
+					<p class="font-heading text-sm font-semibold text-fg-primary">No active streams right now</p>
+					<p class="max-w-sm text-xs text-fg-secondary">
+						Miru is subscribed to live server events. New playback sessions will appear here automatically without refreshing.
+					</p>
+				{:else}
+					<p class="font-heading text-sm font-semibold text-fg-primary">No live updates yet</p>
+					<p class="max-w-sm text-xs text-fg-secondary">
+						Miru is {connection.label.toLowerCase()}. Streams will appear here once it hears from the server.
+					</p>
+				{/if}
 			</div>
 		{:else}
 			{@const isEvenStreams = visibleStreams.length % 2 === 0}
@@ -577,6 +599,7 @@
 				{#each visibleStreams as stream (`${stream.serverId}:${stream.sessionKey}:${stream.media.ratingKey}`)}
 					<StreamCard
 						{stream}
+						stale={!connection.live}
 						onTerminate={authStore.isAdmin ? openTerminateSheet : undefined}
 						terminating={terminations.isTerminating(streamKey(stream))}
 					/>

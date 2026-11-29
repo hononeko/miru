@@ -108,6 +108,15 @@ data class SessionStoppedEventDto(
     val stream: ActiveStreamDto,
 )
 
+/**
+ * Sent on the live updates stream at a fixed interval, so a client can tell a quiet stream from one that has stopped
+ * arriving. An SSE comment would keep proxies from closing the connection too, but browsers never pass comments on.
+ */
+@Serializable
+data class HeartbeatEventDto(
+    val serverTimeMs: Long,
+)
+
 @Serializable
 data class LinkedUserProfileDto(
     val userId: String,

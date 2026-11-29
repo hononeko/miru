@@ -1,0 +1,62 @@
+# Domain: Core, Configuration, Errors & Telemetry
+
+Scope: application entrypoint, dependency wiring, typed config loading, `MiruError` hierarchy,
+health probes, structured JSON logging, and Prometheus metrics. Auth: `auth-and-security.md`.
+HTTP routes: `http-api-and-services.md`.
+
+## Entrypoint & Wiring
+
+```
+main() (Application.kt)
+  ├── args[0] == "import" -> TautulliCli.run() (importer/TautulliCli.kt)
+  └── runServer()
+        ├── loadStartupConfig()      -> AppConfigLoader.load(env, application.conf)
+        ├── initDatabase()           -> DatabaseFactory.createAndMigrate()
+        ├── initAuthService()        -> AuthService + optional admin bootstrap
+        ├── initOidcServices()       -> OidcClient + OidcAuthService (if enabled)
+        ├── createCoreServiceWiring()-> runtimes, MediaServerRegistry, services, SyncServices
+        ├── createMetricsRuntime()   -> MiruMetricsService + optional dedicated Netty server
+        └── embeddedServer(Netty)    -> registerLifecycleHandlers() + miruModule()
+```
+
+## Components
+
+| Area | Path | Responsibility & Contracts |
+|---|---|---|
+| Entrypoint & DI | `src/main/kotlin/app/hononeko/miru/Application.kt`, `src/main/kotlin/app/hononeko/miru/ServiceFactories.kt` | `MiruJson` (`ignoreUnknownKeys`, `encodeDefaults`, `explicitNulls = false`), `miruModule(...)`, `registerLifecycleHandlers`, `cleanupOnStartupFailure`, `LazyCloseableHttpClient`, `resolveAppVersion()`; `ServiceFactories.kt` builds identity-aware history/tautulli/importer services |
+| Config loader | `src/main/kotlin/app/hononeko/miru/config/AppConfig.kt` | Typed `AppConfig` + `AppConfigLoader` (`Either<MiruError.ValidationError, AppConfig>`). Precedence: env var > HOCON (`application.conf`) > default. Secrets redacted in `toString()` |
+| Config defaults | `src/main/resources/application.conf` | HOCON fallback tree (`miru.*`) for server, database, plex, jellyfin, security, session, tautulliCompat, metrics, guardrails, auth |
+| Domain errors | `src/main/kotlin/app/hononeko/miru/domain/error/MiruError.kt` | Sealed `MiruError` (`ValidationError`, `Unauthorized`, `Forbidden`, `NotFound`, `Conflict`, `TooManyRequests`, `UpstreamAuthError`, `UpstreamUnavailable`, `PersistenceError`, `InternalError`) |
+| Error mapper | `src/main/kotlin/app/hononeko/miru/http/ProblemDetails.kt` | Maps `MiruError` -> HTTP status + RFC 7807 `application/problem+json` (`https://miru.hononeko.app/errors/*`), sets `Retry-After` on 429, logs path only (never query) |
+| Readiness probes | `src/main/kotlin/app/hononeko/miru/health/ReadinessCheck.kt` | `ReadinessCheck` fun interface + `ReadinessService` (evaluates named checks concurrently for `/readyz`; DB check in `persistence/DatabaseReadinessCheck.kt`, passing probes logged at debug) |
+| JSON logging | `src/main/kotlin/app/hononeko/miru/logging/MiruJsonLogEncoder.kt` | Zero-dependency Logback NDJSON encoder + `kv(key, value)` helper for top-level JSON log fields. Wired in `src/main/resources/logback.xml` |
+| Prometheus metrics | `src/main/kotlin/app/hononeko/miru/metrics/MiruMetricsService.kt` | Bounded-cardinality Micrometer `PrometheusMeterRegistry` gauges/counters (`miru_active_streams`, bandwidth, library items/size, WS status). Served via `http/MetricsRoutes.kt` |
+| Grafana dashboard | `docs/grafana/miru-dashboard.json` | Canonical dashboard JSON; mirrored verbatim in `charts/miru/files/miru-dashboard.json` |
+
+## Background Lifecycle Contract
+
+All background workers start on Ktor `ApplicationStarted`, stop with a bounded timeout on
+`ApplicationStopping`, and cancel their `SupervisorJob` scopes (with HTTP clients + DB closed on
+`ApplicationStopped` or in `cleanupOnStartupFailure`):
+
+- `MediaServerRegistry` (merges `sessionEvents` + `reconcileHealth`, starts/stops Plex & Jellyfin runtimes)
+- `LibraryStatsCollector` and `PlexUserSyncService` (one per configured runtime, plus `onReloadLibrarySync` hook)
+- `StreamGuardrailRunner`, `WebhookRunner`, `WebhookDispatcher`, `SessionCleanupService`, `MiruMetricsService`
+
+## Metrics Listener Contract
+
+- Disabled by default (`METRICS_ENABLED=false`).
+- When `METRICS_PORT != MIRU_PORT` (default separate port), `createDedicatedMetricsServer` binds a
+  second Netty server serving only `/metrics`. When ports match, `metricsRoutes` mounts on the main app.
+- `src/test/kotlin/app/hononeko/miru/metrics/MiruMetricsServiceTest.kt` enforces byte-level JSON
+  parity between `docs/grafana/miru-dashboard.json` and `charts/miru/files/miru-dashboard.json`
+  and checks every `miru_*` metric referenced in the dashboard exists.
+
+## Where to Change What
+
+| Change | Files |
+|---|---|
+| Add or rename an env var / config option | `src/main/kotlin/app/hononeko/miru/config/AppConfig.kt`, `src/main/resources/application.conf`, `docs/environment-variables.md`, `.env.example`, `charts/miru/values.yaml` (+ `configmap.yaml`/`secret.yaml`/`values.schema.json`) |
+| Add a new `MiruError` variant | `src/main/kotlin/app/hononeko/miru/domain/error/MiruError.kt`, `src/main/kotlin/app/hononeko/miru/http/ProblemDetails.kt`, `src/test/kotlin/app/hononeko/miru/http/ErrorMappingTest.kt` |
+| Add a Prometheus metric or dashboard panel | `src/main/kotlin/app/hononeko/miru/metrics/MiruMetricsService.kt`, `docs/grafana/miru-dashboard.json`, `charts/miru/files/miru-dashboard.json` |
+| Wire a new service or background worker | `src/main/kotlin/app/hononeko/miru/Application.kt`, `src/main/kotlin/app/hononeko/miru/ServiceFactories.kt` |

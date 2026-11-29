@@ -2,6 +2,7 @@
 **/.gradle/
 **/node_modules/
 **/.svelte-kit/
+.context/
 .git/
 .github/
 .idea/

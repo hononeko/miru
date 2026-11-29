@@ -1,0 +1,54 @@
+# Flow: Add a Database Migration & Repository Change
+
+Dual-DB parity checklist for SQLite and PostgreSQL. Domain map: `domains/persistence.md`.
+
+## 1. Dual-DB Flyway Migrations (1:1 Parity Required)
+
+Create matching versioned scripts with the **exact same filename** (`V<next>__<snake_case>.sql`) in
+both directories:
+- `src/main/resources/db/migration/sqlite`
+- `src/main/resources/db/migration/postgres`
+
+Never modify an already-shipped migration file (Flyway checksum validation fails on existing
+installs).
+
+### SQLite vs. PostgreSQL Dialect Gotchas
+
+| Concern | SQLite | PostgreSQL |
+|---|---|---|
+| Booleans | `INTEGER NOT NULL DEFAULT 0` (`0`/`1`) | `BOOLEAN NOT NULL DEFAULT FALSE` |
+| Timestamps | Stored as epoch milliseconds `INTEGER` (`*_ms`) | Stored as epoch milliseconds `BIGINT` (`*_ms`) |
+| Strings | `TEXT` | `TEXT` |
+| `ALTER TABLE` | Limited (`ADD COLUMN` works; dropping/modifying constraints needs table-rebuild pattern) | Full `ALTER TABLE` support |
+| Foreign keys | `PRAGMA foreign_keys = ON` is set per connection in `DatabaseFactory.kt`; test `ON DELETE CASCADE` on both engines | Enforced natively |
+| `LIKE` queries | Case-insensitive for ASCII; escape wildcards with `escapeLikePattern()` | Case-sensitive (`ILIKE` / `lowerCase()`); escape wildcards with `escapeLikePattern()` |
+
+## 2. Exposed Schema, Models & Repositories
+
+| Step | Where | Contract |
+|---|---|---|
+| Table object | `src/main/kotlin/app/hononeko/miru/persistence/table/Tables.kt` (or `AuthTables.kt` / `WebhookTables.kt`) | Mirror column names, nullability, defaults, PKs, FKs, and indexes exactly |
+| Persistence model | `src/main/kotlin/app/hononeko/miru/persistence/model/` | Pure Kotlin data classes; redact secrets in `toString()` if storing credentials |
+| Row mapper | `src/main/kotlin/app/hononeko/miru/persistence/repository/RowMappers.kt` | Map `ResultRow` cleanly without swallowing nullability |
+| Repository | `src/main/kotlin/app/hononeko/miru/persistence/repository/*Repository.kt` | Define interface + `Exposed*Repository(handle: DatabaseHandle)` returning `Either<MiruError, T>` via `handle.database.exposedQuery("op_name") { ... }` |
+
+## 3. Dual-DB Verification & Tests
+
+1. Add test cases to the shared Kotest contract spec:
+   `src/test/kotlin/app/hononeko/miru/persistence/RepositoryContractSpec.kt`
+   — this automatically runs every new test against **both**:
+   - `src/test/kotlin/app/hononeko/miru/persistence/SqliteRepositoryTest.kt` (`./gradlew test`)
+   - `src/test/kotlin/app/hononeko/miru/persistence/PostgresRepositoryIntegrationTest.kt` (`./gradlew integrationTest`, requires Docker/Testcontainers)
+2. If the migration backfills or transforms existing rows, add an upgrade-path test (see reference
+   `src/test/kotlin/app/hononeko/miru/persistence/MediaUserLinkModeMigrationCheck.kt`).
+3. Run both suites before committing:
+   ```bash
+   ./gradlew test
+   ./gradlew integrationTest
+   ```
+
+## 4. Keep Context in Sync
+
+If you added a new SQL table or `*Repository.kt` file, add it to `.context/domains/persistence.md`
+and run `bun .context/sync-inventory.mjs --check` (which also enforces 1:1 filename parity between
+`sqlite/` and `postgres/` migrations).

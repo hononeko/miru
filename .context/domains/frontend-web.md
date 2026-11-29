@@ -1,0 +1,65 @@
+# Domain: Frontend Web App (`web/`)
+
+Scope: SvelteKit 5 static PWA served by Miru (or Vite dev proxy to `MIRU_API_URL`, default
+`http://localhost:8080`). SPA-only (`ssr = false`, `prerender = false` in `web/src/routes/+layout.ts`),
+built with `@sveltejs/adapter-static` (`fallback: 'index.html'`, `precompress: true`), Tailwind CSS,
+Bits UI, and Bun (`web/package.json`). Product & visual design contracts live in `PRODUCT.md` and
+`DESIGN.md` (with Impeccable metadata under `.impeccable`).
+
+## Path Aliases & Generated API Layer
+
+Defined in `web/vite.config.ts` (`tsconfig` in `web/tsconfig.json`):
+- `$lib` -> `web/src/lib`
+- `$components` -> `web/src/lib/components`
+- `$api` -> `web/src/lib/api`
+- `$stores` -> `web/src/lib/stores`
+
+| File | Role |
+|---|---|
+| `web/src/lib/api/schema.d.ts` | Generated from `src/main/resources/openapi/openapi.yaml` via `bun run api:gen`; CI enforces sync with `bun run api:check` |
+| `web/src/lib/api/client.ts` | Typed `openapi-fetch` `api` client (`credentials: 'include'`), `unwrap()`, `MiruApiError` (parses RFC 7807 `ProblemDetails`) |
+| `web/src/lib/api/types.ts` | Convenient domain type aliases re-exported from `schema.d.ts` |
+
+## Routes (`web/src/routes/`)
+
+| Route | File | Access | Purpose & Key Stores/Components |
+|---|---|---|---|
+| Shell | `web/src/routes/+layout.svelte` | All | Bootstraps `authStore`, `preferencesStore`, `serversStore`, `streamsStore`; auth redirect guard; mounts `AppShell` |
+| Dashboard | `web/src/routes/+page.svelte` | Auth | Live streams (`streamsStore` SSE), KPI cards, daily plays `BarChart`, clickable `ViewingHeatmap`, `ClientsCodecsPanel`, `TerminateStreamSheet`, `ServerFilterBar` |
+| History | `web/src/routes/history/+page.svelte` | Auth | Searchable/filterable/sortable paginated playback history (incl. heatmap hour deep-link), `PlayRow`, `PlayDetailContent` drawer |
+| Libraries | `web/src/routes/libraries/+page.svelte` | Auth | Library sections list, manual sync trigger (`ADMIN`), `LibrarySectionDetail` |
+| Library detail | `web/src/routes/libraries/[key]/+page.svelte` | Auth | Direct route for a library section's growth stats, recent items, and stale-media cleanup (`ADMIN`) |
+| Users | `web/src/routes/users/+page.svelte` | `ADMIN` | Media user directory with unified person names, play counts & server filter |
+| User detail | `web/src/routes/users/[id]/+page.svelte` | Auth (self or `ADMIN`) | Per-user stats, daily plays, recent plays, `UserNameEditor`, `WrappedSection` |
+| Wrapped | `web/src/routes/wrapped/+page.svelte` | Auth | Viewer-accessible Year in Review across years & servers (`WrappedSection`, `BarChart`) |
+| Admin | `web/src/routes/admin/+page.svelte` | `ADMIN` | Multi-server Plex OAuth & Jellyfin Quick Connect/disconnect/remove, accounts/profiles & media-user linking, API keys, guardrails & audit log, `WebhooksPanel`, Tautulli import |
+| Login | `web/src/routes/login/+page.svelte` | Public | Local login + OIDC SSO redirect button |
+| Setup | `web/src/routes/setup/+page.svelte` | Public (first-run) | Initial local admin account creation when `setupRequired` is true |
+
+## Reactive Stores (`web/src/lib/stores/`)
+
+| Store File | Responsibility |
+|---|---|
+| `web/src/lib/stores/auth.svelte.ts` | Auth provider discovery, current `principal`, login/setup/logout state |
+| `web/src/lib/stores/streams.svelte.ts` | `EventSource` client for `/api/v1/streams/events` with stall detection, backoff & live `streams` state |
+| `web/src/lib/stores/servers.svelte.ts` | Polls `/api/v1/servers` (30s visibility-aware), tracks `configuredServers` & `hasMultipleServers` |
+| `web/src/lib/stores/preferences.svelte.ts` | Syncs user preferences (`/api/v1/auth/me/preferences`) with `localStorage` cache and drives `themeStore` |
+| `web/src/lib/stores/theme.svelte.ts` | `system`/`dark`/`light` resolution synced to DOM + `web/static/theme-init.js` (anti-FOUC) |
+| `web/src/lib/stores/mediaDetails.svelte.ts` | Global modal controller fetching `/api/v1/media/{ratingKey}` for `MediaDetailsModal` |
+| `web/src/lib/stores/terminations.svelte.ts` | `TerminationTracker` tracking accepted stream terminations until stopped or overdue |
+| `web/src/lib/stores/clock.svelte.ts` | Shared ref-counted 30s clock driving relative `<Timestamp>` updates without per-component timers |
+
+## Components, Helpers & PWA Shell
+
+| Area | Path | Contents |
+|---|---|---|
+| Layout | `web/src/lib/components/layout` | `AppShell.svelte` (nav, server status popover, user menu, `MediaDetailsModal`, `UserPreferencesModal`), `MiruLogo.svelte` |
+| UI primitives | `web/src/lib/components/ui` | `BackLink`, `Button`, `Confirmation`, `ConfirmDestructiveButton`, `EmptyState`, `PageHeader`, `RangeTabs`, `SegmentedControl`, `Sheet`, `StatusBadge`, `Tag`, `Timestamp`, `badgeTones.ts` |
+| Domain widgets | `web/src/lib/components/miru` | `StreamCard`, `BarChart`, `ViewingHeatmap`, `ClientsCodecsPanel`, `KpiCard`, `SegmentedBar`, `LibrarySectionDetail`, `MediaDetailsModal`, `PlayRow`, `PlayDetailContent`, `ProxiedImage`, `ServerBadge`, `ServerFilterBar`, `ServerStatusList`, `ServerStatusPopover`, `TerminateStreamSheet`, `UserNameEditor`, `WrappedSection`, `WebhooksPanel`, `UserPreferencesModal`, `SignOutConfirmation`, `DeleteAccountButton`, `UnlinkedUserEmptyState` |
+| Actions & helpers | `web/src/lib/actions`, `web/src/lib` | `modalDialog.ts`, `sheetDrag.ts`, `utils.ts` (formatters, `cn`, `streamKey`, `validatePassword`), `liveConnection.ts`, `latestRequest.ts` (race guard), `serverStatus.ts`, `jellyfin.ts`, `clipboard.ts`, `scrollLock.ts` |
+| PWA & static | `web/src/service-worker.ts`, `web/static` | Offline app-shell caching (explicitly bypasses `/api/`, `/healthz`, `/readyz`), `manifest.webmanifest`, `theme-init.js`, icons |
+
+## Frontend & E2E Tests
+
+- **Unit/component tests:** Vitest (`happy-dom`) colocated as `*.test.ts` beside stores, helpers, components, and routes (`cd web && bun run test`).
+- **Playwright E2E (`web/e2e/`, `web/playwright.config.ts`):** Includes `web/e2e/accessibility.spec.ts` (WCAG 2.2 AA). Boots the real `build/libs/miru-all.jar` serving `web/build` via `web/e2e/helpers/miru-server.ts` against mock Plex (`mock-plex.ts`), Jellyfin (`mock-jellyfin.ts`), OIDC (`mock-oidc.ts`), and Tautulli SQLite fixtures (`tautulli-fixture.ts`).

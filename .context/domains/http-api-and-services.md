@@ -1,0 +1,59 @@
+# Domain: HTTP API, Services, Webhooks & Importers
+
+Scope: `http/`, `service/`, `webhook/`, `importer/`, and the OpenAPI contract. All routes are
+mounted in `Application.kt` (`miruModule` / `registerAuthenticatedRoutes`). Adding an endpoint:
+`flows/add-api-endpoint.md`.
+
+## HTTP Route Modules (`src/main/kotlin/app/hononeko/miru/http/`)
+
+| Route File | URL Prefix / Paths | Auth Tier | Backing Service / DTOs |
+|---|---|---|---|
+| `SystemRoutes.kt` | `/healthz`, `/readyz`, `/api/v1/openapi.yaml` | Public | `ReadinessService`; serves `src/main/resources/openapi/openapi.yaml` |
+| `MetricsRoutes.kt` | `/metrics` | Public (opt-in; separate port by default) | `MiruMetricsService`; dedicated Netty server if `METRICS_PORT != MIRU_PORT` |
+| `AuthRoutes.kt` | `/api/v1/auth/*` (incl. `/me/profile`, `/me/avatar`, `/me/preferences`), `/api/v1/admin/accounts/*`, `/api/v1/admin/api-keys/*` | Public (providers/setup/login/logout/oidc), Auth (`/me*`), `ADMIN` (accounts/keys) | `AuthService`, `OidcAuthService`, `AuthRateLimiter`, `AuthDtos.kt` |
+| `ServerRoutes.kt` | `/api/v1/servers`, `/api/v1/admin/servers/*` | Auth (list), `ADMIN` (status/disconnect/delete) | `MediaServerRegistry`, `MediaServerManagementService`, `ServerDtos.kt` |
+| `PlexOAuthRoutes.kt` | `/api/v1/admin/plex/*` | `ADMIN` | `PlexOAuthService`, `PlexOAuthDtos.kt` |
+| `JellyfinQuickConnectRoutes.kt` | `/api/v1/admin/jellyfin/*` | `ADMIN` | `JellyfinQuickConnectService`, `JellyfinQuickConnectDtos.kt` |
+| `StreamsAndUsersRoutes.kt` | `/api/v1/streams`, `/api/v1/streams/events` (SSE), `/api/v1/users`, `/api/v1/users/{id}` (`GET`/`PATCH`) | Auth (`USER` scoped to linked IDs), `ADMIN` (`GET /users`, `PATCH /users/{id}`) | `StreamsAndUsersService`, `SessionEventFrames.kt` (encode-once fan-out), `StreamsAndUsersDtos.kt` |
+| `StreamControlRoutes.kt` | `/api/v1/streams/{sessionId}/terminate`, `/api/v1/admin/guardrails/*` | `ADMIN` | `StreamControlService`, `StreamControlDtos.kt` |
+| `HistoryStatsRoutes.kt` | `/api/v1/history*`, `/api/v1/stats/{overview,heatmap,clients,wrapped/{year}}`, `/api/v1/users/{id}/stats` | Auth (`USER` scoped to linked IDs) | `HistoryAndStatsService`, `HistoryStatsDtos.kt` |
+| `LibraryRoutes.kt` | `/api/v1/libraries*`, `/api/v1/libraries/sync` | Auth (section-scoped), `ADMIN` (`POST /sync`, `GET /{id}/stale`) | `LibraryQueryService`, `LibrarySyncTrigger`, `LibraryDtos.kt` |
+| `MediaDetailsRoutes.kt` | `/api/v1/media/{ratingKey}` | Auth (section-scoped via `MediaSectionAccessChecker`) | `MediaDetailsService`, `MediaDetailsDtos.kt` |
+| `ArtworkRoutes.kt` | `/api/v1/media/{ratingKey}/{thumb,art}`, `/api/v1/users/{id}/avatar` | Auth (section/user-scoped) | `ArtworkProxyService` |
+| `WebhookRoutes.kt` | `/api/v1/admin/webhooks*` | `ADMIN` | `WebhookService`, `WebhookDtos.kt` |
+| `AdminImportRoutes.kt` | `/api/v1/admin/imports/tautulli` | `ADMIN` | `TautulliImporterService` (multipart SQLite upload up to 256 MiB + dry-run) |
+| `TautulliCompatRoutes.kt` | `/api/v2` (opt-in `ENABLE_TAUTULLI_COMPAT_API`) | `ADMIN` API key (`apikey` query or `X-Api-Key`) | `TautulliCompatService`, `TautulliCompatJson.kt`; Kometa & Seerr compat envelope, see `docs/tautulli-api.md` |
+| `StaticWebRoutes.kt` | `/{path...}` (when `STATIC_WEB_DIR` has `index.html`) | Public (SPA shell fallback, reserves `api`/`healthz`/`readyz`) | Precompressed `.br`/`.gz` negotiation + immutable asset caching |
+
+Exact path for route modules: `src/main/kotlin/app/hononeko/miru/http/<File>.kt`.
+
+## Services (`src/main/kotlin/app/hononeko/miru/service/`)
+
+| File | Responsibility |
+|---|---|
+| `StreamsAndUsersService.kt` | Active stream list/DTO mapping (joins live technical info), user directory, user detail, admin alias updates |
+| `ViewerIdentityResolver.kt` | Unified person/account identity & display-name resolution across linked media-server profiles |
+| `HistoryAndStatsService.kt` | Paginated history, overview KPIs, SQL-pushed heatmap & clients/codecs, Wrapped, unified per-user stats (`DailyStatsAggregator.kt`, `StatsAccumulators.kt`) |
+| `StatsResultCache.kt`, `StatsCacheInvalidatingRepositories.kt` | In-memory stats result cache with write-through repository wrappers that invalidate affected cache entries on plays/user/account mutations |
+| `LibraryQueryService.kt` | Library sections, growth snapshots, recently added, stale-media report (`ADMIN`) |
+| `MediaDetailsService.kt` | Live upstream metadata + series/season context merged with RBAC-scoped play summaries |
+| `StreamControlService.kt` | Manual stream termination, guardrail rule CRUD, termination audit log, emits `terminatedEvents` |
+| `StreamGuardrailEvaluator.kt`, `StreamGuardrailRunner.kt` | Stateful 4K transcode, paused timeout, and concurrent-stream policy evaluator + event/ticker runner (`DISABLED`/`WARN`/`ENFORCE`) |
+| `WebhookService.kt` | Admin webhook target CRUD, test dispatch, delivery history |
+| `TautulliCompatService.kt` | Kometa & Seerr compatible `get_home_stats`, `get_history`, and watch-time queries |
+| `MediaServerManagementService.kt`, `PlexUserSyncService.kt`, `MediaSectionAccessChecker.kt` | Covered in `media-servers-and-realtime.md` |
+
+## Outbound Webhooks & Tautulli Importer
+
+| Subsystem | Path | Key Files & Contracts |
+|---|---|---|
+| Outbound webhooks | `src/main/kotlin/app/hononeko/miru/webhook` | `WebhookModels.kt` (v1 payload), `WebhookEventEvaluator.kt` (cooldowns, buffering/concurrency/4K triggers), `WebhookRunner.kt` (subscribes to `sessionEvents`, `terminatedEvents`, `reconcileHealth`), `WebhookDispatcher.kt` (async delivery, HMAC-SHA256 `X-Miru-Signature-256`, retries), `WebhookUrlSafety.kt`. Payload schema contract in `docs/webhooks.md` is verified by `WebhookEventEvaluatorTest.kt` |
+| Tautulli importer | `src/main/kotlin/app/hononeko/miru/importer` | `TautulliCli.kt` (`miru import tautulli --file ...`), `TautulliSqliteReader.kt` (read-only streaming reader with SQLite magic-header check), `TautulliImporterService.kt` (bounded-memory batched idempotent import via `external_import_key`), `TautulliImportModels.kt` |
+
+## Cross-Cutting HTTP Contracts
+
+- **OpenAPI & compatibility:** `src/main/resources/openapi/openapi.yaml` is the source of truth for
+  `/api/v1` (see `docs/compatibility.md`). Frontend types are generated from it (`cd web && bun run api:gen`).
+- **SSE & compression:** `/api/v1/streams/events` sends initial `snapshot`, then shared pre-encoded
+  `SessionEventFrames` (`session_started` / `session_updated` / `session_stopped`) + keepalive pings.
+  Excluded from Ktor gzip/deflate in `Application.kt`.

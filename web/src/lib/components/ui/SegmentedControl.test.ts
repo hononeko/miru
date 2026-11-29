@@ -1,0 +1,69 @@
+import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import SegmentedControl from './SegmentedControl.svelte';
+
+const OPTIONS = [
+	{ value: '7d', label: '7d' },
+	{ value: '30d', label: '30d' },
+	{ value: '90d', label: '90d' },
+	{ value: 'all', label: 'all' }
+] as const;
+
+describe('SegmentedControl', () => {
+	afterEach(() => cleanup());
+
+	it('is a labelled radio group with the selected option checked', () => {
+		render(SegmentedControl, { props: { options: OPTIONS, value: '30d', onchange: vi.fn(), label: 'Time range' } });
+
+		const group = screen.getByRole('radiogroup', { name: 'Time range' });
+		const radios = Array.from(group.querySelectorAll('[role="radio"]'));
+		expect(radios.map((r) => r.getAttribute('aria-checked'))).toEqual(['false', 'true', 'false', 'false']);
+		expect(screen.getByRole('radio', { name: '30d' }).className).toContain('bg-cyan-soft');
+	});
+
+	it('is one tab stop, on the selected option, or the first when none is selected', () => {
+		const { unmount } = render(SegmentedControl, {
+			props: { options: OPTIONS, value: '90d', onchange: vi.fn(), label: 'Time range' }
+		});
+		expect(screen.getAllByRole('radio').map((r) => r.getAttribute('tabindex'))).toEqual(['-1', '-1', '0', '-1']);
+		unmount();
+
+		render(SegmentedControl, { props: { options: OPTIONS, value: undefined, onchange: vi.fn(), label: 'Time range' } });
+		expect(screen.getAllByRole('radio').map((r) => r.getAttribute('tabindex'))).toEqual(['0', '-1', '-1', '-1']);
+	});
+
+	it('selects with a click, and with the arrow keys, Home and End, moving focus along', async () => {
+		const onchange = vi.fn();
+		render(SegmentedControl, { props: { options: OPTIONS, value: '7d', onchange, label: 'Time range' } });
+
+		await fireEvent.click(screen.getByRole('radio', { name: '90d' }));
+		expect(onchange).toHaveBeenLastCalledWith('90d');
+
+		const first = screen.getByRole('radio', { name: '7d' });
+		await fireEvent.keyDown(first, { key: 'ArrowRight' });
+		expect(onchange).toHaveBeenLastCalledWith('30d');
+		expect(document.activeElement).toBe(screen.getByRole('radio', { name: '30d' }));
+
+		await fireEvent.keyDown(first, { key: 'ArrowLeft' });
+		expect(onchange).toHaveBeenLastCalledWith('all');
+
+		await fireEvent.keyDown(first, { key: 'End' });
+		expect(onchange).toHaveBeenLastCalledWith('all');
+		await fireEvent.keyDown(first, { key: 'Home' });
+		expect(onchange).toHaveBeenLastCalledWith('7d');
+
+		onchange.mockClear();
+		await fireEvent.keyDown(first, { key: 'a' });
+		expect(onchange).not.toHaveBeenCalled();
+	});
+
+	it('uses monospace for numbers and stretches in forms when asked', () => {
+		render(SegmentedControl, {
+			props: { options: OPTIONS, value: '7d', onchange: vi.fn(), label: 'Range', mono: true, fullWidth: true }
+		});
+		const group = screen.getByRole('radiogroup', { name: 'Range' });
+		expect(group.className).toContain('grid');
+		expect(group.style.gridTemplateColumns).toBe('repeat(4, minmax(0, 1fr))');
+		expect(screen.getByRole('radio', { name: '7d' }).className).toContain('font-mono');
+	});
+});

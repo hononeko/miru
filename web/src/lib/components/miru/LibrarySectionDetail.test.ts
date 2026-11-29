@@ -121,7 +121,7 @@ describe('LibrarySectionDetail', () => {
 		} as never);
 
 		render(LibrarySectionDetail, { props: { stats: makeStats([]), recentItems: [] } });
-		await fireEvent.click(screen.getByRole('button', { name: 'Hygiene / Stale Media' }));
+		await fireEvent.click(screen.getByRole('radio', { name: 'Hygiene / Stale Media' }));
 		expect(screen.getByText('Reclaimable Storage')).toBeTruthy();
 		expect(getSpy).toHaveBeenCalledTimes(1);
 		cleanup();
@@ -163,7 +163,7 @@ describe('LibrarySectionDetail', () => {
 		};
 
 		const { rerender } = render(LibrarySectionDetail, { props: { stats: section('1'), recentItems: [] } });
-		await fireEvent.click(screen.getByRole('button', { name: 'Hygiene / Stale Media' }));
+		await fireEvent.click(screen.getByRole('radio', { name: 'Hygiene / Stale Media' }));
 		answer.get('1')!(staleItem('Old Movie'));
 		expect(await screen.findByRole('button', { name: /Old Movie/ })).toBeTruthy();
 

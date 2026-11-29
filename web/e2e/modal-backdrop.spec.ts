@@ -148,7 +148,7 @@ test.describe('Modals block the page behind them', () => {
 		const [name, value] = cookie.split(/=(.*)/s);
 		await page.context().addCookies([{ name, value, url: miru.baseUrl }]);
 		await page.goto(`${miru.baseUrl}/history`);
-		await expect(page.getByText('30 PLAYS')).toBeVisible();
+		await expect(page.getByTestId('page-header')).toContainText('30 plays');
 	}
 
 	test.beforeAll(async () => {

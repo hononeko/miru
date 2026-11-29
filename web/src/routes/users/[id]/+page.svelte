@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
-	import { ArrowLeft, Calendar, Flame, Sparkles } from '@lucide/svelte';
+	import { Calendar, Flame, Sparkles } from '@lucide/svelte';
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type {
 		AnalyticsMetricPreference,
@@ -14,6 +14,8 @@
 	import Badge from '$components/ui/Badge.svelte';
 	import Button from '$components/ui/Button.svelte';
 	import RangeTabs from '$components/ui/RangeTabs.svelte';
+	import PageHeader from '$components/ui/PageHeader.svelte';
+	import SegmentedControl from '$components/ui/SegmentedControl.svelte';
 	import Sheet from '$components/ui/Sheet.svelte';
 	import KpiCard from '$components/miru/KpiCard.svelte';
 	import UserNameEditor from '$components/miru/UserNameEditor.svelte';
@@ -101,6 +103,7 @@
 		}
 		return Array.from(years).sort((a, b) => b - a);
 	});
+	const yearOptions = $derived(availableYears.map((year) => ({ value: year, label: String(year) })));
 
 	async function loadProfile(
 		id: string,
@@ -272,9 +275,7 @@
 		</div>
 	{:else if error}
 		<div class="flex flex-col gap-3">
-			<a href="/users" class="inline-flex items-center gap-1.5 font-mono text-xs text-cyan-hi hover:underline">
-				<ArrowLeft class="h-3.5 w-3.5" /> Back to Users
-			</a>
+			<PageHeader title="User profile" back={{ href: '/users', label: 'Users' }} />
 			<div class="rounded-xl border border-danger/50 bg-danger-soft px-4 py-3 text-xs text-danger">
 				{error}
 			</div>
@@ -284,57 +285,56 @@
 			Loading user profile…
 		</div>
 	{:else if detail && stats}
-		<!-- Profile Header -->
-		<div class="flex flex-wrap items-center justify-between gap-4">
-			<div class="flex items-center gap-4">
+		<PageHeader back={{ href: '/users', label: 'Users' }}>
+			{#snippet leading()}
 				<ProxiedImage
-					src={detail.user.avatarUrl}
-					alt={detail.user.displayName || detail.user.username}
-					fallbackLabel={detail.user.displayName || detail.user.username}
+					src={detail!.user.avatarUrl}
+					alt=""
+					fallbackLabel={detail!.user.displayName || detail!.user.username}
 					variant="avatar"
 					class="h-14 w-14 text-xl"
 				/>
-				<div class="flex flex-col gap-1">
-					<a href="/users" class="inline-flex items-center gap-1 font-mono text-[11px] text-cyan-hi hover:underline">
-						<ArrowLeft class="h-3 w-3" /> Users / {detail.user.displayName || detail.user.username}
-					</a>
-					<div class="flex flex-wrap items-center gap-2">
-						<UserNameEditor
-							user={detail.user}
-							profiles={linkedProfiles}
-							canEdit={authStore.isAdmin}
-							onsaved={handleNameSaved}
+			{/snippet}
+			{#snippet heading()}
+				<UserNameEditor
+					user={detail!.user}
+					profiles={linkedProfiles}
+					canEdit={authStore.isAdmin}
+					onsaved={handleNameSaved}
+				/>
+			{/snippet}
+			{#snippet badges()}
+				{#if detail!.user.isAdmin}
+					<Badge tone="primary">ADMIN</Badge>
+				{/if}
+				{#if showServerBadges}
+					{#each linkedProfiles as profile (profile.userId)}
+						<ServerBadge
+							serverId={profile.serverId}
+							serverType={profile.serverType}
+							serverName={profile.serverName}
 						/>
-						{#if detail.user.isAdmin}
-							<Badge tone="primary">ADMIN</Badge>
-						{/if}
-						{#if showServerBadges}
-							{#each linkedProfiles as profile (profile.userId)}
-								<ServerBadge
-									serverId={profile.serverId}
-									serverType={profile.serverType}
-									serverName={profile.serverName}
-								/>
-							{/each}
-						{/if}
-						{#if detail.activeStreams.length > 0}
-							<Badge tone="direct-play" dot pulse>
-								WATCHING {detail.activeStreams[0].media.title}
-							</Badge>
-						{/if}
-					</div>
-					<p class="text-xs text-fg-secondary">
-						{#if linkedProfiles.length > 1}
-							Linked across {linkedProfiles.length} servers · Last seen {detail.user.isStreaming ? 'Active now' : formatRelativeTime(detail.user.lastSeenAtMs, Date.now(), preferencesStore.prefs)}
-						{:else}
-							External ID #{detail.user.externalUserId} · Last seen {detail.user.isStreaming ? 'Active now' : formatRelativeTime(detail.user.lastSeenAtMs, Date.now(), preferencesStore.prefs)}
-						{/if}
-					</p>
-				</div>
-			</div>
-
-			<RangeTabs value={range} onchange={(r) => (range = r)} />
-		</div>
+					{/each}
+				{/if}
+				{#if detail!.activeStreams.length > 0}
+					<Badge tone="direct-play" dot pulse>
+						WATCHING {detail!.activeStreams[0].media.title}
+					</Badge>
+				{/if}
+			{/snippet}
+			{#snippet details()}
+				<p class="text-xs text-fg-secondary">
+					{#if linkedProfiles.length > 1}
+						Linked across {linkedProfiles.length} servers · Last seen {detail!.user.isStreaming ? 'Active now' : formatRelativeTime(detail!.user.lastSeenAtMs, Date.now(), preferencesStore.prefs)}
+					{:else}
+						External ID #{detail!.user.externalUserId} · Last seen {detail!.user.isStreaming ? 'Active now' : formatRelativeTime(detail!.user.lastSeenAtMs, Date.now(), preferencesStore.prefs)}
+					{/if}
+				</p>
+			{/snippet}
+			{#snippet actions()}
+				<RangeTabs value={range} onchange={(r) => (range = r)} />
+			{/snippet}
+		</PageHeader>
 
 		<ServerFilterBar
 			{selectedServerId}
@@ -544,27 +544,7 @@
 				</div>
 
 				<div class="flex flex-wrap items-center gap-2">
-					<div
-						role="group"
-						aria-label="Wrapped year picker"
-						class="inline-flex items-center gap-0.5 rounded-lg border border-border bg-elevated p-0.5"
-					>
-						{#each availableYears as yr (yr)}
-							<button
-								type="button"
-								aria-pressed={wrappedYear === yr}
-								onclick={() => (wrappedYear = yr)}
-								class={cn(
-									'rounded-md px-2.5 py-1 font-mono text-[11px] font-medium transition-colors cursor-pointer',
-									wrappedYear === yr
-										? 'bg-primary text-primary-fg font-semibold'
-										: 'text-fg-secondary hover:text-fg-primary'
-								)}
-							>
-								{yr}
-							</button>
-						{/each}
-					</div>
+					<SegmentedControl options={yearOptions} value={wrappedYear} onchange={(year) => (wrappedYear = year)} label="Year in Review year" mono />
 
 					<Button variant="cyan" size="sm" onclick={() => (wrappedSheetOpen = true)}>
 						<Calendar class="h-3.5 w-3.5" />

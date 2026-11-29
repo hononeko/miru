@@ -10,6 +10,7 @@
 	} from '$api/types';
 	import Badge from '$components/ui/Badge.svelte';
 	import Button from '$components/ui/Button.svelte';
+	import PageHeader from '$components/ui/PageHeader.svelte';
 	import LibrarySectionDetail from '$components/miru/LibrarySectionDetail.svelte';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import ServerFilterBar from '$components/miru/ServerFilterBar.svelte';
@@ -168,18 +169,8 @@
 </svelte:head>
 
 <div class="flex flex-col gap-5">
-	<!-- Header -->
-	<div class="flex flex-wrap items-center justify-between gap-3">
-		<div>
-			<h1 class="font-display text-2xl font-bold tracking-wide text-fg-primary sm:text-3xl">
-				Libraries
-			</h1>
-			<p class="mt-0.5 text-xs text-fg-secondary sm:text-sm">
-				{libraries.length} sections · {formatBytes(totalBytes)} total storage
-			</p>
-		</div>
-
-		<div class="flex items-center gap-3">
+	<PageHeader title="Libraries" subtitle={`${libraries.length} sections · ${formatBytes(totalBytes)} total storage`}>
+		{#snippet actions()}
 			{#if latestSync}
 				<span class="hidden font-mono text-[11px] text-fg-muted sm:inline">
 					Last synced {formatRelativeTime(latestSync)}
@@ -191,8 +182,8 @@
 					{syncing ? 'Syncing…' : 'Sync Libraries'}
 				</Button>
 			{/if}
-		</div>
-	</div>
+		{/snippet}
+	</PageHeader>
 
 	<ServerFilterBar
 		{selectedServerId}

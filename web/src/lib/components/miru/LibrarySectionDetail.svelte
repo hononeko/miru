@@ -8,6 +8,7 @@
 		StaleMediaSort
 	} from '$api/types';
 	import Badge from '$components/ui/Badge.svelte';
+	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import BarChart, { type BarPoint } from '$components/miru/BarChart.svelte';
 	import KpiCard from '$components/miru/KpiCard.svelte';
 	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
@@ -45,11 +46,16 @@
 	let loadingStale = $state(false);
 	let staleError = $state<string | null>(null);
 
-	const UNWATCHED_THRESHOLDS: ReadonlyArray<{ days: number; label: string }> = [
-		{ days: 90, label: '90d' },
-		{ days: 180, label: '180d' },
-		{ days: 365, label: '365d' },
-		{ days: 0, label: 'Never played' }
+	const VIEW_OPTIONS: ReadonlyArray<SegmentOption<SectionTab>> = [
+		{ value: 'overview', label: 'Overview & Recent', icon: Sparkles },
+		{ value: 'hygiene', label: 'Hygiene / Stale Media', icon: HardDrive }
+	];
+
+	const THRESHOLD_OPTIONS: ReadonlyArray<SegmentOption<number>> = [
+		{ value: 90, label: '90d' },
+		{ value: 180, label: '180d' },
+		{ value: 365, label: '365d' },
+		{ value: 0, label: 'Never played' }
 	];
 
 	const SORT_OPTIONS: ReadonlyArray<{ value: StaleMediaSort; label: string }> = [
@@ -171,40 +177,7 @@
 <!-- Section View Mode Switcher (Overview vs Hygiene / Stale Media) -->
 {#if authStore.isAdmin}
 	<div class="flex flex-wrap items-center justify-between gap-3">
-		<div
-			role="group"
-			aria-label="Library view mode"
-			class="inline-flex items-center gap-1 rounded-xl border border-border bg-surface p-1"
-		>
-			<button
-				type="button"
-				aria-pressed={activeTab === 'overview'}
-				onclick={() => (activeTab = 'overview')}
-				class={cn(
-					'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-heading text-xs font-semibold transition-[background-color,border-color,color,transform] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.98] motion-reduce:active:scale-100 cursor-pointer',
-					activeTab === 'overview'
-						? 'bg-cyan-soft text-cyan-hi border border-cyan/50'
-						: 'text-fg-secondary hover:text-fg-primary border border-transparent'
-				)}
-			>
-				<Sparkles class="h-3.5 w-3.5" />
-				Overview & Recent
-			</button>
-			<button
-				type="button"
-				aria-pressed={activeTab === 'hygiene'}
-				onclick={() => (activeTab = 'hygiene')}
-				class={cn(
-					'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-heading text-xs font-semibold transition-[background-color,border-color,color,transform] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.98] motion-reduce:active:scale-100 cursor-pointer',
-					activeTab === 'hygiene'
-						? 'bg-primary-soft text-primary-text border border-primary/50'
-						: 'text-fg-secondary hover:text-fg-primary border border-transparent'
-				)}
-			>
-				<HardDrive class="h-3.5 w-3.5" />
-				Hygiene / Stale Media
-			</button>
-		</div>
+		<SegmentedControl options={VIEW_OPTIONS} value={activeTab} onchange={(next) => (activeTab = next)} label="Library view" />
 	</div>
 {/if}
 
@@ -392,51 +365,9 @@
 				</div>
 
 				<div class="flex flex-wrap items-center gap-2">
-					<div
-						role="group"
-						aria-label="Unwatched threshold"
-						class="inline-flex items-center gap-0.5 rounded-lg border border-border bg-elevated p-0.5"
-					>
-						{#each UNWATCHED_THRESHOLDS as thresh (thresh.days)}
-							{@const active = unwatchedDays === thresh.days}
-							<button
-								type="button"
-								aria-pressed={active}
-								onclick={() => (unwatchedDays = thresh.days)}
-								class={cn(
-									'rounded-md px-2.5 py-1 font-mono text-[11px] font-medium transition-colors cursor-pointer',
-									active
-										? 'bg-cyan-soft text-cyan-hi border border-cyan/60 font-semibold'
-										: 'text-fg-secondary hover:text-fg-primary border border-transparent'
-								)}
-							>
-								{thresh.label}
-							</button>
-						{/each}
-					</div>
+					<SegmentedControl options={THRESHOLD_OPTIONS} value={unwatchedDays} onchange={(days) => (unwatchedDays = days)} label="Unwatched threshold" mono />
 
-					<div
-						role="group"
-						aria-label="Stale media sort"
-						class="inline-flex items-center gap-0.5 rounded-lg border border-border bg-elevated p-0.5"
-					>
-						{#each SORT_OPTIONS as opt (opt.value)}
-							{@const active = staleSort === opt.value}
-							<button
-								type="button"
-								aria-pressed={active}
-								onclick={() => (staleSort = opt.value)}
-								class={cn(
-									'rounded-md px-2.5 py-1 font-heading text-[11px] font-semibold transition-colors cursor-pointer',
-									active
-										? 'bg-primary-soft text-primary-text border border-primary/50'
-										: 'text-fg-secondary hover:text-fg-primary border border-transparent'
-								)}
-							>
-								{opt.label}
-							</button>
-						{/each}
-					</div>
+					<SegmentedControl options={SORT_OPTIONS} value={staleSort} onchange={(next) => (staleSort = next)} label="Stale media sort" />
 				</div>
 			</div>
 

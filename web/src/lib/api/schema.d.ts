@@ -6571,7 +6571,7 @@ export interface operations {
                 rating_key?: string;
                 /** @description movie, episode, track, clip, live or all, or several separated by commas (get_history). The item commands refuse collection and playlist and ignore other values. */
                 media_type?: string;
-                /** @description Days of each watch time window, separated by commas, where 0 is all time (get_item_watch_time_stats, get_user_watch_time_stats). Each is from 0 to 36500. */
+                /** @description Days of each watch time window, separated by commas, where 0 is all time (get_item_watch_time_stats, get_user_watch_time_stats). Each is from 0 to 36500, with at most 50 values. */
                 query_days?: string;
                 /** @description Accepted and without effect, as Miru keeps a resumed play as one */
                 grouping?: 0 | 1;

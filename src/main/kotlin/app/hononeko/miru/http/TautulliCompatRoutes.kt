@@ -35,6 +35,7 @@ import java.time.format.DateTimeParseException
 private val tautulliLogger = LoggerFactory.getLogger("app.hononeko.miru.http.TautulliCompatRoutes")
 
 private const val MAX_DAYS = 36_500
+private const val MAX_QUERY_DAYS_COUNT = 50
 private const val MAX_STATS_COUNT = 10_000
 private const val MAX_HISTORY_LENGTH = 1_000
 private const val DEFAULT_HISTORY_LENGTH = 25
@@ -284,6 +285,9 @@ private fun Raise<MiruError>.requiredId(
 /** Days of the watch time windows, like "1,7,30,0", where 0 is all time. */
 private fun Raise<MiruError>.queryDays(params: Parameters): List<Int> {
     val raw = params.values("query_days") ?: return TAUTULLI_DEFAULT_QUERY_DAYS
+    ensure(raw.size <= MAX_QUERY_DAYS_COUNT) {
+        MiruError.ValidationError("query_days may contain at most $MAX_QUERY_DAYS_COUNT values")
+    }
     return raw.map { value ->
         val days = value.toIntOrNull()
         ensure(days != null && days in 0..MAX_DAYS) {

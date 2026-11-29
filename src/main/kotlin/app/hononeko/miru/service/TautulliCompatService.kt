@@ -20,6 +20,7 @@ import java.time.LocalDate
 import java.time.ZoneOffset
 
 private const val MILLIS_PER_DAY = 86_400_000L
+private val WATCH_TIME_MEDIA_TYPES = setOf("movie", "episode", "track")
 
 /** The home statistics of Tautulli that are about media, in Tautulli's order. */
 enum class TautulliStat(
@@ -247,7 +248,13 @@ class TautulliCompatService(
             val windows = WatchTimeWindows(queryDays, clock())
             val user = userRepository.findByExternalId(serverId, externalUserId).bind()
             if (user != null) {
-                playbackHistoryRepository.forEachWatchTimePlay(serverId, userId = user.id, onRow = windows::record).bind()
+                playbackHistoryRepository
+                    .forEachWatchTimePlay(
+                        serverId = serverId,
+                        userId = user.id,
+                        mediaTypes = WATCH_TIME_MEDIA_TYPES,
+                        onRow = windows::record,
+                    ).bind()
             }
             windows.result()
         }
@@ -258,12 +265,13 @@ class TautulliCompatService(
         ratingKey: String,
         onPlay: (MediaPlayRow) -> Unit,
     ) {
-        val grandparents = GrandparentResolver(libraryRepository.findGrandparents(serverId).bind())
+        val grandparents = GrandparentResolver(libraryRepository.findGrandparentsForRatingKey(serverId, ratingKey).bind())
         playbackHistoryRepository
             .forEachWatchTimePlay(
                 serverId = serverId,
                 itemRatingKey = ratingKey,
                 grandparentTitle = grandparents.titleOf(ratingKey),
+                mediaTypes = WATCH_TIME_MEDIA_TYPES,
             ) { row ->
                 // The query also finds plays of other shows or artists with the same title
                 if (row.ratingKey == ratingKey || grandparents.resolve(row) == ratingKey) {

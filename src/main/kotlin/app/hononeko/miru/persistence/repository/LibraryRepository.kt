@@ -97,6 +97,16 @@ interface LibraryRepository {
         serverId: String,
     ): Either<MiruError.PersistenceError, List<GrandparentItemRecord>> = Either.Right(emptyList())
 
+    /**
+     * The cached show/artist entries for [grandparentRatingKey], plus any sibling entries on [serverId] sharing the
+     * same grandparent title (for ambiguity checks). Returns an empty list when [grandparentRatingKey] is not a
+     * grandparent (e.g., a movie), avoiding a full scan of `media_items_cache`.
+     */
+    suspend fun findGrandparentsForRatingKey(
+        serverId: String,
+        grandparentRatingKey: String,
+    ): Either<MiruError.PersistenceError, List<GrandparentItemRecord>> = Either.Right(emptyList())
+
     /** Whether episodes or tracks are cached, but none of them with its show or artist. */
     suspend fun lacksGrandparentKeys(serverId: String): Either<MiruError.PersistenceError, Boolean> = Either.Right(false)
 
@@ -408,6 +418,54 @@ class ExposedLibraryRepository(
                 .where {
                     (MediaItemsCacheTable.serverId eq serverId) and
                         MediaItemsCacheTable.grandparentTitle.isNotNull() and
+                        MediaItemsCacheTable.grandparentRatingKey.isNotNull()
+                }.mapNotNull { row ->
+                    val title = row[MediaItemsCacheTable.grandparentTitle] ?: return@mapNotNull null
+                    val ratingKey = row[MediaItemsCacheTable.grandparentRatingKey] ?: return@mapNotNull null
+                    GrandparentItemRecord(
+                        sectionKey = row[MediaItemsCacheTable.sectionKey],
+                        title = title,
+                        ratingKey = ratingKey,
+                    )
+                }
+        }
+
+    override suspend fun findGrandparentsForRatingKey(
+        serverId: String,
+        grandparentRatingKey: String,
+    ): Either<MiruError.PersistenceError, List<GrandparentItemRecord>> =
+        readDatabase.exposedReadQuery("library_find_grandparents_for_rating_key") {
+            val direct =
+                MediaItemsCacheTable
+                    .select(
+                        MediaItemsCacheTable.sectionKey,
+                        MediaItemsCacheTable.grandparentTitle,
+                        MediaItemsCacheTable.grandparentRatingKey,
+                    ).withDistinct()
+                    .where {
+                        (MediaItemsCacheTable.serverId eq serverId) and
+                            (MediaItemsCacheTable.grandparentRatingKey eq grandparentRatingKey) and
+                            MediaItemsCacheTable.grandparentTitle.isNotNull()
+                    }.mapNotNull { row ->
+                        val title = row[MediaItemsCacheTable.grandparentTitle] ?: return@mapNotNull null
+                        val ratingKey = row[MediaItemsCacheTable.grandparentRatingKey] ?: return@mapNotNull null
+                        GrandparentItemRecord(
+                            sectionKey = row[MediaItemsCacheTable.sectionKey],
+                            title = title,
+                            ratingKey = ratingKey,
+                        )
+                    }
+            if (direct.isEmpty()) return@exposedReadQuery emptyList()
+            val titles = direct.mapTo(LinkedHashSet()) { it.title }
+            MediaItemsCacheTable
+                .select(
+                    MediaItemsCacheTable.sectionKey,
+                    MediaItemsCacheTable.grandparentTitle,
+                    MediaItemsCacheTable.grandparentRatingKey,
+                ).withDistinct()
+                .where {
+                    (MediaItemsCacheTable.serverId eq serverId) and
+                        (MediaItemsCacheTable.grandparentTitle inList titles) and
                         MediaItemsCacheTable.grandparentRatingKey.isNotNull()
                 }.mapNotNull { row ->
                     val title = row[MediaItemsCacheTable.grandparentTitle] ?: return@mapNotNull null

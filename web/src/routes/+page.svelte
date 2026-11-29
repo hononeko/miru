@@ -467,13 +467,11 @@
 			label="Active Streams"
 			value={String(selectedServerId ? visibleStreams.length : streamsStore.totalCount)}
 			subtitle={`${playingCount} playing · ${pausedCount} paused`}
-			dotClass="bg-direct-play"
 		/>
 		<KpiCard
 			label="Total Bandwidth"
 			value={formatBandwidthKbps(visibleTotalBandwidthKbps)}
 			subtitle={`LAN ${formatBandwidthKbps(visibleLanBandwidthKbps)} · WAN ${formatBandwidthKbps(visibleWanBandwidthKbps)}`}
-			dotClass="bg-cyan"
 		/>
 		<KpiCard
 			label={`Direct Play (${range})`}
@@ -489,7 +487,6 @@
 				: loadingStats
 					? 'Loading…'
 					: 'Unavailable'}
-			dotClass="bg-primary"
 		>
 			{#snippet extra()}
 				{#if overview && overview.totalPlays > 0}
@@ -520,7 +517,6 @@
 				: loadingStats
 					? 'Loading…'
 					: 'Unavailable'}
-			dotClass="bg-chart-3"
 		/>
 	</section>
 
@@ -582,7 +578,7 @@
 						<p class="font-heading font-semibold text-fg-primary">
 							{notice.overdue ? `Still active: ${notice.label}` : `Termination requested for ${notice.label}`}
 						</p>
-						<p class="mt-0.5 text-[11px] text-fg-secondary">
+						<p class="mt-0.5 text-xs text-fg-secondary">
 							{#if notice.overdue}
 								The media server accepted the termination, but the stream has not stopped. You can terminate it again.
 							{:else}
@@ -657,7 +653,7 @@
 							<div class="flex flex-col gap-1">
 								<div class="flex items-center justify-between text-xs">
 									<span class="text-fg-secondary">{row.label}</span>
-									<span class="font-mono text-[11px] text-fg-primary tabular-nums">
+									<span class="font-mono text-xs text-fg-primary tabular-nums">
 										{formatCount(row.count, 'stream', 'streams')} · {formatBandwidthKbps(row.kbps)}
 									</span>
 								</div>
@@ -688,19 +684,19 @@
 						<h2 class="font-heading text-sm font-semibold text-fg-primary">
 							{analyticsMetric === 'duration' ? 'Watch Time Per Day' : 'Plays Per Day'} ({range})
 						</h2>
-						<p class="mt-0.5 text-[11px] text-fg-muted">
-							Daily breakdown by media &amp; viewer · Click or tap any bar for details
+						<p class="mt-0.5 text-xs text-fg-muted text-pretty">
+							Daily breakdown by media &amp; viewer · Select any bar for details
 						</p>
 					</div>
 					{#if peakDay && (analyticsMetric === 'duration' ? peakDay.watchDurationSec > 0 : peakDay.playCount > 0)}
-						<span class="font-mono text-[11px] font-medium text-primary-text">
+						<span class="font-mono text-xs font-medium text-fg-secondary tabular-nums">
 							Peak: {analyticsMetric === 'duration' ? formatDurationSec(peakDay.watchDurationSec) : formatCount(peakDay.playCount, 'play', 'plays')} ({peakDay.date})
 						</span>
 					{/if}
 				</div>
 
 				{#if dailyUserLegend.length > 1}
-					<div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-fg-secondary">
+					<div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-fg-secondary">
 						{#each dailyUserLegend as entry (entry.id)}
 							<span class="inline-flex items-center gap-1.5">
 								<span class={cn('h-2 w-2 rounded-full', entry.colorClass)}></span>
@@ -721,32 +717,32 @@
 											{formatCalendarDate(day.date, preferencesStore.prefs.dateFormat)}
 										</span>
 										{#if peakDay?.date === day.date}
-											<Tag tone="primary" mono>PEAK</Tag>
+											<Tag tone="neutral">Peak</Tag>
 										{/if}
 									</div>
-									<span class="font-mono text-[11px] text-cyan-hi tabular-nums">
+									<span class="font-mono text-xs text-cyan-hi tabular-nums">
 										{formatCount(day.playCount, 'play', 'plays')} · {formatDurationSec(day.watchDurationSec)}
 									</span>
 								</div>
 
 								{#if day.playCount === 0}
-									<p class="text-[11px] text-fg-muted">No plays recorded</p>
+									<p class="text-xs text-fg-muted">No plays recorded</p>
 								{/if}
 
 								{#if day.users.length > 0}
 									<div class="flex flex-col gap-1">
-										<span class="font-heading text-[10px] font-semibold uppercase tracking-wider text-fg-muted">
+										<span class="font-heading text-xs font-semibold text-fg-muted">
 											Viewers
 										</span>
 										<div class="flex flex-wrap gap-1.5">
 											{#each day.users as viewer (viewer.userId)}
 												{@const viewerColor = dailyUserLegend.length > 1 ? (dailyUserColorMap.get(viewer.userId) ?? DAILY_OTHER_COLOR) : null}
-												<span class="inline-flex items-center gap-1.5 rounded-md border border-border bg-elevated px-2 py-0.5 text-[11px] text-fg-primary">
+												<span class="inline-flex items-center gap-1.5 rounded-md border border-border bg-elevated px-2 py-0.5 text-xs text-fg-primary">
 													{#if viewerColor}
 														<span class={cn('h-1.5 w-1.5 rounded-full', viewerColor)}></span>
 													{/if}
 													<span class="font-medium">{userDisplayLabel(viewer)}</span>
-													<span class="font-mono text-[10px] text-fg-muted tabular-nums">
+													<span class="font-mono text-xs text-fg-muted tabular-nums">
 														{analyticsMetric === 'duration'
 															? formatDurationSec(viewer.watchDurationSec)
 															: viewer.playCount}
@@ -759,7 +755,7 @@
 
 								{#if day.media.length > 0}
 									<div class="flex flex-col gap-1">
-										<span class="font-heading text-[10px] font-semibold uppercase tracking-wider text-fg-muted">
+										<span class="font-heading text-xs font-semibold text-fg-muted">
 											Played Media
 										</span>
 										<div class="flex max-h-48 flex-col gap-1 overflow-y-auto">
@@ -776,14 +772,14 @@
 													class="group flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg bg-elevated px-2.5 py-1.5 text-left transition-colors hover:bg-subtle/80"
 												>
 													<div class="min-w-0">
-														<p class="truncate font-heading text-[11px] font-semibold text-fg-primary group-hover:text-cyan-hi">
+														<p class="truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-cyan-hi">
 															{item.title}
 														</p>
-														<p class="truncate text-[10px] text-fg-muted">
+														<p class="truncate text-xs text-fg-muted">
 															{dailyMediaKindLabel(item.mediaType)}{item.users.length > 0 ? ` · ${item.users.join(', ')}` : ''}
 														</p>
 													</div>
-													<span class="shrink-0 font-mono text-[10px] text-fg-secondary tabular-nums">
+													<span class="shrink-0 font-mono text-xs text-fg-secondary tabular-nums">
 														{formatCount(item.playCount, 'play', 'plays')} · {formatDurationSec(item.watchDurationSec)}
 													</span>
 												</button>
@@ -816,23 +812,19 @@
 								class="group flex w-full cursor-pointer items-center justify-between gap-3 rounded-lg border border-transparent bg-elevated px-3 py-2 text-left transition-[background-color,border-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:border-cyan/50 hover:bg-subtle/60 active:scale-[0.99] motion-reduce:active:scale-100"
 							>
 								<div class="flex min-w-0 items-center gap-2.5">
-									<span
-										class={idx === 0
-											? 'font-mono text-xs font-bold text-primary-text'
-											: 'font-mono text-xs font-bold text-cyan-hi'}
-									>
+									<span class="font-mono text-xs font-bold text-fg-secondary tabular-nums">
 										{String(idx + 1).padStart(2, '0')}
 									</span>
 									<div class="min-w-0">
 										<p class="truncate font-heading text-xs font-semibold text-fg-primary transition-colors group-hover:text-cyan-hi">
 											{item.title}
 										</p>
-										<p class="text-[10px] text-fg-muted">
+										<p class="text-xs text-fg-muted">
 											{item.kind} · {formatCount(item.playCount, 'play', 'plays')}
 										</p>
 									</div>
 								</div>
-								<span class="shrink-0 font-mono text-[11px] font-semibold text-fg-secondary tabular-nums">
+								<span class="shrink-0 font-mono text-xs font-semibold text-fg-secondary tabular-nums">
 									{formatDurationSec(item.watchDurationSec)}
 								</span>
 							</button>

@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { cn, safeInitial } from '$lib/utils';
+	import { cn, safeInitials } from '$lib/utils';
 
 	type Props = {
 		src?: string | null;
@@ -39,10 +39,21 @@
 		return resolvedSrc;
 	});
 
+	function isDegenerateImage(img: HTMLImageElement): boolean {
+		// Reject 1x1 transparent placeholder responses in real browsers while keeping synthetic unit tests working
+		return img.naturalWidth === 1 && img.naturalHeight === 1;
+	}
+
 	$effect(() => {
 		const target = safeSrc;
-		if (target && imgEl && imgEl.complete && imgEl.naturalWidth > 0) {
-			loadedSrc = target;
+		if (!target || !imgEl) return;
+		if (imgEl.complete && imgEl.naturalWidth > 0) {
+			if (isDegenerateImage(imgEl)) {
+				failedSrc = target;
+				if (loadedSrc === target) loadedSrc = null;
+			} else {
+				loadedSrc = target;
+			}
 		}
 	});
 </script>
@@ -56,7 +67,7 @@
 		)}
 	>
 		{#if !safeSrc || loadedSrc !== safeSrc}
-			<span aria-hidden={Boolean(safeSrc) || alt === ''}>{safeInitial(fallbackLabel || alt)}</span>
+			<span aria-hidden={Boolean(safeSrc) || alt === ''}>{safeInitials(fallbackLabel || alt)}</span>
 		{/if}
 		{#if safeSrc}
 			<img
@@ -65,7 +76,13 @@
 				{alt}
 				loading="lazy"
 				decoding="async"
-				onload={() => {
+				onload={(e) => {
+					const el = e.currentTarget as HTMLImageElement;
+					if (isDegenerateImage(el)) {
+						if (safeSrc) failedSrc = safeSrc;
+						if (loadedSrc === safeSrc) loadedSrc = null;
+						return;
+					}
 					loadedSrc = safeSrc;
 				}}
 				onerror={() => {
@@ -102,7 +119,7 @@
 		<div
 			class="pointer-events-none absolute left-1/2 top-[24%] h-7 w-7 -translate-x-1/2 rounded-full bg-primary/30"
 		></div>
-		<span class="relative line-clamp-2 font-display text-[9px] font-bold uppercase tracking-wider text-fg-primary">
+		<span class="relative line-clamp-2 font-display text-xs font-bold leading-tight text-fg-primary">
 			{fallbackLabel || alt}
 		</span>
 	</div>

@@ -18,7 +18,7 @@
 					'bg-danger-soft text-danger border border-danger/60 hover:bg-danger hover:text-danger-fg hover:-translate-y-px active:translate-y-0 motion-reduce:hover:translate-y-0'
 			},
 			size: {
-				sm: 'h-8 px-3 text-[11px]',
+				sm: 'h-8 px-3 text-xs',
 				md: 'h-9 px-3.5 text-xs',
 				lg: 'h-11 px-4 text-sm',
 				icon: 'h-9 w-9 p-0'

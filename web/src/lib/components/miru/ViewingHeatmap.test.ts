@@ -109,6 +109,24 @@ describe('ViewingHeatmap', () => {
 		expect(grid.parentElement?.className).toContain('overflow-x-auto');
 	});
 
+	it('applies a minimum peak ceiling so a lone single-play cell does not render as orange Peak', () => {
+		const sparse = buildSampleHeatmap('7d');
+		sparse.maxCellPlays = 1;
+		sparse.totalPlays = 1;
+		sparse.maxCellWatchDurationSec = 1_800;
+		sparse.totalWatchDurationSec = 1_800;
+		sparse.cells = sparse.cells.map((cell) =>
+			cell.date === '2026-11-20' && cell.hour === 21
+				? { ...cell, playCount: 1, watchDurationSec: 1_800 }
+				: { ...cell, playCount: 0, watchDurationSec: 0 }
+		);
+		renderHeatmap('7d', { heatmap: sparse });
+
+		const loneCell = screen.getByRole('button', { name: 'Fri 2026-11-20 21:00–21:59 UTC: 1 play, 30m' });
+		expect(loneCell.className).toContain('bg-heat-1');
+		expect(loneCell.className).not.toContain('bg-heat-4');
+	});
+
 	it('shows thirty distinct dated rows for 30d', () => {
 		renderHeatmap('30d');
 		const labels = rowLabels();

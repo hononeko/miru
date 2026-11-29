@@ -20,7 +20,7 @@
 <span
 	data-badge="tag"
 	class={cn(
-		'inline-flex items-center gap-1 rounded-md border px-2 py-0.5',
+		'inline-flex items-center gap-1 rounded-md border px-2 py-1',
 		BADGE_TEXT,
 		badgeCase(mono),
 		BADGE_FILLS[tone],

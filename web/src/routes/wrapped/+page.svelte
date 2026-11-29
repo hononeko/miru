@@ -134,7 +134,7 @@
 							Monthly Activity ({wrapped.year})
 						</h2>
 						{#if wrapped.peakMonth}
-							<Tag tone="cyan" mono>Peak: {wrapped.peakMonth}</Tag>
+							<Tag tone="neutral" mono>Peak: {wrapped.peakMonth}</Tag>
 						{/if}
 					</div>
 					<BarChart points={monthBars} heightClass="h-44" />
@@ -151,7 +151,7 @@
 							{#each wrapped.topPlatforms.slice(0, 5) as plat (plat.platform)}
 								<div class="flex items-center justify-between gap-2 rounded-lg bg-elevated px-3 py-2 text-xs">
 									<span class="truncate font-heading font-semibold text-fg-primary">{plat.platform}</span>
-									<span class="shrink-0 font-mono text-[11px] text-fg-secondary tabular-nums">
+									<span class="shrink-0 font-mono text-xs text-fg-secondary tabular-nums">
 										{formatCount(plat.playCount, 'play', 'plays')} · {formatStatPercent(plat.percent, 0)}
 									</span>
 								</div>

@@ -128,7 +128,7 @@
 				Cancel
 			</Button>
 		</div>
-		<p class="text-[11px] text-fg-muted">
+		<p class="text-xs text-fg-muted">
 			Shown everywhere in Miru.
 			{#if serverNames.length > 0}
 				Names on the servers:
@@ -138,7 +138,7 @@
 			{/if}
 		</p>
 		{#if error}
-			<p role="alert" class="text-[11px] text-danger">{error}</p>
+			<p role="alert" class="text-xs text-danger">{error}</p>
 		{/if}
 	</form>
 {:else}
@@ -155,6 +155,6 @@
 		</button>
 	{/if}
 	{#if message}
-		<p role="status" class="basis-full text-[11px] text-direct-play">{message}</p>
+		<p role="status" class="basis-full text-xs text-direct-play">{message}</p>
 	{/if}
 {/if}

@@ -439,10 +439,10 @@
 		}
 	}
 
-	function auditActionTone(action: TerminationAuditAction): 'primary' | 'warning' | 'danger' {
+	function auditActionTone(action: TerminationAuditAction): 'neutral' | 'warning' | 'danger' {
 		switch (action) {
 			case 'TERMINATED':
-				return 'primary';
+				return 'neutral';
 			case 'WARNED':
 				return 'warning';
 			case 'TERMINATE_FAILED':
@@ -1364,7 +1364,7 @@
 	<section class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
 		<div class="flex flex-wrap items-center justify-between gap-2">
 			<div class="flex items-center gap-2">
-				<Server class="h-4 w-4 text-primary-text" />
+				<Server class="h-4 w-4 text-fg-secondary" />
 				<h2 class="font-heading text-sm font-semibold text-fg-primary">
 					Media Servers &amp; Readiness
 				</h2>
@@ -1373,18 +1373,11 @@
 				<div class="flex flex-wrap items-center gap-1.5">
 					<StatusBadge
 						tone={plexStatus.reachable ? 'direct-play' : plexStatus.configured ? 'warning' : 'neutral'}
-					
-						mono
 					>
 						{plexStatus.reachable ? 'CONNECTED' : plexStatus.configured ? 'UNREACHABLE' : 'NOT CONFIGURED'}
 					</StatusBadge>
 					<Tag
-						tone={plexStatus.credentialSource === 'ENV_OVERRIDE'
-							? 'cyan'
-							: plexStatus.credentialSource === 'STORED_ENCRYPTED'
-								? 'primary'
-								: 'neutral'}
-						mono
+						tone={plexStatus.credentialSource === 'ENV_OVERRIDE' ? 'cyan' : 'neutral'}
 					>
 						{credentialSourceLabel(plexStatus.credentialSource)}
 					</Tag>
@@ -1415,7 +1408,7 @@
 					<AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-cyan-hi" />
 					<div>
 						<p class="font-heading font-semibold text-cyan-hi">Environment override active (PLEX_URL / PLEX_TOKEN)</p>
-						<p class="mt-0.5 text-[11px]">
+						<p class="mt-0.5 text-xs text-pretty">
 							You can still run Plex OAuth to save encrypted credentials in the database, but Miru will continue using environment variables until they are removed.
 						</p>
 					</div>
@@ -1427,7 +1420,7 @@
 					<AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-cyan-hi" />
 					<div>
 						<p class="font-heading font-semibold text-cyan-hi">Environment override active (JELLYFIN_URL / JELLYFIN_API_KEY)</p>
-						<p class="mt-0.5 text-[11px]">
+						<p class="mt-0.5 text-xs text-pretty">
 							Jellyfin is managed via environment variables. Remove them to configure or reconnect Jellyfin from the Admin UI with Quick Connect.
 						</p>
 					</div>
@@ -1439,7 +1432,7 @@
 					<AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-warning" />
 					<div>
 						<p class="font-heading font-semibold text-warning">MIRU_ENCRYPTION_KEY is not configured</p>
-						<p class="mt-0.5 text-[11px]">
+						<p class="mt-0.5 text-xs text-pretty">
 							Set <code class="font-mono text-fg-primary">MIRU_ENCRYPTION_KEY</code> (at least 32 characters) in your environment to save Plex OAuth and Jellyfin Quick Connect credentials encrypted at rest.
 						</p>
 					</div>
@@ -1458,25 +1451,20 @@
 								<p class="font-heading text-sm font-semibold text-fg-primary">
 									{srv.name}
 								</p>
-								<Tag tone={srv.serverType === 'jellyfin' ? 'cyan' : 'primary'} mono>
+								<Tag tone="neutral">
 									{srv.serverType.toUpperCase()}
 								</Tag>
-								<StatusBadge tone={connBadge.tone} mono>
+								<StatusBadge tone={connBadge.tone}>
 									{connBadge.label}
 								</StatusBadge>
-								<StatusBadge tone={wsBadge.tone} mono>{wsBadge.label}</StatusBadge>
+								<StatusBadge tone={wsBadge.tone}>{wsBadge.label}</StatusBadge>
 								<Tag
-									tone={srv.credentialSource === 'ENV_OVERRIDE'
-										? 'cyan'
-										: srv.credentialSource === 'STORED_ENCRYPTED'
-											? 'primary'
-											: 'neutral'}
-									mono
+									tone={srv.credentialSource === 'ENV_OVERRIDE' ? 'cyan' : 'neutral'}
 								>
 									{credentialSourceLabel(srv.credentialSource)}
 								</Tag>
 							</div>
-							<p class="mt-1 truncate font-mono text-[11px] text-fg-muted">
+							<p class={srv.baseUrl ? 'mt-1 truncate font-mono text-xs text-fg-muted' : 'mt-1 text-xs text-fg-muted text-pretty'}>
 								{#if srv.baseUrl}
 									{srv.baseUrl}{srv.machineId ? ` · ${srv.machineId}` : ''}
 								{:else if srv.serverType === 'plex'}
@@ -1486,21 +1474,21 @@
 								{/if}
 							</p>
 							{#if srv.statusMessage && !srv.reachable}
-								<p class="mt-1 text-[11px] text-fg-secondary">{srv.statusMessage}</p>
+								<p class="mt-1 text-xs text-fg-secondary">{srv.statusMessage}</p>
 							{/if}
 						</div>
 						<div class="flex shrink-0 flex-wrap items-center gap-2">
 							{#if envManaged}
-								<Tag tone="cyan" mono>ENV MANAGED</Tag>
+								<Tag tone="cyan">ENV MANAGED</Tag>
 							{/if}
 							{#if srv.serverType === 'plex' && !secondaryHistorical}
-								<Button variant="primary" size="md" onclick={startPlexOAuthWizard}>
+								<Button variant="outline" size="md" onclick={startPlexOAuthWizard}>
 									<Link2 class="h-3.5 w-3.5" />
 									{srv.configured ? 'Reconnect Plex' : 'Connect with Plex'}
 								</Button>
 							{:else if srv.serverType === 'jellyfin' && !envManaged && !secondaryHistorical}
 								<Button
-									variant="cyan"
+									variant="outline"
 									size="md"
 									disabled={jellyfinStatus !== null && !jellyfinStatus.encryptionKeyConfigured}
 									title={jellyfinStatus && !jellyfinStatus.encryptionKeyConfigured
@@ -1542,7 +1530,7 @@
 					<AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-cyan-hi" />
 					<div>
 						<p class="font-heading font-semibold text-cyan-hi">Environment override active (PLEX_URL / PLEX_TOKEN)</p>
-						<p class="mt-0.5 text-[11px]">
+						<p class="mt-0.5 text-xs text-pretty">
 							You can still run Plex OAuth to save encrypted credentials in the database, but Miru will continue using environment variables until they are removed.
 						</p>
 					</div>
@@ -1554,7 +1542,7 @@
 					<AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-cyan-hi" />
 					<div>
 						<p class="font-heading font-semibold text-cyan-hi">Environment override active (JELLYFIN_URL / JELLYFIN_API_KEY)</p>
-						<p class="mt-0.5 text-[11px]">
+						<p class="mt-0.5 text-xs text-pretty">
 							Jellyfin is managed via environment variables. Remove them to configure or reconnect Jellyfin from the Admin UI with Quick Connect.
 						</p>
 					</div>
@@ -1566,7 +1554,7 @@
 					<AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-warning" />
 					<div>
 						<p class="font-heading font-semibold text-warning">MIRU_ENCRYPTION_KEY is not configured</p>
-						<p class="mt-0.5 text-[11px]">
+						<p class="mt-0.5 text-xs text-pretty">
 							Set <code class="font-mono text-fg-primary">MIRU_ENCRYPTION_KEY</code> (at least 32 characters) in your environment to save Plex OAuth and Jellyfin Quick Connect credentials encrypted at rest.
 						</p>
 					</div>
@@ -1579,7 +1567,7 @@
 						<p class="font-heading text-sm font-semibold text-fg-primary">
 							{plexStatus.serverName || (plexStatus.configured ? 'Plex Media Server' : 'No Plex server connected')}
 						</p>
-						<p class="mt-0.5 truncate font-mono text-[11px] text-fg-muted">
+						<p class={plexStatus.baseUrl ? 'mt-0.5 truncate font-mono text-xs text-fg-muted' : 'mt-0.5 text-xs text-fg-muted text-pretty'}>
 							{#if plexStatus.baseUrl}
 								{plexStatus.baseUrl}{plexStatus.machineId ? ` · ${plexStatus.machineId}` : ''}
 							{:else}
@@ -1587,11 +1575,11 @@
 							{/if}
 						</p>
 						{#if plexStatus.statusMessage && !plexStatus.reachable}
-							<p class="mt-1 text-[11px] text-fg-secondary">{plexStatus.statusMessage}</p>
+							<p class="mt-1 text-xs text-fg-secondary">{plexStatus.statusMessage}</p>
 						{/if}
 					</div>
 					<div class="flex shrink-0 items-center gap-2">
-						<Button variant="primary" size="md" onclick={startPlexOAuthWizard}>
+						<Button variant="outline" size="md" onclick={startPlexOAuthWizard}>
 							<Link2 class="h-3.5 w-3.5" />
 							{plexStatus.configured ? 'Reconnect Plex' : 'Connect with Plex'}
 						</Button>
@@ -1606,26 +1594,19 @@
 							<p class="font-heading text-sm font-semibold text-fg-primary">
 								{jellyfinStatus.serverName || (jellyfinStatus.configured ? 'Jellyfin Server' : 'No Jellyfin server connected')}
 							</p>
-							<Tag tone="cyan" mono>JELLYFIN</Tag>
+							<Tag tone="neutral">JELLYFIN</Tag>
 							<StatusBadge
 								tone={jellyfinStatus.reachable ? 'direct-play' : jellyfinStatus.configured ? 'warning' : 'neutral'}
-							
-								mono
 							>
 								{jellyfinStatus.reachable ? 'CONNECTED' : jellyfinStatus.configured ? 'UNREACHABLE' : 'NOT CONFIGURED'}
 							</StatusBadge>
 							<Tag
-								tone={jellyfinStatus.credentialSource === 'ENV_OVERRIDE'
-									? 'cyan'
-									: jellyfinStatus.credentialSource === 'STORED_ENCRYPTED'
-										? 'primary'
-										: 'neutral'}
-								mono
+								tone={jellyfinStatus.credentialSource === 'ENV_OVERRIDE' ? 'cyan' : 'neutral'}
 							>
 								{credentialSourceLabel(jellyfinStatus.credentialSource)}
 							</Tag>
 						</div>
-						<p class="mt-0.5 truncate font-mono text-[11px] text-fg-muted">
+						<p class={jellyfinStatus.baseUrl ? 'mt-0.5 truncate font-mono text-xs text-fg-muted' : 'mt-0.5 text-xs text-fg-muted text-pretty'}>
 							{#if jellyfinStatus.baseUrl}
 								{jellyfinStatus.baseUrl}{jellyfinStatus.machineId ? ` · ${jellyfinStatus.machineId}` : ''}{jellyfinStatus.version ? ` · v${jellyfinStatus.version}` : ''}
 							{:else}
@@ -1633,15 +1614,15 @@
 							{/if}
 						</p>
 						{#if jellyfinStatus.statusMessage && !jellyfinStatus.reachable}
-							<p class="mt-1 text-[11px] text-fg-secondary">{jellyfinStatus.statusMessage}</p>
+							<p class="mt-1 text-xs text-fg-secondary">{jellyfinStatus.statusMessage}</p>
 						{/if}
 					</div>
 					<div class="flex shrink-0 items-center gap-2">
 						{#if jellyfinStatus.credentialSource === 'ENV_OVERRIDE'}
-							<Tag tone="cyan" mono>ENV MANAGED</Tag>
+							<Tag tone="cyan">ENV MANAGED</Tag>
 						{:else}
 							<Button
-								variant="cyan"
+								variant="outline"
 								size="md"
 								disabled={!jellyfinStatus.encryptionKeyConfigured}
 								title={!jellyfinStatus.encryptionKeyConfigured
@@ -1657,7 +1638,7 @@
 				</div>
 			{/if}
 		{:else if loading}
-			<p class="py-4 text-center font-mono text-xs text-fg-muted">Checking media server connections…</p>
+			<p class="py-4 text-center text-xs text-fg-muted">Checking media server connections…</p>
 		{/if}
 	</section>
 
@@ -1685,7 +1666,7 @@
 		{/if}
 
 		{#if loading}
-			<p class="py-6 text-center font-mono text-xs text-fg-muted">Loading accounts…</p>
+			<p class="py-6 text-center text-xs text-fg-muted">Loading accounts…</p>
 		{:else if accounts.length === 0}
 			<EmptyState compact title="No accounts yet" />
 		{:else}
@@ -1705,7 +1686,7 @@
 								<p class="font-heading text-sm font-semibold text-fg-primary">
 									{acc.displayName || acc.username}
 								</p>
-								<p class="text-[11px] text-fg-muted">
+								<p class="text-xs text-fg-muted">
 									{#if acc.displayName && acc.displayName !== acc.username}
 										@{acc.username} ·
 									{/if}
@@ -1715,14 +1696,14 @@
 						</div>
 
 						<div class="flex flex-wrap items-center gap-1.5">
-							<Tag tone={acc.authProvider === 'OIDC' ? 'cyan' : 'neutral'} mono>
+							<Tag tone={acc.authProvider === 'OIDC' ? 'cyan' : 'neutral'}>
 								{acc.authProvider}
 							</Tag>
 							{#if acc.disabled}
-								<StatusBadge tone="danger" mono>DISABLED</StatusBadge>
+								<StatusBadge tone="danger">DISABLED</StatusBadge>
 							{/if}
 							{#if acc.authProvider === 'OIDC' && acc.role !== 'ADMIN'}
-								<Tag tone="neutral" mono>
+								<Tag tone="neutral">
 									{acc.mediaUserLinkMode === 'MANUAL'
 										? 'Linked manually'
 										: emailLinkingEnabled
@@ -1730,17 +1711,17 @@
 											: 'Email linking off'}
 								</Tag>
 							{/if}
-							<Tag tone={acc.role === 'ADMIN' ? 'primary' : 'neutral'}>{acc.role}</Tag>
+							<Tag tone="neutral">{acc.role}</Tag>
 							{#if acc.authProvider === 'OIDC' && acc.roleMode === 'MANUAL'}
-								<Tag tone="neutral" mono>Role set manually</Tag>
+								<Tag tone="neutral">Role set manually</Tag>
 							{/if}
 							{#if acc.role === 'ADMIN'}
-								<Tag tone="cyan" mono>All Media Users</Tag>
+								<Tag tone="neutral">All Media Users</Tag>
 							{:else if acc.linkedMediaUserIds.length === 0}
-								<Tag tone="neutral" mono>No linked media users</Tag>
+								<Tag tone="neutral">No linked media users</Tag>
 							{:else}
 								{#each acc.linkedMediaUserIds as mId}
-									<Tag tone="cyan" mono>{mediaUserName(mId)}</Tag>
+									<Tag tone="neutral">{mediaUserName(mId)}</Tag>
 								{/each}
 							{/if}
 						</div>
@@ -1756,7 +1737,7 @@
 								Manage
 							</Button>
 							<Button
-								variant={acc.disabled ? 'cyan' : 'outline'}
+								variant="outline"
 								size="sm"
 								disabled={accountActionBusyId === acc.id || disableReason !== null}
 								title={disableReason ?? undefined}
@@ -1782,7 +1763,7 @@
 				<h2 class="font-heading text-sm font-semibold text-fg-primary">
 					API Keys
 				</h2>
-				<p class="mt-0.5 text-[11px] text-fg-muted">
+				<p class="mt-0.5 text-xs text-fg-muted text-pretty">
 					Send in the <code class="font-mono">X-Api-Key</code> or <code class="font-mono">Authorization: Bearer</code> header · Hashed at rest · Raw key shown once
 				</p>
 			</div>
@@ -1802,7 +1783,7 @@
 						{createdRawKey}
 					</p>
 				</div>
-				<Button variant="cyan" size="sm" onclick={copyKey}>
+				<Button variant="outline" size="sm" onclick={copyKey}>
 					{#if copied}
 						<Check class="h-3.5 w-3.5" /> Copied
 					{:else}
@@ -1821,12 +1802,12 @@
 					{@const revoked = status === 'REVOKED'}
 					{@const expired = status === 'EXPIRED'}
 					<div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-elevated px-3.5 py-2.5">
-						<div>
+						<div class="min-w-0">
 							<p class={revoked || expired ? 'font-heading text-xs font-semibold text-fg-muted line-through' : 'font-heading text-xs font-semibold text-fg-primary'}>
 								{key.name}
 							</p>
-							<p class="font-mono text-[10px] text-fg-muted">
-								{key.keyPrefix}… · {key.role} · {#if revoked}Revoked <Timestamp at={key.revokedAtMs} />{:else if key.lastUsedAtMs}Last used <Timestamp at={key.lastUsedAtMs} />{:else}Never used{/if} · {formatApiKeyExpiry(key.expiresAtMs, Date.now(), preferencesStore.prefs)}
+							<p class="mt-0.5 text-xs text-fg-muted text-pretty">
+								<span class="font-mono">{key.keyPrefix}…</span> · {key.role} · {#if revoked}Revoked <Timestamp at={key.revokedAtMs} />{:else if key.lastUsedAtMs}Last used <Timestamp at={key.lastUsedAtMs} />{:else}Never used{/if} · {formatApiKeyExpiry(key.expiresAtMs, Date.now(), preferencesStore.prefs)}
 							</p>
 						</div>
 						<div class="flex items-center gap-2">
@@ -1857,17 +1838,17 @@
 	<section class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
 		<div class="flex flex-wrap items-center justify-between gap-2">
 			<div class="flex items-center gap-2">
-				<ShieldAlert class="h-4 w-4 text-cyan-hi" />
+				<ShieldAlert class="h-4 w-4 text-fg-secondary" />
 				<div>
 					<h2 class="font-heading text-sm font-semibold text-fg-primary">
 						Stream Guardrails &amp; Termination Audit
 					</h2>
-					<p class="mt-0.5 text-[11px] text-fg-muted">
+					<p class="mt-0.5 text-xs text-fg-muted text-pretty">
 						Automated resource-protection rules (default disabled; test safely with Dry-Run Warn before enforcing)
 					</p>
 				</div>
 			</div>
-			<Tag tone="neutral" mono>EVALUATED ON STREAM UPDATES</Tag>
+			<Tag tone="neutral">Evaluated on stream updates</Tag>
 		</div>
 
 		{#if guardrailError}
@@ -1885,23 +1866,23 @@
 								<h3 class="font-heading text-xs font-semibold text-fg-primary">
 									{guardrailTitle(rule.ruleType)}
 								</h3>
-								<StatusBadge tone={guardrailModeTone(rule.mode)} mono>
+								<StatusBadge tone={guardrailModeTone(rule.mode)}>
 									{guardrailModeLabel(rule.mode)}
 								</StatusBadge>
 							</div>
 							<div class="flex flex-wrap items-center gap-1.5">
-								<Tag tone="cyan" mono>{guardrailThresholdLabel(rule)}</Tag>
+								<Tag tone="neutral">{guardrailThresholdLabel(rule)}</Tag>
 								{#if rule.isOverridden}
-									<Tag tone="neutral" mono>CONFIGURED</Tag>
+									<Tag tone="neutral">Configured</Tag>
 								{/if}
 							</div>
-							<p class="line-clamp-2 text-[11px] text-fg-secondary" title={rule.message}>
+							<p class="line-clamp-2 text-xs text-fg-secondary text-pretty" title={rule.message}>
 								&ldquo;{rule.message}&rdquo;
 							</p>
 						</div>
 
 						<div class="flex items-center justify-between gap-2 border-t border-border pt-2.5">
-							<span class="truncate font-mono text-[10px] text-fg-muted">
+							<span class="truncate text-xs text-fg-muted">
 								{#if rule.updatedAtMs}
 									<Timestamp at={rule.updatedAtMs} />{rule.updatedBy ? ` · ${rule.updatedBy}` : ''}
 								{:else}
@@ -1917,7 +1898,7 @@
 				{/each}
 			</div>
 		{:else if loading}
-			<p class="py-4 text-center font-mono text-xs text-fg-muted">Loading guardrail rules…</p>
+			<p class="py-4 text-center text-xs text-fg-muted">Loading guardrail rules…</p>
 		{/if}
 
 		<div class="flex flex-col gap-2.5 rounded-xl border border-border bg-elevated p-3.5">
@@ -1966,8 +1947,6 @@
 								<div class="flex flex-wrap items-center gap-1.5">
 									<StatusBadge
 										tone={auditActionTone(entry.action)}
-									
-										mono
 									>
 										{auditActionLabel(entry.action)}
 									</StatusBadge>
@@ -1987,15 +1966,15 @@
 										</Tag>
 									{/if}
 								</div>
-								<span class="font-mono text-[10px] text-fg-muted">
+								<span class="font-mono text-xs text-fg-muted">
 									<Timestamp at={entry.createdAtMs} />
 								</span>
 							</div>
-							<p class="text-[11px] text-fg-secondary">
+							<p class="text-xs text-fg-secondary">
 								&ldquo;{entry.reason}&rdquo;
 							</p>
 							{#if entry.errorDetail}
-								<p class="font-mono text-[10px] text-danger">
+								<p class="font-mono text-xs text-danger">
 									Error: {entry.errorDetail}
 								</p>
 							{/if}
@@ -2016,7 +1995,7 @@
 				<h2 class="font-heading text-sm font-semibold text-fg-primary">
 					Data Import (Tautulli)
 				</h2>
-				<p class="mt-0.5 text-[11px] text-fg-muted">
+				<p class="mt-0.5 text-xs text-fg-muted text-pretty">
 					Upload a <span class="font-mono">tautulli.db</span> SQLite database (max 256 MiB) to import historical users and playback sessions.
 				</p>
 			</div>
@@ -2040,7 +2019,7 @@
 						<p class="truncate font-mono text-xs font-semibold text-fg-primary">
 							{selectedImportFile.name}
 						</p>
-						<p class="font-mono text-[10px] text-fg-muted">
+						<p class="font-mono text-xs text-fg-muted">
 							{formatBytes(selectedImportFile.size)}
 						</p>
 					</div>
@@ -2084,37 +2063,37 @@
 						<StatusBadge tone={importReport.dryRun ? 'cyan' : 'direct-play'}>
 							{importReport.dryRun ? 'DRY RUN PREVIEW' : 'IMPORT COMPLETE'}
 						</StatusBadge>
-						<span class="font-mono text-[11px] text-fg-muted">
+						<span class="font-mono text-xs text-fg-muted">
 							Server: {importReport.serverId}
 						</span>
 					</div>
-					<span class="font-mono text-[11px] text-fg-muted">
+					<span class="font-mono text-xs text-fg-muted tabular-nums">
 						Users upserted: {importReport.usersUpserted}
 					</span>
 				</div>
 
 				<div class="grid grid-cols-2 gap-2.5 sm:grid-cols-5">
 					<div class="rounded-lg border border-border bg-canvas px-3 py-2">
-						<p class="text-[10px] uppercase tracking-wider text-fg-muted">Users</p>
-						<p class="mt-0.5 font-mono text-base font-bold text-fg-primary">{importReport.usersDiscovered}</p>
+						<p class="text-xs font-medium text-fg-muted">Users</p>
+						<p class="mt-0.5 font-mono text-base font-bold text-fg-primary tabular-nums">{importReport.usersDiscovered}</p>
 					</div>
 					<div class="rounded-lg border border-border bg-canvas px-3 py-2">
-						<p class="text-[10px] uppercase tracking-wider text-fg-muted">Rows Read</p>
-						<p class="mt-0.5 font-mono text-base font-bold text-fg-primary">{importReport.historyRowsRead}</p>
+						<p class="text-xs font-medium text-fg-muted">Rows Read</p>
+						<p class="mt-0.5 font-mono text-base font-bold text-fg-primary tabular-nums">{importReport.historyRowsRead}</p>
 					</div>
 					<div class="rounded-lg border border-border bg-canvas px-3 py-2">
-						<p class="text-[10px] uppercase tracking-wider text-fg-muted">
+						<p class="text-xs font-medium text-fg-muted">
 							{importReport.dryRun ? 'Would Import' : 'Imported'}
 						</p>
-						<p class="mt-0.5 font-mono text-base font-bold text-direct-play">{importReport.historyImported}</p>
+						<p class="mt-0.5 font-mono text-base font-bold text-direct-play tabular-nums">{importReport.historyImported}</p>
 					</div>
 					<div class="rounded-lg border border-border bg-canvas px-3 py-2">
-						<p class="text-[10px] uppercase tracking-wider text-fg-muted">Skipped Duplicates</p>
-						<p class="mt-0.5 font-mono text-base font-bold text-fg-secondary">{importReport.historySkippedDuplicate}</p>
+						<p class="text-xs font-medium text-fg-muted">Skipped Duplicates</p>
+						<p class="mt-0.5 font-mono text-base font-bold text-fg-secondary tabular-nums">{importReport.historySkippedDuplicate}</p>
 					</div>
 					<div class="rounded-lg border border-border bg-canvas px-3 py-2">
-						<p class="text-[10px] uppercase tracking-wider text-fg-muted">Malformed</p>
-						<p class={importReport.malformedRows > 0 ? 'mt-0.5 font-mono text-base font-bold text-danger' : 'mt-0.5 font-mono text-base font-bold text-fg-secondary'}>
+						<p class="text-xs font-medium text-fg-muted">Malformed</p>
+						<p class={importReport.malformedRows > 0 ? 'mt-0.5 font-mono text-base font-bold text-danger tabular-nums' : 'mt-0.5 font-mono text-base font-bold text-fg-secondary tabular-nums'}>
 							{importReport.malformedRows}
 						</p>
 					</div>
@@ -2131,7 +2110,7 @@
 							<ChevronDown class={warningsOpen ? 'h-4 w-4 rotate-180 transition-transform' : 'h-4 w-4 transition-transform'} />
 						</button>
 						{#if warningsOpen}
-							<ul class="flex flex-col gap-1 border-t border-border px-3 py-2 font-mono text-[11px] text-fg-muted">
+							<ul class="flex flex-col gap-1 border-t border-border px-3 py-2 font-mono text-xs text-fg-muted">
 								{#each importReport.warnings as warning}
 									<li>• {warning}</li>
 								{/each}
@@ -2181,7 +2160,7 @@
 
 		{#if wizardStep === 'starting' || wizardStep === 'discovering' || wizardStep === 'saving'}
 			<div class="flex flex-col items-center justify-center gap-3 py-8 text-center">
-				<Loader2 class="h-6 w-6 animate-spin text-primary-text" />
+				<Loader2 class="h-6 w-6 animate-spin text-fg-secondary" />
 				<p class="font-heading text-sm font-semibold text-fg-primary">
 					{#if wizardStep === 'starting'}
 						Creating Plex OAuth PIN…
@@ -2222,7 +2201,7 @@
 						{/if}
 					</Button>
 				</div>
-				<p class="break-all rounded-lg bg-canvas px-2.5 py-2 font-mono text-[10px] text-fg-muted">
+				<p class="break-all rounded-lg bg-canvas px-2.5 py-2 font-mono text-xs text-fg-muted">
 					{oauthAuthUrl}
 				</p>
 			</div>
@@ -2276,14 +2255,14 @@
 									<span class="font-heading text-sm font-semibold text-fg-primary">{srv.name}</span>
 									<div class="flex items-center gap-1">
 										{#if srv.owned}
-											<Tag tone="primary" mono>OWNED</Tag>
+											<Tag tone="neutral">OWNED</Tag>
 										{/if}
-										<StatusBadge tone={srv.presence ? 'direct-play' : 'neutral'} mono>
+										<StatusBadge tone={srv.presence ? 'direct-play' : 'neutral'}>
 											{srv.presence ? 'ONLINE' : 'OFFLINE'}
 										</StatusBadge>
 									</div>
 								</div>
-								<p class="font-mono text-[10px] text-fg-muted">
+								<p class="font-mono text-xs text-fg-muted">
 									{[srv.platform, srv.productVersion ? `v${srv.productVersion}` : null, srv.machineId]
 										.filter(Boolean)
 										.join(' · ')}
@@ -2311,10 +2290,10 @@
 											onchange={() => (selectedConnectionUri = conn.uri)}
 											class="accent-cyan"
 										/>
-										<span class="truncate font-mono text-[11px] text-fg-primary">{conn.uri}</span>
+										<span class="truncate font-mono text-xs text-fg-primary">{conn.uri}</span>
 									</div>
 									<div class="flex shrink-0 items-center gap-1">
-										<Tag tone={conn.local ? 'cyan' : conn.relay ? 'warning' : 'neutral'} mono>
+										<Tag tone={conn.local ? 'cyan' : conn.relay ? 'warning' : 'neutral'}>
 											{connectionLabel(conn)}
 										</Tag>
 										<Tag tone="neutral" mono>{conn.protocol.toUpperCase()}</Tag>
@@ -2323,7 +2302,7 @@
 							{/each}
 
 							<label class="mt-1 flex flex-col gap-1">
-								<span class="font-heading text-[11px] font-semibold text-fg-secondary">
+								<span class="font-heading text-xs font-semibold text-fg-secondary">
 									Or enter custom connection URI
 								</span>
 								<input
@@ -2354,7 +2333,7 @@
 					<p class="font-heading text-sm font-semibold text-fg-primary">
 						{selectResult.serverName} Saved
 					</p>
-					<p class="mt-1 font-mono text-[11px] text-fg-secondary">{selectResult.baseUrl}</p>
+					<p class="mt-1 font-mono text-xs text-fg-secondary">{selectResult.baseUrl}</p>
 					<p class="mt-2 text-xs text-fg-secondary">
 						{#if selectResult.envOverrideActive}
 							Encrypted credentials were saved to the database, but static environment variables remain active.
@@ -2398,7 +2377,7 @@
 						bind:value={jellyfinUrlInput}
 						class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 					/>
-					<span class="text-[11px] text-fg-muted">
+					<span class="text-xs text-fg-muted">
 						Enter the base URL Miru should use to reach your Jellyfin server (<code class="font-mono">http://</code> or <code class="font-mono">https://</code>).
 					</span>
 				</label>
@@ -2406,7 +2385,7 @@
 					<Button type="button" variant="outline" size="md" onclick={() => handleJellyfinWizardOpenChange(false)} class="flex-1">
 						Cancel
 					</Button>
-					<Button type="submit" variant="cyan" size="md" class="flex-1">
+					<Button type="submit" variant="primary" size="md" class="flex-1">
 						<Link2 class="h-3.5 w-3.5" />
 						Connect
 					</Button>
@@ -2414,7 +2393,7 @@
 			</form>
 		{:else if jellyfinWizardStep === 'starting'}
 			<div class="flex flex-col items-center justify-center gap-3 py-8 text-center">
-				<Loader2 class="h-6 w-6 animate-spin text-cyan-hi" />
+				<Loader2 class="h-6 w-6 animate-spin text-fg-secondary" />
 				<p class="font-heading text-sm font-semibold text-fg-primary">
 					Connecting to Jellyfin &amp; generating Quick Connect code…
 				</p>
@@ -2426,10 +2405,10 @@
 						<p class="truncate font-heading text-xs font-semibold text-fg-primary">
 							{jellyfinServerName}
 							{#if jellyfinServerVersion}
-								<span class="ml-1 font-mono text-[11px] font-normal text-fg-muted">v{jellyfinServerVersion}</span>
+								<span class="ml-1 font-mono text-xs font-normal text-fg-muted">v{jellyfinServerVersion}</span>
 							{/if}
 						</p>
-						<span class="mt-0.5 inline-flex items-center gap-1.5 text-[11px] text-fg-secondary">
+						<span class="mt-0.5 inline-flex items-center gap-1.5 text-xs text-fg-secondary">
 							<Loader2 class="h-3 w-3 animate-spin text-cyan-hi" />
 							Waiting for administrator approval…
 						</span>
@@ -2438,7 +2417,7 @@
 				</div>
 
 				<div class="flex flex-col items-center gap-2 rounded-xl border border-cyan/40 bg-canvas px-4 py-4 text-center">
-					<span class="font-heading text-[10px] uppercase tracking-wider text-fg-muted">Quick Connect Code</span>
+					<span class="font-heading text-xs font-semibold uppercase tracking-wider text-fg-muted">Quick Connect Code</span>
 					<p
 						data-testid="jellyfin-qc-code"
 						class="select-all font-mono text-3xl font-bold tracking-[0.28em] text-cyan-hi"
@@ -2460,12 +2439,12 @@
 							href={jellyfinQuickConnectHref}
 							target="_blank"
 							rel="noopener noreferrer"
-							class={buttonVariants({ variant: 'cyan', size: 'md', class: 'w-full' })}
+							class={buttonVariants({ variant: 'primary', size: 'md', class: 'w-full' })}
 						>
 							<ExternalLink class="h-3.5 w-3.5" />
 							Open Jellyfin Quick Connect
 						</a>
-						<p class="truncate text-center font-mono text-[10px] text-fg-muted" title={jellyfinUrlInput.trim()}>
+						<p class="truncate text-center font-mono text-xs text-fg-muted" title={jellyfinUrlInput.trim()}>
 							{jellyfinUrlInput.trim()}
 						</p>
 					</div>
@@ -2493,7 +2472,7 @@
 					<Button variant="outline" size="md" onclick={() => handleJellyfinWizardOpenChange(false)} class="flex-1">
 						Close
 					</Button>
-					<Button variant="cyan" size="md" onclick={() => startJellyfinQuickConnect()} class="flex-1">
+					<Button variant="primary" size="md" onclick={() => startJellyfinQuickConnect()} class="flex-1">
 						<RefreshCw class="h-3.5 w-3.5" />
 						Try Again
 					</Button>
@@ -2512,7 +2491,7 @@
 					<Button variant="outline" size="md" onclick={() => handleJellyfinWizardOpenChange(false)} class="flex-1">
 						Close
 					</Button>
-					<Button variant="cyan" size="md" onclick={() => { jellyfinWizardError = null; jellyfinWizardStep = 'url'; }} class="flex-1">
+					<Button variant="primary" size="md" onclick={() => { jellyfinWizardError = null; jellyfinWizardStep = 'url'; }} class="flex-1">
 						<RefreshCw class="h-3.5 w-3.5" />
 						Try Again
 					</Button>
@@ -2525,7 +2504,7 @@
 					<p class="font-heading text-sm font-semibold text-fg-primary">
 						{jellyfinConnectResult.serverName ?? jellyfinServerName} Connected
 					</p>
-					<p class="mt-1 font-mono text-[11px] text-fg-secondary">
+					<p class="mt-1 font-mono text-xs text-fg-secondary">
 						{jellyfinConnectResult.baseUrl ?? jellyfinUrlInput}
 						{#if jellyfinConnectResult.serverVersion ?? jellyfinServerVersion}
 							· v{jellyfinConnectResult.serverVersion ?? jellyfinServerVersion}
@@ -2600,7 +2579,7 @@
 				bind:value={newPassword}
 				class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 			/>
-			<span class="text-[10px] text-fg-muted">
+			<span class="text-xs text-fg-muted">
 				At least 12 characters with 1 lowercase, 1 uppercase, and 1 digit
 			</span>
 		</label>
@@ -2638,11 +2617,11 @@
 		{/if}
 		{#if linkTarget?.authProvider === 'OIDC' && linkTarget.role !== 'ADMIN'}
 			{#if !emailLinkingEnabled}
-				<p class="rounded-lg border border-border bg-elevated px-3 py-2.5 text-[11px] text-fg-secondary">
+				<p class="rounded-lg border border-border bg-elevated px-3 py-2.5 text-xs text-fg-secondary">
 					Automatic email linking is currently disabled, so SSO sign-in never changes these links.
 				</p>
 			{:else if linkTarget.mediaUserLinkMode === 'AUTO'}
-				<p class="rounded-lg border border-border bg-elevated px-3 py-2.5 text-[11px] text-fg-secondary">
+				<p class="rounded-lg border border-border bg-elevated px-3 py-2.5 text-xs text-fg-secondary">
 					Linked by email: this account is linked to the media users with the same verified email,
 					updated when its sign-in email changes and after each hourly user sync.
 					{#if linkTarget.emailVerified === false}
@@ -2654,7 +2633,7 @@
 				</p>
 			{:else}
 				<div class="flex flex-col gap-2 rounded-lg border border-border bg-elevated px-3 py-2.5">
-					<p class="text-[11px] text-fg-secondary">
+					<p class="text-xs text-fg-secondary">
 						Linked manually: Miru leaves these links as they are. Switching to email linking relinks
 						the account right away if its email was checked at its last SSO sign-in, otherwise at its
 						next one.
@@ -2678,7 +2657,7 @@
 		{#if mediaUsers.length === 0}
 			<p class="text-xs text-fg-muted">No media users synced yet.</p>
 		{:else}
-			<p class="text-[11px] text-fg-muted">
+			<p class="text-xs text-fg-muted">
 				An account can be linked to one user on each media server; picking another user on the same server
 				replaces the first.
 			</p>
@@ -2716,7 +2695,7 @@
 			</div>
 		{/if}
 		<Button
-			variant="cyan"
+			variant="primary"
 			size="lg"
 			disabled={linkSubmitting || conflictingLinkUsers.length > 0}
 			onclick={handleSaveLinks}
@@ -2784,7 +2763,7 @@
 				/>
 			</label>
 		{/if}
-		<Button type="submit" variant="cyan" size="lg" disabled={keySubmitting} class="mt-2 w-full">
+		<Button type="submit" variant="primary" size="lg" disabled={keySubmitting} class="mt-2 w-full">
 			{keySubmitting ? 'Generating…' : 'Generate API Key'}
 		</Button>
 	</form>
@@ -2836,7 +2815,7 @@
 						bind:value={editRuleThreshold}
 						class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 					/>
-					<span class="text-[10px] text-fg-muted">
+					<span class="text-xs text-fg-muted">
 						Continuous paused minutes before triggering (1–1440; resets when resumed).
 					</span>
 				</label>
@@ -2853,7 +2832,7 @@
 						bind:value={editRuleThreshold}
 						class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 					/>
-					<span class="text-[10px] text-fg-muted">
+					<span class="text-xs text-fg-muted">
 						Oldest active streams are kept; newest excess streams are targeted (1–50).
 					</span>
 				</label>
@@ -2869,7 +2848,7 @@
 						onclick={() => {
 							if (editRuleTarget) editRuleMessage = editRuleTarget.defaultMessage;
 						}}
-						class="cursor-pointer font-heading text-[11px] font-medium text-cyan-hi hover:underline"
+						class="cursor-pointer font-heading text-xs font-medium text-cyan-hi hover:underline"
 					>
 						Reset to default
 					</button>
@@ -2881,7 +2860,7 @@
 					bind:value={editRuleMessage}
 					class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 				></textarea>
-				<span class="text-[10px] text-fg-muted">
+				<span class="text-xs text-fg-muted">
 					Shown to the viewer on termination ({editRuleMessage.trim().length}/500).
 				</span>
 			</div>
@@ -2949,7 +2928,7 @@
 							</Button>
 						{/if}
 					</div>
-					<p class="text-[10px] text-fg-muted">
+					<p class="text-xs text-fg-muted">
 						The name Miru shows for this person everywhere. Leave it empty to use their names on the media servers.
 					</p>
 				</div>
@@ -2997,7 +2976,7 @@
 							{/if}
 						</div>
 					</div>
-					<p class="text-[10px] text-fg-muted">
+					<p class="text-xs text-fg-muted">
 						PNG, JPEG, or WebP up to 512 KiB.
 					</p>
 				</div>
@@ -3057,9 +3036,9 @@
 					<option value="ADMIN">ADMIN (full access)</option>
 				</select>
 				{#if roleGuard}
-					<span class="text-[10px] text-fg-muted">{roleGuard}.</span>
+					<span class="text-xs text-fg-muted">{roleGuard}.</span>
 				{:else if manageTarget.authProvider === 'OIDC'}
-					<span class="text-[10px] text-fg-muted">
+					<span class="text-xs text-fg-muted">
 						{manageRole === 'AUTO'
 							? 'Every SSO sign-in sets the role from the groups of the account.'
 							: 'SSO sign-in leaves this role as it is. It still takes one of the groups Miru accepts.'}
@@ -3072,7 +3051,7 @@
 					<p id="manage-account-disabled-label" class="text-xs font-semibold text-fg-primary">
 						Disable Account
 					</p>
-					<p class="text-[11px] text-fg-muted">
+					<p class="text-xs text-fg-muted">
 						{disableGuard ?? 'Blocks sign-in and revokes all active browser sessions immediately.'}
 					</p>
 				</div>
@@ -3105,12 +3084,12 @@
 						bind:value={managePassword}
 						class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 					/>
-					<span class="text-[10px] text-fg-muted">
+					<span class="text-xs text-fg-muted">
 						At least 12 characters with 1 lowercase, 1 uppercase, and 1 digit. Revokes active sessions.
 					</span>
 				</label>
 			{:else}
-				<p class="rounded-lg border border-border bg-elevated px-3 py-2.5 text-[11px] text-fg-secondary">
+				<p class="rounded-lg border border-border bg-elevated px-3 py-2.5 text-xs text-fg-secondary">
 					Password resets are unavailable for {manageTarget.authProvider} accounts; credentials are managed by the identity provider.
 				</p>
 			{/if}

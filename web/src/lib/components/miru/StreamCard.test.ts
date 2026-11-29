@@ -160,4 +160,10 @@ describe('StreamCard layout with a long server name', () => {
 			expect(chip.className).not.toContain('hidden');
 		}
 	});
+
+	it('omits the raw Session ID from the stream card footer', () => {
+		const { container } = render(StreamCard, { props: { stream: makeStream('playing') } });
+		expect(container.textContent).not.toContain('Session plex-1');
+		expect(container.textContent).not.toContain('plex-1');
+	});
 });

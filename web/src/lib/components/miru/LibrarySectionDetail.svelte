@@ -227,6 +227,75 @@
 			void loadStaleMedia(sectionKey, serverId, days, sort);
 		}
 	});
+
+	type RecentDisplayCard = {
+		key: string;
+		item: RecentMediaItemResponse;
+		title: string;
+		seriesTitle: string | null;
+		episodeCount: number;
+		latestAddedAtMs: number | null;
+	};
+
+	const recentDisplayCards = $derived.by<RecentDisplayCard[]>(() => {
+		const shouldGroupEpisodes =
+			stats.section.sectionType === 'show' ||
+			recentItems.some((item) => item.mediaType === 'episode' && Boolean(item.grandparentTitle?.trim()));
+
+		if (!shouldGroupEpisodes) {
+			return recentItems.map((item) => ({
+				key: `${item.serverId ?? ''}:${item.ratingKey}`,
+				item,
+				title: item.title,
+				seriesTitle: null,
+				episodeCount: 1,
+				latestAddedAtMs: item.addedAtMs ?? null
+			}));
+		}
+
+		const cards: RecentDisplayCard[] = [];
+		const groupsByKey = new Map<string, RecentDisplayCard>();
+
+		for (const item of recentItems) {
+			const series = item.grandparentTitle?.trim() || null;
+			if (!series) {
+				cards.push({
+					key: `${item.serverId ?? ''}:${item.ratingKey}`,
+					item,
+					title: item.title,
+					seriesTitle: null,
+					episodeCount: 1,
+					latestAddedAtMs: item.addedAtMs ?? null
+				});
+				continue;
+			}
+			const groupKey = `${item.serverId ?? stats.section.serverId ?? ''}::${series.toLowerCase()}`;
+			const existing = groupsByKey.get(groupKey);
+			if (existing) {
+				existing.episodeCount += 1;
+				if (
+					item.addedAtMs != null &&
+					(existing.latestAddedAtMs == null || item.addedAtMs > existing.latestAddedAtMs)
+				) {
+					existing.latestAddedAtMs = item.addedAtMs;
+					existing.item = item;
+				}
+			} else {
+				const card: RecentDisplayCard = {
+					key: groupKey,
+					item,
+					title: item.title,
+					seriesTitle: series,
+					episodeCount: 1,
+					latestAddedAtMs: item.addedAtMs ?? null
+				};
+				groupsByKey.set(groupKey, card);
+				cards.push(card);
+			}
+		}
+
+		return cards;
+	});
 </script>
 
 <!-- Section View Mode Switcher (Overview vs Hygiene / Stale Media) -->
@@ -259,11 +328,11 @@
 				{ title: 'Audio Codec', rows: audioDist }
 			] as group}
 				<div class="flex flex-col gap-1.5">
-					<span class="font-heading text-[11px] font-semibold text-fg-secondary">
+					<span class="font-heading text-xs font-semibold text-fg-secondary">
 						{group.title}
 					</span>
 					{#if group.rows.length === 0}
-						<p class="text-[11px] text-fg-muted">Run a deep scan to populate codec breakdown.</p>
+						<p class="text-xs text-fg-muted">Run a deep scan to populate codec breakdown.</p>
 					{:else}
 						<SegmentedBar segments={group.rows} />
 					{/if}
@@ -275,12 +344,12 @@
 			<div class="flex items-start justify-between gap-2">
 				<div>
 					<h2 class="font-heading text-sm font-semibold text-fg-primary">Growth History</h2>
-					<p class="text-[11px] text-fg-muted first-letter:uppercase">
-						{growthUnit.many} added and removed per day (UTC)
+					<p class="text-xs text-fg-muted text-pretty first-letter:uppercase">
+						{growthUnit.many} added and removed per day&nbsp;(UTC)
 					</p>
 				</div>
 				{#if growthBars.length > 0}
-					<div class="flex shrink-0 items-center gap-3 text-[10px] text-fg-secondary">
+					<div class="flex shrink-0 items-center gap-3 text-xs text-fg-secondary">
 						<span class="inline-flex items-center gap-1.5">
 							<span class="h-2 w-2 rounded-full bg-chart-1"></span>Added
 						</span>
@@ -317,7 +386,7 @@
 									−{growthCount(day.removed)} removed
 								</span>
 							{/if}
-							<span class="font-mono text-[11px] text-fg-muted tabular-nums">
+							<span class="font-mono text-xs text-fg-muted tabular-nums">
 								{formatSizeDelta(day.sizeDeltaBytes)}
 							</span>
 						</div>
@@ -325,11 +394,11 @@
 				{/snippet}
 			</BarChart>
 
-			<div class="flex items-center justify-between rounded-lg bg-elevated px-3 py-2 font-mono text-[11px]">
+			<div class="flex items-center justify-between rounded-lg bg-elevated px-3 py-2 text-xs">
 				<span class="text-fg-secondary">
-					Runtime: {formatDurationSec(Math.floor(stats.section.totalDurationMs / 1000))}
+					Runtime: <span class="font-mono tabular-nums">{formatDurationSec(Math.floor(stats.section.totalDurationMs / 1000))}</span>
 				</span>
-				<span class="text-cyan-hi">{formatBytes(stats.section.totalSizeBytes)}</span>
+				<span class="font-mono font-semibold text-cyan-hi tabular-nums">{formatBytes(stats.section.totalSizeBytes)}</span>
 			</div>
 		</div>
 	</section>
@@ -342,11 +411,14 @@
 			</h2>
 		</div>
 
-		{#if recentItems.length === 0}
+		{#if recentDisplayCards.length === 0}
 			<EmptyState compact title="Nothing added to this section yet" class="py-8" />
 		{:else}
 			<div class="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
-				{#each recentItems as item (item.ratingKey)}
+				{#each recentDisplayCards as card (card.key)}
+					{@const item = card.item}
+					{@const isMultiEpisodeGroup = Boolean(card.seriesTitle) && card.episodeCount > 1}
+					{@const displayTitle = isMultiEpisodeGroup ? card.seriesTitle! : item.title}
 					<button
 						type="button"
 						onclick={() => {
@@ -358,24 +430,34 @@
 						<ProxiedImage
 							src={item.thumbUrl}
 							serverId={item.serverId ?? stats.section.serverId}
-							alt={item.title}
-							fallbackLabel={item.title}
+							alt={displayTitle}
+							fallbackLabel={displayTitle}
 							variant="poster"
 							class="aspect-[2/3] w-full transition-transform group-hover:scale-[1.02]"
 						/>
 						<div class="flex w-full items-center justify-between gap-1">
 							<p class="truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-cyan-hi group-hover:underline">
-								{item.title}
+								{displayTitle}
 							</p>
 							{#if item.videoResolution}
-								<Tag tone="cyan" mono class="px-1.5 py-0">
+								<Tag tone="neutral" mono class="px-1.5 py-0.5">
 									{item.videoResolution.toUpperCase()}
 								</Tag>
 							{/if}
 						</div>
-						<p class="truncate font-mono text-[10px] text-fg-muted">
-							{#if item.fileSizeBytes}{formatBytes(item.fileSizeBytes)} · {/if}<Timestamp at={item.addedAtMs} />
-						</p>
+						{#if isMultiEpisodeGroup}
+							<p class="truncate text-xs text-fg-muted">
+								{formatCount(card.episodeCount, 'new episode', 'new episodes')} · <Timestamp at={card.latestAddedAtMs} />
+							</p>
+						{:else if card.seriesTitle}
+							<p class="truncate text-xs text-fg-muted">
+								{card.seriesTitle} · <Timestamp at={card.latestAddedAtMs} />
+							</p>
+						{:else}
+							<p class="truncate text-xs text-fg-muted">
+								{#if item.fileSizeBytes}<span class="font-mono tabular-nums">{formatBytes(item.fileSizeBytes)}</span> · {/if}<Timestamp at={item.addedAtMs} />
+							</p>
+						{/if}
 					</button>
 				{/each}
 			</div>
@@ -391,19 +473,16 @@
 				label="Reclaimable Storage"
 				value={staleReport ? formatBytes(staleReport.totalReclaimableBytes) : '—'}
 				subtitle={`Across ${formatCount(staleReport?.totalStaleCount ?? 0, 'matching item', 'matching items')} in ${stats.section.title}`}
-				dotClass="bg-primary"
 			/>
 			<KpiCard
 				label="Stale / Unwatched Items"
 				value={staleReport ? staleReport.totalStaleCount.toLocaleString() : '—'}
 				subtitle={unwatchedDays === 0 ? 'Threshold: Never played' : `Threshold: Unwatched ≥ ${unwatchedDays} days`}
-				dotClass="bg-cyan"
 			/>
 			<KpiCard
 				label="Never Played"
 				value={staleReport ? staleReport.neverPlayedCount.toLocaleString() : '—'}
 				subtitle="Zero recorded playback sessions in Miru"
-				dotClass="bg-warning"
 			/>
 		</div>
 
@@ -414,7 +493,7 @@
 					<h2 class="font-heading text-sm font-semibold text-fg-primary">
 						Stale & Unwatched Media · {stats.section.title}
 					</h2>
-					<p class="text-[11px] text-fg-muted">
+					<p class="text-xs text-fg-muted text-pretty">
 						Cross-referenced against playback history to surface untouched media consuming disk footprint
 					</p>
 				</div>
@@ -431,7 +510,7 @@
 					{staleError}
 				</div>
 			{:else if loadingStale && !staleReport}
-				<p class="py-10 text-center font-mono text-xs text-fg-muted">
+				<p class="py-10 text-center text-xs text-fg-muted">
 					Analyzing library hygiene…
 				</p>
 			{:else if !staleReport || staleReport.items.length === 0}
@@ -443,7 +522,7 @@
 				/>
 			{:else}
 				<div class="flex items-center justify-between gap-2 text-xs text-fg-muted">
-					<span data-testid="stale-showing-count" class="font-mono text-[11px] tabular-nums">
+					<span data-testid="stale-showing-count" class="font-mono text-xs tabular-nums">
 						Showing {staleReport.items.length.toLocaleString()} of {formatCount(staleReport.totalStaleCount, 'item', 'items')}
 					</span>
 				</div>
@@ -471,7 +550,7 @@
 									<p class="truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-cyan-hi">
 										{item.grandparentTitle ? `${item.grandparentTitle} · ${item.title}` : item.title}
 									</p>
-									<span class="shrink-0 font-mono text-xs font-bold text-primary-text tabular-nums">
+									<span class="shrink-0 font-mono text-xs font-bold text-fg-primary tabular-nums">
 										{formatBytes(item.fileSizeBytes)}
 									</span>
 								</div>
@@ -481,13 +560,13 @@
 										<Tag tone="neutral" mono>{item.year}</Tag>
 									{/if}
 									{#if item.videoResolution}
-										<Tag tone="cyan" mono>{item.videoResolution.toUpperCase()}</Tag>
+										<Tag tone="neutral" mono>{item.videoResolution.toUpperCase()}</Tag>
 									{/if}
 									{#if item.videoCodec}
 										<Tag tone="neutral" mono>{item.videoCodec.toUpperCase()}</Tag>
 									{/if}
 									{#if item.playCount === 0 || !item.lastPlayedAtMs}
-										<Tag tone="warning">NEVER PLAYED</Tag>
+										<Tag tone="warning">Never played</Tag>
 									{:else}
 										<Tag tone="neutral" mono>
 											{formatCount(item.playCount, 'play', 'plays')}
@@ -495,7 +574,7 @@
 									{/if}
 								</div>
 
-								<div class="flex flex-wrap items-center justify-between gap-2 font-mono text-[10px] text-fg-muted">
+								<div class="flex flex-wrap items-center justify-between gap-2 text-xs text-fg-muted">
 									<span>Added <Timestamp at={item.addedAtMs} /></span>
 									<span>
 										{#if item.lastPlayedAtMs}
@@ -518,7 +597,7 @@
 
 				{#if staleReport.items.length < staleReport.totalStaleCount}
 					<div class="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
-						<span class="font-mono text-[11px] text-fg-muted tabular-nums">
+						<span class="font-mono text-xs text-fg-muted tabular-nums">
 							Showing {staleReport.items.length.toLocaleString()} of {formatCount(staleReport.totalStaleCount, 'item', 'items')}
 						</span>
 						<Button

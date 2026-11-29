@@ -12,6 +12,7 @@ const PAGES = [
 	{ path: '/history', ready: (page: Page) => expect(page.getByTestId('page-header')).toContainText('plays') },
 	{ path: '/users', ready: (page: Page) => page.getByText('alice').first().waitFor({ state: 'visible' }) },
 	{ path: '/libraries', ready: (page: Page) => page.getByText('Movies').first().waitFor({ state: 'visible' }) },
+	{ path: '/libraries/1', ready: (page: Page) => page.getByRole('heading', { name: /Technical Breakdown/ }).waitFor({ state: 'visible' }) },
 	{ path: '/admin', ready: (page: Page) => page.locator('main').getByText('Home Plex').first().waitFor({ state: 'visible' }) }
 ] as const;
 const VIEWPORTS = [

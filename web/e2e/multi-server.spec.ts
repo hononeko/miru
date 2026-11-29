@@ -195,16 +195,16 @@ test.describe.serial('Multi-server Plex + Jellyfin E2E (live SSE, artwork proxy,
 		// 2. Libraries server filtering + Jellyfin MediaDetailsModal
 		await nav.getByRole('link', { name: 'Libraries' }).click();
 		await expect(page).toHaveURL(`${miru.baseUrl}/libraries`);
-		await expect(page.getByRole('button', { name: /Jellyfin Movies/i })).toBeVisible();
+		await expect(page.getByRole('link', { name: /Jellyfin Movies/i })).toBeVisible();
 		await expect(page.getByText('Movies', { exact: true }).first()).toBeVisible();
 
 		const libFilter = page.getByRole('group', { name: 'Filter by media server' });
 		await libFilter.getByRole('button', { name: /Studio Jellyfin/i }).click();
-		await expect(page.getByRole('button', { name: /Jellyfin Movies/i })).toBeVisible();
-		await expect(page.getByRole('button', { name: /Jellyfin Series/i })).toBeVisible();
+		await expect(page.getByRole('link', { name: /Jellyfin Movies/i })).toBeVisible();
+		await expect(page.getByRole('link', { name: /Jellyfin Series/i })).toBeVisible();
 		await expect(page.getByText('TV Shows', { exact: true })).toHaveCount(0);
 
-		await page.getByRole('button', { name: /Jellyfin Movies/i }).click();
+		await page.getByRole('link', { name: /Jellyfin Movies/i }).click();
 		await expect(page.getByRole('button', { name: /Arrival/i }).first()).toBeVisible();
 		await page.getByRole('button', { name: /Arrival/i }).first().click();
 		const detailsDialog = page.getByRole('dialog');
@@ -214,9 +214,11 @@ test.describe.serial('Multi-server Plex + Jellyfin E2E (live SSE, artwork proxy,
 		await expect(detailsDialog).toContainText('JELLYFIN');
 		await page.keyboard.press('Escape');
 
-		// Also verify Jellyfin Episode media details modal (exercises GET /Items?Ids=... for episode, season, and series)
-		await expect(libFilter.getByRole('button', { name: /Studio Jellyfin/i })).toBeVisible();
-		await page.getByRole('button', { name: /Jellyfin Series/i }).click();
+		// Return to Libraries overview and verify Jellyfin Episode media details modal
+		await page.locator('main').getByRole('link', { name: 'Libraries' }).click();
+		await expect(page).toHaveURL(`${miru.baseUrl}/libraries`);
+		await libFilter.getByRole('button', { name: /Studio Jellyfin/i }).click();
+		await page.getByRole('link', { name: /Jellyfin Series/i }).click();
 		await expect(page.getByRole('button', { name: /Dulcinea/i }).first()).toBeVisible();
 		await page.getByRole('button', { name: /Dulcinea/i }).first().click();
 		await expect(detailsDialog).toBeVisible();
@@ -313,7 +315,7 @@ test.describe.serial('Multi-server Plex + Jellyfin E2E (live SSE, artwork proxy,
 
 			await scopedNav.getByRole('link', { name: 'Libraries' }).click();
 			await expect(scopedPage.getByRole('group', { name: 'Filter by media server' })).toHaveCount(0);
-			await expect(scopedPage.getByRole('button', { name: /Jellyfin Movies/i })).toBeVisible();
+			await expect(scopedPage.getByRole('link', { name: /Jellyfin Movies/i })).toBeVisible();
 			await expect(scopedPage.getByText('TV Shows', { exact: true })).toHaveCount(0);
 			await expect(scopedPage.getByText(/Proxied via/)).toHaveCount(0);
 		} finally {

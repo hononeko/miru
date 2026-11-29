@@ -109,7 +109,7 @@
 						class="block max-w-full cursor-pointer text-left hover:underline"
 					>
 						<h3
-							class="line-clamp-2 font-heading text-sm font-semibold break-words text-fg-primary sm:text-[15px]"
+							class="line-clamp-2 font-heading text-sm font-semibold break-words text-fg-primary sm:text-base"
 						>
 							{titles.primary}
 						</h3>
@@ -151,7 +151,7 @@
 						alt={displayUser}
 						fallbackLabel={displayUser}
 						variant="avatar"
-						class="h-5 w-5 text-[9px]"
+						class="h-6 w-6 text-xs"
 					/>
 					<span class="truncate font-heading text-xs font-semibold text-fg-primary">
 						{displayUser}
@@ -210,34 +210,30 @@
 				style:width={`${progressPct}%`}
 			></div>
 		</div>
-		<div class="flex items-center justify-between font-mono text-[11px] tabular-nums">
-			<span class="text-fg-secondary">
-				{formatClockMs(stream.viewOffsetMs)} / {formatClockMs(stream.media.durationMs)}
-			</span>
-			<span class="text-fg-muted">
-				{Math.round(progressPct)}%
-				{#if remainingMin > 0}
-					· {remainingMin}m left
-				{/if}
-			</span>
+		<div class="flex flex-wrap items-center justify-between gap-2">
+			<div class="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-xs tabular-nums">
+				<span class="text-fg-secondary">
+					{formatClockMs(stream.viewOffsetMs)} / {formatClockMs(stream.media.durationMs)}
+				</span>
+				<span class="text-fg-muted">
+					{Math.round(progressPct)}%
+					{#if remainingMin > 0}
+						· {remainingMin}m left
+					{/if}
+				</span>
+			</div>
+			{#if authStore.isAdmin && onTerminate}
+				<Button
+					variant="destructive"
+					size="sm"
+					disabled={terminating}
+					onclick={() => onTerminate(stream)}
+					title={`Terminate stream for ${displayUser}`}
+				>
+					<OctagonX class="h-3.5 w-3.5" />
+					{terminating ? 'Terminating…' : 'Terminate'}
+				</Button>
+			{/if}
 		</div>
 	</div>
-
-	{#if authStore.isAdmin && onTerminate}
-		<div class="flex items-center justify-between gap-2 border-t border-border pt-2.5">
-			<span class="truncate font-mono text-[10px] text-fg-muted">
-				{stream.sessionId ? `Session ${stream.sessionId}` : `Key ${stream.sessionKey}`}
-			</span>
-			<Button
-				variant="destructive"
-				size="sm"
-				disabled={terminating}
-				onclick={() => onTerminate(stream)}
-				title={`Terminate stream for ${displayUser}`}
-			>
-				<OctagonX class="h-3.5 w-3.5" />
-				{terminating ? 'Terminating…' : 'Terminate'}
-			</Button>
-		</div>
-	{/if}
 </article>

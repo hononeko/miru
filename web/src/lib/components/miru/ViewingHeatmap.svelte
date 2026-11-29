@@ -166,6 +166,9 @@
 		return `${h}:00–${h}:59 UTC`;
 	}
 
+	const MIN_PEAK_PLAYS = 4;
+	const MIN_PEAK_DURATION_SEC = 7_200;
+
 	function cellIntensityClass(cell: HeatmapCellDto): string {
 		const val = metric === 'duration' ? cell.watchDurationSec : cell.playCount;
 		const maxVal =
@@ -175,7 +178,12 @@
 		if (val <= 0 || maxVal <= 0) {
 			return 'bg-subtle/60 border-transparent hover:border-border-strong';
 		}
-		const ratio = val / maxVal;
+		// Require a minimum count/duration before the top "Peak" bucket applies so sparse data stays calm
+		const scaleMax =
+			metric === 'duration'
+				? Math.max(maxVal, MIN_PEAK_DURATION_SEC)
+				: Math.max(maxVal, MIN_PEAK_PLAYS);
+		const ratio = val / scaleMax;
 		if (ratio > 0.75) return 'bg-heat-4 border-transparent';
 		if (ratio > 0.5) return 'bg-heat-3 border-transparent';
 		if (ratio > 0.25) return 'bg-heat-2 border-transparent';
@@ -196,7 +204,7 @@
 					</Tag>
 				{/if}
 			</div>
-			<p class="mt-0.5 text-[11px] text-fg-muted">
+			<p class="mt-0.5 text-xs text-pretty text-fg-muted">
 				Each day by UTC hour · intensity by {metric === 'duration' ? 'playback duration' : 'play count'} · Hover a cell for its totals, click or tap it for its plays
 			</p>
 		</div>
@@ -210,8 +218,8 @@
 		</div>
 	{:else}
 		<!-- Below lg (1024px), 24 columns cannot keep a 24px horizontal pitch, so the grid scrolls sideways rather
-		     than shrinking below the WCAG 2.5.8 target size. scroll-pl-18 keeps focused cells clear of the sticky day column (WCAG 2.4.11). -->
-		<div class="-mx-1 overflow-x-auto scroll-pl-18 px-1 pb-1 lg:mx-0 lg:overflow-visible lg:px-0 lg:pb-0">
+		     than shrinking below the WCAG 2.5.8 target size. scroll-pl-20 keeps focused cells clear of the sticky day column (WCAG 2.4.11). -->
+		<div class="-mx-1 overflow-x-auto scroll-pl-20 px-1 pb-1 lg:mx-0 lg:overflow-visible lg:px-0 lg:pb-0">
 		<div
 			bind:this={gridEl}
 			onmouseleave={() => (hoveredCell = null)}
@@ -221,10 +229,10 @@
 		>
 			<!-- Hour axis labels -->
 			<div class="flex items-center gap-1.5">
-				<span class="sticky left-0 z-10 w-16 shrink-0 bg-surface font-mono text-[9px] text-fg-muted">UTC</span>
+				<span class="sticky left-0 z-10 w-18 shrink-0 bg-surface font-mono text-chart-tick text-fg-muted">UTC</span>
 				<div class="grid flex-1 grid-cols-24 gap-[2px] lg:gap-1">
 					{#each Array.from({ length: 24 }, (_, h) => h) as hour (hour)}
-						<span class="text-center font-mono text-[8px] text-fg-muted lg:text-[9px]">
+						<span class="text-center font-mono text-chart-tick text-fg-muted">
 							{HOUR_TICKS.includes(hour) ? String(hour).padStart(2, '0') : ''}
 						</span>
 					{/each}
@@ -235,7 +243,7 @@
 			{#each days as day, row (day.date)}
 				<div class="flex items-center gap-1.5" data-testid="heatmap-day">
 					<span
-						class="sticky left-0 z-10 w-16 shrink-0 bg-surface whitespace-nowrap font-mono text-[10px] text-fg-muted tabular-nums"
+						class="sticky left-0 z-10 w-18 shrink-0 bg-surface whitespace-nowrap font-mono text-chart-tick text-fg-muted tabular-nums"
 					>
 						<span class="font-medium text-fg-secondary">{day.dayName}</span>
 						{formatCalendarMonthDay(day.date, dateFormat)}
@@ -305,7 +313,7 @@
 					{@const cell = popoverCell}
 					<div class="flex flex-col gap-2">
 						<div>
-							<p class="font-mono text-[11px] font-semibold text-cyan-hi">
+							<p class="font-mono text-xs font-semibold text-cyan-hi">
 								{cell.dayName} {formatCalendarDate(cell.date, dateFormat)} · {formatHourSlot(cell.hour)}
 							</p>
 							<p class="text-xs text-fg-secondary">
@@ -324,19 +332,19 @@
 									<li class="flex items-baseline gap-2 py-1.5 text-xs">
 										<div class="min-w-0 flex-1">
 											<p class="truncate font-medium text-fg-primary">{titles.primary}</p>
-											<p class="truncate text-[11px] text-fg-muted">{titles.secondary}</p>
+											<p class="truncate text-xs text-fg-muted">{titles.secondary}</p>
 										</div>
 										<span class="max-w-24 shrink-0 truncate text-fg-secondary">
 											{item.displayName || item.username || item.userId}
 										</span>
-										<span class="shrink-0 font-mono text-[11px] text-fg-muted tabular-nums">
+										<span class="shrink-0 font-mono text-xs text-fg-muted tabular-nums">
 											{formatDurationSec(item.watchedDurationSec)}
 										</span>
 									</li>
 								{/each}
 							</ul>
 							{#if cellPlays.totalCount > cellPlays.items.length}
-								<p class="text-[11px] text-fg-muted">
+								<p class="text-xs text-fg-muted">
 									+{cellPlays.totalCount - cellPlays.items.length} more
 								</p>
 							{/if}
@@ -357,7 +365,7 @@
 
 	<!-- Active cell tooltip readout + Intensity legend -->
 	<div class="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-elevated px-3 py-2 text-xs">
-		<div class="font-mono text-[11px] text-fg-primary tabular-nums" data-testid="heatmap-cell-readout">
+		<div class="font-mono text-xs text-fg-primary tabular-nums" data-testid="heatmap-cell-readout">
 			{#if shownCell}
 				<span class="font-semibold text-cyan-hi">
 					{shownCell.dayName} {formatCalendarDate(shownCell.date, dateFormat)} · {formatHourSlot(shownCell.hour)}
@@ -374,7 +382,7 @@
 			{/if}
 		</div>
 
-		<div class="flex items-center gap-1.5 font-mono text-[10px] text-fg-muted">
+		<div class="flex items-center gap-1.5 text-xs text-fg-muted">
 			<span>Less</span>
 			<span class="h-2.5 w-2.5 rounded-[2px] bg-subtle/60"></span>
 			<span class="h-2.5 w-2.5 rounded-[2px] bg-heat-1"></span>

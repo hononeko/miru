@@ -241,7 +241,7 @@ In code the pine family is still named `--accent-cyan` / `cyan`; it is pine gree
 - **Data** (JetBrains Mono 500, 0.75rem, tabular): bitrates, durations, timestamps, codec chains, session IDs.
 
 ### Named Rules
-**The Twelve-Pixel Floor Rule.** No interface text below 12px (0.75rem); chart tick labels are the only exception, at 11px. Today's 9–11px labels and badges are being brought up to this floor (MRU-107).
+**The Twelve-Pixel Floor Rule.** No interface text below 12px (`0.75rem`); chart tick labels are the only exception, at 11px (`--text-chart-tick`).
 
 **The Mono Is for Numbers Rule.** JetBrains Mono sets numbers, units, durations and codes. Labels, badges and navigation use Montserrat or Inter, in sentence case or title case, with uppercase reserved for short status words.
 
@@ -292,15 +292,13 @@ Tactile and confident: they rise a pixel on hover, press to 98% on click, and sh
 Every focusable element uses the same focus token (`--focus-ring`): a 2px pine outline offset by 2px on `:focus-visible`, set once in `app.css`. Text inputs and selects use `--focus-ring` on `:focus` (both pointer click and keyboard focus) so the active field stays clearly marked while typing.
 - **Shape:** gently rounded (8px); 32px tall small, 36px default (36px square for icon-only), 44px large.
 - **Primary:** tabby orange with spruce ink, plus the primary lift and a warm diagonal sheen on hover. One per view or action group.
-- **Pine:** pine green with white text, the same lift and sheen. For a confident secondary action, never beside a primary as an equal.
-- **Secondary / Outline / Ghost:** raised stone, transparent with a strong border, or text-only. For everything that is not the main action.
+- **Secondary / Outline / Ghost:** raised stone, transparent with a strong border, or text-only. For everything that is not the main action, including equal peer actions such as Plex and Jellyfin server rows.
 - **Destructive:** soft rose (`danger-wash`) with rose text and a rose border, filling solid rose on hover. Used for irreversible actions behind a confirmation naming the target and its consequences (`ConfirmDestructiveButton` popover for quick confirmations; `Sheet` when input is collected, such as a termination reason).
 
 ### Badges
 Two distinct primitives so state never reads as static metadata:
 - **Status badges (`StatusBadge`):** fully rounded pills (9999px) on a soft background with a dot (pulsing only for live states) and a short status word.
-- **Tags (`Tag`):** small bordered chips (6px corners) without a dot, for roles, sign-in methods, media types, codecs, counts and servers (`ServerBadge`); codec and server tags use monospace.
-- Both currently render at 10px pending MRU-107's 12px floor pass.
+- **Tags (`Tag`):** small bordered chips (6px corners) without a dot, for roles, sign-in methods, media types, codecs, counts and servers (`ServerBadge`). Both primitives render at 12px (`text-xs`) in Montserrat; pass `mono` only for numbers, resolutions, bitrates, or codes. `ServerBadge` uses a neutral surface for every server type paired with a distinct inline glyph so Plex and Jellyfin carry equal visual weight.
 
 ### Cards and sections
 - **Corner style:** 12px.
@@ -363,7 +361,7 @@ A day-by-hour grid in the heat ramp, with the brand orange as the peak. Every ce
 
 ### Don't:
 - **Don't** use the status colours for decoration, chart series or brand accents.
-- **Don't** set interface text below 12px, or use monospace for labels and navigation (MRU-107 brings the current exceptions up).
+- **Don't** set interface text below 12px, or use monospace for labels and navigation (chart tick labels are the only 11px exception).
 - **Don't** put a glow or breathing animation on anything that is not live.
 - **Don't** put two filled buttons of different colours side by side as equals; one primary per group.
 - **Don't** nest bordered cards inside cards; use raised rows instead.

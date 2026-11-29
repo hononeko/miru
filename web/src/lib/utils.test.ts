@@ -25,6 +25,7 @@ import {
 	pluralize,
 	resolveApiKeyExpiresAtMs,
 	safeInitial,
+	safeInitials,
 	validatePassword
 } from './utils';
 
@@ -363,5 +364,17 @@ describe('mediaUserLabel', () => {
 
 	it('labels a user who lost access as deactivated', () => {
 		expect(mediaUserLabel('Alice', true)).toBe('Alice (deactivated)');
+	});
+});
+
+describe('safeInitials', () => {
+	it('returns up to two uppercase initials across spaces and punctuation separators', () => {
+		expect(safeInitials('Alex Kerr')).toBe('AK');
+		expect(safeInitials('alex.kerr')).toBe('AK');
+		expect(safeInitials('alex_kerr')).toBe('AK');
+		expect(safeInitials('alex-kerr')).toBe('AK');
+		expect(safeInitials('alice')).toBe('A');
+		expect(safeInitials('   ')).toBe('?');
+		expect(safeInitials(null)).toBe('?');
 	});
 });

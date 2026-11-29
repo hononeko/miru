@@ -150,6 +150,20 @@
 	--font-sans: 'Inter', ui-sans-serif, system-ui, sans-serif;
 	--font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
 
+	/* Type ramp (DESIGN.md): 12px floor for all UI text; 11px reserved solely for chart axis ticks. */
+	--text-chart-tick: 0.6875rem;
+	--text-chart-tick--line-height: 1.27;
+	--text-label: 0.75rem;
+	--text-label--line-height: 1.33;
+	--text-body: 0.875rem;
+	--text-body--line-height: 1.43;
+	--text-headline: 1rem;
+	--text-headline--line-height: 1.5;
+	--text-reading: 1.5rem;
+	--text-reading--line-height: 1.33;
+	--text-wordmark: 1.875rem;
+	--text-wordmark--line-height: 1.2;
+
 	--color-canvas: var(--background);
 	--color-surface: var(--card);
 	--color-elevated: var(--secondary);

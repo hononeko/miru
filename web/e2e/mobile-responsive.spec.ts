@@ -94,7 +94,7 @@ test.describe('Responsive mobile viewport: bottom navigation, compact cards & us
 		const prefsDialog = page.locator('dialog[aria-labelledby="user-preferences-title"]');
 		await expect(prefsDialog).toBeVisible();
 		await expect(prefsDialog.getByRole('heading', { name: E2E_ADMIN_USERNAME })).toBeVisible();
-		await expect(prefsDialog).toContainText('ADMIN');
+		await expect(prefsDialog).toContainText('Admin');
 
 		// Update Theme to Light & Time Format to 12-hour, save, and verify persistence across reload
 		await prefsDialog.getByRole('radiogroup', { name: 'Color theme' }).getByRole('radio', { name: 'Light' }).click();

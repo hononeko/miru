@@ -459,6 +459,17 @@ export function safeInitial(name: string | null | undefined): string {
 	return trimmed ? trimmed[0].toUpperCase() : '?';
 }
 
+/** Returns up to two uppercase initials for avatar fallbacks (e.g. "Yuki Tanaka" -> "YT", "diana" -> "D"). */
+export function safeInitials(name: string | null | undefined): string {
+	const trimmed = (name ?? '').trim();
+	if (!trimmed) return '?';
+	const parts = trimmed.split(/[\s._-]+/).filter(Boolean);
+	if (parts.length >= 2) {
+		return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+	}
+	return trimmed[0].toUpperCase();
+}
+
 export const MIN_PASSWORD_LENGTH = 12;
 
 export function validatePassword(password: string): string | null {

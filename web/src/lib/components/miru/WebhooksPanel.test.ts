@@ -93,10 +93,10 @@ describe('WebhooksPanel', () => {
 		expect(
 			screen.getByText('http://media-webhook-notifier.media.svc.cluster.local:8080/events?***')
 		).toBeTruthy();
-		expect(screen.getByText('ENABLED')).toBeTruthy();
+		expect(screen.getByText('Enabled')).toBeTruthy();
 		expect(screen.getByText('Signed')).toBeTruthy();
 		expect(screen.getByText('Auth header: Authorization')).toBeTruthy();
-		expect(screen.getByText('4K ONLY')).toBeTruthy();
+		expect(screen.getByText('4K only')).toBeTruthy();
 		expect(screen.getByText('DELIVERED')).toBeTruthy();
 		expect(screen.getByText('FAILED')).toBeTruthy();
 		expect(screen.getByText('HTTP 200')).toBeTruthy();

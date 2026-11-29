@@ -32,11 +32,11 @@
 							status.kind === 'reconnecting' && 'animate-pulse motion-reduce:animate-none'
 						)}
 					></span>
-					<span class="truncate font-heading text-[11px] font-semibold text-fg-primary">{server.name}</span>
+					<span class="truncate font-heading text-xs font-semibold text-fg-primary">{server.name}</span>
 				</span>
-				<ServerBadge serverType={server.serverType} compact class="shrink-0 px-1.5 text-[9px]" />
+				<ServerBadge serverType={server.serverType} compact class="shrink-0 px-1.5" />
 			</span>
-			<span class={cn('pl-4 font-mono text-[10px] font-semibold uppercase', status.textClass)}>
+			<span class={cn('pl-4 font-heading text-xs font-semibold', status.textClass)}>
 				{status.label}
 				<span class="sr-only">: {status.description}</span>
 			</span>

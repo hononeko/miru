@@ -7,7 +7,7 @@
 	import LogIn from '@lucide/svelte/icons/log-in';
 	import { MiruApiError } from '$api/client';
 	import MiruLogo from '$components/layout/MiruLogo.svelte';
-	import Button from '$components/ui/Button.svelte';
+	import Button, { buttonVariants } from '$components/ui/Button.svelte';
 	import { cn } from '$lib/utils';
 	import { authStore } from '$stores/auth.svelte';
 
@@ -72,8 +72,6 @@
 		}
 	});
 
-	const displayedError = $derived(error ?? queryErrorMessage);
-
 	const subtitleText = $derived.by(() => {
 		if (authStore.oidcEnabled && authStore.localEnabled) {
 			return `Sign in with ${authStore.oidcDisplayName} or local credentials`;
@@ -121,17 +119,6 @@
 				<p class="text-xs text-fg-secondary">{subtitleText}</p>
 			</div>
 
-			{#if displayedError}
-				{#key errorSeq}
-					<div
-						role="alert"
-						class="animate-shake rounded-lg border border-danger/50 bg-danger-soft px-3 py-2 text-xs text-danger"
-					>
-						{displayedError}
-					</div>
-				{/key}
-			{/if}
-
 			{#if authStore.oidcEnabled}
 				<a
 					href={authStore.oidcLoginUrl ?? '/api/v1/auth/oidc/login'}
@@ -140,10 +127,12 @@
 					aria-busy={oidcRedirecting ? 'true' : undefined}
 					tabindex={oidcRedirecting || submitting ? -1 : undefined}
 					class={cn(
-						'group btn-sheen inline-flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-cyan px-4 font-heading text-sm font-semibold text-cyan-fg transition-[background-color,box-shadow,transform,opacity] duration-150 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
-						oidcRedirecting || submitting
-							? 'cursor-wait opacity-60'
-							: 'hover:bg-cyan/90 hover:-translate-y-px hover:shadow-[0_4px_14px_-3px_color-mix(in_srgb,var(--accent-cyan)_40%,transparent)] active:translate-y-0 active:scale-[0.985] motion-reduce:hover:translate-y-0 motion-reduce:active:scale-100'
+						buttonVariants({
+							variant: authStore.localEnabled ? 'outline' : 'primary',
+							size: 'lg'
+						}),
+						'group w-full',
+						(oidcRedirecting || submitting) && 'pointer-events-none cursor-wait opacity-60'
 					)}
 				>
 					{#if oidcRedirecting}
@@ -158,10 +147,19 @@
 				</a>
 			{/if}
 
+			{#if queryErrorMessage && !error}
+				<div
+					role="alert"
+					class="rounded-lg border border-danger/50 bg-danger-soft px-3 py-2 text-xs text-danger"
+				>
+					{queryErrorMessage}
+				</div>
+			{/if}
+
 			{#if authStore.oidcEnabled && authStore.localEnabled}
 				<div class="flex items-center gap-3">
 					<div class="h-px flex-1 bg-border"></div>
-					<span class="font-mono text-[10px] uppercase text-fg-muted">or local credentials</span>
+					<span class="text-xs text-fg-muted">or local credentials</span>
 					<div class="h-px flex-1 bg-border"></div>
 				</div>
 			{/if}
@@ -192,6 +190,17 @@
 							class="rounded-lg border border-input-border bg-canvas px-3 py-2.5 font-mono text-sm text-fg-primary placeholder:text-fg-muted transition-[border-color,box-shadow] duration-150 focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 						/>
 					</label>
+
+					{#if error}
+						{#key errorSeq}
+							<div
+								role="alert"
+								class="animate-shake rounded-lg border border-danger/50 bg-danger-soft px-3 py-2 text-xs text-danger"
+							>
+								{error}
+							</div>
+						{/key}
+					{/if}
 
 					<Button
 						type="submit"

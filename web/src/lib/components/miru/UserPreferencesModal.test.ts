@@ -180,6 +180,12 @@ describe('UserPreferencesModal sign out', () => {
 		await waitFor(() => expect(confirmation()).toBeTruthy());
 	}
 
+	it('places Sign Out outside the preferences form in the account header', () => {
+		render(UserPreferencesModal);
+		const signOutBtn = button('Sign Out');
+		expect(signOutBtn.closest('form')).toBeNull();
+	});
+
 	it('asks before signing out and returns to the draft when cancelled', async () => {
 		const logout = vi.spyOn(authStore, 'logout');
 		render(UserPreferencesModal);
@@ -327,38 +333,43 @@ describe('UserPreferencesModal profile', () => {
 
 	const profile = () => screen.getByRole('region', { name: 'Profile' });
 
-	it('edits only the account’s own display name and shows a linked server’s name as the placeholder', async () => {
+	it('stages display name changes and saves or clears them with Save Preferences', async () => {
 		const patchSpy = vi.spyOn(api, 'PATCH').mockResolvedValueOnce(
 			ok({ ...linkedPrincipal, displayName: 'Elena K', hasCustomDisplayName: true })
 		);
+		const putSpy = vi.spyOn(api, 'PUT').mockResolvedValue(ok({ ...preferencesStore.prefs, updatedAtMs: Date.now() }));
 		render(UserPreferencesModal);
 
 		const input = within(profile()).getByLabelText('Display Name') as HTMLInputElement;
 		expect(input.value).toBe('');
 		expect(input.placeholder).toBe('Elena P');
-		// Nothing of the account's own to clear yet
+		expect(within(profile()).queryByRole('button', { name: 'Save Name' })).toBeNull();
 		expect(within(profile()).queryByRole('button', { name: 'Clear' })).toBeNull();
 
-		await fireEvent.input(input, { target: { value: '   ' } });
-		await fireEvent.click(within(profile()).getByRole('button', { name: 'Save Name' }));
-		expect(within(profile()).getByRole('alert').textContent).toContain('must not be blank');
+		// Typing stages the change without sending a request yet
+		await fireEvent.input(input, { target: { value: '  Elena K  ' } });
 		expect(patchSpy).not.toHaveBeenCalled();
 
-		await fireEvent.input(input, { target: { value: '  Elena K  ' } });
-		await fireEvent.click(within(profile()).getByRole('button', { name: 'Save Name' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Save Preferences' }));
 
 		await waitFor(() => {
 			expect(patchSpy).toHaveBeenCalledWith('/api/v1/auth/me/profile', { body: { displayName: 'Elena K' } });
-			expect(within(profile()).getByRole('status').textContent).toContain('Display name updated');
+			expect(putSpy).toHaveBeenCalledWith('/api/v1/auth/me/preferences', expect.anything());
 		});
 		expect(authStore.principal?.displayName).toBe('Elena K');
-		expect(input.value).toBe('Elena K');
+		expect(preferencesStore.modalOpen).toBe(false);
+
+		// Re-open, clear display name, and save
+		preferencesStore.openModal();
+		await waitFor(() => expect((within(profile()).getByLabelText('Display Name') as HTMLInputElement).value).toBe('Elena K'));
 
 		patchSpy.mockResolvedValueOnce(ok({ ...linkedPrincipal }));
 		await fireEvent.click(within(profile()).getByRole('button', { name: 'Clear' }));
+		expect(patchSpy).toHaveBeenCalledTimes(1); // Not sent until Save Preferences
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Save Preferences' }));
 		await waitFor(() => {
 			expect(patchSpy).toHaveBeenLastCalledWith('/api/v1/auth/me/profile', { body: { clearDisplayName: true } });
-			expect(input.value).toBe('');
 		});
 		expect(authStore.principal?.hasCustomDisplayName).toBe(false);
 	});
@@ -372,7 +383,7 @@ describe('UserPreferencesModal profile', () => {
 		expect(vi.mocked(api.GET)).not.toHaveBeenCalledWith('/api/v1/users/{id}', expect.anything());
 	});
 
-	it('uploads a PNG avatar as raw bytes, refuses other files before sending, and removes a custom avatar', async () => {
+	it('stages avatar upload/removal until Save Preferences, validates files on pick, and discards on Cancel', async () => {
 		const fetchMock = vi.fn(async () =>
 			new Response(
 				JSON.stringify({
@@ -384,6 +395,7 @@ describe('UserPreferencesModal profile', () => {
 			)
 		);
 		vi.stubGlobal('fetch', fetchMock);
+		vi.spyOn(api, 'PUT').mockResolvedValue(ok({ ...preferencesStore.prefs, updatedAtMs: Date.now() }));
 		render(UserPreferencesModal);
 
 		const fileInput = within(profile()).getByLabelText('Upload Avatar') as HTMLInputElement;
@@ -392,24 +404,45 @@ describe('UserPreferencesModal profile', () => {
 		expect(within(profile()).getByRole('alert').textContent).toContain('PNG, JPEG, or WebP');
 		expect(fetchMock).not.toHaveBeenCalled();
 
+		// Valid PNG is staged locally, not uploaded yet
 		const png = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'me.png', { type: 'image/png' });
 		await fireEvent.change(fileInput, { target: { files: [png] } });
-		await waitFor(() => expect(within(profile()).getByRole('status').textContent).toContain('Avatar uploaded'));
-		expect(fetchMock).toHaveBeenCalledWith('/api/v1/auth/me/avatar', {
-			method: 'PUT',
-			credentials: 'include',
-			headers: { 'Content-Type': 'image/png' },
-			body: png
+		expect(fetchMock).not.toHaveBeenCalled();
+		expect(within(profile()).getByText(/New avatar staged/i)).toBeTruthy();
+
+		// Cancel discards staged avatar without calling fetch
+		await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+		expect(fetchMock).not.toHaveBeenCalled();
+
+		// Re-open, stage PNG again, and submit Save Preferences
+		preferencesStore.openModal();
+		await waitFor(() => expect(within(profile()).getByLabelText('Upload Avatar')).toBeTruthy());
+		await fireEvent.change(within(profile()).getByLabelText('Upload Avatar'), { target: { files: [png] } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Save Preferences' }));
+
+		await waitFor(() => {
+			expect(fetchMock).toHaveBeenCalledWith('/api/v1/auth/me/avatar', {
+				method: 'PUT',
+				credentials: 'include',
+				headers: { 'Content-Type': 'image/png' },
+				body: png
+			});
+			expect(preferencesStore.modalOpen).toBe(false);
 		});
 		expect(authStore.principal?.hasCustomAvatar).toBe(true);
 
+		// Re-open, stage removal, and submit Save Preferences
+		preferencesStore.openModal();
+		await waitFor(() => expect(within(profile()).getByRole('button', { name: 'Remove Avatar' })).toBeTruthy());
 		const deleteSpy = vi.spyOn(api, 'DELETE').mockResolvedValueOnce(ok({ ...linkedPrincipal }));
 		await fireEvent.click(within(profile()).getByRole('button', { name: 'Remove Avatar' }));
+		expect(deleteSpy).not.toHaveBeenCalled();
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Save Preferences' }));
 		await waitFor(() => {
 			expect(deleteSpy).toHaveBeenCalledWith('/api/v1/auth/me/avatar');
-			expect(within(profile()).getByRole('status').textContent).toContain('Custom avatar removed');
 		});
-		expect(within(profile()).queryByRole('button', { name: 'Remove Avatar' })).toBeNull();
+		expect(authStore.principal?.hasCustomAvatar).toBe(false);
 	});
 
 	it('hides the profile editor when authentication is disabled', () => {

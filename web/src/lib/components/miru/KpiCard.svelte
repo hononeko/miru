@@ -6,7 +6,6 @@
 		label: string;
 		value: string;
 		subtitle?: string;
-		dotClass?: string;
 		class?: string;
 		extra?: Snippet;
 	};
@@ -15,7 +14,6 @@
 		label,
 		value,
 		subtitle,
-		dotClass = 'bg-cyan',
 		class: className = '',
 		extra
 	}: Props = $props();
@@ -27,10 +25,7 @@
 		className
 	)}
 >
-	<div class="flex items-center justify-between gap-2">
-		<span class="font-heading text-[11px] font-semibold text-fg-secondary">{label}</span>
-		<span class={cn('h-2 w-2 shrink-0 rounded-full', dotClass)}></span>
-	</div>
+	<span class="font-heading text-xs font-semibold text-fg-secondary">{label}</span>
 	<div class="font-mono text-xl font-bold tracking-tight text-fg-primary tabular-nums sm:text-2xl">
 		{value}
 	</div>
@@ -39,6 +34,6 @@
 	{/if}
 	{#if subtitle}
 		<!-- Wraps rather than truncates: the breakdown is the point of the subtitle on a narrow tile -->
-		<p class="text-[11px] text-pretty text-fg-muted">{subtitle}</p>
+		<p class="text-xs text-pretty text-fg-muted">{subtitle}</p>
 	{/if}
 </div>

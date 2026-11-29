@@ -117,13 +117,13 @@
 			<div class="flex items-start justify-between gap-2">
 				<div>
 					<h3 class="font-heading text-sm font-semibold text-fg-primary">{group.title}</h3>
-					<p class="text-[11px] text-fg-muted">{group.subtitle}</p>
+					<p class="text-xs text-fg-muted">{group.subtitle}</p>
 				</div>
 				<Tag tone="neutral" mono>{group.total}</Tag>
 			</div>
 
 			{#if loading && !clientStats}
-				<p class="py-6 text-center font-mono text-xs text-fg-muted">Loading breakdown…</p>
+				<p class="py-6 text-center text-xs text-fg-muted">Loading breakdown…</p>
 			{:else if group.lists.every((list) => list.items.length === 0)}
 				<p class="rounded-lg bg-elevated/50 px-3 py-6 text-center text-xs text-fg-muted">
 					{group.emptyLabel}
@@ -139,7 +139,7 @@
 							aria-label={list.label}
 						>
 							{#if list.label}
-								<p class="font-mono text-[10px] font-semibold tracking-wider text-fg-muted uppercase">
+								<p class="font-heading text-xs font-semibold text-fg-muted">
 									{list.label}
 								</p>
 							{/if}
@@ -152,7 +152,7 @@
 											<span class="truncate font-medium text-fg-primary" title={item.name}>
 												{item.name}
 											</span>
-											<span class="shrink-0 font-mono text-[11px] text-fg-secondary tabular-nums">
+											<span class="shrink-0 font-mono text-xs text-fg-secondary tabular-nums">
 												{metric === 'duration' ? formatDurationSec(item.watchDurationSec) : item.playCount} · {formatStatPercent(item.percent)}
 											</span>
 										</div>

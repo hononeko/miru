@@ -31,17 +31,47 @@
 		const base = resolvedName && !compact ? `${typeLabel} · ${resolvedName}` : typeLabel;
 		return isDisconnected ? `${base} · Disconnected` : base;
 	});
-	const tone = $derived.by(() => {
-		if (isDisconnected) return 'neutral' as const;
-		if (resolvedType === 'jellyfin') return 'cyan' as const;
-		if (resolvedType === 'plex') return 'primary' as const;
-		return 'neutral' as const;
-	});
 </script>
 
 {#if resolvedType || resolvedName}
-	<!-- A long server name truncates inside compact cards; detail sheets can pass wrap so touch users see the full name -->
-	<Tag {tone} mono class={cn('max-w-full min-w-0', wrap && 'whitespace-normal', className)}>
+	<!-- Servers are equal peers: neutral chip with a distinct type glyph, never action orange or status colour -->
+	<Tag
+		tone="neutral"
+		class={cn('max-w-full min-w-0', wrap && 'whitespace-normal', className)}
+	>
+		{#if resolvedType === 'plex'}
+			<svg
+				viewBox="0 0 16 16"
+				aria-hidden="true"
+				data-server-glyph="plex"
+				class="h-3 w-3 shrink-0 text-fg-secondary"
+			>
+				<path d="M5 2.5h3.2L12.5 8l-4.3 5.5H5L9.3 8 5 2.5Z" fill="currentColor" />
+			</svg>
+		{:else if resolvedType === 'jellyfin'}
+			<svg
+				viewBox="0 0 16 16"
+				aria-hidden="true"
+				data-server-glyph="jellyfin"
+				class="h-3 w-3 shrink-0 text-fg-secondary"
+			>
+				<path
+					d="M8 2.2c-1.5 0-5.4 7.1-4.7 8.6.7 1.5 8.7 1.5 9.4 0 .7-1.5-3.2-8.6-4.7-8.6Zm0 3.3c.7 0 2.5 3.3 2.2 4-.3.7-4.1.7-4.4 0-.3-.7 1.5-4 2.2-4Z"
+					fill="currentColor"
+					fill-rule="evenodd"
+				/>
+			</svg>
+		{:else}
+			<svg
+				viewBox="0 0 16 16"
+				aria-hidden="true"
+				data-server-glyph="generic"
+				class="h-3 w-3 shrink-0 text-fg-secondary"
+			>
+				<rect x="2.5" y="3" width="11" height="4" rx="1" fill="none" stroke="currentColor" stroke-width="1.5" />
+				<rect x="2.5" y="9" width="11" height="4" rx="1" fill="none" stroke="currentColor" stroke-width="1.5" />
+			</svg>
+		{/if}
 		<span class={wrap ? 'min-w-0 break-words' : 'min-w-0 truncate'} title={wrap ? undefined : badgeLabel}>
 			{badgeLabel}
 		</span>

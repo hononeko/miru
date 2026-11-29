@@ -66,4 +66,29 @@ describe('SegmentedControl', () => {
 		expect(group.style.gridTemplateColumns).toBe('repeat(4, minmax(0, 1fr))');
 		expect(screen.getByRole('radio', { name: '7d' }).className).toContain('font-mono');
 	});
+
+	it('supports tablist semantics, skips disabled options, and handles empty options safely', async () => {
+		const onchange = vi.fn();
+		const { rerender } = render(SegmentedControl, {
+			props: {
+				options: [
+					{ value: 'a', label: 'A' },
+					{ value: 'b', label: 'B', disabled: true },
+					{ value: 'c', label: 'C' }
+				],
+				value: 'a',
+				onchange,
+				label: 'Views',
+				role: 'tablist'
+			}
+		});
+		expect(screen.getByRole('tablist', { name: 'Views' })).toBeTruthy();
+		const tabA = screen.getByRole('tab', { name: 'A' });
+		expect(tabA.getAttribute('aria-selected')).toBe('true');
+		await fireEvent.keyDown(tabA, { key: 'ArrowRight' });
+		expect(onchange).toHaveBeenLastCalledWith('c');
+
+		await rerender({ options: [], value: null, onchange, label: 'Empty', role: 'radiogroup' });
+		expect(screen.getByRole('radiogroup', { name: 'Empty' })).toBeTruthy();
+	});
 });

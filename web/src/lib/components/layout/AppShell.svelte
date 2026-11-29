@@ -90,7 +90,7 @@
 <!-- First focusable element: keyboard users skip the navigation and status controls (WCAG 2.4.1) -->
 <a
 	href="#main-content"
-	class="sr-only z-[60] rounded-lg bg-surface px-4 py-2.5 font-heading text-sm font-semibold text-fg-primary shadow-lg ring-2 ring-cyan focus:not-sr-only focus:fixed focus:top-3 focus:left-3"
+	class="sr-only z-[60] rounded-lg bg-surface px-4 py-2.5 font-heading text-sm font-semibold text-fg-primary shadow-lg focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:outline-2 focus:outline-offset-2 focus:outline-focus-ring"
 >
 	Skip to content
 </a>

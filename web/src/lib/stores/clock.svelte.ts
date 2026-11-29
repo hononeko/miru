@@ -18,8 +18,12 @@ class Clock {
 		if (this.users++ === 0 && browser) {
 			this.timer = setInterval(() => (this.now = Date.now()), TICK_MS);
 		}
+		let released = false;
 		return () => {
-			if (--this.users === 0 && this.timer !== null) {
+			if (released) return;
+			released = true;
+			this.users = Math.max(0, this.users - 1);
+			if (this.users === 0 && this.timer !== null) {
 				clearInterval(this.timer);
 				this.timer = null;
 			}

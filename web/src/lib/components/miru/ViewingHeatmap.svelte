@@ -259,7 +259,7 @@
 								onclick={(e) => toggleCellPopover(cell, e.currentTarget)}
 								onkeydown={(e) => moveFocus(e, row, cell.hour)}
 								class={cn(
-									'w-full rounded-[3px] border transition-transform lg:rounded-xs cursor-pointer focus-visible:outline-1 focus-visible:outline-cyan',
+									'w-full rounded-[3px] border transition-transform lg:rounded-xs cursor-pointer focus-visible:outline-1 focus-visible:outline-offset-0 focus-visible:outline-focus-ring',
 									'h-6 lg:h-5',
 									cellIntensityClass(cell),
 									isShown && 'ring-1 ring-fg-primary scale-105'

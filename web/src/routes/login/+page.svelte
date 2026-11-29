@@ -152,7 +152,7 @@
 					aria-busy={oidcRedirecting ? 'true' : undefined}
 					tabindex={oidcRedirecting || submitting ? -1 : undefined}
 					class={cn(
-						'group btn-sheen inline-flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-cyan px-4 font-heading text-sm font-semibold text-cyan-fg transition-[background-color,box-shadow,transform,opacity] duration-150 ease-[var(--ease-out-quart)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fg-primary/80 focus-visible:ring-offset-2 focus-visible:ring-offset-surface motion-reduce:transition-none',
+						'group btn-sheen inline-flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-cyan px-4 font-heading text-sm font-semibold text-cyan-fg transition-[background-color,box-shadow,transform,opacity] duration-150 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
 						oidcRedirecting || submitting
 							? 'cursor-wait opacity-60'
 							: 'hover:bg-cyan/90 hover:-translate-y-px hover:shadow-[0_4px_14px_-3px_color-mix(in_srgb,var(--accent-cyan)_40%,transparent)] active:translate-y-0 active:scale-[0.985] motion-reduce:hover:translate-y-0 motion-reduce:active:scale-100'
@@ -189,7 +189,7 @@
 							required
 							bind:value={username}
 							placeholder="username"
-							class="rounded-lg border border-input-border bg-canvas px-3 py-2.5 text-sm text-fg-primary placeholder:text-fg-muted transition-[border-color,box-shadow] duration-150 focus:border-cyan focus:outline-none focus:ring-2 focus:ring-cyan"
+							class="rounded-lg border border-input-border bg-canvas px-3 py-2.5 text-sm text-fg-primary placeholder:text-fg-muted transition-[border-color,box-shadow] duration-150 focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 						/>
 					</label>
 
@@ -201,7 +201,7 @@
 							autocomplete="current-password"
 							required
 							bind:value={password}
-							class="rounded-lg border border-input-border bg-canvas px-3 py-2.5 font-mono text-sm text-fg-primary placeholder:text-fg-muted transition-[border-color,box-shadow] duration-150 focus:border-cyan focus:outline-none focus:ring-2 focus:ring-cyan"
+							class="rounded-lg border border-input-border bg-canvas px-3 py-2.5 font-mono text-sm text-fg-primary placeholder:text-fg-muted transition-[border-color,box-shadow] duration-150 focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 						/>
 					</label>
 

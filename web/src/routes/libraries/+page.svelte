@@ -118,6 +118,7 @@
 	}
 
 	async function triggerSync() {
+		if (syncing) return;
 		syncing = true;
 		syncNotice = null;
 		error = null;
@@ -233,12 +234,25 @@
 		<div class="rounded-xl border border-border bg-surface p-10 text-center font-mono text-xs text-fg-muted">
 			Loading library sections…
 		</div>
-	{:else if libraries.length === 0}
-		{#if authStore.isAdmin}
+	{:else if !error && libraries.length === 0}
+		{#if selectedServerId}
+			<EmptyState
+				title="No library sections on this server"
+				description="No synced libraries belong to the selected server."
+				action={{
+					label: 'Show all servers',
+					onclick: () => {
+						selectedServerId = null;
+						selectedKey = null;
+						void loadLibraries(null);
+					}
+				}}
+			/>
+		{:else if authStore.isAdmin}
 			<EmptyState
 				title="No library sections yet"
 				description="Miru lists a server's libraries after it syncs them."
-				action={{ label: syncing ? 'Syncing…' : 'Sync Libraries', onclick: triggerSync }}
+				action={{ label: syncing ? 'Syncing…' : 'Sync Libraries', onclick: triggerSync, disabled: syncing }}
 			/>
 		{:else}
 			<EmptyState
@@ -246,7 +260,7 @@
 				description="Ask the server's admin to share a library with you. It appears here after Miru's next sync."
 			/>
 		{/if}
-	{:else}
+	{:else if libraries.length > 0}
 		<!-- Section Selector Cards -->
 		<section class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 lg:gap-4">
 			{#each libraries as lib (libraryKey(lib))}

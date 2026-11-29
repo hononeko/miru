@@ -30,7 +30,6 @@
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import Sheet from '$components/ui/Sheet.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
-	import { formatFullUtc } from '$lib/utils';
 
 	type EventMeta = {
 		key: WebhookEventType;
@@ -398,7 +397,7 @@
 				</p>
 			</div>
 		</div>
-		<Button variant="primary" size="sm" onclick={openCreateSheet}>
+		<Button variant="outline" size="sm" onclick={openCreateSheet}>
 			<Plus class="h-3.5 w-3.5" />
 			Add Webhook
 		</Button>
@@ -570,7 +569,7 @@
 						aria-label="Filter deliveries by target"
 						value={deliveryTargetFilter}
 						onchange={(e) => void loadDeliveries(deliveryStatusFilter, e.currentTarget.value, 0)}
-						class="rounded-lg border border-input-border bg-canvas px-2 py-1 text-[11px] text-fg-primary focus:border-cyan focus:outline-none focus:ring-2 focus:ring-cyan"
+						class="rounded-lg border border-input-border bg-canvas px-2 py-1 text-[11px] text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 					>
 						<option value="ALL">All targets</option>
 						{#each targets as t (t.id)}
@@ -592,7 +591,23 @@
 		</div>
 
 		{#if deliveries.length === 0}
-			<EmptyState compact title="No deliveries yet" class="py-4" />
+			{#if deliveryStatusFilter !== 'ALL' || deliveryTargetFilter !== 'ALL'}
+				<EmptyState
+					compact
+					title="No deliveries match these filters"
+					action={{
+						label: 'Clear filters',
+						onclick: () => {
+							deliveryStatusFilter = 'ALL';
+							deliveryTargetFilter = 'ALL';
+							void loadDeliveries('ALL', 'ALL', 0);
+						}
+					}}
+					class="py-4"
+				/>
+			{:else}
+				<EmptyState compact title="No deliveries yet" class="py-4" />
+			{/if}
 		{:else}
 			<div class="flex flex-col gap-2">
 				{#each deliveries as item (item.id)}
@@ -632,10 +647,7 @@
 										/>
 									</button>
 								{/if}
-								<span
-									class="font-mono text-[10px] text-fg-muted"
-									title={formatFullUtc(item.createdAtMs)}
-								>
+								<span class="font-mono text-[10px] text-fg-muted">
 									<Timestamp at={item.createdAtMs} />
 								</span>
 							</div>
@@ -714,7 +726,7 @@
 				maxlength={100}
 				placeholder="e.g. Media Webhook Notifier"
 				bind:value={formName}
-				class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary focus:border-cyan focus:outline-none focus:ring-2 focus:ring-cyan"
+				class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 			/>
 		</label>
 
@@ -726,7 +738,7 @@
 				maxlength={2048}
 				placeholder="http://media-webhook-notifier.media.svc.cluster.local:8080/events"
 				bind:value={formUrl}
-				class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-xs text-fg-primary focus:border-cyan focus:outline-none focus:ring-2 focus:ring-cyan"
+				class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-xs text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 			/>
 			{#if editingTarget && formOriginalRedactedUrl.includes('?***')}
 				<span class="text-[10px] text-fg-muted">
@@ -781,7 +793,7 @@
 					max={86400}
 					required
 					bind:value={formCooldownSeconds}
-					class="rounded-lg border border-input-border bg-canvas px-2.5 py-1.5 font-mono text-xs text-fg-primary focus:border-cyan focus:outline-none focus:ring-2 focus:ring-cyan"
+					class="rounded-lg border border-input-border bg-canvas px-2.5 py-1.5 font-mono text-xs text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 				/>
 			</label>
 			<label class="flex flex-col gap-1">
@@ -792,7 +804,7 @@
 					max={50}
 					required
 					bind:value={formConcurrentThreshold}
-					class="rounded-lg border border-input-border bg-canvas px-2.5 py-1.5 font-mono text-xs text-fg-primary focus:border-cyan focus:outline-none focus:ring-2 focus:ring-cyan"
+					class="rounded-lg border border-input-border bg-canvas px-2.5 py-1.5 font-mono text-xs text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 				/>
 			</label>
 			<label class="flex flex-col gap-1">
@@ -803,7 +815,7 @@
 					max={20}
 					required
 					bind:value={formBufferingThreshold}
-					class="rounded-lg border border-input-border bg-canvas px-2.5 py-1.5 font-mono text-xs text-fg-primary focus:border-cyan focus:outline-none focus:ring-2 focus:ring-cyan"
+					class="rounded-lg border border-input-border bg-canvas px-2.5 py-1.5 font-mono text-xs text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 				/>
 			</label>
 			<label class="flex flex-col gap-1">
@@ -814,7 +826,7 @@
 					max={3600}
 					required
 					bind:value={formBufferingWindowSeconds}
-					class="rounded-lg border border-input-border bg-canvas px-2.5 py-1.5 font-mono text-xs text-fg-primary focus:border-cyan focus:outline-none focus:ring-2 focus:ring-cyan"
+					class="rounded-lg border border-input-border bg-canvas px-2.5 py-1.5 font-mono text-xs text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 				/>
 			</label>
 		</div>
@@ -832,7 +844,7 @@
 					disabled={formClearSigningSecret}
 					placeholder={editingTarget?.hasSigningSecret ? 'Leave blank to keep existing secret' : 'Sent as X-Miru-Signature-256'}
 					bind:value={formSigningSecret}
-					class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-xs text-fg-primary disabled:opacity-50 focus:border-cyan focus:outline-none focus:ring-2 focus:ring-cyan"
+					class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-xs text-fg-primary disabled:opacity-50 focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 				/>
 			</label>
 			{#if editingTarget?.hasSigningSecret}
@@ -863,7 +875,7 @@
 					disabled={formClearAuthHeader}
 					placeholder="e.g. Authorization or X-Api-Key"
 					bind:value={formAuthHeaderName}
-					class="rounded-lg border border-input-border bg-canvas px-3 py-1.5 font-mono text-xs text-fg-primary disabled:opacity-50 focus:border-cyan focus:outline-none focus:ring-2 focus:ring-cyan"
+					class="rounded-lg border border-input-border bg-canvas px-3 py-1.5 font-mono text-xs text-fg-primary disabled:opacity-50 focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 				/>
 			</label>
 			<label class="flex flex-col gap-1">
@@ -875,7 +887,7 @@
 					disabled={formClearAuthHeader}
 					placeholder={editingTarget?.hasAuthHeader ? 'Leave blank to keep existing value' : 'e.g. Bearer <token>'}
 					bind:value={formAuthHeaderValue}
-					class="rounded-lg border border-input-border bg-canvas px-3 py-1.5 font-mono text-xs text-fg-primary disabled:opacity-50 focus:border-cyan focus:outline-none focus:ring-2 focus:ring-cyan"
+					class="rounded-lg border border-input-border bg-canvas px-3 py-1.5 font-mono text-xs text-fg-primary disabled:opacity-50 focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 				/>
 			</label>
 			{#if editingTarget?.hasAuthHeader}

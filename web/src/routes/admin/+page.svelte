@@ -80,7 +80,6 @@
 		API_KEY_EXPIRY_PRESETS,
 		formatApiKeyExpiry,
 		formatBytes,
-		formatFullUtc,
 		formatTimestamp,
 		getApiKeyStatus,
 		resolveApiKeyExpiresAtMs,
@@ -1354,16 +1353,7 @@
 	<PageHeader
 		title="Admin & Access Control"
 		subtitle="Manage media server connections, local Miru accounts, RBAC links, and headless API keys"
-	>
-		{#snippet actions()}
-			{#if authStore.localEnabled}
-				<Button variant="primary" size="md" onclick={() => (createAccountOpen = true)}>
-					<Plus class="h-3.5 w-3.5" />
-					Create Account
-				</Button>
-			{/if}
-		{/snippet}
-	</PageHeader>
+	/>
 
 	{#if error}
 		<div role="alert" class="rounded-xl border border-danger/50 bg-danger-soft px-4 py-3 text-xs text-danger">
@@ -1475,7 +1465,7 @@
 								<StatusBadge tone={connBadge.tone} mono>
 									{connBadge.label}
 								</StatusBadge>
-								<Tag tone={wsBadge.tone} mono>{wsBadge.label}</Tag>
+								<StatusBadge tone={wsBadge.tone} mono>{wsBadge.label}</StatusBadge>
 								<Tag
 									tone={srv.credentialSource === 'ENV_OVERRIDE'
 										? 'cyan'
@@ -1675,10 +1665,18 @@
 	<!-- Accounts & Linked Media Users -->
 	<section class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
 		<div class="flex flex-wrap items-center justify-between gap-2">
-			<h2 class="font-heading text-sm font-semibold text-fg-primary">
-				Accounts & Linked Media Users (RBAC)
-			</h2>
-			<Tag tone="neutral" mono>AUTH = {activeProviderLabel}</Tag>
+			<div class="flex flex-wrap items-center gap-2">
+				<h2 class="font-heading text-sm font-semibold text-fg-primary">
+					Accounts & Linked Media Users (RBAC)
+				</h2>
+				<Tag tone="neutral" mono>AUTH = {activeProviderLabel}</Tag>
+			</div>
+			{#if authStore.localEnabled}
+				<Button variant="outline" size="sm" onclick={() => (createAccountOpen = true)}>
+					<Plus class="h-3.5 w-3.5" />
+					Create Account
+				</Button>
+			{/if}
 		</div>
 
 		{#if accountNotice}
@@ -1690,7 +1688,7 @@
 		{#if loading}
 			<p class="py-6 text-center font-mono text-xs text-fg-muted">Loading accounts…</p>
 		{:else if accounts.length === 0}
-			<EmptyState compact title="No accounts yet" action={authStore.localEnabled ? { label: 'Create Account', onclick: () => (createAccountOpen = true) } : undefined} />
+			<EmptyState compact title="No accounts yet" />
 		{:else}
 			<div class="flex flex-col gap-2.5">
 				{#each accounts as acc (acc.id)}
@@ -1722,7 +1720,7 @@
 								{acc.authProvider}
 							</Tag>
 							{#if acc.disabled}
-								<Tag tone="danger" mono>DISABLED</Tag>
+								<StatusBadge tone="danger" mono>DISABLED</StatusBadge>
 							{/if}
 							{#if acc.authProvider === 'OIDC' && acc.role !== 'ADMIN'}
 								<Tag tone="neutral" mono>
@@ -1787,7 +1785,7 @@
 				</h2>
 				<p class="mt-0.5 text-[11px] text-fg-muted">SHA-256 hashed at rest · Raw key shown once</p>
 			</div>
-			<Button variant="primary" size="sm" onclick={() => (createKeyOpen = true)}>
+			<Button variant="outline" size="sm" onclick={() => (createKeyOpen = true)}>
 				<KeyRound class="h-3.5 w-3.5" />
 				New API Key
 			</Button>
@@ -1949,7 +1947,16 @@
 			</div>
 
 			{#if auditEntries.length === 0}
-				<EmptyState compact title="No terminations or guardrail events yet" class="py-4" />
+				{#if auditSourceFilter !== 'ALL'}
+					<EmptyState
+						compact
+						title="No audit events match this filter"
+						action={{ label: 'Show all sources', onclick: () => void loadAudit('ALL') }}
+						class="py-4"
+					/>
+				{:else}
+					<EmptyState compact title="No terminations or guardrail events yet" class="py-4" />
+				{/if}
 			{:else}
 				<div class="flex flex-col gap-2">
 					{#each auditEntries as entry (entry.id)}
@@ -1979,10 +1986,7 @@
 										</Tag>
 									{/if}
 								</div>
-								<span
-									class="font-mono text-[10px] text-fg-muted"
-									title={formatFullUtc(entry.createdAtMs)}
-								>
+								<span class="font-mono text-[10px] text-fg-muted">
 									<Timestamp at={entry.createdAtMs} />
 								</span>
 							</div>
@@ -2309,7 +2313,7 @@
 										<span class="truncate font-mono text-[11px] text-fg-primary">{conn.uri}</span>
 									</div>
 									<div class="flex shrink-0 items-center gap-1">
-										<Tag tone={conn.local ? 'direct-play' : conn.relay ? 'warning' : 'cyan'} mono>
+										<Tag tone={conn.local ? 'cyan' : conn.relay ? 'warning' : 'neutral'} mono>
 											{connectionLabel(conn)}
 										</Tag>
 										<Tag tone="neutral" mono>{conn.protocol.toUpperCase()}</Tag>
@@ -2325,7 +2329,7 @@
 									type="url"
 									bind:value={selectedConnectionUri}
 									placeholder="http://192.168.1.50:32400"
-									class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-xs text-fg-primary focus:border-cyan focus:outline-none focus:ring-2 focus:ring-cyan"
+									class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-xs text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 								/>
 							</label>
 						</div>
@@ -2391,7 +2395,7 @@
 						required
 						placeholder="http://192.168.1.50:8096"
 						bind:value={jellyfinUrlInput}
-						class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-cyan focus:outline-none focus:ring-2 focus:ring-cyan"
+						class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 					/>
 					<span class="text-[11px] text-fg-muted">
 						Enter the base URL Miru should use to reach your Jellyfin server (<code class="font-mono">http://</code> or <code class="font-mono">https://</code>).
@@ -2565,7 +2569,7 @@
 				type="text"
 				required
 				bind:value={newUsername}
-				class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary focus:border-cyan focus:outline-none focus:ring-2 focus:ring-cyan"
+				class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 			/>
 		</label>
 		<label class="flex flex-col gap-1">
@@ -2575,7 +2579,7 @@
 				maxlength={100}
 				placeholder="Defaults to username"
 				bind:value={newDisplayName}
-				class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary focus:border-cyan focus:outline-none focus:ring-2 focus:ring-cyan"
+				class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 			/>
 		</label>
 		<label class="flex flex-col gap-1">
@@ -2583,7 +2587,7 @@
 			<input
 				type="email"
 				bind:value={newEmail}
-				class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary focus:border-cyan focus:outline-none focus:ring-2 focus:ring-cyan"
+				class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 			/>
 		</label>
 		<label class="flex flex-col gap-1">
@@ -2593,7 +2597,7 @@
 				required
 				minlength={12}
 				bind:value={newPassword}
-				class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-cyan focus:outline-none focus:ring-2 focus:ring-cyan"
+				class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 			/>
 			<span class="text-[10px] text-fg-muted">
 				At least 12 characters with 1 lowercase, 1 uppercase, and 1 digit
@@ -2603,7 +2607,7 @@
 			<span class="font-heading text-xs font-semibold text-fg-primary">Role</span>
 			<select
 				bind:value={newRole}
-				class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary focus:border-cyan focus:outline-none focus:ring-2 focus:ring-cyan"
+				class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 			>
 				<option value="USER">USER (scoped to linked media users)</option>
 				<option value="ADMIN">ADMIN (full access)</option>
@@ -2744,14 +2748,14 @@
 				required
 				placeholder="e.g. Homepage Widget"
 				bind:value={newKeyName}
-				class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary focus:border-cyan focus:outline-none focus:ring-2 focus:ring-cyan"
+				class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 			/>
 		</label>
 		<label class="flex flex-col gap-1">
 			<span class="font-heading text-xs font-semibold text-fg-primary">Role</span>
 			<select
 				bind:value={newKeyRole}
-				class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary focus:border-cyan focus:outline-none focus:ring-2 focus:ring-cyan"
+				class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 			>
 				<option value="USER">USER</option>
 				<option value="ADMIN">ADMIN</option>
@@ -2761,7 +2765,7 @@
 			<span class="font-heading text-xs font-semibold text-fg-primary">Expiration</span>
 			<select
 				bind:value={newKeyExpiryPreset}
-				class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary focus:border-cyan focus:outline-none focus:ring-2 focus:ring-cyan"
+				class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 			>
 				{#each API_KEY_EXPIRY_PRESETS as preset}
 					<option value={preset.value}>{preset.label}</option>
@@ -2775,7 +2779,7 @@
 					type="date"
 					required
 					bind:value={newKeyCustomDate}
-					class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-cyan focus:outline-none focus:ring-2 focus:ring-cyan"
+					class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 				/>
 			</label>
 		{/if}
@@ -2810,7 +2814,7 @@
 					onchange={(e) => {
 						editRuleMode = e.currentTarget.value as GuardrailMode;
 					}}
-					class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary focus:border-cyan focus:outline-none focus:ring-2 focus:ring-cyan"
+					class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 				>
 					<option value="DISABLED">DISABLED — Rule inactive</option>
 					<option value="WARN">DRY-RUN WARN — Log &amp; audit only (do not kill)</option>
@@ -2829,7 +2833,7 @@
 						max={1440}
 						required
 						bind:value={editRuleThreshold}
-						class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-cyan focus:outline-none focus:ring-2 focus:ring-cyan"
+						class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 					/>
 					<span class="text-[10px] text-fg-muted">
 						Continuous paused minutes before triggering (1–1440; resets when resumed).
@@ -2846,7 +2850,7 @@
 						max={50}
 						required
 						bind:value={editRuleThreshold}
-						class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-cyan focus:outline-none focus:ring-2 focus:ring-cyan"
+						class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 					/>
 					<span class="text-[10px] text-fg-muted">
 						Oldest active streams are kept; newest excess streams are targeted (1–50).
@@ -2874,7 +2878,7 @@
 					rows={3}
 					maxlength={500}
 					bind:value={editRuleMessage}
-					class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary focus:border-cyan focus:outline-none focus:ring-2 focus:ring-cyan"
+					class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 				></textarea>
 				<span class="text-[10px] text-fg-muted">
 					Shown to the viewer on termination ({editRuleMessage.trim().length}/500).
@@ -2931,7 +2935,7 @@
 							maxlength={100}
 							placeholder={manageTarget.username}
 							bind:value={manageDisplayName}
-							class="min-w-0 flex-1 rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary focus:border-cyan focus:outline-none focus:ring-2 focus:ring-cyan"
+							class="min-w-0 flex-1 rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 						/>
 						{#if manageDisplayName.trim().length > 0}
 							<Button
@@ -3009,7 +3013,7 @@
 								manageImportServerId = e.currentTarget.value;
 							}}
 							disabled={manageAvatarBusy}
-							class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-xs text-fg-primary focus:border-cyan focus:outline-none focus:ring-2 focus:ring-cyan"
+							class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-xs text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 						>
 							{#each manageLinkedMediaUsers as mu (mu.id)}
 								<option value={mu.serverId}>
@@ -3041,7 +3045,7 @@
 						manageRole = e.currentTarget.value as MiruRole | 'AUTO';
 					}}
 					disabled={roleGuard !== null}
-					class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary focus:border-cyan focus:outline-none focus:ring-2 focus:ring-cyan disabled:cursor-not-allowed disabled:opacity-60"
+					class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring disabled:cursor-not-allowed disabled:opacity-60"
 				>
 					{#if manageTarget.authProvider === 'OIDC'}
 						<option value="AUTO">
@@ -3098,7 +3102,7 @@
 						autocomplete="new-password"
 						placeholder="Leave blank to keep current password"
 						bind:value={managePassword}
-						class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-cyan focus:outline-none focus:ring-2 focus:ring-cyan"
+						class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 					/>
 					<span class="text-[10px] text-fg-muted">
 						At least 12 characters with 1 lowercase, 1 uppercase, and 1 digit. Revokes active sessions.

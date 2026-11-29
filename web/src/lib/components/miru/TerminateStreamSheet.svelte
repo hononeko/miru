@@ -206,7 +206,7 @@
 					maxlength={500}
 					bind:value={reason}
 					placeholder="Optional message shown in the viewer's client (leave blank for default)"
-					class="rounded-xl border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary placeholder:text-fg-muted focus:border-cyan focus:outline-none focus:ring-2 focus:ring-cyan"
+					class="rounded-xl border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 				></textarea>
 				<span class="text-[11px] text-fg-muted">
 					Leaving this blank sends &ldquo;Stream terminated by administrator&rdquo;.

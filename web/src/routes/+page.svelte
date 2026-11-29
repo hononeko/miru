@@ -748,7 +748,7 @@
 															...(selectedServerId ? { serverId: selectedServerId } : {})
 														});
 													}}
-													class="group flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg bg-elevated px-2.5 py-1.5 text-left transition-colors hover:bg-subtle/80 focus-visible:outline-1 focus-visible:outline-cyan"
+													class="group flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg bg-elevated px-2.5 py-1.5 text-left transition-colors hover:bg-subtle/80"
 												>
 													<div class="min-w-0">
 														<p class="truncate font-heading text-[11px] font-semibold text-fg-primary group-hover:text-cyan-hi">
@@ -788,7 +788,7 @@
 										preferSeries: item.kind === 'TV Show',
 										...(selectedServerId ? { serverId: selectedServerId } : {})
 									})}
-								class="group flex w-full cursor-pointer items-center justify-between gap-3 rounded-lg border border-transparent bg-elevated px-3 py-2 text-left transition-[background-color,border-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:border-cyan/50 hover:bg-subtle/60 active:scale-[0.99] motion-reduce:active:scale-100 focus-visible:border-cyan focus-visible:outline-none"
+								class="group flex w-full cursor-pointer items-center justify-between gap-3 rounded-lg border border-transparent bg-elevated px-3 py-2 text-left transition-[background-color,border-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:border-cyan/50 hover:bg-subtle/60 active:scale-[0.99] motion-reduce:active:scale-100"
 							>
 								<div class="flex min-w-0 items-center gap-2.5">
 									<span

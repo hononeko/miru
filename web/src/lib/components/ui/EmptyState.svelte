@@ -12,7 +12,7 @@
 		description?: string;
 		icon?: Component<{ class?: string }>;
 		/** The next step, as a button or a link */
-		action?: { label: string; onclick?: () => void; href?: string };
+		action?: { label: string; onclick?: () => void; href?: string; disabled?: boolean };
 		/** A line inside a card rather than a panel of its own */
 		compact?: boolean;
 		class?: string;
@@ -26,7 +26,7 @@
 		{#if action.href}
 			<a href={action.href} class={buttonVariants({ variant: 'outline', size: 'sm' })}>{action.label}</a>
 		{:else}
-			<Button variant="outline" size="sm" onclick={action.onclick}>{action.label}</Button>
+			<Button variant="outline" size="sm" disabled={action.disabled} onclick={action.onclick}>{action.label}</Button>
 		{/if}
 	{/if}
 {/snippet}

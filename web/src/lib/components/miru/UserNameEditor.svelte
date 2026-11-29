@@ -27,6 +27,18 @@
 	let error = $state<string | null>(null);
 	let message = $state<string | null>(null);
 	let inputEl = $state<HTMLInputElement | null>(null);
+	let lastUserId: string | null = null;
+
+	$effect(() => {
+		const id = user.id;
+		if (lastUserId !== null && lastUserId !== id) {
+			editing = false;
+			draft = '';
+			error = null;
+			message = null;
+		}
+		lastUserId = id;
+	});
 
 	const shownName = $derived(user.displayName || user.username);
 	const serverNames = $derived(
@@ -98,7 +110,7 @@
 				onkeydown={(e) => {
 					if (e.key === 'Escape') editing = false;
 				}}
-				class="min-w-0 flex-1 basis-full rounded-lg border border-input-border bg-canvas px-3 py-1.5 font-display text-lg font-bold text-fg-primary focus:border-cyan focus:outline-none focus:ring-2 focus:ring-cyan sm:max-w-sm sm:basis-0"
+				class="min-w-0 flex-1 basis-full rounded-lg border border-input-border bg-canvas px-3 py-1.5 font-display text-lg font-bold text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring sm:max-w-sm sm:basis-0"
 			/>
 			<Button type="submit" size="sm" disabled={saving}>Save</Button>
 			{#if user.hasCustomDisplayName}
@@ -137,7 +149,7 @@
 			aria-label="Edit name"
 			title="Edit name"
 			onclick={() => void startEditing()}
-			class="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-cyan"
+			class="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary"
 		>
 			<Pencil class="h-3.5 w-3.5" />
 		</button>

@@ -226,6 +226,56 @@ describe('StreamsStore live connection watchdog', () => {
 		store.disconnect();
 	});
 
+	it('clears streams and lastEventAtMs on disconnect so re-login never leaks prior session state', () => {
+		const store = new StreamsStore();
+		store.connect();
+		FakeEventSource.latest().emit('snapshot', snapshot);
+		expect(store.totalCount).toBe(1);
+		expect(store.lastEventAtMs).not.toBeNull();
+
+		store.disconnect();
+		expect(store.status).toBe('offline');
+		expect(store.streams).toEqual([]);
+		expect(store.lastEventAtMs).toBeNull();
+		expect(store.lastUpdatedAtMs).toBeNull();
+	});
+
+	it('ignores stale socket errors/events and prevents duplicate reconnect timers', () => {
+		const store = new StreamsStore();
+		store.connect();
+		const first = FakeEventSource.latest();
+		first.emit('snapshot', snapshot);
+
+		// Stall closes `first` and schedules a reconnect
+		vi.advanceTimersByTime(STALL_AFTER_MS + 1_000);
+		expect(first.closed).toBe(true);
+		// Late onerror from the closed first socket must not schedule a duplicate reconnect
+		first.onerror?.();
+		first.emit('snapshot', snapshot);
+		expect(store.status).toBe('reconnecting');
+
+		// Advancing past backoff opens exactly one replacement socket
+		vi.advanceTimersByTime(2_000);
+		expect(FakeEventSource.instances).toHaveLength(2);
+		store.disconnect();
+	});
+
+	it('heartbeats before the initial snapshot do not mask a wedged connection', () => {
+		const store = new StreamsStore();
+		store.connect();
+		const wedged = FakeEventSource.latest();
+		wedged.emit('open');
+
+		// Even if heartbeats keep arriving, no valid snapshot arrived so the stall timer must fire
+		vi.advanceTimersByTime(HEARTBEAT_INTERVAL_MS);
+		wedged.emit('heartbeat', { serverTimeMs: Date.now() });
+		vi.advanceTimersByTime(STALL_AFTER_MS);
+
+		expect(wedged.closed).toBe(true);
+		expect(store.status).toBe('reconnecting');
+		store.disconnect();
+	});
+
 	it('stops watching once disconnected', () => {
 		const store = new StreamsStore();
 		store.connect();

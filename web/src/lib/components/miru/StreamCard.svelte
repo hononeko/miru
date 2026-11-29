@@ -73,10 +73,11 @@
 </script>
 
 <article
+	data-stale={stale ? 'true' : undefined}
 	class={cn(
 		'miru-card-hover flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs hover:border-border-strong hover:shadow-sm dark:shadow-none dark:hover:shadow-none',
 		!isPaused && !stale && 'stream-card-live',
-		stale && 'opacity-60 saturate-50',
+		stale && 'border-dashed border-border-strong bg-canvas',
 		className
 	)}
 >
@@ -93,7 +94,7 @@
 				alt={titles.primary}
 				fallbackLabel={titles.primary}
 				variant="poster"
-				class="h-24 w-16 sm:h-[104px] sm:w-[70px]"
+				class={cn('h-24 w-16 sm:h-[104px] sm:w-[70px]', stale && 'opacity-70 saturate-50')}
 			/>
 		</button>
 
@@ -126,12 +127,16 @@
 							serverName={stream.serverName}
 						/>
 					{/if}
-					{#if isPaused}
+					{#if stale}
+						<StatusBadge tone="neutral">
+							{isPaused ? 'Last seen paused' : isBuffering ? 'Last seen buffering' : 'Last seen playing'}
+						</StatusBadge>
+					{:else if isPaused}
 						<StatusBadge tone="neutral">Paused</StatusBadge>
 					{:else if isBuffering}
-						<StatusBadge tone="warning" pulse={!stale}>Buffering</StatusBadge>
+						<StatusBadge tone="warning" pulse>Buffering</StatusBadge>
 					{:else}
-						<StatusBadge tone="direct-play" pulse={!stale}>Playing</StatusBadge>
+						<StatusBadge tone="direct-play" pulse>Playing</StatusBadge>
 					{/if}
 				</div>
 			</div>

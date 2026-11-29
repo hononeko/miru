@@ -64,7 +64,10 @@ describe('StreamCard active stream animation classes', () => {
 		const { container } = render(StreamCard, { props: { stream: makeStream('playing'), stale: true } });
 		const article = container.querySelector('article');
 		expect(article?.className).not.toContain('stream-card-live');
-		expect(article?.className).toContain('opacity-60');
+		expect(article?.dataset.stale).toBe('true');
+		expect(article?.className).toContain('border-dashed');
+		expect(article?.className).not.toContain('opacity-60');
+		expect(article?.textContent).toContain('Last seen playing');
 		expect(container.querySelector('.stream-progress-live')).toBeNull();
 		expect(container.querySelector('.animate-ping-ring')).toBeNull();
 	});

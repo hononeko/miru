@@ -209,22 +209,22 @@
 			{loading ? 'Loading heatmap…' : 'No plays in this range'}
 		</div>
 	{:else}
-		<!-- On phones 24 columns cannot fit 24 px cells, so the grid scrolls sideways rather than shrink below the
-		     minimum touch target (WCAG 2.5.8). Wider screens keep a 24 px row pitch through the spacing exception. -->
-		<div class="-mx-1 overflow-x-auto px-1 pb-1 sm:mx-0 sm:overflow-visible sm:px-0 sm:pb-0">
+		<!-- Below lg (1024px), 24 columns cannot keep a 24px horizontal pitch, so the grid scrolls sideways rather
+		     than shrinking below the WCAG 2.5.8 target size. scroll-pl-18 keeps focused cells clear of the sticky day column (WCAG 2.4.11). -->
+		<div class="-mx-1 overflow-x-auto scroll-pl-18 px-1 pb-1 lg:mx-0 lg:overflow-visible lg:px-0 lg:pb-0">
 		<div
 			bind:this={gridEl}
 			onmouseleave={() => (hoveredCell = null)}
 			role="group"
 			aria-label="Plays by day and hour"
-			class="flex min-w-[44rem] flex-col gap-1 sm:min-w-0"
+			class="flex min-w-[44rem] flex-col gap-1 lg:min-w-0"
 		>
 			<!-- Hour axis labels -->
 			<div class="flex items-center gap-1.5">
 				<span class="sticky left-0 z-10 w-16 shrink-0 bg-surface font-mono text-[9px] text-fg-muted">UTC</span>
-				<div class="grid flex-1 grid-cols-24 gap-[2px] sm:gap-1">
+				<div class="grid flex-1 grid-cols-24 gap-[2px] lg:gap-1">
 					{#each Array.from({ length: 24 }, (_, h) => h) as hour (hour)}
-						<span class="text-center font-mono text-[8px] text-fg-muted sm:text-[9px]">
+						<span class="text-center font-mono text-[8px] text-fg-muted lg:text-[9px]">
 							{HOUR_TICKS.includes(hour) ? String(hour).padStart(2, '0') : ''}
 						</span>
 					{/each}
@@ -240,7 +240,7 @@
 						<span class="font-medium text-fg-secondary">{day.dayName}</span>
 						{formatCalendarMonthDay(day.date, dateFormat)}
 					</span>
-					<div class="grid flex-1 grid-cols-24 gap-[2px] sm:gap-1">
+					<div class="grid flex-1 grid-cols-24 gap-[2px] lg:gap-1">
 						{#each day.cells as cell (cell.hour)}
 							{@const isShown = isSameCell(shownCell, cell)}
 							{@const isTabStop = activeCell ? isSameCell(activeCell, cell) : row === 0 && cell.hour === 0}
@@ -259,8 +259,8 @@
 								onclick={(e) => toggleCellPopover(cell, e.currentTarget)}
 								onkeydown={(e) => moveFocus(e, row, cell.hour)}
 								class={cn(
-									'w-full rounded-[3px] border transition-transform sm:rounded-xs cursor-pointer focus-visible:outline-1 focus-visible:outline-cyan',
-									'h-6 sm:h-5',
+									'w-full rounded-[3px] border transition-transform lg:rounded-xs cursor-pointer focus-visible:outline-1 focus-visible:outline-cyan',
+									'h-6 lg:h-5',
 									cellIntensityClass(cell),
 									isShown && 'ring-1 ring-fg-primary scale-105'
 								)}

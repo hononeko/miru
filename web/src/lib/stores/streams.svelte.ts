@@ -84,6 +84,11 @@ export class StreamsStore {
 			this.es.close();
 			this.es = null;
 		}
+		this.streams = [];
+		this.lastEventAtMs = null;
+		this.lastUpdatedAtMs = null;
+		this.openedAtMs = 0;
+		this.attempt = 0;
 		this.status = 'offline';
 		this.serverName = null;
 	}
@@ -148,6 +153,10 @@ export class StreamsStore {
 
 	private openEventSource(): void {
 		if (!this.active || !browser) return;
+		if (this.es) {
+			this.es.close();
+			this.es = null;
+		}
 		this.status = this.attempt === 0 ? 'connecting' : 'reconnecting';
 
 		const es = new EventSource('/api/v1/streams/events', { withCredentials: true });
@@ -156,6 +165,7 @@ export class StreamsStore {
 
 		// Live only once the snapshot arrives: a proxy can accept the connection and still forward nothing
 		es.addEventListener('snapshot', (ev) => {
+			if (this.es !== es) return;
 			try {
 				const parsed = JSON.parse((ev as MessageEvent).data) as ActiveStreamsResponse;
 				this.applySnapshot(parsed);
@@ -167,43 +177,48 @@ export class StreamsStore {
 			}
 		});
 
-		es.addEventListener('heartbeat', () => this.markEvent());
+		es.addEventListener('heartbeat', () => {
+			if (this.es !== es || this.status !== 'connected') return;
+			this.markEvent();
+		});
 
 		es.addEventListener('session_started', (ev) => {
+			if (this.es !== es) return;
 			try {
 				const parsed = JSON.parse((ev as MessageEvent).data) as SessionStartedEventDto;
 				this.applyStarted(parsed);
-				this.markEvent();
+				if (this.status === 'connected') this.markEvent();
 			} catch {
 				// Ignore malformed frame
 			}
 		});
 
 		es.addEventListener('session_updated', (ev) => {
+			if (this.es !== es) return;
 			try {
 				const parsed = JSON.parse((ev as MessageEvent).data) as SessionUpdatedEventDto;
 				this.applyUpdated(parsed);
-				this.markEvent();
+				if (this.status === 'connected') this.markEvent();
 			} catch {
 				// Ignore malformed frame
 			}
 		});
 
 		es.addEventListener('session_stopped', (ev) => {
+			if (this.es !== es) return;
 			try {
 				const parsed = JSON.parse((ev as MessageEvent).data) as SessionStoppedEventDto;
 				this.applyStopped(parsed);
-				this.markEvent();
+				if (this.status === 'connected') this.markEvent();
 			} catch {
 				// Ignore malformed frame
 			}
 		});
 
 		es.onerror = () => {
-			if (this.es === es) {
-				es.close();
-				this.es = null;
-			}
+			if (this.es !== es) return;
+			es.close();
+			this.es = null;
 			if (!this.active) return;
 			this.scheduleReconnect();
 		};
@@ -211,6 +226,7 @@ export class StreamsStore {
 
 	private scheduleReconnect(): void {
 		this.status = 'reconnecting';
+		if (this.reconnectTimer !== null) return;
 		const ceiling = Math.min(MAX_BACKOFF_MS, BASE_BACKOFF_MS * Math.pow(2, this.attempt));
 		this.attempt += 1;
 		// Full jitter within [0.5 * ceiling, ceiling]

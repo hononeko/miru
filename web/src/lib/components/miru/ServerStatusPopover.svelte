@@ -16,13 +16,16 @@
 	let open = $state(false);
 
 	const statuses = $derived(servers.map((server) => ({ server, status: getServerStatus(server, { stale }) })));
+	const allUnknown = $derived(stale || (statuses.length > 0 && statuses.every(({ status }) => status.kind === 'unknown')));
 	// Reachable servers out of all of them, so the trigger does not rely on dot colours alone (WCAG 1.4.1)
 	const upCount = $derived(
 		statuses.filter(({ status }) => status.kind !== 'offline' && status.kind !== 'unknown').length
 	);
+	const degraded = $derived(!allUnknown && upCount < statuses.length);
+	const visibleSummary = $derived(allUnknown ? `?/${statuses.length} unknown` : `${upCount}/${statuses.length} up`);
 	// Starts with the visible count, so the name contains what sighted users see (WCAG 2.5.3)
 	const summaryLabel = $derived(
-		`${upCount}/${statuses.length} up. Media server status: ${statuses.map(({ server, status }) => `${server.name} ${status.label}`).join(', ')}`
+		`${visibleSummary}. Media server status: ${statuses.map(({ server, status }) => `${server.name} ${status.label}`).join(', ')}`
 	);
 </script>
 
@@ -31,7 +34,10 @@
 		type="button"
 		aria-label={summaryLabel}
 		class={cn(
-			'inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full border border-border bg-elevated px-2.5 transition-[border-color,transform] duration-150 hover:border-border-strong active:scale-95 motion-reduce:active:scale-100 data-[state=open]:border-border-strong',
+			'inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 transition-[border-color,transform] duration-150 active:scale-95 motion-reduce:active:scale-100 data-[state=open]:border-border-strong',
+			degraded
+				? 'border-danger/40 bg-danger-soft hover:border-danger/60'
+				: 'border-border bg-elevated hover:border-border-strong',
 			className
 		)}
 	>
@@ -49,10 +55,10 @@
 			aria-hidden="true"
 			class={cn(
 				'ml-0.5 font-mono text-[10px] font-semibold tabular-nums',
-				upCount === statuses.length ? 'text-fg-secondary' : 'text-danger'
+				degraded ? 'text-danger' : 'text-fg-secondary'
 			)}
 		>
-			{upCount}/{statuses.length} up
+			{visibleSummary}
 		</span>
 	</Popover.Trigger>
 	<Popover.Portal>

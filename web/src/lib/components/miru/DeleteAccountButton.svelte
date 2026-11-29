@@ -24,6 +24,7 @@
 	{description}
 	confirmLabel="Delete"
 	busyLabel="Deleting…"
+	triggerLabel={`Delete account ${account.username}`}
 	onconfirm={() => ondelete(account)}
 	class={className}
 >

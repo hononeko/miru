@@ -192,18 +192,21 @@ describe('Live Activity page fixes', () => {
 		expect(header.dataset.status).toBe('connected');
 		expect(header.textContent).toContain('Live');
 		expect(screen.queryByTestId('live-stale-notice')).toBeNull();
-		expect(document.querySelector('article')?.className).not.toContain('opacity-60');
+		expect(document.querySelector('article')?.dataset.stale).toBeUndefined();
 
 		streamsStore.lastEventAtMs = Date.now() - 41_000;
 		streamsStore.status = 'reconnecting';
 
 		const notice = await waitFor(() => screen.getByTestId('live-stale-notice'));
-		expect(notice.getAttribute('role')).toBe('status');
-		expect(notice.textContent).toContain('Not receiving live updates');
+		// Static status heading carries role="status" so the 1 Hz age counter outside it doesn't spam screen readers
+		expect(notice.getAttribute('role')).toBeNull();
+		const statusRegion = notice.querySelector('[role="status"]');
+		expect(statusRegion?.textContent).toContain('Not receiving live updates');
+		expect(statusRegion?.textContent).not.toMatch(/\d+s ago/);
 		expect(notice.textContent).toMatch(/what was playing 4[1-3]s ago/);
 		expect(header.textContent).toContain('Reconnecting');
 		expect(header.textContent).toMatch(/Last update 4[1-3]s ago/);
-		expect(document.querySelector('article')?.className).toContain('opacity-60');
+		expect(document.querySelector('article')?.dataset.stale).toBe('true');
 
 		streamsStore.status = 'connected';
 		streamsStore.lastEventAtMs = Date.now();

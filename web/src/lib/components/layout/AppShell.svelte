@@ -54,8 +54,9 @@
 	});
 
 	const navItems = $derived.by(() => {
+		const liveBadge = connection.live && streamsStore.totalCount > 0 ? String(streamsStore.totalCount) : null;
 		const items = [
-			{ href: '/', label: 'Live', icon: Radio, badge: streamsStore.totalCount > 0 ? String(streamsStore.totalCount) : null },
+			{ href: '/', label: 'Live', icon: Radio, badge: liveBadge },
 			{ href: '/history', label: 'History', icon: History, badge: null }
 		];
 		if (authStore.isAdmin) {
@@ -339,23 +340,23 @@
 	<div class="flex min-w-0 flex-1 flex-col">
 		<!-- COMPACT MOBILE PWA TOP APP BAR (<768px) -->
 		<header
-			class="sticky top-0 z-30 flex items-center justify-between border-b border-border bg-surface/95 px-4 py-3 backdrop-blur-md md:hidden"
+			class="sticky top-0 z-30 flex items-center justify-between gap-2 border-b border-border bg-surface/95 px-3 py-3 backdrop-blur-md sm:px-4 md:hidden"
 		>
 			<a href="/" class="group flex shrink-0 items-center gap-2">
 				<MiruLogo size={26} />
 				<span class="font-display text-lg font-bold tracking-wide text-fg-primary">Miru</span>
 			</a>
-			<div class="flex min-w-0 items-center gap-2">
+			<div class="flex min-w-0 items-center gap-1.5 sm:gap-2">
 				{#if serversStore.hasMultipleServers}
 					<ServerStatusPopover servers={serversStore.configuredServers} stale={serversStore.stale} />
 				{/if}
-				<StatusBadge tone={connection.tone} pulse={connection.live} mono>
+				<StatusBadge tone={connection.tone} pulse={connection.live} mono class="shrink-0">
 					{connectionShortLabel}
 				</StatusBadge>
 				<button
 					type="button"
 					onclick={() => preferencesStore.openModal()}
-					class="inline-flex h-8 max-w-[132px] cursor-pointer items-center gap-1.5 rounded-full border border-border bg-elevated py-0.5 pr-2.5 pl-1 font-heading text-xs font-semibold text-fg-primary transition-[border-color,transform] duration-150 hover:border-border-strong active:scale-95 motion-reduce:active:scale-100"
+					class="inline-flex h-8 min-w-0 max-w-[132px] cursor-pointer items-center gap-1.5 rounded-full border border-border bg-elevated p-1 font-heading text-xs font-semibold text-fg-primary transition-[border-color,transform] duration-150 hover:border-border-strong active:scale-95 motion-reduce:active:scale-100 sm:py-0.5 sm:pr-2.5 sm:pl-1"
 				>
 					<ProxiedImage
 						src={authStore.principal?.avatarUrl}
@@ -364,7 +365,9 @@
 						variant="avatar"
 						class="h-6 w-6 text-[11px]"
 					/>
-					<span class="truncate">{principalLabel}</span>
+					<span class={cn('truncate', serversStore.hasMultipleServers && !connection.live ? 'sr-only sm:not-sr-only' : '')}>
+						{principalLabel}
+					</span>
 					<span class="sr-only">Open user preferences</span>
 				</button>
 			</div>

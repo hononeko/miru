@@ -588,10 +588,15 @@ class AuthService(
                     updatedAtMs = now,
                 )
             accountRepository.insert(account).bind()
-            if (normalizedLinks.isNotEmpty()) {
-                replaceLinksOrConflict(account.id, normalizedLinks, now).bind()
-            }
-            AccountWithLinks(account = account, linkedMediaUserIds = normalizedLinks)
+            val stored =
+                if (normalizedLinks.isNotEmpty()) {
+                    replaceLinksOrConflict(account.id, normalizedLinks, now).bind()
+                    // Linking can give the account the name of a media user it links.
+                    accountRepository.findById(account.id).bind() ?: account
+                } else {
+                    account
+                }
+            AccountWithLinks(account = stored, linkedMediaUserIds = normalizedLinks)
         }
 
     suspend fun changeOwnPassword(
@@ -1048,8 +1053,9 @@ class AuthService(
             val manual = MediaUserLinkMode.MANUAL.name
             replaceLinksOrConflict(accountId, normalizedLinks, now, linkMode = manual).bind()
             principalCache.invalidateByAccountId(accountId)
+            // Linking can give the account the name of a media user it links, so return it as stored now.
             AccountWithLinks(
-                account = account.copy(mediaUserLinkMode = manual, updatedAtMs = now),
+                account = accountRepository.findById(accountId).bind() ?: account.copy(mediaUserLinkMode = manual, updatedAtMs = now),
                 linkedMediaUserIds = normalizedLinks,
             )
         }

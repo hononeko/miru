@@ -37,13 +37,28 @@ class StatsInvalidatingPlaybackHistoryRepository(
         invalidatingAfter(invalidate) { delegate.updateMergedSession(record) }
 }
 
-/** Media users' names, written by session tracking, user sync and imports. Last-seen times are not shown in stats. */
+/**
+ * Media users' names, written by session tracking, user sync and imports, and the names admins give users without an
+ * account. Last-seen times are not shown in stats.
+ */
 class StatsInvalidatingUserRepository(
     private val delegate: UserRepository,
     private val invalidate: () -> Unit,
 ) : UserRepository by delegate {
     override suspend fun upsert(user: UserRecord): Either<MiruError.PersistenceError, UserRecord> =
         invalidatingAfter(invalidate) { delegate.upsert(user) }
+
+    override suspend fun updateAlias(
+        id: String,
+        alias: String?,
+        updatedAtMs: Long,
+    ): Either<MiruError.PersistenceError, UserRecord?> = invalidatingAfter(invalidate) { delegate.updateAlias(id, alias, updatedAtMs) }
+
+    override suspend fun setAliasIfUnset(
+        id: String,
+        alias: String,
+        updatedAtMs: Long,
+    ): Either<MiruError.PersistenceError, Boolean> = invalidatingAfter(invalidate) { delegate.setAliasIfUnset(id, alias, updatedAtMs) }
 }
 
 /** Servers: removing one deletes its plays and users; the others rename or disconnect it. */
@@ -117,6 +132,13 @@ class StatsInvalidatingAuthAccountRepository(
         updatedAtMs: Long,
     ): Either<MiruError.PersistenceError, AuthAccountRecord?> =
         invalidatingAfter(invalidate) { delegate.updateProfile(id, displayName, avatar, updatedAtMs) }
+
+    override suspend fun setDisplayNameIfUnset(
+        id: String,
+        displayName: String,
+        updatedAtMs: Long,
+    ): Either<MiruError.PersistenceError, Boolean> =
+        invalidatingAfter(invalidate) { delegate.setDisplayNameIfUnset(id, displayName, updatedAtMs) }
 }
 
 fun PlaybackHistoryRepository.invalidatingStats(cache: StatsResultCache): PlaybackHistoryRepository =

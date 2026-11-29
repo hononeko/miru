@@ -24,12 +24,14 @@ import app.hononeko.miru.auth.MiruRole
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.DatabaseFactory
+import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.WebhookDeliveryFilter
 import app.hononeko.miru.persistence.model.WebhookDeliveryStatus
 import app.hononeko.miru.persistence.model.WebhookEventType
 import app.hononeko.miru.persistence.model.WebhookTargetRecord
 import app.hononeko.miru.persistence.repository.ExposedActiveSessionRepository
+import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
 import app.hononeko.miru.persistence.repository.ExposedGuardrailRuleRepository
 import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
@@ -56,6 +58,7 @@ import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
+import io.ktor.client.engine.mock.toByteArray
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.TextContent
@@ -68,9 +71,12 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.io.IOException
 import java.net.InetAddress
 import java.nio.file.Files
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -451,11 +457,14 @@ class WebhookDispatcherAndRunnerTest :
             val db = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dir.resolve("miru.db").toString())).shouldBeRight()
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
             val receivedEvents = CopyOnWriteArrayList<String>()
+            val receivedBodies = ConcurrentHashMap<String, String>()
             val httpClient =
                 createWebhookHttpClient(
                     engine =
                         MockEngine { request ->
-                            receivedEvents += request.headers["X-Miru-Event"].orEmpty()
+                            val event = request.headers["X-Miru-Event"].orEmpty()
+                            receivedBodies[event] = request.body.toByteArray().decodeToString()
+                            receivedEvents += event
                             respond(content = "ok", status = HttpStatusCode.OK)
                         },
                 )
@@ -467,6 +476,7 @@ class WebhookDispatcherAndRunnerTest :
                 val historyRepo = ExposedPlaybackHistoryRepository(db)
                 val targetRepo = ExposedWebhookTargetRepository(db)
                 val deliveryRepo = ExposedWebhookDeliveryRepository(db)
+                val accountRepo = ExposedAuthAccountRepository(db)
 
                 serverRepo
                     .upsert(
@@ -532,6 +542,7 @@ class WebhookDispatcherAndRunnerTest :
                         evaluator = evaluator,
                         dispatcher = dispatcher,
                         scope = scope,
+                        authAccountRepository = accountRepo,
                     )
 
                 dispatcher.start()
@@ -556,6 +567,23 @@ class WebhookDispatcherAndRunnerTest :
                             ),
                     )
                 sessionEngine.reconcile(listOf(transcodeSnapshot), ReconcileTrigger.PERIODIC).shouldBeRight()
+
+                // Bob has a Miru account by the time his stream is stopped, so payloads name him by its name
+                val bob = userRepo.findByExternalId("srv-1", "42").shouldBeRight().shouldNotBeNull()
+                accountRepo
+                    .insert(
+                        AuthAccountRecord(
+                            id = "acc-bob",
+                            username = "bob",
+                            usernameNormalized = "bob",
+                            passwordHash = "",
+                            role = "USER",
+                            displayName = "Robert",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                accountRepo.replaceLinkedMediaUserIds("acc-bob", setOf(bob.id), createdAtMs = 1_000L).shouldBeRight()
 
                 // 2) Manual stream termination via StreamControlService
                 val admin = MiruPrincipal("acc-1", "admin", null, MiruRole.ADMIN)
@@ -593,6 +621,14 @@ class WebhookDispatcherAndRunnerTest :
                 }
                 receivedEvents.toSet() shouldBe
                     setOf("transcode.started", "stream.terminated", "server.unreachable", "server.recovered")
+                val terminatedUser =
+                    MiruJson
+                        .parseToJsonElement(receivedBodies.getValue("stream.terminated"))
+                        .jsonObject
+                        .getValue("user")
+                        .jsonObject
+                terminatedUser.getValue("username").jsonPrimitive.content shouldBe "bob"
+                terminatedUser.getValue("displayName").jsonPrimitive.content shouldBe "Robert"
 
                 runner.stop()
                 dispatcher.stop()

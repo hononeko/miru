@@ -103,9 +103,10 @@ private fun createHarness(
             mode = authMode,
             sessionSecret = "super-secret-session-signing-key-32-chars",
         )
+    val accountRepo = ExposedAuthAccountRepository(handle)
     val authService =
         AuthService(
-            accountRepository = ExposedAuthAccountRepository(handle),
+            accountRepository = accountRepo,
             sessionRepository = ExposedAuthSessionRepository(handle),
             apiKeyRepository = ExposedApiKeyRepository(handle),
             userRepository = userRepo,
@@ -130,6 +131,8 @@ private fun createHarness(
             mediaServerAdapter = adapter,
             playbackHistoryRepository = historyRepo,
             libraryRepository = libraryRepo,
+            userRepository = userRepo,
+            authAccountRepository = accountRepo,
         )
     val appConfig =
         AppConfig(
@@ -472,6 +475,7 @@ class MediaDetailsRoutesTest :
                             password = "Alice-strong-password-123",
                             role = MiruRole.USER,
                             linkedMediaUserIds = setOf("u-alice"),
+                            displayName = "Alice Liddell",
                         ).shouldBeRight()
                 val aliceLogin = harness.authService.login(aliceAccount.account.username, "Alice-strong-password-123").shouldBeRight()
 
@@ -506,7 +510,8 @@ class MediaDetailsRoutesTest :
                         )
                     aliceEp.playSummary.totalPlays shouldBe 1L
                     aliceEp.playSummary.uniqueUsers shouldBe 1
-                    aliceEp.playSummary.lastWatchedUsername shouldBe "Alice"
+                    // Named by her account's name, as everywhere else in Miru
+                    aliceEp.playSummary.lastWatchedUsername shouldBe "Alice Liddell"
                     aliceEp.seriesPlaySummary.shouldNotBeNull().totalPlays shouldBe 1L
 
                     val aliceShow =

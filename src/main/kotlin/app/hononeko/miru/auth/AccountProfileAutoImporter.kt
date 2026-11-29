@@ -1,7 +1,6 @@
 package app.hononeko.miru.auth
 
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.http.normalizedDisplayName
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
@@ -13,9 +12,9 @@ import kotlinx.coroutines.launch
 import org.slf4j.LoggerFactory
 
 /**
- * Gives an account that SSO matched to media users by email a profile of its own: the display name and
- * avatar of its linked user on the media server connected to Miru first. Fills in only what the account
- * lacks, so a name or avatar a person or admin chose stays.
+ * Gives an account that SSO matched to media users by email the avatar of its linked user on the media server
+ * connected to Miru first, unless it has one of its own. It copies no name: without one of its own, the account
+ * already goes by its media users' names, and those keep following renames on the servers.
  */
 class AccountProfileAutoImporter(
     private val authService: AuthService,
@@ -38,12 +37,11 @@ class AccountProfileAutoImporter(
         }
     }
 
-    /** Imports what [accountId] lacks from its first-connected server; Right(false) when there was nothing to do. */
+    /** Imports the avatar [accountId] lacks from its first-connected server; Right(false) when there was nothing to do. */
     suspend fun importMissing(accountId: String): Either<MiruError, Boolean> =
         either {
             val account = accountRepository.findById(accountId).bind() ?: return@either false
-            val needsName = account.displayName.normalizedDisplayName() == null
-            if (!needsName && account.hasCustomAvatar) return@either false
+            if (account.hasCustomAvatar) return@either false
 
             val linkedIds = accountRepository.findLinkedMediaUserIds(accountId).bind()
             if (linkedIds.isEmpty()) return@either false
@@ -58,21 +56,16 @@ class AccountProfileAutoImporter(
                             .thenBy { it.createdAtMs },
                     ) ?: return@either false
 
-            val importAvatar = !account.hasCustomAvatar && !firstServerUser.thumbUrl.isNullOrBlank()
-            if (!needsName && !importAvatar) return@either false
+            if (firstServerUser.thumbUrl.isNullOrBlank()) return@either false
             authService
                 .importProfileFromServer(
                     accountId = accountId,
                     serverId = firstServerUser.serverId,
-                    importDisplayName = needsName,
-                    importAvatar = importAvatar,
+                    importDisplayName = false,
+                    importAvatar = true,
                     profileImport = profileImport,
                 ).bind()
-            logger.info(
-                "Imported the profile of an email-linked account from its first-connected server (name={}, avatar={})",
-                needsName,
-                importAvatar,
-            )
+            logger.info("Imported the avatar of an email-linked account from its first-connected server")
             true
         }
 }

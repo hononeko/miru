@@ -138,6 +138,7 @@ private class StreamControlHarness(
     val auditRepo: ExposedStreamTerminationAuditRepository,
     val authService: AuthService,
     val appConfig: AppConfig,
+    val accountRepo: ExposedAuthAccountRepository,
 ) : AutoCloseable {
     var nowMs: Long = 1_000_000L
     private val seq = AtomicInteger(0)
@@ -153,6 +154,7 @@ private class StreamControlHarness(
             evaluator = StreamGuardrailEvaluator(),
             clock = { nowMs },
             idGenerator = { "aud-${seq.incrementAndGet()}" },
+            authAccountRepository = accountRepo,
         )
 
     override fun close() {
@@ -165,6 +167,7 @@ private fun createHarness(guardrailsConfig: GuardrailsConfig = GuardrailsConfig(
     val dir = Files.createTempDirectory("miru-stream-control-test-")
     val dbPath = dir.resolve("miru.db").toString()
     val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dbPath)).shouldBeRight()
+    val accountRepo = ExposedAuthAccountRepository(handle)
     val authConfig =
         AuthConfig(
             mode = AuthMode.LOCAL,
@@ -173,7 +176,7 @@ private fun createHarness(guardrailsConfig: GuardrailsConfig = GuardrailsConfig(
     val userRepo = ExposedUserRepository(handle)
     val authService =
         AuthService(
-            accountRepository = ExposedAuthAccountRepository(handle),
+            accountRepository = accountRepo,
             sessionRepository = ExposedAuthSessionRepository(handle),
             apiKeyRepository = ExposedApiKeyRepository(handle),
             userRepository = userRepo,
@@ -200,6 +203,7 @@ private fun createHarness(guardrailsConfig: GuardrailsConfig = GuardrailsConfig(
         auditRepo = ExposedStreamTerminationAuditRepository(handle),
         authService = authService,
         appConfig = appConfig,
+        accountRepo = accountRepo,
     )
 }
 
@@ -399,6 +403,24 @@ class StreamControlRoutesTest :
                     latestAudit.targetUsername shouldBe "Bob Viewer"
                     latestAudit.mediaTitle shouldBe "Severance — S01E01 · Good News About Hell"
                     latestAudit.ruleType.shouldBeNull()
+
+                    // The audit names the user as Miru does everywhere: by the name of their account, once it has one
+                    harness.authService
+                        .updateAccount(
+                            id = bobLogin.principal.accountId,
+                            actingAccountId = adminLogin.principal.accountId,
+                            displayName = "Robert",
+                        ).shouldBeRight()
+                    client
+                        .post("/api/v1/streams/10/terminate") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                        }.status shouldBe HttpStatusCode.OK
+                    harness.auditRepo
+                        .query(TerminationAuditFilter())
+                        .shouldBeRight()
+                        .items
+                        .first()
+                        .targetUsername shouldBe "Robert"
                 }
             }
         }
@@ -639,6 +661,7 @@ class StreamControlRoutesTest :
                 warnEntry.action shouldBe TerminationAuditAction.WARNED
                 warnEntry.ruleType shouldBe GuardrailRuleType.TRANSCODE_4K
                 warnEntry.reason shouldBe "Dry-run 4K warning"
+                warnEntry.targetUsername shouldBe "Bob Viewer"
 
                 // Switch rule to ENFORCE and simulate upstream failure -> records TERMINATE_FAILED
                 val adminLogin = harness.authService.setupInitialAdmin("admin", "Admin-password-123").shouldBeRight()
@@ -662,12 +685,14 @@ class StreamControlRoutesTest :
                 // After cooldown and recovery, ENFORCE succeeds and records TERMINATED
                 harness.adapter.terminateResponse = { _, _ -> Unit.right() }
                 harness.nowMs += StreamGuardrailEvaluator.DEFAULT_ENFORCE_RETRY_COOLDOWN_MS + 1_000L
+                harness.userRepo.updateAlias("mu-bob", "Uncle Bob", updatedAtMs = harness.nowMs).shouldBeRight()
                 harness.service.evaluateActiveSessions(listOf(session))
 
                 val afterSuccess = harness.auditRepo.query(TerminationAuditFilter()).shouldBeRight()
                 afterSuccess.totalCount shouldBe 3L
                 afterSuccess.items.first().action shouldBe TerminationAuditAction.TERMINATED
                 afterSuccess.items.first().errorDetail.shouldBeNull()
+                afterSuccess.items.first().targetUsername shouldBe "Uncle Bob"
             }
         }
     })

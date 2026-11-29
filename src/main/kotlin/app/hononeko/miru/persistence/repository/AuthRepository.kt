@@ -19,6 +19,7 @@ import app.hononeko.miru.persistence.table.AuthAccountMediaUsersTable
 import app.hononeko.miru.persistence.table.AuthAccountsTable
 import app.hononeko.miru.persistence.table.AuthSessionsTable
 import app.hononeko.miru.persistence.table.UserPreferencesTable
+import app.hononeko.miru.persistence.table.UsersTable
 import arrow.core.Either
 import org.jetbrains.exposed.v1.core.JoinType
 import org.jetbrains.exposed.v1.core.ResultRow
@@ -26,6 +27,8 @@ import org.jetbrains.exposed.v1.core.SortOrder
 import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.inList
+import org.jetbrains.exposed.v1.core.isNotNull
+import org.jetbrains.exposed.v1.core.isNull
 import org.jetbrains.exposed.v1.core.lessEq
 import org.jetbrains.exposed.v1.core.longParam
 import org.jetbrains.exposed.v1.jdbc.Database
@@ -118,6 +121,9 @@ interface AuthAccountRepository {
     /**
      * Replaces the account's linked media users. When [linkMode] is given, the account's
      * media user link mode is set to it in the same transaction.
+     *
+     * A person has one name. Once linked, it is the account's: an account without a name takes the alias of the
+     * first linked media user that has one, and the linked media users' aliases are cleared.
      */
     suspend fun replaceLinkedMediaUserIds(
         accountId: String,
@@ -129,6 +135,7 @@ interface AuthAccountRepository {
     /**
      * Replaces the links of an account that is still in AUTO link mode, checking the mode and writing the
      * links in one transaction. Returns false, and changes nothing, when the account is no longer AUTO.
+     * Aliases of the linked media users move to the account as in [replaceLinkedMediaUserIds].
      */
     suspend fun replaceLinkedMediaUserIdsIfAuto(
         accountId: String,
@@ -148,6 +155,13 @@ interface AuthAccountRepository {
         avatar: AvatarMutation = AvatarMutation.Keep,
         updatedAtMs: Long,
     ): Either<MiruError.PersistenceError, AuthAccountRecord?>
+
+    /** Gives the account [displayName] only when it has no name yet, so a name someone chose stays. Returns whether it did. */
+    suspend fun setDisplayNameIfUnset(
+        id: String,
+        displayName: String,
+        updatedAtMs: Long,
+    ): Either<MiruError.PersistenceError, Boolean>
 }
 
 interface AuthSessionRepository {
@@ -510,6 +524,7 @@ class ExposedAuthAccountRepository(
         mediaUserIds: Set<String>,
         createdAtMs: Long,
     ) {
+        moveAliasesToAccount(accountId, mediaUserIds, createdAtMs)
         AuthAccountMediaUsersTable.deleteWhere { AuthAccountMediaUsersTable.accountId eq accountId }
         mediaUserIds.forEach { linkedId ->
             AuthAccountMediaUsersTable.insert {
@@ -517,6 +532,34 @@ class ExposedAuthAccountRepository(
                 it[mediaUserId] = linkedId
                 it[AuthAccountMediaUsersTable.createdAtMs] = createdAtMs
             }
+        }
+    }
+
+    /**
+     * A linked person goes by their account's name, so the aliases of [mediaUserIds] move to the account: the first
+     * one (by when the media user was first seen) becomes its name if it has none, and all of them are cleared, so
+     * none can come back unseen. Runs after the account row is locked, like the rest of a link change.
+     */
+    private fun moveAliasesToAccount(
+        accountId: String,
+        mediaUserIds: Set<String>,
+        updatedAtMs: Long,
+    ) {
+        if (mediaUserIds.isEmpty()) return
+        val aliased =
+            UsersTable
+                .select(UsersTable.alias)
+                .where { (UsersTable.id inList mediaUserIds) and UsersTable.alias.isNotNull() }
+                .orderBy(UsersTable.createdAtMs to SortOrder.ASC, UsersTable.id to SortOrder.ASC)
+                .mapNotNull { row -> row[UsersTable.alias]?.trim()?.takeIf { it.isNotEmpty() } }
+        if (aliased.isEmpty()) return
+        AuthAccountsTable.update({ (AuthAccountsTable.id eq accountId) and AuthAccountsTable.displayName.isNull() }) {
+            it[AuthAccountsTable.displayName] = aliased.first()
+            it[AuthAccountsTable.updatedAtMs] = updatedAtMs
+        }
+        UsersTable.update({ (UsersTable.id inList mediaUserIds) and UsersTable.alias.isNotNull() }) {
+            it[UsersTable.alias] = null
+            it[UsersTable.updatedAtMs] = updatedAtMs
         }
     }
 
@@ -568,6 +611,18 @@ class ExposedAuthAccountRepository(
                     it[AuthAccountsTable.updatedAtMs] = updatedAtMs
                 }
             if (updated <= 0) null else findAccountByIdInTx(id)
+        }
+
+    override suspend fun setDisplayNameIfUnset(
+        id: String,
+        displayName: String,
+        updatedAtMs: Long,
+    ): Either<MiruError.PersistenceError, Boolean> =
+        database.exposedQuery("auth_account_set_display_name_if_unset") {
+            AuthAccountsTable.update({ (AuthAccountsTable.id eq id) and AuthAccountsTable.displayName.isNull() }) {
+                it[AuthAccountsTable.displayName] = displayName
+                it[AuthAccountsTable.updatedAtMs] = updatedAtMs
+            } > 0
         }
 
     private fun findAccountByIdInTx(id: String): AuthAccountRecord? =

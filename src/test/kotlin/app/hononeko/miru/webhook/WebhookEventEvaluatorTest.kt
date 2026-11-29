@@ -450,7 +450,14 @@ class WebhookEventEvaluatorTest :
             payload.details["ruleType"]?.jsonPrimitive?.content shouldBe "TRANSCODE_4K"
             payload.details["actorName"]?.jsonPrimitive?.content shouldBe "Guardrail: 4K Transcode"
             payload.user.shouldNotBeNull().username shouldBe "alice"
+            payload.user.shouldNotBeNull().displayName shouldBe "Alice"
             payload.session.shouldNotBeNull().title shouldBe "Dune: Part Two"
+        }
+
+        test("names the user by the alias an admin gave them, else by their synced name") {
+            testUser.toWebhookUserPayload().displayName shouldBe "Alice"
+            testUser.copy(alias = "Ally").toWebhookUserPayload().displayName shouldBe "Ally"
+            testUser.copy(displayName = " ", alias = " ").toWebhookUserPayload().displayName shouldBe null
         }
 
         test("server.unreachable suppresses transient blips and server.recovered reports outageDurationSec") {

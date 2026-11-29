@@ -1,0 +1,422 @@
+package app.hononeko.miru.http
+
+import app.hononeko.miru.MiruJson
+import app.hononeko.miru.auth.Argon2Params
+import app.hononeko.miru.auth.Argon2idPasswordHasher
+import app.hononeko.miru.auth.AuthService
+import app.hononeko.miru.auth.AuthSource
+import app.hononeko.miru.auth.MiruPrincipal
+import app.hononeko.miru.auth.MiruRole
+import app.hononeko.miru.auth.SESSION_COOKIE_NAME
+import app.hononeko.miru.config.AppConfig
+import app.hononeko.miru.config.AuthConfig
+import app.hononeko.miru.config.AuthMode
+import app.hononeko.miru.config.DatabaseConfig
+import app.hononeko.miru.config.PlexConfig
+import app.hononeko.miru.config.ServerConfig
+import app.hononeko.miru.config.SessionConfig
+import app.hononeko.miru.miruModule
+import app.hononeko.miru.persistence.DatabaseFactory
+import app.hononeko.miru.persistence.DatabaseHandle
+import app.hononeko.miru.persistence.model.ActiveSessionRecord
+import app.hononeko.miru.persistence.model.MediaMetadataRecord
+import app.hononeko.miru.persistence.model.MediaServerRecord
+import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
+import app.hononeko.miru.persistence.model.PlayerRecord
+import app.hononeko.miru.persistence.model.StreamTechRecord
+import app.hononeko.miru.persistence.model.UserRecord
+import app.hononeko.miru.persistence.repository.ExposedActiveSessionRepository
+import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
+import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
+import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
+import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
+import app.hononeko.miru.persistence.repository.ExposedUserRepository
+import app.hononeko.miru.service.HistoryAndStatsService
+import app.hononeko.miru.service.HistoryQueryParams
+import app.hononeko.miru.service.StreamsAndUsersService
+import app.hononeko.miru.service.TautulliCompatService
+import arrow.core.right
+import io.kotest.assertions.arrow.core.shouldBeRight
+import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.nulls.shouldBeNull
+import io.kotest.matchers.shouldBe
+import io.ktor.client.HttpClient
+import io.ktor.client.request.cookie
+import io.ktor.client.request.get
+import io.ktor.client.request.patch
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.HttpResponse
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.contentType
+import io.ktor.server.testing.ApplicationTestBuilder
+import io.ktor.server.testing.testApplication
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import java.nio.file.Files
+import java.nio.file.Path
+
+private const val NOW_MS = 1_800_000_000_000L
+
+private class NameHarness(
+    private val tempDir: Path,
+    private val dbHandle: DatabaseHandle,
+    val appConfig: AppConfig,
+    val authService: AuthService,
+) : AutoCloseable {
+    val servers = ExposedMediaServerRepository(dbHandle)
+    val users = ExposedUserRepository(dbHandle)
+    val accounts = ExposedAuthAccountRepository(dbHandle)
+    val activeSessions = ExposedActiveSessionRepository(dbHandle)
+    val history = ExposedPlaybackHistoryRepository(dbHandle)
+    val library = ExposedLibraryRepository(dbHandle)
+    val streamsAndUsers =
+        StreamsAndUsersService(
+            activeSessionRepository = activeSessions,
+            userRepository = users,
+            playbackHistoryRepository = history,
+            mediaServerRepository = servers,
+            authAccountRepository = accounts,
+            clock = { NOW_MS },
+            onAccountProfileChanged = authService::invalidateAccount,
+        )
+    val historyAndStats =
+        HistoryAndStatsService(
+            playbackHistoryRepository = history,
+            userRepository = users,
+            clock = { NOW_MS },
+            mediaServerRepository = servers,
+            authAccountRepository = accounts,
+        )
+
+    suspend fun seed() {
+        for ((id, name) in listOf("srv-plex" to "Plex", "srv-jf" to "Jellyfin")) {
+            servers
+                .upsert(
+                    MediaServerRecord(
+                        id = id,
+                        name = name,
+                        serverType = if (id == "srv-plex") "PLEX" else "JELLYFIN",
+                        machineId = "machine-$id",
+                        baseUrl = "http://$id.local",
+                        createdAtMs = 1_000L,
+                        updatedAtMs = 1_000L,
+                    ),
+                ).shouldBeRight()
+        }
+        user("mu-mom", "srv-plex", "100", "mom42", displayName = "Margaret")
+        user("mu-mom-jf", "srv-jf", "jf-100", "margaret", displayName = "Margaret T.", createdAtMs = 2_000L)
+        user("mu-kid", "srv-plex", "200", "kid99", displayName = null)
+        play("hist-mom", "mu-mom", startedAtMs = NOW_MS - 3_600_000L)
+    }
+
+    suspend fun user(
+        id: String,
+        serverId: String,
+        externalId: String,
+        username: String,
+        displayName: String?,
+        createdAtMs: Long = 1_000L,
+    ) = users
+        .upsert(
+            UserRecord(
+                id = id,
+                serverId = serverId,
+                externalUserId = externalId,
+                username = username,
+                displayName = displayName,
+                createdAtMs = createdAtMs,
+                updatedAtMs = createdAtMs,
+            ),
+        ).shouldBeRight()
+
+    suspend fun play(
+        id: String,
+        userId: String,
+        startedAtMs: Long,
+    ) = history
+        .insert(
+            PlaybackHistoryRecord(
+                id = id,
+                serverId = "srv-plex",
+                userId = userId,
+                media = MediaMetadataRecord(ratingKey = "rk-1", mediaType = "movie", title = "Dune", durationMs = 1_000_000L),
+                viewOffsetMs = 900_000L,
+                watchedDurationSec = 900,
+                completionPercent = 90.0,
+                isWatched = true,
+                streamTech = StreamTechRecord(streamDecision = "direct_play"),
+                player = PlayerRecord(playerName = "TV"),
+                startedAtMs = startedAtMs,
+                stoppedAtMs = startedAtMs + 900_000L,
+            ),
+        ).shouldBeRight()
+
+    suspend fun streaming(
+        userId: String,
+        serverId: String = "srv-plex",
+    ) = activeSessions
+        .upsert(
+            ActiveSessionRecord(
+                serverId = serverId,
+                sessionKey = "s-$userId",
+                sessionId = "plex-$userId",
+                userId = userId,
+                media = MediaMetadataRecord("rk-live", "movie", "Live Movie", durationMs = 2_000_000L),
+                viewOffsetMs = 500_000L,
+                state = "playing",
+                streamTech = StreamTechRecord(streamDecision = "direct_play"),
+                player = PlayerRecord(playerName = "Apple TV"),
+                startedAtMs = NOW_MS - 60_000L,
+                lastSeenAtMs = NOW_MS,
+            ),
+        ).shouldBeRight()
+
+    override fun close() {
+        dbHandle.close()
+        tempDir.toFile().deleteRecursively()
+    }
+}
+
+private fun createNameHarness(authMode: AuthMode = AuthMode.LOCAL): NameHarness {
+    val dir = Files.createTempDirectory("miru-display-name-test-")
+    val dbPath = dir.resolve("miru.db").toString()
+    val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dbPath)).shouldBeRight()
+    val authConfig = AuthConfig(mode = authMode, sessionSecret = "super-secret-session-signing-key-32-chars")
+    val authService =
+        AuthService(
+            accountRepository = ExposedAuthAccountRepository(handle),
+            sessionRepository = ExposedAuthSessionRepository(handle),
+            apiKeyRepository = ExposedApiKeyRepository(handle),
+            userRepository = ExposedUserRepository(handle),
+            passwordHasher = Argon2idPasswordHasher(Argon2Params(memoryKb = 1024, iterations = 1, parallelism = 1)),
+            authConfig = authConfig,
+        )
+    val appConfig =
+        AppConfig(
+            server = ServerConfig(host = "127.0.0.1", port = 8080),
+            database = DatabaseConfig.Sqlite(dbPath),
+            plex = PlexConfig(baseUrl = "http://plex.local:32400", token = "plex-secret-token"),
+            session = SessionConfig(),
+            auth = authConfig,
+        )
+    return NameHarness(tempDir = dir, dbHandle = handle, appConfig = appConfig, authService = authService)
+}
+
+private fun ApplicationTestBuilder.setupNameApp(harness: NameHarness) {
+    application {
+        miruModule(
+            config = harness.appConfig,
+            authService = harness.authService,
+            streamsAndUsersService = harness.streamsAndUsers,
+            historyAndStatsService = harness.historyAndStats,
+        )
+    }
+}
+
+private suspend fun HttpClient.patchName(
+    userId: String,
+    body: String,
+    sessionToken: String? = null,
+): HttpResponse =
+    patch("/api/v1/users/$userId") {
+        if (sessionToken != null) cookie(SESSION_COOKIE_NAME, sessionToken)
+        contentType(ContentType.Application.Json)
+        setBody(body)
+    }
+
+private fun nameBody(displayName: String?): String = buildJsonObject { put("displayName", displayName) }.toString()
+
+private suspend fun HttpResponse.detail(): UserDetailResponse {
+    shouldHaveStatus(HttpStatusCode.OK)
+    return MiruJson.decodeFromString<UserDetailResponse>(bodyAsText())
+}
+
+private val ADMIN =
+    MiruPrincipal(accountId = "acc-admin", username = "admin", role = MiruRole.ADMIN, authSource = AuthSource.SESSION_COOKIE)
+
+class UserDisplayNameRoutesTest :
+    FunSpec({
+        test("PATCH /api/v1/users/{id} names a person, on their account if they have one, for admins only") {
+            createNameHarness().use { harness ->
+                harness.seed()
+                val admin = harness.authService.setupInitialAdmin("admin", "Admin-password-123").shouldBeRight()
+                val momAccount =
+                    harness.authService
+                        .createAccount(
+                            username = "mom",
+                            password = "Mom-password-123",
+                            role = MiruRole.USER,
+                            linkedMediaUserIds = setOf("mu-mom", "mu-mom-jf"),
+                        ).shouldBeRight()
+                        .account
+                val mom = harness.authService.login("mom", "Mom-password-123").shouldBeRight()
+
+                testApplication {
+                    setupNameApp(harness)
+
+                    suspend fun momsOwnName(): String? =
+                        MiruJson
+                            .decodeFromString<PrincipalResponse>(
+                                client.get("/api/v1/auth/me") { cookie(SESSION_COOKIE_NAME, mom.signedToken) }.bodyAsText(),
+                            ).displayName
+
+                    client.patchName("mu-kid", nameBody("Kiddo")).status shouldBe HttpStatusCode.Unauthorized
+                    // Not even for themselves: their own profile is where they rename themselves
+                    client.patchName("mu-mom", nameBody("Mom"), mom.signedToken).shouldBeProblem(HttpStatusCode.Forbidden)
+                    momsOwnName() shouldBe "Margaret"
+
+                    // Without an account, the name goes on the media user
+                    val kid = client.patchName("mu-kid", nameBody("  Kiddo  "), admin.signedToken).detail()
+                    kid.user.id shouldBe "mu-kid"
+                    kid.user.displayName shouldBe "Kiddo"
+                    kid.user.hasCustomDisplayName shouldBe true
+                    kid.user.username shouldBe "kid99"
+                    harness.users.findById("mu-kid").shouldBeRight()?.alias shouldBe "Kiddo"
+
+                    // With one, it goes on the account, whichever of their ids is used, and their session sees it at once
+                    val named = client.patchName("mu-mom-jf", nameBody("Grandma"), admin.signedToken).detail()
+                    named.user.id shouldBe momAccount.id
+                    named.user.displayName shouldBe "Grandma"
+                    named.user.hasCustomDisplayName shouldBe true
+                    named.user.linkedProfiles.associate { it.userId to it.displayName } shouldBe
+                        mapOf("mu-mom" to "Margaret", "mu-mom-jf" to "Margaret T.")
+                    harness.accounts.findById(momAccount.id).shouldBeRight()?.displayName shouldBe "Grandma"
+                    harness.users.findByIds(listOf("mu-mom", "mu-mom-jf")).shouldBeRight().map { it.alias } shouldBe listOf(null, null)
+                    momsOwnName() shouldBe "Grandma"
+                    client.patchName(momAccount.id, nameBody("Mum"), admin.signedToken).detail().user.displayName shouldBe "Mum"
+
+                    val longest = "a".repeat(100)
+                    client.patchName("mu-kid", nameBody(" $longest "), admin.signedToken).detail().user.displayName shouldBe longest
+                    for (invalid in listOf(longest + "a", "Bad\u0007Name", "Tab\tName")) {
+                        client.patchName("mu-kid", nameBody(invalid), admin.signedToken).shouldBeProblem(field = "displayName")
+                    }
+                    // The name is required, so a request that forgets or misspells it does not clear one
+                    for (malformed in listOf("{}", """{"DisplayName":null}""", """{"displayName":42}""", """{"displayName":["Kid"]}""")) {
+                        client.patchName("mu-kid", malformed, admin.signedToken).shouldBeProblem(field = "displayName")
+                    }
+                    client.patchName("mu-kid", "[]", admin.signedToken).shouldBeProblem()
+                    harness.users.findById("mu-kid").shouldBeRight()?.alias shouldBe longest
+
+                    // Blank or null clears it, and the names on the servers show again
+                    client.patchName("mu-kid", nameBody("   "), admin.signedToken).detail().user.let {
+                        it.displayName.shouldBeNull()
+                        it.hasCustomDisplayName shouldBe false
+                    }
+                    client.patchName("mu-mom", nameBody(null), admin.signedToken).detail().user.let {
+                        it.displayName shouldBe "Margaret"
+                        it.hasCustomDisplayName shouldBe false
+                    }
+                    momsOwnName() shouldBe "Margaret"
+
+                    client.patchName("mu-nobody", nameBody("Nobody"), admin.signedToken).shouldBeProblem(HttpStatusCode.NotFound)
+                }
+            }
+        }
+
+        test("names a user on an AUTH_MODE=none instance without accounts, and the name shows on every page of them") {
+            createNameHarness(authMode = AuthMode.NONE).use { harness ->
+                harness.seed()
+                harness.streaming("mu-mom")
+
+                testApplication {
+                    setupNameApp(harness)
+
+                    client.patchName("mu-mom", nameBody("Grandma")).detail().user.displayName shouldBe "Grandma"
+
+                    val list = MiruJson.decodeFromString<UsersListResponse>(client.get("/api/v1/users").bodyAsText()).users
+                    val mom = list.single { it.id == "mu-mom" }
+                    mom.displayName shouldBe "Grandma"
+                    mom.hasCustomDisplayName shouldBe true
+                    mom.username shouldBe "mom42"
+                    // The profile keeps the server's name, for the editor to show beside it
+                    mom.linkedProfiles.single().displayName shouldBe "Margaret"
+                    list.single { it.id == "mu-kid" }.let {
+                        it.displayName.shouldBeNull()
+                        it.hasCustomDisplayName shouldBe false
+                    }
+
+                    val detail = MiruJson.decodeFromString<UserDetailResponse>(client.get("/api/v1/users/mu-mom").bodyAsText())
+                    detail.user.displayName shouldBe "Grandma"
+                    detail.activeStreams.single().user.displayName shouldBe "Grandma"
+
+                    val streams = MiruJson.decodeFromString<ActiveStreamsResponse>(client.get("/api/v1/streams").bodyAsText())
+                    streams.streams.single().user.displayName shouldBe "Grandma"
+
+                    val historyItems = MiruJson.decodeFromString<HistoryListResponse>(client.get("/api/v1/history").bodyAsText()).items
+                    historyItems.single().displayName shouldBe "Grandma"
+                    val historyDetail =
+                        MiruJson.decodeFromString<HistoryDetailResponse>(client.get("/api/v1/history/hist-mom").bodyAsText())
+                    historyDetail.displayName shouldBe "Grandma"
+                    historyDetail.username shouldBe "mom42"
+                }
+            }
+        }
+
+        test("gives a person one name on every server, which linking carries over and their own profile edits") {
+            createNameHarness().use { harness ->
+                harness.seed()
+                harness.streaming("mu-mom")
+                harness.streaming("mu-mom-jf", serverId = "srv-jf")
+                // Named while she had no account
+                harness.streamsAndUsers.updateUserDisplayName(ADMIN, "mu-mom-jf", "Grandma").shouldBeRight()
+
+                suspend fun streamNames(): List<String?> =
+                    harness.streamsAndUsers
+                        .listActiveStreams(ADMIN)
+                        .shouldBeRight()
+                        .streams
+                        .map { it.user.displayName }
+                streamNames().sortedBy { it } shouldBe listOf("Grandma", "Margaret")
+
+                // Linked, she is one person: her name moves to the account, and both servers' streams show it
+                val created =
+                    harness.authService
+                        .createAccount(
+                            username = "mom",
+                            password = "Mom-password-123",
+                            linkedMediaUserIds = setOf("mu-mom", "mu-mom-jf"),
+                        ).shouldBeRight()
+                created.account.displayName shouldBe "Grandma"
+                harness.users.findById("mu-mom-jf").shouldBeRight()?.alias.shouldBeNull()
+                streamNames() shouldBe listOf("Grandma", "Grandma")
+                harness.historyAndStats
+                    .queryHistory(ADMIN, HistoryQueryParams())
+                    .shouldBeRight()
+                    .items
+                    .single()
+                    .displayName shouldBe "Grandma"
+                val tautulli =
+                    TautulliCompatService(
+                        playbackHistoryRepository = harness.history,
+                        userRepository = harness.users,
+                        libraryRepository = harness.library,
+                        serverIdProvider = { "srv-plex".right() },
+                        authAccountRepository = harness.accounts,
+                    )
+                tautulli.itemUserStats("rk-1").shouldBeRight().single().user.shownName shouldBe "Grandma"
+
+                // Renaming herself renames her everywhere
+                val mom = harness.authService.login("mom", "Mom-password-123").shouldBeRight()
+                harness.authService
+                    .updateOwnProfile(mom.principal, UpdateProfileRequest(displayName = "Mum"))
+                    .shouldBeRight()
+                streamNames() shouldBe listOf("Mum", "Mum")
+                harness.streamsAndUsers
+                    .getUserDetail(ADMIN, "mu-mom")
+                    .shouldBeRight()
+                    .user
+                    .let {
+                        it.displayName shouldBe "Mum"
+                        it.hasCustomDisplayName shouldBe true
+                    }
+
+                // Unlinked, the name stays with the account; her media users go by their names on the servers again
+                harness.authService.setLinkedMediaUsers(created.account.id, emptySet()).shouldBeRight()
+                streamNames().sortedBy { it } shouldBe listOf("Margaret", "Margaret T.")
+            }
+        }
+    })

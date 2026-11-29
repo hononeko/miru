@@ -11,7 +11,6 @@ import app.hononeko.miru.http.OverviewStatsResponse
 import app.hononeko.miru.http.UserStatsResponse
 import app.hononeko.miru.http.WrappedMonthStatDto
 import app.hononeko.miru.http.WrappedStatsResponse
-import app.hononeko.miru.http.normalizedDisplayName
 import app.hononeko.miru.http.toHistoryDetailResponse
 import app.hononeko.miru.http.toHistoryItemDto
 import app.hononeko.miru.persistence.model.HistoryFilter
@@ -23,6 +22,7 @@ import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.UserRepository
+import app.hononeko.miru.service.ViewerIdentityResolver.withShownName
 import arrow.core.Either
 import arrow.core.raise.Raise
 import arrow.core.raise.either
@@ -277,10 +277,9 @@ class HistoryAndStatsService(
                 }.bind()
 
             val canonicalViewerRecord =
-                resolved.primaryProfile.copy(
-                    id = resolved.canonicalId,
-                    displayName = resolved.primaryDisplayName,
-                )
+                resolved.primaryProfile
+                    .copy(id = resolved.canonicalId)
+                    .withShownName(resolved.primaryDisplayName)
             val common = commonAcc.build(metric = metric, usersById = mapOf(resolved.canonicalId to canonicalViewerRecord))
             val longestStreak = computeLongestStreakFromEpochDays(commonAcc.daily.distinctEpochDays())
             val maxDailyPlays = common.playsPerDay.maxOfOrNull { it.playCount.toInt() } ?: 0
@@ -694,7 +693,7 @@ class HistoryAndStatsService(
                         mediaUserIds = userIds,
                     ).bind()
             identities.mapNotNull { (uid, identity) ->
-                identity.user?.let { uid to it.copy(displayName = identity.displayName) }
+                identity.user?.let { uid to it.withShownName(identity.displayName) }
             }.toMap()
         }
 

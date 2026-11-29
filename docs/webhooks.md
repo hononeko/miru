@@ -156,7 +156,7 @@ Fields without a value are left out rather than sent as `null`.
 | `id` | string | ID in Miru. |
 | `name` | string | Name of the server, if known. |
 | `username` | string | Username. |
-| `displayName` | string | Display name, if there is one. |
+| `displayName` | string | The person's name: the one set in Miru, else their name from the media server, if there is one. |
 
 ### Fields of `session`
 

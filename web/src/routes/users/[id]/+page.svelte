@@ -16,6 +16,7 @@
 	import RangeTabs from '$components/ui/RangeTabs.svelte';
 	import Sheet from '$components/ui/Sheet.svelte';
 	import KpiCard from '$components/miru/KpiCard.svelte';
+	import UserNameEditor from '$components/miru/UserNameEditor.svelte';
 	import BarChart, { type BarPoint } from '$components/miru/BarChart.svelte';
 	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
@@ -139,6 +140,34 @@
 			error = e instanceof MiruApiError ? e.detail : 'Failed to load user profile';
 		} finally {
 			loading = false;
+		}
+	}
+
+	/** Reloads the profile for the server filter after a name was saved; the stats stay as they are. */
+	async function refreshDetail() {
+		const id = userId;
+		const serverId = selectedServerId;
+		try {
+			const refreshed = unwrap(
+				await api.GET('/api/v1/users/{id}', {
+					params: {
+						path: { id },
+						...(serverId ? { query: { serverId } } : {})
+					}
+				})
+			);
+			if (id === userId && serverId === selectedServerId) detail = refreshed;
+		} catch {
+			// The editor already said whether the name was saved; the profile shown is just a moment older.
+		}
+	}
+
+	function handleNameSaved(saved: UserDetailResponse) {
+		// The saved person is the whole of them; with a server picked, the page shows only that server's part.
+		if (selectedServerId) {
+			void refreshDetail();
+		} else {
+			detail = saved;
 		}
 	}
 
@@ -270,9 +299,12 @@
 						<ArrowLeft class="h-3 w-3" /> Users / {detail.user.displayName || detail.user.username}
 					</a>
 					<div class="flex flex-wrap items-center gap-2">
-						<h1 class="font-display text-2xl font-bold text-fg-primary sm:text-3xl">
-							{detail.user.displayName || detail.user.username}
-						</h1>
+						<UserNameEditor
+							user={detail.user}
+							profiles={linkedProfiles}
+							canEdit={authStore.isAdmin}
+							onsaved={handleNameSaved}
+						/>
 						{#if detail.user.isAdmin}
 							<Badge tone="primary">ADMIN</Badge>
 						{/if}

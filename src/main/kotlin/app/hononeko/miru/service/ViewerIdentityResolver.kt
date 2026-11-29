@@ -180,7 +180,7 @@ internal object ViewerIdentityResolver {
                 val accountProfiles = authAccountRepository.findProfilesByIds(links.values).bind()
                 return@either directUsers.mapValues { (uid, user) ->
                     val accountDisplay = links[uid]?.let { accountProfiles[it]?.displayName.normalizedDisplayName() }
-                    if (accountDisplay != null) user.copy(displayName = accountDisplay) else user
+                    if (accountDisplay != null) user.withShownName(accountDisplay) else user
                 }
             }
 
@@ -222,11 +222,7 @@ internal object ViewerIdentityResolver {
                         .sortedWith(stableProfileComparator)
                 val primary = profiles.firstOrNull() ?: continue
                 val bestDisplayName = resolveDisplayName(accountProfilesById[accountId]?.displayName, profiles)
-                result[accountId] =
-                    primary.copy(
-                        id = accountId,
-                        displayName = bestDisplayName,
-                    )
+                result[accountId] = primary.copy(id = accountId).withShownName(bestDisplayName)
             }
 
             result
@@ -251,7 +247,7 @@ internal object ViewerIdentityResolver {
                     val user = directUsers[uid]
                     ResolvedMediaUserIdentity(
                         user = user,
-                        displayName = user?.displayName.normalizedDisplayName(),
+                        displayName = user?.shownName,
                         avatarUrl = user?.avatarProxyUrl(),
                     )
                 }
@@ -264,7 +260,7 @@ internal object ViewerIdentityResolver {
                     val user = directUsers[uid]
                     ResolvedMediaUserIdentity(
                         user = user,
-                        displayName = user?.displayName.normalizedDisplayName(),
+                        displayName = user?.shownName,
                         avatarUrl = user?.avatarProxyUrl(),
                     )
                 }
@@ -319,6 +315,21 @@ internal object ViewerIdentityResolver {
             }
         }
 
+    /**
+     * The name Miru shows for each of [mediaUserIds]: their person's name (see [resolveDisplayName]), else their
+     * username. Ids of unknown media users are left out.
+     */
+    suspend fun resolveShownNames(
+        userRepository: UserRepository,
+        authAccountRepository: AuthAccountRepository?,
+        mediaUserIds: Collection<String>,
+    ): Either<MiruError, Map<String, String>> =
+        resolveMediaUserIdentities(userRepository, authAccountRepository, mediaUserIds).map { identities ->
+            identities.mapNotNull { (id, identity) ->
+                identity.user?.let { user -> id to (identity.displayName ?: user.username) }
+            }.toMap()
+        }
+
     fun buildUserSummaryDto(
         id: String,
         accountId: String?,
@@ -349,6 +360,9 @@ internal object ViewerIdentityResolver {
             externalUserId = primary.externalUserId,
             username = primary.username,
             displayName = primaryDisplayName,
+            hasCustomDisplayName =
+                accountProfile?.displayName.normalizedDisplayName() != null ||
+                    orderedProfiles.any { it.alias.normalizedDisplayName() != null },
             isAdmin = orderedProfiles.any { it.isAdmin },
             avatarUrl = avatarUrl,
             isStreaming = activeStreamCount > 0,
@@ -360,7 +374,12 @@ internal object ViewerIdentityResolver {
         )
     }
 
+    /**
+     * The best name among a person's media profiles: the alias of a person without an account (linked media users
+     * have none), else the first synced name that is more than the username, else the first synced name.
+     */
     fun bestMediaProfileDisplayName(profiles: Collection<UserRecord>): String? {
+        profiles.firstNotNullOfOrNull { it.alias.normalizedDisplayName() }?.let { return it }
         var fallback: String? = null
         for (profile in profiles) {
             val candidate = profile.displayName.normalizedDisplayName() ?: continue
@@ -374,6 +393,7 @@ internal object ViewerIdentityResolver {
         return fallback
     }
 
+    /** The name Miru shows for a person: their account's own name, else the best name of their media profiles. */
     fun resolveDisplayName(
         accountDisplayName: String?,
         profiles: Collection<UserRecord>,
@@ -421,6 +441,12 @@ internal object ViewerIdentityResolver {
             avatarUrl = avatarProxyUrl(),
             lastSeenAtMs = lastSeenAtMs,
         )
+
+    /**
+     * This record carrying [name] as the one to show, for when it stands for a person whose name was resolved from
+     * their account and linked profiles. Its alias is dropped so that [UserRecord.shownName] returns [name].
+     */
+    fun UserRecord.withShownName(name: String?): UserRecord = copy(displayName = name, alias = null)
 
     fun UserRecord.avatarProxyUrl(): String? =
         thumbUrl?.trim()?.takeIf { it.isNotEmpty() }?.let { "/api/v1/users/$id/avatar" }

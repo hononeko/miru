@@ -7,10 +7,13 @@ import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.http.MediaDetailsResponse
 import app.hononeko.miru.http.toResponse
+import app.hononeko.miru.persistence.model.MediaPlaySummary
 import app.hononeko.miru.persistence.model.MediaServerRecord
+import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
+import app.hononeko.miru.persistence.repository.UserRepository
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
@@ -29,6 +32,9 @@ class MediaDetailsService(
     private val adapterForServer: (suspend (String?) -> MediaServerAdapter?)? = null,
     private val allServerAdaptersProvider: (suspend () -> List<Pair<String?, MediaServerAdapter>>)? = null,
     private val mediaServerRepository: MediaServerRepository? = null,
+    /** With [authAccountRepository], names who watched last the way the rest of Miru names them. */
+    private val userRepository: UserRepository? = null,
+    private val authAccountRepository: AuthAccountRepository? = null,
 ) {
     suspend fun getMediaDetails(
         principal: MiruPrincipal,
@@ -66,6 +72,7 @@ class MediaDetailsService(
                         allowedUserIds = allowedUserIds,
                         serverId = resolvedServerId,
                     ).bind()
+                    .withShownLastWatcher()
 
             val seriesPlaySummary =
                 details.series
@@ -78,6 +85,7 @@ class MediaDetailsService(
                                 allowedUserIds = allowedUserIds,
                                 serverId = resolvedServerId,
                             ).bind()
+                            .withShownLastWatcher()
                     }
 
             val effectivePlaySummary =
@@ -140,6 +148,19 @@ class MediaDetailsService(
             }
             raise(lastError ?: MiruError.NotFound(resource = "Media item", id = ratingKey))
         }
+
+    /** Names who watched last by their person's name; the repository's own name stays when that lookup fails. */
+    private suspend fun MediaPlaySummary.withShownLastWatcher(): MediaPlaySummary {
+        val userId = lastWatchedUserId ?: return this
+        val users = userRepository ?: return this
+        val shownName =
+            ViewerIdentityResolver
+                .resolveShownNames(users, authAccountRepository, listOf(userId))
+                .getOrNull()
+                ?.get(userId)
+                ?: return this
+        return copy(lastWatchedUsername = shownName)
+    }
 
     companion object {
         private val RATING_KEY_REGEX = Regex("^[A-Za-z0-9_-]+$")

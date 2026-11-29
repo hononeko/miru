@@ -24,6 +24,7 @@ const sampleDetail: UserDetailResponse = {
 		externalUserId: '101',
 		username: 'vehkiya',
 		displayName: 'Vehkiya',
+		hasCustomDisplayName: false,
 		isAdmin: true,
 		isStreaming: false,
 		activeStreamCount: 0,
@@ -254,5 +255,109 @@ describe('User profile Most Rewatched card', () => {
 				}
 			});
 		});
+	});
+});
+
+describe('User profile name', () => {
+	const detailNamed = (name: string, custom: boolean): UserDetailResponse => ({
+		...sampleDetail,
+		user: {
+			...sampleDetail.user,
+			username: 'mom42',
+			displayName: name,
+			hasCustomDisplayName: custom,
+			isAdmin: false,
+			linkedProfiles: [
+				{
+					userId: 'u-1',
+					serverId: 'srv-1',
+					serverName: 'Home Plex',
+					serverType: 'plex',
+					externalUserId: '101',
+					username: 'mom42',
+					displayName: 'Margaret',
+					isAdmin: false
+				}
+			]
+		}
+	});
+
+	let currentDetail: UserDetailResponse;
+
+	beforeEach(() => {
+		authStore.loading = false;
+		currentDetail = detailNamed('Margaret', false);
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/users/{id}') {
+				return { data: currentDetail, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/users/{id}/stats') {
+				return { data: sampleStats, response: new Response(null, { status: 200 }) };
+			}
+			return { data: sampleWrapped, response: new Response(null, { status: 200 }) };
+		}) as never);
+	});
+
+	afterEach(() => {
+		vi.restoreAllMocks();
+		cleanup();
+		serversStore.reset();
+		authStore.principal = null;
+	});
+
+	it('lets an admin rename the person in place, and shows the name they are saved with', async () => {
+		authStore.principal = {
+			accountId: 'acc-1',
+			username: 'admin',
+			email: null,
+			role: 'ADMIN',
+			linkedMediaUserIds: [],
+			authSource: 'SESSION_COOKIE',
+			avatarUrl: null
+		};
+		const patchSpy = vi.spyOn(api, 'PATCH').mockImplementation((async () => {
+			currentDetail = detailNamed('Grandma', true);
+			return { data: currentDetail, response: new Response(null, { status: 200 }) };
+		}) as never);
+		render(UserProfilePage);
+
+		expect(await screen.findByRole('heading', { name: 'Margaret' })).toBeTruthy();
+		await fireEvent.click(screen.getByRole('button', { name: 'Edit name' }));
+		expect(screen.getByText('Home Plex · Margaret')).toBeTruthy();
+
+		await fireEvent.input(screen.getByLabelText('Name'), { target: { value: 'Grandma' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+		await waitFor(() => expect(screen.getByRole('heading', { name: 'Grandma' })).toBeTruthy());
+		expect(patchSpy).toHaveBeenCalledWith('/api/v1/users/{id}', {
+			params: { path: { id: 'u-1' } },
+			body: { displayName: 'Grandma' }
+		});
+		expect(screen.getByRole('status').textContent).toContain('Name saved.');
+		expect(document.title).toContain('Grandma');
+
+		// Set in Miru now, so it can go back to the server's name
+		await fireEvent.click(screen.getByRole('button', { name: 'Edit name' }));
+		expect((screen.getByLabelText('Name') as HTMLInputElement).value).toBe('Grandma');
+		expect(screen.getByRole('button', { name: 'Use server names' })).toBeTruthy();
+	});
+
+	it('shows no name editor to someone without the admin role', async () => {
+		authStore.principal = {
+			accountId: 'acc-2',
+			username: 'mom',
+			email: null,
+			role: 'USER',
+			linkedMediaUserIds: ['u-1'],
+			authSource: 'SESSION_COOKIE',
+			avatarUrl: null
+		};
+		const patchSpy = vi.spyOn(api, 'PATCH');
+		render(UserProfilePage);
+
+		expect(await screen.findByText('Administrator role is required to view user profiles.')).toBeTruthy();
+		expect(screen.queryByRole('button', { name: 'Edit name' })).toBeNull();
+		expect(screen.queryByLabelText('Name')).toBeNull();
+		expect(patchSpy).not.toHaveBeenCalled();
 	});
 });

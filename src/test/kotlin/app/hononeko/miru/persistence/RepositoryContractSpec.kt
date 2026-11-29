@@ -162,6 +162,7 @@ fun repositoryContractSpec(handleProvider: () -> DatabaseHandle): TestFactory =
         authAccountRoleModeTests { ctx }
         authAccountLifecycleTests { ctx }
         authAccountLinkModeTests { ctx }
+        authAccountNameTests { ctx }
         authAccountProfileTests { ctx }
         unifiedViewerProfileTests { ctx }
         userDetailParityTests { ctx.handle }
@@ -489,6 +490,50 @@ private fun FunSpecRootScope.userTests(ctxProvider: () -> ContractContext) {
             reactivated.isDeactivated shouldBe false
             ctx.users.findAll().shouldBeRight().single().deactivatedAtMs shouldBe null
         }
+
+        test("stores and clears an alias, which upserts through either path keep while the synced name changes") {
+            val ctx = ctxProvider()
+            ctx.servers.upsert(sampleServer(id = "srv-1")).shouldBeRight()
+            val synced = sampleUser(id = "user-1", serverId = "srv-1", externalUserId = "ext-7", username = "mom42")
+            ctx.users.upsert(synced).shouldBeRight().alias shouldBe null
+
+            val aliased = ctx.users.updateAlias("user-1", "Mom", updatedAtMs = 2_000L).shouldBeRight().shouldNotBeNull()
+            aliased.alias shouldBe "Mom"
+            aliased.displayName shouldBe "Mom42"
+            aliased.shownName shouldBe "Mom"
+            aliased.updatedAtMs shouldBe 2_000L
+            ctx.users.findById("user-1").shouldBeRight()?.alias shouldBe "Mom"
+            ctx.users.findByIds(listOf("user-1")).shouldBeRight().single().alias shouldBe "Mom"
+            ctx.users.findByExternalId("srv-1", "ext-7").shouldBeRight()?.alias shouldBe "Mom"
+            ctx.users.findByServer("srv-1").shouldBeRight().single().alias shouldBe "Mom"
+            ctx.users.findAll().shouldBeRight().single().alias shouldBe "Mom"
+
+            // A sync renames the user in place; the record it writes carries no alias, and the stored one stays.
+            val renamed = ctx.users.upsert(synced.copy(displayName = "Margaret", updatedAtMs = 3_000L)).shouldBeRight()
+            renamed.displayName shouldBe "Margaret"
+            renamed.alias shouldBe "Mom"
+            // Another id for the same server and external id goes through the conflict path, which keeps it too.
+            val viaConflict =
+                ctx.users
+                    .upsert(synced.copy(id = "user-other-id", displayName = "Maggie", updatedAtMs = 4_000L))
+                    .shouldBeRight()
+            viaConflict.id shouldBe "user-1"
+            viaConflict.displayName shouldBe "Maggie"
+            viaConflict.alias shouldBe "Mom"
+
+            // An import only fills an alias that is missing.
+            ctx.users.setAliasIfUnset("user-1", "Margaret T.", updatedAtMs = 5_000L).shouldBeRight() shouldBe false
+            ctx.users.findById("user-1").shouldBeRight()?.alias shouldBe "Mom"
+
+            val cleared = ctx.users.updateAlias("user-1", null, updatedAtMs = 6_000L).shouldBeRight().shouldNotBeNull()
+            cleared.alias shouldBe null
+            cleared.shownName shouldBe "Maggie"
+            ctx.users.setAliasIfUnset("user-1", "Margaret T.", updatedAtMs = 7_000L).shouldBeRight() shouldBe true
+            ctx.users.findById("user-1").shouldBeRight()?.alias shouldBe "Margaret T."
+
+            ctx.users.updateAlias("missing", "Nobody", updatedAtMs = 8_000L).shouldBeRight() shouldBe null
+            ctx.users.setAliasIfUnset("missing", "Nobody", updatedAtMs = 8_000L).shouldBeRight() shouldBe false
+        }
     }
 }
 
@@ -777,6 +822,10 @@ private fun FunSpecRootScope.mediaPlaySummaryTests(ctxProvider: () -> ContractCo
             seriesScoped.totalWatchDurationSec shouldBe 2_400L
 
             ctx.history.summarizeSeriesByTitle("Breaking Bad", allowedUserIds = emptySet()).shouldBeRight() shouldBe MediaPlaySummary.EMPTY
+
+            // An alias wins over the synced name.
+            ctx.users.updateAlias("u-2", "Uncle Bob", updatedAtMs = 2_000L).shouldBeRight()
+            ctx.history.summarizeByRatingKey("ep-54321").shouldBeRight().lastWatchedUsername shouldBe "Uncle Bob"
 
             // Linked media users belonging to the same Miru account are deduplicated in uniqueUsers
             ctx.authAccounts
@@ -2248,6 +2297,86 @@ private fun FunSpecRootScope.authAccountLinkModeTests(ctxProvider: () -> Contrac
                 .replaceLinkedMediaUserIdsIfAuto("acc-local", setOf("mu-1"), createdAtMs = 5_000L)
                 .shouldBeRight() shouldBe false
             ctx.authAccounts.findLinkedMediaUserIds("acc-local").shouldBeRight() shouldBe emptySet()
+        }
+    }
+}
+
+private fun FunSpecRootScope.authAccountNameTests(ctxProvider: () -> ContractContext) {
+    context("AuthAccountRepository person names") {
+        test("linking moves the first alias to an account without a name and clears every linked alias") {
+            val ctx = ctxProvider()
+            ctx.servers.upsert(sampleServer(id = "srv-plex")).shouldBeRight()
+            ctx.servers.upsert(sampleServer(id = "srv-jf", machineId = "machine-jf")).shouldBeRight()
+            // Jellyfin's user was seen first, so its alias comes first.
+            ctx.users.upsert(sampleUser(id = "mu-jf", serverId = "srv-jf", username = "vehkiya").copy(createdAtMs = 500L)).shouldBeRight()
+            ctx.users.upsert(sampleUser(id = "mu-plex", serverId = "srv-plex", username = "Vehkiya")).shouldBeRight()
+            ctx.users.upsert(sampleUser(id = "mu-other", serverId = "srv-plex", username = "other")).shouldBeRight()
+            ctx.users.updateAlias("mu-plex", "Sergiu", updatedAtMs = 1_100L).shouldBeRight()
+            ctx.users.updateAlias("mu-jf", "Serghei", updatedAtMs = 1_100L).shouldBeRight()
+            ctx.users.updateAlias("mu-other", "Someone", updatedAtMs = 1_100L).shouldBeRight()
+            val account =
+                AuthAccountRecord(
+                    id = "acc-person",
+                    username = "person",
+                    usernameNormalized = "person",
+                    passwordHash = "hash",
+                    role = "USER",
+                    createdAtMs = 1_000L,
+                    updatedAtMs = 1_000L,
+                )
+            ctx.authAccounts.insert(account).shouldBeRight()
+
+            ctx.authAccounts.replaceLinkedMediaUserIds("acc-person", setOf("mu-plex", "mu-jf"), createdAtMs = 2_000L).shouldBeRight()
+            ctx.authAccounts.findById("acc-person").shouldBeRight().shouldNotBeNull().displayName shouldBe "Serghei"
+            ctx.users.findByIds(listOf("mu-plex", "mu-jf")).shouldBeRight().map { it.alias } shouldBe listOf(null, null)
+            // Users the change does not link keep theirs.
+            ctx.users.findById("mu-other").shouldBeRight()?.alias shouldBe "Someone"
+
+            // An account that has a name keeps it; the alias of a user joining it is dropped, not kept out of sight.
+            ctx.authAccounts.replaceLinkedMediaUserIds("acc-person", setOf("mu-plex", "mu-jf", "mu-other"), createdAtMs = 3_000L)
+                .shouldBeRight()
+            ctx.authAccounts.findById("acc-person").shouldBeRight().shouldNotBeNull().displayName shouldBe "Serghei"
+            ctx.users.findById("mu-other").shouldBeRight()?.alias.shouldBeNull()
+
+            // Email sync of an AUTO account moves aliases the same way.
+            ctx.authAccounts.replaceLinkedMediaUserIds("acc-person", emptySet(), createdAtMs = 4_000L).shouldBeRight()
+            ctx.users.updateAlias("mu-other", "Someone", updatedAtMs = 4_100L).shouldBeRight()
+            ctx.authAccounts
+                .insert(account.copy(id = "acc-auto", username = "auto", usernameNormalized = "auto", mediaUserLinkMode = "AUTO"))
+                .shouldBeRight()
+            ctx.authAccounts
+                .replaceLinkedMediaUserIdsIfAuto("acc-auto", setOf("mu-other"), createdAtMs = 5_000L)
+                .shouldBeRight() shouldBe true
+            ctx.authAccounts.findById("acc-auto").shouldBeRight().shouldNotBeNull().let {
+                it.displayName shouldBe "Someone"
+                it.updatedAtMs shouldBe 5_000L
+            }
+            ctx.users.findById("mu-other").shouldBeRight()?.alias.shouldBeNull()
+        }
+
+        test("sets an account's name only when it has none") {
+            val ctx = ctxProvider()
+            ctx.authAccounts
+                .insert(
+                    AuthAccountRecord(
+                        id = "acc-named",
+                        username = "named",
+                        usernameNormalized = "named",
+                        passwordHash = "hash",
+                        role = "USER",
+                        createdAtMs = 1_000L,
+                        updatedAtMs = 1_000L,
+                    ),
+                ).shouldBeRight()
+
+            ctx.authAccounts.setDisplayNameIfUnset("acc-named", "Alice K", updatedAtMs = 2_000L).shouldBeRight() shouldBe true
+            ctx.authAccounts.findById("acc-named").shouldBeRight().shouldNotBeNull().let {
+                it.displayName shouldBe "Alice K"
+                it.updatedAtMs shouldBe 2_000L
+            }
+            ctx.authAccounts.setDisplayNameIfUnset("acc-named", "Someone else", updatedAtMs = 3_000L).shouldBeRight() shouldBe false
+            ctx.authAccounts.findById("acc-named").shouldBeRight()?.displayName shouldBe "Alice K"
+            ctx.authAccounts.setDisplayNameIfUnset("missing", "Nobody", updatedAtMs = 3_000L).shouldBeRight() shouldBe false
         }
     }
 }

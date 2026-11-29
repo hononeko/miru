@@ -97,5 +97,5 @@ internal fun UserRecord.toWebhookUserPayload(): WebhookUserPayload =
     WebhookUserPayload(
         id = id,
         username = username,
-        displayName = displayName,
+        displayName = shownName,
     )

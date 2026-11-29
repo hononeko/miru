@@ -18,6 +18,7 @@ import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.miruModule
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle
+import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.model.MediaItemCacheRecord
 import app.hononeko.miru.persistence.model.MediaMetadataRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
@@ -94,6 +95,7 @@ private class TautulliHarness(
     val history = ExposedPlaybackHistoryRepository(dbHandle)
     val library = ExposedLibraryRepository(dbHandle)
     val users = ExposedUserRepository(dbHandle)
+    val accounts = ExposedAuthAccountRepository(dbHandle)
     var serverId: Either<MiruError, String> = SERVER_ID.right()
     private val ids = AtomicInteger()
 
@@ -104,6 +106,7 @@ private class TautulliHarness(
             libraryRepository = library,
             serverIdProvider = { serverId },
             clock = { NOW_MS },
+            authAccountRepository = accounts,
         )
 
     @Suppress("LongParameterList")
@@ -910,6 +913,35 @@ class TautulliCompatRoutesTest :
                     row.getValue("user_id") shouldBe JsonPrimitive(1001)
                     row.getValue("user") shouldBe JsonPrimitive("alice")
                     row.getValue("friendly_name") shouldBe JsonPrimitive("Alice")
+                    harness.users.updateAlias("u-1", "Ally", updatedAtMs = 2_000L).shouldBeRight()
+                    history("section_id" to 2)
+                        .getValue("data")
+                        .jsonArray
+                        .single()
+                        .jsonObject
+                        .getValue("friendly_name") shouldBe JsonPrimitive("Ally")
+                    harness.users.updateAlias("u-1", null, updatedAtMs = 3_000L).shouldBeRight()
+                    // With an account, the person goes by its name
+                    harness.accounts
+                        .insert(
+                            AuthAccountRecord(
+                                id = "acc-alice",
+                                username = "alice-account",
+                                usernameNormalized = "alice-account",
+                                passwordHash = "",
+                                role = "USER",
+                                displayName = "Alice Liddell",
+                                createdAtMs = 1_000L,
+                                updatedAtMs = 1_000L,
+                            ),
+                        ).shouldBeRight()
+                    harness.accounts.replaceLinkedMediaUserIds("acc-alice", setOf("u-1"), createdAtMs = 3_000L).shouldBeRight()
+                    history("section_id" to 2)
+                        .getValue("data")
+                        .jsonArray
+                        .single()
+                        .jsonObject
+                        .getValue("friendly_name") shouldBe JsonPrimitive("Alice Liddell")
                     row.getValue("grandparent_rating_key") shouldBe JsonPrimitive(200)
                     row.getValue("full_title") shouldBe JsonPrimitive("Severance - Good News")
                     row.getValue("transcode_decision") shouldBe JsonPrimitive("copy")
@@ -1091,6 +1123,8 @@ class TautulliCompatRoutesTest :
                 harness.users.findById("u-3").shouldBeRight()!!.let { carol ->
                     harness.users.upsert(carol.copy(thumbUrl = "/library/metadata/1/thumb")).shouldBeRight()
                 }
+                // Tautulli's friendly_name is its alias, so an alias set in Miru is what it answers
+                harness.users.updateAlias("u-3", "Aunt Carol", updatedAtMs = 2_000L).shouldBeRight()
                 testApplication {
                     setupTautulliApp(harness)
 
@@ -1106,7 +1140,7 @@ class TautulliCompatRoutesTest :
                             userStat("Alice", 1001, "", "alice", plays = 2, seconds = 720),
                             // A blank display name falls back to the username
                             userStat("bob", 1002, "https://plex.tv/users/b0b/avatar", "bob", plays = 1, seconds = 300),
-                            userStat("Carol", 1003, "", "carol", plays = 1, seconds = 60),
+                            userStat("Aunt Carol", 1003, "", "carol", plays = 1, seconds = 60),
                         )
                     users(500).map { it.getValue("user_id") to it.getValue("total_plays") } shouldContainExactly
                         listOf(JsonPrimitive(1001) to JsonPrimitive(2), JsonPrimitive(1002) to JsonPrimitive(1))

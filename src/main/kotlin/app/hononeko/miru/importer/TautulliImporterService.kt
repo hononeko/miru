@@ -1,5 +1,6 @@
 package app.hononeko.miru.importer
 
+import app.hononeko.miru.auth.AuthService
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.MediaMetadataRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
@@ -7,6 +8,7 @@ import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.PlayerRecord
 import app.hononeko.miru.persistence.model.StreamTechRecord
 import app.hononeko.miru.persistence.model.UserRecord
+import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.UserRepository
@@ -35,6 +37,10 @@ class TautulliImporterService(
     private val defaultWatchedThresholdPercent: Int = DEFAULT_TAUTULLI_WATCHED_THRESHOLD_PERCENT,
     private val clock: () -> Long = System::currentTimeMillis,
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
+    /** Where the name of a person with a Miru account goes; without it, names go on media users only. */
+    private val authAccountRepository: AuthAccountRepository? = null,
+    /** Called after the import named an account, which signed-in sessions of that account cache. */
+    private val onAccountProfileChanged: (accountId: String) -> Unit = {},
 ) {
     private val logger = LoggerFactory.getLogger(TautulliImporterService::class.java)
 
@@ -238,7 +244,8 @@ class TautulliImporterService(
     private data class DiscoveredUser(
         val externalUserId: String,
         val username: String,
-        val displayName: String?,
+        /** Tautulli's own name for the user, which its admin sets; null when it has none. */
+        val friendlyName: String?,
         val email: String?,
         val thumbUrl: String?,
         val isAdmin: Boolean,
@@ -338,12 +345,11 @@ class TautulliImporterService(
                 skippedWithoutHistory++
                 continue
             }
-            val displayName = user.friendlyName?.trim()?.takeIf { it.isNotEmpty() } ?: username
             discovered[externalId] =
                 DiscoveredUser(
                     externalUserId = externalId,
                     username = username,
-                    displayName = displayName,
+                    friendlyName = user.friendlyName?.trim()?.takeIf { it.isNotEmpty() },
                     email = user.email?.trim()?.takeIf { it.isNotEmpty() },
                     thumbUrl = user.thumb?.trim()?.takeIf { it.isNotEmpty() },
                     isAdmin = user.isAdmin,
@@ -358,7 +364,7 @@ class TautulliImporterService(
                     DiscoveredUser(
                         externalUserId = externalUserId,
                         username = fallbackName,
-                        displayName = fallbackName,
+                        friendlyName = null,
                         email = null,
                         thumbUrl = null,
                         isAdmin = false,
@@ -395,9 +401,8 @@ class TautulliImporterService(
                 val existing = userRepository.findByExternalId(serverId, user.externalUserId).bind()
                 val effectiveLastSeen =
                     listOfNotNull(existing?.lastSeenAtMs, user.lastSeenAtMs).maxOrNull()
-                // A user the media server already synced keeps its data; Tautulli only fills what is missing.
-                // Its friendly_name defaults to the username, so it replaces a name only if that is all there is.
-                val existingDisplayName = existing?.displayName?.trim()?.takeIf { it.isNotEmpty() && it != existing.username }
+                // A user the media server already synced keeps its data; Tautulli only fills what is missing. Tautulli
+                // has no name of the server's own, so a new user's synced name stays empty until the user sync runs.
                 val saved =
                     userRepository
                         .upsert(
@@ -406,7 +411,7 @@ class TautulliImporterService(
                                 serverId = serverId,
                                 externalUserId = user.externalUserId,
                                 username = existing?.username ?: user.username,
-                                displayName = existingDisplayName ?: user.displayName ?: existing?.displayName,
+                                displayName = existing?.displayName,
                                 email = existing?.email ?: user.email,
                                 thumbUrl = existing?.thumbUrl ?: user.thumbUrl,
                                 isAdmin = existing?.isAdmin ?: user.isAdmin,
@@ -417,10 +422,47 @@ class TautulliImporterService(
                                 deactivatedAtMs = existing?.deactivatedAtMs,
                             ),
                         ).bind()
+                importName(saved, user, nowMs).bind()
                 idMap[user.externalUserId] = saved.id
                 upserted++
             }
             idMap to upserted
+        }
+
+    /**
+     * Makes Tautulli's friendly_name the person's name when they have none: Tautulli's admin chose it, the way a Miru
+     * admin names a person. Tautulli falls back to the username, so a friendly_name that repeats the username or the
+     * synced name is no name of its own. It goes on the person's account when the media user is linked to one, else
+     * on the media user, and never replaces a name already set.
+     */
+    private suspend fun importName(
+        saved: UserRecord,
+        user: DiscoveredUser,
+        nowMs: Long,
+    ): Either<MiruError, Unit> =
+        either {
+            val name =
+                user.friendlyName
+                    ?.filterNot { it.isISOControl() }
+                    ?.trim()
+                    ?.take(AuthService.MAX_DISPLAY_NAME_LENGTH)
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: return@either
+            val repeatsAnotherName =
+                name == user.username.trim() ||
+                    name == saved.username.trim() ||
+                    name == saved.displayName?.trim()
+            if (repeatsAnotherName) return@either
+            val accounts = authAccountRepository
+            val accountId = accounts?.findAccountIdByMediaUserId(saved.id)?.bind()
+            if (accounts != null && accountId != null) {
+                if (accounts.setDisplayNameIfUnset(accountId, name, updatedAtMs = nowMs).bind()) {
+                    onAccountProfileChanged(accountId)
+                }
+            } else if (saved.alias == null) {
+                userRepository.setAliasIfUnset(saved.id, name, updatedAtMs = nowMs).bind()
+            }
         }
 
     private fun mergeGroup(

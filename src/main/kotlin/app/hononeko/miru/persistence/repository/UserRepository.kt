@@ -12,6 +12,7 @@ import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.coalesce
 import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.inList
+import org.jetbrains.exposed.v1.core.isNull
 import org.jetbrains.exposed.v1.core.longParam
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.selectAll
@@ -20,6 +21,7 @@ import org.jetbrains.exposed.v1.jdbc.upsert
 import java.sql.SQLException
 
 interface UserRepository {
+    /** Writes everything a media server knows about the user. It never writes [UserRecord.alias], which stays as it is. */
     suspend fun upsert(user: UserRecord): Either<MiruError.PersistenceError, UserRecord>
 
     suspend fun findById(id: String): Either<MiruError.PersistenceError, UserRecord?>
@@ -39,6 +41,20 @@ interface UserRepository {
         id: String,
         lastSeenAtMs: Long,
         updatedAtMs: Long = lastSeenAtMs,
+    ): Either<MiruError.PersistenceError, Boolean>
+
+    /** Sets the user's alias, or clears it when [alias] is null. Returns the updated user, or null when there is none with [id]. */
+    suspend fun updateAlias(
+        id: String,
+        alias: String?,
+        updatedAtMs: Long,
+    ): Either<MiruError.PersistenceError, UserRecord?>
+
+    /** Sets the user's alias only when they have none yet, so an alias an admin chose stays. Returns whether it was set. */
+    suspend fun setAliasIfUnset(
+        id: String,
+        alias: String,
+        updatedAtMs: Long,
     ): Either<MiruError.PersistenceError, Boolean>
 }
 
@@ -170,6 +186,40 @@ class ExposedUserRepository(
         database.exposedQuery("user_update_last_seen") {
             UsersTable.update({ UsersTable.id eq id }) {
                 it[UsersTable.lastSeenAtMs] = longParam(lastSeenAtMs)
+                it[UsersTable.updatedAtMs] = updatedAtMs
+            } > 0
+        }
+
+    override suspend fun updateAlias(
+        id: String,
+        alias: String?,
+        updatedAtMs: Long,
+    ): Either<MiruError.PersistenceError, UserRecord?> =
+        database.exposedQuery("user_update_alias") {
+            val updatedRows =
+                UsersTable.update({ UsersTable.id eq id }) {
+                    it[UsersTable.alias] = alias
+                    it[UsersTable.updatedAtMs] = updatedAtMs
+                }
+            if (updatedRows == 0) {
+                null
+            } else {
+                UsersTable
+                    .selectAll()
+                    .where { UsersTable.id eq id }
+                    .singleOrNull()
+                    ?.toUserRecord()
+            }
+        }
+
+    override suspend fun setAliasIfUnset(
+        id: String,
+        alias: String,
+        updatedAtMs: Long,
+    ): Either<MiruError.PersistenceError, Boolean> =
+        database.exposedQuery("user_set_alias_if_unset") {
+            UsersTable.update({ (UsersTable.id eq id) and UsersTable.alias.isNull() }) {
+                it[UsersTable.alias] = alias
                 it[UsersTable.updatedAtMs] = updatedAtMs
             } > 0
         }

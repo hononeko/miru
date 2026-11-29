@@ -2694,6 +2694,68 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+    patch:
+      tags: [Users]
+      operationId: updateUser
+      summary: Set or clear a person's name (admin only)
+      description: >-
+        A person has one name in Miru, which shows everywhere Miru names them: lists, history, statistics,
+        live streams, the stream audit log, webhooks and the Tautulli API's `friendly_name`. A person with a
+        Miru account keeps it on the account, the same display name they can change in their own profile;
+        anyone else, including every user on an `AUTH_MODE=none` instance, keeps it on their media user.
+        Without one, Miru shows the best of their names on the media servers, which follow renames there,
+        else their username. Linking media users to an account moves a name set on them to the account,
+        unless the account has one.
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Canonical Miru `accountId` or any of the person's media server `users.id`
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateUserRequest'
+      responses:
+        '200':
+          description: The person, as `GET /api/v1/users/{id}` returns them
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserDetailResponse'
+        '400':
+          description: >-
+            The body is not a JSON object, has no `displayName`, or the name is not a string or null, is longer
+            than 100 characters after trimming, or contains control characters
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: User not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
 
   /api/v1/history:
     get:
@@ -4033,9 +4095,12 @@ components:
         importDisplayNameFromServerId:
           type: string
           nullable: true
+          deprecated: true
           description: >-
             Copy the display name of the account's linked media user on this media server. The server's
-            users are re-synced first, so the import reflects the server's current data.
+            users are re-synced first, so the import reflects the server's current data. Deprecated: an
+            account without a name of its own already goes by its media users' names, which keep following
+            renames on the servers, while a copied name does not.
         importAvatarFromServerId:
           type: string
           nullable: true
@@ -4204,6 +4269,19 @@ components:
       properties:
         mode:
           $ref: '#/components/schemas/MediaUserLinkMode'
+
+    UpdateUserRequest:
+      type: object
+      required: [displayName]
+      properties:
+        displayName:
+          type: string
+          nullable: true
+          maxLength: 100
+          description: >-
+            The person's new name, trimmed, with no control characters. `null` or a blank string clears it, so
+            their names on the media servers show again. Required, so that a request without it never clears a
+            name by accident.
 
     CreateApiKeyRequest:
       type: object
@@ -4560,6 +4638,7 @@ components:
         displayName:
           type: string
           nullable: true
+          description: The name the media server has for this user, kept up to date by the user sync
         isAdmin:
           type: boolean
         avatarUrl:
@@ -4605,6 +4684,15 @@ components:
         displayName:
           type: string
           nullable: true
+          description: >-
+            The person's name: the one set in Miru, else the best of their names on the media servers; null
+            when there is none, and the username is shown instead
+        hasCustomDisplayName:
+          type: boolean
+          default: false
+          description: >-
+            Whether `displayName` was set in Miru (see `PATCH /api/v1/users/{id}`); when false, it follows the
+            names on the media servers
         isAdmin:
           type: boolean
         avatarUrl:
@@ -4890,7 +4978,9 @@ components:
         displayName:
           type: string
           nullable: true
-          description: The user's name from the media server (e.g. a Plex friend's first name), when it has one.
+          description: >-
+            The person's name: the one set in Miru, else their name from the media server (e.g. a Plex
+            friend's first name); null when they have neither.
         userDeactivated:
           type: boolean
           default: false
@@ -5114,7 +5204,9 @@ components:
         displayName:
           type: string
           nullable: true
-          description: The user's name from the media server (e.g. a Plex friend's first name), when it has one.
+          description: >-
+            The person's name: the one set in Miru, else their name from the media server (e.g. a Plex
+            friend's first name); null when they have neither.
         userDeactivated:
           type: boolean
           default: false

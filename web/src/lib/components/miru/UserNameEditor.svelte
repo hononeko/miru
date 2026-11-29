@@ -1,0 +1,147 @@
+<script lang="ts">
+	import { tick } from 'svelte';
+	import { Pencil } from '@lucide/svelte';
+	import { api, MiruApiError, unwrap } from '$api/client';
+	import type { LinkedUserProfileDto, UserDetailResponse, UserSummaryDto } from '$api/types';
+	import Button from '$components/ui/Button.svelte';
+
+	type Props = {
+		/** The person whose name this shows and, for admins, edits. */
+		user: UserSummaryDto;
+		/** Their media users, whose names on the servers are the fallback. */
+		profiles: LinkedUserProfileDto[];
+		canEdit?: boolean;
+		/** Called with the person as saved, so the page can show them. */
+		onsaved?: (detail: UserDetailResponse) => void;
+	};
+
+	let { user, profiles, canEdit = false, onsaved }: Props = $props();
+
+	/** The longest name the server accepts (`AuthService.MAX_DISPLAY_NAME_LENGTH`). */
+	const MAX_NAME_LENGTH = 100;
+
+	let editing = $state(false);
+	let draft = $state('');
+	let saving = $state(false);
+	let error = $state<string | null>(null);
+	let message = $state<string | null>(null);
+	let inputEl = $state<HTMLInputElement | null>(null);
+
+	const shownName = $derived(user.displayName || user.username);
+	const serverNames = $derived(
+		profiles.map((p) => ({
+			id: p.userId,
+			server: p.serverName || p.serverType?.toUpperCase() || 'Server',
+			name: p.displayName || p.username
+		}))
+	);
+	const fallbackName = $derived(
+		user.hasCustomDisplayName ? serverNames[0]?.name || user.username : shownName
+	);
+
+	async function startEditing() {
+		draft = user.hasCustomDisplayName ? (user.displayName ?? '') : '';
+		error = null;
+		message = null;
+		editing = true;
+		await tick();
+		inputEl?.focus();
+		inputEl?.select();
+	}
+
+	async function save(displayName: string | null, successMessage: string) {
+		saving = true;
+		error = null;
+		try {
+			const saved = unwrap(
+				await api.PATCH('/api/v1/users/{id}', {
+					params: { path: { id: user.id } },
+					body: { displayName }
+				})
+			);
+			editing = false;
+			message = successMessage;
+			onsaved?.(saved);
+		} catch (e) {
+			const fieldError = e instanceof MiruApiError ? e.fieldErrors?.displayName : undefined;
+			error = fieldError
+				? `The name ${fieldError}.`
+				: e instanceof MiruApiError
+					? e.detail
+					: 'Failed to save the name';
+		} finally {
+			saving = false;
+		}
+	}
+
+	function handleSubmit(e: SubmitEvent) {
+		e.preventDefault();
+		const trimmed = draft.trim();
+		void save(trimmed || null, trimmed ? 'Name saved.' : 'Name cleared. The names from the servers show again.');
+	}
+</script>
+
+{#if editing}
+	<form class="flex basis-full flex-col gap-1.5" onsubmit={handleSubmit}>
+		<label for="user-display-name" class="sr-only">Name</label>
+		<div class="flex flex-wrap items-center gap-2">
+			<input
+				bind:this={inputEl}
+				id="user-display-name"
+				type="text"
+				maxlength={MAX_NAME_LENGTH}
+				autocomplete="off"
+				placeholder={fallbackName}
+				bind:value={draft}
+				disabled={saving}
+				onkeydown={(e) => {
+					if (e.key === 'Escape') editing = false;
+				}}
+				class="min-w-0 flex-1 basis-full rounded-lg border border-input-border bg-canvas px-3 py-1.5 font-display text-lg font-bold text-fg-primary focus:border-cyan focus:outline-none focus:ring-2 focus:ring-cyan sm:max-w-sm sm:basis-0"
+			/>
+			<Button type="submit" size="sm" disabled={saving}>Save</Button>
+			{#if user.hasCustomDisplayName}
+				<Button
+					type="button"
+					variant="ghost"
+					size="sm"
+					disabled={saving}
+					onclick={() => void save(null, 'Name cleared. The names from the servers show again.')}
+				>
+					Use server names
+				</Button>
+			{/if}
+			<Button type="button" variant="ghost" size="sm" disabled={saving} onclick={() => (editing = false)}>
+				Cancel
+			</Button>
+		</div>
+		<p class="text-[11px] text-fg-muted">
+			Shown everywhere in Miru.
+			{#if serverNames.length > 0}
+				Names on the servers:
+				{#each serverNames as entry, idx (entry.id)}{idx > 0 ? ', ' : ''}<span class="text-fg-secondary"
+						>{entry.server} · {entry.name}</span
+					>{/each}.
+			{/if}
+		</p>
+		{#if error}
+			<p role="alert" class="text-[11px] text-danger">{error}</p>
+		{/if}
+	</form>
+{:else}
+	<h1 class="font-display text-2xl font-bold text-fg-primary sm:text-3xl">{shownName}</h1>
+	{#if canEdit}
+		<button
+			type="button"
+			aria-label="Edit name"
+			title="Edit name"
+			onclick={() => void startEditing()}
+			class="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-cyan"
+		>
+			<Pencil class="h-3.5 w-3.5" />
+		</button>
+	{/if}
+	{#if message}
+		<p role="status" class="basis-full text-[11px] text-direct-play">{message}</p>
+	{/if}
+{/if}

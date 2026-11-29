@@ -947,7 +947,11 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        patch?: never;
+        /**
+         * Set or clear a person's name (admin only)
+         * @description A person has one name in Miru, which shows everywhere Miru names them: lists, history, statistics, live streams, the stream audit log, webhooks and the Tautulli API's `friendly_name`. A person with a Miru account keeps it on the account, the same display name they can change in their own profile; anyone else, including every user on an `AUTH_MODE=none` instance, keeps it on their media user. Without one, Miru shows the best of their names on the media servers, which follow renames there, else their username. Linking media users to an account moves a name set on them to the account, unless the account has one.
+         */
+        patch: operations["updateUser"];
         trace?: never;
     };
     "/api/v1/history": {
@@ -1343,7 +1347,10 @@ export interface components {
             clearDisplayName?: boolean;
             /** @description Remove the account's own avatar so the linked media users' avatar shows again. Mutually exclusive with `importAvatarFromServerId`. */
             clearAvatar?: boolean;
-            /** @description Copy the display name of the account's linked media user on this media server. The server's users are re-synced first, so the import reflects the server's current data. */
+            /**
+             * @deprecated
+             * @description Copy the display name of the account's linked media user on this media server. The server's users are re-synced first, so the import reflects the server's current data. Deprecated: an account without a name of its own already goes by its media users' names, which keep following renames on the servers, while a copied name does not.
+             */
             importDisplayNameFromServerId?: string | null;
             /** @description Copy the avatar of the account's linked media user on this media server, as a PNG, JPEG, or WebP image. Pictures over 512 KiB are scaled down by the media server when it can (Plex); otherwise they are kept as is up to 4 MiB (Jellyfin cannot scale user images). */
             importAvatarFromServerId?: string | null;
@@ -1427,6 +1434,10 @@ export interface components {
         };
         SetMediaUserLinkModeRequest: {
             mode: components["schemas"]["MediaUserLinkMode"];
+        };
+        UpdateUserRequest: {
+            /** @description The person's new name, trimmed, with no control characters. `null` or a blank string clears it, so their names on the media servers show again. Required, so that a request without it never clears a name by accident. */
+            displayName: string | null;
         };
         CreateApiKeyRequest: {
             accountId?: string | null;
@@ -1580,6 +1591,7 @@ export interface components {
             serverType?: string | null;
             externalUserId: string;
             username: string;
+            /** @description The name the media server has for this user, kept up to date by the user sync */
             displayName?: string | null;
             isAdmin: boolean;
             avatarUrl?: string | null;
@@ -1596,7 +1608,13 @@ export interface components {
             serverType?: string | null;
             externalUserId: string;
             username: string;
+            /** @description The person's name: the one set in Miru, else the best of their names on the media servers; null when there is none, and the username is shown instead */
             displayName?: string | null;
+            /**
+             * @description Whether `displayName` was set in Miru (see `PATCH /api/v1/users/{id}`); when false, it follows the names on the media servers
+             * @default false
+             */
+            hasCustomDisplayName: boolean;
             isAdmin: boolean;
             avatarUrl?: string | null;
             isStreaming: boolean;
@@ -1718,7 +1736,7 @@ export interface components {
             serverType?: string | null;
             userId: string;
             username?: string | null;
-            /** @description The user's name from the media server (e.g. a Plex friend's first name), when it has one. */
+            /** @description The person's name: the one set in Miru, else their name from the media server (e.g. a Plex friend's first name); null when they have neither. */
             displayName?: string | null;
             /**
              * @description True when the user no longer has access to the server. Their user page is hidden (`GET /api/v1/users/{id}` returns 404), so clients show the name without a link.
@@ -1807,7 +1825,7 @@ export interface components {
             serverType?: string | null;
             userId: string;
             username?: string | null;
-            /** @description The user's name from the media server (e.g. a Plex friend's first name), when it has one. */
+            /** @description The person's name: the one set in Miru, else their name from the media server (e.g. a Plex friend's first name); null when they have neither. */
             displayName?: string | null;
             /**
              * @description True when the user no longer has access to the server. Their user page is hidden (`GET /api/v1/users/{id}` returns 404), so clients show the name without a link.
@@ -5671,6 +5689,69 @@ export interface operations {
                 };
             };
             /** @description Media user not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    updateUser: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Canonical Miru `accountId` or any of the person's media server `users.id` */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateUserRequest"];
+            };
+        };
+        responses: {
+            /** @description The person, as `GET /api/v1/users/{id}` returns them */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserDetailResponse"];
+                };
+            };
+            /** @description The body is not a JSON object, has no `displayName`, or the name is not a string or null, is longer than 100 characters after trimming, or contains control characters */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description User not found */
             404: {
                 headers: {
                     [name: string]: unknown;

@@ -137,7 +137,7 @@ private fun TautulliHistoryRow.toTautulliJson(watchedThresholdPercent: Int): Jso
         put("paused_counter", play.pausedDurationSec)
         put("user_id", tautulliId(user?.externalUserId))
         put("user", username)
-        put("friendly_name", user?.displayName?.takeIf { it.isNotBlank() } ?: username)
+        put("friendly_name", user?.shownName ?: username)
         put("user_thumb", "")
         put("user_is_archived", 0)
         put("library_is_archived", 0)
@@ -195,7 +195,7 @@ internal fun List<TautulliItemUserStat>.toUserStatsJson(): JsonArray =
             val user = stat.user
             add(
                 buildJsonObject {
-                    put("friendly_name", user.displayName?.takeIf { it.isNotBlank() } ?: user.username)
+                    put("friendly_name", user.shownName ?: user.username)
                     put("user_id", tautulliId(user.externalUserId))
                     // A Plex avatar is a plex.tv URL; anything else would not load outside Miru
                     put("user_thumb", user.thumbUrl?.takeIf { it.startsWith("https://") || it.startsWith("http://") }.orEmpty())

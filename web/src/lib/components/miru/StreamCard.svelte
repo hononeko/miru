@@ -86,7 +86,7 @@
 			type="button"
 			onclick={openMedia}
 			aria-label={`View media details for ${titles.primary}`}
-			class="shrink-0 cursor-pointer rounded-lg transition-transform hover:scale-[1.02] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan"
+			class="shrink-0 cursor-pointer rounded-lg transition-transform hover:scale-[1.02]"
 		>
 			<ProxiedImage
 				src={stream.media.thumbUrl}

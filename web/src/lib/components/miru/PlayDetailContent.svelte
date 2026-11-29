@@ -78,7 +78,7 @@
 			type="button"
 			onclick={() => onopenMedia(detail.media.ratingKey, detail.serverId)}
 			aria-label={`View media details for ${titles.primary}`}
-			class="shrink-0 cursor-pointer rounded-lg transition-transform hover:scale-[1.02] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan"
+			class="shrink-0 cursor-pointer rounded-lg transition-transform hover:scale-[1.02]"
 		>
 			<ProxiedImage
 				src={detail.media.thumbUrl}
@@ -101,9 +101,9 @@
 			</button>
 			<p class="text-xs text-fg-secondary">{titles.secondary}</p>
 			<div class="mt-0.5 flex flex-wrap items-center gap-1.5">
-				<StatusBadge tone={detail.isWatched ? 'direct-play' : 'neutral'}>
+				<Tag tone={detail.isWatched ? 'cyan' : 'neutral'}>
 					{detail.isWatched ? `Watched · ${Math.round(pct)}%` : `${Math.round(pct)}%`}
-				</StatusBadge>
+				</Tag>
 				{#if serversStore.hasMultipleServers || serversStore.isDisconnected(detail.serverId)}
 					<ServerBadge
 						serverId={detail.serverId}

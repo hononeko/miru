@@ -82,9 +82,9 @@
 			<button
 				type="button"
 				onclick={openMedia}
-				class="block max-w-full cursor-pointer text-left hover:text-cyan-hi hover:underline"
+				class="inline-flex min-h-6 max-w-full cursor-pointer items-center text-left text-fg-primary hover:text-cyan-hi hover:underline"
 			>
-				<p class="truncate font-heading text-sm font-semibold text-fg-primary">{titles.primary}</p>
+				<span class="block truncate font-heading text-sm font-semibold">{titles.primary}</span>
 			</button>
 			{#if meta}
 				<p class="truncate text-xs text-fg-secondary">{meta}</p>
@@ -98,7 +98,7 @@
 		<span
 			class={cn(
 				'shrink-0 font-mono text-xs font-bold tabular-nums',
-				play.isWatched ? 'text-direct-play' : 'text-fg-muted'
+				play.isWatched ? 'text-cyan-hi' : 'text-fg-muted'
 			)}
 		>
 			{Math.round(play.completionPercent)}%
@@ -114,7 +114,7 @@
 				<button
 					type="button"
 					onclick={onopen}
-					class="inline-flex min-h-6 cursor-pointer items-center rounded-sm font-mono text-xs font-semibold text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan"
+					class="inline-flex min-h-6 cursor-pointer items-center rounded-sm font-mono text-xs font-semibold text-cyan-hi hover:underline"
 				>
 					Details
 				</button>

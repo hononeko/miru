@@ -16,16 +16,34 @@
 
 	let { at, absolute = false, class: className = '' }: Props = $props();
 
-	$effect(() => clock.use());
+	const DAY_MS = 86_400_000;
+	const validAt = $derived(typeof at === 'number' && Number.isFinite(at) ? at : null);
+	const needsTick = $derived(
+		!absolute &&
+			validAt !== null &&
+			preferencesStore.prefs.relativeTimestamps !== false &&
+			Date.now() - validAt < DAY_MS
+	);
+
+	$effect(() => {
+		if (!needsTick) return;
+		return clock.use();
+	});
 
 	const label = $derived(
-		absolute ? formatDateTime(at, preferencesStore.prefs) : formatTimestamp(at, preferencesStore.prefs, clock.now)
+		validAt === null
+			? '—'
+			: absolute
+				? formatDateTime(validAt, preferencesStore.prefs)
+				: formatTimestamp(validAt, preferencesStore.prefs, needsTick ? clock.now : Date.now())
 	);
-	const full = $derived(formatDateTime(at, { ...preferencesStore.prefs, relativeTimestamps: false }));
+	const full = $derived(
+		validAt === null ? '' : formatDateTime(validAt, { ...preferencesStore.prefs, relativeTimestamps: false })
+	);
 </script>
 
-{#if at}
-	<time datetime={new Date(at).toISOString()} title={full} class={cn('tabular-nums', className)}>{label}</time>
+{#if validAt !== null}
+	<time datetime={new Date(validAt).toISOString()} title={full} class={cn('tabular-nums', className)}>{label}</time>
 {:else}
 	<span class={className}>—</span>
 {/if}

@@ -352,7 +352,7 @@
 				placeholder="Search title, show, season…"
 				aria-label="Search playback history"
 				class={cn(
-					'w-full rounded-lg border border-input-border bg-surface py-2 pl-9 text-sm text-fg-primary placeholder:text-fg-muted focus:border-cyan focus:outline-none focus:ring-2 focus:ring-cyan [&::-webkit-search-cancel-button]:hidden',
+					'w-full rounded-lg border border-input-border bg-surface py-2 pl-9 text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring [&::-webkit-search-cancel-button]:hidden',
 					hasActiveFilters ? 'pr-24' : 'pr-3'
 				)}
 			/>
@@ -379,7 +379,7 @@
 						pageNum = 1;
 					}}
 					aria-label="Filter by user"
-					class="rounded-lg border border-input-border bg-surface px-2.5 py-2 text-xs font-medium text-fg-primary focus:border-cyan focus:outline-none focus:ring-2 focus:ring-cyan"
+					class="rounded-lg border border-input-border bg-surface px-2.5 py-2 text-xs font-medium text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 				>
 					<option value="">All Users</option>
 					{#each users as u}
@@ -392,7 +392,7 @@
 				bind:value={mediaType}
 				onchange={() => (pageNum = 1)}
 				aria-label="Filter by media type"
-				class="rounded-lg border border-input-border bg-surface px-2.5 py-2 text-xs font-medium text-fg-primary focus:border-cyan focus:outline-none focus:ring-2 focus:ring-cyan"
+				class="rounded-lg border border-input-border bg-surface px-2.5 py-2 text-xs font-medium text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 			>
 				<option value="">All Types</option>
 				<option value="movie">Movies</option>
@@ -405,7 +405,7 @@
 				bind:value={decision}
 				onchange={() => (pageNum = 1)}
 				aria-label="Filter by stream decision"
-				class="rounded-lg border border-input-border bg-surface px-2.5 py-2 text-xs font-medium text-fg-primary focus:border-cyan focus:outline-none focus:ring-2 focus:ring-cyan"
+				class="rounded-lg border border-input-border bg-surface px-2.5 py-2 text-xs font-medium text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 			>
 				<option value="">All Decisions</option>
 				<option value="direct_play">Direct Play</option>
@@ -419,7 +419,7 @@
 					value={sortBy}
 					onchange={(e) => sortByField(e.currentTarget.value as SortField)}
 					aria-label="Sort by"
-					class="rounded-lg border border-input-border bg-surface px-2.5 py-2 text-xs font-medium text-fg-primary focus:border-cyan focus:outline-none focus:ring-2 focus:ring-cyan"
+					class="rounded-lg border border-input-border bg-surface px-2.5 py-2 text-xs font-medium text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 				>
 					{#each COLUMNS as column (column.label)}
 						{#if column.sort}
@@ -487,7 +487,7 @@
 										type="button"
 										onclick={() => sortByField(sort)}
 										class={cn(
-											'group inline-flex w-full cursor-pointer items-center gap-1 px-4 py-2.5 uppercase transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-cyan',
+											'group inline-flex w-full cursor-pointer items-center gap-1 px-4 py-2.5 uppercase transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring',
 											column.alignRight && 'justify-end',
 											active && 'text-fg-primary'
 										)}
@@ -515,10 +515,14 @@
 								Loading playback history…
 							</td>
 						</tr>
-					{:else if items.length === 0}
+					{:else if !error && items.length === 0}
 						<tr>
 							<td colspan="7">
-								<EmptyState compact title="No plays match these filters" action={{ label: 'Clear filters', onclick: clearFilters }} class="py-12" />
+								{#if hasActiveFilters}
+									<EmptyState compact title="No plays match these filters" action={{ label: 'Clear filters', onclick: clearFilters }} class="py-12" />
+								{:else}
+									<EmptyState compact title="No playback history yet" description="Completed playback sessions appear here automatically." class="py-12" />
+								{/if}
 							</td>
 						</tr>
 					{:else}
@@ -547,11 +551,11 @@
 											const sid = item.serverId?.trim();
 											void mediaDetailsModal.open(item.ratingKey, sid ? { serverId: sid } : undefined);
 										}}
-										class="block max-w-full cursor-pointer text-left hover:text-cyan-hi hover:underline"
+										class="inline-flex min-h-6 max-w-full cursor-pointer items-center text-left text-fg-primary hover:text-cyan-hi hover:underline"
 									>
-										<p class="truncate font-heading text-xs font-semibold text-fg-primary hover:text-cyan-hi">
+										<span class="block truncate font-heading text-xs font-semibold">
 											{titles.primary}
-										</p>
+										</span>
 									</button>
 									<div class="flex flex-wrap items-center gap-1.5">
 										<p class="truncate text-[11px] text-fg-muted">{titles.secondary}</p>
@@ -576,7 +580,7 @@
 								<td
 									class={cn(
 										'whitespace-nowrap px-4 py-3 text-right font-mono text-[11px] font-semibold tabular-nums',
-										item.isWatched ? 'text-direct-play' : 'text-fg-muted'
+										item.isWatched ? 'text-cyan-hi' : 'text-fg-muted'
 									)}
 								>
 									{Math.round(item.completionPercent)}%
@@ -595,8 +599,12 @@
 			<div class="rounded-xl border border-border bg-surface p-8 text-center font-mono text-xs text-fg-muted">
 				Loading playback history…
 			</div>
-		{:else if items.length === 0}
-			<EmptyState title="No plays match these filters" action={{ label: 'Clear filters', onclick: clearFilters }} />
+		{:else if !error && items.length === 0}
+			{#if hasActiveFilters}
+				<EmptyState title="No plays match these filters" action={{ label: 'Clear filters', onclick: clearFilters }} />
+			{:else}
+				<EmptyState title="No playback history yet" description="Completed playback sessions appear here automatically." />
+			{/if}
 		{:else}
 			{#each items as item (item.id)}
 				<PlayRow

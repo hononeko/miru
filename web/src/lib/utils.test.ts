@@ -131,8 +131,10 @@ describe('Miru telemetry formatters', () => {
 		expect(formatTimestamp(sample, prefs, otherDay)).toBe('2026-11-22 21:05');
 		expect(formatTimestamp(sample, { dateFormat: 'mdy', timeFormat: '12h' }, otherDay)).toBe('Nov 22, 2026 9:05 PM');
 		expect(formatTimestamp(sample, { ...prefs, relativeTimestamps: false }, sameDayLater)).toBe('2026-11-22 21:05');
-		// A time in the future (a clock slightly behind the server) shows the date and time rather than "-1m ago"
+		// Small server-ahead skew (< 60s) shows "just now"; further in the future shows date and time
+		expect(formatTimestamp(sample, prefs, sample - 5_000)).toBe('just now');
 		expect(formatTimestamp(sample, prefs, sample - 60_000)).toBe('2026-11-22 21:05');
+		expect(formatTimestamp(Number.POSITIVE_INFINITY, prefs, sample)).toBe('—');
 
 		expect(
 			formatRelativeTime(sample, sample + 120_000, {

@@ -607,17 +607,25 @@
       "name": "Range Control",
       "kind": "chip",
       "refersTo": "segment-active",
-      "description": "One segmented control for small sets of views such as 7d / 30d / 90d / all.",
-      "html": "<div class=\"ds-seg\" role=\"tablist\" aria-label=\"Time range\"><button role=\"tab\" aria-selected=\"false\">7d</button><button role=\"tab\" aria-selected=\"true\">30d</button><button role=\"tab\" aria-selected=\"false\">90d</button><button role=\"tab\" aria-selected=\"false\">all</button></div>",
-      "css": ".ds-seg{display:inline-flex;gap:2px;padding:2px;border-radius:8px;border:1px solid var(--border,#d6dcd6);background:var(--card,#fff)}.ds-seg button{padding:4px 10px;border-radius:6px;border:1px solid transparent;background:transparent;color:var(--muted-fg,#4d6359);font-family:\"JetBrains Mono\",ui-monospace,monospace;font-size:12px;font-weight:500;cursor:pointer}.ds-seg button:hover{color:var(--foreground,#16302a)}.ds-seg button[aria-selected=true]{background:var(--accent-cyan-soft,#e6efe9);color:var(--accent-cyan-hi,#12301f);border-color:color-mix(in srgb,var(--accent-cyan,#1f4d3a) 60%,transparent);font-weight:600}.ds-seg button:focus-visible{outline:2px solid var(--accent-cyan,#1f4d3a);outline-offset:1px}"
+      "description": "One segmented control for small sets of views such as 7d / 30d / 90d / all (radiogroup by default; tablist when switching panels).",
+      "html": "<div class=\"ds-seg\" role=\"radiogroup\" aria-label=\"Time range\"><button role=\"radio\" aria-checked=\"false\">7d</button><button role=\"radio\" aria-checked=\"true\">30d</button><button role=\"radio\" aria-checked=\"false\">90d</button><button role=\"radio\" aria-checked=\"false\">all</button></div>",
+      "css": ".ds-seg{display:inline-flex;gap:2px;padding:2px;border-radius:8px;border:1px solid var(--border,#d6dcd6);background:var(--card,#fff)}.ds-seg button{padding:4px 10px;border-radius:6px;border:1px solid transparent;background:transparent;color:var(--muted-fg,#4d6359);font-family:\"JetBrains Mono\",ui-monospace,monospace;font-size:12px;font-weight:500;cursor:pointer}.ds-seg button:hover{color:var(--foreground,#16302a)}.ds-seg button[aria-checked=true]{background:var(--accent-cyan-soft,#e6efe9);color:var(--accent-cyan-hi,#12301f);border-color:color-mix(in srgb,var(--accent-cyan,#1f4d3a) 60%,transparent);font-weight:600}.ds-seg button:focus-visible{outline:2px solid var(--focus-ring,#1f4d3a);outline-offset:1px}"
     },
     {
       "name": "Status Badge",
       "kind": "chip",
       "refersTo": "badge",
-      "description": "A stream decision or state: soft background, a dot, and always the name.",
-      "html": "<span class=\"ds-badge ds-badge-dp\"><span class=\"ds-dot\"></span>Direct Play</span> <span class=\"ds-badge ds-badge-hw\"><span class=\"ds-dot\"></span>HW Transcode</span>",
-      "css": ".ds-badge{display:inline-flex;align-items:center;gap:6px;padding:2px 10px;border-radius:9999px;font-family:Montserrat,ui-sans-serif,system-ui,sans-serif;font-size:12px;font-weight:600;white-space:nowrap}.ds-dot{width:6px;height:6px;border-radius:9999px;background:currentColor}.ds-badge-dp{background:var(--status-direct-play-soft,#ecfdf5);color:var(--status-direct-play,#047857)}.ds-badge-hw{background:var(--status-hw-transcode-soft,#f8f4ff);color:var(--status-hw-transcode,#6b35b5)}"
+      "description": "A stream decision or state (StatusBadge): rounded pill with a dot (pulsing only for live states), and always the name.",
+      "html": "<span class=\"ds-badge ds-badge-dp\" data-badge=\"status\"><span class=\"ds-dot\"></span>Direct Play</span> <span class=\"ds-badge ds-badge-hw\" data-badge=\"status\"><span class=\"ds-dot\"></span>HW Transcode</span>",
+      "css": ".ds-badge{display:inline-flex;align-items:center;gap:6px;padding:2px 10px;border-radius:9999px;font-family:Montserrat,ui-sans-serif,system-ui,sans-serif;font-size:10px;font-weight:600;white-space:nowrap}.ds-dot{width:6px;height:6px;border-radius:9999px;background:currentColor}.ds-badge-dp{background:var(--status-direct-play-soft,#ecfdf5);color:var(--status-direct-play,#047857)}.ds-badge-hw{background:var(--status-hw-transcode-soft,#f8f4ff);color:var(--status-hw-transcode,#6b35b5)}"
+    },
+    {
+      "name": "Tag",
+      "kind": "chip",
+      "refersTo": "badge",
+      "description": "A static label (Tag): bordered chip with 6px corners and no dot, for roles, servers, codecs, and media types.",
+      "html": "<span class=\"ds-tag\" data-badge=\"tag\">ADMIN</span> <span class=\"ds-tag ds-tag-mono\" data-badge=\"tag\">PLEX · Home Plex</span>",
+      "css": ".ds-tag{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:6px;border:1px solid var(--border,#d6dcd6);background:var(--secondary,#e9eee9);color:var(--muted-fg,#4d6359);font-family:Montserrat,ui-sans-serif,system-ui,sans-serif;font-size:10px;font-weight:600;white-space:nowrap}.ds-tag-mono{font-family:\"JetBrains Mono\",ui-monospace,monospace}"
     },
     {
       "name": "Card",
@@ -667,7 +675,7 @@
       },
       {
         "name": "The Ink, Not Fill, Rule",
-        "body": "Orange and pine as text always use their ink values (Tabby Ink, Pine Green or Pine Mist), never the fill values, so text keeps 4.5:1.",
+        "body": "Orange and pine as text always use their ink values (Tabby Ink / Tabby Ink Dusk, Pine Ink / Pine Ink Dusk), never the fill values (`tabby-orange`, `pine-mist`), so text keeps 4.5:1 in both themes.",
         "section": "colors"
       },
       {

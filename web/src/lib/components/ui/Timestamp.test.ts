@@ -55,4 +55,10 @@ describe('Timestamp', () => {
 		await vi.advanceTimersByTimeAsync(10 * 60_000);
 		expect(container.querySelector('time')!.textContent).toBe('15m ago');
 	});
+
+	it('handles non-finite timestamps safely without throwing', () => {
+		const { container } = render(Timestamp, { props: { at: Number.POSITIVE_INFINITY } });
+		expect(container.querySelector('time')).toBeNull();
+		expect(container.textContent).toBe('—');
+	});
 });

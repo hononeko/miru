@@ -15,7 +15,7 @@
 <a
 	{href}
 	class={cn(
-		'inline-flex w-fit items-center gap-1.5 rounded-sm text-xs font-medium text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan',
+		'inline-flex min-h-6 w-fit items-center gap-1.5 rounded-sm text-xs font-medium text-cyan-hi hover:underline',
 		className
 	)}
 >

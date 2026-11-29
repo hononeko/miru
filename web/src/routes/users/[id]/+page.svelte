@@ -172,6 +172,9 @@
 		} else {
 			detail = saved;
 		}
+		if (authStore.principal?.accountId && saved.user.accountId === authStore.principal.accountId) {
+			void authStore.refreshPrincipal();
+		}
 	}
 
 	async function loadWrapped(
@@ -296,12 +299,14 @@
 				/>
 			{/snippet}
 			{#snippet heading()}
-				<UserNameEditor
-					user={detail!.user}
-					profiles={linkedProfiles}
-					canEdit={authStore.isAdmin}
-					onsaved={handleNameSaved}
-				/>
+				{#key detail!.user.id}
+					<UserNameEditor
+						user={detail!.user}
+						profiles={linkedProfiles}
+						canEdit={authStore.isAdmin}
+						onsaved={handleNameSaved}
+					/>
+				{/key}
 			{/snippet}
 			{#snippet badges()}
 				{#if detail!.user.isAdmin}
@@ -427,7 +432,7 @@
 														...(userServerId ? { serverId: userServerId } : {})
 													});
 												}}
-												class="group flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg bg-elevated px-2.5 py-1.5 text-left transition-colors hover:bg-subtle/80 focus-visible:outline-1 focus-visible:outline-cyan"
+												class="group flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg bg-elevated px-2.5 py-1.5 text-left transition-colors hover:bg-subtle/80"
 											>
 												<span class="truncate font-heading text-[11px] font-semibold text-fg-primary group-hover:text-cyan-hi">
 													{item.title}

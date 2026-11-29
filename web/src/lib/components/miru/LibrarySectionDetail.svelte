@@ -177,12 +177,19 @@
 <!-- Section View Mode Switcher (Overview vs Hygiene / Stale Media) -->
 {#if authStore.isAdmin}
 	<div class="flex flex-wrap items-center justify-between gap-3">
-		<SegmentedControl options={VIEW_OPTIONS} value={activeTab} onchange={(next) => (activeTab = next)} label="Library view" />
+		<SegmentedControl
+			options={VIEW_OPTIONS}
+			value={activeTab}
+			onchange={(next) => (activeTab = next)}
+			label="Library view"
+			role="tablist"
+		/>
 	</div>
 {/if}
 
 {#if !showHygiene}
 	<!-- Breakdown + Growth Row -->
+	<div role={authStore.isAdmin ? 'tabpanel' : undefined} class="flex flex-col gap-5">
 	<section class="grid grid-cols-1 gap-4 lg:grid-cols-12">
 		<div class="flex flex-col gap-4 rounded-xl border border-border bg-surface p-4 lg:col-span-7">
 			<div class="flex items-center justify-between gap-2">
@@ -310,7 +317,7 @@
 								{item.title}
 							</p>
 							{#if item.videoResolution}
-								<Tag tone="cyan" mono class="px-1.5 py-0 text-[9px]">
+								<Tag tone="cyan" mono class="px-1.5 py-0">
 									{item.videoResolution.toUpperCase()}
 								</Tag>
 							{/if}
@@ -323,9 +330,10 @@
 			</div>
 		{/if}
 	</section>
+	</div>
 {:else}
 	<!-- Stale / Unwatched Media Hygiene Tab -->
-	<section class="flex flex-col gap-4" aria-label="Stale media hygiene report">
+	<div role="tabpanel" class="flex flex-col gap-4" aria-label="Stale media hygiene report">
 		<!-- Reclaimable Storage KPI Strip -->
 		<div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
 			<KpiCard
@@ -446,5 +454,5 @@
 				</div>
 			{/if}
 		</div>
-	</section>
+	</div>
 {/if}

@@ -7,6 +7,7 @@
 		icon?: Component<{ class?: string }>;
 		/** Longer description, shown as a tooltip */
 		title?: string;
+		disabled?: boolean;
 	};
 </script>
 
@@ -14,12 +15,12 @@
 	import { cn } from '$lib/utils';
 
 	/**
-	 * Picks one of a few options: a time range, a view, a filter. A radio group, so keyboard users reach it with one
-	 * Tab and move between options with the arrow keys, Home and End (DESIGN.md, Segmented controls).
+	 * Picks one of a few options: a time range, a view, a filter. Defaults to a radio group; pass role="tablist" when
+	 * switching page panels so screen readers announce tabs (DESIGN.md, Segmented controls).
 	 */
 	type Props = {
 		options: ReadonlyArray<SegmentOption<T>>;
-		/** The selected option; unset selects none, and the first option takes the Tab stop */
+		/** The selected option; unset selects none, and the first enabled option takes the Tab stop */
 		value: T | null | undefined;
 		onchange: (value: T) => void;
 		/** Accessible name of the group, such as "Time range" */
@@ -28,30 +29,54 @@
 		mono?: boolean;
 		/** Stretch to the container's width with equal segments, as in forms */
 		fullWidth?: boolean;
+		/** Use "tablist" when the control switches distinct tab panels */
+		role?: 'radiogroup' | 'tablist';
 		class?: string;
 	};
 
-	let { options, value, onchange, label, mono = false, fullWidth = false, class: className = '' }: Props = $props();
+	let {
+		options,
+		value,
+		onchange,
+		label,
+		mono = false,
+		fullWidth = false,
+		role = 'radiogroup',
+		class: className = ''
+	}: Props = $props();
 
-	const buttons: HTMLButtonElement[] = [];
-	const selectedIndex = $derived(options.findIndex((option) => option.value === value));
+	let buttons = $state<(HTMLButtonElement | null)[]>([]);
+	const selectedIndex = $derived(options.findIndex((option) => option.value === value && !option.disabled));
+	const firstEnabledIndex = $derived(options.findIndex((option) => !option.disabled));
+	const isTabs = $derived(role === 'tablist');
+
+	function findEnabledIndex(start: number, step: 1 | -1): number {
+		for (let offset = 0; offset < options.length; offset++) {
+			const idx = (start + step * offset + options.length) % options.length;
+			if (!options[idx]?.disabled) return idx;
+		}
+		return -1;
+	}
 
 	function select(index: number) {
-		onchange(options[index].value);
+		const option = options[index];
+		if (!option || option.disabled) return;
+		onchange(option.value);
 		buttons[index]?.focus();
 	}
 
 	function handleKeydown(event: KeyboardEvent, index: number) {
+		if (options.length === 0) return;
 		const last = options.length - 1;
 		const next =
 			event.key === 'ArrowRight' || event.key === 'ArrowDown'
-				? index === last ? 0 : index + 1
+				? findEnabledIndex((index + 1) % options.length, 1)
 				: event.key === 'ArrowLeft' || event.key === 'ArrowUp'
-					? index === 0 ? last : index - 1
+					? findEnabledIndex((index - 1 + options.length) % options.length, -1)
 					: event.key === 'Home'
-						? 0
+						? findEnabledIndex(0, 1)
 						: event.key === 'End'
-							? last
+							? findEnabledIndex(last, -1)
 							: -1;
 		if (next < 0) return;
 		event.preventDefault();
@@ -60,14 +85,14 @@
 </script>
 
 <div
-	role="radiogroup"
+	{role}
 	aria-label={label}
 	class={cn(
 		'items-center gap-0.5 rounded-lg border border-border bg-surface p-0.5',
-		fullWidth ? 'grid' : 'inline-flex',
+		fullWidth ? 'grid w-full' : 'inline-flex max-w-full overflow-x-auto',
 		className
 	)}
-	style:grid-template-columns={fullWidth ? `repeat(${options.length}, minmax(0, 1fr))` : undefined}
+	style:grid-template-columns={fullWidth ? `repeat(${Math.max(1, options.length)}, minmax(0, 1fr))` : undefined}
 >
 	{#each options as option, index (option.value)}
 		{@const active = index === selectedIndex}
@@ -75,14 +100,17 @@
 		<button
 			bind:this={buttons[index]}
 			type="button"
-			role="radio"
-			aria-checked={active}
-			tabindex={active || (selectedIndex < 0 && index === 0) ? 0 : -1}
+			role={isTabs ? 'tab' : 'radio'}
+			aria-checked={isTabs ? undefined : active}
+			aria-selected={isTabs ? active : undefined}
+			disabled={option.disabled}
+			tabindex={option.disabled ? -1 : active || (selectedIndex < 0 && index === firstEnabledIndex) ? 0 : -1}
 			title={option.title}
-			onclick={() => onchange(option.value)}
+			onclick={() => !option.disabled && onchange(option.value)}
 			onkeydown={(event) => handleKeydown(event, index)}
 			class={cn(
-				'inline-flex min-h-7 cursor-pointer items-center justify-center gap-1.5 rounded-md border px-2.5 py-1 text-xs whitespace-nowrap transition-[background-color,border-color,color,transform] duration-150 ease-[var(--ease-out-quart)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cyan active:scale-[0.97] motion-reduce:transition-none motion-reduce:active:scale-100',
+				'inline-flex min-h-7 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-md border px-2.5 py-1 text-xs transition-[background-color,border-color,color,transform] duration-150 ease-[var(--ease-out-quart)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring active:scale-[0.97] disabled:pointer-events-none disabled:opacity-50 motion-reduce:transition-none motion-reduce:active:scale-100',
+				fullWidth ? 'whitespace-normal text-center leading-tight' : 'whitespace-nowrap',
 				mono ? 'font-mono tabular-nums' : 'font-heading',
 				active
 					? 'border-cyan/60 bg-cyan-soft font-semibold text-cyan-hi'

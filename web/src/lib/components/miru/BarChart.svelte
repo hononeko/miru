@@ -182,10 +182,10 @@
 								data-testid="bar-outline"
 								class={cn(
 									'pointer-events-none absolute inset-x-0 transition-[top,bottom,box-shadow] duration-300 ease-[var(--ease-out-quart)]',
-									'group-focus-visible:ring-2 group-focus-visible:ring-fg-primary/80 group-focus-visible:ring-offset-1 group-focus-visible:ring-offset-surface',
+									'group-focus-visible:ring-2 group-focus-visible:ring-focus-ring group-focus-visible:ring-offset-1 group-focus-visible:ring-offset-surface',
 									hasUpperBar && 'rounded-t-sm',
 									negativeValue > 0 && 'rounded-b-sm',
-									isOpen && 'ring-2 ring-fg-primary/80 ring-offset-1 ring-offset-surface'
+									isOpen && 'ring-2 ring-focus-ring ring-offset-1 ring-offset-surface'
 								)}
 								style:top={`${100 - baselinePct - (hasUpperBar ? barHeightPct(point.value) : 0)}%`}
 								style:bottom={`${baselinePct - (negativeValue > 0 ? barHeightPct(negativeValue) : 0)}%`}

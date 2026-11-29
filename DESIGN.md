@@ -10,6 +10,8 @@ colors:
   tabby-wash-dusk: "#311602"
   pine-green: "#1f4d3a"
   pine-mist: "#5c7a68"
+  pine-ink: "#12301f"
+  pine-ink-dusk: "#b7cfc0"
   pine-wash: "#e6efe9"
   pine-wash-dusk: "#15261c"
   cool-stone: "#f5f7f5"
@@ -185,7 +187,8 @@ In code the pine family is still named `--accent-cyan` / `cyan`; it is pine gree
 - **Tabby Wash** (`tabby-wash`, `tabby-wash-dusk` in dark): the soft orange background behind active navigation and orange badges.
 
 ### Secondary
-- **Pine Green** (`pine-green`; `pine-mist` in dark): the quieter brand colour. Secondary filled buttons, focus rings, the active segment of a range control, links, toggles. In dark it lightens to Pine Mist so it still reads on spruce.
+- **Pine Green** (`pine-green`; `pine-mist` in dark): the quieter brand colour for fills, focus rings (`--focus-ring`), borders and toggles. In dark it lightens to Pine Mist so non-text indicators stay above 3:1 on spruce.
+- **Pine Ink** (`pine-ink`, `pine-ink-dusk` in dark; `--accent-cyan-hi` in code): pine text and icons (links, active segments, highlighted metrics) that must pass 4.5:1 in both themes (`9.58:1` on `pine-wash-dusk`).
 - **Pine Wash** (`pine-wash`, `pine-wash-dusk` in dark): the background of active segments and pine badges.
 
 ### Status (semantic, never decorative)
@@ -210,7 +213,7 @@ In code the pine family is still named `--accent-cyan` / `cyan`; it is pine gree
 
 **The Glow Means Live Rule.** The orange glow and breathing border belong to a stream that is playing *and* whose data is current. A paused stream, or any card while live updates have stopped, loses the glow.
 
-**The Ink, Not Fill, Rule.** Orange and pine as text always use their ink values (Tabby Ink, Pine Green or Pine Mist), never the fill values, so text keeps 4.5:1.
+**The Ink, Not Fill, Rule.** Orange and pine as text always use their ink values (Tabby Ink / Tabby Ink Dusk, Pine Ink / Pine Ink Dusk), never the fill values (`tabby-orange`, `pine-mist`), so text keeps 4.5:1 in both themes.
 
 ## Typography
 
@@ -279,7 +282,7 @@ Every surface has a 1px border. Form controls use the stronger Field Edge so the
 ### Buttons
 Tactile and confident: they rise a pixel on hover, press to 98% on click, and show the focus ring.
 
-Every focusable element shows the same focus ring: a 2px pine outline offset by 2px (`--focus-ring`), set once in `app.css`.
+Every focusable element uses the same focus token (`--focus-ring`): a 2px pine outline offset by 2px on `:focus-visible`, set once in `app.css`. Text inputs and selects use the same `--focus-ring` token on `:focus` (both pointer click and keyboard focus) so the active field stays clearly marked while typing.
 - **Shape:** gently rounded (8px); 32px tall small, 36px default, 44px large.
 - **Primary:** tabby orange with spruce ink, plus the primary lift and a warm diagonal sheen on hover. One per view or action group.
 - **Pine:** pine green with white text, the same lift and sheen. For a confident secondary action, never beside a primary as an equal.
@@ -290,7 +293,7 @@ Every focusable element shows the same focus ring: a 2px pine outline offset by 
 Small rounded pills on a soft background.
 - **Status badges** carry a dot (which pulses only for live states) and a short status word.
 - **Tags** (role, sign-in method, media type, codec) carry no dot; codec and server tags use monospace.
-- Status badges are pills with a dot (`StatusBadge`); tags are small bordered chips without one (`Tag`), so shape alone tells them apart.
+- Status badges are pills with a dot (`StatusBadge`); tags are small bordered chips without one (`Tag`), so shape alone tells them apart. Both currently render at 10px pending MRU-107's 12px floor pass.
 
 ### Cards and sections
 - **Corner style:** 12px.

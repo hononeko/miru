@@ -126,7 +126,7 @@
 			bind:value={query}
 			placeholder="Filter users…"
 			aria-label="Filter users"
-			class="w-full rounded-lg border border-input-border bg-surface py-2 pl-9 pr-3 text-xs text-fg-primary placeholder:text-fg-muted focus:border-cyan focus:outline-none focus:ring-2 focus:ring-cyan"
+			class="w-full rounded-lg border border-input-border bg-surface py-2 pl-9 pr-3 text-xs text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 		/>
 	</div>
 
@@ -141,6 +141,18 @@
 	{:else if filteredUsers.length === 0}
 		{#if query.trim()}
 			<EmptyState title={`No users match “${query.trim()}”`} action={{ label: 'Clear search', onclick: () => (query = '') }} />
+		{:else if selectedServerId}
+			<EmptyState
+				title="No users on this server"
+				description="No synced media users belong to the selected server."
+				action={{
+					label: 'Show all servers',
+					onclick: () => {
+						selectedServerId = null;
+						void loadUsers(null);
+					}
+				}}
+			/>
 		{:else}
 			<EmptyState
 				title="No media users yet"

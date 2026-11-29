@@ -199,9 +199,10 @@ export function formatTimestamp(
 	prefs?: UserDateTimePrefs,
 	nowMs = Date.now()
 ): string {
-	if (!timestampMs) return '—';
+	if (typeof timestampMs !== 'number' || !Number.isFinite(timestampMs) || timestampMs === 0) return '—';
 	const ageMs = nowMs - timestampMs;
-	if (prefs?.relativeTimestamps !== false && ageMs >= 0 && ageMs < DAY_MS) {
+	// Tolerate small server-ahead clock skew (< 60s) so fresh events say "just now" instead of flickering.
+	if (prefs?.relativeTimestamps !== false && ageMs > -MINUTE_MS && ageMs < DAY_MS) {
 		if (ageMs < MINUTE_MS) return 'just now';
 		const minutes = Math.floor(ageMs / MINUTE_MS);
 		return minutes < 60 ? `${minutes}m ago` : `${Math.floor(minutes / 60)}h ago`;
@@ -212,7 +213,7 @@ export function formatTimestamp(
 export function formatPreferencePreview(prefs: UserDateTimePrefs, sampleMs = Date.now()): string {
 	const absolute = formatDateTime(sampleMs, prefs);
 	if (prefs.relativeTimestamps !== false) {
-		return `${absolute} · ${formatRelativeTime(sampleMs, sampleMs + 5 * 60_000, prefs)}`;
+		return `${absolute} · ${formatTimestamp(sampleMs, prefs, sampleMs + 5 * 60_000)}`;
 	}
 	return absolute;
 }

@@ -427,7 +427,7 @@
 								maxlength={100}
 								placeholder={authStore.principal?.displayName || authStore.principal?.username || 'Display name'}
 								bind:value={profileDisplayName}
-								class="min-w-0 flex-1 rounded-lg border border-input-border bg-canvas px-3 py-1.5 text-xs text-fg-primary focus:border-cyan focus:outline-none focus:ring-2 focus:ring-cyan"
+								class="min-w-0 flex-1 rounded-lg border border-input-border bg-canvas px-3 py-1.5 text-xs text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 							/>
 							<Button
 								type="button"
@@ -534,7 +534,7 @@
 						<select
 							bind:value={draft.dateFormat}
 							aria-label="Date layout"
-							class="h-[38px] rounded-xl border border-input-border bg-elevated px-3 text-xs font-medium text-fg-primary focus:border-cyan focus:outline-none focus:ring-2 focus:ring-cyan"
+							class="h-[38px] rounded-xl border border-input-border bg-elevated px-3 text-xs font-medium text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 						>
 							{#each DATE_OPTIONS as opt}
 								<option value={opt.value}>{opt.label}</option>
@@ -634,7 +634,7 @@
 								type="password"
 								autocomplete="current-password"
 								bind:value={currentPassword}
-								class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-xs text-fg-primary focus:border-cyan focus:outline-none focus:ring-2 focus:ring-cyan"
+								class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-xs text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 							/>
 						</label>
 						<div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
@@ -644,7 +644,7 @@
 									type="password"
 									autocomplete="new-password"
 									bind:value={newPassword}
-									class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-xs text-fg-primary focus:border-cyan focus:outline-none focus:ring-2 focus:ring-cyan"
+									class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-xs text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 								/>
 							</label>
 							<label class="flex flex-col gap-1">
@@ -653,7 +653,7 @@
 									type="password"
 									autocomplete="new-password"
 									bind:value={confirmNewPassword}
-									class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-xs text-fg-primary focus:border-cyan focus:outline-none focus:ring-2 focus:ring-cyan"
+									class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-xs text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 								/>
 							</label>
 						</div>

@@ -95,7 +95,7 @@ test.describe('Libraries browsing, admin-triggered deep sync & media details', (
 		await mediaDialog.getByRole('button', { name: 'Close', exact: true }).click();
 
 		// Switch to Hygiene / Stale Media tab and verify threshold & sort controls
-		await page.getByRole('radio', { name: 'Hygiene / Stale Media' }).click();
+		await page.getByRole('tab', { name: 'Hygiene / Stale Media' }).click();
 		await expect(page.getByText('Reclaimable Storage')).toBeVisible();
 		await expect(page.getByRole('heading', { name: 'Stale & Unwatched Media · TV Shows' })).toBeVisible();
 		await page.getByRole('radiogroup', { name: 'Unwatched threshold' }).getByRole('radio', { name: 'Never played' }).click();

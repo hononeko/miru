@@ -33,6 +33,7 @@ import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldHaveSize
+import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.ktor.client.engine.mock.MockEngine
@@ -55,9 +56,11 @@ import kotlin.time.Duration.Companion.hours
 private class InMemorySyncUserRepository : UserRepository {
     private val byId = linkedMapOf<String, UserRecord>()
 
+    // Like the real repository, upsert keeps the stored alias.
     override suspend fun upsert(user: UserRecord): Either<MiruError.PersistenceError, UserRecord> {
-        byId[user.id] = user
-        return user.right()
+        val saved = user.copy(alias = byId[user.id]?.alias)
+        byId[user.id] = saved
+        return saved.right()
     }
 
     override suspend fun findById(id: String): Either<MiruError.PersistenceError, UserRecord?> = byId[id].right()
@@ -81,6 +84,26 @@ private class InMemorySyncUserRepository : UserRepository {
         lastSeenAtMs: Long,
         updatedAtMs: Long,
     ): Either<MiruError.PersistenceError, Boolean> = false.right()
+
+    override suspend fun updateAlias(
+        id: String,
+        alias: String?,
+        updatedAtMs: Long,
+    ): Either<MiruError.PersistenceError, UserRecord?> {
+        val updated = byId[id]?.copy(alias = alias, updatedAtMs = updatedAtMs) ?: return null.right()
+        byId[id] = updated
+        return updated.right()
+    }
+
+    override suspend fun setAliasIfUnset(
+        id: String,
+        alias: String,
+        updatedAtMs: Long,
+    ): Either<MiruError.PersistenceError, Boolean> {
+        val user = byId[id]?.takeIf { it.alias == null } ?: return false.right()
+        byId[id] = user.copy(alias = alias, updatedAtMs = updatedAtMs)
+        return true.right()
+    }
 }
 
 private class FakeUserAdapter(
@@ -259,6 +282,69 @@ class PlexUserSyncServiceTest :
                 yukiAfterSecond.displayName shouldBe "Yuki Tanaka"
                 yukiAfterSecond.email shouldBe "yuki@example.com"
                 yukiAfterSecond.thumbUrl shouldBe "https://plex.tv/users/yuki/avatar?c=2"
+            } finally {
+                handle.close()
+                dir.toFile().deleteRecursively()
+            }
+        }
+
+        test("syncOnce keeps an admin's alias while the synced name follows renames, and never copies the alias into it") {
+            val dir = Files.createTempDirectory("miru-user-sync-alias-test-")
+            val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dir.resolve("sync.db").toString())).shouldBeRight()
+            try {
+                ExposedMediaServerRepository(handle)
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-1",
+                            name = "Main Plex",
+                            serverType = "PLEX",
+                            machineId = "mach-1",
+                            baseUrl = "http://plex.local:32400",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                val userRepo = ExposedUserRepository(handle)
+                var plexName = "mom42"
+                val adapter =
+                    FakeUserAdapter {
+                        listOf(
+                            MediaUser(
+                                externalId = "3003",
+                                username = "mom42",
+                                displayName = plexName,
+                                email = null,
+                                thumbUrl = null,
+                                isAdmin = false,
+                            ),
+                        ).right()
+                    }
+                val service =
+                    PlexUserSyncService(
+                        adapter = adapter,
+                        serverIdProvider = { "srv-1".right() },
+                        userRepository = userRepo,
+                        clock = { 100_000L },
+                    )
+
+                service.syncOnce().shouldBeRight() shouldBe 1
+                val synced = userRepo.findByExternalId("srv-1", "3003").shouldBeRight().shouldNotBeNull()
+                userRepo.updateAlias(synced.id, "Mom", updatedAtMs = 150_000L).shouldBeRight()
+
+                // Renamed on Plex: the synced name follows, the alias stays and is still what Miru shows.
+                plexName = "Margaret"
+                service.syncOnce().shouldBeRight() shouldBe 1
+                val renamed = userRepo.findById(synced.id).shouldBeRight().shouldNotBeNull()
+                renamed.displayName shouldBe "Margaret"
+                renamed.alias shouldBe "Mom"
+                renamed.shownName shouldBe "Mom"
+
+                // Plex sends no name: the last synced name stays, not the alias.
+                plexName = ""
+                service.syncOnce().shouldBeRight() shouldBe 1
+                val unnamed = userRepo.findById(synced.id).shouldBeRight().shouldNotBeNull()
+                unnamed.displayName shouldBe "Margaret"
+                unnamed.alias shouldBe "Mom"
             } finally {
                 handle.close()
                 dir.toFile().deleteRecursively()

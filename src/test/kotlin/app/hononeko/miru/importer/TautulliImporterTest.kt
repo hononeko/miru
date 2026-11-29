@@ -5,8 +5,11 @@ import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle
+import app.hononeko.miru.persistence.model.AuthAccountRecord
+import app.hononeko.miru.persistence.model.DisplayNameMutation
 import app.hononeko.miru.persistence.model.HistoryFilter
 import app.hononeko.miru.persistence.model.MediaServerRecord
+import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
 import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
@@ -33,6 +36,8 @@ private class ImporterTestHarness(
     val userRepo: ExposedUserRepository,
     val historyRepo: ExposedPlaybackHistoryRepository,
     val service: TautulliImporterService,
+    val accountRepo: ExposedAuthAccountRepository,
+    val renamedAccounts: MutableList<String>,
 ) : AutoCloseable {
     override fun close() {
         dbHandle.close()
@@ -47,12 +52,16 @@ private fun createImporterHarness(): ImporterTestHarness {
     val serverRepo = ExposedMediaServerRepository(handle)
     val userRepo = ExposedUserRepository(handle)
     val historyRepo = ExposedPlaybackHistoryRepository(handle)
+    val accountRepo = ExposedAuthAccountRepository(handle)
+    val renamedAccounts = mutableListOf<String>()
     val service =
         TautulliImporterService(
             mediaServerRepository = serverRepo,
             userRepository = userRepo,
             playbackHistoryRepository = historyRepo,
             fallbackBaseUrl = "http://plex.local:32400",
+            authAccountRepository = accountRepo,
+            onAccountProfileChanged = { renamedAccounts += it },
         )
     return ImporterTestHarness(
         tempDir = dir,
@@ -61,6 +70,8 @@ private fun createImporterHarness(): ImporterTestHarness {
         userRepo = userRepo,
         historyRepo = historyRepo,
         service = service,
+        accountRepo = accountRepo,
+        renamedAccounts = renamedAccounts,
     )
 }
 
@@ -305,8 +316,13 @@ class TautulliImporterTest :
                 val users = harness.userRepo.findAll().shouldBeRight()
                 users shouldHaveSize 3
                 val alice = users.first { it.externalUserId == "101" }
-                alice.displayName shouldBe "Alice K"
+                // Tautulli's friendly_name is the name its admin chose, so it becomes Alice's alias; the server's own name
+                // for her comes with the next user sync.
+                alice.alias shouldBe "Alice K"
+                alice.displayName shouldBe null
+                alice.shownName shouldBe "Alice K"
                 alice.isAdmin shouldBe true
+                users.first { it.externalUserId == "102" }.alias shouldBe null
                 val charlie = users.first { it.externalUserId == "205" }
                 charlie.username shouldBe "charlie"
 
@@ -381,6 +397,7 @@ class TautulliImporterTest :
                 harness.service.import(fixture, TautulliImportOptions(dryRun = false)).shouldBeRight()
                 val alice = user("101")
                 alice.displayName shouldBe "Alice Kowalski"
+                alice.alias shouldBe "Alice K"
                 alice.email shouldBe "alice@plex.example"
                 alice.thumbUrl shouldBe "https://plex.tv/users/101/avatar"
                 alice.isAdmin shouldBe false
@@ -391,10 +408,79 @@ class TautulliImporterTest :
                 bob.deactivatedAtMs shouldBe 7_000L
                 alice.deactivatedAtMs shouldBe null
 
-                // A server name that only repeats the username gives way to Tautulli's friendly name
+                // The synced name stays the server's, even when it only repeats the username
                 harness.userRepo.upsert(alice.copy(displayName = "alice")).shouldBeRight()
                 harness.service.import(fixture, TautulliImportOptions(dryRun = false)).shouldBeRight()
-                user("101").displayName shouldBe "Alice K"
+                user("101").displayName shouldBe "alice"
+                user("101").shownName shouldBe "Alice K"
+            }
+        }
+
+        test("makes a custom friendly_name the alias, unless it repeats the username or synced name or an alias is set") {
+            createImporterHarness().use { harness ->
+                val fixture = createRichTautulliFixture(harness.tempDir.resolve("tautulli.db"))
+                DriverManager.getConnection("jdbc:sqlite:${fixture.toAbsolutePath()}").use { conn ->
+                    conn.createStatement().use { stmt ->
+                        // Bob's friendly_name only repeats his username, as Tautulli's often does
+                        stmt.executeUpdate("UPDATE users SET friendly_name = ' bob ' WHERE user_id = 102")
+                        stmt.executeUpdate("INSERT INTO users VALUES (205, 'charlie', 'Chuck', NULL, NULL, 0)")
+                    }
+                }
+                harness.service.import(fixture, TautulliImportOptions(dryRun = true)).shouldBeRight()
+                harness.userRepo.findAll().shouldBeRight().shouldBeEmpty()
+
+                harness.service.import(fixture, TautulliImportOptions(dryRun = false)).shouldBeRight()
+                suspend fun user(externalId: String) =
+                    harness.userRepo.findAll().shouldBeRight().first { it.externalUserId == externalId }
+                user("101").alias shouldBe "Alice K"
+                user("102").alias shouldBe null
+                user("205").alias shouldBe "Chuck"
+
+                // An alias set in Miru stays, and a cleared one is filled again only by a friendly_name that is new
+                harness.userRepo.updateAlias(user("101").id, "Ally", updatedAtMs = 2_000L).shouldBeRight()
+                harness.userRepo.updateAlias(user("205").id, null, updatedAtMs = 2_000L).shouldBeRight()
+                harness.userRepo.upsert(user("205").copy(displayName = "Chuck")).shouldBeRight()
+                harness.service.import(fixture, TautulliImportOptions(dryRun = false)).shouldBeRight()
+                user("101").alias shouldBe "Ally"
+                // Charlie's friendly_name is now his synced name too, so it is no alias
+                user("205").alias shouldBe null
+                user("205").shownName shouldBe "Chuck"
+                harness.renamedAccounts.shouldBeEmpty()
+            }
+        }
+
+        test("names the account of a linked user after their friendly_name, unless the account has a name") {
+            createImporterHarness().use { harness ->
+                val fixture = createRichTautulliFixture(harness.tempDir.resolve("tautulli.db"))
+                harness.service.import(fixture, TautulliImportOptions(dryRun = false)).shouldBeRight()
+                suspend fun user(externalId: String) =
+                    harness.userRepo.findAll().shouldBeRight().first { it.externalUserId == externalId }
+                harness.userRepo.updateAlias(user("101").id, null, updatedAtMs = 2_000L).shouldBeRight()
+                val account =
+                    AuthAccountRecord(
+                        id = "acc-alice",
+                        username = "alice",
+                        usernameNormalized = "alice",
+                        passwordHash = "hash",
+                        role = "USER",
+                        createdAtMs = 1_000L,
+                        updatedAtMs = 1_000L,
+                    )
+                harness.accountRepo.insert(account).shouldBeRight()
+                harness.accountRepo.replaceLinkedMediaUserIds("acc-alice", setOf(user("101").id), createdAtMs = 2_000L).shouldBeRight()
+
+                harness.service.import(fixture, TautulliImportOptions(dryRun = false)).shouldBeRight()
+                // Alice is one person, so her name goes on her account rather than on her Plex user
+                harness.accountRepo.findById("acc-alice").shouldBeRight()?.displayName shouldBe "Alice K"
+                user("101").alias shouldBe null
+                harness.renamedAccounts shouldBe listOf("acc-alice")
+
+                harness.accountRepo
+                    .updateProfile("acc-alice", displayName = DisplayNameMutation.Set("Ally"), updatedAtMs = 3_000L)
+                    .shouldBeRight()
+                harness.service.import(fixture, TautulliImportOptions(dryRun = false)).shouldBeRight()
+                harness.accountRepo.findById("acc-alice").shouldBeRight()?.displayName shouldBe "Ally"
+                harness.renamedAccounts shouldBe listOf("acc-alice")
             }
         }
 

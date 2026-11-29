@@ -81,7 +81,7 @@ private fun mediaUser(
 
 class AccountProfileAutoImporterTest :
     FunSpec({
-        test("an account SSO links by email gets the name and avatar it lacks from the server connected first") {
+        test("an account SSO links by email gets the avatar it lacks from the server connected first, and no name") {
             val dir = Files.createTempDirectory("miru-auto-import-")
             val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dir.resolve("miru.db").toString())).shouldBeRight()
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -168,8 +168,9 @@ class AccountProfileAutoImporterTest :
                 linker.relinkAll().shouldBeRight() shouldBe 2
                 scope.coroutineContext.job.children.forEach { it.join() }
 
+                // Without a name of her own, Elena goes by her media users' names, which follow renames on the servers
                 val elena = accounts.findById("elena").shouldBeRight().shouldNotBeNull()
-                elena.displayName shouldBe "Elena P"
+                elena.displayName.shouldBeNull()
                 elena.avatarSourceServerId shouldBe "srv-plex"
                 accounts
                     .findAvatarById("elena")
@@ -182,7 +183,7 @@ class AccountProfileAutoImporterTest :
                 omar.displayName shouldBe "Omar R"
                 omar.avatarSourceServerId shouldBe "srv-plex"
 
-                // Once the account has its own profile, later matches leave it alone
+                // Once the account has its own avatar, later matches leave it alone
                 importer.importMissing("elena").shouldBeRight() shouldBe false
                 importer.importMissing("missing").shouldBeRight() shouldBe false
             } finally {
@@ -193,7 +194,7 @@ class AccountProfileAutoImporterTest :
             }
         }
 
-        test("the first server's user without a picture gives the account only a name") {
+        test("the first server's user without a picture gives the account nothing") {
             val dir = Files.createTempDirectory("miru-auto-import-name-")
             val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dir.resolve("miru.db").toString())).shouldBeRight()
             try {
@@ -241,9 +242,9 @@ class AccountProfileAutoImporterTest :
                         profileImport = ProfileImportSources(),
                         scope = CoroutineScope(Dispatchers.IO),
                     )
-                importer.importMissing("ana").shouldBeRight() shouldBe true
+                importer.importMissing("ana").shouldBeRight() shouldBe false
                 val ana = accounts.findById("ana").shouldBeRight().shouldNotBeNull()
-                ana.displayName shouldBe "Ana J"
+                ana.displayName.shouldBeNull()
                 ana.avatarUpdatedAtMs.shouldBeNull()
             } finally {
                 handle.close()

@@ -21,6 +21,7 @@ import app.hononeko.miru.persistence.model.TerminationAuditAction
 import app.hononeko.miru.persistence.model.TerminationAuditFilter
 import app.hononeko.miru.persistence.model.TerminationAuditSource
 import app.hononeko.miru.persistence.repository.ActiveSessionRepository
+import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.GuardrailRuleRepository
 import app.hononeko.miru.persistence.repository.StreamTerminationAuditRepository
 import app.hononeko.miru.persistence.repository.UserRepository
@@ -70,6 +71,8 @@ class StreamControlService(
     private val clock: () -> Long = System::currentTimeMillis,
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
     private val adapterForServer: (suspend (String) -> MediaServerAdapter?)? = null,
+    /** Names the users in the audit by their account's name, like the rest of Miru does. */
+    private val authAccountRepository: AuthAccountRepository? = null,
 ) {
     private val logger = LoggerFactory.getLogger(StreamControlService::class.java)
     private val _terminatedEvents =
@@ -122,11 +125,7 @@ class StreamControlService(
                     ?: raise(MiruError.NotFound(resource = "Stream session", id = trimmedSessionId))
 
             val outcome = terminateOnServer(session, effectiveReason)
-            val targetUsername =
-                userRepository
-                    .findById(session.userId)
-                    .getOrNull()
-                    ?.let { user -> user.displayName?.takeIf { it.isNotBlank() } ?: user.username }
+            val targetUsername = shownNamesOf(listOf(session.userId))[session.userId]
             val audit =
                 session.toAuditRecord(
                     source = TerminationAuditSource.MANUAL,
@@ -298,18 +297,18 @@ class StreamControlService(
         val decisions = evaluator.evaluate(sessions, effectiveRules, clock())
         if (decisions.isEmpty()) return
 
-        val userIds = decisions.map { it.session.userId }.distinct()
-        val usersById =
-            userRepository
-                .findByIds(userIds)
-                .fold(ifLeft = { emptyMap() }, ifRight = { list -> list.associateBy { it.id } })
-
+        val namesByUserId = shownNamesOf(decisions.map { it.session.userId }.distinct())
         for (decision in decisions) {
-            val targetUser = usersById[decision.session.userId]
-            val targetName = targetUser?.displayName?.takeIf { it.isNotBlank() } ?: targetUser?.username
-            executeGuardrailDecision(decision, targetName)
+            executeGuardrailDecision(decision, namesByUserId[decision.session.userId])
         }
     }
+
+    /** The names the audit records for these media users; a lookup that fails leaves them unnamed. */
+    private suspend fun shownNamesOf(mediaUserIds: List<String>): Map<String, String> =
+        ViewerIdentityResolver
+            .resolveShownNames(userRepository, authAccountRepository, mediaUserIds)
+            .getOrNull()
+            .orEmpty()
 
     suspend fun onSessionStopped(key: ActiveSessionKey) {
         evaluator.onSessionStopped(key)

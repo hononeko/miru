@@ -38,9 +38,11 @@ private class InMemoryUserRepository(
 ) : UserRepository {
     private val byId = users.associateBy { it.id }.toMutableMap()
 
+    // Like the real repository, upsert keeps the stored alias.
     override suspend fun upsert(user: UserRecord): Either<MiruError.PersistenceError, UserRecord> {
-        byId[user.id] = user
-        return user.right()
+        val saved = user.copy(alias = byId[user.id]?.alias)
+        byId[user.id] = saved
+        return saved.right()
     }
 
     override suspend fun findById(id: String): Either<MiruError.PersistenceError, UserRecord?> = byId[id].right()
@@ -64,6 +66,26 @@ private class InMemoryUserRepository(
         lastSeenAtMs: Long,
         updatedAtMs: Long,
     ): Either<MiruError.PersistenceError, Boolean> = false.right()
+
+    override suspend fun updateAlias(
+        id: String,
+        alias: String?,
+        updatedAtMs: Long,
+    ): Either<MiruError.PersistenceError, UserRecord?> {
+        val updated = byId[id]?.copy(alias = alias, updatedAtMs = updatedAtMs) ?: return null.right()
+        byId[id] = updated
+        return updated.right()
+    }
+
+    override suspend fun setAliasIfUnset(
+        id: String,
+        alias: String,
+        updatedAtMs: Long,
+    ): Either<MiruError.PersistenceError, Boolean> {
+        val user = byId[id]?.takeIf { it.alias == null } ?: return false.right()
+        byId[id] = user.copy(alias = alias, updatedAtMs = updatedAtMs)
+        return true.right()
+    }
 }
 
 private val adminPrincipal =

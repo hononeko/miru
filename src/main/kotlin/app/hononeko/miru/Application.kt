@@ -207,15 +207,11 @@ private fun runServer() {
     val (oidcClient, oidcAuthService) =
         initOidcServices(appConfig, authService, accountRepository, emailLinker)
     val historyAndStatsService =
-        HistoryAndStatsService(
-            playbackHistoryRepository = playbackHistoryRepository,
-            userRepository = userRepository,
-            mediaServerRepository = mediaServerRepository,
-            authAccountRepository = accountRepository,
-            statsCache = statsCache,
-        )
+        createHistoryAndStatsService(playbackHistoryRepository, userRepository, mediaServerRepository, accountRepository, statsCache)
     val tautulliImporterService =
-        createTautulliImporterService(mediaServerRepository, userRepository, playbackHistoryRepository, appConfig)
+        createTautulliImporterService(mediaServerRepository, userRepository, playbackHistoryRepository, appConfig, accountRepository) {
+            authService.invalidateAccount(it)
+        }
     val wiring =
         createCoreServiceWiring(
             appConfig = appConfig,
@@ -228,6 +224,7 @@ private fun runServer() {
             emailLinker = emailLinker,
             accountRepository = accountRepository,
             onExpiredSessionsCleaned = { nowMs -> authService.evictExpiredSessions(nowMs) },
+            onAccountProfileChanged = authService::invalidateAccount,
         )
     attachAccountProfileAutoImporter(authService, accountRepository, userRepository, mediaServerRepository, emailLinker, wiring)
     val readinessChecks = listOf(NamedReadinessCheck("database", DatabaseReadinessCheck(databaseHandle)))
@@ -326,6 +323,7 @@ internal fun createCoreServiceWiring(
     emailLinker: EmailMediaUserLinker,
     accountRepository: AuthAccountRepository? = null,
     onExpiredSessionsCleaned: (Long) -> Unit = {},
+    onAccountProfileChanged: (String) -> Unit = {},
 ): CoreServiceWiring {
     val (plexRuntimeManager, jellyfinRuntimeManager, mediaServerRegistry) =
         createMediaServerRuntimes(appConfig, databaseHandle, mediaServerRepository, userRepository, playbackHistoryRepository)
@@ -371,6 +369,7 @@ internal fun createCoreServiceWiring(
             mediaServerRepository,
             mediaServerRegistry,
             accountRepository,
+            onAccountProfileChanged,
         )
     val streamControlService =
         createStreamControlService(
@@ -380,10 +379,19 @@ internal fun createCoreServiceWiring(
             databaseHandle,
             appConfig,
             mediaServerRegistry,
+            accountRepository,
         )
     val libraryQueryService = LibraryQueryService(libraryRepository = libraryRepository, mediaServerRepository = mediaServerRepository)
     val webhookBundle =
-        createWebhookServices(databaseHandle, mediaServerRegistry, streamControlService, userRepository, appConfig, appVersion)
+        createWebhookServices(
+            databaseHandle,
+            mediaServerRegistry,
+            streamControlService,
+            userRepository,
+            appConfig,
+            appVersion,
+            accountRepository,
+        )
     val mediaDetailsService =
         createMediaDetailsService(
             plexRuntimeManager,
@@ -392,14 +400,11 @@ internal fun createCoreServiceWiring(
             sectionAccessChecker,
             mediaServerRegistry,
             mediaServerRepository,
+            userRepository,
+            accountRepository,
         )
     val tautulliCompatService =
-        TautulliCompatService(
-            playbackHistoryRepository = playbackHistoryRepository,
-            userRepository = userRepository,
-            libraryRepository = libraryRepository,
-            serverIdProvider = plexRuntimeManager.serverIdProvider,
-        )
+        createTautulliCompatService(playbackHistoryRepository, userRepository, libraryRepository, plexRuntimeManager, accountRepository)
     val syncServices =
         createSyncServices(
             plexRuntimeManager = plexRuntimeManager,
@@ -504,6 +509,8 @@ private fun createMediaDetailsService(
     sectionAccessChecker: MediaSectionAccessChecker,
     mediaServerRegistry: MediaServerRegistry,
     mediaServerRepository: MediaServerRepository,
+    userRepository: UserRepository,
+    authAccountRepository: AuthAccountRepository?,
 ): MediaDetailsService =
     MediaDetailsService(
         mediaServerAdapter = plexRuntimeManager.adapter,
@@ -513,6 +520,8 @@ private fun createMediaDetailsService(
         adapterForServer = { sid -> mediaServerRegistry.adapterForServer(sid) },
         allServerAdaptersProvider = { mediaServerRegistry.activeServerAdapters() },
         mediaServerRepository = mediaServerRepository,
+        userRepository = userRepository,
+        authAccountRepository = authAccountRepository,
     )
 
 private fun createPlexOAuthService(
@@ -545,6 +554,7 @@ private fun createWebhookServices(
     userRepository: UserRepository,
     appConfig: AppConfig,
     appVersion: String,
+    authAccountRepository: AuthAccountRepository?,
 ): WebhookServicesBundle {
     val httpClient = LazyCloseableHttpClient { createWebhookHttpClient() }
     val targetRepository = CachingWebhookTargetRepository(ExposedWebhookTargetRepository(databaseHandle))
@@ -574,6 +584,7 @@ private fun createWebhookServices(
             dispatcher = dispatcher,
             scope = scope,
             serverInfoByIdProvider = { sid -> mediaServerRegistry.serverSummaryById(sid) },
+            authAccountRepository = authAccountRepository,
         )
     val service =
         WebhookService(
@@ -625,20 +636,6 @@ private fun createStatsResultCache(appConfig: AppConfig): StatsResultCache =
         ttlMs = appConfig.statsCache.ttlSeconds * MILLIS_PER_SECOND,
     )
 
-private fun createTautulliImporterService(
-    mediaServerRepository: MediaServerRepository,
-    userRepository: UserRepository,
-    playbackHistoryRepository: PlaybackHistoryRepository,
-    appConfig: AppConfig,
-): TautulliImporterService =
-    TautulliImporterService(
-        mediaServerRepository = mediaServerRepository,
-        userRepository = userRepository,
-        playbackHistoryRepository = playbackHistoryRepository,
-        fallbackBaseUrl = appConfig.plex.baseUrl,
-        defaultWatchedThresholdPercent = appConfig.session.watchedThresholdPercent,
-    )
-
 @Suppress("LongParameterList")
 private fun createStreamsAndUsersService(
     activeSessionRepository: ActiveSessionRepository,
@@ -647,6 +644,7 @@ private fun createStreamsAndUsersService(
     mediaServerRepository: MediaServerRepository,
     mediaServerRegistry: MediaServerRegistry,
     authAccountRepository: AuthAccountRepository? = null,
+    onAccountProfileChanged: (String) -> Unit = {},
 ): StreamsAndUsersService =
     StreamsAndUsersService(
         activeSessionRepository = activeSessionRepository,
@@ -656,6 +654,7 @@ private fun createStreamsAndUsersService(
         serverNameProvider = { mediaServerRegistry.currentDefaultServerName() },
         mediaServerRepository = mediaServerRepository,
         authAccountRepository = authAccountRepository,
+        onAccountProfileChanged = onAccountProfileChanged,
     )
 
 private fun createStreamControlService(
@@ -665,6 +664,7 @@ private fun createStreamControlService(
     databaseHandle: DatabaseHandle,
     appConfig: AppConfig,
     mediaServerRegistry: MediaServerRegistry,
+    authAccountRepository: AuthAccountRepository?,
 ): StreamControlService =
     StreamControlService(
         adapter = plexRuntimeManager.adapter,
@@ -674,6 +674,7 @@ private fun createStreamControlService(
         auditRepository = ExposedStreamTerminationAuditRepository(databaseHandle),
         guardrailsConfig = appConfig.guardrails,
         adapterForServer = { sid -> mediaServerRegistry.adapterForServer(sid) },
+        authAccountRepository = authAccountRepository,
     )
 
 internal data class SyncServices(

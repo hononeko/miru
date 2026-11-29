@@ -152,6 +152,7 @@ class PlexUserSyncService(
             mediaUser.username.trim().takeIf { it.isNotEmpty() }
                 ?: existing?.username
                 ?: externalId
+        // Falls back to the name the server sent last time, never to the alias, which lives in its own column.
         val displayName =
             mediaUser.displayName.trim().takeIf { it.isNotEmpty() }
                 ?: existing?.displayName
@@ -176,6 +177,8 @@ class PlexUserSyncService(
             updatedAtMs = nowMs,
             // Listed by the media server, so they have access (again).
             deactivatedAtMs = null,
+            // Only an admin sets the alias; upsert does not write it, and this keeps the record whole.
+            alias = existing?.alias,
         )
     }
 

@@ -116,6 +116,7 @@ data class LinkedUserProfileDto(
     val serverType: String? = null,
     val externalUserId: String,
     val username: String,
+    /** The name the media server has for this user, kept up to date by the user sync. */
     val displayName: String? = null,
     val isAdmin: Boolean,
     val avatarUrl: String? = null,
@@ -136,7 +137,10 @@ data class UserSummaryDto(
     val serverType: String? = null,
     val externalUserId: String,
     val username: String,
+    /** The person's name: the one set in Miru, else the best of their names on the media servers. */
     val displayName: String? = null,
+    /** Whether [displayName] was set in Miru; when false, it follows the names on the media servers. */
+    val hasCustomDisplayName: Boolean = false,
     val isAdmin: Boolean,
     val avatarUrl: String? = null,
     val isStreaming: Boolean,

@@ -3,7 +3,6 @@ package app.hononeko.miru.service
 import app.hononeko.miru.http.DailyMediaPlayDto
 import app.hononeko.miru.http.DailyPlayStatDto
 import app.hononeko.miru.http.DailyUserPlayDto
-import app.hononeko.miru.http.normalizedDisplayName
 import app.hononeko.miru.persistence.model.UserRecord
 import java.time.LocalDate
 
@@ -144,7 +143,7 @@ internal class DailyStatsAccumulator(
                 DailyUserPlayDto(
                     userId = userId,
                     username = user?.username ?: userId,
-                    displayName = user?.displayName.normalizedDisplayName(),
+                    displayName = user?.shownName,
                     deactivated = user?.isDeactivated == true,
                     playCount = stats.playCount,
                     watchDurationSec = stats.watchDurationSec,
@@ -216,5 +215,5 @@ private fun resolveViewerLabel(
     userId: String,
 ): String {
     val user = usersById[userId]
-    return user?.displayName.normalizedDisplayName() ?: user?.username ?: userId
+    return user?.shownName ?: user?.username ?: userId
 }

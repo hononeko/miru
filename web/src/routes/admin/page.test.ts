@@ -434,7 +434,6 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 				: (others as (...args: unknown[]) => unknown)(url, ...rest)) as never);
 		const imported: AccountResponse = {
 			...linkedBob,
-			displayName: 'Bobby',
 			avatarUrl: '/api/v1/users/acc-2/avatar?v=10',
 			avatarSourceServerId: 'srv-plex',
 			hasCustomAvatar: true
@@ -453,16 +452,19 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 		expect((screen.getByLabelText('Display Name') as HTMLInputElement).value).toBe('Bob B');
 		expect(screen.queryByRole('button', { name: 'Remove Avatar' })).toBeNull();
 
-		const serverSelect = screen.getByLabelText('Import from server') as HTMLSelectElement;
+		const serverSelect = screen.getByLabelText('Import avatar from server') as HTMLSelectElement;
 		expect(Array.from(serverSelect.options, (o) => o.textContent?.trim())).toEqual(['Plex (Bobby)']);
-		await fireEvent.click(screen.getByRole('button', { name: 'Import Both' }));
+		// Names are not imported: an account without one goes by its media users' names, which follow renames
+		expect(screen.queryByRole('button', { name: 'Import Name' })).toBeNull();
+		expect(screen.queryByRole('button', { name: 'Import Both' })).toBeNull();
+		await fireEvent.click(screen.getByRole('button', { name: 'Import Avatar' }));
 		await waitFor(() => {
 			expect(patchSpy).toHaveBeenCalledWith('/api/v1/admin/accounts/{id}', {
 				params: { path: { id: 'acc-2' } },
-				body: { importDisplayNameFromServerId: 'srv-plex', importAvatarFromServerId: 'srv-plex' }
+				body: { importAvatarFromServerId: 'srv-plex' }
 			});
-			expect((screen.getByLabelText('Display Name') as HTMLInputElement).value).toBe('Bobby');
-			expect(screen.getByText('Display name and avatar imported from Plex and saved.')).toBeTruthy();
+			expect((screen.getByLabelText('Display Name') as HTMLInputElement).value).toBe('Bob B');
+			expect(screen.getByText('Avatar imported from Plex and saved.')).toBeTruthy();
 		});
 
 		const deleteSpy = vi.spyOn(api, 'DELETE').mockResolvedValueOnce({
@@ -505,8 +507,8 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 			await waitFor(() => expect(screen.getByRole('heading', { name: 'Manage Account · bob' })).toBeTruthy());
 		};
 		await openBob();
-		await fireEvent.click(screen.getByRole('button', { name: 'Import Name' }));
-		await waitFor(() => expect(screen.getByText('Display name imported from Plex and saved.')).toBeTruthy());
+		await fireEvent.click(screen.getByRole('button', { name: 'Import Avatar' }));
+		await waitFor(() => expect(screen.getByText('Avatar imported from Plex and saved.')).toBeTruthy());
 		const patchesBeforeSave = patchSpy.mock.calls.length;
 		await fireEvent.click(screen.getByRole('button', { name: 'Save Account Changes' }));
 		await waitFor(() => expect(screen.queryByRole('heading', { name: 'Manage Account · bob' })).toBeNull());

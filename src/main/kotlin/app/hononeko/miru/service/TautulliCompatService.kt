@@ -8,9 +8,11 @@ import app.hononeko.miru.persistence.model.HistorySortField
 import app.hononeko.miru.persistence.model.MediaPlayRow
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.UserRecord
+import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.UserRepository
+import app.hononeko.miru.service.ViewerIdentityResolver.withShownName
 import arrow.core.Either
 import arrow.core.raise.Raise
 import arrow.core.raise.either
@@ -119,6 +121,8 @@ class TautulliCompatService(
     private val libraryRepository: LibraryRepository,
     private val serverIdProvider: suspend () -> Either<MiruError, String>,
     private val clock: () -> Long = System::currentTimeMillis,
+    /** Names users by their account's name, like the rest of Miru does; it is what `friendly_name` answers. */
+    private val authAccountRepository: AuthAccountRepository? = null,
 ) {
     suspend fun homeStats(query: TautulliHomeStatsQuery): Either<MiruError, List<TautulliHomeStat>> =
         either {
@@ -170,7 +174,7 @@ class TautulliCompatService(
                 )
             val page = playbackHistoryRepository.query(filter).bind()
             val total = playbackHistoryRepository.query(HistoryFilter(serverId = serverId, limit = 0)).bind().totalCount
-            val users = userRepository.findByIds(page.items.map { it.userId }.distinct()).bind().associateBy { it.id }
+            val users = namedUsers(page.items.map { it.userId }).bind()
             val grandparentKeys =
                 libraryRepository
                     .findGrandparentKeys(serverId, page.items.mapTo(HashSet()) { it.media.ratingKey })
@@ -204,6 +208,14 @@ class TautulliCompatService(
             windows.result()
         }
 
+    /** The users with [ids] by id, each carrying the name Miru shows for them, which `friendly_name` answers. */
+    private suspend fun namedUsers(ids: Collection<String>): Either<MiruError, Map<String, UserRecord>> =
+        ViewerIdentityResolver.resolveMediaUserIdentities(userRepository, authAccountRepository, ids).map { identities ->
+            identities
+                .mapNotNull { (id, identity) -> identity.user?.let { user -> id to user.withShownName(identity.displayName) } }
+                .toMap()
+        }
+
     /** The users who played an item, most plays first, then most watched time. */
     suspend fun itemUserStats(ratingKey: String): Either<MiruError, List<TautulliItemUserStat>> =
         either {
@@ -214,9 +226,9 @@ class TautulliCompatService(
                 plays.merge(row.userId, 1, Int::plus)
                 seconds.merge(row.userId, row.watchedDurationSec.toLong(), Long::plus)
             }
-            userRepository
-                .findByIds(plays.keys)
+            namedUsers(plays.keys)
                 .bind()
+                .values
                 .map { user -> TautulliItemUserStat(user, plays.getValue(user.id), seconds.getValue(user.id)) }
                 .sortedWith(
                     compareByDescending<TautulliItemUserStat> { it.totalPlays }

@@ -15,6 +15,7 @@ function makeUser(username: string, isAdmin: boolean, activeStreamCount: number)
 		serverId: 'srv-1',
 		externalUserId: username,
 		username,
+		hasCustomDisplayName: false,
 		isAdmin,
 		isStreaming: activeStreamCount > 0,
 		activeStreamCount,

@@ -46,8 +46,18 @@ data class UserRecord(
      * but is hidden from user lists; history shows them as deactivated.
      */
     val deactivatedAtMs: Long? = null,
+    /**
+     * The name an admin gave this person in Miru, while they have no Miru account; [displayName] is the name the media
+     * server has for them and changes with every user sync. Once linked to an account, a person goes by the account's
+     * name, so linking moves the alias there (see `AuthAccountRepository.replaceLinkedMediaUserIds`).
+     */
+    val alias: String? = null,
 ) {
     val isDeactivated: Boolean get() = deactivatedAtMs != null
+
+    /** The name Miru shows for this media user: its alias, else its name from the server; null when it has neither. */
+    val shownName: String?
+        get() = alias?.trim()?.takeIf { it.isNotEmpty() } ?: displayName?.trim()?.takeIf { it.isNotEmpty() }
 }
 
 data class MediaMetadataRecord(

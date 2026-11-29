@@ -53,7 +53,7 @@ data class HistoryItemDto(
     val serverType: String? = null,
     val userId: String,
     val username: String? = null,
-    /** The user's name from the media server (e.g. a Plex friend's first name), when it has one. */
+    /** The person's name: the one set in Miru, else their name from the media server (e.g. a Plex friend's first name). */
     val displayName: String? = null,
     /** True when the user no longer has access to the server; their page is hidden, so the UI shows no link. */
     val userDeactivated: Boolean = false,
@@ -142,7 +142,7 @@ data class HistoryDetailResponse(
     val serverType: String? = null,
     val userId: String,
     val username: String? = null,
-    /** The user's name from the media server (e.g. a Plex friend's first name), when it has one. */
+    /** The person's name: the one set in Miru, else their name from the media server (e.g. a Plex friend's first name). */
     val displayName: String? = null,
     /** True when the user no longer has access to the server; their page is hidden, so the UI shows no link. */
     val userDeactivated: Boolean = false,
@@ -367,7 +367,7 @@ internal fun PlaybackHistoryRecord.toHistoryItemDto(
         serverType = server?.serverType?.lowercase(),
         userId = userId,
         username = user?.username,
-        displayName = user?.displayName.normalizedDisplayName(),
+        displayName = user?.shownName,
         userDeactivated = user?.isDeactivated == true,
         ratingKey = media.ratingKey,
         mediaType = media.mediaType,
@@ -406,7 +406,7 @@ internal fun PlaybackHistoryRecord.toHistoryDetailResponse(
         serverType = server?.serverType?.lowercase(),
         userId = userId,
         username = user?.username,
-        displayName = user?.displayName.normalizedDisplayName(),
+        displayName = user?.shownName,
         userDeactivated = user?.isDeactivated == true,
         externalImportKey = externalImportKey,
         media =

@@ -1,6 +1,7 @@
 package app.hononeko.miru.service
 
 import app.hononeko.miru.adapter.StreamTechnicalInfo
+import app.hononeko.miru.auth.AuthService
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.http.ActiveStreamDto
@@ -20,6 +21,7 @@ import app.hononeko.miru.http.buildThumbUrl
 import app.hononeko.miru.http.normalizedDisplayName
 import app.hononeko.miru.persistence.model.ActiveSessionKey
 import app.hononeko.miru.persistence.model.ActiveSessionRecord
+import app.hononeko.miru.persistence.model.DisplayNameMutation
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.UserPlaybackBreakdownRow
@@ -50,6 +52,9 @@ class StreamsAndUsersService(
     private val serverNameProvider: suspend () -> String? = { null },
     private val mediaServerRepository: MediaServerRepository? = null,
     private val authAccountRepository: AuthAccountRepository? = null,
+    private val clock: () -> Long = System::currentTimeMillis,
+    /** Called after a person's name was saved on their account, which signed-in sessions of that account cache. */
+    private val onAccountProfileChanged: (accountId: String) -> Unit = {},
 ) {
     suspend fun listActiveStreams(
         principal: MiruPrincipal,
@@ -139,7 +144,7 @@ class StreamsAndUsersService(
                 StreamUserDto(
                     id = session.userId,
                     username = user?.username,
-                    displayName = identity?.displayName ?: user?.displayName.normalizedDisplayName(),
+                    displayName = identity?.displayName ?: user?.shownName,
                     avatarUrl = identity?.avatarUrl ?: user?.avatarProxyUrl(),
                 ),
             media =
@@ -358,6 +363,55 @@ class StreamsAndUsersService(
                 decisionBreakdown = computeDecisionBreakdown(breakdown, totalPlays),
                 libraryBreakdown = computeLibraryBreakdown(breakdown, totalPlays),
             )
+        }
+
+    /**
+     * Sets the name Miru shows for the person [userId] (an account id or any of their media user ids, as in
+     * [getUserDetail]), or clears it when [displayName] is null or blank, so their names on the media servers show
+     * again. A person with a Miru account keeps the name on the account, anyone else on their media user. Returns
+     * the person as [getUserDetail] does.
+     */
+    suspend fun updateUserDisplayName(
+        principal: MiruPrincipal,
+        userId: String,
+        displayName: String?,
+    ): Either<MiruError, UserDetailResponse> =
+        either {
+            principal.requireAdmin().bind()
+            val trimmedId = userId.trim()
+            ensure(trimmedId.isNotEmpty()) {
+                MiruError.ValidationError("Invalid user id", fieldErrors = mapOf("id" to "must not be blank"))
+            }
+            val validated = validateDisplayName(displayName).bind()
+            val resolved = ViewerIdentityResolver.resolveViewer(userRepository, authAccountRepository, trimmedId).bind()
+            val accountId = resolved.accountId
+            if (accountId != null && authAccountRepository != null) {
+                authAccountRepository
+                    .updateProfile(accountId, displayName = DisplayNameMutation.Set(validated), updatedAtMs = clock())
+                    .bind()
+                    ?: raise(MiruError.NotFound(resource = "User", id = trimmedId))
+                onAccountProfileChanged(accountId)
+            } else {
+                userRepository
+                    .updateAlias(resolved.primaryProfile.id, validated, updatedAtMs = clock())
+                    .bind()
+                    ?: raise(MiruError.NotFound(resource = "User", id = trimmedId))
+            }
+            getUserDetail(principal, trimmedId).bind()
+        }
+
+    private fun validateDisplayName(raw: String?): Either<MiruError.ValidationError, String?> =
+        either {
+            val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return@either null
+            val maxLength = AuthService.MAX_DISPLAY_NAME_LENGTH
+            val error =
+                when {
+                    trimmed.length > maxLength -> "must be at most $maxLength characters"
+                    trimmed.any { it.isISOControl() } -> "must not contain control characters"
+                    else -> null
+                }
+            ensure(error == null) { MiruError.ValidationError("Invalid display name", fieldErrors = mapOf("displayName" to error)) }
+            trimmed
         }
 
     private suspend fun loadServersById(): Map<String, MediaServerRecord> =

@@ -459,7 +459,7 @@ private fun FunSpecRootScope.statsCachePlayWriteTests(envProvider: () -> StatsCa
 
 private fun FunSpecRootScope.statsCacheViewerWriteTests(envProvider: () -> StatsCacheEnv) {
     context("Stats cache invalidation by viewers") {
-        test("shows renamed viewers, account links and account display names at once") {
+        test("shows renamed viewers, aliases, account links and account display names at once") {
             val env = envProvider()
             env.seedServer("srv-1")
             env.seedServer("srv-2")
@@ -487,11 +487,21 @@ private fun FunSpecRootScope.statsCacheViewerWriteTests(envProvider: () -> Stats
             env.users.upsert(statsUser("u-alice", "srv-1", "alice", "Alice Liddell")).shouldBeRight()
             aliceStats().displayName shouldBe "Alice Liddell"
 
+            // An alias wins over the synced name, and a sync that renames her again keeps it.
+            env.users.updateAlias("u-alice", "Grandma", updatedAtMs = 1_500L).shouldBeRight()
+            aliceStats().displayName shouldBe "Grandma"
+            viewersOnApril9() shouldContainExactly listOf("Alice", "Bob", "Grandma")
+            env.users.upsert(statsUser("u-alice", "srv-1", "alice", "Alice L.")).shouldBeRight()
+            aliceStats().displayName shouldBe "Grandma"
+
             env.accounts.insert(statsAccount("acc-alice", linkMode = "AUTO")).shouldBeRight()
             env.accounts.replaceLinkedMediaUserIds("acc-alice", setOf("u-alice", "u-alice-jf"), createdAtMs = 2_000L).shouldBeRight()
             val linked = aliceStats()
             linked.userId shouldBe "acc-alice"
             linked.totalPlays shouldBe 2L
+            // Linking moved the alias to the account, which had no name of its own.
+            linked.displayName shouldBe "Grandma"
+            viewersOnApril9() shouldContainExactly listOf("Bob", "Grandma")
             env.service.getOverviewStats(ADMIN, "all").shouldBeRight().activeUsers shouldBe 2
 
             env.accounts
@@ -504,9 +514,10 @@ private fun FunSpecRootScope.statsCacheViewerWriteTests(envProvider: () -> Stats
             aliceStats().totalPlays shouldBe 1L
 
             env.accounts.delete("acc-alice").shouldBeRight() shouldBe true
+            // The name went with the account, so Alice goes by her name on the server again.
             val unlinked = aliceStats()
             unlinked.userId shouldBe "u-alice"
-            unlinked.displayName shouldBe "Alice Liddell"
+            unlinked.displayName shouldBe "Alice L."
             env.service.getOverviewStats(ADMIN, "all").shouldBeRight().activeUsers shouldBe 3
         }
     }
@@ -540,6 +551,9 @@ private fun FunSpecRootScope.statsCacheWriteCoverageTests(envProvider: () -> Sta
                             .shouldBeRight()
                     },
                     "user upsert" to { env.users.upsert(statsUser("u-alice", "srv-1", "alice", "Renamed")).shouldBeRight() },
+                    "user alias" to { env.users.updateAlias("u-alice", "Grandma", updatedAtMs = 5_500L).shouldBeRight() },
+                    "user alias cleared" to { env.users.updateAlias("u-alice", null, updatedAtMs = 5_600L).shouldBeRight() },
+                    "user alias import" to { env.users.setAliasIfUnset("u-alice", "Alice K", updatedAtMs = 5_700L).shouldBeRight() },
                     "server upsert" to { env.seedServer("srv-2") },
                     "server rename" to {
                         env.servers
@@ -576,6 +590,9 @@ private fun FunSpecRootScope.statsCacheWriteCoverageTests(envProvider: () -> Sta
                     },
                     "account auto links" to {
                         env.accounts.replaceLinkedMediaUserIdsIfAuto("acc-alice", setOf("u-alice"), 9_500L).shouldBeRight()
+                    },
+                    "account name if unset" to {
+                        env.accounts.setDisplayNameIfUnset("acc-alice", "Alice K", updatedAtMs = 9_800L).shouldBeRight()
                     },
                     "account profile" to {
                         env.accounts.updateProfile("acc-alice", DisplayNameMutation.Set("Ally"), updatedAtMs = 10_000L).shouldBeRight()

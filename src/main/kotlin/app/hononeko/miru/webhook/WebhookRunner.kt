@@ -1,8 +1,12 @@
 package app.hononeko.miru.webhook
 
 import app.hononeko.miru.persistence.model.ActiveSessionRecord
+import app.hononeko.miru.persistence.model.UserRecord
+import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.persistence.repository.WebhookTargetRepository
+import app.hononeko.miru.service.ViewerIdentityResolver
+import app.hononeko.miru.service.ViewerIdentityResolver.withShownName
 import app.hononeko.miru.session.SessionEvent
 import app.hononeko.miru.session.SessionStateEngine
 import kotlinx.coroutines.CancellationException
@@ -32,6 +36,8 @@ class WebhookRunner(
     private val dispatcher: WebhookDispatcher,
     private val scope: CoroutineScope,
     private val serverInfoByIdProvider: suspend (String) -> WebhookServerPayload? = { serverInfoProvider() },
+    /** Names users in payloads by their account's name, like the rest of Miru does. */
+    private val authAccountRepository: AuthAccountRepository? = null,
 ) {
     @Suppress("LongParameterList")
     constructor(
@@ -44,6 +50,7 @@ class WebhookRunner(
         evaluator: WebhookEventEvaluator,
         dispatcher: WebhookDispatcher,
         scope: CoroutineScope,
+        authAccountRepository: AuthAccountRepository? = null,
     ) : this(
         sessionEvents = sessionEngine.sessionEvents,
         currentSessionsProvider = { sessionEngine.currentSessions() },
@@ -55,6 +62,7 @@ class WebhookRunner(
         evaluator = evaluator,
         dispatcher = dispatcher,
         scope = scope,
+        authAccountRepository = authAccountRepository,
     )
 
     private val logger = LoggerFactory.getLogger(WebhookRunner::class.java)
@@ -105,7 +113,7 @@ class WebhookRunner(
                             is SessionEvent.SessionUpdated -> event.session.userId
                             is SessionEvent.SessionStopped -> event.session.userId
                         }
-                    userRepository.findById(userId).getOrNull()
+                    loadPayloadUser(userId)
                 } else {
                     null
                 }
@@ -120,12 +128,20 @@ class WebhookRunner(
         }
     }
 
+    /** The user of a payload, carrying the name Miru shows for them; null when unknown or the lookup fails. */
+    private suspend fun loadPayloadUser(userId: String): UserRecord? =
+        ViewerIdentityResolver
+            .resolveMediaUserIdentities(userRepository, authAccountRepository, listOf(userId))
+            .getOrNull()
+            ?.get(userId)
+            ?.let { identity -> identity.user?.withShownName(identity.displayName) }
+
     private suspend fun handleStreamTerminated(event: StreamTerminatedEvent) {
         try {
             val targets = loadEnabledTargets()
             if (targets.isEmpty()) return
             val server = resolveServerPayload(event.serverId)
-            val user = userRepository.findById(event.session.userId).getOrNull()
+            val user = loadPayloadUser(event.session.userId)
             val matches = evaluator.onStreamTerminated(event, targets, server, user)
             for (match in matches) {
                 dispatcher.enqueue(match.target, match.payload)

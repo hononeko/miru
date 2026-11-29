@@ -1142,18 +1142,13 @@
 		}
 	}
 
-	async function handleImportManagedFromServer(mode: 'name' | 'avatar' | 'both') {
+	// Names are not imported: without one of its own, an account goes by its media users' names, which follow renames
+	async function handleImportManagedAvatar() {
 		const target = manageTarget;
 		if (!target || !manageImportServerId || manageAvatarBusy || manageSubmitting) return;
 		manageError = null;
 		accountNotice = null;
-		const body: UpdateAccountRequest = {};
-		if (mode === 'name' || mode === 'both') {
-			body.importDisplayNameFromServerId = manageImportServerId;
-		}
-		if (mode === 'avatar' || mode === 'both') {
-			body.importAvatarFromServerId = manageImportServerId;
-		}
+		const body: UpdateAccountRequest = { importAvatarFromServerId: manageImportServerId };
 		manageAvatarBusy = true;
 		try {
 			const updated = unwrap(
@@ -1162,17 +1157,16 @@
 					body
 				})
 			);
-			const what = mode === 'both' ? 'Display name and avatar' : mode === 'name' ? 'Display name' : 'Avatar';
 			const server = manageLinkedMediaUsers.find((mu) => mu.serverId === manageImportServerId);
 			const from = server?.serverName || manageImportServerId;
 			applyUpdatedManagedAccount(
 				updated,
-				`Imported profile from server for '${updated.username}'.`,
-				`${what} imported from ${from} and saved.`
+				`Imported the avatar from the server for '${updated.username}'.`,
+				`Avatar imported from ${from} and saved.`
 			);
 			await syncSelfPrincipalIfNeeded(updated.id);
 		} catch (err) {
-			manageError = err instanceof MiruApiError ? err.detail : 'Failed to import profile from server';
+			manageError = err instanceof MiruApiError ? err.detail : 'Failed to import the avatar from the server';
 		} finally {
 			manageAvatarBusy = false;
 		}
@@ -2937,6 +2931,9 @@
 							</Button>
 						{/if}
 					</div>
+					<p class="text-[10px] text-fg-muted">
+						The name Miru shows for this person everywhere. Leave it empty to use their names on the media servers.
+					</p>
 				</div>
 
 				<div class="flex flex-col gap-2 border-t border-border pt-2.5">
@@ -2990,7 +2987,7 @@
 				{#if manageLinkedMediaUsers.length > 0}
 					<div class="flex flex-col gap-2 border-t border-border pt-2.5">
 						<label for="manage-account-import-server" class="font-heading text-xs font-semibold text-fg-primary">
-							Import from server
+							Import avatar from server
 						</label>
 						<select
 							id="manage-account-import-server"
@@ -3013,29 +3010,10 @@
 								variant="outline"
 								size="sm"
 								disabled={manageAvatarBusy || !manageImportServerId}
-								onclick={() => void handleImportManagedFromServer('name')}
-							>
-								<Download class="h-3.5 w-3.5" />
-								Import Name
-							</Button>
-							<Button
-								type="button"
-								variant="outline"
-								size="sm"
-								disabled={manageAvatarBusy || !manageImportServerId}
-								onclick={() => void handleImportManagedFromServer('avatar')}
+								onclick={() => void handleImportManagedAvatar()}
 							>
 								<Download class="h-3.5 w-3.5" />
 								Import Avatar
-							</Button>
-							<Button
-								type="button"
-								variant="secondary"
-								size="sm"
-								disabled={manageAvatarBusy || !manageImportServerId}
-								onclick={() => void handleImportManagedFromServer('both')}
-							>
-								Import Both
 							</Button>
 						</div>
 					</div>

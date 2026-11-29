@@ -924,11 +924,13 @@ class ExposedPlaybackHistoryRepository(
             val lastWatchedUsername =
                 resolvedLastUserId?.let { uid ->
                     UsersTable
-                        .select(UsersTable.displayName, UsersTable.username)
+                        .select(UsersTable.alias, UsersTable.displayName, UsersTable.username)
                         .where { UsersTable.id eq uid }
                         .singleOrNull()
                         ?.let { userRow ->
-                            userRow[UsersTable.displayName]?.takeIf { it.isNotBlank() } ?: userRow[UsersTable.username]
+                            userRow[UsersTable.alias]?.takeIf { it.isNotBlank() }
+                                ?: userRow[UsersTable.displayName]?.takeIf { it.isNotBlank() }
+                                ?: userRow[UsersTable.username]
                         }
                 }
 

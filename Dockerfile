@@ -1,5 +1,8 @@
 # syntax=docker/dockerfile:1
 
+ARG WEB_STAGE=web-build
+ARG BACKEND_STAGE=build
+
 # Build the SvelteKit static PWA bundle natively on the build host
 FROM --platform=$BUILDPLATFORM oven/bun:1.4.5-alpine AS web-build
 WORKDIR /web
@@ -29,13 +32,28 @@ RUN ./gradlew --no-daemon shadowJar \
     && mv build/libs/miru-all.jar /miru-all.jar \
     && rm -rf build /root/.gradle
 
+# Optional CI fast path: when CI has already built the platform-independent fat JAR and static PWA
+# once in an upstream job, it places them under .ci-prebuilt/ and passes WEB_STAGE=prebuilt-web
+# and BACKEND_STAGE=prebuilt-backend so multi-arch image builds skip recompiling per architecture.
+# Local `docker build .` defaults to web-build / build and ignores these stages completely.
+FROM scratch AS prebuilt-web
+COPY .ci-prebuilt/web-build /web/build
+
+FROM scratch AS prebuilt-backend
+COPY .ci-prebuilt/miru-all.jar /miru-all.jar
+
+# hadolint ignore=DL3006
+FROM ${WEB_STAGE} AS web-artifacts
+# hadolint ignore=DL3006
+FROM ${BACKEND_STAGE} AS backend-artifacts
+
 # Pre-extract the target architecture's SQLite native library into a read-only directory and strip
 # unused cross-platform native libraries (other OS/arches + Netty HTTP/3 Quiche) from the container JAR.
 # This lets runtime containers mount /tmp with noexec,nosuid,nodev while shrinking the image.
 FROM --platform=$BUILDPLATFORM eclipse-temurin:25.0.5.1_2-jdk-noble AS app-prepare
 ARG TARGETARCH
 WORKDIR /work
-COPY --from=build /miru-all.jar /in/miru-all.jar
+COPY --from=backend-artifacts /miru-all.jar /in/miru-all.jar
 RUN set -eu; \
     case "${TARGETARCH}" in \
         amd64) sqlite_arch="x86_64" ;; \
@@ -91,7 +109,7 @@ COPY --from=jre-build --chown=0:0 /opt/jre /opt/java/openjdk
 COPY --from=jre-build --chown=10001:10001 /data /data
 COPY --from=app-prepare --chown=0:0 /out/miru-all.jar /opt/miru/miru-all.jar
 COPY --from=app-prepare --chown=0:0 /out/native /opt/miru/native
-COPY --from=web-build --chown=0:0 /web/build /opt/miru/static
+COPY --from=web-artifacts --chown=0:0 /web/build /opt/miru/static
 
 USER 10001:10001
 WORKDIR /data

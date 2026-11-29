@@ -1,24 +1,90 @@
 import AxeBuilder from '@axe-core/playwright';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test as base, type Page } from '@playwright/test';
 import { startMockJellyfinServer, type MockJellyfinServer } from './helpers/mock-jellyfin';
 import { startMockPlexServer, type MockPlexServer, type MockPlexSession } from './helpers/mock-plex';
-import {
-	E2E_ADMIN_PASSWORD,
-	E2E_ADMIN_USERNAME,
-	loginViaUi,
-	startMiruServer,
-	type MiruServer
-} from './helpers/miru-server';
+import { E2E_ADMIN_PASSWORD, E2E_ADMIN_USERNAME, startMiruServer, type MiruServer } from './helpers/miru-server';
 import { createTautulliFixture, type TautulliFixture } from './helpers/tautulli-fixture';
 
 // PRODUCT.md makes WCAG 2.2 AA a hard requirement, in both themes and at phone width
 const WCAG_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
-const PAGES = ['/', '/history', '/users', '/libraries', '/admin'] as const;
+const PAGES = [
+	{ path: '/', ready: (page: Page) => page.getByText('Spirited Away').first().waitFor({ state: 'visible' }) },
+	{ path: '/history', ready: (page: Page) => expect(page.getByTestId('page-header')).toContainText('plays') },
+	{ path: '/users', ready: (page: Page) => page.getByText('alice').first().waitFor({ state: 'visible' }) },
+	{ path: '/libraries', ready: (page: Page) => page.getByText('Movies').first().waitFor({ state: 'visible' }) },
+	{ path: '/admin', ready: (page: Page) => page.locator('main').getByText('Home Plex').first().waitFor({ state: 'visible' }) }
+] as const;
 const VIEWPORTS = [
 	{ name: 'desktop', width: 1280, height: 800 },
 	{ name: 'tablet', width: 768, height: 1024 },
 	{ name: 'phone', width: 390, height: 844 }
 ] as const;
+
+interface A11yEnv {
+	miru: MiruServer;
+	adminCookie: { name: string; value: string };
+}
+
+const test = base.extend<Record<string, never>, { a11yEnv: A11yEnv }>({
+	a11yEnv: [
+		async ({}, use) => {
+			const mockPlex: MockPlexServer = await startMockPlexServer({ serverName: 'Home Plex' });
+			const mockJellyfin: MockJellyfinServer = await startMockJellyfinServer({ serverName: 'Studio Jellyfin' });
+			const miru: MiruServer = await startMiruServer({ mockPlex, mockJellyfin });
+			let fixture: TautulliFixture | undefined;
+
+			try {
+				await Promise.all([mockPlex.waitForWsClient(), mockJellyfin.waitForWsClient()]);
+
+				fixture = createTautulliFixture();
+				const rawCookie = await miru.apiLogin(E2E_ADMIN_USERNAME, E2E_ADMIN_PASSWORD);
+				await miru.waitForUsers(rawCookie, 2);
+				await miru.waitForLibraries(rawCookie, 2);
+				await miru.apiImportTautulli(rawCookie, fixture.filePath, false);
+
+				const session: MockPlexSession = {
+					sessionKey: 'a11y-sess-1',
+					sessionId: 'a11y-id-1',
+					ratingKey: '101',
+					type: 'movie',
+					title: 'Spirited Away',
+					year: 2001,
+					durationMs: 7_500_000,
+					viewOffsetMs: 1_200_000,
+					state: 'playing',
+					user: { id: '1001', title: 'alice' },
+					player: {
+						machineIdentifier: 'a11y-player',
+						product: 'Plex for Apple TV',
+						platform: 'tvOS',
+						device: 'Apple TV',
+						title: 'Living Room',
+						address: '192.168.1.42',
+						local: true
+					},
+					bandwidthKbps: 12_000,
+					location: 'lan',
+					decision: 'transcode',
+					hwTranscode: true,
+					videoResolution: '4k',
+					videoCodec: 'hevc',
+					audioCodec: 'eac3'
+				};
+				mockPlex.setActiveSessions([session]);
+				mockPlex.pushPlayingNotification(session.sessionKey, session.ratingKey, 'playing', session.viewOffsetMs);
+
+				const [name, value] = rawCookie.split(/=(.*)/s);
+				await use({ miru, adminCookie: { name, value } });
+			} finally {
+				fixture?.cleanup();
+				await miru.stop();
+				await mockJellyfin.stop();
+				await mockPlex.stop();
+			}
+		},
+		{ scope: 'worker' }
+	]
+});
 
 async function wcagViolations(page: Page) {
 	const results = await new AxeBuilder({ page }).withTags(WCAG_TAGS).analyze();
@@ -32,65 +98,13 @@ async function wcagViolations(page: Page) {
 }
 
 test.describe('Accessibility: no WCAG 2.2 AA violations', () => {
-	let mockPlex: MockPlexServer;
-	let mockJellyfin: MockJellyfinServer;
-	let miru: MiruServer;
-	let fixture: TautulliFixture;
-
-	test.beforeAll(async () => {
-		mockPlex = await startMockPlexServer({ serverName: 'Home Plex' });
-		mockJellyfin = await startMockJellyfinServer({ serverName: 'Studio Jellyfin' });
-		miru = await startMiruServer({ mockPlex, mockJellyfin });
-		await Promise.all([mockPlex.waitForWsClient(), mockJellyfin.waitForWsClient()]);
-
-		fixture = createTautulliFixture();
-		const adminCookie = await miru.apiLogin(E2E_ADMIN_USERNAME, E2E_ADMIN_PASSWORD);
-		await miru.waitForUsers(adminCookie, 2);
-		await miru.apiImportTautulli(adminCookie, fixture.filePath, false);
-
-		const session: MockPlexSession = {
-			sessionKey: 'a11y-sess-1',
-			sessionId: 'a11y-id-1',
-			ratingKey: '101',
-			type: 'movie',
-			title: 'Spirited Away',
-			year: 2001,
-			durationMs: 7_500_000,
-			viewOffsetMs: 1_200_000,
-			state: 'playing',
-			user: { id: '1001', title: 'alice' },
-			player: {
-				machineIdentifier: 'a11y-player',
-				product: 'Plex for Apple TV',
-				platform: 'tvOS',
-				device: 'Apple TV',
-				title: 'Living Room',
-				address: '192.168.1.42',
-				local: true
-			},
-			bandwidthKbps: 12_000,
-			location: 'lan',
-			decision: 'transcode',
-			hwTranscode: true,
-			videoResolution: '4k',
-			videoCodec: 'hevc',
-			audioCodec: 'eac3'
-		};
-		mockPlex.setActiveSessions([session]);
-		mockPlex.pushPlayingNotification(session.sessionKey, session.ratingKey, 'playing', session.viewOffsetMs);
-	});
-
-	test.afterAll(async () => {
-		fixture?.cleanup();
-		await miru?.stop();
-		await mockJellyfin?.stop();
-		await mockPlex?.stop();
-	});
+	test.describe.configure({ mode: 'parallel' });
 
 	for (const colorScheme of ['light', 'dark'] as const) {
 		for (const viewport of VIEWPORTS) {
-			test(`${colorScheme} theme, ${viewport.name}`, async ({ browser }) => {
+			test(`${colorScheme} theme, ${viewport.name}`, async ({ browser, a11yEnv }) => {
 				test.setTimeout(120_000);
+				const { miru, adminCookie } = a11yEnv;
 				const context = await browser.newContext({
 					colorScheme,
 					reducedMotion: 'reduce',
@@ -104,12 +118,12 @@ test.describe('Accessibility: no WCAG 2.2 AA violations', () => {
 				const loginViolations = await wcagViolations(page);
 				if (loginViolations.length > 0) found['/login'] = loginViolations;
 
-				await loginViaUi(page, miru.baseUrl, E2E_ADMIN_USERNAME, E2E_ADMIN_PASSWORD);
+				await context.addCookies([{ ...adminCookie, url: miru.baseUrl }]);
 
-				for (const path of PAGES) {
+				for (const { path, ready } of PAGES) {
 					await page.goto(`${miru.baseUrl}${path}`);
 					await page.locator('h1').first().waitFor({ state: 'visible' });
-					await page.waitForLoadState('networkidle');
+					await ready(page);
 					const violations = await wcagViolations(page);
 					if (violations.length > 0) found[path] = violations;
 				}
@@ -120,8 +134,14 @@ test.describe('Accessibility: no WCAG 2.2 AA violations', () => {
 		}
 	}
 
-	test('the skip link is the first thing keyboard focus reaches and moves focus to the content', async ({ page }) => {
-		await loginViaUi(page, miru.baseUrl, E2E_ADMIN_USERNAME, E2E_ADMIN_PASSWORD);
+	test('the skip link is the first thing keyboard focus reaches and moves focus to the content', async ({
+		page,
+		a11yEnv
+	}) => {
+		const { miru, adminCookie } = a11yEnv;
+		await page.context().addCookies([{ ...adminCookie, url: miru.baseUrl }]);
+		await page.goto(`${miru.baseUrl}/`);
+		await page.getByRole('heading', { name: 'Live Activity' }).waitFor({ state: 'visible' });
 		await page.keyboard.press('Tab');
 		const skip = page.getByRole('link', { name: 'Skip to content' });
 		await expect(skip).toBeFocused();

@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { ArrowLeft } from '@lucide/svelte';
+	import ArrowLeft from '@lucide/svelte/icons/arrow-left';
 	import { cn } from '$lib/utils';
 
 	/** The way back to the list a page belongs to, drawn the same on every page: "← Users" */

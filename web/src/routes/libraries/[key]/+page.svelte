@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { page } from '$app/state';
-	import { Lock } from '@lucide/svelte';
+	import Lock from '@lucide/svelte/icons/lock';
 	import BackLink from '$components/ui/BackLink.svelte';
 	import PageHeader from '$components/ui/PageHeader.svelte';
 	import { api, MiruApiError, unwrap } from '$api/client';

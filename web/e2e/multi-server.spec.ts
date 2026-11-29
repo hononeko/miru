@@ -15,6 +15,7 @@ test.describe.serial('Multi-server Plex + Jellyfin E2E (live SSE, artwork proxy,
 	let mockPlex: MockPlexServer;
 	let mockJellyfin: MockJellyfinServer;
 	let miru: MiruServer;
+	let adminCookie: string;
 
 	test.beforeAll(async () => {
 		mockPlex = await startMockPlexServer({ serverName: 'Miru Lab Plex' });
@@ -23,7 +24,7 @@ test.describe.serial('Multi-server Plex + Jellyfin E2E (live SSE, artwork proxy,
 
 		await Promise.all([mockPlex.waitForWsClient(), mockJellyfin.waitForWsClient()]);
 
-		const adminCookie = await miru.apiLogin(E2E_ADMIN_USERNAME, E2E_ADMIN_PASSWORD);
+		adminCookie = await miru.apiLogin(E2E_ADMIN_USERNAME, E2E_ADMIN_PASSWORD);
 		await miru.waitForUsers(adminCookie, 5);
 		await miru.apiTriggerLibrarySync(adminCookie, true);
 		await miru.waitForLibraries(adminCookie, 4);
@@ -321,8 +322,20 @@ test.describe.serial('Multi-server Plex + Jellyfin E2E (live SSE, artwork proxy,
 
 		await mockJellyfin.stop();
 
-		// Miru notices on its next Jellyfin poll; the page picks it up on its next status refresh (30 s)
-		await expect(jfRow).toHaveAttribute('data-status', 'offline', { timeout: 75_000 });
+		// Wait for Miru's Jellyfin poller to detect the outage, then trigger ServersStore's
+		// visibilitychange refresh instead of waiting out the full 30 s polling interval.
+		await expect
+			.poll(
+				async () => {
+					const servers = await miru.apiGetServers(adminCookie);
+					return servers.find((s) => s.name === 'Studio Jellyfin')?.reachable ?? true;
+				},
+				{ timeout: 20_000, intervals: [250] }
+			)
+			.toBe(false);
+		await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+
+		await expect(jfRow).toHaveAttribute('data-status', 'offline', { timeout: 15_000 });
 		await expect(jfRow).toContainText('Offline');
 		await expect(plexRow).toHaveAttribute('data-status', 'live');
 		await expect(sidebar.getByTestId('live-connection-status')).toHaveAttribute('data-status', 'connected');

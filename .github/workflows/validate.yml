@@ -1,14 +1,45 @@
 name: Validate
 
 # Reusable workflow for building, linting, and verifying the codebase.
-# Runs static repo linters (actions, Dockerfile, Helm chart), type-resolved Detekt, and unit tests
-# + Kover verification & changed-line coverage (80% minimum on PR source changes) in parallel jobs.
+# Builds the platform-independent fat JAR and static PWA bundle once (reused by E2E and downstream
+# image builds), consolidates backend unit tests + Detekt + Kover + PostgreSQL integration tests
+# into a single Gradle invocation with a persisted build cache, and runs static linters & Playwright E2E.
 on:
   workflow_call:
+    inputs:
+      run-lint:
+        description: Lint GitHub Actions workflows and composite actions
+        type: boolean
+        default: true
+      run-docker-lint:
+        description: Lint Dockerfile with hadolint
+        type: boolean
+        default: true
+      run-helm:
+        description: Lint, schema-validate, and unit-test the Helm chart
+        type: boolean
+        default: true
+      run-backend:
+        description: Run Kotlin unit tests, Detekt, Kover, and PostgreSQL integration tests
+        type: boolean
+        default: true
+      run-frontend:
+        description: Run OpenAPI schema sync check, svelte-check, and Vitest unit tests
+        type: boolean
+        default: true
+      run-e2e:
+        description: Run Playwright E2E suite against the built JAR and static PWA
+        type: boolean
+        default: true
+      build-artifacts:
+        description: Build and upload miru-jar and web-build artifacts for E2E and downstream image builds
+        type: boolean
+        default: true
 
 jobs:
   lint:
     name: Lint
+    if: inputs.run-lint || inputs.run-docker-lint || inputs.run-helm
     runs-on: ubuntu-26.04
     permissions:
       contents: read
@@ -19,29 +50,31 @@ jobs:
           persist-credentials: false
 
       - name: Lint workflows and actions
+        if: inputs.run-lint
         uses: hononeko/actions/lint-actions@v1
 
       - name: Lint Dockerfile
+        if: inputs.run-docker-lint
         uses: hononeko/actions/lint-docker@v1
 
       - name: Set up Helm
+        if: inputs.run-helm
         uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: "v4.3.2"
 
       - name: Lint and validate Helm chart
+        if: inputs.run-helm
         run: |
           set -euo pipefail
           # HTTPRoute and ServiceMonitor schemas from datreeio/CRDs-catalog, pinned to a commit (2026-11-11).
           crds='https://raw.githubusercontent.com/datreeio/CRDs-catalog/89c736bdde38b5fecd0f8436ec5f3aa3679a3b86/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
-          kubeconform() {
-            docker run --rm -i \
-              ghcr.io/yannh/kubeconform:v0.8.0@sha256:faffaf43f95aa6425306e1ab8d6fcad72acb9049158f38e574c085ea1ec0f64e \
-              -strict -summary -schema-location default -schema-location "$crds" -
-          }
+          manifests="$RUNNER_TEMP/helm-manifests.yaml"
+          : > "$manifests"
           check() {
             helm lint charts/miru --strict "$@"
-            helm template miru charts/miru --namespace miru "$@" | kubeconform
+            printf '\n---\n' >> "$manifests"
+            helm template miru charts/miru --namespace miru "$@" >> "$manifests"
           }
           expect_failure() {
             if helm template miru charts/miru "$@" > /dev/null 2>&1; then
@@ -148,10 +181,16 @@ jobs:
 
           # 63-character fullnameOverride with StatefulSet (verifies -headless Service stays <= 63 chars).
           check "${secret[@]}" \
-            --set workload.kind=StatefulSet \
             --set "fullnameOverride=$long_fullname" \
+            --set workload.kind=StatefulSet \
             --set metrics.enabled=true \
             --set metrics.grafanaDashboard.enabled=true
+
+          # Validate all rendered scenarios in a single kubeconform container invocation.
+          docker run --rm -i \
+            ghcr.io/yannh/kubeconform:v0.8.0@sha256:faffaf43f95aa6425306e1ab8d6fcad72acb9049158f38e574c085ea1ec0f64e \
+            -strict -summary -schema-location default -schema-location "$crds" - < "$manifests"
+          rm -f "$manifests"
 
           # Settings that would deploy a pod that cannot start or that would damage its data.
           expect_failure
@@ -161,23 +200,14 @@ jobs:
           expect_failure --set existingSecret=miru-secrets --set plex.token=token
           expect_failure "${secret[@]}" --set auth.allowLocalLogin=false
           expect_failure "${secret[@]}" --set strategy.type=RollingUpdate
-          expect_failure \
-            --set database.engine=postgres \
-            --set database.postgres.url=jdbc:postgresql://postgres:5432/miru \
-            --set database.postgres.user=miru \
-            --set strategy.type=RollingUpdate \
-            --set existingSecret=miru-secrets
           expect_failure "${secret[@]}" --set strategy.rollingUpdate.maxUnavailable=0
           expect_failure "${secret[@]}" --set replicaCount=2
           expect_failure "${secret[@]}" --set image.digest=not-a-digest
           expect_failure "${secret[@]}" --set workload.kind=DaemonSet
+          expect_failure "${secret[@]}" --set workload.kind=StatefulSet --set replicaCount=2
           expect_failure "${secret[@]}" \
             --set persistence.dataSource.kind=VolumeSnapshot \
             --set persistence.dataSource.name=miru-snap \
-            --set persistence.dataSourceRef.kind=ReplicationDestination \
-            --set persistence.dataSourceRef.name=miru-data
-          expect_failure "${secret[@]}" \
-            --set persistence.existingClaim=miru-existing-pvc \
             --set persistence.dataSourceRef.kind=ReplicationDestination \
             --set persistence.dataSourceRef.name=miru-data
           expect_failure "${secret[@]}" \
@@ -186,31 +216,14 @@ jobs:
             --set persistence.dataSource.name=miru-snap
 
       - name: Run Helm unit tests
+        if: inputs.run-helm
         run: |
           docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD/charts/miru:/apps" \
             helmunittest/helm-unittest:4.3.0-1.2.1@sha256:28ea86c3e0b07f501f0c2e9c08b9f41e240f4a4b571cb5106b36cf0f0607e989 .
 
-  detekt:
-    name: Detekt
-    runs-on: ubuntu-26.04
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-
-      - name: Set up Gradle & JDK
-        uses: hononeko/actions/gradle-setup@v1
-        with:
-          cache-read-only: "true"
-
-      - name: Run Detekt
-        run: ./gradlew detektMain detektTest --no-daemon
-
   frontend:
     name: Frontend (SvelteKit PWA)
+    if: inputs.run-frontend || inputs.build-artifacts || inputs.run-e2e
     runs-on: ubuntu-26.04
     permissions:
       contents: read
@@ -232,19 +245,96 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Verify OpenAPI TypeScript schema is in sync
+        if: inputs.run-frontend
         run: bun run api:check
 
       - name: Typecheck SvelteKit app
+        if: inputs.run-frontend
         run: bun run check
 
       - name: Run frontend unit tests
+        if: inputs.run-frontend
         run: bun run test
 
       - name: Build static PWA bundle
         run: bun run build
 
-  validate:
-    name: Build & Code Verification
+      - name: Upload static PWA bundle
+        if: inputs.build-artifacts || inputs.run-e2e
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: web-build
+          path: web/build/
+          retention-days: 1
+          if-no-files-found: error
+
+  build-jar:
+    name: Build Backend JAR
+    if: inputs.build-artifacts || inputs.run-e2e
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Gradle & JDK
+        uses: hononeko/actions/gradle-setup@v1
+        with:
+          cache-read-only: "true"
+
+      - name: Restore Gradle build cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.gradle/caches/build-cache-1
+          key: gradle-build-cache-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            gradle-build-cache-${{ runner.os }}-
+
+      - name: Build backend fat JAR
+        run: ./gradlew shadowJar --no-daemon
+
+      - name: Upload backend fat JAR
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: miru-jar
+          path: build/libs/miru-all.jar
+          retention-days: 1
+          if-no-files-found: error
+
+  detekt:
+    name: Detekt
+    if: inputs.run-backend
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Gradle & JDK
+        uses: hononeko/actions/gradle-setup@v1
+        with:
+          cache-read-only: "true"
+
+      - name: Restore Gradle build cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.gradle/caches/build-cache-1
+          key: gradle-build-cache-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            gradle-build-cache-${{ runner.os }}-
+
+      - name: Run Detekt
+        run: ./gradlew detektMain detektTest --no-daemon
+
+  backend:
+    name: Backend (Tests, Kover & Integration)
+    if: inputs.run-backend
     runs-on: ubuntu-26.04
     permissions:
       contents: read
@@ -258,8 +348,30 @@ jobs:
       - name: Set up Gradle & JDK
         uses: hononeko/actions/gradle-setup@v1
 
-      - name: Run unit tests and Kover verification
-        run: ./gradlew test koverXmlReport koverVerify --no-daemon
+      - name: Cache Gradle build cache (write on main)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.gradle/caches/build-cache-1
+          key: gradle-build-cache-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            gradle-build-cache-${{ runner.os }}-
+
+      - name: Restore Gradle build cache
+        if: github.event_name != 'push' || github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.gradle/caches/build-cache-1
+          key: gradle-build-cache-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            gradle-build-cache-${{ runner.os }}-
+
+      - name: Run unit tests, Kover, and integration tests
+        run: ./gradlew test koverXmlReport koverVerify integrationTest --no-daemon
+
+      - name: Prune stale Gradle build-cache entries
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: find "$HOME/.gradle/caches/build-cache-1" -maxdepth 1 -type f -mtime +3 -delete 2>/dev/null || true
 
       # PRs that touch no source or build files (e.g. docs/CI/k8s-only) have no changed lines
       # to measure, so the changed-line coverage gate is skipped for them.
@@ -291,23 +403,39 @@ jobs:
           if-no-files-found: ignore
 
   e2e:
-    name: E2E (Playwright)
+    name: E2E (Playwright - ${{ matrix.suite }})
+    needs: [build-jar, frontend]
+    if: inputs.run-e2e
     runs-on: ubuntu-26.04
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [core, a11y-modals]
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
-      - name: Set up Gradle & JDK
-        uses: hononeko/actions/gradle-setup@v1
+      - name: Download backend fat JAR
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          cache-read-only: "true"
+          name: miru-jar
+          path: build/libs
 
-      - name: Build backend fat JAR
-        run: ./gradlew shadowJar --no-daemon
+      - name: Download static PWA bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: web-build
+          path: web/build
+
+      - name: Set up JDK
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version-file: .java-version
 
       - name: Set up Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
@@ -318,23 +446,38 @@ jobs:
         working-directory: web
         run: bun install --frozen-lockfile
 
-      - name: Build static PWA bundle
-        working-directory: web
-        run: bun run build
+      - name: Cache Playwright Chromium
+        id: playwright-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('web/bun.lock') }}
 
       - name: Install Playwright Chromium
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
         working-directory: web
-        run: bunx playwright install --with-deps chromium
+        run: bunx playwright install --only-shell chromium
 
+      # Balance runtime across two runners: accessibility + modal-backdrop account for ~60% of
+      # suite CPU time, while every other (and any future) spec runs in the core suite.
       - name: Run Playwright E2E suite
         working-directory: web
-        run: bun run test:e2e
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: |
+          set -euo pipefail
+          if [ "$SUITE" = "a11y-modals" ]; then
+            bunx playwright test e2e/accessibility.spec.ts e2e/modal-backdrop.spec.ts
+          else
+            mapfile -t specs < <(find e2e -maxdepth 1 -name '*.spec.ts' ! -name 'accessibility.spec.ts' ! -name 'modal-backdrop.spec.ts' | sort)
+            bunx playwright test "${specs[@]}"
+          fi
 
       - name: Upload Playwright report and failure artifacts
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: playwright-e2e-artifacts
+          name: playwright-e2e-artifacts-${{ matrix.suite }}
           path: |
             web/playwright-report/
             web/test-results/

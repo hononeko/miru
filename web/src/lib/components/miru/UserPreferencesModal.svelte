@@ -1,6 +1,11 @@
 <script lang="ts">
 	import { tick, untrack } from 'svelte';
-	import { Monitor, Moon, Sun, LogOut, Upload, Trash2 } from '@lucide/svelte';
+	import Monitor from '@lucide/svelte/icons/monitor';
+	import Moon from '@lucide/svelte/icons/moon';
+	import Sun from '@lucide/svelte/icons/sun';
+	import LogOut from '@lucide/svelte/icons/log-out';
+	import Upload from '@lucide/svelte/icons/upload';
+	import Trash2 from '@lucide/svelte/icons/trash-2';
 	import { api, MiruApiError, unwrap, uploadBinaryAvatar, validateAvatarFile } from '$api/client';
 	import Tag from '$components/ui/Tag.svelte';
 	import Button from '$components/ui/Button.svelte';

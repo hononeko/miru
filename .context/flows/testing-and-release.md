@@ -10,9 +10,9 @@ Run the subsets matching what you changed (and all backend gates in `AGENTS.md` 
 | Scope | Command | Mirrors CI Job |
 |---|---|---|
 | Context map drift | `bun .context/sync-inventory.mjs --check` (or `node ...`) | Local invariant |
-| Backend quality & unit tests | `./gradlew check && ./gradlew test && ./gradlew shadowJar` | `validate.yml` (`detekt`, `validate`) |
-| Coverage gate (local) | `./gradlew test koverXmlReport koverVerify` | `validate.yml` (`validate` + 80% changed-line coverage on PRs touching `src/` or Gradle scripts) |
-| PostgreSQL integration tests | `./gradlew integrationTest` (needs Docker for Testcontainers) | `pr.yml` / `main.yml` (`integration`) |
+| Backend quality & unit tests | `./gradlew check && ./gradlew test && ./gradlew shadowJar` | `validate.yml` (`backend`, `build-jar`) |
+| Coverage gate (local) | `./gradlew test koverXmlReport koverVerify` | `validate.yml` (`backend` + 80% changed-line coverage on PRs touching `src/` or Gradle scripts) |
+| PostgreSQL integration tests | `./gradlew integrationTest` (needs Docker for Testcontainers) | `validate.yml` (`backend`) |
 | Frontend schema, types, tests, build | `cd web && bun run api:check && bun run check && bun run test && bun run build` | `validate.yml` (`frontend`) |
 | Playwright E2E | `./gradlew shadowJar && (cd web && bun run build && bun run test:e2e)` | `validate.yml` (`e2e`) |
 | Helm chart lint & render | `helm lint charts/miru --strict --set auth.sessionSecret=ci-session-secret-0123456789abcdefghij` | `validate.yml` (`lint`: kubeconform matrix, `helm-unittest` in `charts/miru/tests`, negative cases) |
@@ -33,10 +33,10 @@ These pairs are enforced by tests or CI — changing one without the other break
 
 ```
 PR branch (Conventional Commits via .githooks/commit-msg)
-  ├── pr.yml: validate + integrationTest + image smoke test
+  ├── pr.yml: path-filtered validate (incl. integrationTest) + image smoke test
   ├── (optional) label "snapshot" -> snapshot.yml publishes ghcr.io/hononeko/miru:pr-<N>
   └── merge to main
-        └── main.yml: validate + integrationTest + version.yml
+        └── main.yml: validate (incl. integrationTest) + version.yml
               ├── publishes `edge` + `X.Y.Z-rc.N` image
               └── publishes `X.Y.Z-rc.N` chart via .github/actions/publish-chart/action.yml
                     └── manual cd.yml (workflow_dispatch):

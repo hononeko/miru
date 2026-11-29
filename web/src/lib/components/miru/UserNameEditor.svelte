@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { tick } from 'svelte';
-	import { Pencil } from '@lucide/svelte';
+	import Pencil from '@lucide/svelte/icons/pencil';
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type { LinkedUserProfileDto, UserDetailResponse, UserSummaryDto } from '$api/types';
 	import Button from '$components/ui/Button.svelte';

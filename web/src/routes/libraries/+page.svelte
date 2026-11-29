@@ -1,6 +1,8 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { Link2, RefreshCw, Server } from '@lucide/svelte';
+	import Link2 from '@lucide/svelte/icons/link-2';
+	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
+	import Server from '@lucide/svelte/icons/server';
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type {
 		LibrarySectionResponse,

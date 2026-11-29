@@ -1,4 +1,4 @@
-import { expect, test, type Locator, type Page } from '@playwright/test';
+import { expect, test as base, type Locator, type Page } from '@playwright/test';
 import { startMockPlexServer, type MockPlexServer } from './helpers/mock-plex';
 import {
 	E2E_ADMIN_PASSWORD,
@@ -7,6 +7,34 @@ import {
 	type MiruServer
 } from './helpers/miru-server';
 import { createTautulliFixture, type TautulliFixture } from './helpers/tautulli-fixture';
+
+interface BackdropEnv {
+	miru: MiruServer;
+	cookie: string;
+}
+
+const test = base.extend<Record<string, never>, { backdropEnv: BackdropEnv }>({
+	backdropEnv: [
+		async ({}, use) => {
+			const mockPlex: MockPlexServer = await startMockPlexServer();
+			const miru: MiruServer = await startMiruServer({ mockPlex });
+			const fixture: TautulliFixture = createTautulliFixture();
+			try {
+				const cookie = await miru.apiLogin(E2E_ADMIN_USERNAME, E2E_ADMIN_PASSWORD);
+				await miru.waitForUsers(cookie, 2);
+				await miru.waitForLibraries(cookie, 2);
+				await miru.apiTriggerLibrarySync(cookie, true);
+				await miru.apiImportTautulli(cookie, fixture.filePath, false);
+				await use({ miru, cookie });
+			} finally {
+				fixture.cleanup();
+				await miru.stop();
+				await mockPlex.stop();
+			}
+		},
+		{ scope: 'worker' }
+	]
+});
 
 test.use({
 	// Measure settled layout rather than entrance animation frames.
@@ -79,7 +107,7 @@ async function openMediaDetailsFromSheet(page: Page): Promise<Locator> {
 async function swipe(page: Page, from: { x: number; y: number }, distanceY: number) {
 	const cdp = await page.context().newCDPSession(page);
 	await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [from] });
-	const steps = 20;
+	const steps = 10;
 	for (let step = 1; step <= steps; step++) {
 		const point = { x: from.x, y: from.y + (distanceY * step) / steps };
 		await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [point] });
@@ -87,7 +115,7 @@ async function swipe(page: Page, from: { x: number; y: number }, distanceY: numb
 	}
 	await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
 	await cdp.detach();
-	await page.waitForTimeout(400);
+	await page.waitForTimeout(250);
 }
 
 /** Counts pointer presses and clicks that land on the page behind the modal. */
@@ -138,44 +166,26 @@ const DEVICES = [
 ];
 
 test.describe('Modals block the page behind them', () => {
-	let mockPlex: MockPlexServer;
-	let miru: MiruServer;
-	let fixture: TautulliFixture;
-	let cookie: string;
+	test.describe.configure({ mode: 'parallel' });
 
 	/** One session for every test: logging in for each would run into the login rate limit. */
-	async function openHistory(page: Page) {
+	async function openHistory(page: Page, { miru, cookie }: BackdropEnv) {
 		const [name, value] = cookie.split(/=(.*)/s);
 		await page.context().addCookies([{ name, value, url: miru.baseUrl }]);
 		await page.goto(`${miru.baseUrl}/history`);
 		await expect(page.getByTestId('page-header')).toContainText('30 plays');
 	}
 
-	test.beforeAll(async () => {
-		mockPlex = await startMockPlexServer();
-		miru = await startMiruServer({ mockPlex });
-		fixture = createTautulliFixture();
-
-		cookie = await miru.apiLogin(E2E_ADMIN_USERNAME, E2E_ADMIN_PASSWORD);
-		await miru.waitForUsers(cookie, 2);
-		await miru.waitForLibraries(cookie, 2);
-		await miru.apiTriggerLibrarySync(cookie, true);
-		await miru.apiImportTautulli(cookie, fixture.filePath, false);
-	});
-
-	test.afterAll(async () => {
-		fixture?.cleanup();
-		await miru?.stop();
-		await mockPlex?.stop();
-	});
-
 	for (const device of DEVICES) {
 		test.describe(device.name, () => {
 			test.use({ viewport: device.viewport, hasTouch: device.hasTouch, isMobile: device.isMobile });
 
 			for (const modal of MODALS) {
-				test(`${modal.name}: pressing the backdrop closes it without activating the page behind`, async ({ page }) => {
-					await openHistory(page);
+				test(`${modal.name}: pressing the backdrop closes it without activating the page behind`, async ({
+					page,
+					backdropEnv
+				}) => {
+					await openHistory(page, backdropEnv);
 
 					const dialog = await modal.open(page);
 					const point = await backdropPoint(page, dialog);
@@ -189,13 +199,13 @@ test.describe('Modals block the page behind them', () => {
 					await expect(dialog).not.toBeVisible();
 					await page.waitForTimeout(400);
 					expect(await backgroundClicks(page)).toEqual([]);
-					await expect(page).toHaveURL(`${miru.baseUrl}/history`);
+					await expect(page).toHaveURL(`${backdropEnv.miru.baseUrl}/history`);
 					await expect(page.locator('dialog[open], [role="dialog"]')).toHaveCount(0);
 				});
 
-				test(`${modal.name}: the page behind does not scroll`, async ({ page, browserName }) => {
+				test(`${modal.name}: the page behind does not scroll`, async ({ page, browserName, backdropEnv }) => {
 					test.skip(device.hasTouch && browserName !== 'chromium', 'Touch input is sent over CDP');
-					await openHistory(page);
+					await openHistory(page, backdropEnv);
 
 					const widthBefore = await page.evaluate(() => document.querySelector('main')!.getBoundingClientRect().width);
 					const dialog = await modal.open(page);
@@ -235,8 +245,8 @@ test.describe('Modals block the page behind them', () => {
 				});
 			}
 
-			test('media details opened from play details: every way to close it works', async ({ page }) => {
-				await openHistory(page);
+			test('media details opened from play details: every way to close it works', async ({ page, backdropEnv }) => {
+				await openHistory(page, backdropEnv);
 				const mainWidth = () => page.evaluate(() => document.querySelector('main')!.getBoundingClientRect().width);
 				const widthBefore = await mainWidth();
 				const press = (point: { x: number; y: number }) =>
@@ -273,8 +283,11 @@ test.describe('Modals block the page behind them', () => {
 				}
 			});
 
-			test('media details opened from play details: filtering in history shows the filtered list', async ({ page }) => {
-				await openHistory(page);
+			test('media details opened from play details: filtering in history shows the filtered list', async ({
+				page,
+				backdropEnv
+			}) => {
+				await openHistory(page, backdropEnv);
 
 				const dialog = await openMediaDetailsFromSheet(page);
 				await dialog.getByRole('link', { name: 'Filter in History' }).click();
@@ -283,8 +296,11 @@ test.describe('Modals block the page behind them', () => {
 				await expect(page.getByLabel('Search playback history')).not.toHaveValue('');
 			});
 
-			test('user preferences dialog: signing out asks first, and dismissing that keeps the unsaved changes', async ({ page }) => {
-				await openHistory(page);
+			test('user preferences dialog: signing out asks first, and dismissing that keeps the unsaved changes', async ({
+				page,
+				backdropEnv
+			}) => {
+				await openHistory(page, backdropEnv);
 				const dialog = await MODALS[1].open(page);
 				const press = (locator: Locator) => (device.hasTouch ? locator.tap() : locator.click());
 				const signOut = dialog.getByRole('button', { name: 'Sign Out' });
@@ -322,11 +338,14 @@ test.describe('Modals block the page behind them', () => {
 				// With nothing to confirm, Escape closes the dialog as usual
 				await page.keyboard.press('Escape');
 				await expect(dialog).not.toBeVisible();
-				await expect(page).toHaveURL(`${miru.baseUrl}/history`);
+				await expect(page).toHaveURL(`${backdropEnv.miru.baseUrl}/history`);
 			});
 
-			test('a dialog stays usable while the body ignores pointer events, as it does under a bits-ui dialog', async ({ page }) => {
-				await openHistory(page);
+			test('a dialog stays usable while the body ignores pointer events, as it does under a bits-ui dialog', async ({
+				page,
+				backdropEnv
+			}) => {
+				await openHistory(page, backdropEnv);
 				const dialog = await MODALS[0].open(page);
 				await page.evaluate(() => (document.body.style.pointerEvents = 'none'));
 				const close = (await dialog.getByRole('button', { name: 'Close', exact: true }).boundingBox())!;
@@ -339,9 +358,13 @@ test.describe('Modals block the page behind them', () => {
 				await expect(dialog).not.toBeVisible();
 			});
 
-			test('swiping down on the backdrop does not move or close the dialog', async ({ page, browserName }) => {
+			test('swiping down on the backdrop does not move or close the dialog', async ({
+				page,
+				browserName,
+				backdropEnv
+			}) => {
 				test.skip(!device.hasTouch || browserName !== 'chromium', 'Touch input is sent over CDP');
-				await openHistory(page);
+				await openHistory(page, backdropEnv);
 
 				for (const modal of MODALS.slice(0, 2)) {
 					const dialog = await modal.open(page);

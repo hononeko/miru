@@ -248,6 +248,14 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 			expect(screen.getByText('Per-User Concurrent Stream Cap')).toBeTruthy();
 		});
 
+		// Audit log formats stream decisions cleanly without raw snake_case enum values
+		expect(screen.getByText('4K · Transcode')).toBeTruthy();
+		expect(screen.getByText('1080P · Direct Play')).toBeTruthy();
+		expect(document.body.textContent).not.toMatch(/\b(direct_play|direct_stream|hw_transcode|sw_transcode)\b/);
+		expect(screen.queryByText(/RBAC/)).toBeNull();
+		expect(screen.queryByText(/\/readyz/)).toBeNull();
+		expect(screen.queryByText(/IDEMPOTENT/)).toBeNull();
+
 		expect(screen.getByText('DISABLED')).toBeTruthy();
 		expect(screen.getAllByText('DRY-RUN WARN').length).toBeGreaterThanOrEqual(2);
 		expect(screen.getByText('ENFORCE')).toBeTruthy();

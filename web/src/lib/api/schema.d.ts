@@ -1720,6 +1720,8 @@ export interface components {
         LibraryBreakdownDto: {
             /** @description Absent for plays whose library section is not known */
             librarySectionKey?: string | null;
+            /** @description Human-readable title of the library section when resolved from synced library sections */
+            librarySectionTitle?: string | null;
             /** Format: int64 */
             playCount: number;
             /** Format: int64 */
@@ -6418,6 +6420,8 @@ export interface operations {
                 unwatchedDays?: number;
                 sort?: "size_desc" | "size_asc" | "age_desc" | "age_asc";
                 limit?: number;
+                /** @description Number of stale media items to skip for pagination */
+                offset?: number;
             };
             header?: never;
             path: {

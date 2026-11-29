@@ -46,7 +46,7 @@ describe('UserPreferencesModal password change', () => {
 		render(UserPreferencesModal);
 
 		// One segmented control draws every group; ranges only switch to monospace for their numbers
-		const groups = ['Color theme', 'Time format', 'Default stats range', 'Advanced analytics metric'];
+		const groups = ['Color theme', 'Time format', 'Default stats range', 'Rank stats by'];
 		const radios = (checked: string) =>
 			groups.flatMap((name) =>
 				Array.from(screen.getByRole('radiogroup', { name }).querySelectorAll(`[role="radio"][aria-checked="${checked}"]`))
@@ -416,5 +416,28 @@ describe('UserPreferencesModal profile', () => {
 		authStore.authMode = 'none';
 		render(UserPreferencesModal);
 		expect(screen.queryByRole('region', { name: 'Profile' })).toBeNull();
+	});
+
+	it('reflects a theme chosen via preferencesStore.toggleTheme() and persists modal changes back', async () => {
+		vi.spyOn(api, 'PUT').mockImplementation((async (_url: string, init: { body: Record<string, unknown> }) => ({
+			data: { ...preferencesStore.prefs, ...init.body, updatedAtMs: Date.now() },
+			response: new Response(null, { status: 200 })
+		})) as never);
+
+		preferencesStore.closeModal();
+		await preferencesStore.setTheme('light');
+		preferencesStore.openModal();
+
+		render(UserPreferencesModal);
+		const themeGroup = screen.getByRole('radiogroup', { name: 'Color theme' });
+		expect(within(themeGroup).getByRole('radio', { name: 'Light' }).getAttribute('aria-checked')).toBe('true');
+
+		await fireEvent.click(within(themeGroup).getByRole('radio', { name: 'Dark' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Save Preferences' }));
+
+		await waitFor(() => {
+			expect(preferencesStore.prefs.theme).toBe('dark');
+			expect(themeStore.mode).toBe('dark');
+		});
 	});
 });

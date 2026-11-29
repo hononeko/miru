@@ -29,6 +29,7 @@
 	import {
 		cn,
 		formatCalendarDate,
+		formatCount,
 		formatDurationSec,
 		formatMediaTitle,
 		getDecisionMeta,
@@ -331,7 +332,7 @@
 	<!-- The count belongs to the subtitle: the right-hand slot is for what acts on the page -->
 	<PageHeader
 		title="Playback History"
-		subtitle={`${totalCount.toLocaleString()} ${totalCount === 1 ? 'play' : 'plays'} · ${
+		subtitle={`${formatCount(totalCount, 'play', 'plays')} · ${
 			authStore.isAdmin
 				? 'Searchable, filterable playback log across all users & devices'
 				: 'Your playback history across devices'

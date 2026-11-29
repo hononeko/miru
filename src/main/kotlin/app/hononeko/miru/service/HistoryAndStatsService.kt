@@ -19,6 +19,7 @@ import app.hononeko.miru.persistence.model.HistorySortField
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
+import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.UserRepository
@@ -96,6 +97,7 @@ class HistoryAndStatsService(
     private val mediaServerRepository: MediaServerRepository? = null,
     private val authAccountRepository: AuthAccountRepository? = null,
     private val statsCache: StatsResultCache? = null,
+    private val libraryRepository: LibraryRepository? = null,
 ) {
     suspend fun queryHistory(
         principal: MiruPrincipal,
@@ -285,6 +287,7 @@ class HistoryAndStatsService(
             val common = commonAcc.build(metric = metric, usersById = mapOf(resolved.canonicalId to canonicalViewerRecord))
             val longestStreak = computeLongestStreakFromEpochDays(commonAcc.daily.distinctEpochDays())
             val maxDailyPlays = common.playsPerDay.maxOfOrNull { it.playCount.toInt() } ?: 0
+            val sectionTitleResolver = loadLibrarySectionTitleResolver(normalizedServerId)
 
             UserStatsResponse(
                 userId = resolved.canonicalId,
@@ -305,7 +308,13 @@ class HistoryAndStatsService(
                 mostRewatched = detailsAcc.buildMostRewatched(metric),
                 decisionBreakdown = common.decisionBreakdown,
                 topPlatforms = detailsAcc.buildTopPlatforms(common.totalPlays, common.totalWatchDurationSec, metric),
-                libraryBreakdown = detailsAcc.buildLibraryBreakdown(common.totalPlays, common.totalWatchDurationSec, metric),
+                libraryBreakdown =
+                    detailsAcc.buildLibraryBreakdown(
+                        totalPlays = common.totalPlays,
+                        totalWatchDurationSec = common.totalWatchDurationSec,
+                        metric = metric,
+                        sectionTitleResolver = sectionTitleResolver,
+                    ),
             )
         }
 
@@ -673,6 +682,25 @@ class HistoryAndStatsService(
         }
 
     private fun rollingWindowDay(range: StatsRange): Long? = range.fromMs?.let { utcEpochDay(clock()) }
+
+    private suspend fun loadLibrarySectionTitleResolver(serverId: String?): (String, String) -> String? {
+        val sections =
+            if (serverId != null) {
+                libraryRepository?.findSectionsByServer(serverId)?.getOrNull()
+            } else {
+                libraryRepository?.findAllSections()?.getOrNull()
+            }.orEmpty()
+        if (sections.isEmpty()) return { _, _ -> null }
+        val byServerAndKey = sections.associate { (it.serverId to it.sectionKey) to it.title }
+        val uniqueTitleByKey =
+            sections
+                .groupBy { it.sectionKey }
+                .mapNotNull { (key, list) ->
+                    val distinctTitles = list.map { it.title }.distinct()
+                    if (distinctTitles.size == 1) key to distinctTitles.first() else null
+                }.toMap()
+        return { sid, key -> byServerAndKey[sid to key] ?: uniqueTitleByKey[key] }
+    }
 
     private suspend fun loadServersById(): Map<String, MediaServerRecord> =
         mediaServerRepository

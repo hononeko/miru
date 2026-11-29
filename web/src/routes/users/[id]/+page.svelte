@@ -30,7 +30,10 @@
 	import { serversStore } from '$stores/servers.svelte';
 	import {
 		cn,
+		fillDailyPlaySeries,
+		formatActiveStreamBadge,
 		formatCalendarDate,
+		formatCount,
 		formatDurationSec,
 		formatStatPercent,
 		getCalendarDateAxisParts,
@@ -220,14 +223,45 @@
 		}
 	});
 
-	const dailyDays = $derived(stats?.playsPerDay ?? []);
+	const activeHeaderStream = $derived(detail?.activeStreams[0] ?? null);
+	const activeHeaderBadge = $derived(
+		activeHeaderStream ? formatActiveStreamBadge(activeHeaderStream, showServerBadges) : null
+	);
+
+	const transcodeSummary = $derived.by(() => {
+		if (!stats) return { value: '—', subtitle: 'No plays yet' };
+		const total = stats.decisionBreakdown.total;
+		const transcode = stats.decisionBreakdown.transcode;
+		const hw = stats.decisionBreakdown.hwTranscode;
+		const sw = Math.max(0, transcode - hw);
+		if (total === 0) {
+			return { value: '—', subtitle: 'No plays yet' };
+		}
+		if (transcode === 0) {
+			return { value: 'None', subtitle: `0 of ${formatCount(total, 'play', 'plays')}` };
+		}
+		let subtitle: string;
+		if (hw > 0 && sw > 0) {
+			subtitle = `${hw.toLocaleString()} HW · ${sw.toLocaleString()} SW`;
+		} else if (hw > 0) {
+			subtitle = formatCount(hw, 'HW transcode', 'HW transcodes');
+		} else {
+			subtitle = formatCount(sw, 'SW transcode', 'SW transcodes');
+		}
+		return {
+			value: formatStatPercent(stats.decisionBreakdown.transcodePercent),
+			subtitle
+		};
+	});
+
+	const dailyDays = $derived(fillDailyPlaySeries(stats?.playsPerDay ?? [], range));
 
 	const dailyBars = $derived.by<BarPoint[]>(() => {
 		const days = dailyDays;
 		return days.map((d, idx) => {
 			const axis = getCalendarDateAxisParts(d.date, idx > 0 ? days[idx - 1].date : null);
 			const formattedDate = formatCalendarDate(d.date, preferencesStore.prefs.dateFormat);
-			const playsText = `${d.playCount} ${d.playCount === 1 ? 'play' : 'plays'}`;
+			const playsText = formatCount(d.playCount, 'play', 'plays');
 			return {
 				id: d.date,
 				label: axis.dayLabel,
@@ -308,18 +342,22 @@
 						/>
 					{/each}
 				{/if}
-				{#if detail!.activeStreams.length > 0}
-					<StatusBadge tone="direct-play" pulse>
-						WATCHING {detail!.activeStreams[0].media.title}
+				{#if activeHeaderBadge}
+					<StatusBadge
+						tone={activeHeaderBadge.tone}
+						pulse={activeHeaderBadge.pulse}
+						class="normal-case tracking-normal"
+					>
+						{activeHeaderBadge.label}{#if detail!.activeStreams.length > 1} (+{detail!.activeStreams.length - 1}){/if}
 					</StatusBadge>
 				{/if}
 			{/snippet}
 			{#snippet details()}
 				<p class="text-xs text-fg-secondary">
 					{#if linkedProfiles.length > 1}
-						Linked across {linkedProfiles.length} servers · Last seen {#if detail!.user.isStreaming}Active now{:else}<Timestamp at={detail!.user.lastSeenAtMs} />{/if}
+						Linked across {formatCount(linkedProfiles.length, 'server', 'servers')} · {#if detail!.user.isStreaming}Active now{:else}Last seen <Timestamp at={detail!.user.lastSeenAtMs} />{/if}
 					{:else}
-						External ID #{detail!.user.externalUserId} · Last seen {#if detail!.user.isStreaming}Active now{:else}<Timestamp at={detail!.user.lastSeenAtMs} />{/if}
+						External ID #{detail!.user.externalUserId} · {#if detail!.user.isStreaming}Active now{:else}Last seen <Timestamp at={detail!.user.lastSeenAtMs} />{/if}
 					{/if}
 				</p>
 			{/snippet}
@@ -335,56 +373,58 @@
 			}}
 		/>
 
-		<!-- KPIs (Plays, Watch Time, Avg Completion, Longest Binge Streak, Direct Play, HW Transcode) -->
+		<!-- KPIs (Plays, Watch Time, Avg Completion, Longest Binge Streak, Direct Play, Transcodes) -->
 		<section class="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-6 lg:gap-4">
 			<KpiCard
 				label={`Plays (${range})`}
 				value={stats.totalPlays.toLocaleString()}
-				subtitle={`${detail.totalPlays.toLocaleString()} lifetime plays`}
+				subtitle={detail.totalPlays > 0 ? `${formatCount(detail.totalPlays, 'lifetime play', 'lifetime plays')}` : 'No plays yet'}
 				dotClass="bg-primary"
 			/>
 			<KpiCard
 				label={`Watch Time (${range})`}
-				value={formatDurationSec(stats.totalWatchDurationSec)}
-				subtitle={`${formatDurationSec(detail.totalWatchDurationSec)} lifetime`}
+				value={stats.totalPlays > 0 ? formatDurationSec(stats.totalWatchDurationSec) : '—'}
+				subtitle={detail.totalPlays > 0 ? `${formatDurationSec(detail.totalWatchDurationSec)} lifetime` : 'No plays yet'}
 				dotClass="bg-cyan"
 			/>
 			<KpiCard
 				label="Avg Completion"
-				value={formatStatPercent(stats.averageCompletionPercent)}
-				subtitle={`${stats.completedPlays.toLocaleString()} completed plays`}
+				value={stats.totalPlays > 0 ? formatStatPercent(stats.averageCompletionPercent) : '—'}
+				subtitle={stats.totalPlays > 0 ? formatCount(stats.completedPlays, 'completed play', 'completed plays') : 'No plays yet'}
 				dotClass="bg-direct-play"
 			/>
 			<KpiCard
 				label="Longest Binge Streak"
-				value={`${stats.longestBingeStreakDays} ${stats.longestBingeStreakDays === 1 ? 'day' : 'days'}`}
-				subtitle={`Peak ${stats.maxDailyPlays} ${stats.maxDailyPlays === 1 ? 'play' : 'plays'} in a day`}
+				value={stats.totalPlays > 0 ? formatCount(stats.longestBingeStreakDays, 'day', 'days') : '—'}
+				subtitle={stats.totalPlays > 0 ? `Peak ${formatCount(stats.maxDailyPlays, 'play', 'plays')} in a day` : 'No plays yet'}
 				dotClass="bg-primary"
 			/>
 			<KpiCard
 				label="Direct Play"
-				value={formatStatPercent(stats.decisionBreakdown.directPlayPercent)}
-				subtitle={`${stats.decisionBreakdown.directPlay} Direct · ${stats.decisionBreakdown.directStream} Remux`}
+				value={stats.decisionBreakdown.total > 0 ? formatStatPercent(stats.decisionBreakdown.directPlayPercent) : '—'}
+				subtitle={stats.decisionBreakdown.total > 0
+					? `${stats.decisionBreakdown.directPlay} Direct Play · ${stats.decisionBreakdown.directStream} Direct Stream`
+					: 'No plays yet'}
 				dotClass="bg-direct-play"
 			/>
 			<KpiCard
-				label="HW Transcode"
-				value={formatStatPercent(stats.decisionBreakdown.hwTranscodePercent)}
-				subtitle={`${stats.decisionBreakdown.hwTranscode} GPU · ${stats.decisionBreakdown.transcode} total transcodes`}
+				label="Transcodes"
+				value={transcodeSummary.value}
+				subtitle={transcodeSummary.subtitle}
 				dotClass="bg-hw-transcode"
 			/>
 		</section>
 
-		<!-- Charts Row + Most Rewatched -->
-		<section class="grid grid-cols-1 gap-4 lg:grid-cols-3">
-			<div class="flex flex-col justify-between gap-4 rounded-xl border border-border bg-surface p-4">
+		<!-- Daily Activity + Most Rewatched + Top Platforms -->
+		<section class="grid grid-cols-1 gap-4 lg:grid-cols-2">
+			<div class="flex flex-col justify-between gap-4 rounded-xl border border-border bg-surface p-4 lg:col-span-2">
 				<div class="flex items-center justify-between gap-2">
 					<h2 class="font-heading text-sm font-semibold text-fg-primary">
 						Daily Activity ({range})
 					</h2>
 					{#if peakDay && (analyticsMetric === 'duration' ? peakDay.watchDurationSec > 0 : peakDay.playCount > 0)}
 						<span class="font-mono text-[11px] font-medium text-primary-text">
-							Peak: {analyticsMetric === 'duration' ? formatDurationSec(peakDay.watchDurationSec) : `${peakDay.playCount} plays`} ({peakDay.date})
+							Peak: {analyticsMetric === 'duration' ? formatDurationSec(peakDay.watchDurationSec) : formatCount(peakDay.playCount, 'play', 'plays')} ({peakDay.date})
 						</span>
 					{/if}
 				</div>
@@ -403,11 +443,13 @@
 										{/if}
 									</div>
 									<span class="font-mono text-[11px] text-cyan-hi tabular-nums">
-										{day.playCount} {day.playCount === 1 ? 'play' : 'plays'} · {formatDurationSec(day.watchDurationSec)}
+										{formatCount(day.playCount, 'play', 'plays')} · {formatDurationSec(day.watchDurationSec)}
 									</span>
 								</div>
 
-								{#if day.media.length > 0}
+								{#if day.playCount === 0}
+									<p class="text-[11px] text-fg-muted">No plays recorded</p>
+								{:else if day.media.length > 0}
 									<div class="flex max-h-48 flex-col gap-1 overflow-y-auto">
 										{#each day.media as item (`${item.mediaType}:${item.ratingKey}:${item.title}`)}
 											<button
@@ -425,7 +467,7 @@
 													{item.title}
 												</span>
 												<span class="shrink-0 font-mono text-[10px] text-fg-secondary tabular-nums">
-													{item.playCount} {item.playCount === 1 ? 'play' : 'plays'} · {formatDurationSec(item.watchDurationSec)}
+													{formatCount(item.playCount, 'play', 'plays')} · {formatDurationSec(item.watchDurationSec)}
 												</span>
 											</button>
 										{/each}
@@ -467,7 +509,7 @@
 												{item.grandparentTitle ? `${item.grandparentTitle} · ${item.title}` : item.title}
 											</p>
 											<p class="text-[10px] text-fg-muted">
-												{item.playCount} plays · {formatDurationSec(item.watchDurationSec)}
+												{formatCount(item.playCount, 'play', 'plays')} · {formatDurationSec(item.watchDurationSec)}
 											</p>
 										</div>
 									</div>
@@ -508,7 +550,7 @@
 					<div class="flex flex-wrap gap-1.5 border-t border-border pt-3">
 						{#each stats.libraryBreakdown as lib}
 							<Tag tone="cyan" mono>
-								Sec {lib.librarySectionKey ?? 'unknown'} · {formatStatPercent(lib.percent, 0)}
+								{lib.librarySectionTitle || 'Unknown library'} · {formatStatPercent(lib.percent, 0)}
 							</Tag>
 						{/each}
 					</div>

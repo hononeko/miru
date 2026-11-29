@@ -9,6 +9,7 @@
 		StaleMediaSort
 	} from '$api/types';
 	import Tag from '$components/ui/Tag.svelte';
+	import Button from '$components/ui/Button.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
@@ -24,6 +25,7 @@
 		cn,
 		formatBytes,
 		formatCalendarDate,
+		formatCount,
 		formatDurationSec,
 		formatStatPercent,
 		getCalendarDateAxisParts
@@ -41,11 +43,15 @@
 	let activeTab = $state<SectionTab>('overview');
 	// The hygiene report covers the whole server's playback and is only useful to someone who can delete media.
 	const showHygiene = $derived(authStore.isAdmin && activeTab === 'hygiene');
+	const STALE_PAGE_SIZE = 100;
+
 	let unwatchedDays = $state<number>(180);
 	let staleSort = $state<StaleMediaSort>('size_desc');
 	let staleReport = $state<StaleMediaListResponse | null>(null);
 	let loadingStale = $state(false);
+	let loadingMoreStale = $state(false);
 	let staleError = $state<string | null>(null);
+	let staleLoadMoreError = $state<string | null>(null);
 
 	const VIEW_OPTIONS: ReadonlyArray<SegmentOption<SectionTab>> = [
 		{ value: 'overview', label: 'Overview & Recent', icon: Sparkles },
@@ -124,6 +130,7 @@
 
 	const startStaleRequest = latestRequest();
 	let staleReportSection: string | null = null;
+	let staleQueryKey = '';
 
 	async function loadStaleMedia(
 		sectionKey: string,
@@ -134,13 +141,16 @@
 		if (!sectionKey) return;
 		const normalizedServerId = serverId?.trim() || undefined;
 		const reportScope = `${normalizedServerId ?? ''}:${sectionKey}`;
+		staleQueryKey = `${reportScope}:${days}:${sort}`;
 		const isLatest = startStaleRequest();
 		if (staleReportSection !== reportScope) {
 			staleReportSection = reportScope;
 			staleReport = null;
 		}
 		loadingStale = true;
+		loadingMoreStale = false;
 		staleError = null;
+		staleLoadMoreError = null;
 		try {
 			const report = unwrap(
 				await api.GET('/api/v1/libraries/{id}/stale', {
@@ -150,7 +160,8 @@
 							...(normalizedServerId ? { serverId: normalizedServerId } : {}),
 							unwatchedDays: days,
 							sort,
-							limit: 100
+							limit: STALE_PAGE_SIZE,
+							offset: 0
 						}
 					}
 				})
@@ -161,6 +172,49 @@
 			staleError = e instanceof MiruApiError ? e.detail : 'Failed to load stale media report';
 		} finally {
 			if (isLatest()) loadingStale = false;
+		}
+	}
+
+	async function loadMoreStaleMedia() {
+		if (loadingStale || loadingMoreStale || !staleReport) return;
+		if (staleReport.items.length >= staleReport.totalStaleCount) return;
+
+		const sectionKey = stats.section.sectionKey;
+		const normalizedServerId = stats.section.serverId?.trim() || undefined;
+		const expectedQueryKey = `${normalizedServerId ?? ''}:${sectionKey}:${unwatchedDays}:${staleSort}`;
+		const offset = staleReport.items.length;
+
+		loadingMoreStale = true;
+		staleLoadMoreError = null;
+		try {
+			const page = unwrap(
+				await api.GET('/api/v1/libraries/{id}/stale', {
+					params: {
+						path: { id: sectionKey },
+						query: {
+							...(normalizedServerId ? { serverId: normalizedServerId } : {}),
+							unwatchedDays,
+							sort: staleSort,
+							limit: STALE_PAGE_SIZE,
+							offset
+						}
+					}
+				})
+			);
+			if (staleQueryKey !== expectedQueryKey || !staleReport) return;
+			const existingKeys = new Set(staleReport.items.map((item) => item.ratingKey));
+			const appended = page.items.filter((item) => !existingKeys.has(item.ratingKey));
+			staleReport = {
+				...page,
+				items: [...staleReport.items, ...appended]
+			};
+		} catch (e) {
+			if (staleQueryKey !== expectedQueryKey) return;
+			staleLoadMoreError = e instanceof MiruApiError ? e.detail : 'Failed to load more stale media';
+		} finally {
+			if (staleQueryKey === expectedQueryKey) {
+				loadingMoreStale = false;
+			}
 		}
 	}
 
@@ -197,7 +251,6 @@
 				<h2 class="font-heading text-sm font-semibold text-fg-primary">
 					{stats.section.title} · Technical Breakdown
 				</h2>
-				<Tag tone="neutral" mono>SECTION #{stats.section.sectionKey}</Tag>
 			</div>
 
 			{#each [
@@ -337,7 +390,7 @@
 			<KpiCard
 				label="Reclaimable Storage"
 				value={staleReport ? formatBytes(staleReport.totalReclaimableBytes) : '—'}
-				subtitle={`Across ${staleReport?.totalStaleCount.toLocaleString() ?? 0} matching items in ${stats.section.title}`}
+				subtitle={`Across ${formatCount(staleReport?.totalStaleCount ?? 0, 'matching item', 'matching items')} in ${stats.section.title}`}
 				dotClass="bg-primary"
 			/>
 			<KpiCard
@@ -389,6 +442,12 @@
 					class="py-10"
 				/>
 			{:else}
+				<div class="flex items-center justify-between gap-2 text-xs text-fg-muted">
+					<span data-testid="stale-showing-count" class="font-mono text-[11px] tabular-nums">
+						Showing {staleReport.items.length.toLocaleString()} of {formatCount(staleReport.totalStaleCount, 'item', 'items')}
+					</span>
+				</div>
+
 				<div class="grid grid-cols-1 gap-3 md:grid-cols-2">
 					{#each staleReport.items as item (item.ratingKey)}
 						<button
@@ -431,7 +490,7 @@
 										<Tag tone="warning">NEVER PLAYED</Tag>
 									{:else}
 										<Tag tone="neutral" mono>
-											{item.playCount} {item.playCount === 1 ? 'play' : 'plays'}
+											{formatCount(item.playCount, 'play', 'plays')}
 										</Tag>
 									{/if}
 								</div>
@@ -450,6 +509,28 @@
 						</button>
 					{/each}
 				</div>
+
+				{#if staleLoadMoreError}
+					<div role="alert" class="rounded-lg border border-danger/50 bg-danger-soft px-4 py-2.5 text-xs text-danger">
+						{staleLoadMoreError}
+					</div>
+				{/if}
+
+				{#if staleReport.items.length < staleReport.totalStaleCount}
+					<div class="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
+						<span class="font-mono text-[11px] text-fg-muted tabular-nums">
+							Showing {staleReport.items.length.toLocaleString()} of {formatCount(staleReport.totalStaleCount, 'item', 'items')}
+						</span>
+						<Button
+							variant="outline"
+							size="sm"
+							disabled={loadingMoreStale}
+							onclick={() => void loadMoreStaleMedia()}
+						>
+							{loadingMoreStale ? 'Loading more…' : 'Load more'}
+						</Button>
+					</div>
+				{/if}
 			{/if}
 		</div>
 	</div>

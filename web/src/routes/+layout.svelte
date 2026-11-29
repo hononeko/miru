@@ -84,7 +84,7 @@
 </script>
 
 <svelte:head>
-	<title>Miru — Media Server Telemetry</title>
+	<title>Miru — Media Server Activity</title>
 </svelte:head>
 
 {#if authStore.loading}

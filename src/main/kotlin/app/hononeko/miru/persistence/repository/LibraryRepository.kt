@@ -123,6 +123,7 @@ interface LibraryRepository {
         neverPlayedOnly: Boolean = false,
         sort: StaleMediaSort = StaleMediaSort.SIZE_DESC,
         limit: Int = 100,
+        offset: Int = 0,
     ): Either<MiruError.PersistenceError, StaleMediaReportRecord> =
         Either.Right(
             StaleMediaReportRecord(
@@ -523,9 +524,11 @@ class ExposedLibraryRepository(
         neverPlayedOnly: Boolean,
         sort: StaleMediaSort,
         limit: Int,
+        offset: Int,
     ): Either<MiruError.PersistenceError, StaleMediaReportRecord> =
         readDatabase.exposedReadQuery("library_find_stale_media") {
             val safeLimit = limit.coerceAtLeast(0)
+            val safeOffset = offset.coerceAtLeast(0)
             val (stalePredicate, filterArgs) = buildStalePredicate(serverId, sectionKey, unwatchedCutoffMs, neverPlayedOnly)
             val orderByClause = staleSortOrderByClause(sort)
             // The totals are window functions over every stale item, so the plays of the server are aggregated once for
@@ -565,29 +568,48 @@ class ExposedLibraryRepository(
                 ) p ON p.rating_key = m.rating_key
                 WHERE m.server_id = ? AND m.section_key = ? AND $stalePredicate
                 $orderByClause
-                LIMIT ?
+                LIMIT ? OFFSET ?
                 """.trimIndent()
 
             // Every row carries the totals, so a summary without items still reads one row
-            val args = filterArgs + (IntegerColumnType() to maxOf(safeLimit, 1))
+            val args = filterArgs + (IntegerColumnType() to maxOf(safeLimit, 1)) + (IntegerColumnType() to safeOffset)
             val emptyReport =
                 StaleMediaReportRecord(items = emptyList(), totalStaleCount = 0, totalReclaimableBytes = 0L, neverPlayedCount = 0)
-            exec(sql, args = args, explicitStatementType = StatementType.SELECT) { rs ->
-                var report = emptyReport
-                val items = ArrayList<StaleMediaItemRecord>()
-                while (rs.next()) {
-                    if (items.isEmpty()) {
-                        report =
-                            report.copy(
-                                totalStaleCount = rs.getInt("total_stale_count"),
-                                totalReclaimableBytes = rs.getLong("total_reclaimable_bytes"),
-                                neverPlayedCount = rs.getInt("never_played_count"),
-                            )
+            val pagedReport =
+                exec(sql, args = args, explicitStatementType = StatementType.SELECT) { rs ->
+                    var report = emptyReport
+                    val items = ArrayList<StaleMediaItemRecord>()
+                    while (rs.next()) {
+                        if (items.isEmpty()) {
+                            report =
+                                report.copy(
+                                    totalStaleCount = rs.getInt("total_stale_count"),
+                                    totalReclaimableBytes = rs.getLong("total_reclaimable_bytes"),
+                                    neverPlayedCount = rs.getInt("never_played_count"),
+                                )
+                        }
+                        items += rs.toStaleMediaItemRecord()
                     }
-                    items += rs.toStaleMediaItemRecord()
-                }
-                report.copy(items = if (safeLimit == 0) emptyList() else items)
-            } ?: emptyReport
+                    report.copy(items = if (safeLimit == 0) emptyList() else items)
+                } ?: emptyReport
+
+            // If an out-of-range offset returned no rows, read the summary totals from offset 0
+            if (safeOffset > 0 && pagedReport.items.isEmpty() && pagedReport.totalStaleCount == 0) {
+                val summaryArgs = filterArgs + (IntegerColumnType() to 1) + (IntegerColumnType() to 0)
+                exec(sql, args = summaryArgs, explicitStatementType = StatementType.SELECT) { rs ->
+                    if (rs.next()) {
+                        emptyReport.copy(
+                            totalStaleCount = rs.getInt("total_stale_count"),
+                            totalReclaimableBytes = rs.getLong("total_reclaimable_bytes"),
+                            neverPlayedCount = rs.getInt("never_played_count"),
+                        )
+                    } else {
+                        emptyReport
+                    }
+                } ?: emptyReport
+            } else {
+                pagedReport
+            }
         }
 
     private fun buildStalePredicate(

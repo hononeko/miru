@@ -54,14 +54,41 @@ describe('PlayDetailContent', () => {
 		cleanup();
 	});
 
-	it('renders stream conversion details including target codecs, container, and subtitle burn-in', () => {
-		render(PlayDetailContent, { props: { detail: makeDetail(), onopenMedia: () => {} } });
+	it('renders stream conversion details including target codecs, container, and subtitle burn-in without raw enum values', () => {
+		const { container } = render(PlayDetailContent, { props: { detail: makeDetail(), onopenMedia: () => {} } });
 
 		expect(screen.getByText('Alice')).toBeTruthy();
-		expect(screen.getByText('4K · HEVC → H264 · transcode')).toBeTruthy();
-		expect(screen.getByText('TRUEHD → AAC · transcode')).toBeTruthy();
+		expect(screen.getByText('4K · HEVC → H264 · Transcode')).toBeTruthy();
+		expect(screen.getByText('TRUEHD → AAC · Transcode')).toBeTruthy();
 		expect(screen.getByText('MKV → MPEGTS')).toBeTruthy();
 		expect(screen.getByText('Burn-in')).toBeTruthy();
+		expect(container.textContent).not.toMatch(/\b(direct_play|direct_stream|transcode)\b/);
+	});
+
+	it('formats direct_stream and direct_play track decisions without raw snake_case values', () => {
+		const { container } = render(PlayDetailContent, {
+			props: {
+				detail: makeDetail({
+					streamTech: {
+						streamDecision: 'direct_stream',
+						videoDecision: 'direct_stream',
+						audioDecision: 'direct_play',
+						hwTranscode: false,
+						videoCodec: 'hevc',
+						audioCodec: 'aac',
+						videoResolution: '1080p',
+						bandwidthKbps: 8_000
+					}
+				}),
+				onopenMedia: () => {}
+			}
+		});
+
+		expect(screen.getByText('Direct Stream')).toBeTruthy();
+		expect(screen.getByText('1080P · HEVC · Direct Stream')).toBeTruthy();
+		expect(screen.getByText('AAC · Direct Play')).toBeTruthy();
+		expect(container.textContent).not.toMatch(/\b(direct_play|direct_stream|transcode)\b/);
+		expect(container.textContent).not.toContain('REMUX');
 	});
 
 	it('falls back to username and then userId when displayName is absent', () => {

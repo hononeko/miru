@@ -168,7 +168,7 @@ test.describe('Admin console: Plex PIN OAuth, Tautulli import, local accounts & 
 		await keySheet.getByRole('button', { name: 'Generate API Key' }).click();
 		await expect(keySheet).not.toBeVisible();
 
-		const keysSection = page.locator('section').filter({ hasText: 'API Keys (X-Api-Key / Bearer)' });
+		const keysSection = page.locator('section').filter({ has: page.getByRole('heading', { name: 'API Keys' }) });
 		await expect(keysSection).toContainText('New API Key Created — Copy now, it will not be shown again');
 		const rawKey = (await keysSection.locator('p.break-all.font-mono').innerText()).trim();
 		expect(rawKey.length).toBeGreaterThan(16);

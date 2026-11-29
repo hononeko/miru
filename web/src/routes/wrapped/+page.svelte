@@ -10,7 +10,7 @@
 	import { authStore } from '$stores/auth.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { serversStore } from '$stores/servers.svelte';
-	import { formatDurationSec, formatStatPercent } from '$lib/utils';
+	import { formatCount, formatDurationSec, formatStatPercent } from '$lib/utils';
 
 	const currentUtcYear = new Date().getUTCFullYear();
 	const years = [currentUtcYear, currentUtcYear - 1, currentUtcYear - 2];
@@ -34,7 +34,7 @@
 		(wrapped?.playsByMonth ?? []).map((m) => ({
 			label: m.monthName,
 			value: analyticsMetric === 'duration' ? m.watchDurationSec : m.playCount,
-			tooltip: `${m.monthName} ${wrapped?.year ?? selectedYear}: ${m.playCount} plays (${formatDurationSec(m.watchDurationSec)})`
+			tooltip: `${m.monthName} ${wrapped?.year ?? selectedYear}: ${formatCount(m.playCount, 'play', 'plays')} (${formatDurationSec(m.watchDurationSec)})`
 		}))
 	);
 
@@ -145,14 +145,14 @@
 						Top Platforms ({wrapped.year})
 					</h2>
 					{#if wrapped.topPlatforms.length === 0}
-						<p class="text-xs text-fg-muted">No platform telemetry recorded for {wrapped.year}.</p>
+						<p class="text-xs text-fg-muted">No platform activity recorded for {wrapped.year}.</p>
 					{:else}
 						<div class="flex flex-col gap-2">
 							{#each wrapped.topPlatforms.slice(0, 5) as plat (plat.platform)}
 								<div class="flex items-center justify-between gap-2 rounded-lg bg-elevated px-3 py-2 text-xs">
 									<span class="truncate font-heading font-semibold text-fg-primary">{plat.platform}</span>
 									<span class="shrink-0 font-mono text-[11px] text-fg-secondary tabular-nums">
-										{plat.playCount.toLocaleString()} plays · {formatStatPercent(plat.percent, 0)}
+										{formatCount(plat.playCount, 'play', 'plays')} · {formatStatPercent(plat.percent, 0)}
 									</span>
 								</div>
 							{/each}

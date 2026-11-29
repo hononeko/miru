@@ -6,7 +6,7 @@
 	} from '$api/types';
 	import Tag from '$components/ui/Tag.svelte';
 	import SegmentedBar, { type ShareSegment } from './SegmentedBar.svelte';
-	import { formatDurationSec, formatStatPercent, statBarWidth } from '$lib/utils';
+	import { formatCount, formatDurationSec, formatStatPercent, statBarWidth } from '$lib/utils';
 
 	type Props = {
 		clientStats: ClientStatsResponse | null;
@@ -43,7 +43,7 @@
 	}
 
 	function itemTitle(item: ClientBreakdownItemDto, name = item.name): string {
-		return `${name}: ${item.playCount} plays (${formatDurationSec(item.watchDurationSec)})`;
+		return `${name}: ${formatCount(item.playCount, 'play', 'plays')} (${formatDurationSec(item.watchDurationSec)})`;
 	}
 
 	function codecSegments(items: ClientBreakdownItemDto[]): ShareSegment[] {
@@ -99,13 +99,13 @@
 				emptyLabel: 'No plays in this range'
 			},
 			{
-				title: 'Transcode & Remux Reasons',
+				title: 'Transcode & Direct Stream Reasons',
 				subtitle: clientStats
-					? `${clientStats.transcodeOrRemuxPlays} non-Direct-Play sessions`
+					? formatCount(clientStats.transcodeOrRemuxPlays, 'non-Direct-Play session', 'non-Direct-Play sessions')
 					: 'Stream conversion breakdown',
 				...singleList(clientStats?.transcodeReasons ?? []),
 				accentClass: 'bg-hw-transcode',
-				emptyLabel: '100% Direct Play — no transcodes or remuxes'
+				emptyLabel: '100% Direct Play — no transcodes or Direct Streams'
 			}
 		];
 	});

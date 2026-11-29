@@ -1,0 +1,81 @@
+import { expect, test } from '@playwright/test';
+import { startMockPlexServer, type MockPlexServer } from './helpers/mock-plex';
+import {
+	E2E_ADMIN_PASSWORD,
+	E2E_ADMIN_USERNAME,
+	loginViaUi,
+	startMiruServer,
+	type MiruServer
+} from './helpers/miru-server';
+
+test.describe('Theme toggle persistence across reload and fresh sign-in', () => {
+	let mockPlex: MockPlexServer;
+	let miru: MiruServer;
+
+	test.beforeAll(async () => {
+		mockPlex = await startMockPlexServer();
+		miru = await startMiruServer({ mockPlex });
+	});
+
+	test.afterAll(async () => {
+		await miru?.stop();
+		await mockPlex?.stop();
+	});
+
+	test('persists sidebar theme toggle to account preferences across reloads and new sessions', async ({ browser }) => {
+		const context = await browser.newContext({ colorScheme: 'dark' });
+		const page = await context.newPage();
+
+		try {
+			await loginViaUi(page, miru.baseUrl, E2E_ADMIN_USERNAME, E2E_ADMIN_PASSWORD);
+
+			// Default account preference is 'system' -> follows emulated dark OS scheme
+			await expect(page.locator('html')).toHaveClass(/\bdark\b/);
+
+			// Toggle via sidebar button -> switches to light and persists via PUT /api/v1/auth/me/preferences
+			const toggleSave = page.waitForResponse(
+				(resp) => resp.url().includes('/api/v1/auth/me/preferences') && resp.request().method() === 'PUT' && resp.ok()
+			);
+			await page.locator('aside').first().getByRole('button', { name: 'Toggle color theme' }).click();
+			await toggleSave;
+			await expect(page.locator('html')).not.toHaveClass(/\bdark\b/);
+
+			// Reload keeps light mode
+			await page.reload();
+			await expect(page.getByRole('heading', { name: 'Live Activity' })).toBeVisible();
+			await expect(page.locator('html')).not.toHaveClass(/\bdark\b/);
+
+			// Open Preferences modal -> Light is selected
+			await page.locator('aside').first().getByRole('button', { name: /Open user preferences/i }).click();
+			const prefsDialog = page.getByRole('dialog');
+			await expect(prefsDialog.getByRole('radio', { name: 'Light' })).toBeChecked();
+			await prefsDialog.getByRole('button', { name: 'Cancel' }).click();
+			await expect(prefsDialog).toBeHidden();
+		} finally {
+			await context.close();
+		}
+
+		// Fresh browser context (empty localStorage, still dark OS scheme) -> server preference wins
+		const freshContext = await browser.newContext({ colorScheme: 'dark' });
+		const freshPage = await freshContext.newPage();
+
+		try {
+			await loginViaUi(freshPage, miru.baseUrl, E2E_ADMIN_USERNAME, E2E_ADMIN_PASSWORD);
+			await expect(freshPage.locator('html')).not.toHaveClass(/\bdark\b/);
+
+			// Change to Dark via Preferences modal and verify reload keeps dark
+			await freshPage.locator('aside').first().getByRole('button', { name: /Open user preferences/i }).click();
+			const prefsDialog = freshPage.getByRole('dialog');
+			await prefsDialog.getByRole('radio', { name: 'Dark' }).click();
+			await prefsDialog.getByRole('button', { name: 'Save Preferences' }).click();
+			await expect(prefsDialog).toBeHidden();
+			await expect(freshPage.locator('html')).toHaveClass(/\bdark\b/);
+
+			await freshPage.reload();
+			await expect(freshPage.getByRole('heading', { name: 'Live Activity' })).toBeVisible();
+			await expect(freshPage.locator('html')).toHaveClass(/\bdark\b/);
+		} finally {
+			await freshContext.close();
+		}
+	});
+});

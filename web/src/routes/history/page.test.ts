@@ -229,4 +229,53 @@ describe('History rows for users who lost access', () => {
 		});
 		serversStore.reset();
 	});
+
+	it('labels the same play identically on desktop and phone History views without REMUX or raw decision enums', async () => {
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/users') {
+				return { data: { users: [] }, response: new Response(null, { status: 200 }) };
+			}
+			return {
+				data: {
+					items: [
+						{
+							...historyItem('h-ds', { userId: 'u-1', displayName: 'Alice', userDeactivated: false }),
+							streamDecision: 'direct_stream',
+							hwTranscode: false
+						},
+						{
+							...historyItem('h-hw', { userId: 'u-1', displayName: 'Alice', userDeactivated: false }),
+							streamDecision: 'transcode',
+							hwTranscode: true
+						}
+					],
+					page: 1,
+					pageSize: 25,
+					totalCount: 2,
+					totalPages: 1
+				},
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
+
+		const { container } = render(HistoryPage);
+
+		// Desktop table cell and mobile PlayRow both render "Direct Stream" and "HW Transcode"
+		await waitFor(() => {
+			// 1 in filter dropdown + 1 in desktop table + 1 in mobile PlayRow = 3
+			expect(screen.getAllByText('Direct Stream').length).toBe(3);
+			expect(screen.getAllByText('HW Transcode').length).toBe(2);
+		});
+
+		const desktopBadges = Array.from(container.querySelectorAll('table [data-badge="status"]')).map((el) =>
+			el.textContent?.trim()
+		);
+		const mobileBadges = Array.from(container.querySelectorAll('[data-testid="play-row"] [data-badge="status"]')).map(
+			(el) => el.textContent?.trim()
+		);
+		expect(desktopBadges).toEqual(['Direct Stream', 'HW Transcode']);
+		expect(mobileBadges).toEqual(desktopBadges);
+		expect(container.textContent).not.toContain('REMUX');
+		expect(container.textContent).not.toMatch(/\b(direct_play|direct_stream|transcode)\b/);
+	});
 });

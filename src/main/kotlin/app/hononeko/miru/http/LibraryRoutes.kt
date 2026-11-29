@@ -154,6 +154,7 @@ private fun Route.registerLibraryAdminRoutes(libraryQueryService: LibraryQuerySe
                     ).bind()
                 val limit =
                     parseOptionalIntParam(query, "limit", LibraryQueryService.DEFAULT_STALE_LIMIT).bind()
+                val offset = parseOptionalIntParam(query, "offset", 0).bind()
                 val sort = query["sort"]
                 val serverId = query["serverId"]
                 val stale =
@@ -165,6 +166,7 @@ private fun Route.registerLibraryAdminRoutes(libraryQueryService: LibraryQuerySe
                             unwatchedDays = unwatchedDays,
                             sortRaw = sort,
                             limit = limit,
+                            offset = offset,
                         ).bind()
                 val serversById = libraryQueryService.loadServersById()
                 stale.toResponse(serversById[stale.section.serverId])

@@ -198,6 +198,7 @@ internal fun ResultRow.toPlaybackHistoryStatsRow(): PlaybackHistoryStatsRow =
         container = this[PlaybackHistoryTable.container],
         transcodeContainer = this[PlaybackHistoryTable.transcodeContainer],
         subtitleDecision = this[PlaybackHistoryTable.subtitleDecision],
+        serverId = this[PlaybackHistoryTable.serverId],
     )
 
 internal fun ResultRow.toOverviewStatsRow(): OverviewStatsRow =

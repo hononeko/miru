@@ -1917,9 +1917,10 @@ private fun FunSpecRootScope.staleMediaOrderingTests(ctxProvider: () -> Contract
                 limit: Int = 100,
                 unwatchedCutoffMs: Long? = cutoffMs,
                 neverPlayedOnly: Boolean = false,
+                offset: Int = 0,
             ): StaleMediaReportRecord =
                 ctx.library
-                    .findStaleMedia("srv-1", "sec-stale", unwatchedCutoffMs, neverPlayedOnly, sort, limit)
+                    .findStaleMedia("srv-1", "sec-stale", unwatchedCutoffMs, neverPlayedOnly, sort, limit, offset)
                     .shouldBeRight()
 
             // Ties on size or age fall back to when items were added, then to the rating key
@@ -1960,6 +1961,27 @@ private fun FunSpecRootScope.staleMediaOrderingTests(ctxProvider: () -> Contract
                 }
 
             report(StaleMediaSort.AGE_DESC, limit = 0) shouldBe
+                StaleMediaReportRecord(
+                    items = emptyList(),
+                    totalStaleCount = 13,
+                    totalReclaimableBytes = 61_000_000_000L,
+                    neverPlayedCount = 8,
+                )
+
+            // Offset pagination walks every stale item without gaps or duplicates and keeps totals past the end
+            val pagedKeys = mutableListOf<String>()
+            var offset = 0
+            while (offset < 13) {
+                val page = report(StaleMediaSort.SIZE_DESC, limit = 4, offset = offset)
+                page.totalStaleCount shouldBe 13
+                page.neverPlayedCount shouldBe 8
+                page.totalReclaimableBytes shouldBe 61_000_000_000L
+                pagedKeys += page.items.map { it.item.ratingKey }
+                offset += 4
+            }
+            pagedKeys shouldContainExactly expectedOrders.getValue(StaleMediaSort.SIZE_DESC)
+
+            report(StaleMediaSort.SIZE_DESC, limit = 4, offset = 50) shouldBe
                 StaleMediaReportRecord(
                     items = emptyList(),
                     totalStaleCount = 13,

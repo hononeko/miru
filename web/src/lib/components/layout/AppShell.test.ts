@@ -5,6 +5,7 @@ import { goto } from '$app/navigation';
 import { api } from '$api/client';
 import type { MediaServerSummaryDto } from '$api/types';
 import { authStore } from '$stores/auth.svelte';
+import { preferencesStore } from '$stores/preferences.svelte';
 import { serversStore } from '$stores/servers.svelte';
 import AppShell from './AppShell.svelte';
 
@@ -282,8 +283,8 @@ describe('AppShell media server status', () => {
 
 		expect(sidebarStatus()).toBeNull();
 		expect(mobileTrigger()).toBeNull();
-		expect(screen.queryByText('Live updates')).toBeNull();
-		expect(screen.getByText('Telemetry')).toBeTruthy();
+		expect(screen.getByText('Live updates')).toBeTruthy();
+		expect(screen.queryByText('Telemetry')).toBeNull();
 	});
 
 	it('switches to the per-server layout when a second server appears, and back when it goes', async () => {
@@ -362,11 +363,23 @@ describe('AppShell sign out', () => {
 		expect(screen.getByRole('button', { name: /^alice Open user preferences$/ })).toBeTruthy();
 	});
 
-	it('shows the Wrapped navigation link for regular viewers', () => {
+	it('shows the Year in Review navigation link for regular viewers without internal codenames', () => {
 		render(AppShell);
-		const links = screen.getAllByRole('link', { name: 'Wrapped' });
+		const links = screen.getAllByRole('link', { name: 'Year in Review' });
 		expect(links.length).toBeGreaterThanOrEqual(1);
 		expect(links[0].getAttribute('href')).toBe('/wrapped');
+		expect(screen.queryByText(/Wrapped/i)).toBeNull();
+	});
+
+	it('persists theme toggles from both sidebar and tablet rail through the preferences store', async () => {
+		const toggleSpy = vi.spyOn(preferencesStore, 'toggleTheme').mockResolvedValue(preferencesStore.prefs);
+		render(AppShell);
+
+		const toggleButtons = screen.getAllByRole('button', { name: 'Toggle color theme' });
+		expect(toggleButtons).toHaveLength(2);
+		await fireEvent.click(toggleButtons[0]);
+		await fireEvent.click(toggleButtons[1]);
+		expect(toggleSpy).toHaveBeenCalledTimes(2);
 	});
 
 	it('signs out once and goes to the login page when confirmed', async () => {

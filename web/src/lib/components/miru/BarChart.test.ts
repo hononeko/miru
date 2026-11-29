@@ -142,4 +142,19 @@ describe('BarChart', () => {
 		expect(outlines(plain.container)).toEqual([['0%', '0%']]);
 		expect(plain.container.querySelector('.rounded-b-sm')).toBeNull();
 	});
+
+	it('starts scrolled at the beginning of the range and renders every slot for dense 30-day series', () => {
+		const points: BarPoint[] = Array.from({ length: 30 }, (_, idx) => ({
+			id: `2026-11-${String(idx + 1).padStart(2, '0')}`,
+			label: String(idx + 1).padStart(2, '0'),
+			subLabel: idx === 0 ? 'Nov' : undefined,
+			value: idx === 10 ? 4 : 0,
+			ariaLabel: `2026-11-${String(idx + 1).padStart(2, '0')}: ${idx === 10 ? '4 plays' : '0 plays'}`
+		}));
+
+		const { container } = render(BarChart, { props: { points } });
+		const scrollContainer = container.querySelector<HTMLDivElement>('.overflow-x-auto')!;
+		expect(scrollContainer.scrollLeft).toBe(0);
+		expect(screen.getAllByRole('button')).toHaveLength(30);
+	});
 });

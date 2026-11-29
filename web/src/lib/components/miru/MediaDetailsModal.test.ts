@@ -97,4 +97,28 @@ describe('MediaDetailsModal', () => {
 		await fireEvent.error(backdrop()!);
 		expect(backdrop()?.getAttribute('src')).toBe('/api/v1/media/54000/thumb?w=960');
 	});
+
+	it('uses unified stream decision labels without Remux or raw decision enums', () => {
+		mediaDetailsModal.isOpen = true;
+		mediaDetailsModal.loading = false;
+		mediaDetailsModal.error = null;
+		mediaDetailsModal.data = makeDetails({
+			playSummary: {
+				totalPlays: 6,
+				uniqueUsers: 2,
+				averageCompletionPercent: 85,
+				directPlay: 3,
+				directStream: 2,
+				transcode: 1,
+				totalWatchDurationSec: 9_000
+			}
+		});
+
+		const { container } = render(MediaDetailsModal);
+		expect(screen.getByText('3 Direct Play')).toBeTruthy();
+		expect(screen.getByText('2 Direct Stream')).toBeTruthy();
+		expect(screen.getByText('1 Transcode')).toBeTruthy();
+		expect(container.textContent).not.toContain('Remux');
+		expect(container.textContent).not.toMatch(/\b(direct_play|direct_stream|transcode)\b/);
+	});
 });

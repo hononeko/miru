@@ -268,6 +268,7 @@ data class PlaybackHistoryStatsRow(
     val container: String? = null,
     val transcodeContainer: String? = null,
     val subtitleDecision: String? = null,
+    val serverId: String = "",
 )
 
 data class OverviewStatsRow(

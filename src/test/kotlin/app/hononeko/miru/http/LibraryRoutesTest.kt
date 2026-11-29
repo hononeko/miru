@@ -423,6 +423,35 @@ class LibraryRoutesTest :
                     staleAge.sort shouldBe "age_desc"
                     staleAge.items.map { it.ratingKey } shouldContainExactly listOf("rk-1", "rk-2")
 
+                    val stalePage1 =
+                        MiruJson.decodeFromString<StaleMediaListResponse>(
+                            client.get("/api/v1/libraries/1/stale?unwatchedDays=180&sort=size_desc&limit=1&offset=0") {
+                                cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    stalePage1.totalStaleCount shouldBe 2
+                    stalePage1.items.map { it.ratingKey } shouldContainExactly listOf("rk-2")
+
+                    val stalePage2 =
+                        MiruJson.decodeFromString<StaleMediaListResponse>(
+                            client.get("/api/v1/libraries/1/stale?unwatchedDays=180&sort=size_desc&limit=1&offset=1") {
+                                cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    stalePage2.totalStaleCount shouldBe 2
+                    stalePage2.items.map { it.ratingKey } shouldContainExactly listOf("rk-1")
+
+                    val stalePastEnd =
+                        MiruJson.decodeFromString<StaleMediaListResponse>(
+                            client.get("/api/v1/libraries/1/stale?unwatchedDays=180&sort=size_desc&limit=1&offset=5") {
+                                cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    stalePastEnd.totalStaleCount shouldBe 2
+                    stalePastEnd.neverPlayedCount shouldBe 2
+                    stalePastEnd.totalReclaimableBytes shouldBe 26_000_000_000L
+                    stalePastEnd.items.shouldBeEmpty()
+
                     // 404 on unknown section for ADMIN
                     val missingSection =
                         client.get("/api/v1/libraries/999") {
@@ -803,6 +832,8 @@ class LibraryRoutesTest :
                             "recent?limit=-1" to "limit",
                             "stale?limit=0" to "limit",
                             "stale?limit=${LibraryQueryService.MAX_STALE_LIMIT + 1}" to "limit",
+                            "stale?offset=-1" to "offset",
+                            "stale?offset=abc" to "offset",
                             "stale?unwatchedDays=-1" to "unwatchedDays",
                             "stale?unwatchedDays=${LibraryQueryService.MAX_STALE_UNWATCHED_DAYS + 1}" to "unwatchedDays",
                             "stale?unwatchedDays=2147483648" to "unwatchedDays",

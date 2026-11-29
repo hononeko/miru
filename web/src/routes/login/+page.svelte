@@ -7,7 +7,6 @@
 	import LogIn from '@lucide/svelte/icons/log-in';
 	import { MiruApiError } from '$api/client';
 	import MiruLogo from '$components/layout/MiruLogo.svelte';
-	import Tag from '$components/ui/Tag.svelte';
 	import Button from '$components/ui/Button.svelte';
 	import { cn } from '$lib/utils';
 	import { authStore } from '$stores/auth.svelte';
@@ -75,16 +74,6 @@
 
 	const displayedError = $derived(error ?? queryErrorMessage);
 
-	const authFooterLabel = $derived.by(() => {
-		if (authStore.oidcEnabled && authStore.localEnabled) {
-			return 'HttpOnly Cookie · Local + OIDC';
-		}
-		if (authStore.oidcEnabled) {
-			return 'HttpOnly Cookie · OIDC PKCE S256';
-		}
-		return 'HttpOnly Cookie · Argon2id';
-	});
-
 	const subtitleText = $derived.by(() => {
 		if (authStore.oidcEnabled && authStore.localEnabled) {
 			return `Sign in with ${authStore.oidcDisplayName} or local credentials`;
@@ -120,19 +109,16 @@
 		<div class="animate-fade-up flex flex-col items-center gap-2 text-center">
 			<MiruLogo size={52} />
 			<h1 class="font-display text-3xl font-bold tracking-wide text-fg-primary">Miru (見る)</h1>
-			<p class="text-xs text-fg-secondary">Lightweight media server telemetry & analytics</p>
+			<p class="text-xs text-fg-secondary">Live activity, playback history, and library insights</p>
 		</div>
 
 		<div
 			class="animate-fade-up flex w-full flex-col gap-4 rounded-2xl border border-border bg-surface p-6 shadow-sm dark:shadow-none sm:p-7"
 			style="animation-delay: 60ms;"
 		>
-			<div class="flex items-start justify-between gap-2">
-				<div>
-					<h2 class="font-display text-2xl font-bold text-fg-primary">Sign in</h2>
-					<p class="text-xs text-fg-secondary">{subtitleText}</p>
-				</div>
-				<Tag tone="cyan" mono>{authStore.oidcEnabled && !authStore.localEnabled ? 'SSO' : 'LOGIN'}</Tag>
+			<div>
+				<h2 class="font-display text-2xl font-bold text-fg-primary">Sign in</h2>
+				<p class="text-xs text-fg-secondary">{subtitleText}</p>
 			</div>
 
 			{#if displayedError}
@@ -226,11 +212,6 @@
 					</Button>
 				</form>
 			{/if}
-
-			<div class="flex items-center justify-between rounded-lg bg-elevated px-3 py-2">
-				<span class="font-mono text-[10px] text-fg-muted">{authFooterLabel}</span>
-				<Tag>PWA READY</Tag>
-			</div>
 		</div>
 	</div>
 </div>

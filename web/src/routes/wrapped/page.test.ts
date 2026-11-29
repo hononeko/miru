@@ -99,8 +99,8 @@ describe('Viewer Year in Review (/wrapped)', () => {
 		});
 		expect(screen.getByText('Apple TV')).toBeTruthy();
 
-		await fireEvent.click(screen.getByRole('button', { name: 'Open Wrapped Summary' }));
-		await waitFor(() => expect(screen.getByText(`Alice · ${currentYear} Wrapped`)).toBeTruthy());
+		await fireEvent.click(screen.getByRole('button', { name: 'Open Summary' }));
+		await waitFor(() => expect(screen.getByText(`Alice · ${currentYear} Year in Review`)).toBeTruthy());
 
 		await fireEvent.click(screen.getByRole('radio', { name: String(currentYear - 1) }));
 		await waitFor(() =>
@@ -136,6 +136,6 @@ describe('Viewer Year in Review (/wrapped)', () => {
 		render(WrappedPage);
 
 		await waitFor(() => expect(screen.getByText(`No plays recorded in ${currentYear}`)).toBeTruthy());
-		expect((screen.getByRole('button', { name: 'Open Wrapped Summary' }) as HTMLButtonElement).disabled).toBe(true);
+		expect((screen.getByRole('button', { name: 'Open Summary' }) as HTMLButtonElement).disabled).toBe(true);
 	});
 });

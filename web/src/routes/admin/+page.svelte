@@ -1351,11 +1351,6 @@
 		subtitle="Manage media server connections, local Miru accounts, RBAC links, and headless API keys"
 	>
 		{#snippet actions()}
-			<!-- One filled primary per group (DESIGN.md): the key is the secondary action -->
-			<Button variant="outline" size="md" onclick={() => (createKeyOpen = true)}>
-				<KeyRound class="h-3.5 w-3.5" />
-				New API Key
-			</Button>
 			{#if authStore.localEnabled}
 				<Button variant="primary" size="md" onclick={() => (createAccountOpen = true)}>
 					<Plus class="h-3.5 w-3.5" />
@@ -1779,13 +1774,18 @@
 
 	<!-- API Keys -->
 	<section class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
+		<!-- Each section creates its own items, as Webhooks does -->
 		<div class="flex flex-wrap items-center justify-between gap-2">
-			<h2 class="font-heading text-sm font-semibold text-fg-primary">
-				API Keys (X-Api-Key / Bearer)
-			</h2>
-			<span class="font-mono text-[10px] text-fg-muted">
-				SHA-256 hashed at rest · Raw key shown once
-			</span>
+			<div>
+				<h2 class="font-heading text-sm font-semibold text-fg-primary">
+					API Keys (X-Api-Key / Bearer)
+				</h2>
+				<p class="mt-0.5 text-[11px] text-fg-muted">SHA-256 hashed at rest · Raw key shown once</p>
+			</div>
+			<Button variant="primary" size="sm" onclick={() => (createKeyOpen = true)}>
+				<KeyRound class="h-3.5 w-3.5" />
+				New API Key
+			</Button>
 		</div>
 
 		{#if createdRawKey}
@@ -1809,7 +1809,7 @@
 		{/if}
 
 		{#if apiKeys.length === 0}
-			<EmptyState compact title="No API keys yet" description="Tools such as Kometa, Seerr or Grafana sign in with an API key." action={{ label: 'New API Key', onclick: () => (createKeyOpen = true) }} />
+			<EmptyState compact title="No API keys yet" description="Tools such as Kometa, Seerr or Grafana sign in with an API key." />
 		{:else}
 			<div class="flex flex-col gap-2">
 				{#each apiKeys as key (key.id)}

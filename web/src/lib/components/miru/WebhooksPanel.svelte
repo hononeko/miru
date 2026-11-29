@@ -430,7 +430,6 @@
 			compact
 			title="No webhooks yet"
 			description="Add an HTTP endpoint, such as media-webhook-notifier or your own automation, to receive Miru's events."
-			action={{ label: 'Add Webhook', onclick: openCreateSheet }}
 		/>
 	{:else}
 		<div class="flex flex-col gap-2.5">

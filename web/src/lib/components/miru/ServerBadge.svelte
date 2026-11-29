@@ -8,6 +8,7 @@
 		serverType?: string | null;
 		serverName?: string | null;
 		compact?: boolean;
+		wrap?: boolean;
 		class?: string;
 	};
 
@@ -16,6 +17,7 @@
 		serverType = null,
 		serverName = null,
 		compact = false,
+		wrap = false,
 		class: className = ''
 	}: Props = $props();
 
@@ -38,8 +40,10 @@
 </script>
 
 {#if resolvedType || resolvedName}
-	<!-- A long server name truncates inside the badge instead of pushing its neighbours out -->
-	<Tag {tone} mono class={cn('max-w-full min-w-0', className)}>
-		<span class="min-w-0 truncate" title={badgeLabel}>{badgeLabel}</span>
+	<!-- A long server name truncates inside compact cards; detail sheets can pass wrap so touch users see the full name -->
+	<Tag {tone} mono class={cn('max-w-full min-w-0', wrap && 'whitespace-normal', className)}>
+		<span class={wrap ? 'min-w-0 break-words' : 'min-w-0 truncate'} title={wrap ? undefined : badgeLabel}>
+			{badgeLabel}
+		</span>
 	</Tag>
 {/if}

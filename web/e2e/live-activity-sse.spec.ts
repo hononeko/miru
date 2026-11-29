@@ -308,8 +308,18 @@ test.describe('Live Activity SSE, stream lifecycle, KPI strip & Top Watched rang
 		await expect(card).toBeVisible();
 		await expect(page.getByTestId('live-stale-notice')).toHaveCount(0);
 
-		// 40 s without any event: two heartbeats missed
-		await page.clock.fastForward(40_000);
+		// Hold reconnect requests briefly so assertions don't race against an instant localhost snapshot
+		let holdReconnect = true;
+		await page.route('**/api/v1/streams/events', async (route) => {
+			if (holdReconnect) {
+				await route.abort('failed');
+			} else {
+				await route.continue();
+			}
+		});
+
+		// 33 s without any event: two heartbeats missed, stall timer closes the connection
+		await page.clock.fastForward(33_000);
 		const notice = page.getByTestId('live-stale-notice');
 		await expect(notice).toBeVisible();
 		await expect(notice).toContainText('Not receiving live updates');
@@ -317,13 +327,14 @@ test.describe('Live Activity SSE, stream lifecycle, KPI strip & Top Watched rang
 		await expect(connection).not.toHaveAttribute('data-status', 'connected');
 		await expect(connection).toContainText(/Last update \d+s ago/);
 		await expect(card).toBeVisible();
-		await expect(card).toHaveClass(/opacity-60/);
+		await expect(card).toHaveAttribute('data-stale', 'true');
 
-		// Past the reconnect backoff, a fresh connection's snapshot makes the page live again
-		await page.clock.fastForward(3_000);
+		// Allow reconnect and advance past backoff so a fresh snapshot makes the page live again
+		holdReconnect = false;
+		await page.clock.fastForward(5_000);
 		await expect(connection).toHaveAttribute('data-status', 'connected');
 		await expect(notice).toHaveCount(0);
-		await expect(card).not.toHaveClass(/opacity-60/);
+		await expect(card).not.toHaveAttribute('data-stale', 'true');
 
 		mockPlex.setActiveSessions([]);
 		mockPlex.pushPlayingNotification(session.sessionKey, session.ratingKey, 'stopped', 2_000_000);

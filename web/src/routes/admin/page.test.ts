@@ -523,7 +523,7 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 	});
 
 	describe('deleting an account', () => {
-		const trigger = (row: number) => screen.getAllByRole('button', { name: 'Delete' })[row];
+		const trigger = (row: number) => screen.getAllByRole('button', { name: /^Delete account / })[row];
 		const confirmation = () => screen.queryByRole('dialog', { name: /^Delete account/ });
 		const inConfirmation = (name: string) =>
 			Array.from(confirmation()!.querySelectorAll('button')).find((b) => b.textContent?.trim() === name)!;

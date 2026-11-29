@@ -506,6 +506,7 @@
 								description="Miru stops sending events to it, and its delivery log is deleted with it. This can't be undone."
 								confirmLabel="Delete"
 								busyLabel="Deleting…"
+								triggerLabel={`Delete webhook ${target.name}`}
 								onconfirm={() => handleDeleteTarget(target.id)}
 							>
 								<Trash2 class="h-3.5 w-3.5" />

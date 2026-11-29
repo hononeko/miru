@@ -270,7 +270,7 @@ describe('WebhooksPanel', () => {
 			expect(screen.getByRole('heading', { name: 'Media Notifier Updated' })).toBeTruthy();
 		});
 
-		await fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Delete webhook Media Notifier Updated' }));
 		const confirmation = await waitFor(() =>
 			screen.getByRole('dialog', { name: "Delete webhook 'Media Notifier Updated'?" })
 		);

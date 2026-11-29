@@ -16,23 +16,22 @@ const WCAG_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
 const PAGES = ['/', '/history', '/users', '/libraries', '/admin'] as const;
 const VIEWPORTS = [
 	{ name: 'desktop', width: 1280, height: 800 },
+	{ name: 'tablet', width: 768, height: 1024 },
 	{ name: 'phone', width: 390, height: 844 }
 ] as const;
 
-async function seriousViolations(page: Page) {
+async function wcagViolations(page: Page) {
 	const results = await new AxeBuilder({ page }).withTags(WCAG_TAGS).analyze();
-	return results.violations
-		.filter((v) => v.impact === 'serious' || v.impact === 'critical')
-		.map((v) => ({
-			rule: v.id,
-			impact: v.impact,
-			help: v.help,
-			targets: v.nodes.slice(0, 5).map((n) => `${n.target.join(' ')} ${n.html.slice(0, 160)}`),
-			count: v.nodes.length
-		}));
+	return results.violations.map((v) => ({
+		rule: v.id,
+		impact: v.impact,
+		help: v.help,
+		targets: v.nodes.slice(0, 5).map((n) => `${n.target.join(' ')} ${n.html.slice(0, 160)}`),
+		count: v.nodes.length
+	}));
 }
 
-test.describe('Accessibility: no serious or critical WCAG 2.2 AA violations', () => {
+test.describe('Accessibility: no WCAG 2.2 AA violations', () => {
 	let mockPlex: MockPlexServer;
 	let mockJellyfin: MockJellyfinServer;
 	let miru: MiruServer;
@@ -98,13 +97,20 @@ test.describe('Accessibility: no serious or critical WCAG 2.2 AA violations', ()
 					viewport: { width: viewport.width, height: viewport.height }
 				});
 				const page = await context.newPage();
+				const found: Record<string, unknown> = {};
+				// Check /login before authenticating
+				await page.goto(`${miru.baseUrl}/login`);
+				await page.getByRole('button', { name: /sign in/i }).first().waitFor({ state: 'visible' });
+				const loginViolations = await wcagViolations(page);
+				if (loginViolations.length > 0) found['/login'] = loginViolations;
+
 				await loginViaUi(page, miru.baseUrl, E2E_ADMIN_USERNAME, E2E_ADMIN_PASSWORD);
 
-				const found: Record<string, unknown> = {};
 				for (const path of PAGES) {
 					await page.goto(`${miru.baseUrl}${path}`);
+					await page.locator('h1').first().waitFor({ state: 'visible' });
 					await page.waitForLoadState('networkidle');
-					const violations = await seriousViolations(page);
+					const violations = await wcagViolations(page);
 					if (violations.length > 0) found[path] = violations;
 				}
 				await context.close();

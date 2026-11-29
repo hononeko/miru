@@ -49,14 +49,14 @@
 
 {#if variant === 'avatar'}
 	<span
-		aria-label={safeSrc ? undefined : alt}
+		aria-label={safeSrc || !alt ? undefined : alt}
 		class={cn(
 			'relative inline-flex shrink-0 items-center justify-center overflow-hidden rounded-full border border-primary/70 bg-primary-soft font-heading font-bold text-primary-text',
 			className
 		)}
 	>
 		{#if !safeSrc || loadedSrc !== safeSrc}
-			<span aria-hidden={Boolean(safeSrc)}>{safeInitial(fallbackLabel || alt)}</span>
+			<span aria-hidden={Boolean(safeSrc) || alt === ''}>{safeInitial(fallbackLabel || alt)}</span>
 		{/if}
 		{#if safeSrc}
 			<img

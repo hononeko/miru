@@ -166,6 +166,7 @@
 							serverId={stream.serverId}
 							serverType={stream.serverType}
 							serverName={stream.serverName}
+							wrap
 						/>
 					{/if}
 					<StatusBadge tone={decision.tone}>{decision.label}</StatusBadge>

@@ -356,6 +356,12 @@ describe('AppShell sign out', () => {
 		expect(goto).not.toHaveBeenCalled();
 	});
 
+	it('does not leak the avatar fallback initial into the user menu accessible name when avatarUrl is null', () => {
+		render(AppShell);
+		expect(screen.getByRole('button', { name: /^alice User Open user preferences$/ })).toBeTruthy();
+		expect(screen.getByRole('button', { name: /^alice Open user preferences$/ })).toBeTruthy();
+	});
+
 	it('signs out once and goes to the login page when confirmed', async () => {
 		let answer!: (value: unknown) => void;
 		const post = vi.spyOn(api, 'POST').mockReturnValue(new Promise((resolve) => (answer = resolve)) as never);

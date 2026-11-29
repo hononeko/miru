@@ -512,17 +512,31 @@
 		</div>
 
 		{#if !connection.live && streamsStore.lastEventAtMs !== null}
-			<!-- The cards below are what Miru last heard; say so rather than present them as current -->
+			<!-- The cards below are what Miru last heard; say so rather than present them as current.
+			     Keep role="status" on static copy only so the 1 Hz age counter doesn't spam screen readers. -->
 			<div
-				role="status"
 				class="flex items-start gap-2.5 rounded-xl border border-warning/40 bg-warning-soft px-3.5 py-2.5 text-xs"
 				data-testid="live-stale-notice"
 			>
-				<WifiOff class="mt-0.5 h-4 w-4 shrink-0 text-warning" />
+				<WifiOff class="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
 				<div>
-					<p class="font-heading font-semibold text-fg-primary">Not receiving live updates</p>
+					<p role="status" class="font-heading font-semibold text-fg-primary">
+						Not receiving live updates
+						<span class="sr-only">
+							{streamsStore.status === 'offline'
+								? 'Live updates are offline.'
+								: 'Miru is reconnecting and will catch up on its own.'}
+						</span>
+					</p>
 					<p class="mt-0.5 text-fg-secondary">
-						This shows what was playing {lastUpdateLabel}. Miru is reconnecting and will catch up on its own.
+						{#if visibleStreams.length > 0}
+							This shows what was playing {lastUpdateLabel}.
+						{:else}
+							Last heard from the server {lastUpdateLabel}.
+						{/if}
+						{streamsStore.status === 'offline'
+							? 'Live updates are offline.'
+							: 'Miru is reconnecting and will catch up on its own.'}
 					</p>
 				</div>
 			</div>
@@ -574,6 +588,14 @@
 					icon={Tv}
 					title="No active streams right now"
 					description="New playback sessions appear here as they start, without refreshing."
+				/>
+			{:else if streamsStore.lastEventAtMs !== null}
+				<EmptyState
+					icon={Tv}
+					title="Live updates paused"
+					description={streamsStore.status === 'offline'
+						? 'No streams were playing at the last update. Live updates are currently offline.'
+						: 'No streams were playing at the last update. Streams will update here once Miru reconnects.'}
 				/>
 			{:else}
 				<EmptyState

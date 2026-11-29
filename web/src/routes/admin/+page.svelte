@@ -1306,6 +1306,10 @@
 		const lastUsed = key.lastUsedAtMs
 			? `It was last used ${formatTimestamp(key.lastUsedAtMs, preferencesStore.prefs)}.`
 			: 'It has not been used yet.';
+		const expired = Boolean(key.expiresAtMs && key.expiresAtMs <= Date.now());
+		if (expired) {
+			return `This ${key.role.toLowerCase()} key is already expired, and revoking marks it permanently inactive. ${lastUsed} This can't be undone.`;
+		}
 		return `Anything that signs in with this ${key.role.toLowerCase()} key stops working at once. ${lastUsed} This can't be undone: to reconnect, create a new key.`;
 	}
 

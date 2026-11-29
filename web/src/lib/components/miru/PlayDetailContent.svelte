@@ -109,6 +109,7 @@
 						serverId={detail.serverId}
 						serverType={detail.serverType}
 						serverName={detail.serverName}
+						wrap
 					/>
 				{/if}
 				{#if detail.userDeactivated}

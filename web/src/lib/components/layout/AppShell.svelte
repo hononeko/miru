@@ -10,6 +10,7 @@
 		Users,
 		Library,
 		ShieldCheck,
+		Sparkles,
 		Sun,
 		Moon,
 		LogOut
@@ -65,6 +66,8 @@
 		items.push({ href: '/libraries', label: 'Libraries', icon: Library, badge: null });
 		if (authStore.isAdmin) {
 			items.push({ href: '/admin', label: 'Admin', icon: ShieldCheck, badge: null });
+		} else {
+			items.push({ href: '/wrapped', label: 'Wrapped', icon: Sparkles, badge: null });
 		}
 		return items;
 	});

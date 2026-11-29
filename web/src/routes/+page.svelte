@@ -12,7 +12,8 @@
 		StatsRange,
 		TerminateStreamResponse
 	} from '$api/types';
-	import Badge from '$components/ui/Badge.svelte';
+	import StatusBadge from '$components/ui/StatusBadge.svelte';
+	import Tag from '$components/ui/Tag.svelte';
 	import RangeTabs from '$components/ui/RangeTabs.svelte';
 	import PageHeader from '$components/ui/PageHeader.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
@@ -417,7 +418,7 @@
 				data-testid="live-page-connection"
 				data-status={streamsStore.status}
 			>
-				<Badge tone={connection.tone} dot pulse={connection.live}>{connection.label}</Badge>
+				<StatusBadge tone={connection.tone} pulse={connection.live}>{connection.label}</StatusBadge>
 				{#if !connection.live && lastUpdateLabel}
 					<span class="text-xs text-fg-secondary">Last update {lastUpdateLabel}</span>
 				{/if}
@@ -677,7 +678,7 @@
 											{formatCalendarDate(day.date, preferencesStore.prefs.dateFormat)}
 										</span>
 										{#if peakDay?.date === day.date}
-											<Badge tone="primary" mono>PEAK</Badge>
+											<Tag tone="primary" mono>PEAK</Tag>
 										{/if}
 									</div>
 									<span class="font-mono text-[11px] text-cyan-hi tabular-nums">

@@ -4,7 +4,8 @@
 	import { Search } from '@lucide/svelte';
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type { LinkedUserProfileDto, UserSummaryDto } from '$api/types';
-	import Badge from '$components/ui/Badge.svelte';
+	import StatusBadge from '$components/ui/StatusBadge.svelte';
+	import Tag from '$components/ui/Tag.svelte';
 	import PageHeader from '$components/ui/PageHeader.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
@@ -182,9 +183,9 @@
 						</div>
 
 						<div class="flex shrink-0 flex-col items-end gap-1">
-							<Badge tone={user.isAdmin ? 'primary' : 'neutral'}>{user.isAdmin ? 'ADMIN' : 'USER'}</Badge>
+							<Tag tone={user.isAdmin ? 'primary' : 'neutral'}>{user.isAdmin ? 'ADMIN' : 'USER'}</Tag>
 							{#if user.isStreaming}
-								<Badge tone="direct-play" dot pulse>LIVE · {user.activeStreamCount}</Badge>
+								<StatusBadge tone="direct-play" pulse>LIVE · {user.activeStreamCount}</StatusBadge>
 							{/if}
 							{#if showServerBadges}
 								<div class="flex flex-wrap justify-end gap-1">

@@ -8,7 +8,7 @@
 		PlexConnectionStatus,
 		RecentMediaItemResponse
 	} from '$api/types';
-	import Badge from '$components/ui/Badge.svelte';
+	import Tag from '$components/ui/Tag.svelte';
 	import Button from '$components/ui/Button.svelte';
 	import PageHeader from '$components/ui/PageHeader.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
@@ -272,7 +272,7 @@
 									serverName={lib.serverName}
 								/>
 							{/if}
-							<Badge tone={selected ? 'cyan' : 'neutral'} mono>{lib.sectionType.toUpperCase()}</Badge>
+							<Tag tone={selected ? 'cyan' : 'neutral'} mono>{lib.sectionType.toUpperCase()}</Tag>
 						</div>
 					</div>
 					<div class="flex items-baseline justify-between gap-2">

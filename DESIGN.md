@@ -277,7 +277,9 @@ Every surface has a 1px border. Form controls use the stronger Field Edge so the
 ## Components
 
 ### Buttons
-Tactile and confident: they rise a pixel on hover, press to 98% on click, and show a focus outline in pine green.
+Tactile and confident: they rise a pixel on hover, press to 98% on click, and show the focus ring.
+
+Every focusable element shows the same focus ring: a 2px pine outline offset by 2px (`--focus-ring`), set once in `app.css`.
 - **Shape:** gently rounded (8px); 32px tall small, 36px default, 44px large.
 - **Primary:** tabby orange with spruce ink, plus the primary lift and a warm diagonal sheen on hover. One per view or action group.
 - **Pine:** pine green with white text, the same lift and sheen. For a confident secondary action, never beside a primary as an equal.
@@ -288,7 +290,7 @@ Tactile and confident: they rise a pixel on hover, press to 98% on click, and sh
 Small rounded pills on a soft background.
 - **Status badges** carry a dot (which pulses only for live states) and a short status word.
 - **Tags** (role, sign-in method, media type, codec) carry no dot; codec and server tags use monospace.
-- Today one Badge component serves both. Separating them is MRU-109.
+- Status badges are pills with a dot (`StatusBadge`); tags are small bordered chips without one (`Tag`), so shape alone tells them apart.
 
 ### Cards and sections
 - **Corner style:** 12px.
@@ -307,7 +309,7 @@ Small rounded pills on a soft background.
 - **Segments:** 6px radius.
 - **Active segment:** pine wash with pine text and a pine border.
 - **Inactive segments:** text only.
-- **Use:** time ranges (7d / 30d / 90d / all) and other small sets of views. Today several screens draw their own variants; MRU-109 brings them to this one.
+- **Use:** time ranges (7d / 30d / 90d / all) and other small sets of views, all drawn by `SegmentedControl`.
 
 ### Navigation
 - **Active item:** Montserrat titles on a tabby wash, with Tabby Ink text and icon.

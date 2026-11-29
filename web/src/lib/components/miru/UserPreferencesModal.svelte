@@ -2,7 +2,7 @@
 	import { tick, untrack } from 'svelte';
 	import { Monitor, Moon, Sun, LogOut, Upload, Trash2 } from '@lucide/svelte';
 	import { api, MiruApiError, unwrap, uploadBinaryAvatar, validateAvatarFile } from '$api/client';
-	import Badge from '$components/ui/Badge.svelte';
+	import Tag from '$components/ui/Tag.svelte';
 	import Button from '$components/ui/Button.svelte';
 	import SegmentedControl from '$components/ui/SegmentedControl.svelte';
 	import ProxiedImage from './ProxiedImage.svelte';
@@ -365,9 +365,9 @@
 					<h2 id="user-preferences-title" class="truncate font-heading text-base font-semibold text-fg-primary">
 						{principalDisplayLabel}
 					</h2>
-					<Badge tone={authStore.principal?.role === 'ADMIN' ? 'primary' : 'neutral'}>
+					<Tag tone={authStore.principal?.role === 'ADMIN' ? 'primary' : 'neutral'}>
 						{authStore.principal?.role ?? 'USER'}
-					</Badge>
+					</Tag>
 				</div>
 				<p class="mt-0.5 truncate text-xs text-fg-secondary">
 					{#if authStore.principal?.displayName && authStore.principal.displayName !== authStore.principal.username}

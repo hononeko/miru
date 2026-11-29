@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { OctagonX } from '@lucide/svelte';
 	import type { ActiveStreamDto } from '$api/types';
-	import Badge from '$components/ui/Badge.svelte';
+	import StatusBadge from '$components/ui/StatusBadge.svelte';
+	import Tag from '$components/ui/Tag.svelte';
 	import Button from '$components/ui/Button.svelte';
 	import ProxiedImage from './ProxiedImage.svelte';
 	import ServerBadge from './ServerBadge.svelte';
@@ -126,11 +127,11 @@
 						/>
 					{/if}
 					{#if isPaused}
-						<Badge tone="neutral" dot>Paused</Badge>
+						<StatusBadge tone="neutral">Paused</StatusBadge>
 					{:else if isBuffering}
-						<Badge tone="warning" dot pulse={!stale}>Buffering</Badge>
+						<StatusBadge tone="warning" pulse={!stale}>Buffering</StatusBadge>
 					{:else}
-						<Badge tone="direct-play" dot pulse={!stale}>Playing</Badge>
+						<StatusBadge tone="direct-play" pulse={!stale}>Playing</StatusBadge>
 					{/if}
 				</div>
 			</div>
@@ -156,9 +157,9 @@
 				</a>
 
 				<div class="flex items-center gap-1.5">
-					<Badge tone={locationUpper === 'WAN' ? 'cyan' : 'neutral'} mono>
+					<Tag tone={locationUpper === 'WAN' ? 'cyan' : 'neutral'} mono>
 						{locationUpper}
-					</Badge>
+					</Tag>
 					{#if stream.technical.bandwidthKbps}
 						<span class="font-mono text-xs font-semibold text-cyan-hi tabular-nums">
 							{formatBandwidthKbps(stream.technical.bandwidthKbps)}
@@ -168,20 +169,20 @@
 			</div>
 
 			<div class="flex flex-wrap items-center gap-1.5">
-				<Badge tone={decision.tone} dot>{decision.label}</Badge>
+				<StatusBadge tone={decision.tone}>{decision.label}</StatusBadge>
 				{#if videoChain}
-					<Badge tone="neutral" mono>{videoChain}</Badge>
+					<Tag tone="neutral" mono>{videoChain}</Tag>
 				{/if}
 				{#if audioChain}
-					<Badge tone="neutral" mono>{audioChain}</Badge>
+					<Tag tone="neutral" mono>{audioChain}</Tag>
 				{/if}
 				{#if stream.technical.throttled || stream.technical.transcodeSpeed}
-					<Badge tone="cyan" mono>
+					<Tag tone="cyan" mono>
 						{stream.technical.throttled ? 'THROTTLED' : 'SPEED'}
 						{#if stream.technical.transcodeSpeed}
 							· {stream.technical.transcodeSpeed.toFixed(1)}x
 						{/if}
-					</Badge>
+					</Tag>
 				{/if}
 			</div>
 		</div>

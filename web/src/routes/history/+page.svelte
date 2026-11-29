@@ -4,7 +4,7 @@
 	import { ArrowDown, ArrowUp, ArrowUpDown, ChevronLeft, ChevronRight, Search, X } from '@lucide/svelte';
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type { HistoryDetailResponse, HistoryItemDto, UserSummaryDto } from '$api/types';
-	import Badge from '$components/ui/Badge.svelte';
+	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import PageHeader from '$components/ui/PageHeader.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
@@ -568,7 +568,7 @@
 									{item.playerName || item.playerProduct || item.playerPlatform || '—'}
 								</td>
 								<td class="whitespace-nowrap px-4 py-3">
-									<Badge tone={dec.tone} dot>{dec.shortLabel}</Badge>
+									<StatusBadge tone={dec.tone}>{dec.shortLabel}</StatusBadge>
 								</td>
 								<td class="whitespace-nowrap px-4 py-3 text-right font-mono text-[11px] text-fg-primary tabular-nums">
 									{formatDurationSec(item.watchedDurationSec)}

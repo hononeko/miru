@@ -3,7 +3,7 @@
 	import { ArrowRight, LoaderCircle } from '@lucide/svelte';
 	import { MiruApiError } from '$api/client';
 	import MiruLogo from '$components/layout/MiruLogo.svelte';
-	import Badge from '$components/ui/Badge.svelte';
+	import Tag from '$components/ui/Tag.svelte';
 	import Button from '$components/ui/Button.svelte';
 	import { authStore } from '$stores/auth.svelte';
 	import { validatePassword } from '$lib/utils';
@@ -67,7 +67,7 @@
 					<h2 class="font-display text-2xl font-bold text-fg-primary">First-Run Setup</h2>
 					<p class="text-xs text-fg-secondary">Create the initial Miru admin account</p>
 				</div>
-				<Badge tone="primary">SETUP REQUIRED</Badge>
+				<Tag tone="primary">SETUP REQUIRED</Tag>
 			</div>
 
 			{#if error}

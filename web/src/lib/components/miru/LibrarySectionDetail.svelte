@@ -7,7 +7,7 @@
 		StaleMediaListResponse,
 		StaleMediaSort
 	} from '$api/types';
-	import Badge from '$components/ui/Badge.svelte';
+	import Tag from '$components/ui/Tag.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
@@ -189,7 +189,7 @@
 				<h2 class="font-heading text-sm font-semibold text-fg-primary">
 					{stats.section.title} · Technical Breakdown
 				</h2>
-				<Badge tone="neutral" mono>SECTION #{stats.section.sectionKey}</Badge>
+				<Tag tone="neutral" mono>SECTION #{stats.section.sectionKey}</Tag>
 			</div>
 
 			{#each [
@@ -310,9 +310,9 @@
 								{item.title}
 							</p>
 							{#if item.videoResolution}
-								<Badge tone="cyan" mono class="px-1.5 py-0 text-[9px]">
+								<Tag tone="cyan" mono class="px-1.5 py-0 text-[9px]">
 									{item.videoResolution.toUpperCase()}
-								</Badge>
+								</Tag>
 							{/if}
 						</div>
 						<p class="truncate font-mono text-[10px] text-fg-muted">
@@ -413,20 +413,20 @@
 
 								<div class="flex flex-wrap items-center gap-1.5">
 									{#if item.year}
-										<Badge tone="neutral" mono>{item.year}</Badge>
+										<Tag tone="neutral" mono>{item.year}</Tag>
 									{/if}
 									{#if item.videoResolution}
-										<Badge tone="cyan" mono>{item.videoResolution.toUpperCase()}</Badge>
+										<Tag tone="cyan" mono>{item.videoResolution.toUpperCase()}</Tag>
 									{/if}
 									{#if item.videoCodec}
-										<Badge tone="neutral" mono>{item.videoCodec.toUpperCase()}</Badge>
+										<Tag tone="neutral" mono>{item.videoCodec.toUpperCase()}</Tag>
 									{/if}
 									{#if item.playCount === 0 || !item.lastPlayedAtMs}
-										<Badge tone="warning">NEVER PLAYED</Badge>
+										<Tag tone="warning">NEVER PLAYED</Tag>
 									{:else}
-										<Badge tone="neutral" mono>
+										<Tag tone="neutral" mono>
 											{item.playCount} {item.playCount === 1 ? 'play' : 'plays'}
-										</Badge>
+										</Tag>
 									{/if}
 								</div>
 

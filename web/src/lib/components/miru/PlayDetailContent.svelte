@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { HistoryDetailResponse } from '$api/types';
-	import Badge from '$components/ui/Badge.svelte';
+	import StatusBadge from '$components/ui/StatusBadge.svelte';
+	import Tag from '$components/ui/Tag.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
 	import ProxiedImage from './ProxiedImage.svelte';
 	import ServerBadge from './ServerBadge.svelte';
@@ -100,9 +101,9 @@
 			</button>
 			<p class="text-xs text-fg-secondary">{titles.secondary}</p>
 			<div class="mt-0.5 flex flex-wrap items-center gap-1.5">
-				<Badge tone={detail.isWatched ? 'direct-play' : 'neutral'} dot>
+				<StatusBadge tone={detail.isWatched ? 'direct-play' : 'neutral'}>
 					{detail.isWatched ? `Watched · ${Math.round(pct)}%` : `${Math.round(pct)}%`}
-				</Badge>
+				</StatusBadge>
 				{#if serversStore.hasMultipleServers || serversStore.isDisconnected(detail.serverId)}
 					<ServerBadge
 						serverId={detail.serverId}
@@ -112,10 +113,10 @@
 				{/if}
 				{#if detail.userDeactivated}
 					<!-- No user page exists for a user who lost access, so there is nothing to link to. -->
-					<Badge tone="neutral">{userLabel}</Badge>
+					<Tag tone="neutral">{userLabel}</Tag>
 				{:else if userLabel}
 					<a href={`/users/${encodeURIComponent(detail.userId)}`}>
-						<Badge tone="primary">{userLabel}</Badge>
+						<Tag tone="primary">{userLabel}</Tag>
 					</a>
 				{/if}
 				<button
@@ -153,7 +154,7 @@
 		<dl class="flex flex-col gap-1.5 text-xs">
 			<div class="flex items-center justify-between gap-2">
 				<dt class="text-fg-muted">Decision</dt>
-				<dd><Badge tone={decision.tone} dot>{decision.label}</Badge></dd>
+				<dd><StatusBadge tone={decision.tone}>{decision.label}</StatusBadge></dd>
 			</div>
 			<div class="flex items-center justify-between gap-2">
 				<dt class="text-fg-muted">Video</dt>

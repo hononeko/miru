@@ -285,4 +285,80 @@ describe('WebhooksPanel', () => {
 			expect(screen.getByText('No webhooks yet')).toBeTruthy();
 		});
 	});
+
+	it('allows subscribing to playback.watched and displays it in the delivery log', async () => {
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/admin/webhooks') {
+				return {
+					data: { targets: makeTargets(), encryptionKeyConfigured: true },
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (url === '/api/v1/admin/webhooks/deliveries') {
+				return {
+					data: {
+						items: [
+							...makeDeliveries(),
+							{
+								id: 'del-3',
+								targetId: 'wh-1',
+								targetName: 'Media Notifier',
+								eventId: 'evt-3',
+								eventType: 'playback.watched',
+								status: 'DELIVERED',
+								attemptCount: 1,
+								httpStatus: 200,
+								durationMs: 14,
+								errorMessage: null,
+								createdAtMs: 1_700_000_200_000,
+								completedAtMs: 1_700_000_200_014
+							}
+						],
+						totalCount: 3,
+						limit: 20,
+						offset: 0
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
+			return { data: {}, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		const postSpy = vi.spyOn(api, 'POST').mockResolvedValueOnce({
+			data: {
+				...makeTargets()[0],
+				id: 'wh-watched',
+				name: 'Watched Receiver',
+				subscribedEvents: ['transcode.started', 'stream.terminated', 'playback.watched']
+			},
+			response: new Response(null, { status: 201 })
+		} as never);
+
+		render(WebhooksPanel);
+
+		await waitFor(() => {
+			expect(screen.getByText('playback.watched')).toBeTruthy();
+		});
+
+		await fireEvent.click(screen.getByRole('button', { name: /Add Webhook/i }));
+		await waitFor(() => expect(screen.getByText('Playback Watched')).toBeTruthy());
+
+		await fireEvent.input(screen.getByLabelText('Target Name'), {
+			target: { value: 'Watched Receiver' }
+		});
+		await fireEvent.input(screen.getByLabelText('Destination URL'), {
+			target: { value: 'http://192.168.1.50:9000/watched' }
+		});
+		await fireEvent.click(screen.getByLabelText(/Playback Watched/i));
+		await fireEvent.click(screen.getByRole('button', { name: 'Create Webhook' }));
+
+		await waitFor(() => {
+			expect(postSpy).toHaveBeenCalledWith('/api/v1/admin/webhooks', {
+				body: expect.objectContaining({
+					name: 'Watched Receiver',
+					subscribedEvents: expect.arrayContaining(['playback.watched'])
+				})
+			});
+		});
+	});
 });

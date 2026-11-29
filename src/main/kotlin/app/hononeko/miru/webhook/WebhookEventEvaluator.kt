@@ -1,5 +1,6 @@
 package app.hononeko.miru.webhook
 
+import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.persistence.model.ActiveSessionKey
 import app.hononeko.miru.persistence.model.ActiveSessionRecord
 import app.hononeko.miru.persistence.model.UserRecord
@@ -40,10 +41,12 @@ internal fun isVideoTranscoding(session: ActiveSessionRecord): Boolean {
  */
 class WebhookEventEvaluator(
     private val unreachableFailureThreshold: Int = DEFAULT_UNREACHABLE_FAILURE_THRESHOLD,
+    private val watchedThresholdPercent: Int = SessionConfig().watchedThresholdPercent,
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
 ) {
     init {
         require(unreachableFailureThreshold >= 1) { "unreachableFailureThreshold must be >= 1" }
+        require(watchedThresholdPercent in 1..100) { "watchedThresholdPercent must be in 1..100" }
     }
 
     private data class CooldownKey(
@@ -75,7 +78,7 @@ class WebhookEventEvaluator(
             when (event) {
                 is SessionEvent.SessionStopped -> {
                     cleanupStoppedSessionLocked(event.key, activeSessions)
-                    emptyList()
+                    evaluatePlaybackWatchedLocked(event, enabledTargets, server, user)
                 }
 
                 is SessionEvent.SessionStarted -> {
@@ -410,6 +413,67 @@ class WebhookEventEvaluator(
                                     put("threshold", target.bufferingSpikeThreshold)
                                     put("windowSeconds", target.bufferingWindowSeconds)
                                 },
+                        ),
+                )
+        }
+        return matches
+    }
+
+    private fun evaluatePlaybackWatchedLocked(
+        event: SessionEvent.SessionStopped,
+        enabledTargets: List<WebhookTargetRecord>,
+        server: WebhookServerPayload?,
+        user: UserRecord?,
+    ): List<OutboundWebhookMatch> {
+        val history = event.historyRecord
+        if (!event.newlyWatched || history == null) {
+            return emptyList()
+        }
+        val subscribed = enabledTargets.filter { WebhookEventType.PLAYBACK_WATCHED in it.subscribedEvents }
+        if (subscribed.isEmpty()) {
+            return emptyList()
+        }
+
+        val scopeKey = "${event.serverId}:${event.session.userId}:${history.media.ratingKey}"
+        val sessionPayload = toWatchedWebhookSessionPayload(event.session, history)
+        val details =
+            buildJsonObject {
+                put("historyId", history.id)
+                put("ratingKey", history.media.ratingKey)
+                history.media.parentTitle?.takeIf { it.isNotBlank() }?.let { put("parentTitle", it) }
+                history.media.parentIndex?.let { put("parentIndex", it) }
+                history.media.mediaIndex?.let { put("mediaIndex", it) }
+                history.media.year?.let { put("year", it) }
+                history.media.librarySectionKey?.takeIf { it.isNotBlank() }?.let { put("librarySectionKey", it) }
+                put("durationMs", history.media.durationMs)
+                put("viewOffsetMs", history.viewOffsetMs)
+                put("watchedDurationSec", history.watchedDurationSec)
+                put("pausedDurationSec", history.pausedDurationSec)
+                put("completionPercent", history.completionPercent)
+                put("watchedThresholdPercent", watchedThresholdPercent)
+                put("startedAtMs", history.startedAtMs)
+                put("stoppedAtMs", history.stoppedAtMs)
+                put("stopReason", event.reason.name)
+            }
+
+        val matches = mutableListOf<OutboundWebhookMatch>()
+        for (target in subscribed) {
+            val cooldownKey = CooldownKey(target.id, WebhookEventType.PLAYBACK_WATCHED.eventKey, scopeKey)
+            if (!tryAcquireCooldownLocked(cooldownKey, target.cooldownSeconds, event.timestampMs)) {
+                continue
+            }
+            matches +=
+                OutboundWebhookMatch(
+                    target = target,
+                    payload =
+                        WebhookPayload(
+                            event = WebhookEventType.PLAYBACK_WATCHED.eventKey,
+                            eventId = idGenerator(),
+                            timestamp = Instant.ofEpochMilli(event.timestampMs).toString(),
+                            server = server,
+                            user = user?.toWebhookUserPayload(),
+                            session = sessionPayload,
+                            details = details,
                         ),
                 )
         }

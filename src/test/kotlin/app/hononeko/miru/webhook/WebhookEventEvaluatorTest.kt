@@ -4,6 +4,7 @@ import app.hononeko.miru.MiruJson
 import app.hononeko.miru.persistence.model.ActiveSessionRecord
 import app.hononeko.miru.persistence.model.GuardrailRuleType
 import app.hononeko.miru.persistence.model.MediaMetadataRecord
+import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.PlayerRecord
 import app.hononeko.miru.persistence.model.StreamTechRecord
 import app.hononeko.miru.persistence.model.TerminationAuditSource
@@ -15,16 +16,19 @@ import app.hononeko.miru.session.StopReason
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldHaveSize
+import io.kotest.matchers.maps.shouldNotContainKey
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.double
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
+import kotlinx.serialization.json.longOrNull
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -506,6 +510,296 @@ class WebhookEventEvaluatorTest :
             payload.details["message"]?.jsonPrimitive?.content shouldBe "Test webhook delivery from Miru"
         }
 
+        test("playback.watched fires only when newlyWatched with history, uses peak streamTech, omits nulls, and scopes cooldown") {
+            val seq = AtomicInteger(0)
+            val evaluator =
+                WebhookEventEvaluator(
+                    watchedThresholdPercent = 85,
+                    idGenerator = { "evt-${seq.incrementAndGet()}" },
+                )
+            val watchedTarget =
+                makeTarget(
+                    id = "wh-watched",
+                    events = listOf(WebhookEventType.PLAYBACK_WATCHED),
+                    cooldownSeconds = 60,
+                )
+            val otherTarget =
+                makeTarget(
+                    id = "wh-transcode",
+                    events = listOf(WebhookEventType.TRANSCODE_STARTED),
+                    cooldownSeconds = 60,
+                )
+            val disabledTarget =
+                makeTarget(
+                    id = "wh-off",
+                    enabled = false,
+                    events = listOf(WebhookEventType.PLAYBACK_WATCHED),
+                )
+            val targets = listOf(watchedTarget, otherTarget, disabledTarget)
+
+            val session =
+                makeSession(
+                    sessionKey = "42",
+                    ratingKey = "ep-1",
+                    userId = "u-1",
+                    state = "playing",
+                    streamDecision = "direct_play",
+                    videoDecision = "direct_play",
+                )
+            val peakTech =
+                StreamTechRecord(
+                    streamDecision = "transcode",
+                    videoDecision = "transcode",
+                    audioDecision = "direct_stream",
+                    hwTranscode = true,
+                    videoCodec = "hevc",
+                    transcodeVideoCodec = "h264",
+                    videoResolution = "4k",
+                    bandwidthKbps = 18_000,
+                )
+            val richHistory =
+                PlaybackHistoryRecord(
+                    id = "hist-1",
+                    serverId = "srv-1",
+                    userId = "u-1",
+                    media =
+                        MediaMetadataRecord(
+                            ratingKey = "ep-1",
+                            mediaType = "episode",
+                            title = "Half Loop",
+                            parentTitle = "Season 1",
+                            grandparentTitle = "Severance",
+                            parentIndex = 1,
+                            mediaIndex = 2,
+                            year = 2022,
+                            librarySectionKey = "2",
+                            durationMs = 3_000_000L,
+                        ),
+                    viewOffsetMs = 2_775_000L,
+                    watchedDurationSec = 2_760,
+                    pausedDurationSec = 45,
+                    completionPercent = 92.5,
+                    isWatched = true,
+                    streamTech = peakTech,
+                    player = PlayerRecord(playerName = "Living Room", playerPlatform = "tvOS", location = "lan"),
+                    startedAtMs = 1_000L,
+                    stoppedAtMs = 100_000L,
+                )
+
+            // newlyWatched = false or null historyRecord -> suppressed
+            evaluator
+                .onSessionEvent(
+                    SessionEvent.SessionStopped("srv-1", session.key, 100_000L, session, richHistory, false, StopReason.VANISHED, false),
+                    emptyList(),
+                    targets,
+                    testServer,
+                    testUser,
+                ).shouldBeEmpty()
+            evaluator
+                .onSessionEvent(
+                    SessionEvent.SessionStopped("srv-1", session.key, 100_000L, session, null, false, StopReason.VANISHED, true),
+                    emptyList(),
+                    targets,
+                    testServer,
+                    testUser,
+                ).shouldBeEmpty()
+
+            // newlyWatched = true with history -> fires only wh-watched with stopped state & peak streamTech
+            val matches =
+                evaluator.onSessionEvent(
+                    SessionEvent.SessionStopped("srv-1", session.key, 100_000L, session, richHistory, false, StopReason.VANISHED, true),
+                    emptyList(),
+                    targets,
+                    testServer,
+                    testUser,
+                )
+            matches shouldHaveSize 1
+            matches[0].target.id shouldBe "wh-watched"
+            val payload = matches[0].payload
+            payload.event shouldBe "playback.watched"
+            payload.server shouldBe testServer
+            payload.user.shouldNotBeNull().displayName shouldBe "Alice"
+            val payloadSession = payload.session.shouldNotBeNull()
+            payloadSession.state shouldBe "stopped"
+            payloadSession.streamDecision shouldBe "transcode"
+            payloadSession.hwTranscode shouldBe true
+            payloadSession.title shouldBe "Half Loop"
+            payloadSession.grandparentTitle shouldBe "Severance"
+            payload.details["historyId"]?.jsonPrimitive?.content shouldBe "hist-1"
+            payload.details["ratingKey"]?.jsonPrimitive?.content shouldBe "ep-1"
+            payload.details["parentTitle"]?.jsonPrimitive?.content shouldBe "Season 1"
+            payload.details["parentIndex"]?.jsonPrimitive?.int shouldBe 1
+            payload.details["mediaIndex"]?.jsonPrimitive?.int shouldBe 2
+            payload.details["year"]?.jsonPrimitive?.int shouldBe 2022
+            payload.details["librarySectionKey"]?.jsonPrimitive?.content shouldBe "2"
+            payload.details["durationMs"]?.jsonPrimitive?.long shouldBe 3_000_000L
+            payload.details["viewOffsetMs"]?.jsonPrimitive?.long shouldBe 2_775_000L
+            payload.details["watchedDurationSec"]?.jsonPrimitive?.int shouldBe 2_760
+            payload.details["pausedDurationSec"]?.jsonPrimitive?.int shouldBe 45
+            payload.details["completionPercent"]?.jsonPrimitive?.double shouldBe 92.5
+            payload.details["watchedThresholdPercent"]?.jsonPrimitive?.int shouldBe 85
+            payload.details["startedAtMs"]?.jsonPrimitive?.long shouldBe 1_000L
+            payload.details["stoppedAtMs"]?.jsonPrimitive?.long shouldBe 100_000L
+            payload.details["stopReason"]?.jsonPrimitive?.content shouldBe "VANISHED"
+
+            // Same (serverId, userId, ratingKey) within 60s cooldown -> suppressed
+            evaluator
+                .onSessionEvent(
+                    SessionEvent.SessionStopped(
+                        "srv-1",
+                        session.key,
+                        120_000L,
+                        session,
+                        richHistory,
+                        false,
+                        StopReason.EXPLICIT_STOP,
+                        true,
+                    ),
+                    emptyList(),
+                    targets,
+                    testServer,
+                    testUser,
+                ).shouldBeEmpty()
+
+            // Another user on the same item -> fires
+            val bobSession = session.copy(userId = "u-2")
+            val bobHistory = richHistory.copy(id = "hist-2", userId = "u-2")
+            evaluator
+                .onSessionEvent(
+                    SessionEvent.SessionStopped(
+                        "srv-1",
+                        bobSession.key,
+                        125_000L,
+                        bobSession,
+                        bobHistory,
+                        false,
+                        StopReason.EXPLICIT_STOP,
+                        true,
+                    ),
+                    emptyList(),
+                    targets,
+                    testServer,
+                    testUser.copy(id = "u-2", username = "bob", displayName = "Bob"),
+                ) shouldHaveSize 1
+
+            // Same user on next episode (different ratingKey) -> fires, and omits null optional fields
+            val nextSession = makeSession(sessionKey = "43", ratingKey = "ep-2", userId = "u-1")
+            val bareHistory =
+                richHistory.copy(
+                    id = "hist-3",
+                    media = MediaMetadataRecord(ratingKey = "ep-2", mediaType = "movie", title = "Arrival", durationMs = 6_000_000L),
+                )
+            val nextMatches =
+                evaluator.onSessionEvent(
+                    SessionEvent.SessionStopped(
+                        "srv-1",
+                        nextSession.key,
+                        130_000L,
+                        nextSession,
+                        bareHistory,
+                        false,
+                        StopReason.CRASH_RECOVERY,
+                        true,
+                    ),
+                    emptyList(),
+                    targets,
+                    testServer,
+                    testUser,
+                )
+            nextMatches shouldHaveSize 1
+            val nextDetails = nextMatches[0].payload.details
+            nextDetails shouldNotContainKey "parentTitle"
+            nextDetails shouldNotContainKey "parentIndex"
+            nextDetails shouldNotContainKey "mediaIndex"
+            nextDetails shouldNotContainKey "year"
+            nextDetails shouldNotContainKey "librarySectionKey"
+            nextDetails["stopReason"]?.jsonPrimitive?.content shouldBe "CRASH_RECOVERY"
+
+            // Same user+item on a different serverId -> fires independently
+            val otherServerSession = session.copy(serverId = "srv-2")
+            val otherServerHistory = richHistory.copy(id = "hist-4", serverId = "srv-2")
+            evaluator
+                .onSessionEvent(
+                    SessionEvent.SessionStopped(
+                        "srv-2",
+                        otherServerSession.key,
+                        135_000L,
+                        otherServerSession,
+                        otherServerHistory,
+                        false,
+                        StopReason.EXPLICIT_STOP,
+                        true,
+                    ),
+                    emptyList(),
+                    targets,
+                    WebhookServerPayload("srv-2", "Studio Jellyfin"),
+                    testUser,
+                ) shouldHaveSize 1
+        }
+
+        test("playback.watched stop still cleans up live transcode tracking") {
+            val evaluator = WebhookEventEvaluator()
+            val target =
+                makeTarget(
+                    events = listOf(WebhookEventType.TRANSCODE_STARTED, WebhookEventType.PLAYBACK_WATCHED),
+                    cooldownSeconds = 0,
+                )
+            val transcoding = makeSession(streamDecision = "transcode", videoDecision = "transcode", hwTranscode = true)
+            evaluator.onSessionEvent(
+                SessionEvent.SessionStarted("srv-1", transcoding.key, 10_000L, transcoding),
+                listOf(transcoding),
+                listOf(target),
+                testServer,
+                testUser,
+            ) shouldHaveSize 1
+
+            val history =
+                PlaybackHistoryRecord(
+                    id = "hist-clean",
+                    serverId = "srv-1",
+                    userId = "u-1",
+                    media = transcoding.media,
+                    viewOffsetMs = 9_500_000L,
+                    watchedDurationSec = 9_000,
+                    pausedDurationSec = 0,
+                    completionPercent = 95.0,
+                    isWatched = true,
+                    streamTech = transcoding.streamTech,
+                    player = transcoding.player,
+                    startedAtMs = 10_000L,
+                    stoppedAtMs = 20_000L,
+                )
+            val stopped =
+                evaluator.onSessionEvent(
+                    SessionEvent.SessionStopped(
+                        "srv-1",
+                        transcoding.key,
+                        20_000L,
+                        transcoding,
+                        history,
+                        false,
+                        StopReason.EXPLICIT_STOP,
+                        true,
+                    ),
+                    emptyList(),
+                    listOf(target),
+                    testServer,
+                    testUser,
+                )
+            stopped.map { it.payload.event } shouldBe listOf("playback.watched")
+
+            // Restarting the same session key fires transcode.started again because cleanup ran
+            val restarted =
+                evaluator.onSessionEvent(
+                    SessionEvent.SessionStarted("srv-1", transcoding.key, 30_000L, transcoding),
+                    listOf(transcoding),
+                    listOf(target),
+                    testServer,
+                    testUser,
+                )
+            restarted.map { it.payload.event } shouldBe listOf("transcode.started")
+        }
+
         test("docs/webhooks.md describes the payloads Miru sends") {
             val docs = File("docs/webhooks.md").readText()
             val sent = samplePayloadOfEveryEvent()
@@ -521,7 +815,7 @@ class WebhookEventEvaluatorTest :
 
             // Every field has a row with its type, and no row is about a field that is not sent
             val documentedTypes =
-                Regex("""(?m)^\| `(\w+)` \| (string|integer|boolean|object) \| .* \|$""")
+                Regex("""(?m)^\| `(\w+)` \| (string|integer|number|boolean|object) \| .* \|$""")
                     .findAll(docs)
                     .map { it.groupValues[1] to it.groupValues[2] }
                     .toSet()
@@ -540,7 +834,7 @@ class WebhookEventEvaluatorTest :
                     .findAll(docs)
                     .map { MiruJson.parseToJsonElement(it.groupValues[1]).jsonObject }
                     .toList()
-            examples shouldHaveSize 2
+            examples shouldHaveSize 3
             for (example in examples) {
                 val event = example.getValue("event").jsonPrimitive.content
                 val actual = MiruJson.encodeToJsonElement(sent.getValue(event)).jsonObject
@@ -572,7 +866,8 @@ private fun typesOf(json: JsonObject): List<Pair<String, String>> =
             value is JsonObject -> listOf(name to "object") + typesOf(value)
             value.jsonPrimitive.isString -> listOf(name to "string")
             value.jsonPrimitive.booleanOrNull != null -> listOf(name to "boolean")
-            else -> listOf(name to "integer")
+            value.jsonPrimitive.longOrNull != null -> listOf(name to "integer")
+            else -> listOf(name to "number")
         }
     }
 
@@ -593,6 +888,33 @@ private suspend fun samplePayloadOfEveryEvent(): Map<String, WebhookPayload> {
             actorName = "guardrail",
             timestampMs = 40_000L,
         )
+    val watchedHistory =
+        PlaybackHistoryRecord(
+            id = "hist-1",
+            serverId = "srv-1",
+            userId = session.userId,
+            media =
+                session.media.copy(
+                    mediaType = "episode",
+                    title = "Half Loop",
+                    parentTitle = "Season 1",
+                    grandparentTitle = "Severance",
+                    parentIndex = 1,
+                    mediaIndex = 2,
+                    year = 2022,
+                    librarySectionKey = "2",
+                    durationMs = 3_000_000L,
+                ),
+            viewOffsetMs = 2_775_000L,
+            watchedDurationSec = 2_760,
+            pausedDurationSec = 45,
+            completionPercent = 92.5,
+            isWatched = true,
+            streamTech = session.streamTech,
+            player = session.player,
+            startedAtMs = 10_000L,
+            stoppedAtMs = 45_000L,
+        )
 
     val matches =
         evaluator.onSessionEvent(
@@ -612,6 +934,22 @@ private suspend fun samplePayloadOfEveryEvent(): Map<String, WebhookPayload> {
                 )
             } +
             evaluator.onStreamTerminated(terminated, targets, testServer, testUser) +
+            evaluator.onSessionEvent(
+                SessionEvent.SessionStopped(
+                    "srv-1",
+                    session.key,
+                    45_000L,
+                    session,
+                    watchedHistory,
+                    false,
+                    StopReason.EXPLICIT_STOP,
+                    newlyWatched = true,
+                ),
+                emptyList(),
+                targets,
+                testServer,
+                testUser,
+            ) +
             listOf(50_000L, 60_000L, 70_000L).flatMap { atMs ->
                 val signal = ReconcileHealthSignal(reachable = false, errorMessage = "down", timestampMs = atMs)
                 evaluator.onReconcileHealth(signal, targets, testServer)

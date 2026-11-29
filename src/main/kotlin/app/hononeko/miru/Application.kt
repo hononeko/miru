@@ -559,7 +559,7 @@ private fun createWebhookServices(
     val httpClient = LazyCloseableHttpClient { createWebhookHttpClient() }
     val targetRepository = CachingWebhookTargetRepository(ExposedWebhookTargetRepository(databaseHandle))
     val deliveryRepository = ExposedWebhookDeliveryRepository(databaseHandle)
-    val evaluator = WebhookEventEvaluator()
+    val evaluator = WebhookEventEvaluator(watchedThresholdPercent = appConfig.session.watchedThresholdPercent)
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("outbound-webhooks"))
     val dispatcher =
         WebhookDispatcher(

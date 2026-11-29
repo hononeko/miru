@@ -1534,6 +1534,7 @@ paths:
               - stream.terminated
               - server.unreachable
               - server.recovered
+              - playback.watched
               - webhook.test
         - name: status
           in: query
@@ -6867,6 +6868,7 @@ components:
         - stream.terminated
         - server.unreachable
         - server.recovered
+        - playback.watched
 
     WebhookDeliveryStatus:
       type: string

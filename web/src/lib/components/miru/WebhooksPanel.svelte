@@ -23,6 +23,7 @@
 	} from '$api/types';
 	import Badge from '$components/ui/Badge.svelte';
 	import Button from '$components/ui/Button.svelte';
+	import ConfirmDestructiveButton from '$components/ui/ConfirmDestructiveButton.svelte';
 	import Sheet from '$components/ui/Sheet.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { formatDateTime, formatFullUtc } from '$lib/utils';
@@ -94,8 +95,6 @@
 	// Per-target transient states
 	let testingTargetId = $state<string | null>(null);
 	let togglingTargetId = $state<string | null>(null);
-	let confirmDeleteTargetId = $state<string | null>(null);
-	let deletingTargetId = $state<string | null>(null);
 	let testResultsByTargetId = $state<Record<string, WebhookDeliveryDto>>({});
 
 	// Create / Edit Sheet state
@@ -338,24 +337,20 @@
 		}
 	}
 
-	async function handleDeleteTarget(id: string) {
-		if (deletingTargetId === id) return;
-		deletingTargetId = id;
-		panelError = null;
+	/** Deletes the target. Resolves to the reason when that did not work, which keeps the confirmation open. */
+	async function handleDeleteTarget(id: string): Promise<string | null> {
 		try {
 			const res = await api.DELETE('/api/v1/admin/webhooks/{id}', {
 				params: { path: { id } }
 			});
 			if (res.error) throw new MiruApiError(res.response.status, res.error);
-			targets = targets.filter((t) => t.id !== id);
-			confirmDeleteTargetId = null;
-			const nextFilter = deliveryTargetFilter === id ? 'ALL' : deliveryTargetFilter;
-			await loadDeliveries(deliveryStatusFilter, nextFilter, 0);
 		} catch (err) {
-			panelError = err instanceof MiruApiError ? err.detail : 'Failed to delete webhook target';
-		} finally {
-			deletingTargetId = null;
+			return err instanceof MiruApiError ? err.detail : 'Failed to delete webhook target';
 		}
+		targets = targets.filter((t) => t.id !== id);
+		const nextFilter = deliveryTargetFilter === id ? 'ALL' : deliveryTargetFilter;
+		await loadDeliveries(deliveryStatusFilter, nextFilter, 0);
+		return null;
 	}
 
 	function deliveryStatusTone(status: WebhookDeliveryStatus): 'direct-play' | 'warning' | 'danger' {
@@ -496,33 +491,17 @@
 								<Pencil class="h-3.5 w-3.5" />
 								Edit
 							</Button>
-							{#if confirmDeleteTargetId === target.id}
-								<Button
-									variant="destructive"
-									size="sm"
-									disabled={deletingTargetId === target.id}
-									onclick={() => void handleDeleteTarget(target.id)}
-								>
-									{deletingTargetId === target.id ? 'Deleting…' : 'Confirm Delete'}
-								</Button>
-								<Button
-									variant="ghost"
-									size="sm"
-									disabled={deletingTargetId === target.id}
-									onclick={() => (confirmDeleteTargetId = null)}
-								>
-									Cancel
-								</Button>
-							{:else}
-								<Button
-									variant="destructive"
-									size="sm"
-									onclick={() => (confirmDeleteTargetId = target.id)}
-								>
-									<Trash2 class="h-3.5 w-3.5" />
-									Delete
-								</Button>
-							{/if}
+							<ConfirmDestructiveButton
+								id={`delete-webhook-${target.id}`}
+								title={`Delete webhook '${target.name}'?`}
+								description="Miru stops sending events to it, and its delivery log is deleted with it. This can't be undone."
+								confirmLabel="Delete"
+								busyLabel="Deleting…"
+								onconfirm={() => handleDeleteTarget(target.id)}
+							>
+								<Trash2 class="h-3.5 w-3.5" />
+								Delete
+							</ConfirmDestructiveButton>
 						</div>
 					</div>
 

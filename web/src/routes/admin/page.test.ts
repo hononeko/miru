@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api, MiruApiError } from '$api/client';
-import type { AccountResponse, AdminServerStatusDto, GuardrailRuleDto, JellyfinConnectionStatus, TerminationAuditEntryDto } from '$api/types';
+import type { AccountResponse, AdminServerStatusDto, ApiKeyResponse, GuardrailRuleDto, JellyfinConnectionStatus, TerminationAuditEntryDto } from '$api/types';
 import { authStore } from '$stores/auth.svelte';
 import { serversStore } from '$stores/servers.svelte';
 import AdminPage from './+page.svelte';
@@ -1418,5 +1418,93 @@ describe('Admin console Server Disconnect & Remove flows', () => {
 			expect(screen.getByRole('status').textContent).toContain("Removed 'Studio Jellyfin'");
 			expect(screen.getByRole('status').textContent).toContain('42 plays');
 		});
+	});
+});
+
+describe('Admin console API key revocation', () => {
+	const activeKey = {
+		id: 'key-1',
+		accountId: 'acc-1',
+		name: 'Grafana',
+		keyPrefix: 'miru_ab12',
+		role: 'ADMIN' as const,
+		lastUsedAtMs: null,
+		expiresAtMs: null,
+		revokedAtMs: null,
+		createdAtMs: Date.now() - 86_400_000
+	};
+
+	afterEach(() => {
+		vi.restoreAllMocks();
+		cleanup();
+		authStore.principal = null;
+	});
+
+	function setupKeyMocks() {
+		authStore.principal = {
+			accountId: 'acc-1',
+			username: 'admin',
+			email: null,
+			role: 'ADMIN',
+			linkedMediaUserIds: [],
+			authSource: 'SESSION_COOKIE',
+			authProvider: 'LOCAL',
+			avatarUrl: null
+		};
+		let keys: ApiKeyResponse[] = [{ ...activeKey }];
+		const ok = (data: unknown) => ({ data, response: new Response(null, { status: 200 }) });
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/admin/accounts') return ok({ accounts: makeAccounts(), emailLinkingEnabled: false });
+			if (url === '/api/v1/admin/api-keys') return ok({ apiKeys: keys });
+			if (url === '/api/v1/users') return ok({ users: [] });
+			if (url === '/api/v1/admin/guardrails') return ok({ rules: makeRules() });
+			if (url === '/api/v1/admin/guardrails/audit') return ok({ items: [], totalCount: 0, limit: 20, offset: 0 });
+			if (url === '/api/v1/admin/webhooks') return ok({ targets: [], encryptionKeyConfigured: true });
+			if (url === '/api/v1/admin/webhooks/deliveries') return ok({ items: [], totalCount: 0, limit: 20, offset: 0 });
+			if (url === '/api/v1/admin/servers') return ok({ servers: [] });
+			return ok({});
+		}) as never);
+		const del = vi.spyOn(api, 'DELETE').mockImplementation((async () => {
+			keys = keys.map((k) => ({ ...k, revokedAtMs: Date.now() }));
+			return { data: undefined, response: new Response(null, { status: 204 }) };
+		}) as never);
+		return { del };
+	}
+
+	const trigger = () => screen.getByRole('button', { name: 'Revoke API key Grafana' });
+	const confirmation = () => screen.queryByRole('dialog', { name: "Revoke API key 'Grafana'?" });
+	const inConfirmation = (name: string) => within(confirmation()!).getByRole('button', { name });
+
+	it('asks before revoking, says what stops working, and keeps the key when cancelled', async () => {
+		const { del } = setupKeyMocks();
+		render(AdminPage);
+
+		await waitFor(() => expect(trigger()).toBeTruthy());
+		await fireEvent.click(trigger());
+		await waitFor(() => expect(confirmation()).toBeTruthy());
+		expect(confirmation()!.textContent).toContain('Anything that signs in with this admin key stops working at once.');
+		expect(confirmation()!.textContent).toContain('It has not been used yet.');
+		expect(inConfirmation('Revoke').className).toContain('bg-danger-soft');
+
+		await fireEvent.click(inConfirmation('Cancel'));
+		await waitFor(() => expect(confirmation()).toBeNull());
+		expect(del).not.toHaveBeenCalled();
+		expect(trigger()).toBeTruthy();
+	});
+
+	it('revokes the key once confirmed', async () => {
+		const { del } = setupKeyMocks();
+		render(AdminPage);
+
+		await waitFor(() => expect(trigger()).toBeTruthy());
+		await fireEvent.click(trigger());
+		await waitFor(() => expect(confirmation()).toBeTruthy());
+		await fireEvent.click(inConfirmation('Revoke'));
+
+		await waitFor(() => expect(confirmation()).toBeNull());
+		expect(del).toHaveBeenCalledTimes(1);
+		expect(del).toHaveBeenCalledWith('/api/v1/admin/api-keys/{id}', { params: { path: { id: 'key-1' } } });
+		await waitFor(() => expect(screen.queryByRole('button', { name: 'Revoke API key Grafana' })).toBeNull());
+		expect(screen.getByText('REVOKED')).toBeTruthy();
 	});
 });

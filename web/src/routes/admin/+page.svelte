@@ -63,6 +63,7 @@
 	import { copyTextWhenReady } from '$lib/clipboard';
 	import { jellyfinQuickConnectUrl } from '$lib/jellyfin';
 	import DeleteAccountButton from '$components/miru/DeleteAccountButton.svelte';
+	import ConfirmDestructiveButton from '$components/ui/ConfirmDestructiveButton.svelte';
 	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import WebhooksPanel from '$components/miru/WebhooksPanel.svelte';
@@ -1278,17 +1279,25 @@
 		}
 	}
 
-	async function handleRevokeKey(id: string) {
-		error = null;
+	/** Revokes the key. Resolves to the reason when that did not work, which keeps the confirmation open. */
+	async function handleRevokeKey(id: string): Promise<string | null> {
 		try {
 			const res = await api.DELETE('/api/v1/admin/api-keys/{id}', {
 				params: { path: { id } }
 			});
 			if (res.error) throw new MiruApiError(res.response.status, res.error);
 			await loadAll();
+			return null;
 		} catch (err) {
-			error = err instanceof MiruApiError ? err.detail : 'Failed to revoke API key';
+			return err instanceof MiruApiError ? err.detail : 'Failed to revoke API key';
 		}
+	}
+
+	function revokeKeyDescription(key: ApiKeyResponse): string {
+		const lastUsed = key.lastUsedAtMs
+			? `It was last used ${formatRelativeTime(key.lastUsedAtMs, Date.now(), preferencesStore.prefs)}.`
+			: 'It has not been used yet.';
+		return `Anything that signs in with this ${key.role.toLowerCase()} key stops working at once. ${lastUsed} This can't be undone: to reconnect, create a new key.`;
 	}
 
 	async function copyKey() {
@@ -1735,7 +1744,8 @@
 							{/if}
 						</div>
 
-						<div class="flex flex-wrap items-center gap-2">
+						<!-- Two even columns on phones, so Delete never ends up alone on its own row -->
+						<div class="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
 							<Button variant="outline" size="sm" onclick={() => openLinkSheet(acc)}>
 								<Link2 class="h-3.5 w-3.5" />
 								Link Users
@@ -1816,9 +1826,17 @@
 								{status}
 							</Badge>
 							{#if !revoked}
-								<Button variant="destructive" size="sm" onclick={() => handleRevokeKey(key.id)}>
+								<ConfirmDestructiveButton
+									id={`revoke-key-${key.id}`}
+									title={`Revoke API key '${key.name}'?`}
+									description={revokeKeyDescription(key)}
+									confirmLabel="Revoke"
+									busyLabel="Revoking…"
+									triggerLabel={`Revoke API key ${key.name}`}
+									onconfirm={() => handleRevokeKey(key.id)}
+								>
 									Revoke
-								</Button>
+								</ConfirmDestructiveButton>
 							{/if}
 						</div>
 					</div>
@@ -3151,7 +3169,7 @@
 					Cancel
 				</Button>
 				<Button
-					variant="primary"
+					variant="destructive"
 					size="md"
 					disabled={disconnectSubmitting}
 					onclick={handleConfirmDisconnect}

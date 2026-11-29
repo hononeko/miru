@@ -36,7 +36,7 @@ test.describe('Playback History filtering, search, pagination, sorting & detail 
 		await expect(page).toHaveURL(`${miru.baseUrl}/history`);
 
 		// Initial 30 plays paginated across 2 pages (25 + 5)
-		await expect(page.getByText('30 PLAYS')).toBeVisible();
+		await expect(page.getByTestId('page-header')).toContainText('30 plays');
 		await expect(page.getByText('Page 1 of 2 · 30 total')).toBeVisible();
 		const desktopRows = page.locator('table tbody tr');
 		await expect(desktopRows).toHaveCount(25);
@@ -53,7 +53,7 @@ test.describe('Playback History filtering, search, pagination, sorting & detail 
 
 		// Search filter
 		await page.getByLabel('Search playback history').fill('Spirited');
-		await expect(page.getByText('6 PLAYS')).toBeVisible();
+		await expect(page.getByTestId('page-header')).toContainText('6 plays');
 		await expect(desktopRows).toHaveCount(6);
 		await expect(desktopRows.first()).toContainText('Spirited Away');
 
@@ -66,7 +66,7 @@ test.describe('Playback History filtering, search, pagination, sorting & detail 
 		expect(resetBox.y + resetBox.height).toBeLessThanOrEqual(searchBox.y + searchBox.height);
 		await page.getByRole('button', { name: 'Reset' }).click();
 		await expect(page.getByLabel('Search playback history')).toHaveValue('');
-		await expect(page.getByText('30 PLAYS')).toBeVisible();
+		await expect(page.getByTestId('page-header')).toContainText('30 plays');
 		await expect(page.getByRole('button', { name: 'Reset' })).toHaveCount(0);
 
 		// Reset is there as soon as anything is typed, even a search that matches everything
@@ -80,12 +80,12 @@ test.describe('Playback History filtering, search, pagination, sorting & detail 
 		const bobOptionValue = await userSelect.locator('option', { hasText: 'Bob Viewer' }).getAttribute('value');
 		expect(bobOptionValue).toBeTruthy();
 		await userSelect.selectOption(bobOptionValue!);
-		await expect(page.getByText('13 PLAYS')).toBeVisible();
+		await expect(page.getByTestId('page-header')).toContainText('13 plays');
 		await expect(desktopRows).toHaveCount(13);
 
 		// Combine with Media Type filter (Bob has 4 episodes: 2 Good News + 2 Half Loop)
 		await page.getByLabel('Filter by media type').selectOption('episode');
-		await expect(page.getByText('4 PLAYS')).toBeVisible();
+		await expect(page.getByTestId('page-header')).toContainText('4 plays');
 		await expect(desktopRows).toHaveCount(4);
 
 		// Combine with Stream Decision filter (all 4 episodes are transcodes; Direct Play gives 0)
@@ -93,11 +93,11 @@ test.describe('Playback History filtering, search, pagination, sorting & detail 
 		await expect(page.locator('table').getByText('No playback records match your current filters.')).toBeVisible();
 
 		await page.getByLabel('Filter by stream decision').selectOption('transcode');
-		await expect(page.getByText('4 PLAYS')).toBeVisible();
+		await expect(page.getByTestId('page-header')).toContainText('4 plays');
 
 		// Reset all filters
 		await page.getByRole('button', { name: 'Reset' }).click();
-		await expect(page.getByText('30 PLAYS')).toBeVisible();
+		await expect(page.getByTestId('page-header')).toContainText('30 plays');
 
 		// Column headers sort by one column at a time; clicking the active one flips its direction
 		const header = (name: string) => page.getByRole('columnheader', { name, exact: true });
@@ -128,7 +128,7 @@ test.describe('Playback History filtering, search, pagination, sorting & detail 
 		// Reset clears the filters and leaves the sorted column alone
 		await page.getByLabel('Filter by media type').selectOption('movie');
 		await page.getByRole('button', { name: 'Reset' }).click();
-		await expect(page.getByText('30 PLAYS')).toBeVisible();
+		await expect(page.getByTestId('page-header')).toContainText('30 plays');
 		await expect(header('Media')).toHaveAttribute('aria-sort', 'ascending');
 
 		// A slow response for an earlier sort does not replace the rows of the current one

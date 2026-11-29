@@ -83,9 +83,9 @@ describe('ViewingHeatmap', () => {
 		expect(readout.textContent).toContain('8 plays');
 		expect(readout.textContent).toContain('4h 0m');
 
-		const ranges = screen.getByRole('group', { name: 'Heatmap time range' });
+		const ranges = screen.getByRole('radiogroup', { name: 'Heatmap time range' });
 		expect(Array.from(ranges.querySelectorAll('button'), (b) => b.textContent?.trim())).toEqual(['7d', '30d']);
-		await fireEvent.click(screen.getByRole('button', { name: '30d' }));
+		await fireEvent.click(screen.getByRole('radio', { name: '30d' }));
 		expect(onchangeRange).toHaveBeenCalledWith('30d');
 	});
 

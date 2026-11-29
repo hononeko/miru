@@ -4,6 +4,7 @@
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type { LinkedUserProfileDto, UserDetailResponse, UserSummaryDto } from '$api/types';
 	import Button from '$components/ui/Button.svelte';
+	import { PAGE_TITLE_CLASS } from '$components/ui/PageHeader.svelte';
 
 	type Props = {
 		/** The person whose name this shows and, for admins, edits. */
@@ -129,7 +130,7 @@
 		{/if}
 	</form>
 {:else}
-	<h1 class="font-display text-2xl font-bold text-fg-primary sm:text-3xl">{shownName}</h1>
+	<h1 class={PAGE_TITLE_CLASS}>{shownName}</h1>
 	{#if canEdit}
 		<button
 			type="button"

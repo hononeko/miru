@@ -24,6 +24,7 @@
 	import Badge from '$components/ui/Badge.svelte';
 	import Button from '$components/ui/Button.svelte';
 	import ConfirmDestructiveButton from '$components/ui/ConfirmDestructiveButton.svelte';
+	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import Sheet from '$components/ui/Sheet.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { formatDateTime, formatFullUtc } from '$lib/utils';
@@ -87,6 +88,12 @@
 	let deliveries = $state<WebhookDeliveryDto[]>([]);
 	let deliveryTotalCount = $state(0);
 	let deliveryStatusFilter = $state<'ALL' | WebhookDeliveryStatus>('ALL');
+	const DELIVERY_STATUS_OPTIONS: ReadonlyArray<SegmentOption<'ALL' | WebhookDeliveryStatus>> = [
+		{ value: 'ALL', label: 'All' },
+		{ value: 'DELIVERED', label: 'Delivered' },
+		{ value: 'RETRYING', label: 'Retrying' },
+		{ value: 'FAILED', label: 'Failed' }
+	];
 	let deliveryTargetFilter = $state<string>('ALL');
 	let deliveryOffset = $state(0);
 	let loadingDeliveries = $state(false);
@@ -548,20 +555,12 @@
 				<Badge tone="neutral" mono>{deliveryTotalCount}</Badge>
 			</div>
 			<div class="flex flex-wrap items-center gap-1.5">
-				{#each [{ key: 'ALL', label: 'All' }, { key: 'DELIVERED', label: 'Delivered' }, { key: 'RETRYING', label: 'Retrying' }, { key: 'FAILED', label: 'Failed' }] as tab (tab.key)}
-					<button
-						type="button"
-						onclick={() => void loadDeliveries(tab.key as 'ALL' | WebhookDeliveryStatus, deliveryTargetFilter, 0)}
-						aria-pressed={deliveryStatusFilter === tab.key}
-						class={`cursor-pointer rounded-lg border px-2.5 py-1 font-heading text-[11px] font-medium transition-colors ${
-							deliveryStatusFilter === tab.key
-								? 'border-cyan bg-cyan-soft text-cyan-hi'
-								: 'border-border bg-canvas text-fg-secondary hover:text-fg-primary'
-						}`}
-					>
-						{tab.label}
-					</button>
-				{/each}
+				<SegmentedControl
+					options={DELIVERY_STATUS_OPTIONS}
+					value={deliveryStatusFilter}
+					onchange={(status) => void loadDeliveries(status, deliveryTargetFilter, 0)}
+					label="Delivery status"
+				/>
 
 				{#if targets.length > 0}
 					<select

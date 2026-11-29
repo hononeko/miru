@@ -5,6 +5,7 @@
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type { HistoryDetailResponse, HistoryItemDto, UserSummaryDto } from '$api/types';
 	import Badge from '$components/ui/Badge.svelte';
+	import PageHeader from '$components/ui/PageHeader.svelte';
 	import Button from '$components/ui/Button.svelte';
 	import Sheet from '$components/ui/Sheet.svelte';
 	import PlayDetailContent from '$components/miru/PlayDetailContent.svelte';
@@ -315,20 +316,15 @@
 </svelte:head>
 
 <div class="flex flex-col gap-5">
-	<!-- Page Header -->
-	<div class="flex flex-wrap items-center justify-between gap-3">
-		<div>
-			<h1 class="font-display text-2xl font-bold tracking-wide text-fg-primary sm:text-3xl">
-				Playback History
-			</h1>
-			<p class="mt-0.5 text-xs text-fg-secondary sm:text-sm">
-				{authStore.isAdmin
-					? 'Searchable, filterable playback log across all users & devices'
-					: 'Your scoped playback history across linked media profiles and devices'}
-			</p>
-		</div>
-		<Badge tone="cyan" mono>{totalCount.toLocaleString()} PLAYS</Badge>
-	</div>
+	<!-- The count belongs to the subtitle: the right-hand slot is for what acts on the page -->
+	<PageHeader
+		title="Playback History"
+		subtitle={`${totalCount.toLocaleString()} ${totalCount === 1 ? 'play' : 'plays'} · ${
+			authStore.isAdmin
+				? 'Searchable, filterable playback log across all users & devices'
+				: 'Your scoped playback history across linked media profiles and devices'
+		}`}
+	/>
 
 	{#if authStore.isUnlinkedUser}
 		<UnlinkedUserEmptyState context="playback history" />

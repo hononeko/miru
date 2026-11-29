@@ -119,22 +119,22 @@ test.describe('Live Activity SSE, stream lifecycle, KPI strip & Top Watched rang
 		// 5. Top Watched range switching (7d -> 30d -> 90d -> all)
 		const topWatchedCard = page.locator('section').filter({ hasText: 'Top Watched' }).locator('> div').last();
 
-		await page.getByRole('tab', { name: '7d', exact: true }).click();
+		await page.getByRole('radiogroup', { name: 'Time range', exact: true }).getByRole('radio', { name: '7d', exact: true }).click();
 		await expect(topWatchedCard.getByRole('heading', { name: 'Top Watched (7d)' })).toBeVisible();
 		await expect(topWatchedCard).toContainText('Spirited Away');
 		await expect(topWatchedCard).not.toContainText('Akira');
 		await expect(topWatchedCard).not.toContainText('Blade Runner 2049');
 
-		await page.getByRole('tab', { name: '30d', exact: true }).click();
+		await page.getByRole('radiogroup', { name: 'Time range', exact: true }).getByRole('radio', { name: '30d', exact: true }).click();
 		await expect(topWatchedCard.getByRole('heading', { name: 'Top Watched (30d)' })).toBeVisible();
 		await expect(topWatchedCard).toContainText('Akira');
 		await expect(topWatchedCard).not.toContainText('Blade Runner 2049');
 
-		await page.getByRole('tab', { name: '90d', exact: true }).click();
+		await page.getByRole('radiogroup', { name: 'Time range', exact: true }).getByRole('radio', { name: '90d', exact: true }).click();
 		await expect(topWatchedCard.getByRole('heading', { name: 'Top Watched (90d)' })).toBeVisible();
 		await expect(topWatchedCard).toContainText('Blade Runner 2049');
 
-		await page.getByRole('tab', { name: 'all', exact: true }).click();
+		await page.getByRole('radiogroup', { name: 'Time range', exact: true }).getByRole('radio', { name: 'all', exact: true }).click();
 		await expect(topWatchedCard.getByRole('heading', { name: 'Top Watched (all)' })).toBeVisible();
 		await expect(topWatchedCard).toContainText('Severance');
 		await expect(kpiSection).toContainText('Direct Play (all)');
@@ -142,8 +142,8 @@ test.describe('Live Activity SSE, stream lifecycle, KPI strip & Top Watched rang
 		// 6. Viewing Heatmap & Clients/Codecs/Transcode analytics on Live page
 		await expect(page.getByRole('heading', { name: 'Viewing Heatmap (7d)' })).toBeVisible();
 		await expect(page.getByTestId('heatmap-day')).toHaveCount(7);
-		const heatmapRangeGroup = page.getByRole('group', { name: 'Heatmap time range' });
-		await heatmapRangeGroup.getByRole('button', { name: '30d' }).click();
+		const heatmapRangeGroup = page.getByRole('radiogroup', { name: 'Heatmap time range' });
+		await heatmapRangeGroup.getByRole('radio', { name: '30d' }).click();
 		await expect(page.getByRole('heading', { name: 'Viewing Heatmap (30d)' })).toBeVisible();
 		await expect(page.getByTestId('heatmap-day')).toHaveCount(30);
 		await expect(page.getByRole('heading', { name: 'Top Players & Apps' })).toBeVisible();

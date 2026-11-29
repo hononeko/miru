@@ -4,6 +4,7 @@
 	import { api, MiruApiError, unwrap, uploadBinaryAvatar, validateAvatarFile } from '$api/client';
 	import Badge from '$components/ui/Badge.svelte';
 	import Button from '$components/ui/Button.svelte';
+	import SegmentedControl from '$components/ui/SegmentedControl.svelte';
 	import ProxiedImage from './ProxiedImage.svelte';
 	import SignOutConfirmation from './SignOutConfirmation.svelte';
 	import { authStore } from '$stores/auth.svelte';
@@ -81,21 +82,13 @@
 		{ value: 'dmy', label: 'DD/MM/YYYY (EU)' }
 	];
 
-	const RANGE_OPTIONS: StatsRange[] = ['7d', '30d', '90d', 'all'];
+	const RANGE_OPTIONS = (['7d', '30d', '90d', 'all'] as const satisfies readonly StatsRange[]).map((range) => ({ value: range, label: range }));
 
 	const ANALYTICS_METRIC_OPTIONS: { value: AnalyticsMetricPreference; label: string }[] = [
 		{ value: 'plays', label: 'Number of Plays' },
 		{ value: 'duration', label: 'Playback Duration' }
 	];
 
-	function choiceClass(active: boolean): string {
-		return cn(
-			'cursor-pointer rounded-lg border px-2.5 py-1.5 font-heading text-xs font-semibold transition-colors',
-			active
-				? 'border-border-strong bg-surface text-fg-primary shadow-sm'
-				: 'border-transparent text-fg-secondary hover:text-fg-primary'
-		);
-	}
 
 	const hasUnsavedChanges = $derived(
 		draft.theme !== preferencesStore.prefs.theme ||
@@ -521,26 +514,7 @@
 						</span>
 					{/if}
 				</div>
-				<div
-					role="radiogroup"
-					aria-label="Color theme"
-					class="grid grid-cols-3 gap-1 rounded-xl border border-border bg-elevated p-1"
-				>
-					{#each THEME_OPTIONS as opt}
-						{@const active = draft.theme === opt.value}
-						{@const Icon = opt.icon}
-						<button
-							type="button"
-							role="radio"
-							aria-checked={active}
-							onclick={() => selectTheme(opt.value)}
-							class={cn(choiceClass(active), 'flex items-center justify-center gap-1.5 px-3 py-2')}
-						>
-							<Icon class={cn('h-3.5 w-3.5', active ? 'text-primary-text' : 'text-fg-muted')} />
-							{opt.label}
-						</button>
-					{/each}
-				</div>
+				<SegmentedControl options={THEME_OPTIONS} value={draft.theme} onchange={selectTheme} label="Color theme" fullWidth />
 			</section>
 
 			<!-- Date & Time Format -->
@@ -552,24 +526,7 @@
 				<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
 					<div class="flex flex-col gap-1.5">
 						<span class="text-xs font-medium text-fg-secondary">Time Format</span>
-						<div
-							role="radiogroup"
-							aria-label="Time format"
-							class="grid grid-cols-2 gap-1 rounded-xl border border-border bg-elevated p-1"
-						>
-							{#each TIME_OPTIONS as opt}
-								{@const active = draft.timeFormat === opt.value}
-								<button
-									type="button"
-									role="radio"
-									aria-checked={active}
-									onclick={() => (draft.timeFormat = opt.value)}
-									class={choiceClass(active)}
-								>
-									{opt.label}
-								</button>
-							{/each}
-						</div>
+						<SegmentedControl options={TIME_OPTIONS} value={draft.timeFormat} onchange={(next) => (draft.timeFormat = next)} label="Time format" fullWidth />
 					</div>
 
 					<label class="flex flex-col gap-1.5">
@@ -602,24 +559,7 @@
 
 				<div class="flex flex-col gap-1.5">
 					<span class="text-xs font-medium text-fg-secondary">Default Stats Range</span>
-					<div
-						role="radiogroup"
-						aria-label="Default stats range"
-						class="grid grid-cols-4 gap-1 rounded-xl border border-border bg-elevated p-1"
-					>
-						{#each RANGE_OPTIONS as rangeOpt}
-							{@const active = draft.defaultStatsRange === rangeOpt}
-							<button
-								type="button"
-								role="radio"
-								aria-checked={active}
-								onclick={() => (draft.defaultStatsRange = rangeOpt)}
-								class={choiceClass(active)}
-							>
-								{rangeOpt}
-							</button>
-						{/each}
-					</div>
+					<SegmentedControl options={RANGE_OPTIONS} value={draft.defaultStatsRange} onchange={(next) => (draft.defaultStatsRange = next)} label="Default stats range" mono fullWidth />
 				</div>
 
 				<div class="flex flex-col gap-1.5">
@@ -629,24 +569,7 @@
 							{draft.analyticsMetric === 'duration' ? 'By watch time' : 'By play count'}
 						</span>
 					</div>
-					<div
-						role="radiogroup"
-						aria-label="Advanced analytics metric"
-						class="grid grid-cols-2 gap-1 rounded-xl border border-border bg-elevated p-1"
-					>
-						{#each ANALYTICS_METRIC_OPTIONS as metricOpt}
-							{@const active = draft.analyticsMetric === metricOpt.value}
-							<button
-								type="button"
-								role="radio"
-								aria-checked={active}
-								onclick={() => (draft.analyticsMetric = metricOpt.value)}
-								class={choiceClass(active)}
-							>
-								{metricOpt.label}
-							</button>
-						{/each}
-					</div>
+					<SegmentedControl options={ANALYTICS_METRIC_OPTIONS} value={draft.analyticsMetric} onchange={(next) => (draft.analyticsMetric = next)} label="Advanced analytics metric" fullWidth />
 					<p class="text-[11px] text-fg-muted">
 						Controls whether heatmaps, client/codec shares, rankings, and Wrapped peaks are weighted by play count or playback duration
 					</p>

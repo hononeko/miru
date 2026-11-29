@@ -60,6 +60,8 @@
 	import Badge from '$components/ui/Badge.svelte';
 	import Button, { buttonVariants } from '$components/ui/Button.svelte';
 	import Sheet from '$components/ui/Sheet.svelte';
+	import PageHeader from '$components/ui/PageHeader.svelte';
+	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import { copyTextWhenReady } from '$lib/clipboard';
 	import { jellyfinQuickConnectUrl } from '$lib/jellyfin';
 	import DeleteAccountButton from '$components/miru/DeleteAccountButton.svelte';
@@ -111,6 +113,11 @@
 	let auditEntries = $state<TerminationAuditEntryDto[]>([]);
 	let auditTotalCount = $state(0);
 	let auditSourceFilter = $state<'ALL' | TerminationAuditSource>('ALL');
+	const AUDIT_SOURCE_OPTIONS: ReadonlyArray<SegmentOption<'ALL' | TerminationAuditSource>> = [
+		{ value: 'ALL', label: 'All' },
+		{ value: 'MANUAL', label: 'Manual' },
+		{ value: 'GUARDRAIL', label: 'Guardrail' }
+	];
 	let auditLoading = $state(false);
 	let guardrailError = $state<string | null>(null);
 	let loading = $state(true);
@@ -1338,17 +1345,13 @@
 </svelte:head>
 
 <div class="flex flex-col gap-5">
-	<div class="flex flex-wrap items-center justify-between gap-3">
-		<div>
-			<h1 class="font-display text-2xl font-bold tracking-wide text-fg-primary sm:text-3xl">
-				Admin & Access Control
-			</h1>
-			<p class="mt-0.5 text-xs text-fg-secondary sm:text-sm">
-				Manage media server connections, local Miru accounts, RBAC links, and headless API keys
-			</p>
-		</div>
-		<div class="flex items-center gap-2">
-			<Button variant="cyan" size="md" onclick={() => (createKeyOpen = true)}>
+	<PageHeader
+		title="Admin & Access Control"
+		subtitle="Manage media server connections, local Miru accounts, RBAC links, and headless API keys"
+	>
+		{#snippet actions()}
+			<!-- One filled primary per group (DESIGN.md): the key is the secondary action -->
+			<Button variant="outline" size="md" onclick={() => (createKeyOpen = true)}>
 				<KeyRound class="h-3.5 w-3.5" />
 				New API Key
 			</Button>
@@ -1358,8 +1361,8 @@
 					Create Account
 				</Button>
 			{/if}
-		</div>
-	</div>
+		{/snippet}
+	</PageHeader>
 
 	{#if error}
 		<div role="alert" class="rounded-xl border border-danger/50 bg-danger-soft px-4 py-3 text-xs text-danger">
@@ -1925,20 +1928,12 @@
 					<Badge tone="neutral" mono>{auditTotalCount}</Badge>
 				</div>
 				<div class="flex flex-wrap items-center gap-1.5">
-					{#each [{ key: 'ALL', label: 'All' }, { key: 'MANUAL', label: 'Manual' }, { key: 'GUARDRAIL', label: 'Guardrail' }] as tab (tab.key)}
-						<button
-							type="button"
-							onclick={() => void loadAudit(tab.key as 'ALL' | TerminationAuditSource)}
-							aria-pressed={auditSourceFilter === tab.key}
-							class={`cursor-pointer rounded-lg border px-2.5 py-1 font-heading text-[11px] font-medium transition-colors ${
-								auditSourceFilter === tab.key
-									? 'border-cyan bg-cyan-soft text-cyan-hi'
-									: 'border-border bg-canvas text-fg-secondary hover:text-fg-primary'
-							}`}
-						>
-							{tab.label}
-						</button>
-					{/each}
+					<SegmentedControl
+						options={AUDIT_SOURCE_OPTIONS}
+						value={auditSourceFilter}
+						onchange={(source) => void loadAudit(source)}
+						label="Audit log source"
+					/>
 					<Button
 						variant="outline"
 						size="sm"

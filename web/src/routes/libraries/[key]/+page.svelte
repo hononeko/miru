@@ -1,6 +1,8 @@
 <script lang="ts">
 	import { page } from '$app/state';
-	import { ArrowLeft, Lock } from '@lucide/svelte';
+	import { Lock } from '@lucide/svelte';
+	import BackLink from '$components/ui/BackLink.svelte';
+	import PageHeader from '$components/ui/PageHeader.svelte';
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type { LibraryStatsResponse, RecentMediaItemResponse } from '$api/types';
 	import LibrarySectionDetail from '$components/miru/LibrarySectionDetail.svelte';
@@ -75,11 +77,8 @@
 </svelte:head>
 
 <div class="flex flex-col gap-5">
-	<div>
-		<a href="/libraries" class="inline-flex items-center gap-1.5 font-mono text-xs text-cyan-hi hover:underline">
-			<ArrowLeft class="h-3.5 w-3.5" /> Back to Libraries
-		</a>
-	</div>
+	<!-- Above every state, so the way back is there while loading or when access is denied -->
+	<BackLink href="/libraries" label="Libraries" />
 
 	{#if authStore.isUnlinkedUser}
 		<UnlinkedUserEmptyState context="shared libraries" />
@@ -115,23 +114,20 @@
 			{error}
 		</div>
 	{:else if stats}
-		<div>
-			<div class="flex flex-wrap items-center gap-2">
-				<h1 class="font-display text-2xl font-bold tracking-wide text-fg-primary sm:text-3xl">
-					{stats.section.title}
-				</h1>
-				{#if serversStore.hasMultipleServers || serversStore.isDisconnected(stats.section.serverId)}
+		<PageHeader
+			title={stats.section.title}
+			subtitle={`Section #${stats.section.sectionKey} · ${stats.section.itemCount.toLocaleString()} items`}
+		>
+			{#snippet badges()}
+				{#if serversStore.hasMultipleServers || serversStore.isDisconnected(stats!.section.serverId)}
 					<ServerBadge
-						serverId={stats.section.serverId}
-						serverType={stats.section.serverType}
-						serverName={stats.section.serverName}
+						serverId={stats!.section.serverId}
+						serverType={stats!.section.serverType}
+						serverName={stats!.section.serverName}
 					/>
 				{/if}
-			</div>
-			<p class="mt-0.5 text-xs text-fg-secondary sm:text-sm">
-				Section #{stats.section.sectionKey} · {stats.section.itemCount.toLocaleString()} items
-			</p>
-		</div>
+			{/snippet}
+		</PageHeader>
 
 		<LibrarySectionDetail {stats} {recentItems} loadingSection={loading} />
 	{/if}

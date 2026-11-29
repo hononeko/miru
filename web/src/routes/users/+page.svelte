@@ -5,6 +5,7 @@
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type { LinkedUserProfileDto, UserSummaryDto } from '$api/types';
 	import Badge from '$components/ui/Badge.svelte';
+	import PageHeader from '$components/ui/PageHeader.svelte';
 	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import ServerFilterBar from '$components/miru/ServerFilterBar.svelte';
@@ -102,27 +103,10 @@
 			Administrator role is required to view media users.
 		</div>
 	{:else}
-	<div class="flex flex-wrap items-center justify-between gap-3">
-		<div>
-			<h1 class="font-display text-2xl font-bold tracking-wide text-fg-primary sm:text-3xl">
-				Users
-			</h1>
-			<p class="mt-0.5 text-xs text-fg-secondary sm:text-sm">
-				{users.length} media users · {streamingCount} streaming now · {totalPlays.toLocaleString()} lifetime plays
-			</p>
-		</div>
-
-		<div class="relative w-full sm:w-64">
-			<Search class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-fg-muted" />
-			<input
-				type="search"
-				bind:value={query}
-				placeholder="Filter users…"
-				aria-label="Filter users"
-				class="w-full rounded-lg border border-input-border bg-surface py-2 pl-9 pr-3 text-xs text-fg-primary placeholder:text-fg-muted focus:border-cyan focus:outline-none focus:ring-2 focus:ring-cyan"
-			/>
-		</div>
-	</div>
+	<PageHeader
+		title="Users"
+		subtitle={`${users.length} media users · ${streamingCount} streaming now · ${totalPlays.toLocaleString()} lifetime plays`}
+	/>
 
 	<ServerFilterBar
 		{selectedServerId}
@@ -131,6 +115,17 @@
 			void loadUsers(serverId);
 		}}
 	/>
+
+	<div class="relative w-full sm:max-w-sm">
+		<Search class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-fg-muted" />
+		<input
+			type="search"
+			bind:value={query}
+			placeholder="Filter users…"
+			aria-label="Filter users"
+			class="w-full rounded-lg border border-input-border bg-surface py-2 pl-9 pr-3 text-xs text-fg-primary placeholder:text-fg-muted focus:border-cyan focus:outline-none focus:ring-2 focus:ring-cyan"
+		/>
+	</div>
 
 	{#if error}
 		<div class="rounded-xl border border-danger/50 bg-danger-soft px-4 py-3 text-xs text-danger">

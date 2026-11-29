@@ -14,6 +14,7 @@
 	} from '$api/types';
 	import Badge from '$components/ui/Badge.svelte';
 	import RangeTabs from '$components/ui/RangeTabs.svelte';
+	import PageHeader from '$components/ui/PageHeader.svelte';
 	import KpiCard from '$components/miru/KpiCard.svelte';
 	import StreamCard from '$components/miru/StreamCard.svelte';
 	import ServerFilterBar from '$components/miru/ServerFilterBar.svelte';
@@ -408,17 +409,8 @@
 </svelte:head>
 
 <div class="flex flex-col gap-5">
-	<!-- Page Header -->
-	<div class="flex flex-wrap items-center justify-between gap-3">
-		<div>
-			<h1 class="font-display text-2xl font-bold tracking-wide text-fg-primary sm:text-3xl">
-				Live Activity
-			</h1>
-			<p class="mt-0.5 text-xs text-fg-secondary sm:text-sm">
-				Real-time streams via SSE · {range} telemetry overview
-			</p>
-		</div>
-		<div class="flex items-center gap-2.5">
+	<PageHeader title="Live Activity" subtitle={`Real-time streams via SSE · ${range} telemetry overview`}>
+		{#snippet actions()}
 			<span
 				class="hidden items-center gap-2 sm:inline-flex"
 				data-testid="live-page-connection"
@@ -432,8 +424,8 @@
 			{#if !authStore.isUnlinkedUser}
 				<RangeTabs value={range} onchange={(r) => (range = r)} />
 			{/if}
-		</div>
-	</div>
+		{/snippet}
+	</PageHeader>
 
 	{#if authStore.isUnlinkedUser}
 		<UnlinkedUserEmptyState context="live streams and playback telemetry" />

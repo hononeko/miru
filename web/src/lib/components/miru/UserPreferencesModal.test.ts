@@ -45,15 +45,17 @@ describe('UserPreferencesModal password change', () => {
 	it('styles every selected and unselected choice the same way', () => {
 		render(UserPreferencesModal);
 
-		for (const checked of ['true', 'false']) {
-			const styles = ['Time format', 'Default stats range', 'Advanced analytics metric'].flatMap((name) =>
-				Array.from(
-					screen.getByRole('radiogroup', { name }).querySelectorAll(`[role="radio"][aria-checked="${checked}"]`),
-					(radio) => radio.className
-				)
+		// One segmented control draws every group; ranges only switch to monospace for their numbers
+		const groups = ['Color theme', 'Time format', 'Default stats range', 'Advanced analytics metric'];
+		const radios = (checked: string) =>
+			groups.flatMap((name) =>
+				Array.from(screen.getByRole('radiogroup', { name }).querySelectorAll(`[role="radio"][aria-checked="${checked}"]`))
 			);
-			expect(styles.length).toBeGreaterThanOrEqual(3);
-			expect(new Set(styles).size).toBe(1);
+		expect(radios('true')).toHaveLength(4);
+		for (const radio of radios('true')) expect(radio.className).toContain('bg-cyan-soft');
+		for (const radio of radios('false')) {
+			expect(radio.className).toContain('border-transparent');
+			expect(radio.className).not.toContain('bg-cyan-soft');
 		}
 	});
 

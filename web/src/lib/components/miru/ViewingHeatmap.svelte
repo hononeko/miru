@@ -11,6 +11,7 @@
 	import Badge from '$components/ui/Badge.svelte';
 	import { latestRequest } from '$lib/latestRequest';
 	import { preferencesStore } from '$stores/preferences.svelte';
+	import SegmentedControl from '$components/ui/SegmentedControl.svelte';
 	import { cn, formatCalendarDate, formatCalendarMonthDay, formatDurationSec, formatMediaTitle } from '$lib/utils';
 
 	type Props = {
@@ -200,28 +201,7 @@
 			</p>
 		</div>
 
-		<div
-			role="group"
-			aria-label="Heatmap time range"
-			class="inline-flex items-center gap-0.5 rounded-lg border border-border bg-elevated p-0.5"
-		>
-			{#each RANGE_OPTIONS as opt (opt.value)}
-				{@const selected = range === opt.value}
-				<button
-					type="button"
-					aria-pressed={selected}
-					onclick={() => onchangeRange(opt.value)}
-					class={cn(
-						'rounded-md px-2 py-1 font-mono text-[11px] font-medium transition-colors cursor-pointer',
-						selected
-							? 'bg-cyan-soft text-cyan-hi border border-cyan/60 font-semibold'
-							: 'text-fg-secondary hover:text-fg-primary border border-transparent'
-					)}
-				>
-					{opt.label}
-				</button>
-			{/each}
-		</div>
+		<SegmentedControl options={RANGE_OPTIONS} value={range} onchange={onchangeRange} label="Heatmap time range" mono />
 	</div>
 
 	{#if days.length === 0}

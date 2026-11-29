@@ -282,7 +282,7 @@ describe('WebhooksPanel', () => {
 			expect(deleteSpy).toHaveBeenCalledWith('/api/v1/admin/webhooks/{id}', {
 				params: { path: { id: 'wh-1' } }
 			});
-			expect(screen.getByText('No outbound webhooks configured')).toBeTruthy();
+			expect(screen.getByText('No webhooks yet')).toBeTruthy();
 		});
 	});
 });

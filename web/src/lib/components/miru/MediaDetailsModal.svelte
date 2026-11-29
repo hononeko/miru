@@ -614,7 +614,7 @@
 									by <span class="font-semibold text-fg-primary">{data.playSummary.lastWatchedUsername}</span>
 								{/if}
 							{:else}
-								No playback history recorded for this item.
+								Not watched yet.
 							{/if}
 						</div>
 

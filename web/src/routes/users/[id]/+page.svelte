@@ -15,6 +15,7 @@
 	import Button from '$components/ui/Button.svelte';
 	import RangeTabs from '$components/ui/RangeTabs.svelte';
 	import PageHeader from '$components/ui/PageHeader.svelte';
+	import EmptyState from '$components/ui/EmptyState.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
 	import PlayRow from '$components/miru/PlayRow.svelte';
 	import SegmentedControl from '$components/ui/SegmentedControl.svelte';
@@ -449,9 +450,7 @@
 						<h2 class="font-heading text-sm font-semibold text-fg-primary">Most Rewatched</h2>
 					</div>
 					{#if stats.mostRewatched.length === 0}
-						<p class="rounded-lg bg-elevated/50 px-3 py-6 text-center text-xs text-fg-muted">
-							No rewatched items (2+ plays) in this range.
-						</p>
+						<EmptyState compact title="Nothing watched twice in this range" />
 					{:else}
 						<div class="flex flex-col gap-2">
 							{#each stats.mostRewatched.slice(0, 4) as item, idx (item.ratingKey)}
@@ -491,7 +490,7 @@
 				<div class="flex flex-col gap-3">
 					<h2 class="font-heading text-sm font-semibold text-fg-primary">Top Platforms</h2>
 					{#if stats.topPlatforms.length === 0}
-						<p class="text-xs text-fg-muted">No platform telemetry in this range.</p>
+						<EmptyState compact title="No plays in this range" />
 					{:else}
 						{#each stats.topPlatforms.slice(0, 4) as plat, idx}
 							<div class="flex flex-col gap-1">
@@ -618,7 +617,7 @@
 			</div>
 
 			{#if detail.recentPlays.length === 0}
-				<p class="py-6 text-center text-xs text-fg-muted">No recent plays recorded yet.</p>
+				<EmptyState compact title="No plays yet" />
 			{:else}
 				<div class="flex flex-col gap-2">
 					{#each detail.recentPlays.slice(0, 6) as play (play.id)}

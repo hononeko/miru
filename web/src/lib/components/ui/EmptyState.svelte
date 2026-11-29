@@ -1,0 +1,66 @@
+<script lang="ts">
+	import type { Component } from 'svelte';
+	import Button, { buttonVariants } from './Button.svelte';
+	import { cn } from '$lib/utils';
+
+	/**
+	 * What a page, section or list shows when it has nothing to show: what is missing, why if that helps, and the next
+	 * step when there is one (DESIGN.md: Empty states). A panel for a page or section; compact inside a card.
+	 */
+	type Props = {
+		title: string;
+		description?: string;
+		icon?: Component<{ class?: string }>;
+		/** The next step, as a button or a link */
+		action?: { label: string; onclick?: () => void; href?: string };
+		/** A line inside a card rather than a panel of its own */
+		compact?: boolean;
+		class?: string;
+	};
+
+	let { title, description, icon: Icon, action, compact = false, class: className = '' }: Props = $props();
+</script>
+
+{#snippet actionControl()}
+	{#if action}
+		{#if action.href}
+			<a href={action.href} class={buttonVariants({ variant: 'outline', size: 'sm' })}>{action.label}</a>
+		{:else}
+			<Button variant="outline" size="sm" onclick={action.onclick}>{action.label}</Button>
+		{/if}
+	{/if}
+{/snippet}
+
+{#if compact}
+	<div
+		data-testid="empty-state"
+		class={cn('flex flex-col items-center justify-center gap-2 px-4 py-6 text-center', className)}
+	>
+		<p class="text-xs text-fg-secondary">{title}</p>
+		{#if description}
+			<p class="max-w-sm text-xs text-fg-muted">{description}</p>
+		{/if}
+		{@render actionControl()}
+	</div>
+{:else}
+	<div
+		data-testid="empty-state"
+		class={cn(
+			'flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-border-strong bg-surface/60 px-6 py-12 text-center',
+			className
+		)}
+	>
+		{#if Icon}
+			<div class="flex h-11 w-11 items-center justify-center rounded-full bg-elevated text-cyan-hi">
+				<Icon class="h-5 w-5" />
+			</div>
+		{/if}
+		<p class="font-heading text-sm font-semibold text-fg-primary">{title}</p>
+		{#if description}
+			<p class="max-w-sm text-xs text-fg-secondary">{description}</p>
+		{/if}
+		{#if action}
+			<div class="mt-1">{@render actionControl()}</div>
+		{/if}
+	</div>
+{/if}

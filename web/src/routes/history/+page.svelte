@@ -6,6 +6,7 @@
 	import type { HistoryDetailResponse, HistoryItemDto, UserSummaryDto } from '$api/types';
 	import Badge from '$components/ui/Badge.svelte';
 	import PageHeader from '$components/ui/PageHeader.svelte';
+	import EmptyState from '$components/ui/EmptyState.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
 	import PlayRow from '$components/miru/PlayRow.svelte';
 	import Button from '$components/ui/Button.svelte';
@@ -516,8 +517,8 @@
 						</tr>
 					{:else if items.length === 0}
 						<tr>
-							<td colspan="7" class="px-4 py-12 text-center text-xs text-fg-muted">
-								No playback records match your current filters.
+							<td colspan="7">
+								<EmptyState compact title="No plays match these filters" action={{ label: 'Clear filters', onclick: clearFilters }} class="py-12" />
 							</td>
 						</tr>
 					{:else}
@@ -595,9 +596,7 @@
 				Loading playback history…
 			</div>
 		{:else if items.length === 0}
-			<div class="rounded-xl border border-border bg-surface p-8 text-center text-xs text-fg-muted">
-				No playback records match your current filters.
-			</div>
+			<EmptyState title="No plays match these filters" action={{ label: 'Clear filters', onclick: clearFilters }} />
 		{:else}
 			{#each items as item (item.id)}
 				<PlayRow

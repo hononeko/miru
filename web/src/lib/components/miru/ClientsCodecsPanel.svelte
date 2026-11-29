@@ -78,14 +78,14 @@
 				subtitle: 'Client product distribution',
 				...singleList(clientStats?.players ?? []),
 				accentClass: 'bg-cyan',
-				emptyLabel: 'No player telemetry in this range'
+				emptyLabel: 'No plays in this range'
 			},
 			{
 				title: 'Platforms & OS',
 				subtitle: 'Operating system & device family',
 				...singleList(clientStats?.platforms ?? []),
 				accentClass: 'bg-primary',
-				emptyLabel: 'No platform telemetry in this range'
+				emptyLabel: 'No plays in this range'
 			},
 			{
 				title: 'Video & Audio Codecs',
@@ -96,7 +96,7 @@
 				].filter((list) => list.items.length > 0),
 				total: videoCodecs.length + audioCodecs.length,
 				stacked: true,
-				emptyLabel: 'No codec telemetry in this range'
+				emptyLabel: 'No plays in this range'
 			},
 			{
 				title: 'Transcode & Remux Reasons',

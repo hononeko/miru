@@ -15,6 +15,7 @@
 	import Badge from '$components/ui/Badge.svelte';
 	import RangeTabs from '$components/ui/RangeTabs.svelte';
 	import PageHeader from '$components/ui/PageHeader.svelte';
+	import EmptyState from '$components/ui/EmptyState.svelte';
 	import KpiCard from '$components/miru/KpiCard.svelte';
 	import StreamCard from '$components/miru/StreamCard.svelte';
 	import ServerFilterBar from '$components/miru/ServerFilterBar.svelte';
@@ -567,24 +568,19 @@
 		{/each}
 
 		{#if visibleStreams.length === 0}
-			<div
-				class="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-border-strong bg-surface/60 px-6 py-12 text-center"
-			>
-				<div class="flex h-11 w-11 items-center justify-center rounded-full bg-elevated text-cyan-hi">
-					<Tv class="h-5 w-5" />
-				</div>
-				{#if connection.live}
-					<p class="font-heading text-sm font-semibold text-fg-primary">No active streams right now</p>
-					<p class="max-w-sm text-xs text-fg-secondary">
-						Miru is subscribed to live server events. New playback sessions will appear here automatically without refreshing.
-					</p>
-				{:else}
-					<p class="font-heading text-sm font-semibold text-fg-primary">No live updates yet</p>
-					<p class="max-w-sm text-xs text-fg-secondary">
-						Miru is {connection.label.toLowerCase()}. Streams will appear here once it hears from the server.
-					</p>
-				{/if}
-			</div>
+			{#if connection.live}
+				<EmptyState
+					icon={Tv}
+					title="No active streams right now"
+					description="New playback sessions appear here as they start, without refreshing."
+				/>
+			{:else}
+				<EmptyState
+					icon={Tv}
+					title="No live updates yet"
+					description={`Miru is ${connection.label.toLowerCase()}. Streams will appear here once it hears from the server.`}
+				/>
+			{/if}
 		{:else}
 			{@const isEvenStreams = visibleStreams.length % 2 === 0}
 			<div class="grid grid-cols-1 gap-4 xl:grid-cols-2">
@@ -757,7 +753,7 @@
 				<h2 class="font-heading text-sm font-semibold text-fg-primary">Top Watched ({range})</h2>
 				{#if topWatched.length === 0}
 					<div class="flex flex-1 items-center justify-center rounded-lg bg-elevated/50 py-8 text-xs text-fg-muted">
-						{loadingStats ? 'Loading stats…' : 'No playback history in this range'}
+						{loadingStats ? 'Loading stats…' : 'No plays in this range'}
 					</div>
 				{:else}
 					<div class="flex flex-col gap-2">

@@ -206,7 +206,7 @@
 
 	{#if days.length === 0}
 		<div class="flex h-40 items-center justify-center rounded-lg bg-elevated/50 text-xs text-fg-muted">
-			{loading ? 'Loading heatmap…' : 'No heatmap data available'}
+			{loading ? 'Loading heatmap…' : 'No plays in this range'}
 		</div>
 	{:else}
 		<!-- On phones 24 columns cannot fit 24 px cells, so the grid scrolls sideways rather than shrink below the
@@ -370,7 +370,7 @@
 					{heatmap.totalPlays.toLocaleString()} plays · {formatDurationSec(heatmap.totalWatchDurationSec)} total watch time
 				</span>
 			{:else if heatmap}
-				<span class="text-fg-muted">No playback activity recorded in this window</span>
+				<span class="text-fg-muted">No plays in this range</span>
 			{/if}
 		</div>
 

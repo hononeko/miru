@@ -23,6 +23,7 @@
 	} from '$api/types';
 	import Badge from '$components/ui/Badge.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
+	import EmptyState from '$components/ui/EmptyState.svelte';
 	import Button from '$components/ui/Button.svelte';
 	import ConfirmDestructiveButton from '$components/ui/ConfirmDestructiveButton.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
@@ -425,12 +426,11 @@
 	{#if loadingTargets}
 		<p class="py-5 text-center font-mono text-xs text-fg-muted">Loading outbound webhooks…</p>
 	{:else if targets.length === 0}
-		<div class="rounded-xl border border-dashed border-border bg-elevated/60 px-4 py-6 text-center">
-			<p class="font-heading text-xs font-semibold text-fg-primary">No outbound webhooks configured</p>
-			<p class="mt-1 text-[11px] text-fg-muted">
-				Add an HTTP endpoint (such as media-webhook-notifier or a custom automation receiver) to stream Miru events.
-			</p>
-		</div>
+		<EmptyState
+			compact
+			title="No webhooks yet"
+			description="Add an HTTP endpoint, such as media-webhook-notifier or your own automation, to receive Miru's events."
+		/>
 	{:else}
 		<div class="flex flex-col gap-2.5">
 			{#each targets as target (target.id)}
@@ -590,9 +590,7 @@
 		</div>
 
 		{#if deliveries.length === 0}
-			<p class="py-4 text-center text-xs text-fg-muted">
-				No webhook deliveries recorded yet.
-			</p>
+			<EmptyState compact title="No deliveries yet" class="py-4" />
 		{:else}
 			<div class="flex flex-col gap-2">
 				{#each deliveries as item (item.id)}

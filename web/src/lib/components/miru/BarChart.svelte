@@ -35,7 +35,7 @@
 		points,
 		heightClass = 'h-32',
 		barClass = '',
-		emptyMessage = 'No data in this range',
+		emptyMessage = 'No plays in this range',
 		highlightPeak = true,
 		class: className = '',
 		detail

@@ -9,6 +9,7 @@
 	} from '$api/types';
 	import Badge from '$components/ui/Badge.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
+	import EmptyState from '$components/ui/EmptyState.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import BarChart, { type BarPoint } from '$components/miru/BarChart.svelte';
 	import KpiCard from '$components/miru/KpiCard.svelte';
@@ -284,9 +285,7 @@
 		</div>
 
 		{#if recentItems.length === 0}
-			<p class="py-8 text-center text-xs text-fg-muted">
-				No recently added items cached for this section yet.
-			</p>
+			<EmptyState compact title="Nothing added to this section yet" class="py-8" />
 		{:else}
 			<div class="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
 				{#each recentItems as item (item.ratingKey)}
@@ -377,9 +376,12 @@
 					Analyzing library hygiene…
 				</p>
 			{:else if !staleReport || staleReport.items.length === 0}
-				<p class="py-10 text-center text-xs text-fg-muted">
-					No stale or unwatched media items match this threshold. Run a deep library sync if items have not been cached yet.
-				</p>
+				<EmptyState
+					compact
+					title="Nothing here has gone unwatched that long"
+					description="If this section was added recently, a deep library sync fills in its items."
+					class="py-10"
+				/>
 			{:else}
 				<div class="grid grid-cols-1 gap-3 md:grid-cols-2">
 					{#each staleReport.items as item (item.ratingKey)}

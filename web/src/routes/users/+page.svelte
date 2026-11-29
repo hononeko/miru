@@ -6,6 +6,7 @@
 	import type { LinkedUserProfileDto, UserSummaryDto } from '$api/types';
 	import Badge from '$components/ui/Badge.svelte';
 	import PageHeader from '$components/ui/PageHeader.svelte';
+	import EmptyState from '$components/ui/EmptyState.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
 	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
@@ -137,9 +138,15 @@
 			Loading media users…
 		</div>
 	{:else if filteredUsers.length === 0}
-		<div class="rounded-xl border border-border bg-surface p-10 text-center text-xs text-fg-muted">
-			No matching users found.
-		</div>
+		{#if query.trim()}
+			<EmptyState title={`No users match “${query.trim()}”`} action={{ label: 'Clear search', onclick: () => (query = '') }} />
+		{:else}
+			<EmptyState
+				title="No media users yet"
+				description="Users appear once Miru has synced them from a connected media server."
+				action={{ label: 'Go to Admin', href: '/admin' }}
+			/>
+		{/if}
 	{:else}
 		<div class="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
 			{#each filteredUsers as user (user.id)}

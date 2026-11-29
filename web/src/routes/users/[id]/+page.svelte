@@ -11,7 +11,8 @@
 		UserStatsResponse,
 		WrappedStatsResponse
 	} from '$api/types';
-	import Badge from '$components/ui/Badge.svelte';
+	import StatusBadge from '$components/ui/StatusBadge.svelte';
+	import Tag from '$components/ui/Tag.svelte';
 	import Button from '$components/ui/Button.svelte';
 	import RangeTabs from '$components/ui/RangeTabs.svelte';
 	import PageHeader from '$components/ui/PageHeader.svelte';
@@ -304,7 +305,7 @@
 			{/snippet}
 			{#snippet badges()}
 				{#if detail!.user.isAdmin}
-					<Badge tone="primary">ADMIN</Badge>
+					<Tag tone="primary">ADMIN</Tag>
 				{/if}
 				{#if showServerBadges}
 					{#each linkedProfiles as profile (profile.userId)}
@@ -316,9 +317,9 @@
 					{/each}
 				{/if}
 				{#if detail!.activeStreams.length > 0}
-					<Badge tone="direct-play" dot pulse>
+					<StatusBadge tone="direct-play" pulse>
 						WATCHING {detail!.activeStreams[0].media.title}
-					</Badge>
+					</StatusBadge>
 				{/if}
 			{/snippet}
 			{#snippet details()}
@@ -406,7 +407,7 @@
 											{formatCalendarDate(day.date, preferencesStore.prefs.dateFormat)}
 										</span>
 										{#if peakDay?.date === day.date}
-											<Badge tone="primary" mono>PEAK</Badge>
+											<Tag tone="primary" mono>PEAK</Tag>
 										{/if}
 									</div>
 									<span class="font-mono text-[11px] text-cyan-hi tabular-nums">
@@ -478,7 +479,7 @@
 											</p>
 										</div>
 									</div>
-									<Badge tone={idx === 0 ? 'primary' : 'cyan'} mono>{item.playCount}x</Badge>
+									<Tag tone={idx === 0 ? 'primary' : 'cyan'} mono>{item.playCount}x</Tag>
 								</button>
 							{/each}
 						</div>
@@ -514,9 +515,9 @@
 				{#if stats.libraryBreakdown.length > 0}
 					<div class="flex flex-wrap gap-1.5 border-t border-border pt-3">
 						{#each stats.libraryBreakdown as lib}
-							<Badge tone="cyan" mono>
+							<Tag tone="cyan" mono>
 								Sec {lib.librarySectionKey ?? 'unknown'} · {formatStatPercent(lib.percent, 0)}
-							</Badge>
+							</Tag>
 						{/each}
 					</div>
 				{/if}
@@ -674,7 +675,7 @@
 						Monthly Activity ({wrapped.year})
 					</span>
 					{#if wrapped.peakMonth}
-						<Badge tone="cyan" mono>Peak: {wrapped.peakMonth}</Badge>
+						<Tag tone="cyan" mono>Peak: {wrapped.peakMonth}</Tag>
 					{/if}
 				</div>
 				<BarChart points={wrappedMonthBars} heightClass="h-28" />
@@ -722,7 +723,7 @@
 							<span class="truncate font-medium text-fg-primary">
 								{item.grandparentTitle ? `${item.grandparentTitle} · ${item.title}` : item.title}
 							</span>
-							<Badge tone="primary" mono>{item.playCount}x</Badge>
+							<Tag tone="primary" mono>{item.playCount}x</Tag>
 						</div>
 					{/each}
 				</div>

@@ -64,11 +64,15 @@ describe('Users page', () => {
 
 		const badges = (username: string) => {
 			const card = screen.getByRole('heading', { name: username }).closest('a')!;
-			return Array.from(card.querySelectorAll('span.rounded-full.uppercase'), (b) => b.textContent?.trim());
+			return Array.from(card.querySelectorAll('[data-badge]'), (b) => b.textContent?.trim());
 		};
 		expect(badges('live-admin')).toEqual(['ADMIN', 'LIVE · 2']);
 		expect(badges('live-user')).toEqual(['USER', 'LIVE · 1']);
 		expect(badges('idle-admin')).toEqual(['ADMIN']);
 		expect(badges('idle-user')).toEqual(['USER']);
+		// The role is a label, streaming is a state: they look different
+		const card = screen.getByRole('heading', { name: 'live-user' }).closest('a')!;
+		expect(card.querySelector('[data-badge="tag"]')?.textContent?.trim()).toBe('USER');
+		expect(card.querySelector('[data-badge="status"]')?.textContent?.trim()).toBe('LIVE · 1');
 	});
 });

@@ -8,7 +8,7 @@
 		HeatmapStatsResponse,
 		HistoryItemDto
 	} from '$api/types';
-	import Badge from '$components/ui/Badge.svelte';
+	import Tag from '$components/ui/Tag.svelte';
 	import { latestRequest } from '$lib/latestRequest';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import SegmentedControl from '$components/ui/SegmentedControl.svelte';
@@ -191,9 +191,9 @@
 					Viewing Heatmap ({range})
 				</h2>
 				{#if heatmap?.peakDate && heatmap.peakHour != null}
-					<Badge tone="cyan" mono>
+					<Tag tone="cyan" mono>
 						Peak {heatmap.peakDayName} {formatCalendarMonthDay(heatmap.peakDate, dateFormat)} {String(heatmap.peakHour).padStart(2, '0')}:00 UTC
-					</Badge>
+					</Tag>
 				{/if}
 			</div>
 			<p class="mt-0.5 text-[11px] text-fg-muted">

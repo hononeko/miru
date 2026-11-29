@@ -15,7 +15,7 @@
 		LogOut
 	} from '@lucide/svelte';
 	import MiruLogo from './MiruLogo.svelte';
-	import Badge from '$components/ui/Badge.svelte';
+	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
 	import ServerStatusList from '$components/miru/ServerStatusList.svelte';
 	import ServerStatusPopover from '$components/miru/ServerStatusPopover.svelte';
@@ -349,9 +349,9 @@
 				{#if serversStore.hasMultipleServers}
 					<ServerStatusPopover servers={serversStore.configuredServers} stale={serversStore.stale} />
 				{/if}
-				<Badge tone={connection.tone} dot pulse={connection.live} mono>
+				<StatusBadge tone={connection.tone} pulse={connection.live} mono>
 					{connectionShortLabel}
-				</Badge>
+				</StatusBadge>
 				<button
 					type="button"
 					onclick={() => preferencesStore.openModal()}

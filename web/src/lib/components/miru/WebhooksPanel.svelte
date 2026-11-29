@@ -21,7 +21,8 @@
 		WebhookEventType,
 		WebhookTargetDto
 	} from '$api/types';
-	import Badge from '$components/ui/Badge.svelte';
+	import StatusBadge from '$components/ui/StatusBadge.svelte';
+	import Tag from '$components/ui/Tag.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
 	import Button from '$components/ui/Button.svelte';
@@ -440,23 +441,23 @@
 						<div class="min-w-0 flex-1">
 							<div class="flex flex-wrap items-center gap-1.5">
 								<h3 class="font-heading text-sm font-semibold text-fg-primary">{target.name}</h3>
-								<Badge tone={target.enabled ? 'direct-play' : 'neutral'} dot mono>
+								<StatusBadge tone={target.enabled ? 'direct-play' : 'neutral'} mono>
 									{target.enabled ? 'ENABLED' : 'DISABLED'}
-								</Badge>
+								</StatusBadge>
 								{#if target.hasSigningSecret}
-									<Badge tone="cyan" mono>
+									<Tag tone="cyan" mono>
 										<Lock class="h-2.5 w-2.5" />
 										Signed
-									</Badge>
+									</Tag>
 								{/if}
 								{#if target.hasAuthHeader}
-									<Badge tone="primary" mono>
+									<Tag tone="primary" mono>
 										<KeyRound class="h-2.5 w-2.5" />
 										Auth header{target.authHeaderName ? `: ${target.authHeaderName}` : ''}
-									</Badge>
+									</Tag>
 								{/if}
 								{#if target.transcode4kOnly}
-									<Badge tone="hw-transcode" mono>4K ONLY</Badge>
+									<Tag mono>4K ONLY</Tag>
 								{/if}
 							</div>
 
@@ -466,7 +467,7 @@
 
 							<div class="mt-2 flex flex-wrap items-center gap-1.5">
 								{#each target.subscribedEvents as ev (ev)}
-									<Badge tone="neutral" mono>{EVENT_LABELS[ev] ?? ev}</Badge>
+									<Tag tone="neutral" mono>{EVENT_LABELS[ev] ?? ev}</Tag>
 								{/each}
 							</div>
 
@@ -553,7 +554,7 @@
 		<div class="flex flex-wrap items-center justify-between gap-2">
 			<div class="flex items-center gap-2">
 				<h3 class="font-heading text-xs font-semibold text-fg-primary">Recent Deliveries</h3>
-				<Badge tone="neutral" mono>{deliveryTotalCount}</Badge>
+				<Tag tone="neutral" mono>{deliveryTotalCount}</Tag>
 			</div>
 			<div class="flex flex-wrap items-center gap-1.5">
 				<SegmentedControl
@@ -598,13 +599,13 @@
 					<div class="flex flex-col gap-1.5 rounded-lg border border-border bg-canvas px-3 py-2.5 text-xs">
 						<div class="flex flex-wrap items-center justify-between gap-2">
 							<div class="flex flex-wrap items-center gap-1.5">
-								<Badge tone={deliveryStatusTone(item.status)} dot mono>
+								<StatusBadge tone={deliveryStatusTone(item.status)} mono>
 									{item.status}
-								</Badge>
-								<Badge tone="cyan" mono>{item.eventType}</Badge>
+								</StatusBadge>
+								<Tag tone="cyan" mono>{item.eventType}</Tag>
 								<span class="font-heading font-semibold text-fg-primary">{item.targetName}</span>
 								{#if item.httpStatus !== null && item.httpStatus !== undefined}
-									<Badge tone="neutral" mono>HTTP {item.httpStatus}</Badge>
+									<Tag tone="neutral" mono>HTTP {item.httpStatus}</Tag>
 								{/if}
 								{#if item.durationMs !== null && item.durationMs !== undefined}
 									<span class="font-mono text-[10px] text-fg-muted tabular-nums">

@@ -30,7 +30,7 @@
 </script>
 
 <script lang="ts">
-	import Badge from '$components/ui/Badge.svelte';
+	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
 	import ServerBadge from './ServerBadge.svelte';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
@@ -105,7 +105,7 @@
 		</span>
 	</div>
 	<div class="flex flex-wrap items-center justify-between gap-2">
-		<Badge tone={decision.tone} dot>{decision.label}</Badge>
+		<StatusBadge tone={decision.tone}>{decision.label}</StatusBadge>
 		<div class="flex items-center gap-2.5">
 			<span class="font-mono text-xs text-fg-muted tabular-nums">
 				{formatDurationSec(play.watchedDurationSec)} · <Timestamp at={play.stoppedAtMs} />

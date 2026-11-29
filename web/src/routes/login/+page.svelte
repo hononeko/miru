@@ -5,7 +5,7 @@
 	import { ArrowRight, LoaderCircle, LogIn } from '@lucide/svelte';
 	import { MiruApiError } from '$api/client';
 	import MiruLogo from '$components/layout/MiruLogo.svelte';
-	import Badge from '$components/ui/Badge.svelte';
+	import Tag from '$components/ui/Tag.svelte';
 	import Button from '$components/ui/Button.svelte';
 	import { cn } from '$lib/utils';
 	import { authStore } from '$stores/auth.svelte';
@@ -130,7 +130,7 @@
 					<h2 class="font-display text-2xl font-bold text-fg-primary">Sign in</h2>
 					<p class="text-xs text-fg-secondary">{subtitleText}</p>
 				</div>
-				<Badge tone="cyan" mono>{authStore.oidcEnabled && !authStore.localEnabled ? 'SSO' : 'LOGIN'}</Badge>
+				<Tag tone="cyan" mono>{authStore.oidcEnabled && !authStore.localEnabled ? 'SSO' : 'LOGIN'}</Tag>
 			</div>
 
 			{#if displayedError}
@@ -227,7 +227,7 @@
 
 			<div class="flex items-center justify-between rounded-lg bg-elevated px-3 py-2">
 				<span class="font-mono text-[10px] text-fg-muted">{authFooterLabel}</span>
-				<Badge tone="direct-play">PWA READY</Badge>
+				<Tag>PWA READY</Tag>
 			</div>
 		</div>
 	</div>

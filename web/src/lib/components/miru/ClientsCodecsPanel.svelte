@@ -4,7 +4,7 @@
 		ClientBreakdownItemDto,
 		ClientStatsResponse
 	} from '$api/types';
-	import Badge from '$components/ui/Badge.svelte';
+	import Tag from '$components/ui/Tag.svelte';
 	import SegmentedBar, { type ShareSegment } from './SegmentedBar.svelte';
 	import { formatDurationSec, formatStatPercent, statBarWidth } from '$lib/utils';
 
@@ -119,7 +119,7 @@
 					<h3 class="font-heading text-sm font-semibold text-fg-primary">{group.title}</h3>
 					<p class="text-[11px] text-fg-muted">{group.subtitle}</p>
 				</div>
-				<Badge tone="neutral" mono>{group.total}</Badge>
+				<Tag tone="neutral" mono>{group.total}</Tag>
 			</div>
 
 			{#if loading && !clientStats}

@@ -1,5 +1,5 @@
 <script lang="ts">
-	import Badge from '$components/ui/Badge.svelte';
+	import Tag from '$components/ui/Tag.svelte';
 	import { serversStore } from '$stores/servers.svelte';
 	import { cn } from '$lib/utils';
 
@@ -39,7 +39,7 @@
 
 {#if resolvedType || resolvedName}
 	<!-- A long server name truncates inside the badge instead of pushing its neighbours out -->
-	<Badge {tone} mono class={cn('max-w-full min-w-0', className)}>
+	<Tag {tone} mono class={cn('max-w-full min-w-0', className)}>
 		<span class="min-w-0 truncate" title={badgeLabel}>{badgeLabel}</span>
-	</Badge>
+	</Tag>
 {/if}

@@ -13,7 +13,7 @@
 		History,
 		AlertCircle
 	} from '@lucide/svelte';
-	import Badge from '$components/ui/Badge.svelte';
+	import Tag from '$components/ui/Tag.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
 	import Button from '$components/ui/Button.svelte';
 	import ProxiedImage from './ProxiedImage.svelte';
@@ -279,7 +279,7 @@
 
 					<div class="flex min-w-0 flex-1 flex-col gap-2">
 						<div class="flex flex-wrap items-center gap-1.5">
-							<Badge tone="primary" mono>{data.mediaType.replace('_', ' ').toUpperCase()}</Badge>
+							<Tag tone="primary" mono>{data.mediaType.replace('_', ' ').toUpperCase()}</Tag>
 							{#if serversStore.hasMultipleServers || serversStore.isDisconnected(data.serverId)}
 								<ServerBadge
 									serverId={data.serverId}
@@ -288,13 +288,13 @@
 								/>
 							{/if}
 							{#if episodeCode}
-								<Badge tone="cyan" mono>{episodeCode}</Badge>
+								<Tag tone="cyan" mono>{episodeCode}</Tag>
 							{/if}
 							{#if data.contentRating ?? data.series?.contentRating}
-								<Badge tone="neutral" mono>{data.contentRating ?? data.series?.contentRating}</Badge>
+								<Tag tone="neutral" mono>{data.contentRating ?? data.series?.contentRating}</Tag>
 							{/if}
 							{#if data.technical?.videoResolution}
-								<Badge tone="direct-stream" mono>{data.technical.videoResolution.toUpperCase()}</Badge>
+								<Tag mono>{data.technical.videoResolution.toUpperCase()}</Tag>
 							{/if}
 						</div>
 
@@ -413,13 +413,13 @@
 										</h2>
 									</div>
 									{#if data.season.currentEpisodeIndex != null && data.season.episodeCount != null}
-										<Badge tone="primary" mono>
+										<Tag tone="primary" mono>
 											Episode {data.season.currentEpisodeIndex} of {data.season.episodeCount}
-										</Badge>
+										</Tag>
 									{:else if data.season.currentEpisodeIndex != null}
-										<Badge tone="primary" mono>Episode {data.season.currentEpisodeIndex}</Badge>
+										<Tag tone="primary" mono>Episode {data.season.currentEpisodeIndex}</Tag>
 									{:else if data.season.episodeCount != null}
-										<Badge tone="neutral" mono>{data.season.episodeCount} Episodes</Badge>
+										<Tag tone="neutral" mono>{data.season.episodeCount} Episodes</Tag>
 									{/if}
 								</div>
 
@@ -547,7 +547,7 @@
 									</span>
 									<div class="mt-1.5 flex flex-wrap gap-1">
 										{#each data.technical.subtitleLanguages as lang}
-											<Badge tone="neutral" mono>{lang}</Badge>
+											<Tag tone="neutral" mono>{lang}</Tag>
 										{/each}
 									</div>
 								</div>
@@ -568,9 +568,9 @@
 								</h2>
 							</div>
 							{#if data.playSummary.averageCompletionPercent != null}
-								<Badge tone="direct-play" mono>
+								<Tag mono>
 									{formatStatPercent(data.playSummary.averageCompletionPercent, 0)} AVG COMPLETION
-								</Badge>
+								</Tag>
 							{/if}
 						</div>
 
@@ -602,9 +602,9 @@
 						</div>
 
 						<div class="flex flex-wrap items-center gap-1.5 text-[11px]">
-							<Badge tone="direct-play" mono>{data.playSummary.directPlay} Direct</Badge>
-							<Badge tone="direct-stream" mono>{data.playSummary.directStream} Remux</Badge>
-							<Badge tone="hw-transcode" mono>{data.playSummary.transcode} Transcode</Badge>
+							<Tag tone="direct-play" mono>{data.playSummary.directPlay} Direct</Tag>
+							<Tag tone="direct-stream" mono>{data.playSummary.directStream} Remux</Tag>
+							<Tag tone="hw-transcode" mono>{data.playSummary.transcode} Transcode</Tag>
 						</div>
 
 						<div class="text-xs text-fg-secondary">

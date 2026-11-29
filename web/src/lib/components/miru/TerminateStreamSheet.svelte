@@ -2,7 +2,8 @@
 	import { OctagonX } from '@lucide/svelte';
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type { ActiveStreamDto, TerminateStreamResponse } from '$api/types';
-	import Badge from '$components/ui/Badge.svelte';
+	import StatusBadge from '$components/ui/StatusBadge.svelte';
+	import Tag from '$components/ui/Tag.svelte';
 	import Button from '$components/ui/Button.svelte';
 	import Sheet from '$components/ui/Sheet.svelte';
 	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
@@ -137,9 +138,9 @@
 							<p class="truncate text-xs text-fg-secondary">{titles.secondary}</p>
 						{/if}
 					</div>
-					<Badge tone={stream.state.toLowerCase() === 'paused' ? 'neutral' : 'direct-play'} dot>
+					<StatusBadge tone={stream.state.toLowerCase() === 'paused' ? 'neutral' : 'direct-play'}>
 						{stateLabel}
-					</Badge>
+					</StatusBadge>
 				</div>
 
 				<div class="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -167,13 +168,13 @@
 							serverName={stream.serverName}
 						/>
 					{/if}
-					<Badge tone={decision.tone} dot>{decision.label}</Badge>
+					<StatusBadge tone={decision.tone}>{decision.label}</StatusBadge>
 					{#if stream.technical.videoResolution}
-						<Badge tone="neutral" mono>{stream.technical.videoResolution.toUpperCase()}</Badge>
+						<Tag tone="neutral" mono>{stream.technical.videoResolution.toUpperCase()}</Tag>
 					{/if}
-					<Badge tone={stream.player.location?.toLowerCase() === 'wan' ? 'cyan' : 'neutral'} mono>
+					<Tag tone={stream.player.location?.toLowerCase() === 'wan' ? 'cyan' : 'neutral'} mono>
 						{(stream.player.location ?? 'lan').toUpperCase()}
-					</Badge>
+					</Tag>
 				</div>
 			</div>
 

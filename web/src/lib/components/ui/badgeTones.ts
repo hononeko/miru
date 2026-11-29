@@ -1,0 +1,30 @@
+/** Colours shared by StatusBadge and Tag. The decision tones mean only how a stream is delivered (DESIGN.md). */
+export const BADGE_FILLS = {
+	neutral: 'bg-elevated text-fg-secondary',
+	primary: 'bg-primary-soft text-primary-text',
+	cyan: 'bg-cyan-soft text-cyan-hi',
+	'direct-play': 'bg-direct-play-soft text-direct-play',
+	'direct-stream': 'bg-direct-stream-soft text-direct-stream',
+	'hw-transcode': 'bg-hw-transcode-soft text-hw-transcode',
+	'sw-transcode': 'bg-sw-transcode-soft text-sw-transcode',
+	warning: 'bg-warning-soft text-warning',
+	danger: 'bg-danger-soft text-danger'
+} as const;
+
+export type BadgeTone = keyof typeof BADGE_FILLS;
+
+/** Tags carry a border in their tone; status badges do not */
+export const TAG_BORDERS: Record<BadgeTone, string> = {
+	neutral: 'border-border',
+	primary: 'border-primary/50',
+	cyan: 'border-cyan/50',
+	'direct-play': 'border-direct-play/40',
+	'direct-stream': 'border-direct-stream/40',
+	'hw-transcode': 'border-hw-transcode/40',
+	'sw-transcode': 'border-sw-transcode/40',
+	warning: 'border-warning/40',
+	danger: 'border-danger/40'
+};
+
+export const BADGE_TEXT = 'text-[10px] font-semibold leading-tight whitespace-nowrap';
+export const badgeCase = (mono: boolean) => (mono ? 'font-mono normal-case tracking-normal' : 'uppercase tracking-wider');

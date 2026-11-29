@@ -57,7 +57,8 @@
 		UpdateAccountRequest,
 		UserSummaryDto
 	} from '$api/types';
-	import Badge from '$components/ui/Badge.svelte';
+	import StatusBadge from '$components/ui/StatusBadge.svelte';
+	import Tag from '$components/ui/Tag.svelte';
 	import Button, { buttonVariants } from '$components/ui/Button.svelte';
 	import Sheet from '$components/ui/Sheet.svelte';
 	import PageHeader from '$components/ui/PageHeader.svelte';
@@ -1377,14 +1378,14 @@
 			</div>
 			{#if adminServers.length === 0 && plexStatus}
 				<div class="flex flex-wrap items-center gap-1.5">
-					<Badge
+					<StatusBadge
 						tone={plexStatus.reachable ? 'direct-play' : plexStatus.configured ? 'warning' : 'neutral'}
-						dot
+					
 						mono
 					>
 						{plexStatus.reachable ? 'CONNECTED' : plexStatus.configured ? 'UNREACHABLE' : 'NOT CONFIGURED'}
-					</Badge>
-					<Badge
+					</StatusBadge>
+					<Tag
 						tone={plexStatus.credentialSource === 'ENV_OVERRIDE'
 							? 'cyan'
 							: plexStatus.credentialSource === 'STORED_ENCRYPTED'
@@ -1393,7 +1394,7 @@
 						mono
 					>
 						{credentialSourceLabel(plexStatus.credentialSource)}
-					</Badge>
+					</Tag>
 				</div>
 			{/if}
 		</div>
@@ -1464,14 +1465,14 @@
 								<p class="font-heading text-sm font-semibold text-fg-primary">
 									{srv.name}
 								</p>
-								<Badge tone={srv.serverType === 'jellyfin' ? 'cyan' : 'primary'} mono>
+								<Tag tone={srv.serverType === 'jellyfin' ? 'cyan' : 'primary'} mono>
 									{srv.serverType.toUpperCase()}
-								</Badge>
-								<Badge tone={connBadge.tone} dot mono>
+								</Tag>
+								<StatusBadge tone={connBadge.tone} mono>
 									{connBadge.label}
-								</Badge>
-								<Badge tone={wsBadge.tone} mono>{wsBadge.label}</Badge>
-								<Badge
+								</StatusBadge>
+								<Tag tone={wsBadge.tone} mono>{wsBadge.label}</Tag>
+								<Tag
 									tone={srv.credentialSource === 'ENV_OVERRIDE'
 										? 'cyan'
 										: srv.credentialSource === 'STORED_ENCRYPTED'
@@ -1480,7 +1481,7 @@
 									mono
 								>
 									{credentialSourceLabel(srv.credentialSource)}
-								</Badge>
+								</Tag>
 							</div>
 							<p class="mt-1 truncate font-mono text-[11px] text-fg-muted">
 								{#if srv.baseUrl}
@@ -1497,7 +1498,7 @@
 						</div>
 						<div class="flex shrink-0 flex-wrap items-center gap-2">
 							{#if envManaged}
-								<Badge tone="cyan" mono>ENV MANAGED</Badge>
+								<Tag tone="cyan" mono>ENV MANAGED</Tag>
 							{/if}
 							{#if srv.serverType === 'plex' && !secondaryHistorical}
 								<Button variant="primary" size="md" onclick={startPlexOAuthWizard}>
@@ -1612,15 +1613,15 @@
 							<p class="font-heading text-sm font-semibold text-fg-primary">
 								{jellyfinStatus.serverName || (jellyfinStatus.configured ? 'Jellyfin Server' : 'No Jellyfin server connected')}
 							</p>
-							<Badge tone="cyan" mono>JELLYFIN</Badge>
-							<Badge
+							<Tag tone="cyan" mono>JELLYFIN</Tag>
+							<StatusBadge
 								tone={jellyfinStatus.reachable ? 'direct-play' : jellyfinStatus.configured ? 'warning' : 'neutral'}
-								dot
+							
 								mono
 							>
 								{jellyfinStatus.reachable ? 'CONNECTED' : jellyfinStatus.configured ? 'UNREACHABLE' : 'NOT CONFIGURED'}
-							</Badge>
-							<Badge
+							</StatusBadge>
+							<Tag
 								tone={jellyfinStatus.credentialSource === 'ENV_OVERRIDE'
 									? 'cyan'
 									: jellyfinStatus.credentialSource === 'STORED_ENCRYPTED'
@@ -1629,7 +1630,7 @@
 								mono
 							>
 								{credentialSourceLabel(jellyfinStatus.credentialSource)}
-							</Badge>
+							</Tag>
 						</div>
 						<p class="mt-0.5 truncate font-mono text-[11px] text-fg-muted">
 							{#if jellyfinStatus.baseUrl}
@@ -1644,7 +1645,7 @@
 					</div>
 					<div class="flex shrink-0 items-center gap-2">
 						{#if jellyfinStatus.credentialSource === 'ENV_OVERRIDE'}
-							<Badge tone="cyan" mono>ENV MANAGED</Badge>
+							<Tag tone="cyan" mono>ENV MANAGED</Tag>
 						{:else}
 							<Button
 								variant="cyan"
@@ -1673,7 +1674,7 @@
 			<h2 class="font-heading text-sm font-semibold text-fg-primary">
 				Accounts & Linked Media Users (RBAC)
 			</h2>
-			<Badge tone="neutral" mono>AUTH = {activeProviderLabel}</Badge>
+			<Tag tone="neutral" mono>AUTH = {activeProviderLabel}</Tag>
 		</div>
 
 		{#if accountNotice}
@@ -1713,32 +1714,32 @@
 						</div>
 
 						<div class="flex flex-wrap items-center gap-1.5">
-							<Badge tone={acc.authProvider === 'OIDC' ? 'cyan' : 'neutral'} mono>
+							<Tag tone={acc.authProvider === 'OIDC' ? 'cyan' : 'neutral'} mono>
 								{acc.authProvider}
-							</Badge>
+							</Tag>
 							{#if acc.disabled}
-								<Badge tone="danger" mono>DISABLED</Badge>
+								<Tag tone="danger" mono>DISABLED</Tag>
 							{/if}
 							{#if acc.authProvider === 'OIDC' && acc.role !== 'ADMIN'}
-								<Badge tone="neutral" mono>
+								<Tag tone="neutral" mono>
 									{acc.mediaUserLinkMode === 'MANUAL'
 										? 'Linked manually'
 										: emailLinkingEnabled
 											? 'Linked by email'
 											: 'Email linking off'}
-								</Badge>
+								</Tag>
 							{/if}
-							<Badge tone={acc.role === 'ADMIN' ? 'primary' : 'neutral'}>{acc.role}</Badge>
+							<Tag tone={acc.role === 'ADMIN' ? 'primary' : 'neutral'}>{acc.role}</Tag>
 							{#if acc.authProvider === 'OIDC' && acc.roleMode === 'MANUAL'}
-								<Badge tone="neutral" mono>Role set manually</Badge>
+								<Tag tone="neutral" mono>Role set manually</Tag>
 							{/if}
 							{#if acc.role === 'ADMIN'}
-								<Badge tone="cyan" mono>All Media Users</Badge>
+								<Tag tone="cyan" mono>All Media Users</Tag>
 							{:else if acc.linkedMediaUserIds.length === 0}
-								<Badge tone="neutral" mono>No linked media users</Badge>
+								<Tag tone="neutral" mono>No linked media users</Tag>
 							{:else}
 								{#each acc.linkedMediaUserIds as mId}
-									<Badge tone="cyan" mono>{mediaUserName(mId)}</Badge>
+									<Tag tone="cyan" mono>{mediaUserName(mId)}</Tag>
 								{/each}
 							{/if}
 						</div>
@@ -1826,9 +1827,9 @@
 							</p>
 						</div>
 						<div class="flex items-center gap-2">
-							<Badge tone={revoked ? 'danger' : expired ? 'warning' : 'direct-play'} dot>
+							<StatusBadge tone={revoked ? 'danger' : expired ? 'warning' : 'direct-play'}>
 								{status}
-							</Badge>
+							</StatusBadge>
 							{#if !revoked}
 								<ConfirmDestructiveButton
 									id={`revoke-key-${key.id}`}
@@ -1863,7 +1864,7 @@
 					</p>
 				</div>
 			</div>
-			<Badge tone="neutral" mono>EVALUATED ON STREAM UPDATES</Badge>
+			<Tag tone="neutral" mono>EVALUATED ON STREAM UPDATES</Tag>
 		</div>
 
 		{#if guardrailError}
@@ -1881,18 +1882,14 @@
 								<h3 class="font-heading text-xs font-semibold text-fg-primary">
 									{guardrailTitle(rule.ruleType)}
 								</h3>
-								<Badge
-									tone={guardrailModeTone(rule.mode)}
-									dot={rule.mode !== 'DISABLED'}
-									mono
-								>
+								<StatusBadge tone={guardrailModeTone(rule.mode)} mono>
 									{guardrailModeLabel(rule.mode)}
-								</Badge>
+								</StatusBadge>
 							</div>
 							<div class="flex flex-wrap items-center gap-1.5">
-								<Badge tone="cyan" mono>{guardrailThresholdLabel(rule)}</Badge>
+								<Tag tone="cyan" mono>{guardrailThresholdLabel(rule)}</Tag>
 								{#if rule.isOverridden}
-									<Badge tone="neutral" mono>CONFIGURED</Badge>
+									<Tag tone="neutral" mono>CONFIGURED</Tag>
 								{/if}
 							</div>
 							<p class="line-clamp-2 text-[11px] text-fg-secondary" title={rule.message}>
@@ -1926,7 +1923,7 @@
 					<h3 class="font-heading text-xs font-semibold text-fg-primary">
 						Termination &amp; Guardrail Audit Log
 					</h3>
-					<Badge tone="neutral" mono>{auditTotalCount}</Badge>
+					<Tag tone="neutral" mono>{auditTotalCount}</Tag>
 				</div>
 				<div class="flex flex-wrap items-center gap-1.5">
 					<SegmentedControl
@@ -1955,13 +1952,13 @@
 						<div class="flex flex-col gap-1.5 rounded-lg border border-border bg-canvas px-3 py-2.5 text-xs">
 							<div class="flex flex-wrap items-center justify-between gap-2">
 								<div class="flex flex-wrap items-center gap-1.5">
-									<Badge
+									<StatusBadge
 										tone={auditActionTone(entry.action)}
-										dot
+									
 										mono
 									>
 										{auditActionLabel(entry.action)}
-									</Badge>
+									</StatusBadge>
 									<span class="font-heading font-semibold text-fg-primary">
 										{entry.actorName}
 									</span>
@@ -1971,11 +1968,11 @@
 									</span>
 									<span class="text-fg-secondary">· {entry.mediaTitle}</span>
 									{#if entry.videoResolution || entry.streamDecision}
-										<Badge tone="neutral" mono>
+										<Tag tone="neutral" mono>
 											{[entry.videoResolution?.toUpperCase(), entry.streamDecision]
 												.filter(Boolean)
 												.join(' · ')}
-										</Badge>
+										</Tag>
 									{/if}
 								</div>
 								<span
@@ -2014,7 +2011,7 @@
 					Upload a <span class="font-mono">tautulli.db</span> SQLite database (max 256 MiB) to import historical users and playback sessions.
 				</p>
 			</div>
-			<Badge tone="neutral" mono>IDEMPOTENT · tautulli:&lt;id&gt;</Badge>
+			<Tag tone="neutral" mono>IDEMPOTENT · tautulli:&lt;id&gt;</Tag>
 		</div>
 
 		<div class="flex flex-col gap-3 rounded-xl border border-border bg-elevated p-3.5 sm:flex-row sm:items-center sm:justify-between">
@@ -2075,9 +2072,9 @@
 			<div class="flex flex-col gap-3 rounded-xl border border-border bg-elevated p-3.5">
 				<div class="flex flex-wrap items-center justify-between gap-2">
 					<div class="flex items-center gap-2">
-						<Badge tone={importReport.dryRun ? 'cyan' : 'direct-play'} dot>
+						<StatusBadge tone={importReport.dryRun ? 'cyan' : 'direct-play'}>
 							{importReport.dryRun ? 'DRY RUN PREVIEW' : 'IMPORT COMPLETE'}
-						</Badge>
+						</StatusBadge>
 						<span class="font-mono text-[11px] text-fg-muted">
 							Server: {importReport.serverId}
 						</span>
@@ -2143,15 +2140,15 @@
 			<div class="flex flex-wrap items-center gap-2">
 				<span class="font-heading text-xs font-semibold text-fg-primary">System Readiness (/readyz)</span>
 				{#if health?.version}
-					<Badge tone="cyan" mono>v{health.version}</Badge>
+					<Tag tone="cyan" mono>v{health.version}</Tag>
 				{/if}
 			</div>
 			{#if readiness?.checks}
 				<div class="flex flex-wrap items-center gap-2">
 					{#each Object.entries(readiness.checks) as [name, check]}
-						<Badge tone={check.status === 'healthy' ? 'direct-play' : 'danger'} dot mono>
+						<StatusBadge tone={check.status === 'healthy' ? 'direct-play' : 'danger'} mono>
 							{name.toUpperCase()} · {check.status.toUpperCase()}
-						</Badge>
+						</StatusBadge>
 					{/each}
 				</div>
 			{/if}
@@ -2193,7 +2190,7 @@
 						<Loader2 class="h-3.5 w-3.5 animate-spin text-cyan-hi" />
 						Waiting for Plex authorization…
 					</span>
-					<Badge tone="cyan" mono>{remainingCountdown}</Badge>
+					<Tag tone="cyan" mono>{remainingCountdown}</Tag>
 				</div>
 				<p class="text-xs text-fg-secondary">
 					Complete sign-in in the Plex tab that opened. If popups are blocked or you are on mobile, use the link below:
@@ -2270,11 +2267,11 @@
 									<span class="font-heading text-sm font-semibold text-fg-primary">{srv.name}</span>
 									<div class="flex items-center gap-1">
 										{#if srv.owned}
-											<Badge tone="primary" mono>OWNED</Badge>
+											<Tag tone="primary" mono>OWNED</Tag>
 										{/if}
-										<Badge tone={srv.presence ? 'direct-play' : 'neutral'} dot mono>
+										<StatusBadge tone={srv.presence ? 'direct-play' : 'neutral'} mono>
 											{srv.presence ? 'ONLINE' : 'OFFLINE'}
-										</Badge>
+										</StatusBadge>
 									</div>
 								</div>
 								<p class="font-mono text-[10px] text-fg-muted">
@@ -2308,10 +2305,10 @@
 										<span class="truncate font-mono text-[11px] text-fg-primary">{conn.uri}</span>
 									</div>
 									<div class="flex shrink-0 items-center gap-1">
-										<Badge tone={conn.local ? 'direct-play' : conn.relay ? 'warning' : 'cyan'} mono>
+										<Tag tone={conn.local ? 'direct-play' : conn.relay ? 'warning' : 'cyan'} mono>
 											{connectionLabel(conn)}
-										</Badge>
-										<Badge tone="neutral" mono>{conn.protocol.toUpperCase()}</Badge>
+										</Tag>
+										<Tag tone="neutral" mono>{conn.protocol.toUpperCase()}</Tag>
 									</div>
 								</label>
 							{/each}
@@ -2428,7 +2425,7 @@
 							Waiting for administrator approval…
 						</span>
 					</div>
-					<Badge tone="cyan" mono>{remainingJellyfinCountdown}</Badge>
+					<Tag tone="cyan" mono>{remainingJellyfinCountdown}</Tag>
 				</div>
 
 				<div class="flex flex-col items-center gap-2 rounded-xl border border-cyan/40 bg-canvas px-4 py-4 text-center">

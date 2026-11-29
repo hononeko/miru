@@ -506,5 +506,6 @@ describe('Live Activity page fixes', () => {
 			expect(screen.getAllByText('Old Roommate (deactivated)').length).toBeGreaterThanOrEqual(2);
 			expect(screen.queryByText('Yuki (deactivated)')).toBeNull();
 		});
+		expect(screen.getByTestId('page-header').textContent).not.toMatch(/SSE|telemetry/i);
 	});
 });

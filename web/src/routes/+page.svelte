@@ -418,7 +418,7 @@
 </svelte:head>
 
 <div class="flex flex-col gap-5">
-	<PageHeader title="Live Activity" subtitle={`Real-time streams via SSE · ${range} telemetry overview`}>
+	<PageHeader title="Live Activity" subtitle={`Active streams · ${range} overview`}>
 		{#snippet actions()}
 			<span
 				class="hidden items-center gap-2 sm:inline-flex"

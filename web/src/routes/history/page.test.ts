@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/sv
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '$api/client';
 import { authStore } from '$stores/auth.svelte';
+import { serversStore } from '$stores/servers.svelte';
 import HistoryPage from './+page.svelte';
 
 const pageState = vi.hoisted(() => ({ url: new URL('http://localhost/history') }));
@@ -166,5 +167,66 @@ describe('History rows for users who lost access', () => {
 		expect((await screen.findAllByText('Old Roommate (deactivated)')).length).toBeGreaterThan(0);
 		expect(screen.getAllByText('Yuki').length).toBeGreaterThan(0);
 		expect(screen.queryByText('Yuki (deactivated)')).toBeNull();
+	});
+
+	it('hides the User column, mobile user label, and single-server filter for USER principals', async () => {
+		authStore.principal = {
+			accountId: 'acc-viewer',
+			username: 'alex',
+			email: null,
+			role: 'USER',
+			linkedMediaUserIds: ['u-alex'],
+			authSource: 'SESSION_COOKIE',
+			authProvider: 'LOCAL',
+			avatarUrl: null
+		};
+		serversStore.servers = [
+			{
+				id: 'srv-plex',
+				name: 'Home Plex',
+				serverType: 'plex',
+				configured: true,
+				reachable: true,
+				websocketEnabled: true,
+				websocketState: 'CONNECTED'
+			}
+		];
+		serversStore.loaded = true;
+
+		vi.spyOn(api, 'GET').mockResolvedValue({
+			data: {
+				items: [historyItem('h-1', { userId: 'u-alex', displayName: 'Alex Viewer', userDeactivated: false })],
+				page: 1,
+				pageSize: 25,
+				totalCount: 1,
+				totalPages: 1
+			},
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		render(HistoryPage);
+
+		expect((await screen.findAllByText('Movie h-1')).length).toBeGreaterThan(0);
+		expect(screen.queryByRole('columnheader', { name: 'User' })).toBeNull();
+		expect(screen.queryByText(/Alex Viewer/)).toBeNull();
+		expect(screen.queryByRole('group', { name: 'Filter by media server' })).toBeNull();
+
+		// When a viewer can access two servers, the server filter bar appears
+		serversStore.servers = [
+			...serversStore.servers,
+			{
+				id: 'srv-jf',
+				name: 'Studio Jellyfin',
+				serverType: 'jellyfin',
+				configured: true,
+				reachable: true,
+				websocketEnabled: true,
+				websocketState: 'CONNECTED'
+			}
+		];
+		await waitFor(() => {
+			expect(screen.getByRole('group', { name: 'Filter by media server' })).toBeTruthy();
+		});
+		serversStore.reset();
 	});
 });

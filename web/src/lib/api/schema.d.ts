@@ -718,7 +718,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List configured media servers and their connection/WebSocket status */
+        /**
+         * List media servers accessible to the caller and their connection/WebSocket status
+         * @description Returns all configured and historical media servers for ADMIN principals. For USER principals, scoping fails closed: only servers linked to the caller's media users are returned (empty when unlinked).
+         */
         get: operations["listServers"];
         put?: never;
         post?: never;

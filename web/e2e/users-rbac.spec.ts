@@ -113,10 +113,20 @@ test.describe('Users & RBAC isolation (ADMIN vs scoped USER vs unlinked USER)', 
 		const apiUsersResp = await page.request.get(`${miru.baseUrl}/api/v1/users`);
 		expect(apiUsersResp.status()).toBe(403);
 
-		// History is scoped exclusively to Alice's 17 plays and hides the user filter dropdown
+		// GET /api/v1/servers returns only the viewer's linked server; Live header has no SSE jargon
+		const apiServersResp = await page.request.get(`${miru.baseUrl}/api/v1/servers`);
+		expect(apiServersResp.status()).toBe(200);
+		const apiServersBody = (await apiServersResp.json()) as { servers: Array<{ id: string; name: string }> };
+		expect(apiServersBody.servers).toHaveLength(1);
+		await expect(page.getByTestId('page-header')).not.toContainText(/SSE|telemetry/i);
+		await expect(page.getByRole('group', { name: 'Filter by media server' })).toHaveCount(0);
+
+		// History is scoped exclusively to Alice's 17 plays and hides the user filter dropdown & User column
 		await nav.getByRole('link', { name: 'History' }).click();
 		await expect(page.getByTestId('page-header')).toContainText('17 plays');
 		await expect(page.getByLabel('Filter by user')).toHaveCount(0);
+		await expect(page.locator('table thead th', { hasText: /^User$/i })).toHaveCount(0);
+		await expect(page.getByRole('group', { name: 'Filter by media server' })).toHaveCount(0);
 		await expect(page.locator('table tbody')).not.toContainText(/\bbob\b/);
 	});
 
@@ -125,6 +135,11 @@ test.describe('Users & RBAC isolation (ADMIN vs scoped USER vs unlinked USER)', 
 		const nav = page.getByRole('navigation', { name: 'Primary navigation' });
 		await expect(nav.getByRole('link', { name: 'Admin' })).toHaveCount(0);
 		await expect(nav.getByRole('link', { name: 'Users' })).toHaveCount(0);
+
+		const unlinkedServersResp = await page.request.get(`${miru.baseUrl}/api/v1/servers`);
+		expect(unlinkedServersResp.status()).toBe(200);
+		const unlinkedServersBody = (await unlinkedServersResp.json()) as { servers: unknown[] };
+		expect(unlinkedServersBody.servers).toHaveLength(0);
 
 		await expect(page.getByText('No media user linked to your account')).toBeVisible();
 		await expect(page.getByText(/administrator must link your media user/i)).toBeVisible();

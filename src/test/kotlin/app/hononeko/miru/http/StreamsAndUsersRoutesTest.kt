@@ -429,10 +429,10 @@ class StreamsAndUsersRoutesTest :
                     bobResp.status shouldBe HttpStatusCode.OK
                     val bobBody = MiruJson.decodeFromString<ActiveStreamsResponse>(bobResp.bodyAsText())
                     bobBody.totalCount shouldBe 1
-                    bobBody.serverName shouldBe "Main Plex"
+                    bobBody.serverName shouldBe "KerrLab Plex"
                     bobBody.streams.single().user.id shouldBe "mu-bob"
 
-                    // Unlinked USER sees zero streams
+                    // Unlinked USER sees zero streams and no server name
                     val unlinkedResp =
                         client.get("/api/v1/streams") {
                             cookie(SESSION_COOKIE_NAME, unlinkedLogin.signedToken)
@@ -440,6 +440,7 @@ class StreamsAndUsersRoutesTest :
                     unlinkedResp.status shouldBe HttpStatusCode.OK
                     val unlinkedBody = MiruJson.decodeFromString<ActiveStreamsResponse>(unlinkedResp.bodyAsText())
                     unlinkedBody.totalCount shouldBe 0
+                    unlinkedBody.serverName.shouldBeNull()
                     unlinkedBody.streams.shouldBeEmpty()
                 }
             }
@@ -553,7 +554,7 @@ class StreamsAndUsersRoutesTest :
                         snapshotFrame.event shouldBe "snapshot"
                         val snapshotPayload = MiruJson.decodeFromString<ActiveStreamsResponse>(snapshotFrame.data.shouldNotBeNull())
                         snapshotPayload.totalCount shouldBe 0
-                        snapshotPayload.serverName shouldBe "Main Plex"
+                        snapshotPayload.serverName shouldBe "KerrLab Plex"
 
                         // Wait for subscription to be registered
                         while (harness.sessionEvents.subscriptionCount.value < 1) {

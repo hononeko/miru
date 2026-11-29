@@ -5,6 +5,7 @@ import app.hononeko.miru.adapter.plex.ConnectionState
 import app.hononeko.miru.adapter.plex.DelegatingMediaServerAdapter
 import app.hononeko.miru.adapter.plex.PlexRuntimeManager
 import app.hononeko.miru.adapter.plex.RealtimeLifecycle
+import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.config.JellyfinConfig
 import app.hononeko.miru.config.PlexConfig
 import app.hononeko.miru.domain.error.MiruError
@@ -20,11 +21,13 @@ import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.findActiveStoredServer
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.ServerDataCounts
+import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.session.SessionEvent
 import app.hononeko.miru.session.SessionStateEngine
 import app.hononeko.miru.webhook.ReconcileHealthSignal
 import app.hononeko.miru.webhook.WebhookServerPayload
 import arrow.core.Either
+import arrow.core.raise.either
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -81,6 +84,7 @@ class MediaServerRegistry(
     val runtimes: List<ManagedMediaServerRuntime>,
     private val mediaServerRepository: MediaServerRepository,
     private val jellyfinConfig: JellyfinConfig = JellyfinConfig(),
+    private val userRepository: UserRepository? = null,
 ) : RealtimeLifecycle {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("media-server-registry"))
     private val lock = Any()
@@ -255,7 +259,26 @@ class MediaServerRegistry(
         return base != null && base == record.baseUrl.trimEnd('/')
     }
 
-    suspend fun listPublicServers(): MediaServersResponse {
+    suspend fun listPublicServersFor(principal: MiruPrincipal): Either<MiruError, MediaServersResponse> {
+        if (principal.isAdmin()) {
+            return Either.Right(listPublicServers())
+        }
+        if (principal.linkedMediaUserIds.isEmpty()) {
+            return Either.Right(MediaServersResponse(servers = emptyList()))
+        }
+        val repo = userRepository ?: return Either.Right(MediaServersResponse(servers = emptyList()))
+        return either {
+            val linkedUsers = repo.findByIds(principal.linkedMediaUserIds).bind()
+            val allowedServerIds = linkedUsers.map { it.serverId }.toSet()
+            if (allowedServerIds.isEmpty()) {
+                MediaServersResponse(servers = emptyList())
+            } else {
+                listPublicServers(allowedServerIds = allowedServerIds)
+            }
+        }
+    }
+
+    suspend fun listPublicServers(allowedServerIds: Set<String>? = null): MediaServersResponse {
         val dbServers = mediaServerRepository.findAll().getOrNull().orEmpty()
         val matchedIds = linkedSetOf<String>()
         val summaries = mutableListOf<MediaServerSummaryDto>()
@@ -264,6 +287,9 @@ class MediaServerRegistry(
             val matchedRecord = matchRecordForRuntime(runtime, dbServers)
             val resolvedId = runtime.cachedServerIdOrNull() ?: matchedRecord?.id
             if (!runtime.isConfigured() && resolvedId == null) {
+                continue
+            }
+            if (allowedServerIds != null && (resolvedId == null || resolvedId !in allowedServerIds)) {
                 continue
             }
             if (resolvedId != null) {
@@ -290,7 +316,7 @@ class MediaServerRegistry(
         }
 
         for (record in dbServers) {
-            if (record.id !in matchedIds) {
+            if (record.id !in matchedIds && (allowedServerIds == null || record.id in allowedServerIds)) {
                 summaries +=
                     MediaServerSummaryDto(
                         id = record.id,

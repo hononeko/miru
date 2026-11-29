@@ -497,6 +497,7 @@ private fun createMediaServerRuntimes(
             runtimes = listOf(plexRuntimeManager, jellyfinRuntimeManager),
             mediaServerRepository = mediaServerRepository,
             jellyfinConfig = appConfig.jellyfin,
+            userRepository = userRepository,
         )
     return Triple(plexRuntimeManager, jellyfinRuntimeManager, mediaServerRegistry)
 }

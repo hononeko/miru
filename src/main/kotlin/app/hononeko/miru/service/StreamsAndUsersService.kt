@@ -63,13 +63,39 @@ class StreamsAndUsersService(
         either {
             val normalizedServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
             val serversById = loadServersById()
-            val selectedServer = normalizedServerId?.let { serversById[it] }
-            val serverName =
-                selectedServer?.name?.normalizedDisplayName()
-                    ?: serverNameProvider()?.trim()?.takeIf { it.isNotEmpty() }
             if (!principal.isAdmin() && principal.linkedMediaUserIds.isEmpty()) {
-                return@either ActiveStreamsResponse(streams = emptyList(), totalCount = 0, serverName = serverName)
+                return@either ActiveStreamsResponse(streams = emptyList(), totalCount = 0, serverName = null)
             }
+            val serverName =
+                if (principal.isAdmin()) {
+                    val selectedServer = normalizedServerId?.let { serversById[it] }
+                    selectedServer?.name?.normalizedDisplayName()
+                        ?: serverNameProvider()?.trim()?.takeIf { it.isNotEmpty() }
+                } else {
+                    val accessibleServerIds =
+                        userRepository
+                            .findByIds(principal.linkedMediaUserIds)
+                            .bind()
+                            .map { it.serverId }
+                            .toSet()
+                    if (normalizedServerId != null) {
+                        if (normalizedServerId in accessibleServerIds) {
+                            serversById[normalizedServerId]?.name?.normalizedDisplayName()
+                        } else {
+                            null
+                        }
+                    } else {
+                        val accessibleNames =
+                            accessibleServerIds
+                                .mapNotNull { serversById[it]?.name?.normalizedDisplayName() }
+                                .distinct()
+                        when {
+                            accessibleNames.isEmpty() -> null
+                            accessibleNames.size == 1 -> accessibleNames.first()
+                            else -> accessibleNames.joinToString(" · ")
+                        }
+                    }
+                }
             // The application wires a LiveActiveSessionRepository here, so this reads the session engines' memory.
             val sessions =
                 activeSessionRepository

@@ -50,6 +50,10 @@
 		{ label: 'Done', sort: 'completion_percent', alignRight: true }
 	];
 
+	const visibleColumns = $derived(
+		authStore.isAdmin ? COLUMNS : COLUMNS.filter((column) => column.label !== 'User')
+	);
+
 	/** The direction a column starts with: newest, longest or most complete first, but titles from A to Z. */
 	const INITIAL_SORT_DIR: Record<SortField, SortDirection> = {
 		stopped_at: 'desc',
@@ -330,7 +334,7 @@
 		subtitle={`${totalCount.toLocaleString()} ${totalCount === 1 ? 'play' : 'plays'} · ${
 			authStore.isAdmin
 				? 'Searchable, filterable playback log across all users & devices'
-				: 'Your scoped playback history across linked media profiles and devices'
+				: 'Your playback history across devices'
 		}`}
 	/>
 
@@ -481,7 +485,7 @@
 			<table class="w-full border-collapse text-left">
 				<thead>
 					<tr class="border-b border-border bg-elevated font-heading text-[10px] font-semibold uppercase tracking-wider text-fg-muted">
-						{#each COLUMNS as column (column.label)}
+						{#each visibleColumns as column (column.label)}
 							{#if column.sort}
 								{@const sort = column.sort}
 								{@const active = sortBy === sort}
@@ -517,13 +521,13 @@
 				<tbody class="divide-y divide-border text-xs">
 					{#if loading && items.length === 0}
 						<tr>
-							<td colspan="7" class="px-4 py-12 text-center font-mono text-xs text-fg-muted">
+							<td colspan={visibleColumns.length} class="px-4 py-12 text-center font-mono text-xs text-fg-muted">
 								Loading playback history…
 							</td>
 						</tr>
 					{:else if !error && items.length === 0}
 						<tr>
-							<td colspan="7">
+							<td colspan={visibleColumns.length}>
 								{#if hasActiveFilters}
 									<EmptyState compact title="No plays match these filters" action={{ label: 'Clear filters', onclick: clearFilters }} class="py-12" />
 								{:else}
@@ -546,9 +550,11 @@
 								<td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-fg-secondary tabular-nums">
 									<Timestamp at={item.stoppedAtMs} />
 								</td>
-								<td class="whitespace-nowrap px-4 py-3 font-heading text-xs font-semibold text-fg-primary">
-									{mediaUserLabel(item.displayName || item.username || item.userId, item.userDeactivated)}
-								</td>
+								{#if authStore.isAdmin}
+									<td class="whitespace-nowrap px-4 py-3 font-heading text-xs font-semibold text-fg-primary">
+										{mediaUserLabel(item.displayName || item.username || item.userId, item.userDeactivated)}
+									</td>
+								{/if}
 								<td class="max-w-[300px] px-4 py-3">
 									<button
 										type="button"
@@ -615,6 +621,7 @@
 			{#each items as item (item.id)}
 				<PlayRow
 					play={item}
+					showUser={authStore.isAdmin}
 					showServer={serversStore.hasMultipleServers || serversStore.isDisconnected(item.serverId)}
 					selected={selectedId === item.id && detailOpen}
 					onopen={() => openDetail(item.id)}

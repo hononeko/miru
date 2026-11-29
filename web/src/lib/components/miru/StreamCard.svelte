@@ -93,21 +93,28 @@
 			/>
 		</button>
 
-		<div class="flex min-w-0 flex-1 flex-col gap-2">
-			<div class="flex items-start justify-between gap-2">
-				<div class="min-w-0">
+		<!-- Container query: the badges sit beside the title only when the card itself is wide enough,
+		     so a phone or a two-column desktop grid never squeezes the title -->
+		<div class="@container flex min-w-0 flex-1 flex-col gap-2">
+			<div class="flex flex-col gap-1.5 @lg:flex-row @lg:items-start @lg:justify-between @lg:gap-2">
+				<div class="min-w-0 @lg:flex-1">
 					<button
 						type="button"
 						onclick={openMedia}
 						class="block max-w-full cursor-pointer text-left hover:underline"
 					>
-						<h3 class="truncate font-heading text-sm font-semibold text-fg-primary sm:text-[15px]">
+						<h3
+							class="line-clamp-2 font-heading text-sm font-semibold break-words text-fg-primary sm:text-[15px]"
+						>
 							{titles.primary}
 						</h3>
 					</button>
 					<p class="truncate text-xs text-fg-secondary">{titles.secondary}</p>
 				</div>
-				<div class="flex shrink-0 items-center gap-1.5">
+				<div
+					class="flex min-w-0 flex-wrap items-center gap-1.5 @lg:max-w-[60%] @lg:shrink-0 @lg:justify-end"
+					data-testid="stream-card-status"
+				>
 					{#if serversStore.hasMultipleServers}
 						<ServerBadge
 							serverId={stream.serverId}
@@ -163,10 +170,10 @@
 					<Badge tone="neutral" mono>{videoChain}</Badge>
 				{/if}
 				{#if audioChain}
-					<Badge tone="neutral" mono class="hidden sm:inline-flex">{audioChain}</Badge>
+					<Badge tone="neutral" mono>{audioChain}</Badge>
 				{/if}
 				{#if stream.technical.throttled || stream.technical.transcodeSpeed}
-					<Badge tone="cyan" mono class="hidden sm:inline-flex">
+					<Badge tone="cyan" mono>
 						{stream.technical.throttled ? 'THROTTLED' : 'SPEED'}
 						{#if stream.technical.transcodeSpeed}
 							· {stream.technical.transcodeSpeed.toFixed(1)}x

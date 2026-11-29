@@ -59,6 +59,15 @@ describe('StreamCard active stream animation classes', () => {
 		}
 	});
 
+	it('drops the live animation and dims the card while Miru is not receiving live updates', () => {
+		const { container } = render(StreamCard, { props: { stream: makeStream('playing'), stale: true } });
+		const article = container.querySelector('article');
+		expect(article?.className).not.toContain('stream-card-live');
+		expect(article?.className).toContain('opacity-60');
+		expect(container.querySelector('.stream-progress-live')).toBeNull();
+		expect(container.querySelector('.animate-ping-ring')).toBeNull();
+	});
+
 	it('omits continuous live animation classes when the stream is paused', () => {
 		const { container } = render(StreamCard, { props: { stream: makeStream('paused') } });
 		const article = container.querySelector('article');

@@ -39,7 +39,7 @@ test.describe.serial('Multi-server Plex + Jellyfin E2E (live SSE, artwork proxy,
 		page
 	}) => {
 		await loginViaUi(page, miru.baseUrl, E2E_ADMIN_USERNAME, E2E_ADMIN_PASSWORD);
-		await expect(page.getByText('SSE connected')).toBeVisible();
+		await expect(page.getByTestId('live-page-connection')).toHaveAttribute('data-status', 'connected');
 
 		const plexSession: MockPlexSession = {
 			sessionKey: 'ms-plex-1',
@@ -304,7 +304,7 @@ test.describe.serial('Multi-server Plex + Jellyfin E2E (live SSE, artwork proxy,
 		await expect(jfRow).toHaveAttribute('data-status', 'offline', { timeout: 75_000 });
 		await expect(jfRow).toContainText('Offline');
 		await expect(plexRow).toHaveAttribute('data-status', 'live');
-		await expect(sidebar).toContainText('SSE');
+		await expect(sidebar.getByTestId('live-connection-status')).toHaveAttribute('data-status', 'connected');
 
 		await page.setViewportSize({ width: 375, height: 800 });
 		const mobileTrigger = page.getByRole('button', { name: /^Media server status:/ });

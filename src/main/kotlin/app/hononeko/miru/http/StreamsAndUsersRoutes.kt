@@ -146,6 +146,7 @@ private suspend fun ServerSSESession.streamEventsSse(
     sessionEventFrames: SessionEventFrames?,
     keepaliveInterval: Duration,
     serverId: String? = null,
+    clock: () -> Long = System::currentTimeMillis,
 ) {
     val snapshot =
         streamsAndUsersService.listActiveStreams(principal, serverId = serverId).fold(
@@ -183,7 +184,8 @@ private suspend fun ServerSSESession.streamEventsSse(
             launch {
                 while (isActive) {
                     delay(keepaliveInterval)
-                    if (!trySendEvent(ServerSentEvent(comments = "ping"))) {
+                    val heartbeat = HeartbeatEventDto(serverTimeMs = clock())
+                    if (!trySendEvent(ServerSentEvent(data = MiruJson.encodeToString(heartbeat), event = "heartbeat"))) {
                         eventsJob.cancel()
                         break
                     }

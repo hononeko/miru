@@ -28,6 +28,7 @@
 	import { streamsStore } from '$stores/streams.svelte';
 	import { themeStore } from '$stores/theme.svelte';
 	import { cn } from '$lib/utils';
+	import { describeLiveConnection } from '$lib/liveConnection';
 
 	type Props = {
 		children?: Snippet;
@@ -72,33 +73,12 @@
 		return pathname === href || pathname.startsWith(`${href}/`);
 	}
 
-	const sseTone = $derived.by(() => {
-		if (streamsStore.status === 'connected') return 'direct-play' as const;
-		if (streamsStore.status === 'connecting' || streamsStore.status === 'reconnecting') {
-			return 'warning' as const;
-		}
-		return 'danger' as const;
-	});
-
-	const sseShortLabel = $derived.by(() => {
-		if (streamsStore.status === 'connected') {
-			return streamsStore.totalCount > 0 ? `LIVE · ${streamsStore.totalCount}` : 'LIVE';
-		}
-		if (streamsStore.status === 'reconnecting' || streamsStore.status === 'connecting') return 'SYNCING';
-		return 'OFFLINE';
-	});
-
-	const telemetryTargetLabel = $derived(streamsStore.serverName ?? 'Telemetry');
-
-	const sseDotClass = $derived(
-		streamsStore.status === 'connected'
-			? 'bg-direct-play'
-			: streamsStore.status === 'offline'
-				? 'bg-danger'
-				: 'bg-warning animate-pulse'
+	const connection = $derived(describeLiveConnection(streamsStore.status));
+	const connectionShortLabel = $derived(
+		connection.live && streamsStore.totalCount > 0 ? `${connection.label} · ${streamsStore.totalCount}` : connection.label
 	);
 
-	const sseStatusLabel = $derived(streamsStore.status === 'connected' ? 'SSE' : streamsStore.status);
+	const telemetryTargetLabel = $derived(streamsStore.serverName ?? 'Telemetry');
 	const principalLabel = $derived(authStore.principal?.displayName || authStore.principal?.username || 'Guest');
 
 	function handleSignOutOpenChange(open: boolean) {
@@ -117,9 +97,6 @@
 					<MiruLogo size={30} />
 					<span class="font-display text-xl font-bold tracking-wide text-fg-primary">Miru</span>
 				</a>
-				<Badge tone={sseTone} dot pulse={streamsStore.status === 'connected'} mono>
-					{streamsStore.status === 'connected' ? 'LIVE' : sseShortLabel}
-				</Badge>
 			</div>
 
 			<div class="h-px bg-border"></div>
@@ -172,26 +149,32 @@
 					<div
 						class="flex items-center justify-between gap-2 border-t border-border px-3 py-2"
 						title="Miru's live connection to this browser"
+						data-testid="live-connection-status"
+						data-status={streamsStore.status}
 					>
 						<span class="flex min-w-0 items-center gap-2 font-heading text-[11px] font-semibold text-fg-primary">
-							<span class={cn('h-2 w-2 shrink-0 rounded-full', sseDotClass)}></span>
+							<span class={cn('h-2 w-2 shrink-0 rounded-full', connection.dotClass)}></span>
 							<span class="truncate">Live updates</span>
 						</span>
 						<span class="shrink-0 font-mono text-[10px] font-semibold uppercase text-fg-secondary">
-							{sseStatusLabel}
+							{connection.label}
 						</span>
 					</div>
 				</div>
 			{:else}
-				<div class="flex items-center justify-between gap-2 rounded-lg border border-border bg-canvas px-3 py-2">
+				<div
+					class="flex items-center justify-between gap-2 rounded-lg border border-border bg-canvas px-3 py-2"
+					data-testid="live-connection-status"
+					data-status={streamsStore.status}
+				>
 					<span class="flex min-w-0 items-center gap-2 font-heading text-[11px] font-semibold text-fg-primary">
-						<span class={cn('h-2 w-2 shrink-0 rounded-full', sseDotClass)}></span>
+						<span class={cn('h-2 w-2 shrink-0 rounded-full', connection.dotClass)}></span>
 						<span class="truncate" title={telemetryTargetLabel}>
 							{telemetryTargetLabel}
 						</span>
 					</span>
 					<span class="shrink-0 font-mono text-[10px] font-semibold uppercase text-fg-secondary">
-						{sseStatusLabel}
+						{connection.label}
 					</span>
 				</div>
 			{/if}
@@ -358,8 +341,8 @@
 				{#if serversStore.hasMultipleServers}
 					<ServerStatusPopover servers={serversStore.configuredServers} stale={serversStore.stale} />
 				{/if}
-				<Badge tone={sseTone} dot pulse={streamsStore.status === 'connected'} mono>
-					{sseShortLabel}
+				<Badge tone={connection.tone} dot pulse={connection.live} mono>
+					{connectionShortLabel}
 				</Badge>
 				<button
 					type="button"

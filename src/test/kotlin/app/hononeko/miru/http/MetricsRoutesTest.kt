@@ -32,8 +32,12 @@ import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.testing.testApplication
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.withTimeout
 import java.net.ServerSocket
 import java.nio.file.Files
 
@@ -166,11 +170,19 @@ class MetricsRoutesTest :
                     }
                     startApplication()
 
-                    val metricsRes = client.get("http://127.0.0.1:$freePort/metrics")
+                    var metricsRes = client.get("http://127.0.0.1:$freePort/metrics")
+                    var metricsBody = metricsRes.bodyAsText()
+                    withTimeout(5.seconds) {
+                        while (!metricsBody.contains("miru_websocket_connected")) {
+                            delay(20.milliseconds)
+                            metricsRes = client.get("http://127.0.0.1:$freePort/metrics")
+                            metricsBody = metricsRes.bodyAsText()
+                        }
+                    }
                     metricsRes.status shouldBe HttpStatusCode.OK
                     metricsRes.headers[HttpHeaders.CacheControl] shouldBe "no-store"
                     metricsRes.headers["X-Content-Type-Options"] shouldBe "nosniff"
-                    metricsRes.bodyAsText() shouldContain "miru_websocket_connected"
+                    metricsBody shouldContain "miru_websocket_connected"
 
                     val healthRes = client.get("http://127.0.0.1:$freePort/healthz")
                     healthRes.status shouldBe HttpStatusCode.NotFound

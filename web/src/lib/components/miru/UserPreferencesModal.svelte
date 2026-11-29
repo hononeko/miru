@@ -90,8 +90,8 @@
 	const RANGE_OPTIONS = (['7d', '30d', '90d', 'all'] as const satisfies readonly StatsRange[]).map((range) => ({ value: range, label: range }));
 
 	const ANALYTICS_METRIC_OPTIONS: { value: AnalyticsMetricPreference; label: string }[] = [
-		{ value: 'plays', label: 'Number of Plays' },
-		{ value: 'duration', label: 'Playback Duration' }
+		{ value: 'plays', label: 'Play count' },
+		{ value: 'duration', label: 'Watch time' }
 	];
 
 
@@ -568,15 +568,10 @@
 				</div>
 
 				<div class="flex flex-col gap-1.5">
-					<div class="flex items-center justify-between gap-2">
-						<span class="text-xs font-medium text-fg-secondary">Advanced Analytics Calculation</span>
-						<span class="font-mono text-[11px] text-fg-muted">
-							{draft.analyticsMetric === 'duration' ? 'By watch time' : 'By play count'}
-						</span>
-					</div>
-					<SegmentedControl options={ANALYTICS_METRIC_OPTIONS} value={draft.analyticsMetric} onchange={(next) => (draft.analyticsMetric = next)} label="Advanced analytics metric" fullWidth />
+					<span class="text-xs font-medium text-fg-secondary">Rank stats by</span>
+					<SegmentedControl options={ANALYTICS_METRIC_OPTIONS} value={draft.analyticsMetric} onchange={(next) => (draft.analyticsMetric = next)} label="Rank stats by" fullWidth />
 					<p class="text-[11px] text-fg-muted">
-						Controls whether heatmaps, client/codec shares, rankings, and Wrapped peaks are weighted by play count or playback duration
+						Used for heatmaps, client and codec shares, rankings, and Year in Review highlights.
 					</p>
 				</div>
 

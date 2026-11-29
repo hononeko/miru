@@ -27,6 +27,7 @@ import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.UserPlaybackBreakdownRow
 import app.hononeko.miru.persistence.repository.ActiveSessionRepository
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
+import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.UserRepository
@@ -55,6 +56,7 @@ class StreamsAndUsersService(
     private val clock: () -> Long = System::currentTimeMillis,
     /** Called after a person's name was saved on their account, which signed-in sessions of that account cache. */
     private val onAccountProfileChanged: (accountId: String) -> Unit = {},
+    private val libraryRepository: LibraryRepository? = null,
 ) {
     suspend fun listActiveStreams(
         principal: MiruPrincipal,
@@ -367,6 +369,13 @@ class StreamsAndUsersService(
                     .bind()
             val totalPlays = breakdown.sumOf { it.playCount }
             val totalWatchDurationSec = breakdown.sumOf { it.watchDurationSec }
+            val scopedServerIds =
+                if (normalizedServerId != null) {
+                    setOf(normalizedServerId)
+                } else {
+                    (resolved.scopedProfiles.ifEmpty { resolved.allProfiles }).map { it.serverId }.toSet()
+                }
+            val sectionTitlesByKey = loadLibrarySectionTitlesByKey(scopedServerIds)
 
             UserDetailResponse(
                 user =
@@ -388,7 +397,7 @@ class StreamsAndUsersService(
                 topClients = aggregateUsage(breakdown) { it.clientName ?: UNKNOWN_LABEL },
                 topPlatforms = aggregateUsage(breakdown) { it.playerPlatform ?: UNKNOWN_LABEL },
                 decisionBreakdown = computeDecisionBreakdown(breakdown, totalPlays),
-                libraryBreakdown = computeLibraryBreakdown(breakdown, totalPlays),
+                libraryBreakdown = computeLibraryBreakdown(breakdown, totalPlays, sectionTitlesByKey),
             )
         }
 
@@ -528,9 +537,27 @@ class StreamsAndUsersService(
         )
     }
 
+    private suspend fun loadLibrarySectionTitlesByKey(serverIds: Set<String>): Map<String, String> {
+        val repo = libraryRepository ?: return emptyMap()
+        if (serverIds.isEmpty()) return emptyMap()
+        val sections =
+            if (serverIds.size == 1) {
+                repo.findSectionsByServer(serverIds.first()).getOrNull().orEmpty()
+            } else {
+                repo.findAllSections().getOrNull().orEmpty().filter { it.serverId in serverIds }
+            }
+        return sections
+            .groupBy { it.sectionKey }
+            .mapNotNull { (key, list) ->
+                val distinctTitles = list.map { it.title }.distinct()
+                if (distinctTitles.size == 1) key to distinctTitles.first() else null
+            }.toMap()
+    }
+
     private fun computeLibraryBreakdown(
         breakdown: List<UserPlaybackBreakdownRow>,
         total: Long,
+        sectionTitlesByKey: Map<String, String> = emptyMap(),
     ): List<LibraryBreakdownDto> =
         breakdown
             .groupBy { row -> row.librarySectionKey?.takeIf { it.isNotBlank() } }
@@ -538,6 +565,7 @@ class StreamsAndUsersService(
                 val playCount = rows.sumOf { it.playCount }
                 LibraryBreakdownDto(
                     librarySectionKey = sectionKey,
+                    librarySectionTitle = sectionKey?.let { sectionTitlesByKey[it] },
                     playCount = playCount,
                     watchDurationSec = rows.sumOf { it.watchDurationSec },
                     percent = computeStatsPercent(playCount, total),
@@ -545,6 +573,6 @@ class StreamsAndUsersService(
             }.sortedWith(
                 compareByDescending<LibraryBreakdownDto> { it.playCount }
                     .thenByDescending { it.watchDurationSec }
-                    .thenBy { it.librarySectionKey.orEmpty() },
+                    .thenBy { (it.librarySectionTitle ?: it.librarySectionKey).orEmpty() },
             )
 }

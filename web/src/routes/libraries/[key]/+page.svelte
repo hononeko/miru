@@ -10,6 +10,7 @@
 	import UnlinkedUserEmptyState from '$components/miru/UnlinkedUserEmptyState.svelte';
 	import { authStore } from '$stores/auth.svelte';
 	import { serversStore } from '$stores/servers.svelte';
+	import { formatBytes, formatCount } from '$lib/utils';
 
 	const sectionKey = $derived(page.params.key ?? '');
 	const requestedServerId = $derived(page.url.searchParams.get('serverId')?.trim() || null);
@@ -116,7 +117,7 @@
 	{:else if stats}
 		<PageHeader
 			title={stats.section.title}
-			subtitle={`Section #${stats.section.sectionKey} · ${stats.section.itemCount.toLocaleString()} items`}
+			subtitle={`${formatCount(stats.section.itemCount, 'item', 'items')} · ${formatBytes(stats.section.totalSizeBytes)}`}
 		>
 			{#snippet badges()}
 				{#if serversStore.hasMultipleServers || serversStore.isDisconnected(stats!.section.serverId)}

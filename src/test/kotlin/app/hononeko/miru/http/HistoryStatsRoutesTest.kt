@@ -19,6 +19,7 @@ import app.hononeko.miru.miruModule
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.model.HourlyPlayBucket
+import app.hononeko.miru.persistence.model.LibrarySectionRecord
 import app.hononeko.miru.persistence.model.MediaMetadataRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
@@ -28,6 +29,7 @@ import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
 import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
 import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
 import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
@@ -63,6 +65,7 @@ private class HistoryTestHarness(
     val serverRepo: ExposedMediaServerRepository,
     val userRepo: ExposedUserRepository,
     val historyRepo: ExposedPlaybackHistoryRepository,
+    val libraryRepo: ExposedLibraryRepository,
     val authService: AuthService,
     val historyService: HistoryAndStatsService,
     val appConfig: AppConfig,
@@ -83,6 +86,7 @@ private fun createHistoryHarness(authMode: AuthMode = AuthMode.LOCAL): HistoryTe
     val historyRepo = ExposedPlaybackHistoryRepository(handle)
     val accountRepo = ExposedAuthAccountRepository(handle)
     val serverRepo = ExposedMediaServerRepository(handle)
+    val libraryRepo = ExposedLibraryRepository(handle)
     val authConfig =
         AuthConfig(
             mode = authMode,
@@ -105,6 +109,7 @@ private fun createHistoryHarness(authMode: AuthMode = AuthMode.LOCAL): HistoryTe
             clock = { FIXED_NOW_MS },
             mediaServerRepository = serverRepo,
             authAccountRepository = accountRepo,
+            libraryRepository = libraryRepo,
         )
     val appConfig =
         AppConfig(
@@ -120,6 +125,7 @@ private fun createHistoryHarness(authMode: AuthMode = AuthMode.LOCAL): HistoryTe
         serverRepo = serverRepo,
         userRepo = userRepo,
         historyRepo = historyRepo,
+        libraryRepo = libraryRepo,
         authService = authService,
         historyService = historyService,
         appConfig = appConfig,
@@ -1707,6 +1713,155 @@ class HistoryStatsRoutesTest :
                     client.get("/api/v1/users/u-plex-bob/stats") {
                         cookie(SESSION_COOKIE_NAME, elenaLogin.signedToken)
                     }.status shouldBe HttpStatusCode.Forbidden
+                }
+            }
+        }
+
+        test("resolves human-readable library section titles in user stats breakdown across colliding server section keys") {
+            createHistoryHarness().use { harness ->
+                val adminLogin = harness.authService.setupInitialAdmin("admin", "Admin-password-123").shouldBeRight()
+                harness.serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-plex",
+                            name = "Home Plex",
+                            serverType = "PLEX",
+                            machineId = "m-plex-lib",
+                            baseUrl = "http://plex.local:32400",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                harness.serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-jf",
+                            name = "Studio Jellyfin",
+                            serverType = "JELLYFIN",
+                            machineId = "m-jf-lib",
+                            baseUrl = "http://jellyfin.local:8096",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                harness.libraryRepo
+                    .upsertSection(
+                        LibrarySectionRecord(
+                            serverId = "srv-plex",
+                            sectionKey = "1",
+                            title = "Movies",
+                            sectionType = "movie",
+                            itemCount = 10,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                harness.libraryRepo
+                    .upsertSection(
+                        LibrarySectionRecord(
+                            serverId = "srv-jf",
+                            sectionKey = "1",
+                            title = "Anime",
+                            sectionType = "show",
+                            itemCount = 20,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                harness.userRepo
+                    .upsert(
+                        UserRecord(
+                            id = "u-plex-1",
+                            serverId = "srv-plex",
+                            externalUserId = "p-1",
+                            username = "maya",
+                            displayName = "Maya",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                harness.userRepo
+                    .upsert(
+                        UserRecord(
+                            id = "u-jf-1",
+                            serverId = "srv-jf",
+                            externalUserId = "j-1",
+                            username = "maya_jf",
+                            displayName = "Maya",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                val mayaAcc =
+                    harness.authService
+                        .createAccount(
+                            username = "maya",
+                            password = "Maya-password-123",
+                            role = MiruRole.USER,
+                            linkedMediaUserIds = setOf("u-plex-1", "u-jf-1"),
+                        ).shouldBeRight()
+
+                val recentMs = FIXED_NOW_MS - 3_600_000L
+                harness.historyRepo
+                    .insert(
+                        PlaybackHistoryRecord(
+                            id = "h-lib-1",
+                            serverId = "srv-plex",
+                            userId = "u-plex-1",
+                            media =
+                                MediaMetadataRecord(
+                                    ratingKey = "rk-m1",
+                                    mediaType = "movie",
+                                    title = "Spirited Away",
+                                    librarySectionKey = "1",
+                                    durationMs = 7_200_000L,
+                                ),
+                            viewOffsetMs = 7_200_000L,
+                            watchedDurationSec = 7_200,
+                            pausedDurationSec = 0,
+                            completionPercent = 100.0,
+                            isWatched = true,
+                            streamTech = StreamTechRecord(streamDecision = "direct_play"),
+                            player = PlayerRecord(playerName = "Apple TV", playerPlatform = "tvOS"),
+                            startedAtMs = recentMs - 7_200_000L,
+                            stoppedAtMs = recentMs,
+                        ),
+                    ).shouldBeRight()
+                harness.historyRepo
+                    .insert(
+                        PlaybackHistoryRecord(
+                            id = "h-lib-2",
+                            serverId = "srv-jf",
+                            userId = "u-jf-1",
+                            media =
+                                MediaMetadataRecord(
+                                    ratingKey = "rk-a1",
+                                    mediaType = "episode",
+                                    title = "Ep 1",
+                                    grandparentTitle = "Frieren",
+                                    librarySectionKey = "1",
+                                    durationMs = 1_440_000L,
+                                ),
+                            viewOffsetMs = 1_440_000L,
+                            watchedDurationSec = 1_440,
+                            pausedDurationSec = 0,
+                            completionPercent = 100.0,
+                            isWatched = true,
+                            streamTech = StreamTechRecord(streamDecision = "direct_stream"),
+                            player = PlayerRecord(playerName = "Jellyfin Web", playerPlatform = "Web"),
+                            startedAtMs = recentMs - 1_440_000L,
+                            stoppedAtMs = recentMs + 1_000L,
+                        ),
+                    ).shouldBeRight()
+
+                testApplication {
+                    setupApp(harness)
+                    val stats =
+                        MiruJson.decodeFromString<UserStatsResponse>(
+                            client.get("/api/v1/users/${mayaAcc.account.id}/stats?range=7d") {
+                                cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    stats.libraryBreakdown.map { it.librarySectionKey to it.librarySectionTitle } shouldContainExactly
+                        listOf("1" to "Movies", "1" to "Anime")
                 }
             }
         }

@@ -480,6 +480,7 @@ class ExposedPlaybackHistoryRepository(
             val condition = buildStatsCondition(serverId, userIds, fromMs, toMs)
             PlaybackHistoryTable
                 .select(
+                    PlaybackHistoryTable.serverId,
                     PlaybackHistoryTable.userId,
                     PlaybackHistoryTable.mediaType,
                     PlaybackHistoryTable.ratingKey,

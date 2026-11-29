@@ -508,4 +508,119 @@ describe('Live Activity page fixes', () => {
 		});
 		expect(screen.getByTestId('page-header').textContent).not.toMatch(/SSE|telemetry/i);
 	});
+
+	it('shows dashes and "No plays yet" on empty Direct Play and Watch Time KPIs without 0.0% or Remux jargon', async () => {
+		const emptyOverview: OverviewStatsResponse = {
+			range: '30d',
+			fromMs: Date.parse('2024-05-17T00:00:00Z'),
+			totalPlays: 0,
+			totalWatchDurationSec: 0,
+			activeUsers: 0,
+			playsPerDay: [],
+			topMovies: [],
+			topShows: [],
+			decisionBreakdown: {
+				directPlay: 0,
+				directStream: 0,
+				transcode: 0,
+				hwTranscode: 0,
+				total: 0,
+				directPlayPercent: 0,
+				directStreamPercent: 0,
+				transcodePercent: 0,
+				hwTranscodePercent: 0
+			}
+		};
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/stats/overview') {
+				return { data: emptyOverview, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/stats/clients') {
+				return { data: emptyClients, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/stats/heatmap') {
+				return { data: emptyHeatmap, response: new Response(null, { status: 200 }) };
+			}
+			return { data: { configured: true, connected: true, credentialSource: 'OAUTH' }, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		const { container } = render(LiveActivityPage);
+
+		await waitFor(() => expect(screen.getAllByText('No plays yet').length).toBeGreaterThanOrEqual(2));
+		expect(container.textContent).not.toMatch(/(?<!\d)0\.0%/);
+		expect(container.textContent).not.toMatch(/\bRemux\b/i);
+	});
+
+	it('fills sparse 30d Plays Per Day with zero-play days and uses singular pluralisation with Direct Stream copy', async () => {
+		const sparseOverview: OverviewStatsResponse = {
+			range: '30d',
+			fromMs: Date.parse('2024-05-17T00:00:00Z'),
+			totalPlays: 1,
+			totalWatchDurationSec: 1_800,
+			activeUsers: 1,
+			playsPerDay: [
+				{
+					date: '2024-06-15',
+					playCount: 1,
+					watchDurationSec: 1_800,
+					media: [
+						{
+							ratingKey: 'rk-1',
+							mediaType: 'movie',
+							title: 'Spirited Away',
+							playCount: 1,
+							watchDurationSec: 1_800,
+							users: ['Vehkiya']
+						}
+					],
+					users: [
+						{
+							userId: 'u-1',
+							username: 'vehkiya',
+							displayName: 'Vehkiya',
+							deactivated: false,
+							playCount: 1,
+							watchDurationSec: 1_800
+						}
+					]
+				}
+			],
+			topMovies: [],
+			topShows: [],
+			decisionBreakdown: {
+				directPlay: 0,
+				directStream: 1,
+				transcode: 0,
+				hwTranscode: 0,
+				total: 1,
+				directPlayPercent: 0,
+				directStreamPercent: 100,
+				transcodePercent: 0,
+				hwTranscodePercent: 0
+			}
+		};
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/stats/overview') {
+				return { data: sparseOverview, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/stats/clients') {
+				return { data: emptyClients, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/stats/heatmap') {
+				return { data: emptyHeatmap, response: new Response(null, { status: 200 }) };
+			}
+			return { data: { configured: true, connected: true, credentialSource: 'OAUTH' }, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		const { container } = render(LiveActivityPage);
+
+		await waitFor(() => expect(screen.getByText('1 play · 1 active user')).toBeTruthy());
+		expect(container.textContent).toContain('1 Direct Stream');
+		expect(container.textContent).not.toContain('Remux');
+
+		// Zero-play days within the 30d window are filled and clickable
+		const zeroDayButton = screen.getByRole('button', { name: /2024-05-17: 0 plays/ });
+		await fireEvent.click(zeroDayButton);
+		await waitFor(() => expect(screen.getByText('No plays recorded')).toBeTruthy());
+	});
 });

@@ -24,6 +24,7 @@
 		formatBandwidthKbps,
 		formatBytes,
 		formatClockMs,
+		formatCount,
 		formatDurationSec,
 		formatStatPercent
 	} from '$lib/utils';
@@ -190,7 +191,7 @@
 		</div>
 		<div class="flex flex-1 flex-col items-center justify-center gap-3 px-6 py-16 text-center">
 			<div class="h-8 w-8 animate-spin rounded-full border-2 border-cyan border-t-transparent"></div>
-			<p class="font-mono text-xs text-fg-muted">Fetching metadata &amp; telemetry…</p>
+			<p class="font-mono text-xs text-fg-muted">Loading media details…</p>
 			<Button variant="ghost" size="sm" onclick={() => mediaDetailsModal.close()}>Close</Button>
 		</div>
 	{:else if mediaDetailsModal.error}
@@ -428,7 +429,9 @@
 											{[
 												data.season.seasonIndex != null ? `Season ${data.season.seasonIndex}` : null,
 												data.season.year,
-												data.season.episodeCount != null ? `${data.season.episodeCount} episodes` : null
+												data.season.episodeCount != null
+													? formatCount(data.season.episodeCount, 'episode', 'episodes')
+													: null
 											]
 												.filter(Boolean)
 												.join(' · ')}
@@ -600,8 +603,8 @@
 						</div>
 
 						<div class="flex flex-wrap items-center gap-1.5 text-[11px]">
-							<Tag tone="direct-play" mono>{data.playSummary.directPlay} Direct</Tag>
-							<Tag tone="direct-stream" mono>{data.playSummary.directStream} Remux</Tag>
+							<Tag tone="direct-play" mono>{data.playSummary.directPlay} Direct Play</Tag>
+							<Tag tone="direct-stream" mono>{data.playSummary.directStream} Direct Stream</Tag>
 							<Tag tone="hw-transcode" mono>{data.playSummary.transcode} Transcode</Tag>
 						</div>
 
@@ -619,7 +622,7 @@
 						{#if data.seriesPlaySummary && data.seriesPlaySummary.totalPlays > 0 && data.mediaType !== 'movie' && data.mediaType !== 'show'}
 							<div class="border-t border-border pt-2.5 text-[11px] text-fg-secondary">
 								<span class="font-heading font-semibold text-fg-primary">Series Total:</span>
-								{data.seriesPlaySummary.totalPlays} plays · {data.seriesPlaySummary.uniqueUsers} users ·
+								{formatCount(data.seriesPlaySummary.totalPlays, 'play', 'plays')} · {formatCount(data.seriesPlaySummary.uniqueUsers, 'user', 'users')} ·
 								{formatDurationSec(data.seriesPlaySummary.totalWatchDurationSec)} watched
 							</div>
 						{/if}

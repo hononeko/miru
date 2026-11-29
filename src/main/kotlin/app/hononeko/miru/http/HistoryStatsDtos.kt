@@ -222,6 +222,7 @@ data class PlatformStatDto(
 @Serializable
 data class LibraryBreakdownDto(
     val librarySectionKey: String? = null,
+    val librarySectionTitle: String? = null,
     val playCount: Long,
     val watchDurationSec: Long,
     val percent: Double,

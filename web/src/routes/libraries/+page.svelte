@@ -21,7 +21,7 @@
 	import UnlinkedUserEmptyState from '$components/miru/UnlinkedUserEmptyState.svelte';
 	import { authStore } from '$stores/auth.svelte';
 	import { serversStore } from '$stores/servers.svelte';
-	import { cn, formatBytes, formatDurationSec } from '$lib/utils';
+	import { cn, formatBytes, formatCount, formatDurationSec } from '$lib/utils';
 
 	let libraries = $state<LibrarySectionResponse[]>([]);
 	let selectedServerId = $state<string | null>(null);
@@ -135,7 +135,7 @@
 					}
 				})
 			);
-			syncNotice = `Synced ${summary.syncedSections} sections (${summary.totalItemsSynced.toLocaleString()} items)`;
+			syncNotice = `Synced ${formatCount(summary.syncedSections, 'section', 'sections')} (${formatCount(summary.totalItemsSynced, 'item', 'items')})`;
 			await loadLibraries(selectedServerId);
 			if (selectedLibrary) await loadSectionDetails(selectedLibrary);
 		} catch (e) {
@@ -174,7 +174,7 @@
 </svelte:head>
 
 <div class="flex flex-col gap-5">
-	<PageHeader title="Libraries" subtitle={`${libraries.length} sections · ${formatBytes(totalBytes)} total storage`}>
+	<PageHeader title="Libraries" subtitle={`${formatCount(libraries.length, 'section', 'sections')} · ${formatBytes(totalBytes)} total storage`}>
 		{#snippet actions()}
 			{#if latestSync}
 				<span class="hidden font-mono text-[11px] text-fg-muted sm:inline">
@@ -301,9 +301,9 @@
 					</div>
 					<p class="truncate text-[11px] text-fg-muted">
 						{#if lib.sectionType === 'show'}
-							{lib.childCount.toLocaleString()} seasons · {lib.leafCount.toLocaleString()} episodes
+							{formatCount(lib.childCount, 'season', 'seasons')} · {formatCount(lib.leafCount, 'episode', 'episodes')}
 						{:else if lib.sectionType === 'artist'}
-							{lib.childCount.toLocaleString()} albums · {lib.leafCount.toLocaleString()} tracks
+							{formatCount(lib.childCount, 'album', 'albums')} · {formatCount(lib.leafCount, 'track', 'tracks')}
 						{:else}
 							{formatDurationSec(Math.floor(lib.totalDurationMs / 1000))} total runtime
 						{/if}

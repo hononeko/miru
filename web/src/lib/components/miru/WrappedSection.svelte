@@ -9,7 +9,7 @@
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import Sheet from '$components/ui/Sheet.svelte';
 	import Tag from '$components/ui/Tag.svelte';
-	import { formatDurationSec, formatStatPercent } from '$lib/utils';
+	import { formatCount, formatDurationSec, formatStatPercent } from '$lib/utils';
 
 	type Props = {
 		wrapped: WrappedStatsResponse | null;
@@ -41,7 +41,7 @@
 		(wrapped?.playsByMonth ?? []).map((m) => ({
 			label: m.monthName,
 			value: analyticsMetric === 'duration' ? m.watchDurationSec : m.playCount,
-			tooltip: `${m.monthName} ${wrapped?.year ?? year}: ${m.playCount} plays (${formatDurationSec(m.watchDurationSec)})`
+			tooltip: `${m.monthName} ${wrapped?.year ?? year}: ${formatCount(m.playCount, 'play', 'plays')} (${formatDurationSec(m.watchDurationSec)})`
 		}))
 	);
 </script>
@@ -54,7 +54,7 @@
 			</div>
 			<div>
 				<h2 class="font-heading text-sm font-semibold text-fg-primary">
-					Year in Review (Wrapped)
+					Year in Review
 				</h2>
 				<p class="text-[11px] text-fg-secondary">
 					Annual playback highlights, binge streaks, and favorite titles for {year}
@@ -74,7 +74,7 @@
 				onclick={() => (sheetOpen = true)}
 			>
 				<Calendar class="h-3.5 w-3.5" aria-hidden="true" />
-				Open Wrapped Summary
+				Open Summary
 			</Button>
 		</div>
 	</div>
@@ -85,7 +85,7 @@
 		</div>
 	{:else if loading && !wrapped}
 		<p class="py-6 text-center font-mono text-xs text-fg-muted">
-			Loading {year} Wrapped…
+			Loading {year} Year in Review…
 		</p>
 	{:else if wrapped && wrapped.totalPlays === 0}
 		<EmptyState
@@ -104,7 +104,7 @@
 					{formatDurationSec(wrapped.totalWatchDurationSec)}
 				</p>
 				<p class="text-[10px] text-fg-secondary">
-					{wrapped.totalPlays.toLocaleString()} plays across {wrapped.activeDaysCount} active days
+					{formatCount(wrapped.totalPlays, 'play', 'plays')} across {formatCount(wrapped.activeDaysCount, 'active day', 'active days')}
 				</p>
 			</div>
 
@@ -116,7 +116,7 @@
 					{wrapped.longestBingeStreakDays}d streak · {formatStatPercent(wrapped.averageCompletionPercent, 0)}
 				</p>
 				<p class="text-[10px] text-fg-secondary">
-					{wrapped.completedPlays.toLocaleString()} completed sessions
+					{formatCount(wrapped.completedPlays, 'completed session', 'completed sessions')}
 				</p>
 			</div>
 
@@ -140,7 +140,7 @@
 					{wrapped.peakMonth ? `${wrapped.peakMonth} · ${wrapped.peakDayOfWeek ?? ''}` : 'No plays'}
 				</p>
 				<p class="text-[10px] text-fg-secondary">
-					{wrapped.uniqueMoviesCount} movies · {wrapped.uniqueShowsCount} shows
+					{formatCount(wrapped.uniqueMoviesCount, 'movie', 'movies')} · {formatCount(wrapped.uniqueShowsCount, 'show', 'shows')}
 				</p>
 			</div>
 		</div>
@@ -150,12 +150,12 @@
 <Sheet
 	bind:open={sheetOpen}
 	onOpenChange={(v) => (sheetOpen = v)}
-	title={`${subjectName} · ${year} Wrapped`}
+	title={`${subjectName} · ${year} Year in Review`}
 	description="Annual playback summary, monthly cadence, top media, and most-rewatched favorites"
 >
 	{#if !wrapped}
 		<p class="py-8 text-center font-mono text-xs text-fg-muted">
-			{loading ? 'Loading Wrapped summary…' : 'No Wrapped data available'}
+			{loading ? 'Loading Year in Review…' : 'No Year in Review data available'}
 		</p>
 	{:else}
 		<div class="flex flex-col gap-4">
@@ -165,13 +165,13 @@
 					<p class="mt-1 font-mono text-lg font-bold text-cyan-hi tabular-nums">
 						{formatDurationSec(wrapped.totalWatchDurationSec)}
 					</p>
-					<p class="text-[10px] text-fg-secondary">{wrapped.totalPlays.toLocaleString()} plays</p>
+					<p class="text-[10px] text-fg-secondary">{formatCount(wrapped.totalPlays, 'play', 'plays')}</p>
 				</div>
 				<div class="rounded-lg border border-border bg-elevated p-3">
 					<span class="text-[10px] font-semibold uppercase text-fg-muted">Longest Streak</span>
 					<p class="mt-1 flex items-center gap-1 font-mono text-lg font-bold text-primary-text tabular-nums">
 						<Flame class="h-4 w-4" aria-hidden="true" />
-						{wrapped.longestBingeStreakDays} days
+						{formatCount(wrapped.longestBingeStreakDays, 'day', 'days')}
 					</p>
 					<p class="text-[10px] text-fg-secondary">
 						{formatStatPercent(wrapped.averageCompletionPercent)} avg completion
@@ -200,7 +200,7 @@
 								{idx + 1}. {movie.title}
 							</span>
 							<span class="shrink-0 font-mono text-[11px] text-fg-secondary tabular-nums">
-								{movie.playCount} plays · {formatDurationSec(movie.watchDurationSec)}
+								{formatCount(movie.playCount, 'play', 'plays')} · {formatDurationSec(movie.watchDurationSec)}
 							</span>
 						</div>
 					{/each}
@@ -216,7 +216,7 @@
 								{idx + 1}. {show.title}
 							</span>
 							<span class="shrink-0 font-mono text-[11px] text-fg-secondary tabular-nums">
-								{show.playCount} plays · {formatDurationSec(show.watchDurationSec)}
+								{formatCount(show.playCount, 'play', 'plays')} · {formatDurationSec(show.watchDurationSec)}
 							</span>
 						</div>
 					{/each}

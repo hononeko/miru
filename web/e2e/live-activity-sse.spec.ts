@@ -45,7 +45,7 @@ test.describe('Live Activity SSE, stream lifecycle, KPI strip & Top Watched rang
 			'connected'
 		);
 
-		const kpiSection = page.getByRole('region', { name: 'Key telemetry metrics' });
+		const kpiSection = page.getByRole('region', { name: 'Key activity metrics' });
 		await expect(page.getByRole('heading', { name: 'Active Streams (0)' })).toBeVisible();
 		await expect(page.getByText('No active streams right now')).toBeVisible();
 		await expect(kpiSection).toContainText('0 playing · 0 paused');
@@ -147,7 +147,7 @@ test.describe('Live Activity SSE, stream lifecycle, KPI strip & Top Watched rang
 		await expect(page.getByRole('heading', { name: 'Viewing Heatmap (30d)' })).toBeVisible();
 		await expect(page.getByTestId('heatmap-day')).toHaveCount(30);
 		await expect(page.getByRole('heading', { name: 'Top Players & Apps' })).toBeVisible();
-		await expect(page.getByRole('heading', { name: 'Transcode & Remux Reasons' })).toBeVisible();
+		await expect(page.getByRole('heading', { name: 'Transcode & Direct Stream Reasons' })).toBeVisible();
 	});
 
 	test('admins can terminate an active stream with custom reason while USER principals cannot see or invoke termination', async ({

@@ -8,7 +8,12 @@ import type {
 	UpdateUserPreferencesRequest,
 	UserPreferencesResponse
 } from '$api/types';
-import { themeStore } from './theme.svelte';
+import { themeStore, type ResolvedTheme } from './theme.svelte';
+
+export interface ThemeSyncTarget {
+	set: (mode: ThemePreference) => void;
+	readonly resolved?: ResolvedTheme;
+}
 
 const STORAGE_KEY = 'miru-user-preferences';
 
@@ -93,7 +98,10 @@ export class PreferencesStore {
 	error = $state<string | null>(null);
 	loadedAccountId = $state<string | null>(null);
 
-	constructor(private readonly theme: { set: (mode: ThemePreference) => void } = themeStore) {
+	private loadPromise: Promise<UserPreferencesResponse> | null = null;
+	private themeChangeSeq = 0;
+
+	constructor(private readonly theme: ThemeSyncTarget = themeStore) {
 		const cached = readCachedPreferences();
 		if (cached) {
 			this.prefs = cached;
@@ -118,25 +126,95 @@ export class PreferencesStore {
 	}
 
 	async loadForAccount(accountId: string): Promise<UserPreferencesResponse> {
-		this.loading = true;
+		const startSeq = this.themeChangeSeq;
+		let run: Promise<UserPreferencesResponse> | null = null;
+		run = (async (): Promise<UserPreferencesResponse> => {
+			this.loading = true;
+			this.error = null;
+			try {
+				const res = unwrap(await api.GET('/api/v1/auth/me/preferences'));
+				const normalized = normalizePreferences(res);
+				// Preserve a theme toggle made while the initial preferences load was still in flight.
+				const merged =
+					this.themeChangeSeq !== startSeq
+						? { ...normalized, theme: this.prefs.theme }
+						: normalized;
+				this.prefs = merged;
+				this.loadedAccountId = accountId;
+				writeCachedPreferences(merged);
+				if (this.themeChangeSeq === startSeq) {
+					this.theme.set(merged.theme);
+				}
+				return merged;
+			} catch (e) {
+				this.error = e instanceof MiruApiError ? e.detail : 'Failed to load user preferences';
+				return this.prefs;
+			} finally {
+				this.loading = false;
+				if (this.loadPromise === run) {
+					this.loadPromise = null;
+				}
+			}
+		})();
+		this.loadPromise = run;
+		return run;
+	}
+
+	async setTheme(nextTheme: ThemePreference): Promise<UserPreferencesResponse> {
+		const seq = ++this.themeChangeSeq;
+		const optimistic: UserPreferencesResponse = {
+			...this.prefs,
+			theme: nextTheme
+		};
+		this.prefs = optimistic;
+		writeCachedPreferences(optimistic);
+		this.theme.set(nextTheme);
+
+		if (this.loadPromise) {
+			await this.loadPromise.catch(() => undefined);
+		}
+		if (seq !== this.themeChangeSeq) {
+			return this.prefs;
+		}
+
 		this.error = null;
 		try {
-			const res = unwrap(await api.GET('/api/v1/auth/me/preferences'));
+			const body: UpdateUserPreferencesRequest = {
+				theme: nextTheme,
+				timeFormat: this.prefs.timeFormat,
+				dateFormat: this.prefs.dateFormat,
+				defaultStatsRange: this.prefs.defaultStatsRange,
+				relativeTimestamps: this.prefs.relativeTimestamps,
+				analyticsMetric: this.prefs.analyticsMetric
+			};
+			const res = unwrap(
+				await api.PUT('/api/v1/auth/me/preferences', {
+					body
+				})
+			);
 			const normalized = normalizePreferences(res);
-			this.prefs = normalized;
-			this.loadedAccountId = accountId;
-			writeCachedPreferences(normalized);
-			this.theme.set(normalized.theme);
+			if (seq === this.themeChangeSeq) {
+				this.prefs = normalized;
+				writeCachedPreferences(normalized);
+				this.theme.set(normalized.theme);
+			}
 			return normalized;
 		} catch (e) {
-			this.error = e instanceof MiruApiError ? e.detail : 'Failed to load user preferences';
+			this.error = e instanceof MiruApiError ? e.detail : 'Failed to save user preferences';
 			return this.prefs;
-		} finally {
-			this.loading = false;
 		}
 	}
 
+	toggleTheme(): Promise<UserPreferencesResponse> {
+		const currentIsDark =
+			this.theme.resolved !== undefined
+				? this.theme.resolved === 'dark'
+				: this.prefs.theme === 'dark';
+		return this.setTheme(currentIsDark ? 'light' : 'dark');
+	}
+
 	async save(input: UpdateUserPreferencesRequest): Promise<UserPreferencesResponse> {
+		const seq = ++this.themeChangeSeq;
 		this.saving = true;
 		this.error = null;
 		try {
@@ -154,9 +232,11 @@ export class PreferencesStore {
 				})
 			);
 			const normalized = normalizePreferences(res);
-			this.prefs = normalized;
-			writeCachedPreferences(normalized);
-			this.theme.set(normalized.theme);
+			if (seq === this.themeChangeSeq) {
+				this.prefs = normalized;
+				writeCachedPreferences(normalized);
+				this.theme.set(normalized.theme);
+			}
 			return normalized;
 		} catch (e) {
 			this.error = e instanceof MiruApiError ? e.detail : 'Failed to save user preferences';

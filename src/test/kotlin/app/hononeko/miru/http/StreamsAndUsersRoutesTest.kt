@@ -25,6 +25,7 @@ import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.model.ActiveSessionKey
 import app.hononeko.miru.persistence.model.ActiveSessionRecord
 import app.hononeko.miru.persistence.model.AuthAccountRecord
+import app.hononeko.miru.persistence.model.LibrarySectionRecord
 import app.hononeko.miru.persistence.model.MediaMetadataRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
@@ -35,6 +36,7 @@ import app.hononeko.miru.persistence.repository.ExposedActiveSessionRepository
 import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
 import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
 import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
 import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
@@ -93,6 +95,7 @@ private class StreamsUsersHarness(
     val activeSessionRepo: ExposedActiveSessionRepository,
     val historyRepo: ExposedPlaybackHistoryRepository,
     val accountRepo: ExposedAuthAccountRepository,
+    val libraryRepo: ExposedLibraryRepository,
     val authService: AuthService,
     val appConfig: AppConfig,
     val liveTechRef: AtomicReference<Map<ActiveSessionKey, StreamTechnicalInfo>> = AtomicReference(emptyMap()),
@@ -107,6 +110,7 @@ private class StreamsUsersHarness(
             serverNameProvider = { "Main Plex" },
             mediaServerRepository = serverRepo,
             authAccountRepository = accountRepo,
+            libraryRepository = libraryRepo,
         )
 
     override fun close() {
@@ -151,6 +155,7 @@ private fun createStreamsUsersHarness(): StreamsUsersHarness {
         activeSessionRepo = ExposedActiveSessionRepository(handle),
         historyRepo = ExposedPlaybackHistoryRepository(handle),
         accountRepo = accountRepo,
+        libraryRepo = ExposedLibraryRepository(handle),
         authService = authService,
         appConfig = appConfig,
     )
@@ -1383,6 +1388,162 @@ class StreamsAndUsersRoutesTest :
                     afterUnlink.users shouldHaveSize 3
                     afterUnlink.users.first { it.id == elenaAcc.account.id }.totalPlays shouldBe 1L
                     afterUnlink.users.first { it.id == "u-jf-elena" }.totalPlays shouldBe 1L
+                }
+            }
+        }
+
+        test("GET /api/v1/users/{id} resolves librarySectionTitle for single-server and multi-server linked viewers") {
+            createStreamsUsersHarness().use { harness ->
+                harness.serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-plex",
+                            name = "Home Plex",
+                            serverType = "PLEX",
+                            machineId = "mach-plex",
+                            baseUrl = INTERNAL_PLEX_URL,
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                harness.serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-jf",
+                            name = "Home Jellyfin",
+                            serverType = "JELLYFIN",
+                            machineId = "mach-jf",
+                            baseUrl = "http://jellyfin.internal.local:8096",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+
+                harness.libraryRepo
+                    .upsertSection(
+                        LibrarySectionRecord("srv-plex", "1", "Plex Movies", "movie", updatedAtMs = 1_000L),
+                    ).shouldBeRight()
+                harness.libraryRepo
+                    .upsertSection(
+                        LibrarySectionRecord("srv-plex", "2", "TV Shows", "show", updatedAtMs = 1_000L),
+                    ).shouldBeRight()
+                harness.libraryRepo
+                    .upsertSection(
+                        LibrarySectionRecord("srv-jf", "1", "Jellyfin Anime", "show", updatedAtMs = 1_000L),
+                    ).shouldBeRight()
+                harness.libraryRepo
+                    .upsertSection(
+                        LibrarySectionRecord("srv-jf", "3", "Documentaries", "movie", updatedAtMs = 1_000L),
+                    ).shouldBeRight()
+
+                harness.userRepo
+                    .upsert(
+                        UserRecord(
+                            id = "u-plex-solo",
+                            serverId = "srv-plex",
+                            externalUserId = "101",
+                            username = "solo",
+                            displayName = "Solo Viewer",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                harness.userRepo
+                    .upsert(
+                        UserRecord(
+                            id = "u-plex-multi",
+                            serverId = "srv-plex",
+                            externalUserId = "102",
+                            username = "multi-p",
+                            displayName = "Multi Viewer",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                harness.userRepo
+                    .upsert(
+                        UserRecord(
+                            id = "u-jf-multi",
+                            serverId = "srv-jf",
+                            externalUserId = "202",
+                            username = "multi-j",
+                            displayName = "Multi Viewer",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+
+                harness.authService.setupInitialAdmin("admin", "AdminPass-123456").shouldBeRight()
+                val adminLogin = harness.authService.login("admin", "AdminPass-123456").shouldBeRight()
+                val multiAcc =
+                    harness.authService
+                        .createAccount(
+                            username = "multi",
+                            password = "MultiPass-123456",
+                            role = MiruRole.USER,
+                            linkedMediaUserIds = setOf("u-plex-multi", "u-jf-multi"),
+                        ).shouldBeRight()
+
+                suspend fun seedPlay(
+                    id: String,
+                    serverId: String,
+                    userId: String,
+                    sectionKey: String,
+                    startedAtMs: Long,
+                ) {
+                    harness.historyRepo
+                        .insert(
+                            PlaybackHistoryRecord(
+                                id = id,
+                                serverId = serverId,
+                                userId = userId,
+                                media =
+                                    MediaMetadataRecord(
+                                        ratingKey = "rk-$id",
+                                        mediaType = "movie",
+                                        title = "Title $id",
+                                        librarySectionKey = sectionKey,
+                                        durationMs = 3_600_000L,
+                                    ),
+                                viewOffsetMs = 3_600_000L,
+                                watchedDurationSec = 1_800,
+                                pausedDurationSec = 0,
+                                completionPercent = 100.0,
+                                isWatched = true,
+                                streamTech = StreamTechRecord(streamDecision = "direct_play"),
+                                player = PlayerRecord(playerName = "Web"),
+                                startedAtMs = startedAtMs,
+                                stoppedAtMs = startedAtMs + 1_000L,
+                            ),
+                        ).shouldBeRight()
+                }
+
+                seedPlay("p-solo-1", "srv-plex", "u-plex-solo", "1", 2_000L)
+                seedPlay("p-solo-2", "srv-plex", "u-plex-solo", "2", 3_000L)
+                seedPlay("p-multi-1", "srv-plex", "u-plex-multi", "1", 4_000L)
+                seedPlay("p-multi-2", "srv-jf", "u-jf-multi", "1", 5_000L)
+                seedPlay("p-multi-3", "srv-jf", "u-jf-multi", "3", 6_000L)
+
+                testApplication {
+                    setupStreamsApp(harness)
+
+                    val soloDetail =
+                        MiruJson.decodeFromString<UserDetailResponse>(
+                            client.get("/api/v1/users/u-plex-solo") {
+                                cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    soloDetail.libraryBreakdown.associate { it.librarySectionKey to it.librarySectionTitle } shouldBe
+                        mapOf("1" to "Plex Movies", "2" to "TV Shows")
+
+                    val multiDetail =
+                        MiruJson.decodeFromString<UserDetailResponse>(
+                            client.get("/api/v1/users/${multiAcc.account.id}") {
+                                cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    multiDetail.libraryBreakdown.associate { it.librarySectionKey to it.librarySectionTitle } shouldBe
+                        mapOf("1" to null, "3" to "Documentaries")
                 }
             }
         }

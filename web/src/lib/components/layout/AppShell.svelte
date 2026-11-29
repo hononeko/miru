@@ -65,7 +65,7 @@
 		if (authStore.isAdmin) {
 			items.push({ href: '/admin', label: 'Admin', icon: ShieldCheck, badge: null });
 		} else {
-			items.push({ href: '/wrapped', label: 'Wrapped', icon: Sparkles, badge: null });
+			items.push({ href: '/wrapped', label: 'Year in Review', icon: Sparkles, badge: null });
 		}
 		return items;
 	});
@@ -80,7 +80,7 @@
 		connection.live && streamsStore.totalCount > 0 ? `${connection.label} · ${streamsStore.totalCount}` : connection.label
 	);
 
-	const telemetryTargetLabel = $derived(streamsStore.serverName ?? 'Telemetry');
+	const telemetryTargetLabel = $derived(streamsStore.serverName ?? 'Live updates');
 	const principalLabel = $derived(authStore.principal?.displayName || authStore.principal?.username || 'Guest');
 
 	function handleSignOutOpenChange(open: boolean) {
@@ -215,7 +215,7 @@
 				<div class="flex shrink-0 items-center gap-1">
 					<button
 						type="button"
-						onclick={() => themeStore.toggle()}
+						onclick={() => void preferencesStore.toggleTheme()}
 						aria-label="Toggle color theme"
 						class="inline-flex h-7 w-7 items-center justify-center rounded-md text-fg-secondary transition-[background-color,color,transform] duration-150 hover:bg-surface hover:text-fg-primary active:scale-90 motion-reduce:active:scale-100 cursor-pointer"
 					>
@@ -293,7 +293,7 @@
 						</span>
 						<span
 							class={cn(
-								'font-heading text-[10px]',
+								'text-center font-heading text-[10px] leading-tight',
 								active ? 'font-semibold text-fg-primary' : 'font-medium text-fg-muted'
 							)}
 						>
@@ -307,7 +307,7 @@
 		<div class="flex flex-col items-center gap-2">
 			<button
 				type="button"
-				onclick={() => themeStore.toggle()}
+				onclick={() => void preferencesStore.toggleTheme()}
 				aria-label="Toggle color theme"
 				class="inline-flex h-10 w-10 items-center justify-center rounded-full text-fg-secondary transition-[background-color,color,transform] duration-150 hover:bg-elevated hover:text-fg-primary active:scale-90 motion-reduce:active:scale-100 cursor-pointer"
 			>
@@ -412,7 +412,7 @@
 					</span>
 					<span
 						class={cn(
-							'font-heading text-[10px]',
+							'text-center font-heading text-[10px] leading-tight',
 							active ? 'font-semibold text-fg-primary' : 'font-medium text-fg-muted'
 						)}
 					>

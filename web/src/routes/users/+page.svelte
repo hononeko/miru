@@ -15,7 +15,7 @@
 	import { authStore } from '$stores/auth.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { serversStore } from '$stores/servers.svelte';
-	import { cn, formatDurationSec } from '$lib/utils';
+	import { cn, formatCount, formatDurationSec } from '$lib/utils';
 
 	let users = $state<UserSummaryDto[]>([]);
 	let selectedServerId = $state<string | null>(null);
@@ -108,7 +108,7 @@
 	{:else}
 	<PageHeader
 		title="Users"
-		subtitle={`${users.length} media users · ${streamingCount} streaming now · ${totalPlays.toLocaleString()} lifetime plays`}
+		subtitle={`${formatCount(users.length, 'media user', 'media users')} · ${streamingCount} streaming now · ${formatCount(totalPlays, 'lifetime play', 'lifetime plays')}`}
 	/>
 
 	<ServerFilterBar
@@ -223,7 +223,7 @@
 					>
 						<span>
 							{#if user.isStreaming}
-								Streaming {user.activeStreamCount} active {user.activeStreamCount === 1 ? 'session' : 'sessions'}
+								Streaming {formatCount(user.activeStreamCount, 'active session', 'active sessions')}
 							{:else}
 								Last seen <Timestamp at={user.lastSeenAtMs} />
 							{/if}

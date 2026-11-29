@@ -83,7 +83,7 @@ test.describe('Libraries browsing, admin-triggered deep sync & media details', (
 		// Switch to TV Shows section and inspect Episode Media Details (with Series Overview & Season Details)
 		await page.getByRole('button', { name: /TV Shows/ }).click();
 		await expect(page.getByRole('heading', { name: 'TV Shows · Technical Breakdown' })).toBeVisible();
-		await expect(page.getByText('1 seasons · 2 episodes')).toBeVisible();
+		await expect(page.getByText('1 season · 2 episodes')).toBeVisible();
 		await expect(page.getByRole('button', { name: /Good News About Hell/ })).toBeVisible();
 
 		await page.getByRole('button', { name: /Good News About Hell/ }).click();

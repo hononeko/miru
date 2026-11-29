@@ -171,4 +171,88 @@ describe('PreferencesStore', () => {
 		expect(store.modalOpen).toBe(false);
 		expect(store.loadedAccountId).toBeNull();
 	});
+
+	it('persists toggleTheme through the preferences API and survives reload without reverting to system', async () => {
+		let resolved: 'dark' | 'light' = 'dark';
+		const themeSpy = {
+			get resolved() {
+				return resolved;
+			},
+			set: vi.fn((mode: 'system' | 'dark' | 'light') => {
+				if (mode === 'light' || mode === 'dark') resolved = mode;
+			})
+		};
+		const store = new PreferencesStore(themeSpy);
+
+		const serverState: UserPreferencesResponse = {
+			...DEFAULT_USER_PREFERENCES,
+			theme: 'system',
+			timeFormat: '12h'
+		};
+
+		vi.spyOn(api, 'GET').mockImplementation((async () => ({
+			data: { ...serverState },
+			response: jsonResponse(200)
+		})) as never);
+		const putSpy = vi.spyOn(api, 'PUT').mockImplementation((async (_url: string, init: { body: UserPreferencesResponse }) => {
+			Object.assign(serverState, init.body);
+			return {
+				data: { ...serverState, updatedAtMs: 10_000 },
+				response: jsonResponse(200)
+			};
+		}) as never);
+
+		await store.loadForAccount('acc-1');
+		expect(store.prefs.theme).toBe('system');
+
+		await store.toggleTheme();
+		expect(putSpy).toHaveBeenCalledWith('/api/v1/auth/me/preferences', {
+			body: expect.objectContaining({ theme: 'light', timeFormat: '12h' })
+		});
+		expect(store.prefs.theme).toBe('light');
+		expect(themeSpy.set).toHaveBeenLastCalledWith('light');
+
+		// Reloading in a fresh store loads the persisted account theme instead of reverting to system
+		const reloaded = new PreferencesStore(themeSpy);
+		await reloaded.loadForAccount('acc-1');
+		expect(reloaded.prefs.theme).toBe('light');
+		expect(themeSpy.set).toHaveBeenLastCalledWith('light');
+	});
+
+	it('does not let an in-flight initial loadForAccount overwrite a user theme toggle', async () => {
+		let finishGet!: (value: unknown) => void;
+		vi.spyOn(api, 'GET').mockReturnValueOnce(new Promise((resolve) => (finishGet = resolve)) as never);
+		const putSpy = vi.spyOn(api, 'PUT').mockResolvedValueOnce({
+			data: { ...DEFAULT_USER_PREFERENCES, theme: 'light', dateFormat: 'dmy', updatedAtMs: 20_000 },
+			response: jsonResponse(200)
+		} as never);
+
+		let resolved: 'dark' | 'light' = 'dark';
+		const themeSpy = {
+			get resolved() {
+				return resolved;
+			},
+			set: vi.fn((mode: 'system' | 'dark' | 'light') => {
+				if (mode === 'light' || mode === 'dark') resolved = mode;
+			})
+		};
+		const store = new PreferencesStore(themeSpy);
+		const loadTask = store.loadForAccount('acc-1');
+		const toggleTask = store.toggleTheme();
+
+		expect(store.prefs.theme).toBe('light');
+		expect(themeSpy.set).toHaveBeenCalledWith('light');
+
+		finishGet({
+			data: { ...DEFAULT_USER_PREFERENCES, theme: 'system', dateFormat: 'dmy' },
+			response: jsonResponse(200)
+		});
+
+		await Promise.all([loadTask, toggleTask]);
+		expect(putSpy).toHaveBeenCalledWith('/api/v1/auth/me/preferences', {
+			body: expect.objectContaining({ theme: 'light', dateFormat: 'dmy' })
+		});
+		expect(store.prefs.theme).toBe('light');
+		expect(themeSpy.set).not.toHaveBeenCalledWith('system');
+	});
 });

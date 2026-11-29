@@ -3514,6 +3514,14 @@ paths:
             minimum: 1
             maximum: 500
             default: 100
+        - name: offset
+          in: query
+          required: false
+          description: Number of stale media items to skip for pagination
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
       responses:
         '200':
           description: Stale or unwatched media hygiene report for the section
@@ -4904,6 +4912,10 @@ components:
           type: string
           nullable: true
           description: Absent for plays whose library section is not known
+        librarySectionTitle:
+          type: string
+          nullable: true
+          description: Human-readable title of the library section when resolved from synced library sections
         playCount:
           type: integer
           format: int64

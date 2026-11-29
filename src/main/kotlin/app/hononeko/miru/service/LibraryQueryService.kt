@@ -193,6 +193,7 @@ class LibraryQueryService(
         unwatchedDays: Int = DEFAULT_STALE_UNWATCHED_DAYS,
         sortRaw: String? = null,
         limit: Int = DEFAULT_STALE_LIMIT,
+        offset: Int = 0,
     ): Either<MiruError, LibraryStaleResult> =
         either {
             principal.requireAdmin().bind()
@@ -202,6 +203,9 @@ class LibraryQueryService(
             }
             if (limit !in 1..MAX_STALE_LIMIT) {
                 errors["limit"] = "must be between 1 and $MAX_STALE_LIMIT"
+            }
+            if (offset < 0) {
+                errors["offset"] = "must be greater than or equal to 0"
             }
             val parsedSort = parseStaleSort(sortRaw)
             if (parsedSort == null) {
@@ -232,6 +236,7 @@ class LibraryQueryService(
                         neverPlayedOnly = neverPlayedOnly,
                         sort = sortMode,
                         limit = limit,
+                        offset = offset,
                     ).bind()
 
             LibraryStaleResult(

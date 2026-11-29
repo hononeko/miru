@@ -78,6 +78,7 @@
 		API_KEY_EXPIRY_PRESETS,
 		formatApiKeyExpiry,
 		formatBytes,
+		formatStreamDecision,
 		formatTimestamp,
 		getApiKeyStatus,
 		resolveApiKeyExpiresAtMs,
@@ -1350,7 +1351,7 @@
 <div class="flex flex-col gap-5">
 	<PageHeader
 		title="Admin & Access Control"
-		subtitle="Manage media server connections, local Miru accounts, RBAC links, and headless API keys"
+		subtitle="Manage media server connections, Miru accounts, linked viewers, and API keys"
 	/>
 
 	{#if error}
@@ -1665,7 +1666,7 @@
 		<div class="flex flex-wrap items-center justify-between gap-2">
 			<div class="flex flex-wrap items-center gap-2">
 				<h2 class="font-heading text-sm font-semibold text-fg-primary">
-					Accounts & Linked Media Users (RBAC)
+					Accounts & Linked Media Users
 				</h2>
 				<Tag tone="neutral" mono>AUTH = {activeProviderLabel}</Tag>
 			</div>
@@ -1779,9 +1780,11 @@
 		<div class="flex flex-wrap items-center justify-between gap-2">
 			<div>
 				<h2 class="font-heading text-sm font-semibold text-fg-primary">
-					API Keys (X-Api-Key / Bearer)
+					API Keys
 				</h2>
-				<p class="mt-0.5 text-[11px] text-fg-muted">SHA-256 hashed at rest · Raw key shown once</p>
+				<p class="mt-0.5 text-[11px] text-fg-muted">
+					Send in the <code class="font-mono">X-Api-Key</code> or <code class="font-mono">Authorization: Bearer</code> header · Hashed at rest · Raw key shown once
+				</p>
 			</div>
 			<Button variant="outline" size="sm" onclick={() => (createKeyOpen = true)}>
 				<KeyRound class="h-3.5 w-3.5" />
@@ -1978,7 +1981,7 @@
 									<span class="text-fg-secondary">· {entry.mediaTitle}</span>
 									{#if entry.videoResolution || entry.streamDecision}
 										<Tag tone="neutral" mono>
-											{[entry.videoResolution?.toUpperCase(), entry.streamDecision]
+											{[entry.videoResolution?.toUpperCase(), formatStreamDecision(entry.streamDecision)]
 												.filter(Boolean)
 												.join(' · ')}
 										</Tag>
@@ -2017,7 +2020,7 @@
 					Upload a <span class="font-mono">tautulli.db</span> SQLite database (max 256 MiB) to import historical users and playback sessions.
 				</p>
 			</div>
-			<Tag tone="neutral" mono>IDEMPOTENT · tautulli:&lt;id&gt;</Tag>
+			<Tag tone="neutral">Safe to re-run</Tag>
 		</div>
 
 		<div class="flex flex-col gap-3 rounded-xl border border-border bg-elevated p-3.5 sm:flex-row sm:items-center sm:justify-between">
@@ -2144,7 +2147,7 @@
 	{#if readiness || health}
 		<section class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface px-4 py-3">
 			<div class="flex flex-wrap items-center gap-2">
-				<span class="font-heading text-xs font-semibold text-fg-primary">System Readiness (/readyz)</span>
+				<span class="font-heading text-xs font-semibold text-fg-primary">System Status</span>
 				{#if health?.version}
 					<Tag tone="cyan" mono>v{health.version}</Tag>
 				{/if}

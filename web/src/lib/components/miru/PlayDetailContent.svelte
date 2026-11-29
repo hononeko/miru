@@ -12,6 +12,7 @@
 		formatClockMs,
 		formatDurationSec,
 		formatMediaTitle,
+		formatStreamDecision,
 		getDecisionMeta,
 		mediaUserLabel
 	} from '$lib/utils';
@@ -42,7 +43,7 @@
 		[
 			detail.streamTech.videoResolution?.toUpperCase(),
 			formatCodecFlow(detail.streamTech.videoCodec, detail.streamTech.transcodeVideoCodec),
-			detail.streamTech.videoDecision
+			formatStreamDecision(detail.streamTech.videoDecision)
 		]
 			.filter(Boolean)
 			.join(' · ') || '—'
@@ -51,7 +52,7 @@
 	const audioSummary = $derived(
 		[
 			formatCodecFlow(detail.streamTech.audioCodec, detail.streamTech.transcodeAudioCodec),
-			detail.streamTech.audioDecision
+			formatStreamDecision(detail.streamTech.audioDecision)
 		]
 			.filter(Boolean)
 			.join(' · ') || '—'

@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+	fillDailyPlaySeries,
+	formatActiveStreamBadge,
 	formatStatPercent,
 	statBarWidth,
 	formatApiKeyExpiry,
@@ -8,16 +10,19 @@ import {
 	formatCalendarDate,
 	formatCalendarMonthDay,
 	formatClockMs,
+	formatCount,
 	formatDateTime,
 	formatDurationSec,
 	formatMediaTitle,
 	formatPreferencePreview,
 	formatRelativeTime,
+	formatStreamDecision,
 	formatTimestamp,
 	getApiKeyStatus,
 	getCalendarDateAxisParts,
 	getDecisionMeta,
 	mediaUserLabel,
+	pluralize,
 	resolveApiKeyExpiresAtMs,
 	safeInitial,
 	validatePassword
@@ -46,11 +51,112 @@ describe('Miru telemetry formatters', () => {
 		expect(formatBandwidthKbps(24_800)).toBe('24.8 Mbps');
 	});
 
-	it('maps stream decisions and HW transcode flags cleanly', () => {
-		expect(getDecisionMeta('direct_play', false).tone).toBe('direct-play');
-		expect(getDecisionMeta('direct_stream', false).shortLabel).toBe('REMUX');
-		expect(getDecisionMeta('transcode', true).label).toBe('HW Transcode');
-		expect(getDecisionMeta('transcode', false).label).toBe('SW Transcode');
+	it('maps stream decisions and HW transcode flags cleanly with consistent long and short labels', () => {
+		expect(getDecisionMeta('direct_play', false)).toEqual({
+			label: 'Direct Play',
+			shortLabel: 'Direct Play',
+			tone: 'direct-play'
+		});
+		expect(getDecisionMeta('direct_stream', false)).toEqual({
+			label: 'Direct Stream',
+			shortLabel: 'Direct Stream',
+			tone: 'direct-stream'
+		});
+		expect(getDecisionMeta('transcode', true)).toEqual({
+			label: 'HW Transcode',
+			shortLabel: 'HW Transcode',
+			tone: 'hw-transcode'
+		});
+		expect(getDecisionMeta('transcode', false)).toEqual({
+			label: 'SW Transcode',
+			shortLabel: 'SW Transcode',
+			tone: 'sw-transcode'
+		});
+
+		expect(formatStreamDecision('direct_play')).toBe('Direct Play');
+		expect(formatStreamDecision('direct_stream')).toBe('Direct Stream');
+		expect(formatStreamDecision('copy')).toBe('Direct Stream');
+		expect(formatStreamDecision('transcode')).toBe('Transcode');
+		expect(formatStreamDecision('transcode', true)).toBe('HW Transcode');
+		expect(formatStreamDecision('transcode', false)).toBe('SW Transcode');
+		expect(formatStreamDecision(null)).toBeNull();
+	});
+
+	it('pluralises counts using Intl.PluralRules', () => {
+		expect(pluralize(1, 'active user', 'active users', 'en-US')).toBe('active user');
+		expect(pluralize(0, 'active user', 'active users', 'en-US')).toBe('active users');
+		expect(pluralize(2, 'active user', 'active users', 'en-US')).toBe('active users');
+		expect(formatCount(1, 'play', 'plays', 'en-US')).toBe('1 play');
+		expect(formatCount(1250, 'play', 'plays', 'en-US')).toBe('1,250 plays');
+	});
+
+	it('formats user profile active stream header badges with playback state and optional server name', () => {
+		const episode = {
+			ratingKey: 'rk-1',
+			mediaType: 'episode',
+			title: 'Tomorrow',
+			grandparentTitle: 'The Bear',
+			parentIndex: 3,
+			mediaIndex: 1,
+			durationMs: 1_800_000
+		};
+		expect(formatActiveStreamBadge({ state: 'paused', serverName: 'Home Plex', media: episode }, false)).toEqual({
+			label: 'Paused · The Bear S03E01',
+			tone: 'neutral',
+			pulse: false
+		});
+		expect(formatActiveStreamBadge({ state: 'playing', serverName: 'Home Plex', media: episode }, true)).toEqual({
+			label: 'Playing · The Bear S03E01 · Home Plex',
+			tone: 'direct-play',
+			pulse: true
+		});
+		expect(formatActiveStreamBadge({ state: 'buffering', serverName: null, media: { ...episode, mediaType: 'movie', title: 'Dune' } }, false)).toEqual({
+			label: 'Buffering · Dune',
+			tone: 'warning',
+			pulse: true
+		});
+	});
+
+	it('fills zero-play days across 7d, 30d, 90d, and all ranges', () => {
+		const nowMs = Date.UTC(2026, 10, 20, 12, 0, 0); // 2026-11-20 UTC
+		expect(fillDailyPlaySeries([], '30d', nowMs)).toEqual([]);
+
+		const sparse = [
+			{ date: '2026-11-09', playCount: 2, watchDurationSec: 3_600, media: [], users: [] },
+			{ date: '2026-11-14', playCount: 1, watchDurationSec: 1_800, media: [], users: [] }
+		];
+
+		const filled30 = fillDailyPlaySeries(sparse, '30d', nowMs);
+		expect(filled30).toHaveLength(30);
+		expect(filled30[0].date).toBe('2026-10-22');
+		expect(filled30[0].playCount).toBe(0);
+		expect(filled30.find((d) => d.date === '2026-11-09')?.playCount).toBe(2);
+		expect(filled30.find((d) => d.date === '2026-11-10')?.playCount).toBe(0);
+		expect(filled30.find((d) => d.date === '2026-11-14')?.playCount).toBe(1);
+		expect(filled30.at(-1)?.date).toBe('2026-11-20');
+		expect(filled30.at(-1)?.playCount).toBe(0);
+
+		const filled7 = fillDailyPlaySeries(
+			[{ date: '2026-11-18', playCount: 3, watchDurationSec: 5_000, media: [], users: [] }],
+			'7d',
+			nowMs
+		);
+		expect(filled7).toHaveLength(7);
+		expect(filled7[0].date).toBe('2026-11-14');
+		expect(filled7.at(-1)?.date).toBe('2026-11-20');
+
+		const filled90 = fillDailyPlaySeries(sparse, '90d', nowMs);
+		expect(filled90).toHaveLength(90);
+
+		const filledAll = fillDailyPlaySeries(sparse, 'all', nowMs);
+		expect(filledAll.map((d) => d.date)).toEqual([
+			'2026-11-09',
+			'2026-11-10',
+			'2026-11-11',
+			'2026-11-12',
+			'2026-11-13',
+			'2026-11-14'
+		]);
 	});
 
 	it('formats episode, movie, and track titles', () => {

@@ -132,8 +132,53 @@ describe('LibrarySectionDetail', () => {
 		expect(screen.queryByRole('group', { name: 'Library view mode' })).toBeNull();
 		expect(screen.queryByText(/Hygiene/)).toBeNull();
 		expect(screen.queryByText(/Proxied via/)).toBeNull();
+		expect(screen.queryByText(/SECTION #/i)).toBeNull();
 		expect(screen.getByText('Growth History')).toBeTruthy();
 		expect(getSpy).not.toHaveBeenCalled();
+	});
+
+	it('shows displayed vs total stale count and loads remaining pages with offset until complete', async () => {
+		const page1 = [
+			{ ratingKey: 'rk-1', sectionKey: '1', mediaType: 'movie', title: 'Movie 1', addedAtMs: 1, playCount: 0, fileSizeBytes: 5_000 },
+			{ ratingKey: 'rk-2', sectionKey: '1', mediaType: 'movie', title: 'Movie 2', addedAtMs: 2, playCount: 0, fileSizeBytes: 4_000 }
+		];
+		const page2 = [
+			{ ratingKey: 'rk-3', sectionKey: '1', mediaType: 'movie', title: 'Movie 3', addedAtMs: 3, playCount: 0, fileSizeBytes: 3_000 }
+		];
+		const getSpy = vi.spyOn(api, 'GET').mockImplementation((async (_path: string, init: { params?: { query?: { offset?: number } } }) => {
+			const offset = init?.params?.query?.offset ?? 0;
+			return {
+				data: {
+					sectionKey: '1',
+					unwatchedDays: 180,
+					sort: 'size_desc',
+					totalStaleCount: 3,
+					totalReclaimableBytes: 12_000,
+					neverPlayedCount: 3,
+					items: offset === 0 ? page1 : page2
+				},
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
+
+		render(LibrarySectionDetail, { props: { stats: makeStats([]), recentItems: [] } });
+		await fireEvent.click(screen.getByRole('tab', { name: 'Hygiene / Stale Media' }));
+
+		expect((await screen.findByTestId('stale-showing-count')).textContent).toContain('Showing 2 of 3 items');
+		const loadMoreBtn = screen.getByRole('button', { name: 'Load more' });
+		await fireEvent.click(loadMoreBtn);
+
+		expect(await screen.findByRole('button', { name: /Movie 3/ })).toBeTruthy();
+		expect(screen.getByTestId('stale-showing-count').textContent).toContain('Showing 3 of 3 items');
+		expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull();
+		expect(getSpy).toHaveBeenCalledWith(
+			'/api/v1/libraries/{id}/stale',
+			expect.objectContaining({
+				params: expect.objectContaining({
+					query: expect.objectContaining({ offset: 2, limit: 100 })
+				})
+			})
+		);
 	});
 
 	it("drops the previous section's stale report when another section is selected, even if it answers last", async () => {

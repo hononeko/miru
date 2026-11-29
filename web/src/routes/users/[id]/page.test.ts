@@ -360,4 +360,165 @@ describe('User profile name', () => {
 		expect(screen.queryByLabelText('Name')).toBeNull();
 		expect(patchSpy).not.toHaveBeenCalled();
 	});
+
+	it('shows truthful paused/playing stream badge, adaptive transcodes, library names, zero-day slots, and em-dash empty tiles', async () => {
+		authStore.principal = {
+			accountId: 'acc-1',
+			username: 'admin',
+			email: null,
+			role: 'ADMIN',
+			linkedMediaUserIds: [],
+			authSource: 'SESSION_COOKIE',
+			avatarUrl: null
+		};
+		serversStore.servers = [
+			{
+				id: 'srv-1',
+				name: 'Home Plex',
+				serverType: 'plex',
+				configured: true,
+				reachable: true,
+				websocketEnabled: true,
+				websocketState: 'CONNECTED'
+			},
+			{
+				id: 'srv-2',
+				name: 'Studio Jellyfin',
+				serverType: 'jellyfin',
+				configured: true,
+				reachable: true,
+				websocketEnabled: true,
+				websocketState: 'CONNECTED'
+			}
+		];
+		serversStore.loaded = true;
+
+		const pausedDetail: UserDetailResponse = {
+			...sampleDetail,
+			user: { ...sampleDetail.user, isStreaming: true, activeStreamCount: 1 },
+			activeStreams: [
+				{
+					serverId: 'srv-1',
+					serverName: 'Home Plex',
+					serverType: 'plex',
+					sessionKey: 's-1',
+					sessionId: 's-1',
+					user: { id: 'u-1', username: 'vehkiya', displayName: 'Vehkiya', avatarUrl: null },
+					media: {
+						ratingKey: 'rk-bear',
+						mediaType: 'episode',
+						title: 'Tomorrow',
+						grandparentTitle: 'The Bear',
+						parentIndex: 3,
+						mediaIndex: 1,
+						durationMs: 2_100_000
+					},
+					player: { name: 'TV', platform: 'tvOS', product: 'Plex', location: 'lan' },
+					technical: { streamDecision: 'transcode', hwTranscode: false, throttled: false },
+					state: 'paused',
+					viewOffsetMs: 500_000,
+					progressPercent: 24,
+					startedAtMs: 1_700_000_000_000,
+					lastSeenAtMs: 1_700_000_010_000,
+					pausedDurationSec: 30
+				}
+			]
+		};
+
+		const swTranscodeStats: UserStatsResponse = {
+			...sampleStats,
+			totalPlays: 20,
+			playsPerDay: [
+				{ date: '2026-11-09', playCount: 2, watchDurationSec: 3_600, media: [], users: [] },
+				{ date: '2026-11-14', playCount: 3, watchDurationSec: 5_400, media: [], users: [] }
+			],
+			decisionBreakdown: {
+				directPlay: 1,
+				directStream: 0,
+				transcode: 19,
+				hwTranscode: 0,
+				total: 20,
+				directPlayPercent: 5,
+				directStreamPercent: 0,
+				transcodePercent: 95,
+				hwTranscodePercent: 0
+			},
+			libraryBreakdown: [
+				{ librarySectionKey: '2', librarySectionTitle: 'TV Shows', playCount: 14, watchDurationSec: 25_000, percent: 70 },
+				{ librarySectionKey: '1', librarySectionTitle: 'Movies', playCount: 6, watchDurationSec: 11_000, percent: 30 }
+			]
+		};
+
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/users/{id}') {
+				return { data: pausedDetail, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/users/{id}/stats') {
+				return { data: swTranscodeStats, response: new Response(null, { status: 200 }) };
+			}
+			return { data: sampleWrapped, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		const { container } = render(UserProfilePage);
+
+		await waitFor(() => {
+			expect(screen.getByText('Paused · The Bear S03E01 · Home Plex')).toBeTruthy();
+		});
+		expect(container.textContent).not.toContain('WATCHING');
+		expect(container.textContent).not.toContain('Last seen Active now');
+		expect(container.textContent).toContain('Active now');
+
+		// Adaptive Transcodes tile shows 95.0% and "19 SW transcodes" instead of "0.0% · 0 GPU"
+		expect(screen.getAllByText('95.0%').length).toBeGreaterThanOrEqual(1);
+		expect(screen.getByText('19 SW transcodes')).toBeTruthy();
+		expect(container.textContent).not.toContain('0 GPU');
+		expect(container.textContent).not.toContain('Remux');
+
+		// Library breakdown shows library names, not "Sec 2"
+		expect(screen.getByText('TV Shows · 70%')).toBeTruthy();
+		expect(screen.getByText('Movies · 30%')).toBeTruthy();
+		expect(container.textContent).not.toContain('Sec 2');
+
+		// 30d Daily Activity fills all 30 day slots
+		expect(screen.getAllByRole('button', { name: /\d{4}-\d{2}-\d{2}:/ })).toHaveLength(30);
+
+		// Zero plays shows em-dash + "No plays yet" rather than 0.0%
+		cleanup();
+		const emptyStats: UserStatsResponse = {
+			...sampleStats,
+			totalPlays: 0,
+			totalWatchDurationSec: 0,
+			averageCompletionPercent: 0,
+			completedPlays: 0,
+			longestBingeStreakDays: 0,
+			maxDailyPlays: 0,
+			playsPerDay: [],
+			decisionBreakdown: {
+				directPlay: 0,
+				directStream: 0,
+				transcode: 0,
+				hwTranscode: 0,
+				total: 0,
+				directPlayPercent: 0,
+				directStreamPercent: 0,
+				transcodePercent: 0,
+				hwTranscodePercent: 0
+			}
+		};
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/users/{id}') {
+				return { data: { ...sampleDetail, totalPlays: 0, totalWatchDurationSec: 0 }, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/users/{id}/stats') {
+				return { data: emptyStats, response: new Response(null, { status: 200 }) };
+			}
+			return { data: sampleWrapped, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		const emptyRender = render(UserProfilePage);
+		await waitFor(() => {
+			expect(screen.getAllByText('No plays yet').length).toBeGreaterThanOrEqual(5);
+		});
+		expect(emptyRender.container.textContent).not.toContain('0.0%');
+	});
 });

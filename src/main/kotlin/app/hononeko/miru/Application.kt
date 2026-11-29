@@ -204,10 +204,7 @@ private fun runServer() {
     val sessionRepository = ExposedAuthSessionRepository(databaseHandle)
     val emailLinker = EmailMediaUserLinker(accountRepository, userRepository, appConfig.auth)
     val authService = initAuthService(appConfig, databaseHandle, accountRepository, sessionRepository, userRepository, emailLinker)
-    val (oidcClient, oidcAuthService) =
-        initOidcServices(appConfig, authService, accountRepository, emailLinker)
-    val historyAndStatsService =
-        createHistoryAndStatsService(playbackHistoryRepository, userRepository, mediaServerRepository, accountRepository, statsCache)
+    val (oidcClient, oidcAuthService) = initOidcServices(appConfig, authService, accountRepository, emailLinker)
     val tautulliImporterService =
         createTautulliImporterService(mediaServerRepository, userRepository, playbackHistoryRepository, appConfig, accountRepository) {
             authService.invalidateAccount(it)
@@ -225,6 +222,10 @@ private fun runServer() {
             accountRepository = accountRepository,
             onExpiredSessionsCleaned = { nowMs -> authService.evictExpiredSessions(nowMs) },
             onAccountProfileChanged = authService::invalidateAccount,
+        )
+    val historyAndStatsService =
+        createHistoryAndStatsService(
+            playbackHistoryRepository, userRepository, mediaServerRepository, accountRepository, statsCache, wiring.libraryRepository,
         )
     attachAccountProfileAutoImporter(authService, accountRepository, userRepository, mediaServerRepository, emailLinker, wiring)
     val readinessChecks = listOf(NamedReadinessCheck("database", DatabaseReadinessCheck(databaseHandle)))
@@ -325,9 +326,9 @@ internal fun createCoreServiceWiring(
     onExpiredSessionsCleaned: (Long) -> Unit = {},
     onAccountProfileChanged: (String) -> Unit = {},
 ): CoreServiceWiring {
+    val libraryRepository = ExposedLibraryRepository(databaseHandle)
     val (plexRuntimeManager, jellyfinRuntimeManager, mediaServerRegistry) =
         createMediaServerRuntimes(appConfig, databaseHandle, mediaServerRepository, userRepository, playbackHistoryRepository)
-    val libraryRepository = ExposedLibraryRepository(databaseHandle)
     val sectionAccessChecker =
         MediaSectionAccessChecker(
             libraryRepository = libraryRepository,
@@ -370,6 +371,7 @@ internal fun createCoreServiceWiring(
             mediaServerRegistry,
             accountRepository,
             onAccountProfileChanged,
+            libraryRepository,
         )
     val streamControlService =
         createStreamControlService(
@@ -646,6 +648,7 @@ private fun createStreamsAndUsersService(
     mediaServerRegistry: MediaServerRegistry,
     authAccountRepository: AuthAccountRepository? = null,
     onAccountProfileChanged: (String) -> Unit = {},
+    libraryRepository: ExposedLibraryRepository? = null,
 ): StreamsAndUsersService =
     StreamsAndUsersService(
         activeSessionRepository = activeSessionRepository,
@@ -656,6 +659,7 @@ private fun createStreamsAndUsersService(
         mediaServerRepository = mediaServerRepository,
         authAccountRepository = authAccountRepository,
         onAccountProfileChanged = onAccountProfileChanged,
+        libraryRepository = libraryRepository,
     )
 
 private fun createStreamControlService(

@@ -34,8 +34,10 @@
 	import { TerminationTracker } from '$stores/terminations.svelte';
 	import {
 		cn,
+		fillDailyPlaySeries,
 		formatBandwidthKbps,
 		formatCalendarDate,
+		formatCount,
 		formatDurationSec,
 		formatRelativeTime,
 		formatStatPercent,
@@ -296,7 +298,7 @@
 		return normalized ? normalized.charAt(0).toUpperCase() + normalized.slice(1) : 'Media';
 	}
 
-	const dailyDays = $derived(overview?.playsPerDay ?? []);
+	const dailyDays = $derived(fillDailyPlaySeries(overview?.playsPerDay ?? [], range));
 
 	const dailyUserLegend = $derived.by(() => {
 		const totals = new Map<string, { id: string; label: string; total: number }>();
@@ -370,7 +372,7 @@
 					}));
 			}
 			const formattedDate = formatCalendarDate(d.date, preferencesStore.prefs.dateFormat);
-			const playsText = `${d.playCount} ${d.playCount === 1 ? 'play' : 'plays'}`;
+			const playsText = formatCount(d.playCount, 'play', 'plays');
 			return {
 				id: d.date,
 				label: axis.dayLabel,
@@ -437,7 +439,7 @@
 	</PageHeader>
 
 	{#if authStore.isUnlinkedUser}
-		<UnlinkedUserEmptyState context="live streams and playback telemetry" />
+		<UnlinkedUserEmptyState context="live streams and playback activity" />
 	{:else}
 		<ServerFilterBar {selectedServerId} onchange={(id) => (selectedServerId = id)} />
 		<!-- KPI Strip -->
@@ -460,7 +462,7 @@
 		</div>
 	{/if}
 
-	<section class="grid grid-cols-2 gap-3 lg:grid-cols-4 lg:gap-4" aria-label="Key telemetry metrics">
+	<section class="grid grid-cols-2 gap-3 lg:grid-cols-4 lg:gap-4" aria-label="Key activity metrics">
 		<KpiCard
 			label="Active Streams"
 			value={String(selectedServerId ? visibleStreams.length : streamsStore.totalCount)}
@@ -475,9 +477,15 @@
 		/>
 		<KpiCard
 			label={`Direct Play (${range})`}
-			value={overview ? formatStatPercent(overview.decisionBreakdown.directPlayPercent) : '—'}
+			value={overview
+				? overview.decisionBreakdown.total > 0
+					? formatStatPercent(overview.decisionBreakdown.directPlayPercent)
+					: '—'
+				: '—'}
 			subtitle={overview
-				? `${overview.decisionBreakdown.directPlay} Direct · ${overview.decisionBreakdown.directStream} Remux · ${overview.decisionBreakdown.transcode} Transcode`
+				? overview.decisionBreakdown.total > 0
+					? `${overview.decisionBreakdown.directPlay} Direct Play · ${overview.decisionBreakdown.directStream} Direct Stream · ${overview.decisionBreakdown.transcode} Transcode`
+					: 'No plays yet'
 				: loadingStats
 					? 'Loading…'
 					: 'Unavailable'}
@@ -504,8 +512,14 @@
 		</KpiCard>
 		<KpiCard
 			label={`Watch Time (${range})`}
-			value={overview ? formatDurationSec(overview.totalWatchDurationSec) : '—'}
-			subtitle={overview ? `${overview.totalPlays} plays · ${overview.activeUsers} active users` : 'Loading…'}
+			value={overview ? (overview.totalPlays > 0 ? formatDurationSec(overview.totalWatchDurationSec) : '—') : '—'}
+			subtitle={overview
+				? overview.totalPlays > 0
+					? `${formatCount(overview.totalPlays, 'play', 'plays')} · ${formatCount(overview.activeUsers, 'active user', 'active users')}`
+					: 'No plays yet'
+				: loadingStats
+					? 'Loading…'
+					: 'Unavailable'}
 			dotClass="bg-chart-3"
 		/>
 	</section>
@@ -644,7 +658,7 @@
 								<div class="flex items-center justify-between text-xs">
 									<span class="text-fg-secondary">{row.label}</span>
 									<span class="font-mono text-[11px] text-fg-primary tabular-nums">
-										{row.count} {row.count === 1 ? 'stream' : 'streams'} · {formatBandwidthKbps(row.kbps)}
+										{formatCount(row.count, 'stream', 'streams')} · {formatBandwidthKbps(row.kbps)}
 									</span>
 								</div>
 								<div class="h-1.5 w-full overflow-hidden rounded-full bg-subtle">
@@ -680,7 +694,7 @@
 					</div>
 					{#if peakDay && (analyticsMetric === 'duration' ? peakDay.watchDurationSec > 0 : peakDay.playCount > 0)}
 						<span class="font-mono text-[11px] font-medium text-primary-text">
-							Peak: {analyticsMetric === 'duration' ? formatDurationSec(peakDay.watchDurationSec) : `${peakDay.playCount} plays`} ({peakDay.date})
+							Peak: {analyticsMetric === 'duration' ? formatDurationSec(peakDay.watchDurationSec) : formatCount(peakDay.playCount, 'play', 'plays')} ({peakDay.date})
 						</span>
 					{/if}
 				</div>
@@ -711,9 +725,13 @@
 										{/if}
 									</div>
 									<span class="font-mono text-[11px] text-cyan-hi tabular-nums">
-										{day.playCount} {day.playCount === 1 ? 'play' : 'plays'} · {formatDurationSec(day.watchDurationSec)}
+										{formatCount(day.playCount, 'play', 'plays')} · {formatDurationSec(day.watchDurationSec)}
 									</span>
 								</div>
+
+								{#if day.playCount === 0}
+									<p class="text-[11px] text-fg-muted">No plays recorded</p>
+								{/if}
 
 								{#if day.users.length > 0}
 									<div class="flex flex-col gap-1">
@@ -766,7 +784,7 @@
 														</p>
 													</div>
 													<span class="shrink-0 font-mono text-[10px] text-fg-secondary tabular-nums">
-														{item.playCount} {item.playCount === 1 ? 'play' : 'plays'} · {formatDurationSec(item.watchDurationSec)}
+														{formatCount(item.playCount, 'play', 'plays')} · {formatDurationSec(item.watchDurationSec)}
 													</span>
 												</button>
 											{/each}
@@ -810,7 +828,7 @@
 											{item.title}
 										</p>
 										<p class="text-[10px] text-fg-muted">
-											{item.kind} · {item.playCount} {item.playCount === 1 ? 'play' : 'plays'}
+											{item.kind} · {formatCount(item.playCount, 'play', 'plays')}
 										</p>
 									</div>
 								</div>

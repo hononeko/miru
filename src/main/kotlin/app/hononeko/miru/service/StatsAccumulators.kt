@@ -330,7 +330,7 @@ internal class RewatchAndBreakdownAccumulator(
 
     private val rewatched = HashMap<String, RewatchedBucket>()
     private val platforms = HashMap<String, CountDuration>()
-    private val libraries = if (trackLibraries) HashMap<String?, CountDuration>() else null
+    private val libraries = if (trackLibraries) HashMap<Pair<String, String?>, CountDuration>() else null
     private val clients = if (trackClients) HashMap<String, CountDuration>() else null
 
     fun record(row: PlaybackHistoryStatsRow) {
@@ -365,7 +365,7 @@ internal class RewatchAndBreakdownAccumulator(
 
         if (libraries != null) {
             val libraryKey = row.librarySectionKey?.takeIf { it.isNotBlank() }
-            libraries.getOrPut(libraryKey) { CountDuration() }.add(duration)
+            libraries.getOrPut(row.serverId to libraryKey) { CountDuration() }.add(duration)
         }
         if (clients != null) {
             val clientKey =
@@ -424,11 +424,17 @@ internal class RewatchAndBreakdownAccumulator(
         totalPlays: Long,
         totalWatchDurationSec: Long,
         metric: AnalyticsMetric,
-    ): List<LibraryBreakdownDto> =
-        libraries
-            .orEmpty()
-            .entries
-            .map { (librarySectionKey, stats) ->
+        sectionTitleResolver: (serverId: String, sectionKey: String) -> String? = { _, _ -> null },
+    ): List<LibraryBreakdownDto> {
+        val grouped = LinkedHashMap<Pair<String?, String?>, CountDuration>()
+        for ((keyPair, stats) in libraries.orEmpty()) {
+            val (serverId, sectionKey) = keyPair
+            val title = sectionKey?.let { sectionTitleResolver(serverId, it) }?.trim()?.takeIf { it.isNotEmpty() }
+            grouped.getOrPut(sectionKey to title) { CountDuration() }.add(stats.playCount, stats.watchDurationSec)
+        }
+        return grouped.entries
+            .map { (sectionPair, stats) ->
+                val (librarySectionKey, librarySectionTitle) = sectionPair
                 val pct =
                     when (metric) {
                         AnalyticsMetric.PLAYS -> computeStatsPercent(stats.playCount, totalPlays)
@@ -436,11 +442,13 @@ internal class RewatchAndBreakdownAccumulator(
                     }
                 LibraryBreakdownDto(
                     librarySectionKey = librarySectionKey,
+                    librarySectionTitle = librarySectionTitle,
                     playCount = stats.playCount,
                     watchDurationSec = stats.watchDurationSec,
                     percent = pct,
                 )
             }.sortedWith(libraryComparator(metric))
+    }
 
     fun buildTopClients(
         totalPlays: Long,
@@ -722,11 +730,11 @@ private fun libraryComparator(metric: AnalyticsMetric): Comparator<LibraryBreakd
         AnalyticsMetric.PLAYS ->
             compareByDescending<LibraryBreakdownDto> { it.playCount }
                 .thenByDescending { it.watchDurationSec }
-                .thenBy { it.librarySectionKey.orEmpty().lowercase() }
+                .thenBy { (it.librarySectionTitle ?: it.librarySectionKey).orEmpty().lowercase() }
         AnalyticsMetric.DURATION ->
             compareByDescending<LibraryBreakdownDto> { it.watchDurationSec }
                 .thenByDescending { it.playCount }
-                .thenBy { it.librarySectionKey.orEmpty().lowercase() }
+                .thenBy { (it.librarySectionTitle ?: it.librarySectionKey).orEmpty().lowercase() }
     }
 
 private fun rewatchedComparator(metric: AnalyticsMetric): Comparator<RewatchedMediaStatDto> =

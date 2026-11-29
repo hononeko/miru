@@ -1,6 +1,12 @@
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
-import type { ActiveStreamDto, DateFormatPreference, TimeFormatPreference } from '$api/types';
+import type {
+	ActiveStreamDto,
+	DailyPlayStatDto,
+	DateFormatPreference,
+	StatsRange,
+	TimeFormatPreference
+} from '$api/types';
 
 export interface UserDateTimePrefs {
 	timeFormat?: TimeFormatPreference;
@@ -230,17 +236,183 @@ export interface DecisionBadgeMeta {
 }
 
 export function getDecisionMeta(decision: string | null | undefined, hwTranscode = false): DecisionBadgeMeta {
-	const norm = (decision ?? '').toLowerCase();
-	if (norm === 'direct_play') {
-		return { label: 'Direct Play', shortLabel: 'DIRECT PLAY', tone: 'direct-play' };
+	const norm = (decision ?? '').trim().toLowerCase();
+	if (norm === 'direct_play' || norm === 'directplay') {
+		return { label: 'Direct Play', shortLabel: 'Direct Play', tone: 'direct-play' };
 	}
-	if (norm === 'direct_stream') {
-		return { label: 'Direct Stream', shortLabel: 'REMUX', tone: 'direct-stream' };
+	if (norm === 'direct_stream' || norm === 'directstream' || norm === 'copy') {
+		return { label: 'Direct Stream', shortLabel: 'Direct Stream', tone: 'direct-stream' };
 	}
 	if (hwTranscode) {
-		return { label: 'HW Transcode', shortLabel: 'HW TRANSCODE', tone: 'hw-transcode' };
+		return { label: 'HW Transcode', shortLabel: 'HW Transcode', tone: 'hw-transcode' };
 	}
-	return { label: 'SW Transcode', shortLabel: 'SW TRANSCODE', tone: 'sw-transcode' };
+	return { label: 'SW Transcode', shortLabel: 'SW Transcode', tone: 'sw-transcode' };
+}
+
+/**
+ * Formats a stream or track delivery decision using Miru's unified vocabulary without leaking raw enum values.
+ * When `hwTranscode` is omitted or null, `transcode` renders as "Transcode".
+ */
+export function formatStreamDecision(
+	decision: string | null | undefined,
+	hwTranscode?: boolean | null
+): string | null {
+	const norm = (decision ?? '').trim().toLowerCase();
+	if (!norm) return null;
+	if (norm === 'direct_play' || norm === 'directplay') return 'Direct Play';
+	if (norm === 'direct_stream' || norm === 'directstream' || norm === 'copy') return 'Direct Stream';
+	if (norm === 'transcode') {
+		if (hwTranscode === true) return 'HW Transcode';
+		if (hwTranscode === false) return 'SW Transcode';
+		return 'Transcode';
+	}
+	if (norm === 'burn') return 'Burn-in';
+	if (norm === 'ignore' || norm === 'none') return 'None';
+	return norm
+		.split(/[\s_-]+/)
+		.filter(Boolean)
+		.map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+		.join(' ');
+}
+
+let cachedPluralRules: { locale: string | undefined; rules: Intl.PluralRules } | null = null;
+
+function getPluralRules(locale?: string): Intl.PluralRules {
+	if (!cachedPluralRules || cachedPluralRules.locale !== locale) {
+		cachedPluralRules = { locale, rules: new Intl.PluralRules(locale) };
+	}
+	return cachedPluralRules.rules;
+}
+
+/** Picks singular or plural form using the active locale's `Intl.PluralRules`. */
+export function pluralize(count: number, singular: string, plural: string, locale?: string): string {
+	return getPluralRules(locale).select(count) === 'one' ? singular : plural;
+}
+
+/** Formats a locale-grouped number with its pluralised noun (e.g. "1 active user", "2 active users"). */
+export function formatCount(count: number, singular: string, plural: string, locale?: string): string {
+	return `${count.toLocaleString(locale)} ${pluralize(count, singular, plural, locale)}`;
+}
+
+export interface ActiveStreamHeaderBadge {
+	label: string;
+	tone: 'direct-play' | 'warning' | 'neutral';
+	pulse: boolean;
+}
+
+/** Formats the user profile header stream status pill (state-aware, never bare "WATCHING <title>"). */
+export function formatActiveStreamBadge(
+	stream: Pick<ActiveStreamDto, 'state' | 'serverName' | 'media'>,
+	includeServer = false
+): ActiveStreamHeaderBadge {
+	const stateNorm = (stream.state ?? '').trim().toLowerCase();
+	let stateLabel: string;
+	let tone: ActiveStreamHeaderBadge['tone'];
+	let pulse: boolean;
+	if (stateNorm === 'paused') {
+		stateLabel = 'Paused';
+		tone = 'neutral';
+		pulse = false;
+	} else if (stateNorm === 'buffering') {
+		stateLabel = 'Buffering';
+		tone = 'warning';
+		pulse = true;
+	} else {
+		stateLabel = 'Playing';
+		tone = 'direct-play';
+		pulse = true;
+	}
+
+	const { media } = stream;
+	let mediaLabel = media.title;
+	if (media.mediaType === 'episode' && media.grandparentTitle) {
+		const s = media.parentIndex != null ? `S${pad2(media.parentIndex)}` : '';
+		const e = media.mediaIndex != null ? `E${pad2(media.mediaIndex)}` : '';
+		const code = `${s}${e}`;
+		mediaLabel = code ? `${media.grandparentTitle} ${code}` : `${media.grandparentTitle} · ${media.title}`;
+	} else if (media.mediaType === 'track' && media.grandparentTitle) {
+		mediaLabel = `${media.grandparentTitle} · ${media.title}`;
+	}
+
+	const parts = [stateLabel, mediaLabel];
+	if (includeServer && stream.serverName?.trim()) {
+		parts.push(stream.serverName.trim());
+	}
+	return { label: parts.join(' · '), tone, pulse };
+}
+
+function isoDateToUtcEpochDay(isoDate: string): number | null {
+	const parsed = parseIsoCalendarDate(isoDate);
+	if (!parsed) return null;
+	return Math.floor(Date.UTC(Number(parsed.year), parsed.month - 1, parsed.day) / MILLIS_PER_DAY);
+}
+
+function utcEpochDayToIsoDate(epochDay: number): string {
+	const d = new Date(epochDay * MILLIS_PER_DAY);
+	return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`;
+}
+
+/**
+ * Expands sparse daily play stats so every UTC day in a range (`7d`, `30d`, `90d`, or `all`) has a slot,
+ * filling missing days with zero plays/duration. Returns `[]` when there are no plays in the range.
+ */
+export function fillDailyPlaySeries(
+	days: DailyPlayStatDto[],
+	range: StatsRange,
+	nowMs = Date.now()
+): DailyPlayStatDto[] {
+	if (days.length === 0) return [];
+
+	const byEpochDay = new Map<number, DailyPlayStatDto>();
+	let minDataDay = Infinity;
+	let maxDataDay = -Infinity;
+
+	for (const day of days) {
+		const epochDay = isoDateToUtcEpochDay(day.date);
+		if (epochDay === null) continue;
+		byEpochDay.set(epochDay, day);
+		if (epochDay < minDataDay) minDataDay = epochDay;
+		if (epochDay > maxDataDay) maxDataDay = epochDay;
+	}
+
+	if (!Number.isFinite(minDataDay) || !Number.isFinite(maxDataDay)) {
+		return days;
+	}
+
+	const rangeDays = range === '7d' ? 7 : range === '30d' ? 30 : range === '90d' ? 90 : null;
+	let startDay: number;
+	let endDay: number;
+
+	if (rangeDays === null) {
+		startDay = minDataDay;
+		endDay = maxDataDay;
+	} else {
+		const todayDay = Math.floor(nowMs / MILLIS_PER_DAY);
+		if (maxDataDay >= todayDay - (rangeDays - 1) && maxDataDay <= todayDay) {
+			endDay = todayDay;
+			startDay = Math.min(minDataDay, todayDay - (rangeDays - 1));
+		} else {
+			endDay = maxDataDay;
+			startDay = Math.min(minDataDay, maxDataDay - (rangeDays - 1));
+		}
+	}
+
+	const filled: DailyPlayStatDto[] = [];
+	for (let epochDay = startDay; epochDay <= endDay; epochDay++) {
+		const existing = byEpochDay.get(epochDay);
+		if (existing) {
+			filled.push(existing);
+		} else {
+			filled.push({
+				date: utcEpochDayToIsoDate(epochDay),
+				playCount: 0,
+				watchDurationSec: 0,
+				media: [],
+				users: []
+			});
+		}
+	}
+	return filled;
 }
 
 export function formatMediaTitle(media: {

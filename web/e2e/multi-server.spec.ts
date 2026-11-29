@@ -108,6 +108,27 @@ test.describe.serial('Multi-server Plex + Jellyfin E2E (live SSE, artwork proxy,
 		await expect(jfCard).toContainText('JELLYFIN · Studio Jellyfin');
 		await expect(jfCard).toContainText('Transcode');
 
+		// At phone width the server and state badges must not squeeze the titles or overflow the cards
+		await page.setViewportSize({ width: 390, height: 844 });
+		for (const [card, title] of [
+			[plexCard, 'Spirited Away'],
+			[jfCard, 'Arrival']
+		] as const) {
+			const heading = card.getByRole('heading', { name: title });
+			await expect(heading).toBeVisible();
+			const box = await heading.boundingBox();
+			expect(box?.width ?? 0).toBeGreaterThan(40);
+			// Compare edges rather than scrollWidth: the live card's decorative glow sits 1px outside the border
+			const overflowing = await card.evaluate((el) => {
+				const right = el.getBoundingClientRect().right;
+				return [...el.querySelectorAll('*')]
+					.filter((child) => child.getBoundingClientRect().right > right + 0.5)
+					.map((child) => child.textContent?.trim());
+			});
+			expect(overflowing).toEqual([]);
+		}
+		await page.setViewportSize({ width: 1280, height: 720 });
+
 		// Verify Jellyfin poster image actually loaded through Miru's artwork proxy
 		const jfPosterImg = jfCard.locator('img').first();
 		await expect(jfPosterImg).toBeVisible();

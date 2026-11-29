@@ -1,6 +1,7 @@
-import { cleanup, render } from '@testing-library/svelte';
+import { cleanup, render, screen } from '@testing-library/svelte';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ActiveStreamDto } from '$api/types';
+import { serversStore } from '$stores/servers.svelte';
 import StreamCard from './StreamCard.svelte';
 
 function makeStream(state: string): ActiveStreamDto {
@@ -64,5 +65,87 @@ describe('StreamCard active stream animation classes', () => {
 		const article = container.querySelector('article');
 		expect(article?.className).not.toContain('stream-card-live');
 		expect(container.querySelector('.stream-progress-live')).toBeNull();
+	});
+});
+
+describe('StreamCard layout with a long server name', () => {
+	const longName = 'Studio Jellyfin in the Basement Rack';
+
+	afterEach(() => {
+		cleanup();
+		serversStore.reset();
+	});
+
+	function renderOnSecondServer() {
+		serversStore.servers = [
+			{
+				id: 'srv-1',
+				name: 'Home Plex',
+				serverType: 'plex',
+				configured: true,
+				reachable: true,
+				websocketEnabled: true,
+				websocketState: 'CONNECTED'
+			},
+			{
+				id: 'srv-2',
+				name: longName,
+				serverType: 'jellyfin',
+				configured: true,
+				reachable: true,
+				websocketEnabled: true,
+				websocketState: 'CONNECTED'
+			}
+		];
+		serversStore.loaded = true;
+		const stream = {
+			...makeStream('playing'),
+			serverId: 'srv-2',
+			serverType: 'jellyfin',
+			serverName: longName
+		};
+		return render(StreamCard, { props: { stream } });
+	}
+
+	it('keeps the title out of the badge row so the badges cannot squeeze it', () => {
+		const { getByTestId } = renderOnSecondServer();
+		const title = screen.getByRole('heading', { name: 'Dune: Part Two' });
+		const status = getByTestId('stream-card-status');
+
+		expect(status.contains(title)).toBe(false);
+		expect(title.className).toContain('line-clamp-2');
+		expect(title.className).not.toContain('truncate');
+		// The badge row wraps on a narrow card instead of overflowing it
+		expect(status.className).toContain('flex-wrap');
+		expect(status.textContent).toContain('Playing');
+	});
+
+	it('truncates a long server name inside its badge and keeps the full name as a tooltip', () => {
+		const { getByTestId } = renderOnSecondServer();
+		const label = getByTestId('stream-card-status').querySelector(`[title="JELLYFIN · ${longName}"]`);
+
+		expect(label).not.toBeNull();
+		expect(label?.className).toContain('truncate');
+		expect(label?.textContent).toBe(`JELLYFIN · ${longName}`);
+	});
+
+	it('shows the audio chain and transcode speed at every width', () => {
+		serversStore.reset();
+		const stream = makeStream('playing');
+		stream.technical = {
+			...stream.technical,
+			streamDecision: 'transcode',
+			hwTranscode: true,
+			audioCodec: 'truehd',
+			transcodeAudioCodec: 'opus',
+			transcodeSpeed: 2.6
+		};
+		render(StreamCard, { props: { stream } });
+
+		const audio = screen.getByText('TRUEHD → OPUS');
+		const speed = screen.getByText(/SPEED/);
+		for (const chip of [audio, speed.closest('span') ?? speed]) {
+			expect(chip.className).not.toContain('hidden');
+		}
 	});
 });

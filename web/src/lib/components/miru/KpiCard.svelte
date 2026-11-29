@@ -23,7 +23,7 @@
 
 <div
 	class={cn(
-		'flex flex-col justify-between gap-2 rounded-xl border border-border bg-surface p-4 shadow-xs transition-colors duration-150 hover:border-border-strong dark:shadow-none',
+		'flex flex-col justify-between gap-2 rounded-xl border border-border bg-surface p-3 shadow-xs transition-colors duration-150 hover:border-border-strong sm:p-4 dark:shadow-none',
 		className
 	)}
 >
@@ -38,6 +38,7 @@
 		{@render extra()}
 	{/if}
 	{#if subtitle}
-		<p class="truncate text-[11px] text-fg-muted">{subtitle}</p>
+		<!-- Wraps rather than truncates: the breakdown is the point of the subtitle on a narrow tile -->
+		<p class="text-[11px] text-pretty text-fg-muted">{subtitle}</p>
 	{/if}
 </div>

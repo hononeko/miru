@@ -60,6 +60,7 @@ import org.jetbrains.exposed.v1.jdbc.update
 import kotlin.math.roundToLong
 
 private const val IMPORT_KEY_QUERY_CHUNK_SIZE = 500
+private const val WATCH_TIME_KEY_CHUNK_SIZE = 500
 private const val STATS_STREAM_FETCH_SIZE = 500
 private const val COMPLETION_ROUNDING_SCALE = 100.0
 private const val MILLIS_PER_UTC_HOUR = 3_600_000L
@@ -186,6 +187,7 @@ interface PlaybackHistoryRepository {
         userId: String? = null,
         itemRatingKey: String? = null,
         grandparentTitle: String? = null,
+        mediaTypes: Set<String>? = null,
         onRow: (MediaPlayRow) -> Unit,
     ): Either<MiruError.PersistenceError, Unit> = Either.Right(Unit)
 
@@ -568,19 +570,105 @@ class ExposedPlaybackHistoryRepository(
         userId: String?,
         itemRatingKey: String?,
         grandparentTitle: String?,
+        mediaTypes: Set<String>?,
         onRow: (MediaPlayRow) -> Unit,
-    ): Either<MiruError.PersistenceError, Unit> =
-        readDatabase.exposedReadQuery("playback_history_stream_watch_time_plays") {
-            var condition: Op<Boolean> = PlaybackHistoryTable.serverId eq serverId
-            userId?.let { condition = condition and (PlaybackHistoryTable.userId eq it) }
-            itemRatingKey?.let { key ->
-                var ofItem: Op<Boolean> =
-                    (PlaybackHistoryTable.ratingKey eq key) or (MediaItemsCacheTable.grandparentRatingKey eq key)
-                grandparentTitle?.let { title -> ofItem = ofItem or (PlaybackHistoryTable.grandparentTitle eq title) }
-                condition = condition and ofItem
-            }
-            streamMediaPlays(condition, onRow)
+    ): Either<MiruError.PersistenceError, Unit> {
+        if (mediaTypes != null && mediaTypes.isEmpty()) {
+            return Either.Right(Unit)
         }
+        return readDatabase.exposedReadQuery("playback_history_stream_watch_time_plays") {
+            var baseCondition: Op<Boolean> = PlaybackHistoryTable.serverId eq serverId
+            userId?.let { baseCondition = baseCondition and (PlaybackHistoryTable.userId eq it) }
+            mediaTypes?.let { baseCondition = baseCondition and (PlaybackHistoryTable.mediaType inList it) }
+
+            if (itemRatingKey == null) {
+                // User/server watch-time stats need neither the library cache join nor sorting.
+                streamPlainMediaPlays(baseCondition, onRow)
+            } else {
+                val childRatingKeys =
+                    MediaItemsCacheTable
+                        .select(MediaItemsCacheTable.ratingKey)
+                        .where {
+                            (MediaItemsCacheTable.serverId eq serverId) and
+                                (MediaItemsCacheTable.grandparentRatingKey eq itemRatingKey)
+                        }.map { it[MediaItemsCacheTable.ratingKey] }
+                val targetRatingKeys = LinkedHashSet<String>(childRatingKeys.size + 1)
+                targetRatingKeys.add(itemRatingKey)
+                targetRatingKeys.addAll(childRatingKeys)
+
+                val seenIds = if (grandparentTitle != null) HashSet<String>() else null
+                for (chunk in targetRatingKeys.chunked(WATCH_TIME_KEY_CHUNK_SIZE)) {
+                    val keyCondition = baseCondition and (PlaybackHistoryTable.ratingKey inList chunk)
+                    streamUnorderedJoinedMediaPlays(keyCondition, seenIds, onRow)
+                }
+                if (grandparentTitle != null) {
+                    val titleCondition = baseCondition and (PlaybackHistoryTable.grandparentTitle eq grandparentTitle)
+                    streamUnorderedJoinedMediaPlays(titleCondition, seenIds, onRow)
+                }
+            }
+        }
+    }
+
+    /** Plays from `playback_history` alone without joining `media_items_cache` or sorting. */
+    private fun streamPlainMediaPlays(
+        condition: Op<Boolean>,
+        onRow: (MediaPlayRow) -> Unit,
+    ) {
+        PlaybackHistoryTable
+            .select(
+                PlaybackHistoryTable.userId,
+                PlaybackHistoryTable.mediaType,
+                PlaybackHistoryTable.ratingKey,
+                PlaybackHistoryTable.title,
+                PlaybackHistoryTable.grandparentTitle,
+                PlaybackHistoryTable.year,
+                PlaybackHistoryTable.thumbPath,
+                PlaybackHistoryTable.librarySectionKey,
+                PlaybackHistoryTable.watchedDurationSec,
+                PlaybackHistoryTable.startedAtMs,
+                PlaybackHistoryTable.stoppedAtMs,
+            ).where { condition }
+            .fetchSize(STATS_STREAM_FETCH_SIZE)
+            .forEach { row -> onRow(row.toMediaPlayRow()) }
+    }
+
+    /** Plays with their cached library item, without sorting, deduplicating by play id when [seenIds] is provided. */
+    private fun streamUnorderedJoinedMediaPlays(
+        condition: Op<Boolean>,
+        seenIds: MutableSet<String>?,
+        onRow: (MediaPlayRow) -> Unit,
+    ) {
+        PlaybackHistoryTable
+            .join(
+                otherTable = MediaItemsCacheTable,
+                joinType = JoinType.LEFT,
+                additionalConstraint = {
+                    (MediaItemsCacheTable.serverId eq PlaybackHistoryTable.serverId) and
+                        (MediaItemsCacheTable.ratingKey eq PlaybackHistoryTable.ratingKey)
+                },
+            ).select(
+                PlaybackHistoryTable.id,
+                PlaybackHistoryTable.userId,
+                PlaybackHistoryTable.mediaType,
+                PlaybackHistoryTable.ratingKey,
+                PlaybackHistoryTable.title,
+                PlaybackHistoryTable.grandparentTitle,
+                PlaybackHistoryTable.year,
+                PlaybackHistoryTable.thumbPath,
+                PlaybackHistoryTable.librarySectionKey,
+                PlaybackHistoryTable.watchedDurationSec,
+                PlaybackHistoryTable.startedAtMs,
+                PlaybackHistoryTable.stoppedAtMs,
+                MediaItemsCacheTable.sectionKey,
+                MediaItemsCacheTable.grandparentRatingKey,
+            ).where { condition }
+            .fetchSize(STATS_STREAM_FETCH_SIZE)
+            .forEach { row ->
+                if (seenIds == null || seenIds.add(row[PlaybackHistoryTable.id])) {
+                    onRow(row.toMediaPlayRow())
+                }
+            }
+    }
 
     /** Plays with their cached library item, oldest first. */
     private fun streamMediaPlays(

@@ -952,21 +952,34 @@ private fun FunSpecRootScope.watchTimePlayTests(ctxProvider: () -> ContractConte
                 userId: String? = null,
                 itemRatingKey: String? = null,
                 grandparentTitle: String? = null,
+                mediaTypes: Set<String>? = null,
             ): List<Long> {
                 val rows = mutableListOf<MediaPlayRow>()
-                ctx.history.forEachWatchTimePlay("srv-1", userId, itemRatingKey, grandparentTitle) { rows += it }.shouldBeRight()
+                ctx.history
+                    .forEachWatchTimePlay("srv-1", userId, itemRatingKey, grandparentTitle, mediaTypes) { rows += it }
+                    .shouldBeRight()
                 return rows.map { it.startedAtMs }
             }
 
-            started() shouldContainExactly listOf(1_000L, 2_000L, 3_000L, 4_000L, 5_000L)
-            started(itemRatingKey = "11") shouldContainExactly listOf(1_000L)
-            started(itemRatingKey = "201") shouldContainExactly listOf(2_000L)
-            started(itemRatingKey = "200") shouldContainExactly listOf(2_000L, 3_000L)
-            started(itemRatingKey = "200", grandparentTitle = "Severance") shouldContainExactly listOf(2_000L, 3_000L, 4_000L, 5_000L)
-            started(userId = "u-2") shouldContainExactly listOf(3_000L, 5_000L)
-            started(userId = "u-2", itemRatingKey = "200") shouldContainExactly listOf(3_000L)
+            started() shouldContainExactlyInAnyOrder listOf(1_000L, 2_000L, 3_000L, 4_000L, 5_000L)
+            started(itemRatingKey = "11") shouldContainExactlyInAnyOrder listOf(1_000L)
+            started(itemRatingKey = "201") shouldContainExactlyInAnyOrder listOf(2_000L)
+            started(itemRatingKey = "200") shouldContainExactlyInAnyOrder listOf(2_000L, 3_000L)
+            started(itemRatingKey = "200", grandparentTitle = "Severance") shouldContainExactlyInAnyOrder
+                listOf(2_000L, 3_000L, 4_000L, 5_000L)
+            started(userId = "u-2") shouldContainExactlyInAnyOrder listOf(3_000L, 5_000L)
+            started(userId = "u-2", itemRatingKey = "200") shouldContainExactlyInAnyOrder listOf(3_000L)
+            started(mediaTypes = setOf("movie")) shouldContainExactlyInAnyOrder listOf(1_000L)
             started(userId = "u-9") shouldHaveSize 0
             started(itemRatingKey = "404") shouldHaveSize 0
+
+            // Targeted grandparent lookup returns empty for movies and returns same-title siblings for shows
+            ctx.library.findGrandparentsForRatingKey("srv-1", "11").shouldBeRight().shouldBeEmpty()
+            ctx.library.findGrandparentsForRatingKey("srv-1", "200").shouldBeRight() shouldContainExactlyInAnyOrder
+                listOf(
+                    GrandparentItemRecord(sectionKey = "2", title = "Severance", ratingKey = "200"),
+                    GrandparentItemRecord(sectionKey = "3", title = "Severance", ratingKey = "300"),
+                )
 
             val rows = mutableListOf<MediaPlayRow>()
             ctx.history.forEachWatchTimePlay("srv-1", itemRatingKey = "202") { rows += it }.shouldBeRight()
@@ -2071,6 +2084,12 @@ private fun FunSpecRootScope.queryIndexTests(ctxProvider: () -> ContractContext)
                 listOf("server_id ASC", "rating_key ASC", "stopped_at_ms DESC")
             indexColumns(handle, "idx_media_items_cache_rating_key") shouldContainExactly
                 listOf("rating_key ASC", "server_id ASC", "section_key ASC")
+            indexColumns(handle, "idx_media_items_cache_server_grandparent_key") shouldContainExactly
+                listOf("server_id ASC", "grandparent_rating_key ASC", "rating_key ASC")
+            indexColumns(handle, "idx_media_items_cache_server_grandparent_title") shouldContainExactly
+                listOf("server_id ASC", "grandparent_title ASC", "section_key ASC", "grandparent_rating_key ASC")
+            indexColumns(handle, "idx_playback_history_server_grandparent_title") shouldContainExactly
+                listOf("server_id ASC", "grandparent_title ASC")
         }
     }
 }

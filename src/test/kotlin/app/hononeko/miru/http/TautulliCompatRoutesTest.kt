@@ -1098,6 +1098,47 @@ class TautulliCompatRoutesTest :
                     windows("rating_key" to 999_999) shouldContainExactly
                         listOf(Triple(1, 0L, 0), Triple(7, 0L, 0), Triple(30, 0L, 0), Triple(0, 0L, 0))
 
+                    // Live TV and clip plays are excluded from watch-time and item-user stats (even with matching show title)
+                    val carolBefore =
+                        client
+                            .tautulli(
+                                "apikey" to harness.adminKey,
+                                "cmd" to "get_user_watch_time_stats",
+                                "user_id" to 1003,
+                                "query_days" to 1,
+                            ).windows()
+                    harness.play(
+                        ratingKey = "9001",
+                        title = "Live Broadcast",
+                        mediaType = "live_tv",
+                        grandparentTitle = "Severance",
+                        sectionKey = null,
+                        userId = "u-3",
+                        daysAgo = 0,
+                        watchedSec = 1800,
+                    )
+                    harness.play(
+                        ratingKey = "9002",
+                        title = "Trailer",
+                        mediaType = "clip",
+                        grandparentTitle = "Severance",
+                        sectionKey = null,
+                        userId = "u-1",
+                        daysAgo = 0,
+                        watchedSec = 120,
+                    )
+                    windows("rating_key" to 500) shouldContainExactly
+                        listOf(Triple(1, 0L, 0), Triple(7, 600L, 1), Triple(30, 1200L, 2), Triple(0, 1800L, 3))
+                    client
+                        .tautulli("apikey" to harness.adminKey, "cmd" to "get_item_user_stats", "rating_key" to 500)
+                        .envelope()
+                        .data.jsonArray
+                        .map { it.jsonObject.getValue("user_id") } shouldContainExactly
+                        listOf(JsonPrimitive(1001), JsonPrimitive(1002))
+                    client
+                        .tautulli("apikey" to harness.adminKey, "cmd" to "get_user_watch_time_stats", "user_id" to 1003, "query_days" to 1)
+                        .windows() shouldContainExactly carolBefore
+
                     // Shows are found as in get_home_stats
                     val topTv =
                         client
@@ -1182,6 +1223,11 @@ class TautulliCompatRoutesTest :
                             listOf("cmd" to "get_item_watch_time_stats", "rating_key" to 1, "query_days" to "-1") to "query_days",
                             listOf("cmd" to "get_item_watch_time_stats", "rating_key" to 1, "query_days" to "36501") to "query_days",
                             listOf("cmd" to "get_item_watch_time_stats", "rating_key" to 1, "query_days" to "1,,x") to "query_days",
+                            listOf(
+                                "cmd" to "get_item_watch_time_stats",
+                                "rating_key" to 1,
+                                "query_days" to (1..51).joinToString(","),
+                            ) to "query_days",
                             listOf("cmd" to "get_user_watch_time_stats", "user_id" to 1, "query_days" to "1.5") to "query_days",
                             listOf("cmd" to "get_item_user_stats") to "rating_key",
                             listOf("cmd" to "get_user_watch_time_stats") to "user_id",

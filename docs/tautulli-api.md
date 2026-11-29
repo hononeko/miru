@@ -65,7 +65,7 @@ Seerr only uses **External URL** to link to Tautulli's page of an item (`/info?r
 - `stat_id` is `top_movies`, `popular_movies`, `top_tv`, `popular_tv`, `top_music` or `popular_music`. Without it, all of them are answered.
 - `user_id` is the ID of a Plex account. `user_id`, and in `get_history` also `section_id`, `rating_key` and `media_type`, can be several values separated by commas.
 - `rating_key` of the item commands is the key of a movie, episode or track, or of a show or artist, whose plays are those of its episodes or tracks.
-- `query_days` is a list of days separated by commas, by default `1,7,30,0`. Each window counts the plays that stopped in the last that many days, and `0` is all time. There is one answer per value, in that order.
+- `query_days` is a list of days separated by commas (at most 50 values), by default `1,7,30,0`. Each window counts the plays that stopped in the last that many days, and `0` is all time. There is one answer per value, in that order.
 - `get_tautulli_info` answers the version of Tautulli that this follows, 2.19.1.
 
 ## Differences from Tautulli

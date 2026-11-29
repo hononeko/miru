@@ -3706,7 +3706,7 @@ paths:
           in: query
           description: >-
             Days of each watch time window, separated by commas, where 0 is all time (get_item_watch_time_stats,
-            get_user_watch_time_stats). Each is from 0 to 36500.
+            get_user_watch_time_stats). Each is from 0 to 36500, with at most 50 values.
           schema:
             type: string
             default: 1,7,30,0

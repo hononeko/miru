@@ -42,5 +42,6 @@ sealed interface SessionEvent {
         val historyRecord: PlaybackHistoryRecord?,
         val mergedIntoHistory: Boolean,
         val reason: StopReason,
+        val newlyWatched: Boolean = false,
     ) : SessionEvent
 }

@@ -2,6 +2,7 @@ package app.hononeko.miru.webhook
 
 import app.hononeko.miru.persistence.model.ActiveSessionRecord
 import app.hononeko.miru.persistence.model.GuardrailRuleType
+import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.TerminationAuditSource
 import app.hononeko.miru.persistence.model.UserRecord
 import kotlinx.serialization.Serializable
@@ -91,6 +92,29 @@ internal fun ActiveSessionRecord.toWebhookSessionPayload(): WebhookSessionPayloa
         playerName = player.playerName,
         playerPlatform = player.playerPlatform,
         bandwidthKbps = streamTech.bandwidthKbps,
+    )
+
+internal fun toWatchedWebhookSessionPayload(
+    session: ActiveSessionRecord,
+    history: PlaybackHistoryRecord,
+): WebhookSessionPayload =
+    WebhookSessionPayload(
+        sessionKey = session.sessionKey,
+        sessionId = session.sessionId,
+        state = "stopped",
+        mediaType = history.media.mediaType,
+        title = history.media.title,
+        grandparentTitle = history.media.grandparentTitle,
+        streamDecision = history.streamTech.streamDecision,
+        videoDecision = history.streamTech.videoDecision,
+        audioDecision = history.streamTech.audioDecision,
+        videoResolution = history.streamTech.videoResolution,
+        videoCodec = history.streamTech.videoCodec,
+        transcodeVideoCodec = history.streamTech.transcodeVideoCodec,
+        hwTranscode = history.streamTech.hwTranscode,
+        playerName = history.player.playerName,
+        playerPlatform = history.player.playerPlatform,
+        bandwidthKbps = history.streamTech.bandwidthKbps,
     )
 
 internal fun UserRecord.toWebhookUserPayload(): WebhookUserPayload =

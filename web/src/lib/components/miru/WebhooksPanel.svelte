@@ -65,6 +65,11 @@
 			key: 'server.recovered',
 			label: 'Server Recovered',
 			description: 'Media server reachability returns after an outage'
+		},
+		{
+			key: 'playback.watched',
+			label: 'Playback Watched',
+			description: 'A play finishes and reaches the watched threshold'
 		}
 	];
 
@@ -75,6 +80,7 @@
 		'stream.terminated': 'stream.terminated',
 		'server.unreachable': 'server.unreachable',
 		'server.recovered': 'server.recovered',
+		'playback.watched': 'playback.watched',
 		'webhook.test': 'webhook.test'
 	};
 

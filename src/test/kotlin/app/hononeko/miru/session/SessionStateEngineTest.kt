@@ -1262,4 +1262,187 @@ class SessionStateEngineTest :
                 }
             }
         }
+
+        test("newlyWatched is true only when a finalized or merged play crosses the watched threshold for the first time") {
+            runTest {
+                newEnv().use { env ->
+                    env.seedServer()
+                    val engine =
+                        env.createEngine(
+                            config =
+                                SessionConfig(
+                                    minPlayDurationSeconds = 120,
+                                    resumeMergeWindowSeconds = 120,
+                                    watchedThresholdPercent = 85,
+                                ),
+                        )
+
+                    // 1) Sub-threshold play duration -> unrecorded, newlyWatched = false
+                    env.nowMs = 0L
+                    engine
+                        .reconcile(
+                            listOf(sampleSnapshot(sessionKey = "s-short", ratingKey = "rk-short", viewOffsetMs = 950_000L)),
+                            ReconcileTrigger.NOTIFICATION,
+                        ).shouldBeRight()
+                    env.nowMs = 60_000L
+                    val shortStop =
+                        engine
+                            .reconcile(
+                                listOf(
+                                    sampleSnapshot(
+                                        sessionKey = "s-short",
+                                        ratingKey = "rk-short",
+                                        state = PlaybackState.STOPPED,
+                                        viewOffsetMs = 950_000L,
+                                    ),
+                                ),
+                                ReconcileTrigger.NOTIFICATION,
+                            ).shouldBeRight()
+                            .single()
+                            .shouldBeInstanceOf<SessionEvent.SessionStopped>()
+                    shortStop.historyRecord.shouldBeNull()
+                    shortStop.newlyWatched shouldBe false
+
+                    // 2) Fresh play >= minPlayDuration and >= watchedThresholdPercent -> newlyWatched = true
+                    env.nowMs = 100_000L
+                    engine
+                        .reconcile(
+                            listOf(sampleSnapshot(sessionKey = "s-fresh", ratingKey = "rk-fresh", viewOffsetMs = 100_000L)),
+                            ReconcileTrigger.NOTIFICATION,
+                        ).shouldBeRight()
+                    env.nowMs = 300_000L
+                    val freshWatched =
+                        engine
+                            .reconcile(
+                                listOf(
+                                    sampleSnapshot(
+                                        sessionKey = "s-fresh",
+                                        ratingKey = "rk-fresh",
+                                        state = PlaybackState.STOPPED,
+                                        viewOffsetMs = 900_000L,
+                                    ),
+                                ),
+                                ReconcileTrigger.NOTIFICATION,
+                            ).shouldBeRight()
+                            .single()
+                            .shouldBeInstanceOf<SessionEvent.SessionStopped>()
+                    freshWatched.historyRecord.shouldNotBeNull().isWatched shouldBe true
+                    freshWatched.mergedIntoHistory shouldBe false
+                    freshWatched.newlyWatched shouldBe true
+
+                    // 3) Resume merged into an already-watched history row -> newlyWatched = false
+                    env.nowMs = 350_000L
+                    engine
+                        .reconcile(
+                            listOf(sampleSnapshot(sessionKey = "s-fresh-2", ratingKey = "rk-fresh", viewOffsetMs = 900_000L)),
+                            ReconcileTrigger.NOTIFICATION,
+                        ).shouldBeRight()
+                    env.nowMs = 380_000L
+                    val mergedAlreadyWatched =
+                        engine
+                            .reconcile(
+                                listOf(
+                                    sampleSnapshot(
+                                        sessionKey = "s-fresh-2",
+                                        ratingKey = "rk-fresh",
+                                        state = PlaybackState.STOPPED,
+                                        viewOffsetMs = 980_000L,
+                                    ),
+                                ),
+                                ReconcileTrigger.NOTIFICATION,
+                            ).shouldBeRight()
+                            .single()
+                            .shouldBeInstanceOf<SessionEvent.SessionStopped>()
+                    mergedAlreadyWatched.mergedIntoHistory shouldBe true
+                    mergedAlreadyWatched.historyRecord.shouldNotBeNull().isWatched shouldBe true
+                    mergedAlreadyWatched.newlyWatched shouldBe false
+
+                    // 4) Fresh play below watched threshold -> newlyWatched = false, then resume crosses threshold -> true
+                    env.nowMs = 500_000L
+                    engine
+                        .reconcile(
+                            listOf(sampleSnapshot(sessionKey = "s-part1", ratingKey = "rk-merge", viewOffsetMs = 100_000L)),
+                            ReconcileTrigger.NOTIFICATION,
+                        ).shouldBeRight()
+                    env.nowMs = 700_000L
+                    val unwatchedStop =
+                        engine
+                            .reconcile(
+                                listOf(
+                                    sampleSnapshot(
+                                        sessionKey = "s-part1",
+                                        ratingKey = "rk-merge",
+                                        state = PlaybackState.STOPPED,
+                                        viewOffsetMs = 500_000L,
+                                    ),
+                                ),
+                                ReconcileTrigger.NOTIFICATION,
+                            ).shouldBeRight()
+                            .single()
+                            .shouldBeInstanceOf<SessionEvent.SessionStopped>()
+                    unwatchedStop.historyRecord.shouldNotBeNull().isWatched shouldBe false
+                    unwatchedStop.newlyWatched shouldBe false
+
+                    env.nowMs = 760_000L
+                    engine
+                        .reconcile(
+                            listOf(sampleSnapshot(sessionKey = "s-part2", ratingKey = "rk-merge", viewOffsetMs = 500_000L)),
+                            ReconcileTrigger.NOTIFICATION,
+                        ).shouldBeRight()
+                    env.nowMs = 800_000L
+                    val crossedThreshold =
+                        engine
+                            .reconcile(
+                                listOf(
+                                    sampleSnapshot(
+                                        sessionKey = "s-part2",
+                                        ratingKey = "rk-merge",
+                                        state = PlaybackState.STOPPED,
+                                        viewOffsetMs = 900_000L,
+                                    ),
+                                ),
+                                ReconcileTrigger.NOTIFICATION,
+                            ).shouldBeRight()
+                            .single()
+                            .shouldBeInstanceOf<SessionEvent.SessionStopped>()
+                    crossedThreshold.mergedIntoHistory shouldBe true
+                    crossedThreshold.historyRecord.shouldNotBeNull().isWatched shouldBe true
+                    crossedThreshold.newlyWatched shouldBe true
+                }
+            }
+        }
+
+        test("crash-recovered session crossing watched threshold emits CRASH_RECOVERY with newlyWatched = true") {
+            runTest {
+                newEnv().use { env ->
+                    env.seedServer()
+                    val firstEngine = env.createEngine(config = SessionConfig(minPlayDurationSeconds = 120, watchedThresholdPercent = 85))
+                    env.nowMs = 0L
+                    firstEngine
+                        .reconcile(
+                            listOf(sampleSnapshot(sessionKey = "s-crash", ratingKey = "rk-crash", viewOffsetMs = 100_000L)),
+                            ReconcileTrigger.NOTIFICATION,
+                        ).shouldBeRight()
+                    env.nowMs = 200_000L
+                    firstEngine
+                        .reconcile(
+                            listOf(sampleSnapshot(sessionKey = "s-crash", ratingKey = "rk-crash", viewOffsetMs = 920_000L)),
+                            ReconcileTrigger.NOTIFICATION,
+                        ).shouldBeRight()
+
+                    val restartedEngine =
+                        env.createEngine(config = SessionConfig(minPlayDurationSeconds = 120, watchedThresholdPercent = 85))
+                    env.nowMs = 300_000L
+                    val recovered =
+                        restartedEngine
+                            .reconcile(emptyList(), ReconcileTrigger.PERIODIC)
+                            .shouldBeRight()
+                            .single()
+                            .shouldBeInstanceOf<SessionEvent.SessionStopped>()
+                    recovered.reason shouldBe StopReason.CRASH_RECOVERY
+                    recovered.historyRecord.shouldNotBeNull().isWatched shouldBe true
+                    recovered.newlyWatched shouldBe true
+                }
+            }
+        }
     })

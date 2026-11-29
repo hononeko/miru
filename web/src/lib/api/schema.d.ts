@@ -2536,7 +2536,7 @@ export interface components {
             offset: number;
         };
         /** @enum {string} */
-        WebhookEventType: "transcode.started" | "stream.concurrent_limit" | "stream.buffering_spike" | "stream.terminated" | "server.unreachable" | "server.recovered";
+        WebhookEventType: "transcode.started" | "stream.concurrent_limit" | "stream.buffering_spike" | "stream.terminated" | "server.unreachable" | "server.recovered" | "playback.watched";
         /** @enum {string} */
         WebhookDeliveryStatus: "DELIVERED" | "RETRYING" | "FAILED";
         WebhookTargetDto: {
@@ -4404,7 +4404,7 @@ export interface operations {
         parameters: {
             query?: {
                 targetId?: string;
-                eventType?: "transcode.started" | "stream.concurrent_limit" | "stream.buffering_spike" | "stream.terminated" | "server.unreachable" | "server.recovered" | "webhook.test";
+                eventType?: "transcode.started" | "stream.concurrent_limit" | "stream.buffering_spike" | "stream.terminated" | "server.unreachable" | "server.recovered" | "playback.watched" | "webhook.test";
                 status?: components["schemas"]["WebhookDeliveryStatus"];
                 limit?: number;
                 offset?: number;

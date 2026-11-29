@@ -77,6 +77,11 @@ class SessionStateEngine(
         val peakStreamTech: StreamTechRecord = record.streamTech,
     )
 
+    private data class MergedHistoryResult(
+        val record: PlaybackHistoryRecord,
+        val wasPreviouslyWatched: Boolean,
+    )
+
     private val logger = LoggerFactory.getLogger(SessionStateEngine::class.java)
     private val mutex = Mutex()
     private val tracked = linkedMapOf<ActiveSessionKey, TrackedSession>()
@@ -441,7 +446,7 @@ class SessionStateEngine(
         val completionPercent = calculateCompletionPercent(record.viewOffsetMs, record.media.durationMs)
         val isWatched = completionPercent >= config.watchedThresholdPercent.toDouble()
 
-        val mergedHistory =
+        val mergedResult =
             tryMergeIntoHistory(
                 serverId = serverId,
                 record = record,
@@ -450,15 +455,16 @@ class SessionStateEngine(
                 stoppedAtMs = stoppedAtMs,
                 peakStreamTech = peakStreamTech,
             )
-        if (mergedHistory != null) {
+        if (mergedResult != null) {
             return SessionEvent.SessionStopped(
                 serverId = serverId,
                 key = record.key,
                 timestampMs = eventTimestampMs,
                 session = record,
-                historyRecord = mergedHistory,
+                historyRecord = mergedResult.record,
                 mergedIntoHistory = true,
                 reason = reason,
+                newlyWatched = !mergedResult.wasPreviouslyWatched && mergedResult.record.isWatched,
             )
         }
 
@@ -478,6 +484,7 @@ class SessionStateEngine(
                 historyRecord = null,
                 mergedIntoHistory = false,
                 reason = reason,
+                newlyWatched = false,
             )
         }
 
@@ -508,6 +515,7 @@ class SessionStateEngine(
             historyRecord = historyRecord,
             mergedIntoHistory = false,
             reason = reason,
+            newlyWatched = historyRecord.isWatched,
         )
     }
 
@@ -518,7 +526,7 @@ class SessionStateEngine(
         pausedSec: Int,
         stoppedAtMs: Long,
         peakStreamTech: StreamTechRecord = record.streamTech,
-    ): PlaybackHistoryRecord? {
+    ): MergedHistoryResult? {
         if (config.resumeMergeWindowSeconds <= 0) {
             return null
         }
@@ -555,6 +563,7 @@ class SessionStateEngine(
             } else {
                 candidate.completionPercent
             }
+        val wasPreviouslyWatched = candidate.isWatched
         val merged =
             candidate.copy(
                 media = mergedMedia,
@@ -562,14 +571,14 @@ class SessionStateEngine(
                 watchedDurationSec = candidate.watchedDurationSec + watchedSec,
                 pausedDurationSec = candidate.pausedDurationSec + pausedSec,
                 completionPercent = mergedCompletion,
-                isWatched = candidate.isWatched || mergedCompletion >= config.watchedThresholdPercent.toDouble(),
+                isWatched = wasPreviouslyWatched || mergedCompletion >= config.watchedThresholdPercent.toDouble(),
                 streamTech = moreConverted(candidate.streamTech, peakStreamTech),
                 player = record.player,
                 startedAtMs = minOf(candidate.startedAtMs, record.startedAtMs),
                 stoppedAtMs = maxOf(candidate.stoppedAtMs, stoppedAtMs),
             )
         playbackHistoryRepository.updateMergedSession(merged).bind()
-        return merged
+        return MergedHistoryResult(record = merged, wasPreviouslyWatched = wasPreviouslyWatched)
     }
 
     private suspend fun Raise<MiruError>.resolveUserId(

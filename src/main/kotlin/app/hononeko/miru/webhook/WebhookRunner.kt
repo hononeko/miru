@@ -105,8 +105,10 @@ class WebhookRunner(
             val targets = loadEnabledTargets()
             val activeSessions = currentSessionsProvider()
             val server = if (targets.isNotEmpty()) resolveServerPayload(event.serverId) else null
+            val shouldLoadUser =
+                targets.isNotEmpty() && (event !is SessionEvent.SessionStopped || event.newlyWatched)
             val user =
-                if (targets.isNotEmpty() && event !is SessionEvent.SessionStopped) {
+                if (shouldLoadUser) {
                     val userId =
                         when (event) {
                             is SessionEvent.SessionStarted -> event.session.userId

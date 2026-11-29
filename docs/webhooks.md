@@ -33,7 +33,7 @@ Admins add targets on the Admin page under **Outbound Webhooks & Delivery Log**,
 - The URL may point to the local network. Cloud metadata services and link-local, multicast and unspecified addresses are refused.
 - The authorization header cannot replace the headers Miru sets itself.
 
-A target does not get the same event again within its cooldown: for the same stream, for the same user with `stream.concurrent_limit`, and for the same server with the `server.*` events.
+A target does not get the same event again within its cooldown: for the same stream, for the same user with `stream.concurrent_limit`, for the same server with the `server.*` events, and for the same user and item on a server with `playback.watched`.
 
 ## Receiving events
 
@@ -111,6 +111,7 @@ Up to four deliveries are sent at a time, including the ones that wait for a ret
 | `stream.terminated` | Miru stopped a stream, for an admin or a guardrail. | `reason`, `source`, `actorName`, `ruleType` |
 | `server.unreachable` | Three checks of the media server in a row failed. | `consecutiveFailures`, `reason` |
 | `server.recovered` | The media server answers again after `server.unreachable`. | `outageDurationSec` |
+| `playback.watched` | A play finishes and becomes watched (`isWatched = true`) in history for the first time. | `historyId`, `ratingKey`, `parentTitle`, `parentIndex`, `mediaIndex`, `year`, `librarySectionKey`, `durationMs`, `viewOffsetMs`, `watchedDurationSec`, `pausedDurationSec`, `completionPercent`, `watchedThresholdPercent`, `startedAtMs`, `stoppedAtMs`, `stopReason` |
 | `webhook.test` | An admin sends a test. It cannot be subscribed to. | `message` |
 
 ### Fields of `details`
@@ -132,6 +133,22 @@ Up to four deliveries are sent at a time, including the ones that wait for a ret
 | `ruleType` | string | `TRANSCODE_4K`, `PAUSED_TIMEOUT` or `CONCURRENT_STREAMS`. Only for guardrails. |
 | `consecutiveFailures` | integer | Failed checks so far. |
 | `outageDurationSec` | integer | How long the server was unreachable, in seconds. |
+| `historyId` | string | ID of the recorded playback history entry in Miru. |
+| `ratingKey` | string | Media server item key for the watched title. |
+| `parentTitle` | string | Season or album title, if known. |
+| `parentIndex` | integer | Season or disc number, if known. |
+| `mediaIndex` | integer | Episode or track number, if known. |
+| `year` | integer | Release year, if known. |
+| `librarySectionKey` | string | Library section key on the media server, if known. |
+| `durationMs` | integer | Total runtime of the item, in milliseconds. |
+| `viewOffsetMs` | integer | Final playback position, in milliseconds. |
+| `watchedDurationSec` | integer | Active watched duration excluding pauses, in seconds. |
+| `pausedDurationSec` | integer | Accumulated paused duration, in seconds. |
+| `completionPercent` | number | Completion percentage reached (`0` to `100`). |
+| `watchedThresholdPercent` | integer | Miru's configured `WATCHED_THRESHOLD_PERCENT` threshold. |
+| `startedAtMs` | integer | Playback start timestamp, in Unix epoch milliseconds. |
+| `stoppedAtMs` | integer | Playback stop timestamp, in Unix epoch milliseconds. |
+| `stopReason` | string | `EXPLICIT_STOP`, `VANISHED` or `CRASH_RECOVERY`. |
 | `message` | string | Text of the test. |
 
 ## Payload
@@ -164,7 +181,7 @@ Fields without a value are left out rather than sent as `null`.
 | --- | --- | --- |
 | `sessionKey` | string | Key of the stream. Always there. |
 | `sessionId` | string | ID of the Plex session. |
-| `state` | string | `playing`, `paused` or `buffering`. Always there. |
+| `state` | string | `playing`, `paused`, `buffering` or `stopped` (for `playback.watched`). Always there. |
 | `mediaType` | string | `movie`, `episode`, `track`, `clip`, `live_tv` or another type. Always there. |
 | `title` | string | Title of the movie, episode or track. Always there. |
 | `grandparentTitle` | string | Title of the show, or name of the artist. |
@@ -228,6 +245,55 @@ The media server is back after five minutes:
   "timestamp": "2026-11-25T18:09:05Z",
   "server": { "id": "srv-1", "name": "Plex" },
   "details": { "outageDurationSec": 300 }
+}
+```
+
+A viewer finishes watching an episode:
+
+```json
+{
+  "schemaVersion": 1,
+  "event": "playback.watched",
+  "eventId": "9c2e34d1-6f3c-4d2f-b1f8-3d8a7e0b4c11",
+  "timestamp": "2026-11-25T19:02:00Z",
+  "server": { "id": "srv-1", "name": "Plex" },
+  "user": { "id": "u-1", "username": "alice", "displayName": "Alice" },
+  "session": {
+    "sessionKey": "42",
+    "sessionId": "x8f3k2",
+    "state": "stopped",
+    "mediaType": "episode",
+    "title": "Half Loop",
+    "grandparentTitle": "Severance",
+    "streamDecision": "transcode",
+    "videoDecision": "transcode",
+    "audioDecision": "direct_stream",
+    "videoResolution": "4k",
+    "videoCodec": "hevc",
+    "transcodeVideoCodec": "h264",
+    "hwTranscode": true,
+    "playerName": "Living Room",
+    "playerPlatform": "tvOS",
+    "bandwidthKbps": 18000
+  },
+  "details": {
+    "historyId": "hist-1",
+    "ratingKey": "rk-1",
+    "parentTitle": "Season 1",
+    "parentIndex": 1,
+    "mediaIndex": 2,
+    "year": 2022,
+    "librarySectionKey": "2",
+    "durationMs": 3000000,
+    "viewOffsetMs": 2775000,
+    "watchedDurationSec": 2760,
+    "pausedDurationSec": 45,
+    "completionPercent": 92.5,
+    "watchedThresholdPercent": 85,
+    "startedAtMs": 1764094515000,
+    "stoppedAtMs": 1764097320000,
+    "stopReason": "EXPLICIT_STOP"
+  }
 }
 ```
 

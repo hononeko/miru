@@ -639,4 +639,182 @@ class WebhookDispatcherAndRunnerTest :
                 dir.toFile().deleteRecursively()
             }
         }
+
+        test("WebhookRunner delivers HMAC-signed playback.watched with resolved shownName and logs DELIVERED") {
+            val dir = Files.createTempDirectory("miru-wh-watched-")
+            val db = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dir.resolve("miru.db").toString())).shouldBeRight()
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val delivered = CompletableDeferred<CapturedWebhookRequest>()
+            val httpClient =
+                createWebhookHttpClient(
+                    engine =
+                        MockEngine { request ->
+                            val body = (request.body as TextContent).text
+                            val captured =
+                                CapturedWebhookRequest(
+                                    url = request.url.toString(),
+                                    body = body,
+                                    headers = request.headers.entries().associate { (k, v) -> k to v.joinToString(",") },
+                                )
+                            delivered.complete(captured)
+                            respond(content = """{"ok":true}""", status = HttpStatusCode.OK)
+                        },
+                )
+
+            try {
+                val serverRepo = ExposedMediaServerRepository(db)
+                val userRepo = ExposedUserRepository(db)
+                val accountRepo = ExposedAuthAccountRepository(db)
+                val activeRepo = ExposedActiveSessionRepository(db)
+                val historyRepo = ExposedPlaybackHistoryRepository(db)
+                val targetRepo = ExposedWebhookTargetRepository(db)
+                val deliveryRepo = ExposedWebhookDeliveryRepository(db)
+
+                serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-1",
+                            name = "Homelab Plex",
+                            serverType = "plex",
+                            machineId = "m-1",
+                            baseUrl = "http://plex.local",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                val encSecret = CredentialCrypto.encrypt("watched-signing-secret", TEST_ENC_KEY).shouldBeRight()
+                targetRepo
+                    .insert(
+                        WebhookTargetRecord(
+                            id = "wh-watched",
+                            name = "Watched Notifier",
+                            url = "http://notifier.local:8080/watched",
+                            subscribedEvents = listOf(WebhookEventType.PLAYBACK_WATCHED),
+                            encryptedSigningSecret = encSecret,
+                            cooldownSeconds = 60,
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+
+                val clockMs = AtomicLong(1_000L)
+                val sessionEngine =
+                    SessionStateEngine(
+                        serverIdProvider = { "srv-1".right() },
+                        userRepository = userRepo,
+                        activeSessionRepository = activeRepo,
+                        playbackHistoryRepository = historyRepo,
+                        clock = { clockMs.get() },
+                    )
+                val evaluator = WebhookEventEvaluator(watchedThresholdPercent = 85)
+                val dispatcher =
+                    WebhookDispatcher(
+                        httpClientProvider = { httpClient },
+                        deliveryRepository = deliveryRepo,
+                        encryptionKey = TEST_ENC_KEY,
+                        appVersion = "1.5.0",
+                        scope = scope,
+                        dnsResolver = LAN_DNS,
+                        delayFn = {},
+                    )
+                val runner =
+                    WebhookRunner(
+                        sessionEngine = sessionEngine,
+                        terminatedEvents = MutableSharedFlow(),
+                        reconcileHealthSignals = MutableSharedFlow(),
+                        targetRepository = targetRepo,
+                        userRepository = userRepo,
+                        serverInfoProvider = { WebhookServerPayload("srv-1", "Homelab Plex") },
+                        evaluator = evaluator,
+                        dispatcher = dispatcher,
+                        scope = scope,
+                        authAccountRepository = accountRepo,
+                    )
+
+                dispatcher.start()
+                runner.start()
+                delay(50.milliseconds)
+
+                val playing =
+                    ActiveStreamSnapshot(
+                        sessionId = "plex-w1",
+                        sessionKey = "20",
+                        state = PlaybackState.PLAYING,
+                        viewOffsetMs = 10_000L,
+                        media =
+                            StreamMedia(
+                                ratingKey = "m-watched",
+                                mediaType = MediaType.MOVIE,
+                                title = "Spirited Away",
+                                year = 2001,
+                                durationMs = 1_000_000L,
+                            ),
+                        user = StreamUser(externalId = "77", username = "carol"),
+                        player =
+                            StreamPlayer(
+                                machineIdentifier = "p-tv",
+                                product = "Apple TV",
+                                location = StreamLocation.LAN,
+                                isLocal = true,
+                            ),
+                        technical = StreamTechnicalInfo(decision = StreamDecision.DIRECT_PLAY),
+                    )
+                sessionEngine.reconcile(listOf(playing), ReconcileTrigger.NOTIFICATION).shouldBeRight()
+
+                // Link a Miru account with a custom display name so shownName overrides username
+                val carol = userRepo.findByExternalId("srv-1", "77").shouldBeRight().shouldNotBeNull()
+                accountRepo
+                    .insert(
+                        AuthAccountRecord(
+                            id = "acc-carol",
+                            username = "carol",
+                            usernameNormalized = "carol",
+                            passwordHash = "",
+                            role = "USER",
+                            displayName = "Carol Danvers",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                accountRepo.replaceLinkedMediaUserIds("acc-carol", setOf(carol.id), createdAtMs = 1_000L).shouldBeRight()
+
+                clockMs.set(201_000L)
+                sessionEngine
+                    .reconcile(
+                        listOf(playing.copy(state = PlaybackState.STOPPED, viewOffsetMs = 920_000L)),
+                        ReconcileTrigger.NOTIFICATION,
+                    ).shouldBeRight()
+
+                val req = withTimeout(5_000L) { delivered.await() }
+                req.headers["X-Miru-Event"] shouldBe "playback.watched"
+                req.headers["X-Miru-Signature-256"] shouldBe
+                    WebhookUrlSafety.signPayload("watched-signing-secret", req.body.toByteArray(Charsets.UTF_8))
+
+                val decoded = MiruJson.decodeFromString<WebhookPayload>(req.body)
+                decoded.event shouldBe "playback.watched"
+                decoded.server shouldBe WebhookServerPayload("srv-1", "Homelab Plex")
+                decoded.user.shouldNotBeNull().username shouldBe "carol"
+                decoded.user.shouldNotBeNull().displayName shouldBe "Carol Danvers"
+                decoded.session.shouldNotBeNull().state shouldBe "stopped"
+                decoded.details["ratingKey"]?.jsonPrimitive?.content shouldBe "m-watched"
+                decoded.details["stopReason"]?.jsonPrimitive?.content shouldBe "EXPLICIT_STOP"
+
+                withTimeout(5_000L) {
+                    while (deliveryRepo.query(WebhookDeliveryFilter(eventType = "playback.watched")).shouldBeRight().totalCount == 0L) {
+                        delay(25.milliseconds)
+                    }
+                }
+                val logPage = deliveryRepo.query(WebhookDeliveryFilter(eventType = "playback.watched")).shouldBeRight()
+                logPage.totalCount shouldBe 1L
+                logPage.items.single().status shouldBe WebhookDeliveryStatus.DELIVERED
+
+                runner.stop()
+                dispatcher.stop()
+            } finally {
+                httpClient.close()
+                scope.cancel()
+                db.close()
+                dir.toFile().deleteRecursively()
+            }
+        }
     })

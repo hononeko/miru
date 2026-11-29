@@ -25,6 +25,9 @@ enum class WebhookEventType(
 
     @SerialName("server.recovered")
     SERVER_RECOVERED("server.recovered"),
+
+    @SerialName("playback.watched")
+    PLAYBACK_WATCHED("playback.watched"),
     ;
 
     companion object {

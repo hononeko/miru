@@ -626,4 +626,63 @@ class WebhookRoutesTest :
                 }
             }
         }
+
+        test("accepts playback.watched in target CRUD and delivery eventType filter") {
+            createWebhookRoutesHarness().use { h ->
+                val adminLogin = h.authService.setupInitialAdmin("admin", "AdminPass1234").shouldBeRight()
+                testApplication {
+                    application {
+                        miruModule(
+                            config = h.appConfig,
+                            authService = h.authService,
+                            webhookService = h.webhookService,
+                        )
+                    }
+
+                    val createdRes =
+                        client.post("/api/v1/admin/webhooks") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            contentType(ContentType.Application.Json)
+                            setBody(
+                                MiruJson.encodeToString(
+                                    CreateWebhookTargetRequest.serializer(),
+                                    CreateWebhookTargetRequest(
+                                        name = "Watched Notifier",
+                                        url = "http://192.168.1.50/watched",
+                                        subscribedEvents = listOf("playback.watched"),
+                                    ),
+                                ),
+                            )
+                        }
+                    createdRes.status shouldBe HttpStatusCode.Created
+                    val created = MiruJson.decodeFromString<WebhookTargetDto>(createdRes.bodyAsText())
+                    created.subscribedEvents shouldContainExactly listOf("playback.watched")
+
+                    val patchedRes =
+                        client.patch("/api/v1/admin/webhooks/${created.id}") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            contentType(ContentType.Application.Json)
+                            setBody(
+                                MiruJson.encodeToString(
+                                    UpdateWebhookTargetRequest.serializer(),
+                                    UpdateWebhookTargetRequest(
+                                        subscribedEvents = listOf("playback.watched", "transcode.started"),
+                                    ),
+                                ),
+                            )
+                        }
+                    patchedRes.status shouldBe HttpStatusCode.OK
+                    val patched = MiruJson.decodeFromString<WebhookTargetDto>(patchedRes.bodyAsText())
+                    patched.subscribedEvents shouldContainExactly listOf("transcode.started", "playback.watched")
+
+                    val deliveriesRes =
+                        client.get("/api/v1/admin/webhooks/deliveries?eventType=playback.watched") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                        }
+                    deliveriesRes.status shouldBe HttpStatusCode.OK
+                    val page = MiruJson.decodeFromString<WebhookDeliveriesResponse>(deliveriesRes.bodyAsText())
+                    page.items.shouldBeEmpty()
+                }
+            }
+        }
     })

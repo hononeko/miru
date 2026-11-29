@@ -2004,6 +2004,8 @@ private fun FunSpecRootScope.staleMediaOrderingTests(ctxProvider: () -> Contract
 
             ctx.library.findStaleMedia("srv-1", "sec-empty", cutoffMs).shouldBeRight() shouldBe
                 StaleMediaReportRecord(items = emptyList(), totalStaleCount = 0, totalReclaimableBytes = 0L, neverPlayedCount = 0)
+            ctx.library.findStaleMedia("srv-1", "sec-empty", cutoffMs, limit = 10, offset = 5).shouldBeRight() shouldBe
+                StaleMediaReportRecord(items = emptyList(), totalStaleCount = 0, totalReclaimableBytes = 0L, neverPlayedCount = 0)
         }
     }
 }

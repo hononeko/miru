@@ -104,9 +104,9 @@ object PlexMapper {
         val friendsById = plexTvFriends.orEmpty().associateBy { it.id }
         val accessibleUserIds: Set<Long>? =
             when {
-                sharedUserIds != null -> sharedUserIds + plexTvFriends.orEmpty().filter { it.home }.map { it.id }
-                plexTvFriends != null -> friendsById.keys
-                else -> null
+                plexTvFriends == null -> null
+                sharedUserIds != null -> sharedUserIds + plexTvFriends.filter { it.home }.map { it.id }
+                else -> friendsById.keys
             }
         val hasAccess = { userId: Long -> accessibleUserIds?.contains(userId) ?: true }
         val seenIds = linkedSetOf<String>()

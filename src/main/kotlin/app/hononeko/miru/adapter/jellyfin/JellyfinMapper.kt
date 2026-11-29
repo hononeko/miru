@@ -101,6 +101,7 @@ object JellyfinMapper {
 
     fun mapUsers(users: List<JellyfinUserDto>): List<MediaUser> =
         users.mapNotNull { dto ->
+            if (dto.policy?.isDisabled == true) return@mapNotNull null
             val id = dto.id?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
             val name = dto.name?.trim()?.takeIf { it.isNotEmpty() } ?: id
             val thumb =

@@ -278,8 +278,10 @@ class HistoryAndStatsService(
 
             val canonicalViewerRecord =
                 resolved.primaryProfile
-                    .copy(id = resolved.canonicalId)
-                    .withShownName(resolved.primaryDisplayName)
+                    .copy(
+                        id = resolved.canonicalId,
+                        deactivatedAtMs = if (resolved.accountId != null) null else resolved.primaryProfile.deactivatedAtMs,
+                    ).withShownName(resolved.primaryDisplayName)
             val common = commonAcc.build(metric = metric, usersById = mapOf(resolved.canonicalId to canonicalViewerRecord))
             val longestStreak = computeLongestStreakFromEpochDays(commonAcc.daily.distinctEpochDays())
             val maxDailyPlays = common.playsPerDay.maxOfOrNull { it.playCount.toInt() } ?: 0
@@ -693,7 +695,11 @@ class HistoryAndStatsService(
                         mediaUserIds = userIds,
                     ).bind()
             identities.mapNotNull { (uid, identity) ->
-                identity.user?.let { uid to it.withShownName(identity.displayName) }
+                identity.user?.let { user ->
+                    val shown = user.withShownName(identity.displayName)
+                    // Only users whose user page is hidden (unlinked & deactivated) carry userDeactivated=true.
+                    uid to if (identity.accountId != null && shown.isDeactivated) shown.copy(deactivatedAtMs = null) else shown
+                }
             }.toMap()
         }
 

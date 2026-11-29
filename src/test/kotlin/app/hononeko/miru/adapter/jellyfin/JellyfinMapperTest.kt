@@ -94,6 +94,18 @@ class JellyfinMapperTest :
             access[3].sectionKeys shouldBe setOf("lib-1", "lib-2")
         }
 
+        test("mapUsers skips Jellyfin users with Policy.IsDisabled = true") {
+            val users =
+                JellyfinMapper.mapUsers(
+                    listOf(
+                        JellyfinUserDto(id = "u-active", name = "Active", policy = JellyfinUserPolicyDto(isDisabled = false)),
+                        JellyfinUserDto(id = "u-disabled", name = "Disabled", policy = JellyfinUserPolicyDto(isDisabled = true)),
+                        JellyfinUserDto(id = "u-default", name = "Default"),
+                    ),
+                )
+            users.map { it.externalId } shouldContainExactly listOf("u-active", "u-default")
+        }
+
         test("mapLibrarySections skips blank ItemId, defaults title, and maps every collection type") {
             val sections =
                 JellyfinMapper.mapLibrarySections(

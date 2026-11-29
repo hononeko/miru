@@ -108,16 +108,20 @@ class EmailMediaUserLinker(
         // this person's: it keeps the one already linked, if any, and otherwise links none there.
         return matchesByServer
             .mapNotNull { (serverId, users) ->
+                val activeUsers = users.filter { !it.isDeactivated }
                 val candidate =
-                    users.singleOrNull()?.id
+                    activeUsers.singleOrNull()?.id
+                        ?: activeUsers.map { it.id }.singleOrNull { it in current }
                         ?: users.map { it.id }.singleOrNull { it in current }
                         ?: null.also {
-                            logger.warn(
-                                "Not linking SSO account '{}' by email on server {}: {} media users there share its email",
-                                account.username,
-                                serverId,
-                                users.size,
-                            )
+                            if (activeUsers.size > 1) {
+                                logger.warn(
+                                    "Not linking SSO account '{}' by email on server {}: {} active media users there share its email",
+                                    account.username,
+                                    serverId,
+                                    activeUsers.size,
+                                )
+                            }
                         }
                 candidate?.takeIf { candidateId ->
                     val owner = allLinks[candidateId]

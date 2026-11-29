@@ -142,6 +142,7 @@ fun repositoryContractSpec(handleProvider: () -> DatabaseHandle): TestFactory =
         mediaServerTests { ctx }
         mediaServerExclusiveCredentialTests { ctx }
         userTests { ctx }
+        userAliasInvariantTests { ctx }
         activeSessionTests { ctx }
         playbackHistoryTests { ctx }
         playbackHistorySummaryTests { ctx }
@@ -533,6 +534,49 @@ private fun FunSpecRootScope.userTests(ctxProvider: () -> ContractContext) {
 
             ctx.users.updateAlias("missing", "Nobody", updatedAtMs = 8_000L).shouldBeRight() shouldBe null
             ctx.users.setAliasIfUnset("missing", "Nobody", updatedAtMs = 8_000L).shouldBeRight() shouldBe false
+        }
+    }
+}
+
+private fun FunSpecRootScope.userAliasInvariantTests(ctxProvider: () -> ContractContext) {
+    context("UserRepository alias invariants") {
+        test("linked media users never keep a stranded alias and updateProfile clears any pre-existing alias") {
+            val ctx = ctxProvider()
+            ctx.servers.upsert(sampleServer(id = "srv-1")).shouldBeRight()
+            ctx.users.upsert(sampleUser(id = "user-linked", serverId = "srv-1", externalUserId = "10", username = "mom")).shouldBeRight()
+            ctx.authAccounts
+                .insert(
+                    AuthAccountRecord(
+                        id = "acc-mom",
+                        username = "mom",
+                        usernameNormalized = "mom",
+                        passwordHash = "hash",
+                        role = "USER",
+                        createdAtMs = 1_000L,
+                        updatedAtMs = 1_000L,
+                    ),
+                ).shouldBeRight()
+            ctx.authAccounts.replaceLinkedMediaUserIds("acc-mom", setOf("user-linked"), createdAtMs = 2_000L).shouldBeRight()
+
+            // setAliasIfUnset ignores linked media users
+            ctx.users.setAliasIfUnset("user-linked", "Imported Mom", updatedAtMs = 3_000L).shouldBeRight() shouldBe false
+            ctx.users.findById("user-linked").shouldBeRight()?.alias shouldBe null
+
+            // updateAlias on a linked media user routes the name to the account and leaves users.alias null
+            ctx.users.updateAlias("user-linked", "Grandma", updatedAtMs = 4_000L).shouldBeRight().shouldNotBeNull().alias shouldBe null
+            ctx.authAccounts.findById("acc-mom").shouldBeRight()?.displayName shouldBe "Grandma"
+
+            // Clearing via updateProfile also clears any alias on linked media users
+            ctx.authAccounts
+                .updateProfile(
+                    id = "acc-mom",
+                    displayName = DisplayNameMutation.Set(null),
+                    avatar = AvatarMutation.Keep,
+                    updatedAtMs = 5_000L,
+                ).shouldBeRight()
+                .shouldNotBeNull()
+                .displayName shouldBe null
+            ctx.users.findById("user-linked").shouldBeRight()?.alias shouldBe null
         }
     }
 }

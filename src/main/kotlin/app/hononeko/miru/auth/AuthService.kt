@@ -1086,7 +1086,9 @@ class AuthService(
                 } else {
                     accountRepository.findLinkedMediaUserIds(accountId).bind()
                 }
-            AccountWithLinks(account = updated, linkedMediaUserIds = links)
+            // Reload so any media-user alias moved onto the account during AUTO relinking is returned.
+            val reloaded = accountRepository.findById(accountId).bind() ?: updated
+            AccountWithLinks(account = reloaded, linkedMediaUserIds = links)
         }
 
     suspend fun listApiKeys(accountId: String? = null): Either<MiruError, List<ApiKeyRecord>> =

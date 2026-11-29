@@ -610,6 +610,19 @@ class ExposedAuthAccountRepository(
                     }
                     it[AuthAccountsTable.updatedAtMs] = updatedAtMs
                 }
+            if (updated > 0 && displayName is DisplayNameMutation.Set) {
+                val linkedMediaIds =
+                    AuthAccountMediaUsersTable
+                        .select(AuthAccountMediaUsersTable.mediaUserId)
+                        .where { AuthAccountMediaUsersTable.accountId eq id }
+                        .map { it[AuthAccountMediaUsersTable.mediaUserId] }
+                if (linkedMediaIds.isNotEmpty()) {
+                    UsersTable.update({ (UsersTable.id inList linkedMediaIds) and UsersTable.alias.isNotNull() }) {
+                        it[UsersTable.alias] = null
+                        it[UsersTable.updatedAtMs] = updatedAtMs
+                    }
+                }
+            }
             if (updated <= 0) null else findAccountByIdInTx(id)
         }
 

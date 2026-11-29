@@ -12,6 +12,7 @@ import app.hononeko.miru.adapter.MediaServerEvent
 import app.hononeko.miru.adapter.MediaType
 import app.hononeko.miru.adapter.MediaUser
 import app.hononeko.miru.adapter.MediaUserLibraryAccess
+import app.hononeko.miru.adapter.MediaUserRoster
 import app.hononeko.miru.adapter.ServerIdentity
 import app.hononeko.miru.config.JellyfinConfig
 import app.hononeko.miru.domain.error.MiruError
@@ -120,6 +121,9 @@ class JellyfinMediaServerAdapter(
             operation = "fetch users",
             notFoundResource = "Jellyfin users",
         ).map(JellyfinMapper::mapUsers)
+
+    override suspend fun fetchUserRoster(): Either<MiruError, MediaUserRoster> =
+        fetchUsers().map { users -> MediaUserRoster(users = users, complete = true) }
 
     override suspend fun fetchUserLibraryAccess(): Either<MiruError, List<MediaUserLibraryAccess>> =
         executeJsonGet<List<JellyfinUserDto>>(

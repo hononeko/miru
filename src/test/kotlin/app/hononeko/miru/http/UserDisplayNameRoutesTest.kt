@@ -5,6 +5,8 @@ import app.hononeko.miru.auth.Argon2Params
 import app.hononeko.miru.auth.Argon2idPasswordHasher
 import app.hononeko.miru.auth.AuthService
 import app.hononeko.miru.auth.AuthSource
+import app.hononeko.miru.auth.EmailMediaUserLinker
+import app.hononeko.miru.auth.MediaUserLinkMode
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.auth.MiruRole
 import app.hononeko.miru.auth.SESSION_COOKIE_NAME
@@ -12,6 +14,7 @@ import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
 import app.hononeko.miru.config.AuthMode
 import app.hononeko.miru.config.DatabaseConfig
+import app.hononeko.miru.config.OidcConfig
 import app.hononeko.miru.config.PlexConfig
 import app.hononeko.miru.config.ServerConfig
 import app.hononeko.miru.config.SessionConfig
@@ -19,6 +22,7 @@ import app.hononeko.miru.miruModule
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.model.ActiveSessionRecord
+import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.model.MediaMetadataRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
@@ -70,6 +74,8 @@ private class NameHarness(
     val servers = ExposedMediaServerRepository(dbHandle)
     val users = ExposedUserRepository(dbHandle)
     val accounts = ExposedAuthAccountRepository(dbHandle)
+    val sessions = ExposedAuthSessionRepository(dbHandle)
+    val apiKeys = ExposedApiKeyRepository(dbHandle)
     val activeSessions = ExposedActiveSessionRepository(dbHandle)
     val history = ExposedPlaybackHistoryRepository(dbHandle)
     val library = ExposedLibraryRepository(dbHandle)
@@ -414,9 +420,174 @@ class UserDisplayNameRoutesTest :
                         it.hasCustomDisplayName shouldBe true
                     }
 
+                // merged=false returns raw per-server profiles consistently for both linked and unlinked users
+                harness.streamsAndUsers.updateUserDisplayName(ADMIN, "mu-kid", "Junior").shouldBeRight()
+                val unmerged = harness.streamsAndUsers.listUsers(ADMIN, merged = false).shouldBeRight().users
+                unmerged.first { it.id == "mu-mom" }.let {
+                    it.displayName shouldBe "Margaret"
+                    it.hasCustomDisplayName shouldBe false
+                }
+                unmerged.first { it.id == "mu-mom-jf" }.let {
+                    it.displayName shouldBe "Margaret T."
+                    it.hasCustomDisplayName shouldBe false
+                }
+                unmerged.first { it.id == "mu-kid" }.let {
+                    it.displayName.shouldBeNull()
+                    it.hasCustomDisplayName shouldBe false
+                }
+
                 // Unlinked, the name stays with the account; her media users go by their names on the servers again
                 harness.authService.setLinkedMediaUsers(created.account.id, emptySet()).shouldBeRight()
                 streamNames().sortedBy { it } shouldBe listOf("Margaret", "Margaret T.")
+            }
+        }
+
+        test("linked Miru accounts are never flagged userDeactivated in history, overview, or user stats when one profile lost access") {
+            createNameHarness().use { harness ->
+                harness.seed()
+                val deactivatedPlex =
+                    harness.users
+                        .findById("mu-mom")
+                        .shouldBeRight()!!
+                        .copy(deactivatedAtMs = NOW_MS - 1_000L, updatedAtMs = NOW_MS - 1_000L)
+                harness.users.upsert(deactivatedPlex).shouldBeRight()
+                // Also create an unlinked deactivated user with a play to contrast
+                harness.users
+                    .upsert(
+                        UserRecord(
+                            id = "mu-ex",
+                            serverId = "srv-plex",
+                            externalUserId = "300",
+                            username = "exuser",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = NOW_MS - 1_000L,
+                            deactivatedAtMs = NOW_MS - 1_000L,
+                        ),
+                    ).shouldBeRight()
+                harness.play("hist-ex", "mu-ex", startedAtMs = NOW_MS - 3_500_000L)
+
+                val created =
+                    harness.authService
+                        .createAccount(
+                            username = "mom",
+                            password = "Mom-password-123",
+                            linkedMediaUserIds = setOf("mu-mom", "mu-mom-jf"),
+                        ).shouldBeRight()
+
+                val historyItems = harness.historyAndStats.queryHistory(ADMIN, HistoryQueryParams()).shouldBeRight().items
+                historyItems.first { it.id == "hist-mom" }.userDeactivated shouldBe false
+                historyItems.first { it.id == "hist-ex" }.userDeactivated shouldBe true
+
+                harness.historyAndStats.getHistoryDetail(ADMIN, "hist-mom").shouldBeRight().userDeactivated shouldBe false
+                harness.historyAndStats.getHistoryDetail(ADMIN, "hist-ex").shouldBeRight().userDeactivated shouldBe true
+
+                val overview = harness.historyAndStats.getOverviewStats(ADMIN, rangeRaw = "7d").shouldBeRight()
+                val dailyUsers = overview.playsPerDay.flatMap { it.users }
+                dailyUsers.first { it.userId == created.account.id }.deactivated shouldBe false
+                dailyUsers.first { it.userId == "mu-ex" }.deactivated shouldBe true
+
+                val serverOverview =
+                    harness.historyAndStats.getOverviewStats(ADMIN, rangeRaw = "7d", serverId = "srv-plex").shouldBeRight()
+                val serverDailyUsers = serverOverview.playsPerDay.flatMap { it.users }
+                serverDailyUsers.first { it.userId == "mu-mom" }.deactivated shouldBe false
+                serverDailyUsers.first { it.userId == "mu-ex" }.deactivated shouldBe true
+
+                val userStats = harness.historyAndStats.getUserStats(ADMIN, created.account.id, rangeRaw = "7d").shouldBeRight()
+                userStats.playsPerDay.flatMap { it.users }.single().deactivated shouldBe false
+            }
+        }
+
+        test("setMediaUserLinkMode(AUTO) returns migrated alias and email linker prefers active users over deactivated ones") {
+            createNameHarness().use { harness ->
+                harness.seed()
+                val activeMom =
+                    harness.users
+                        .findById("mu-mom")
+                        .shouldBeRight()!!
+                        .copy(email = "mom@example.com", updatedAtMs = NOW_MS)
+                harness.users.upsert(activeMom).shouldBeRight()
+                harness.users.updateAlias("mu-mom", "Grandma", updatedAtMs = NOW_MS).shouldBeRight()
+
+                // Deactivated historical Plex user sharing the same email must not block linking the active one
+                harness.users
+                    .upsert(
+                        UserRecord(
+                            id = "mu-mom-old",
+                            serverId = "srv-plex",
+                            externalUserId = "101",
+                            username = "mom_old",
+                            email = "mom@example.com",
+                            createdAtMs = 500L,
+                            updatedAtMs = NOW_MS,
+                            deactivatedAtMs = NOW_MS - 10_000L,
+                        ),
+                    ).shouldBeRight()
+                // Lone deactivated user on Jellyfin must not be auto-linked to a new SSO account
+                harness.users
+                    .upsert(
+                        UserRecord(
+                            id = "mu-mom-jf-old",
+                            serverId = "srv-jf",
+                            externalUserId = "jf-999",
+                            username = "mom_jf_old",
+                            email = "mom@example.com",
+                            createdAtMs = 500L,
+                            updatedAtMs = NOW_MS,
+                            deactivatedAtMs = NOW_MS - 10_000L,
+                        ),
+                    ).shouldBeRight()
+
+                val oidcAccount =
+                    AuthAccountRecord(
+                        id = "acc-oidc-mom",
+                        username = "mom-sso",
+                        usernameNormalized = "mom-sso",
+                        passwordHash = "",
+                        role = "USER",
+                        authProvider = "OIDC",
+                        externalSubject = "sub-mom",
+                        email = "mom@example.com",
+                        emailVerified = true,
+                        mediaUserLinkMode = MediaUserLinkMode.MANUAL.name,
+                        createdAtMs = NOW_MS,
+                        updatedAtMs = NOW_MS,
+                    )
+                harness.accounts.insert(oidcAccount).shouldBeRight()
+
+                val oidcAuthConfig =
+                    harness.appConfig.auth.copy(
+                        mode = AuthMode.OIDC,
+                        oidc =
+                            OidcConfig(
+                                enabled = true,
+                                issuerUrl = "https://idp.example.com",
+                                clientId = "miru-client",
+                                autoLinkByEmail = true,
+                            ),
+                    )
+                val emailLinker =
+                    EmailMediaUserLinker(
+                        accountRepository = harness.accounts,
+                        userRepository = harness.users,
+                        authConfig = oidcAuthConfig,
+                        clock = { NOW_MS },
+                    )
+                val authWithLinker =
+                    AuthService(
+                        accountRepository = harness.accounts,
+                        sessionRepository = harness.sessions,
+                        apiKeyRepository = harness.apiKeys,
+                        userRepository = harness.users,
+                        passwordHasher = Argon2idPasswordHasher(Argon2Params(memoryKb = 1024, iterations = 1, parallelism = 1)),
+                        authConfig = oidcAuthConfig,
+                        emailLinker = emailLinker,
+                        clock = { NOW_MS },
+                    )
+
+                val result = authWithLinker.setMediaUserLinkMode("acc-oidc-mom", MediaUserLinkMode.AUTO).shouldBeRight()
+                result.linkedMediaUserIds shouldBe setOf("mu-mom")
+                result.account.displayName shouldBe "Grandma"
+                harness.users.findById("mu-mom").shouldBeRight()?.alias.shouldBeNull()
             }
         }
     })

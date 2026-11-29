@@ -84,18 +84,17 @@ import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
 import kotlinx.coroutines.runBlocking
 import org.slf4j.LoggerFactory
-import org.testcontainers.postgresql.PostgreSQLContainer
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
-private const val MGMT_ENCRYPTION_KEY = "mgmt-test-encryption-key-32-chars!"
+internal const val MGMT_ENCRYPTION_KEY = "mgmt-test-encryption-key-32-chars!"
 private const val MGMT_SESSION_SECRET = "mgmt-test-session-secret-32-chars!!"
 private const val RAW_PLEX_SECRET = "plex-disconnect-secret-token-xyz"
 private const val RAW_JF_SECRET = "jf-disconnect-secret-api-key-abc"
 
-private class DisconnectHarness(
+internal class DisconnectHarness(
     val dir: Path?,
     val handle: DatabaseHandle,
     val plexConfig: PlexConfig,
@@ -289,7 +288,7 @@ private fun sqliteHarness(
     return DisconnectHarness(dir = dir, handle = handle, plexConfig = plexConfig, jfConfig = jfConfig)
 }
 
-private suspend fun seedStoredJellyfinServer(
+internal suspend fun seedStoredJellyfinServer(
     harness: DisconnectHarness,
     id: String = "srv-jf-ui",
     name: String = "Studio Jellyfin",
@@ -314,7 +313,7 @@ private suspend fun seedStoredJellyfinServer(
         ).shouldBeRight()
 }
 
-private suspend fun seedStoredPlexServer(
+internal suspend fun seedStoredPlexServer(
     harness: DisconnectHarness,
     id: String = "srv-plex-ui",
     name: String = "Home Plex",
@@ -339,7 +338,7 @@ private suspend fun seedStoredPlexServer(
         ).shouldBeRight()
 }
 
-private fun snapshot(
+internal fun snapshot(
     sessionKey: String,
     ratingKey: String,
     title: String,
@@ -705,76 +704,6 @@ class MediaServerDisconnectAndRemoveTest :
                         del.status shouldBe HttpStatusCode.Conflict
                     }
                 }
-            }
-        }
-
-        test("disconnect and remove work end-to-end on PostgreSQL while isolating sibling server data") {
-            val container =
-                PostgreSQLContainer("postgres:16-alpine")
-                    .withDatabaseName("miru_mgmt_test")
-                    .withUsername("miru")
-                    .withPassword("miru_test_password")
-            container.start()
-            val handle =
-                DatabaseFactory
-                    .createAndMigrate(
-                        DatabaseConfig.Postgres(
-                            url = container.jdbcUrl,
-                            user = container.username,
-                            password = container.password,
-                            maxPoolSize = 4,
-                        ),
-                    ).shouldBeRight()
-            try {
-                DisconnectHarness(
-                    dir = null,
-                    handle = handle,
-                    plexConfig = PlexConfig(encryptionKey = MGMT_ENCRYPTION_KEY, websocketEnabled = false),
-                    jfConfig = JellyfinConfig(websocketEnabled = false),
-                ).use { harness ->
-                    val (adminKey, _) = harness.seedAdminAndUserKeys()
-                    seedStoredJellyfinServer(harness, id = "pg-jf")
-                    seedStoredPlexServer(harness, id = "pg-plex")
-                    harness.jfRuntime.initialize().shouldBeRight() shouldBe true
-                    harness.plexRuntime.initialize().shouldBeRight() shouldBe true
-
-                    val jfId = harness.jfRuntime.serverIdProvider().shouldBeRight()
-                    val plexId = harness.plexRuntime.serverIdProvider().shouldBeRight()
-                    harness.libraryRepo.upsertSection(
-                        LibrarySectionRecord(jfId, "jf-l1", "JF Movies", "movie", updatedAtMs = 1L),
-                    ).shouldBeRight()
-                    harness.libraryRepo.upsertSection(
-                        LibrarySectionRecord(plexId, "p-l1", "Plex Movies", "movie", updatedAtMs = 1L),
-                    ).shouldBeRight()
-
-                    harness.nowMs.set(1_700_000_000_000L)
-                    harness.jfRuntime.sessionEngine
-                        .reconcile(listOf(snapshot("pg-s1", "pg-m1", "Arrival")), ReconcileTrigger.NOTIFICATION)
-                        .shouldBeRight()
-                    harness.nowMs.set(1_700_000_120_000L)
-
-                    testApplication {
-                        harness.setupInto(this)
-                        val disc = client.post("/api/v1/admin/servers/$jfId/disconnect") { header("X-Api-Key", adminKey) }
-                        disc.status shouldBe HttpStatusCode.OK
-                        MiruJson.decodeFromString<DisconnectServerResponse>(disc.bodyAsText()).closedSessions shouldBe 1
-
-                        harness.historyRepo.query(HistoryFilter(serverId = jfId)).shouldBeRight().totalCount shouldBe 1L
-                        harness.serverRepo.findById(jfId).shouldBeRight().shouldNotBeNull().encryptedToken.shouldBeNull()
-
-                        val rem = client.delete("/api/v1/admin/servers/$jfId") { header("X-Api-Key", adminKey) }
-                        rem.status shouldBe HttpStatusCode.OK
-                        val remDto = MiruJson.decodeFromString<RemoveServerResponse>(rem.bodyAsText())
-                        remDto.deletedPlays shouldBe 1L
-                        remDto.deletedUsers shouldBe 1L
-                        remDto.deletedLibraries shouldBe 1L
-
-                        harness.serverRepo.findById(jfId).shouldBeRight().shouldBeNull()
-                        harness.libraryRepo.findSectionsByServer(plexId).shouldBeRight() shouldHaveSize 1
-                    }
-                }
-            } finally {
-                if (container.isRunning) container.stop()
             }
         }
     })

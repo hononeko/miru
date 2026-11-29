@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { OctagonX } from '@lucide/svelte';
+	import OctagonX from '@lucide/svelte/icons/octagon-x';
 	import type { ActiveStreamDto } from '$api/types';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import Tag from '$components/ui/Tag.svelte';

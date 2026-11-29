@@ -2,6 +2,8 @@ name: "CodeQL Analysis"
 
 # CodeQL across GitHub Actions workflows, Kotlin backend, and SvelteKit/TypeScript frontend,
 # with .github/codeql/codeql-config.yml. Replaces the default setup, which can't leave a query out.
+# On pull requests, only languages with changed paths are analyzed; pushes to main and weekly
+# scheduled runs always scan all three languages.
 on:
   push:
     branches: ["main"]
@@ -15,8 +17,78 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: Select CodeQL Languages
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    outputs:
+      has_languages: ${{ steps.select.outputs.has_languages }}
+      matrix: ${{ steps.select.outputs.matrix }}
+    steps:
+      - name: Checkout repository
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Select languages to analyze
+        id: select
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            echo "has_languages=true" >> "$GITHUB_OUTPUT"
+            echo 'matrix=[{"language":"actions","build-mode":"none"},{"language":"java-kotlin","build-mode":"manual"},{"language":"javascript-typescript","build-mode":"none"}]' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          files=$(git diff --name-only "$BASE_SHA" HEAD)
+          actions=false
+          kotlin=false
+          js=false
+
+          while IFS= read -r file; do
+            [ -z "$file" ] && continue
+            case "$file" in
+              .github/codeql/*|.github/workflows/codeql.yml)
+                actions=true
+                kotlin=true
+                js=true
+                ;;
+              .github/*)
+                actions=true
+                ;;
+              src/*|build.gradle.kts|settings.gradle.kts|gradle.properties|.java-version|gradle/*)
+                kotlin=true
+                ;;
+              web/*)
+                js=true
+                ;;
+            esac
+          done <<< "$files"
+
+          entries=()
+          [ "$actions" = "true" ] && entries+=('{"language":"actions","build-mode":"none"}')
+          [ "$kotlin" = "true" ] && entries+=('{"language":"java-kotlin","build-mode":"manual"}')
+          [ "$js" = "true" ] && entries+=('{"language":"javascript-typescript","build-mode":"none"}')
+
+          if [ "${#entries[@]}" -eq 0 ]; then
+            echo "has_languages=false" >> "$GITHUB_OUTPUT"
+            echo "matrix=[]" >> "$GITHUB_OUTPUT"
+          else
+            joined=$(IFS=,; echo "${entries[*]}")
+            echo "has_languages=true" >> "$GITHUB_OUTPUT"
+            echo "matrix=[$joined]" >> "$GITHUB_OUTPUT"
+          fi
+
   analyze:
     name: Analyze (${{ matrix.language }})
+    needs: changes
+    if: needs.changes.outputs.has_languages == 'true'
     runs-on: ubuntu-26.04
     permissions:
       security-events: write
@@ -25,13 +97,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - language: actions
-            build-mode: none
-          - language: java-kotlin
-            build-mode: manual
-          - language: javascript-typescript
-            build-mode: none
+        include: ${{ fromJSON(needs.changes.outputs.matrix) }}
 
     steps:
       - name: Checkout repository

@@ -81,6 +81,7 @@ tasks.withType<Test>().configureEach {
 }
 
 tasks.named<Test>("test") {
+    maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 4)
     // Checked against the payloads by WebhookEventEvaluatorTest
     inputs.file("docs/webhooks.md").withPathSensitivity(PathSensitivity.RELATIVE)
     // Checked for JSON parity and valid miru_* metrics by MiruMetricsServiceTest

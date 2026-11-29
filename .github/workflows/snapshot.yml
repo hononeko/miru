@@ -39,33 +39,15 @@ jobs:
     permissions:
       contents: read
 
-  integration:
-    name: "Snapshot: Integration Tests"
-    needs: plan
-    runs-on: ubuntu-26.04
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-
-      - name: Set up Gradle & JDK
-        uses: hononeko/actions/gradle-setup@v1
-        with:
-          cache-read-only: "true"
-
-      - name: Run Integration Tests
-        run: ./gradlew integrationTest --no-daemon
-
   image:
     name: "Snapshot: Image Build & Smoke Test"
-    needs: [plan, validate, integration]
+    needs: [plan, validate]
     uses: ./.github/workflows/image.yml
     with:
       push: true
       version: ${{ needs.plan.outputs.version }}
+      multi-arch: true
+      prebuilt: true
     permissions:
       contents: read
       packages: write

@@ -1,18 +1,16 @@
 <script lang="ts">
-	import {
-		Film,
-		Tv,
-		Layers,
-		Clock,
-		Calendar,
-		FolderOpen,
-		Play,
-		Users,
-		HardDrive,
-		Subtitles,
-		History,
-		AlertCircle
-	} from '@lucide/svelte';
+	import Film from '@lucide/svelte/icons/film';
+	import Tv from '@lucide/svelte/icons/tv';
+	import Layers from '@lucide/svelte/icons/layers';
+	import Clock from '@lucide/svelte/icons/clock';
+	import Calendar from '@lucide/svelte/icons/calendar';
+	import FolderOpen from '@lucide/svelte/icons/folder-open';
+	import Play from '@lucide/svelte/icons/play';
+	import Users from '@lucide/svelte/icons/users';
+	import HardDrive from '@lucide/svelte/icons/hard-drive';
+	import Subtitles from '@lucide/svelte/icons/subtitles';
+	import History from '@lucide/svelte/icons/history';
+	import AlertCircle from '@lucide/svelte/icons/alert-circle';
 	import Tag from '$components/ui/Tag.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
 	import Button from '$components/ui/Button.svelte';

@@ -485,6 +485,17 @@ class MultiServerWiringAndSecurityTest :
                 jfRuntime.sessionEngine.reconcile(listOf(snapshot), ReconcileTrigger.PERIODIC).shouldBeRight()
                 withTimeout(5_000) { while (terminateCalls.get() == 0) delay(25) }
                 terminateCalls.get() shouldBe 1
+                withTimeout(5_000) {
+                    while (
+                        auditRepo
+                            .query(TerminationAuditFilter(limit = 10, offset = 0))
+                            .shouldBeRight()
+                            .items
+                            .none { it.sessionId == "jf-4k-sess" }
+                    ) {
+                        delay(25)
+                    }
+                }
                 val auditItems = auditRepo.query(TerminationAuditFilter(limit = 10, offset = 0)).shouldBeRight().items
                 auditItems.any { it.sessionId == "jf-4k-sess" } shouldBe true
 

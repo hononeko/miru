@@ -9,6 +9,142 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: Detect Changed Paths
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    outputs:
+      lint: ${{ steps.filter.outputs.lint }}
+      docker_lint: ${{ steps.filter.outputs.docker_lint }}
+      helm: ${{ steps.filter.outputs.helm }}
+      backend: ${{ steps.filter.outputs.backend }}
+      frontend: ${{ steps.filter.outputs.frontend }}
+      e2e: ${{ steps.filter.outputs.e2e }}
+      image: ${{ steps.filter.outputs.image }}
+      multi_arch: ${{ steps.filter.outputs.multi_arch }}
+      prebuilt: ${{ steps.filter.outputs.prebuilt }}
+      build_artifacts: ${{ steps.filter.outputs.build_artifacts }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Classify changed files
+        id: filter
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          IS_SNAPSHOT: >-
+            ${{ github.event.pull_request.head.repo.full_name == github.repository
+            && contains(github.event.pull_request.labels.*.name, 'snapshot') }}
+        run: |
+          set -euo pipefail
+          files=$(git diff --name-only "$BASE_SHA" HEAD)
+
+          workflows=false
+          docker_changed=false
+          lint=false
+          docker_lint=false
+          helm=false
+          backend=false
+          frontend=false
+          e2e=false
+          image=false
+          multi_arch=false
+
+          while IFS= read -r file; do
+            [ -z "$file" ] && continue
+            case "$file" in
+              .github/workflows/*|.github/actions/*)
+                workflows=true
+                lint=true
+                ;;
+              .github/*)
+                lint=true
+                ;;
+              Dockerfile|.dockerignore)
+                docker_changed=true
+                docker_lint=true
+                image=true
+                multi_arch=true
+                ;;
+              charts/miru/files/*)
+                helm=true
+                backend=true
+                ;;
+              charts/miru/*)
+                helm=true
+                ;;
+              src/main/resources/openapi/*)
+                backend=true
+                frontend=true
+                e2e=true
+                image=true
+                ;;
+              src/*)
+                backend=true
+                e2e=true
+                image=true
+                ;;
+              build.gradle.kts|settings.gradle.kts|gradle.properties|.java-version|gradle/*)
+                backend=true
+                e2e=true
+                image=true
+                multi_arch=true
+                ;;
+              config/detekt/*|docs/webhooks.md|docs/grafana/*)
+                backend=true
+                ;;
+              web/*)
+                frontend=true
+                e2e=true
+                image=true
+                ;;
+            esac
+          done <<< "$files"
+
+          # Workflow or action edits verify the entire pipeline end-to-end.
+          if [ "$workflows" = "true" ]; then
+            lint=true
+            docker_lint=true
+            helm=true
+            backend=true
+            frontend=true
+            e2e=true
+            image=true
+            multi_arch=true
+          fi
+
+          if [ "$IS_SNAPSHOT" = "true" ]; then
+            image=true
+            multi_arch=true
+          fi
+
+          prebuilt=true
+          if [ "$docker_changed" = "true" ] && [ "$workflows" != "true" ]; then
+            prebuilt=false
+          fi
+
+          build_artifacts=false
+          if [ "$e2e" = "true" ] || { [ "$image" = "true" ] && [ "$prebuilt" = "true" ]; }; then
+            build_artifacts=true
+          fi
+
+          {
+            echo "lint=$lint"
+            echo "docker_lint=$docker_lint"
+            echo "helm=$helm"
+            echo "backend=$backend"
+            echo "frontend=$frontend"
+            echo "e2e=$e2e"
+            echo "image=$image"
+            echo "multi_arch=$multi_arch"
+            echo "prebuilt=$prebuilt"
+            echo "build_artifacts=$build_artifacts"
+          } >> "$GITHUB_OUTPUT"
+
   version:
     if: >-
       ${{ github.event.pull_request.head.repo.full_name == github.repository
@@ -21,39 +157,42 @@ jobs:
 
   validate:
     name: Build & Code Verification
+    needs: changes
+    if: >-
+      needs.changes.outputs.lint == 'true'
+      || needs.changes.outputs.docker_lint == 'true'
+      || needs.changes.outputs.helm == 'true'
+      || needs.changes.outputs.backend == 'true'
+      || needs.changes.outputs.frontend == 'true'
+      || needs.changes.outputs.e2e == 'true'
+      || needs.changes.outputs.build_artifacts == 'true'
     uses: ./.github/workflows/validate.yml
+    with:
+      run-lint: ${{ needs.changes.outputs.lint == 'true' }}
+      run-docker-lint: ${{ needs.changes.outputs.docker_lint == 'true' }}
+      run-helm: ${{ needs.changes.outputs.helm == 'true' }}
+      run-backend: ${{ needs.changes.outputs.backend == 'true' }}
+      run-frontend: ${{ needs.changes.outputs.frontend == 'true' }}
+      run-e2e: ${{ needs.changes.outputs.e2e == 'true' }}
+      build-artifacts: ${{ needs.changes.outputs.build_artifacts == 'true' }}
     permissions:
       contents: read
-
-  integration:
-    name: Integration Tests
-    runs-on: ubuntu-26.04
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-
-      - name: Set up Gradle & JDK
-        uses: hononeko/actions/gradle-setup@v1
-        with:
-          cache-read-only: "true"
-
-      - name: Run Integration Tests
-        run: ./gradlew integrationTest --no-daemon
 
   image:
     name: Image Build & Smoke Test
-    needs: [validate, integration, version]
-    if: ${{ !cancelled() && needs.validate.result == 'success' && needs.integration.result == 'success' }}
+    needs: [changes, validate, version]
+    if: >-
+      ${{ !cancelled()
+      && needs.changes.outputs.image == 'true'
+      && needs.validate.result == 'success' }}
     uses: ./.github/workflows/image.yml
     with:
       push: >-
         ${{ github.event.pull_request.head.repo.full_name == github.repository
         && contains(github.event.pull_request.labels.*.name, 'snapshot') }}
       version: ${{ needs.version.outputs.snapshot_version }}
+      multi-arch: ${{ needs.changes.outputs.multi_arch == 'true' }}
+      prebuilt: ${{ needs.changes.outputs.prebuilt == 'true' }}
     permissions:
       contents: read
       packages: write

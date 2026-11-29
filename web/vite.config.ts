@@ -8,7 +8,7 @@ const apiTarget = process.env.MIRU_API_URL || 'http://localhost:8080';
 
 export default defineConfig({
 	plugins: [
-		tailwindcss(),
+		...(process.env.VITEST ? [] : [tailwindcss()]),
 		sveltekit({
 			preprocess: vitePreprocess(),
 			adapter: adapter({

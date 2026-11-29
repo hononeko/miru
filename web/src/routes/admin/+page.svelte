@@ -1,27 +1,25 @@
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
-	import {
-		AlertTriangle,
-		Check,
-		CheckCircle2,
-		ChevronDown,
-		Copy,
-		Download,
-		ExternalLink,
-		FileSpreadsheet,
-		KeyRound,
-		Link2,
-		Loader2,
-		Plus,
-		RefreshCw,
-		Server,
-		ShieldAlert,
-		SlidersHorizontal,
-		Trash2,
-		Unplug,
-		Upload,
-		X
-	} from '@lucide/svelte';
+	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
+	import Check from '@lucide/svelte/icons/check';
+	import CheckCircle2 from '@lucide/svelte/icons/check-circle-2';
+	import ChevronDown from '@lucide/svelte/icons/chevron-down';
+	import Copy from '@lucide/svelte/icons/copy';
+	import Download from '@lucide/svelte/icons/download';
+	import ExternalLink from '@lucide/svelte/icons/external-link';
+	import FileSpreadsheet from '@lucide/svelte/icons/file-spreadsheet';
+	import KeyRound from '@lucide/svelte/icons/key-round';
+	import Link2 from '@lucide/svelte/icons/link-2';
+	import Loader2 from '@lucide/svelte/icons/loader-2';
+	import Plus from '@lucide/svelte/icons/plus';
+	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
+	import Server from '@lucide/svelte/icons/server';
+	import ShieldAlert from '@lucide/svelte/icons/shield-alert';
+	import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
+	import Trash2 from '@lucide/svelte/icons/trash-2';
+	import Unplug from '@lucide/svelte/icons/unplug';
+	import Upload from '@lucide/svelte/icons/upload';
+	import X from '@lucide/svelte/icons/x';
 	import {
 		api,
 		MiruApiError,

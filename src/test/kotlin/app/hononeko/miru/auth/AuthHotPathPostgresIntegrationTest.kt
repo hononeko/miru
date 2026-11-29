@@ -21,6 +21,7 @@ import app.hononeko.miru.miruModule
 import app.hononeko.miru.persistence.DatabaseDialect
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle
+import app.hononeko.miru.persistence.SharedPostgresContainer
 import app.hononeko.miru.persistence.model.ApiKeyAuthContext
 import app.hononeko.miru.persistence.model.ApiKeyRecord
 import app.hononeko.miru.persistence.model.AuthAccountRecord
@@ -56,7 +57,6 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.server.testing.testApplication
 import kotlinx.serialization.encodeToString
-import org.testcontainers.postgresql.PostgreSQLContainer
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
@@ -152,33 +152,20 @@ private class PgCountingApiKeyRepo(
 
 class AuthHotPathPostgresIntegrationTest :
     FunSpec({
-        val container =
-            PostgreSQLContainer("postgres:16-alpine")
-                .withDatabaseName("miru_auth_hotpath")
-                .withUsername("miru")
-                .withPassword("miru_test_password")
-
+        var dbConfig: DatabaseConfig.Postgres? = null
         var handle: DatabaseHandle? = null
 
         beforeSpec {
-            container.start()
+            val config = SharedPostgresContainer.createDatabaseConfig("miru_auth_hotpath", maxPoolSize = 4)
+            dbConfig = config
             handle =
                 DatabaseFactory
-                    .createAndMigrate(
-                        DatabaseConfig.Postgres(
-                            url = container.jdbcUrl,
-                            user = container.username,
-                            password = container.password,
-                            maxPoolSize = 4,
-                        ),
-                    ).shouldBeRight()
+                    .createAndMigrate(config)
+                    .shouldBeRight()
         }
 
         afterSpec {
             handle?.close()
-            if (container.isRunning) {
-                container.stop()
-            }
         }
 
         test("PostgreSQL end-to-end auth routes consolidate lookups, throttle writes, cache principals, and invalidate immediately") {
@@ -245,7 +232,7 @@ class AuthHotPathPostgresIntegrationTest :
             val appConfig =
                 AppConfig(
                     server = ServerConfig(host = "127.0.0.1", port = 8080),
-                    database = DatabaseConfig.Postgres(container.jdbcUrl, container.username, container.password, 4),
+                    database = checkNotNull(dbConfig),
                     plex = PlexConfig(),
                     session = SessionConfig(),
                     auth = authConfig,

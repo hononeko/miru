@@ -32,6 +32,7 @@ import app.hononeko.miru.http.UsersListResponse
 import app.hononeko.miru.miruModule
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle
+import app.hononeko.miru.persistence.SharedPostgresContainer
 import app.hononeko.miru.persistence.model.HistoryFilter
 import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
 import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
@@ -63,9 +64,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.encodeToString
-import org.testcontainers.postgresql.PostgreSQLContainer
 import java.nio.file.Files
-import java.sql.DriverManager
 
 private const val IT_SESSION_SECRET = "miru-integration-session-secret-32c!"
 
@@ -431,22 +430,6 @@ private fun mediaServerPipelineIntegrationSpec(
 
 class MediaServerPipelineIntegrationTest :
     FunSpec({
-        val postgres =
-            PostgreSQLContainer("postgres:16-alpine")
-                .withDatabaseName("miru_pipeline_it")
-                .withUsername("miru")
-                .withPassword("miru_it_password")
-
-        beforeSpec {
-            postgres.start()
-        }
-
-        afterSpec {
-            if (postgres.isRunning) {
-                postgres.stop()
-            }
-        }
-
         include(
             mediaServerPipelineIntegrationSpec("SQLite") {
                 val tempDir = Files.createTempDirectory("miru-pipeline-sqlite-it-")
@@ -458,16 +441,7 @@ class MediaServerPipelineIntegrationTest :
 
         include(
             mediaServerPipelineIntegrationSpec("PostgreSQL") {
-                val dbName = "miru_pipeline_run"
-                DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { conn ->
-                    conn.createStatement().use { it.executeUpdate("CREATE DATABASE $dbName") }
-                }
-                DatabaseConfig.Postgres(
-                    url = postgres.jdbcUrl.replace("/${postgres.databaseName}", "/$dbName"),
-                    user = postgres.username,
-                    password = postgres.password,
-                    maxPoolSize = 6,
-                ) to {}
+                SharedPostgresContainer.createDatabaseConfig("miru_pipeline_run", maxPoolSize = 6) to {}
             },
         )
     })

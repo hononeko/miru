@@ -44,7 +44,14 @@
 		statBarWidth,
 		streamKey
 	} from '$lib/utils';
-	import { CircleAlert, CheckCircle2, Link2, Radio, Server, Tv, WifiOff, X } from '@lucide/svelte';
+	import CircleAlert from '@lucide/svelte/icons/circle-alert';
+	import CheckCircle2 from '@lucide/svelte/icons/check-circle-2';
+	import Link2 from '@lucide/svelte/icons/link-2';
+	import Radio from '@lucide/svelte/icons/radio';
+	import Server from '@lucide/svelte/icons/server';
+	import Tv from '@lucide/svelte/icons/tv';
+	import WifiOff from '@lucide/svelte/icons/wifi-off';
+	import X from '@lucide/svelte/icons/x';
 	import { describeLiveConnection } from '$lib/liveConnection';
 
 	let lastDefaultRange = preferencesStore.prefs.defaultStatsRange;

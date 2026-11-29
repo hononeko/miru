@@ -1,5 +1,7 @@
 <script lang="ts">
-	import { Calendar, Flame, Sparkles } from '@lucide/svelte';
+	import Calendar from '@lucide/svelte/icons/calendar';
+	import Flame from '@lucide/svelte/icons/flame';
+	import Sparkles from '@lucide/svelte/icons/sparkles';
 	import type { AnalyticsMetricPreference, WrappedStatsResponse } from '$api/types';
 	import BarChart, { type BarPoint } from '$components/miru/BarChart.svelte';
 	import Button from '$components/ui/Button.svelte';

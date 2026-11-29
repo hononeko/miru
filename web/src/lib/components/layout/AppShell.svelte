@@ -4,17 +4,15 @@
 	import { page } from '$app/state';
 	import { Popover } from 'bits-ui';
 	import { api } from '$api/client';
-	import {
-		Radio,
-		History,
-		Users,
-		Library,
-		ShieldCheck,
-		Sparkles,
-		Sun,
-		Moon,
-		LogOut
-	} from '@lucide/svelte';
+	import Radio from '@lucide/svelte/icons/radio';
+	import History from '@lucide/svelte/icons/history';
+	import Users from '@lucide/svelte/icons/users';
+	import Library from '@lucide/svelte/icons/library';
+	import ShieldCheck from '@lucide/svelte/icons/shield-check';
+	import Sparkles from '@lucide/svelte/icons/sparkles';
+	import Sun from '@lucide/svelte/icons/sun';
+	import Moon from '@lucide/svelte/icons/moon';
+	import LogOut from '@lucide/svelte/icons/log-out';
 	import MiruLogo from './MiruLogo.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import ProxiedImage from '$components/miru/ProxiedImage.svelte';

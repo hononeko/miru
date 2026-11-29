@@ -1,19 +1,17 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import {
-		AlertTriangle,
-		CheckCircle2,
-		ChevronDown,
-		KeyRound,
-		Lock,
-		Pencil,
-		Plus,
-		Power,
-		RefreshCw,
-		Send,
-		Trash2,
-		Webhook
-	} from '@lucide/svelte';
+	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
+	import CheckCircle2 from '@lucide/svelte/icons/check-circle-2';
+	import ChevronDown from '@lucide/svelte/icons/chevron-down';
+	import KeyRound from '@lucide/svelte/icons/key-round';
+	import Lock from '@lucide/svelte/icons/lock';
+	import Pencil from '@lucide/svelte/icons/pencil';
+	import Plus from '@lucide/svelte/icons/plus';
+	import Power from '@lucide/svelte/icons/power';
+	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
+	import Send from '@lucide/svelte/icons/send';
+	import Trash2 from '@lucide/svelte/icons/trash-2';
+	import Webhook from '@lucide/svelte/icons/webhook';
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type {
 		WebhookDeliveryDto,

@@ -40,3 +40,6 @@ web/build/
 web/playwright-report/
 web/test-results/
 web/blob-report/
+
+# CI prebuilt container artifacts
+.ci-prebuilt/

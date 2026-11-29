@@ -1,5 +1,6 @@
 <script lang="ts">
-	import { HardDrive, Sparkles } from '@lucide/svelte';
+	import HardDrive from '@lucide/svelte/icons/hard-drive';
+	import Sparkles from '@lucide/svelte/icons/sparkles';
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type {
 		LibraryStatsResponse,

@@ -7,7 +7,7 @@ under `charts/miru/`, GitHub Actions workflows & local actions, Renovate, and do
 
 | Concern | Path | Notes |
 |---|---|---|
-| Backend build | `build.gradle.kts`, `settings.gradle.kts` | Kotlin JVM (`allWarningsAsErrors=true`), Shadow fat JAR (`miru-all.jar`), `downloadDependencies` layer cache task, `test` (excludes `*IntegrationTest`/`*IT`), `integrationTest`, `check` -> `detektMain` + `detektTest` + `koverXmlReport` |
+| Backend build | `build.gradle.kts`, `settings.gradle.kts` | Kotlin JVM (`allWarningsAsErrors=true`), Shadow fat JAR (`miru-all.jar`), `downloadDependencies` layer cache task, parallel-forked `test` (excludes `*IntegrationTest`/`*IT`), `integrationTest` (shared `SharedPostgresContainer`), `check` -> `detektMain` + `detektTest` + `koverXmlReport` |
 | Dependency catalog | `gradle/libs.versions.toml`, `.java-version`, `gradle.properties` | Single source of truth for JVM/Kotlin/Ktor/Exposed/Kotest versions; never duplicate versions in `.context/` |
 | Static analysis | `config/detekt/detekt.yml` | Type-resolved Detekt rules (max line length 140, long method 120, cyclomatic complexity 30) |
 | Frontend build | `web/package.json`, `web/vite.config.ts` | Bun scripts: `api:gen`, `api:check`, `check`, `test`, `build`, `test:e2e` |
@@ -16,7 +16,7 @@ under `charts/miru/`, GitHub Actions workflows & local actions, Renovate, and do
 
 ## Container Image (`Dockerfile`)
 
-Five-stage multi-arch build (`amd64` + `arm64`, nonroot UID/GID `10001`):
+Five-stage multi-arch build (`amd64` + `arm64`, nonroot UID/GID `10001`), plus optional `prebuilt-web` / `prebuilt-backend` CI fast-path stages selected via `WEB_STAGE` / `BACKEND_STAGE` build args:
 1. `web-build` (Bun Alpine) -> builds precompressed static PWA (`web/build`)
 2. `build` (JDK) -> `downloadDependencies` cached layer, then `./gradlew shadowJar`
 3. `app-prepare` -> extracts arch-specific `libsqlitejdbc.so` to `/opt/miru/native` and strips other native libs so `/tmp` can mount `noexec,nosuid,nodev`
@@ -46,14 +46,14 @@ publishing RCs (`main.yml`) or releases (`cd.yml`) to `oci://ghcr.io/hononeko/ch
 
 | File | Trigger | Role |
 |---|---|---|
-| `.github/workflows/pr.yml` | Pull requests | Calls `validate.yml`, runs `./gradlew integrationTest`, builds/smoke-tests image (`image.yml`), publishes PR snapshot if labeled `snapshot` |
-| `.github/workflows/main.yml` | Push to `main` | Runs `validate.yml`, `integrationTest`, computes RC version (`version.yml`), publishes `edge` + RC image and RC Helm chart via `publish-chart` |
-| `.github/workflows/validate.yml` | Reusable (`workflow_call`) | Parallel jobs: `lint` (actions, Dockerfile, Helm strict + kubeconform + `helm-unittest`), `detekt`, `frontend` (`api:check`, `check`, `test`, `build`), `validate` (`test` + Kover 80% changed-line gate), `e2e` (Playwright) |
-| `.github/workflows/image.yml` | Reusable (`workflow_call`) | Multi-arch buildx build + `/healthz` smoke test + optional per-arch GHCR digest push |
+| `.github/workflows/pr.yml` | Pull requests | Path-filtered (`changes`): calls `validate.yml`, builds/smoke-tests image (`image.yml`, `amd64` by default or multi-arch for Dockerfile/Gradle/snapshot/workflow PRs), publishes PR snapshot if labeled `snapshot` |
+| `.github/workflows/main.yml` | Push to `main` | Runs `validate.yml`, computes RC version (`version.yml`), builds & publishes `edge` + RC image (`image.yml` reusing prebuilt artifacts) and RC Helm chart via `publish-chart` when `version_type != none` |
+| `.github/workflows/validate.yml` | Reusable (`workflow_call`) | Parallel jobs: `lint` (actions, Dockerfile, Helm strict + batched kubeconform + `helm-unittest`), `frontend` (`api:check`, `check`, `test`, `build` + `web-build` artifact), `build-jar` (`shadowJar` + `miru-jar` artifact), `detekt` (`detektMain` + `detektTest`), `backend` (`test` + Kover 80% changed-line gate + `integrationTest` with persisted Gradle build cache), `e2e` (2-shard, 4-worker Playwright reusing `miru-jar`, `web-build`, and cached Chromium) |
+| `.github/workflows/image.yml` | Reusable (`workflow_call`) | Multi-arch (or `amd64`-only) buildx build (reusing prebuilt JAR/PWA artifacts when `prebuilt: true`) + `/healthz` smoke test + Trivy CVE scan (`scanners: vuln`, `cache: false`) + optional per-arch GHCR digest push |
 | `.github/workflows/version.yml` | Reusable (`workflow_call`) | Derives next semver / RC / snapshot tags from Conventional Commits via `hononeko/actions/version@v1` |
 | `.github/workflows/cd.yml` | Manual (`workflow_dispatch`) | Promotes tested `main.yml` RC image to stable semver + `latest`, publishes Helm chart via `publish-chart`, creates GitHub Release, prunes old RC images & charts |
 | `.github/workflows/snapshot.yml`, `.github/workflows/snapshot-cleanup.yml` | PR `snapshot` label / PR close | Builds on-demand PR snapshot images and deletes them when PR closes |
-| `.github/workflows/codeql.yml` | Push, PR, weekly | CodeQL (`actions`, `java-kotlin`, `javascript-typescript`) using `.github/codeql/codeql-config.yml` |
+| `.github/workflows/codeql.yml` | Push, PR, weekly | Path-filtered on PRs (all three languages on `main`/schedule): CodeQL (`actions`, `java-kotlin`, `javascript-typescript`) using `.github/codeql/codeql-config.yml` |
 | `.github/actions/publish-chart/action.yml` | Composite action | Packages, attests, and pushes `charts/miru` to `oci://ghcr.io/hononeko/charts/miru` for both RCs and stable releases |
 
 ## Docs

@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
-import { Tv } from '@lucide/svelte';
+import Tv from '@lucide/svelte/icons/tv';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import EmptyState from './EmptyState.svelte';
 

@@ -68,6 +68,14 @@
 	--chart-3: #7e3963;
 	--chart-4: #9076be;
 
+	/* Viewing heatmap ramp (fewest → most plays). Every step is >= 3:1 against an empty cell (bg-subtle/60 on a card),
+	   so one play never looks like none (WCAG 1.4.11): 3.29 · 4.78 · 7.93 · 3.56. The peak reuses the tabby series
+	   colour because the primary orange is only 2.47:1 against an empty cell in light. */
+	--heat-1: #678679;
+	--heat-2: #476d5d;
+	--heat-3: #1f4d3a;
+	--heat-4: #bb6127;
+
 	/* Motion tokens */
 	--ease-out-quart: cubic-bezier(0.22, 1, 0.36, 1);
 	--ease-spring: cubic-bezier(0.34, 1.4, 0.64, 1);
@@ -122,6 +130,12 @@
 	--chart-2: #6593eb;
 	--chart-3: #d06fa9;
 	--chart-4: #6d5398;
+
+	/* Lighter means more in dark. Against an empty cell: 3.55 · 5.65 · 8.87 · 6.73 */
+	--heat-1: #5c7a68;
+	--heat-2: #809c8b;
+	--heat-3: #a9c2b3;
+	--heat-4: #f08a3c;
 }
 
 @theme inline {
@@ -173,6 +187,11 @@
 	--color-chart-2: var(--chart-2);
 	--color-chart-3: var(--chart-3);
 	--color-chart-4: var(--chart-4);
+
+	--color-heat-1: var(--heat-1);
+	--color-heat-2: var(--heat-2);
+	--color-heat-3: var(--heat-3);
+	--color-heat-4: var(--heat-4);
 
 	--animate-fade-in: miru-fade-in 180ms var(--ease-out-quart) backwards;
 	--animate-fade-up: miru-fade-up 240ms var(--ease-out-quart) backwards;

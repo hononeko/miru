@@ -307,10 +307,10 @@ test.describe.serial('Multi-server Plex + Jellyfin E2E (live SSE, artwork proxy,
 		await expect(sidebar).toContainText('SSE');
 
 		await page.setViewportSize({ width: 375, height: 800 });
-		const mobileTrigger = page.getByRole('button', { name: /^Media server status:/ });
+		const mobileTrigger = page.getByRole('button', { name: /Media server status:/ });
 		await expect(mobileTrigger).toHaveAttribute(
 			'aria-label',
-			'Media server status: Miru Lab Plex Live, Studio Jellyfin Offline'
+			'1/2 up. Media server status: Miru Lab Plex Live, Studio Jellyfin Offline'
 		);
 		await mobileTrigger.click();
 		const popoverList = page.getByRole('dialog').getByRole('list', { name: 'Media server status' });

@@ -16,8 +16,13 @@
 	let open = $state(false);
 
 	const statuses = $derived(servers.map((server) => ({ server, status: getServerStatus(server, { stale }) })));
+	// Reachable servers out of all of them, so the trigger does not rely on dot colours alone (WCAG 1.4.1)
+	const upCount = $derived(
+		statuses.filter(({ status }) => status.kind !== 'offline' && status.kind !== 'unknown').length
+	);
+	// Starts with the visible count, so the name contains what sighted users see (WCAG 2.5.3)
 	const summaryLabel = $derived(
-		`Media server status: ${statuses.map(({ server, status }) => `${server.name} ${status.label}`).join(', ')}`
+		`${upCount}/${statuses.length} up. Media server status: ${statuses.map(({ server, status }) => `${server.name} ${status.label}`).join(', ')}`
 	);
 </script>
 
@@ -40,6 +45,15 @@
 				)}
 			></span>
 		{/each}
+		<span
+			aria-hidden="true"
+			class={cn(
+				'ml-0.5 font-mono text-[10px] font-semibold tabular-nums',
+				upCount === statuses.length ? 'text-fg-secondary' : 'text-danger'
+			)}
+		>
+			{upCount}/{statuses.length} up
+		</span>
 	</Popover.Trigger>
 	<Popover.Portal>
 		<Popover.Content

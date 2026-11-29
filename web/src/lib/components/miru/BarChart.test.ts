@@ -31,7 +31,8 @@ describe('BarChart', () => {
 
 		expect(container.querySelector('[title]')).toBeNull();
 
-		const bar1 = screen.getByRole('button', { name: 'Nov 17: 4 plays' });
+		// The date shown under the bar starts its name, so speech input users can say what they see
+		const bar1 = screen.getByRole('button', { name: '17 Nov, Nov 17: 4 plays' });
 		const bar2 = screen.getByRole('button', { name: 'Nov 18: 10 plays' });
 
 		expect(screen.queryByText('2026-11-17: 4 plays (2h 0m)')).toBeNull();
@@ -83,7 +84,7 @@ describe('BarChart', () => {
 		expect(container.querySelector('.bg-cyan')).toBeTruthy();
 		expect(container.querySelector('.bg-primary')).toBeTruthy();
 
-		await fireEvent.click(screen.getByRole('button', { name: 'Nov 18: 5 plays' }));
+		await fireEvent.click(screen.getByRole('button', { name: '18 Nov, Nov 18: 5 plays' }));
 		expect(screen.getByText('2026-11-18: 5 total')).toBeTruthy();
 
 		await fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));

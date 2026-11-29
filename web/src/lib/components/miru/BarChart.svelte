@@ -67,6 +67,16 @@
 		return value > 0 ? Math.max(8, Math.round(value * pctPerUnit)) : 4;
 	}
 
+	/**
+	 * The bar's name for assistive tech. It starts with the date shown under the bar when the description does not
+	 * already contain it, so speech input users can say what they see (WCAG 2.5.3).
+	 */
+	function accessibleName(point: BarPoint): string {
+		const name = point.ariaLabel ?? point.tooltip ?? `${point.label}: ${point.value}`;
+		const visible = [point.label, hasSubLabels ? point.subLabel : null].filter(Boolean).join(' ').trim();
+		return visible && !name.toLowerCase().includes(visible.toLowerCase()) ? `${visible}, ${name}` : name;
+	}
+
 	function pointKey(point: BarPoint, idx: number): string {
 		return point.id ?? `${idx}:${point.label}`;
 	}
@@ -113,7 +123,7 @@
 				>
 					<Popover.Trigger
 						type="button"
-						aria-label={point.ariaLabel ?? point.tooltip ?? `${point.label}: ${point.value}`}
+						aria-label={accessibleName(point)}
 						class={cn(
 							'group flex h-full min-w-[22px] flex-1 cursor-pointer flex-col items-center justify-end gap-1 focus-visible:outline-none sm:min-w-[26px]',
 							barClass

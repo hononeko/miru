@@ -73,9 +73,10 @@ describe('LibrarySectionDetail', () => {
 		});
 
 		expect(screen.getByText('movies added and removed per day (UTC)')).toBeTruthy();
-		const columns = screen.getAllByRole('button', { name: /^2026-11-/ });
+		const columns = screen.getAllByRole('button', { name: /2026-11-/ });
+		// The first column shows the month under its day, so its name starts with both (WCAG 2.5.3)
 		expect(columns.map((c) => c.getAttribute('aria-label'))).toEqual([
-			'2026-11-20: 3 movies added, 1 movie removed',
+			'20 Nov, 2026-11-20: 3 movies added, 1 movie removed',
 			'2026-11-24: 1 movie removed'
 		]);
 		expect(columns[0].querySelectorAll('.bg-chart-1, .bg-chart-2')).toHaveLength(2);
@@ -98,7 +99,7 @@ describe('LibrarySectionDetail', () => {
 				recentItems: []
 			}
 		});
-		expect(screen.getByRole('button', { name: '2026-11-24: 1 episode added' })).toBeTruthy();
+		expect(screen.getByRole('button', { name: '24 Nov, 2026-11-24: 1 episode added' })).toBeTruthy();
 		cleanup();
 
 		render(LibrarySectionDetail, { props: { stats: makeStats([]), recentItems: [] } });

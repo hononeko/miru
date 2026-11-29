@@ -38,11 +38,14 @@ describe('AppShell user avatars', () => {
 
 		render(AppShell);
 
-		const imgs = screen.getAllByRole('img', { name: 'sergiu' });
+		const imgs = Array.from(document.querySelectorAll('img'));
 		expect(imgs).toHaveLength(3);
 		for (const img of imgs) {
 			expect(img.getAttribute('src')).toBe('/api/v1/users/u-1/avatar');
 		}
+		// Next to the visible name the avatar is decorative; on the tablet rail it is the only label
+		expect(screen.getAllByRole('img', { name: 'sergiu' })).toHaveLength(1);
+		expect(screen.getAllByRole('button', { name: /^sergiu Admin Open user preferences$/ })).toHaveLength(1);
 	});
 
 	it('labels the account with its display name, falling back to the username', () => {
@@ -60,12 +63,13 @@ describe('AppShell user avatars', () => {
 
 		render(AppShell);
 
-		const imgs = screen.getAllByRole('img', { name: 'Elena K' });
+		const imgs = Array.from(document.querySelectorAll('img'));
 		expect(imgs).toHaveLength(3);
 		expect(imgs.every((img) => img.getAttribute('src') === '/api/v1/users/acc-3/avatar?v=7')).toBe(true);
+		expect(screen.getAllByRole('img', { name: 'Elena K' })).toHaveLength(1);
 		expect(screen.getAllByText('Elena K').length).toBeGreaterThanOrEqual(2);
 		expect(screen.queryByText('elena.k')).toBeNull();
-		const titles = screen.getAllByRole('button', { name: 'Open user preferences' }).map((b) => b.getAttribute('title'));
+		const titles = screen.getAllByRole('button', { name: /Open user preferences/ }).map((b) => b.getAttribute('title'));
 		expect(titles).toContain('Elena K');
 	});
 
@@ -83,13 +87,33 @@ describe('AppShell user avatars', () => {
 		render(AppShell);
 
 		expect(screen.queryByRole('img')).toBeNull();
-		const fallbacks = screen
-			.getAllByLabelText('alice')
-			.filter((el) => el.tagName === 'SPAN');
-		expect(fallbacks).toHaveLength(3);
-		for (const el of fallbacks) {
-			expect(el.textContent?.trim()).toBe('A');
+		const buttons = screen.getAllByRole('button', { name: /Open user preferences/ });
+		expect(buttons).toHaveLength(3);
+		for (const button of buttons) {
+			expect(button.querySelector('span.rounded-full')?.textContent?.trim()).toBe('A');
 		}
+	});
+
+	it('starts with a skip link to the main content', () => {
+		authStore.principal = {
+			accountId: 'acc-1',
+			username: 'alice',
+			email: null,
+			role: 'USER',
+			linkedMediaUserIds: [],
+			authSource: 'SESSION_COOKIE',
+			avatarUrl: null
+		};
+
+		render(AppShell);
+
+		const focusable = document.querySelectorAll('a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])');
+		const skip = screen.getByRole('link', { name: 'Skip to content' });
+		expect(focusable[0]).toBe(skip);
+		expect(skip.getAttribute('href')).toBe('#main-content');
+		const main = document.getElementById('main-content');
+		expect(main?.tagName).toBe('MAIN');
+		expect(main?.getAttribute('tabindex')).toBe('-1');
 	});
 
 	it('hides Users and Admin navigation links for USER role while showing them for ADMIN', () => {
@@ -179,7 +203,7 @@ describe('AppShell media server status', () => {
 	};
 
 	const sidebarStatus = () => screen.queryByTestId('sidebar-server-status');
-	const mobileTrigger = () => screen.queryByRole('button', { name: /^Media server status:/ });
+	const mobileTrigger = () => screen.queryByRole('button', { name: /Media server status:/ });
 
 	beforeEach(() => {
 		// The shell asks /healthz for the version on mount; answer it without a network call
@@ -233,7 +257,8 @@ describe('AppShell media server status', () => {
 		render(AppShell);
 
 		const trigger = mobileTrigger();
-		expect(trigger?.getAttribute('aria-label')).toBe('Media server status: Home Plex Live, Studio Jellyfin Offline');
+		expect(trigger?.getAttribute('aria-label')).toBe('1/2 up. Media server status: Home Plex Live, Studio Jellyfin Offline');
+		expect(trigger?.textContent).toContain('1/2 up');
 		expect(screen.getAllByRole('list', { name: 'Media server status' })).toHaveLength(1);
 
 		await fireEvent.click(trigger!);

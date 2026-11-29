@@ -106,6 +106,13 @@
 	}
 </script>
 
+<!-- First focusable element: keyboard users skip the navigation and status controls (WCAG 2.4.1) -->
+<a
+	href="#main-content"
+	class="sr-only z-[60] rounded-lg bg-surface px-4 py-2.5 font-heading text-sm font-semibold text-fg-primary shadow-lg ring-2 ring-cyan focus:not-sr-only focus:fixed focus:top-3 focus:left-3"
+>
+	Skip to content
+</a>
 <div class="flex min-h-dvh w-full bg-canvas text-fg-primary">
 	<!-- EXPANDED DESKTOP SIDEBAR (lg: >=1024px) -->
 	<aside
@@ -200,12 +207,12 @@
 				<button
 					type="button"
 					onclick={() => preferencesStore.openModal()}
-					aria-label="Open user preferences"
 					class="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md px-1 py-0.5 text-left transition-colors hover:bg-surface"
 				>
+					<!-- The visible name and role start the button's name (WCAG 2.5.3); the avatar repeats the name -->
 					<ProxiedImage
 						src={authStore.principal?.avatarUrl}
-						alt={principalLabel}
+						alt=""
 						fallbackLabel={principalLabel}
 						variant="avatar"
 						class="h-7 w-7 text-xs"
@@ -218,6 +225,7 @@
 							{authStore.principal?.role === 'ADMIN' ? 'Admin' : 'User'}
 						</p>
 					</div>
+					<span class="sr-only">Open user preferences</span>
 				</button>
 				<div class="flex shrink-0 items-center gap-1">
 					<button
@@ -364,22 +372,26 @@
 				<button
 					type="button"
 					onclick={() => preferencesStore.openModal()}
-					aria-label="Open user preferences"
 					class="inline-flex h-8 max-w-[132px] cursor-pointer items-center gap-1.5 rounded-full border border-border bg-elevated py-0.5 pr-2.5 pl-1 font-heading text-xs font-semibold text-fg-primary transition-[border-color,transform] duration-150 hover:border-border-strong active:scale-95 motion-reduce:active:scale-100"
 				>
 					<ProxiedImage
 						src={authStore.principal?.avatarUrl}
-						alt={principalLabel}
+						alt=""
 						fallbackLabel={principalLabel}
 						variant="avatar"
 						class="h-6 w-6 text-[11px]"
 					/>
 					<span class="truncate">{principalLabel}</span>
+					<span class="sr-only">Open user preferences</span>
 				</button>
 			</div>
 		</header>
 
-		<main class="mx-auto w-full max-w-[1440px] flex-1 px-4 py-5 pb-24 md:px-6 md:py-6 md:pb-8 lg:px-8 lg:py-7">
+		<main
+			id="main-content"
+			tabindex="-1"
+			class="mx-auto w-full max-w-[1440px] flex-1 scroll-mt-20 px-4 py-5 pb-24 outline-none md:scroll-mt-0 md:px-6 md:py-6 md:pb-8 lg:px-8 lg:py-7"
+		>
 			{@render children?.()}
 		</main>
 

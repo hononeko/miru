@@ -287,9 +287,6 @@
 			<h2 class="font-heading text-sm font-semibold text-fg-primary">
 				Recently Added · {stats.section.title}
 			</h2>
-			<span class="hidden font-mono text-[10px] text-fg-muted sm:inline">
-				Proxied via /api/v1/media/&#123;ratingKey&#125;/thumb
-			</span>
 		</div>
 
 		{#if recentItems.length === 0}

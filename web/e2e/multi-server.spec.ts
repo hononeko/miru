@@ -284,20 +284,38 @@ test.describe.serial('Multi-server Plex + Jellyfin E2E (live SSE, artwork proxy,
 		await page.keyboard.press('Escape');
 		await expect(linkDialog).not.toBeVisible();
 
-		// Verify jf_only_alice sees ONLY Jellyfin history ("Arrival") and Jellyfin libraries, never Plex ("Spirited Away")
+		// Verify jf_only_alice sees ONLY Jellyfin history ("Arrival"), Jellyfin libraries, and Studio Jellyfin server status — never Miru Lab Plex
 		const scopedCtx = await browser.newContext();
 		try {
 			const scopedPage = await scopedCtx.newPage();
 			await loginViaUi(scopedPage, miru.baseUrl, 'jf_only_alice', SCOPED_USER_PASSWORD);
 			const scopedNav = scopedPage.getByRole('navigation', { name: 'Primary navigation' });
 
+			const scopedServersResp = await scopedPage.request.get(`${miru.baseUrl}/api/v1/servers`);
+			expect(scopedServersResp.status()).toBe(200);
+			const scopedServersBody = (await scopedServersResp.json()) as {
+				servers: Array<{ id: string; name: string; serverType: string }>;
+			};
+			expect(scopedServersBody.servers).toHaveLength(1);
+			expect(scopedServersBody.servers[0].name).toBe('Studio Jellyfin');
+			expect(scopedServersBody.servers[0].serverType).toBe('jellyfin');
+
+			await expect(scopedPage.getByTestId('sidebar-server-status')).toHaveCount(0);
+			await expect(scopedPage.getByTestId('live-connection-status')).toContainText('Studio Jellyfin');
+			await expect(scopedPage.getByTestId('live-connection-status')).not.toContainText('Miru Lab Plex');
+			await expect(scopedPage.getByRole('group', { name: 'Filter by media server' })).toHaveCount(0);
+
 			await scopedNav.getByRole('link', { name: 'History' }).click();
+			await expect(scopedPage.getByRole('group', { name: 'Filter by media server' })).toHaveCount(0);
+			await expect(scopedPage.locator('table thead th', { hasText: /^User$/i })).toHaveCount(0);
 			await expect(scopedPage.locator('table tbody')).toContainText('Arrival');
 			await expect(scopedPage.locator('table tbody')).not.toContainText('Spirited Away');
 
 			await scopedNav.getByRole('link', { name: 'Libraries' }).click();
+			await expect(scopedPage.getByRole('group', { name: 'Filter by media server' })).toHaveCount(0);
 			await expect(scopedPage.getByRole('button', { name: /Jellyfin Movies/i })).toBeVisible();
 			await expect(scopedPage.getByText('TV Shows', { exact: true })).toHaveCount(0);
+			await expect(scopedPage.getByText(/Proxied via/)).toHaveCount(0);
 		} finally {
 			await scopedCtx.close();
 		}

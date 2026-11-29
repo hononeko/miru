@@ -23,7 +23,12 @@ fun Route.serverRoutes(
 ) {
     authenticated(authService = authService, authMode = authMode) {
         get("/api/v1/servers") {
-            call.respondEither(Either.Right(mediaServerRegistry.listPublicServers()))
+            val result =
+                either {
+                    val principal = call.requireMiruPrincipal().bind()
+                    mediaServerRegistry.listPublicServersFor(principal).bind()
+                }
+            call.respondEither(result)
         }
     }
 

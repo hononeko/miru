@@ -57,7 +57,9 @@ import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.nulls.shouldBeNull
+import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -279,6 +281,7 @@ private suspend fun createMultiServerHarness(): MultiServerHarness {
             runtimes = listOf(plexRuntime, jfRuntime),
             mediaServerRepository = serverRepo,
             jellyfinConfig = jfConfig,
+            userRepository = userRepo,
         )
     val plexSid = plexRuntime.serverIdProvider().shouldBeRight()
     val jfSid = jfRuntime.serverIdProvider().shouldBeRight()
@@ -296,6 +299,7 @@ private suspend fun createMultiServerHarness(): MultiServerHarness {
         )
     authService.createAccount("admin", "AdminPass-123!", role = MiruRole.ADMIN).shouldBeRight()
     authService.createAccount("viewer", "ViewerPass-123!", role = MiruRole.USER, linkedMediaUserIds = setOf("u-jf")).shouldBeRight()
+    authService.createAccount("unlinked", "UnlinkedPass-123!", role = MiruRole.USER, linkedMediaUserIds = emptySet()).shouldBeRight()
     val appConfig =
         AppConfig(
             server = ServerConfig(host = "127.0.0.1", port = 8080),
@@ -343,6 +347,7 @@ class MediaServerRegistryAndMultiServerTest :
             try {
                 val adminSession = h.authService.login("admin", "AdminPass-123!").shouldBeRight().signedToken
                 val viewerSession = h.authService.login("viewer", "ViewerPass-123!").shouldBeRight().signedToken
+                val unlinkedSession = h.authService.login("unlinked", "UnlinkedPass-123!").shouldBeRight().signedToken
                 val jfSid = h.jellyfinRuntime.serverIdProvider().shouldBeRight()
                 val plexSid = h.plexRuntime.serverIdProvider().shouldBeRight()
 
@@ -408,14 +413,50 @@ class MediaServerRegistryAndMultiServerTest :
                         )
                     }
 
-                    // Non-admin /api/v1/servers hides baseUrl/machineId/secrets
+                    // Non-admin /api/v1/servers hides baseUrl/machineId/secrets AND scopes to linked servers only
                     val publicServersBody =
                         client.get("/api/v1/servers") { cookie(SESSION_COOKIE_NAME, viewerSession) }.bodyAsText()
                     publicServersBody shouldNotContain "plex.local"
                     publicServersBody shouldNotContain JF_SECRET
+                    publicServersBody shouldNotContain "Home Plex"
                     val publicServers = MiruJson.decodeFromString<MediaServersResponse>(publicServersBody)
-                    publicServers.servers shouldHaveSize 2
-                    publicServers.servers.map { it.serverType }.toSet() shouldBe setOf("plex", "jellyfin")
+                    publicServers.servers shouldHaveSize 1
+                    publicServers.servers.single().serverType shouldBe "jellyfin"
+
+                    // Unlinked viewer fails closed to empty server list
+                    val unlinkedServers =
+                        MiruJson.decodeFromString<MediaServersResponse>(
+                            client.get("/api/v1/servers") { cookie(SESSION_COOKIE_NAME, unlinkedSession) }.bodyAsText(),
+                        )
+                    unlinkedServers.servers shouldHaveSize 0
+
+                    // Admin /api/v1/servers sees all configured servers
+                    val adminPublicServers =
+                        MiruJson.decodeFromString<MediaServersResponse>(
+                            client.get("/api/v1/servers") { cookie(SESSION_COOKIE_NAME, adminSession) }.bodyAsText(),
+                        )
+                    adminPublicServers.servers shouldHaveSize 2
+                    adminPublicServers.servers.map { it.serverType }.toSet() shouldBe setOf("plex", "jellyfin")
+
+                    // Viewer /api/v1/streams scopes serverName to accessible servers only (and null for unreachable/unlinked)
+                    val viewerStreams =
+                        MiruJson.decodeFromString<ActiveStreamsResponse>(
+                            client.get("/api/v1/streams") { cookie(SESSION_COOKIE_NAME, viewerSession) }.bodyAsText(),
+                        )
+                    viewerStreams.serverName shouldBe "Studio Jellyfin"
+                    val viewerUnreachableStreams =
+                        MiruJson.decodeFromString<ActiveStreamsResponse>(
+                            client.get("/api/v1/streams?serverId=$plexSid") { cookie(SESSION_COOKIE_NAME, viewerSession) }.bodyAsText(),
+                        )
+                    viewerUnreachableStreams.streams shouldHaveSize 0
+                    viewerUnreachableStreams.serverName.shouldBeNull()
+
+                    val unlinkedStreams =
+                        MiruJson.decodeFromString<ActiveStreamsResponse>(
+                            client.get("/api/v1/streams") { cookie(SESSION_COOKIE_NAME, unlinkedSession) }.bodyAsText(),
+                        )
+                    unlinkedStreams.streams shouldHaveSize 0
+                    unlinkedStreams.serverName.shouldBeNull()
 
                     // Admin /api/v1/admin/servers includes details
                     val adminServers =
@@ -506,6 +547,34 @@ class MediaServerRegistryAndMultiServerTest :
                         )
                     unlinkedCheck.streams shouldHaveSize 0
                     jfAuto.artUrl.shouldBeNull()
+
+                    // Multi-server viewer linked to distinct media users on both servers sees both servers
+                    h.userRepo
+                        .upsert(UserRecord("u-plex-2", plexSid, "2", "bob", "Bob", createdAtMs = 1L, updatedAtMs = 1L))
+                        .shouldBeRight()
+                    h.userRepo
+                        .upsert(UserRecord("u-jf-2", jfSid, "jf2", "bob", "Bob JF", createdAtMs = 1L, updatedAtMs = 1L))
+                        .shouldBeRight()
+                    h.authService
+                        .createAccount(
+                            "bothviewer",
+                            "BothPass-123!",
+                            role = MiruRole.USER,
+                            linkedMediaUserIds = setOf("u-plex-2", "u-jf-2"),
+                        ).shouldBeRight()
+                    val bothViewerSession = h.authService.login("bothviewer", "BothPass-123!").shouldBeRight().signedToken
+                    val bothViewerServers =
+                        MiruJson.decodeFromString<MediaServersResponse>(
+                            client.get("/api/v1/servers") { cookie(SESSION_COOKIE_NAME, bothViewerSession) }.bodyAsText(),
+                        )
+                    bothViewerServers.servers shouldHaveSize 2
+                    bothViewerServers.servers.map { it.serverType }.toSet() shouldBe setOf("plex", "jellyfin")
+                    val bothViewerStreams =
+                        MiruJson.decodeFromString<ActiveStreamsResponse>(
+                            client.get("/api/v1/streams") { cookie(SESSION_COOKIE_NAME, bothViewerSession) }.bodyAsText(),
+                        )
+                    bothViewerStreams.serverName.shouldNotBeNull() shouldContain "Home Plex"
+                    bothViewerStreams.serverName.shouldNotBeNull() shouldContain "Studio Jellyfin"
                 }
             } finally {
                 h.close()
@@ -677,6 +746,17 @@ class MediaServerRegistryAndMultiServerTest :
 
                 val pubBeforeStart = registry.listPublicServers().servers
                 pubBeforeStart.count { it.configured } shouldBe 0
+
+                // Fail closed for non-admin callers when userRepository is not wired
+                val viewerPrincipal =
+                    app.hononeko.miru.auth.MiruPrincipal(
+                        accountId = "acc-v",
+                        username = "viewer",
+                        email = null,
+                        role = MiruRole.USER,
+                        linkedMediaUserIds = setOf("u-1"),
+                    )
+                registry.listPublicServersFor(viewerPrincipal).shouldBeRight().servers shouldHaveSize 0
                 registry.stop()
             } finally {
                 handle.close()

@@ -131,6 +131,7 @@ describe('LibrarySectionDetail', () => {
 		render(LibrarySectionDetail, { props: { stats: makeStats([]), recentItems: [] } });
 		expect(screen.queryByRole('group', { name: 'Library view mode' })).toBeNull();
 		expect(screen.queryByText(/Hygiene/)).toBeNull();
+		expect(screen.queryByText(/Proxied via/)).toBeNull();
 		expect(screen.getByText('Growth History')).toBeTruthy();
 		expect(getSpy).not.toHaveBeenCalled();
 	});

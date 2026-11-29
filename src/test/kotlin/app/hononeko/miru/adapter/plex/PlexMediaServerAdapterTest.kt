@@ -458,7 +458,7 @@ class PlexMediaServerAdapterTest :
             adapter.fetchUsers().shouldBeRight().map { it.externalId } shouldBe listOf("99887766", "2002", "3003")
         }
 
-        test("fetchUserRoster is complete only when plex.tv answered with the share list or the friends list") {
+        test("fetchUserRoster is complete only when plex.tv /api/users answered") {
             var sharesUp = true
             var rosterUp = true
             val (adapter, _) =
@@ -487,10 +487,14 @@ class PlexMediaServerAdapterTest :
             val unknown = adapter.fetchUserRoster().shouldBeRight()
             unknown.complete shouldBe false
             unknown.users.map { it.externalId } shouldBe listOf("99887766", "2002", "3003", "4004", "5005")
+            // Even if shared_servers answers, a failed /api/users lookup misses Plex Home members and unvisited friends.
             sharesUp = true
-            adapter.fetchUserRoster().shouldBeRight().complete shouldBe true
+            val partialOutage = adapter.fetchUserRoster().shouldBeRight()
+            partialOutage.complete shouldBe false
+            partialOutage.users.map { it.externalId } shouldBe listOf("99887766", "2002", "3003", "4004", "5005")
 
-            // fetchUsers returns the same users without the flag.
+            // When both plex.tv lookups recover, fetchUsers returns only users with access.
+            rosterUp = true
             adapter.fetchUsers().shouldBeRight().map { it.externalId } shouldBe listOf("99887766", "2002", "3003")
 
             val (offlineAdapter, offlineRequests) =

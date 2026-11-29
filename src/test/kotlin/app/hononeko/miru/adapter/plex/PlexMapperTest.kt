@@ -331,7 +331,7 @@ class PlexMapperTest :
                 .map { it.externalId } shouldBe listOf("99887766", "3003")
         }
 
-        test("uses the share list on its own when the plex.tv friends list is unavailable") {
+        test("keeps every named /accounts entry when the plex.tv friends list is unavailable, even if the share list answered") {
             val accounts =
                 MiruJson
                     .decodeFromString<PlexAccountsResponse>(PlexFixtures.accountsWithFormerUsersJson)
@@ -341,7 +341,7 @@ class PlexMapperTest :
 
             val mapped = PlexMapper.mapUsers(accounts = accounts, plexTvFriends = null, sharedUserIds = setOf(2002L, 5005L))
 
-            mapped.map { it.externalId } shouldBe listOf("1", "2002", "5005")
+            mapped.map { it.externalId } shouldBe listOf("1", "2002", "3003", "4004", "5005")
             mapped.first { it.externalId == "5005" }.thumbUrl shouldBe "https://plex.tv/users/ex/avatar"
         }
 

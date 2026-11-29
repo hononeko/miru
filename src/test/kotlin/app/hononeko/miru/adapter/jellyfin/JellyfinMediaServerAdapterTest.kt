@@ -822,4 +822,23 @@ class JellyfinMediaServerAdapterTest :
             requests.none { it.url.encodedPath == "/Sessions/sess-quiet/Message" } shouldBe true
             requests.any { it.url.encodedPath == "/Sessions/sess-quiet/Playing/Stop" } shouldBe true
         }
+
+        test("fetchUserRoster reports a complete roster and filters disabled Jellyfin users") {
+            val (adapter, _) =
+                adapterWithMock { request ->
+                    request.url.encodedPath shouldBe "/Users"
+                    respondJson(
+                        """
+                        [
+                          {"Id":"jf-1","Name":"Alice","Policy":{"IsAdministrator":false,"IsDisabled":false}},
+                          {"Id":"jf-2","Name":"DisabledBob","Policy":{"IsAdministrator":false,"IsDisabled":true}}
+                        ]
+                        """.trimIndent(),
+                    )
+                }
+
+            val roster = adapter.fetchUserRoster().shouldBeRight()
+            roster.complete shouldBe true
+            roster.users.map { it.externalId } shouldContainExactly listOf("jf-1")
+        }
     })

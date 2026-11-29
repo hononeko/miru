@@ -30,6 +30,7 @@ internal data class ResolvedMediaUserIdentity(
     val user: UserRecord?,
     val displayName: String?,
     val avatarUrl: String?,
+    val accountId: String? = null,
 )
 
 internal object ViewerIdentityResolver {
@@ -179,8 +180,10 @@ internal object ViewerIdentityResolver {
                 }
                 val accountProfiles = authAccountRepository.findProfilesByIds(links.values).bind()
                 return@either directUsers.mapValues { (uid, user) ->
-                    val accountDisplay = links[uid]?.let { accountProfiles[it]?.displayName.normalizedDisplayName() }
-                    if (accountDisplay != null) user.withShownName(accountDisplay) else user
+                    val linkedAccountId = links[uid]
+                    val accountDisplay = linkedAccountId?.let { accountProfiles[it]?.displayName.normalizedDisplayName() }
+                    val shown = if (accountDisplay != null) user.withShownName(accountDisplay) else user
+                    if (linkedAccountId != null && shown.isDeactivated) shown.copy(deactivatedAtMs = null) else shown
                 }
             }
 
@@ -222,7 +225,8 @@ internal object ViewerIdentityResolver {
                         .sortedWith(stableProfileComparator)
                 val primary = profiles.firstOrNull() ?: continue
                 val bestDisplayName = resolveDisplayName(accountProfilesById[accountId]?.displayName, profiles)
-                result[accountId] = primary.copy(id = accountId).withShownName(bestDisplayName)
+                // Linked Miru accounts are never hidden as deactivated (their user page stays accessible).
+                result[accountId] = primary.copy(id = accountId, deactivatedAtMs = null).withShownName(bestDisplayName)
             }
 
             result
@@ -311,6 +315,7 @@ internal object ViewerIdentityResolver {
                             profiles = orderedSiblings,
                             preferredUser = direct,
                         ),
+                    accountId = accountId,
                 )
             }
         }

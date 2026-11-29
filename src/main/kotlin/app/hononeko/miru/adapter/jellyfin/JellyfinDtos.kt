@@ -155,6 +155,7 @@ data class JellyfinUserDto(
 @Serializable
 data class JellyfinUserPolicyDto(
     @SerialName("IsAdministrator") val isAdministrator: Boolean? = null,
+    @SerialName("IsDisabled") val isDisabled: Boolean? = null,
     @SerialName("EnableAllFolders") val enableAllFolders: Boolean? = null,
     @SerialName("EnabledFolders") val enabledFolders: List<String>? = null,
 )

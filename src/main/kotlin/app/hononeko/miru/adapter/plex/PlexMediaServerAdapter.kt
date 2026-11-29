@@ -262,7 +262,7 @@ class PlexMediaServerAdapter(
                         plexTvFriends = plexTvFriends,
                         sharedUserIds = sharedUserIds,
                     ),
-                complete = sharedUserIds != null || plexTvFriends != null,
+                complete = plexTvFriends != null,
             )
         }
 

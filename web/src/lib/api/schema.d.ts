@@ -919,7 +919,7 @@ export interface paths {
         };
         /**
          * List media users with live streaming status and aggregate playback stats (admin only)
-         * @description When `serverId` is omitted and `merged` is `true` (default), media user profiles linked to the same Miru account (`auth_accounts`) are merged into one viewer entry keyed by canonical `accountId`, aggregating counts, watch time, active streams, and surfacing `linkedProfiles`. Unlinked media users remain standalone entries keyed by `users.id`. When `serverId` is provided or `merged=false`, returns per-server rows keyed by `users.id`. Media users who no longer have access to their server (deactivated by the user sync) are left out unless they are linked to a Miru account; their playback history is kept.
+         * @description When `serverId` is omitted and `merged` is `true` (default), media user profiles linked to the same Miru account (`auth_accounts`) are merged into one viewer entry keyed by canonical `accountId`, aggregating counts, watch time, active streams, and surfacing `linkedProfiles`. Unlinked media users remain standalone entries keyed by `users.id`. When `serverId` is provided or `merged=false`, returns per-server rows keyed by `users.id`; with `merged=false`, rows carry each server's raw profile name and avatar (without Miru custom display names) for admin account linking. Media users who no longer have access to their server (deactivated by the user sync) are left out unless they are linked to a Miru account; their playback history is kept.
          */
         get: operations["listUsers"];
         put?: never;

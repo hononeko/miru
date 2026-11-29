@@ -263,10 +263,11 @@ class StreamsAndUsersService(
                     users.map { user ->
                         val summary = summariesByUser[user.id]
                         val accountId = linksByMediaUser[user.id]
+                        val profileForSummary = if (merged) user else user.copy(alias = null)
                         ViewerIdentityResolver.buildUserSummaryDto(
                             id = user.id,
                             accountId = accountId,
-                            orderedProfiles = listOf(user),
+                            orderedProfiles = listOf(profileForSummary),
                             serversById = serversById,
                             activeStreamCount = activeCountByUser[user.id] ?: 0,
                             totalPlays = summary?.totalPlays ?: 0L,

@@ -5,6 +5,8 @@ import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.exposedQuery
 import app.hononeko.miru.persistence.exposedReadQuery
 import app.hononeko.miru.persistence.model.UserRecord
+import app.hononeko.miru.persistence.table.AuthAccountMediaUsersTable
+import app.hononeko.miru.persistence.table.AuthAccountsTable
 import app.hononeko.miru.persistence.table.UsersTable
 import arrow.core.Either
 import org.jetbrains.exposed.v1.core.SortOrder
@@ -15,6 +17,7 @@ import org.jetbrains.exposed.v1.core.inList
 import org.jetbrains.exposed.v1.core.isNull
 import org.jetbrains.exposed.v1.core.longParam
 import org.jetbrains.exposed.v1.jdbc.Database
+import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.update
 import org.jetbrains.exposed.v1.jdbc.upsert
@@ -196,10 +199,29 @@ class ExposedUserRepository(
         updatedAtMs: Long,
     ): Either<MiruError.PersistenceError, UserRecord?> =
         database.exposedQuery("user_update_alias") {
+            val linkedAccountId =
+                AuthAccountMediaUsersTable
+                    .select(AuthAccountMediaUsersTable.accountId)
+                    .where { AuthAccountMediaUsersTable.mediaUserId eq id }
+                    .limit(1)
+                    .singleOrNull()
+                    ?.get(AuthAccountMediaUsersTable.accountId)
             val updatedRows =
-                UsersTable.update({ UsersTable.id eq id }) {
-                    it[UsersTable.alias] = alias
-                    it[UsersTable.updatedAtMs] = updatedAtMs
+                if (linkedAccountId != null) {
+                    // Linked media users keep their custom name on the Miru account, never stranded in users.alias.
+                    AuthAccountsTable.update({ AuthAccountsTable.id eq linkedAccountId }) {
+                        it[AuthAccountsTable.displayName] = alias
+                        it[AuthAccountsTable.updatedAtMs] = updatedAtMs
+                    }
+                    UsersTable.update({ UsersTable.id eq id }) {
+                        it[UsersTable.alias] = null
+                        it[UsersTable.updatedAtMs] = updatedAtMs
+                    }
+                } else {
+                    UsersTable.update({ UsersTable.id eq id }) {
+                        it[UsersTable.alias] = alias
+                        it[UsersTable.updatedAtMs] = updatedAtMs
+                    }
                 }
             if (updatedRows == 0) {
                 null
@@ -218,9 +240,19 @@ class ExposedUserRepository(
         updatedAtMs: Long,
     ): Either<MiruError.PersistenceError, Boolean> =
         database.exposedQuery("user_set_alias_if_unset") {
-            UsersTable.update({ (UsersTable.id eq id) and UsersTable.alias.isNull() }) {
-                it[UsersTable.alias] = alias
-                it[UsersTable.updatedAtMs] = updatedAtMs
-            } > 0
+            val isLinked =
+                AuthAccountMediaUsersTable
+                    .select(AuthAccountMediaUsersTable.accountId)
+                    .where { AuthAccountMediaUsersTable.mediaUserId eq id }
+                    .limit(1)
+                    .any()
+            if (isLinked) {
+                false
+            } else {
+                UsersTable.update({ (UsersTable.id eq id) and UsersTable.alias.isNull() }) {
+                    it[UsersTable.alias] = alias
+                    it[UsersTable.updatedAtMs] = updatedAtMs
+                } > 0
+            }
         }
 }

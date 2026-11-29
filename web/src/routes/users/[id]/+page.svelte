@@ -15,6 +15,8 @@
 	import Button from '$components/ui/Button.svelte';
 	import RangeTabs from '$components/ui/RangeTabs.svelte';
 	import PageHeader from '$components/ui/PageHeader.svelte';
+	import Timestamp from '$components/ui/Timestamp.svelte';
+	import PlayRow from '$components/miru/PlayRow.svelte';
 	import SegmentedControl from '$components/ui/SegmentedControl.svelte';
 	import Sheet from '$components/ui/Sheet.svelte';
 	import KpiCard from '$components/miru/KpiCard.svelte';
@@ -31,12 +33,8 @@
 		cn,
 		formatCalendarDate,
 		formatDurationSec,
-		formatMediaTitle,
-		formatRelativeTime,
-		formatShortDateTime,
 		formatStatPercent,
 		getCalendarDateAxisParts,
-		getDecisionMeta,
 		statBarWidth
 	} from '$lib/utils';
 
@@ -325,9 +323,9 @@
 			{#snippet details()}
 				<p class="text-xs text-fg-secondary">
 					{#if linkedProfiles.length > 1}
-						Linked across {linkedProfiles.length} servers · Last seen {detail!.user.isStreaming ? 'Active now' : formatRelativeTime(detail!.user.lastSeenAtMs, Date.now(), preferencesStore.prefs)}
+						Linked across {linkedProfiles.length} servers · Last seen {#if detail!.user.isStreaming}Active now{:else}<Timestamp at={detail!.user.lastSeenAtMs} />{/if}
 					{:else}
-						External ID #{detail!.user.externalUserId} · Last seen {detail!.user.isStreaming ? 'Active now' : formatRelativeTime(detail!.user.lastSeenAtMs, Date.now(), preferencesStore.prefs)}
+						External ID #{detail!.user.externalUserId} · Last seen {#if detail!.user.isStreaming}Active now{:else}<Timestamp at={detail!.user.lastSeenAtMs} />{/if}
 					{/if}
 				</p>
 			{/snippet}
@@ -624,45 +622,14 @@
 			{:else}
 				<div class="flex flex-col gap-2">
 					{#each detail.recentPlays.slice(0, 6) as play (play.id)}
-						{@const titles = formatMediaTitle(play)}
-						{@const dec = getDecisionMeta(play.streamDecision, play.hwTranscode)}
-						<div class="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-elevated px-3 py-2.5">
-							<div class="min-w-0">
-								<button
-									type="button"
-									onclick={() => {
-										const sid = (play.serverId ?? detail?.user.serverId)?.trim();
-										void mediaDetailsModal.open(play.ratingKey, sid ? { serverId: sid } : undefined);
-									}}
-									class="block max-w-full cursor-pointer text-left hover:text-cyan-hi hover:underline"
-								>
-									<p class="truncate font-heading text-xs font-semibold text-fg-primary hover:text-cyan-hi">
-										{titles.primary}
-										{#if titles.secondary}
-											<span class="font-sans font-normal text-fg-secondary"> · {titles.secondary}</span>
-										{/if}
-									</p>
-								</button>
-								<div class="flex flex-wrap items-center gap-1.5 text-[10px] text-fg-muted">
-									<span>
-										{play.playerName || play.playerProduct || 'Unknown client'} · {formatShortDateTime(play.stoppedAtMs, preferencesStore.prefs)}
-									</span>
-									{#if serversStore.hasMultipleServers || linkedProfiles.length > 1 || serversStore.isDisconnected(play.serverId)}
-										<ServerBadge
-											serverId={play.serverId}
-											serverType={play.serverType}
-											serverName={play.serverName}
-										/>
-									{/if}
-								</div>
-							</div>
-							<div class="flex items-center gap-2.5">
-								<Badge tone={dec.tone} dot>{dec.shortLabel}</Badge>
-								<span class="font-mono text-[11px] text-fg-secondary tabular-nums">
-									{formatDurationSec(play.watchedDurationSec)} · {Math.round(play.completionPercent)}%
-								</span>
-							</div>
-						</div>
+						<PlayRow
+							play={{ ...play, serverId: play.serverId ?? detail.user.serverId }}
+							showUser={false}
+							showServer={serversStore.hasMultipleServers ||
+								linkedProfiles.length > 1 ||
+								serversStore.isDisconnected(play.serverId)}
+							inset
+						/>
 					{/each}
 				</div>
 			{/if}

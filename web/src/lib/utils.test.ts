@@ -13,7 +13,7 @@ import {
 	formatMediaTitle,
 	formatPreferencePreview,
 	formatRelativeTime,
-	formatShortDateTime,
+	formatTimestamp,
 	getApiKeyStatus,
 	getCalendarDateAxisParts,
 	getDecisionMeta,
@@ -111,7 +111,7 @@ describe('Miru telemetry formatters', () => {
 		expect(at(23, 59)).toBe('11:59 PM');
 	});
 
-	it('formats dates, times, short dates, relative toggle, and preference preview per user prefs', () => {
+	it('formats dates, times, timestamps, relative toggle, and preference preview per user prefs', () => {
 		// Construct local date/time deterministically so tests do not depend on machine TZ
 		const sample = new Date(2026, 10, 22, 21, 5, 0).getTime(); // Nov 22, 2026 21:05 local
 		const sameDayLater = new Date(2026, 10, 22, 23, 0, 0).getTime();
@@ -122,11 +122,17 @@ describe('Miru telemetry formatters', () => {
 		expect(formatDateTime(sample, { dateFormat: 'mdy', timeFormat: '12h' })).toBe('Nov 22, 2026 9:05 PM');
 		expect(formatDateTime(sample, { dateFormat: 'dmy', timeFormat: '12h' })).toBe('22/11/2026 9:05 PM');
 
-		expect(formatShortDateTime(sample, { dateFormat: 'iso', timeFormat: '24h' }, sameDayLater)).toBe('Today 21:05');
-		expect(formatShortDateTime(sample, { dateFormat: 'iso', timeFormat: '12h' }, sameDayLater)).toBe('Today 9:05 PM');
-		expect(formatShortDateTime(sample, { dateFormat: 'iso', timeFormat: '24h' }, otherDay)).toBe('2026-11-22');
-		expect(formatShortDateTime(sample, { dateFormat: 'mdy', timeFormat: '24h' }, otherDay)).toBe('Nov 22, 2026');
-		expect(formatShortDateTime(sample, { dateFormat: 'dmy', timeFormat: '24h' }, otherDay)).toBe('22/11/2026');
+		// One way to show when something happened: relative within a day, otherwise the date and the time
+		const prefs = { dateFormat: 'iso', timeFormat: '24h' } as const;
+		expect(formatTimestamp(null, prefs, sameDayLater)).toBe('—');
+		expect(formatTimestamp(sample, prefs, sample + 30_000)).toBe('just now');
+		expect(formatTimestamp(sample, prefs, sample + 12 * 60_000)).toBe('12m ago');
+		expect(formatTimestamp(sample, prefs, sameDayLater)).toBe('1h ago');
+		expect(formatTimestamp(sample, prefs, otherDay)).toBe('2026-11-22 21:05');
+		expect(formatTimestamp(sample, { dateFormat: 'mdy', timeFormat: '12h' }, otherDay)).toBe('Nov 22, 2026 9:05 PM');
+		expect(formatTimestamp(sample, { ...prefs, relativeTimestamps: false }, sameDayLater)).toBe('2026-11-22 21:05');
+		// A time in the future (a clock slightly behind the server) shows the date and time rather than "-1m ago"
+		expect(formatTimestamp(sample, prefs, sample - 60_000)).toBe('2026-11-22 21:05');
 
 		expect(
 			formatRelativeTime(sample, sample + 120_000, {

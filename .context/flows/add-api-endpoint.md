@@ -1,0 +1,50 @@
+# Flow: Add or Change an HTTP Endpoint
+
+End-to-end checklist for any `/api/v1` endpoint change. Domain maps: `domains/http-api-and-services.md`,
+`domains/auth-and-security.md`, `domains/frontend-web.md`.
+
+## 1. Service & Domain Layer
+
+| Step | Where | Contract |
+|---|---|---|
+| Business logic | `src/main/kotlin/app/hononeko/miru/service/` | Return `Either<MiruError, T>` using `either { ... }` (`Raise<MiruError>`); never throw domain exceptions |
+| RBAC scoping | `src/main/kotlin/app/hononeko/miru/auth/MiruPrincipal.kt` | Use `principal.requireAdmin()`, `principal.scopedMediaUserIds()`, or `principal.requireMediaUserAccess(...)` |
+| Library/media access | `src/main/kotlin/app/hononeko/miru/service/MediaSectionAccessChecker.kt` | Enforce section-level access for `USER` principals on any direct media metadata or artwork lookup (fail closed) |
+| Multi-server filtering | `serverId` query param | Support optional `serverId` where queries span servers; resolve per-server adapters through `MediaServerRegistry.adapterForServer(serverId)` |
+
+## 2. Route, DTOs & Wiring
+
+| Step | Where | Contract |
+|---|---|---|
+| Request/Response DTOs | `src/main/kotlin/app/hononeko/miru/http/*Dtos.kt` | `@Serializable` classes using `MiruJson` (`explicitNulls = false`, `encodeDefaults = true`); never serialize secrets or tokens |
+| Route handler | `src/main/kotlin/app/hononeko/miru/http/*Routes.kt` | Wrap in `authenticated(authService, authMode, requiredRole = ...)` unless explicitly public; extract principal with `call.requireMiruPrincipal().bind()`; respond with `call.respondEither(result)` |
+| Mount route | `src/main/kotlin/app/hononeko/miru/Application.kt` | Wire new route function in `miruModule()` or `registerAuthenticatedRoutes()` (and constructor/wiring in `createCoreServiceWiring()` if adding a service) |
+
+Reference route modules:
+- Scoped user/admin read + SSE: `src/main/kotlin/app/hononeko/miru/http/StreamsAndUsersRoutes.kt`
+- Admin CRUD + validation: `src/main/kotlin/app/hononeko/miru/http/WebhookRoutes.kt`
+
+## 3. OpenAPI & Frontend Contract
+
+1. Update `src/main/resources/openapi/openapi.yaml` (path, parameters, request/response schemas, Problem Details errors, security requirements). Check `docs/compatibility.md` before renaming or removing fields.
+2. Regenerate the TypeScript OpenAPI types:
+   ```bash
+   cd web && bun run api:gen
+   ```
+   This updates `web/src/lib/api/schema.d.ts` (CI fails on `bun run api:check` if out of sync).
+3. Export new type aliases in `web/src/lib/api/types.ts` and call the endpoint via `api` + `unwrap()` from `web/src/lib/api/client.ts`.
+
+## 4. Tests
+
+| Layer | Where | What to Cover |
+|---|---|---|
+| Backend route tests | `src/test/kotlin/app/hononeko/miru/http/*RoutesTest.kt` | Kotest `FunSpec` with `testApplication`: 2xx happy path, `400` validation errors, `401` unauthenticated, `403` `USER` vs `ADMIN` / unlinked scope, RFC 7807 `application/problem+json` body |
+| Frontend unit tests | Colocated `*.test.ts` under `web/src/` | Store/component behavior and `MiruApiError` handling (`cd web && bun run test`) |
+| E2E (if user-visible flow) | `web/e2e/*.spec.ts` | End-to-end journey against the real fat JAR (`cd web && bun run test:e2e`) |
+
+## 5. Pitfalls
+
+- **Never log query strings or tokens:** `RequestLogging.kt` and `ProblemDetails.kt` log `request.path()` only; follow the same rule in custom route logs.
+- **SSE & streaming:** If adding an SSE endpoint, exclude its path from Ktor `Compression` in `Application.kt` (`installResponseCompression`) and bypass it in `web/src/service-worker.ts`.
+- **Static fallback collisions:** `StaticWebRoutes.kt` reserves `/api`, `/healthz`, `/readyz`; top-level paths outside those are caught by the SPA fallback.
+- **Keep `.context/` in sync:** If you added a new `*Routes.kt` file, add it to `.context/domains/http-api-and-services.md` and run `bun .context/sync-inventory.mjs --check`.

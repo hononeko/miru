@@ -1,0 +1,62 @@
+# Domain: Build, Container, Helm Chart, CI/CD & Docs
+
+Scope: Gradle build, Detekt/Kover quality gates, multi-arch Distroless `Dockerfile`, Helm chart
+under `charts/miru/`, GitHub Actions workflows & local actions, Renovate, and docs.
+
+## Build & Quality Tooling
+
+| Concern | Path | Notes |
+|---|---|---|
+| Backend build | `build.gradle.kts`, `settings.gradle.kts` | Kotlin JVM (`allWarningsAsErrors=true`), Shadow fat JAR (`miru-all.jar`), `downloadDependencies` layer cache task, `test` (excludes `*IntegrationTest`/`*IT`), `integrationTest`, `check` -> `detektMain` + `detektTest` + `koverXmlReport` |
+| Dependency catalog | `gradle/libs.versions.toml`, `.java-version`, `gradle.properties` | Single source of truth for JVM/Kotlin/Ktor/Exposed/Kotest versions; never duplicate versions in `.context/` |
+| Static analysis | `config/detekt/detekt.yml` | Type-resolved Detekt rules (max line length 140, long method 120, cyclomatic complexity 30) |
+| Frontend build | `web/package.json`, `web/vite.config.ts` | Bun scripts: `api:gen`, `api:check`, `check`, `test`, `build`, `test:e2e` |
+| Commit hook | `.githooks/commit-msg` | Enforces Conventional Commits locally (`git config core.hooksPath .githooks`) |
+| Dependency updates | `renovate.json` | Extends `hononeko/renovate-config` with 7-day release age (exempts `ghcr.io/hononeko/**` and `gcr.io/distroless/**`) |
+
+## Container Image (`Dockerfile`)
+
+Five-stage multi-arch build (`amd64` + `arm64`, nonroot UID/GID `10001`):
+1. `web-build` (Bun Alpine) -> builds precompressed static PWA (`web/build`)
+2. `build` (JDK) -> `downloadDependencies` cached layer, then `./gradlew shadowJar`
+3. `app-prepare` -> extracts arch-specific `libsqlitejdbc.so` to `/opt/miru/native` and strips other native libs so `/tmp` can mount `noexec,nosuid,nodev`
+4. `jre-build` -> trimmed `jlink` runtime
+5. Final runtime: Distroless `base-nossl-debian13:nonroot`, G1GC periodic heap-uncommit flags, `STATIC_WEB_DIR=/opt/miru/static`, `SQLITE_PATH=/data/miru.db`
+
+## Helm Chart (`charts/miru/`)
+
+`charts/miru/Chart.yaml` keeps `version: 0.0.0` and `appVersion: edge`, and `charts/miru/values.yaml`
+keeps `image.tag: "edge"` in git; `.github/actions/publish-chart/action.yml` stamps all three when
+publishing RCs (`main.yml`) or releases (`cd.yml`) to `oci://ghcr.io/hononeko/charts/miru`.
+
+| File | Purpose |
+|---|---|
+| `charts/miru/values.yaml`, `charts/miru/values.schema.json`, `charts/miru/.helmignore` | Chart configuration defaults, strict JSON schema validation, and package ignore rules |
+| `charts/miru/templates/_helpers.tpl`, `charts/miru/templates/NOTES.txt` | Name/label helpers (63-char safe), config validation `fail` guards, post-install notes |
+| `charts/miru/templates/deployment.yaml`, `charts/miru/templates/statefulset.yaml`, `charts/miru/templates/serviceaccount.yaml` | `restricted` Pod Security Standard workload (`Deployment` default or `StatefulSet` with `volumeClaimTemplates` / `dataSourceRef`) |
+| `charts/miru/templates/service.yaml`, `charts/miru/templates/service-headless.yaml`, `charts/miru/templates/service-metrics.yaml` | Main HTTP service, StatefulSet headless service, and optional dedicated Prometheus metrics service |
+| `charts/miru/templates/configmap.yaml`, `charts/miru/templates/secret.yaml` | Non-secret env vars vs chart-managed secret (skipped when `existingSecret` is set) |
+| `charts/miru/templates/pvc.yaml` | Persistent volume for SQLite `/data` under `Deployment` (supports `dataSourceRef`; omitted on PostgreSQL or `StatefulSet`) |
+| `charts/miru/templates/ingress.yaml`, `charts/miru/templates/httproute.yaml` | Optional Ingress or Gateway API `HTTPRoute` |
+| `charts/miru/templates/networkpolicy.yaml` | Optional default-deny ingress/egress `NetworkPolicy` |
+| `charts/miru/templates/servicemonitor.yaml`, `charts/miru/templates/grafana-dashboard-configmap.yaml` | Optional Prometheus Operator `ServiceMonitor` + Grafana dashboard ConfigMap from `charts/miru/files/miru-dashboard.json` |
+| `charts/miru/tests` | `helm-unittest` suites (`deployment_test.yaml`, `image_test.yaml`, `statefulset_test.yaml`, `validation_test.yaml`) run in `validate.yml` |
+
+## GitHub Actions Workflows & Composite Actions (`.github/`)
+
+| File | Trigger | Role |
+|---|---|---|
+| `.github/workflows/pr.yml` | Pull requests | Calls `validate.yml`, runs `./gradlew integrationTest`, builds/smoke-tests image (`image.yml`), publishes PR snapshot if labeled `snapshot` |
+| `.github/workflows/main.yml` | Push to `main` | Runs `validate.yml`, `integrationTest`, computes RC version (`version.yml`), publishes `edge` + RC image and RC Helm chart via `publish-chart` |
+| `.github/workflows/validate.yml` | Reusable (`workflow_call`) | Parallel jobs: `lint` (actions, Dockerfile, Helm strict + kubeconform + `helm-unittest`), `detekt`, `frontend` (`api:check`, `check`, `test`, `build`), `validate` (`test` + Kover 80% changed-line gate), `e2e` (Playwright) |
+| `.github/workflows/image.yml` | Reusable (`workflow_call`) | Multi-arch buildx build + `/healthz` smoke test + optional per-arch GHCR digest push |
+| `.github/workflows/version.yml` | Reusable (`workflow_call`) | Derives next semver / RC / snapshot tags from Conventional Commits via `hononeko/actions/version@v1` |
+| `.github/workflows/cd.yml` | Manual (`workflow_dispatch`) | Promotes tested `main.yml` RC image to stable semver + `latest`, publishes Helm chart via `publish-chart`, creates GitHub Release, prunes old RC images & charts |
+| `.github/workflows/snapshot.yml`, `.github/workflows/snapshot-cleanup.yml` | PR `snapshot` label / PR close | Builds on-demand PR snapshot images and deletes them when PR closes |
+| `.github/workflows/codeql.yml` | Push, PR, weekly | CodeQL (`actions`, `java-kotlin`, `javascript-typescript`) using `.github/codeql/codeql-config.yml` |
+| `.github/actions/publish-chart/action.yml` | Composite action | Packages, attests, and pushes `charts/miru` to `oci://ghcr.io/hononeko/charts/miru` for both RCs and stable releases |
+
+## Docs
+
+- Root design/product guides: `PRODUCT.md`, `DESIGN.md`, `README.md`, `SECURITY.md`.
+- Technical references: `docs/environment-variables.md`, `docs/security.md`, `docs/compatibility.md`, `docs/webhooks.md`, `docs/tautulli-api.md`, `docs/benchmarks.md`, `docs/docker-compose.yml`, `charts/miru/README.md`.

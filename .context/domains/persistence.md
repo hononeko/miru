@@ -1,0 +1,52 @@
+# Domain: Persistence & Dual-DB Parity
+
+Scope: `persistence/` (`table/`, `model/`, `repository/`), Flyway SQL migrations for SQLite and
+PostgreSQL, and dual-DB repository tests. Adding a schema change: `flows/add-db-migration.md`.
+
+## Database Infrastructure (`src/main/kotlin/app/hononeko/miru/persistence/`)
+
+| Component | Path | Responsibility & Contracts |
+|---|---|---|
+| Factory & Flyway | `src/main/kotlin/app/hononeko/miru/persistence/DatabaseFactory.kt` | `DatabaseDialect` (`SQLITE`, `POSTGRES`), `DatabaseHandle` (`database` + `readDatabase`), HikariCP + Flyway (`validateMigrationNaming(true)`). SQLite uses a single-writer pool (WAL, `foreign_keys=ON`) plus a dedicated WAL read-only pool (`PRAGMA query_only=ON`) for concurrent reads. Redacts passwords on init failure |
+| Query helper | `src/main/kotlin/app/hononeko/miru/persistence/ExposedSupport.kt` | `Database.exposedQuery` & `exposedReadQuery` run Exposed transactions on `Dispatchers.IO`, wrap SQL exceptions into `MiruError.PersistenceError` with password redaction, rethrow `CancellationException`; provides `escapeLikePattern()` |
+| Readiness probe | `src/main/kotlin/app/hononeko/miru/persistence/DatabaseReadinessCheck.kt` | Executes lightweight connectivity probe for `/readyz` |
+| Caching & snapshots | `src/main/kotlin/app/hononeko/miru/persistence/repository/ReferenceTableSnapshot.kt`, `CachingMediaServerRepository.kt`, `CachingWebhookTargetRepository.kt` | In-memory write-through snapshot wrappers for `media_servers` and `webhook_targets` to avoid repeated hot-path DB reads |
+| Row mappers | `src/main/kotlin/app/hononeko/miru/persistence/repository/RowMappers.kt` | Shared Exposed `ResultRow` -> persistence model mappers |
+| Models | `src/main/kotlin/app/hononeko/miru/persistence/model` | `PersistenceModels.kt` (servers, users, sessions, history, libraries, filters), `AnalyticsPersistenceModels.kt` (SQL pushdown aggregations), `AuthPersistenceModels.kt`, `GuardrailPersistenceModels.kt`, `WebhookPersistenceModels.kt` |
+
+## Tables & Repositories
+
+| SQL Table | Exposed Object (`persistence/table/`) | Repository (`persistence/repository/`) | Notes |
+|---|---|---|---|
+| `media_servers` | `MediaServersTable` (`Tables.kt`) | `MediaServerRepository.kt` (+ `CachingMediaServerRepository.kt`) | PK `id`, unique `machine_id`, optional `encrypted_token` (AES-GCM), cascade deletes server data |
+| `users` | `UsersTable` (`Tables.kt`) | `UserRepository.kt` | PK `id`, unique `(server_id, external_user_id)`, admin-set `alias`, `deactivated_at_ms` for revoked server access |
+| `active_sessions` | `ActiveSessionsTable` (`Tables.kt`) | `ActiveSessionRepository.kt` | Composite PK `(server_id, session_key, rating_key)` |
+| `playback_history` | `PlaybackHistoryTable` (`Tables.kt`) | `PlaybackHistoryRepository.kt` | PK `id`, unique nullable `external_import_key` (idempotent Tautulli import), indexed SQL pushdown for heatmap, clients & watch-time queries |
+| `library_sections` | `LibrarySectionsTable` (`Tables.kt`) | `LibraryRepository.kt` | Composite PK `(server_id, section_key)` |
+| `library_snapshots` | `LibrarySnapshotsTable` (`Tables.kt`) | `LibraryRepository.kt` | FK `(server_id, section_key)` -> `library_sections`, stores `aggregates_json` |
+| `media_items_cache` | `MediaItemsCacheTable` (`Tables.kt`) | `LibraryRepository.kt` | Composite PK `(server_id, rating_key)`, `grandparent_rating_key`, single-query stale media join |
+| `user_library_access` | `UserLibraryAccessTable` (`Tables.kt`) | `LibraryRepository.kt` | Composite PK `(server_id, external_user_id)`, `all_libraries` + `section_keys_json` |
+| `guardrail_rules` | `GuardrailRulesTable` (`Tables.kt`) | `GuardrailRepository.kt` | PK `rule_type` (`TRANSCODE_4K`, `PAUSED_TIMEOUT`, `CONCURRENT_STREAMS`) |
+| `stream_termination_audit` | `StreamTerminationAuditTable` (`Tables.kt`) | `GuardrailRepository.kt` | Append-only manual & guardrail termination/warning audit log |
+| `auth_accounts` | `AuthAccountsTable` (`AuthTables.kt`) | `AuthRepository.kt` (`AuthAccountRepository`) | Unique `username_normalized`, `role_mode`, `media_user_link_mode`, `email_verified`, `auth_provider`, account display name & stored avatar |
+| `auth_account_media_users` | `AuthAccountMediaUsersTable` (`AuthTables.kt`) | `AuthRepository.kt` (`AuthAccountRepository`) | Join `(account_id, media_user_id)` with unique media-user ownership scoping `USER` visibility & unified stats |
+| `auth_sessions` | `AuthSessionsTable` (`AuthTables.kt`) | `AuthRepository.kt` (`AuthSessionRepository`) | Stores hashed session token (`token_hash`), `expires_at_ms` |
+| `api_keys` | `ApiKeysTable` (`AuthTables.kt`) | `AuthRepository.kt` (`ApiKeyRepository`) | Stores `key_prefix` + `key_hash`, `role`, `revoked_at_ms` |
+| `user_preferences` | `UserPreferencesTable` (`AuthTables.kt`) | `AuthRepository.kt` (`UserPreferencesRepository`) | PK `account_id` (theme, time/date format, default stats range, analytics metric) |
+| `webhook_targets` | `WebhookTargetsTable` (`WebhookTables.kt`) | `WebhookRepository.kt` (+ `CachingWebhookTargetRepository.kt`) | Subscribed events, thresholds/cooldowns, encrypted signing secret & auth header |
+| `webhook_deliveries` | `WebhookDeliveriesTable` (`WebhookTables.kt`) | `WebhookRepository.kt` (`WebhookDeliveryRepository`) | Delivery log (status, attempts, HTTP status, duration, redacted error) |
+
+Exact paths for table files:
+- `src/main/kotlin/app/hononeko/miru/persistence/table/Tables.kt`
+- `src/main/kotlin/app/hononeko/miru/persistence/table/AuthTables.kt`
+- `src/main/kotlin/app/hononeko/miru/persistence/table/WebhookTables.kt`
+
+## Migrations & Dual-DB Test Contract
+
+| Concern | Path | Contract |
+|---|---|---|
+| SQLite migrations | `src/main/resources/db/migration/sqlite` | Versioned `V<N>__<desc>.sql`; must match `postgres/` 1:1 in filename and semantics |
+| PostgreSQL migrations | `src/main/resources/db/migration/postgres` | Versioned `V<N>__<desc>.sql`; must match `sqlite/` 1:1 |
+| Shared contract specs | `src/test/kotlin/app/hononeko/miru/persistence/RepositoryContractSpec.kt`, `AnalyticsPushdownParitySpec.kt`, `LimitBoundaryContractSpec.kt`, `ReferenceSnapshotContractSpec.kt`, `StatsCacheContractSpec.kt` | Shared Kotest specs included by both SQLite and PostgreSQL test suites |
+| SQLite & Postgres suites | `src/test/kotlin/app/hononeko/miru/persistence/SqliteRepositoryTest.kt`, `SqliteReadPoolTest.kt`, `PostgresRepositoryIntegrationTest.kt` | SQLite runs in `./gradlew test`; PostgreSQL runs in `./gradlew integrationTest` via Testcontainers |
+| Migration checks | `src/test/kotlin/app/hononeko/miru/persistence/MediaUserLinkModeMigrationCheck.kt`, `QueryIndexMigrationCheck.kt` | Verifies upgrade-path migrations and query indexes across both dialects |

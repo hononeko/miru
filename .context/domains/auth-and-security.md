@@ -1,0 +1,49 @@
+# Domain: Authentication, RBAC & Security Controls
+
+Scope: `auth/` (`oidc/`), HTTP security headers, log scrubbing, SSRF guards, and credential
+encryption. Security threat model: `docs/security.md`. Route inventory: `http-api-and-services.md`.
+
+## Auth Modes & Principal Resolution
+
+`src/main/kotlin/app/hononeko/miru/auth/AuthMiddleware.kt` installs route-scoped `MiruAuthPlugin`
+via `Route.authenticated(authService, authMode, requiredRole)`.
+
+| Auth Mode (`AUTH_MODE`) | Behavior |
+|---|---|
+| `LOCAL` (default) | Local username/password accounts + optional OIDC alongside local login (`AUTH_ALLOW_LOCAL_LOGIN`) |
+| `OIDC` | OIDC-only login (`OIDC_ENABLED=true` required); requires `OIDC_ADMIN_GROUPS` or `OIDC_USER_GROUPS` |
+| `NONE` | Dev bypass: injects synthetic `ADMIN` principal (`AuthSource.DEV_BYPASS`) on every authenticated route |
+
+Principal lookup order when `AUTH_MODE != NONE`:
+1. `X-Api-Key` header -> `authService.authenticateApiKey(...)`
+2. `Authorization: Bearer <key>` header -> `authService.authenticateApiKey(...)`
+3. `miru_session` HTTP-only cookie -> `authService.authenticateCookie(...)`
+4. Otherwise `401 Unauthorized` (or `403 Forbidden` if `requiredRole == MiruRole.ADMIN` and caller is `USER`).
+
+## Auth & Crypto Components (`src/main/kotlin/app/hononeko/miru/auth/`)
+
+| Component | Path | Responsibility & Contracts |
+|---|---|---|
+| Core auth service | `src/main/kotlin/app/hononeko/miru/auth/AuthService.kt` | First-run setup, admin env bootstrap, local login/logout, session/API key auth, account CRUD, profile display name & avatar upload/import, password change, preferences |
+| Principal & RBAC | `src/main/kotlin/app/hononeko/miru/auth/MiruPrincipal.kt` | `MiruRole` (`ADMIN`/`USER`), `AuthSource`, `scopedMediaUserIds()` (`null` for admin, `linkedMediaUserIds` for user), `canAccessMediaUser(...)`, `requireAdmin()` |
+| Principal cache | `src/main/kotlin/app/hononeko/miru/auth/BoundedPrincipalCache.kt` | Bounded in-memory cache of resolved cookie/API-key principals with throttled `last_seen_at` / `last_used_at` activity writes and invalidation on account/link mutations |
+| Profile auto-import | `src/main/kotlin/app/hononeko/miru/auth/AccountProfileAutoImporter.kt`, `src/main/kotlin/app/hononeko/miru/auth/ProfileImportSources.kt` | Imports avatar from a linked media server for email-linked SSO accounts (leaving display name live unless set) and re-syncs server users on manual profile import |
+| Middleware | `src/main/kotlin/app/hononeko/miru/auth/AuthMiddleware.kt` | `authenticated(...)`, `requireMiruPrincipal()`, `SESSION_COOKIE_NAME` (`miru_session`) |
+| Role & link modes | `src/main/kotlin/app/hononeko/miru/auth/RoleMode.kt`, `src/main/kotlin/app/hononeko/miru/auth/MediaUserLinkMode.kt` | `RoleMode` (`MANUAL` vs `OIDC_SYNC` for OIDC group syncing); `MediaUserLinkMode` (`MANUAL` vs `AUTO` for email-based linking) |
+| Email auto-linker | `src/main/kotlin/app/hononeko/miru/auth/EmailMediaUserLinker.kt` | Links `OIDC` accounts in `AUTO` mode to media users matching their IdP-verified email; runs on OIDC sign-in, mode toggle, and after every user sync |
+| Passwords | `src/main/kotlin/app/hononeko/miru/auth/PasswordHasher.kt`, `src/main/kotlin/app/hononeko/miru/auth/PasswordPolicy.kt` | Argon2id hashing (BouncyCastle) + password strength rules enforced on setup, password change, and `MIRU_ADMIN_PASSWORD` |
+| Tokens & HMAC | `src/main/kotlin/app/hononeko/miru/auth/TokenCrypto.kt` | `SecureRandom` token generation, SHA-256 / HMAC-SHA256 hashing (`AUTH_SESSION_SECRET` >= 32 chars); raw tokens/keys are never persisted |
+| Encryption at rest | `src/main/kotlin/app/hononeko/miru/auth/CredentialCrypto.kt` | AES-256-GCM (`v1:<iv>.<ct+tag>`) with SHA-256 key derived from `MIRU_ENCRYPTION_KEY` (>= 32 chars); encrypts stored Plex/Jellyfin tokens and webhook secrets/headers |
+| Rate limiting | `src/main/kotlin/app/hononeko/miru/auth/AuthRateLimiter.kt` | Sliding-window IP + per-account failure throttling for `/login` and `/setup` -> `429 TooManyRequests` with `Retry-After` |
+| Session GC | `src/main/kotlin/app/hononeko/miru/auth/SessionCleanupService.kt` | Background periodic purge of expired rows in `auth_sessions` |
+| OIDC stack | `src/main/kotlin/app/hononeko/miru/auth/oidc` | `OidcAuthService.kt` (PKCE `S256`, state/nonce cookies, group->role mapping, JIT account provisioning), `OidcClient.kt` (discovery, token exchange, JWKS caching), `OidcJwtVerifier.kt` (RSA/EC signature + claims validation), `OidcModels.kt` |
+
+## HTTP, Privacy & SSRF Controls
+
+| Control | Path | Contract |
+|---|---|---|
+| Security headers & CSP | `src/main/kotlin/app/hononeko/miru/http/SecurityHeaders.kt` | Strict `default-src 'none'` CSP on `/api/*`, `/healthz`, `/readyz`, `/metrics`; SPA CSP extracts SHA-256 hashes of inline `<script>` tags from `index.html` at startup; sets `nosniff`, `DENY`, `Referrer-Policy`, `Permissions-Policy` |
+| Query/token redaction | `src/main/kotlin/app/hononeko/miru/http/RequestLogging.kt`, `src/main/kotlin/app/hononeko/miru/http/ProblemDetails.kt` | Request logs record path only and strip query/fragment from `Location` redirects so OIDC `state`/`nonce`/ID tokens and Tautulli `apikey` never hit logs |
+| Avatar SSRF defense | `src/main/kotlin/app/hononeko/miru/artwork/IpAddressSafety.kt`, `src/main/kotlin/app/hononeko/miru/artwork/PinnedHttpsAvatarFetcher.kt` | Allowlisted avatar hosts (`plex.tv`, `gravatar.com`, `secure.gravatar.com`, Photon Plex path), DNS-pinned HTTPS connect, private/loopback/link-local IP blocking |
+| Webhook SSRF defense | `src/main/kotlin/app/hononeko/miru/webhook/WebhookUrlSafety.kt` | Blocks cloud metadata (`169.254.0.0/16`, `fe80::/10`, metadata hostnames), unspecified/multicast IPs, and reserved `X-Miru-*` headers while permitting RFC 1918 LAN / K8s cluster hosts |
+| Library isolation | `src/main/kotlin/app/hononeko/miru/service/MediaSectionAccessChecker.kt` | `USER` principals fail closed on media metadata & artwork endpoints unless their linked media user has access to the item's library section |

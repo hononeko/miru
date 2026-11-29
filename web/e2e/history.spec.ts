@@ -90,7 +90,7 @@ test.describe('Playback History filtering, search, pagination, sorting & detail 
 
 		// Combine with Stream Decision filter (all 4 episodes are transcodes; Direct Play gives 0)
 		await page.getByLabel('Filter by stream decision').selectOption('direct_play');
-		await expect(page.locator('table').getByText('No playback records match your current filters.')).toBeVisible();
+		await expect(page.locator('table').getByText('No plays match these filters')).toBeVisible();
 
 		await page.getByLabel('Filter by stream decision').selectOption('transcode');
 		await expect(page.getByTestId('page-header')).toContainText('4 plays');

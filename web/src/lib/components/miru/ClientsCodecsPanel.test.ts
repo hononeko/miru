@@ -115,7 +115,8 @@ describe('ClientsCodecsPanel', () => {
 
 		expect(screen.queryByRole('group', { name: 'Video' })).toBeNull();
 		expect(within(screen.getByRole('group', { name: 'Audio' })).getByText('AAC 100%')).toBeTruthy();
-		expect(screen.queryByText('No codec telemetry in this range')).toBeNull();
+		const codecsPanel = screen.getByRole('heading', { name: 'Video & Audio Codecs' }).closest('section, article, div.rounded-xl');
+		expect(codecsPanel?.textContent).not.toContain('No plays in this range');
 	});
 
 	it('sizes bars in proportion to each share and labels shares under 1% as "<1%"', () => {

@@ -150,12 +150,12 @@ describe('ViewingHeatmap', () => {
 
 		// A failed request says nothing about playback either
 		renderHeatmap('7d', { heatmap: null });
-		expect(screen.getByText('No heatmap data available')).toBeTruthy();
+		expect(screen.getByText('No plays in this range')).toBeTruthy();
 		expect(readout()).toBe('');
 		cleanup();
 
 		renderHeatmap('7d', { heatmap: { ...buildSampleHeatmap('7d'), totalPlays: 0 } });
-		expect(readout()).toBe('No playback activity recorded in this window');
+		expect(readout()).toBe('No plays in this range');
 	});
 
 	it('previews the hovered cell without moving the selection or the tab stop', async () => {

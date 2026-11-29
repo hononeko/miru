@@ -159,7 +159,7 @@ test.describe('Admin console: Plex PIN OAuth, Tautulli import, local accounts & 
 		await expect(accountsSection.locator('> div > div').filter({ hasText: 'e2e_member' })).toHaveCount(0);
 
 		// --- 4. API Key Creation (with Expiration Interval), Live Verification & Revocation ---
-		await page.getByRole('button', { name: 'New API Key' }).click();
+		await page.getByTestId('page-header').getByRole('button', { name: 'New API Key' }).click();
 		const keySheet = page.getByRole('dialog');
 		await expect(keySheet.getByText('Create API Key')).toBeVisible();
 		await keySheet.getByLabel('Key Name').fill('E2E Automation Key');

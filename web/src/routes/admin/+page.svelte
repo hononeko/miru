@@ -61,6 +61,7 @@
 	import Button, { buttonVariants } from '$components/ui/Button.svelte';
 	import Sheet from '$components/ui/Sheet.svelte';
 	import PageHeader from '$components/ui/PageHeader.svelte';
+	import EmptyState from '$components/ui/EmptyState.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import { copyTextWhenReady } from '$lib/clipboard';
@@ -1689,7 +1690,7 @@
 		{#if loading}
 			<p class="py-6 text-center font-mono text-xs text-fg-muted">Loading accounts…</p>
 		{:else if accounts.length === 0}
-			<p class="py-6 text-center text-xs text-fg-muted">No local accounts found.</p>
+			<EmptyState compact title="No accounts yet" action={authStore.localEnabled ? { label: 'Create Account', onclick: () => (createAccountOpen = true) } : undefined} />
 		{:else}
 			<div class="flex flex-col gap-2.5">
 				{#each accounts as acc (acc.id)}
@@ -1808,7 +1809,7 @@
 		{/if}
 
 		{#if apiKeys.length === 0}
-			<p class="py-6 text-center text-xs text-fg-muted">No API keys created yet.</p>
+			<EmptyState compact title="No API keys yet" description="Tools such as Kometa, Seerr or Grafana sign in with an API key." action={{ label: 'New API Key', onclick: () => (createKeyOpen = true) }} />
 		{:else}
 			<div class="flex flex-col gap-2">
 				{#each apiKeys as key (key.id)}
@@ -1947,9 +1948,7 @@
 			</div>
 
 			{#if auditEntries.length === 0}
-				<p class="py-4 text-center text-xs text-fg-muted">
-					No termination or guardrail audit events recorded yet.
-				</p>
+				<EmptyState compact title="No terminations or guardrail events yet" class="py-4" />
 			{:else}
 				<div class="flex flex-col gap-2">
 					{#each auditEntries as entry (entry.id)}

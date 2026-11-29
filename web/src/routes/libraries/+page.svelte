@@ -11,6 +11,7 @@
 	import Badge from '$components/ui/Badge.svelte';
 	import Button from '$components/ui/Button.svelte';
 	import PageHeader from '$components/ui/PageHeader.svelte';
+	import EmptyState from '$components/ui/EmptyState.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
 	import LibrarySectionDetail from '$components/miru/LibrarySectionDetail.svelte';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
@@ -234,18 +235,16 @@
 		</div>
 	{:else if libraries.length === 0}
 		{#if authStore.isAdmin}
-			<div class="rounded-xl border border-border bg-surface p-10 text-center text-xs text-fg-muted">
-				No library sections synced yet. Trigger a sync once a media server is connected.
-			</div>
+			<EmptyState
+				title="No library sections yet"
+				description="Miru lists a server's libraries after it syncs them."
+				action={{ label: syncing ? 'Syncing…' : 'Sync Libraries', onclick: triggerSync }}
+			/>
 		{:else}
-			<div class="rounded-xl border border-border bg-surface p-10 text-center">
-				<h2 class="font-heading text-base font-semibold text-fg-primary">
-					No libraries shared with your account
-				</h2>
-				<p class="mt-1.5 text-xs text-fg-secondary">
-					No media libraries are currently shared with your linked media user, or library sharing permissions have not synced yet.
-				</p>
-			</div>
+			<EmptyState
+				title="No libraries shared with your account"
+				description="Ask the server's admin to share a library with you. It appears here after Miru's next sync."
+			/>
 		{/if}
 	{:else}
 		<!-- Section Selector Cards -->

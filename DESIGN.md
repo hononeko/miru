@@ -34,6 +34,8 @@ colors:
   sw-transcode: "#9e1071"
   warning-amber: "#694e00"
   danger-rose: "#d4174a"
+  danger-wash: "#fff1f2"
+  danger-wash-dusk: "#331115"
 typography:
   wordmark:
     fontFamily: "Josefin Sans, ui-sans-serif, system-ui, sans-serif"
@@ -120,7 +122,7 @@ components:
     rounded: "{rounded.control}"
     height: "36px"
   button-destructive:
-    backgroundColor: "#fff1f2"
+    backgroundColor: "{colors.danger-wash}"
     textColor: "{colors.danger-rose}"
     rounded: "{rounded.control}"
     height: "36px"
@@ -139,18 +141,23 @@ components:
     padding: "8px 12px"
   segment-active:
     backgroundColor: "{colors.pine-wash}"
-    textColor: "{colors.pine-green}"
+    textColor: "{colors.pine-ink}"
     typography: "{typography.data}"
     rounded: "{rounded.segment}"
     padding: "4px 10px"
-  badge:
+  status-badge:
     backgroundColor: "{colors.stone-raised}"
     textColor: "{colors.moss-grey}"
     rounded: "{rounded.pill}"
     padding: "2px 10px"
+  tag:
+    backgroundColor: "{colors.stone-raised}"
+    textColor: "{colors.moss-grey}"
+    rounded: "{rounded.segment}"
+    padding: "2px 8px"
   nav-item-active:
     backgroundColor: "{colors.tabby-wash}"
-    textColor: "{colors.tabby-ink}"
+    textColor: "{colors.ink-spruce}"
     typography: "{typography.title}"
     rounded: "{rounded.control}"
     padding: "8px 12px"
@@ -182,18 +189,18 @@ A two-colour brand (tabby orange and pine green) set on neutral stone or spruce,
 In code the pine family is still named `--accent-cyan` / `cyan`; it is pine green, not cyan.
 
 ### Primary
-- **Tabby Orange** (`tabby-orange`, `tabby-orange-dusk` in dark): the brand accent and the colour of "act here". Primary buttons, the active page in navigation, the live-stream glow and the progress of a playing stream. Fills only; text in this hue uses Tabby Ink.
-- **Tabby Ink** (`tabby-ink`, `tabby-ink-dusk` in dark): orange text and icons that must pass 4.5:1, such as the active nav label and highlighted values.
+- **Tabby Orange** (`tabby-orange`, `tabby-orange-dusk` in dark): the brand accent and the colour of "act here". Primary buttons, the live-stream glow and the progress of a playing stream. Fills only; text in this hue uses Tabby Ink.
+- **Tabby Ink** (`tabby-ink`, `tabby-ink-dusk` in dark): orange text and icons that pass 4.5:1 (`5.1:1` on `tabby-wash`, `8.2:1` on `tabby-wash-dusk`), such as the active nav icon, orange badges and highlighted values.
 - **Tabby Wash** (`tabby-wash`, `tabby-wash-dusk` in dark): the soft orange background behind active navigation and orange badges.
 
 ### Secondary
-- **Pine Green** (`pine-green`; `pine-mist` in dark): the quieter brand colour for fills, focus rings (`--focus-ring`), borders and toggles. In dark it lightens to Pine Mist so non-text indicators stay above 3:1 on spruce.
-- **Pine Ink** (`pine-ink`, `pine-ink-dusk` in dark; `--accent-cyan-hi` in code): pine text and icons (links, active segments, highlighted metrics) that must pass 4.5:1 in both themes (`9.58:1` on `pine-wash-dusk`).
+- **Pine Green** (`pine-green`; `pine-mist` in dark): the quieter brand colour for fills, focus rings (`--focus-ring`), borders and light-theme toggles. In dark it lightens to Pine Mist (`4.0:1` on spruce cards, `4.7:1` behind white Pine button text), and toggle switches step lighter again (`--switch-on`, dark knob) so "on" reads at a glance.
+- **Pine Ink** (`pine-ink`, `pine-ink-dusk` in dark; `--accent-cyan-hi` in code): pine text and icons (links, active segments, highlighted metrics) that pass 4.5:1 in both themes (`12.2:1` on `pine-wash`, `9.6:1` on `pine-wash-dusk`).
 - **Pine Wash** (`pine-wash`, `pine-wash-dusk` in dark): the background of active segments and pine badges.
 
 ### Status (semantic, never decorative)
 - **Direct Play** (`direct-play`), **Direct Stream** (`direct-stream`), **HW Transcode** (`hw-transcode`), **SW Transcode** (`sw-transcode`): how a stream is delivered. Each has a soft background variant and a lighter dark-theme value in `app.css`.
-- **Warning Amber** (`warning-amber`) and **Danger Rose** (`danger-rose`): reconnecting, stale or failing states; destructive actions.
+- **Warning Amber** (`warning-amber`) and **Danger Rose** (`danger-rose`): reconnecting, stale or failing states; destructive actions. **Danger Wash** (`danger-wash`, `danger-wash-dusk` in dark) backs soft destructive controls and degraded server pills; in dark theme solid destructive hover fills use dark ink (`#1a0508`) over bright rose (`5.35:1`).
 
 ### Data
 - **Chart series** (`--chart-1`…`--chart-4`): tabby, steel, heather, plum, in that fixed order. They identify series only, never status, and every pair is distinguishable for colour-blind viewers.
@@ -204,7 +211,7 @@ In code the pine family is still named `--accent-cyan` / `cyan`; it is pine gree
 - **Paper White** / **Deep Spruce** (`paper-white`, `deep-spruce`): cards and sections.
 - **Stone Raised** / **Spruce Raised** (`stone-raised`, `spruce-raised`): rows inside cards, secondary buttons, neutral badges.
 - **Ink Spruce** / **Lichen** (`ink-spruce`, `lichen`): primary text.
-- **Moss Grey** (`moss-grey`, `moss-grey-dusk` in dark): secondary text, at least 6:1 on every surface. Muted text (`--subtle-fg`) is a step lighter, for hints and inactive navigation.
+- **Moss Grey** (`moss-grey`, `moss-grey-dusk` in dark): secondary text (`6:1+` on cards and canvas and `5.5:1` on raised rows in light; `8.3:1+` across dark surfaces). Muted text (`--subtle-fg`, `5.0:1+`) is a step lighter, for hints and inactive navigation.
 - **Stone Line** / **Spruce Line** (`stone-line`, `spruce-line`): borders and dividers.
 - **Field Edge** (`field-edge`, `field-edge-dusk` in dark): the border of inputs and other form controls, at least 3:1 against cards and the page.
 
@@ -250,8 +257,8 @@ Content sits in a `<main>` capped at 1440px, with 16px, 24px and 32px gutters on
 - **Stat tiles:** 2 per row, 4 from 1024px.
 - **Stream cards:** 1 column, 2 from 1280px.
 - **Analytics panels:** 1 column, then 2 or 3.
-- **Container queries:** a component that lives inside a grid lays itself out by its own width, not the window's. The stream card puts its badges beside the title only when the card is at least 32rem wide.
-- **Wide data:** at phone width the heatmap and tables scroll sideways inside their card, keeping 24px touch targets, rather than shrink.
+- **Container queries:** a component that lives inside a grid lays itself out by its own width, not the window's. The stream card puts its badges beside the title only when its text column is at least 32rem (`@lg`) wide.
+- **Wide data:** below desktop (`< 1024px`) the 24-hour heatmap scrolls sideways inside its card with pinned day labels and `scroll-pl-18` focus clearance so cells keep 24px targets without hiding under the sticky column; tables scroll sideways on phones.
 
 ## Elevation & Depth
 
@@ -270,10 +277,10 @@ Depth is mostly tonal: canvas, card, raised row and sunken track each step light
 
 Soft, consistent rounding on a 1px border:
 - **12px:** cards and sections.
-- **8px:** buttons, inputs and rows inside cards. A few inputs still use 12px; converge on 8px.
-- **6px:** segments inside a segmented control.
+- **8px:** buttons, inputs and rows inside cards. Two legacy inputs still use 12px; converge on 8px.
+- **6px:** segments inside a segmented control, and bordered tags (`Tag`).
 - **16px:** the top of a phone bottom sheet.
-- **Fully round:** badges, avatars and status dots.
+- **Fully round:** status badges (`StatusBadge`), avatars and status dots.
 
 Every surface has a 1px border. Form controls use the stronger Field Edge so their boundary meets 3:1.
 
@@ -282,18 +289,18 @@ Every surface has a 1px border. Form controls use the stronger Field Edge so the
 ### Buttons
 Tactile and confident: they rise a pixel on hover, press to 98% on click, and show the focus ring.
 
-Every focusable element uses the same focus token (`--focus-ring`): a 2px pine outline offset by 2px on `:focus-visible`, set once in `app.css`. Text inputs and selects use the same `--focus-ring` token on `:focus` (both pointer click and keyboard focus) so the active field stays clearly marked while typing.
-- **Shape:** gently rounded (8px); 32px tall small, 36px default, 44px large.
+Every focusable element uses the same focus token (`--focus-ring`): a 2px pine outline offset by 2px on `:focus-visible`, set once in `app.css`. Text inputs and selects use `--focus-ring` on `:focus` (both pointer click and keyboard focus) so the active field stays clearly marked while typing.
+- **Shape:** gently rounded (8px); 32px tall small, 36px default (36px square for icon-only), 44px large.
 - **Primary:** tabby orange with spruce ink, plus the primary lift and a warm diagonal sheen on hover. One per view or action group.
 - **Pine:** pine green with white text, the same lift and sheen. For a confident secondary action, never beside a primary as an equal.
 - **Secondary / Outline / Ghost:** raised stone, transparent with a strong border, or text-only. For everything that is not the main action.
-- **Destructive:** soft rose with rose text and a rose border, filling solid rose on hover. Used for actions that cannot be undone, and always behind a confirmation that names the target and its consequences.
+- **Destructive:** soft rose (`danger-wash`) with rose text and a rose border, filling solid rose on hover. Used for irreversible actions behind a confirmation naming the target and its consequences (`ConfirmDestructiveButton` popover for quick confirmations; `Sheet` when input is collected, such as a termination reason).
 
 ### Badges
-Small rounded pills on a soft background.
-- **Status badges** carry a dot (which pulses only for live states) and a short status word.
-- **Tags** (role, sign-in method, media type, codec) carry no dot; codec and server tags use monospace.
-- Status badges are pills with a dot (`StatusBadge`); tags are small bordered chips without one (`Tag`), so shape alone tells them apart. Both currently render at 10px pending MRU-107's 12px floor pass.
+Two distinct primitives so state never reads as static metadata:
+- **Status badges (`StatusBadge`):** fully rounded pills (9999px) on a soft background with a dot (pulsing only for live states) and a short status word.
+- **Tags (`Tag`):** small bordered chips (6px corners) without a dot, for roles, sign-in methods, media types, codecs, counts and servers (`ServerBadge`); codec and server tags use monospace.
+- Both currently render at 10px pending MRU-107's 12px floor pass.
 
 ### Cards and sections
 - **Corner style:** 12px.
@@ -304,21 +311,27 @@ Small rounded pills on a soft background.
 
 ### Inputs and fields
 - **Style:** an 8px radius, a Field Edge border, and the canvas colour as background, so the field reads as a well in the card.
-- **Focus:** the border turns pine, with a 2px pine ring.
+- **Focus:** the border and 2px ring use `--focus-ring` (pine).
 - **Label:** Montserrat 600 at 12px above the field. Help text is Inter 12px in Moss Grey.
 
 ### Segmented controls
-- **Container:** an inline group in a bordered 8px container with 2px padding.
-- **Segments:** 6px radius.
-- **Active segment:** pine wash with pine text and a pine border.
-- **Inactive segments:** text only.
-- **Use:** time ranges (7d / 30d / 90d / all) and other small sets of views, all drawn by `SegmentedControl`.
+- **Container:** an inline group in a bordered 8px container with 2px padding; scrolls horizontally rather than wrapping when crowded (`SegmentedControl`).
+- **Segments:** 6px radius; active segment uses Pine Wash with **Pine Ink** text and a pine border; inactive segments are text only.
+- **Semantics:** defaults to `role="radiogroup"` (`aria-checked`) for filters and time ranges (7d / 30d / 90d / all), and supports `role="tablist"` (`aria-selected`) when switching panels, with Arrow / Home / End keyboard navigation.
 
 ### Navigation
-- **Active item:** Montserrat titles on a tabby wash, with Tabby Ink text and icon.
-- **Inactive items:** muted text, turning Ink Spruce on a raised background on hover.
-- **Desktop sidebar:** lists Live (with a live-stream count), History, Users, Libraries and Admin, then media server status and the user card.
-- **Phone tab bar:** the same five destinations with icons and short labels; the active tab gets a tabby wash pill.
+- **Active item:** desktop links sit on Tabby Wash with primary text (`Ink Spruce` / `Lichen`) and a Tabby Ink icon; the tablet rail and phone tab bar place the Tabby Ink icon inside a Tabby Wash pill over a bold primary label.
+- **Inactive items:** desktop links use Moss Grey turning primary on a raised background on hover; tablet and phone inactive labels use muted text.
+- **Destinations:** admins see Live (with a live-stream count badge when streams are playing), History, Users, Libraries and Admin; viewers see Live, History, Libraries and **Wrapped** (Year in Review). Desktop also shows media server status and the user card.
+
+### Page headers
+Consistent top chrome via `PageHeader`: an optional `BackLink` (`← Users`, 24px min height, Pine Ink), the Wordmark `<h1>` with inline badges, a concise subtitle carrying counts or context, and one right-aligned actions slot for page-level controls.
+
+### Empty states
+Drawn by `EmptyState` (dashed bordered panel for a page or section; compact inline variant inside a card). Always state what is missing and why when helpful (unconfigured server vs active search/server filter vs load error), and offer one clear outline next step when an action exists.
+
+### Timestamps
+Drawn by `Timestamp` in monospace tabular figures: relative within the last 24 hours on a shared minute clock when relative timestamps are enabled, absolute date and time otherwise (or always with `absolute` on detail views), with the full date and time in the tooltip.
 
 ### Sheets and popovers
 - **Sheets:** slide in from the right on wider screens and up from the bottom on phones, holding forms and confirmations with consequences.
@@ -329,13 +342,13 @@ Small rounded pills on a soft background.
 The heart of Live: poster, title, who is watching on what, LAN or WAN with bitrate, the stream's decision and its source → target codec chain, and a progress bar with time left.
 - **Live:** a tabby border glow breathes while the stream is playing and its data is live.
 - **Paused:** paused streams rest without the glow.
-- **Stale:** when live updates stop, the card dims and stills.
+- **Stale:** when live updates stop (`data-stale="true"`), the card drops its glow and shimmer, switches to a dashed strong border on the canvas background, dims only the poster image, and labels its state `"Last seen playing / paused / buffering"` so all text keeps 4.5:1 contrast.
 
 ### Live status
-One honest indicator of this browser's connection: Live, Connecting, Reconnecting or Offline, in the same words in the sidebar, the phone header and on the Live page. When it is not live, the page says how old its data is.
+One honest indicator of this browser's connection: Live, Connecting, Reconnecting or Offline, in the same words in the sidebar, the phone header and on the Live page. When it is not live, the page says how old its data is. Multi-server setups also show per-server status (`Live`, `Polling`, `Reconnecting`, `Offline`, `Unknown`) in `ServerStatusList` on desktop and a `ServerStatusPopover` pill ("2/2 up" or "?/2 unknown", shifting to Danger Wash with rose text when degraded) in the phone header.
 
 ### Viewing heatmap (signature)
-A day-by-hour grid in the heat ramp, with the brand orange as the peak. Every cell is a button that names its hour and play count. Rows keep a 24px pitch, and on phones the grid scrolls sideways with the day labels pinned.
+A day-by-hour grid in the heat ramp, with the brand orange as the peak. Every cell is a button that names its UTC hour and play count, and clicking or tapping it opens a popover listing up to 5 plays with a link to History. Cells keep a 24px target height (`h-6` below desktop, 24px row pitch on desktop), and below 1024px (phones and tablets) the grid scrolls sideways with pinned day labels and `scroll-pl-18` focus clearance.
 
 ## Do's and Don'ts
 
@@ -345,7 +358,7 @@ A day-by-hour grid in the heat ramp, with the brand orange as the peak. Every ce
 - **Do** use JetBrains Mono with tabular figures for numbers that people compare: bitrates, durations, counts, timestamps.
 - **Do** give every irreversible action a confirmation that names the target and its consequences, with a destructive-style confirm button.
 - **Do** say when data is not live, and how old it is, instead of letting a stale screen look current.
-- **Do** keep touch targets at least 24px, scrolling wide data sideways on phones rather than shrinking it.
+- **Do** keep touch targets at least 24px, scrolling wide data sideways below desktop rather than shrinking it.
 - **Do** turn off all decorative motion under reduced motion; the glow may remain as a still border.
 
 ### Don't:
@@ -354,4 +367,4 @@ A day-by-hour grid in the heat ramp, with the brand orange as the peak. Every ce
 - **Don't** put a glow or breathing animation on anything that is not live.
 - **Don't** put two filled buttons of different colours side by side as equals; one primary per group.
 - **Don't** nest bordered cards inside cards; use raised rows instead.
-- **Don't** use the fill orange (`tabby-orange`) or fill pine for small text; use the ink values.
+- **Don't** use the fill orange (`tabby-orange`) or fill pine (`pine-mist`) for small text; use the ink values.

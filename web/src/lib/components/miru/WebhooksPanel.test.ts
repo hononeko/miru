@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '$api/client';
 import type { WebhookDeliveryDto, WebhookTargetDto } from '$api/types';
@@ -271,7 +271,12 @@ describe('WebhooksPanel', () => {
 		});
 
 		await fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
-		await fireEvent.click(screen.getByRole('button', { name: 'Confirm Delete' }));
+		const confirmation = await waitFor(() =>
+			screen.getByRole('dialog', { name: "Delete webhook 'Media Notifier Updated'?" })
+		);
+		expect(confirmation.textContent).toContain('its delivery log is deleted with it');
+		expect(deleteSpy).not.toHaveBeenCalled();
+		await fireEvent.click(within(confirmation).getByRole('button', { name: 'Delete' }));
 
 		await waitFor(() => {
 			expect(deleteSpy).toHaveBeenCalledWith('/api/v1/admin/webhooks/{id}', {

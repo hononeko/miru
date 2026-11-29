@@ -183,7 +183,15 @@ test.describe('Admin console: Plex PIN OAuth, Tautulli import, local accounts & 
 		const keyRow = keysSection.locator('> div > div').filter({ hasText: 'E2E Automation Key' });
 		await expect(keyRow).toContainText('ACTIVE');
 		await expect(keyRow).toContainText('(in 30d)');
-		await keyRow.getByRole('button', { name: 'Revoke' }).click();
+		// Revoking asks first: cancelling keeps the key, confirming revokes it
+		const revokeConfirmation = page.getByRole('dialog', { name: "Revoke API key 'E2E Automation Key'?" });
+		await keyRow.getByRole('button', { name: 'Revoke API key E2E Automation Key' }).click();
+		await expect(revokeConfirmation).toContainText('stops working at once');
+		await revokeConfirmation.getByRole('button', { name: 'Cancel' }).click();
+		await expect(revokeConfirmation).toBeHidden();
+		await expect(keyRow).toContainText('ACTIVE');
+		await keyRow.getByRole('button', { name: 'Revoke API key E2E Automation Key' }).click();
+		await revokeConfirmation.getByRole('button', { name: 'Revoke', exact: true }).click();
 		await expect(keyRow).toContainText('REVOKED');
 
 		// Revoked API key is immediately rejected

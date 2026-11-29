@@ -6,6 +6,7 @@
 	import Button from '$components/ui/Button.svelte';
 	import Sheet from '$components/ui/Sheet.svelte';
 	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
+	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import { serversStore } from '$stores/servers.svelte';
 	import { formatMediaTitle, getDecisionMeta } from '$lib/utils';
 
@@ -158,6 +159,14 @@
 				</div>
 
 				<div class="flex flex-wrap items-center gap-1.5">
+					{#if serversStore.hasMultipleServers}
+						<!-- Several servers can play the same title: name the one this stream is on -->
+						<ServerBadge
+							serverId={stream.serverId}
+							serverType={stream.serverType}
+							serverName={stream.serverName}
+						/>
+					{/if}
 					<Badge tone={decision.tone} dot>{decision.label}</Badge>
 					{#if stream.technical.videoResolution}
 						<Badge tone="neutral" mono>{stream.technical.videoResolution.toUpperCase()}</Badge>

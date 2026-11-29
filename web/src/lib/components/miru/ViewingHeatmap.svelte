@@ -65,7 +65,6 @@
 		}
 		return Array.from(byDate, ([date, cells]) => ({ date, dayName: cells[0].dayName, cells })).reverse();
 	});
-	const compact = $derived(days.length > 7);
 
 	$effect(() => {
 		void heatmap;
@@ -176,16 +175,10 @@
 			return 'bg-subtle/60 border-transparent hover:border-border-strong';
 		}
 		const ratio = val / maxVal;
-		if (ratio > 0.75) {
-			return 'bg-primary border-primary-text text-primary-fg';
-		}
-		if (ratio > 0.5) {
-			return 'bg-cyan border-cyan-hi';
-		}
-		if (ratio > 0.25) {
-			return 'bg-cyan/50 border-cyan/60';
-		}
-		return 'bg-cyan-soft border-cyan/40';
+		if (ratio > 0.75) return 'bg-heat-4 border-transparent';
+		if (ratio > 0.5) return 'bg-heat-3 border-transparent';
+		if (ratio > 0.25) return 'bg-heat-2 border-transparent';
+		return 'bg-heat-1 border-transparent';
 	}
 </script>
 
@@ -236,16 +229,19 @@
 			{loading ? 'Loading heatmap…' : 'No heatmap data available'}
 		</div>
 	{:else}
+		<!-- On phones 24 columns cannot fit 24 px cells, so the grid scrolls sideways rather than shrink below the
+		     minimum touch target (WCAG 2.5.8). Wider screens keep a 24 px row pitch through the spacing exception. -->
+		<div class="-mx-1 overflow-x-auto px-1 pb-1 sm:mx-0 sm:overflow-visible sm:px-0 sm:pb-0">
 		<div
 			bind:this={gridEl}
 			onmouseleave={() => (hoveredCell = null)}
 			role="group"
 			aria-label="Plays by day and hour"
-			class={cn('flex flex-col', compact ? 'gap-[2px]' : 'gap-1')}
+			class="flex min-w-[44rem] flex-col gap-1 sm:min-w-0"
 		>
 			<!-- Hour axis labels -->
 			<div class="flex items-center gap-1.5">
-				<span class="w-16 shrink-0 font-mono text-[9px] text-fg-muted">UTC</span>
+				<span class="sticky left-0 z-10 w-16 shrink-0 bg-surface font-mono text-[9px] text-fg-muted">UTC</span>
 				<div class="grid flex-1 grid-cols-24 gap-[2px] sm:gap-1">
 					{#each Array.from({ length: 24 }, (_, h) => h) as hour (hour)}
 						<span class="text-center font-mono text-[8px] text-fg-muted sm:text-[9px]">
@@ -258,7 +254,9 @@
 			<!-- One row per calendar date -->
 			{#each days as day, row (day.date)}
 				<div class="flex items-center gap-1.5" data-testid="heatmap-day">
-					<span class="w-16 shrink-0 whitespace-nowrap font-mono text-[10px] text-fg-muted tabular-nums">
+					<span
+						class="sticky left-0 z-10 w-16 shrink-0 bg-surface whitespace-nowrap font-mono text-[10px] text-fg-muted tabular-nums"
+					>
 						<span class="font-medium text-fg-secondary">{day.dayName}</span>
 						{formatCalendarMonthDay(day.date, dateFormat)}
 					</span>
@@ -282,7 +280,7 @@
 								onkeydown={(e) => moveFocus(e, row, cell.hour)}
 								class={cn(
 									'w-full rounded-[3px] border transition-transform sm:rounded-xs cursor-pointer focus-visible:outline-1 focus-visible:outline-cyan',
-									compact ? 'h-3 sm:h-3.5' : 'h-4 sm:h-5',
+									'h-6 sm:h-5',
 									cellIntensityClass(cell),
 									isShown && 'ring-1 ring-fg-primary scale-105'
 								)}
@@ -291,6 +289,7 @@
 					</div>
 				</div>
 			{/each}
+		</div>
 		</div>
 	{/if}
 
@@ -398,10 +397,10 @@
 		<div class="flex items-center gap-1.5 font-mono text-[10px] text-fg-muted">
 			<span>Less</span>
 			<span class="h-2.5 w-2.5 rounded-[2px] bg-subtle/60"></span>
-			<span class="h-2.5 w-2.5 rounded-[2px] border border-cyan/40 bg-cyan-soft"></span>
-			<span class="h-2.5 w-2.5 rounded-[2px] bg-cyan/50"></span>
-			<span class="h-2.5 w-2.5 rounded-[2px] bg-cyan"></span>
-			<span class="h-2.5 w-2.5 rounded-[2px] bg-primary"></span>
+			<span class="h-2.5 w-2.5 rounded-[2px] bg-heat-1"></span>
+			<span class="h-2.5 w-2.5 rounded-[2px] bg-heat-2"></span>
+			<span class="h-2.5 w-2.5 rounded-[2px] bg-heat-3"></span>
+			<span class="h-2.5 w-2.5 rounded-[2px] bg-heat-4"></span>
 			<span>Peak</span>
 		</div>
 	</div>

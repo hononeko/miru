@@ -89,6 +89,26 @@ describe('ViewingHeatmap', () => {
 		expect(onchangeRange).toHaveBeenCalledWith('30d');
 	});
 
+	it('shades one play visibly apart from none, and keeps every cell a full touch target on phones', () => {
+		const heatmap = buildSampleHeatmap('7d');
+		heatmap.cells = heatmap.cells.map((cell) =>
+			cell.date === '2026-11-20' && cell.hour === 20 ? { ...cell, playCount: 1, watchDurationSec: 1_800 } : cell
+		);
+		renderHeatmap('7d', { heatmap });
+
+		const cellAt = (hour: number) =>
+			screen.getByRole('button', { name: new RegExp(`^Fri .*${String(hour).padStart(2, '0')}:00–`) });
+		// The ramp's tokens are each at least 3:1 against an empty cell in both themes (app.css)
+		expect(cellAt(19).className).toContain('bg-subtle/60');
+		expect(cellAt(20).className).toContain('bg-heat-1');
+		expect(cellAt(21).className).toContain('bg-heat-4');
+		// 24 px tall on phones, where the grid scrolls sideways rather than shrink the cells below 24 px
+		expect(cellAt(20).className).toContain('h-6');
+		const grid = screen.getByRole('group', { name: 'Plays by day and hour' });
+		expect(grid.className).toContain('min-w-[44rem]');
+		expect(grid.parentElement?.className).toContain('overflow-x-auto');
+	});
+
 	it('shows thirty distinct dated rows for 30d', () => {
 		renderHeatmap('30d');
 		const labels = rowLabels();

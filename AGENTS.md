@@ -71,6 +71,8 @@ Each release (`cd.yml`) also publishes the Helm chart to `oci://ghcr.io/hononeko
 │   │       └── openapi/openapi.yaml
 │   └── test/kotlin/app/hononeko/miru/
 ├── AGENTS.md
+├── DESIGN.md                     # Visual design system: tokens, components, rules
 ├── Dockerfile
+├── PRODUCT.md                    # Product context: users, positioning, principles
 └── README.md
 ```

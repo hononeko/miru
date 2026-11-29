@@ -1,0 +1,707 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-11-29T12:59:09+00:00",
+  "title": "Design System: Miru",
+  "extensions": {
+    "colorMeta": {
+      "tabby-orange": {
+        "role": "primary",
+        "displayName": "Tabby Orange",
+        "canonical": "#e07a2c",
+        "tonalRamp": [
+          "#230000",
+          "#490c00",
+          "#722700",
+          "#9d4300",
+          "#c3661a",
+          "#e18e56",
+          "#ffb687",
+          "#ffdfb9"
+        ]
+      },
+      "tabby-orange-dusk": {
+        "role": "primary",
+        "displayName": "Tabby Orange (dark)",
+        "canonical": "#f08a3c",
+        "tonalRamp": [
+          "#230000",
+          "#480d00",
+          "#712800",
+          "#9c4400",
+          "#c26616",
+          "#e18e54",
+          "#ffb786",
+          "#ffe0b8"
+        ]
+      },
+      "tabby-ink": {
+        "role": "primary",
+        "displayName": "Tabby Ink",
+        "canonical": "#a84b18",
+        "tonalRamp": [
+          "#220000",
+          "#470e00",
+          "#6f2900",
+          "#9a4415",
+          "#c0663b",
+          "#df8e69",
+          "#fdb696",
+          "#ffdfc4"
+        ]
+      },
+      "tabby-ink-dusk": {
+        "role": "primary",
+        "displayName": "Tabby Ink (dark)",
+        "canonical": "#f4a259",
+        "tonalRamp": [
+          "#1f0100",
+          "#431600",
+          "#693000",
+          "#924d00",
+          "#b76e27",
+          "#d6955c",
+          "#f5bc8c",
+          "#ffe4bd"
+        ]
+      },
+      "tabby-wash": {
+        "role": "primary",
+        "displayName": "Tabby Wash",
+        "canonical": "#fdf0e3",
+        "tonalRamp": [
+          "#0f0a06",
+          "#2a241d",
+          "#494038",
+          "#695f55",
+          "#8b8075",
+          "#ada399",
+          "#d0c7bf",
+          "#f4ede6"
+        ]
+      },
+      "tabby-wash-dusk": {
+        "role": "primary",
+        "displayName": "Tabby Wash (dark)",
+        "canonical": "#311602",
+        "tonalRamp": [
+          "#150701",
+          "#332013",
+          "#543c2b",
+          "#785a45",
+          "#9b7b65",
+          "#bc9e8b",
+          "#ddc3b3",
+          "#ffeadc"
+        ]
+      },
+      "pine-green": {
+        "role": "secondary",
+        "displayName": "Pine Green",
+        "canonical": "#1f4d3a",
+        "tonalRamp": [
+          "#000f07",
+          "#0f2b1f",
+          "#274a3b",
+          "#416c58",
+          "#628d79",
+          "#89af9d",
+          "#b1d2c2",
+          "#dbf6e8"
+        ]
+      },
+      "pine-mist": {
+        "role": "secondary",
+        "displayName": "Pine Mist (dark)",
+        "canonical": "#5c7a68",
+        "tonalRamp": [
+          "#030e07",
+          "#182a1f",
+          "#31483b",
+          "#4d6958",
+          "#6e8a79",
+          "#93ac9d",
+          "#b9d0c2",
+          "#e1f4e8"
+        ]
+      },
+      "pine-wash": {
+        "role": "secondary",
+        "displayName": "Pine Wash",
+        "canonical": "#e6efe9",
+        "tonalRamp": [
+          "#090c0a",
+          "#222623",
+          "#3e4440",
+          "#5c635f",
+          "#7d857f",
+          "#a0a7a2",
+          "#c5cbc7",
+          "#ebf0ec"
+        ]
+      },
+      "pine-wash-dusk": {
+        "role": "secondary",
+        "displayName": "Pine Wash (dark)",
+        "canonical": "#15261c",
+        "tonalRamp": [
+          "#060d08",
+          "#1d2821",
+          "#38463d",
+          "#54665b",
+          "#75887c",
+          "#99aa9f",
+          "#bfcdc4",
+          "#e6f2ea"
+        ]
+      },
+      "cool-stone": {
+        "role": "neutral",
+        "displayName": "Cool Stone",
+        "canonical": "#f5f7f5",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#242524",
+          "#414241",
+          "#606260",
+          "#818381",
+          "#a4a5a4",
+          "#c8c9c8",
+          "#eeefee"
+        ]
+      },
+      "forest-floor": {
+        "role": "neutral",
+        "displayName": "Forest Floor (dark)",
+        "canonical": "#030705",
+        "tonalRamp": [
+          "#090c0a",
+          "#222624",
+          "#3d4441",
+          "#5c6360",
+          "#7c8581",
+          "#a0a7a3",
+          "#c4cbc8",
+          "#ebf0ed"
+        ]
+      },
+      "paper-white": {
+        "role": "neutral",
+        "displayName": "Paper White",
+        "canonical": "#ffffff",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252525",
+          "#424242",
+          "#616161",
+          "#828282",
+          "#a5a5a5",
+          "#c9c9c9",
+          "#eeeeee"
+        ]
+      },
+      "deep-spruce": {
+        "role": "neutral",
+        "displayName": "Deep Spruce (dark)",
+        "canonical": "#08130d",
+        "tonalRamp": [
+          "#070d09",
+          "#1f2723",
+          "#3b453f",
+          "#58655d",
+          "#79867e",
+          "#9da8a1",
+          "#c2ccc6",
+          "#e8f1ec"
+        ]
+      },
+      "stone-raised": {
+        "role": "neutral",
+        "displayName": "Stone Raised",
+        "canonical": "#e9eee9",
+        "tonalRamp": [
+          "#0a0c0a",
+          "#232623",
+          "#404340",
+          "#5e625e",
+          "#7f847f",
+          "#a2a6a2",
+          "#c7cac7",
+          "#ecefec"
+        ]
+      },
+      "spruce-raised": {
+        "role": "neutral",
+        "displayName": "Spruce Raised (dark)",
+        "canonical": "#112019",
+        "tonalRamp": [
+          "#060d09",
+          "#1e2823",
+          "#38463f",
+          "#56665d",
+          "#76877e",
+          "#9aa9a1",
+          "#c0cdc6",
+          "#e7f2ec"
+        ]
+      },
+      "ink-spruce": {
+        "role": "neutral",
+        "displayName": "Ink Spruce",
+        "canonical": "#16302a",
+        "tonalRamp": [
+          "#030e0b",
+          "#182925",
+          "#324742",
+          "#4e6761",
+          "#6e8982",
+          "#93aba5",
+          "#bacec9",
+          "#e2f3ee"
+        ]
+      },
+      "lichen": {
+        "role": "neutral",
+        "displayName": "Lichen (dark)",
+        "canonical": "#e7ebe4",
+        "tonalRamp": [
+          "#0a0c09",
+          "#242622",
+          "#40433e",
+          "#5f625d",
+          "#80847e",
+          "#a3a6a1",
+          "#c7cac5",
+          "#edefeb"
+        ]
+      },
+      "moss-grey": {
+        "role": "neutral",
+        "displayName": "Moss Grey",
+        "canonical": "#4d6359",
+        "tonalRamp": [
+          "#050e09",
+          "#1b2823",
+          "#36463f",
+          "#52675d",
+          "#73887e",
+          "#97aaa1",
+          "#bdcec6",
+          "#e4f2ec"
+        ]
+      },
+      "moss-grey-dusk": {
+        "role": "neutral",
+        "displayName": "Moss Grey (dark)",
+        "canonical": "#a9bbaf",
+        "tonalRamp": [
+          "#060d09",
+          "#1e2821",
+          "#39463d",
+          "#56665c",
+          "#77877c",
+          "#9ba9a0",
+          "#c0cdc4",
+          "#e7f2ea"
+        ]
+      },
+      "stone-line": {
+        "role": "neutral",
+        "displayName": "Stone Line",
+        "canonical": "#d6dcd6",
+        "tonalRamp": [
+          "#0a0c0a",
+          "#232623",
+          "#3f433f",
+          "#5e635e",
+          "#7f847f",
+          "#a2a6a2",
+          "#c6cac6",
+          "#ecefec"
+        ]
+      },
+      "spruce-line": {
+        "role": "neutral",
+        "displayName": "Spruce Line (dark)",
+        "canonical": "#24382d",
+        "tonalRamp": [
+          "#050e08",
+          "#1c2821",
+          "#36463d",
+          "#53675b",
+          "#73887c",
+          "#98aa9f",
+          "#bdcec4",
+          "#e5f2ea"
+        ]
+      },
+      "field-edge": {
+        "role": "neutral",
+        "displayName": "Field Edge",
+        "canonical": "#7b8a82",
+        "tonalRamp": [
+          "#070d0a",
+          "#1f2723",
+          "#3a453f",
+          "#58655e",
+          "#78867f",
+          "#9ca9a2",
+          "#c1ccc6",
+          "#e8f1ec"
+        ]
+      },
+      "field-edge-dusk": {
+        "role": "neutral",
+        "displayName": "Field Edge (dark)",
+        "canonical": "#536a5d",
+        "tonalRamp": [
+          "#050e08",
+          "#1b2921",
+          "#35473d",
+          "#52675b",
+          "#72897c",
+          "#97ab9f",
+          "#bdcec4",
+          "#e4f3ea"
+        ]
+      },
+      "direct-play": {
+        "role": "status",
+        "displayName": "Direct Play",
+        "canonical": "#047857",
+        "tonalRamp": [
+          "#001206",
+          "#002f1c",
+          "#005037",
+          "#0f7254",
+          "#3e9574",
+          "#6fb698",
+          "#9cd9be",
+          "#cafce5"
+        ]
+      },
+      "direct-stream": {
+        "role": "status",
+        "displayName": "Direct Stream",
+        "canonical": "#0369a1",
+        "tonalRamp": [
+          "#000b24",
+          "#002749",
+          "#004671",
+          "#12679b",
+          "#3d89c0",
+          "#6dacdd",
+          "#9ad0fb",
+          "#c8f5ff"
+        ]
+      },
+      "hw-transcode": {
+        "role": "status",
+        "displayName": "HW Transcode",
+        "canonical": "#6b35b5",
+        "tonalRamp": [
+          "#130031",
+          "#2f075a",
+          "#4e2487",
+          "#7041b7",
+          "#9164dd",
+          "#b18df9",
+          "#d3b6ff",
+          "#f7dfff"
+        ]
+      },
+      "sw-transcode": {
+        "role": "status",
+        "displayName": "SW Transcode",
+        "canonical": "#9e1071",
+        "tonalRamp": [
+          "#250014",
+          "#4b0032",
+          "#750753",
+          "#a22576",
+          "#c94c99",
+          "#e87ab9",
+          "#ffa5db",
+          "#ffd2fe"
+        ]
+      },
+      "warning-amber": {
+        "role": "status",
+        "displayName": "Warning Amber",
+        "canonical": "#694e00",
+        "tonalRamp": [
+          "#150800",
+          "#322200",
+          "#533e07",
+          "#775d20",
+          "#997f43",
+          "#baa26f",
+          "#dbc79b",
+          "#feedc8"
+        ]
+      },
+      "danger-rose": {
+        "role": "status",
+        "displayName": "Danger Rose",
+        "canonical": "#d4174a",
+        "tonalRamp": [
+          "#2d0000",
+          "#58000b",
+          "#860022",
+          "#b7003a",
+          "#e03b5a",
+          "#fe7081",
+          "#ff9faa",
+          "#ffcdd4"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "wordmark": {
+        "displayName": "Wordmark",
+        "purpose": "The Miru name and each page title (h1)."
+      },
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "Section headings such as Active Streams."
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "Card and panel titles."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Descriptions, table cells and help text."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Form labels, buttons, tabs and badges; the 12px floor."
+      },
+      "reading": {
+        "displayName": "Reading",
+        "purpose": "The big number on a stat tile, tabular."
+      },
+      "data": {
+        "displayName": "Data",
+        "purpose": "Bitrates, durations, timestamps and codec chains, tabular."
+      }
+    },
+    "shadows": [
+      {
+        "name": "card-hairline",
+        "value": "0 1px 2px 0 rgb(0 0 0 / 0.05)",
+        "purpose": "Resting cards in light theme only; dark cards rely on tone."
+      },
+      {
+        "name": "overlay",
+        "value": "0 20px 25px -5px rgb(0 0 0 / 0.1), 0 8px 10px -6px rgb(0 0 0 / 0.1)",
+        "purpose": "Popovers, sheets and dialogs, with a strong border."
+      },
+      {
+        "name": "primary-lift",
+        "value": "0 4px 14px -3px color-mix(in srgb, var(--primary) 45%, transparent)",
+        "purpose": "Primary button hover, with a 1px rise."
+      },
+      {
+        "name": "live-glow",
+        "value": "0 0 18px -5px color-mix(in srgb, var(--primary) 34%, transparent)",
+        "purpose": "A playing stream card while live updates arrive; breathes over 4s."
+      }
+    ],
+    "motion": [
+      {
+        "name": "ease-out-quart",
+        "value": "cubic-bezier(0.22, 1, 0.36, 1)",
+        "purpose": "Default easing for state changes and entrances."
+      },
+      {
+        "name": "ease-spring",
+        "value": "cubic-bezier(0.34, 1.4, 0.64, 1)",
+        "purpose": "Only the theme-toggle icon pop."
+      },
+      {
+        "name": "duration-fast",
+        "value": "150ms",
+        "purpose": "Hover, press and colour changes."
+      },
+      {
+        "name": "duration-normal",
+        "value": "220ms",
+        "purpose": "Entrances of popovers, sheets and dialogs."
+      },
+      {
+        "name": "duration-slow",
+        "value": "320ms",
+        "purpose": "Chart bars and larger layout changes."
+      },
+      {
+        "name": "live-breathe",
+        "value": "4s ease-in-out infinite",
+        "purpose": "The live-stream glow; disabled under reduced motion."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "sm",
+        "value": "640px"
+      },
+      {
+        "name": "md",
+        "value": "768px"
+      },
+      {
+        "name": "lg",
+        "value": "1024px"
+      },
+      {
+        "name": "xl",
+        "value": "1280px"
+      },
+      {
+        "name": "content-max",
+        "value": "1440px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "The one main action in a view or group: tabby orange, lifts and catches a warm sheen on hover.",
+      "html": "<button class=\"ds-btn ds-btn-primary\">Connect in Admin</button>",
+      "css": ".ds-btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;height:36px;padding:0 14px;border-radius:8px;font-family:Montserrat,ui-sans-serif,system-ui,sans-serif;font-size:12px;font-weight:600;border:1px solid transparent;cursor:pointer;transition:background-color 150ms cubic-bezier(.22,1,.36,1),box-shadow 150ms cubic-bezier(.22,1,.36,1),transform 150ms cubic-bezier(.22,1,.36,1)}.ds-btn:active{transform:scale(.98)}.ds-btn:focus-visible{outline:2px solid var(--accent-cyan,#1f4d3a);outline-offset:2px}.ds-btn-primary{background:var(--primary,#e07a2c);color:var(--primary-fg,#16302a)}.ds-btn-primary:hover{transform:translateY(-1px);box-shadow:0 4px 14px -3px color-mix(in srgb,var(--primary,#e07a2c) 45%,transparent)}"
+    },
+    {
+      "name": "Pine Button",
+      "kind": "button",
+      "refersTo": "button-pine",
+      "description": "A confident secondary action in pine green; never an equal beside a primary.",
+      "html": "<button class=\"ds-btn ds-btn-pine\">Send Test</button>",
+      "css": ".ds-btn{display:inline-flex;align-items:center;justify-content:center;height:36px;padding:0 14px;border-radius:8px;font-family:Montserrat,ui-sans-serif,system-ui,sans-serif;font-size:12px;font-weight:600;border:1px solid transparent;cursor:pointer;transition:box-shadow 150ms,transform 150ms}.ds-btn:focus-visible{outline:2px solid var(--accent-cyan,#1f4d3a);outline-offset:2px}.ds-btn-pine{background:var(--accent-cyan,#1f4d3a);color:var(--accent-cyan-fg,#fff)}.ds-btn-pine:hover{transform:translateY(-1px);box-shadow:0 4px 14px -3px color-mix(in srgb,var(--accent-cyan,#1f4d3a) 40%,transparent)}"
+    },
+    {
+      "name": "Outline Button",
+      "kind": "button",
+      "refersTo": "button-outline",
+      "description": "Everything that is not the main action.",
+      "html": "<button class=\"ds-btn-outline\">Manage</button>",
+      "css": ".ds-btn-outline{display:inline-flex;align-items:center;height:32px;padding:0 12px;border-radius:8px;background:transparent;color:var(--foreground,#16302a);border:1px solid var(--ring-muted,#bcc3bb);font-family:Montserrat,ui-sans-serif,system-ui,sans-serif;font-size:12px;font-weight:600;cursor:pointer;transition:background-color 150ms}.ds-btn-outline:hover{background:var(--secondary,#e9eee9)}.ds-btn-outline:focus-visible{outline:2px solid var(--accent-cyan,#1f4d3a);outline-offset:2px}"
+    },
+    {
+      "name": "Destructive Button",
+      "kind": "button",
+      "refersTo": "button-destructive",
+      "description": "An action that cannot be undone; always opens a confirmation naming the target and its consequences.",
+      "html": "<button class=\"ds-btn-danger\">Revoke</button>",
+      "css": ".ds-btn-danger{display:inline-flex;align-items:center;height:32px;padding:0 12px;border-radius:8px;background:var(--destructive-soft,#fff1f2);color:var(--destructive,#d4174a);border:1px solid color-mix(in srgb,var(--destructive,#d4174a) 60%,transparent);font-family:Montserrat,ui-sans-serif,system-ui,sans-serif;font-size:12px;font-weight:600;cursor:pointer;transition:background-color 150ms,color 150ms,transform 150ms}.ds-btn-danger:hover{background:var(--destructive,#d4174a);color:var(--destructive-fg,#fff);transform:translateY(-1px)}.ds-btn-danger:focus-visible{outline:2px solid var(--accent-cyan,#1f4d3a);outline-offset:2px}"
+    },
+    {
+      "name": "Text Field",
+      "kind": "input",
+      "refersTo": "input",
+      "description": "A well in the card: canvas background, Field Edge border, pine focus ring.",
+      "html": "<label class=\"ds-field\"><span>Target name</span><input class=\"ds-input\" placeholder=\"Home Assistant\" /></label>",
+      "css": ".ds-field{display:flex;flex-direction:column;gap:4px;font-family:Montserrat,ui-sans-serif,system-ui,sans-serif;font-size:12px;font-weight:600;color:var(--foreground,#16302a)}.ds-input{height:36px;padding:8px 12px;border-radius:8px;border:1px solid var(--input-border,#7b8a82);background:var(--background,#f5f7f5);color:var(--foreground,#16302a);font-family:Inter,ui-sans-serif,system-ui,sans-serif;font-size:14px;font-weight:400}.ds-input::placeholder{color:var(--subtle-fg,#57695f)}.ds-input:focus{outline:none;border-color:var(--accent-cyan,#1f4d3a);box-shadow:0 0 0 2px var(--accent-cyan,#1f4d3a)}"
+    },
+    {
+      "name": "Range Control",
+      "kind": "chip",
+      "refersTo": "segment-active",
+      "description": "One segmented control for small sets of views such as 7d / 30d / 90d / all.",
+      "html": "<div class=\"ds-seg\" role=\"tablist\" aria-label=\"Time range\"><button role=\"tab\" aria-selected=\"false\">7d</button><button role=\"tab\" aria-selected=\"true\">30d</button><button role=\"tab\" aria-selected=\"false\">90d</button><button role=\"tab\" aria-selected=\"false\">all</button></div>",
+      "css": ".ds-seg{display:inline-flex;gap:2px;padding:2px;border-radius:8px;border:1px solid var(--border,#d6dcd6);background:var(--card,#fff)}.ds-seg button{padding:4px 10px;border-radius:6px;border:1px solid transparent;background:transparent;color:var(--muted-fg,#4d6359);font-family:\"JetBrains Mono\",ui-monospace,monospace;font-size:12px;font-weight:500;cursor:pointer}.ds-seg button:hover{color:var(--foreground,#16302a)}.ds-seg button[aria-selected=true]{background:var(--accent-cyan-soft,#e6efe9);color:var(--accent-cyan-hi,#12301f);border-color:color-mix(in srgb,var(--accent-cyan,#1f4d3a) 60%,transparent);font-weight:600}.ds-seg button:focus-visible{outline:2px solid var(--accent-cyan,#1f4d3a);outline-offset:1px}"
+    },
+    {
+      "name": "Status Badge",
+      "kind": "chip",
+      "refersTo": "badge",
+      "description": "A stream decision or state: soft background, a dot, and always the name.",
+      "html": "<span class=\"ds-badge ds-badge-dp\"><span class=\"ds-dot\"></span>Direct Play</span> <span class=\"ds-badge ds-badge-hw\"><span class=\"ds-dot\"></span>HW Transcode</span>",
+      "css": ".ds-badge{display:inline-flex;align-items:center;gap:6px;padding:2px 10px;border-radius:9999px;font-family:Montserrat,ui-sans-serif,system-ui,sans-serif;font-size:12px;font-weight:600;white-space:nowrap}.ds-dot{width:6px;height:6px;border-radius:9999px;background:currentColor}.ds-badge-dp{background:var(--status-direct-play-soft,#ecfdf5);color:var(--status-direct-play,#047857)}.ds-badge-hw{background:var(--status-hw-transcode-soft,#f8f4ff);color:var(--status-hw-transcode,#6b35b5)}"
+    },
+    {
+      "name": "Card",
+      "kind": "card",
+      "refersTo": "card",
+      "description": "Sections and panels: 12px corners, hairline border, flat at rest.",
+      "html": "<section class=\"ds-card\"><h3>Top Watched (30d)</h3><p>Severance · 47 plays</p></section>",
+      "css": ".ds-card{padding:16px;border-radius:12px;border:1px solid var(--border,#d6dcd6);background:var(--card,#fff);box-shadow:0 1px 2px rgb(0 0 0 / .05)}.ds-card h3{margin:0 0 8px;font-family:Montserrat,ui-sans-serif,system-ui,sans-serif;font-size:14px;font-weight:600;color:var(--foreground,#16302a)}.ds-card p{margin:0;font-family:Inter,ui-sans-serif,system-ui,sans-serif;font-size:14px;color:var(--muted-fg,#4d6359)}"
+    },
+    {
+      "name": "Nav Item",
+      "kind": "nav",
+      "refersTo": "nav-item-active",
+      "description": "Sidebar navigation; the active page sits on a tabby wash.",
+      "html": "<nav class=\"ds-nav\"><a class=\"is-active\" href=\"#\">Live <span>3</span></a><a href=\"#\">History</a><a href=\"#\">Libraries</a></nav>",
+      "css": ".ds-nav{display:flex;flex-direction:column;gap:4px;width:208px}.ds-nav a{display:flex;align-items:center;justify-content:space-between;padding:8px 12px;border-radius:8px;font-family:Montserrat,ui-sans-serif,system-ui,sans-serif;font-size:14px;font-weight:600;color:var(--subtle-fg,#57695f);text-decoration:none;transition:background-color 150ms,color 150ms}.ds-nav a:hover{background:var(--secondary,#e9eee9);color:var(--foreground,#16302a)}.ds-nav a.is-active{background:var(--primary-soft,#fdf0e3);color:var(--primary-text,#a84b18)}.ds-nav a span{font-family:\"JetBrains Mono\",ui-monospace,monospace;font-size:12px}.ds-nav a:focus-visible{outline:2px solid var(--accent-cyan,#1f4d3a);outline-offset:2px}"
+    },
+    {
+      "name": "Live Stream Card",
+      "kind": "custom",
+      "refersTo": "card",
+      "description": "Signature: a playing stream with live data glows in tabby; paused or stale cards rest.",
+      "html": "<article class=\"ds-stream\"><strong>Severance</strong><small>S02 · E05 — Trojan's Horse</small><span class=\"ds-badge-hw2\">HW Transcode</span><div class=\"ds-track\"><div style=\"width:62%\"></div></div></article>",
+      "css": ".ds-stream{position:relative;display:flex;flex-direction:column;gap:6px;width:280px;padding:16px;border-radius:12px;background:var(--card,#fff);border:1px solid color-mix(in srgb,var(--primary,#e07a2c) 30%,var(--border,#d6dcd6))}.ds-stream::before{content:\"\";position:absolute;inset:-1px;border-radius:inherit;border:1px solid color-mix(in srgb,var(--primary,#e07a2c) 62%,transparent);box-shadow:0 0 18px -5px color-mix(in srgb,var(--primary,#e07a2c) 34%,transparent);pointer-events:none}.ds-stream strong{font-family:Montserrat,ui-sans-serif,system-ui,sans-serif;font-size:15px;color:var(--foreground,#16302a)}.ds-stream small{font-family:Inter,ui-sans-serif,system-ui,sans-serif;font-size:12px;color:var(--muted-fg,#4d6359)}.ds-badge-hw2{align-self:flex-start;padding:2px 10px;border-radius:9999px;background:var(--status-hw-transcode-soft,#f8f4ff);color:var(--status-hw-transcode,#6b35b5);font-family:Montserrat,ui-sans-serif,system-ui,sans-serif;font-size:12px;font-weight:600}.ds-track{height:6px;border-radius:9999px;background:var(--muted,#d6dcd6);overflow:hidden}.ds-track div{height:100%;border-radius:9999px;background:var(--primary,#e07a2c)}"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Watchful Tabby",
+    "overview": "Miru (見る, \"to watch\") is the tabby on the windowsill: calm, curious, and alert only when something moves. At rest the interface is quiet spruce and stone, so a screen left open on a desk for hours does not pull at the eye. When something happens (a stream starts, a transcode kicks in, a connection stalls), it says so clearly and warmly, in the tabby orange of the Hononeko family. The calm is earned by precision: exact numbers, plain units, and a state that is never shown as more current than it is.\n\nThe mood is **calm, precise and warm**. Density follows the task: Live is glanceable from a phone in ten seconds, History and Admin are dense working surfaces. Warmth comes from the brand (the tabby, the spruce, the painted logo), never from decoration added for its own sake. Components are **tactile and confident**: buttons lift and press, the primary action catches a warm sheen, and a live stream glows. Every one of those effects means something, and each turns off under reduced motion.\n\nMiru is a member of the Hononeko family (hononeko.app, sshx, doppel, koshin). Its palette, fonts and logo follow the family theme, and new work extends that identity rather than replacing it.",
+    "keyCharacteristics": [
+      "Tabby orange on spruce green, over cool stone (light) or forest-floor black (dark); both themes are first-class.",
+      "Tonal layering for depth: canvas, card, raised and sunken surfaces, with shadows only for overlays and lift.",
+      "Four typefaces with fixed jobs: Josefin Sans for the wordmark and page titles, Montserrat for headings and controls, Inter for reading, JetBrains Mono for numbers.",
+      "A semantic status palette for how each stream is delivered, always paired with its name.",
+      "Motion that signals state: lift on hover, a sheen on the primary action, a glow on what is live; all of it disabled under reduced motion."
+    ],
+    "rules": [
+      {
+        "name": "The Status Is Sacred Rule",
+        "body": "The four stream-decision colours mean only how a stream is delivered, and they never appear without the decision's name. No decorative use, no chart series in green or teal.",
+        "section": "colors"
+      },
+      {
+        "name": "The Glow Means Live Rule",
+        "body": "The orange glow and breathing border belong to a stream that is playing *and* whose data is current. A paused stream, or any card while live updates have stopped, loses the glow.",
+        "section": "colors"
+      },
+      {
+        "name": "The Ink, Not Fill, Rule",
+        "body": "Orange and pine as text always use their ink values (Tabby Ink, Pine Green or Pine Mist), never the fill values, so text keeps 4.5:1.",
+        "section": "colors"
+      },
+      {
+        "name": "The Twelve-Pixel Floor Rule",
+        "body": "No interface text below 12px (0.75rem); chart tick labels are the only exception, at 11px. Today's 9–11px labels and badges are being brought up to this floor (MRU-107).",
+        "section": "typography"
+      },
+      {
+        "name": "The Mono Is for Numbers Rule",
+        "body": "JetBrains Mono sets numbers, units, durations and codes. Labels, badges and navigation use Montserrat or Inter, in sentence case or title case, with uppercase reserved for short status words.",
+        "section": "typography"
+      },
+      {
+        "name": "The Flat-at-Rest Rule",
+        "body": "Surfaces are flat at rest and separated by tone and hairline borders. Shadows appear for overlays, for hover lift, and for what is live.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "Do pair every stream-decision colour with its name (Direct Play, Direct Stream, HW Transcode, SW Transcode), on every screen.",
+      "Do keep text at 4.5:1 and control boundaries at 3:1 in both themes, and check both themes and 390px width before shipping.",
+      "Do use JetBrains Mono with tabular figures for numbers that people compare: bitrates, durations, counts, timestamps.",
+      "Do give every irreversible action a confirmation that names the target and its consequences, with a destructive-style confirm button.",
+      "Do say when data is not live, and how old it is, instead of letting a stale screen look current.",
+      "Do keep touch targets at least 24px, scrolling wide data sideways on phones rather than shrinking it.",
+      "Do turn off all decorative motion under reduced motion; the glow may remain as a still border."
+    ],
+    "donts": [
+      "Don't use the status colours for decoration, chart series or brand accents.",
+      "Don't set interface text below 12px, or use monospace for labels and navigation (MRU-107 brings the current exceptions up).",
+      "Don't put a glow or breathing animation on anything that is not live.",
+      "Don't put two filled buttons of different colours side by side as equals; one primary per group.",
+      "Don't nest bordered cards inside cards; use raised rows instead.",
+      "Don't use the fill orange (`tabby-orange`) or fill pine for small text; use the ink values."
+    ]
+  }
+}

@@ -39,7 +39,7 @@ All four claims hold together; future work should not trade one away for another
 
 ## Capabilities and Constraints
 
-**App surfaces** (`web/src/routes`): Live (`/`), History, Users (admin), Libraries, Admin, Login, Setup. Roles are `ADMIN` and regular users; a signed-in account that is not linked to a media-server user sees an "unlinked user" state.
+**App surfaces** (`web/src/routes`): Live (`/`), History, Users (admin), Libraries, Wrapped (Year in Review), Admin, Login, Setup. Roles are `ADMIN` and regular users; a signed-in account that is not linked to a media-server user sees an "unlinked user" state.
 
 **Capabilities:**
 - Live Activity: active streams across servers, bandwidth (LAN/WAN), stream decisions, progress, and terminating a stream.

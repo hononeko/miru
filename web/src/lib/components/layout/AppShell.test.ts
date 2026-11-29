@@ -362,6 +362,13 @@ describe('AppShell sign out', () => {
 		expect(screen.getByRole('button', { name: /^alice Open user preferences$/ })).toBeTruthy();
 	});
 
+	it('shows the Wrapped navigation link for regular viewers', () => {
+		render(AppShell);
+		const links = screen.getAllByRole('link', { name: 'Wrapped' });
+		expect(links.length).toBeGreaterThanOrEqual(1);
+		expect(links[0].getAttribute('href')).toBe('/wrapped');
+	});
+
 	it('signs out once and goes to the login page when confirmed', async () => {
 		let answer!: (value: unknown) => void;
 		const post = vi.spyOn(api, 'POST').mockReturnValue(new Promise((resolve) => (answer = resolve)) as never);

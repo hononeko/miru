@@ -186,22 +186,27 @@ export function formatRelativeTime(
 	return formatDatePart(new Date(timestampMs), prefs?.dateFormat);
 }
 
-export function formatShortDateTime(
+const MINUTE_MS = 60_000;
+const DAY_MS = 86_400_000;
+
+/**
+ * When something happened, the one way Miru shows it (DESIGN.md: Timestamp). Within the last day, and with relative
+ * timestamps on, it says how long ago ("just now", "12m ago", "3h ago"); otherwise the date and the time, in the
+ * user's formats. Anything older than a day always shows its time.
+ */
+export function formatTimestamp(
 	timestampMs: number | null | undefined,
 	prefs?: UserDateTimePrefs,
 	nowMs = Date.now()
 ): string {
 	if (!timestampMs) return '—';
-	const d = new Date(timestampMs);
-	const now = new Date(nowMs);
-	const sameDay =
-		d.getFullYear() === now.getFullYear() &&
-		d.getMonth() === now.getMonth() &&
-		d.getDate() === now.getDate();
-	if (sameDay) {
-		return `Today ${formatTimePart(d, prefs?.timeFormat)}`;
+	const ageMs = nowMs - timestampMs;
+	if (prefs?.relativeTimestamps !== false && ageMs >= 0 && ageMs < DAY_MS) {
+		if (ageMs < MINUTE_MS) return 'just now';
+		const minutes = Math.floor(ageMs / MINUTE_MS);
+		return minutes < 60 ? `${minutes}m ago` : `${Math.floor(minutes / 60)}h ago`;
 	}
-	return formatDatePart(d, prefs?.dateFormat);
+	return formatDateTime(timestampMs, prefs);
 }
 
 export function formatPreferencePreview(prefs: UserDateTimePrefs, sampleMs = Date.now()): string {

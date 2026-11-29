@@ -22,12 +22,13 @@
 		WebhookTargetDto
 	} from '$api/types';
 	import Badge from '$components/ui/Badge.svelte';
+	import Timestamp from '$components/ui/Timestamp.svelte';
 	import Button from '$components/ui/Button.svelte';
 	import ConfirmDestructiveButton from '$components/ui/ConfirmDestructiveButton.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import Sheet from '$components/ui/Sheet.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
-	import { formatDateTime, formatFullUtc } from '$lib/utils';
+	import { formatFullUtc } from '$lib/utils';
 
 	type EventMeta = {
 		key: WebhookEventType;
@@ -635,7 +636,7 @@
 									class="font-mono text-[10px] text-fg-muted"
 									title={formatFullUtc(item.createdAtMs)}
 								>
-									{formatDateTime(item.createdAtMs, preferencesStore.prefs)}
+									<Timestamp at={item.createdAtMs} />
 								</span>
 							</div>
 						</div>

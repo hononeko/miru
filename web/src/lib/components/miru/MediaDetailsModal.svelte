@@ -14,6 +14,7 @@
 		AlertCircle
 	} from '@lucide/svelte';
 	import Badge from '$components/ui/Badge.svelte';
+	import Timestamp from '$components/ui/Timestamp.svelte';
 	import Button from '$components/ui/Button.svelte';
 	import ProxiedImage from './ProxiedImage.svelte';
 	import ServerBadge from './ServerBadge.svelte';
@@ -26,7 +27,6 @@
 		formatBytes,
 		formatClockMs,
 		formatDurationSec,
-		formatRelativeTime,
 		formatStatPercent
 	} from '$lib/utils';
 
@@ -512,7 +512,7 @@
 								<Clock class="h-3 w-3" /> Added
 							</span>
 							<p class="mt-1 font-mono text-xs font-medium text-fg-primary">
-								{data.addedAtMs ? formatRelativeTime(data.addedAtMs) : '—'}
+								<Timestamp at={data.addedAtMs} />
 							</p>
 						</div>
 					</section>
@@ -609,7 +609,7 @@
 
 						<div class="text-xs text-fg-secondary">
 							{#if data.playSummary.lastWatchedAtMs}
-								Last watched {formatRelativeTime(data.playSummary.lastWatchedAtMs)}
+								Last watched <Timestamp at={data.playSummary.lastWatchedAtMs} />
 								{#if data.playSummary.lastWatchedUsername}
 									by <span class="font-semibold text-fg-primary">{data.playSummary.lastWatchedUsername}</span>
 								{/if}

@@ -6,13 +6,14 @@
 	import type { LinkedUserProfileDto, UserSummaryDto } from '$api/types';
 	import Badge from '$components/ui/Badge.svelte';
 	import PageHeader from '$components/ui/PageHeader.svelte';
+	import Timestamp from '$components/ui/Timestamp.svelte';
 	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import ServerFilterBar from '$components/miru/ServerFilterBar.svelte';
 	import { authStore } from '$stores/auth.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { serversStore } from '$stores/servers.svelte';
-	import { cn, formatDurationSec, formatRelativeTime } from '$lib/utils';
+	import { cn, formatDurationSec } from '$lib/utils';
 
 	let users = $state<UserSummaryDto[]>([]);
 	let selectedServerId = $state<string | null>(null);
@@ -168,7 +169,7 @@
 									{user.displayName || user.username}
 								</h2>
 								<p class="truncate text-[11px] text-fg-muted">
-									@{user.username} · {user.isStreaming ? 'Active now' : formatRelativeTime(user.lastSeenAtMs, Date.now(), preferencesStore.prefs)}
+									@{user.username} · {#if user.isStreaming}Active now{:else}<Timestamp at={user.lastSeenAtMs} />{/if}
 								</p>
 							</div>
 						</div>
@@ -201,9 +202,11 @@
 						)}
 					>
 						<span>
-							{user.isStreaming
-								? `Streaming ${user.activeStreamCount} active ${user.activeStreamCount === 1 ? 'session' : 'sessions'}`
-								: `Last seen ${formatRelativeTime(user.lastSeenAtMs, Date.now(), preferencesStore.prefs)}`}
+							{#if user.isStreaming}
+								Streaming {user.activeStreamCount} active {user.activeStreamCount === 1 ? 'session' : 'sessions'}
+							{:else}
+								Last seen <Timestamp at={user.lastSeenAtMs} />
+							{/if}
 						</span>
 						<span class="inline-flex items-center gap-0.5 font-mono text-[10px]">
 							View

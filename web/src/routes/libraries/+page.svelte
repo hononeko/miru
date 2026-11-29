@@ -11,13 +11,14 @@
 	import Badge from '$components/ui/Badge.svelte';
 	import Button from '$components/ui/Button.svelte';
 	import PageHeader from '$components/ui/PageHeader.svelte';
+	import Timestamp from '$components/ui/Timestamp.svelte';
 	import LibrarySectionDetail from '$components/miru/LibrarySectionDetail.svelte';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import ServerFilterBar from '$components/miru/ServerFilterBar.svelte';
 	import UnlinkedUserEmptyState from '$components/miru/UnlinkedUserEmptyState.svelte';
 	import { authStore } from '$stores/auth.svelte';
 	import { serversStore } from '$stores/servers.svelte';
-	import { cn, formatBytes, formatDurationSec, formatRelativeTime } from '$lib/utils';
+	import { cn, formatBytes, formatDurationSec } from '$lib/utils';
 
 	let libraries = $state<LibrarySectionResponse[]>([]);
 	let selectedServerId = $state<string | null>(null);
@@ -173,7 +174,7 @@
 		{#snippet actions()}
 			{#if latestSync}
 				<span class="hidden font-mono text-[11px] text-fg-muted sm:inline">
-					Last synced {formatRelativeTime(latestSync)}
+					Last synced <Timestamp at={latestSync} />
 				</span>
 			{/if}
 			{#if authStore.isAdmin}

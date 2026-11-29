@@ -8,6 +8,7 @@
 		StaleMediaSort
 	} from '$api/types';
 	import Badge from '$components/ui/Badge.svelte';
+	import Timestamp from '$components/ui/Timestamp.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import BarChart, { type BarPoint } from '$components/miru/BarChart.svelte';
 	import KpiCard from '$components/miru/KpiCard.svelte';
@@ -22,8 +23,6 @@
 		formatBytes,
 		formatCalendarDate,
 		formatDurationSec,
-		formatRelativeTime,
-		formatShortDateTime,
 		formatStatPercent,
 		getCalendarDateAxisParts
 	} from '$lib/utils';
@@ -318,9 +317,7 @@
 							{/if}
 						</div>
 						<p class="truncate font-mono text-[10px] text-fg-muted">
-							{[item.fileSizeBytes ? formatBytes(item.fileSizeBytes) : null, formatRelativeTime(item.addedAtMs)]
-								.filter(Boolean)
-								.join(' · ')}
+							{#if item.fileSizeBytes}{formatBytes(item.fileSizeBytes)} · {/if}<Timestamp at={item.addedAtMs} />
 						</p>
 					</button>
 				{/each}
@@ -432,11 +429,13 @@
 								</div>
 
 								<div class="flex flex-wrap items-center justify-between gap-2 font-mono text-[10px] text-fg-muted">
-									<span>Added {formatShortDateTime(item.addedAtMs, preferencesStore.prefs)}</span>
+									<span>Added <Timestamp at={item.addedAtMs} /></span>
 									<span>
-										{item.lastPlayedAtMs
-											? `Last played ${formatRelativeTime(item.lastPlayedAtMs, Date.now(), preferencesStore.prefs)}`
-											: 'Last played: Never'}
+										{#if item.lastPlayedAtMs}
+											Last played <Timestamp at={item.lastPlayedAtMs} />
+										{:else}
+											Never played
+										{/if}
 									</span>
 								</div>
 							</div>

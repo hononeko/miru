@@ -6,6 +6,8 @@
 	import type { HistoryDetailResponse, HistoryItemDto, UserSummaryDto } from '$api/types';
 	import Badge from '$components/ui/Badge.svelte';
 	import PageHeader from '$components/ui/PageHeader.svelte';
+	import Timestamp from '$components/ui/Timestamp.svelte';
+	import PlayRow from '$components/miru/PlayRow.svelte';
 	import Button from '$components/ui/Button.svelte';
 	import Sheet from '$components/ui/Sheet.svelte';
 	import PlayDetailContent from '$components/miru/PlayDetailContent.svelte';
@@ -22,7 +24,6 @@
 		formatCalendarDate,
 		formatDurationSec,
 		formatMediaTitle,
-		formatShortDateTime,
 		getDecisionMeta,
 		mediaUserLabel
 	} from '$lib/utils';
@@ -532,7 +533,7 @@
 								)}
 							>
 								<td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-fg-secondary tabular-nums">
-									{formatShortDateTime(item.stoppedAtMs, preferencesStore.prefs)}
+									<Timestamp at={item.stoppedAtMs} />
 								</td>
 								<td class="whitespace-nowrap px-4 py-3 font-heading text-xs font-semibold text-fg-primary">
 									{mediaUserLabel(item.displayName || item.username || item.userId, item.userDeactivated)}
@@ -599,69 +600,12 @@
 			</div>
 		{:else}
 			{#each items as item (item.id)}
-				{@const titles = formatMediaTitle(item)}
-				{@const dec = getDecisionMeta(item.streamDecision, item.hwTranscode)}
-				{@const selected = selectedId === item.id && detailOpen}
-				<div
-					class={cn(
-						'flex w-full flex-col gap-2 rounded-xl border p-3 text-left transition-colors',
-						selected
-							? 'border-primary bg-primary-soft/60'
-							: 'border-border bg-surface'
-					)}
-				>
-					<div class="flex items-start justify-between gap-2">
-						<div class="min-w-0">
-							<button
-								type="button"
-								onclick={() => {
-									const sid = item.serverId?.trim();
-									void mediaDetailsModal.open(item.ratingKey, sid ? { serverId: sid } : undefined);
-								}}
-								class="block max-w-full cursor-pointer text-left hover:text-cyan-hi hover:underline"
-							>
-								<p class="truncate font-heading text-sm font-semibold text-fg-primary">
-									{titles.primary}
-								</p>
-							</button>
-							<p class="truncate text-[11px] text-fg-secondary">
-								{titles.secondary} · {mediaUserLabel(item.displayName || item.username || item.userId, item.userDeactivated)}
-							</p>
-							{#if serversStore.hasMultipleServers || serversStore.isDisconnected(item.serverId)}
-								<div class="mt-1">
-									<ServerBadge
-										serverId={item.serverId}
-										serverType={item.serverType}
-										serverName={item.serverName}
-									/>
-								</div>
-							{/if}
-						</div>
-						<span
-							class={cn(
-								'shrink-0 font-mono text-xs font-bold tabular-nums',
-								item.isWatched ? 'text-direct-play' : 'text-fg-muted'
-							)}
-						>
-							{Math.round(item.completionPercent)}%
-						</span>
-					</div>
-					<div class="flex items-center justify-between gap-2">
-						<Badge tone={dec.tone} dot>{dec.label}</Badge>
-						<div class="flex items-center gap-2.5">
-							<span class="font-mono text-[10px] text-fg-muted tabular-nums">
-								{formatDurationSec(item.watchedDurationSec)} · {formatShortDateTime(item.stoppedAtMs, preferencesStore.prefs)}
-							</span>
-							<button
-								type="button"
-								onclick={() => openDetail(item.id)}
-								class="cursor-pointer font-mono text-[10px] font-semibold text-cyan-hi hover:underline"
-							>
-								Details
-							</button>
-						</div>
-					</div>
-				</div>
+				<PlayRow
+					play={item}
+					showServer={serversStore.hasMultipleServers || serversStore.isDisconnected(item.serverId)}
+					selected={selectedId === item.id && detailOpen}
+					onopen={() => openDetail(item.id)}
+				/>
 			{/each}
 		{/if}
 	</div>

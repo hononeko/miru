@@ -61,6 +61,7 @@
 	import Button, { buttonVariants } from '$components/ui/Button.svelte';
 	import Sheet from '$components/ui/Sheet.svelte';
 	import PageHeader from '$components/ui/PageHeader.svelte';
+	import Timestamp from '$components/ui/Timestamp.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import { copyTextWhenReady } from '$lib/clipboard';
 	import { jellyfinQuickConnectUrl } from '$lib/jellyfin';
@@ -77,9 +78,8 @@
 		API_KEY_EXPIRY_PRESETS,
 		formatApiKeyExpiry,
 		formatBytes,
-		formatDateTime,
 		formatFullUtc,
-		formatRelativeTime,
+		formatTimestamp,
 		getApiKeyStatus,
 		resolveApiKeyExpiresAtMs,
 		safeInitial,
@@ -1302,7 +1302,7 @@
 
 	function revokeKeyDescription(key: ApiKeyResponse): string {
 		const lastUsed = key.lastUsedAtMs
-			? `It was last used ${formatRelativeTime(key.lastUsedAtMs, Date.now(), preferencesStore.prefs)}.`
+			? `It was last used ${formatTimestamp(key.lastUsedAtMs, preferencesStore.prefs)}.`
 			: 'It has not been used yet.';
 		return `Anything that signs in with this ${key.role.toLowerCase()} key stops working at once. ${lastUsed} This can't be undone: to reconnect, create a new key.`;
 	}
@@ -1711,7 +1711,7 @@
 									{#if acc.displayName && acc.displayName !== acc.username}
 										@{acc.username} ·
 									{/if}
-									{acc.email || 'No email'} · Created {formatRelativeTime(acc.createdAtMs)}
+									{acc.email || 'No email'} · Created <Timestamp at={acc.createdAtMs} />
 								</p>
 							</div>
 						</div>
@@ -1821,7 +1821,7 @@
 								{key.name}
 							</p>
 							<p class="font-mono text-[10px] text-fg-muted">
-								{key.keyPrefix}… · {key.role} · {revoked ? `Revoked ${formatRelativeTime(key.revokedAtMs, Date.now(), preferencesStore.prefs)}` : `Last used ${formatRelativeTime(key.lastUsedAtMs, Date.now(), preferencesStore.prefs)}`} · {formatApiKeyExpiry(key.expiresAtMs, Date.now(), preferencesStore.prefs)}
+								{key.keyPrefix}… · {key.role} · {#if revoked}Revoked <Timestamp at={key.revokedAtMs} />{:else if key.lastUsedAtMs}Last used <Timestamp at={key.lastUsedAtMs} />{:else}Never used{/if} · {formatApiKeyExpiry(key.expiresAtMs, Date.now(), preferencesStore.prefs)}
 							</p>
 						</div>
 						<div class="flex items-center gap-2">
@@ -1902,7 +1902,7 @@
 						<div class="flex items-center justify-between gap-2 border-t border-border pt-2.5">
 							<span class="truncate font-mono text-[10px] text-fg-muted">
 								{#if rule.updatedAtMs}
-									{formatRelativeTime(rule.updatedAtMs, Date.now(), preferencesStore.prefs)}{rule.updatedBy ? ` · ${rule.updatedBy}` : ''}
+									<Timestamp at={rule.updatedAtMs} />{rule.updatedBy ? ` · ${rule.updatedBy}` : ''}
 								{:else}
 									Environment default
 								{/if}
@@ -1983,7 +1983,7 @@
 									class="font-mono text-[10px] text-fg-muted"
 									title={formatFullUtc(entry.createdAtMs)}
 								>
-									{formatDateTime(entry.createdAtMs, preferencesStore.prefs)}
+									<Timestamp at={entry.createdAtMs} />
 								</span>
 							</div>
 							<p class="text-[11px] text-fg-secondary">

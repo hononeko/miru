@@ -7,6 +7,7 @@ import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.maps.shouldContainKey
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.ktor.server.config.MapApplicationConfig
@@ -984,5 +985,87 @@ class AppConfigLoaderTest :
                             ),
                     ).shouldBeLeft()
             invalidValues.fieldErrors.keys shouldBe setOf("LEADER_ELECTION_ENABLED", "LEADER_ELECTION_LOCK_KEY")
+        }
+
+        test("docs/environment-variables.md and .env.example cover every AppConfig and logback env var") {
+            class RecordingEnvMap(
+                private val delegate: Map<String, String>,
+            ) : java.util.AbstractMap<String, String>() {
+                val accessedKeys = linkedSetOf<String>()
+
+                override val entries: MutableSet<MutableMap.MutableEntry<String, String>>
+                    get() = delegate.toMutableMap().entries
+
+                override fun get(key: String): String? {
+                    accessedKeys.add(key)
+                    return delegate[key]
+                }
+            }
+
+            val sqliteEnv =
+                RecordingEnvMap(
+                    baseSqliteEnv(
+                        mapOf(
+                            "AUTH_MODE" to "local",
+                            "OIDC_ENABLED" to "true",
+                            "OIDC_ISSUER_URL" to "https://sso.example.com/application/o/miru",
+                            "OIDC_CLIENT_ID" to "miru-client",
+                            "OIDC_REDIRECT_URI" to "https://miru.example.com/api/v1/auth/oidc/callback",
+                            "OIDC_ADMIN_GROUPS" to "miru-admins",
+                        ),
+                    ),
+                )
+            AppConfigLoader.load(env = sqliteEnv).shouldBeRight()
+
+            val postgresEnv =
+                RecordingEnvMap(
+                    mapOf(
+                        "DB_ENGINE" to "postgres",
+                        "DATABASE_URL" to "jdbc:postgresql://db.local:5432/miru",
+                        "DATABASE_USER" to "miru",
+                        "DATABASE_PASSWORD" to "db-password",
+                        "AUTH_MODE" to "none",
+                    ),
+                )
+            AppConfigLoader.load(env = postgresEnv).shouldBeRight()
+
+            // PORT is the fallback env key for MIRU_PORT, documented inline rather than as a table row.
+            val runtimeAppConfigKeys = (sqliteEnv.accessedKeys + postgresEnv.accessedKeys) - "PORT"
+            val logbackXml = Files.readString(Path.of("src/main/resources/logback.xml"))
+            val logbackKeys =
+                Regex("""\$\{([A-Z][A-Z0-9_]*):-""")
+                    .findAll(logbackXml)
+                    .map { it.groupValues[1] }
+                    .toSet()
+            val expectedVars = runtimeAppConfigKeys + logbackKeys
+
+            val docsText = Files.readString(Path.of("docs/environment-variables.md"))
+            val containerOnlyDocVars =
+                setOf(
+                    "JDK_JAVA_OPTIONS",
+                    "MALLOC_ARENA_MAX",
+                    "MALLOC_TRIM_THRESHOLD_",
+                    "MIRU_VERSION",
+                )
+            val docsVars =
+                Regex("""(?m)^\| `([A-Z][A-Z0-9_]*)`(?:\s*🔒)? \|""")
+                    .findAll(docsText)
+                    .map { it.groupValues[1] }
+                    .toSet()
+            withClue("docs/environment-variables.md must document every AppConfig and logback env var") {
+                (docsVars - containerOnlyDocVars) shouldBe expectedVars
+            }
+            docsText shouldContain "`MIRU_VERSION`"
+            docsText shouldContain "`PORT`"
+
+            val envExampleText = Files.readString(Path.of(".env.example"))
+            val envExampleVars =
+                Regex("""(?m)^(?:#\s*)?([A-Z][A-Z0-9_]*)=.*$""")
+                    .findAll(envExampleText)
+                    .map { it.groupValues[1] }
+                    .toSet()
+            withClue(".env.example must list every AppConfig and logback env var") {
+                envExampleVars shouldBe expectedVars
+            }
         }
     })

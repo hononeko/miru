@@ -9,7 +9,14 @@ on:
         description: Pull request number to compute snapshot_tag / snapshot_version for; empty on main
         type: string
         default: ""
+      ref:
+        description: Optional commit SHA to compute version for; empty defaults to HEAD (or PR head when pr-number is set)
+        type: string
+        default: ""
     outputs:
+      commit_sha:
+        description: Full 40-character SHA of the checked-out commit
+        value: ${{ jobs.version.outputs.commit_sha }}
       version:
         description: Next stable version, e.g. 0.1.0
         value: ${{ jobs.version.outputs.version }}
@@ -42,6 +49,7 @@ jobs:
     permissions:
       contents: read
     outputs:
+      commit_sha: ${{ steps.commit.outputs.sha }}
       version: ${{ steps.version.outputs.version }}
       version_tag: ${{ steps.version.outputs.version-tag }}
       version_type: ${{ steps.version.outputs.version-type }}
@@ -58,6 +66,28 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
           ref: ${{ inputs.pr-number != '' && github.event.pull_request.head.sha || '' }}
+
+      - name: Resolve target commit
+        id: commit
+        env:
+          INPUT_REF: ${{ inputs.ref }}
+        run: |
+          set -euo pipefail
+          if [ -n "$INPUT_REF" ]; then
+            if ! [[ "$INPUT_REF" =~ ^[0-9a-fA-F]{7,40}$ ]]; then
+              echo "::error::Invalid ref '$INPUT_REF'; expected a 7-40 character hexadecimal commit SHA."
+              exit 1
+            fi
+            resolved=$(git rev-parse --verify "${INPUT_REF}^{commit}")
+            if ! git merge-base --is-ancestor "$resolved" HEAD; then
+              echo "::error::Commit '$resolved' is not an ancestor of $(git rev-parse HEAD)."
+              exit 1
+            fi
+            git update-ref --no-deref HEAD "$resolved"
+          else
+            resolved=$(git rev-parse HEAD)
+          fi
+          echo "sha=$resolved" >> "$GITHUB_OUTPUT"
 
       - name: Version
         id: version

@@ -19,6 +19,10 @@ on:
         description: Lint, schema-validate, and unit-test the Helm chart
         type: boolean
         default: true
+      run-docs-check:
+        description: Verify .context inventory parity and validate docs/docker-compose.yml
+        type: boolean
+        default: true
       run-backend:
         description: Run Kotlin unit tests, Detekt, Kover, and PostgreSQL integration tests
         type: boolean
@@ -39,7 +43,7 @@ on:
 jobs:
   lint:
     name: Lint
-    if: inputs.run-lint || inputs.run-docker-lint || inputs.run-helm
+    if: inputs.run-lint || inputs.run-docker-lint || inputs.run-helm || inputs.run-docs-check
     runs-on: ubuntu-26.04
     permissions:
       contents: read
@@ -56,6 +60,17 @@ jobs:
       - name: Lint Dockerfile
         if: inputs.run-docker-lint
         uses: hononeko/actions/lint-docker@v1
+
+      - name: Verify .context inventory parity
+        if: inputs.run-docs-check
+        run: node .context/sync-inventory.mjs --check
+
+      - name: Validate Docker Compose example
+        if: inputs.run-docs-check
+        env:
+          AUTH_SESSION_SECRET: ci-session-secret-0123456789abcdefghij
+          MIRU_ENCRYPTION_KEY: ci-encryption-key-0123456789abcdefghij
+        run: docker compose -f docs/docker-compose.yml config --quiet
 
       - name: Set up Helm
         if: inputs.run-helm

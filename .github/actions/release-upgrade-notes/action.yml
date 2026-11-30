@@ -153,6 +153,7 @@ runs:
               echo "- **Container tags:** $formatted_tags"
             fi
             echo "- **Helm chart:** \`$CHART_REF:$VERSION\` (\`$CHART_DIGEST\`)"
+            echo "- **Asset checksums:** [\`SHA256SUMS\`](https://github.com/$GITHUB_REPOSITORY/releases/download/$VERSION_TAG/SHA256SUMS) (verify with \`sha256sum -c SHA256SUMS --ignore-missing\`)"
             echo
             echo "Verify build provenance with the [GitHub CLI](https://cli.github.com/):"
             echo

@@ -6,8 +6,8 @@ name: Continuous Delivery & Release
 # 2. `promote` (gated by the `release` GitHub Environment on main, skipped on dry_run) builds the
 #    release image from the tested RC layers, checks layer identity and version metadata, runs a
 #    blocking Trivy CVE scan, attests provenance, tags the image, publishes and attests the Helm
-#    chart, stamps docker-compose.yml, and creates the GitHub Release with both assets and
-#    verification commands.
+#    chart, stamps docker-compose.yml, generates SHA256SUMS, and creates the GitHub Release with all
+#    assets and verification commands.
 # 3. `prune` deletes release candidate images and charts up to this version plus aged untagged
 #    orphan container manifests.
 on:
@@ -17,6 +17,10 @@ on:
         description: Check the release candidate and list what would be tagged and pruned without changing anything
         type: boolean
         default: false
+      sha:
+        description: Optional commit SHA on main to release instead of HEAD (7-40 hex chars)
+        type: string
+        default: ""
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.dry_run }}
@@ -29,6 +33,8 @@ env:
 jobs:
   version:
     uses: ./.github/workflows/version.yml
+    with:
+      ref: ${{ inputs.sha }}
     permissions:
       contents: read
 
@@ -47,6 +53,7 @@ jobs:
     env:
       VERSION: ${{ needs.version.outputs.version }}
       VERSION_TAG: ${{ needs.version.outputs.version_tag }}
+      TARGET_SHA: ${{ needs.version.outputs.commit_sha }}
       DRY_RUN: ${{ inputs.dry_run }}
     steps:
       - name: Only main publishes
@@ -60,6 +67,14 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+
+      - name: Verify target commit is an ancestor of HEAD
+        run: |
+          set -euo pipefail
+          if ! git merge-base --is-ancestor "$TARGET_SHA" HEAD; then
+            echo "::error::Commit '$TARGET_SHA' is not an ancestor of $(git rev-parse HEAD)."
+            exit 1
+          fi
 
       - name: Compute container tags
         id: tags
@@ -82,6 +97,7 @@ jobs:
         uses: hononeko/actions/release-notes@v1
         with:
           previous-tag: ${{ needs.version.outputs.last_tag }}
+          ref: ${{ needs.version.outputs.commit_sha }}
           tag: ${{ needs.version.outputs.version_tag }}
           summary: ""
           exclude: |
@@ -122,6 +138,7 @@ jobs:
           last-tag: ${{ needs.version.outputs.last_tag }}
           version: ${{ env.VERSION }}
           version-tag: ${{ env.VERSION_TAG }}
+          ref: ${{ needs.version.outputs.commit_sha }}
 
       - name: Publish release notes preview to summary
         run: |
@@ -137,6 +154,7 @@ jobs:
         uses: ./.github/actions/rc-target
         with:
           last-tag: ${{ needs.version.outputs.last_tag }}
+          ref: ${{ needs.version.outputs.commit_sha }}
 
       - name: Log in to GitHub Container Registry (GHCR)
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
@@ -151,14 +169,16 @@ jobs:
         with:
           image: ${{ env.IMAGE }}
           tag: ${{ steps.rc-target.outputs.tag }}
+          sha: ${{ needs.version.outputs.commit_sha }}
           version: ${{ env.VERSION }}
 
       - name: Validate Docker Compose release asset
         run: |
           set -euo pipefail
           compose="$RUNNER_TEMP/docker-compose.yml"
-          sed -E "s|^([[:space:]]*image:[[:space:]]*)ghcr\\.io/[^/]+/miru:[^[:space:]]+\$|\\1${IMAGE}:${VERSION}|" \
-            docs/docker-compose.yml > "$compose"
+          git show "${TARGET_SHA}:docs/docker-compose.yml" \
+            | sed -E "s|^([[:space:]]*image:[[:space:]]*)ghcr\\.io/[^/]+/miru:[^[:space:]]+\$|\\1${IMAGE}:${VERSION}|" \
+            > "$compose"
           if ! grep -qF "image: ${IMAGE}:${VERSION}" "$compose"; then
             echo "::error::Failed to stamp ${IMAGE}:${VERSION} into docker-compose.yml"
             exit 1
@@ -171,6 +191,7 @@ jobs:
         uses: ./.github/actions/publish-chart
         with:
           version: ${{ env.VERSION }}
+          ref: ${{ needs.version.outputs.commit_sha }}
           dry-run: "true"
 
       - name: Write release plan summary
@@ -185,13 +206,13 @@ jobs:
             echo
             echo "| Field | Value |"
             echo "|---|---|"
-            echo "| Commit | \`$GITHUB_SHA\` |"
+            echo "| Commit | \`$TARGET_SHA\` |"
             echo "| Version | \`$VERSION\` (tag \`$VERSION_TAG\`) |"
             echo "| Container tags | \`$TAGS\` |"
             echo "| RC target | \`$RC_TAG\` |"
             echo "| RC digest | \`$RC_DIGEST\` |"
             echo "| Helm chart | \`oci://$REGISTRY/$GITHUB_REPOSITORY_OWNER/charts/miru:$VERSION\` |"
-            echo "| Release assets | \`miru-$VERSION.tgz\`, \`docker-compose.yml\` |"
+            echo "| Release assets | \`miru-$VERSION.tgz\`, \`docker-compose.yml\`, \`SHA256SUMS\` |"
             echo
             if [ "$DRY_RUN" = "true" ]; then
               echo "_Dry run: promotion is skipped; \`prune\` will report what would be deleted._"
@@ -216,6 +237,7 @@ jobs:
     env:
       VERSION: ${{ needs.version.outputs.version }}
       VERSION_TAG: ${{ needs.version.outputs.version_tag }}
+      TARGET_SHA: ${{ needs.version.outputs.commit_sha }}
       RC_DIGEST: ${{ needs.plan.outputs.rc_digest }}
       TAGS: ${{ needs.plan.outputs.tags }}
     steps:
@@ -229,6 +251,7 @@ jobs:
         uses: hononeko/actions/release-notes@v1
         with:
           previous-tag: ${{ needs.version.outputs.last_tag }}
+          ref: ${{ needs.version.outputs.commit_sha }}
           tag: ${{ needs.version.outputs.version_tag }}
           summary: ""
           exclude: |
@@ -370,6 +393,7 @@ jobs:
         uses: ./.github/actions/publish-chart
         with:
           version: ${{ env.VERSION }}
+          ref: ${{ needs.version.outputs.commit_sha }}
           dry-run: "false"
 
       - name: Prepare Docker Compose release asset
@@ -377,8 +401,9 @@ jobs:
         run: |
           set -euo pipefail
           compose="$RUNNER_TEMP/docker-compose.yml"
-          sed -E "s|^([[:space:]]*image:[[:space:]]*)ghcr\\.io/[^/]+/miru:[^[:space:]]+\$|\\1${IMAGE}:${VERSION}|" \
-            docs/docker-compose.yml > "$compose"
+          git show "${TARGET_SHA}:docs/docker-compose.yml" \
+            | sed -E "s|^([[:space:]]*image:[[:space:]]*)ghcr\\.io/[^/]+/miru:[^[:space:]]+\$|\\1${IMAGE}:${VERSION}|" \
+            > "$compose"
           if ! grep -qF "image: ${IMAGE}:${VERSION}" "$compose"; then
             echo "::error::Failed to stamp ${IMAGE}:${VERSION} into docker-compose.yml"
             exit 1
@@ -388,35 +413,53 @@ jobs:
             docker compose -f "$compose" config --quiet
           echo "path=$compose" >> "$GITHUB_OUTPUT"
 
+      - name: Generate release asset checksums
+        id: checksums
+        env:
+          CHART: ${{ steps.chart.outputs.path }}
+          COMPOSE: ${{ steps.compose.outputs.path }}
+        run: |
+          set -euo pipefail
+          checksums="$RUNNER_TEMP/SHA256SUMS"
+          staging="$RUNNER_TEMP/release-assets"
+          rm -rf "$staging"
+          mkdir -p "$staging"
+          cp "$CHART" "$COMPOSE" "$staging/"
+          (cd "$staging" && sha256sum "$(basename "$CHART")" "$(basename "$COMPOSE")") > "$checksums"
+          cat "$checksums"
+          echo "path=$checksums" >> "$GITHUB_OUTPUT"
+
       - name: Merge manual draft release notes
         id: draft
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          marker="<!-- release-notes-start -->"
-          draft_json=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=20" \
-            --jq '[.[] | select(.draft == true)][0] // empty')
           draft_id=""
-          if [ -n "$draft_json" ]; then
-            draft_id=$(jq -r '.id' <<<"$draft_json")
-            existing_body=$(jq -r '.body // ""' <<<"$draft_json")
-            if grep -qF "$marker" <<<"$existing_body"; then
-              manual_prefix=$(awk -v m="$marker" '
-                index($0, m) { exit }
-                { lines[NR] = $0 }
-                END {
-                  n = NR
-                  while (n > 0 && lines[n] ~ /^[[:space:]]*$/) n--
-                  for (i = 1; i <= n; i++) print lines[i]
-                }
-              ' <<<"$existing_body")
-              if [ -n "$manual_prefix" ]; then
-                {
-                  printf '%s\n\n' "$manual_prefix"
-                  cat release-notes.md
-                } > release-notes.tmp
-                mv release-notes.tmp release-notes.md
+          if [ "$TARGET_SHA" = "$GITHUB_SHA" ]; then
+            marker="<!-- release-notes-start -->"
+            draft_json=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=20" \
+              --jq '[.[] | select(.draft == true)][0] // empty')
+            if [ -n "$draft_json" ]; then
+              draft_id=$(jq -r '.id' <<<"$draft_json")
+              existing_body=$(jq -r '.body // ""' <<<"$draft_json")
+              if grep -qF "$marker" <<<"$existing_body"; then
+                manual_prefix=$(awk -v m="$marker" '
+                  index($0, m) { exit }
+                  { lines[NR] = $0 }
+                  END {
+                    n = NR
+                    while (n > 0 && lines[n] ~ /^[[:space:]]*$/) n--
+                    for (i = 1; i <= n; i++) print lines[i]
+                  }
+                ' <<<"$existing_body")
+                if [ -n "$manual_prefix" ]; then
+                  {
+                    printf '%s\n\n' "$manual_prefix"
+                    cat release-notes.md
+                  } > release-notes.tmp
+                  mv release-notes.tmp release-notes.md
+                fi
               fi
             fi
           fi
@@ -428,6 +471,7 @@ jobs:
           last-tag: ${{ needs.version.outputs.last_tag }}
           version: ${{ env.VERSION }}
           version-tag: ${{ env.VERSION_TAG }}
+          ref: ${{ needs.version.outputs.commit_sha }}
           image: ${{ env.IMAGE }}
           image-digest: ${{ steps.build.outputs.digest }}
           image-tags: ${{ env.TAGS }}
@@ -439,11 +483,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CHART: ${{ steps.chart.outputs.path }}
           COMPOSE: ${{ steps.compose.outputs.path }}
+          CHECKSUMS: ${{ steps.checksums.outputs.path }}
           DRAFT_ID: ${{ steps.draft.outputs.draft_id }}
         run: |
           set -euo pipefail
-          gh release create "$VERSION_TAG" --target "$GITHUB_SHA" --title "$VERSION_TAG" --notes-file release-notes.md \
-            "$CHART" "$COMPOSE"
+          gh release create "$VERSION_TAG" --target "$TARGET_SHA" --title "$VERSION_TAG" --notes-file release-notes.md \
+            "$CHART" "$COMPOSE" "$CHECKSUMS"
           if [ -n "$DRAFT_ID" ]; then
             gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$DRAFT_ID" || \
               echo "::warning::Failed to delete superseded draft release $DRAFT_ID"
@@ -472,10 +517,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.version.outputs.version }}
           LAST_TAG: ${{ needs.version.outputs.last_tag }}
+          TARGET_SHA: ${{ needs.version.outputs.commit_sha }}
         run: |
           set -euo pipefail
-          range=HEAD
-          if [ -n "$LAST_TAG" ]; then range="$LAST_TAG..HEAD"; fi
+          range="$TARGET_SHA"
+          if [ -n "$LAST_TAG" ]; then range="$LAST_TAG..$TARGET_SHA"; fi
           commits=$(git rev-list "$range" | cut -c1-7 | paste -sd'|' -)
 
           tags=$(gh api --paginate "orgs/$GITHUB_REPOSITORY_OWNER/packages/container/miru/versions" \

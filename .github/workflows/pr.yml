@@ -18,6 +18,7 @@ jobs:
       lint: ${{ steps.filter.outputs.lint }}
       docker_lint: ${{ steps.filter.outputs.docker_lint }}
       helm: ${{ steps.filter.outputs.helm }}
+      docs_check: ${{ steps.filter.outputs.docs_check }}
       backend: ${{ steps.filter.outputs.backend }}
       frontend: ${{ steps.filter.outputs.frontend }}
       e2e: ${{ steps.filter.outputs.e2e }}
@@ -48,6 +49,7 @@ jobs:
           lint=false
           docker_lint=false
           helm=false
+          docs_check=false
           backend=false
           frontend=false
           e2e=false
@@ -60,9 +62,13 @@ jobs:
               .github/workflows/*|.github/actions/*)
                 workflows=true
                 lint=true
+                docs_check=true
                 ;;
               .github/*)
                 lint=true
+                ;;
+              .context/*|AGENTS.md|docs/docker-compose.yml)
+                docs_check=true
                 ;;
               Dockerfile|.dockerignore)
                 docker_changed=true
@@ -72,18 +78,22 @@ jobs:
                 ;;
               charts/miru/files/*)
                 helm=true
+                docs_check=true
                 backend=true
                 ;;
               charts/miru/*)
                 helm=true
+                docs_check=true
                 ;;
               src/main/resources/openapi/*)
+                docs_check=true
                 backend=true
                 frontend=true
                 e2e=true
                 image=true
                 ;;
               src/*)
+                docs_check=true
                 backend=true
                 e2e=true
                 image=true
@@ -94,10 +104,11 @@ jobs:
                 image=true
                 multi_arch=true
                 ;;
-              config/detekt/*|docs/webhooks.md|docs/grafana/*)
+              config/detekt/*|docs/webhooks.md|docs/grafana/*|docs/environment-variables.md|.env.example)
                 backend=true
                 ;;
               web/*)
+                docs_check=true
                 frontend=true
                 e2e=true
                 image=true
@@ -110,6 +121,7 @@ jobs:
             lint=true
             docker_lint=true
             helm=true
+            docs_check=true
             backend=true
             frontend=true
             e2e=true
@@ -136,6 +148,7 @@ jobs:
             echo "lint=$lint"
             echo "docker_lint=$docker_lint"
             echo "helm=$helm"
+            echo "docs_check=$docs_check"
             echo "backend=$backend"
             echo "frontend=$frontend"
             echo "e2e=$e2e"
@@ -162,6 +175,7 @@ jobs:
       needs.changes.outputs.lint == 'true'
       || needs.changes.outputs.docker_lint == 'true'
       || needs.changes.outputs.helm == 'true'
+      || needs.changes.outputs.docs_check == 'true'
       || needs.changes.outputs.backend == 'true'
       || needs.changes.outputs.frontend == 'true'
       || needs.changes.outputs.e2e == 'true'
@@ -171,6 +185,7 @@ jobs:
       run-lint: ${{ needs.changes.outputs.lint == 'true' }}
       run-docker-lint: ${{ needs.changes.outputs.docker_lint == 'true' }}
       run-helm: ${{ needs.changes.outputs.helm == 'true' }}
+      run-docs-check: ${{ needs.changes.outputs.docs_check == 'true' }}
       run-backend: ${{ needs.changes.outputs.backend == 'true' }}
       run-frontend: ${{ needs.changes.outputs.frontend == 'true' }}
       run-e2e: ${{ needs.changes.outputs.e2e == 'true' }}

@@ -9,7 +9,7 @@ Run the subsets matching what you changed (and all backend gates in `AGENTS.md` 
 
 | Scope | Command | Mirrors CI Job |
 |---|---|---|
-| Context map drift | `bun .context/sync-inventory.mjs --check` (or `node ...`) | Local invariant |
+| Context map drift | `bun .context/sync-inventory.mjs --check` (or `node ...`) | `validate.yml` (`lint`) |
 | Backend quality & unit tests | `./gradlew check && ./gradlew test && ./gradlew shadowJar` | `validate.yml` (`backend`, `build-jar`) |
 | Coverage gate (local) | `./gradlew test koverXmlReport koverVerify` (unit tests only; `integrationTest` is excluded from Kover instrumentation) | `validate.yml` (`backend`: >= 80% changed-line unit-test coverage on `build/reports/kover/report.xml` for PRs touching `src/` or Gradle scripts) |
 | PostgreSQL integration tests | `./gradlew integrationTest` (needs Docker for Testcontainers) | `validate.yml` (`backend`) |
@@ -26,8 +26,9 @@ These pairs are enforced by tests or CI — changing one without the other break
 | `src/main/resources/openapi/openapi.yaml` | `web/src/lib/api/schema.d.ts` (`cd web && bun run api:gen`) | `validate.yml` (`bun run api:check`) |
 | `src/main/resources/db/migration/sqlite/` | `src/main/resources/db/migration/postgres/` | `SqliteRepositoryTest` + `PostgresRepositoryIntegrationTest` + `sync-inventory.mjs --check` |
 | `docs/grafana/miru-dashboard.json` | `charts/miru/files/miru-dashboard.json` & `MiruMetricsService.kt` | `MiruMetricsServiceTest.kt` (registered as Gradle `test` input in `build.gradle.kts`) |
+| `src/main/kotlin/app/hononeko/miru/config/AppConfig.kt` & `logback.xml` | `docs/environment-variables.md` & `.env.example` | `AppConfigLoaderTest.kt` (registered as Gradle `test` input in `build.gradle.kts`) |
 | `src/main/kotlin/app/hononeko/miru/webhook/WebhookModels.kt` | `docs/webhooks.md` | `WebhookRailTest.kt` (registered as Gradle `test` input in `build.gradle.kts`) |
-| Repo structure & `.context/` | `.context/domains/*.md`, `.context/flows/*.md`, `AGENTS.md` | `bun .context/sync-inventory.mjs --check` |
+| Repo structure & `.context/` | `.context/domains/*.md`, `.context/flows/*.md`, `AGENTS.md` | `validate.yml` (`lint`: `node .context/sync-inventory.mjs --check`) |
 
 ## 3. Commits, Snapshots & Release Flow
 
@@ -39,12 +40,12 @@ PR branch (Conventional Commits via .githooks/commit-msg)
         └── main.yml: version.yml + plan (`rc-target` + path-filtered validate)
               ├── updates rolling Draft GitHub Release (friendly notes + auto Upgrade Notes)
               ├── publishes `edge` + `X.Y.Z-rc.N` image & chart (skipped when non-releasable & RC exists)
-              └── manual cd.yml (workflow_dispatch):
-                    ├── plan: renders friendly notes & Upgrade Notes, resolves `rc-target`, checks Compose & Helm
+              └── manual cd.yml (workflow_dispatch, optional `sha`):
+                    ├── plan: verifies `sha` on `main`, renders friendly notes & Upgrade Notes, resolves `rc-target`, checks Compose & Helm
                     ├── promote (`release` GitHub Environment approval):
                     │     ├── Trivy CVE scan -> promotes RC -> `X.Y.Z`, `X.Y`, `X`, `latest`
                     │     ├── publishes Helm chart `X.Y.Z` -> oci://ghcr.io/hononeko/charts/miru
-                    │     └── creates GitHub Release (draft highlights, Upgrade Notes/commands, collapsed digests)
+                    │     └── creates GitHub Release (chart, `docker-compose.yml`, `SHA256SUMS`, draft highlights, Upgrade Notes/commands, collapsed digests)
                     └── prune: removes `<= X.Y.Z` RC images/charts + aged untagged orphans
 ```
 

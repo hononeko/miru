@@ -87,6 +87,9 @@ tasks.named<Test>("test") {
     // Checked for JSON parity and valid miru_* metrics by MiruMetricsServiceTest
     inputs.file("docs/grafana/miru-dashboard.json").withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.file("charts/miru/files/miru-dashboard.json").withPathSensitivity(PathSensitivity.RELATIVE)
+    // Checked for env-var documentation parity by AppConfigLoaderTest
+    inputs.file("docs/environment-variables.md").withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.file(".env.example").withPathSensitivity(PathSensitivity.RELATIVE)
     filter {
         excludeTestsMatching("*IntegrationTest")
         excludeTestsMatching("*IT")

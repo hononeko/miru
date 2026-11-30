@@ -1,6 +1,6 @@
 # Miru (見る)
 
-Lightweight, security-hardened media server telemetry, live stream monitor, playback history tracker, and library analytics engine for Plex.
+Lightweight, security-hardened media server telemetry, live stream monitor, playback history tracker, and library analytics engine for Plex and Jellyfin.
 
 Built with **Kotlin 2.4 / JDK 25**, **Ktor 3**, **Arrow-kt**, and dual **SQLite / PostgreSQL** persistence — bundling a decoupled SvelteKit 2 + Svelte 5 PWA and OpenAPI 3.1 API into a **73.5 MiB** shell-less Distroless container.
 
@@ -37,11 +37,11 @@ Miru delivers **18× faster live UI updates** with **6.9× less live traffic**, 
 
 ## Security
 
-Miru isolates Plex credentials, sessions, and outbound fetches behind a hardened Ktor API boundary:
+Miru isolates media server credentials, sessions, and outbound fetches behind a hardened Ktor API boundary:
 
-- **Auth, rate limiting & RBAC:** BouncyCastle **Argon2id** (`Semaphore(4)` concurrency cap, zeroized `CharArray`, constant-time timing parity), bounded per-IP/per-account rate limiting (`429` + `Retry-After`), proxy-aware `Secure` + `HttpOnly; SameSite=Lax` HMAC-SHA256 session cookies, native **OIDC (PKCE `S256`)** with asymmetric JWS allowlists and verified-email linking, SHA-256 hashed API keys, and fail-closed per-user & Plex library-section RBAC across history, stats, SSE, metadata, and artwork.
-- **Zero Plex token exposure:** Plex OAuth tokens and outbound webhook secrets are encrypted at rest with **AES-256-GCM** (`MIRU_ENCRYPTION_KEY`); `PLEX_TOKEN` stays server-side, secrets are redacted in logs/`toString()`, and errors return RFC 7807 Problem Details without stack traces.
-- **Headers, SSRF & parser hardening:** Global HTTP security headers (`nosniff`, `DENY`, strict API/SPA **CSP** with startup SHA-256 script hashes), DNS public-IP validation + socket-pinned HTTPS avatar proxy (blocking private/metadata IPs & DNS rebinding), SSRF-filtered **HMAC-SHA256** outbound webhooks, XXE-disabled XML parsers, and 256 MiB capped read-only Tautulli SQLite imports.
+- **Auth, rate limiting & RBAC:** BouncyCastle **Argon2id** (`Semaphore(4)` concurrency cap, zeroized `CharArray`, constant-time timing parity), bounded per-IP/per-account rate limiting (`429` + `Retry-After`), proxy-aware `Secure` + `HttpOnly; SameSite=Lax` HMAC-SHA256 session cookies, native **OIDC (PKCE `S256`)** with asymmetric JWS allowlists and verified-email linking, SHA-256 hashed API keys, and fail-closed per-user & library-section RBAC across history, stats, SSE, metadata, and artwork.
+- **Zero credential exposure:** Plex OAuth tokens, Jellyfin API keys, and outbound webhook secrets are encrypted at rest with **AES-256-GCM** (`MIRU_ENCRYPTION_KEY`); `PLEX_TOKEN` and `JELLYFIN_API_KEY` stay server-side, secrets are redacted in logs/`toString()`, and errors return RFC 7807 Problem Details without stack traces.
+- **Headers, SSRF & parser hardening:** Global HTTP security headers (`nosniff`, `DENY`, strict API/SPA **CSP** with startup SHA-256 script hashes), DNS public-IP validation + socket-pinned HTTPS avatar proxy (blocking private/metadata IPs & DNS rebinding), SSRF-filtered **HMAC-SHA256** outbound webhooks, XXE-disabled XML parsers, and read-only Tautulli SQLite imports (chunked/compressed up to 1 GiB by default, plus 256 MiB legacy single-request cap).
 - **Distroless & supply-chain gates:** Digest-pinned shell-less **`distroless/base-nossl-debian13:nonroot`** + 14-module `jlink` JRE (`UID 10001`), read-only rootfs with `--tmpfs /tmp:noexec,nosuid,nodev`, Kubernetes `restricted` PSS + `NetworkPolicy`, blocking **Trivy** `CRITICAL,HIGH` CVE gate, CodeQL `security-extended`, SHA-pinned Actions, and **GitHub Artifact Attestations**.
 
 See [`docs/security.md`](docs/security.md) for the complete source-verified security profile.
@@ -63,13 +63,13 @@ EOF
 docker compose up -d
 ```
 
-Open <http://localhost:8080>, complete first-run admin setup, and connect Plex from **Admin** (or set `PLEX_URL` + `PLEX_TOKEN`).
+Open <http://localhost:8080>, complete first-run admin setup, and connect Plex or Jellyfin from **Admin** (or set `PLEX_URL` + `PLEX_TOKEN` / `JELLYFIN_URL` + `JELLYFIN_API_KEY`).
 
 ### Kubernetes & Configuration
 
 - **Kubernetes:** `helm install miru oci://ghcr.io/hononeko/charts/miru` installs the [Helm chart](charts/miru/README.md), published with every release, with `restricted` PSS defaults and optional Gateway API `HTTPRoute`, Ingress, `NetworkPolicy`, `ServiceMonitor`, and Grafana dashboard.
 - **Configuration:** Every setting is documented with defaults and validation rules in [`docs/environment-variables.md`](docs/environment-variables.md).
-- **Real-time Plex sync:** Subscribes to Plex's WebSocket notification stream (`PLEX_WEBSOCKET_ENABLED=true`) with debounced updates, jittered reconnect backoff, and a fallback reconciler (`PLEX_POLL_INTERVAL_SECONDS=20`), pushing live updates to browsers over SSE.
+- **Real-time media server sync:** Subscribes to Plex and Jellyfin WebSocket streams (`PLEX_WEBSOCKET_ENABLED=true`, `JELLYFIN_WEBSOCKET_ENABLED=true`) with debounced updates, jittered reconnect backoff, and a fallback reconciler (`20s` default poll), pushing live updates to browsers over SSE.
 - **API & webhooks:** [`docs/compatibility.md`](docs/compatibility.md) lists what stays compatible between releases, and [`docs/webhooks.md`](docs/webhooks.md) describes the webhook payloads and signature.
 - **Kometa, Seerr & Tautulli API:** Kometa, Seerr and similar tools can read from Miru instead of Tautulli, see [`docs/tautulli-api.md`](docs/tautulli-api.md).
 - **Prometheus & Grafana:** Set `METRICS_ENABLED=true` to expose Prometheus metrics at `GET /metrics` (default port `9090`); see [`charts/miru/templates/servicemonitor.yaml`](charts/miru/templates/servicemonitor.yaml) and [`docs/grafana/miru-dashboard.json`](docs/grafana/miru-dashboard.json).

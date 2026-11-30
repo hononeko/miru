@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-11-29T19:52:42+00:00",
+  "generatedAt": "2026-11-30T15:32:30+00:00",
   "title": "Design System: Miru",
   "extensions": {
     "colorMeta": {
@@ -667,8 +667,8 @@
       "name": "Range Control",
       "kind": "chip",
       "refersTo": "segment-active",
-      "description": "One segmented control for small sets of views such as 7d / 30d / 90d / all (radiogroup by default; tablist when switching panels).",
-      "html": "<div class=\"ds-seg\" role=\"radiogroup\" aria-label=\"Time range\"><button role=\"radio\" aria-checked=\"false\">7d</button><button role=\"radio\" aria-checked=\"true\">30d</button><button role=\"radio\" aria-checked=\"false\">90d</button><button role=\"radio\" aria-checked=\"false\">all</button></div>",
+      "description": "One segmented control for small sets of views such as 7d / 30d / 90d (radiogroup by default; tablist when switching panels).",
+      "html": "<div class=\"ds-seg\" role=\"radiogroup\" aria-label=\"Time range\"><button role=\"radio\" aria-checked=\"false\">7d</button><button role=\"radio\" aria-checked=\"true\">30d</button><button role=\"radio\" aria-checked=\"false\">90d</button></div>",
       "css": ".ds-seg{display:inline-flex;gap:2px;padding:2px;border-radius:8px;border:1px solid var(--border,#d6dcd6);background:var(--card,#fff)}.ds-seg button{padding:4px 10px;border-radius:6px;border:1px solid transparent;background:transparent;color:var(--muted-fg,#4d6359);font-family:\"JetBrains Mono\",ui-monospace,monospace;font-size:12px;font-weight:500;cursor:pointer}.ds-seg button:hover{color:var(--foreground,#16302a)}.ds-seg button[aria-checked=true]{background:var(--accent-cyan-soft,#e6efe9);color:var(--accent-cyan-hi,#12301f);border-color:color-mix(in srgb,var(--accent-cyan,#1f4d3a) 60%,transparent);font-weight:600}.ds-seg button:focus-visible{outline:2px solid var(--focus-ring,#1f4d3a);outline-offset:1px}"
     },
     {
@@ -677,15 +677,15 @@
       "refersTo": "status-badge",
       "description": "A stream decision or state (StatusBadge): rounded pill with a dot (pulsing only for live states), and always the name.",
       "html": "<span class=\"ds-badge ds-badge-dp\" data-badge=\"status\"><span class=\"ds-dot\"></span>Direct Play</span> <span class=\"ds-badge ds-badge-hw\" data-badge=\"status\"><span class=\"ds-dot\"></span>HW Transcode</span>",
-      "css": ".ds-badge{display:inline-flex;align-items:center;gap:6px;padding:2px 10px;border-radius:9999px;font-family:Montserrat,ui-sans-serif,system-ui,sans-serif;font-size:10px;font-weight:600;letter-spacing:0.05em;text-transform:uppercase;white-space:nowrap}.ds-dot{width:6px;height:6px;border-radius:9999px;background:currentColor}.ds-badge-dp{background:var(--status-direct-play-soft,#ecfdf5);color:var(--status-direct-play,#047857)}.ds-badge-hw{background:var(--status-hw-transcode-soft,#f8f4ff);color:var(--status-hw-transcode,#6b35b5)}"
+      "css": ".ds-badge{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:9999px;font-family:Montserrat,ui-sans-serif,system-ui,sans-serif;font-size:12px;font-weight:600;line-height:1;white-space:nowrap}.ds-dot{width:6px;height:6px;border-radius:9999px;background:currentColor}.ds-badge-dp{background:var(--status-direct-play-soft,#ecfdf5);color:var(--status-direct-play,#047857)}.ds-badge-hw{background:var(--status-hw-transcode-soft,#f8f4ff);color:var(--status-hw-transcode,#6b35b5)}"
     },
     {
       "name": "Tag",
       "kind": "chip",
       "refersTo": "tag",
       "description": "A static label (Tag): bordered chip with 6px corners and no dot, for roles, servers, codecs, and media types.",
-      "html": "<span class=\"ds-tag\" data-badge=\"tag\">ADMIN</span> <span class=\"ds-tag ds-tag-mono\" data-badge=\"tag\">PLEX · Home Plex</span>",
-      "css": ".ds-tag{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:6px;border:1px solid var(--border,#d6dcd6);background:var(--secondary,#e9eee9);color:var(--muted-fg,#4d6359);font-family:Montserrat,ui-sans-serif,system-ui,sans-serif;font-size:10px;font-weight:600;letter-spacing:0.05em;text-transform:uppercase;white-space:nowrap}.ds-tag-mono{font-family:\"JetBrains Mono\",ui-monospace,monospace;letter-spacing:0;text-transform:none}"
+      "html": "<span class=\"ds-tag\" data-badge=\"tag\">Admin</span> <span class=\"ds-tag ds-tag-mono\" data-badge=\"tag\">4K HEVC</span>",
+      "css": ".ds-tag{display:inline-flex;align-items:center;gap:4px;padding:4px 8px;border-radius:6px;border:1px solid var(--border,#d6dcd6);background:var(--secondary,#e9eee9);color:var(--muted-fg,#4d6359);font-family:Montserrat,ui-sans-serif,system-ui,sans-serif;font-size:12px;font-weight:600;line-height:1;white-space:nowrap}.ds-tag-mono{font-family:\"JetBrains Mono\",ui-monospace,monospace}"
     },
     {
       "name": "Card",
@@ -701,7 +701,7 @@
       "refersTo": "nav-item-active",
       "description": "Sidebar navigation; the active page sits on a tabby wash with primary text and a tabby-ink icon.",
       "html": "<nav class=\"ds-nav\"><a class=\"is-active\" href=\"#\"><span class=\"ds-nav-lead\"><svg class=\"ds-nav-ico\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" aria-hidden=\"true\"><circle cx=\"12\" cy=\"12\" r=\"2\"/><path d=\"M16.2 7.8a6 6 0 0 1 0 8.4M7.8 16.2a6 6 0 0 1 0-8.4\"/></svg>Live</span><span class=\"ds-nav-count\">3</span></a><a href=\"#\">History</a><a href=\"#\">Libraries</a></nav>",
-      "css": ".ds-nav{display:flex;flex-direction:column;gap:4px;width:208px}.ds-nav a{display:flex;align-items:center;justify-content:space-between;padding:8px 12px;border-radius:8px;font-family:Montserrat,ui-sans-serif,system-ui,sans-serif;font-size:13px;font-weight:500;color:var(--muted-fg,#4d6359);text-decoration:none;transition:background-color 150ms,color 150ms}.ds-nav a:hover{background:var(--secondary,#e9eee9);color:var(--foreground,#16302a)}.ds-nav a.is-active{background:var(--primary-soft,#fdf0e3);color:var(--foreground,#16302a);font-weight:600}.ds-nav-lead{display:inline-flex;align-items:center;gap:10px}.ds-nav-ico{width:16px;height:16px;color:var(--primary-text,#a84b18)}.ds-nav-count{padding:2px 8px;border-radius:9999px;background:var(--accent-cyan,#1f4d3a);color:var(--accent-cyan-fg,#fff);font-family:\"JetBrains Mono\",ui-monospace,monospace;font-size:10px;font-weight:600}.ds-nav a:focus-visible{outline:2px solid var(--focus-ring,#1f4d3a);outline-offset:2px}"
+      "css": ".ds-nav{display:flex;flex-direction:column;gap:4px;width:208px}.ds-nav a{display:flex;align-items:center;justify-content:space-between;padding:8px 12px;border-radius:8px;font-family:Montserrat,ui-sans-serif,system-ui,sans-serif;font-size:13px;font-weight:500;color:var(--muted-fg,#4d6359);text-decoration:none;transition:background-color 150ms,color 150ms}.ds-nav a:hover{background:var(--secondary,#e9eee9);color:var(--foreground,#16302a)}.ds-nav a.is-active{background:var(--primary-soft,#fdf0e3);color:var(--foreground,#16302a);font-weight:600}.ds-nav-lead{display:inline-flex;align-items:center;gap:10px}.ds-nav-ico{width:16px;height:16px;color:var(--primary-text,#a84b18)}.ds-nav-count{padding:2px 8px;border-radius:9999px;background:var(--accent-cyan,#1f4d3a);color:var(--accent-cyan-fg,#fff);font-family:\"JetBrains Mono\",ui-monospace,monospace;font-size:12px;font-weight:600;font-variant-numeric:tabular-nums}.ds-nav a:focus-visible{outline:2px solid var(--focus-ring,#1f4d3a);outline-offset:2px}"
     },
     {
       "name": "Live Stream Card",
@@ -709,7 +709,7 @@
       "refersTo": "card",
       "description": "Signature: a playing stream with live data glows in tabby; paused cards rest; stale cards switch to a dashed border on canvas with a Last seen badge.",
       "html": "<article class=\"ds-stream\"><strong>Severance</strong><small>S02 · E05 — Trojan's Horse</small><span class=\"ds-badge-hw2\"><span class=\"ds-stream-dot\"></span>HW Transcode</span><div class=\"ds-track\"><div style=\"width:62%\"></div></div></article>",
-      "css": ".ds-stream{position:relative;display:flex;flex-direction:column;gap:6px;width:280px;padding:16px;border-radius:12px;background:var(--card,#fff);border:1px solid color-mix(in srgb,var(--primary,#e07a2c) 30%,var(--border,#d6dcd6))}.ds-stream::before{content:\"\";position:absolute;inset:-1px;border-radius:inherit;border:1px solid color-mix(in srgb,var(--primary,#e07a2c) 62%,transparent);box-shadow:0 0 18px -5px color-mix(in srgb,var(--primary,#e07a2c) 34%,transparent);pointer-events:none}.ds-stream strong{font-family:Montserrat,ui-sans-serif,system-ui,sans-serif;font-size:15px;color:var(--foreground,#16302a)}.ds-stream small{font-family:Inter,ui-sans-serif,system-ui,sans-serif;font-size:12px;color:var(--muted-fg,#4d6359)}.ds-badge-hw2{display:inline-flex;align-items:center;gap:6px;align-self:flex-start;padding:2px 10px;border-radius:9999px;background:var(--status-hw-transcode-soft,#f8f4ff);color:var(--status-hw-transcode,#6b35b5);font-family:Montserrat,ui-sans-serif,system-ui,sans-serif;font-size:10px;font-weight:600;letter-spacing:0.05em;text-transform:uppercase}.ds-stream-dot{width:6px;height:6px;border-radius:9999px;background:currentColor}.ds-track{height:6px;border-radius:9999px;background:var(--muted,#d6dcd6);overflow:hidden}.ds-track div{height:100%;border-radius:9999px;background:var(--primary,#e07a2c)}"
+      "css": ".ds-stream{position:relative;display:flex;flex-direction:column;gap:6px;width:280px;padding:16px;border-radius:12px;background:var(--card,#fff);border:1px solid color-mix(in srgb,var(--primary,#e07a2c) 30%,var(--border,#d6dcd6))}.ds-stream::before{content:\"\";position:absolute;inset:-1px;border-radius:inherit;border:1px solid color-mix(in srgb,var(--primary,#e07a2c) 62%,transparent);box-shadow:0 0 18px -5px color-mix(in srgb,var(--primary,#e07a2c) 34%,transparent);pointer-events:none}.ds-stream strong{font-family:Montserrat,ui-sans-serif,system-ui,sans-serif;font-size:15px;color:var(--foreground,#16302a)}.ds-stream small{font-family:Inter,ui-sans-serif,system-ui,sans-serif;font-size:12px;color:var(--muted-fg,#4d6359)}.ds-badge-hw2{display:inline-flex;align-items:center;gap:6px;align-self:flex-start;padding:4px 10px;border-radius:9999px;background:var(--status-hw-transcode-soft,#f8f4ff);color:var(--status-hw-transcode,#6b35b5);font-family:Montserrat,ui-sans-serif,system-ui,sans-serif;font-size:12px;font-weight:600;line-height:1}.ds-stream-dot{width:6px;height:6px;border-radius:9999px;background:currentColor}.ds-track{height:6px;border-radius:9999px;background:var(--muted,#d6dcd6);overflow:hidden}.ds-track div{height:100%;border-radius:9999px;background:var(--primary,#e07a2c)}"
     }
   ],
   "narrative": {
@@ -740,7 +740,7 @@
       },
       {
         "name": "The Twelve-Pixel Floor Rule",
-        "body": "No interface text below 12px (0.75rem); chart tick labels are the only exception, at 11px. Today's 9–11px labels and badges are being brought up to this floor (MRU-107).",
+        "body": "No interface text below 12px (`0.75rem`); chart tick labels are the only exception, at 11px (`--text-chart-tick`).",
         "section": "typography"
       },
       {
@@ -760,12 +760,12 @@
       "Do use JetBrains Mono with tabular figures for numbers that people compare: bitrates, durations, counts, timestamps.",
       "Do give every irreversible action a confirmation that names the target and its consequences, with a destructive-style confirm button.",
       "Do say when data is not live, and how old it is, instead of letting a stale screen look current.",
-      "Do keep touch targets at least 24px, scrolling wide data sideways below desktop rather than shrinking it.",
+      "Do keep touch targets at least 24px, switching dense charts to mobile-native representations (7-day windows, 4-hour blocks) or scrolling wide tables sideways rather than shrinking targets.",
       "Do turn off all decorative motion under reduced motion; the glow may remain as a still border."
     ],
     "donts": [
       "Don't use the status colours for decoration, chart series or brand accents.",
-      "Don't set interface text below 12px, or use monospace for labels and navigation (MRU-107 brings the current exceptions up).",
+      "Don't set interface text below 12px, or use monospace for labels and navigation (chart tick labels are the only 11px exception).",
       "Don't put a glow or breathing animation on anything that is not live.",
       "Don't put two filled buttons of different colours side by side as equals; one primary per group.",
       "Don't nest bordered cards inside cards; use raised rows instead.",

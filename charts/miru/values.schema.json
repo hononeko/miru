@@ -498,6 +498,12 @@
         "enabled": { "type": "boolean" }
       }
     },
+    "updateCheck": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" }
+      }
+    },
     "tautulliImport": {
       "type": "object",
       "properties": {

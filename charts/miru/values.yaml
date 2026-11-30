@@ -307,6 +307,10 @@ session:
 tautulliCompat:
   enabled: false
 
+# -- Check GitHub Releases for newer Miru versions (shown in Admin System Status).
+updateCheck:
+  enabled: true
+
 # -- Chunked Tautulli SQLite database import settings.
 tautulliImport:
   # -- Maximum uncompressed Tautulli SQLite database size in bytes (1 MiB to 4 GiB; default 1 GiB).

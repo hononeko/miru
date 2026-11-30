@@ -1,7 +1,15 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api, MiruApiError } from '$api/client';
-import type { AccountResponse, AdminServerStatusDto, ApiKeyResponse, GuardrailRuleDto, JellyfinConnectionStatus, TerminationAuditEntryDto } from '$api/types';
+import type {
+	AccountResponse,
+	AdminServerStatusDto,
+	ApiKeyResponse,
+	GuardrailRuleDto,
+	JellyfinConnectionStatus,
+	SystemUpdateStatusResponse,
+	TerminationAuditEntryDto
+} from '$api/types';
 import { authStore } from '$stores/auth.svelte';
 import { serversStore } from '$stores/servers.svelte';
 import AdminPage from './+page.svelte';
@@ -170,6 +178,12 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 			}
 			if (url === '/readyz') {
 				return { data: { status: 'ready', checks: {} }, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/admin/system/update') {
+				return {
+					data: { currentVersion: '1.6.0', updateAvailable: false },
+					response: new Response(null, { status: 200 })
+				};
 			}
 			if (url === '/api/v1/admin/plex/status') {
 				return {
@@ -1196,6 +1210,9 @@ describe('Admin console Jellyfin Quick Connect wizard', () => {
 			if (url === '/api/v1/users') return { data: { users: [] }, response: new Response(null, { status: 200 }) };
 			if (url === '/healthz') return { data: { status: 'ok', service: 'miru', version: '1.2.3' }, response: new Response(null, { status: 200 }) };
 			if (url === '/readyz') return { data: { status: 'ready', checks: {} }, response: new Response(null, { status: 200 }) };
+			if (url === '/api/v1/admin/system/update') {
+				return { data: { currentVersion: '1.6.0', updateAvailable: false }, response: new Response(null, { status: 200 }) };
+			}
 			if (url === '/api/v1/admin/plex/status') {
 				return {
 					data: { configured: false, credentialSource: 'NOT_CONFIGURED', encryptionKeyConfigured: currentJellyfinStatus.encryptionKeyConfigured, reachable: false },
@@ -1659,6 +1676,9 @@ describe('Admin console Server Disconnect & Remove flows', () => {
 			if (url === '/api/v1/users') return { data: { users: [] }, response: new Response(null, { status: 200 }) };
 			if (url === '/healthz') return { data: { status: 'ok', service: 'miru', version: '1.2.3' }, response: new Response(null, { status: 200 }) };
 			if (url === '/readyz') return { data: { status: 'ready', checks: {} }, response: new Response(null, { status: 200 }) };
+			if (url === '/api/v1/admin/system/update') {
+				return { data: { currentVersion: '1.6.0', updateAvailable: false }, response: new Response(null, { status: 200 }) };
+			}
 			if (url === '/api/v1/admin/plex/status') {
 				return {
 					data: { configured: true, credentialSource: 'ENV_OVERRIDE', encryptionKeyConfigured: true, reachable: true },
@@ -2137,6 +2157,7 @@ describe('Admin console API key revocation', () => {
 			if (url === '/api/v1/admin/webhooks') return ok({ targets: [], encryptionKeyConfigured: true });
 			if (url === '/api/v1/admin/webhooks/deliveries') return ok({ items: [], totalCount: 0, limit: 20, offset: 0 });
 			if (url === '/api/v1/admin/servers') return ok({ servers: [] });
+			if (url === '/api/v1/admin/system/update') return ok({ currentVersion: '1.6.0', updateAvailable: false });
 			return ok({});
 		}) as never);
 		const del = vi.spyOn(api, 'DELETE').mockImplementation((async () => {
@@ -2183,5 +2204,104 @@ describe('Admin console API key revocation', () => {
 		expect(del).toHaveBeenCalledWith('/api/v1/admin/api-keys/{id}', { params: { path: { id: 'key-1' } } });
 		await waitFor(() => expect(screen.queryByRole('button', { name: 'Revoke API key Grafana' })).toBeNull());
 		expect(screen.getByText('REVOKED')).toBeTruthy();
+	});
+});
+
+describe('Admin console System Status release update badge & sheet', () => {
+	afterEach(() => {
+		vi.restoreAllMocks();
+		cleanup();
+		authStore.principal = null;
+		window.history.replaceState(null, '', '/admin');
+	});
+
+	function setupUpdateMocks(updatePayload: SystemUpdateStatusResponse) {
+		authStore.principal = {
+			accountId: 'acc-1',
+			username: 'admin',
+			email: null,
+			role: 'ADMIN',
+			linkedMediaUserIds: [],
+			authSource: 'SESSION_COOKIE',
+			authProvider: 'LOCAL',
+			avatarUrl: null
+		};
+		const ok = (data: unknown) => ({ data, response: new Response(null, { status: 200 }) });
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/admin/accounts') return ok({ accounts: makeAccounts(), emailLinkingEnabled: false });
+			if (url === '/api/v1/admin/api-keys') return ok({ apiKeys: [] });
+			if (url === '/api/v1/users') return ok({ users: [] });
+			if (url === '/healthz') return ok({ status: 'ok', service: 'miru', version: '1.6.0' });
+			if (url === '/readyz') return ok({ status: 'ready', checks: {} });
+			if (url === '/api/v1/admin/system/update') return ok(updatePayload);
+			if (url === '/api/v1/admin/plex/status') {
+				return ok({ configured: false, credentialSource: 'NOT_CONFIGURED', encryptionKeyConfigured: true, reachable: false });
+			}
+			if (url === '/api/v1/admin/jellyfin/status') {
+				return ok({ configured: false, credentialSource: 'NOT_CONFIGURED', encryptionKeyConfigured: true, reachable: false });
+			}
+			if (url === '/api/v1/admin/servers') return ok({ servers: [] });
+			if (url === '/api/v1/admin/guardrails') return ok({ rules: makeRules() });
+			if (url === '/api/v1/admin/guardrails/audit') return ok({ items: [], totalCount: 0, limit: 20, offset: 0 });
+			if (url === '/api/v1/admin/webhooks') return ok({ targets: [], encryptionKeyConfigured: true });
+			if (url === '/api/v1/admin/webhooks/deliveries') return ok({ items: [], totalCount: 0, limit: 20, offset: 0 });
+			return ok({});
+		}) as never);
+	}
+
+	it('does not render an update badge when up to date', async () => {
+		setupUpdateMocks({ currentVersion: '1.6.0', updateAvailable: false });
+		render(AdminPage);
+
+		await waitFor(() => expect(screen.getByText('v1.6.0')).toBeTruthy());
+		expect(screen.queryByRole('button', { name: /available/i })).toBeNull();
+	});
+
+	it('renders the update badge and opens formatted release notes sheet when clicked', async () => {
+		setupUpdateMocks({
+			currentVersion: '1.6.0',
+			updateAvailable: true,
+			checkedAtMs: Date.now(),
+			latestRelease: {
+				version: '1.7.0',
+				tagName: 'v1.7.0',
+				name: 'Miru v1.7.0',
+				body: [
+					'## Highlights',
+					'- Added **release notifications** and `UPDATE_CHECK_ENABLED`',
+					'- See [PR #99](https://github.com/hononeko/miru/pull/99)',
+					'<details><summary>Digests</summary>',
+					'sha256:abc123',
+					'</details>'
+				].join('\n'),
+				htmlUrl: 'https://github.com/hononeko/miru/releases/tag/v1.7.0',
+				publishedAtMs: Date.now() - 3_600_000
+			}
+		});
+
+		render(AdminPage);
+
+		const badgeBtn = await waitFor(() => screen.getByRole('button', { name: /v1\.7\.0 available/i }));
+		expect(badgeBtn).toBeTruthy();
+
+		await fireEvent.click(badgeBtn);
+
+		const dialog = await waitFor(() => screen.getByRole('dialog'));
+		expect(within(dialog).getByRole('heading', { name: 'Miru v1.7.0' })).toBeTruthy();
+		expect(within(dialog).getByText(/Installed v1\.6\.0/)).toBeTruthy();
+		expect(within(dialog).getByRole('heading', { name: 'Highlights' })).toBeTruthy();
+		expect(within(dialog).getByText('release notifications')).toBeTruthy();
+		expect(within(dialog).getByText('UPDATE_CHECK_ENABLED')).toBeTruthy();
+		expect(within(dialog).queryByText(/sha256:abc123/)).toBeNull();
+
+		const prLink = within(dialog).getByRole('link', { name: 'PR #99' }) as HTMLAnchorElement;
+		expect(prLink.getAttribute('href')).toBe('https://github.com/hononeko/miru/pull/99');
+		expect(prLink.getAttribute('target')).toBe('_blank');
+		expect(prLink.getAttribute('rel')).toBe('noopener noreferrer');
+
+		const ghLink = within(dialog).getByRole('link', { name: /View release on GitHub/i }) as HTMLAnchorElement;
+		expect(ghLink.getAttribute('href')).toBe('https://github.com/hononeko/miru/releases/tag/v1.7.0');
+		expect(ghLink.getAttribute('target')).toBe('_blank');
+		expect(ghLink.getAttribute('rel')).toBe('noopener noreferrer');
 	});
 });

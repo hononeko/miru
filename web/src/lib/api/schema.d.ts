@@ -833,6 +833,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/system/update": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Check GitHub Releases for a newer Miru release (admin only) */
+        get: operations["getAdminSystemUpdate"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/servers": {
         parameters: {
             query?: never;
@@ -1339,6 +1356,27 @@ export interface components {
             checks: {
                 [key: string]: components["schemas"]["DependencyCheckStatus"];
             };
+        };
+        ReleaseInfoDto: {
+            /** @example 1.7.0 */
+            version: string;
+            /** @example v1.7.0 */
+            tagName: string;
+            /** @example Miru v1.7.0 */
+            name: string;
+            body: string;
+            /** Format: uri */
+            htmlUrl: string;
+            /** Format: int64 */
+            publishedAtMs?: number | null;
+        };
+        SystemUpdateStatusResponse: {
+            /** @example 1.6.0 */
+            currentVersion: string;
+            updateAvailable: boolean;
+            latestRelease?: components["schemas"]["ReleaseInfoDto"] | null;
+            /** Format: int64 */
+            checkedAtMs?: number | null;
         };
         /** @description RFC 7807 / RFC 9457 Problem Details error response */
         ProblemDetails: {
@@ -5589,6 +5627,46 @@ export interface operations {
             };
             /** @description Authentication required */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    getAdminSystemUpdate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Cached or freshly fetched release update status */
+            200: {
+                headers: {
+                    /** @description Always `no-store` so browsers do not cache stale update state across upgrades. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SystemUpdateStatusResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };

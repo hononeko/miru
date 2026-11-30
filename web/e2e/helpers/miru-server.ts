@@ -140,7 +140,8 @@ export async function startMiruServer(options: MiruServerOptions = {}): Promise<
 		MIN_PLAY_DURATION_SECONDS: '0',
 		RESUME_MERGE_WINDOW_SECONDS: '0',
 		PLEX_POLL_INTERVAL_SECONDS: '5',
-		PLEX_WEBSOCKET_ENABLED: 'true'
+		PLEX_WEBSOCKET_ENABLED: 'true',
+		UPDATE_CHECK_ENABLED: 'false'
 	};
 
 	if (options.mockPlex) {

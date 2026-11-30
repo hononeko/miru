@@ -196,6 +196,10 @@ data class TautulliCompatConfig(
     val enabled: Boolean = false,
 )
 
+data class UpdateCheckConfig(
+    val enabled: Boolean = true,
+)
+
 data class MetricsConfig(
     val enabled: Boolean = false,
     val host: String = DEFAULT_HOST,
@@ -261,6 +265,7 @@ data class AppConfig(
     val statsCache: StatsCacheConfig = StatsCacheConfig(),
     val tautulliImport: TautulliImportConfig = TautulliImportConfig(),
     val leaderElection: LeaderElectionConfig = LeaderElectionConfig(),
+    val updateCheck: UpdateCheckConfig = UpdateCheckConfig(),
 )
 
 private val stagingDirLogger = LoggerFactory.getLogger("app.hononeko.miru.config.TautulliImportStaging")
@@ -339,6 +344,7 @@ object AppConfigLoader {
             val statsCache = parseStatsCacheConfig(get, errors)
             val tautulliImport = parseTautulliImportConfig(get, errors)
             val leaderElection = parseLeaderElectionConfig(get, database, errors)
+            val updateCheck = parseUpdateCheckConfig(get, errors)
 
             ensure(errors.isEmpty()) {
                 MiruError.ValidationError(
@@ -360,6 +366,7 @@ object AppConfigLoader {
                 statsCache = statsCache,
                 tautulliImport = tautulliImport,
                 leaderElection = leaderElection,
+                updateCheck = updateCheck,
             )
         }
 
@@ -596,6 +603,18 @@ object AppConfigLoader {
             errors["ENABLE_TAUTULLI_COMPAT_API"] = "must be 'true' or 'false'"
         }
         return TautulliCompatConfig(enabled = enabled ?: false)
+    }
+
+    private fun parseUpdateCheckConfig(
+        get: (String, String, String?) -> String?,
+        errors: MutableMap<String, String>,
+    ): UpdateCheckConfig {
+        val enabledRaw = get("UPDATE_CHECK_ENABLED", "miru.updateCheck.enabled", null) ?: "true"
+        val enabled = enabledRaw.toBooleanStrictOrNull()
+        if (enabled == null) {
+            errors["UPDATE_CHECK_ENABLED"] = "must be 'true' or 'false'"
+        }
+        return UpdateCheckConfig(enabled = enabled ?: true)
     }
 
     private fun parseMetricsConfig(

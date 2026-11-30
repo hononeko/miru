@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
 	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
+	import ArrowUpCircle from '@lucide/svelte/icons/arrow-up-circle';
 	import Check from '@lucide/svelte/icons/check';
 	import CheckCircle2 from '@lucide/svelte/icons/check-circle-2';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
@@ -51,6 +52,7 @@
 		ProblemDetails,
 		ReadinessResponse,
 		RemoveServerResponse,
+		SystemUpdateStatusResponse,
 		TautulliImportJobResponse,
 		TautulliImportProgress,
 		TautulliImportResponse,
@@ -78,6 +80,7 @@
 	} from '$lib/tautulliUpload';
 	import { jellyfinQuickConnectTarget, jellyfinQuickConnectUrl } from '$lib/jellyfin';
 	import { latestRequest } from '$lib/latestRequest';
+	import { parseReleaseNotes, type ReleaseNoteInline } from '$lib/releaseNotes';
 	import ActionMenu, { type ActionMenuItem } from '$components/ui/ActionMenu.svelte';
 	import ConfirmDestructiveButton from '$components/ui/ConfirmDestructiveButton.svelte';
 	import ConfirmDialog from '$components/ui/ConfirmDialog.svelte';
@@ -96,6 +99,7 @@
 		formatTimestamp,
 		getApiKeyStatus,
 		resolveApiKeyExpiresAtMs,
+		safeHttpUrl,
 		safeInitial,
 		validatePassword,
 		type ApiKeyExpiryPreset
@@ -157,6 +161,23 @@
 	let mediaUsers = $state<UserSummaryDto[]>([]);
 	let health = $state<HealthResponse | null>(null);
 	let readiness = $state<ReadinessResponse | null>(null);
+	let systemUpdate = $state<SystemUpdateStatusResponse | null>(null);
+	let releaseNotesOpen = $state(false);
+	const latestRelease = $derived(systemUpdate?.updateAvailable ? (systemUpdate.latestRelease ?? null) : null);
+	const releaseNotesBlocks = $derived(latestRelease ? parseReleaseNotes(latestRelease.body) : []);
+	const releaseSheetDescription = $derived.by(() => {
+		if (!latestRelease) return undefined;
+		const installed = health?.version ?? systemUpdate?.currentVersion;
+		const parts: string[] = [];
+		if (installed) parts.push(`Installed v${installed}`);
+		if (latestRelease.publishedAtMs != null) {
+			parts.push(`Released ${formatTimestamp(latestRelease.publishedAtMs, preferencesStore.prefs)}`);
+		}
+		return parts.length > 0 ? parts.join(' · ') : undefined;
+	});
+	const releaseGitHubHref = $derived(
+		safeHttpUrl(latestRelease?.htmlUrl) ?? 'https://github.com/hononeko/miru/releases'
+	);
 	let plexStatus = $state<PlexConnectionStatus | null>(null);
 	let jellyfinStatus = $state<JellyfinConnectionStatus | null>(null);
 	let adminServers = $state<AdminServerStatusDto[]>([]);
@@ -783,6 +804,12 @@
 
 	onMount(() => {
 		void loadAll();
+		void api
+			.GET('/api/v1/admin/system/update')
+			.then((res) => {
+				if (res.data) systemUpdate = res.data;
+			})
+			.catch(() => {});
 		const syncSection = () => {
 			activeSection = readSectionFromUrl();
 		};
@@ -2029,6 +2056,16 @@
 						<span class="font-heading text-xs font-semibold text-fg-primary">System Status</span>
 						{#if health?.version}
 							<Tag tone="cyan" mono>v{health.version}</Tag>
+						{/if}
+						{#if latestRelease}
+							<button
+								type="button"
+								onclick={() => (releaseNotesOpen = true)}
+								class="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-primary/50 bg-primary-soft px-2.5 py-0.5 font-mono text-xs font-semibold text-primary-text transition-[background-color,border-color,transform] duration-150 hover:border-primary hover:bg-primary/20 active:scale-[0.97] motion-reduce:active:scale-100"
+							>
+								<ArrowUpCircle class="h-3.5 w-3.5 shrink-0" />
+								v{latestRelease.version} available
+							</button>
 						{/if}
 					</div>
 					{#if readiness?.checks}
@@ -3850,3 +3887,84 @@
 	onconfirm={() => (deleteAccountTarget ? handleDeleteAccount(deleteAccountTarget) : Promise.resolve(null))}
 	returnFocusTo={deleteAccountTriggerEl}
 />
+
+{#snippet renderReleaseInline(spans: ReleaseNoteInline[])}
+	{#each spans as span}
+		{#if span.type === 'bold'}
+			<strong class="font-semibold text-fg-primary">{span.text}</strong>
+		{:else if span.type === 'code'}
+			<code class="rounded bg-elevated px-1 py-0.5 font-mono text-xs text-fg-primary">{span.text}</code>
+		{:else if span.type === 'link'}
+			<a
+				href={span.href}
+				target="_blank"
+				rel="noopener noreferrer"
+				class="text-primary-text underline decoration-primary/40 underline-offset-2 hover:text-cyan-hi"
+			>
+				{span.label}
+			</a>
+		{:else}
+			{span.text}
+		{/if}
+	{/each}
+{/snippet}
+
+<!-- Release Notes Sheet -->
+<Sheet
+	bind:open={releaseNotesOpen}
+	onOpenChange={(v) => {
+		releaseNotesOpen = v;
+	}}
+	title={latestRelease ? `Miru v${latestRelease.version}` : 'Release Notes'}
+	description={releaseSheetDescription}
+>
+	{#if latestRelease}
+		<div class="flex flex-col gap-4">
+			{#if releaseNotesBlocks.length === 0}
+				<p class="text-xs text-fg-muted">No release notes provided for this release.</p>
+			{:else}
+				<div class="flex flex-col gap-3">
+					{#each releaseNotesBlocks as block}
+						{#if block.type === 'heading'}
+							{#if block.level === 2}
+								<h3 class="font-heading text-sm font-semibold text-fg-primary">
+									{@render renderReleaseInline(block.spans)}
+								</h3>
+							{:else if block.level === 3}
+								<h4 class="font-heading text-xs font-semibold text-fg-primary">
+									{@render renderReleaseInline(block.spans)}
+								</h4>
+							{:else}
+								<h5 class="font-heading text-xs font-medium text-fg-secondary">
+									{@render renderReleaseInline(block.spans)}
+								</h5>
+							{/if}
+						{:else if block.type === 'list'}
+							<ul class="list-disc space-y-1.5 pl-4 text-xs leading-relaxed text-fg-secondary">
+								{#each block.items as item}
+									<li>{@render renderReleaseInline(item)}</li>
+								{/each}
+							</ul>
+						{:else}
+							<p class="text-xs leading-relaxed text-fg-secondary">
+								{@render renderReleaseInline(block.spans)}
+							</p>
+						{/if}
+					{/each}
+				</div>
+			{/if}
+
+			<div class="border-t border-border pt-3">
+				<a
+					href={releaseGitHubHref}
+					target="_blank"
+					rel="noopener noreferrer"
+					class={buttonVariants({ variant: 'outline', size: 'md', class: 'w-full justify-center' })}
+				>
+					<ExternalLink class="h-3.5 w-3.5" />
+					View release on GitHub
+				</a>
+			</div>
+		</div>
+	{/if}
+</Sheet>

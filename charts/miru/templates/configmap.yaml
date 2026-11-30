@@ -49,6 +49,7 @@ data:
   RESUME_MERGE_WINDOW_SECONDS: {{ .Values.session.resumeMergeWindowSeconds | int | quote }}
   WATCHED_THRESHOLD_PERCENT: {{ .Values.session.watchedThresholdPercent | int | quote }}
   ENABLE_TAUTULLI_COMPAT_API: {{ .Values.tautulliCompat.enabled | quote }}
+  UPDATE_CHECK_ENABLED: {{ .Values.updateCheck.enabled | quote }}
   {{- with .Values.tautulliImport }}
   {{- if not (kindIs "invalid" .maxUploadBytes) }}
   TAUTULLI_MAX_IMPORT_BYTES: {{ .maxUploadBytes | int64 | quote }}

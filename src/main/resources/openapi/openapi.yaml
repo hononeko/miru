@@ -2378,6 +2378,40 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
 
+  /api/v1/admin/system/update:
+    get:
+      tags: [Admin, System]
+      operationId: getAdminSystemUpdate
+      summary: Check GitHub Releases for a newer Miru release (admin only)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Cached or freshly fetched release update status
+          headers:
+            Cache-Control:
+              description: Always `no-store` so browsers do not cache stale update state across upgrades.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SystemUpdateStatusResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
   /api/v1/admin/servers:
     get:
       tags: [Admin, Servers]
@@ -4376,6 +4410,47 @@ components:
           type: object
           additionalProperties:
             $ref: '#/components/schemas/DependencyCheckStatus'
+
+    ReleaseInfoDto:
+      type: object
+      required: [version, tagName, name, body, htmlUrl]
+      properties:
+        version:
+          type: string
+          example: 1.7.0
+        tagName:
+          type: string
+          example: v1.7.0
+        name:
+          type: string
+          example: Miru v1.7.0
+        body:
+          type: string
+        htmlUrl:
+          type: string
+          format: uri
+        publishedAtMs:
+          type: integer
+          format: int64
+          nullable: true
+
+    SystemUpdateStatusResponse:
+      type: object
+      required: [currentVersion, updateAvailable]
+      properties:
+        currentVersion:
+          type: string
+          example: 1.6.0
+        updateAvailable:
+          type: boolean
+        latestRelease:
+          oneOf:
+            - $ref: '#/components/schemas/ReleaseInfoDto'
+            - type: 'null'
+        checkedAtMs:
+          type: integer
+          format: int64
+          nullable: true
 
     ProblemDetails:
       type: object

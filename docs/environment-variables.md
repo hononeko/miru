@@ -18,6 +18,7 @@ For examples, see [`docker-compose.yml`](docker-compose.yml), the [Helm chart](.
 | `MIRU_TRUST_PROXY_HEADERS` | `false` | Set `true` only behind a single trusted reverse proxy. When enabled, Miru honors the rightmost entry in `X-Forwarded-For` (falling back to `X-Real-IP`) for authentication rate limiting. Leave `false` when Miru is exposed directly so clients cannot spoof forwarding headers. |
 | `STATIC_WEB_DIR` | *(none)*; `/opt/miru/static` in the container image | Directory of the built web UI (`web/build`) to serve, with SPA fallback to `index.html`. When unset, Miru serves only the API. |
 | `MIRU_VERSION` | JAR manifest `Implementation-Version`, else `dev`; `VERSION` build arg in container image | Overrides the application version string reported by `GET /healthz` and sent in `X-Plex-Version` during Plex OAuth. |
+| `UPDATE_CHECK_ENABLED` | `true` | Checks GitHub Releases for newer Miru versions and surfaces available updates in Admin System Status. Set to `false` for offline environments. |
 
 ## Database
 

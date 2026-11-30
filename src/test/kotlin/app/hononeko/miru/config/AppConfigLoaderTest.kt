@@ -554,6 +554,24 @@ class AppConfigLoaderTest :
                 .fieldErrors.keys shouldBe setOf("ENABLE_TAUTULLI_COMPAT_API")
         }
 
+        test("loads and validates UPDATE_CHECK_ENABLED from env and HOCON") {
+            AppConfigLoader.load(env = baseSqliteEnv()).shouldBeRight().updateCheck.enabled shouldBe true
+            AppConfigLoader
+                .load(env = baseSqliteEnv(mapOf("UPDATE_CHECK_ENABLED" to "false")))
+                .shouldBeRight()
+                .updateCheck.enabled shouldBe false
+            AppConfigLoader
+                .load(
+                    env = mapOf("AUTH_SESSION_SECRET" to validSecret),
+                    hocon = MapApplicationConfig("miru.auth.mode" to "none", "miru.updateCheck.enabled" to "false"),
+                ).shouldBeRight()
+                .updateCheck.enabled shouldBe false
+            AppConfigLoader
+                .load(env = baseSqliteEnv(mapOf("UPDATE_CHECK_ENABLED" to "maybe")))
+                .shouldBeLeft()
+                .fieldErrors.keys shouldBe setOf("UPDATE_CHECK_ENABLED")
+        }
+
         test("loads and validates AUTH_COOKIE_SECURE") {
             AppConfigLoader.load(env = baseSqliteEnv()).shouldBeRight().auth.cookieSecure shouldBe CookieSecureMode.AUTO
             AppConfigLoader

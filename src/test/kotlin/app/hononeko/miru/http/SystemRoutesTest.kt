@@ -5,6 +5,7 @@ import app.hononeko.miru.adapter.plex.RealtimeLifecycle
 import app.hononeko.miru.auth.Argon2Params
 import app.hononeko.miru.auth.Argon2idPasswordHasher
 import app.hononeko.miru.auth.AuthService
+import app.hononeko.miru.auth.MiruRole
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
 import app.hononeko.miru.config.AuthMode
@@ -26,28 +27,36 @@ import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
 import app.hononeko.miru.resolveAppVersion
+import app.hononeko.miru.service.ReleaseCheckService
 import app.hononeko.miru.service.StreamsAndUsersService
+import app.hononeko.miru.service.createReleaseCheckHttpClient
 import arrow.core.Either
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.nulls.shouldBeNull
+import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.prepareGet
 import io.ktor.client.statement.bodyAsBytes
 import io.ktor.client.statement.bodyAsChannel
 import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
+import io.ktor.http.headersOf
 import io.ktor.server.response.respondBytes
 import io.ktor.server.routing.get
 import io.ktor.server.routing.routing
 import io.ktor.server.testing.testApplication
 import io.ktor.utils.io.readLine
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import java.io.ByteArrayInputStream
 import java.nio.file.Files
@@ -269,6 +278,114 @@ class SystemRoutesTest :
                     }
                 }
             } finally {
+                handle.close()
+                dir.toFile().deleteRecursively()
+            }
+        }
+
+        test("GET /api/v1/admin/system/update enforces ADMIN RBAC and returns release update status") {
+            val dir = Files.createTempDirectory("miru-system-update-test-")
+            val dbPath = dir.resolve("update.db").toString()
+            val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dbPath)).shouldBeRight()
+            val releaseClient =
+                createReleaseCheckHttpClient(
+                    engine =
+                        MockEngine {
+                            respond(
+                                content =
+                                    """
+                                    {
+                                      "tag_name": "v1.7.0",
+                                      "name": "Miru v1.7.0",
+                                      "body": "## What's New\n- Release badge",
+                                      "html_url": "https://github.com/hononeko/miru/releases/tag/v1.7.0",
+                                      "published_at": "2026-11-30T12:00:00Z",
+                                      "draft": false,
+                                      "prerelease": false
+                                    }
+                                    """.trimIndent(),
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                            )
+                        },
+                )
+            try {
+                val localAuthConfig =
+                    AuthConfig(
+                        mode = AuthMode.LOCAL,
+                        sessionSecret = "system-routes-test-session-secret-32c",
+                    )
+                val authService =
+                    AuthService(
+                        accountRepository = ExposedAuthAccountRepository(handle),
+                        sessionRepository = ExposedAuthSessionRepository(handle),
+                        apiKeyRepository = ExposedApiKeyRepository(handle),
+                        userRepository = ExposedUserRepository(handle),
+                        passwordHasher = Argon2idPasswordHasher(Argon2Params(memoryKb = 1024, iterations = 1, parallelism = 1)),
+                        authConfig = localAuthConfig,
+                    )
+                val (adminKey, userKey) =
+                    runBlocking {
+                        val admin = authService.setupInitialAdmin("admin", "AdminPassword123!").shouldBeRight()
+                        val viewer = authService.createAccount("viewer", "ViewerPassword123!", role = MiruRole.USER).shouldBeRight()
+                        val aKey =
+                            authService
+                                .createApiKey(admin.principal.accountId, "admin-key", role = MiruRole.ADMIN)
+                                .shouldBeRight()
+                                .rawKey
+                        val uKey =
+                            authService
+                                .createApiKey(viewer.account.id, "viewer-key", role = MiruRole.USER)
+                                .shouldBeRight()
+                                .rawKey
+                        aKey to uKey
+                    }
+                val releaseService =
+                    ReleaseCheckService(
+                        currentVersion = "1.6.0",
+                        enabled = true,
+                        httpClientProvider = { releaseClient },
+                    )
+                val localConfig = testConfig.copy(auth = localAuthConfig)
+
+                testApplication {
+                    application {
+                        miruModule(
+                            config = localConfig,
+                            appVersion = "1.6.0",
+                            authService = authService,
+                            releaseCheckService = releaseService,
+                        )
+                    }
+
+                    val unauth = client.get("/api/v1/admin/system/update")
+                    unauth.status shouldBe HttpStatusCode.Unauthorized
+                    unauth.contentType()?.withoutParameters().toString() shouldBe "application/problem+json"
+
+                    val forbidden =
+                        client.get("/api/v1/admin/system/update") {
+                            header("X-Api-Key", userKey)
+                        }
+                    forbidden.status shouldBe HttpStatusCode.Forbidden
+                    forbidden.contentType()?.withoutParameters().toString() shouldBe "application/problem+json"
+
+                    val ok =
+                        client.get("/api/v1/admin/system/update") {
+                            header("X-Api-Key", adminKey)
+                        }
+                    ok.status shouldBe HttpStatusCode.OK
+                    ok.headers[HttpHeaders.CacheControl] shouldBe "no-store"
+                    val body = MiruJson.decodeFromString<SystemUpdateStatusResponse>(ok.bodyAsText())
+                    body.currentVersion shouldBe "1.6.0"
+                    body.updateAvailable shouldBe true
+                    val release = body.latestRelease.shouldNotBeNull()
+                    release.version shouldBe "1.7.0"
+                    release.tagName shouldBe "v1.7.0"
+                    release.name shouldBe "Miru v1.7.0"
+                    release.htmlUrl shouldBe "https://github.com/hononeko/miru/releases/tag/v1.7.0"
+                }
+            } finally {
+                releaseClient.close()
                 handle.close()
                 dir.toFile().deleteRecursively()
             }

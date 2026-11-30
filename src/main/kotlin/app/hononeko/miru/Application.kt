@@ -56,6 +56,7 @@ import app.hononeko.miru.http.serverRoutes
 import app.hononeko.miru.http.staticWebRoutes
 import app.hononeko.miru.http.streamControlRoutes
 import app.hononeko.miru.http.streamsAndUsersRoutes
+import app.hononeko.miru.http.systemUpdateRoutes
 import app.hononeko.miru.http.tautulliCompatRoutes
 import app.hononeko.miru.http.webhookRoutes
 import app.hononeko.miru.importer.TautulliCli
@@ -96,7 +97,9 @@ import app.hononeko.miru.service.MediaDetailsService
 import app.hononeko.miru.service.MediaSectionAccessChecker
 import app.hononeko.miru.service.MediaServerManagementService
 import app.hononeko.miru.service.PlexUserSyncService
+import app.hononeko.miru.service.ReleaseCheckService
 import app.hononeko.miru.service.StatsCacheListener
+import app.hononeko.miru.service.createReleaseCheckHttpClient
 import app.hononeko.miru.service.StatsResultCache
 import app.hononeko.miru.service.StreamControlService
 import app.hononeko.miru.service.StreamGuardrailRunner
@@ -213,6 +216,8 @@ internal data class CoreServiceWiring(
     val webhookBundle: WebhookServicesBundle,
     val mediaDetailsService: MediaDetailsService,
     val tautulliCompatService: TautulliCompatService,
+    val releaseCheckHttpClient: LazyCloseableHttpClient,
+    val releaseCheckService: ReleaseCheckService,
     val syncServices: SyncServices,
 )
 
@@ -261,6 +266,7 @@ private fun runServer() {
             runtime.wiring.plexOAuthHttpClient,
             runtime.wiring.jellyfinQuickConnectHttpClient,
             runtime.wiring.webhookBundle.httpClient,
+            runtime.wiring.releaseCheckHttpClient,
             runtime.oidcClient,
             leaderElectionCoordinator = runtime.leaderElectionCoordinator,
         )
@@ -453,6 +459,7 @@ internal fun buildMainServer(
             wiring.plexOAuthHttpClient,
             wiring.jellyfinQuickConnectHttpClient,
             wiring.webhookBundle.httpClient,
+            wiring.releaseCheckHttpClient,
             oidcClient,
             leaderElectionCoordinator = leaderElectionCoordinator,
         )
@@ -484,6 +491,7 @@ internal fun buildMainServer(
             syncServerUsers = { serverId -> wiring.syncServices.syncUsersOf(serverId) },
             leadershipState = leadershipState,
             webhookEmitter = wiring.webhookBundle.rail,
+            releaseCheckService = wiring.releaseCheckService,
         )
     }
 }
@@ -577,6 +585,7 @@ internal fun createCoreServiceWiring(
         )
     val tautulliCompatService =
         createTautulliCompatService(playbackHistoryRepository, userRepository, libraryRepository, plexRuntimeManager, accountRepository)
+    val (releaseCheckHttpClient, releaseCheckService) = createReleaseCheckServices(appConfig, appVersion)
     val syncServices =
         createSyncServices(
             plexRuntimeManager = plexRuntimeManager,
@@ -614,8 +623,24 @@ internal fun createCoreServiceWiring(
         webhookBundle = webhookBundle,
         mediaDetailsService = mediaDetailsService,
         tautulliCompatService = tautulliCompatService,
+        releaseCheckHttpClient = releaseCheckHttpClient,
+        releaseCheckService = releaseCheckService,
         syncServices = syncServices,
     )
+}
+
+private fun createReleaseCheckServices(
+    appConfig: AppConfig,
+    appVersion: String,
+): Pair<LazyCloseableHttpClient, ReleaseCheckService> {
+    val httpClient = LazyCloseableHttpClient { createReleaseCheckHttpClient() }
+    val service =
+        ReleaseCheckService(
+            currentVersion = appVersion,
+            enabled = appConfig.updateCheck.enabled,
+            httpClientProvider = { httpClient.client },
+        )
+    return httpClient to service
 }
 
 internal fun createMediaServerManagementService(
@@ -1380,6 +1405,7 @@ fun Application.miruModule(
     jsonMaxBodyBytes: Long = DEFAULT_JSON_BODY_LIMIT_BYTES,
     leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
     webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
+    releaseCheckService: ReleaseCheckService? = null,
 ) {
     val effectiveImportJobManager =
         tautulliImportJobManager
@@ -1472,6 +1498,7 @@ fun Application.miruModule(
                 tautulliMaxUploadBytes = tautulliMaxUploadBytes,
                 leadershipState = leadershipState,
                 webhookEmitter = webhookEmitter,
+                releaseCheckService = releaseCheckService,
             )
         }
         if (metricsService != null && config.metrics.enabled && config.metrics.port == config.server.port) {
@@ -1509,6 +1536,7 @@ private fun io.ktor.server.routing.Routing.registerAuthenticatedRoutes(
     tautulliMaxUploadBytes: Long,
     leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
     webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
+    releaseCheckService: ReleaseCheckService? = null,
 ) {
     authRoutes(
         authService = authService,
@@ -1619,6 +1647,13 @@ private fun io.ktor.server.routing.Routing.registerAuthenticatedRoutes(
             authMode = config.auth.mode,
             watchedThresholdPercent = config.session.watchedThresholdPercent,
             appVersion = appVersion,
+        )
+    }
+    if (releaseCheckService != null) {
+        systemUpdateRoutes(
+            releaseCheckService = releaseCheckService,
+            authService = authService,
+            authMode = config.auth.mode,
         )
     }
 }

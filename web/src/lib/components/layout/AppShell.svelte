@@ -10,10 +10,13 @@
 	import Library from '@lucide/svelte/icons/library';
 	import ShieldCheck from '@lucide/svelte/icons/shield-check';
 	import Sparkles from '@lucide/svelte/icons/sparkles';
+	import Check from '@lucide/svelte/icons/check';
+	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 	import Sun from '@lucide/svelte/icons/sun';
 	import Moon from '@lucide/svelte/icons/moon';
 	import LogOut from '@lucide/svelte/icons/log-out';
 	import MiruLogo from './MiruLogo.svelte';
+	import Sheet from '$components/ui/Sheet.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
 	import ServerStatusList from '$components/miru/ServerStatusList.svelte';
@@ -29,6 +32,7 @@
 	import { cn } from '$lib/utils';
 	import { describeLiveConnection } from '$lib/liveConnection';
 	import { getServerStatus } from '$lib/serverStatus';
+	import { MOBILE_VIEWPORT_QUERY, useMediaQuery } from '$lib/viewport';
 
 	type Props = {
 		children?: Snippet;
@@ -40,6 +44,8 @@
 
 	let serverVersion = $state<string | null>(null);
 	let signOutOpen = $state(false);
+	let manageSheetOpen = $state(false);
+	const isMobileViewport = useMediaQuery(MOBILE_VIEWPORT_QUERY);
 
 	onMount(() => {
 		if (typeof window === 'undefined') return;
@@ -71,10 +77,57 @@
 		return items;
 	});
 
+	const mobileNavItems = $derived(
+		authStore.isAdmin ? navItems.filter((item) => item.href !== '/users' && item.href !== '/admin') : navItems
+	);
+
+	const manageNavItems = [
+		{
+			href: '/users',
+			label: 'Users',
+			description: 'Media rosters, aliases & watch stats',
+			icon: Users
+		},
+		{
+			href: '/admin',
+			label: 'Admin',
+			description: 'Servers, accounts & system settings',
+			icon: ShieldCheck
+		}
+	] as const;
+
 	function isActive(href: string, pathname: string): boolean {
 		if (href === '/') return pathname === '/';
 		return pathname === href || pathname.startsWith(`${href}/`);
 	}
+
+	const manageRouteActive = $derived(
+		isActive('/users', page.url.pathname) || isActive('/admin', page.url.pathname)
+	);
+
+	let lastPathname = page.url.pathname;
+	$effect(() => {
+		const nextPathname = page.url.pathname;
+		if (nextPathname !== lastPathname) {
+			lastPathname = nextPathname;
+			manageSheetOpen = false;
+		}
+	});
+
+	let wasMobileViewport = isMobileViewport.current;
+	$effect(() => {
+		const mobileNow = isMobileViewport.current;
+		if (wasMobileViewport && !mobileNow && manageSheetOpen) {
+			manageSheetOpen = false;
+		}
+		wasMobileViewport = mobileNow;
+	});
+
+	$effect(() => {
+		if (!authStore.isAdmin && manageSheetOpen) {
+			manageSheetOpen = false;
+		}
+	});
 
 	const connection = $derived(describeLiveConnection(streamsStore.status));
 	const connectionShortLabel = $derived(
@@ -462,7 +515,7 @@
 			data-sveltekit-preload-code="viewport"
 			class="fixed inset-x-0 bottom-0 z-40 flex items-center justify-around border-t border-border bg-surface/95 px-1 pt-2 backdrop-blur-md md:hidden safe-pb"
 		>
-			{#each navItems as item}
+			{#each mobileNavItems as item}
 				{@const active = isActive(item.href, page.url.pathname)}
 				{@const Icon = item.icon}
 				<a
@@ -495,6 +548,35 @@
 					</span>
 				</a>
 			{/each}
+			{#if authStore.isAdmin}
+				{@const manageActive = manageRouteActive || manageSheetOpen}
+				<button
+					type="button"
+					onclick={() => (manageSheetOpen = true)}
+					aria-haspopup="dialog"
+					aria-expanded={manageSheetOpen}
+					data-testid="mobile-manage-trigger"
+					data-active={manageActive ? 'true' : 'false'}
+					class="group flex min-h-[48px] min-w-0 flex-1 cursor-pointer flex-col items-center justify-center gap-1 [-webkit-tap-highlight-color:transparent]"
+				>
+					<span
+						class={cn(
+							'relative flex h-7 w-11 items-center justify-center rounded-full transition-[background-color,color,transform] duration-200 ease-[var(--ease-out-quart)] group-active:scale-95 sm:w-13 motion-reduce:group-active:scale-100',
+							manageActive ? 'bg-primary-soft text-primary-text' : 'text-fg-muted'
+						)}
+					>
+						<ShieldCheck class="h-4 w-4" />
+					</span>
+					<span
+						class={cn(
+							'max-w-full truncate text-center font-heading text-xs leading-tight',
+							manageActive ? 'font-semibold text-fg-primary' : 'font-medium text-fg-muted'
+						)}
+					>
+						Manage
+					</span>
+				</button>
+			{/if}
 			<button
 				type="button"
 				onclick={() => preferencesStore.openModal()}
@@ -530,6 +612,57 @@
 		</nav>
 	</div>
 </div>
+
+{#if authStore.isAdmin}
+	<Sheet
+		open={manageSheetOpen}
+		onOpenChange={(open) => (manageSheetOpen = open)}
+		title="Manage"
+		description="Users and server administration"
+	>
+		<nav aria-label="Manage navigation" data-sveltekit-preload-code="viewport" class="flex flex-col gap-2">
+			{#each manageNavItems as item}
+				{@const active = isActive(item.href, page.url.pathname)}
+				{@const Icon = item.icon}
+				<a
+					href={item.href}
+					aria-current={active ? 'page' : undefined}
+					onclick={() => (manageSheetOpen = false)}
+					class={cn(
+						'group flex min-h-[56px] items-center justify-between gap-3 rounded-xl border px-3.5 py-3 transition-[background-color,border-color,transform] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent]',
+						active
+							? 'border-primary/40 bg-primary-soft text-fg-primary'
+							: 'border-border bg-canvas text-fg-primary hover:border-border-strong hover:bg-elevated'
+					)}
+				>
+					<span class="flex min-w-0 items-center gap-3">
+						<span
+							class={cn(
+								'flex h-9 w-9 shrink-0 items-center justify-center rounded-lg',
+								active ? 'bg-primary/15 text-primary-text' : 'bg-elevated text-fg-secondary'
+							)}
+						>
+							<Icon aria-hidden="true" class="h-4 w-4" />
+						</span>
+						<span class="flex min-w-0 flex-col gap-0.5">
+							<span class="font-heading text-sm font-semibold text-fg-primary">
+								{item.label}
+							</span>
+							<span class="text-xs text-fg-secondary">
+								{item.description}
+							</span>
+						</span>
+					</span>
+					{#if active}
+						<Check aria-hidden="true" class="h-4 w-4 shrink-0 text-primary-text" />
+					{:else}
+						<ChevronRight aria-hidden="true" class="h-4 w-4 shrink-0 text-fg-muted" />
+					{/if}
+				</a>
+			{/each}
+		</nav>
+	</Sheet>
+{/if}
 
 <UserPreferencesModal />
 <MediaDetailsModal />

@@ -1,7 +1,8 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { goto } from '$app/navigation';
+import { page } from '$app/state';
 import { api } from '$api/client';
 import type { MediaServerSummaryDto } from '$api/types';
 import { authStore } from '$stores/auth.svelte';
@@ -565,5 +566,114 @@ describe('AppShell sign out', () => {
 		expect(assign).toHaveBeenCalledTimes(1);
 		expect(post).not.toHaveBeenCalled();
 		expect(goto).not.toHaveBeenCalled();
+	});
+});
+
+describe('AppShell mobile Manage sheet', () => {
+	beforeEach(() => {
+		vi.spyOn(api, 'GET').mockResolvedValue({ data: undefined, response: new Response(null, { status: 503 }) } as never);
+	});
+
+	afterEach(() => {
+		vi.restoreAllMocks();
+		cleanup();
+		authStore.principal = null;
+		(page as unknown as { url: URL }).url = new URL('http://localhost/');
+	});
+
+	it('groups Users and Admin into a 5-slot mobile bottom bar Manage sheet for ADMIN while keeping desktop links direct', async () => {
+		authStore.principal = {
+			accountId: 'acc-admin',
+			username: 'sergiu',
+			role: 'ADMIN',
+			linkedMediaUserIds: ['u-1'],
+			authSource: 'SESSION_COOKIE',
+			avatarUrl: null
+		};
+
+		render(AppShell);
+
+		// Desktop sidebar keeps direct Users and Admin links
+		const desktopNav = screen.getByRole('navigation', { name: 'Primary navigation' });
+		expect(within(desktopNav).getByRole('link', { name: 'Users' })).toBeTruthy();
+		expect(within(desktopNav).getByRole('link', { name: 'Admin' })).toBeTruthy();
+
+		// Mobile bottom nav collapses Users & Admin into the Manage button (5 items total)
+		const mobileNav = screen.getByRole('navigation', { name: 'Mobile navigation' });
+		expect(within(mobileNav).queryByRole('link', { name: 'Users' })).toBeNull();
+		expect(within(mobileNav).queryByRole('link', { name: 'Admin' })).toBeNull();
+		expect(within(mobileNav).getAllByRole('link').map((el) => el.textContent?.trim())).toEqual([
+			'Live',
+			'History',
+			'Libraries'
+		]);
+
+		const manageBtn = within(mobileNav).getByRole('button', { name: 'Manage' });
+		expect(manageBtn.getAttribute('aria-haspopup')).toBe('dialog');
+		expect(manageBtn.getAttribute('aria-expanded')).toBe('false');
+		expect(manageBtn.getAttribute('data-active')).toBe('false');
+
+		await fireEvent.click(manageBtn);
+
+		const dialog = await screen.findByRole('dialog');
+		expect(within(dialog).getByText('Manage')).toBeTruthy();
+		const manageNav = within(dialog).getByRole('navigation', { name: 'Manage navigation' });
+		const usersLink = within(manageNav).getByRole('link', { name: /Users/ });
+		const adminLink = within(manageNav).getByRole('link', { name: /Admin/ });
+		expect(usersLink.getAttribute('href')).toBe('/users');
+		expect(adminLink.getAttribute('href')).toBe('/admin');
+
+		// Clicking a destination link closes the Manage sheet
+		await fireEvent.click(usersLink);
+		expect(manageBtn.getAttribute('aria-expanded')).toBe('false');
+		await waitFor(() => {
+			expect(screen.queryByRole('dialog')).toBeNull();
+		});
+	});
+
+	it('marks the mobile Manage trigger and inner link active on /users and /admin routes', async () => {
+		authStore.principal = {
+			accountId: 'acc-admin',
+			username: 'sergiu',
+			role: 'ADMIN',
+			linkedMediaUserIds: ['u-1'],
+			authSource: 'SESSION_COOKIE',
+			avatarUrl: null
+		};
+		(page as unknown as { url: URL }).url = new URL('http://localhost/users/u-1');
+
+		render(AppShell);
+
+		const mobileNav = screen.getByRole('navigation', { name: 'Mobile navigation' });
+		const manageBtn = within(mobileNav).getByRole('button', { name: 'Manage' });
+		expect(manageBtn.getAttribute('data-active')).toBe('true');
+
+		await fireEvent.click(manageBtn);
+		const dialog = await screen.findByRole('dialog');
+		const manageNav = within(dialog).getByRole('navigation', { name: 'Manage navigation' });
+		expect(within(manageNav).getByRole('link', { name: /Users/ }).getAttribute('aria-current')).toBe('page');
+		expect(within(manageNav).getByRole('link', { name: /Admin/ }).getAttribute('aria-current')).toBeNull();
+	});
+
+	it('does not render the Manage button or sheet for regular USER accounts', () => {
+		authStore.principal = {
+			accountId: 'acc-user',
+			username: 'viewer',
+			role: 'USER',
+			linkedMediaUserIds: ['u-2'],
+			authSource: 'SESSION_COOKIE',
+			avatarUrl: null
+		};
+
+		render(AppShell);
+
+		const mobileNav = screen.getByRole('navigation', { name: 'Mobile navigation' });
+		expect(within(mobileNav).queryByRole('button', { name: 'Manage' })).toBeNull();
+		expect(within(mobileNav).getAllByRole('link').map((el) => el.textContent?.trim())).toEqual([
+			'Live',
+			'History',
+			'Libraries',
+			'Year in Review'
+		]);
 	});
 });

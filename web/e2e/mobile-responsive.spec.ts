@@ -71,17 +71,32 @@ test.describe('Responsive mobile viewport: bottom navigation, compact cards & us
 		await page.keyboard.press('Escape');
 		await expect(sheetDialog).not.toBeVisible();
 
-		// Navigate across Users, Libraries, Admin, and back to Live via mobile bottom nav
-		await mobileNav.getByRole('link', { name: 'Users' }).click();
+		// Mobile bottom nav keeps 5 slots (Live, History, Libraries, Manage, Profile) and folds Users + Admin into Manage sheet
+		await expect(mobileNav.getByRole('link', { name: 'Users' })).toHaveCount(0);
+		await expect(mobileNav.getByRole('link', { name: 'Admin' })).toHaveCount(0);
+		const manageBtn = mobileNav.getByRole('button', { name: 'Manage' });
+		await expect(manageBtn).toBeVisible();
+
+		await manageBtn.click();
+		const manageDialog = page.getByRole('dialog');
+		await expect(manageDialog.getByRole('heading', { name: 'Manage' })).toBeVisible();
+		await manageDialog.getByRole('link', { name: /Users/ }).click();
 		await expect(page).toHaveURL(`${miru.baseUrl}/users`);
+		await expect(manageDialog).not.toBeVisible();
 		await expect(page.getByRole('heading', { name: 'Users' })).toBeVisible();
+		await expect(manageBtn).toHaveAttribute('data-active', 'true');
 
 		await mobileNav.getByRole('link', { name: 'Libraries' }).click();
 		await expect(page).toHaveURL(`${miru.baseUrl}/libraries`);
 		await expect(page.getByRole('heading', { name: 'Libraries' })).toBeVisible();
+		await expect(manageBtn).toHaveAttribute('data-active', 'false');
 
-		await mobileNav.getByRole('link', { name: 'Admin' }).click();
+		await manageBtn.click();
+		await expect(manageDialog.getByRole('heading', { name: 'Manage' })).toBeVisible();
+		await manageDialog.getByRole('link', { name: /Admin/ }).click();
 		await expect(page).toHaveURL(`${miru.baseUrl}/admin`);
+		await expect(manageDialog).not.toBeVisible();
+		await expect(manageBtn).toHaveAttribute('data-active', 'true');
 		await expect(page.getByRole('heading', { name: 'Admin & Access Control' })).toBeVisible();
 		// All 6 Admin sections are reachable in one tap at phone width without horizontal overflow
 		for (const section of ['Servers', 'Accounts', 'API Keys', 'Guardrails', 'Webhooks', 'Import']) {

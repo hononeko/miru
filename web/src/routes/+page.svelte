@@ -22,6 +22,7 @@
 	import TerminateStreamSheet from '$components/miru/TerminateStreamSheet.svelte';
 	import UnlinkedUserEmptyState from '$components/miru/UnlinkedUserEmptyState.svelte';
 	import DailyActivityPanel from '$components/miru/DailyActivityPanel.svelte';
+	import TopWatchedPanel from '$components/miru/TopWatchedPanel.svelte';
 	import ViewingHeatmap from '$components/miru/ViewingHeatmap.svelte';
 	import ClientsCodecsPanel from '$components/miru/ClientsCodecsPanel.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
@@ -253,8 +254,8 @@
 	const topWatched = $derived.by(() => {
 		if (!overview) return [];
 		const combined = [
-			...overview.topShows.map((s) => ({ ...s, kind: 'TV Show' })),
-			...overview.topMovies.map((m) => ({ ...m, kind: 'Movie' }))
+			...overview.topShows.map((s) => ({ ...s, kind: 'TV Show' as const })),
+			...overview.topMovies.map((m) => ({ ...m, kind: 'Movie' as const }))
 		];
 		return combined
 			.sort((a, b) =>
@@ -262,7 +263,7 @@
 					? b.watchDurationSec - a.watchDurationSec || b.playCount - a.playCount
 					: b.playCount - a.playCount || b.watchDurationSec - a.watchDurationSec
 			)
-			.slice(0, 4);
+			.slice(0, 5);
 	});
 </script>
 
@@ -535,47 +536,17 @@
 						class="lg:col-span-2"
 					/>
 
-					<div
-						class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none"
-					>
-						<h3 class="font-heading text-sm font-semibold text-fg-primary">Top Watched ({range})</h3>
-						{#if topWatched.length === 0}
-							<div class="flex flex-1 items-center justify-center rounded-lg bg-elevated/50 py-8 text-xs text-fg-muted">
-								{loadingStats ? 'Loading stats…' : 'No plays in this range'}
-							</div>
-						{:else}
-							<div class="flex flex-col gap-2">
-								{#each topWatched as item, idx}
-									<button
-										type="button"
-										onclick={() =>
-											void mediaDetailsModal.open(item.ratingKey, {
-												preferSeries: item.kind === 'TV Show',
-												...(selectedServerId ? { serverId: selectedServerId } : {})
-											})}
-										class="group flex w-full cursor-pointer items-center justify-between gap-3 rounded-lg border border-transparent bg-elevated px-3 py-2 text-left transition-[background-color,border-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:border-cyan/50 hover:bg-subtle/60 active:scale-[0.99] motion-reduce:active:scale-100"
-									>
-										<div class="flex min-w-0 items-center gap-2.5">
-											<span class="font-mono text-xs font-bold text-fg-secondary tabular-nums">
-												{String(idx + 1).padStart(2, '0')}
-											</span>
-											<div class="min-w-0">
-												<p class="truncate font-heading text-xs font-semibold text-fg-primary transition-colors group-hover:text-cyan-hi">
-													{item.title}
-												</p>
-												<p class="text-xs text-fg-muted">
-													{item.kind} · {formatCount(item.playCount, 'play', 'plays')}
-												</p>
-											</div>
-										</div>
-										<span class="shrink-0 font-mono text-xs font-semibold text-fg-secondary tabular-nums">
-											{formatDurationSec(item.watchDurationSec)}
-										</span>
-									</button>
-								{/each}
-							</div>
-						{/if}
-					</div>
+					<TopWatchedPanel
+						items={topWatched}
+						{range}
+						metric={analyticsMetric}
+						loading={loadingStats}
+						onselect={(item) =>
+							void mediaDetailsModal.open(item.ratingKey, {
+								preferSeries: item.kind === 'TV Show',
+								...(selectedServerId ? { serverId: selectedServerId } : {})
+							})}
+					/>
 				</section>
 
 				<!-- Watch Analytics: Clients, Codecs & Transcode Reasons + Viewing Heatmap -->

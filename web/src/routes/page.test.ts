@@ -676,4 +676,85 @@ describe('Live Activity page fixes', () => {
 			serversStore.reset();
 		}
 	});
+
+	it('renders up to 5 Top Watched entries with share bars (without posters) and opens MediaDetailsModal on click', async () => {
+		const openSpy = vi.spyOn(mediaDetailsModal, 'open').mockResolvedValue(undefined);
+		const overviewWithTop: OverviewStatsResponse = {
+			...makeOverview(),
+			topShows: [
+				{
+					ratingKey: 'rk-sev',
+					title: 'Severance',
+					playCount: 6,
+					watchDurationSec: 21_600,
+					thumbUrl: '/api/v1/media/rk-sev/thumb'
+				},
+				{
+					ratingKey: 'rk-andor',
+					title: 'Andor',
+					playCount: 5,
+					watchDurationSec: 18_000,
+					thumbUrl: null
+				},
+				{
+					ratingKey: 'rk-shogun',
+					title: 'Shogun',
+					playCount: 4,
+					watchDurationSec: 14_400,
+					thumbUrl: null
+				}
+			],
+			topMovies: [
+				{
+					ratingKey: 'rk-dune',
+					title: 'Dune',
+					playCount: 3,
+					watchDurationSec: 9_000,
+					thumbUrl: null
+				},
+				{
+					ratingKey: 'rk-akira',
+					title: 'Akira',
+					playCount: 2,
+					watchDurationSec: 7_200,
+					thumbUrl: null
+				},
+				{
+					ratingKey: 'rk-sixth',
+					title: 'Overflow Sixth',
+					playCount: 1,
+					watchDurationSec: 1_800,
+					thumbUrl: null
+				}
+			]
+		};
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/stats/overview') {
+				return { data: overviewWithTop, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/stats/clients') {
+				return { data: emptyClients, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/stats/heatmap') {
+				return { data: emptyHeatmap, response: new Response(null, { status: 200 }) };
+			}
+			return { data: { configured: true, connected: true, credentialSource: 'OAUTH' }, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		const { container } = render(LiveActivityPage);
+
+		const showBtn = await screen.findByRole('button', { name: /Severance/ });
+		expect(showBtn.getAttribute('title')).toBe('View details for Severance');
+		expect(container.querySelector('img[src="/api/v1/media/rk-sev/thumb"]')).toBeNull();
+		expect(screen.getByText('05')).toBeTruthy();
+		expect(screen.getByRole('button', { name: /Akira/ })).toBeTruthy();
+		expect(screen.queryByText('Overflow Sixth')).toBeNull();
+
+		await fireEvent.click(showBtn);
+		expect(openSpy).toHaveBeenCalledWith('rk-sev', { preferSeries: true });
+
+		const movieBtn = screen.getByRole('button', { name: /Dune/ });
+		await fireEvent.click(movieBtn);
+		expect(openSpy).toHaveBeenCalledWith('rk-dune', { preferSeries: false });
+	});
 });

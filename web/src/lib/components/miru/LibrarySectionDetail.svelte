@@ -26,6 +26,7 @@
 	import SegmentedBar, { type ShareSegment } from '$components/miru/SegmentedBar.svelte';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import { latestRequest } from '$lib/latestRequest';
+	import { groupRecentMediaItems } from '$lib/recentMedia';
 	import {
 		buildStaleMediaCsv,
 		formatStaleDisplayTitle,
@@ -44,23 +45,32 @@
 		cn,
 		formatBytes,
 		formatCalendarDate,
+		formatCatalogDuration,
 		formatCount,
-		formatDurationSec,
 		formatStatPercent,
 		getCalendarDateAxisParts
 	} from '$lib/utils';
+
+	type SectionTab = 'overview' | 'hygiene';
 
 	type Props = {
 		stats: LibraryStatsResponse;
 		recentItems: RecentMediaItemResponse[];
 		loadingSection?: boolean;
+		initialTab?: SectionTab;
 	};
 
-	let { stats, recentItems, loadingSection = false }: Props = $props();
+	let { stats, recentItems, loadingSection = false, initialTab = 'overview' }: Props = $props();
 
-	type SectionTab = 'overview' | 'hygiene';
 	type StaleViewMode = 'table' | 'cards';
 	let activeTab = $state<SectionTab>('overview');
+	let appliedInitialTab: SectionTab | null = null;
+	$effect.pre(() => {
+		if (initialTab !== appliedInitialTab) {
+			appliedInitialTab = initialTab;
+			activeTab = initialTab;
+		}
+	});
 	// The hygiene report covers the whole server's playback and is only useful to someone who can delete media.
 	const showHygiene = $derived(authStore.isAdmin && activeTab === 'hygiene');
 	const STALE_PAGE_SIZE = 100;
@@ -167,6 +177,22 @@
 		staleReport
 			? sortStaleMediaItems(staleReport.items, tableSortField, tableSortDir, getServerFallback())
 			: []
+	);
+
+	// A library section normally belongs to one server; only show the Server column when rows actually span servers.
+	const hasMultipleStaleServers = $derived.by(() => {
+		if (!staleReport || staleReport.items.length === 0) return false;
+		const serverKeys = new Set<string>();
+		for (const item of staleReport.items) {
+			const resolved = resolveStaleServerInfo(item, getServerFallback(item.serverId));
+			serverKeys.add(resolved.id || resolved.name);
+			if (serverKeys.size > 1) return true;
+		}
+		return false;
+	});
+
+	const visibleStaleColumns = $derived(
+		hasMultipleStaleServers ? STALE_COLUMNS : STALE_COLUMNS.filter((col) => col.field !== 'server')
 	);
 
 	const paletteColors = ['bg-chart-1', 'bg-chart-2', 'bg-chart-3', 'bg-chart-4', 'bg-fg-muted'];
@@ -398,74 +424,12 @@
 		}
 	});
 
-	type RecentDisplayCard = {
-		key: string;
-		item: RecentMediaItemResponse;
-		title: string;
-		seriesTitle: string | null;
-		episodeCount: number;
-		latestAddedAtMs: number | null;
-	};
-
-	const recentDisplayCards = $derived.by<RecentDisplayCard[]>(() => {
-		const shouldGroupEpisodes =
-			stats.section.sectionType === 'show' ||
-			recentItems.some((item) => item.mediaType === 'episode' && Boolean(item.grandparentTitle?.trim()));
-
-		if (!shouldGroupEpisodes) {
-			return recentItems.map((item) => ({
-				key: `${item.serverId ?? ''}:${item.ratingKey}`,
-				item,
-				title: item.title,
-				seriesTitle: null,
-				episodeCount: 1,
-				latestAddedAtMs: item.addedAtMs ?? null
-			}));
-		}
-
-		const cards: RecentDisplayCard[] = [];
-		const groupsByKey = new Map<string, RecentDisplayCard>();
-
-		for (const item of recentItems) {
-			const series = item.grandparentTitle?.trim() || null;
-			if (!series) {
-				cards.push({
-					key: `${item.serverId ?? ''}:${item.ratingKey}`,
-					item,
-					title: item.title,
-					seriesTitle: null,
-					episodeCount: 1,
-					latestAddedAtMs: item.addedAtMs ?? null
-				});
-				continue;
-			}
-			const groupKey = `${item.serverId ?? stats.section.serverId ?? ''}::${series.toLowerCase()}`;
-			const existing = groupsByKey.get(groupKey);
-			if (existing) {
-				existing.episodeCount += 1;
-				if (
-					item.addedAtMs != null &&
-					(existing.latestAddedAtMs == null || item.addedAtMs > existing.latestAddedAtMs)
-				) {
-					existing.latestAddedAtMs = item.addedAtMs;
-					existing.item = item;
-				}
-			} else {
-				const card: RecentDisplayCard = {
-					key: groupKey,
-					item,
-					title: item.title,
-					seriesTitle: series,
-					episodeCount: 1,
-					latestAddedAtMs: item.addedAtMs ?? null
-				};
-				groupsByKey.set(groupKey, card);
-				cards.push(card);
-			}
-		}
-
-		return cards;
-	});
+	const recentDisplayCards = $derived(
+		groupRecentMediaItems(recentItems, {
+			sectionType: stats.section.sectionType,
+			fallbackServerId: stats.section.serverId
+		})
+	);
 </script>
 
 <!-- Section View Mode Switcher (Overview vs Hygiene / Stale Media) -->
@@ -566,7 +530,7 @@
 
 			<div class="flex items-center justify-between rounded-lg bg-elevated px-3 py-2 text-xs">
 				<span class="text-fg-secondary">
-					Runtime: <span class="font-mono tabular-nums">{formatDurationSec(Math.floor(stats.section.totalDurationMs / 1000))}</span>
+					Runtime: <span class="font-mono tabular-nums">{formatCatalogDuration(Math.floor(stats.section.totalDurationMs / 1000))}</span>
 				</span>
 				<span class="font-mono font-semibold text-cyan-hi tabular-nums">{formatBytes(stats.section.totalSizeBytes)}</span>
 			</div>
@@ -656,9 +620,9 @@
 			/>
 		</div>
 
-		<section class="flex flex-col gap-4">
-			<!-- Threshold, Sort, View & Export Controls -->
-			<div class="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
+		<section class="flex flex-col gap-3.5">
+			<!-- Heading + Export row -->
+			<div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
 				<div class="min-w-0">
 					<h2 class="font-heading text-sm font-semibold text-fg-primary">
 						Stale & Unwatched Media · {stats.section.title}
@@ -668,6 +632,20 @@
 					</p>
 				</div>
 
+				<Button
+					variant="outline"
+					size="sm"
+					class="shrink-0 self-start"
+					disabled={exportingCsv || loadingStale || !staleReport || staleReport.totalStaleCount === 0}
+					onclick={() => void exportStaleCsv()}
+				>
+					<Download class="h-3.5 w-3.5" />
+					{exportingCsv ? 'Exporting…' : 'Export CSV'}
+				</Button>
+			</div>
+
+			<!-- Threshold, Sort & View Controls -->
+			<div class="flex flex-wrap items-center justify-between gap-2">
 				<div class="flex flex-wrap items-center gap-2">
 					<SegmentedControl
 						options={THRESHOLD_OPTIONS}
@@ -683,24 +661,14 @@
 						onchange={selectStalePresetSort}
 						label="Stale media sort"
 					/>
-
-					<SegmentedControl
-						options={STALE_VIEW_OPTIONS}
-						value={staleView}
-						onchange={(next) => (staleView = next)}
-						label="Stale media view"
-					/>
-
-					<Button
-						variant="outline"
-						size="sm"
-						disabled={exportingCsv || loadingStale || !staleReport || staleReport.totalStaleCount === 0}
-						onclick={() => void exportStaleCsv()}
-					>
-						<Download class="h-3.5 w-3.5" />
-						{exportingCsv ? 'Exporting…' : 'Export CSV'}
-					</Button>
 				</div>
+
+				<SegmentedControl
+					options={STALE_VIEW_OPTIONS}
+					value={staleView}
+					onchange={(next) => (staleView = next)}
+					label="Stale media view"
+				/>
 			</div>
 
 			{#if staleExportError}
@@ -739,7 +707,7 @@
 							<table class="w-full border-collapse text-left">
 								<thead>
 									<tr class="border-b border-border bg-elevated font-heading text-xs font-semibold text-fg-muted">
-										{#each STALE_COLUMNS as column (column.field)}
+										{#each visibleStaleColumns as column (column.field)}
 											{@const active = tableSortField === column.field}
 											<th
 												aria-sort={active ? (tableSortDir === 'desc' ? 'descending' : 'ascending') : 'none'}
@@ -792,7 +760,9 @@
 														</p>
 													{/if}
 													<div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-muted md:hidden">
-														<span class="font-medium text-fg-secondary">{server.name}</span>
+														{#if hasMultipleStaleServers}
+															<span class="font-medium text-fg-secondary">{server.name}</span>
+														{/if}
 														<span>Added <Timestamp at={item.addedAtMs} /></span>
 														<span>
 															{#if item.lastPlayedAtMs}
@@ -804,17 +774,19 @@
 													</div>
 												</div>
 											</td>
-											<td class="hidden whitespace-nowrap px-4 py-3 md:table-cell">
-												{#if server.type}
-													<ServerBadge
-														serverId={server.id}
-														serverType={server.type}
-														serverName={server.name}
-													/>
-												{:else}
-													<span class="text-xs text-fg-secondary">{server.name}</span>
-												{/if}
-											</td>
+											{#if hasMultipleStaleServers}
+												<td class="hidden whitespace-nowrap px-4 py-3 md:table-cell">
+													{#if server.type}
+														<ServerBadge
+															serverId={server.id}
+															serverType={server.type}
+															serverName={server.name}
+														/>
+													{:else}
+														<span class="text-xs text-fg-secondary">{server.name}</span>
+													{/if}
+												</td>
+											{/if}
 											<td class="whitespace-nowrap px-4 py-3 text-right font-mono text-xs font-semibold text-fg-primary tabular-nums">
 												{formatBytes(item.fileSizeBytes)}
 											</td>
@@ -867,14 +839,16 @@
 									</div>
 
 									<div class="flex flex-wrap items-center gap-1.5">
-										{#if server.type}
-											<ServerBadge
-												serverId={server.id}
-												serverType={server.type}
-												serverName={server.name}
-											/>
-										{:else}
-											<Tag tone="neutral">{server.name}</Tag>
+										{#if hasMultipleStaleServers}
+											{#if server.type}
+												<ServerBadge
+													serverId={server.id}
+													serverType={server.type}
+													serverName={server.name}
+												/>
+											{:else}
+												<Tag tone="neutral">{server.name}</Tag>
+											{/if}
 										{/if}
 										{#if item.year}
 											<Tag tone="neutral" mono>{item.year}</Tag>

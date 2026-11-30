@@ -45,6 +45,26 @@ data class LibraryRecentResult(
     val items: List<MediaItemCacheRecord>,
 )
 
+data class CrossLibraryRecentResult(
+    val items: List<MediaItemCacheRecord>,
+    val sectionsByKey: Map<Pair<String, String>, LibrarySectionRecord>,
+)
+
+data class SectionHygieneSummaryResult(
+    val section: LibrarySectionRecord,
+    val staleCount: Int,
+    val reclaimableBytes: Long,
+    val neverPlayedCount: Int,
+)
+
+data class LibraryHygieneSummaryResult(
+    val unwatchedDays: Int,
+    val totalStaleCount: Int,
+    val totalReclaimableBytes: Long,
+    val neverPlayedCount: Int,
+    val sections: List<SectionHygieneSummaryResult>,
+)
+
 data class LibraryStaleResult(
     val section: LibrarySectionRecord,
     val unwatchedDays: Int,
@@ -182,6 +202,85 @@ class LibraryQueryService(
             LibraryRecentResult(
                 section = section,
                 items = items,
+            )
+        }
+
+    suspend fun getRecentlyAddedAcrossLibraries(
+        principal: MiruPrincipal,
+        serverId: String? = null,
+        limit: Int = DEFAULT_CROSS_LIBRARY_RECENT_LIMIT,
+    ): Either<MiruError, CrossLibraryRecentResult> =
+        either {
+            ensure(limit in 1..MAX_RECENT_LIMIT) {
+                MiruError.ValidationError(
+                    message = "Invalid limit parameter",
+                    fieldErrors = mapOf("limit" to "must be between 1 and $MAX_RECENT_LIMIT"),
+                )
+            }
+            val sections = listLibraries(principal = principal, serverId = serverId).bind()
+            if (sections.isEmpty()) {
+                return@either CrossLibraryRecentResult(items = emptyList(), sectionsByKey = emptyMap())
+            }
+            val sectionsByKey = sections.associateBy { it.serverId to it.sectionKey }
+            val items =
+                libraryRepository
+                    .findRecentlyAddedAcrossSections(
+                        sections = sectionsByKey.keys,
+                        limit = limit,
+                    ).bind()
+            CrossLibraryRecentResult(items = items, sectionsByKey = sectionsByKey)
+        }
+
+    /** Admin only: summarizes reclaimable/stale media across every matching library section. */
+    suspend fun getHygieneSummary(
+        principal: MiruPrincipal,
+        serverId: String? = null,
+        unwatchedDays: Int = DEFAULT_STALE_UNWATCHED_DAYS,
+    ): Either<MiruError, LibraryHygieneSummaryResult> =
+        either {
+            principal.requireAdmin().bind()
+            ensure(unwatchedDays in 0..MAX_STALE_UNWATCHED_DAYS) {
+                MiruError.ValidationError(
+                    message = "Invalid hygiene summary query parameters",
+                    fieldErrors = mapOf("unwatchedDays" to "must be between 0 and $MAX_STALE_UNWATCHED_DAYS"),
+                )
+            }
+            val sections = listLibraries(principal = principal, serverId = serverId).bind()
+            if (sections.isEmpty()) {
+                return@either LibraryHygieneSummaryResult(
+                    unwatchedDays = unwatchedDays,
+                    totalStaleCount = 0,
+                    totalReclaimableBytes = 0L,
+                    neverPlayedCount = 0,
+                    sections = emptyList(),
+                )
+            }
+            val sectionsByKey = sections.associateBy { it.serverId to it.sectionKey }
+            val neverPlayedOnly = unwatchedDays == 0
+            val cutoffMs = if (neverPlayedOnly) null else clock() - unwatchedDays.toLong() * MILLIS_PER_DAY
+            val rawSummaries =
+                libraryRepository
+                    .summarizeStaleMediaBySection(
+                        serverId = serverId,
+                        unwatchedCutoffMs = cutoffMs,
+                        neverPlayedOnly = neverPlayedOnly,
+                    ).bind()
+            val matched =
+                rawSummaries.mapNotNull { summary ->
+                    val section = sectionsByKey[summary.serverId to summary.sectionKey] ?: return@mapNotNull null
+                    SectionHygieneSummaryResult(
+                        section = section,
+                        staleCount = summary.staleCount,
+                        reclaimableBytes = summary.reclaimableBytes,
+                        neverPlayedCount = summary.neverPlayedCount,
+                    )
+                }
+            LibraryHygieneSummaryResult(
+                unwatchedDays = unwatchedDays,
+                totalStaleCount = matched.sumOf { it.staleCount },
+                totalReclaimableBytes = matched.sumOf { it.reclaimableBytes },
+                neverPlayedCount = matched.sumOf { it.neverPlayedCount },
+                sections = matched,
             )
         }
 
@@ -377,6 +476,7 @@ class LibraryQueryService(
         const val DEFAULT_STATS_LIMIT = 90
         const val MAX_STATS_LIMIT = 365
         const val DEFAULT_RECENT_LIMIT = 25
+        const val DEFAULT_CROSS_LIBRARY_RECENT_LIMIT = 12
         const val MAX_RECENT_LIMIT = 100
         const val DEFAULT_STALE_UNWATCHED_DAYS = 180
         const val MAX_STALE_UNWATCHED_DAYS = 36_500

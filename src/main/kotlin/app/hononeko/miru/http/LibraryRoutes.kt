@@ -77,6 +77,27 @@ private fun Route.registerLibraryReadRoutes(libraryQueryService: LibraryQuerySer
         call.respondEither(result)
     }
 
+    get("/recent") {
+        val query = call.request.queryParameters
+        val result =
+            either {
+                val principal = call.requireMiruPrincipal().bind()
+                val limit =
+                    parseOptionalIntParam(query, "limit", LibraryQueryService.DEFAULT_CROSS_LIBRARY_RECENT_LIMIT).bind()
+                val serverId = query["serverId"]
+                val recent =
+                    libraryQueryService
+                        .getRecentlyAddedAcrossLibraries(
+                            principal = principal,
+                            serverId = serverId,
+                            limit = limit,
+                        ).bind()
+                val serversById = libraryQueryService.loadServersById()
+                recent.toResponse(serversById)
+            }
+        call.respondEither(result)
+    }
+
     get("/{id}") {
         val sectionId = call.parameters["id"].orEmpty()
         val serverId = call.request.queryParameters["serverId"]
@@ -148,6 +169,31 @@ private fun Route.registerLibraryReadRoutes(libraryQueryService: LibraryQuerySer
 }
 
 private fun Route.registerLibraryAdminRoutes(libraryQueryService: LibraryQueryService) {
+    get("/hygiene") {
+        val query = call.request.queryParameters
+        val result =
+            either {
+                val principal = call.requireMiruPrincipal().bind()
+                val unwatchedDays =
+                    parseOptionalIntParam(
+                        query,
+                        "unwatchedDays",
+                        LibraryQueryService.DEFAULT_STALE_UNWATCHED_DAYS,
+                    ).bind()
+                val serverId = query["serverId"]
+                val summary =
+                    libraryQueryService
+                        .getHygieneSummary(
+                            principal = principal,
+                            serverId = serverId,
+                            unwatchedDays = unwatchedDays,
+                        ).bind()
+                val serversById = libraryQueryService.loadServersById()
+                summary.toResponse(serversById)
+            }
+        call.respondEither(result)
+    }
+
     get("/{id}/stale") {
         val sectionId = call.parameters["id"].orEmpty()
         val query = call.request.queryParameters

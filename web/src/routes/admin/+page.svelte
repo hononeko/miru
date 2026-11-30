@@ -80,7 +80,7 @@
 	} from '$lib/tautulliUpload';
 	import { jellyfinQuickConnectTarget, jellyfinQuickConnectUrl } from '$lib/jellyfin';
 	import { latestRequest } from '$lib/latestRequest';
-	import { readRouteCache, writeRouteCache } from '$lib/routeCache';
+	import { clearRouteCache, readRouteCache, writeRouteCache } from '$lib/routeCache';
 	import { parseReleaseNotes, type ReleaseNoteInline } from '$lib/releaseNotes';
 	import ActionMenu, { type ActionMenuItem } from '$components/ui/ActionMenu.svelte';
 	import ConfirmDestructiveButton from '$components/ui/ConfirmDestructiveButton.svelte';
@@ -1274,6 +1274,7 @@
 			serverNotice = `Disconnected '${res.serverName}'. Playback history, users, and libraries are kept.${closedText}${noticeText}`;
 			disconnectOpen = false;
 			disconnectTarget = null;
+			clearRouteCache();
 			await Promise.all([serversStore.refresh(true), streamsStore.refresh(), loadAll()]);
 		} catch (err) {
 			disconnectError = err instanceof MiruApiError ? err.detail : 'Failed to disconnect server';
@@ -1314,6 +1315,7 @@
 			removeOpen = false;
 			removeTarget = null;
 			removeConfirmName = '';
+			clearRouteCache();
 			await Promise.all([serversStore.refresh(true), streamsStore.refresh(), loadAll()]);
 		} catch (err) {
 			removeError = err instanceof MiruApiError ? err.detail : 'Failed to remove server';

@@ -105,16 +105,17 @@ private fun createLibraryRouteHarness(): LibraryRouteHarness {
             session = SessionConfig(),
             auth = authConfig,
         )
+    val serverRepo = ExposedMediaServerRepository(handle)
     val libraryRepo = ExposedLibraryRepository(handle)
     return LibraryRouteHarness(
         tempDir = dir,
         dbHandle = handle,
         appConfig = appConfig,
         authService = authService,
-        serverRepo = ExposedMediaServerRepository(handle),
+        serverRepo = serverRepo,
         userRepo = userRepo,
         libraryRepo = libraryRepo,
-        queryService = LibraryQueryService(libraryRepo),
+        queryService = LibraryQueryService(libraryRepo, mediaServerRepository = serverRepo),
     )
 }
 
@@ -293,18 +294,29 @@ class LibraryRoutesTest :
 
                     // Unauthenticated rejected
                     client.get("/api/v1/libraries").status shouldBe HttpStatusCode.Unauthorized
+                    client.get("/api/v1/libraries/recent").status shouldBe HttpStatusCode.Unauthorized
+                    client.get("/api/v1/libraries/hygiene").status shouldBe HttpStatusCode.Unauthorized
                     client.get("/api/v1/libraries/1").status shouldBe HttpStatusCode.Unauthorized
                     client.get("/api/v1/libraries/1/stats").status shouldBe HttpStatusCode.Unauthorized
                     client.get("/api/v1/libraries/1/recent").status shouldBe HttpStatusCode.Unauthorized
                     client.get("/api/v1/libraries/1/stale").status shouldBe HttpStatusCode.Unauthorized
 
-                    // Unlinked USER sees empty library list and receives 403 on detail/stats/recent
+                    // Unlinked USER sees empty library list & recent list and receives 403 on hygiene/detail/stats/recent/stale
                     val unlinkedListResp =
                         client.get("/api/v1/libraries") {
                             cookie(SESSION_COOKIE_NAME, userLogin.signedToken)
                         }
                     unlinkedListResp.status shouldBe HttpStatusCode.OK
                     MiruJson.decodeFromString<LibraryListResponse>(unlinkedListResp.bodyAsText()).libraries.shouldBeEmpty()
+                    val unlinkedRecentResp =
+                        client.get("/api/v1/libraries/recent") {
+                            cookie(SESSION_COOKIE_NAME, userLogin.signedToken)
+                        }
+                    unlinkedRecentResp.status shouldBe HttpStatusCode.OK
+                    MiruJson.decodeFromString<CrossLibraryRecentListResponse>(unlinkedRecentResp.bodyAsText()).items.shouldBeEmpty()
+                    client
+                        .get("/api/v1/libraries/hygiene") { cookie(SESSION_COOKIE_NAME, userLogin.signedToken) }
+                        .status shouldBe HttpStatusCode.Forbidden
                     client
                         .get("/api/v1/libraries/1") { cookie(SESSION_COOKIE_NAME, userLogin.signedToken) }
                         .status shouldBe HttpStatusCode.Forbidden
@@ -919,6 +931,234 @@ class LibraryRoutesTest :
                         .post("/api/v1/libraries/sync") {
                             cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
                         }.status shouldBe HttpStatusCode.BadGateway
+                }
+            }
+        }
+
+        test("GET /api/v1/libraries/recent and /hygiene support multi-server, RBAC scoping, and bounds validation") {
+            createLibraryRouteHarness().use { harness ->
+                seedSampleLibraryData(harness)
+                val adminLogin = harness.authService.setupInitialAdmin("admin", "Admin-password-123").shouldBeRight()
+
+                harness.serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-2",
+                            name = "KerrLab Jellyfin",
+                            serverType = "jellyfin",
+                            machineId = "mach-2",
+                            baseUrl = "http://jellyfin.internal:8096",
+                            createdAtMs = 2_000L,
+                            updatedAtMs = 2_000L,
+                        ),
+                    ).shouldBeRight()
+                harness.libraryRepo
+                    .upsertSection(
+                        LibrarySectionRecord(
+                            serverId = "srv-2",
+                            sectionKey = "jf-1",
+                            title = "Anime",
+                            sectionType = "show",
+                            itemCount = 12,
+                            childCount = 24,
+                            leafCount = 240,
+                            totalSizeBytes = 400_000_000_000L,
+                            totalDurationMs = 500_000_000L,
+                            updatedAtMs = 60_000L,
+                        ),
+                    ).shouldBeRight()
+                harness.libraryRepo
+                    .upsertMediaItems(
+                        listOf(
+                            MediaItemCacheRecord(
+                                serverId = "srv-1",
+                                ratingKey = "rk-show-1",
+                                sectionKey = "2",
+                                mediaType = "episode",
+                                title = "Pilot",
+                                parentTitle = "Season 1",
+                                grandparentTitle = "Andor",
+                                year = 2022,
+                                thumbPath = "/library/metadata/rk-show-1/thumb/1",
+                                durationMs = 2_700_000L,
+                                tech = MediaItemTechRecord(fileSizeBytes = 4_000_000_000L, videoResolution = "1080p"),
+                                addedAtMs = 55_000L,
+                                updatedAtMs = 60_000L,
+                            ),
+                            MediaItemCacheRecord(
+                                serverId = "srv-2",
+                                ratingKey = "jf-ep-1",
+                                sectionKey = "jf-1",
+                                mediaType = "episode",
+                                title = "Departure",
+                                parentTitle = "Season 1",
+                                grandparentTitle = "Frieren",
+                                year = 2023,
+                                thumbPath = "/Items/jf-ep-1/Images/Primary",
+                                durationMs = 1_440_000L,
+                                tech = MediaItemTechRecord(fileSizeBytes = 30_000_000_000L, videoResolution = "4k"),
+                                addedAtMs = 65_000L,
+                                updatedAtMs = 65_000L,
+                            ),
+                        ),
+                    ).shouldBeRight()
+
+                harness.userRepo
+                    .upsert(
+                        UserRecord(
+                            id = "mu-bob",
+                            serverId = "srv-1",
+                            externalUserId = "2002",
+                            username = "bob",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                harness.libraryRepo
+                    .replaceUserLibraryAccess(
+                        serverId = "srv-1",
+                        records =
+                            listOf(
+                                UserLibraryAccessRecord(
+                                    serverId = "srv-1",
+                                    externalUserId = "2002",
+                                    allLibraries = false,
+                                    sectionKeys = setOf("1"),
+                                    updatedAtMs = 5_000L,
+                                ),
+                            ),
+                    ).shouldBeRight()
+                harness.authService
+                    .createAccount("bob", "Bob-password-123", role = MiruRole.USER, linkedMediaUserIds = setOf("mu-bob"))
+                    .shouldBeRight()
+                val bobLogin = harness.authService.login("bob", "Bob-password-123").shouldBeRight()
+
+                testApplication {
+                    setupLibraryApp(harness)
+
+                    // ADMIN gets cross-library recent additions across both servers with sectionTitle and proxied thumbs
+                    val recentResp =
+                        client.get("/api/v1/libraries/recent?limit=3") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                        }
+                    recentResp.status shouldBe HttpStatusCode.OK
+                    val recentText = recentResp.bodyAsText()
+                    recentText shouldNotContain SECRET_PLEX_TOKEN
+                    recentText shouldNotContain SECRET_PLEX_URL
+                    recentText shouldNotContain "/library/metadata/rk-show-1/thumb"
+                    val recent = MiruJson.decodeFromString<CrossLibraryRecentListResponse>(recentText)
+                    recent.items.map { Triple(it.serverId, it.ratingKey, it.sectionTitle) } shouldContainExactly
+                        listOf(
+                            Triple("srv-2", "jf-ep-1", "Anime"),
+                            Triple("srv-1", "rk-show-1", "TV Shows"),
+                            Triple("srv-1", "rk-2", "Movies"),
+                        )
+                    recent.items.first().serverName shouldBe "KerrLab Jellyfin"
+                    recent.items.first().serverType shouldBe "jellyfin"
+                    recent.items.first().thumbUrl shouldBe "/api/v1/media/jf-ep-1/thumb"
+
+                    // Server filter scopes cross-library recent additions
+                    val recentSrv1 =
+                        MiruJson.decodeFromString<CrossLibraryRecentListResponse>(
+                            client.get("/api/v1/libraries/recent?serverId=srv-1&limit=10") {
+                                cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    recentSrv1.items.map { it.ratingKey } shouldContainExactly listOf("rk-show-1", "rk-2", "rk-1")
+
+                    // Scoped USER only sees recent additions from shared section "1" on srv-1
+                    val bobRecent =
+                        MiruJson.decodeFromString<CrossLibraryRecentListResponse>(
+                            client.get("/api/v1/libraries/recent?limit=10") {
+                                cookie(SESSION_COOKIE_NAME, bobLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    bobRecent.items.map { it.ratingKey } shouldContainExactly listOf("rk-2", "rk-1")
+
+                    // Non-admin receives 403 on /hygiene even with invalid query params
+                    for (path in listOf("/api/v1/libraries/hygiene", "/api/v1/libraries/hygiene?unwatchedDays=abc")) {
+                        client
+                            .get(path) { cookie(SESSION_COOKIE_NAME, bobLogin.signedToken) }
+                            .status shouldBe HttpStatusCode.Forbidden
+                    }
+
+                    // ADMIN hygiene summary aggregates reclaimable bytes across servers sorted largest first
+                    val hygieneResp =
+                        client.get("/api/v1/libraries/hygiene") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                        }
+                    hygieneResp.status shouldBe HttpStatusCode.OK
+                    val hygiene = MiruJson.decodeFromString<LibraryHygieneSummaryResponse>(hygieneResp.bodyAsText())
+                    hygiene.unwatchedDays shouldBe LibraryQueryService.DEFAULT_STALE_UNWATCHED_DAYS
+                    hygiene.totalStaleCount shouldBe 4
+                    hygiene.neverPlayedCount shouldBe 4
+                    hygiene.totalReclaimableBytes shouldBe 60_000_000_000L
+                    hygiene.sections.map {
+                        Triple(it.sectionKey, it.title, it.reclaimableBytes)
+                    } shouldContainExactly
+                        listOf(
+                            Triple("jf-1", "Anime", 30_000_000_000L),
+                            Triple("1", "Movies", 26_000_000_000L),
+                            Triple("2", "TV Shows", 4_000_000_000L),
+                        )
+                    hygiene.sections.first().serverName shouldBe "KerrLab Jellyfin"
+                    hygiene.sections.first().serverType shouldBe "jellyfin"
+
+                    // Server filter scopes hygiene summary
+                    val hygieneSrv1 =
+                        MiruJson.decodeFromString<LibraryHygieneSummaryResponse>(
+                            client.get("/api/v1/libraries/hygiene?serverId=srv-1&unwatchedDays=0") {
+                                cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    hygieneSrv1.unwatchedDays shouldBe 0
+                    hygieneSrv1.totalStaleCount shouldBe 3
+                    hygieneSrv1.totalReclaimableBytes shouldBe 30_000_000_000L
+                    hygieneSrv1.sections.map { it.sectionKey } shouldContainExactly listOf("1", "2")
+
+                    // Unknown serverId returns empty hygiene summary
+                    val hygieneEmpty =
+                        MiruJson.decodeFromString<LibraryHygieneSummaryResponse>(
+                            client.get("/api/v1/libraries/hygiene?serverId=srv-missing") {
+                                cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    hygieneEmpty.totalStaleCount shouldBe 0
+                    hygieneEmpty.totalReclaimableBytes shouldBe 0L
+                    hygieneEmpty.neverPlayedCount shouldBe 0
+                    hygieneEmpty.sections.shouldBeEmpty()
+
+                    // Bounds and validation
+                    client
+                        .get("/api/v1/libraries/recent?limit=1") { cookie(SESSION_COOKIE_NAME, adminLogin.signedToken) }
+                        .status shouldBe HttpStatusCode.OK
+                    client
+                        .get("/api/v1/libraries/recent?limit=${LibraryQueryService.MAX_RECENT_LIMIT}") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                        }.status shouldBe HttpStatusCode.OK
+                    client
+                        .get("/api/v1/libraries/hygiene?unwatchedDays=${LibraryQueryService.MAX_STALE_UNWATCHED_DAYS}") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                        }.status shouldBe HttpStatusCode.OK
+
+                    for (badPath in listOf(
+                        "/api/v1/libraries/recent?limit=0",
+                        "/api/v1/libraries/recent?limit=${LibraryQueryService.MAX_RECENT_LIMIT + 1}",
+                        "/api/v1/libraries/recent?limit=abc",
+                    )) {
+                        client
+                            .get(badPath) { cookie(SESSION_COOKIE_NAME, adminLogin.signedToken) }
+                            .shouldBeProblem(field = "limit")
+                    }
+                    for (badPath in listOf(
+                        "/api/v1/libraries/hygiene?unwatchedDays=-1",
+                        "/api/v1/libraries/hygiene?unwatchedDays=${LibraryQueryService.MAX_STALE_UNWATCHED_DAYS + 1}",
+                        "/api/v1/libraries/hygiene?unwatchedDays=abc",
+                    )) {
+                        client
+                            .get(badPath) { cookie(SESSION_COOKIE_NAME, adminLogin.signedToken) }
+                            .shouldBeProblem(field = "unwatchedDays")
+                    }
                 }
             }
         }

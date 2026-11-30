@@ -62,6 +62,22 @@ test.describe('Libraries browsing, admin-triggered deep sync & media details', (
 		await expect(page.getByText(/Synced 2 sections \(5 items\)/)).toBeVisible();
 		await expect(page.getByRole('link', { name: /TV Shows/ })).toContainText('1 season · 2 episodes');
 
+		// Overview hero card & cross-library Recently Added populate after deep sync
+		const overview = page.getByRole('region', { name: 'Library overview' });
+		await expect(overview).toContainText('Total Storage');
+		await expect(overview).toContainText('Storage Footprint');
+		await expect(overview).toContainText('Storage Hygiene');
+		const crossLibraryRecent = page.getByRole('region', { name: 'Recently added across libraries' });
+		await expect(crossLibraryRecent).toBeVisible();
+		await expect(crossLibraryRecent.getByRole('button', { name: /Spirited Away/ })).toBeVisible();
+
+		// 1-click Hygiene inspect link opens the largest stale section directly on its Hygiene tab
+		await overview.getByRole('link', { name: /Inspect/i }).click();
+		await expect(page).toHaveURL(/\/libraries\/.+\?.*tab=hygiene/);
+		await expect(page.getByRole('tab', { name: 'Hygiene / Stale Media' })).toHaveAttribute('aria-selected', 'true');
+		await page.locator('main').getByRole('link', { name: 'Libraries' }).click();
+		await expect(page).toHaveURL(`${miru.baseUrl}/libraries`);
+
 		// Open Movies section detail page -> breakdown, Growth History & Recently Added grid populated
 		await page.getByRole('link', { name: /Movies/ }).click();
 		await expect(page).toHaveURL(/\/libraries\/1/);
@@ -107,17 +123,15 @@ test.describe('Libraries browsing, admin-triggered deep sync & media details', (
 		await page.getByRole('radiogroup', { name: 'Stale media sort' }).getByRole('radio', { name: 'Oldest first' }).click();
 		await expect(page.getByRole('button', { name: /Half Loop/ })).toBeVisible();
 
-		// Sortable table is default, names the server per row, and updates aria-sort on column clicks
+		// Sortable table is default, hides the redundant Server column on a single-server section, and updates aria-sort
 		const staleTable = page.locator('table');
 		await expect(staleTable).toBeVisible();
-		for (const headerName of ['Title', 'Server', 'Size', 'Added', 'Last Played']) {
+		for (const headerName of ['Title', 'Size', 'Added', 'Last Played']) {
 			await expect(staleTable.getByRole('columnheader', { name: headerName, exact: true })).toBeVisible();
 		}
+		await expect(staleTable.getByRole('columnheader', { name: 'Server', exact: true })).toHaveCount(0);
 		const staleRows = staleTable.locator('tbody tr');
 		await expect(staleRows).toHaveCount(2);
-		for (let i = 0; i < 2; i++) {
-			await expect(staleRows.nth(i)).toContainText('Miru Lab Plex');
-		}
 		const titleHeader = staleTable.getByRole('columnheader', { name: 'Title', exact: true });
 		await titleHeader.getByRole('button').click();
 		await expect(titleHeader).toHaveAttribute('aria-sort', 'ascending');
@@ -157,6 +171,12 @@ test.describe('Libraries browsing, admin-triggered deep sync & media details', (
 		await expect(page.getByRole('link', { name: /Movies/ })).toBeVisible();
 		await expect(page.getByRole('link', { name: /TV Shows/ })).toHaveCount(0);
 		await expect(page.getByRole('button', { name: 'Sync Libraries' })).toHaveCount(0);
+		const viewerOverview = page.getByRole('region', { name: 'Library overview' });
+		await expect(viewerOverview).toContainText('Total Runtime');
+		await expect(viewerOverview).not.toContainText('Storage Hygiene');
+		const viewerRecent = page.getByRole('region', { name: 'Recently added across libraries' });
+		await expect(viewerRecent.getByRole('button', { name: /Spirited Away/ })).toBeVisible();
+		await expect(viewerRecent.getByRole('button', { name: /Severance/ })).toHaveCount(0);
 
 		// Open Movies detail page: the hygiene report is for admins only, in the UI and the API
 		await page.getByRole('link', { name: /Movies/ }).click();

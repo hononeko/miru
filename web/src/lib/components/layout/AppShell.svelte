@@ -416,13 +416,12 @@
 		<header
 			class="sticky top-0 z-30 flex items-center justify-between gap-2 border-b border-border bg-surface/95 px-3 py-3 backdrop-blur-md sm:px-4 md:hidden"
 		>
-			<a href="/" class="group flex shrink-0 items-center gap-2">
-				<MiruLogo size={26} />
-				<span class="font-display text-lg font-bold tracking-wide text-fg-primary">Miru</span>
-			</a>
-			<div class="flex min-w-0 items-center gap-1.5 sm:gap-2">
+			<div class="flex min-w-0 items-center gap-2">
+				<a href="/" class="group flex shrink-0 items-center gap-1.5">
+					<MiruLogo size={24} />
+					<span class="font-display text-lg font-bold tracking-wide text-fg-primary">Miru</span>
+				</a>
 				{#if serversStore.hasMultipleServers}
-					<ServerStatusPopover servers={serversStore.configuredServers} stale={serversStore.stale} />
 					<StatusBadge
 						tone={liveUpdatesDisplay.tone}
 						pulse={liveUpdatesDisplay.pulse}
@@ -441,24 +440,12 @@
 						{singleServerDisplay.mobileLabel}
 					</StatusBadge>
 				{/if}
-				<button
-					type="button"
-					onclick={() => preferencesStore.openModal()}
-					class="inline-flex h-8 min-w-0 max-w-[132px] cursor-pointer items-center gap-1.5 rounded-full border border-border bg-elevated p-1 font-heading text-xs font-semibold text-fg-primary transition-[border-color,transform] duration-150 hover:border-border-strong active:scale-95 motion-reduce:active:scale-100 sm:py-0.5 sm:pr-2.5 sm:pl-1"
-				>
-					<ProxiedImage
-						src={authStore.principal?.avatarUrl}
-						alt=""
-						fallbackLabel={principalLabel}
-						variant="avatar"
-						class="h-6 w-6 text-xs"
-					/>
-					<span class={cn('truncate', serversStore.hasMultipleServers && !connection.live ? 'sr-only sm:not-sr-only' : '')}>
-						{principalLabel}
-					</span>
-					<span class="sr-only">Open user preferences</span>
-				</button>
 			</div>
+			{#if serversStore.hasMultipleServers}
+				<div class="flex shrink-0 items-center gap-1.5 sm:gap-2">
+					<ServerStatusPopover servers={serversStore.configuredServers} stale={serversStore.stale} />
+				</div>
+			{/if}
 		</header>
 
 		<main
@@ -472,7 +459,7 @@
 		<!-- COMPACT MOBILE PWA M3 BOTTOM NAVIGATION BAR (<768px, >=48px tap targets) -->
 		<nav
 			aria-label="Mobile navigation"
-			class="fixed inset-x-0 bottom-0 z-40 flex items-center justify-around border-t border-border bg-surface/95 px-2 pt-2 backdrop-blur-md md:hidden safe-pb"
+			class="fixed inset-x-0 bottom-0 z-40 flex items-center justify-around border-t border-border bg-surface/95 px-1 pt-2 backdrop-blur-md md:hidden safe-pb"
 		>
 			{#each navItems as item}
 				{@const active = isActive(item.href, page.url.pathname)}
@@ -480,18 +467,18 @@
 				<a
 					href={item.href}
 					aria-current={active ? 'page' : undefined}
-					class="group flex min-h-[48px] min-w-[56px] flex-col items-center justify-center gap-1"
+					class="group flex min-h-[48px] min-w-0 flex-1 flex-col items-center justify-center gap-1"
 				>
 					<span
 						class={cn(
-							'relative flex h-7 w-13 items-center justify-center rounded-full transition-[background-color,color,transform] duration-200 ease-[var(--ease-out-quart)] group-active:scale-95 motion-reduce:group-active:scale-100',
+							'relative flex h-7 w-11 items-center justify-center rounded-full transition-[background-color,color,transform] duration-200 ease-[var(--ease-out-quart)] group-active:scale-95 sm:w-13 motion-reduce:group-active:scale-100',
 							active ? 'bg-primary-soft text-primary-text' : 'text-fg-muted'
 						)}
 					>
 						<Icon class="h-4 w-4" />
 						{#if item.badge}
 							<span
-								class="absolute -top-1 right-1 flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-cyan px-1 font-mono text-xs leading-none font-bold text-cyan-fg tabular-nums"
+								class="absolute -top-1 right-0.5 flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-cyan px-1 font-mono text-xs leading-none font-bold text-cyan-fg tabular-nums sm:right-1"
 							>
 								{item.badge}
 							</span>
@@ -499,7 +486,7 @@
 					</span>
 					<span
 						class={cn(
-							'text-center font-heading text-xs leading-tight',
+							'max-w-full truncate text-center font-heading text-xs leading-tight',
 							active ? 'font-semibold text-fg-primary' : 'font-medium text-fg-muted'
 						)}
 					>
@@ -507,6 +494,38 @@
 					</span>
 				</a>
 			{/each}
+			<button
+				type="button"
+				onclick={() => preferencesStore.openModal()}
+				aria-haspopup="dialog"
+				aria-expanded={preferencesStore.modalOpen}
+				title={authStore.principal ? principalLabel : 'User preferences'}
+				class="group flex min-h-[48px] min-w-0 flex-1 cursor-pointer flex-col items-center justify-center gap-1"
+			>
+				<span
+					class={cn(
+						'relative flex h-7 w-11 items-center justify-center rounded-full transition-[background-color,color,transform] duration-200 ease-[var(--ease-out-quart)] group-active:scale-95 sm:w-13 motion-reduce:group-active:scale-100',
+						preferencesStore.modalOpen ? 'bg-primary-soft text-primary-text' : 'text-fg-muted'
+					)}
+				>
+					<ProxiedImage
+						src={authStore.principal?.avatarUrl}
+						alt=""
+						fallbackLabel={principalLabel}
+						variant="avatar"
+						class={cn('h-6 w-6 text-xs', preferencesStore.modalOpen && 'ring-1 ring-primary')}
+					/>
+				</span>
+				<span
+					class={cn(
+						'max-w-full truncate text-center font-heading text-xs leading-tight',
+						preferencesStore.modalOpen ? 'font-semibold text-fg-primary' : 'font-medium text-fg-muted'
+					)}
+				>
+					Profile
+				</span>
+				<span class="sr-only">Open user preferences</span>
+			</button>
 		</nav>
 	</div>
 </div>

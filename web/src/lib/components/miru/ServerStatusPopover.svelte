@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { Popover } from 'bits-ui';
+	import ChevronDown from '@lucide/svelte/icons/chevron-down';
 	import type { MediaServerSummaryDto } from '$api/types';
 	import { getServerStatus } from '$lib/serverStatus';
 	import { cn } from '$lib/utils';
@@ -34,7 +35,7 @@
 		type="button"
 		aria-label={summaryLabel}
 		class={cn(
-			'inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 transition-[border-color,transform] duration-150 active:scale-95 motion-reduce:active:scale-100 data-[state=open]:border-border-strong',
+			'group inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2 transition-[border-color,transform] duration-150 active:scale-95 motion-reduce:active:scale-100 data-[state=open]:border-border-strong',
 			degraded
 				? 'border-danger/40 bg-danger-soft hover:border-danger/60'
 				: 'border-border bg-elevated hover:border-border-strong',
@@ -60,6 +61,10 @@
 		>
 			{visibleSummary}
 		</span>
+		<ChevronDown
+			class="h-3 w-3 shrink-0 text-fg-muted transition-transform duration-150 group-data-[state=open]:rotate-180 motion-reduce:transition-none"
+			aria-hidden="true"
+		/>
 	</Popover.Trigger>
 	<Popover.Portal>
 		<Popover.Content
@@ -70,6 +75,7 @@
 			aria-label="Media server status"
 			class="miru-popover z-50 w-64 max-w-[calc(100vw-1.5rem)] rounded-xl border border-border-strong bg-surface p-3 text-fg-primary shadow-xl outline-none"
 		>
+			<Popover.Arrow class="text-border-strong" width={10} height={5} />
 			<p class="mb-2 font-heading text-xs font-semibold text-fg-muted">
 				Media servers
 			</p>

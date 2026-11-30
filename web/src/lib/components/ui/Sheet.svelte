@@ -25,11 +25,11 @@
 <Dialog.Root {open} {onOpenChange}>
 	<Dialog.Portal>
 		<Dialog.Overlay
-			class="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] data-[state=open]:animate-fade-in"
+			class="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] data-[state=open]:animate-fade-in data-[state=closed]:animate-fade-out"
 		/>
 		<Dialog.Content
 			bind:ref={contentEl}
-			class="fixed inset-x-0 bottom-0 z-50 max-h-[88dvh] overflow-y-auto rounded-t-2xl border-t border-border-strong bg-surface p-5 shadow-2xl focus:outline-none data-[state=open]:animate-sheet-up md:inset-y-0 md:right-0 md:left-auto md:max-h-none md:w-full md:max-w-[420px] md:rounded-t-none md:border-t-0 md:border-l md:data-[state=open]:animate-sheet-left safe-pb"
+			class="fixed inset-x-0 bottom-0 z-50 max-h-[88dvh] overflow-y-auto rounded-t-2xl border-t border-border-strong bg-surface p-5 shadow-2xl focus:outline-none data-[state=open]:animate-sheet-up data-[state=closed]:animate-sheet-down md:inset-y-0 md:right-0 md:left-auto md:max-h-none md:w-full md:max-w-[420px] md:rounded-t-none md:border-t-0 md:border-l md:data-[state=open]:animate-sheet-left md:data-[state=closed]:animate-sheet-right safe-pb"
 		>
 			<div
 				data-sheet-drag-handle

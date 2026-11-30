@@ -215,11 +215,18 @@
 	--color-heat-4: var(--heat-4);
 
 	--animate-fade-in: miru-fade-in 180ms var(--ease-out-quart) backwards;
+	--animate-fade-out: miru-fade-out 130ms ease-in forwards;
 	--animate-fade-up: miru-fade-up 240ms var(--ease-out-quart) backwards;
 	--animate-dialog-in: miru-dialog-in 210ms var(--ease-out-quart) backwards;
 	--animate-sheet-up: miru-sheet-up 230ms var(--ease-out-quart) backwards;
+	--animate-sheet-down: miru-sheet-down 150ms cubic-bezier(0.4, 0, 1, 1) forwards;
 	--animate-sheet-left: miru-sheet-left 230ms var(--ease-out-quart) backwards;
+	--animate-sheet-right: miru-sheet-right 150ms cubic-bezier(0.4, 0, 1, 1) forwards;
 	--animate-popover-in: miru-popover-in 160ms var(--ease-out-quart) backwards;
+	--animate-panel-in: miru-panel-in 180ms var(--ease-out-quart) both;
+	--animate-slide-from-left: miru-slide-from-left 180ms var(--ease-out-quart) both;
+	--animate-slide-from-right: miru-slide-from-right 180ms var(--ease-out-quart) both;
+	--animate-segments-reveal: miru-segments-reveal 260ms var(--ease-out-quart) both;
 	--animate-shake: miru-shake 340ms var(--ease-out-quart);
 	--animate-ping-ring: miru-ping-ring 2s cubic-bezier(0, 0, 0.2, 1) infinite;
 	--animate-logo-breathe: miru-logo-breathe 2.2s ease-in-out infinite;
@@ -292,6 +299,15 @@
 	}
 }
 
+@keyframes miru-fade-out {
+	from {
+		opacity: 1;
+	}
+	to {
+		opacity: 0;
+	}
+}
+
 @keyframes miru-fade-up {
 	from {
 		opacity: 0;
@@ -325,6 +341,17 @@
 	}
 }
 
+@keyframes miru-sheet-down {
+	from {
+		opacity: 1;
+		transform: translateY(0);
+	}
+	to {
+		opacity: 0.2;
+		transform: translateY(24px);
+	}
+}
+
 @keyframes miru-sheet-left {
 	from {
 		opacity: 0.4;
@@ -336,6 +363,17 @@
 	}
 }
 
+@keyframes miru-sheet-right {
+	from {
+		opacity: 1;
+		transform: translateX(0);
+	}
+	to {
+		opacity: 0.2;
+		transform: translateX(24px);
+	}
+}
+
 @keyframes miru-popover-in {
 	from {
 		opacity: 0;
@@ -344,6 +382,72 @@
 	to {
 		opacity: 1;
 		transform: translateY(0) scale(1);
+	}
+}
+
+@keyframes miru-popover-enter {
+	from {
+		opacity: 0;
+		transform: translate3d(var(--popover-shift-x, 0px), var(--popover-shift-y, 8px), 0) scale(0.95);
+	}
+	to {
+		opacity: 1;
+		transform: translate3d(0, 0, 0) scale(1);
+	}
+}
+
+@keyframes miru-popover-exit {
+	from {
+		opacity: 1;
+		transform: translate3d(0, 0, 0) scale(1);
+	}
+	to {
+		opacity: 0;
+		transform: translate3d(var(--popover-exit-x, 0px), var(--popover-exit-y, 5px), 0) scale(0.97);
+	}
+}
+
+@keyframes miru-panel-in {
+	from {
+		opacity: 0;
+		transform: translateY(4px);
+	}
+	to {
+		opacity: 1;
+		transform: translateY(0);
+	}
+}
+
+@keyframes miru-slide-from-left {
+	from {
+		opacity: 0;
+		transform: translateX(-10px);
+	}
+	to {
+		opacity: 1;
+		transform: translateX(0);
+	}
+}
+
+@keyframes miru-slide-from-right {
+	from {
+		opacity: 0;
+		transform: translateX(10px);
+	}
+	to {
+		opacity: 1;
+		transform: translateX(0);
+	}
+}
+
+@keyframes miru-segments-reveal {
+	from {
+		opacity: 0.35;
+		clip-path: inset(100% 0 0 0);
+	}
+	to {
+		opacity: 1;
+		clip-path: inset(0 0 0 0);
 	}
 }
 
@@ -534,16 +638,76 @@
 	transform: translate(-1px, 1px) scale(1.08);
 }
 
+/* Directional popover motion: expands away from the clicked/tapped trigger and tucks back on close */
+.miru-popover {
+	transform-origin: var(--bits-floating-transform-origin, center);
+	--popover-shift-x: 0px;
+	--popover-shift-y: 8px;
+	--popover-exit-x: 0px;
+	--popover-exit-y: 5px;
+}
+
+.miru-popover[data-side='top'] {
+	--popover-shift-x: 0px;
+	--popover-shift-y: 8px;
+	--popover-exit-x: 0px;
+	--popover-exit-y: 5px;
+}
+
+.miru-popover[data-side='bottom'] {
+	--popover-shift-x: 0px;
+	--popover-shift-y: -8px;
+	--popover-exit-x: 0px;
+	--popover-exit-y: -5px;
+}
+
+.miru-popover[data-side='left'] {
+	--popover-shift-x: 8px;
+	--popover-shift-y: 0px;
+	--popover-exit-x: 5px;
+	--popover-exit-y: 0px;
+}
+
+.miru-popover[data-side='right'] {
+	--popover-shift-x: -8px;
+	--popover-shift-y: 0px;
+	--popover-exit-x: -5px;
+	--popover-exit-y: 0px;
+}
+
+.miru-popover[data-state='open'] {
+	animation: miru-popover-enter 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.miru-popover[data-state='closed'] {
+	animation: miru-popover-exit 120ms cubic-bezier(0.4, 0, 1, 1) both;
+}
+
 @media (prefers-reduced-motion: reduce) {
 	[class*='animate-fade-'],
 	[class*='animate-dialog-'],
 	[class*='animate-sheet-'],
 	[class*='animate-popover-'],
+	[class*='animate-panel-'],
+	[class*='animate-slide-from-'],
+	[class*='animate-segments-'],
 	[class*='animate-shake'],
 	[class*='animate-ping-ring'],
 	[class*='animate-logo-breathe'],
 	[class*='animate-icon-pop'] {
 		animation: none !important;
+	}
+
+	.miru-popover[data-state='open'] {
+		animation: miru-fade-in 100ms ease-out both !important;
+	}
+
+	.miru-popover[data-state='closed'] {
+		animation: miru-fade-out 80ms ease-in both !important;
+	}
+
+	[class*='animate-segments-'] {
+		animation: miru-fade-in 120ms ease-out both !important;
 	}
 
 	[class*='animate-ping-ring'] {

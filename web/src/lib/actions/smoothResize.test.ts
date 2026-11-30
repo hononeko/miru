@@ -1,0 +1,141 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { smoothResize } from './smoothResize';
+
+describe('smoothResize action', () => {
+	afterEach(() => {
+		vi.restoreAllMocks();
+	});
+
+	it('animates height changes synchronously with fill: both and ignores self-inflicted ResizeObserver frames', () => {
+		const hooks: {
+			ro: ResizeObserverCallback | null;
+			finish: (() => void) | null;
+			raf: FrameRequestCallback | null;
+		} = {
+			ro: null,
+			finish: null,
+			raf: null
+		};
+		const disconnect = vi.fn();
+		const observe = vi.fn();
+
+		vi.stubGlobal(
+			'ResizeObserver',
+			class {
+				constructor(cb: ResizeObserverCallback) {
+					hooks.ro = cb;
+				}
+				observe = observe;
+				disconnect = disconnect;
+				unobserve = vi.fn();
+			}
+		);
+		vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+			hooks.raf = cb;
+			return 1;
+		});
+		vi.stubGlobal('cancelAnimationFrame', vi.fn());
+
+		let currentHeight = 400;
+		const el = document.createElement('div');
+		vi.spyOn(el, 'getBoundingClientRect').mockImplementation(
+			() => ({ height: currentHeight }) as DOMRect
+		);
+
+		const cancel = vi.fn();
+		let setCurrentTime: number | null = null;
+		const animateMock = vi.fn(() => {
+			const anim = {
+				cancel,
+				finished: Promise.resolve(),
+				set currentTime(val: number) {
+					setCurrentTime = val;
+				},
+				set onfinish(fn: (() => void) | null) {
+					hooks.finish = fn;
+				},
+				get onfinish() {
+					return hooks.finish;
+				},
+				oncancel: null as (() => void) | null
+			};
+			return anim as unknown as Animation;
+		});
+		el.animate = animateMock;
+
+		const handle = smoothResize(el, { duration: 200 });
+		expect(observe).toHaveBeenCalledWith(el);
+
+		// First observation records baseline height without animating
+		hooks.ro?.([], {} as ResizeObserver);
+		expect(animateMock).not.toHaveBeenCalled();
+
+		// Downsize from 400 -> 160 locks keyframe 0 immediately via fill: 'both' + currentTime = 0
+		currentHeight = 160;
+		hooks.ro?.([], {} as ResizeObserver);
+		expect(animateMock).toHaveBeenCalledTimes(1);
+		expect(animateMock).toHaveBeenCalledWith(
+			[{ height: '400px' }, { height: '160px' }],
+			expect.objectContaining({ duration: 200, fill: 'both' })
+		);
+		expect(setCurrentTime).toBe(0);
+		expect(el.style.overflow).toBe('hidden');
+
+		// Intermediate ResizeObserver frames during animation must not restart or double-collapse
+		currentHeight = 250;
+		hooks.ro?.([], {} as ResizeObserver);
+		expect(animateMock).toHaveBeenCalledTimes(1);
+
+		// Finish releases fill: 'both' and ignores trailing settling frame
+		currentHeight = 160;
+		hooks.finish?.();
+		expect(cancel).toHaveBeenCalledTimes(1);
+		expect(el.style.overflow).toBe('');
+
+		// Trailing observer frame right after finish is ignored while settling
+		currentHeight = 166;
+		hooks.ro?.([], {} as ResizeObserver);
+		expect(animateMock).toHaveBeenCalledTimes(1);
+
+		// Settle completes cleanly at 160 without triggering a second collapse
+		currentHeight = 160;
+		hooks.raf?.(0);
+		expect(animateMock).toHaveBeenCalledTimes(1);
+
+		handle?.destroy?.();
+		expect(disconnect).toHaveBeenCalled();
+	});
+
+	it('skips height animation when prefers-reduced-motion is enabled', () => {
+		const hooks: { ro: ResizeObserverCallback | null } = { ro: null };
+		vi.stubGlobal(
+			'ResizeObserver',
+			class {
+				constructor(cb: ResizeObserverCallback) {
+					hooks.ro = cb;
+				}
+				observe = vi.fn();
+				disconnect = vi.fn();
+				unobserve = vi.fn();
+			}
+		);
+		vi.spyOn(window, 'matchMedia').mockReturnValue({
+			matches: true
+		} as MediaQueryList);
+
+		let currentHeight = 100;
+		const el = document.createElement('div');
+		vi.spyOn(el, 'getBoundingClientRect').mockImplementation(
+			() => ({ height: currentHeight }) as DOMRect
+		);
+		const animateMock = vi.fn();
+		el.animate = animateMock;
+
+		const handle = smoothResize(el);
+		hooks.ro?.([], {} as ResizeObserver);
+		currentHeight = 240;
+		hooks.ro?.([], {} as ResizeObserver);
+		expect(animateMock).not.toHaveBeenCalled();
+		handle?.destroy?.();
+	});
+});

@@ -16,6 +16,7 @@ function makePlay(id: string, title: string): HistoryItemDto {
 		ratingKey: `rk-${id}`,
 		mediaType: 'movie',
 		title,
+		thumbUrl: `/api/v1/media/rk-${id}/thumb`,
 		durationMs: 7_200_000,
 		viewOffsetMs: 7_200_000,
 		watchedDurationSec: 5_400,
@@ -52,8 +53,8 @@ describe('RecentlyWatchedPanel', () => {
 		);
 	});
 
-	it('renders PlayRows and hides viewer names when showUser is false', () => {
-		const { rerender } = render(RecentlyWatchedPanel, {
+	it('renders PlayRows with posters and hides viewer names when showUser is false', () => {
+		const { container, rerender } = render(RecentlyWatchedPanel, {
 			props: {
 				items: [makePlay('h-1', 'Spirited Away'), makePlay('h-2', 'Akira')],
 				showUser: true,
@@ -63,13 +64,15 @@ describe('RecentlyWatchedPanel', () => {
 
 		expect(screen.getByText('Spirited Away')).toBeTruthy();
 		expect(screen.getByText('Akira')).toBeTruthy();
+		expect(container.querySelector('img[src="/api/v1/media/rk-h-1/thumb?serverId=srv-1"]')).toBeTruthy();
 		expect(screen.getAllByText(/Alice/).length).toBe(2);
 
 		rerender({
-			items: [makePlay('h-1', 'Spirited Away')],
+			items: [{ ...makePlay('h-1', 'Spirited Away'), thumbUrl: null }],
 			showUser: false,
 			analyticsHref: '/history'
 		});
 		expect(screen.queryByText(/Alice/)).toBeNull();
+		expect(container.querySelector('img')).toBeNull();
 	});
 });

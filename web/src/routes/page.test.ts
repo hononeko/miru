@@ -60,6 +60,7 @@ function makeHistoryItem(id: string, title: string, overrides: Partial<HistoryIt
 		ratingKey: `rk-${id}`,
 		mediaType: 'movie',
 		title,
+		thumbUrl: `/api/v1/media/rk-${id}/thumb`,
 		durationMs: 7_200_000,
 		viewOffsetMs: 7_200_000,
 		watchedDurationSec: 5_400,
@@ -409,11 +410,12 @@ describe('Live Activity page', () => {
 			return { data: { configured: true, connected: true, credentialSource: 'OAUTH' }, response: new Response(null, { status: 200 }) };
 		}) as never);
 
-		render(LiveActivityPage);
+		const { container } = render(LiveActivityPage);
 
 		expect(await screen.findByRole('heading', { name: 'Recently Watched' })).toBeTruthy();
 		expect(await screen.findByText('Spirited Away')).toBeTruthy();
 		expect(screen.getByText('Dune')).toBeTruthy();
+		expect(container.querySelector('img[src="/api/v1/media/rk-h-1/thumb?serverId=srv-1"]')).toBeTruthy();
 		expect(screen.getByRole('link', { name: 'Analytics & History →' }).getAttribute('href')).toBe('/history');
 
 		// Full historical charts live in /history, not on /

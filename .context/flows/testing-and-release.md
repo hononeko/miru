@@ -36,16 +36,16 @@ PR branch (Conventional Commits via .githooks/commit-msg)
   ├── pr.yml: path-filtered validate (incl. integrationTest) + image smoke test
   ├── (optional) label "snapshot" -> snapshot.yml publishes ghcr.io/hononeko/miru:pr-<N>
   └── merge to main
-        └── main.yml: validate (incl. integrationTest) + version.yml
-              ├── publishes `edge` + `X.Y.Z-rc.N` image
-              └── publishes `X.Y.Z-rc.N` chart via .github/actions/publish-chart/action.yml
-                    └── manual cd.yml (workflow_dispatch):
-                          ├── plan: renders notes, finds RC digest, checks Compose & Helm packaging
-                          ├── promote (`release` GitHub Environment approval):
-                          │     ├── Trivy CVE scan -> promotes RC -> `X.Y.Z`, `X.Y`, `X`, `latest`
-                          │     ├── publishes Helm chart `X.Y.Z` -> oci://ghcr.io/hononeko/charts/miru
-                          │     └── creates GitHub Release (chart + stamped docker-compose.yml + digests)
-                          └── prune: removes `<= X.Y.Z` RC images/charts + aged untagged orphans
+        └── main.yml: version.yml + plan (`rc-target` + path-filtered validate)
+              ├── updates rolling Draft GitHub Release (filtered user-focused notes)
+              ├── publishes `edge` + `X.Y.Z-rc.N` image & chart (skipped when non-releasable & RC exists)
+              └── manual cd.yml (workflow_dispatch):
+                    ├── plan: renders filtered notes, resolves `rc-target` digest, checks Compose & Helm
+                    ├── promote (`release` GitHub Environment approval):
+                    │     ├── Trivy CVE scan -> promotes RC -> `X.Y.Z`, `X.Y`, `X`, `latest`
+                    │     ├── publishes Helm chart `X.Y.Z` -> oci://ghcr.io/hononeko/charts/miru
+                    │     └── creates GitHub Release (merges draft highlights, chart + Compose + digests)
+                    └── prune: removes `<= X.Y.Z` RC images/charts + aged untagged orphans
 ```
 
 ## 4. Release Pitfalls

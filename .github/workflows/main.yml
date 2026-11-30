@@ -9,21 +9,189 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  validate:
-    name: Build & Code Verification
-    uses: ./.github/workflows/validate.yml
-    permissions:
-      contents: read
-
   version:
     uses: ./.github/workflows/version.yml
     permissions:
       contents: read
 
+  plan:
+    name: Plan Main CI
+    needs: version
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      run_validate: ${{ steps.scope.outputs.run_validate }}
+      run_lint: ${{ steps.scope.outputs.run_lint }}
+      run_docker_lint: ${{ steps.scope.outputs.run_docker_lint }}
+      run_helm: ${{ steps.scope.outputs.run_helm }}
+      run_backend: ${{ steps.scope.outputs.run_backend }}
+      run_frontend: ${{ steps.scope.outputs.run_frontend }}
+      run_e2e: ${{ steps.scope.outputs.run_e2e }}
+      build_artifacts: ${{ steps.scope.outputs.build_artifacts }}
+      build_rc: ${{ steps.scope.outputs.build_rc }}
+      rc_tags: ${{ steps.scope.outputs.rc_tags }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Resolve release candidate target
+        id: rc-target
+        uses: ./.github/actions/rc-target
+        with:
+          last-tag: ${{ needs.version.outputs.last_tag }}
+
+      - name: Log in to GitHub Container Registry (GHCR)
+        if: needs.version.outputs.version_type != 'none' && steps.rc-target.outputs.head-is-releasable != 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Decide validation and RC scope
+        id: scope
+        env:
+          VERSION_TYPE: ${{ needs.version.outputs.version_type }}
+          RC_VERSION: ${{ needs.version.outputs.rc_version }}
+          COMMIT_TAG: ${{ needs.version.outputs.commit_tag }}
+          RC_TAG: ${{ steps.rc-target.outputs.tag }}
+          HEAD_IS_RELEASABLE: ${{ steps.rc-target.outputs.head-is-releasable }}
+          BEFORE_SHA: ${{ github.event.before }}
+          IMAGE: ghcr.io/${{ github.repository_owner }}/miru
+        run: |
+          set -euo pipefail
+          build_rc=false
+          if [ "$VERSION_TYPE" != "none" ]; then
+            if [ "$HEAD_IS_RELEASABLE" = "true" ]; then
+              build_rc=true
+            elif docker buildx imagetools inspect "$IMAGE:$RC_TAG" >/dev/null 2>&1; then
+              build_rc=false
+              echo "Skipping RC rebuild: HEAD has no releasable changes and existing RC \`$RC_TAG\` is already published." >> "$GITHUB_STEP_SUMMARY"
+            else
+              # Previous releasable commit's run was cancelled or failed before publishing; rescue it here.
+              build_rc=true
+              echo "Rescuing missing RC \`$RC_TAG\` on HEAD (\`$COMMIT_TAG\`)." >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
+
+          if [ "$RC_TAG" != "$COMMIT_TAG" ]; then
+            rc_tags="$RC_VERSION $COMMIT_TAG $RC_TAG edge"
+          else
+            rc_tags="$RC_VERSION $COMMIT_TAG edge"
+          fi
+
+          run_lint=false
+          run_docker_lint=false
+          run_helm=false
+          run_backend=false
+          run_frontend=false
+          run_e2e=false
+          build_artifacts=false
+
+          if [ "$build_rc" = "true" ]; then
+            run_lint=true
+            run_docker_lint=true
+            run_helm=true
+            run_backend=true
+            run_frontend=true
+            run_e2e=true
+            build_artifacts=true
+          elif [ -z "$BEFORE_SHA" ] \
+            || [ "$BEFORE_SHA" = "0000000000000000000000000000000000000000" ] \
+            || ! git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+            run_lint=true
+            run_docker_lint=true
+            run_helm=true
+            run_backend=true
+            run_frontend=true
+            run_e2e=true
+            build_artifacts=true
+          else
+            files=$(git diff --name-only "$BEFORE_SHA" HEAD)
+            while IFS= read -r file; do
+              [ -z "$file" ] && continue
+              case "$file" in
+                .github/*)
+                  run_lint=true
+                  ;;
+                Dockerfile|.dockerignore)
+                  run_docker_lint=true
+                  ;;
+                charts/miru/files/*)
+                  run_helm=true
+                  run_backend=true
+                  ;;
+                charts/miru/*)
+                  run_helm=true
+                  ;;
+                src/main/resources/openapi/*)
+                  run_backend=true
+                  run_frontend=true
+                  run_e2e=true
+                  build_artifacts=true
+                  ;;
+                src/test/*|config/detekt/*|docs/webhooks.md|docs/grafana/*)
+                  run_backend=true
+                  ;;
+                src/*|build.gradle.kts|settings.gradle.kts|gradle.properties|.java-version|gradle/*)
+                  run_backend=true
+                  run_e2e=true
+                  build_artifacts=true
+                  ;;
+                web/*)
+                  run_frontend=true
+                  run_e2e=true
+                  build_artifacts=true
+                  ;;
+              esac
+            done <<< "$files"
+          fi
+
+          run_validate=false
+          if [ "$run_lint" = "true" ] || [ "$run_docker_lint" = "true" ] || [ "$run_helm" = "true" ] \
+            || [ "$run_backend" = "true" ] || [ "$run_frontend" = "true" ] || [ "$run_e2e" = "true" ] \
+            || [ "$build_artifacts" = "true" ]; then
+            run_validate=true
+          fi
+
+          {
+            echo "run_validate=$run_validate"
+            echo "run_lint=$run_lint"
+            echo "run_docker_lint=$run_docker_lint"
+            echo "run_helm=$run_helm"
+            echo "run_backend=$run_backend"
+            echo "run_frontend=$run_frontend"
+            echo "run_e2e=$run_e2e"
+            echo "build_artifacts=$build_artifacts"
+            echo "build_rc=$build_rc"
+            echo "rc_tags=$rc_tags"
+          } >> "$GITHUB_OUTPUT"
+
+  validate:
+    name: Build & Code Verification
+    needs: plan
+    if: needs.plan.outputs.run_validate == 'true'
+    uses: ./.github/workflows/validate.yml
+    with:
+      run-lint: ${{ needs.plan.outputs.run_lint == 'true' }}
+      run-docker-lint: ${{ needs.plan.outputs.run_docker_lint == 'true' }}
+      run-helm: ${{ needs.plan.outputs.run_helm == 'true' }}
+      run-backend: ${{ needs.plan.outputs.run_backend == 'true' }}
+      run-frontend: ${{ needs.plan.outputs.run_frontend == 'true' }}
+      run-e2e: ${{ needs.plan.outputs.run_e2e == 'true' }}
+      build-artifacts: ${{ needs.plan.outputs.build_artifacts == 'true' }}
+    permissions:
+      contents: read
+
   image:
     name: Image Build & Smoke Test
-    needs: [validate, version]
-    if: needs.version.outputs.version_type != 'none'
+    needs: [plan, validate, version]
+    if: ${{ !cancelled() && needs.plan.outputs.build_rc == 'true' && needs.validate.result == 'success' }}
     uses: ./.github/workflows/image.yml
     with:
       push: true
@@ -36,8 +204,8 @@ jobs:
 
   release-candidate:
     name: Publish Release Candidate
-    needs: [version, image]
-    if: needs.version.outputs.version_type != 'none'
+    needs: [plan, version, image]
+    if: needs.plan.outputs.build_rc == 'true'
     runs-on: ubuntu-26.04
     permissions:
       contents: read
@@ -61,10 +229,7 @@ jobs:
         uses: hononeko/actions/publish-image@v1
         with:
           image: ghcr.io/${{ github.repository_owner }}/miru
-          tags: |
-            ${{ needs.version.outputs.rc_version }}
-            ${{ needs.version.outputs.commit_tag }}
-            edge
+          tags: ${{ needs.plan.outputs.rc_tags }}
           expected-digests: "2"
           attest: "true"
           title: Release candidate published
@@ -75,3 +240,82 @@ jobs:
         uses: ./.github/actions/publish-chart
         with:
           version: ${{ needs.version.outputs.rc_version }}
+
+  # Maintains a single rolling Draft GitHub Release with user-focused release notes so unreleased changes are
+  # always previewable; any manual highlights written above the marker survive updates and carry into cd.yml.
+  draft-release:
+    name: Update Draft Release
+    needs: version
+    if: needs.version.outputs.version_type != 'none'
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Generate release notes
+        uses: hononeko/actions/release-notes@v1
+        with:
+          previous-tag: ${{ needs.version.outputs.last_tag }}
+          tag: ${{ needs.version.outputs.version_tag }}
+          summary: ""
+          exclude: |
+            test
+            ci
+            docs(context)
+            docs(docker)
+            chore(deps)
+
+      - name: Create or update draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION_TAG: ${{ needs.version.outputs.version_tag }}
+        run: |
+          set -euo pipefail
+          marker="<!-- release-notes-start -->"
+          draft_json=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=20" \
+            --jq '[.[] | select(.draft == true)][0] // empty')
+          draft_id=""
+          manual_prefix=""
+          if [ -n "$draft_json" ]; then
+            draft_id=$(jq -r '.id' <<<"$draft_json")
+            existing_body=$(jq -r '.body // ""' <<<"$draft_json")
+            if grep -qF "$marker" <<<"$existing_body"; then
+              manual_prefix=$(awk -v m="$marker" '
+                index($0, m) { exit }
+                { lines[NR] = $0 }
+                END {
+                  n = NR
+                  while (n > 0 && lines[n] ~ /^[[:space:]]*$/) n--
+                  for (i = 1; i <= n; i++) print lines[i]
+                }
+              ' <<<"$existing_body")
+            fi
+          fi
+
+          {
+            if [ -n "$manual_prefix" ]; then
+              printf '%s\n\n' "$manual_prefix"
+            fi
+            printf '%s\n\n' "$marker"
+            cat release-notes.md
+          } > draft-body.md
+
+          payload=$(jq -n \
+            --arg tag_name "$VERSION_TAG" \
+            --arg target_commitish "$GITHUB_SHA" \
+            --arg name "$VERSION_TAG" \
+            --rawfile body draft-body.md \
+            '{tag_name: $tag_name, target_commitish: $target_commitish, name: $name, body: $body, draft: true}')
+
+          if [ -n "$draft_id" ]; then
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$draft_id" --input - <<<"$payload" >/dev/null
+            echo "Updated draft release #$draft_id for \`$VERSION_TAG\` (\`${GITHUB_SHA:0:7}\`)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            gh api -X POST "repos/$GITHUB_REPOSITORY/releases" --input - <<<"$payload" >/dev/null
+            echo "Created draft release for \`$VERSION_TAG\` (\`${GITHUB_SHA:0:7}\`)" >> "$GITHUB_STEP_SUMMARY"
+          fi

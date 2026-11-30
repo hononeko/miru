@@ -8,8 +8,15 @@
 	import { MiruApiError } from '$api/client';
 	import MiruLogo from '$components/layout/MiruLogo.svelte';
 	import Button, { buttonVariants } from '$components/ui/Button.svelte';
+	import {
+		clearPendingAuthRedirect,
+		savePendingAuthRedirect,
+		validateAuthRedirect
+	} from '$lib/authRedirect';
 	import { cn } from '$lib/utils';
 	import { authStore } from '$stores/auth.svelte';
+
+	const validatedNext = $derived(validateAuthRedirect(page.url.searchParams.get('next')));
 
 	let username = $state('');
 	let password = $state('');
@@ -46,6 +53,11 @@
 		}
 		if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
 			return;
+		}
+		if (validatedNext) {
+			savePendingAuthRedirect(validatedNext);
+		} else {
+			clearPendingAuthRedirect();
 		}
 		oidcRedirecting = true;
 		clearOidcResetTimer();
@@ -88,7 +100,8 @@
 		submitting = true;
 		try {
 			await authStore.login(username.trim(), password);
-			await goto('/');
+			clearPendingAuthRedirect();
+			await goto(validatedNext ?? '/');
 		} catch (err) {
 			error = err instanceof MiruApiError ? err.detail : 'Unable to sign in';
 			errorSeq += 1;

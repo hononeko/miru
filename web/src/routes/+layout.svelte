@@ -6,6 +6,7 @@
 	import { goto } from '$app/navigation';
 	import AppShell from '$components/layout/AppShell.svelte';
 	import MiruLogo from '$components/layout/MiruLogo.svelte';
+	import { consumePendingAuthRedirect, validateAuthRedirect } from '$lib/authRedirect';
 	import { authStore } from '$stores/auth.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { serversStore } from '$stores/servers.svelte';
@@ -55,7 +56,10 @@
 			serversStore.reset();
 			streamsStore.disconnect();
 			if (pathname !== '/login') {
-				void goto('/login');
+				const target = validateAuthRedirect(`${pathname}${page.url.search}`);
+				const loginHref =
+					target && target !== '/' ? `/login?next=${encodeURIComponent(target)}` : '/login';
+				void goto(loginHref);
 			}
 			return;
 		}
@@ -70,8 +74,18 @@
 		}
 
 		if (pathname === '/login' || pathname === '/setup') {
-			void goto('/');
+			const pending = consumePendingAuthRedirect();
+			const nextTarget = validateAuthRedirect(page.url.searchParams.get('next'));
+			void goto(nextTarget ?? pending ?? '/');
 			return;
+		}
+
+		if (pathname === '/') {
+			const pending = consumePendingAuthRedirect();
+			if (pending && pending !== '/') {
+				void goto(pending, { replaceState: true });
+				return;
+			}
 		}
 
 		if (isAdminOnlyRoute && !authStore.isAdmin) {

@@ -41,11 +41,11 @@ In Seerr, open **Settings → Plex → Tautulli Settings**:
 | Use SSL | Only when Miru itself is served over HTTPS at that address |
 | URL Base | Empty, unless a reverse proxy serves Miru under a path such as `/miru` |
 | API Key | The `ADMIN` key |
-| External URL | Empty |
+| External URL | Miru's public URL (for example `https://miru.example.com`), or empty to omit the link |
 
 Seerr then shows how often a movie or show was played and by whom in its media pages (for administrators), and the play count and recently watched titles in its user pages. Seerr matches users by their Plex account ID, as Miru does, so Seerr users without a Plex account have no watch data. Miru's tests repeat the requests that Seerr's code makes and what it does with the answers, as of Seerr's `develop` branch of November 2026.
 
-Seerr only uses **External URL** to link to Tautulli's page of an item (`/info?rating_key=…`). Miru has no such page, so leave it empty.
+Seerr uses **External URL** for its "Open in Tautulli" button, linking to `{External URL}/info?rating_key=…`. Miru handles `/info?rating_key=…` and opens the item's media details modal on the Playback History page (preserving the destination across login if needed).
 
 ## Commands
 

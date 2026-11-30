@@ -1,7 +1,9 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { replaceState } from '$app/navigation';
 import { api } from '$api/client';
 import { authStore } from '$stores/auth.svelte';
+import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 import { serversStore } from '$stores/servers.svelte';
 import HistoryPage from './+page.svelte';
 
@@ -12,7 +14,8 @@ vi.mock('$app/state', () => ({
 }));
 
 vi.mock('$app/navigation', () => ({
-	goto: vi.fn()
+	goto: vi.fn(),
+	replaceState: vi.fn()
 }));
 
 const FROM = '2026-11-20T21:00:00.000Z';
@@ -434,5 +437,137 @@ describe('History search shortcut, direct pagination, and jump to date', () => {
 			.filter(([url, init]) => url === '/api/v1/history' && init?.params?.query?.pageSize === 1)
 			.at(-1);
 		expect(ascProbe?.[1]?.params?.query?.to).toBe(expectedBefore);
+	});
+});
+
+describe('History ?media= deep-link modal opening', () => {
+	beforeEach(() => {
+		vi.mocked(replaceState).mockClear();
+		serversStore.reset();
+		authStore.loading = false;
+		authStore.authMode = 'local';
+		authStore.principal = {
+			accountId: 'acc-1',
+			username: 'admin',
+			email: null,
+			role: 'ADMIN',
+			linkedMediaUserIds: [],
+			authSource: 'SESSION_COOKIE',
+			authProvider: 'LOCAL',
+			avatarUrl: null
+		};
+	});
+
+	afterEach(() => {
+		vi.restoreAllMocks();
+		cleanup();
+		mediaDetailsModal.close();
+		mediaDetailsModal.data = null;
+		serversStore.reset();
+		authStore.principal = null;
+		pageState.url = new URL('http://localhost/history');
+	});
+
+	function mockHistoryApi() {
+		return vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/users') {
+				return { data: { users: [] }, response: new Response(null, { status: 200 }) };
+			}
+			return {
+				data: { items: [], page: 1, pageSize: 25, totalCount: 0, totalPages: 0 },
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
+	}
+
+	it('opens mediaDetailsModal preferring the Plex server ID in multi-server setups and strips only media from the URL', async () => {
+		mockHistoryApi();
+		const openSpy = vi.spyOn(mediaDetailsModal, 'open').mockResolvedValue(undefined);
+		serversStore.loading = true;
+		serversStore.loaded = false;
+		pageState.url = new URL('http://localhost/history?media=123&q=Dune');
+
+		render(HistoryPage);
+
+		// Waits while serversStore is actively fetching so Plex server metadata is available
+		await Promise.resolve();
+		expect(openSpy).not.toHaveBeenCalled();
+
+		serversStore.servers = [
+			{
+				id: 'srv-jf',
+				name: 'Studio Jellyfin',
+				serverType: 'jellyfin',
+				configured: true,
+				reachable: true,
+				websocketEnabled: true,
+				websocketState: 'CONNECTED'
+			},
+			{
+				id: 'srv-plex',
+				name: 'Home Plex',
+				serverType: 'plex',
+				configured: true,
+				reachable: true,
+				websocketEnabled: true,
+				websocketState: 'CONNECTED'
+			}
+		];
+		serversStore.loading = false;
+		serversStore.loaded = true;
+
+		await waitFor(() => {
+			expect(openSpy).toHaveBeenCalledTimes(1);
+		});
+		expect(openSpy).toHaveBeenCalledWith('123', { serverId: 'srv-plex' });
+		expect(replaceState).toHaveBeenCalledWith('/history?q=Dune', {});
+	});
+
+	it('omits serverId when only one server is configured and strips media cleanly', async () => {
+		mockHistoryApi();
+		const openSpy = vi.spyOn(mediaDetailsModal, 'open').mockResolvedValue(undefined);
+		serversStore.servers = [
+			{
+				id: 'srv-plex',
+				name: 'Home Plex',
+				serverType: 'plex',
+				configured: true,
+				reachable: true,
+				websocketEnabled: true,
+				websocketState: 'CONNECTED'
+			}
+		];
+		serversStore.loaded = true;
+		pageState.url = new URL('http://localhost/history?media=456');
+
+		render(HistoryPage);
+
+		await waitFor(() => {
+			expect(openSpy).toHaveBeenCalledTimes(1);
+		});
+		expect(openSpy).toHaveBeenCalledWith('456', undefined);
+		expect(replaceState).toHaveBeenCalledWith('/history', {});
+	});
+
+	it('does not open the modal for unlinked USER accounts', async () => {
+		mockHistoryApi();
+		const openSpy = vi.spyOn(mediaDetailsModal, 'open').mockResolvedValue(undefined);
+		authStore.principal = {
+			accountId: 'acc-unlinked',
+			username: 'guest',
+			email: null,
+			role: 'USER',
+			linkedMediaUserIds: [],
+			authSource: 'SESSION_COOKIE',
+			authProvider: 'LOCAL',
+			avatarUrl: null
+		};
+		pageState.url = new URL('http://localhost/history?media=123');
+
+		render(HistoryPage);
+		await Promise.resolve();
+
+		expect(openSpy).not.toHaveBeenCalled();
+		expect(replaceState).not.toHaveBeenCalled();
 	});
 });

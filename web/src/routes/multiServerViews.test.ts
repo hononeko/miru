@@ -9,7 +9,8 @@ import HistoryPage from './history/+page.svelte';
 import UsersPage from './users/+page.svelte';
 
 vi.mock('$app/navigation', () => ({
-	goto: vi.fn()
+	goto: vi.fn(),
+	replaceState: vi.fn()
 }));
 
 const ADMIN_SERVERS: AdminServerStatusDto[] = [

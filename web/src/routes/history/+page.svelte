@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
+	import { replaceState } from '$app/navigation';
 	import { page } from '$app/state';
 	import ArrowDown from '@lucide/svelte/icons/arrow-down';
 	import ArrowUp from '@lucide/svelte/icons/arrow-up';
@@ -412,6 +413,37 @@
 				pageNum = 1;
 			}
 		}
+	});
+
+	let handledUrlMedia: string | null = null;
+	$effect(() => {
+		if ((authStore.authMode !== 'none' && !authStore.authenticated) || authStore.isUnlinkedUser) {
+			return;
+		}
+
+		const paramMedia = page.url.searchParams.get('media')?.trim() ?? '';
+		if (!paramMedia) {
+			handledUrlMedia = null;
+			return;
+		}
+
+		// Wait for an active /api/v1/servers fetch so multi-server Plex routing has server metadata,
+		// without deadlocking when serversStore is not actively loading (e.g. unit tests or failed fetch).
+		if (!serversStore.loaded && serversStore.loading) return;
+		if (paramMedia === handledUrlMedia) return;
+
+		handledUrlMedia = paramMedia;
+		const configured = serversStore.configuredServers;
+		const plexServers = configured.filter((server) => server.serverType.toLowerCase() === 'plex');
+		const targetServerId =
+			configured.length > 1 && plexServers.length === 1 ? plexServers[0].id : undefined;
+
+		void mediaDetailsModal.open(paramMedia, targetServerId ? { serverId: targetServerId } : undefined);
+
+		const nextUrl = new URL(page.url.href);
+		nextUrl.searchParams.delete('media');
+		const cleanedPath = `${nextUrl.pathname}${nextUrl.search}${nextUrl.hash}`;
+		void Promise.resolve(replaceState(cleanedPath, page.state ?? {})).catch(() => {});
 	});
 
 	$effect(() => {

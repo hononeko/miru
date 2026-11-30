@@ -39,7 +39,6 @@ import app.hononeko.miru.adapter.plex.createPlexHttpClient
 import app.hononeko.miru.service.StreamControlService
 import app.hononeko.miru.service.WebhookService
 import app.hononeko.miru.webhook.WebhookDispatcher
-import app.hononeko.miru.webhook.WebhookEventEvaluator
 import app.hononeko.miru.webhook.createWebhookHttpClient
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
@@ -162,7 +161,6 @@ private fun createBodyLimitHarness(): BodyLimitHarness {
             targetRepository = ExposedWebhookTargetRepository(handle),
             deliveryRepository = ExposedWebhookDeliveryRepository(handle),
             dispatcher = dispatcher,
-            evaluator = WebhookEventEvaluator(watchedThresholdPercent = 90),
             encryptionKey = TEST_ENCRYPTION_KEY,
         )
     val plexClient = createPlexHttpClient(MockEngine { respond("", HttpStatusCode.OK) })

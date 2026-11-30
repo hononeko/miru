@@ -41,7 +41,7 @@ All background workers start on Ktor `ApplicationStarted`, stop with a bounded t
 
 - `MediaServerRegistry` (merges `sessionEvents` + `reconcileHealth`, starts/stops Plex & Jellyfin runtimes)
 - `LibraryStatsCollector` and `PlexUserSyncService` (one per configured runtime, plus `onReloadLibrarySync` hook)
-- `StreamGuardrailRunner`, `WebhookRunner`, `WebhookDispatcher`, `SessionCleanupService`, `MiruMetricsService`, `TautulliImportJobManager`
+- `StreamGuardrailRunner`, `WebhookSourceRunner`, `WebhookRail`, `WebhookDispatcher`, `SessionCleanupService`, `MiruMetricsService`, `TautulliImportJobManager`
 
 ## Metrics Listener Contract
 

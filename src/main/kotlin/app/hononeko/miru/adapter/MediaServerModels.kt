@@ -44,6 +44,21 @@ data class ServerIdentity(
     val platform: String? = null,
 )
 
+/** Minimal server identity and optional public URL exposed by media server runtimes and the registry. */
+data class ServerSummary(
+    val id: String,
+    val name: String? = null,
+    val externalUrl: String? = null,
+)
+
+/** Outcome of a single active-session reconciliation poll against a media server. */
+data class ReconcileHealthSignal(
+    val reachable: Boolean,
+    val errorMessage: String? = null,
+    val timestampMs: Long,
+    val serverId: String? = null,
+)
+
 data class StreamMedia(
     val ratingKey: String,
     val mediaType: MediaType,

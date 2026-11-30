@@ -1,0 +1,411 @@
+package app.hononeko.miru.webhook
+
+import app.hononeko.miru.MiruJson
+import app.hononeko.miru.artwork.DnsResolver
+import app.hononeko.miru.auth.CredentialCrypto
+import app.hononeko.miru.config.DatabaseConfig
+import app.hononeko.miru.persistence.DatabaseFactory
+import app.hononeko.miru.persistence.model.WebhookDeliveryFilter
+import app.hononeko.miru.persistence.model.WebhookDeliveryStatus
+import app.hononeko.miru.persistence.model.WebhookEventType
+import app.hononeko.miru.persistence.model.WebhookTargetRecord
+import app.hononeko.miru.persistence.repository.ExposedWebhookDeliveryRepository
+import app.hononeko.miru.persistence.repository.ExposedWebhookTargetRepository
+import io.kotest.assertions.arrow.core.shouldBeRight
+import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.collections.shouldContainExactly
+import io.kotest.matchers.collections.shouldHaveSize
+import io.kotest.matchers.nulls.shouldBeNull
+import io.kotest.matchers.nulls.shouldNotBeNull
+import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldNotContain
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.content.TextContent
+import io.ktor.http.headersOf
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeout
+import java.io.IOException
+import java.net.InetAddress
+import java.net.UnknownHostException
+import java.nio.file.Files
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+
+private const val DISPATCHER_TEST_ENC_KEY = "webhook-dispatcher-test-encryption-key-32chars"
+private val LAN_DNS = DnsResolver { listOf(InetAddress.getByName("192.168.1.50")) }
+
+private data class CapturedWebhookHttpRequest(
+    val url: String,
+    val body: String,
+    val headers: Map<String, String>,
+)
+
+class WebhookDispatcherTest :
+    FunSpec({
+        test("signs payload with HMAC-SHA256, sends custom auth header, and persists DELIVERED row") {
+            val dir = Files.createTempDirectory("miru-wh-dispatch-")
+            val db = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dir.resolve("miru.db").toString())).shouldBeRight()
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val captured = CopyOnWriteArrayList<CapturedWebhookHttpRequest>()
+            val httpClient =
+                createWebhookHttpClient(
+                    engine =
+                        MockEngine { request ->
+                            val body = (request.body as TextContent).text
+                            captured +=
+                                CapturedWebhookHttpRequest(
+                                    url = request.url.toString(),
+                                    body = body,
+                                    headers = request.headers.entries().associate { (k, v) -> k to v.joinToString(",") },
+                                )
+                            respond(
+                                content = """{"ok":true}""",
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                            )
+                        },
+                )
+
+            try {
+                val targetRepo = ExposedWebhookTargetRepository(db)
+                val deliveryRepo = ExposedWebhookDeliveryRepository(db)
+                val encSecret = CredentialCrypto.encrypt("super-signing-secret", DISPATCHER_TEST_ENC_KEY).shouldBeRight()
+                val encAuth = CredentialCrypto.encrypt("Bearer my-notifier-token", DISPATCHER_TEST_ENC_KEY).shouldBeRight()
+                val target =
+                    WebhookTargetRecord(
+                        id = "wh-1",
+                        name = "Notifier",
+                        url = "http://notifier.local:8080/hook?token=url-secret",
+                        subscribedEvents = listOf(WebhookEventType.TRANSCODE_STARTED),
+                        encryptedSigningSecret = encSecret,
+                        authHeaderName = "Authorization",
+                        encryptedAuthHeaderValue = encAuth,
+                        createdAtMs = 1_000L,
+                        updatedAtMs = 1_000L,
+                    )
+                targetRepo.insert(target).shouldBeRight()
+
+                val nowMs = AtomicLong(100_000L)
+                val dispatcher =
+                    WebhookDispatcher(
+                        httpClientProvider = { httpClient },
+                        deliveryRepository = deliveryRepo,
+                        encryptionKey = DISPATCHER_TEST_ENC_KEY,
+                        appVersion = "1.2.3",
+                        scope = scope,
+                        dnsResolver = LAN_DNS,
+                        clock = { nowMs.addAndGet(15L) },
+                        idGenerator = { "del-100" },
+                    )
+                val payload = buildTestWebhookPayload(WebhookServerPayload("srv-1", "Main Plex"), 100_000L, eventId = "evt-100")
+
+                val record = dispatcher.dispatchTest(target, payload).shouldBeRight()
+                record.id shouldBe "del-100"
+                record.status shouldBe WebhookDeliveryStatus.DELIVERED
+                record.attemptCount shouldBe 1
+                record.httpStatus shouldBe 200
+                record.errorMessage.shouldBeNull()
+
+                captured shouldHaveSize 1
+                val req = captured[0]
+                req.headers[HttpHeaders.UserAgent] shouldBe "Miru/1.2.3"
+                req.headers["X-Miru-Event"] shouldBe "webhook.test"
+                req.headers["X-Miru-Delivery"] shouldBe "del-100"
+                req.headers["Authorization"] shouldBe "Bearer my-notifier-token"
+                req.headers["X-Miru-Signature-256"] shouldBe
+                    WebhookUrlSafety.signPayload("super-signing-secret", req.body.toByteArray(Charsets.UTF_8))
+
+                val decoded = MiruJson.decodeFromString<WebhookPayload>(req.body)
+                decoded.schemaVersion shouldBe 1
+                decoded.event shouldBe "webhook.test"
+
+                val saved = deliveryRepo.query(WebhookDeliveryFilter(targetId = "wh-1")).shouldBeRight()
+                saved.totalCount shouldBe 1L
+                saved.items[0].status shouldBe WebhookDeliveryStatus.DELIVERED
+            } finally {
+                httpClient.close()
+                scope.cancel()
+                db.close()
+                dir.toFile().deleteRecursively()
+            }
+        }
+
+        test("retries transient 503/408/network/DNS errors with exponential backoff and skips retries on 4xx/3xx/SSRF") {
+            val dir = Files.createTempDirectory("miru-wh-retry-")
+            val db = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dir.resolve("miru.db").toString())).shouldBeRight()
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val attemptCounter = AtomicInteger(0)
+            var scenario = "retry-then-succeed"
+            val httpClient =
+                createWebhookHttpClient(
+                    engine =
+                        MockEngine {
+                            val attempt = attemptCounter.incrementAndGet()
+                            when (scenario) {
+                                "retry-then-succeed" ->
+                                    when (attempt) {
+                                        1 -> respond(content = "busy", status = HttpStatusCode.ServiceUnavailable)
+                                        2 -> throw IOException("Connection reset by peer")
+                                        else -> respond(content = "ok", status = HttpStatusCode.NoContent)
+                                    }
+
+                                "408-then-succeed" ->
+                                    when (attempt) {
+                                        1 -> respond(content = "timeout", status = HttpStatusCode.RequestTimeout)
+                                        else -> respond(content = "ok", status = HttpStatusCode.OK)
+                                    }
+
+                                "400-no-retry" ->
+                                    respond(
+                                        content = "bad payload " + "z".repeat(4096),
+                                        status = HttpStatusCode.BadRequest,
+                                    )
+
+                                "302-no-redirect" ->
+                                    respond(
+                                        content = "",
+                                        status = HttpStatusCode.Found,
+                                        headers = headersOf(HttpHeaders.Location, "http://169.254.169.254/latest/meta-data"),
+                                    )
+
+                                else ->
+                                    respond(content = "rate limited", status = HttpStatusCode.TooManyRequests)
+                            }
+                        },
+                )
+
+            try {
+                val targetRepo = ExposedWebhookTargetRepository(db)
+                val deliveryRepo = ExposedWebhookDeliveryRepository(db)
+                val target =
+                    WebhookTargetRecord(
+                        id = "wh-retry",
+                        name = "Retry Hook",
+                        url = "http://notifier.local:8080/hook",
+                        subscribedEvents = listOf(WebhookEventType.TRANSCODE_STARTED),
+                        createdAtMs = 1_000L,
+                        updatedAtMs = 1_000L,
+                    )
+                targetRepo.insert(target).shouldBeRight()
+
+                val observedDelays = mutableListOf<Long>()
+                val observedStatusesDuringRetry = mutableListOf<WebhookDeliveryStatus>()
+                val idSeq = AtomicInteger(0)
+                val dispatcher =
+                    WebhookDispatcher(
+                        httpClientProvider = { httpClient },
+                        deliveryRepository = deliveryRepo,
+                        encryptionKey = DISPATCHER_TEST_ENC_KEY,
+                        appVersion = "1.0.0",
+                        scope = scope,
+                        dnsResolver = LAN_DNS,
+                        idGenerator = { "del-${idSeq.incrementAndGet()}" },
+                        retryDelaysMs = listOf(2_000L, 6_000L),
+                        delayFn = { ms ->
+                            observedDelays += ms
+                            val rows = deliveryRepo.query(WebhookDeliveryFilter(targetId = "wh-retry")).shouldBeRight().items
+                            rows.firstOrNull()?.let { observedStatusesDuringRetry += it.status }
+                        },
+                        maxRetainedDeliveries = 3,
+                    )
+
+                // 1) 503 -> IOException -> 204 succeeds on attempt 3
+                val delivered = dispatcher.deliverInternal(target, buildTestWebhookPayload(null, 1_000L))
+                delivered.status shouldBe WebhookDeliveryStatus.DELIVERED
+                delivered.attemptCount shouldBe 3
+                delivered.httpStatus shouldBe 204
+                observedDelays shouldContainExactly listOf(2_000L, 6_000L)
+                observedStatusesDuringRetry shouldContainExactly
+                    listOf(WebhookDeliveryStatus.RETRYING, WebhookDeliveryStatus.RETRYING)
+
+                // 2) 408 Request Timeout retries and succeeds on attempt 2
+                scenario = "408-then-succeed"
+                attemptCounter.set(0)
+                observedDelays.clear()
+                val timeoutRetry = dispatcher.deliverInternal(target, buildTestWebhookPayload(null, 1_500L))
+                timeoutRetry.status shouldBe WebhookDeliveryStatus.DELIVERED
+                timeoutRetry.attemptCount shouldBe 2
+                observedDelays shouldContainExactly listOf(2_000L)
+
+                // 3) 400 fails immediately without retries and truncates huge error body
+                scenario = "400-no-retry"
+                attemptCounter.set(0)
+                observedDelays.clear()
+                val badReq = dispatcher.deliverInternal(target, buildTestWebhookPayload(null, 2_000L))
+                badReq.status shouldBe WebhookDeliveryStatus.FAILED
+                badReq.attemptCount shouldBe 1
+                badReq.httpStatus shouldBe 400
+                observedDelays shouldHaveSize 0
+                badReq.errorMessage.shouldNotBeNull().length shouldBe 500
+
+                // 4) 302 redirect fails immediately without retries
+                scenario = "302-no-redirect"
+                attemptCounter.set(0)
+                val redirect = dispatcher.deliverInternal(target, buildTestWebhookPayload(null, 3_000L))
+                redirect.status shouldBe WebhookDeliveryStatus.FAILED
+                redirect.attemptCount shouldBe 1
+                redirect.httpStatus shouldBe 302
+                redirect.errorMessage.shouldNotBeNull() shouldContain "redirects are disabled"
+
+                // 5) 429 exhausts all 3 attempts and triggers retention pruning to cap 3 rows
+                scenario = "429-exhaust"
+                attemptCounter.set(0)
+                val exhausted = dispatcher.deliverInternal(target, buildTestWebhookPayload(null, 4_000L))
+                exhausted.status shouldBe WebhookDeliveryStatus.FAILED
+                exhausted.attemptCount shouldBe 3
+                exhausted.httpStatus shouldBe 429
+                deliveryRepo.query().shouldBeRight().totalCount shouldBe 3L
+
+                // 6) Transient DNS UnknownHostException retries and succeeds once DNS resolves
+                scenario = "408-then-succeed"
+                attemptCounter.set(1) // first HTTP hit returns 200
+                val dnsAttempt = AtomicInteger(0)
+                val flakyDnsDispatcher =
+                    WebhookDispatcher(
+                        httpClientProvider = { httpClient },
+                        deliveryRepository = deliveryRepo,
+                        encryptionKey = DISPATCHER_TEST_ENC_KEY,
+                        appVersion = "1.0.0",
+                        scope = scope,
+                        dnsResolver =
+                            DnsResolver {
+                                if (dnsAttempt.incrementAndGet() == 1) {
+                                    throw UnknownHostException("temporary dns error")
+                                }
+                                listOf(InetAddress.getByName("192.168.1.50"))
+                            },
+                        delayFn = {},
+                    )
+                val dnsRecovered = flakyDnsDispatcher.deliverInternal(target, buildTestWebhookPayload(null, 4_500L))
+                dnsRecovered.status shouldBe WebhookDeliveryStatus.DELIVERED
+                dnsRecovered.attemptCount shouldBe 2
+
+                // 7) SSRF DNS resolution to 169.254.169.254 blocks immediately without hitting HTTP client
+                attemptCounter.set(0)
+                val imdsDispatcher =
+                    WebhookDispatcher(
+                        httpClientProvider = { httpClient },
+                        deliveryRepository = deliveryRepo,
+                        encryptionKey = DISPATCHER_TEST_ENC_KEY,
+                        appVersion = "1.0.0",
+                        scope = scope,
+                        dnsResolver = DnsResolver { listOf(InetAddress.getByName("169.254.169.254")) },
+                        delayFn = {},
+                    )
+                val ssrfBlocked = imdsDispatcher.deliverInternal(target, buildTestWebhookPayload(null, 5_000L))
+                ssrfBlocked.status shouldBe WebhookDeliveryStatus.FAILED
+                ssrfBlocked.attemptCount shouldBe 1
+                attemptCounter.get() shouldBe 0
+
+                // 8) Decryption failure when encryption key is missing records clean FAILED row
+                val encSecret = CredentialCrypto.encrypt("secret-value", DISPATCHER_TEST_ENC_KEY).shouldBeRight()
+                val secretTarget = target.copy(encryptedSigningSecret = encSecret)
+                val noKeyDispatcher =
+                    WebhookDispatcher(
+                        httpClientProvider = { httpClient },
+                        deliveryRepository = deliveryRepo,
+                        encryptionKey = null,
+                        appVersion = "1.0.0",
+                        scope = scope,
+                        dnsResolver = LAN_DNS,
+                    )
+                val decryptFailed = noKeyDispatcher.deliverInternal(secretTarget, buildTestWebhookPayload(null, 6_000L))
+                decryptFailed.status shouldBe WebhookDeliveryStatus.FAILED
+                decryptFailed.errorMessage.shouldNotBeNull() shouldNotContain "secret-value"
+            } finally {
+                httpClient.close()
+                scope.cancel()
+                db.close()
+                dir.toFile().deleteRecursively()
+            }
+        }
+
+        test("drops events while the queue is full and delivers what is in it once a slot is free") {
+            val dir = Files.createTempDirectory("miru-wh-queue-")
+            val db = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dir.resolve("miru.db").toString())).shouldBeRight()
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val gate = CompletableDeferred<Unit>()
+            val received = CopyOnWriteArrayList<String>()
+            val mostAtOnce = AtomicInteger(0)
+            val inFlight = AtomicInteger(0)
+            val httpClient =
+                createWebhookHttpClient(
+                    engine =
+                        MockEngine { request ->
+                            val now = inFlight.incrementAndGet()
+                            mostAtOnce.updateAndGet { maxOf(it, now) }
+                            received += (request.body as TextContent).text
+                            gate.await()
+                            inFlight.decrementAndGet()
+                            respond(content = "", status = HttpStatusCode.OK)
+                        },
+                )
+
+            try {
+                val target =
+                    WebhookTargetRecord(
+                        id = "wh-1",
+                        name = "Slow",
+                        url = "http://notifier.local:8080/hook",
+                        subscribedEvents = listOf(WebhookEventType.SERVER_RECOVERED),
+                        createdAtMs = 1_000L,
+                        updatedAtMs = 1_000L,
+                    )
+                ExposedWebhookTargetRepository(db).insert(target).shouldBeRight()
+                val deliveryRepo = ExposedWebhookDeliveryRepository(db)
+                val dispatcher =
+                    WebhookDispatcher(
+                        httpClientProvider = { httpClient },
+                        deliveryRepository = deliveryRepo,
+                        encryptionKey = DISPATCHER_TEST_ENC_KEY,
+                        appVersion = "test",
+                        scope = scope,
+                        dnsResolver = LAN_DNS,
+                        maxConcurrentDeliveries = 2,
+                        queueCapacity = 3,
+                    )
+
+                fun payload(id: String) = WebhookPayload(event = "server.recovered", eventId = id, timestamp = "2026-11-25T00:00:00Z")
+
+                dispatcher.start()
+                dispatcher.enqueue(target, payload("sent-1")) shouldBe true
+                dispatcher.enqueue(target, payload("sent-2")) shouldBe true
+                withTimeout(5_000L) { while (received.size < 2) delay(10L) }
+
+                // Both slots are taken, so three more wait and the rest are dropped
+                (1..3).forEach { dispatcher.enqueue(target, payload("waiting-$it")) shouldBe true }
+                delay(100L)
+                dispatcher.enqueue(target, payload("dropped")) shouldBe false
+                received shouldHaveSize 2
+
+                gate.complete(Unit)
+                withTimeout(5_000L) {
+                    while (deliveryRepo.query(WebhookDeliveryFilter()).shouldBeRight().totalCount < 5L) delay(10L)
+                }
+                received shouldHaveSize 5
+                received.none { "dropped" in it } shouldBe true
+                mostAtOnce.get() shouldBe 2
+
+                // The slots are free again, also after a stop and a start
+                dispatcher.stop()
+                dispatcher.start()
+                (1..3).forEach { dispatcher.enqueue(target, payload("later-$it")) shouldBe true }
+                withTimeout(5_000L) { while (received.size < 8) delay(10L) }
+            } finally {
+                scope.cancel()
+                httpClient.close()
+                db.close()
+                dir.toFile().deleteRecursively()
+            }
+        }
+    })

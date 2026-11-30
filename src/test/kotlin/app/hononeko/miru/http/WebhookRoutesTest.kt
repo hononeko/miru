@@ -28,7 +28,6 @@ import app.hononeko.miru.persistence.repository.ExposedWebhookDeliveryRepository
 import app.hononeko.miru.persistence.repository.ExposedWebhookTargetRepository
 import app.hononeko.miru.service.WebhookService
 import app.hononeko.miru.webhook.WebhookDispatcher
-import app.hononeko.miru.webhook.WebhookEventEvaluator
 import app.hononeko.miru.webhook.WebhookServerPayload
 import app.hononeko.miru.webhook.createWebhookHttpClient
 import io.kotest.assertions.arrow.core.shouldBeRight
@@ -116,7 +115,6 @@ private fun createWebhookRoutesHarness(encryptionKey: String? = ROUTES_TEST_ENC_
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val targetRepo = ExposedWebhookTargetRepository(handle)
     val deliveryRepo = ExposedWebhookDeliveryRepository(handle)
-    val evaluator = WebhookEventEvaluator()
     val dispatcher =
         WebhookDispatcher(
             httpClientProvider = { httpClient },
@@ -132,7 +130,6 @@ private fun createWebhookRoutesHarness(encryptionKey: String? = ROUTES_TEST_ENC_
             targetRepository = targetRepo,
             deliveryRepository = deliveryRepo,
             dispatcher = dispatcher,
-            evaluator = evaluator,
             encryptionKey = encryptionKey,
             serverInfoProvider = { WebhookServerPayload("srv-1", "Test Plex") },
         )

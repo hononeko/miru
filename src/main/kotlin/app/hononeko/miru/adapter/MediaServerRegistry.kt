@@ -24,8 +24,6 @@ import app.hononeko.miru.persistence.repository.ServerDataCounts
 import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.session.SessionEvent
 import app.hononeko.miru.session.SessionStateEngine
-import app.hononeko.miru.webhook.ReconcileHealthSignal
-import app.hononeko.miru.webhook.WebhookServerPayload
 import arrow.core.Either
 import arrow.core.raise.either
 import kotlinx.coroutines.CoroutineName
@@ -69,7 +67,7 @@ interface ManagedMediaServerRuntime : RealtimeLifecycle {
 
     fun lastReconcileHealth(): ReconcileHealthSignal?
 
-    suspend fun currentServerSummary(): WebhookServerPayload?
+    suspend fun currentServerSummary(): ServerSummary?
 
     fun setOnReloadLibrarySync(callback: (suspend () -> Unit)?)
 
@@ -193,7 +191,7 @@ class MediaServerRegistry(
             .orEmpty()
             .associateBy { it.id }
 
-    suspend fun serverSummaryById(serverId: String?): WebhookServerPayload? {
+    suspend fun serverSummaryById(serverId: String?): ServerSummary? {
         val normalizedId = serverId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         for (runtime in runtimes) {
             val summary = runtime.currentServerSummary()
@@ -202,7 +200,7 @@ class MediaServerRegistry(
             }
         }
         val dbRecord = mediaServerRepository.findById(normalizedId).getOrNull() ?: return null
-        return WebhookServerPayload(
+        return ServerSummary(
             id = dbRecord.id,
             name = dbRecord.name,
             externalUrl = dbRecord.externalUrl?.trim()?.takeIf { it.isNotEmpty() },

@@ -88,7 +88,7 @@ class WebhookDispatcher(
     maxConcurrentDeliveries: Int = DEFAULT_MAX_CONCURRENT_DELIVERIES,
     queueCapacity: Int = DEFAULT_QUEUE_CAPACITY,
     private val maxRetainedDeliveries: Int = DEFAULT_MAX_RETAINED_DELIVERIES,
-) {
+) : WebhookDeliverySink {
     private data class DispatchJob(
         val target: WebhookTargetRecord,
         val payload: WebhookPayload,
@@ -133,7 +133,7 @@ class WebhookDispatcher(
     /**
      * Enqueues a webhook delivery without blocking the caller. Returns `false` if the bounded queue is full.
      */
-    fun enqueue(
+    override fun enqueue(
         target: WebhookTargetRecord,
         payload: WebhookPayload,
     ): Boolean {

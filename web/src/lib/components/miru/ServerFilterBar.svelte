@@ -1,7 +1,20 @@
 <script lang="ts">
+	import { Popover } from 'bits-ui';
+	import Check from '@lucide/svelte/icons/check';
+	import ChevronDown from '@lucide/svelte/icons/chevron-down';
+	import Search from '@lucide/svelte/icons/search';
+	import Server from '@lucide/svelte/icons/server';
+	import X from '@lucide/svelte/icons/x';
+	import Sheet from '$components/ui/Sheet.svelte';
 	import { serversStore } from '$stores/servers.svelte';
 	import { getServerStatus } from '$lib/serverStatus';
+	import { MOBILE_VIEWPORT_QUERY, useMediaQuery } from '$lib/viewport';
 	import { cn } from '$lib/utils';
+
+	/** On desktop, 2–3 servers keep the inline segmented bar; 4+ switch to a compact Popover picker. */
+	const INLINE_DESKTOP_MAX_SERVERS = 3;
+	/** Show a quick filter input inside the picker when more than this many servers exist. */
+	const SEARCH_THRESHOLD = 6;
 
 	type Props = {
 		selectedServerId: string | null;
@@ -11,6 +24,12 @@
 
 	let { selectedServerId, onchange, class: className = '' }: Props = $props();
 
+	const isMobile = useMediaQuery(MOBILE_VIEWPORT_QUERY);
+	const usePicker = $derived(
+		isMobile.current || serversStore.servers.length > INLINE_DESKTOP_MAX_SERVERS
+	);
+
+	// Inline segmented bar indicator state (desktop with 2–3 servers)
 	let scrollerEl: HTMLDivElement | undefined = $state();
 	let canScrollRight = $state(false);
 	let buttons = $state<(HTMLButtonElement | null)[]>([]);
@@ -19,11 +38,103 @@
 	let hasMeasured = false;
 	let lastRect: { x: number; y: number; width: number; height: number } | null = null;
 
+	// Adaptive picker state (mobile any 2+ servers, desktop 4+ servers)
+	let pickerOpen = $state(false);
+	let searchQuery = $state('');
+	let listboxEl = $state<HTMLDivElement | null>(null);
+
 	const activeIndex = $derived.by(() => {
 		if (selectedServerId === null) return 0;
 		const serverIdx = serversStore.servers.findIndex((s) => s.id === selectedServerId);
 		return serverIdx >= 0 ? serverIdx + 1 : 0;
 	});
+
+	const selectedServer = $derived(
+		selectedServerId ? (serversStore.servers.find((s) => s.id === selectedServerId) ?? null) : null
+	);
+	const selectedServerStatus = $derived(
+		selectedServer?.configured
+			? getServerStatus(selectedServer, { stale: serversStore.stale })
+			: null
+	);
+
+	const configuredServers = $derived(serversStore.servers.filter((s) => s.configured));
+	const allServersStatusSummary = $derived.by(() => {
+		if (configuredServers.length === 0) {
+			return `${serversStore.servers.length} servers`;
+		}
+		const statuses = configuredServers.map((s) => getServerStatus(s, { stale: serversStore.stale }));
+		const allUnknown =
+			serversStore.stale || statuses.every((status) => status.kind === 'unknown');
+		if (allUnknown) {
+			return `?/${configuredServers.length} unknown`;
+		}
+		const upCount = statuses.filter(
+			(status) => status.kind !== 'offline' && status.kind !== 'unknown'
+		).length;
+		return `${upCount}/${configuredServers.length} up`;
+	});
+
+	const showSearch = $derived(serversStore.servers.length > SEARCH_THRESHOLD);
+	const trimmedQuery = $derived(searchQuery.trim().toLowerCase());
+	const showAllOption = $derived(!trimmedQuery || 'all servers'.includes(trimmedQuery));
+	const filteredServers = $derived.by(() => {
+		if (!trimmedQuery) return serversStore.servers;
+		return serversStore.servers.filter(
+			(server) =>
+				server.name.toLowerCase().includes(trimmedQuery) ||
+				server.serverType.toLowerCase().includes(trimmedQuery)
+		);
+	});
+
+	function handlePickerOpenChange(open: boolean) {
+		pickerOpen = open;
+		if (!open) {
+			searchQuery = '';
+		}
+	}
+
+	function selectServer(serverId: string | null) {
+		onchange(serverId);
+		pickerOpen = false;
+		searchQuery = '';
+	}
+
+	function optionButtons(): HTMLButtonElement[] {
+		if (!listboxEl) return [];
+		return Array.from(listboxEl.querySelectorAll<HTMLButtonElement>('button[role="option"]'));
+	}
+
+	function handleSearchKeydown(event: KeyboardEvent) {
+		if (event.key === 'ArrowDown') {
+			const opts = optionButtons();
+			if (opts.length > 0) {
+				event.preventDefault();
+				opts[0].focus();
+			}
+		}
+	}
+
+	function handleListboxKeydown(event: KeyboardEvent) {
+		const opts = optionButtons();
+		if (opts.length === 0) return;
+		const currentIdx = opts.findIndex((el) => el === document.activeElement);
+		if (event.key === 'ArrowDown') {
+			event.preventDefault();
+			const next = currentIdx < 0 ? 0 : (currentIdx + 1) % opts.length;
+			opts[next]?.focus();
+		} else if (event.key === 'ArrowUp') {
+			event.preventDefault();
+			const prev = currentIdx <= 0 ? opts.length - 1 : currentIdx - 1;
+			opts[prev]?.focus();
+		} else if (event.key === 'Home') {
+			event.preventDefault();
+			opts[0]?.focus();
+		} else if (event.key === 'End') {
+			event.preventDefault();
+			opts[opts.length - 1]?.focus();
+		}
+	}
 
 	function updateOverflow() {
 		if (!scrollerEl) {
@@ -80,12 +191,19 @@
 	}
 
 	$effect(() => {
+		if (usePicker) {
+			lastRect = null;
+			indicator = null;
+			hasMeasured = false;
+			return;
+		}
 		void activeIndex;
 		void serversStore.servers.length;
 		measureIndicator(true);
 	});
 
 	$effect(() => {
+		if (usePicker) return;
 		const el = scrollerEl;
 		void serversStore.servers.length;
 		if (!el) return;
@@ -99,89 +217,360 @@
 		observer.observe(el);
 		return () => observer.disconnect();
 	});
+
+	// Close picker if mode switches back to inline bar (e.g. resizing from phone to desktop with 2 servers)
+	$effect(() => {
+		if (!usePicker && pickerOpen) {
+			pickerOpen = false;
+			searchQuery = '';
+		}
+	});
 </script>
 
-{#if serversStore.servers.length > 1}
-	<div class={cn('relative inline-flex max-w-full self-start overflow-hidden rounded-lg border border-border bg-surface shadow-xs dark:shadow-none', className)}>
-		<div
-			bind:this={scrollerEl}
-			onscroll={updateOverflow}
-			role="group"
-			aria-label="Filter by media server"
-			class="relative flex flex-nowrap items-center gap-0.5 overflow-x-auto p-0.5 sm:flex-wrap sm:overflow-visible"
-		>
-			{#if indicator}
-				<span
-					aria-hidden="true"
-					data-testid="server-filter-indicator"
-					class={cn(
-						'pointer-events-none absolute top-0 left-0 rounded-md border border-cyan/60 bg-cyan-soft',
-						animateIndicator &&
-							'transition-[transform,width,height] duration-[220ms] ease-[var(--ease-out-quart)] motion-reduce:transition-none'
-					)}
-					style:width={`${indicator.width}px`}
-					style:height={`${indicator.height}px`}
-					style:transform={`translate3d(${indicator.x}px, ${indicator.y}px, 0)`}
-				></span>
-			{/if}
-			<button
-				bind:this={buttons[0]}
-				type="button"
-				aria-pressed={selectedServerId === null}
-				onclick={() => onchange(null)}
+{#snippet triggerBody()}
+	<span class="flex min-w-0 items-center gap-2">
+		{#if selectedServer}
+			<span
+				aria-hidden="true"
+				data-status={selectedServerStatus?.kind ?? 'not-connected'}
 				class={cn(
-					'relative z-[1] inline-flex min-h-8 sm:min-h-7 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 py-1 font-heading text-xs font-semibold duration-150 ease-[var(--ease-out-quart)] active:scale-[0.97] motion-reduce:transition-none motion-reduce:active:scale-100',
-					indicator
-						? 'transition-[color,transform]'
-						: 'transition-[color,background-color,border-color,transform]',
-					selectedServerId === null
-						? indicator
-							? 'border-transparent text-cyan-hi'
-							: 'border-cyan/60 bg-cyan-soft text-cyan-hi'
-						: 'border-transparent text-fg-secondary hover:text-fg-primary'
+					'h-2 w-2 shrink-0 rounded-full',
+					selectedServerStatus?.dotClass ?? 'bg-fg-muted',
+					selectedServerStatus?.kind === 'reconnecting' && 'animate-pulse motion-reduce:animate-none'
 				)}
+			></span>
+			<span class="shrink-0 font-heading text-xs font-medium text-fg-secondary">
+				{selectedServer.serverType.toUpperCase()}
+			</span>
+			<span class="truncate font-heading text-xs font-semibold text-cyan-hi">
+				{selectedServer.name}
+			</span>
+			{#if !selectedServer.configured}
+				<span class="shrink-0 text-xs font-normal text-fg-secondary">(Disconnected)</span>
+			{/if}
+		{:else}
+			<Server aria-hidden="true" class="h-3.5 w-3.5 shrink-0 text-fg-muted" />
+			<span class="font-heading text-xs font-semibold text-fg-primary">All Servers</span>
+		{/if}
+	</span>
+	<span class="flex shrink-0 items-center gap-2">
+		{#if !selectedServer}
+			<span class="font-mono text-xs font-medium text-fg-muted tabular-nums">
+				{serversStore.servers.length} servers
+			</span>
+		{/if}
+		<ChevronDown
+			aria-hidden="true"
+			class={cn(
+				'h-3.5 w-3.5 shrink-0 text-fg-muted transition-transform duration-150 motion-reduce:transition-none',
+				pickerOpen && 'rotate-180'
+			)}
+		/>
+	</span>
+	<span class="sr-only"> — Filter by media server</span>
+{/snippet}
+
+{#snippet pickerContent()}
+	{#if showSearch}
+		<div class="relative mb-2">
+			<Search
+				aria-hidden="true"
+				class="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-fg-muted"
+			/>
+			<input
+				type="search"
+				bind:value={searchQuery}
+				onkeydown={handleSearchKeydown}
+				aria-label="Filter servers"
+				placeholder="Filter servers…"
+				class="w-full rounded-lg border border-input-border bg-canvas py-1.5 pr-8 pl-8 text-xs text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring [&::-webkit-search-cancel-button]:hidden"
+			/>
+			{#if searchQuery}
+				<button
+					type="button"
+					onclick={() => (searchQuery = '')}
+					aria-label="Clear server filter"
+					class="absolute top-1/2 right-1.5 inline-flex h-6 w-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-fg-muted hover:bg-elevated hover:text-fg-primary"
+				>
+					<X class="h-3.5 w-3.5" />
+				</button>
+			{/if}
+		</div>
+	{/if}
+
+	{#if !showAllOption && filteredServers.length === 0}
+		<div class="flex flex-col items-center gap-2 rounded-lg bg-elevated/50 px-3 py-5 text-center">
+			<p class="text-xs text-fg-secondary">No servers match &ldquo;{searchQuery.trim()}&rdquo;</p>
+			<button
+				type="button"
+				onclick={() => (searchQuery = '')}
+				class="cursor-pointer rounded-md px-2.5 py-1 font-heading text-xs font-semibold text-cyan-hi hover:bg-cyan-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 			>
-				All Servers
+				Clear filter
 			</button>
-			{#each serversStore.servers as server, i (server.id)}
+		</div>
+	{:else}
+		<div
+			bind:this={listboxEl}
+			role="listbox"
+			tabindex={-1}
+			aria-label="Media servers"
+			onkeydown={handleListboxKeydown}
+			class="flex max-h-[min(55dvh,22rem)] flex-col gap-0.5 overflow-y-auto focus:outline-none"
+		>
+			{#if showAllOption}
+				{@const allActive = selectedServerId === null}
+				<button
+					type="button"
+					role="option"
+					aria-selected={allActive}
+					onclick={() => selectServer(null)}
+					class={cn(
+						'flex w-full cursor-pointer items-center justify-between gap-3 rounded-lg px-3 text-left transition-colors duration-150 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring',
+						isMobile.current ? 'min-h-12 py-2.5' : 'min-h-10 py-2',
+						allActive ? 'bg-cyan-soft text-cyan-hi' : 'text-fg-primary hover:bg-elevated'
+					)}
+				>
+					<span class="flex min-w-0 items-center gap-2.5">
+						<Server
+							aria-hidden="true"
+							class={cn('h-4 w-4 shrink-0', allActive ? 'text-cyan-hi' : 'text-fg-muted')}
+						/>
+						<span class="font-heading text-xs font-semibold">All Servers</span>
+					</span>
+					<span class="flex shrink-0 items-center gap-2">
+						<span
+							class={cn(
+								'font-mono text-xs tabular-nums',
+								allActive ? 'text-cyan-hi' : 'text-fg-muted'
+							)}
+						>
+							{allServersStatusSummary}
+						</span>
+						{#if allActive}
+							<Check aria-hidden="true" class="h-4 w-4 shrink-0 text-cyan-hi" />
+						{/if}
+					</span>
+				</button>
+			{/if}
+
+			{#if showAllOption && filteredServers.length > 0}
+				<div role="presentation" class="my-1 h-px shrink-0 bg-border"></div>
+			{/if}
+
+			{#each filteredServers as server (server.id)}
 				{@const active = selectedServerId === server.id}
 				{@const status = server.configured ? getServerStatus(server, { stale: serversStore.stale }) : null}
+				{@const statusLabel = status ? status.label : 'Disconnected'}
 				<button
-					bind:this={buttons[i + 1]}
 					type="button"
-					aria-pressed={active}
-					title={status ? `${server.name}: ${status.label}` : `${server.name}: not connected`}
-					onclick={() => onchange(server.id)}
+					role="option"
+					aria-selected={active}
+					onclick={() => selectServer(server.id)}
+					class={cn(
+						'flex w-full cursor-pointer items-center justify-between gap-3 rounded-lg px-3 text-left transition-colors duration-150 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring',
+						isMobile.current ? 'min-h-12 py-2.5' : 'min-h-10 py-2',
+						active ? 'bg-cyan-soft text-cyan-hi' : 'text-fg-primary hover:bg-elevated'
+					)}
+				>
+					<span class="flex min-w-0 items-start gap-2.5">
+						<span
+							aria-hidden="true"
+							data-status={status?.kind ?? 'not-connected'}
+							class={cn(
+								'mt-1.5 h-2 w-2 shrink-0 rounded-full',
+								status?.dotClass ?? 'bg-fg-muted',
+								status?.kind === 'reconnecting' && 'animate-pulse motion-reduce:animate-none'
+							)}
+						></span>
+						<span class="flex min-w-0 flex-col gap-0.5">
+							<span
+								class={cn(
+									'font-heading text-xs font-semibold break-words',
+									active ? 'text-cyan-hi' : 'text-fg-primary'
+								)}
+							>
+								{server.name}
+							</span>
+							<span class="flex flex-wrap items-center gap-1.5 text-xs">
+								<span
+									class={cn(
+										'font-heading font-medium',
+										active ? 'text-fg-secondary' : 'text-fg-muted'
+									)}
+								>
+									{server.serverType.toUpperCase()}
+								</span>
+								<span aria-hidden="true" class={active ? 'text-fg-secondary' : 'text-fg-muted'}>·</span>
+								<span
+									class={cn(
+										'font-medium',
+										active ? 'text-fg-secondary' : status ? status.textClass : 'text-fg-muted'
+									)}
+								>
+									{statusLabel}
+								</span>
+							</span>
+						</span>
+					</span>
+					{#if active}
+						<Check aria-hidden="true" class="h-4 w-4 shrink-0 text-cyan-hi" />
+					{/if}
+				</button>
+			{/each}
+		</div>
+	{/if}
+{/snippet}
+
+{#if serversStore.servers.length > 1}
+	{#if usePicker}
+		<div
+			role="group"
+			aria-label="Filter by media server"
+			class={cn(isMobile.current ? 'w-full' : 'inline-flex max-w-full self-start', className)}
+		>
+			{#if isMobile.current}
+				<button
+					type="button"
+					aria-haspopup="dialog"
+					aria-expanded={pickerOpen}
+					data-testid="server-filter-trigger"
+					onclick={() => (pickerOpen = true)}
+					class={cn(
+						'flex min-h-11 w-full cursor-pointer items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left shadow-xs transition-[border-color,background-color,transform] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring dark:shadow-none motion-reduce:transition-none motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent]',
+						selectedServer
+							? 'border-cyan/60 bg-cyan-soft/75 hover:border-cyan'
+							: 'border-border bg-surface hover:border-border-strong'
+					)}
+				>
+					{@render triggerBody()}
+				</button>
+				<Sheet
+					open={pickerOpen}
+					onOpenChange={handlePickerOpenChange}
+					title="Filter by Server"
+					description="Show all servers or narrow this view to one"
+				>
+					{@render pickerContent()}
+				</Sheet>
+			{:else}
+				<Popover.Root open={pickerOpen} onOpenChange={handlePickerOpenChange}>
+					<Popover.Trigger
+						type="button"
+						aria-haspopup="listbox"
+						aria-expanded={pickerOpen}
+						data-testid="server-filter-trigger"
+						class={cn(
+							'inline-flex min-h-9 min-w-56 max-w-sm cursor-pointer items-center justify-between gap-3 rounded-lg border px-3 py-1.5 text-left shadow-xs transition-[border-color,background-color,transform] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring dark:shadow-none motion-reduce:transition-none motion-reduce:active:scale-100',
+							selectedServer
+								? 'border-cyan/60 bg-cyan-soft/75 hover:border-cyan'
+								: 'border-border bg-surface hover:border-border-strong'
+						)}
+					>
+						{@render triggerBody()}
+					</Popover.Trigger>
+					<Popover.Portal>
+						<Popover.Content
+							side="bottom"
+							align="start"
+							sideOffset={6}
+							collisionPadding={12}
+							aria-label="Filter by media server"
+							class="miru-popover z-50 w-80 max-w-[calc(100vw-1.5rem)] rounded-xl border border-border-strong bg-surface p-2 text-fg-primary shadow-xl outline-none"
+						>
+							{@render pickerContent()}
+						</Popover.Content>
+					</Popover.Portal>
+				</Popover.Root>
+			{/if}
+		</div>
+	{:else}
+		<div
+			class={cn(
+				'relative inline-flex max-w-full self-start overflow-hidden rounded-lg border border-border bg-surface shadow-xs dark:shadow-none',
+				className
+			)}
+		>
+			<div
+				bind:this={scrollerEl}
+				onscroll={updateOverflow}
+				role="group"
+				aria-label="Filter by media server"
+				class="relative flex flex-nowrap items-center gap-0.5 overflow-x-auto p-0.5 sm:flex-wrap sm:overflow-visible"
+			>
+				{#if indicator}
+					<span
+						aria-hidden="true"
+						data-testid="server-filter-indicator"
+						class={cn(
+							'pointer-events-none absolute top-0 left-0 rounded-md border border-cyan/60 bg-cyan-soft',
+							animateIndicator &&
+								'transition-[transform,width,height] duration-[220ms] ease-[var(--ease-out-quart)] motion-reduce:transition-none'
+						)}
+						style:width={`${indicator.width}px`}
+						style:height={`${indicator.height}px`}
+						style:transform={`translate3d(${indicator.x}px, ${indicator.y}px, 0)`}
+					></span>
+				{/if}
+				<button
+					bind:this={buttons[0]}
+					type="button"
+					aria-pressed={selectedServerId === null}
+					onclick={() => onchange(null)}
 					class={cn(
 						'relative z-[1] inline-flex min-h-8 sm:min-h-7 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 py-1 font-heading text-xs font-semibold duration-150 ease-[var(--ease-out-quart)] active:scale-[0.97] motion-reduce:transition-none motion-reduce:active:scale-100',
 						indicator
 							? 'transition-[color,transform]'
 							: 'transition-[color,background-color,border-color,transform]',
-						active
+						selectedServerId === null
 							? indicator
 								? 'border-transparent text-cyan-hi'
 								: 'border-cyan/60 bg-cyan-soft text-cyan-hi'
 							: 'border-transparent text-fg-secondary hover:text-fg-primary'
 					)}
 				>
-					<span
-						aria-hidden="true"
-						data-status={status?.kind ?? 'not-connected'}
-						class={cn('h-1.5 w-1.5 rounded-full', status?.dotClass ?? 'bg-fg-muted')}
-					></span>
-					<span class="font-heading text-xs font-medium text-fg-muted">{server.serverType.toUpperCase()}</span>
-					<span>{server.name}</span>
-					{#if !server.configured}
-						<span class="font-normal text-fg-muted">(Disconnected)</span>
-					{/if}
+					All Servers
 				</button>
-			{/each}
+				{#each serversStore.servers as server, i (server.id)}
+					{@const active = selectedServerId === server.id}
+					{@const status = server.configured ? getServerStatus(server, { stale: serversStore.stale }) : null}
+					<button
+						bind:this={buttons[i + 1]}
+						type="button"
+						aria-pressed={active}
+						title={status ? `${server.name}: ${status.label}` : `${server.name}: not connected`}
+						onclick={() => onchange(server.id)}
+						class={cn(
+							'relative z-[1] inline-flex min-h-8 sm:min-h-7 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 py-1 font-heading text-xs font-semibold duration-150 ease-[var(--ease-out-quart)] active:scale-[0.97] motion-reduce:transition-none motion-reduce:active:scale-100',
+							indicator
+								? 'transition-[color,transform]'
+								: 'transition-[color,background-color,border-color,transform]',
+							active
+								? indicator
+									? 'border-transparent text-cyan-hi'
+									: 'border-cyan/60 bg-cyan-soft text-cyan-hi'
+								: 'border-transparent text-fg-secondary hover:text-fg-primary'
+						)}
+					>
+						<span
+							aria-hidden="true"
+							data-status={status?.kind ?? 'not-connected'}
+							class={cn('h-1.5 w-1.5 rounded-full', status?.dotClass ?? 'bg-fg-muted')}
+						></span>
+						<span class="font-heading text-xs font-medium text-fg-muted">{server.serverType.toUpperCase()}</span>
+						<span class="max-w-[220px] truncate">{server.name}</span>
+						{#if !server.configured}
+							<span class="font-normal text-fg-muted">(Disconnected)</span>
+						{/if}
+					</button>
+				{/each}
+			</div>
+			{#if canScrollRight}
+				<div
+					aria-hidden="true"
+					class="pointer-events-none absolute inset-y-0 right-0 z-[2] w-7 bg-gradient-to-l from-surface to-transparent sm:hidden"
+				></div>
+			{/if}
 		</div>
-		{#if canScrollRight}
-			<div
-				aria-hidden="true"
-				class="pointer-events-none absolute inset-y-0 right-0 z-[2] w-7 bg-gradient-to-l from-surface to-transparent sm:hidden"
-			></div>
-		{/if}
-	</div>
+	{/if}
 {/if}

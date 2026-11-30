@@ -128,6 +128,28 @@ test.describe.serial('Multi-server Plex + Jellyfin E2E (live SSE, artwork proxy,
 			});
 			expect(overflowing).toEqual([]);
 		}
+
+		// On phone width ServerFilterBar switches to a full-width trigger + bottom sheet with no horizontal overflow
+		const mobilePickerTrigger = page.getByTestId('server-filter-trigger');
+		await expect(mobilePickerTrigger).toBeVisible();
+		const mobileOverflow = await page.evaluate(
+			() => document.documentElement.scrollWidth - document.documentElement.clientWidth
+		);
+		expect(mobileOverflow).toBe(0);
+		await mobilePickerTrigger.click();
+		const pickerSheet = page.getByRole('dialog');
+		await expect(pickerSheet.getByText('Filter by Server')).toBeVisible();
+		await pickerSheet.getByRole('option', { name: /Studio Jellyfin/i }).click();
+		await expect(pickerSheet).not.toBeVisible();
+		await expect(mobilePickerTrigger).toContainText('Studio Jellyfin');
+		await expect(jfCard).toBeVisible();
+		await expect(plexCard).toHaveCount(0);
+		await mobilePickerTrigger.click();
+		await pickerSheet.getByRole('option', { name: /All Servers/i }).click();
+		await expect(pickerSheet).not.toBeVisible();
+		await expect(plexCard).toBeVisible();
+		await expect(jfCard).toBeVisible();
+
 		await page.setViewportSize({ width: 1280, height: 720 });
 
 		// Verify Jellyfin poster image actually loaded through Miru's artwork proxy

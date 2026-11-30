@@ -1,0 +1,290 @@
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { MediaServerSummaryDto } from '$api/types';
+import { serversStore } from '$stores/servers.svelte';
+import ServerFilterBar from './ServerFilterBar.svelte';
+
+function makeServer(
+	id: string,
+	name: string,
+	serverType: 'plex' | 'jellyfin' = 'plex',
+	overrides: Partial<MediaServerSummaryDto> = {}
+): MediaServerSummaryDto {
+	return {
+		id,
+		name,
+		serverType,
+		configured: true,
+		reachable: true,
+		websocketEnabled: true,
+		websocketState: 'CONNECTED',
+		...overrides
+	};
+}
+
+function mockViewport(mobile: boolean) {
+	vi.spyOn(window, 'matchMedia').mockImplementation(
+		(query: string) =>
+			({
+				matches: mobile && query.includes('767px'),
+				media: query,
+				onchange: null,
+				addEventListener: vi.fn(),
+				removeEventListener: vi.fn(),
+				addListener: vi.fn(),
+				removeListener: vi.fn(),
+				dispatchEvent: vi.fn()
+			}) as unknown as MediaQueryList
+	);
+}
+
+describe('ServerFilterBar', () => {
+	afterEach(() => {
+		vi.restoreAllMocks();
+		cleanup();
+		serversStore.reset();
+	});
+
+	it('renders nothing when 0 or 1 servers are present', () => {
+		serversStore.servers = [];
+		serversStore.loaded = true;
+		const { container } = render(ServerFilterBar, {
+			props: { selectedServerId: null, onchange: vi.fn() }
+		});
+		expect(container.textContent?.trim()).toBe('');
+		cleanup();
+
+		serversStore.servers = [makeServer('srv-1', 'Home Plex')];
+		const single = render(ServerFilterBar, {
+			props: { selectedServerId: null, onchange: vi.fn() }
+		});
+		expect(single.container.textContent?.trim()).toBe('');
+	});
+
+	it('renders the inline segmented bar on desktop for 2–3 servers', async () => {
+		mockViewport(false);
+		serversStore.servers = [
+			makeServer('srv-1', 'Kerrlab Plex', 'plex'),
+			makeServer('srv-2', 'Studio Jellyfin', 'jellyfin', {
+				reachable: false,
+				websocketEnabled: false,
+				websocketState: 'STOPPED'
+			}),
+			makeServer('srv-3', 'Archive Plex', 'plex', {
+				configured: false,
+				reachable: false,
+				websocketEnabled: false,
+				websocketState: 'DISCONNECTED'
+			})
+		];
+		serversStore.loaded = true;
+
+		const onchange = vi.fn();
+		render(ServerFilterBar, { props: { selectedServerId: null, onchange } });
+
+		expect(screen.queryByTestId('server-filter-trigger')).toBeNull();
+		const group = screen.getByRole('group', { name: 'Filter by media server' });
+		const allBtn = within(group).getByRole('button', { name: 'All Servers' });
+		expect(allBtn.getAttribute('aria-pressed')).toBe('true');
+
+		const jfBtn = within(group).getByRole('button', { name: /Studio Jellyfin/ });
+		expect(jfBtn.getAttribute('aria-pressed')).toBe('false');
+		expect(jfBtn.querySelector('[data-status]')?.getAttribute('data-status')).toBe('offline');
+
+		await fireEvent.click(jfBtn);
+		expect(onchange).toHaveBeenCalledWith('srv-2');
+	});
+
+	it('switches to a compact Popover picker on desktop when 4 or more servers exist', async () => {
+		mockViewport(false);
+		serversStore.servers = [
+			makeServer('srv-1', 'Kerrlab Plex', 'plex'),
+			makeServer('srv-2', 'Studio Jellyfin (4K HDR)', 'jellyfin', {
+				reachable: true,
+				websocketEnabled: false,
+				websocketState: 'STOPPED'
+			}),
+			makeServer('srv-3', 'Remote Plex', 'plex', {
+				reachable: false,
+				websocketEnabled: false,
+				websocketState: 'STOPPED'
+			}),
+			makeServer('srv-4', 'Old Jellyfin', 'jellyfin', {
+				configured: false,
+				reachable: false,
+				websocketEnabled: false,
+				websocketState: 'DISCONNECTED'
+			})
+		];
+		serversStore.loaded = true;
+
+		const onchange = vi.fn();
+		render(ServerFilterBar, { props: { selectedServerId: null, onchange } });
+
+		const trigger = screen.getByTestId('server-filter-trigger');
+		expect(trigger.textContent).toContain('All Servers');
+		expect(trigger.textContent).toContain('4 servers');
+		expect(trigger.getAttribute('aria-expanded')).toBe('false');
+
+		await fireEvent.click(trigger);
+
+		const listbox = await screen.findByRole('listbox', { name: 'Media servers' });
+		expect(screen.queryByRole('searchbox', { name: 'Filter servers' })).toBeNull();
+
+		const allOption = within(listbox).getByRole('option', { name: /All Servers/ });
+		expect(allOption.getAttribute('aria-selected')).toBe('true');
+		expect(allOption.textContent).toContain('2/3 up');
+
+		const jfOption = within(listbox).getByRole('option', { name: /Studio Jellyfin \(4K HDR\)/ });
+		expect(jfOption.textContent).toContain('JELLYFIN');
+		expect(jfOption.textContent).toContain('Polling');
+
+		const offlineOption = within(listbox).getByRole('option', { name: /Remote Plex/ });
+		expect(offlineOption.textContent).toContain('Offline');
+
+		const discOption = within(listbox).getByRole('option', { name: /Old Jellyfin/ });
+		expect(discOption.textContent).toContain('Disconnected');
+
+		await fireEvent.click(jfOption);
+		expect(onchange).toHaveBeenCalledWith('srv-2');
+		expect(trigger.getAttribute('aria-expanded')).toBe('false');
+		await waitFor(() => {
+			expect(screen.queryByRole('listbox', { name: 'Media servers' })).toBeNull();
+		});
+	});
+
+	it('displays the active server name and status dot on the compact trigger when filtered', () => {
+		mockViewport(false);
+		serversStore.servers = [
+			makeServer('srv-1', 'Kerrlab Plex', 'plex'),
+			makeServer('srv-2', 'Studio Jellyfin (4K HDR)', 'jellyfin'),
+			makeServer('srv-3', 'Remote Plex', 'plex'),
+			makeServer('srv-4', 'Backup Jellyfin', 'jellyfin')
+		];
+		serversStore.loaded = true;
+
+		render(ServerFilterBar, { props: { selectedServerId: 'srv-2', onchange: vi.fn() } });
+
+		const trigger = screen.getByTestId('server-filter-trigger');
+		expect(trigger.textContent).toContain('JELLYFIN');
+		expect(trigger.textContent).toContain('Studio Jellyfin (4K HDR)');
+		expect(trigger.textContent).not.toContain('4 servers');
+		expect(trigger.querySelector('[data-status]')?.getAttribute('data-status')).toBe('live');
+	});
+
+	it('renders quick search inside the picker when more than 6 servers exist and filters by name or type', async () => {
+		mockViewport(false);
+		serversStore.servers = [
+			makeServer('srv-1', 'Living Room Plex', 'plex'),
+			makeServer('srv-2', 'Basement Plex', 'plex'),
+			makeServer('srv-3', 'Studio Jellyfin (4K HDR)', 'jellyfin'),
+			makeServer('srv-4', 'Parents Plex', 'plex'),
+			makeServer('srv-5', 'Cloud Seedbox Jellyfin', 'jellyfin'),
+			makeServer('srv-6', 'Cabin Plex', 'plex'),
+			makeServer('srv-7', 'Archive Plex', 'plex')
+		];
+		serversStore.loaded = true;
+
+		const onchange = vi.fn();
+		render(ServerFilterBar, { props: { selectedServerId: null, onchange } });
+
+		await fireEvent.click(screen.getByTestId('server-filter-trigger'));
+
+		const search = await screen.findByRole('searchbox', { name: 'Filter servers' });
+		await fireEvent.input(search, { target: { value: 'jellyfin' } });
+
+		const listbox = screen.getByRole('listbox', { name: 'Media servers' });
+		const options = within(listbox).getAllByRole('option');
+		expect(options).toHaveLength(2);
+		expect(options[0].textContent).toContain('Studio Jellyfin (4K HDR)');
+		expect(options[1].textContent).toContain('Cloud Seedbox Jellyfin');
+
+		// Empty state when no servers match
+		await fireEvent.input(search, { target: { value: 'nonexistent' } });
+		expect(screen.queryByRole('listbox', { name: 'Media servers' })).toBeNull();
+		expect(screen.getByText(/No servers match/)).toBeTruthy();
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Clear filter' }));
+		expect((search as HTMLInputElement).value).toBe('');
+		expect(within(screen.getByRole('listbox', { name: 'Media servers' })).getAllByRole('option')).toHaveLength(8);
+	});
+
+	it('uses a full-width trigger and bottom Sheet on mobile even with 2 servers', async () => {
+		mockViewport(true);
+		serversStore.servers = [
+			makeServer('srv-1', 'Kerrlab Plex Primary Media Server', 'plex'),
+			makeServer('srv-2', 'Studio Jellyfin (4K HDR Reference)', 'jellyfin', {
+				reachable: false,
+				websocketEnabled: false,
+				websocketState: 'STOPPED'
+			})
+		];
+		serversStore.loaded = true;
+
+		const onchange = vi.fn();
+		render(ServerFilterBar, { props: { selectedServerId: null, onchange } });
+
+		const trigger = screen.getByTestId('server-filter-trigger');
+		expect(trigger.getAttribute('aria-haspopup')).toBe('dialog');
+		expect(trigger.textContent).toContain('All Servers');
+		expect(trigger.textContent).toContain('2 servers');
+
+		await fireEvent.click(trigger);
+
+		const dialog = await screen.findByRole('dialog');
+		expect(within(dialog).getByText('Filter by Server')).toBeTruthy();
+
+		const listbox = within(dialog).getByRole('listbox', { name: 'Media servers' });
+		const longPlex = within(listbox).getByRole('option', {
+			name: /Kerrlab Plex Primary Media Server/
+		});
+		const longJf = within(listbox).getByRole('option', {
+			name: /Studio Jellyfin \(4K HDR Reference\)/
+		});
+		expect(longPlex.textContent).toContain('Live');
+		expect(longJf.textContent).toContain('Offline');
+
+		await fireEvent.click(longJf);
+		expect(onchange).toHaveBeenCalledWith('srv-2');
+		expect(trigger.getAttribute('aria-expanded')).toBe('false');
+		await waitFor(() => {
+			expect(screen.queryByRole('dialog')).toBeNull();
+		});
+	});
+
+	it('supports keyboard navigation across listbox options and from the search input', async () => {
+		mockViewport(false);
+		serversStore.servers = [
+			makeServer('srv-1', 'Server One', 'plex'),
+			makeServer('srv-2', 'Server Two', 'jellyfin'),
+			makeServer('srv-3', 'Server Three', 'plex'),
+			makeServer('srv-4', 'Server Four', 'jellyfin'),
+			makeServer('srv-5', 'Server Five', 'plex'),
+			makeServer('srv-6', 'Server Six', 'jellyfin'),
+			makeServer('srv-7', 'Server Seven', 'plex')
+		];
+		serversStore.loaded = true;
+
+		render(ServerFilterBar, { props: { selectedServerId: null, onchange: vi.fn() } });
+		await fireEvent.click(screen.getByTestId('server-filter-trigger'));
+
+		const search = await screen.findByRole('searchbox', { name: 'Filter servers' });
+		const listbox = screen.getByRole('listbox', { name: 'Media servers' });
+		const options = within(listbox).getAllByRole('option');
+
+		await fireEvent.keyDown(search, { key: 'ArrowDown' });
+		expect(document.activeElement).toBe(options[0]);
+
+		await fireEvent.keyDown(listbox, { key: 'ArrowDown' });
+		expect(document.activeElement).toBe(options[1]);
+
+		await fireEvent.keyDown(listbox, { key: 'End' });
+		expect(document.activeElement).toBe(options[options.length - 1]);
+
+		await fireEvent.keyDown(listbox, { key: 'Home' });
+		expect(document.activeElement).toBe(options[0]);
+
+		await fireEvent.keyDown(listbox, { key: 'ArrowUp' });
+		expect(document.activeElement).toBe(options[options.length - 1]);
+	});
+});

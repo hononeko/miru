@@ -1,6 +1,8 @@
 package app.hononeko.miru.adapter.jellyfin
 
 import app.hononeko.miru.adapter.ManagedMediaServerRuntime
+import app.hononeko.miru.adapter.ReconcileHealthSignal
+import app.hononeko.miru.adapter.ServerSummary
 import app.hononeko.miru.adapter.plex.ConnectionState
 import app.hononeko.miru.adapter.plex.DelegatingMediaServerAdapter
 import app.hononeko.miru.adapter.plex.RealtimeLifecycle
@@ -22,8 +24,6 @@ import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.session.ActiveSessionsSink
 import app.hononeko.miru.session.SessionReconciler
 import app.hononeko.miru.session.SessionStateEngine
-import app.hononeko.miru.webhook.ReconcileHealthSignal
-import app.hononeko.miru.webhook.WebhookServerPayload
 import arrow.core.Either
 import arrow.core.flatMap
 import arrow.core.left
@@ -178,7 +178,7 @@ class JellyfinRuntimeManager(
 
     override fun lastReconcileHealth(): ReconcileHealthSignal? = latestReconcileHealth
 
-    override suspend fun currentServerSummary(): WebhookServerPayload? {
+    override suspend fun currentServerSummary(): ServerSummary? {
         if (!isConfigured()) return null
         val machineId = activeMachineId
         val baseUrl = activeBaseUrl?.trimEnd('/')
@@ -190,7 +190,7 @@ class JellyfinRuntimeManager(
         val id = cachedServerId ?: matched?.id ?: return null
         val name = matched?.name?.trim()?.takeIf { it.isNotEmpty() }
         val externalUrl = matched?.externalUrl?.trim()?.takeIf { it.isNotEmpty() }
-        return WebhookServerPayload(id = id, name = name, externalUrl = externalUrl)
+        return ServerSummary(id = id, name = name, externalUrl = externalUrl)
     }
 
     override fun start() {

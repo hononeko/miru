@@ -1,12 +1,16 @@
 package app.hononeko.miru.webhook
 
+import app.hononeko.miru.adapter.ServerSummary
 import app.hononeko.miru.persistence.model.ActiveSessionRecord
-import app.hononeko.miru.persistence.model.GuardrailRuleType
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
-import app.hononeko.miru.persistence.model.TerminationAuditSource
 import app.hononeko.miru.persistence.model.UserRecord
+import app.hononeko.miru.persistence.model.WebhookEventType
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import java.time.Instant
+import java.util.UUID
 
 @Serializable
 data class WebhookServerPayload(
@@ -58,24 +62,30 @@ data class WebhookPayload(
     }
 }
 
-data class StreamTerminatedEvent(
-    val serverId: String,
-    val session: ActiveSessionRecord,
-    val reason: String,
-    val source: TerminationAuditSource,
-    val ruleType: GuardrailRuleType? = null,
-    val actorName: String,
-    val timestampMs: Long,
-)
+fun buildTestWebhookPayload(
+    server: WebhookServerPayload?,
+    nowMs: Long,
+    eventId: String = UUID.randomUUID().toString(),
+): WebhookPayload =
+    WebhookPayload(
+        event = WebhookEventType.TEST_EVENT_KEY,
+        eventId = eventId,
+        timestamp = Instant.ofEpochMilli(nowMs).toString(),
+        server = server,
+        details =
+            buildJsonObject {
+                put("message", "Test webhook delivery from Miru")
+            },
+    )
 
-data class ReconcileHealthSignal(
-    val reachable: Boolean,
-    val errorMessage: String? = null,
-    val timestampMs: Long,
-    val serverId: String? = null,
-)
+fun ServerSummary.toWebhookServerPayload(): WebhookServerPayload =
+    WebhookServerPayload(
+        id = id,
+        name = name,
+        externalUrl = externalUrl,
+    )
 
-internal fun ActiveSessionRecord.toWebhookSessionPayload(): WebhookSessionPayload =
+fun ActiveSessionRecord.toWebhookSessionPayload(): WebhookSessionPayload =
     WebhookSessionPayload(
         sessionKey = sessionKey,
         sessionId = sessionId,
@@ -95,7 +105,7 @@ internal fun ActiveSessionRecord.toWebhookSessionPayload(): WebhookSessionPayloa
         bandwidthKbps = streamTech.bandwidthKbps,
     )
 
-internal fun toWatchedWebhookSessionPayload(
+fun toWatchedWebhookSessionPayload(
     session: ActiveSessionRecord,
     history: PlaybackHistoryRecord,
 ): WebhookSessionPayload =
@@ -118,7 +128,7 @@ internal fun toWatchedWebhookSessionPayload(
         bandwidthKbps = history.streamTech.bandwidthKbps,
     )
 
-internal fun UserRecord.toWebhookUserPayload(): WebhookUserPayload =
+fun UserRecord.toWebhookUserPayload(): WebhookUserPayload =
     WebhookUserPayload(
         id = id,
         username = username,

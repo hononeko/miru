@@ -101,10 +101,16 @@ import app.hononeko.miru.service.WebhookService
 import app.hononeko.miru.session.LiveActiveSessionRepository
 import app.hononeko.miru.service.invalidatingStats
 import app.hononeko.miru.session.SessionEvent
+import app.hononeko.miru.webhook.DefaultWebhookContextResolver
+import app.hononeko.miru.webhook.RepositoryWebhookTargetProvider
+import app.hononeko.miru.webhook.ServerHealthWebhookSource
+import app.hononeko.miru.webhook.SessionWebhookSource
 import app.hononeko.miru.webhook.WebhookDispatcher
-import app.hononeko.miru.webhook.WebhookEventEvaluator
-import app.hononeko.miru.webhook.WebhookRunner
+import app.hononeko.miru.webhook.WebhookEmitter
+import app.hononeko.miru.webhook.WebhookRail
+import app.hononeko.miru.webhook.WebhookSourceRunner
 import app.hononeko.miru.webhook.createWebhookHttpClient
+import app.hononeko.miru.webhook.toWebhookServerPayload
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
@@ -432,6 +438,8 @@ internal fun createCoreServiceWiring(
             onAccountProfileChanged,
             libraryRepository,
         )
+    val webhookBundle =
+        createWebhookServices(databaseHandle, mediaServerRegistry, userRepository, appConfig, appVersion, accountRepository)
     val streamControlService =
         createStreamControlService(
             plexRuntimeManager,
@@ -441,18 +449,9 @@ internal fun createCoreServiceWiring(
             appConfig,
             mediaServerRegistry,
             accountRepository,
+            webhookBundle.rail,
         )
     val libraryQueryService = LibraryQueryService(libraryRepository = libraryRepository, mediaServerRepository = mediaServerRepository)
-    val webhookBundle =
-        createWebhookServices(
-            databaseHandle,
-            mediaServerRegistry,
-            streamControlService,
-            userRepository,
-            appConfig,
-            appVersion,
-            accountRepository,
-        )
     val mediaDetailsService =
         createMediaDetailsService(
             plexRuntimeManager,
@@ -472,7 +471,8 @@ internal fun createCoreServiceWiring(
             libraryRepository = libraryRepository,
             userRepository = userRepository,
             streamControlService = streamControlService,
-            webhookRunner = webhookBundle.runner,
+            webhookSourceRunner = webhookBundle.sourceRunner,
+            webhookRail = webhookBundle.rail,
             webhookDispatcher = webhookBundle.dispatcher,
             webhookScope = webhookBundle.scope,
             sessionRepository = sessionRepository,
@@ -604,7 +604,8 @@ internal data class WebhookServicesBundle(
     val httpClient: LazyCloseableHttpClient,
     val scope: CoroutineScope,
     val dispatcher: WebhookDispatcher,
-    val runner: WebhookRunner,
+    val rail: WebhookRail,
+    val sourceRunner: WebhookSourceRunner,
     val service: WebhookService,
 )
 
@@ -612,7 +613,6 @@ internal data class WebhookServicesBundle(
 private fun createWebhookServices(
     databaseHandle: DatabaseHandle,
     mediaServerRegistry: MediaServerRegistry,
-    streamControlService: StreamControlService,
     userRepository: UserRepository,
     appConfig: AppConfig,
     appVersion: String,
@@ -621,7 +621,6 @@ private fun createWebhookServices(
     val httpClient = LazyCloseableHttpClient { createWebhookHttpClient() }
     val targetRepository = CachingWebhookTargetRepository(ExposedWebhookTargetRepository(databaseHandle))
     val deliveryRepository = ExposedWebhookDeliveryRepository(databaseHandle)
-    val evaluator = WebhookEventEvaluator(watchedThresholdPercent = appConfig.session.watchedThresholdPercent)
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("outbound-webhooks"))
     val dispatcher =
         WebhookDispatcher(
@@ -631,39 +630,52 @@ private fun createWebhookServices(
             appVersion = appVersion,
             scope = scope,
         )
-    val runner =
-        WebhookRunner(
+    val defaultServerSummary: suspend () -> app.hononeko.miru.adapter.ServerSummary? = {
+        mediaServerRegistry.runtimes.firstNotNullOfOrNull { it.currentServerSummary() }
+    }
+    val contextResolver =
+        DefaultWebhookContextResolver(
+            userRepository = userRepository,
+            authAccountRepository = authAccountRepository,
+            serverSummaryById = { sid -> mediaServerRegistry.serverSummaryById(sid) },
+            defaultServerSummary = defaultServerSummary,
+        )
+    val rail =
+        WebhookRail(
+            targetProvider = RepositoryWebhookTargetProvider(targetRepository),
+            contextResolver = contextResolver,
+            deliverySink = dispatcher,
+            scope = scope,
+        )
+    val sessionSource =
+        SessionWebhookSource(
+            rail = rail,
+            watchedThresholdPercent = appConfig.session.watchedThresholdPercent,
+        )
+    val healthSource = ServerHealthWebhookSource(emitter = rail)
+    val sourceRunner =
+        WebhookSourceRunner(
             sessionEvents = mediaServerRegistry.sessionEvents,
             currentSessionsProvider = { mediaServerRegistry.currentSessions() },
-            terminatedEvents = streamControlService.terminatedEvents,
             reconcileHealthSignals = mediaServerRegistry.reconcileHealth,
-            targetRepository = targetRepository,
-            userRepository = userRepository,
-            serverInfoProvider = {
-                mediaServerRegistry.runtimes.firstNotNullOfOrNull { it.currentServerSummary() }
-            },
-            evaluator = evaluator,
-            dispatcher = dispatcher,
+            sessionSource = sessionSource,
+            healthSource = healthSource,
             scope = scope,
-            serverInfoByIdProvider = { sid -> mediaServerRegistry.serverSummaryById(sid) },
-            authAccountRepository = authAccountRepository,
         )
     val service =
         WebhookService(
             targetRepository = targetRepository,
             deliveryRepository = deliveryRepository,
             dispatcher = dispatcher,
-            evaluator = evaluator,
             encryptionKey = appConfig.plex.encryptionKey,
-            serverInfoProvider = {
-                mediaServerRegistry.runtimes.firstNotNullOfOrNull { it.currentServerSummary() }
-            },
+            serverInfoProvider = { defaultServerSummary()?.toWebhookServerPayload() },
         )
     return WebhookServicesBundle(
         httpClient = httpClient,
         scope = scope,
         dispatcher = dispatcher,
-        runner = runner,
+        rail = rail,
+        sourceRunner = sourceRunner,
         service = service,
     )
 }
@@ -721,6 +733,7 @@ private fun createStreamsAndUsersService(
         libraryRepository = libraryRepository,
     )
 
+@Suppress("LongParameterList")
 private fun createStreamControlService(
     plexRuntimeManager: PlexRuntimeManager,
     activeSessionRepository: ExposedActiveSessionRepository,
@@ -729,6 +742,7 @@ private fun createStreamControlService(
     appConfig: AppConfig,
     mediaServerRegistry: MediaServerRegistry,
     authAccountRepository: AuthAccountRepository?,
+    webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
 ): StreamControlService =
     StreamControlService(
         adapter = plexRuntimeManager.adapter,
@@ -739,6 +753,7 @@ private fun createStreamControlService(
         guardrailsConfig = appConfig.guardrails,
         adapterForServer = { sid -> mediaServerRegistry.adapterForServer(sid) },
         authAccountRepository = authAccountRepository,
+        webhookEmitter = webhookEmitter,
     )
 
 internal data class SyncServices(
@@ -752,7 +767,8 @@ internal data class SyncServices(
     val streamGuardrailRunner: StreamGuardrailRunner? = null,
     val webhookScope: CoroutineScope? = null,
     val webhookDispatcher: WebhookDispatcher? = null,
-    val webhookRunner: WebhookRunner? = null,
+    val webhookRail: WebhookRail? = null,
+    val webhookSourceRunner: WebhookSourceRunner? = null,
     val sessionCleanupScope: CoroutineScope? = null,
     val sessionCleanupService: SessionCleanupService? = null,
     val compositeLibrarySyncTrigger: LibrarySyncTrigger = libraryStatsCollector,
@@ -779,7 +795,8 @@ internal fun createSyncServices(
     libraryRepository: app.hononeko.miru.persistence.repository.LibraryRepository,
     userRepository: app.hononeko.miru.persistence.repository.UserRepository,
     streamControlService: StreamControlService? = null,
-    webhookRunner: WebhookRunner? = null,
+    webhookSourceRunner: WebhookSourceRunner? = null,
+    webhookRail: WebhookRail? = null,
     webhookDispatcher: WebhookDispatcher? = null,
     webhookScope: CoroutineScope? = null,
     sessionRepository: AuthSessionRepository? = null,
@@ -900,7 +917,8 @@ internal fun createSyncServices(
         streamGuardrailRunner = streamGuardrailRunner,
         webhookScope = webhookScope,
         webhookDispatcher = webhookDispatcher,
-        webhookRunner = webhookRunner,
+        webhookRail = webhookRail,
+        webhookSourceRunner = webhookSourceRunner,
         sessionCleanupScope = sessionCleanupScope,
         sessionCleanupService = sessionCleanupService,
         compositeLibrarySyncTrigger = compositeLibrarySyncTrigger,

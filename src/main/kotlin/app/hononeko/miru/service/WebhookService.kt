@@ -17,9 +17,9 @@ import app.hononeko.miru.persistence.model.WebhookTargetRecord
 import app.hononeko.miru.persistence.repository.WebhookDeliveryRepository
 import app.hononeko.miru.persistence.repository.WebhookTargetRepository
 import app.hononeko.miru.webhook.WebhookDispatcher
-import app.hononeko.miru.webhook.WebhookEventEvaluator
 import app.hononeko.miru.webhook.WebhookServerPayload
 import app.hononeko.miru.webhook.WebhookUrlSafety
+import app.hononeko.miru.webhook.buildTestWebhookPayload
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
@@ -41,7 +41,6 @@ class WebhookService(
     private val targetRepository: WebhookTargetRepository,
     private val deliveryRepository: WebhookDeliveryRepository,
     private val dispatcher: WebhookDispatcher,
-    private val evaluator: WebhookEventEvaluator,
     private val encryptionKey: String?,
     private val serverInfoProvider: suspend () -> WebhookServerPayload? = { null },
     private val clock: () -> Long = System::currentTimeMillis,
@@ -191,7 +190,12 @@ class WebhookService(
             val target =
                 targetRepository.findById(id).bind()
                     ?: raise(MiruError.NotFound(resource = "Webhook target", id = id))
-            val payload = evaluator.buildTestPayload(server = serverInfoProvider(), nowMs = clock())
+            val payload =
+                buildTestWebhookPayload(
+                    server = serverInfoProvider(),
+                    nowMs = clock(),
+                    eventId = idGenerator(),
+                )
             val delivery = dispatcher.dispatchTest(target = target, payload = payload).bind()
             logger.info(
                 "Dispatched test webhook {} {} {} {}",

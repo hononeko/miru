@@ -177,8 +177,11 @@ internal fun buildBackgroundShutdownTasks(
     syncServices.streamGuardrailRunner?.let { runner ->
         tasks += NamedShutdownTask("stream-guardrail-runner") { runner.stop() }
     }
-    syncServices.webhookRunner?.let { runner ->
-        tasks += NamedShutdownTask("webhook-runner") { runner.stop() }
+    syncServices.webhookSourceRunner?.let { sources ->
+        tasks += NamedShutdownTask("webhook-sources") { sources.stop() }
+    }
+    syncServices.webhookRail?.let { rail ->
+        tasks += NamedShutdownTask("webhook-rail") { rail.stop() }
     }
     syncServices.webhookDispatcher?.let { dispatcher ->
         tasks += NamedShutdownTask("webhook-dispatcher") { dispatcher.stop() }
@@ -293,7 +296,8 @@ internal fun Application.registerLifecycleHandlers(
         allUserSyncs.forEach { userSync -> userSync.start() }
         syncServices.streamGuardrailRunner?.start()
         syncServices.webhookDispatcher?.start()
-        syncServices.webhookRunner?.start()
+        syncServices.webhookRail?.start()
+        syncServices.webhookSourceRunner?.start()
         syncServices.sessionCleanupService?.start()
         metricsRuntime?.service?.start()
     }

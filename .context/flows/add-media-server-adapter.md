@@ -32,7 +32,7 @@ Create a package under `src/main/kotlin/app/hononeko/miru/adapter/<type>/`:
    - `LibraryStatsCollector` + `onReloadLibrarySync` + composite `POST /api/v1/libraries/sync`
    - `PlexUserSyncService` + post-sync `EmailMediaUserLinker.relinkAll()`
    - Merged `sessionEvents` and `reconcileHealth` feeding SSE, `StreamGuardrailRunner`,
-     `WebhookRunner`, and `MiruMetricsService`
+     `WebhookSourceRunner`/`WebhookRail`, and `MiruMetricsService`
 3. Check `MediaServerRegistry.isEnvManaged` / `resolveCredentialSource` and
    `MediaServerManagementService.disconnectServer` for any provider-specific credential revocation.
 4. If the server supports interactive UI onboarding (like `PlexOAuth*` or `JellyfinQuickConnect*`),

@@ -11,7 +11,9 @@ import app.hononeko.miru.adapter.MediaServerEvent
 import app.hononeko.miru.adapter.MediaUser
 import app.hononeko.miru.adapter.MediaUserLibraryAccess
 import app.hononeko.miru.adapter.MediaUserRoster
+import app.hononeko.miru.adapter.ReconcileHealthSignal
 import app.hononeko.miru.adapter.ServerIdentity
+import app.hononeko.miru.adapter.ServerSummary
 import app.hononeko.miru.auth.CredentialCrypto
 import app.hononeko.miru.config.PlexConfig
 import app.hononeko.miru.config.SessionConfig
@@ -30,8 +32,6 @@ import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.session.ActiveSessionsSink
 import app.hononeko.miru.session.SessionReconciler
 import app.hononeko.miru.session.SessionStateEngine
-import app.hononeko.miru.webhook.ReconcileHealthSignal
-import app.hononeko.miru.webhook.WebhookServerPayload
 import arrow.core.Either
 import arrow.core.flatMap
 import arrow.core.left
@@ -312,7 +312,7 @@ class PlexRuntimeManager(
 
     suspend fun currentServerName(): String? = currentServerSummary()?.name
 
-    override suspend fun currentServerSummary(): WebhookServerPayload? {
+    override suspend fun currentServerSummary(): ServerSummary? {
         if (!isConfigured()) return null
         val machineId = activeMachineId
         val baseUrl = activeBaseUrl?.trimEnd('/')
@@ -325,7 +325,7 @@ class PlexRuntimeManager(
         val id = cachedServerId ?: matched?.id ?: return null
         val name = matched?.name?.trim()?.takeIf { it.isNotEmpty() }
         val externalUrl = matched?.externalUrl?.trim()?.takeIf { it.isNotEmpty() }
-        return WebhookServerPayload(id = id, name = name, externalUrl = externalUrl)
+        return ServerSummary(id = id, name = name, externalUrl = externalUrl)
     }
 
     override fun start() {

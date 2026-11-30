@@ -10,7 +10,7 @@ PlexRuntimeManager    ──┐ (ManagedMediaServerRuntime: DelegatingMediaServe
                         ├─> MediaServerRegistry (merges sessionEvents & reconcileHealth; resolves adapterForServer)
 JellyfinRuntimeManager ─┘     ├──> SessionEventFrames -> StreamsAndUsersRoutes (SSE /api/v1/streams/events)
                               ├──> StreamGuardrailRunner (4K / paused / concurrent caps)
-                              ├──> WebhookRunner (outbound event evaluation)
+                              ├──> WebhookSourceRunner -> WebhookRail (outbound webhooks)
                               └──> MiruMetricsService (live stream gauges & counters)
 ```
 
@@ -19,7 +19,7 @@ JellyfinRuntimeManager ─┘     ├──> SessionEventFrames -> StreamsAndUse
 | Component | Path | Responsibility & Contracts |
 |---|---|---|
 | Adapter contract | `src/main/kotlin/app/hononeko/miru/adapter/MediaServerAdapter.kt` | Upstream contract returning `Either<MiruError, T>` (health, active sessions, users, library access/sections/items, media details, artwork, terminate, WS events) |
-| Domain models | `src/main/kotlin/app/hononeko/miru/adapter/MediaServerModels.kt` | Canonical server-agnostic DTOs (`ActiveStreamSnapshot`, `StreamTechnicalInfo`, `MediaUser`, `LibrarySectionInfo`, `MediaItemDetails`, `MediaServerEvent`) |
+| Domain models | `src/main/kotlin/app/hononeko/miru/adapter/MediaServerModels.kt` | Canonical server-agnostic DTOs (`ServerSummary`, `ReconcileHealthSignal`, `ActiveStreamSnapshot`, `StreamTechnicalInfo`, `MediaUser`, `LibrarySectionInfo`, `MediaItemDetails`, `MediaServerEvent`) |
 | Multi-server registry | `src/main/kotlin/app/hononeko/miru/adapter/MediaServerRegistry.kt` | `ManagedMediaServerRuntime` contract + `MediaServerRegistry` (merges flows, maps `serverId -> MediaServerAdapter`, env-managed detection, public/admin status views) |
 | Plex adapter & runtime | `src/main/kotlin/app/hononeko/miru/adapter/plex` | `PlexMediaServerAdapter`, `PlexRuntimeManager` (env or encrypted DB token), `PlexNotificationListener`/`Parser`/`Dtos`, `PlexMapper`/`Dtos`, `PlexTvUsersXmlParser`, `PlexTvSharedServersXmlParser`, `PlexReadinessCheck`, `PlexRealtime` (`DelegatingMediaServerAdapter`, `RealtimeLifecycle`, `ConnectionState`), `BackoffPolicy` |
 | Plex OAuth | `src/main/kotlin/app/hononeko/miru/adapter/plex/PlexOAuthService.kt` | PIN flow against `plex.tv` via `PlexOAuthClient.kt`; encrypts selected token with `CredentialCrypto` and hot-reloads `PlexRuntimeManager` |

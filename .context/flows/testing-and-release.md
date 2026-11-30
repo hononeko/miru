@@ -26,7 +26,7 @@ These pairs are enforced by tests or CI — changing one without the other break
 | `src/main/resources/openapi/openapi.yaml` | `web/src/lib/api/schema.d.ts` (`cd web && bun run api:gen`) | `validate.yml` (`bun run api:check`) |
 | `src/main/resources/db/migration/sqlite/` | `src/main/resources/db/migration/postgres/` | `SqliteRepositoryTest` + `PostgresRepositoryIntegrationTest` + `sync-inventory.mjs --check` |
 | `docs/grafana/miru-dashboard.json` | `charts/miru/files/miru-dashboard.json` & `MiruMetricsService.kt` | `MiruMetricsServiceTest.kt` (registered as Gradle `test` input in `build.gradle.kts`) |
-| `src/main/kotlin/app/hononeko/miru/webhook/WebhookModels.kt` | `docs/webhooks.md` | `WebhookEventEvaluatorTest.kt` (registered as Gradle `test` input in `build.gradle.kts`) |
+| `src/main/kotlin/app/hononeko/miru/webhook/WebhookModels.kt` | `docs/webhooks.md` | `WebhookRailTest.kt` (registered as Gradle `test` input in `build.gradle.kts`) |
 | Repo structure & `.context/` | `.context/domains/*.md`, `.context/flows/*.md`, `AGENTS.md` | `bun .context/sync-inventory.mjs --check` |
 
 ## 3. Commits, Snapshots & Release Flow

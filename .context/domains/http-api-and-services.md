@@ -37,7 +37,7 @@ Exact path for route modules: `src/main/kotlin/app/hononeko/miru/http/<File>.kt`
 | `StatsResultCache.kt`, `StatsCacheInvalidatingRepositories.kt` | In-memory stats result cache with write-through repository wrappers that invalidate affected cache entries on plays/user/account mutations |
 | `LibraryQueryService.kt` | Library sections, growth snapshots, recently added, stale-media report (`ADMIN`) |
 | `MediaDetailsService.kt` | Live upstream metadata + series/season context merged with RBAC-scoped play summaries |
-| `StreamControlService.kt` | Manual stream termination, guardrail rule CRUD, termination audit log, emits `terminatedEvents` |
+| `StreamControlService.kt` | Manual stream termination, guardrail rule CRUD, termination audit log, emits `WebhookEvent.StreamTerminated` via `WebhookEmitter` |
 | `StreamGuardrailEvaluator.kt`, `StreamGuardrailRunner.kt` | Stateful 4K transcode, paused timeout, and concurrent-stream policy evaluator + event/ticker runner (`DISABLED`/`WARN`/`ENFORCE`) |
 | `WebhookService.kt` | Admin webhook target CRUD, test dispatch, delivery history |
 | `TautulliCompatService.kt` | Kometa & Seerr compatible `get_home_stats`, `get_history`, and watch-time queries |
@@ -47,7 +47,7 @@ Exact path for route modules: `src/main/kotlin/app/hononeko/miru/http/<File>.kt`
 
 | Subsystem | Path | Key Files & Contracts |
 |---|---|---|
-| Outbound webhooks | `src/main/kotlin/app/hononeko/miru/webhook` | `WebhookModels.kt` (v1 payload), `WebhookEventEvaluator.kt` (cooldowns, buffering/concurrency/4K triggers), `WebhookRunner.kt` (subscribes to `sessionEvents`, `terminatedEvents`, `reconcileHealth`), `WebhookDispatcher.kt` (async delivery, HMAC-SHA256 `X-Miru-Signature-256`, retries), `WebhookUrlSafety.kt`. Payload schema contract in `docs/webhooks.md` is verified by `WebhookEventEvaluatorTest.kt` |
+| Outbound webhooks | `src/main/kotlin/app/hononeko/miru/webhook` | `WebhookModels.kt` (v1 payload), `WebhookEvent.kt` (`WebhookEmitter` + sealed `WebhookEvent`), `WebhookCooldownTracker.kt`, `WebhookRail.kt` (dedicated bounded rail, lazy `WebhookContextResolver`, `WebhookTargetProvider`, `WebhookDeliverySink`), `SessionWebhookSource.kt`, `ServerHealthWebhookSource.kt` (per-server outage/recovery), `WebhookSourceRunner.kt`, `WebhookDispatcher.kt` (async delivery, HMAC-SHA256 `X-Miru-Signature-256`, retries), `WebhookUrlSafety.kt`. Payload schema contract in `docs/webhooks.md` is verified by `WebhookRailTest.kt` |
 | Tautulli importer | `src/main/kotlin/app/hononeko/miru/importer` | `TautulliCli.kt` (`miru import tautulli --file ...`), `TautulliSqliteReader.kt` (read-only streaming reader with SQLite magic-header check), `TautulliImporterService.kt` (bounded-memory batched idempotent import with progress & cooperative cancellation via `external_import_key`), `TautulliImportJobManager.kt` (staged chunked/gzip uploads, zip-bomb cap, async job lifecycle & TTL cleanup), `TautulliImportModels.kt` |
 
 ## Cross-Cutting HTTP Contracts

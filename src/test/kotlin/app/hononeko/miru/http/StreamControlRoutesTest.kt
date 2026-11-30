@@ -1,5 +1,3 @@
-@file:OptIn(ExperimentalCoroutinesApi::class)
-
 package app.hononeko.miru.http
 
 import app.hononeko.miru.MiruJson
@@ -51,6 +49,8 @@ import app.hononeko.miru.persistence.repository.ExposedUserRepository
 import app.hononeko.miru.persistence.repository.StreamTerminationAuditRepository
 import app.hononeko.miru.service.StreamControlService
 import app.hononeko.miru.service.StreamGuardrailEvaluator
+import app.hononeko.miru.webhook.RecordingWebhookEmitter
+import app.hononeko.miru.webhook.WebhookEvent
 import arrow.core.Either
 import arrow.core.left
 import arrow.core.right
@@ -74,23 +74,14 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.test.UnconfinedTestDispatcher
-import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.withTimeout
-import kotlinx.coroutines.yield
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
-import kotlin.time.Duration.Companion.seconds
 
 private const val TEST_PLEX_TOKEN = "plex-secret-token-control-test"
 
@@ -151,6 +142,7 @@ private class StreamControlHarness(
 ) : AutoCloseable {
     var nowMs: Long = 1_000_000L
     private val seq = AtomicInteger(0)
+    val webhookEmitter = RecordingWebhookEmitter()
 
     val service =
         StreamControlService(
@@ -164,6 +156,7 @@ private class StreamControlHarness(
             clock = { nowMs },
             idGenerator = { "aud-${seq.incrementAndGet()}" },
             authAccountRepository = accountRepo,
+            webhookEmitter = webhookEmitter,
         )
 
     override fun close() {
@@ -463,6 +456,7 @@ class StreamControlRoutesTest :
             createHarness().use { harness ->
                 seedStreamFixture(harness)
                 val admin = harness.authService.setupInitialAdmin("admin", "Admin-password-123").shouldBeRight()
+                val webhookEmitter = RecordingWebhookEmitter()
                 val service =
                     StreamControlService(
                         adapter = harness.adapter,
@@ -474,13 +468,11 @@ class StreamControlRoutesTest :
                                 override suspend fun insert(record: StreamTerminationAuditRecord) =
                                     MiruError.PersistenceError("stream_termination_audit_insert", "disk full").left()
                             },
+                        webhookEmitter = webhookEmitter,
                     )
 
-                runTest(UnconfinedTestDispatcher()) {
-                    val event = async { service.terminatedEvents.first() }
-                    service.terminateStream(admin.principal, "plex-sess-10", "Maintenance").shouldBeRight()
-                    event.await().reason shouldBe "Maintenance"
-                }
+                service.terminateStream(admin.principal, "plex-sess-10", "Maintenance").shouldBeRight()
+                webhookEmitter.eventsOf<WebhookEvent.StreamTerminated>().single().reason shouldBe "Maintenance"
                 harness.adapter.terminatedCalls shouldContainExactly listOf("plex-sess-10" to "Maintenance")
             }
         }
@@ -727,6 +719,7 @@ class StreamControlRoutesTest :
                                 transcode4kMessage = "No 4K transcode",
                             ),
                         clock = { harness.nowMs },
+                        webhookEmitter = harness.webhookEmitter,
                     )
 
                 // Concurrent WARN across two services -> single WARNED row
@@ -751,35 +744,14 @@ class StreamControlRoutesTest :
                     ).shouldBeRight()
                 harness.nowMs += 5_000L
 
-                val emittedEvents = CopyOnWriteArrayList<String>()
-                val firstEventReceived = CompletableDeferred<Unit>()
+                harness.webhookEmitter.clear()
                 coroutineScope {
-                    val j1 =
-                        launch(Dispatchers.Unconfined) {
-                            harness.service.terminatedEvents.collect {
-                                emittedEvents += "s1:${it.session.sessionKey}"
-                                firstEventReceived.complete(Unit)
-                            }
-                        }
-                    val j2 =
-                        launch(Dispatchers.Unconfined) {
-                            secondService.terminatedEvents.collect {
-                                emittedEvents += "s2:${it.session.sessionKey}"
-                                firstEventReceived.complete(Unit)
-                            }
-                        }
                     listOf(
                         async(Dispatchers.Default) { harness.service.evaluateActiveSessions(listOf(session)) },
                         async(Dispatchers.Default) { secondService.evaluateActiveSessions(listOf(session)) },
                     ).awaitAll()
-                    withTimeout(2.seconds) {
-                        firstEventReceived.await()
-                    }
-                    yield()
-                    j1.cancel()
-                    j2.cancel()
                 }
-                emittedEvents shouldHaveSize 1
+                harness.webhookEmitter.eventsOf<WebhookEvent.StreamTerminated>() shouldHaveSize 1
                 val afterEnforce = harness.auditRepo.query(TerminationAuditFilter()).shouldBeRight()
                 afterEnforce.totalCount shouldBe 2L
                 afterEnforce.items.first().action shouldBe TerminationAuditAction.TERMINATED
@@ -821,6 +793,7 @@ class StreamControlRoutesTest :
                 harness.adapter.terminateResponse = { _, _ -> Unit.right() }
 
                 // Failing insertIfAbsent does not fail termination and still emits terminated event
+                val failingAuditEmitter = RecordingWebhookEmitter()
                 val failingAuditService =
                     StreamControlService(
                         adapter = harness.adapter,
@@ -835,12 +808,10 @@ class StreamControlRoutesTest :
                                     MiruError.PersistenceError("audit_insert", "disk full").left()
                             },
                         clock = { harness.nowMs },
+                        webhookEmitter = failingAuditEmitter,
                     )
-                runTest(UnconfinedTestDispatcher()) {
-                    val event = async { failingAuditService.terminatedEvents.first() }
-                    failingAuditService.evaluateActiveSessions(listOf(session))
-                    event.await().ruleType shouldBe GuardrailRuleType.TRANSCODE_4K
-                }
+                failingAuditService.evaluateActiveSessions(listOf(session))
+                failingAuditEmitter.eventsOf<WebhookEvent.StreamTerminated>().single().ruleType shouldBe GuardrailRuleType.TRANSCODE_4K
             }
         }
     })

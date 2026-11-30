@@ -25,22 +25,18 @@ import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.GuardrailRuleRepository
 import app.hononeko.miru.persistence.repository.StreamTerminationAuditRepository
 import app.hononeko.miru.persistence.repository.UserRepository
-import app.hononeko.miru.webhook.StreamTerminatedEvent
+import app.hononeko.miru.webhook.WebhookEmitter
+import app.hononeko.miru.webhook.WebhookEvent
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
 import arrow.core.raise.ensureNotNull
 import app.hononeko.miru.logging.kv
-import kotlinx.coroutines.channels.BufferOverflow
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.SharedFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import org.slf4j.LoggerFactory
 import java.util.UUID
 
 private const val MAX_SESSION_ID_LENGTH = 256
 private const val MAX_AUDIT_LIMIT = 100
-private const val TERMINATED_EVENT_BUFFER_CAPACITY = 64
 private const val ASCII_SPACE = 0x20
 private const val ASCII_DEL = 0x7F
 
@@ -73,14 +69,9 @@ class StreamControlService(
     private val adapterForServer: (suspend (String) -> MediaServerAdapter?)? = null,
     /** Names the users in the audit by their account's name, like the rest of Miru does. */
     private val authAccountRepository: AuthAccountRepository? = null,
+    private val webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
 ) {
     private val logger = LoggerFactory.getLogger(StreamControlService::class.java)
-    private val _terminatedEvents =
-        MutableSharedFlow<StreamTerminatedEvent>(
-            extraBufferCapacity = TERMINATED_EVENT_BUFFER_CAPACITY,
-            onBufferOverflow = BufferOverflow.DROP_OLDEST,
-        )
-    val terminatedEvents: SharedFlow<StreamTerminatedEvent> = _terminatedEvents.asSharedFlow()
 
     suspend fun terminateStream(
         principal: MiruPrincipal,
@@ -157,13 +148,11 @@ class StreamControlService(
                 kv("mediaTitle", audit.mediaTitle),
             )
 
-            _terminatedEvents.tryEmit(
-                StreamTerminatedEvent(
-                    serverId = session.serverId,
+            webhookEmitter.emit(
+                WebhookEvent.StreamTerminated.fromSession(
                     session = session,
                     reason = effectiveReason,
                     source = TerminationAuditSource.MANUAL,
-                    ruleType = null,
                     actorName = principal.username,
                     timestampMs = audit.createdAtMs,
                 ),
@@ -401,9 +390,8 @@ class StreamControlService(
         }
 
         if (audit.action == TerminationAuditAction.TERMINATED) {
-            _terminatedEvents.tryEmit(
-                StreamTerminatedEvent(
-                    serverId = session.serverId,
+            webhookEmitter.emit(
+                WebhookEvent.StreamTerminated.fromSession(
                     session = session,
                     reason = decision.reason,
                     source = TerminationAuditSource.GUARDRAIL,

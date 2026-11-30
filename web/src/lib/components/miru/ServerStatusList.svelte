@@ -13,32 +13,34 @@
 	let { servers, stale = false, class: className = '' }: Props = $props();
 </script>
 
-<ul aria-label="Media server status" class={cn('flex flex-col gap-2', className)}>
+<ul aria-label="Media server status" class={cn('flex flex-col gap-2.5', className)}>
 	{#each servers as server (server.id)}
 		{@const status = getServerStatus(server, { stale })}
 		<li
-			class="flex min-w-0 flex-col gap-0.5"
+			class="flex min-w-0 flex-col gap-1"
 			title={`${server.name}: ${status.description}`}
 			data-server-id={server.id}
 			data-status={status.kind}
 		>
-			<span class="flex min-w-0 items-center justify-between gap-2">
-				<span class="flex min-w-0 items-center gap-2">
-					<span
-						aria-hidden="true"
-						class={cn(
-							'h-2 w-2 shrink-0 rounded-full',
-							status.dotClass,
-							status.kind === 'reconnecting' && 'animate-pulse motion-reduce:animate-none'
-						)}
-					></span>
-					<span class="truncate font-heading text-xs font-semibold text-fg-primary">{server.name}</span>
+			<span class="flex min-w-0 items-center gap-1.5">
+				<span
+					aria-hidden="true"
+					class={cn(
+						'h-2 w-2 shrink-0 rounded-full',
+						status.dotClass,
+						status.kind === 'reconnecting' && 'animate-pulse motion-reduce:animate-none'
+					)}
+				></span>
+				<span class="min-w-0 truncate font-heading text-xs font-semibold text-fg-primary">
+					{server.name}
 				</span>
-				<ServerBadge serverType={server.serverType} compact class="shrink-0 px-1.5" />
 			</span>
-			<span class={cn('pl-4 font-heading text-xs font-semibold', status.textClass)}>
-				{status.label}
-				<span class="sr-only">: {status.description}</span>
+			<span class="flex min-w-0 items-center justify-between gap-1.5">
+				<span class={cn('truncate font-heading text-xs font-medium', status.textClass)}>
+					{status.label}
+					<span class="sr-only">: {status.description}</span>
+				</span>
+				<ServerBadge serverType={server.serverType} compact class="shrink-0 px-1.5 py-0 tracking-normal" />
 			</span>
 		</li>
 	{/each}

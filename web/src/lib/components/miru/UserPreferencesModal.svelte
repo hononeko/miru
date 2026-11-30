@@ -7,6 +7,7 @@
 	import Upload from '@lucide/svelte/icons/upload';
 	import Trash2 from '@lucide/svelte/icons/trash-2';
 	import Camera from '@lucide/svelte/icons/camera';
+	import X from '@lucide/svelte/icons/x';
 	import { api, MiruApiError, unwrap, uploadBinaryAvatar, validateAvatarFile } from '$api/client';
 	import Tag from '$components/ui/Tag.svelte';
 	import Button from '$components/ui/Button.svelte';
@@ -30,6 +31,7 @@
 	import { cn, formatPreferencePreview, validatePassword } from '$lib/utils';
 
 	const signOutTitleId = 'preferences-sign-out-title';
+	const avatarPanelTitleId = 'preferences-avatar-panel-title';
 
 	let dialogEl: HTMLDialogElement | undefined = $state();
 	let draft = $state<UpdateUserPreferencesRequest>({
@@ -56,6 +58,9 @@
 	let pendingRemoveAvatar = $state(false);
 	let profileError = $state<string | null>(null);
 	let avatarInputEl: HTMLInputElement | undefined = $state();
+	let avatarPanelOpen = $state(false);
+	let avatarPanelEl: HTMLDivElement | undefined = $state();
+	let avatarDragOver = $state(false);
 	let savedOnClose = false;
 	let confirmingSignOut = $state(false);
 	let signOutBarEl: HTMLDivElement | undefined = $state();
@@ -149,6 +154,8 @@
 		pendingAvatarPreviewUrl = null;
 		pendingRemoveAvatar = false;
 		profileError = null;
+		avatarPanelOpen = false;
+		avatarDragOver = false;
 	}
 
 	function syncDraftFromStore() {
@@ -214,16 +221,12 @@
 		profileError = null;
 	}
 
-	function handleAvatarFileSelected(e: Event) {
-		const input = e.currentTarget as HTMLInputElement;
-		const file = input.files?.[0];
-		if (!file) return;
+	function stageAvatarFile(file: File) {
 		profileError = null;
 
 		const validationMsg = validateAvatarFile(file);
 		if (validationMsg) {
 			profileError = validationMsg;
-			input.value = '';
 			return;
 		}
 
@@ -231,7 +234,62 @@
 		pendingRemoveAvatar = false;
 		pendingAvatarPreviewUrl =
 			typeof URL.createObjectURL === 'function' ? URL.createObjectURL(file) : null;
+	}
+
+	function handleAvatarFileSelected(e: Event) {
+		const input = e.currentTarget as HTMLInputElement;
+		const file = input.files?.[0];
+		if (!file) return;
+		stageAvatarFile(file);
 		input.value = '';
+	}
+
+	function handleAvatarDragOver(e: DragEvent) {
+		if (savingAll) return;
+		e.preventDefault();
+		avatarDragOver = true;
+	}
+
+	function handleAvatarDragLeave(e: DragEvent) {
+		if (e.currentTarget instanceof HTMLElement && e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) {
+			return;
+		}
+		avatarDragOver = false;
+	}
+
+	function handleAvatarDrop(e: DragEvent) {
+		e.preventDefault();
+		avatarDragOver = false;
+		if (savingAll) return;
+		const file = e.dataTransfer?.files?.[0];
+		if (!file) return;
+		stageAvatarFile(file);
+	}
+
+	async function openAvatarPanel() {
+		if (confirmingSignOut || savingAll) return;
+		avatarPanelOpen = true;
+		await tick();
+		avatarPanelEl?.querySelector<HTMLElement>('[data-avatar-choose]')?.focus();
+	}
+
+	async function closeAvatarPanel(restoreFocus = false) {
+		if (!avatarPanelOpen) return;
+		avatarPanelOpen = false;
+		avatarDragOver = false;
+		profileError = null;
+		if (restoreFocus) {
+			await tick();
+			dialogEl?.querySelector<HTMLElement>('[data-avatar-trigger]')?.focus();
+		}
+	}
+
+	async function toggleAvatarPanel() {
+		if (avatarPanelOpen) {
+			await closeAvatarPanel(true);
+		} else {
+			await openAvatarPanel();
+		}
 	}
 
 	function handleRemoveAvatar() {
@@ -358,6 +416,8 @@
 
 	// The confirmation renders inside the dialog: a popover would open below this dialog, which is in the top layer.
 	async function askToSignOut() {
+		avatarPanelOpen = false;
+		avatarDragOver = false;
 		confirmingSignOut = true;
 		await tick();
 		signOutBarEl?.querySelector('button')?.focus();
@@ -373,11 +433,17 @@
 		}
 	}
 
-	/** Escape and the Android back gesture dismiss the confirmation first, and keep the dialog and its draft. */
+	/** Escape and the Android back gesture dismiss an open inline bar first, keeping the dialog and its draft. */
 	function handleDialogCancel(e: Event) {
-		if (!confirmingSignOut) return;
-		e.preventDefault();
-		void cancelSignOut();
+		if (confirmingSignOut) {
+			e.preventDefault();
+			void cancelSignOut();
+			return;
+		}
+		if (avatarPanelOpen) {
+			e.preventDefault();
+			void closeAvatarPanel(true);
+		}
 	}
 
 	$effect(() => {
@@ -396,7 +462,7 @@
 	aria-labelledby="user-preferences-title"
 	onclose={handleDialogClose}
 	oncancel={handleDialogCancel}
-	use:modalDialog={{ canDismiss: () => !confirmingSignOut }}
+	use:modalDialog={{ canDismiss: () => !confirmingSignOut && !avatarPanelOpen }}
 	use:sheetDrag={{ onDismiss: handleCancel }}
 	class="m-0 mt-auto w-full max-w-none rounded-t-2xl border-t border-border-strong bg-surface p-0 text-fg-primary shadow-2xl open:flex open:flex-col max-h-[90dvh] md:m-auto md:w-full md:max-w-lg md:rounded-2xl md:border"
 >
@@ -414,17 +480,22 @@
 			{#if canEditProfile}
 				<button
 					type="button"
-					onclick={() => avatarInputEl?.click()}
+					data-avatar-trigger
+					onclick={() => void toggleAvatarPanel()}
 					title="Change avatar"
 					aria-label="Change avatar"
-					disabled={savingAll}
-					class="group relative shrink-0 cursor-pointer rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-60"
+					aria-expanded={avatarPanelOpen}
+					disabled={savingAll || confirmingSignOut}
+					class={cn(
+						'group relative flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-60',
+						avatarPanelOpen && 'ring-2 ring-cyan/70 ring-offset-2 ring-offset-surface'
+					)}
 				>
 					{#if pendingAvatarPreviewUrl}
 						<img
 							src={pendingAvatarPreviewUrl}
 							alt={principalDisplayLabel}
-							class="h-11 w-11 rounded-full border border-primary/70 bg-surface object-cover transition-opacity group-hover:opacity-90"
+							class="h-full w-full rounded-full border border-primary/70 bg-surface object-cover transition-opacity group-hover:opacity-90"
 						/>
 					{:else}
 						<ProxiedImage
@@ -432,16 +503,29 @@
 							alt={principalDisplayLabel}
 							fallbackLabel={principalDisplayLabel}
 							variant="avatar"
-							class="h-11 w-11 text-sm transition-opacity group-hover:opacity-90"
+							class="h-full w-full text-sm transition-opacity group-hover:opacity-90"
 						/>
 					{/if}
 					<span
 						aria-hidden="true"
-						class="absolute -right-0.5 -bottom-0.5 flex h-4.5 w-4.5 items-center justify-center rounded-full border border-border-strong bg-surface text-fg-secondary shadow-xs transition-colors group-hover:border-cyan/60 group-hover:text-cyan-hi"
+						class={cn(
+							'absolute -right-0.5 -bottom-0.5 flex h-4.5 w-4.5 items-center justify-center rounded-full border bg-surface shadow-xs transition-colors',
+							avatarPanelOpen
+								? 'border-cyan/60 text-cyan-hi'
+								: 'border-border-strong text-fg-secondary group-hover:border-cyan/60 group-hover:text-cyan-hi'
+						)}
 					>
 						<Camera class="h-2.5 w-2.5" />
 					</span>
 				</button>
+				<input
+					bind:this={avatarInputEl}
+					type="file"
+					accept="image/png,image/jpeg,image/webp"
+					aria-label="Upload Avatar"
+					onchange={handleAvatarFileSelected}
+					class="sr-only"
+				/>
 			{:else}
 				<ProxiedImage
 					src={authStore.principal?.avatarUrl}
@@ -506,6 +590,99 @@
 				onsignedout={handleCancel}
 			/>
 		</div>
+	{:else if canEditProfile && avatarPanelOpen}
+		<div
+			bind:this={avatarPanelEl}
+			role="group"
+			aria-labelledby={avatarPanelTitleId}
+			ondragover={handleAvatarDragOver}
+			ondragleave={handleAvatarDragLeave}
+			ondrop={handleAvatarDrop}
+			class={cn(
+				'animate-fade-in flex shrink-0 flex-col gap-2.5 border-b px-5 py-3.5 transition-colors',
+				avatarDragOver ? 'border-cyan/60 bg-cyan-soft/50' : 'border-border bg-elevated/70'
+			)}
+		>
+			<div class="flex items-start justify-between gap-3">
+				<div class="min-w-0">
+					<p id={avatarPanelTitleId} class="font-heading text-xs font-semibold text-fg-primary">
+						Profile Avatar
+					</p>
+					<p
+						class={cn(
+							'mt-0.5 text-xs',
+							pendingAvatarFile ? 'font-medium text-cyan-hi' : 'text-fg-secondary'
+						)}
+					>
+						{#if avatarDragOver}
+							Drop image to stage as your new avatar.
+						{:else if pendingAvatarFile}
+							New avatar staged — click Save Preferences to apply.
+						{:else if pendingRemoveAvatar}
+							Custom avatar will be removed when you save.
+						{:else if authStore.principal?.hasCustomAvatar}
+							Custom avatar · PNG, JPEG, or WebP · max 512 KiB.
+						{:else}
+							PNG, JPEG, or WebP · max 512 KiB.
+						{/if}
+					</p>
+				</div>
+				<button
+					type="button"
+					aria-label="Close avatar options"
+					onclick={() => void closeAvatarPanel(true)}
+					class="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg text-fg-muted transition-colors hover:bg-surface hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+				>
+					<X class="h-3.5 w-3.5" />
+				</button>
+			</div>
+
+			{#if profileError}
+				<div role="alert" class="rounded-lg border border-danger/50 bg-danger-soft px-3 py-2 text-xs text-danger">
+					{profileError}
+				</div>
+			{/if}
+
+			<div class="flex flex-wrap items-center gap-2">
+				<Button
+					type="button"
+					variant="outline"
+					size="sm"
+					data-avatar-choose
+					disabled={savingAll}
+					onclick={() => avatarInputEl?.click()}
+				>
+					<Upload class="h-3.5 w-3.5" />
+					Choose Image
+				</Button>
+				{#if showRemoveAvatar}
+					<Button
+						type="button"
+						variant="ghost"
+						size="sm"
+						disabled={savingAll}
+						onclick={handleRemoveAvatar}
+					>
+						<Trash2 class="h-3.5 w-3.5" />
+						Remove Avatar
+					</Button>
+				{/if}
+				<span class="ml-auto hidden text-xs text-fg-muted sm:inline">or drop an image here</span>
+			</div>
+		</div>
+	{:else if canEditProfile && (pendingAvatarFile || pendingRemoveAvatar)}
+		<div class="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-elevated/50 px-5 py-2">
+			<p class={cn('text-xs', pendingAvatarFile ? 'font-medium text-cyan-hi' : 'text-fg-secondary')}>
+				{#if pendingAvatarFile}
+					New avatar staged — click Save Preferences to apply.
+				{:else}
+					Custom avatar will be removed when you save.
+				{/if}
+			</p>
+			<Button type="button" variant="ghost" size="sm" onclick={() => void openAvatarPanel()}>
+				Edit
+			</Button>
+		</div>
 	{/if}
 
 	<!-- Preferences form: flex-auto, not flex-1, because WebKit before 26.4 resolves a 0% basis to 0px in an
@@ -528,12 +705,6 @@
 							<span class="text-xs text-fg-muted">Account profile</span>
 						{/if}
 					</div>
-
-					{#if profileError}
-						<div role="alert" class="rounded-xl border border-danger/50 bg-danger-soft px-3.5 py-2.5 text-xs text-danger">
-							{profileError}
-						</div>
-					{/if}
 
 					<div class="flex flex-col gap-1.5">
 						<label for="profile-display-name" class="text-xs font-medium text-fg-secondary">
@@ -570,55 +741,6 @@
 						{:else if !authStore.principal?.hasCustomDisplayName && authStore.principal?.displayName && authStore.principal.displayName !== authStore.principal.username}
 							<p class="text-xs text-fg-muted">Synced from your linked profile — type here to override.</p>
 						{/if}
-					</div>
-
-					<div class="flex flex-wrap items-center justify-between gap-3 pt-0.5">
-						<div class="min-w-0">
-							<span class="block text-xs font-medium text-fg-secondary">Avatar</span>
-							<p class="text-xs text-fg-muted">
-								{#if pendingAvatarFile}
-									New avatar staged — click Save Preferences to apply.
-								{:else if pendingRemoveAvatar}
-									Custom avatar will be removed when you save.
-								{:else if authStore.principal?.hasCustomAvatar}
-									Custom avatar · PNG, JPEG, or WebP up to 512 KiB.
-								{:else}
-									PNG, JPEG, or WebP up to 512 KiB.
-								{/if}
-							</p>
-						</div>
-						<input
-							bind:this={avatarInputEl}
-							type="file"
-							accept="image/png,image/jpeg,image/webp"
-							aria-label="Upload Avatar"
-							onchange={handleAvatarFileSelected}
-							class="sr-only"
-						/>
-						<div class="flex flex-wrap items-center gap-2">
-							<Button
-								type="button"
-								variant="outline"
-								size="sm"
-								disabled={savingAll}
-								onclick={() => avatarInputEl?.click()}
-							>
-								<Upload class="h-3.5 w-3.5" />
-								Upload Avatar
-							</Button>
-							{#if showRemoveAvatar}
-								<Button
-									type="button"
-									variant="ghost"
-									size="sm"
-									disabled={savingAll}
-									onclick={handleRemoveAvatar}
-								>
-									<Trash2 class="h-3.5 w-3.5" />
-									Remove Avatar
-								</Button>
-							{/if}
-						</div>
 					</div>
 				</section>
 			{/if}

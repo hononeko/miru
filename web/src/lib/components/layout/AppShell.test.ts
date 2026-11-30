@@ -252,6 +252,10 @@ describe('AppShell media server status', () => {
 		expect(rows[1].textContent).toContain('Studio Jellyfin');
 		expect(rows[1].textContent).toContain('JELLYFIN');
 		expect(rows[1].textContent).toContain('Offline');
+		// Server name occupies row 1 alone while status + server type badge share row 2 so long names aren't clipped
+		expect(rows[1].children[0].textContent?.trim()).toBe('Studio Jellyfin');
+		expect(rows[1].children[1].textContent).toContain('Offline');
+		expect(rows[1].children[1].textContent).toContain('JELLYFIN');
 		expect(sidebar!.textContent).not.toContain('Old Plex');
 		expect(sidebar!.textContent).toContain('Live updates');
 		expect(screen.queryByText(/\d+\/\d+ Servers/)).toBeNull();

@@ -33,6 +33,7 @@ import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.WebhookDeliveryFilter
 import app.hononeko.miru.persistence.model.WebhookDeliveryStatus
 import app.hononeko.miru.persistence.model.WebhookEventType
+import app.hononeko.miru.persistence.model.WebhookServerScope
 import app.hononeko.miru.persistence.model.WebhookTargetRecord
 import app.hononeko.miru.persistence.repository.CachingWebhookTargetRepository
 import app.hononeko.miru.persistence.repository.ExposedActiveSessionRepository
@@ -85,6 +86,7 @@ private const val E2E_ENC_KEY = "webhook-e2e-integration-encryption-key-32ch"
 private val E2E_LAN_DNS = DnsResolver { listOf(InetAddress.getByName("192.168.1.60")) }
 
 private data class DeliveredWebhook(
+    val url: String,
     val event: String,
     val body: String,
     val headers: Map<String, String>,
@@ -143,7 +145,7 @@ class WebhookEndToEndIntegrationTest :
                             val event = request.headers["X-Miru-Event"].orEmpty()
                             val body = request.body.toByteArray().decodeToString()
                             val headers = request.headers.entries().associate { (k, v) -> k to v.joinToString(",") }
-                            delivered += DeliveredWebhook(event = event, body = body, headers = headers)
+                            delivered += DeliveredWebhook(url = request.url.toString(), event = event, body = body, headers = headers)
                             respond(content = """{"ok":true}""", status = HttpStatusCode.OK)
                         },
                 )
@@ -197,6 +199,24 @@ class WebhookEndToEndIntegrationTest :
                             concurrentStreamThreshold = 2,
                             bufferingSpikeThreshold = 2,
                             bufferingWindowSeconds = 60,
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                targetRepo
+                    .insert(
+                        WebhookTargetRecord(
+                            id = "wh-jf-only",
+                            name = "Jellyfin Only",
+                            url = "http://notifier.local:8080/jf-only",
+                            subscribedEvents = WebhookEventType.entries,
+                            encryptedSigningSecret = encSecret,
+                            cooldownSeconds = 0,
+                            concurrentStreamThreshold = 2,
+                            bufferingSpikeThreshold = 2,
+                            bufferingWindowSeconds = 60,
+                            serverScope = WebhookServerScope.SELECTED,
+                            serverIds = listOf("srv-jf"),
                             createdAtMs = 1_000L,
                             updatedAtMs = 1_000L,
                         ),
@@ -437,11 +457,19 @@ class WebhookEndToEndIntegrationTest :
                 healthSignals.emit(ReconcileHealthSignal(true, null, 400_000L, serverId = "srv-jf"))
 
                 val expectedEvents = WebhookEventType.allKeys.toSet()
+                val expectedJfEvents = setOf("transcode.started", "stream.terminated", "server.unreachable", "server.recovered")
+                fun allInitialDeliveriesArrived(): Boolean {
+                    val allHooks = delivered.filter { it.url.endsWith("/events") }
+                    val jfHooks = delivered.filter { it.url.endsWith("/jf-only") }
+                    val hasAllTypes = expectedEvents.all { evt -> allHooks.any { it.event == evt } }
+                    val hasJfTypes = expectedJfEvents.all { evt -> jfHooks.any { it.event == evt } }
+                    val hasMultiCounts =
+                        allHooks.count { it.event == "stream.terminated" } >= 2 &&
+                            allHooks.count { it.event == "server.recovered" } >= 2
+                    return hasAllTypes && hasJfTypes && hasMultiCounts
+                }
                 withTimeout(5_000L) {
-                    while (!expectedEvents.all { evt -> delivered.any { it.event == evt } } ||
-                        delivered.count { it.event == "stream.terminated" } < 2 ||
-                        delivered.count { it.event == "server.recovered" } < 2
-                    ) {
+                    while (!allInitialDeliveriesArrived()) {
                         delay(25.milliseconds)
                     }
                 }
@@ -452,9 +480,19 @@ class WebhookEndToEndIntegrationTest :
                         WebhookUrlSafety.signPayload("e2e-signing-secret", item.body.toByteArray(Charsets.UTF_8))
                 }
 
+                val allEventsDelivered = delivered.filter { it.url.endsWith("/events") }
+                val jfOnlyDelivered = delivered.filter { it.url.endsWith("/jf-only") }
+
+                // Server-scoped target receives ONLY srv-jf events (zero srv-plex events)
+                jfOnlyDelivered.map { it.event }.toSet() shouldBe
+                    setOf("transcode.started", "stream.terminated", "server.unreachable", "server.recovered")
+                jfOnlyDelivered.forEach { item ->
+                    MiruJson.decodeFromString<WebhookPayload>(item.body).server?.id shouldBe "srv-jf"
+                }
+
                 // Verify manual + guardrail stream.terminated payloads
                 val terminations =
-                    delivered
+                    allEventsDelivered
                         .filter { it.event == "stream.terminated" }
                         .map { MiruJson.decodeFromString<WebhookPayload>(it.body) }
                 val manualTerm = terminations.first { it.details["source"]?.jsonPrimitive?.content == "MANUAL" }
@@ -467,21 +505,30 @@ class WebhookEndToEndIntegrationTest :
                 guardrailTerm.server?.id shouldBe "srv-jf"
 
                 // Verify concurrent_limit & buffering_spike payloads
-                val concurrent = MiruJson.decodeFromString<WebhookPayload>(delivered.first { it.event == "stream.concurrent_limit" }.body)
+                val concurrent =
+                    MiruJson.decodeFromString<WebhookPayload>(
+                        allEventsDelivered.first { it.event == "stream.concurrent_limit" }.body,
+                    )
                 concurrent.details["activeStreamCount"]?.jsonPrimitive?.int shouldBe 3
                 concurrent.user.shouldNotBeNull().displayName shouldBe "Robert"
 
-                val buffering = MiruJson.decodeFromString<WebhookPayload>(delivered.first { it.event == "stream.buffering_spike" }.body)
+                val buffering =
+                    MiruJson.decodeFromString<WebhookPayload>(
+                        allEventsDelivered.first { it.event == "stream.buffering_spike" }.body,
+                    )
                 buffering.details["bufferingCount"]?.jsonPrimitive?.int shouldBe 2
 
                 // Verify playback.watched payload
-                val watched = MiruJson.decodeFromString<WebhookPayload>(delivered.first { it.event == "playback.watched" }.body)
+                val watched =
+                    MiruJson.decodeFromString<WebhookPayload>(
+                        allEventsDelivered.first { it.event == "playback.watched" }.body,
+                    )
                 watched.session.shouldNotBeNull().state shouldBe "stopped"
                 watched.user.shouldNotBeNull().displayName shouldBe "Robert"
                 watched.details["stopReason"]?.jsonPrimitive?.content shouldBe "EXPLICIT_STOP"
 
                 // Verify multi-server health isolation & externalUrl inclusion/omission
-                val recoveries = delivered.filter { it.event == "server.recovered" }
+                val recoveries = allEventsDelivered.filter { it.event == "server.recovered" }
                 val plexRecovery =
                     recoveries.first { item ->
                         MiruJson.parseToJsonElement(item.body).jsonObject["server"]!!.jsonObject["id"]!!.jsonPrimitive.content == "srv-plex"
@@ -492,6 +539,25 @@ class WebhookEndToEndIntegrationTest :
                     }
                 MiruJson.decodeFromString<WebhookPayload>(plexRecovery.body).server?.externalUrl shouldBe "https://plex.example.com"
                 jfRecovery.body shouldNotContain "externalUrl"
+
+                // Deleting srv-jf + invalidating target cache fails wh-jf-only closed (never widens to ALL)
+                val jfCountBeforeDelete = jfOnlyDelivered.size
+                val allCountBeforeDelete = allEventsDelivered.size
+                serverRepo.delete("srv-jf").shouldBeRight() shouldBe true
+                targetRepo.invalidateCache()
+                val afterDeleteTarget = targetRepo.findById("wh-jf-only").shouldBeRight().shouldNotBeNull()
+                afterDeleteTarget.serverScope shouldBe WebhookServerScope.SELECTED
+                afterDeleteTarget.serverIds shouldBe emptyList()
+
+                healthSignals.emit(ReconcileHealthSignal(false, "timeout", 450_000L, serverId = "srv-plex"))
+                healthSignals.emit(ReconcileHealthSignal(false, "timeout", 460_000L, serverId = "srv-plex"))
+                withTimeout(5_000L) {
+                    while (delivered.count { it.url.endsWith("/events") } <= allCountBeforeDelete) {
+                        delay(25.milliseconds)
+                    }
+                }
+                delay(100.milliseconds)
+                delivered.count { it.url.endsWith("/jf-only") } shouldBe jfCountBeforeDelete
 
                 // Delivery log persisted every event as DELIVERED
                 withTimeout(5_000L) {

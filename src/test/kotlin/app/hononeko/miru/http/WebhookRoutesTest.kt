@@ -17,17 +17,21 @@ import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.miruModule
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle
+import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.WebhookDeliveryFilter
 import app.hononeko.miru.persistence.model.WebhookDeliveryStatus
+import app.hononeko.miru.persistence.model.WebhookServerScope
 import app.hononeko.miru.persistence.model.WebhookTargetRecord
 import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
 import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
 import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
 import app.hononeko.miru.persistence.repository.ExposedWebhookDeliveryRepository
 import app.hononeko.miru.persistence.repository.ExposedWebhookTargetRepository
 import app.hononeko.miru.service.WebhookService
 import app.hononeko.miru.webhook.WebhookDispatcher
+import app.hononeko.miru.webhook.WebhookPayload
 import app.hononeko.miru.webhook.WebhookServerPayload
 import app.hononeko.miru.webhook.createWebhookHttpClient
 import io.kotest.assertions.arrow.core.shouldBeRight
@@ -41,6 +45,7 @@ import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
+import io.ktor.client.engine.mock.toByteArray
 import io.ktor.client.request.cookie
 import io.ktor.client.request.delete
 import io.ktor.client.request.get
@@ -68,12 +73,14 @@ private class WebhookRoutesHarness(
     val scope: CoroutineScope,
     val httpClient: io.ktor.client.HttpClient,
     val authService: AuthService,
+    val mediaServerRepo: ExposedMediaServerRepository,
     val targetRepo: ExposedWebhookTargetRepository,
     val deliveryRepo: ExposedWebhookDeliveryRepository,
     val webhookService: WebhookService,
     val appConfig: AppConfig,
     val capturedUrls: MutableList<String>,
     val capturedAuthHeaders: MutableList<String?>,
+    val capturedBodies: MutableList<String>,
 ) : AutoCloseable {
     override fun close() {
         httpClient.close()
@@ -103,16 +110,19 @@ private fun createWebhookRoutesHarness(encryptionKey: String? = ROUTES_TEST_ENC_
         )
     val capturedUrls = mutableListOf<String>()
     val capturedAuthHeaders = mutableListOf<String?>()
+    val capturedBodies = mutableListOf<String>()
     val httpClient =
         createWebhookHttpClient(
             engine =
                 MockEngine { request ->
                     capturedUrls += request.url.toString()
                     capturedAuthHeaders += request.headers["Authorization"]
+                    capturedBodies += request.body.toByteArray().decodeToString()
                     respond(content = """{"received":true}""", status = HttpStatusCode.OK)
                 },
         )
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    val mediaServerRepo = ExposedMediaServerRepository(handle)
     val targetRepo = ExposedWebhookTargetRepository(handle)
     val deliveryRepo = ExposedWebhookDeliveryRepository(handle)
     val dispatcher =
@@ -132,6 +142,12 @@ private fun createWebhookRoutesHarness(encryptionKey: String? = ROUTES_TEST_ENC_
             dispatcher = dispatcher,
             encryptionKey = encryptionKey,
             serverInfoProvider = { WebhookServerPayload("srv-1", "Test Plex") },
+            serverInfoByIdProvider = { id ->
+                mediaServerRepo.findById(id).getOrNull()?.let {
+                    WebhookServerPayload(id = it.id, name = it.name, externalUrl = it.externalUrl)
+                }
+            },
+            mediaServerRepository = mediaServerRepo,
         )
     val appConfig =
         AppConfig(
@@ -147,12 +163,14 @@ private fun createWebhookRoutesHarness(encryptionKey: String? = ROUTES_TEST_ENC_
         scope = scope,
         httpClient = httpClient,
         authService = authService,
+        mediaServerRepo = mediaServerRepo,
         targetRepo = targetRepo,
         deliveryRepo = deliveryRepo,
         webhookService = webhookService,
         appConfig = appConfig,
         capturedUrls = capturedUrls,
         capturedAuthHeaders = capturedAuthHeaders,
+        capturedBodies = capturedBodies,
     )
 }
 
@@ -679,6 +697,230 @@ class WebhookRoutesTest :
                     deliveriesRes.status shouldBe HttpStatusCode.OK
                     val page = MiruJson.decodeFromString<WebhookDeliveriesResponse>(deliveriesRes.bodyAsText())
                     page.items.shouldBeEmpty()
+                }
+            }
+        }
+
+        test("supports serverScope CRUD, scoped test delivery, validation errors, and fail-closed PATCH after server removal") {
+            createWebhookRoutesHarness().use { h ->
+                val adminLogin = h.authService.setupInitialAdmin("admin", "AdminPass1234").shouldBeRight()
+                h.mediaServerRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-plex",
+                            name = "Homelab Plex",
+                            serverType = "plex",
+                            machineId = "mach-plex",
+                            baseUrl = "http://plex.local:32400",
+                            externalUrl = "https://plex.example.com",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                h.mediaServerRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-jf",
+                            name = "Studio Jellyfin",
+                            serverType = "jellyfin",
+                            machineId = "mach-jf",
+                            baseUrl = "http://jf.local:8096",
+                            externalUrl = null,
+                            createdAtMs = 2_000L,
+                            updatedAtMs = 2_000L,
+                        ),
+                    ).shouldBeRight()
+
+                testApplication {
+                    application {
+                        miruModule(
+                            config = h.appConfig,
+                            authService = h.authService,
+                            webhookService = h.webhookService,
+                        )
+                    }
+
+                    // Validation failures on POST
+                    val emptySelectedRes =
+                        client.post("/api/v1/admin/webhooks") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            contentType(ContentType.Application.Json)
+                            setBody(
+                                MiruJson.encodeToString(
+                                    CreateWebhookTargetRequest.serializer(),
+                                    CreateWebhookTargetRequest(
+                                        name = "Bad Empty Selected",
+                                        url = "http://192.168.1.50/hook",
+                                        subscribedEvents = listOf("transcode.started"),
+                                        serverScope = WebhookServerScope.SELECTED,
+                                        serverIds = emptyList(),
+                                    ),
+                                ),
+                            )
+                        }
+                    emptySelectedRes.status shouldBe HttpStatusCode.BadRequest
+                    emptySelectedRes.bodyAsText() shouldContain "serverIds"
+
+                    val unknownServerRes =
+                        client.post("/api/v1/admin/webhooks") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            contentType(ContentType.Application.Json)
+                            setBody(
+                                MiruJson.encodeToString(
+                                    CreateWebhookTargetRequest.serializer(),
+                                    CreateWebhookTargetRequest(
+                                        name = "Bad Unknown Server",
+                                        url = "http://192.168.1.50/hook",
+                                        subscribedEvents = listOf("transcode.started"),
+                                        serverScope = WebhookServerScope.SELECTED,
+                                        serverIds = listOf("srv-does-not-exist"),
+                                    ),
+                                ),
+                            )
+                        }
+                    unknownServerRes.status shouldBe HttpStatusCode.BadRequest
+                    unknownServerRes.bodyAsText() shouldContain "srv-does-not-exist"
+
+                    val blankServerIdRes =
+                        client.post("/api/v1/admin/webhooks") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            contentType(ContentType.Application.Json)
+                            setBody(
+                                MiruJson.encodeToString(
+                                    CreateWebhookTargetRequest.serializer(),
+                                    CreateWebhookTargetRequest(
+                                        name = "Bad Blank Server",
+                                        url = "http://192.168.1.50/hook",
+                                        subscribedEvents = listOf("transcode.started"),
+                                        serverScope = WebhookServerScope.SELECTED,
+                                        serverIds = listOf("   "),
+                                    ),
+                                ),
+                            )
+                        }
+                    blankServerIdRes.status shouldBe HttpStatusCode.BadRequest
+                    blankServerIdRes.bodyAsText() shouldContain "serverIds"
+
+                    val allWithIdsRes =
+                        client.post("/api/v1/admin/webhooks") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            contentType(ContentType.Application.Json)
+                            setBody(
+                                MiruJson.encodeToString(
+                                    CreateWebhookTargetRequest.serializer(),
+                                    CreateWebhookTargetRequest(
+                                        name = "Bad All With IDs",
+                                        url = "http://192.168.1.50/hook",
+                                        subscribedEvents = listOf("transcode.started"),
+                                        serverScope = WebhookServerScope.ALL,
+                                        serverIds = listOf("srv-jf"),
+                                    ),
+                                ),
+                            )
+                        }
+                    allWithIdsRes.status shouldBe HttpStatusCode.BadRequest
+                    allWithIdsRes.bodyAsText() shouldContain "serverIds"
+
+                    // Create SELECTED target scoped to srv-jf
+                    val createRes =
+                        client.post("/api/v1/admin/webhooks") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            contentType(ContentType.Application.Json)
+                            setBody(
+                                MiruJson.encodeToString(
+                                    CreateWebhookTargetRequest.serializer(),
+                                    CreateWebhookTargetRequest(
+                                        name = "Jellyfin Alerts",
+                                        url = "http://192.168.1.50/jf",
+                                        subscribedEvents = listOf("transcode.started"),
+                                        serverScope = WebhookServerScope.SELECTED,
+                                        serverIds = listOf("srv-jf", "srv-jf"),
+                                    ),
+                                ),
+                            )
+                        }
+                    createRes.status shouldBe HttpStatusCode.Created
+                    val created = MiruJson.decodeFromString<WebhookTargetDto>(createRes.bodyAsText())
+                    created.serverScope shouldBe WebhookServerScope.SELECTED
+                    created.serverIds shouldContainExactly listOf("srv-jf")
+
+                    // Send Test resolves scoped server info (srv-jf, not default srv-1)
+                    val testRes =
+                        client.post("/api/v1/admin/webhooks/${created.id}/test") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                        }
+                    testRes.status shouldBe HttpStatusCode.OK
+                    val testPayload = MiruJson.decodeFromString<WebhookPayload>(h.capturedBodies.last())
+                    testPayload.server?.id shouldBe "srv-jf"
+                    testPayload.server?.name shouldBe "Studio Jellyfin"
+
+                    // PATCH switching SELECTED -> ALL clears serverIds
+                    val toAllRes =
+                        client.patch("/api/v1/admin/webhooks/${created.id}") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            contentType(ContentType.Application.Json)
+                            setBody(
+                                MiruJson.encodeToString(
+                                    UpdateWebhookTargetRequest.serializer(),
+                                    UpdateWebhookTargetRequest(serverScope = WebhookServerScope.ALL),
+                                ),
+                            )
+                        }
+                    toAllRes.status shouldBe HttpStatusCode.OK
+                    val asAll = MiruJson.decodeFromString<WebhookTargetDto>(toAllRes.bodyAsText())
+                    asAll.serverScope shouldBe WebhookServerScope.ALL
+                    asAll.serverIds.shouldBeEmpty()
+
+                    // PATCH switching ALL -> SELECTED without serverIds fails with 400
+                    val badSwitchRes =
+                        client.patch("/api/v1/admin/webhooks/${created.id}") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            contentType(ContentType.Application.Json)
+                            setBody(
+                                MiruJson.encodeToString(
+                                    UpdateWebhookTargetRequest.serializer(),
+                                    UpdateWebhookTargetRequest(serverScope = WebhookServerScope.SELECTED),
+                                ),
+                            )
+                        }
+                    badSwitchRes.status shouldBe HttpStatusCode.BadRequest
+                    badSwitchRes.bodyAsText() shouldContain "serverIds"
+
+                    // PATCH back to SELECTED with srv-jf, then delete srv-jf from media_servers
+                    val reselectRes =
+                        client.patch("/api/v1/admin/webhooks/${created.id}") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            contentType(ContentType.Application.Json)
+                            setBody(
+                                MiruJson.encodeToString(
+                                    UpdateWebhookTargetRequest.serializer(),
+                                    UpdateWebhookTargetRequest(
+                                        serverScope = WebhookServerScope.SELECTED,
+                                        serverIds = listOf("srv-jf"),
+                                    ),
+                                ),
+                            )
+                        }
+                    reselectRes.status shouldBe HttpStatusCode.OK
+                    h.mediaServerRepo.delete("srv-jf").shouldBeRight() shouldBe true
+
+                    // Partial PATCH omitting serverScope/serverIds preserves fail-closed SELECTED + empty serverIds
+                    val disableRes =
+                        client.patch("/api/v1/admin/webhooks/${created.id}") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            contentType(ContentType.Application.Json)
+                            setBody(
+                                MiruJson.encodeToString(
+                                    UpdateWebhookTargetRequest.serializer(),
+                                    UpdateWebhookTargetRequest(enabled = false),
+                                ),
+                            )
+                        }
+                    disableRes.status shouldBe HttpStatusCode.OK
+                    val disabled = MiruJson.decodeFromString<WebhookTargetDto>(disableRes.bodyAsText())
+                    disabled.enabled shouldBe false
+                    disabled.serverScope shouldBe WebhookServerScope.SELECTED
+                    disabled.serverIds.shouldBeEmpty()
                 }
             }
         }

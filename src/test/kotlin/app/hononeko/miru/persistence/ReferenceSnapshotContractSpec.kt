@@ -17,6 +17,7 @@ import app.hononeko.miru.persistence.model.PlayerRecord
 import app.hononeko.miru.persistence.model.StreamTechRecord
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.model.WebhookEventType
+import app.hononeko.miru.persistence.model.WebhookServerScope
 import app.hononeko.miru.persistence.model.WebhookTargetRecord
 import app.hononeko.miru.persistence.repository.ActiveSessionRepository
 import app.hononeko.miru.persistence.repository.CachingMediaServerRepository
@@ -199,6 +200,7 @@ fun referenceSnapshotContractSpec(handleProvider: () -> DatabaseHandle): TestFac
                 conn.createStatement().use { stmt ->
                     // Cascades to users, active sessions, and history.
                     stmt.executeUpdate("DELETE FROM media_servers")
+                    stmt.executeUpdate("DELETE FROM webhook_target_servers")
                     stmt.executeUpdate("DELETE FROM webhook_deliveries")
                     stmt.executeUpdate("DELETE FROM webhook_targets")
                 }
@@ -305,6 +307,29 @@ private fun FunSpecRootScope.cachingWebhookTargetTests(handleProvider: () -> Dat
             readsAfter { targets.deleteById("t-2").shouldBeRight() shouldBe true } shouldBe 1
             targets.findById("t-2").shouldBeRight().shouldBeNull()
             targets.findEnabled().shouldBeRight() shouldBe emptyList()
+        }
+
+        test("invalidateCache reloads cached serverIds after a scoped media server is deleted") {
+            val handle = handleProvider()
+            val servers = ExposedMediaServerRepository(handle)
+            val raw = ExposedWebhookTargetRepository(handle)
+            val counted = CountingTargets(raw)
+            val targets = CachingWebhookTargetRepository(counted)
+
+            servers.upsert(snapshotServer("srv-1")).shouldBeRight()
+            val scoped =
+                snapshotTarget("t-scoped").copy(
+                    serverScope = WebhookServerScope.SELECTED,
+                    serverIds = listOf("srv-1"),
+                )
+            targets.insert(scoped).shouldBeRight()
+            targets.findEnabled().shouldBeRight().single().serverIds shouldContainExactly listOf("srv-1")
+
+            servers.delete("srv-1").shouldBeRight() shouldBe true
+            targets.invalidateCache()
+            val reloaded = targets.findEnabled().shouldBeRight().single()
+            reloaded.serverScope shouldBe WebhookServerScope.SELECTED
+            reloaded.serverIds shouldBe emptyList()
         }
     }
 }

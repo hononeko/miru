@@ -2342,7 +2342,7 @@
 			</section>
 		{:else if activeSection === 'webhooks'}
 			<!-- Outbound Webhooks -->
-			<WebhooksPanel />
+			<WebhooksPanel servers={adminServers} />
 		{:else if activeSection === 'import'}
 			<!-- Data Import (Tautulli) -->
 			<section class="overflow-hidden rounded-xl border border-border bg-surface">

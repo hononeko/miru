@@ -10,8 +10,10 @@ import app.hononeko.miru.persistence.model.WebhookDeliveryPage
 import app.hononeko.miru.persistence.model.WebhookDeliveryRecord
 import app.hononeko.miru.persistence.model.WebhookDeliveryStatus
 import app.hononeko.miru.persistence.model.WebhookEventType
+import app.hononeko.miru.persistence.model.WebhookServerScope
 import app.hononeko.miru.persistence.model.WebhookTargetRecord
 import app.hononeko.miru.persistence.table.WebhookDeliveriesTable
+import app.hononeko.miru.persistence.table.WebhookTargetServersTable
 import app.hononeko.miru.persistence.table.WebhookTargetsTable
 import arrow.core.Either
 import kotlinx.serialization.encodeToString
@@ -67,36 +69,46 @@ class ExposedWebhookTargetRepository(
 
     override suspend fun findAll(): Either<MiruError.PersistenceError, List<WebhookTargetRecord>> =
         readDatabase.exposedReadQuery("webhook_target_find_all") {
-            WebhookTargetsTable
-                .selectAll()
-                .orderBy(
-                    WebhookTargetsTable.createdAtMs to SortOrder.ASC,
-                    WebhookTargetsTable.id to SortOrder.ASC,
-                ).map { it.toWebhookTargetRecord() }
+            val rows =
+                WebhookTargetsTable
+                    .selectAll()
+                    .orderBy(
+                        WebhookTargetsTable.createdAtMs to SortOrder.ASC,
+                        WebhookTargetsTable.id to SortOrder.ASC,
+                    ).toList()
+            val serverIdsByTarget = loadServerIdsByTarget(rows.map { it[WebhookTargetsTable.id] })
+            rows.map { row -> row.toWebhookTargetRecord(serverIdsByTarget[row[WebhookTargetsTable.id]].orEmpty()) }
         }
 
     override suspend fun findEnabled(): Either<MiruError.PersistenceError, List<WebhookTargetRecord>> =
         readDatabase.exposedReadQuery("webhook_target_find_enabled") {
-            WebhookTargetsTable
-                .selectAll()
-                .where { WebhookTargetsTable.enabled eq true }
-                .orderBy(
-                    WebhookTargetsTable.createdAtMs to SortOrder.ASC,
-                    WebhookTargetsTable.id to SortOrder.ASC,
-                ).map { it.toWebhookTargetRecord() }
+            val rows =
+                WebhookTargetsTable
+                    .selectAll()
+                    .where { WebhookTargetsTable.enabled eq true }
+                    .orderBy(
+                        WebhookTargetsTable.createdAtMs to SortOrder.ASC,
+                        WebhookTargetsTable.id to SortOrder.ASC,
+                    ).toList()
+            val serverIdsByTarget = loadServerIdsByTarget(rows.map { it[WebhookTargetsTable.id] })
+            rows.map { row -> row.toWebhookTargetRecord(serverIdsByTarget[row[WebhookTargetsTable.id]].orEmpty()) }
         }
 
     override suspend fun findById(id: String): Either<MiruError.PersistenceError, WebhookTargetRecord?> =
         readDatabase.exposedReadQuery("webhook_target_find_by_id") {
-            WebhookTargetsTable
-                .selectAll()
-                .where { WebhookTargetsTable.id eq id }
-                .singleOrNull()
-                ?.toWebhookTargetRecord()
+            val row =
+                WebhookTargetsTable
+                    .selectAll()
+                    .where { WebhookTargetsTable.id eq id }
+                    .singleOrNull()
+                    ?: return@exposedReadQuery null
+            val serverIds = loadServerIdsByTarget(listOf(id))[id].orEmpty()
+            row.toWebhookTargetRecord(serverIds)
         }
 
     override suspend fun insert(record: WebhookTargetRecord): Either<MiruError.PersistenceError, WebhookTargetRecord> =
         database.exposedQuery("webhook_target_insert") {
+            val effectiveServerIds = normalizeScopedServerIds(record.serverScope, record.serverIds)
             WebhookTargetsTable.insert {
                 it[id] = record.id
                 it[name] = record.name
@@ -111,14 +123,17 @@ class ExposedWebhookTargetRepository(
                 it[bufferingSpikeThreshold] = record.bufferingSpikeThreshold
                 it[bufferingWindowSeconds] = record.bufferingWindowSeconds
                 it[transcode4kOnly] = record.transcode4kOnly
+                it[serverScope] = record.serverScope.name
                 it[createdAtMs] = record.createdAtMs
                 it[updatedAtMs] = record.updatedAtMs
             }
-            record
+            replaceTargetServerLinks(record.id, effectiveServerIds)
+            record.copy(serverIds = effectiveServerIds)
         }
 
     override suspend fun update(record: WebhookTargetRecord): Either<MiruError.PersistenceError, Boolean> =
         database.exposedQuery("webhook_target_update") {
+            val effectiveServerIds = normalizeScopedServerIds(record.serverScope, record.serverIds)
             val updated =
                 WebhookTargetsTable.update({ WebhookTargetsTable.id eq record.id }) {
                     it[name] = record.name
@@ -133,8 +148,12 @@ class ExposedWebhookTargetRepository(
                     it[bufferingSpikeThreshold] = record.bufferingSpikeThreshold
                     it[bufferingWindowSeconds] = record.bufferingWindowSeconds
                     it[transcode4kOnly] = record.transcode4kOnly
+                    it[serverScope] = record.serverScope.name
                     it[updatedAtMs] = record.updatedAtMs
                 }
+            if (updated > 0) {
+                replaceTargetServerLinks(record.id, effectiveServerIds)
+            }
             updated > 0
         }
 
@@ -267,7 +286,53 @@ private fun decodeSubscribedEvents(raw: String): List<WebhookEventType> {
     return keys.mapNotNull { WebhookEventType.fromKey(it) }.distinct()
 }
 
-private fun ResultRow.toWebhookTargetRecord(): WebhookTargetRecord =
+private fun loadServerIdsByTarget(targetIds: List<String>): Map<String, List<String>> {
+    if (targetIds.isEmpty()) return emptyMap()
+    val grouped = linkedMapOf<String, MutableList<String>>()
+    WebhookTargetServersTable
+        .selectAll()
+        .where { WebhookTargetServersTable.targetId inList targetIds }
+        .orderBy(WebhookTargetServersTable.serverId to SortOrder.ASC)
+        .forEach { row ->
+            grouped
+                .getOrPut(row[WebhookTargetServersTable.targetId]) { mutableListOf() }
+                .add(row[WebhookTargetServersTable.serverId])
+        }
+    return grouped
+}
+
+private fun normalizeScopedServerIds(
+    scope: WebhookServerScope,
+    serverIds: List<String>,
+): List<String> =
+    when (scope) {
+        WebhookServerScope.ALL -> emptyList()
+        WebhookServerScope.SELECTED ->
+            serverIds
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .sorted()
+    }
+
+private fun replaceTargetServerLinks(
+    targetId: String,
+    serverIds: List<String>,
+) {
+    WebhookTargetServersTable.deleteWhere { WebhookTargetServersTable.targetId eq targetId }
+    for (sid in serverIds) {
+        WebhookTargetServersTable.insert {
+            it[WebhookTargetServersTable.targetId] = targetId
+            it[WebhookTargetServersTable.serverId] = sid
+        }
+    }
+}
+
+private fun parseServerScope(raw: String): WebhookServerScope =
+    WebhookServerScope.entries.firstOrNull { it.name.equals(raw.trim(), ignoreCase = true) }
+        ?: WebhookServerScope.ALL
+
+private fun ResultRow.toWebhookTargetRecord(serverIds: List<String>): WebhookTargetRecord =
     WebhookTargetRecord(
         id = this[WebhookTargetsTable.id],
         name = this[WebhookTargetsTable.name],
@@ -282,6 +347,8 @@ private fun ResultRow.toWebhookTargetRecord(): WebhookTargetRecord =
         bufferingSpikeThreshold = this[WebhookTargetsTable.bufferingSpikeThreshold],
         bufferingWindowSeconds = this[WebhookTargetsTable.bufferingWindowSeconds],
         transcode4kOnly = this[WebhookTargetsTable.transcode4kOnly],
+        serverScope = parseServerScope(this[WebhookTargetsTable.serverScope]),
+        serverIds = serverIds,
         createdAtMs = this[WebhookTargetsTable.createdAtMs],
         updatedAtMs = this[WebhookTargetsTable.updatedAtMs],
     )

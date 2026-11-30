@@ -7492,6 +7492,11 @@ components:
       type: string
       enum: [DELIVERED, RETRYING, FAILED]
 
+    WebhookServerScope:
+      type: string
+      enum: [ALL, SELECTED]
+      description: Whether the target receives events from all media servers or only the explicitly listed serverIds.
+
     WebhookTargetDto:
       type: object
       required:
@@ -7507,6 +7512,8 @@ components:
         - bufferingSpikeThreshold
         - bufferingWindowSeconds
         - transcode4kOnly
+        - serverScope
+        - serverIds
         - createdAtMs
         - updatedAtMs
       properties:
@@ -7539,6 +7546,13 @@ components:
           type: integer
         transcode4kOnly:
           type: boolean
+        serverScope:
+          $ref: '#/components/schemas/WebhookServerScope'
+        serverIds:
+          type: array
+          items:
+            type: string
+          description: Media server IDs matched when serverScope is SELECTED; empty when serverScope is ALL or all scoped servers were removed.
         createdAtMs:
           type: integer
           format: int64
@@ -7611,6 +7625,15 @@ components:
         transcode4kOnly:
           type: boolean
           default: false
+        serverScope:
+          $ref: '#/components/schemas/WebhookServerScope'
+          default: ALL
+        serverIds:
+          type: array
+          items:
+            type: string
+          default: []
+          description: Required non-empty list of media server IDs when serverScope is SELECTED; must be empty when serverScope is ALL.
 
     UpdateWebhookTargetRequest:
       type: object
@@ -7672,6 +7695,15 @@ components:
         transcode4kOnly:
           type: boolean
           nullable: true
+        serverScope:
+          $ref: '#/components/schemas/WebhookServerScope'
+          nullable: true
+        serverIds:
+          type: array
+          items:
+            type: string
+          nullable: true
+          description: Replacement list of media server IDs when serverScope is SELECTED; must be empty when serverScope is ALL.
 
     WebhookDeliveryDto:
       type: object

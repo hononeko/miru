@@ -6,6 +6,7 @@ import app.hononeko.miru.persistence.model.GuardrailRuleType
 import app.hononeko.miru.persistence.model.MediaMetadataRecord
 import app.hononeko.miru.persistence.model.TerminationAuditSource
 import app.hononeko.miru.persistence.model.WebhookEventType
+import app.hononeko.miru.persistence.model.WebhookServerScope
 import app.hononeko.miru.session.SessionEvent
 import app.hononeko.miru.session.StopReason
 import io.kotest.core.spec.style.FunSpec
@@ -200,6 +201,82 @@ class WebhookRailTest :
 
             val srv2Json = MiruJson.encodeToJsonElement(sink.deliveries[1].payload).jsonObject
             srv2Json["server"]!!.jsonObject shouldNotContainKey "externalUrl"
+        }
+
+        test("scopes targets by serverScope/serverIds, skips enrichment when filtered, fails closed when empty, and isolates cooldowns") {
+            val resolver =
+                FakeWebhookContextResolver(
+                    servers =
+                        mapOf(
+                            "srv-1" to WebhookServerPayload("srv-1", "Main Plex"),
+                            "srv-2" to WebhookServerPayload("srv-2", "Studio Jellyfin"),
+                        ),
+                    users = mapOf("u-1" to defaultTestUser),
+                )
+            val allTarget = testWebhookTarget(id = "wh-all", cooldownSeconds = 60, serverScope = WebhookServerScope.ALL)
+            val plexOnly =
+                testWebhookTarget(
+                    id = "wh-plex",
+                    cooldownSeconds = 60,
+                    serverScope = WebhookServerScope.SELECTED,
+                    serverIds = listOf("srv-1"),
+                )
+            val removedServerTarget =
+                testWebhookTarget(
+                    id = "wh-empty",
+                    cooldownSeconds = 60,
+                    serverScope = WebhookServerScope.SELECTED,
+                    serverIds = emptyList(),
+                )
+            val (rail, _, provider) = createInMemoryWebhookRail(listOf(plexOnly, removedServerTarget), resolver = resolver)
+
+            // Jellyfin event excluded by plexOnly and removedServerTarget -> zero enrichment lookups
+            val jfTranscode =
+                WebhookEvent.TranscodeStarted.fromSession(
+                    session =
+                        testActiveSession(
+                            serverId = "srv-2",
+                            sessionKey = "1",
+                            ratingKey = "rk-1",
+                            streamDecision = "transcode",
+                            videoDecision = "transcode",
+                        ),
+                    is4k = false,
+                    timestampMs = 10_000L,
+                )
+            rail.process(jfTranscode).shouldBeEmpty()
+            resolver.serverResolveCount shouldBe 0
+            resolver.userResolveCount shouldBe 0
+
+            // Unscoped (serverId = null) event excluded by SELECTED targets
+            rail.process(WebhookEvent.ServerRecovered(serverId = null, outageDurationSec = 5L, timestampMs = 11_000L)).shouldBeEmpty()
+            resolver.serverResolveCount shouldBe 0
+
+            // Enable allTarget alongside plexOnly and removedServerTarget
+            provider.setTargets(listOf(allTarget, plexOnly, removedServerTarget))
+
+            // Plex event with sessionKey="1", ratingKey="rk-1" matches allTarget + plexOnly (never removedServerTarget)
+            val plexTranscode =
+                WebhookEvent.TranscodeStarted.fromSession(
+                    session =
+                        testActiveSession(
+                            serverId = "srv-1",
+                            sessionKey = "1",
+                            ratingKey = "rk-1",
+                            streamDecision = "transcode",
+                            videoDecision = "transcode",
+                        ),
+                    is4k = false,
+                    timestampMs = 12_000L,
+                )
+            rail.process(plexTranscode).map { it.target.id } shouldBe listOf("wh-all", "wh-plex")
+
+            // Jellyfin event with the SAME sessionKey="1", ratingKey="rk-1" still fires on allTarget (server-scoped cooldown!)
+            rail.process(jfTranscode.copy(timestampMs = 15_000L)).map { it.target.id } shouldBe listOf("wh-all")
+
+            // Unscoped (serverId = null) event still reaches ALL target
+            rail.process(WebhookEvent.ServerRecovered(serverId = null, outageDurationSec = 5L, timestampMs = 20_000L))
+                .map { it.target.id } shouldBe listOf("wh-all")
         }
 
         test("async rail processes emitted events in FIFO order, drops when queue is full, and stops cleanly") {

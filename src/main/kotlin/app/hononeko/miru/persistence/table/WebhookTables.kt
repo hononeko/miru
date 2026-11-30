@@ -17,10 +17,18 @@ object WebhookTargetsTable : Table("webhook_targets") {
     val bufferingSpikeThreshold = integer("buffering_spike_threshold").default(3)
     val bufferingWindowSeconds = integer("buffering_window_seconds").default(120)
     val transcode4kOnly = bool("transcode_4k_only").default(false)
+    val serverScope = text("server_scope").default("ALL")
     val createdAtMs = long("created_at_ms")
     val updatedAtMs = long("updated_at_ms")
 
     override val primaryKey = PrimaryKey(id)
+}
+
+object WebhookTargetServersTable : Table("webhook_target_servers") {
+    val targetId = text("target_id").references(WebhookTargetsTable.id, onDelete = ReferenceOption.CASCADE)
+    val serverId = text("server_id").references(MediaServersTable.id, onDelete = ReferenceOption.CASCADE)
+
+    override val primaryKey = PrimaryKey(targetId, serverId)
 }
 
 object WebhookDeliveriesTable : Table("webhook_deliveries") {

@@ -17,6 +17,7 @@ class CachingWebhookTargetRepository(
 ) : WebhookTargetRepository {
     private val snapshot = ReferenceTableSnapshot(isCacheActive) { delegate.findAll() }
 
+    /** Drops the cached target snapshot (e.g. on leadership transitions or server-removal cascade). */
     fun invalidateCache() {
         snapshot.invalidate()
     }

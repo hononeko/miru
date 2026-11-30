@@ -7,6 +7,7 @@ import app.hononeko.miru.persistence.model.PlayerRecord
 import app.hononeko.miru.persistence.model.StreamTechRecord
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.model.WebhookEventType
+import app.hononeko.miru.persistence.model.WebhookServerScope
 import app.hononeko.miru.persistence.model.WebhookTargetRecord
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -118,6 +119,8 @@ fun testWebhookTarget(
     bufferingSpikeThreshold: Int = 3,
     bufferingWindowSeconds: Int = 120,
     transcode4kOnly: Boolean = false,
+    serverScope: WebhookServerScope = WebhookServerScope.ALL,
+    serverIds: List<String> = emptyList(),
 ): WebhookTargetRecord =
     WebhookTargetRecord(
         id = id,
@@ -130,6 +133,8 @@ fun testWebhookTarget(
         bufferingSpikeThreshold = bufferingSpikeThreshold,
         bufferingWindowSeconds = bufferingWindowSeconds,
         transcode4kOnly = transcode4kOnly,
+        serverScope = serverScope,
+        serverIds = serverIds,
         createdAtMs = 1_000L,
         updatedAtMs = 1_000L,
     )

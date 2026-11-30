@@ -25,6 +25,7 @@ Admins add targets on the Admin page under **Outbound Webhooks & Delivery Log**,
 | Buffering count | `bufferingSpikeThreshold` | `3` | 2 to 20 |
 | Buffering window, in seconds | `bufferingWindowSeconds` | `120` | 10 to 3,600 |
 | Transcodes of 4K only | `transcode4kOnly` | `false` | |
+| Servers | `serverScope`, `serverIds` | `ALL`, `[]` | `ALL` (with empty `serverIds`) or `SELECTED` with one or more existing server IDs |
 | Signing secret | `signingSecret` | | Up to 512 characters |
 | Authorization header | `authHeaderName`, `authHeaderValue` | | Name up to 128 characters, value up to 2,048 |
 
@@ -32,6 +33,7 @@ Admins add targets on the Admin page under **Outbound Webhooks & Delivery Log**,
 - Query parameters of the URL are hidden once it is saved.
 - The URL may point to the local network. Cloud metadata services and link-local, multicast and unspecified addresses are refused.
 - The authorization header cannot replace the headers Miru sets itself.
+- A target with `serverScope: ALL` receives events from every media server, including servers connected later. A target with `serverScope: SELECTED` receives events only from the listed `serverIds` (and stops firing if all of its scoped servers are removed, rather than widening to all servers). **Send Test** uses the first scoped server for `SELECTED` targets when available.
 
 A target does not get the same event again within its cooldown: for the same stream, for the same user with `stream.concurrent_limit`, for the same server with the `server.*` events, and for the same user and item on a server with `playback.watched`.
 

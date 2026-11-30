@@ -4,6 +4,13 @@ import { api } from '$api/client';
 import type { WebhookDeliveryDto, WebhookTargetDto } from '$api/types';
 import WebhooksPanel from './WebhooksPanel.svelte';
 
+function makeServers() {
+	return [
+		{ id: 'srv-plex', name: 'Homelab Plex', serverType: 'plex', configured: true },
+		{ id: 'srv-jf', name: 'Studio Jellyfin', serverType: 'jellyfin', configured: true }
+	];
+}
+
 function makeTargets(): WebhookTargetDto[] {
 	return [
 		{
@@ -20,6 +27,8 @@ function makeTargets(): WebhookTargetDto[] {
 			bufferingSpikeThreshold: 3,
 			bufferingWindowSeconds: 120,
 			transcode4kOnly: true,
+			serverScope: 'ALL',
+			serverIds: [],
 			createdAtMs: 1_700_000_000_000,
 			updatedAtMs: 1_700_000_000_000
 		}
@@ -71,6 +80,12 @@ describe('WebhooksPanel', () => {
 			if (url === '/api/v1/admin/webhooks/deliveries') {
 				return {
 					data: { items: makeDeliveries(), totalCount: 2, limit: 20, offset: 0 },
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (url === '/api/v1/servers') {
+				return {
+					data: { servers: makeServers() },
 					response: new Response(null, { status: 200 })
 				};
 			}
@@ -131,6 +146,8 @@ describe('WebhooksPanel', () => {
 				bufferingSpikeThreshold: 3,
 				bufferingWindowSeconds: 120,
 				transcode4kOnly: false,
+				serverScope: 'ALL',
+				serverIds: [],
 				createdAtMs: Date.now(),
 				updatedAtMs: Date.now()
 			},
@@ -374,6 +391,123 @@ describe('WebhooksPanel', () => {
 				body: expect.objectContaining({
 					name: 'Watched Receiver',
 					subscribedEvents: expect.arrayContaining(['playback.watched'])
+				})
+			});
+		});
+	});
+
+	it('displays server scope chips including removed-server warning and supports creating/editing server-scoped targets', async () => {
+		const scopedTargets: WebhookTargetDto[] = [
+			makeTargets()[0],
+			{
+				...makeTargets()[0],
+				id: 'wh-jf',
+				name: 'Jellyfin Alerts',
+				serverScope: 'SELECTED',
+				serverIds: ['srv-jf']
+			},
+			{
+				...makeTargets()[0],
+				id: 'wh-removed',
+				name: 'Orphaned Target',
+				serverScope: 'SELECTED',
+				serverIds: []
+			}
+		];
+
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/admin/webhooks') {
+				return {
+					data: { targets: scopedTargets, encryptionKeyConfigured: true },
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (url === '/api/v1/admin/webhooks/deliveries') {
+				return {
+					data: { items: [], totalCount: 0, limit: 20, offset: 0 },
+					response: new Response(null, { status: 200 })
+				};
+			}
+			return { data: {}, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		const postSpy = vi.spyOn(api, 'POST').mockResolvedValueOnce({
+			data: {
+				...makeTargets()[0],
+				id: 'wh-new-scoped',
+				name: 'Plex Only Alerts',
+				url: 'http://192.168.1.50:9000/plex',
+				serverScope: 'SELECTED',
+				serverIds: ['srv-plex']
+			},
+			response: new Response(null, { status: 201 })
+		} as never);
+
+		const patchSpy = vi.spyOn(api, 'PATCH').mockResolvedValueOnce({
+			data: {
+				...scopedTargets[1],
+				serverScope: 'ALL',
+				serverIds: []
+			},
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		render(WebhooksPanel, { props: { servers: makeServers() } });
+
+		await waitFor(() => {
+			expect(screen.getByText('All servers')).toBeTruthy();
+			expect(screen.getByText('Studio Jellyfin')).toBeTruthy();
+			expect(screen.getByText('No servers (removed)')).toBeTruthy();
+		});
+
+		// Create a SELECTED target: validates non-empty selection first
+		await fireEvent.click(screen.getByRole('button', { name: /Add Webhook/i }));
+		await waitFor(() => expect(screen.getByRole('heading', { name: 'Add Outbound Webhook' })).toBeTruthy());
+
+		await fireEvent.input(screen.getByLabelText('Target Name'), {
+			target: { value: 'Plex Only Alerts' }
+		});
+		await fireEvent.input(screen.getByLabelText('Destination URL'), {
+			target: { value: 'http://192.168.1.50:9000/plex' }
+		});
+
+		const scopeGroup = screen.getByRole('radiogroup', { name: 'Webhook server scope' });
+		await fireEvent.click(within(scopeGroup).getByRole('radio', { name: 'Selected servers' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Create Webhook' }));
+
+		await waitFor(() => {
+			expect(screen.getByRole('alert').textContent).toContain('Select at least one media server');
+		});
+		expect(postSpy).not.toHaveBeenCalled();
+
+		await fireEvent.click(screen.getByLabelText(/Homelab Plex/i));
+		await fireEvent.click(screen.getByRole('button', { name: 'Create Webhook' }));
+
+		await waitFor(() => {
+			expect(postSpy).toHaveBeenCalledWith('/api/v1/admin/webhooks', {
+				body: expect.objectContaining({
+					name: 'Plex Only Alerts',
+					serverScope: 'SELECTED',
+					serverIds: ['srv-plex']
+				})
+			});
+		});
+
+		// Edit Jellyfin Alerts back to All servers
+		const editButtons = screen.getAllByRole('button', { name: /^Edit$/i });
+		await fireEvent.click(editButtons[1]);
+		await waitFor(() => expect(screen.getByRole('heading', { name: /Edit Webhook · Jellyfin Alerts/i })).toBeTruthy());
+
+		const editScopeGroup = screen.getByRole('radiogroup', { name: 'Webhook server scope' });
+		await fireEvent.click(within(editScopeGroup).getByRole('radio', { name: 'All servers' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Save Webhook Changes' }));
+
+		await waitFor(() => {
+			expect(patchSpy).toHaveBeenCalledWith('/api/v1/admin/webhooks/{id}', {
+				params: { path: { id: 'wh-jf' } },
+				body: expect.objectContaining({
+					serverScope: 'ALL',
+					serverIds: []
 				})
 			});
 		});

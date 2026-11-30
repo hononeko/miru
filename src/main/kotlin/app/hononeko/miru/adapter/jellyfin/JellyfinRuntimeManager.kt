@@ -404,6 +404,7 @@ class JellyfinRuntimeManager(
                 reconnectSignals = listener?.reconnected ?: emptyFlow(),
                 onReconcileOutcome = { outcome ->
                     val nowMs = clock()
+                    val resolvedServerId = cachedServerId ?: currentServerSummary()?.id
                     val signal =
                         outcome.fold(
                             ifLeft = { err ->
@@ -411,7 +412,7 @@ class JellyfinRuntimeManager(
                                     reachable = false,
                                     errorMessage = err.message,
                                     timestampMs = nowMs,
-                                    serverId = cachedServerId,
+                                    serverId = resolvedServerId,
                                 )
                             },
                             ifRight = {
@@ -419,7 +420,7 @@ class JellyfinRuntimeManager(
                                     reachable = true,
                                     errorMessage = null,
                                     timestampMs = nowMs,
-                                    serverId = cachedServerId,
+                                    serverId = resolvedServerId,
                                 )
                             },
                         )

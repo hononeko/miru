@@ -48,6 +48,13 @@ enum class WebhookDeliveryStatus {
     FAILED,
 }
 
+@Serializable
+enum class WebhookServerScope {
+    ALL,
+    SELECTED,
+}
+
+@Suppress("LongParameterList")
 data class WebhookTargetRecord(
     val id: String,
     val name: String,
@@ -62,9 +69,17 @@ data class WebhookTargetRecord(
     val bufferingSpikeThreshold: Int = DEFAULT_BUFFERING_SPIKE_THRESHOLD,
     val bufferingWindowSeconds: Int = DEFAULT_BUFFERING_WINDOW_SECONDS,
     val transcode4kOnly: Boolean = false,
+    val serverScope: WebhookServerScope = WebhookServerScope.ALL,
+    val serverIds: List<String> = emptyList(),
     val createdAtMs: Long,
     val updatedAtMs: Long,
 ) {
+    fun matchesServer(eventServerId: String?): Boolean =
+        when (serverScope) {
+            WebhookServerScope.ALL -> true
+            WebhookServerScope.SELECTED -> eventServerId != null && eventServerId in serverIds
+        }
+
     override fun toString(): String =
         "WebhookTargetRecord(id=$id, name=$name, url=${WebhookUrlSafety.redactUrl(url)}, enabled=$enabled, " +
             "subscribedEvents=${subscribedEvents.map { it.eventKey }}, " +
@@ -72,6 +87,7 @@ data class WebhookTargetRecord(
             "hasAuthHeader=${encryptedAuthHeaderValue != null}, cooldownSeconds=$cooldownSeconds, " +
             "concurrentStreamThreshold=$concurrentStreamThreshold, bufferingSpikeThreshold=$bufferingSpikeThreshold, " +
             "bufferingWindowSeconds=$bufferingWindowSeconds, transcode4kOnly=$transcode4kOnly, " +
+            "serverScope=$serverScope, serverIds=$serverIds, " +
             "createdAtMs=$createdAtMs, updatedAtMs=$updatedAtMs)"
 
     companion object {

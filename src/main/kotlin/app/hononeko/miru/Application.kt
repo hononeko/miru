@@ -544,7 +544,10 @@ internal fun createCoreServiceWiring(
             libraryRepository,
         )
     val webhookBundle =
-        createWebhookServices(databaseHandle, mediaServerRegistry, userRepository, appConfig, appVersion, accountRepository, isCacheActive)
+        createWebhookServices(
+            databaseHandle, mediaServerRegistry, mediaServerRepository, userRepository,
+            appConfig, appVersion, accountRepository, isCacheActive,
+        )
     val streamControlService =
         createStreamControlService(
             plexRuntimeManager,
@@ -629,6 +632,7 @@ internal fun createMediaServerManagementService(
         onServerDisconnected = { metricsRuntime?.service?.onServerDisconnected() },
         onServerRemoved = { serverId ->
             metricsRuntime?.service?.onServerRemoved(serverId)
+            wiring.webhookBundle.targetRepository.invalidateCache()
             authService.invalidateAll()
         },
     )
@@ -734,6 +738,7 @@ internal data class WebhookServicesBundle(
 private fun createWebhookServices(
     databaseHandle: DatabaseHandle,
     mediaServerRegistry: MediaServerRegistry,
+    mediaServerRepository: MediaServerRepository,
     userRepository: UserRepository,
     appConfig: AppConfig,
     appVersion: String,
@@ -795,6 +800,8 @@ private fun createWebhookServices(
             dispatcher = dispatcher,
             encryptionKey = appConfig.plex.encryptionKey,
             serverInfoProvider = { defaultServerSummary()?.toWebhookServerPayload() },
+            serverInfoByIdProvider = { sid -> mediaServerRegistry.serverSummaryById(sid)?.toWebhookServerPayload() },
+            mediaServerRepository = mediaServerRepository,
         )
     return WebhookServicesBundle(
         httpClient = httpClient,

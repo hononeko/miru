@@ -10,6 +10,7 @@
 	import Power from '@lucide/svelte/icons/power';
 	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
 	import Send from '@lucide/svelte/icons/send';
+	import Server from '@lucide/svelte/icons/server';
 	import Trash2 from '@lucide/svelte/icons/trash-2';
 	import Webhook from '@lucide/svelte/icons/webhook';
 	import { api, MiruApiError, unwrap } from '$api/client';
@@ -17,6 +18,7 @@
 		WebhookDeliveryDto,
 		WebhookDeliveryStatus,
 		WebhookEventType,
+		WebhookServerScope,
 		WebhookTargetDto
 	} from '$api/types';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
@@ -30,11 +32,29 @@
 	import Sheet from '$components/ui/Sheet.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 
+	type ScopeableServer = {
+		id?: string | null;
+		name: string;
+		serverType: string;
+		configured: boolean;
+	};
+
+	type Props = {
+		servers?: ReadonlyArray<ScopeableServer>;
+	};
+
+	let { servers: propServers }: Props = $props();
+
 	type EventMeta = {
 		key: WebhookEventType;
 		label: string;
 		description: string;
 	};
+
+	const SERVER_SCOPE_OPTIONS: ReadonlyArray<SegmentOption<WebhookServerScope>> = [
+		{ value: 'ALL', label: 'All servers' },
+		{ value: 'SELECTED', label: 'Selected servers' }
+	];
 
 	const WEBHOOK_EVENTS: ReadonlyArray<EventMeta> = [
 		{
@@ -88,9 +108,26 @@
 	const DELIVERY_PAGE_SIZE = 20;
 
 	let targets = $state<WebhookTargetDto[]>([]);
+	let fetchedServers = $state<Array<ScopeableServer & { id: string }>>([]);
 	let encryptionKeyConfigured = $state(true);
 	let loadingTargets = $state(true);
 	let panelError = $state<string | null>(null);
+
+	const availableServers = $derived.by(() => {
+		const source = propServers ?? fetchedServers;
+		return source.filter((srv): srv is ScopeableServer & { id: string } => Boolean(srv.id && srv.id.trim()));
+	});
+
+	function serverLabel(serverId: string): string {
+		return availableServers.find((srv) => srv.id === serverId)?.name ?? serverId;
+	}
+
+	function serverTypeLabel(serverType: string): string {
+		const lower = serverType.toLowerCase();
+		if (lower === 'plex') return 'Plex';
+		if (lower === 'jellyfin') return 'Jellyfin';
+		return serverType;
+	}
 
 	let deliveries = $state<WebhookDeliveryDto[]>([]);
 	let deliveryTotalCount = $state(0);
@@ -164,6 +201,8 @@
 	let formBufferingThreshold = $state(3);
 	let formBufferingWindowSeconds = $state(120);
 	let formTranscode4kOnly = $state(false);
+	let formServerScope = $state<WebhookServerScope>('ALL');
+	let formServerIds = $state<string[]>([]);
 	let formSigningSecret = $state('');
 	let formClearSigningSecret = $state(false);
 	let formAuthHeaderName = $state('');
@@ -217,8 +256,27 @@
 		}
 	}
 
+	async function loadServers() {
+		if (propServers !== undefined) return;
+		try {
+			const res = unwrap(await api.GET('/api/v1/servers'));
+			fetchedServers = Array.isArray(res?.servers)
+				? res.servers
+						.filter((srv) => Boolean(srv.id && srv.id.trim()))
+						.map((srv) => ({
+							id: srv.id,
+							name: srv.name,
+							serverType: srv.serverType,
+							configured: srv.configured
+						}))
+				: [];
+		} catch {
+			fetchedServers = [];
+		}
+	}
+
 	async function refreshAll() {
-		await Promise.all([loadTargets(), loadDeliveries(deliveryStatusFilter, deliveryTargetFilter, 0)]);
+		await Promise.all([loadTargets(), loadDeliveries(deliveryStatusFilter, deliveryTargetFilter, 0), loadServers()]);
 	}
 
 	onMount(() => {
@@ -237,6 +295,8 @@
 		formBufferingThreshold = 3;
 		formBufferingWindowSeconds = 120;
 		formTranscode4kOnly = false;
+		formServerScope = 'ALL';
+		formServerIds = [];
 		formSigningSecret = '';
 		formClearSigningSecret = false;
 		formAuthHeaderName = '';
@@ -258,6 +318,8 @@
 		formBufferingThreshold = target.bufferingSpikeThreshold;
 		formBufferingWindowSeconds = target.bufferingWindowSeconds;
 		formTranscode4kOnly = target.transcode4kOnly;
+		formServerScope = target.serverScope ?? 'ALL';
+		formServerIds = [...(target.serverIds ?? [])];
 		formSigningSecret = '';
 		formClearSigningSecret = false;
 		formAuthHeaderName = target.authHeaderName ?? '';
@@ -275,6 +337,23 @@
 		}
 	}
 
+	function toggleServer(serverId: string) {
+		if (formServerIds.includes(serverId)) {
+			formServerIds = formServerIds.filter((id) => id !== serverId);
+		} else {
+			formServerIds = [...formServerIds, serverId];
+		}
+	}
+
+	function handleServerScopeChange(nextScope: WebhookServerScope) {
+		formServerScope = nextScope;
+		if (nextScope === 'ALL') {
+			formServerIds = [];
+		} else if (formServerIds.length === 0 && availableServers.length === 1) {
+			formServerIds = [availableServers[0].id];
+		}
+	}
+
 	async function handleSaveTarget(e: SubmitEvent) {
 		e.preventDefault();
 		if (formSubmitting) return;
@@ -282,6 +361,10 @@
 
 		if (formEvents.length === 0) {
 			formError = 'Select at least one webhook event to subscribe to.';
+			return;
+		}
+		if (formServerScope === 'SELECTED' && formServerIds.length === 0) {
+			formError = 'Select at least one media server or switch scope to All servers.';
 			return;
 		}
 
@@ -307,6 +390,8 @@
 							bufferingSpikeThreshold: Number(formBufferingThreshold),
 							bufferingWindowSeconds: Number(formBufferingWindowSeconds),
 							transcode4kOnly: formTranscode4kOnly,
+							serverScope: formServerScope,
+							serverIds: formServerScope === 'SELECTED' ? formServerIds : [],
 							signingSecret:
 								!formClearSigningSecret && formSigningSecret.length > 0 ? formSigningSecret : null,
 							clearSigningSecret: formClearSigningSecret,
@@ -334,6 +419,8 @@
 							bufferingSpikeThreshold: Number(formBufferingThreshold),
 							bufferingWindowSeconds: Number(formBufferingWindowSeconds),
 							transcode4kOnly: formTranscode4kOnly,
+							serverScope: formServerScope,
+							serverIds: formServerScope === 'SELECTED' ? formServerIds : [],
 							signingSecret: formSigningSecret.length > 0 ? formSigningSecret : null,
 							authHeaderName: trimmedHeaderName.length > 0 ? trimmedHeaderName : null,
 							authHeaderValue: formAuthHeaderValue.length > 0 ? formAuthHeaderValue : null
@@ -505,6 +592,23 @@
 									{/if}
 									{#if target.transcode4kOnly}
 										<Tag tone="neutral">4K only</Tag>
+									{/if}
+									{#if target.serverScope === 'SELECTED'}
+										{#if (target.serverIds ?? []).length === 0}
+											<Tag tone="warning">
+												<AlertTriangle class="h-3 w-3" />
+												No servers (removed)
+											</Tag>
+										{:else}
+											{#each target.serverIds as sid (sid)}
+												<Tag tone="neutral">
+													<Server class="h-3 w-3" />
+													{serverLabel(sid)}
+												</Tag>
+											{/each}
+										{/if}
+									{:else if availableServers.length > 1}
+										<Tag tone="neutral">All servers</Tag>
 									{/if}
 								</div>
 
@@ -777,6 +881,49 @@
 			<span class="font-heading font-semibold text-fg-primary">Enabled</span>
 			<input type="checkbox" bind:checked={formEnabled} class="h-4 w-4 accent-cyan" />
 		</label>
+
+		<!-- Server Scope -->
+		<div class="flex flex-col gap-2 rounded-xl border border-border bg-elevated p-3">
+			<div class="flex flex-wrap items-center justify-between gap-2">
+				<span class="font-heading text-xs font-semibold text-fg-primary">Media Servers</span>
+				<SegmentedControl
+					options={SERVER_SCOPE_OPTIONS}
+					value={formServerScope}
+					onchange={handleServerScopeChange}
+					label="Webhook server scope"
+				/>
+			</div>
+			{#if formServerScope === 'ALL'}
+				<p class="text-xs text-fg-muted">
+					Receives events from every media server, including servers connected later.
+				</p>
+			{:else if availableServers.length === 0}
+				<p class="text-xs text-warning">
+					No saved media servers are available yet. Connect a server first or choose All servers.
+				</p>
+			{:else}
+				<div class="flex flex-col gap-1.5">
+					{#each availableServers as srv (srv.id)}
+						{@const checked = formServerIds.includes(srv.id)}
+						<label class="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-border bg-canvas px-3 py-2 text-xs">
+							<div class="flex min-w-0 items-center gap-2">
+								<span class="truncate font-heading font-semibold text-fg-primary">{srv.name}</span>
+								<span class="font-mono text-xs text-fg-muted">{serverTypeLabel(srv.serverType)}</span>
+								{#if !srv.configured}
+									<span class="text-xs text-fg-muted">(Disconnected)</span>
+								{/if}
+							</div>
+							<input
+								type="checkbox"
+								{checked}
+								onchange={() => toggleServer(srv.id)}
+								class="h-4 w-4 shrink-0 accent-cyan"
+							/>
+						</label>
+					{/each}
+				</div>
+			{/if}
+		</div>
 
 		<div class="flex flex-col gap-1.5">
 			<span class="font-heading text-xs font-semibold text-fg-primary">Subscribed Events</span>

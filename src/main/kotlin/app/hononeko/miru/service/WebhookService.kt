@@ -13,7 +13,9 @@ import app.hononeko.miru.logging.kv
 import app.hononeko.miru.persistence.model.WebhookDeliveryFilter
 import app.hononeko.miru.persistence.model.WebhookDeliveryRecord
 import app.hononeko.miru.persistence.model.WebhookEventType
+import app.hononeko.miru.persistence.model.WebhookServerScope
 import app.hononeko.miru.persistence.model.WebhookTargetRecord
+import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.WebhookDeliveryRepository
 import app.hononeko.miru.persistence.repository.WebhookTargetRepository
 import app.hononeko.miru.webhook.WebhookDispatcher
@@ -43,6 +45,8 @@ class WebhookService(
     private val dispatcher: WebhookDispatcher,
     private val encryptionKey: String?,
     private val serverInfoProvider: suspend () -> WebhookServerPayload? = { null },
+    private val serverInfoByIdProvider: suspend (String) -> WebhookServerPayload? = { serverInfoProvider() },
+    private val mediaServerRepository: MediaServerRepository? = null,
     private val clock: () -> Long = System::currentTimeMillis,
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
 ) {
@@ -74,6 +78,7 @@ class WebhookService(
                 bufferingWindowSeconds = request.bufferingWindowSeconds,
             ).bind()
 
+            val (serverScope, serverIds) = resolveCreateServerScope(request.serverScope, request.serverIds).bind()
             val encryptedSecret = encryptOptionalSigningSecret(request.signingSecret).bind()
             val (headerName, encryptedHeaderValue) =
                 resolveCreateAuthHeader(request.authHeaderName, request.authHeaderValue).bind()
@@ -94,6 +99,8 @@ class WebhookService(
                     bufferingSpikeThreshold = request.bufferingSpikeThreshold,
                     bufferingWindowSeconds = request.bufferingWindowSeconds,
                     transcode4kOnly = request.transcode4kOnly,
+                    serverScope = serverScope,
+                    serverIds = serverIds,
                     createdAtMs = nowMs,
                     updatedAtMs = nowMs,
                 )
@@ -133,6 +140,7 @@ class WebhookService(
                 bufferingWindowSeconds = bufferingWindowSeconds,
             ).bind()
 
+            val (serverScope, serverIds) = resolveUpdatedServerScope(existing, request).bind()
             val encryptedSecret = resolveUpdatedSigningSecret(existing, request).bind()
             val (headerName, encryptedHeaderValue) = resolveUpdatedAuthHeader(existing, request).bind()
 
@@ -150,6 +158,8 @@ class WebhookService(
                     bufferingSpikeThreshold = bufferingSpikeThreshold,
                     bufferingWindowSeconds = bufferingWindowSeconds,
                     transcode4kOnly = request.transcode4kOnly ?: existing.transcode4kOnly,
+                    serverScope = serverScope,
+                    serverIds = serverIds,
                     updatedAtMs = clock(),
                 )
             val changed = targetRepository.update(updated).bind()
@@ -190,9 +200,15 @@ class WebhookService(
             val target =
                 targetRepository.findById(id).bind()
                     ?: raise(MiruError.NotFound(resource = "Webhook target", id = id))
+            val testServer =
+                if (target.serverScope == WebhookServerScope.SELECTED) {
+                    target.serverIds.firstNotNullOfOrNull { sid -> serverInfoByIdProvider(sid) } ?: serverInfoProvider()
+                } else {
+                    serverInfoProvider()
+                }
             val payload =
                 buildTestWebhookPayload(
-                    server = serverInfoProvider(),
+                    server = testServer,
                     nowMs = clock(),
                     eventId = idGenerator(),
                 )
@@ -467,6 +483,100 @@ class WebhookService(
             CredentialCrypto.encrypt(plaintext, encryptionKey).bind()
         }
 
+    private suspend fun resolveCreateServerScope(
+        serverScope: WebhookServerScope,
+        rawServerIds: List<String>,
+    ): Either<MiruError, Pair<WebhookServerScope, List<String>>> =
+        either {
+            val cleaned = cleanServerIds(rawServerIds).bind()
+            when (serverScope) {
+                WebhookServerScope.ALL -> {
+                    ensure(cleaned.isEmpty()) {
+                        MiruError.ValidationError(
+                            message = "serverIds must be empty when serverScope is ALL",
+                            fieldErrors = mapOf("serverIds" to "must be empty when serverScope is ALL"),
+                        )
+                    }
+                    WebhookServerScope.ALL to emptyList()
+                }
+
+                WebhookServerScope.SELECTED -> {
+                    val validated = validateSelectedServerIds(cleaned).bind()
+                    WebhookServerScope.SELECTED to validated
+                }
+            }
+        }
+
+    private suspend fun resolveUpdatedServerScope(
+        existing: WebhookTargetRecord,
+        request: UpdateWebhookTargetRequest,
+    ): Either<MiruError, Pair<WebhookServerScope, List<String>>> =
+        either {
+            if (request.serverScope == null && request.serverIds == null) {
+                return@either existing.serverScope to existing.serverIds
+            }
+            val effectiveScope = request.serverScope ?: existing.serverScope
+            when (effectiveScope) {
+                WebhookServerScope.ALL -> {
+                    if (request.serverIds != null) {
+                        val cleaned = cleanServerIds(request.serverIds).bind()
+                        ensure(cleaned.isEmpty()) {
+                            MiruError.ValidationError(
+                                message = "serverIds must be empty when serverScope is ALL",
+                                fieldErrors = mapOf("serverIds" to "must be empty when serverScope is ALL"),
+                            )
+                        }
+                    }
+                    WebhookServerScope.ALL to emptyList()
+                }
+
+                WebhookServerScope.SELECTED -> {
+                    val candidateIds =
+                        if (request.serverIds != null) {
+                            cleanServerIds(request.serverIds).bind()
+                        } else {
+                            existing.serverIds
+                        }
+                    val validated = validateSelectedServerIds(candidateIds).bind()
+                    WebhookServerScope.SELECTED to validated
+                }
+            }
+        }
+
+    private fun cleanServerIds(rawServerIds: List<String>): Either<MiruError.ValidationError, List<String>> =
+        either {
+            val trimmed = rawServerIds.map { it.trim() }
+            ensure(trimmed.none { it.isEmpty() || it.any(::isControlChar) }) {
+                MiruError.ValidationError(
+                    message = "Invalid server ID in serverIds",
+                    fieldErrors = mapOf("serverIds" to "must only contain non-blank server IDs without control characters"),
+                )
+            }
+            trimmed.distinct().sorted()
+        }
+
+    private suspend fun validateSelectedServerIds(cleanedIds: List<String>): Either<MiruError, List<String>> =
+        either {
+            ensure(cleanedIds.isNotEmpty()) {
+                MiruError.ValidationError(
+                    message = "At least one media server must be selected when serverScope is SELECTED",
+                    fieldErrors = mapOf("serverIds" to "must contain at least one media server ID when serverScope is SELECTED"),
+                )
+            }
+            val serverRepo = mediaServerRepository
+            if (serverRepo != null) {
+                val knownIds = serverRepo.findAll().bind().map { it.id }.toSet()
+                val unknown = cleanedIds.filterNot { it in knownIds }
+                ensure(unknown.isEmpty()) {
+                    MiruError.ValidationError(
+                        message = "Unknown media server ID(s): ${unknown.joinToString()}",
+                        fieldErrors = mapOf("serverIds" to "contains unknown media server ID(s): ${unknown.joinToString()}"),
+                    )
+                }
+            }
+            cleanedIds
+        }
+
     private fun isControlChar(ch: Char): Boolean = ch.code < ASCII_SPACE || ch.code == ASCII_DEL
 
     private fun WebhookTargetRecord.toDto(): WebhookTargetDto =
@@ -484,6 +594,8 @@ class WebhookService(
             bufferingSpikeThreshold = bufferingSpikeThreshold,
             bufferingWindowSeconds = bufferingWindowSeconds,
             transcode4kOnly = transcode4kOnly,
+            serverScope = serverScope,
+            serverIds = serverIds,
             createdAtMs = createdAtMs,
             updatedAtMs = updatedAtMs,
         )

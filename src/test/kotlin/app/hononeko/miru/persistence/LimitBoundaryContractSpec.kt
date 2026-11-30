@@ -106,6 +106,7 @@ fun limitBoundaryContractSpec(handleProvider: () -> DatabaseHandle): TestFactory
                     stmt.executeUpdate("DELETE FROM auth_accounts")
                     stmt.executeUpdate("DELETE FROM media_servers")
                     stmt.executeUpdate("DELETE FROM stream_termination_audit")
+                    stmt.executeUpdate("DELETE FROM webhook_target_servers")
                     stmt.executeUpdate("DELETE FROM webhook_deliveries")
                     stmt.executeUpdate("DELETE FROM webhook_targets")
                 }

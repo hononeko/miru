@@ -77,6 +77,7 @@
 		type TautulliUploadProgress
 	} from '$lib/tautulliUpload';
 	import { jellyfinQuickConnectTarget, jellyfinQuickConnectUrl } from '$lib/jellyfin';
+	import { latestRequest } from '$lib/latestRequest';
 	import ActionMenu, { type ActionMenuItem } from '$components/ui/ActionMenu.svelte';
 	import ConfirmDestructiveButton from '$components/ui/ConfirmDestructiveButton.svelte';
 	import ConfirmDialog from '$components/ui/ConfirmDialog.svelte';
@@ -130,10 +131,21 @@
 		return fromHash ?? 'servers';
 	}
 
-	let activeSection = $state<AdminSectionId>(readSectionFromUrl());
+	const initialSection = readSectionFromUrl();
+	let activeSection = $state<AdminSectionId>(initialSection);
+	let webhooksMounted = $state(initialSection === 'webhooks');
+
+	$effect(() => {
+		if (activeSection === 'webhooks') {
+			webhooksMounted = true;
+		}
+	});
 
 	function selectSection(section: AdminSectionId) {
 		activeSection = section;
+		if (section === 'webhooks') {
+			webhooksMounted = true;
+		}
 		if (typeof window === 'undefined') return;
 		const nextUrl = `${window.location.pathname}#${section}`;
 		window.history.replaceState(window.history.state, '', nextUrl);
@@ -167,6 +179,7 @@
 	let auditEntries = $state<TerminationAuditEntryDto[]>([]);
 	let auditTotalCount = $state(0);
 	let auditSourceFilter = $state<'ALL' | TerminationAuditSource>('ALL');
+	let loadedAuditSourceFilter = $state<'ALL' | TerminationAuditSource>('ALL');
 	const AUDIT_SOURCE_OPTIONS: ReadonlyArray<SegmentOption<'ALL' | TerminationAuditSource>> = [
 		{ value: 'ALL', label: 'All' },
 		{ value: 'MANUAL', label: 'Manual' },
@@ -175,7 +188,9 @@
 	let auditLoading = $state(false);
 	let guardrailError = $state<string | null>(null);
 	let loading = $state(true);
+	let hasLoaded = $state(false);
 	let error = $state<string | null>(null);
+	const startAuditRequest = latestRequest();
 
 	// Guardrail Edit Sheet
 	let editRuleTarget = $state<GuardrailRuleDto | null>(null);
@@ -581,6 +596,7 @@
 		clearStagedUpload();
 	});
 	async function loadAll() {
+		const requestedAuditSource = auditSourceFilter;
 		loading = true;
 		error = null;
 		guardrailError = null;
@@ -598,7 +614,7 @@
 				api.GET('/api/v1/admin/guardrails/audit', {
 					params: {
 						query: {
-							source: auditSourceFilter === 'ALL' ? undefined : auditSourceFilter,
+							source: requestedAuditSource === 'ALL' ? undefined : requestedAuditSource,
 							limit: 20,
 							offset: 0
 						}
@@ -623,7 +639,9 @@
 			if (auditRes.data) {
 				auditEntries = auditRes.data.items;
 				auditTotalCount = auditRes.data.totalCount;
+				loadedAuditSourceFilter = requestedAuditSource;
 			}
+			hasLoaded = true;
 		} catch (e) {
 			error = e instanceof MiruApiError ? e.detail : 'Failed to load admin console';
 		} finally {
@@ -632,6 +650,7 @@
 	}
 
 	async function loadAudit(sourceFilter: 'ALL' | TerminationAuditSource = auditSourceFilter) {
+		const isLatest = startAuditRequest();
 		auditSourceFilter = sourceFilter;
 		auditLoading = true;
 		guardrailError = null;
@@ -647,12 +666,17 @@
 					}
 				})
 			);
+			if (!isLatest()) return;
 			auditEntries = data.items;
 			auditTotalCount = data.totalCount;
+			loadedAuditSourceFilter = sourceFilter;
 		} catch (e) {
+			if (!isLatest()) return;
 			guardrailError = e instanceof MiruApiError ? e.detail : 'Failed to load termination audit log';
 		} finally {
-			auditLoading = false;
+			if (isLatest()) {
+				auditLoading = false;
+			}
 		}
 	}
 
@@ -1704,6 +1728,7 @@
 		/>
 	</div>
 
+	{#if activeSection !== 'webhooks'}
 	<div
 		role="tabpanel"
 		id={`admin-panel-${activeSection}`}
@@ -2042,7 +2067,7 @@
 					</p>
 				{/if}
 
-				{#if loading}
+				{#if loading && !hasLoaded}
 					<p class="px-4 py-6 text-center text-xs text-fg-muted">Loading accounts…</p>
 				{:else if accounts.length === 0}
 					<div class="p-4">
@@ -2148,7 +2173,9 @@
 					</div>
 				{/if}
 
-				{#if apiKeys.length === 0}
+				{#if loading && !hasLoaded}
+					<p class="px-4 py-6 text-center text-xs text-fg-muted">Loading API keys…</p>
+				{:else if apiKeys.length === 0}
 					<div class="p-4">
 						<EmptyState compact title="No API keys yet" description="Tools such as Kometa, Seerr or Grafana sign in with an API key." />
 					</div>
@@ -2270,7 +2297,10 @@
 						<SegmentedControl
 							options={AUDIT_SOURCE_OPTIONS}
 							value={auditSourceFilter}
-							onchange={(source) => void loadAudit(source)}
+							onchange={(source) => {
+								if (source === auditSourceFilter) return;
+								void loadAudit(source);
+							}}
 							label="Audit log source"
 						/>
 						<Button
@@ -2287,7 +2317,7 @@
 
 				{#if auditEntries.length === 0}
 					<div class="p-4">
-						{#if auditSourceFilter !== 'ALL'}
+						{#if loadedAuditSourceFilter !== 'ALL'}
 							<EmptyState
 								compact
 								title="No audit events match this filter"
@@ -2340,9 +2370,6 @@
 					</div>
 				{/if}
 			</section>
-		{:else if activeSection === 'webhooks'}
-			<!-- Outbound Webhooks -->
-			<WebhooksPanel servers={adminServers} />
 		{:else if activeSection === 'import'}
 			<!-- Data Import (Tautulli) -->
 			<section class="overflow-hidden rounded-xl border border-border bg-surface">
@@ -2572,6 +2599,20 @@
 			</section>
 		{/if}
 	</div>
+	{/if}
+
+	{#if webhooksMounted}
+		<div
+			role="tabpanel"
+			id="admin-panel-webhooks"
+			aria-labelledby="admin-tab-webhooks"
+			hidden={activeSection !== 'webhooks'}
+			class={activeSection === 'webhooks' ? 'flex flex-col gap-5' : 'hidden'}
+		>
+			<!-- Outbound Webhooks -->
+			<WebhooksPanel servers={adminServers} />
+		</div>
+	{/if}
 </div>
 
 <!-- Plex PIN OAuth Wizard Sheet -->

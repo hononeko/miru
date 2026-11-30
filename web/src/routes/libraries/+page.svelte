@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onDestroy, onMount } from 'svelte';
 	import Link2 from '@lucide/svelte/icons/link-2';
 	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
 	import Server from '@lucide/svelte/icons/server';
@@ -13,17 +13,33 @@
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import ServerFilterBar from '$components/miru/ServerFilterBar.svelte';
 	import UnlinkedUserEmptyState from '$components/miru/UnlinkedUserEmptyState.svelte';
+	import { latestRequest } from '$lib/latestRequest';
 	import { authStore } from '$stores/auth.svelte';
 	import { serversStore } from '$stores/servers.svelte';
 	import { cn, formatBytes, formatCount, formatDurationSec } from '$lib/utils';
 
 	let libraries = $state<LibrarySectionResponse[]>([]);
 	let selectedServerId = $state<string | null>(null);
+	let loadedServerId = $state<string | null>(null);
 	let loadingList = $state(true);
+	let hasLoaded = $state(false);
+	let refreshing = $state(false);
 	let syncing = $state(false);
 	let syncNotice = $state<string | null>(null);
 	let error = $state<string | null>(null);
 	let plexStatus = $state<PlexConnectionStatus | null>(null);
+
+	const startLibrariesRequest = latestRequest();
+	let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+
+	function clearRefreshTimer() {
+		if (refreshTimer !== null) {
+			clearTimeout(refreshTimer);
+			refreshTimer = null;
+		}
+	}
+
+	onDestroy(clearRefreshTimer);
 
 	function libraryKey(lib: Pick<LibrarySectionResponse, 'serverId' | 'sectionKey'>): string {
 		return `${lib.serverId}:${lib.sectionKey}`;
@@ -44,23 +60,40 @@
 	});
 
 	async function loadLibraries(serverFilter: string | null = selectedServerId) {
+		const isLatest = startLibrariesRequest();
+		clearRefreshTimer();
 		if (authStore.isUnlinkedUser) {
 			libraries = [];
 			error = null;
 			loadingList = false;
+			refreshing = false;
+			hasLoaded = true;
 			return;
 		}
 		loadingList = true;
 		error = null;
+		if (hasLoaded) {
+			refreshTimer = setTimeout(() => {
+				if (isLatest()) refreshing = true;
+			}, 150);
+		}
 		try {
 			const res = unwrap(
 				await api.GET('/api/v1/libraries', serverFilter ? { params: { query: { serverId: serverFilter } } } : undefined)
 			);
+			if (!isLatest()) return;
 			libraries = res.libraries;
+			loadedServerId = serverFilter;
+			hasLoaded = true;
 		} catch (e) {
+			if (!isLatest()) return;
 			error = e instanceof MiruApiError ? e.detail : 'Failed to load library sections';
 		} finally {
-			loadingList = false;
+			if (isLatest()) {
+				clearRefreshTimer();
+				loadingList = false;
+				refreshing = false;
+			}
 		}
 	}
 
@@ -131,6 +164,7 @@
 	<ServerFilterBar
 		{selectedServerId}
 		onchange={(serverId) => {
+			if (serverId === selectedServerId) return;
 			selectedServerId = serverId;
 			void loadLibraries(serverId);
 		}}
@@ -169,38 +203,45 @@
 
 	{#if authStore.isUnlinkedUser}
 		<UnlinkedUserEmptyState context="shared libraries" />
-	{:else if loadingList}
+	{:else if loadingList && !hasLoaded}
 		<div class="rounded-xl border border-border bg-surface p-10 text-center text-xs text-fg-muted">
 			Loading library sections…
 		</div>
 	{:else if !error && libraries.length === 0}
-		{#if selectedServerId}
-			<EmptyState
-				title="No library sections on this server"
-				description="No synced libraries belong to the selected server."
-				action={{
-					label: 'Show all servers',
-					onclick: () => {
-						selectedServerId = null;
-						void loadLibraries(null);
-					}
-				}}
-			/>
-		{:else if authStore.isAdmin}
-			<EmptyState
-				title="No library sections yet"
-				description="Miru lists a server's libraries after it syncs them."
-				action={{ label: syncing ? 'Syncing…' : 'Sync Libraries', onclick: triggerSync, disabled: syncing }}
-			/>
-		{:else}
-			<EmptyState
-				title="No libraries shared with your account"
-				description="Ask the server's admin to share a library with you. It appears here after Miru's next sync."
-			/>
-		{/if}
+		<div class={cn('transition-opacity duration-150', refreshing && 'opacity-65')}>
+			{#if loadedServerId}
+				<EmptyState
+					title="No library sections on this server"
+					description="No synced libraries belong to the selected server."
+					action={{
+						label: 'Show all servers',
+						onclick: () => {
+							selectedServerId = null;
+							void loadLibraries(null);
+						}
+					}}
+				/>
+			{:else if authStore.isAdmin}
+				<EmptyState
+					title="No library sections yet"
+					description="Miru lists a server's libraries after it syncs them."
+					action={{ label: syncing ? 'Syncing…' : 'Sync Libraries', onclick: triggerSync, disabled: syncing }}
+				/>
+			{:else}
+				<EmptyState
+					title="No libraries shared with your account"
+					description="Ask the server's admin to share a library with you. It appears here after Miru's next sync."
+				/>
+			{/if}
+		</div>
 	{:else if libraries.length > 0}
 		<!-- Section Overview Cards linking to /libraries/[key] -->
-		<section class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 lg:gap-4">
+		<section
+			class={cn(
+				'grid grid-cols-1 gap-3 transition-opacity duration-150 sm:grid-cols-2 lg:grid-cols-3 lg:gap-4',
+				refreshing && 'opacity-65'
+			)}
+		>
 			{#each libraries as lib (libraryKey(lib))}
 				<a
 					href={libraryHref(lib)}

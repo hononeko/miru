@@ -552,16 +552,17 @@ describe('UserPreferencesModal profile', () => {
 		});
 	});
 
-	it('leaves importing from a linked server to admins', () => {
+	it('leaves importing from a linked server to admins and keeps the Profile section lean without an inline Upload Avatar row', () => {
 		render(UserPreferencesModal);
 		expect(within(profile()).getByLabelText('Display Name')).toBeTruthy();
-		expect(within(profile()).getByRole('button', { name: 'Upload Avatar' })).toBeTruthy();
+		expect(within(profile()).queryByRole('button', { name: /Upload Avatar|Choose Image/ })).toBeNull();
+		expect(screen.getByRole('button', { name: 'Change avatar' })).toBeTruthy();
 		expect(within(profile()).queryByLabelText('Import from server')).toBeNull();
 		expect(within(profile()).queryByRole('button', { name: /^Import/ })).toBeNull();
 		expect(vi.mocked(api.GET)).not.toHaveBeenCalledWith('/api/v1/users/{id}', expect.anything());
 	});
 
-	it('stages avatar upload/removal until Save Preferences, validates files on pick, and discards on Cancel', async () => {
+	it('opens the inline avatar panel with constraints on avatar click, validates and stages changes until Save Preferences, and discards on Cancel', async () => {
 		const fetchMock = vi.fn(async () =>
 			new Response(
 				JSON.stringify({
@@ -576,26 +577,42 @@ describe('UserPreferencesModal profile', () => {
 		vi.spyOn(api, 'PUT').mockResolvedValue(ok({ ...preferencesStore.prefs, updatedAtMs: Date.now() }));
 		render(UserPreferencesModal);
 
-		const fileInput = within(profile()).getByLabelText('Upload Avatar') as HTMLInputElement;
+		// Avatar panel is closed at rest; clicking the header avatar expands it with constraints upfront
+		expect(screen.queryByRole('group', { name: 'Profile Avatar' })).toBeNull();
+		const avatarTrigger = screen.getByRole('button', { name: 'Change avatar' });
+		expect(avatarTrigger.className).toContain('h-11');
+		expect(avatarTrigger.className).toContain('w-11');
+		await fireEvent.click(avatarTrigger);
+
+		const avatarPanel = screen.getByRole('group', { name: 'Profile Avatar' });
+		expect(avatarPanel.textContent).toContain('PNG, JPEG, or WebP · max 512 KiB');
+
+		const fileInput = screen.getByLabelText('Upload Avatar') as HTMLInputElement;
 		const gif = new File([new Uint8Array([0x47, 0x49, 0x46])], 'me.gif', { type: 'image/gif' });
 		await fireEvent.change(fileInput, { target: { files: [gif] } });
-		expect(within(profile()).getByRole('alert').textContent).toContain('PNG, JPEG, or WebP');
+		expect(within(avatarPanel).getByRole('alert').textContent).toContain('PNG, JPEG, or WebP');
 		expect(fetchMock).not.toHaveBeenCalled();
 
 		// Valid PNG is staged locally, not uploaded yet
 		const png = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'me.png', { type: 'image/png' });
 		await fireEvent.change(fileInput, { target: { files: [png] } });
 		expect(fetchMock).not.toHaveBeenCalled();
-		expect(within(profile()).getByText(/New avatar staged/i)).toBeTruthy();
+		expect(within(avatarPanel).getByText(/New avatar staged/i)).toBeTruthy();
+
+		// Closing the panel keeps a compact staged notice with an Edit trigger
+		await fireEvent.click(within(avatarPanel).getByRole('button', { name: 'Close avatar options' }));
+		expect(screen.queryByRole('group', { name: 'Profile Avatar' })).toBeNull();
+		expect(screen.getByText(/New avatar staged/i)).toBeTruthy();
 
 		// Cancel discards staged avatar without calling fetch
 		await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
 		expect(fetchMock).not.toHaveBeenCalled();
 
-		// Re-open, stage PNG again, and submit Save Preferences
+		// Re-open, open avatar panel, stage PNG again, and submit Save Preferences directly
 		preferencesStore.openModal();
-		await waitFor(() => expect(within(profile()).getByLabelText('Upload Avatar')).toBeTruthy());
-		await fireEvent.change(within(profile()).getByLabelText('Upload Avatar'), { target: { files: [png] } });
+		await waitFor(() => expect(screen.getByRole('button', { name: 'Change avatar' })).toBeTruthy());
+		await fireEvent.click(screen.getByRole('button', { name: 'Change avatar' }));
+		await fireEvent.change(screen.getByLabelText('Upload Avatar'), { target: { files: [png] } });
 		await fireEvent.click(screen.getByRole('button', { name: 'Save Preferences' }));
 
 		await waitFor(() => {
@@ -609,11 +626,13 @@ describe('UserPreferencesModal profile', () => {
 		});
 		expect(authStore.principal?.hasCustomAvatar).toBe(true);
 
-		// Re-open, stage removal, and submit Save Preferences
+		// Re-open, open avatar panel, stage removal, and submit Save Preferences
 		preferencesStore.openModal();
-		await waitFor(() => expect(within(profile()).getByRole('button', { name: 'Remove Avatar' })).toBeTruthy());
+		await waitFor(() => expect(screen.getByRole('button', { name: 'Change avatar' })).toBeTruthy());
+		await fireEvent.click(screen.getByRole('button', { name: 'Change avatar' }));
+		const removePanel = screen.getByRole('group', { name: 'Profile Avatar' });
 		const deleteSpy = vi.spyOn(api, 'DELETE').mockResolvedValueOnce(ok({ ...linkedPrincipal }));
-		await fireEvent.click(within(profile()).getByRole('button', { name: 'Remove Avatar' }));
+		await fireEvent.click(within(removePanel).getByRole('button', { name: 'Remove Avatar' }));
 		expect(deleteSpy).not.toHaveBeenCalled();
 
 		await fireEvent.click(screen.getByRole('button', { name: 'Save Preferences' }));
@@ -652,7 +671,7 @@ describe('UserPreferencesModal profile', () => {
 		});
 	});
 
-	it('renders a single avatar in the header for OIDC accounts, displays SSO tag, hides Change Password, and wires header avatar click', async () => {
+	it('renders a single avatar in the header for OIDC accounts, displays SSO tag, hides Change Password, and opens avatar panel before file pick', async () => {
 		authStore.authMode = 'oidc';
 		authStore.principal = {
 			accountId: 'acc-oidc-1',
@@ -675,14 +694,23 @@ describe('UserPreferencesModal profile', () => {
 		expect(screen.getByText('SSO')).toBeTruthy();
 		expect(screen.queryByRole('region', { name: 'Change Password' })).toBeNull();
 
-		const fileInput = within(profile()).getByLabelText('Upload Avatar') as HTMLInputElement;
+		const fileInput = screen.getByLabelText('Upload Avatar') as HTMLInputElement;
 		const inputClickSpy = vi.spyOn(fileInput, 'click').mockImplementation(() => {});
 
 		await fireEvent.click(screen.getByRole('button', { name: 'Change avatar' }));
+		expect(inputClickSpy).not.toHaveBeenCalled();
+		const panel = screen.getByRole('group', { name: 'Profile Avatar' });
+		expect(panel.textContent).toContain('PNG, JPEG, or WebP · max 512 KiB');
+
+		await fireEvent.click(within(panel).getByRole('button', { name: 'Choose Image' }));
 		expect(inputClickSpy).toHaveBeenCalledTimes(1);
 
-		await fireEvent.click(within(profile()).getByRole('button', { name: 'Upload Avatar' }));
-		expect(inputClickSpy).toHaveBeenCalledTimes(2);
+		// Escape closes the inline avatar panel first while keeping the modal open
+		const cancelEvent = new Event('cancel', { cancelable: true });
+		document.querySelector('dialog')!.dispatchEvent(cancelEvent);
+		expect(cancelEvent.defaultPrevented).toBe(true);
+		await waitFor(() => expect(screen.queryByRole('group', { name: 'Profile Avatar' })).toBeNull());
+		expect(preferencesStore.modalOpen).toBe(true);
 	});
 
 	it('places Relative Timestamps in Date & Time Format, updates Preview immediately, and shows Unsaved changes in footer', async () => {

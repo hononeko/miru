@@ -1,8 +1,9 @@
 # Default values for miru.
 # This is a YAML-formatted file.
 
-# -- 0 or 1. Each Miru pod connects to the media servers and records playback history on its own,
-# with no leader election, so a second pod would record every stream twice. The schema rejects values above 1.
+# -- 0 or 1. Steady-state multi-replica active-active mode is not supported: PostgreSQL leader election
+# (`leaderElection.enabled`) only coordinates brief pod overlap during zero-downtime Deployment RollingUpdates,
+# where followers bypass per-pod caches and return 503 on SSE and leader-only routes. The schema rejects values above 1.
 replicaCount: 1
 
 # -- Workload controller configuration. Supports Deployment (default) or StatefulSet.

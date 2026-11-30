@@ -246,7 +246,7 @@ networkPolicy:
 
 ## Workload Kinds (`Deployment` vs `StatefulSet`)
 
-Miru runs as a single pod (`replicaCount` is capped at `0` or `1` because Miru has no leader election). By default (`workload.kind: Deployment`), the chart renders a `Deployment` and a standalone `PersistentVolumeClaim`. When `workload.kind: StatefulSet` is set, the chart renders a `StatefulSet` with a headless `Service` and `spec.volumeClaimTemplates` (when SQLite persistence is active and `persistence.existingClaim` is unset).
+Miru runs as a single steady-state pod (`replicaCount` is capped at `0` or `1`; PostgreSQL `leaderElection.enabled` only coordinates brief surge overlap during zero-downtime `Deployment` `RollingUpdate`s, not active-active multi-replica). By default (`workload.kind: Deployment`), the chart renders a `Deployment` and a standalone `PersistentVolumeClaim`. When `workload.kind: StatefulSet` is set, the chart renders a `StatefulSet` with a headless `Service` and `spec.volumeClaimTemplates` (when SQLite persistence is active and `persistence.existingClaim` is unset).
 
 ### Comparison
 

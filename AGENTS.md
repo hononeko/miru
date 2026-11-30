@@ -27,15 +27,14 @@ All automated agents and human contributors must follow the rules in this docume
 
 ## 1. Quality Gates
 
-Before committing, all of these must pass:
+Before committing or opening a PR, run the checks matching what you changed against CI (`.github/workflows/validate.yml`):
 
 ```bash
-./gradlew check
-./gradlew test
-./gradlew shadowJar
+./gradlew check test koverXmlReport koverVerify shadowJar
+./gradlew integrationTest   # persistence, migration, or leader-election changes (needs Docker)
 ```
 
-For full verification (PostgreSQL integration tests, frontend `api:check`/`check`/`test`/`build`, Playwright E2E, Helm lint/`helm-unittest`, and `.context/sync-inventory.mjs --check`), see `.context/flows/testing-and-release.md`.
+PRs touching `src/` or Gradle scripts must also meet CI's **>= 80% changed-line unit-test coverage** gate (`build/reports/kover/report.xml`; `integrationTest` is excluded from Kover). For frontend (`api:check`/`check`/`test`/`build`), Playwright E2E, Helm (`lint`/`helm-unittest`/`kubeconform`), and `.context/sync-inventory.mjs --check`, see `.context/flows/testing-and-release.md`.
 
 ## 2. Rules
 

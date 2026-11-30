@@ -8,7 +8,7 @@ mounted in `Application.kt` (`miruModule` / `registerAuthenticatedRoutes`). Addi
 
 | Route File | URL Prefix / Paths | Auth Tier | Backing Service / DTOs |
 |---|---|---|---|
-| `SystemRoutes.kt` | `/healthz`, `/readyz`, `/api/v1/openapi.yaml` | Public | `ReadinessService`; serves `src/main/resources/openapi/openapi.yaml` |
+| `SystemRoutes.kt` | `/healthz`, `/readyz`, `/api/v1/openapi.yaml`, `/api/v1/admin/system/update` | Public (probes/OpenAPI), `ADMIN` (`/admin/system/update`) | `ReadinessService`, `ReleaseCheckService`, `SystemUpdateDtos.kt`; serves `src/main/resources/openapi/openapi.yaml` |
 | `MetricsRoutes.kt` | `/metrics` | Public (opt-in; separate port by default) | `MiruMetricsService`; dedicated Netty server if `METRICS_PORT != MIRU_PORT` |
 | `AuthRoutes.kt` | `/api/v1/auth/*` (incl. `/me/profile`, `/me/avatar`, `/me/preferences`), `/api/v1/admin/accounts/*`, `/api/v1/admin/api-keys/*` | Public (providers/setup/login/logout/oidc), Auth (`/me*`), `ADMIN` (accounts/keys) | `AuthService`, `OidcAuthService`, `AuthRateLimiter`, `AuthDtos.kt` |
 | `ServerRoutes.kt` | `/api/v1/servers`, `/api/v1/admin/servers/*` | Auth (list), `ADMIN` (status/edit/disconnect/delete) | `MediaServerRegistry`, `MediaServerManagementService`, `ServerDtos.kt` |
@@ -41,6 +41,7 @@ Exact path for route modules: `src/main/kotlin/app/hononeko/miru/http/<File>.kt`
 | `StreamGuardrailEvaluator.kt`, `StreamGuardrailRunner.kt` | Stateful 4K transcode, paused timeout, and concurrent-stream policy evaluator + event/ticker runner (`DISABLED`/`WARN`/`ENFORCE`) |
 | `WebhookService.kt` | Admin webhook target CRUD, test dispatch, delivery history |
 | `TautulliCompatService.kt` | Kometa & Seerr compatible `get_home_stats`, `get_history`, and watch-time queries |
+| `ReleaseCheckService.kt` | Cached SemVer check against GitHub Releases (`UPDATE_CHECK_ENABLED`, fail-open) |
 | `MediaServerManagementService.kt`, `PlexUserSyncService.kt`, `MediaSectionAccessChecker.kt` | Covered in `media-servers-and-realtime.md` |
 
 ## Outbound Webhooks & Tautulli Importer

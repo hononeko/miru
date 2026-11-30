@@ -249,6 +249,7 @@
 
 	async function handleSave(e: SubmitEvent) {
 		e.preventDefault();
+		if (confirmingSignOut || savingAll || preferencesStore.saving) return;
 		saveError = null;
 		profileError = null;
 		savingAll = true;
@@ -307,7 +308,16 @@
 		}
 	}
 
+	function handlePasswordKeydown(e: KeyboardEvent) {
+		if (e.key !== 'Enter' || e.isComposing) return;
+		e.preventDefault();
+		if (!passwordSubmitting && !confirmingSignOut) {
+			void handleChangePassword();
+		}
+	}
+
 	async function handleChangePassword() {
+		if (passwordSubmitting || confirmingSignOut) return;
 		passwordError = null;
 		passwordSuccess = null;
 		if (!currentPassword) {
@@ -719,6 +729,7 @@
 								type="password"
 								autocomplete="current-password"
 								bind:value={currentPassword}
+								onkeydown={handlePasswordKeydown}
 								class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-xs text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 							/>
 						</label>
@@ -729,6 +740,7 @@
 									type="password"
 									autocomplete="new-password"
 									bind:value={newPassword}
+									onkeydown={handlePasswordKeydown}
 									class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-xs text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 								/>
 							</label>
@@ -738,6 +750,7 @@
 									type="password"
 									autocomplete="new-password"
 									bind:value={confirmNewPassword}
+									onkeydown={handlePasswordKeydown}
 									class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-xs text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 								/>
 							</label>

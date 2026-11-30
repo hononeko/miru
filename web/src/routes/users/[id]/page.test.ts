@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '$api/client';
 import type { UserDetailResponse, UserStatsResponse, WrappedStatsResponse } from '$api/types';
 import { authStore } from '$stores/auth.svelte';
+import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 import { serversStore } from '$stores/servers.svelte';
 import UserProfilePage from './+page.svelte';
 
@@ -146,6 +147,41 @@ describe('User profile Most Rewatched card', () => {
 			expect(heading).toBeTruthy();
 		});
 		expect(heading.parentElement?.querySelector('svg')).toBeNull();
+	});
+
+	it('renders Most Rewatched items with interactive affordances and opens MediaDetailsModal on click', async () => {
+		const openSpy = vi.spyOn(mediaDetailsModal, 'open').mockResolvedValue(undefined);
+		const rewatchedStats: UserStatsResponse = {
+			...sampleStats,
+			mostRewatched: [
+				{
+					ratingKey: 'rk-ep',
+					mediaType: 'episode',
+					title: 'Pilot',
+					grandparentTitle: 'Severance',
+					playCount: 4,
+					watchDurationSec: 14_400
+				}
+			]
+		};
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/users/{id}') {
+				return { data: sampleDetail, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/users/{id}/stats') {
+				return { data: rewatchedStats, response: new Response(null, { status: 200 }) };
+			}
+			return { data: sampleWrapped, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		render(UserProfilePage);
+
+		const btn = await screen.findByRole('button', { name: /Severance · Pilot/ });
+		expect(btn.className).toContain('border-border/70');
+		expect(btn.querySelector('svg')).toBeTruthy();
+
+		await fireEvent.click(btn);
+		expect(openSpy).toHaveBeenCalledWith('rk-ep', { serverId: 'srv-1' });
 	});
 
 	it('renders linked ServerBadges, recent play server badges, and narrows endpoints via ServerFilterBar', async () => {

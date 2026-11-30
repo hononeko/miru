@@ -24,6 +24,7 @@
 	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import ServerFilterBar from '$components/miru/ServerFilterBar.svelte';
+	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 	import { authStore } from '$stores/auth.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
@@ -487,14 +488,14 @@
 									onclick={() => {
 										void mediaDetailsModal.open(item.ratingKey, userServerId ? { serverId: userServerId } : undefined);
 									}}
-									class="group flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg bg-elevated px-3 py-2 text-left transition-colors hover:bg-subtle/60"
+									class="group flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-xl border border-border/70 bg-elevated/75 px-3 py-2 text-left transition-[background-color,border-color,box-shadow,transform] duration-150 ease-[var(--ease-out-quart)] hover:border-cyan/60 hover:bg-subtle/70 hover:shadow-xs active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring dark:hover:shadow-none motion-reduce:active:scale-100"
 								>
 									<div class="flex min-w-0 items-center gap-2.5">
 										<span class="font-mono text-xs font-bold text-fg-secondary tabular-nums">
 											{String(idx + 1).padStart(2, '0')}
 										</span>
 										<div class="min-w-0">
-											<p class="truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-cyan-hi">
+											<p class="truncate font-heading text-xs font-semibold text-fg-primary transition-colors group-hover:text-cyan-hi">
 												{item.grandparentTitle ? `${item.grandparentTitle} · ${item.title}` : item.title}
 											</p>
 											<p class="text-xs text-fg-muted">
@@ -502,7 +503,13 @@
 											</p>
 										</div>
 									</div>
-									<Tag tone="neutral" mono>{item.playCount}x</Tag>
+									<div class="flex shrink-0 items-center gap-1.5">
+										<Tag tone="neutral" mono>{item.playCount}x</Tag>
+										<ChevronRight
+											class="h-4 w-4 shrink-0 text-fg-muted transition-[color,transform] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:group-hover:translate-x-0"
+											aria-hidden="true"
+										/>
+									</div>
 								</button>
 							{/each}
 						</div>

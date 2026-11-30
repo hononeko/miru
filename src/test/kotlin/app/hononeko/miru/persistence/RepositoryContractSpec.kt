@@ -62,6 +62,7 @@ import app.hononeko.miru.persistence.model.WebhookDeliveryFilter
 import app.hononeko.miru.persistence.model.WebhookDeliveryRecord
 import app.hononeko.miru.persistence.model.WebhookDeliveryStatus
 import app.hononeko.miru.persistence.model.WebhookEventType
+import app.hononeko.miru.persistence.model.WebhookServerScope
 import app.hononeko.miru.persistence.model.WebhookTargetRecord
 import app.hononeko.miru.persistence.repository.ActiveSessionRepository
 import app.hononeko.miru.persistence.repository.ApiKeyRepository
@@ -154,6 +155,7 @@ fun repositoryContractSpec(handleProvider: () -> DatabaseHandle): TestFactory =
                     stmt.executeUpdate("DELETE FROM media_servers")
                     stmt.executeUpdate("DELETE FROM guardrail_rules")
                     stmt.executeUpdate("DELETE FROM stream_termination_audit")
+                    stmt.executeUpdate("DELETE FROM webhook_target_servers")
                     stmt.executeUpdate("DELETE FROM webhook_deliveries")
                     stmt.executeUpdate("DELETE FROM webhook_targets")
                 }
@@ -206,6 +208,7 @@ fun repositoryContractSpec(handleProvider: () -> DatabaseHandle): TestFactory =
         guardrailAndAuditTests { ctx }
         guardrailAuditIdempotencyTests { ctx }
         webhookTests { ctx }
+        webhookServerScopeTests { ctx }
     }
 
 private fun FunSpecRootScope.mediaServerTests(ctxProvider: () -> ContractContext) {
@@ -4674,6 +4677,58 @@ private fun FunSpecRootScope.webhookTests(ctxProvider: () -> ContractContext) {
             val afterCascade = ctx.webhookDeliveries.query().shouldBeRight()
             afterCascade.totalCount shouldBe 1L
             afterCascade.items shouldContainExactly listOf(d3)
+        }
+    }
+}
+
+private fun FunSpecRootScope.webhookServerScopeTests(ctxProvider: () -> ContractContext) {
+    context("WebhookTargetRepository server scoping") {
+        test("persists serverScope and serverIds, clears links on ALL, and fails closed when a scoped server is deleted") {
+            val ctx = ctxProvider()
+            ctx.servers.upsert(sampleServer("srv-a", "mach-a")).shouldBeRight()
+            ctx.servers.upsert(sampleServer("srv-b", "mach-b")).shouldBeRight()
+
+            val scoped =
+                sampleWebhookTarget("wh-scoped", "Scoped Hook", enabled = true, createdAtMs = 1_000L).copy(
+                    serverScope = WebhookServerScope.SELECTED,
+                    serverIds = listOf("srv-b", "srv-a", "srv-a"),
+                )
+            val inserted = ctx.webhookTargets.insert(scoped).shouldBeRight()
+            inserted.serverScope shouldBe WebhookServerScope.SELECTED
+            inserted.serverIds shouldContainExactly listOf("srv-a", "srv-b")
+            ctx.webhookTargets.findById("wh-scoped").shouldBeRight() shouldBe inserted
+            ctx.webhookTargets.findEnabled().shouldBeRight() shouldContainExactly listOf(inserted)
+            inserted.matchesServer("srv-a") shouldBe true
+            inserted.matchesServer("srv-c") shouldBe false
+            inserted.matchesServer(null) shouldBe false
+
+            // Switching to ALL clears stored server links
+            val switchedAll = inserted.copy(serverScope = WebhookServerScope.ALL, serverIds = emptyList(), updatedAtMs = 2_000L)
+            ctx.webhookTargets.update(switchedAll).shouldBeRight() shouldBe true
+            ctx.webhookTargets.findById("wh-scoped").shouldBeRight().shouldNotBeNull().let { reloaded ->
+                reloaded.serverScope shouldBe WebhookServerScope.ALL
+                reloaded.serverIds.shouldBeEmpty()
+                reloaded.matchesServer("srv-a") shouldBe true
+                reloaded.matchesServer(null) shouldBe true
+            }
+
+            // Re-scope to only srv-a, then remove srv-a -> target stays SELECTED with empty serverIds (fail-closed!)
+            val singleScoped =
+                switchedAll.copy(
+                    serverScope = WebhookServerScope.SELECTED,
+                    serverIds = listOf("srv-a"),
+                    updatedAtMs = 3_000L,
+                )
+            ctx.webhookTargets.update(singleScoped).shouldBeRight() shouldBe true
+            ctx.servers.delete("srv-a").shouldBeRight() shouldBe true
+
+            ctx.webhookTargets.findById("wh-scoped").shouldBeRight().shouldNotBeNull().let { afterServerDelete ->
+                afterServerDelete.serverScope shouldBe WebhookServerScope.SELECTED
+                afterServerDelete.serverIds.shouldBeEmpty()
+                afterServerDelete.matchesServer("srv-a") shouldBe false
+                afterServerDelete.matchesServer("srv-b") shouldBe false
+                afterServerDelete.matchesServer(null) shouldBe false
+            }
         }
     }
 }

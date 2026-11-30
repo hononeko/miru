@@ -56,7 +56,7 @@ sealed interface WebhookEvent {
         override val timestampMs: Long,
     ) : WebhookEvent {
         override val eventType: WebhookEventType = WebhookEventType.TRANSCODE_STARTED
-        override val cooldownScope: String = "$sessionKey:$ratingKey"
+        override val cooldownScope: String = "$serverId:$sessionKey:$ratingKey"
 
         override fun detailsFor(target: WebhookTargetRecord): JsonObject? {
             if (target.transcode4kOnly && !is4k) return null
@@ -117,7 +117,7 @@ sealed interface WebhookEvent {
         override val timestampMs: Long,
     ) : WebhookEvent {
         override val eventType: WebhookEventType = WebhookEventType.STREAM_BUFFERING_SPIKE
-        override val cooldownScope: String = "$sessionKey:$ratingKey"
+        override val cooldownScope: String = "$serverId:$sessionKey:$ratingKey"
 
         override fun detailsFor(target: WebhookTargetRecord): JsonObject? {
             val windowCutoff = timestampMs - target.bufferingWindowSeconds.toLong() * MILLIS_PER_SECOND
@@ -144,7 +144,7 @@ sealed interface WebhookEvent {
         override val timestampMs: Long,
     ) : WebhookEvent {
         override val eventType: WebhookEventType = WebhookEventType.STREAM_TERMINATED
-        override val cooldownScope: String = "$sessionKey:$ratingKey"
+        override val cooldownScope: String = "$serverId:$sessionKey:$ratingKey"
 
         override fun detailsFor(target: WebhookTargetRecord): JsonObject =
             buildJsonObject {

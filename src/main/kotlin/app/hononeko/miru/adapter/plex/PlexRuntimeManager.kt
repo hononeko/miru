@@ -603,6 +603,7 @@ class PlexRuntimeManager(
             reconnectSignals = listener?.reconnected ?: emptyFlow(),
             onReconcileOutcome = { outcome ->
                 val nowMs = clock()
+                val resolvedServerId = cachedServerId ?: currentServerSummary()?.id
                 val signal =
                     outcome.fold(
                         ifLeft = { err ->
@@ -610,7 +611,7 @@ class PlexRuntimeManager(
                                 reachable = false,
                                 errorMessage = err.message,
                                 timestampMs = nowMs,
-                                serverId = cachedServerId,
+                                serverId = resolvedServerId,
                             )
                         },
                         ifRight = {
@@ -618,7 +619,7 @@ class PlexRuntimeManager(
                                 reachable = true,
                                 errorMessage = null,
                                 timestampMs = nowMs,
-                                serverId = cachedServerId,
+                                serverId = resolvedServerId,
                             )
                         },
                     )

@@ -1,10 +1,12 @@
 package app.hononeko.miru.http
 
 import app.hononeko.miru.persistence.model.WebhookDeliveryStatus
+import app.hononeko.miru.persistence.model.WebhookServerScope
 import app.hononeko.miru.persistence.model.WebhookTargetRecord
 import app.hononeko.miru.webhook.WebhookUrlSafety
 import kotlinx.serialization.Serializable
 
+@Suppress("LongParameterList")
 @Serializable
 data class WebhookTargetDto(
     val id: String,
@@ -20,6 +22,8 @@ data class WebhookTargetDto(
     val bufferingSpikeThreshold: Int,
     val bufferingWindowSeconds: Int,
     val transcode4kOnly: Boolean,
+    val serverScope: WebhookServerScope = WebhookServerScope.ALL,
+    val serverIds: List<String> = emptyList(),
     val createdAtMs: Long,
     val updatedAtMs: Long,
 )
@@ -30,6 +34,7 @@ data class WebhookTargetsResponse(
     val encryptionKeyConfigured: Boolean,
 )
 
+@Suppress("LongParameterList")
 @Serializable
 data class CreateWebhookTargetRequest(
     val name: String,
@@ -44,6 +49,8 @@ data class CreateWebhookTargetRequest(
     val bufferingSpikeThreshold: Int = WebhookTargetRecord.DEFAULT_BUFFERING_SPIKE_THRESHOLD,
     val bufferingWindowSeconds: Int = WebhookTargetRecord.DEFAULT_BUFFERING_WINDOW_SECONDS,
     val transcode4kOnly: Boolean = false,
+    val serverScope: WebhookServerScope = WebhookServerScope.ALL,
+    val serverIds: List<String> = emptyList(),
 ) {
     override fun toString(): String =
         "CreateWebhookTargetRequest(name=$name, url=${WebhookUrlSafety.redactUrl(url)}, enabled=$enabled, " +
@@ -51,9 +58,10 @@ data class CreateWebhookTargetRequest(
             "authHeaderName=$authHeaderName, authHeaderValue=${if (authHeaderValue != null) "***" else "null"}, " +
             "cooldownSeconds=$cooldownSeconds, concurrentStreamThreshold=$concurrentStreamThreshold, " +
             "bufferingSpikeThreshold=$bufferingSpikeThreshold, bufferingWindowSeconds=$bufferingWindowSeconds, " +
-            "transcode4kOnly=$transcode4kOnly)"
+            "transcode4kOnly=$transcode4kOnly, serverScope=$serverScope, serverIds=$serverIds)"
 }
 
+@Suppress("LongParameterList")
 @Serializable
 data class UpdateWebhookTargetRequest(
     val name: String? = null,
@@ -70,6 +78,8 @@ data class UpdateWebhookTargetRequest(
     val bufferingSpikeThreshold: Int? = null,
     val bufferingWindowSeconds: Int? = null,
     val transcode4kOnly: Boolean? = null,
+    val serverScope: WebhookServerScope? = null,
+    val serverIds: List<String>? = null,
 ) {
     override fun toString(): String =
         "UpdateWebhookTargetRequest(name=$name, url=${url?.let { WebhookUrlSafety.redactUrl(it) }}, enabled=$enabled, " +
@@ -78,7 +88,7 @@ data class UpdateWebhookTargetRequest(
             "authHeaderValue=${if (authHeaderValue != null) "***" else "null"}, clearAuthHeader=$clearAuthHeader, " +
             "cooldownSeconds=$cooldownSeconds, concurrentStreamThreshold=$concurrentStreamThreshold, " +
             "bufferingSpikeThreshold=$bufferingSpikeThreshold, bufferingWindowSeconds=$bufferingWindowSeconds, " +
-            "transcode4kOnly=$transcode4kOnly)"
+            "transcode4kOnly=$transcode4kOnly, serverScope=$serverScope, serverIds=$serverIds)"
 }
 
 @Serializable

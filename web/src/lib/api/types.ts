@@ -43,6 +43,7 @@ export type TerminationAuditListResponse = Schemas['TerminationAuditListResponse
 
 export type WebhookEventType = Schemas['WebhookEventType'];
 export type WebhookDeliveryStatus = Schemas['WebhookDeliveryStatus'];
+export type WebhookServerScope = Schemas['WebhookServerScope'];
 export type WebhookTargetDto = Schemas['WebhookTargetDto'];
 export type WebhookTargetsResponse = Schemas['WebhookTargetsResponse'];
 export type CreateWebhookTargetRequest = Schemas['CreateWebhookTargetRequest'];

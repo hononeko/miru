@@ -259,7 +259,12 @@ class WebhookRail(
         event: WebhookEvent,
         targets: List<WebhookTargetRecord>,
     ): List<PendingMatch> {
-        val subscribed = targets.filter { it.enabled && event.eventType in it.subscribedEvents }
+        val subscribed =
+            targets.filter { target ->
+                target.enabled &&
+                    event.eventType in target.subscribedEvents &&
+                    target.matchesServer(event.serverId)
+            }
         if (subscribed.isEmpty()) return emptyList()
 
         return if (event is WebhookEvent.StreamConcurrentLimit) {

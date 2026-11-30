@@ -2715,6 +2715,11 @@ export interface components {
         WebhookEventType: "transcode.started" | "stream.concurrent_limit" | "stream.buffering_spike" | "stream.terminated" | "server.unreachable" | "server.recovered" | "playback.watched";
         /** @enum {string} */
         WebhookDeliveryStatus: "DELIVERED" | "RETRYING" | "FAILED";
+        /**
+         * @description Whether the target receives events from all media servers or only the explicitly listed serverIds.
+         * @enum {string}
+         */
+        WebhookServerScope: "ALL" | "SELECTED";
         WebhookTargetDto: {
             id: string;
             name: string;
@@ -2729,6 +2734,9 @@ export interface components {
             bufferingSpikeThreshold: number;
             bufferingWindowSeconds: number;
             transcode4kOnly: boolean;
+            serverScope: components["schemas"]["WebhookServerScope"];
+            /** @description Media server IDs matched when serverScope is SELECTED; empty when serverScope is ALL or all scoped servers were removed. */
+            serverIds: string[];
             /** Format: int64 */
             createdAtMs: number;
             /** Format: int64 */
@@ -2757,6 +2765,13 @@ export interface components {
             bufferingWindowSeconds: number;
             /** @default false */
             transcode4kOnly: boolean;
+            /** @default ALL */
+            serverScope: components["schemas"]["WebhookServerScope"];
+            /**
+             * @description Required non-empty list of media server IDs when serverScope is SELECTED; must be empty when serverScope is ALL.
+             * @default []
+             */
+            serverIds: string[];
         };
         UpdateWebhookTargetRequest: {
             name?: string | null;
@@ -2773,6 +2788,9 @@ export interface components {
             bufferingSpikeThreshold?: number | null;
             bufferingWindowSeconds?: number | null;
             transcode4kOnly?: boolean | null;
+            serverScope?: components["schemas"]["WebhookServerScope"];
+            /** @description Replacement list of media server IDs when serverScope is SELECTED; must be empty when serverScope is ALL. */
+            serverIds?: string[] | null;
         };
         WebhookDeliveryDto: {
             id: string;

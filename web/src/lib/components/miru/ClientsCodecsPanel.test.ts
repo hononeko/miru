@@ -1,10 +1,11 @@
-import { cleanup, render, screen, within } from '@testing-library/svelte';
-import { afterEach, describe, expect, it } from 'vitest';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ClientStatsResponse } from '$api/types';
 import ClientsCodecsPanel from './ClientsCodecsPanel.svelte';
 
 describe('ClientsCodecsPanel', () => {
 	afterEach(() => {
+		vi.restoreAllMocks();
 		cleanup();
 	});
 
@@ -167,5 +168,50 @@ describe('ClientsCodecsPanel', () => {
 		});
 
 		expect(screen.getByText('10h 0m · 66.7%')).toBeTruthy();
+	});
+
+	it('collapses into a single tabbed breakdown card on mobile viewports', async () => {
+		vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => ({
+			matches: query.includes('767px'),
+			media: query,
+			onchange: null,
+			addEventListener: vi.fn(),
+			removeEventListener: vi.fn(),
+			addListener: vi.fn(),
+			removeListener: vi.fn(),
+			dispatchEvent: vi.fn()
+		}) as unknown as MediaQueryList);
+
+		const clientStats: ClientStatsResponse = {
+			range: '30d',
+			fromMs: 1_700_000_000_000,
+			totalPlays: 20,
+			totalWatchDurationSec: 54_000,
+			transcodeOrRemuxPlays: 5,
+			players: [{ name: 'Infuse', playCount: 12, watchDurationSec: 36_000, percent: 60.0 }],
+			platforms: [{ name: 'tvOS', playCount: 12, watchDurationSec: 36_000, percent: 60.0 }],
+			videoCodecs: [{ name: 'HEVC', playCount: 15, watchDurationSec: 45_000, percent: 75.0 }],
+			audioCodecs: [],
+			transcodeReasons: [{ name: 'Video Transcode', playCount: 5, watchDurationSec: 12_000, percent: 100 }]
+		};
+
+		render(ClientsCodecsPanel, { props: { clientStats, loading: false } });
+
+		expect(screen.getByTestId('clients-codecs-mobile')).toBeTruthy();
+		expect(screen.getByRole('heading', { name: 'Top Players & Apps' })).toBeTruthy();
+		expect(screen.getByText('Infuse')).toBeTruthy();
+		expect(screen.queryByText('tvOS')).toBeNull();
+
+		await fireEvent.click(screen.getByRole('tab', { name: 'Platforms' }));
+		expect(screen.getByRole('heading', { name: 'Platforms & OS' })).toBeTruthy();
+		expect(screen.getByText('tvOS')).toBeTruthy();
+
+		await fireEvent.click(screen.getByRole('tab', { name: 'Codecs' }));
+		expect(screen.getByRole('heading', { name: 'Video & Audio Codecs' })).toBeTruthy();
+		expect(screen.getByText('HEVC 75%')).toBeTruthy();
+
+		await fireEvent.click(screen.getByRole('tab', { name: 'Reasons' }));
+		expect(screen.getByRole('heading', { name: 'Transcode & Direct Stream Reasons' })).toBeTruthy();
+		expect(screen.getByText('Video Transcode')).toBeTruthy();
 	});
 });

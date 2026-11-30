@@ -238,6 +238,20 @@
 		min-height: 100dvh;
 	}
 
+	::selection {
+		background-color: var(--primary-soft);
+		color: var(--foreground);
+	}
+
+	input,
+	textarea {
+		caret-color: var(--primary);
+	}
+
+	a {
+		text-underline-offset: 2px;
+	}
+
 	/* The one focus ring (DESIGN.md). Utilities can still adjust offset or width where space is tight. */
 	:focus-visible {
 		outline: 2px solid var(--focus-ring);

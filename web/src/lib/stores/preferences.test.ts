@@ -42,7 +42,7 @@ describe('PreferencesStore', () => {
 		vi.restoreAllMocks();
 	});
 
-	it('normalizes invalid preference payloads to defaults', () => {
+	it('normalizes invalid and legacy unbounded range payloads to defaults', () => {
 		const normalized = normalizePreferences({
 			theme: 'invalid' as never,
 			timeFormat: '99h' as never,
@@ -52,6 +52,11 @@ describe('PreferencesStore', () => {
 			analyticsMetric: 'bandwidth' as never
 		});
 		expect(normalized).toEqual(DEFAULT_USER_PREFERENCES);
+
+		const legacyAll = normalizePreferences({
+			defaultStatsRange: 'all'
+		});
+		expect(legacyAll.defaultStatsRange).toBe('30d');
 	});
 
 	it('hydrates cached preferences from localStorage immediately and syncs theme', () => {
@@ -102,7 +107,7 @@ describe('PreferencesStore', () => {
 			theme: 'light',
 			timeFormat: '24h',
 			dateFormat: 'iso',
-			defaultStatsRange: 'all',
+			defaultStatsRange: '7d',
 			relativeTimestamps: true,
 			analyticsMetric: 'plays',
 			updatedAtMs: 9_000
@@ -116,7 +121,7 @@ describe('PreferencesStore', () => {
 			theme: 'light',
 			timeFormat: '24h',
 			dateFormat: 'iso',
-			defaultStatsRange: 'all',
+			defaultStatsRange: '7d',
 			relativeTimestamps: true,
 			analyticsMetric: 'plays'
 		});
@@ -125,7 +130,7 @@ describe('PreferencesStore', () => {
 				theme: 'light',
 				timeFormat: '24h',
 				dateFormat: 'iso',
-				defaultStatsRange: 'all',
+				defaultStatsRange: '7d',
 				relativeTimestamps: true,
 				analyticsMetric: 'plays'
 			}

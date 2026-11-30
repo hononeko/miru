@@ -89,7 +89,7 @@ describe('ViewingHeatmap', () => {
 		expect(onchangeRange).toHaveBeenCalledWith('30d');
 	});
 
-	it('shades one play visibly apart from none, and keeps every cell a full touch target on phones', () => {
+	it('shades one play visibly apart from none and keeps 24px cell targets on desktop', () => {
 		const heatmap = buildSampleHeatmap('7d');
 		heatmap.cells = heatmap.cells.map((cell) =>
 			cell.date === '2026-11-20' && cell.hour === 20 ? { ...cell, playCount: 1, watchDurationSec: 1_800 } : cell
@@ -102,11 +102,8 @@ describe('ViewingHeatmap', () => {
 		expect(cellAt(19).className).toContain('bg-subtle/60');
 		expect(cellAt(20).className).toContain('bg-heat-1');
 		expect(cellAt(21).className).toContain('bg-heat-4');
-		// 24 px tall on phones, where the grid scrolls sideways rather than shrink the cells below 24 px
+		// 24 px target height across desktop cells
 		expect(cellAt(20).className).toContain('h-6');
-		const grid = screen.getByRole('group', { name: 'Plays by day and hour' });
-		expect(grid.className).toContain('min-w-[44rem]');
-		expect(grid.parentElement?.className).toContain('overflow-x-auto');
 	});
 
 	it('applies a minimum peak ceiling so a lone single-play cell does not render as orange Peak', () => {
@@ -181,7 +178,7 @@ describe('ViewingHeatmap', () => {
 		const cellAt = (row: number, hour: number) =>
 			document.querySelector<HTMLElement>(`[data-row="${row}"][data-hour="${hour}"]`)!;
 		const tabStops = () => Array.from(document.querySelectorAll('[data-row][tabindex="0"]'));
-		const highlighted = () => Array.from(document.querySelectorAll('[data-row].ring-1'));
+		const highlighted = () => Array.from(document.querySelectorAll('[data-row].ring-1, [data-row].ring-2'));
 		const readout = () => screen.getByTestId('heatmap-cell-readout').textContent;
 		const grid = screen.getByRole('group', { name: 'Plays by day and hour' });
 
@@ -348,5 +345,99 @@ describe('ViewingHeatmap cell popover', () => {
 		const content = await screen.findByTestId('heatmap-cell-popover');
 		await waitFor(() => expect(within(content).getByText('No plays stopped in this hour.')).toBeTruthy());
 		expect(within(content).queryByText('Late answer')).toBeNull();
+	});
+});
+
+function mockCompactViewport(matches: boolean) {
+	vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => ({
+		matches: matches && query.includes('1023px'),
+		media: query,
+		onchange: null,
+		addEventListener: vi.fn(),
+		removeEventListener: vi.fn(),
+		addListener: vi.fn(),
+		removeListener: vi.fn(),
+		dispatchEvent: vi.fn()
+	}) as unknown as MediaQueryList);
+}
+
+describe('ViewingHeatmap mobile / compact view', () => {
+	afterEach(() => {
+		vi.restoreAllMocks();
+		cleanup();
+	});
+
+	it('renders 6 four-hour blocks fitting full width and opens a bottom sheet with 4 selectable UTC hours', async () => {
+		mockCompactViewport(true);
+		const getSpy = vi.spyOn(api, 'GET').mockResolvedValue(
+			historyPage(
+				[
+					historyItem('ep', {
+						mediaType: 'episode',
+						title: 'Woe’s Hollow',
+						grandparentTitle: 'Severance',
+						parentIndex: 2,
+						mediaIndex: 4,
+						displayName: 'Elena',
+						username: 'elena',
+						watchedDurationSec: 2_880
+					})
+				],
+				8
+			)
+		);
+
+		renderHeatmap('7d', { serverId: 'srv-plex' });
+
+		expect(screen.getByTestId('viewing-heatmap-mobile')).toBeTruthy();
+		expect(screen.getByRole('group', { name: 'Plays by day and 4-hour block' })).toBeTruthy();
+
+		// Friday 20:00-23:59 block contains the peak 21:00 hour (8 plays)
+		const eveningBlock = screen.getByRole('button', {
+			name: /Fri 2026-11-20 20:00–23:59 UTC: 8 plays/
+		});
+		expect(eveningBlock.className).toContain('bg-heat-4');
+		expect(eveningBlock.className).toContain('h-9');
+
+		await fireEvent.click(eveningBlock);
+
+		const sheet = await screen.findByTestId('heatmap-mobile-sheet');
+		const hourRadios = within(sheet).getAllByRole('radio');
+		expect(hourRadios).toHaveLength(4);
+		// Auto-selects the busiest hour (21:00) inside the 4-hour block
+		expect(within(sheet).getByRole('radio', { name: /21:00/ }).getAttribute('aria-checked')).toBe('true');
+
+		await waitFor(() => expect(within(sheet).getByText('Severance')).toBeTruthy());
+		expect(getSpy).toHaveBeenCalledWith('/api/v1/history', {
+			params: {
+				query: {
+					from: '2026-11-20T21:00:00.000Z',
+					to: '2026-11-20T21:59:59.999Z',
+					serverId: 'srv-plex',
+					page: 1,
+					pageSize: 5
+				}
+			}
+		});
+
+		// Switching to an empty hour in the same block shows empty copy without fetching
+		await fireEvent.click(within(sheet).getByRole('radio', { name: /20:00/ }));
+		expect(within(sheet).getByText('No plays stopped in this hour.')).toBeTruthy();
+	});
+
+	it('paginates 30d into 7-day weeks on compact viewports without rendering a 30-row wall', async () => {
+		mockCompactViewport(true);
+		renderHeatmap('30d');
+
+		expect(screen.getAllByTestId('heatmap-day')).toHaveLength(7);
+		expect(screen.getByTestId('heatmap-mobile-window').textContent?.trim()).toBe('11-18 – 11-24');
+
+		const prevBtn = screen.getByRole('button', { name: 'Previous 7 days' });
+		const nextBtn = screen.getByRole('button', { name: 'Next 7 days' }) as HTMLButtonElement;
+		expect(nextBtn.disabled).toBe(true);
+
+		await fireEvent.click(prevBtn);
+		expect(screen.getByTestId('heatmap-mobile-window').textContent?.trim()).toBe('11-11 – 11-17');
+		expect(nextBtn.disabled).toBe(false);
 	});
 });

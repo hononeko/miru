@@ -1,0 +1,436 @@
+<script lang="ts">
+	import ChevronLeft from '@lucide/svelte/icons/chevron-left';
+	import ChevronRight from '@lucide/svelte/icons/chevron-right';
+	import { api, unwrap } from '$api/client';
+	import type {
+		AnalyticsMetricPreference,
+		HeatmapCellDto,
+		HeatmapRange,
+		HeatmapStatsResponse,
+		HistoryItemDto
+	} from '$api/types';
+	import SegmentedControl from '$components/ui/SegmentedControl.svelte';
+	import Sheet from '$components/ui/Sheet.svelte';
+	import { latestRequest } from '$lib/latestRequest';
+	import { preferencesStore } from '$stores/preferences.svelte';
+	import {
+		HEATMAP_CELL_PLAYS_LIMIT,
+		HEATMAP_FOUR_HOUR_BLOCKS,
+		HEATMAP_RANGE_OPTIONS,
+		formatCompactDayTotal,
+		formatHourSlot,
+		groupHeatmapDays,
+		heatmapBlockIntensityClass,
+		heatmapCellIntensityClass,
+		heatmapHistoryHref,
+		heatmapHourWindow,
+		type HeatmapDayRow,
+		type HeatmapHourBlock
+	} from '$lib/heatmap';
+	import { cn, formatCalendarDate, formatCalendarMonthDay, formatCount, formatDurationSec, formatMediaTitle } from '$lib/utils';
+
+	type Props = {
+		heatmap: HeatmapStatsResponse | null;
+		range: HeatmapRange;
+		metric?: AnalyticsMetricPreference;
+		loading?: boolean;
+		serverId?: string | null;
+		onchangeRange: (range: HeatmapRange) => void;
+	};
+
+	let { heatmap, range, metric = 'plays', loading = false, serverId = null, onchangeRange }: Props = $props();
+
+	type CellPlays =
+		| { status: 'loading' }
+		| { status: 'loaded'; items: HistoryItemDto[]; totalCount: number }
+		| { status: 'error' };
+
+	type OpenBlockState = {
+		day: HeatmapDayRow;
+		block: HeatmapHourBlock;
+		cells: HeatmapCellDto[];
+	};
+
+	const PAGE_DAYS = 7;
+
+	const dateFormat = $derived(preferencesStore.prefs.dateFormat);
+	const days = $derived(groupHeatmapDays(heatmap?.cells ?? []));
+
+	// 0 = newest 7 days; increases when paging back into older weeks in 30d mode
+	let pageOffset = $state(0);
+	let openBlock = $state<OpenBlockState | null>(null);
+	let selectedHourCell = $state<HeatmapCellDto | null>(null);
+	let cellPlays = $state<CellPlays | null>(null);
+	const nextPlaysRequest = latestRequest();
+
+	$effect(() => {
+		void heatmap;
+		pageOffset = 0;
+		closeSheet();
+	});
+
+	const totalPages = $derived(Math.max(1, Math.ceil(days.length / PAGE_DAYS)));
+	const clampedPage = $derived(Math.min(pageOffset, totalPages - 1));
+	const visibleDays = $derived(days.slice(clampedPage * PAGE_DAYS, (clampedPage + 1) * PAGE_DAYS));
+	const canOlder = $derived(clampedPage < totalPages - 1);
+	const canNewer = $derived(clampedPage > 0);
+	const peakInVisibleDays = $derived(
+		Boolean(heatmap?.peakDate && visibleDays.some((d) => d.date === heatmap.peakDate))
+	);
+
+	const pageRangeLabel = $derived.by(() => {
+		const newest = visibleDays[0];
+		const oldest = visibleDays.at(-1);
+		if (!newest || !oldest) return '';
+		if (newest.date === oldest.date) return formatCalendarMonthDay(newest.date, dateFormat);
+		return `${formatCalendarMonthDay(oldest.date, dateFormat)} – ${formatCalendarMonthDay(newest.date, dateFormat)}`;
+	});
+
+	function cellsForBlock(day: HeatmapDayRow, block: HeatmapHourBlock): HeatmapCellDto[] {
+		return day.cells.filter((c) => c.hour >= block.startHour && c.hour <= block.endHour);
+	}
+
+	function blockTotals(blockCells: HeatmapCellDto[]): { plays: number; durationSec: number } {
+		let plays = 0;
+		let durationSec = 0;
+		for (const c of blockCells) {
+			plays += c.playCount;
+			durationSec += c.watchDurationSec;
+		}
+		return { plays, durationSec };
+	}
+
+	function blockDescription(day: HeatmapDayRow, block: HeatmapHourBlock, blockCells: HeatmapCellDto[]): string {
+		const { plays, durationSec } = blockTotals(blockCells);
+		return `${day.dayName} ${formatCalendarDate(day.date, dateFormat)} ${block.rangeLabel}: ${formatCount(plays, 'play', 'plays')}, ${formatDurationSec(durationSec)}`;
+	}
+
+	async function loadHourPlays(cell: HeatmapCellDto) {
+		const isLatest = nextPlaysRequest();
+		if (cell.playCount === 0) {
+			cellPlays = { status: 'loaded', items: [], totalCount: 0 };
+			return;
+		}
+		cellPlays = { status: 'loading' };
+		try {
+			const res = unwrap(
+				await api.GET('/api/v1/history', {
+					params: {
+						query: {
+							...heatmapHourWindow(cell),
+							serverId: serverId || undefined,
+							page: 1,
+							pageSize: HEATMAP_CELL_PLAYS_LIMIT
+						}
+					}
+				})
+			);
+			if (isLatest()) cellPlays = { status: 'loaded', items: res.items, totalCount: res.totalCount };
+		} catch {
+			if (isLatest()) cellPlays = { status: 'error' };
+		}
+	}
+
+	function selectHourInSheet(cell: HeatmapCellDto) {
+		selectedHourCell = cell;
+		void loadHourPlays(cell);
+	}
+
+	function openBlockSheet(day: HeatmapDayRow, block: HeatmapHourBlock) {
+		const cells = cellsForBlock(day, block);
+		openBlock = { day, block, cells };
+		// Default to the busiest hour in the 4-hour block so plays appear immediately on tap
+		let initial = cells[0] ?? null;
+		for (const c of cells) {
+			const val = metric === 'duration' ? c.watchDurationSec : c.playCount;
+			const cur = initial ? (metric === 'duration' ? initial.watchDurationSec : initial.playCount) : -1;
+			if (val > cur) initial = c;
+		}
+		selectedHourCell = initial;
+		if (initial) {
+			void loadHourPlays(initial);
+		}
+	}
+
+	function closeSheet() {
+		nextPlaysRequest();
+		openBlock = null;
+		selectedHourCell = null;
+		cellPlays = null;
+	}
+
+	function jumpToPeakWeek() {
+		if (!heatmap?.peakDate) return;
+		const idx = days.findIndex((d) => d.date === heatmap.peakDate);
+		if (idx < 0) return;
+		pageOffset = Math.floor(idx / PAGE_DAYS);
+	}
+
+	const sheetTitle = $derived(
+		openBlock
+			? `${openBlock.day.dayName} ${formatCalendarDate(openBlock.day.date, dateFormat)} · ${openBlock.block.rangeLabel}`
+			: ''
+	);
+	const sheetDescription = $derived.by(() => {
+		if (!openBlock) return undefined;
+		const { plays, durationSec } = blockTotals(openBlock.cells);
+		return `${formatCount(plays, 'play', 'plays')} · ${formatDurationSec(durationSec)}`;
+	});
+</script>
+
+<div
+	class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none"
+	data-testid="viewing-heatmap-mobile"
+>
+	<!-- Compact mobile header: title + range on one line -->
+	<div class="flex flex-col gap-1.5">
+		<div class="flex items-center justify-between gap-2">
+			<h3 class="font-heading text-sm font-semibold text-fg-primary">
+				Viewing Heatmap ({range})
+			</h3>
+			<SegmentedControl
+				options={HEATMAP_RANGE_OPTIONS}
+				value={range}
+				onchange={onchangeRange}
+				label="Heatmap time range"
+				mono
+			/>
+		</div>
+
+		<div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs">
+			<span class="text-fg-muted">
+				UTC · {metric === 'duration' ? 'by duration' : 'by plays'}
+			</span>
+			{#if heatmap?.peakDate && heatmap.peakHour != null}
+				{@const peakText = `Peak ${heatmap.peakDayName} ${formatCalendarMonthDay(heatmap.peakDate, dateFormat)} ${String(heatmap.peakHour).padStart(2, '0')}:00`}
+				{#if !peakInVisibleDays}
+					<button
+						type="button"
+						onclick={jumpToPeakWeek}
+						class="inline-flex min-h-6 cursor-pointer items-center font-mono text-xs font-medium text-cyan-hi tabular-nums hover:underline"
+					>
+						{peakText}
+					</button>
+				{:else}
+					<span class="font-mono text-xs font-medium text-fg-secondary tabular-nums">
+						{peakText}
+					</span>
+				{/if}
+			{/if}
+		</div>
+	</div>
+
+	{#if days.length === 0}
+		<div class="flex h-36 items-center justify-center rounded-lg bg-elevated/50 text-xs text-fg-muted">
+			{loading ? 'Loading heatmap…' : 'No plays in this range'}
+		</div>
+	{:else}
+		{#if totalPages > 1}
+			<div class="flex items-center justify-between gap-2 rounded-lg bg-elevated px-1.5 py-1">
+				<button
+					type="button"
+					disabled={!canOlder}
+					onclick={() => (pageOffset = Math.min(totalPages - 1, clampedPage + 1))}
+					aria-label="Previous 7 days"
+					class="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-fg-secondary transition-colors hover:bg-surface hover:text-fg-primary disabled:pointer-events-none disabled:opacity-35"
+				>
+					<ChevronLeft class="h-4 w-4" />
+				</button>
+				<span class="font-mono text-xs font-medium text-fg-primary tabular-nums" data-testid="heatmap-mobile-window">
+					{pageRangeLabel}
+				</span>
+				<button
+					type="button"
+					disabled={!canNewer}
+					onclick={() => (pageOffset = Math.max(0, clampedPage - 1))}
+					aria-label="Next 7 days"
+					class="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-fg-secondary transition-colors hover:bg-surface hover:text-fg-primary disabled:pointer-events-none disabled:opacity-35"
+				>
+					<ChevronRight class="h-4 w-4" />
+				</button>
+			</div>
+		{/if}
+
+		<!-- 6 four-hour blocks: full 24h day fits without horizontal scroll -->
+		<div role="group" aria-label="Plays by day and 4-hour block" class="flex flex-col gap-1.5">
+			<div class="flex items-center gap-2">
+				<span class="w-16 shrink-0 font-mono text-[length:var(--text-chart-tick)] text-fg-muted">UTC</span>
+				<div class="grid flex-1 grid-cols-6 gap-1.5">
+					{#each HEATMAP_FOUR_HOUR_BLOCKS as block (block.index)}
+						<span class="text-center font-mono text-[length:var(--text-chart-tick)] text-fg-secondary tabular-nums">
+							{block.tick}
+						</span>
+					{/each}
+				</div>
+				<span class="w-8 shrink-0 text-right font-mono text-[length:var(--text-chart-tick)] text-fg-muted">
+					{metric === 'duration' ? 'Time' : 'Tot'}
+				</span>
+			</div>
+
+			{#each visibleDays as day (day.date)}
+				<div class="flex items-center gap-2" data-testid="heatmap-day">
+					<span class="w-16 shrink-0 whitespace-nowrap font-mono text-[length:var(--text-chart-tick)] text-fg-muted tabular-nums">
+						<span class="font-medium text-fg-secondary">{day.dayName}</span>
+						{formatCalendarMonthDay(day.date, dateFormat)}
+					</span>
+					<div class="grid flex-1 grid-cols-6 gap-1.5">
+						{#each HEATMAP_FOUR_HOUR_BLOCKS as block (block.index)}
+							{@const blockCells = cellsForBlock(day, block)}
+							{@const isActive = openBlock?.day.date === day.date && openBlock?.block.index === block.index}
+							<button
+								type="button"
+								data-date={day.date}
+								data-block={block.index}
+								aria-label={blockDescription(day, block, blockCells)}
+								aria-haspopup="dialog"
+								aria-expanded={isActive}
+								onclick={() => openBlockSheet(day, block)}
+								class={cn(
+									'h-9 w-full cursor-pointer rounded-md border transition-[border-color,box-shadow,transform] duration-150 active:scale-[0.96] motion-reduce:active:scale-100',
+									heatmapBlockIntensityClass(blockCells, heatmap, metric),
+									isActive && 'ring-2 ring-focus-ring ring-offset-1 ring-offset-surface'
+								)}
+							></button>
+						{/each}
+					</div>
+					<span
+						class={cn(
+							'w-8 shrink-0 text-right font-mono text-xs tabular-nums',
+							day.totalPlays > 0 ? 'font-medium text-fg-secondary' : 'text-fg-muted'
+						)}
+					>
+						{formatCompactDayTotal(day, metric)}
+					</span>
+				</div>
+			{/each}
+		</div>
+	{/if}
+
+	<!-- Clean hairline footer -->
+	<div class="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3 text-xs">
+		<div class="font-mono text-xs text-fg-secondary tabular-nums" data-testid="heatmap-cell-readout">
+			{#if heatmap && heatmap.totalPlays > 0}
+				{heatmap.totalPlays.toLocaleString()} {heatmap.totalPlays === 1 ? 'play' : 'plays'} · {formatDurationSec(heatmap.totalWatchDurationSec)}
+			{:else if heatmap}
+				<span class="text-fg-muted">No plays in this range</span>
+			{/if}
+		</div>
+
+		<div class="flex items-center gap-1.5 text-xs text-fg-muted">
+			<span>Less</span>
+			<span class="h-2.5 w-2.5 rounded-[2px] bg-subtle/60"></span>
+			<span class="h-2.5 w-2.5 rounded-[2px] bg-heat-1"></span>
+			<span class="h-2.5 w-2.5 rounded-[2px] bg-heat-2"></span>
+			<span class="h-2.5 w-2.5 rounded-[2px] bg-heat-3"></span>
+			<span class="h-2.5 w-2.5 rounded-[2px] bg-heat-4"></span>
+			<span>Peak</span>
+		</div>
+	</div>
+</div>
+
+<!-- Native bottom sheet inspecting the 4 exact UTC hours inside the tapped block -->
+<Sheet
+	open={openBlock !== null}
+	onOpenChange={(open) => {
+		if (!open) closeSheet();
+	}}
+	title={sheetTitle}
+	description={sheetDescription}
+>
+	{#if openBlock}
+		<div class="flex flex-col gap-4" data-testid="heatmap-mobile-sheet">
+			<div class="grid grid-cols-4 gap-2" role="radiogroup" aria-label="Select UTC hour">
+				{#each openBlock.cells as cell (cell.hour)}
+					{@const isSelected = selectedHourCell?.hour === cell.hour}
+					<button
+						type="button"
+						role="radio"
+						aria-checked={isSelected}
+						onclick={() => selectHourInSheet(cell)}
+						class={cn(
+							'flex min-h-14 cursor-pointer flex-col items-center justify-center gap-1 rounded-lg border px-2 py-2 transition-colors',
+							isSelected
+								? 'border-cyan/70 bg-cyan-soft text-cyan-hi'
+								: 'border-border bg-elevated text-fg-primary hover:border-border-strong'
+						)}
+					>
+						<div class="flex items-center gap-1.5">
+							<span
+								aria-hidden="true"
+								class={cn('h-2.5 w-2.5 rounded-[3px] border', heatmapCellIntensityClass(cell, heatmap, metric))}
+							></span>
+							<span class="font-mono text-xs font-semibold tabular-nums">
+								{String(cell.hour).padStart(2, '0')}:00
+							</span>
+						</div>
+						<span class="font-mono text-xs text-fg-secondary tabular-nums">
+							{metric === 'duration'
+								? cell.watchDurationSec > 0
+									? formatDurationSec(cell.watchDurationSec)
+									: '0m'
+								: `${cell.playCount}`}
+						</span>
+					</button>
+				{/each}
+			</div>
+
+			{#if selectedHourCell}
+				{@const cell = selectedHourCell}
+				<div class="flex flex-col gap-2.5">
+					<div class="flex items-center justify-between gap-2">
+						<span class="font-mono text-xs font-semibold text-fg-primary tabular-nums">
+							{formatHourSlot(cell.hour)}
+						</span>
+						<span class="font-mono text-xs text-fg-secondary tabular-nums">
+							{formatCount(cell.playCount, 'play', 'plays')} · {formatDurationSec(cell.watchDurationSec)}
+						</span>
+					</div>
+
+					{#if cell.playCount === 0}
+						<p class="rounded-lg bg-elevated px-3 py-4 text-center text-xs text-fg-muted">
+							No plays stopped in this hour.
+						</p>
+					{:else if cellPlays?.status === 'error'}
+						<p role="alert" class="rounded-lg border border-danger/50 bg-danger-soft px-3 py-2.5 text-xs text-danger">
+							Could not load the plays in this hour.
+						</p>
+					{:else if cellPlays?.status === 'loaded'}
+						<ul class="flex flex-col divide-y divide-border rounded-lg bg-elevated px-3">
+							{#each cellPlays.items as item (item.id)}
+								{@const titles = formatMediaTitle(item)}
+								<li class="flex items-baseline gap-2 py-2.5 text-xs">
+									<div class="min-w-0 flex-1">
+										<p class="truncate font-medium text-fg-primary">{titles.primary}</p>
+										<p class="truncate text-xs text-fg-muted">{titles.secondary}</p>
+									</div>
+									<span class="max-w-24 shrink-0 truncate text-fg-secondary">
+										{item.displayName || item.username || item.userId}
+									</span>
+									<span class="shrink-0 font-mono text-xs text-fg-muted tabular-nums">
+										{formatDurationSec(item.watchedDurationSec)}
+									</span>
+								</li>
+							{/each}
+						</ul>
+						{#if cellPlays.totalCount > cellPlays.items.length}
+							<p class="text-xs text-fg-muted">
+								+{cellPlays.totalCount - cellPlays.items.length} more
+							</p>
+						{/if}
+					{:else}
+						<p class="py-4 text-center text-xs text-fg-muted">Loading plays…</p>
+					{/if}
+
+					{#if cell.playCount > 0}
+						<a
+							href={heatmapHistoryHref(cell, serverId)}
+							class="inline-flex min-h-10 items-center justify-center rounded-lg border border-border-strong bg-surface px-3 py-2 font-heading text-xs font-semibold text-cyan-hi transition-colors hover:bg-elevated"
+						>
+							View all in History →
+						</a>
+					{/if}
+				</div>
+			{/if}
+		</div>
+	{/if}
+</Sheet>

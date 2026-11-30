@@ -31,7 +31,7 @@
   },
   "properties": {
     "replicaCount": {
-      "description": "0 or 1: Miru has no leader election, so a second pod would record every stream twice.",
+      "description": "0 or 1: steady-state multi-replica is not supported (leader election is only for brief RollingUpdate pod overlap on PostgreSQL).",
       "type": "integer",
       "minimum": 0,
       "maximum": 1

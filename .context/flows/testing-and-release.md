@@ -11,7 +11,7 @@ Run the subsets matching what you changed (and all backend gates in `AGENTS.md` 
 |---|---|---|
 | Context map drift | `bun .context/sync-inventory.mjs --check` (or `node ...`) | Local invariant |
 | Backend quality & unit tests | `./gradlew check && ./gradlew test && ./gradlew shadowJar` | `validate.yml` (`backend`, `build-jar`) |
-| Coverage gate (local) | `./gradlew test koverXmlReport koverVerify` | `validate.yml` (`backend` + 80% changed-line coverage on PRs touching `src/` or Gradle scripts) |
+| Coverage gate (local) | `./gradlew test koverXmlReport koverVerify` (unit tests only; `integrationTest` is excluded from Kover instrumentation) | `validate.yml` (`backend`: >= 80% changed-line unit-test coverage on `build/reports/kover/report.xml` for PRs touching `src/` or Gradle scripts) |
 | PostgreSQL integration tests | `./gradlew integrationTest` (needs Docker for Testcontainers) | `validate.yml` (`backend`) |
 | Frontend schema, types, tests, build | `cd web && bun run api:check && bun run check && bun run test && bun run build` | `validate.yml` (`frontend`) |
 | Playwright E2E | `./gradlew shadowJar && (cd web && bun run build && bun run test:e2e)` | `validate.yml` (`e2e`) |

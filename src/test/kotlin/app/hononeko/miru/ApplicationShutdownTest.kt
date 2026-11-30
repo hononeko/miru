@@ -45,6 +45,7 @@ import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationStopping
 import io.ktor.server.testing.testApplication
+import io.ktor.utils.io.ClosedByteChannelException
 import io.ktor.utils.io.readLine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -54,6 +55,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import java.io.IOException
 import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -526,8 +528,14 @@ class ApplicationShutdownTest :
                             val firstLine = channel.readLine()
                             firstLine shouldContain "event: snapshot"
                             snapshotReceived.complete(Unit)
-                            while (!channel.isClosedForRead) {
-                                channel.readLine() ?: break
+                            try {
+                                while (!channel.isClosedForRead) {
+                                    channel.readLine() ?: break
+                                }
+                            } catch (_: ClosedByteChannelException) {
+                                // Netty may close the SSE socket before flushing the final HTTP/1.1 chunk terminator on stop.
+                            } catch (_: IOException) {
+                                // Treat abrupt EOF/connection reset during server stop the same as clean stream EOF.
                             }
                         }
                     }

@@ -20,7 +20,8 @@ const STORAGE_KEY = 'miru-user-preferences';
 const ALLOWED_THEMES = new Set<ThemePreference>(['system', 'dark', 'light']);
 const ALLOWED_TIME_FORMATS = new Set<TimeFormatPreference>(['24h', '12h']);
 const ALLOWED_DATE_FORMATS = new Set<DateFormatPreference>(['iso', 'mdy', 'dmy']);
-const ALLOWED_STATS_RANGES = new Set<StatsRange>(['7d', '30d', '90d', 'all']);
+// Legacy saved 'all' preferences normalize to '30d' in the web app; /api/v1 still accepts 'all' for compatibility.
+const ALLOWED_STATS_RANGES = new Set<StatsRange>(['7d', '30d', '90d']);
 const ALLOWED_ANALYTICS_METRICS = new Set<AnalyticsMetricPreference>(['plays', 'duration']);
 
 export const DEFAULT_USER_PREFERENCES: UserPreferencesResponse = {

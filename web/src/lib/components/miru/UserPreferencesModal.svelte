@@ -89,7 +89,7 @@
 		{ value: 'dmy', label: 'DD/MM/YYYY (EU)' }
 	];
 
-	const RANGE_OPTIONS = (['7d', '30d', '90d', 'all'] as const satisfies readonly StatsRange[]).map((range) => ({ value: range, label: range }));
+	const RANGE_OPTIONS = (['7d', '30d', '90d'] as const satisfies readonly StatsRange[]).map((range) => ({ value: range, label: range }));
 
 	const ANALYTICS_METRIC_OPTIONS: { value: AnalyticsMetricPreference; label: string }[] = [
 		{ value: 'plays', label: 'Play count' },

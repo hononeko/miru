@@ -57,6 +57,12 @@ describe('UserPreferencesModal password change', () => {
 			expect(radio.className).toContain('border-transparent');
 			expect(radio.className).not.toContain('bg-cyan-soft');
 		}
+
+		const rangeRadios = Array.from(
+			screen.getByRole('radiogroup', { name: 'Default stats range' }).querySelectorAll('[role="radio"]'),
+			(el) => el.textContent?.trim()
+		);
+		expect(rangeRadios).toEqual(['7d', '30d', '90d']);
 	});
 
 	it('renders Change Password for LOCAL accounts, validates inputs, and submits to /api/v1/auth/me/password', async () => {

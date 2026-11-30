@@ -243,3 +243,38 @@ tests:
       - template: templates/statefulset.yaml
         isNull:
           path: spec.strategy
+
+  - it: renders tuned startup, readiness, and liveness probe defaults on StatefulSet
+    asserts:
+      - template: templates/statefulset.yaml
+        equal:
+          path: spec.template.spec.containers[0].startupProbe
+          value:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 1
+            timeoutSeconds: 2
+            failureThreshold: 60
+      - template: templates/statefulset.yaml
+        equal:
+          path: spec.template.spec.containers[0].readinessProbe
+          value:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 0
+            periodSeconds: 2
+            timeoutSeconds: 2
+            failureThreshold: 3
+      - template: templates/statefulset.yaml
+        equal:
+          path: spec.template.spec.containers[0].livenessProbe
+          value:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3

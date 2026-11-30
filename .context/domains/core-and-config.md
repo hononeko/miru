@@ -23,7 +23,7 @@ main() (Application.kt)
 
 | Area | Path | Responsibility & Contracts |
 |---|---|---|
-| Entrypoint & DI | `src/main/kotlin/app/hononeko/miru/Application.kt`, `src/main/kotlin/app/hononeko/miru/ServiceFactories.kt` | `MiruJson` (`ignoreUnknownKeys`, `encodeDefaults`, `explicitNulls = false`), `miruModule(...)`, `registerLifecycleHandlers`, `cleanupOnStartupFailure`, `LazyCloseableHttpClient`, `resolveAppVersion()`; `ServiceFactories.kt` builds identity-aware history/tautulli/importer services |
+| Entrypoint & DI | `src/main/kotlin/app/hononeko/miru/Application.kt`, `src/main/kotlin/app/hononeko/miru/ServiceFactories.kt`, `src/main/kotlin/app/hononeko/miru/ShutdownCoordinator.kt` | `MiruJson` (`ignoreUnknownKeys`, `encodeDefaults`, `explicitNulls = false`), `miruModule(...)`, `registerLifecycleHandlers`, `cleanupOnStartupFailure`, bounded parallel `stopAllWithBudget` + `ensureSseShutdownJob`, `LazyCloseableHttpClient`, `resolveAppVersion()`; `ServiceFactories.kt` builds identity-aware history/tautulli/importer services |
 | Config loader | `src/main/kotlin/app/hononeko/miru/config/AppConfig.kt` | Typed `AppConfig` + `AppConfigLoader` (`Either<MiruError.ValidationError, AppConfig>`). Precedence: env var > HOCON (`application.conf`) > default. Secrets redacted in `toString()` |
 | Config defaults | `src/main/resources/application.conf` | HOCON fallback tree (`miru.*`) for server, database, plex, jellyfin, security, session, tautulliCompat, metrics, guardrails, auth |
 | Domain errors | `src/main/kotlin/app/hononeko/miru/domain/error/MiruError.kt` | Sealed `MiruError` (`ValidationError`, `Unauthorized`, `Forbidden`, `NotFound`, `Conflict`, `TooManyRequests`, `UpstreamAuthError`, `UpstreamUnavailable`, `PersistenceError`, `InternalError`) |

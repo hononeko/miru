@@ -8,6 +8,7 @@ import app.hononeko.miru.auth.authenticated
 import app.hononeko.miru.auth.requireMiruPrincipal
 import app.hononeko.miru.config.AuthMode
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.ensureSseShutdownJob
 import app.hononeko.miru.service.StreamsAndUsersService
 import app.hononeko.miru.session.SessionEvent
 import arrow.core.Either
@@ -51,6 +52,7 @@ fun Route.streamsAndUsersRoutes(
     keepaliveInterval: Duration = DEFAULT_SSE_KEEPALIVE_INTERVAL,
 ) {
     val sessionEventFrames = sessionEvents?.let { SessionEventFrames(it, streamsAndUsersService, application) }
+    val sseShutdownJob = application.ensureSseShutdownJob()
     authenticated(authService = authService, authMode = authMode) {
         route("/api/v1/streams") {
             get {
@@ -64,6 +66,9 @@ fun Route.streamsAndUsersRoutes(
             }
 
             sse("/events") {
+                if (sseShutdownJob.isCompleted) {
+                    return@sse
+                }
                 val serverId = call.request.queryParameters["serverId"]?.trim()?.takeIf { it.isNotEmpty() }
                 val principal =
                     call.requireMiruPrincipal().fold(
@@ -78,6 +83,7 @@ fun Route.streamsAndUsersRoutes(
                     streamsAndUsersService = streamsAndUsersService,
                     sessionEventFrames = sessionEventFrames,
                     keepaliveInterval = keepaliveInterval,
+                    shutdownJob = sseShutdownJob,
                     serverId = serverId,
                 )
             }
@@ -145,9 +151,13 @@ private suspend fun ServerSSESession.streamEventsSse(
     streamsAndUsersService: StreamsAndUsersService,
     sessionEventFrames: SessionEventFrames?,
     keepaliveInterval: Duration,
+    shutdownJob: Job,
     serverId: String? = null,
     clock: () -> Long = System::currentTimeMillis,
 ) {
+    if (shutdownJob.isCompleted) {
+        return
+    }
     val snapshot =
         streamsAndUsersService.listActiveStreams(principal, serverId = serverId).fold(
             ifLeft = { error ->
@@ -157,7 +167,7 @@ private suspend fun ServerSSESession.streamEventsSse(
             ifRight = { it },
         )
 
-    if (!trySendEvent(ServerSentEvent(data = MiruJson.encodeToString(snapshot), event = "snapshot"))) {
+    if (shutdownJob.isCompleted || !trySendEvent(ServerSentEvent(data = MiruJson.encodeToString(snapshot), event = "snapshot"))) {
         return
     }
 
@@ -192,9 +202,17 @@ private suspend fun ServerSSESession.streamEventsSse(
                 }
             }
 
+        val shutdownWatcher =
+            launch {
+                shutdownJob.join()
+                eventsJob.cancel()
+                pingJob.cancel()
+            }
+
         try {
             eventsJob.join()
         } finally {
+            shutdownWatcher.cancel()
             eventsJob.cancel()
             pingJob.cancel()
         }

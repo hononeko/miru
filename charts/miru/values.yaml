@@ -101,9 +101,9 @@ startupProbe:
   httpGet:
     path: /healthz
     port: http
-  periodSeconds: 5
-  timeoutSeconds: 3
-  failureThreshold: 24
+  periodSeconds: 1
+  timeoutSeconds: 2
+  failureThreshold: 60
 
 livenessProbe:
   enabled: true
@@ -120,9 +120,9 @@ readinessProbe:
   httpGet:
     path: /readyz
     port: http
-  initialDelaySeconds: 5
-  periodSeconds: 10
-  timeoutSeconds: 3
+  initialDelaySeconds: 0
+  periodSeconds: 2
+  timeoutSeconds: 2
   failureThreshold: 3
 
 service:

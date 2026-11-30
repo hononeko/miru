@@ -22,6 +22,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -59,7 +60,7 @@ class TautulliImportJobManager(
     private val completedJobTtlMs: Long = COMPLETED_JOB_TTL_MS,
     private val clock: () -> Long = System::currentTimeMillis,
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
-    private val scope: CoroutineScope =
+    private var scope: CoroutineScope =
         CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("tautulli-import-jobs")),
 ) {
     private val logger = LoggerFactory.getLogger(TautulliImportJobManager::class.java)
@@ -482,6 +483,16 @@ class TautulliImportJobManager(
         purgeExpiredEntries()
         val entry = jobs[jobId] ?: return Either.Left(MiruError.NotFound("TautulliImportJob", jobId))
         return Either.Right(entry.snapshot())
+    }
+
+    /** Re-enables staged uploads and ensures an active scope after an earlier [stop] (e.g. leadership re-acquisition). */
+    fun start() {
+        synchronized(stateLock) {
+            stopped = false
+            if (!scope.isActive) {
+                scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("tautulli-import-jobs"))
+            }
+        }
     }
 
     /** Cancels all running import jobs, shuts down the coroutine scope, and deletes all staged files. */

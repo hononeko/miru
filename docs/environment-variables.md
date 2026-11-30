@@ -33,6 +33,17 @@ For examples, see [`docker-compose.yml`](docker-compose.yml), the [Helm chart](.
 
 Miru applies its database migrations on startup for both engines.
 
+## Leader election
+
+When `DB_ENGINE=postgres`, enabling leader election lets a new pod start up and pass `/readyz` as a standby follower during a Kubernetes `RollingUpdate` while only the pod holding the PostgreSQL advisory lock runs media-server watchers, stream guardrails, webhooks, and scheduled syncs.
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `LEADER_ELECTION_ENABLED` | `false` | `true` enables PostgreSQL session-level advisory-lock leader election. Requires `DB_ENGINE=postgres` (SQLite deployments must use `Recreate` or `StatefulSet`). |
+| `LEADER_ELECTION_LOCK_KEY` | `5569072940525633860` (`0x4D4952554C454144`) | Signed 64-bit PostgreSQL advisory lock key passed to `pg_try_advisory_lock`. Change only if sharing one PostgreSQL database with another Miru cluster using a different key. |
+| `LEADER_ELECTION_RETRY_INTERVAL_SECONDS` | `1` | Seconds a standby follower waits between attempts to acquire the advisory lock (`1` to `60`). |
+| `LEADER_ELECTION_HEALTH_CHECK_INTERVAL_SECONDS` | `5` | Seconds the active leader waits between verifying that its PostgreSQL session still holds the advisory lock (`1` to `60`). |
+
 ## Plex
 
 Miru connects to Plex in one of two ways:

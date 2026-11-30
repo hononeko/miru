@@ -15,11 +15,16 @@ import arrow.core.Either
  */
 class CachingMediaServerRepository(
     private val delegate: MediaServerRepository,
+    isCacheActive: () -> Boolean = { true },
 ) : MediaServerRepository {
-    private val snapshot = ReferenceTableSnapshot { delegate.findAll() }
+    private val snapshot = ReferenceTableSnapshot(isCacheActive) { delegate.findAll() }
 
     /** Changes after every write; see [ReferenceTableSnapshot.generation]. */
     fun snapshotGeneration(): Long = snapshot.generation()
+
+    fun invalidateCache() {
+        snapshot.invalidate()
+    }
 
     override suspend fun findAll(): Either<MiruError.PersistenceError, List<MediaServerRecord>> = snapshot.rows()
 

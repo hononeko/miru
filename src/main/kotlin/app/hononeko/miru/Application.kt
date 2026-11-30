@@ -23,10 +23,15 @@ import app.hononeko.miru.auth.oidc.OidcAuthService
 import app.hononeko.miru.auth.oidc.OidcClient
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AppConfigLoader
+import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.config.resolveTautulliImportStagingDir
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.health.NamedReadinessCheck
 import app.hononeko.miru.health.ReadinessService
+import app.hononeko.miru.leadership.LeaderElectionCoordinator
+import app.hononeko.miru.leadership.LeaderLock
+import app.hononeko.miru.leadership.LeadershipState
+import app.hononeko.miru.leadership.PostgresAdvisoryLeaderLock
 import app.hononeko.miru.http.MAX_TAUTULLI_UPLOAD_BYTES
 import app.hononeko.miru.http.adminImportRoutes
 import app.hononeko.miru.http.artworkRoutes
@@ -147,12 +152,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import org.slf4j.LoggerFactory
 import org.slf4j.bridge.SLF4JBridgeHandler
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.system.exitProcess
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
@@ -196,6 +205,7 @@ internal data class CoreServiceWiring(
     val jellyfinQuickConnectClient: JellyfinQuickConnectClient,
     val jellyfinQuickConnectService: JellyfinQuickConnectService,
     val artworkProxyService: ArtworkProxyService,
+    val liveActiveSessionRepository: LiveActiveSessionRepository,
     val streamsAndUsersService: StreamsAndUsersService,
     val streamControlService: StreamControlService,
     val libraryQueryService: LibraryQueryService,
@@ -205,18 +215,93 @@ internal data class CoreServiceWiring(
     val syncServices: SyncServices,
 )
 
+private val INITIAL_FOLLOWER_STATE: LeadershipState =
+    object : LeadershipState {
+        private val followerFlow = MutableStateFlow(false).asStateFlow()
+        override val isLeader: Boolean = false
+        override val state: StateFlow<Boolean> = followerFlow
+    }
+
+internal data class ServerRuntime(
+    val server: EmbeddedServer<NettyApplicationEngine, NettyApplicationEngine.Configuration>,
+    val wiring: CoreServiceWiring,
+    val authService: AuthService,
+    val statsCache: StatsResultCache,
+    val mediaServerRepository: CachingMediaServerRepository,
+    val metricsRuntime: MetricsRuntime?,
+    val tautulliImportJobManager: TautulliImportJobManager,
+    val oidcClient: OidcClient?,
+    val leaderElectionCoordinator: LeaderElectionCoordinator?,
+)
+
 private fun runServer() {
     val appVersion = resolveAppVersion()
     val appConfig = loadStartupConfig()
     val databaseHandle = initDatabase(appConfig)
-    val statsCache = createStatsResultCache(appConfig)
-    val mediaServerRepository = CachingMediaServerRepository(ExposedMediaServerRepository(databaseHandle).invalidatingStats(statsCache))
+    val runtime =
+        createServerRuntime(
+            appConfig = appConfig,
+            appVersion = appVersion,
+            databaseHandle = databaseHandle,
+        )
+    try {
+        runtime.metricsRuntime?.dedicatedServer?.let { dedicatedMetricsServer ->
+            logger.info("Starting Prometheus metrics listener on {}:{}", appConfig.metrics.host, appConfig.metrics.port)
+            dedicatedMetricsServer.start(wait = false)
+        }
+        runtime.server.start(wait = true)
+    } catch (e: Throwable) {
+        cleanupOnStartupFailure(
+            syncServices = runtime.wiring.syncServices,
+            plexRuntimeManager = runtime.wiring.mediaServerRegistry,
+            databaseHandle = databaseHandle,
+            metricsRuntime = runtime.metricsRuntime,
+            tautulliImportJobManager = runtime.tautulliImportJobManager,
+            runtime.wiring.plexOAuthHttpClient,
+            runtime.wiring.jellyfinQuickConnectHttpClient,
+            runtime.wiring.webhookBundle.httpClient,
+            runtime.oidcClient,
+            leaderElectionCoordinator = runtime.leaderElectionCoordinator,
+        )
+        throw e
+    }
+}
+
+@Suppress("LongMethod")
+internal fun createServerRuntime(
+    appConfig: AppConfig,
+    appVersion: String,
+    databaseHandle: DatabaseHandle,
+    leaderLockFactory: (DatabaseConfig.Postgres, Long) -> LeaderLock = { pg, key ->
+        PostgresAdvisoryLeaderLock.forConfig(pg, key)
+    },
+): ServerRuntime {
+    val leadershipRef =
+        AtomicReference(
+            if (appConfig.leaderElection.enabled) INITIAL_FOLLOWER_STATE else LeadershipState.ALWAYS_LEADER,
+        )
+    val isLeader: () -> Boolean = { leadershipRef.get().isLeader }
+    val statsCache = createStatsResultCache(appConfig, isCacheActive = isLeader)
+    val mediaServerRepository =
+        CachingMediaServerRepository(
+            delegate = ExposedMediaServerRepository(databaseHandle).invalidatingStats(statsCache),
+            isCacheActive = isLeader,
+        )
     val userRepository = ExposedUserRepository(databaseHandle).invalidatingStats(statsCache)
     val playbackHistoryRepository = ExposedPlaybackHistoryRepository(databaseHandle).invalidatingStats(statsCache)
     val accountRepository = ExposedAuthAccountRepository(databaseHandle).invalidatingStats(statsCache)
     val sessionRepository = ExposedAuthSessionRepository(databaseHandle)
     val emailLinker = EmailMediaUserLinker(accountRepository, userRepository, appConfig.auth)
-    val authService = initAuthService(appConfig, databaseHandle, accountRepository, sessionRepository, userRepository, emailLinker)
+    val authService =
+        initAuthService(
+            appConfig = appConfig,
+            databaseHandle = databaseHandle,
+            accountRepository = accountRepository,
+            sessionRepository = sessionRepository,
+            userRepository = userRepository,
+            emailLinker = emailLinker,
+            principalCacheActive = isLeader,
+        )
     val (oidcClient, oidcAuthService) = initOidcServices(appConfig, authService, accountRepository, emailLinker)
     val tautulliImporterService =
         createTautulliImporterService(mediaServerRepository, userRepository, playbackHistoryRepository, appConfig, accountRepository) {
@@ -242,6 +327,7 @@ private fun runServer() {
             accountRepository = accountRepository,
             onExpiredSessionsCleaned = { nowMs -> authService.evictExpiredSessions(nowMs) },
             onAccountProfileChanged = authService::invalidateAccount,
+            isCacheActive = isLeader,
         )
     val historyAndStatsService =
         createHistoryAndStatsService(
@@ -271,6 +357,27 @@ private fun runServer() {
             metricsRuntime = metricsRuntime,
             authService = authService,
         )
+    val applicationRef = AtomicReference<Application?>(null)
+    val invalidateAllCaches =
+        createCacheInvalidator(
+            authService = authService,
+            statsCache = statsCache,
+            mediaServerRepository = mediaServerRepository,
+            webhookTargetRepository = wiring.webhookBundle.targetRepository,
+            liveActiveSessionRepository = wiring.liveActiveSessionRepository,
+        )
+    val leaderElectionCoordinator =
+        createLeaderElectionCoordinator(
+            appConfig = appConfig,
+            wiring = wiring,
+            tautulliImportJobManager = tautulliImportJobManager,
+            invalidateAllCaches = invalidateAllCaches,
+            applicationProvider = { applicationRef.get() },
+            leaderLockFactory = leaderLockFactory,
+        )
+    if (leaderElectionCoordinator != null) {
+        leadershipRef.set(leaderElectionCoordinator)
+    }
 
     val server =
         buildMainServer(
@@ -286,27 +393,21 @@ private fun runServer() {
             metricsRuntime = metricsRuntime,
             mediaServerManagementService = mediaServerManagementService,
             tautulliImportJobManager = tautulliImportJobManager,
+            leadershipState = leaderElectionCoordinator ?: LeadershipState.ALWAYS_LEADER,
+            leaderElectionCoordinator = leaderElectionCoordinator,
+            onApplicationCreated = { applicationRef.set(it) },
         )
-    try {
-        metricsRuntime?.dedicatedServer?.let { dedicatedMetricsServer ->
-            logger.info("Starting Prometheus metrics listener on {}:{}", appConfig.metrics.host, appConfig.metrics.port)
-            dedicatedMetricsServer.start(wait = false)
-        }
-        server.start(wait = true)
-    } catch (e: Throwable) {
-        cleanupOnStartupFailure(
-            syncServices = wiring.syncServices,
-            plexRuntimeManager = wiring.mediaServerRegistry,
-            databaseHandle = databaseHandle,
-            metricsRuntime = metricsRuntime,
-            tautulliImportJobManager = tautulliImportJobManager,
-            wiring.plexOAuthHttpClient,
-            wiring.jellyfinQuickConnectHttpClient,
-            wiring.webhookBundle.httpClient,
-            oidcClient,
-        )
-        throw e
-    }
+    return ServerRuntime(
+        server = server,
+        wiring = wiring,
+        authService = authService,
+        statsCache = statsCache,
+        mediaServerRepository = mediaServerRepository,
+        metricsRuntime = metricsRuntime,
+        tautulliImportJobManager = tautulliImportJobManager,
+        oidcClient = oidcClient,
+        leaderElectionCoordinator = leaderElectionCoordinator,
+    )
 }
 
 @Suppress("LongParameterList")
@@ -323,6 +424,9 @@ internal fun buildMainServer(
     metricsRuntime: MetricsRuntime?,
     mediaServerManagementService: MediaServerManagementService,
     tautulliImportJobManager: TautulliImportJobManager? = null,
+    leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
+    leaderElectionCoordinator: LeaderElectionCoordinator? = null,
+    onApplicationCreated: (Application) -> Unit = {},
 ): EmbeddedServer<NettyApplicationEngine, NettyApplicationEngine.Configuration> {
     val readinessChecks = listOf(NamedReadinessCheck("database", DatabaseReadinessCheck(databaseHandle)))
     return embeddedServer(
@@ -336,6 +440,7 @@ internal fun buildMainServer(
             shutdownTimeout = NETTY_SHUTDOWN_TIMEOUT_MS
         },
     ) {
+        onApplicationCreated(this)
         registerLifecycleHandlers(
             syncServices = wiring.syncServices,
             databaseHandle = databaseHandle,
@@ -346,6 +451,7 @@ internal fun buildMainServer(
             wiring.jellyfinQuickConnectHttpClient,
             wiring.webhookBundle.httpClient,
             oidcClient,
+            leaderElectionCoordinator = leaderElectionCoordinator,
         )
         miruModule(
             config = appConfig,
@@ -373,6 +479,7 @@ internal fun buildMainServer(
             mediaServerRegistry = wiring.mediaServerRegistry,
             mediaServerManagementService = mediaServerManagementService,
             syncServerUsers = { serverId -> wiring.syncServices.syncUsersOf(serverId) },
+            leadershipState = leadershipState,
         )
     }
 }
@@ -390,6 +497,7 @@ internal fun createCoreServiceWiring(
     accountRepository: AuthAccountRepository? = null,
     onExpiredSessionsCleaned: (Long) -> Unit = {},
     onAccountProfileChanged: (String) -> Unit = {},
+    isCacheActive: () -> Boolean = { true },
 ): CoreServiceWiring {
     val libraryRepository = ExposedLibraryRepository(databaseHandle)
     val (plexRuntimeManager, jellyfinRuntimeManager, mediaServerRegistry) =
@@ -406,13 +514,7 @@ internal fun createCoreServiceWiring(
     val jellyfinQuickConnectHttpClient = LazyCloseableHttpClient { createJellyfinHttpClient() }
     val jellyfinQuickConnectClient = JellyfinQuickConnectClient({ jellyfinQuickConnectHttpClient.client }, appVersion)
     val jellyfinQuickConnectService =
-        JellyfinQuickConnectService(
-            jellyfinConfig = appConfig.jellyfin,
-            encryptionKey = appConfig.plex.encryptionKey,
-            quickConnectClient = jellyfinQuickConnectClient,
-            mediaServerRepository = mediaServerRepository,
-            runtimeManager = jellyfinRuntimeManager,
-        )
+        createJellyfinQuickConnectService(appConfig, jellyfinQuickConnectClient, mediaServerRepository, jellyfinRuntimeManager)
     val artworkProxyService =
         createArtworkProxyService(
             plexRuntimeManager = plexRuntimeManager,
@@ -423,13 +525,16 @@ internal fun createCoreServiceWiring(
             authAccountRepository = accountRepository,
         )
     val activeSessionRepository = ExposedActiveSessionRepository(databaseHandle)
+    val liveActiveSessionRepository =
+        LiveActiveSessionRepository(
+            delegate = activeSessionRepository,
+            engines = mediaServerRegistry.runtimes.map { it.sessionEngine },
+            mediaServerRepository = mediaServerRepository,
+            useLiveEngines = isCacheActive,
+        )
     val streamsAndUsersService =
         createStreamsAndUsersService(
-            LiveActiveSessionRepository(
-                delegate = activeSessionRepository,
-                engines = mediaServerRegistry.runtimes.map { it.sessionEngine },
-                mediaServerRepository = mediaServerRepository,
-            ),
+            liveActiveSessionRepository,
             userRepository,
             playbackHistoryRepository,
             mediaServerRepository,
@@ -439,7 +544,7 @@ internal fun createCoreServiceWiring(
             libraryRepository,
         )
     val webhookBundle =
-        createWebhookServices(databaseHandle, mediaServerRegistry, userRepository, appConfig, appVersion, accountRepository)
+        createWebhookServices(databaseHandle, mediaServerRegistry, userRepository, appConfig, appVersion, accountRepository, isCacheActive)
     val streamControlService =
         createStreamControlService(
             plexRuntimeManager,
@@ -495,6 +600,7 @@ internal fun createCoreServiceWiring(
         jellyfinQuickConnectClient = jellyfinQuickConnectClient,
         jellyfinQuickConnectService = jellyfinQuickConnectService,
         artworkProxyService = artworkProxyService,
+        liveActiveSessionRepository = liveActiveSessionRepository,
         streamsAndUsersService = streamsAndUsersService,
         streamControlService = streamControlService,
         libraryQueryService = libraryQueryService,
@@ -600,9 +706,24 @@ private fun createPlexOAuthService(
         runtimeManager = plexRuntimeManager,
     )
 
+private fun createJellyfinQuickConnectService(
+    appConfig: AppConfig,
+    jellyfinQuickConnectClient: JellyfinQuickConnectClient,
+    mediaServerRepository: MediaServerRepository,
+    jellyfinRuntimeManager: JellyfinRuntimeManager,
+): JellyfinQuickConnectService =
+    JellyfinQuickConnectService(
+        jellyfinConfig = appConfig.jellyfin,
+        encryptionKey = appConfig.plex.encryptionKey,
+        quickConnectClient = jellyfinQuickConnectClient,
+        mediaServerRepository = mediaServerRepository,
+        runtimeManager = jellyfinRuntimeManager,
+    )
+
 internal data class WebhookServicesBundle(
     val httpClient: LazyCloseableHttpClient,
     val scope: CoroutineScope,
+    val targetRepository: CachingWebhookTargetRepository,
     val dispatcher: WebhookDispatcher,
     val rail: WebhookRail,
     val sourceRunner: WebhookSourceRunner,
@@ -617,9 +738,14 @@ private fun createWebhookServices(
     appConfig: AppConfig,
     appVersion: String,
     authAccountRepository: AuthAccountRepository?,
+    isCacheActive: () -> Boolean = { true },
 ): WebhookServicesBundle {
     val httpClient = LazyCloseableHttpClient { createWebhookHttpClient() }
-    val targetRepository = CachingWebhookTargetRepository(ExposedWebhookTargetRepository(databaseHandle))
+    val targetRepository =
+        CachingWebhookTargetRepository(
+            delegate = ExposedWebhookTargetRepository(databaseHandle),
+            isCacheActive = isCacheActive,
+        )
     val deliveryRepository = ExposedWebhookDeliveryRepository(databaseHandle)
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("outbound-webhooks"))
     val dispatcher =
@@ -673,6 +799,7 @@ private fun createWebhookServices(
     return WebhookServicesBundle(
         httpClient = httpClient,
         scope = scope,
+        targetRepository = targetRepository,
         dispatcher = dispatcher,
         rail = rail,
         sourceRunner = sourceRunner,
@@ -704,11 +831,79 @@ internal fun createArtworkProxyService(
 private fun MiruMetricsService.statsCacheListener(): StatsCacheListener =
     StatsCacheListener { endpoint, hit -> recordStatsCacheLookup(endpoint.label, hit) }
 
-private fun createStatsResultCache(appConfig: AppConfig): StatsResultCache =
+private fun createStatsResultCache(
+    appConfig: AppConfig,
+    isCacheActive: () -> Boolean = { true },
+): StatsResultCache =
     StatsResultCache(
         maxBytes = StatsResultCache.megabytes(appConfig.statsCache.maxMegabytes),
         ttlMs = appConfig.statsCache.ttlSeconds * MILLIS_PER_SECOND,
+        isCacheActive = isCacheActive,
     )
+
+internal fun createCacheInvalidator(
+    authService: AuthService,
+    statsCache: StatsResultCache,
+    mediaServerRepository: CachingMediaServerRepository,
+    webhookTargetRepository: CachingWebhookTargetRepository,
+    liveActiveSessionRepository: LiveActiveSessionRepository,
+): () -> Unit =
+    {
+        authService.invalidateAll()
+        statsCache.invalidate()
+        mediaServerRepository.invalidateCache()
+        webhookTargetRepository.invalidateCache()
+        liveActiveSessionRepository.invalidateCache()
+    }
+
+@Suppress("LongParameterList")
+internal fun createLeaderElectionCoordinator(
+    appConfig: AppConfig,
+    wiring: CoreServiceWiring,
+    tautulliImportJobManager: TautulliImportJobManager?,
+    invalidateAllCaches: () -> Unit,
+    applicationProvider: () -> Application?,
+    leaderLockFactory: (DatabaseConfig.Postgres, Long) -> LeaderLock = { pg, key ->
+        PostgresAdvisoryLeaderLock.forConfig(pg, key)
+    },
+): LeaderElectionCoordinator? {
+    if (!appConfig.leaderElection.enabled) {
+        return null
+    }
+    val pgConfig =
+        requireNotNull(appConfig.database as? DatabaseConfig.Postgres) {
+            "Leader election requires DB_ENGINE=postgres"
+        }
+    val leaderLock = leaderLockFactory(pgConfig, appConfig.leaderElection.lockKey)
+    return LeaderElectionCoordinator(
+        leaderLock = leaderLock,
+        retryInterval = appConfig.leaderElection.retryIntervalSeconds.seconds,
+        healthCheckInterval = appConfig.leaderElection.healthCheckIntervalSeconds.seconds,
+        onBeforeBecomeLeader = {
+            applicationProvider()?.resetSseStreamsIfNotStopping()
+            invalidateAllCaches()
+        },
+        onLeadershipAcquired = {
+            startLeaderBackgroundWorkers(
+                syncServices = wiring.syncServices,
+                realtimes = listOf(wiring.mediaServerRegistry),
+                tautulliImportJobManager = tautulliImportJobManager,
+            )
+        },
+        onLeadershipLost = {
+            applicationProvider()?.cancelSseStreams()
+            invalidateAllCaches()
+            val tasks =
+                buildLeaderShutdownTasks(
+                    syncServices = wiring.syncServices,
+                    realtimes = listOf(wiring.mediaServerRegistry),
+                    tautulliImportJobManager = tautulliImportJobManager,
+                )
+            val summary = stopAllWithBudget(OVERALL_SHUTDOWN_BUDGET, tasks)
+            logShutdownSummary(summary, OVERALL_SHUTDOWN_BUDGET, phase = "leadership loss")
+        },
+    )
+}
 
 @Suppress("LongParameterList")
 private fun createStreamsAndUsersService(
@@ -1088,6 +1283,7 @@ private fun initAuthService(
     sessionRepository: ExposedAuthSessionRepository,
     userRepository: UserRepository,
     emailLinker: EmailMediaUserLinker,
+    principalCacheActive: () -> Boolean = { true },
 ): AuthService {
     val authService =
         AuthService(
@@ -1099,6 +1295,7 @@ private fun initAuthService(
             authConfig = appConfig.auth,
             preferencesRepository = ExposedUserPreferencesRepository(databaseHandle),
             emailLinker = emailLinker,
+            principalCacheActive = principalCacheActive,
         )
     runBlocking {
         authService.bootstrapAdminIfConfigured()
@@ -1160,6 +1357,7 @@ fun Application.miruModule(
     syncServerUsers: (suspend (serverId: String) -> Unit)? = null,
     tautulliMaxUploadBytes: Long = MAX_TAUTULLI_UPLOAD_BYTES,
     jsonMaxBodyBytes: Long = DEFAULT_JSON_BODY_LIMIT_BYTES,
+    leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
 ) {
     val effectiveImportJobManager =
         tautulliImportJobManager
@@ -1183,7 +1381,7 @@ fun Application.miruModule(
         val shutdownState = lifecycleShutdownState()
         shutdownState.registerRealtime(realtime)
         monitor.subscribe(ApplicationStarted) {
-            if (shutdownState.markStartedIfNew(realtime)) {
+            if (!shutdownState.deferRealtimeStartToLeader.get() && shutdownState.markStartedIfNew(realtime)) {
                 logger.info("Starting real-time media server pipeline")
                 realtime.start()
             }
@@ -1250,6 +1448,7 @@ fun Application.miruModule(
                 mediaServerManagementService = mediaServerManagementService,
                 syncServerUsers = syncServerUsers,
                 tautulliMaxUploadBytes = tautulliMaxUploadBytes,
+                leadershipState = leadershipState,
             )
         }
         if (metricsService != null && config.metrics.enabled && config.metrics.port == config.server.port) {
@@ -1285,6 +1484,7 @@ private fun io.ktor.server.routing.Routing.registerAuthenticatedRoutes(
     mediaServerManagementService: MediaServerManagementService?,
     syncServerUsers: (suspend (serverId: String) -> Unit)?,
     tautulliMaxUploadBytes: Long,
+    leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
 ) {
     authRoutes(
         authService = authService,
@@ -1300,6 +1500,7 @@ private fun io.ktor.server.routing.Routing.registerAuthenticatedRoutes(
             plexOAuthService = plexOAuthService,
             authService = authService,
             authMode = config.auth.mode,
+            leadershipState = leadershipState,
         )
     }
     if (jellyfinQuickConnectService != null) {
@@ -1307,6 +1508,7 @@ private fun io.ktor.server.routing.Routing.registerAuthenticatedRoutes(
             jellyfinQuickConnectService = jellyfinQuickConnectService,
             authService = authService,
             authMode = config.auth.mode,
+            leadershipState = leadershipState,
         )
     }
     if (mediaServerRegistry != null) {
@@ -1315,6 +1517,7 @@ private fun io.ktor.server.routing.Routing.registerAuthenticatedRoutes(
             authService = authService,
             authMode = config.auth.mode,
             mediaServerManagementService = mediaServerManagementService,
+            leadershipState = leadershipState,
         )
     }
     if (artworkProxyService != null) {
@@ -1338,6 +1541,7 @@ private fun io.ktor.server.routing.Routing.registerAuthenticatedRoutes(
             streamsAndUsersService = streamsAndUsersService,
             sessionEvents = sessionEvents,
             keepaliveInterval = sseKeepaliveInterval,
+            leadershipState = leadershipState,
         )
     }
     if (streamControlService != null) {
@@ -1345,6 +1549,7 @@ private fun io.ktor.server.routing.Routing.registerAuthenticatedRoutes(
             streamControlService = streamControlService,
             authService = authService,
             authMode = config.auth.mode,
+            leadershipState = leadershipState,
         )
     }
     if (webhookService != null) {
@@ -1367,6 +1572,7 @@ private fun io.ktor.server.routing.Routing.registerAuthenticatedRoutes(
             librarySyncTrigger = librarySyncTrigger,
             authService = authService,
             authMode = config.auth.mode,
+            leadershipState = leadershipState,
         )
     }
     if (tautulliImporterService != null) {
@@ -1377,6 +1583,7 @@ private fun io.ktor.server.routing.Routing.registerAuthenticatedRoutes(
             watchedThresholdPercent = config.session.watchedThresholdPercent,
             maxUploadBytes = tautulliMaxUploadBytes,
             tautulliImportJobManager = tautulliImportJobManager,
+            leadershipState = leadershipState,
         )
     }
     if (tautulliCompatService != null && config.tautulliCompat.enabled) {

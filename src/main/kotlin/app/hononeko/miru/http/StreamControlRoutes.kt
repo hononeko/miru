@@ -7,6 +7,7 @@ import app.hononeko.miru.auth.authenticated
 import app.hononeko.miru.auth.requireMiruPrincipal
 import app.hononeko.miru.config.AuthMode
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.leadership.LeadershipState
 import app.hononeko.miru.persistence.model.TerminationAuditAction
 import app.hononeko.miru.persistence.model.TerminationAuditFilter
 import app.hononeko.miru.persistence.model.TerminationAuditSource
@@ -30,25 +31,32 @@ fun Route.streamControlRoutes(
     streamControlService: StreamControlService,
     authService: AuthService,
     authMode: AuthMode,
+    leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
 ) {
     authenticated(authService = authService, authMode = authMode, requiredRole = MiruRole.ADMIN) {
-        post("/api/v1/streams/{sessionId}/terminate") {
-            val sessionId = call.parameters["sessionId"].orEmpty()
-            val request =
-                call.receiveOptionalTerminateRequest().fold(
-                    ifLeft = { error ->
-                        call.respondError(error)
-                        return@post
-                    },
-                    ifRight = { it },
-                )
-            val serverId = call.request.queryParameters["serverId"]
-            val result =
-                either {
-                    val principal = call.requireMiruPrincipal().bind()
-                    streamControlService.terminateStream(principal, sessionId, request.reason, serverId = serverId).bind()
-                }
-            call.respondEither(result)
+        leaderOnly(
+            leadershipState = leadershipState,
+            detail = "Stream termination is temporarily unavailable while this instance is standing by " +
+                "during a rolling update; please retry shortly.",
+        ) {
+            post("/api/v1/streams/{sessionId}/terminate") {
+                val sessionId = call.parameters["sessionId"].orEmpty()
+                val request =
+                    call.receiveOptionalTerminateRequest().fold(
+                        ifLeft = { error ->
+                            call.respondError(error)
+                            return@post
+                        },
+                        ifRight = { it },
+                    )
+                val serverId = call.request.queryParameters["serverId"]
+                val result =
+                    either {
+                        val principal = call.requireMiruPrincipal().bind()
+                        streamControlService.terminateStream(principal, sessionId, request.reason, serverId = serverId).bind()
+                    }
+                call.respondEither(result)
+            }
         }
 
         route("/api/v1/admin/guardrails") {

@@ -87,11 +87,13 @@ class AuthService(
     private val lastSeenTouchThresholdMs: Long = DEFAULT_LAST_SEEN_TOUCH_THRESHOLD_MS,
     private val principalCacheTtlMs: Long = DEFAULT_PRINCIPAL_CACHE_TTL_MS,
     private val principalCacheMaxEntries: Int = DEFAULT_PRINCIPAL_CACHE_MAX_ENTRIES,
+    principalCacheActive: () -> Boolean = { true },
 ) {
     private val principalCache =
         BoundedPrincipalCache(
             ttlMs = principalCacheTtlMs,
             maxEntries = principalCacheMaxEntries,
+            isCacheActive = principalCacheActive,
         )
 
     init {

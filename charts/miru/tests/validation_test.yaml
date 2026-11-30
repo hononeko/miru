@@ -74,9 +74,9 @@ tests:
     asserts:
       - template: templates/deployment.yaml
         failedTemplate:
-          errorMessage: "strategy.type=RollingUpdate is not supported for Deployment (with either SQLite or PostgreSQL): Miru has no leader election, so overlapping pods during rollout would record duplicate streams, trigger duplicate guardrails, and emit duplicate webhooks. Use strategy.type=Recreate (or workload.kind=StatefulSet)."
+          errorMessage: "strategy.type=RollingUpdate for Deployment requires database.engine=postgres and leaderElection.enabled=true so overlapping pods during rollout cannot record duplicate streams, guardrails, or webhooks. Use strategy.type=Recreate (or workload.kind=StatefulSet) otherwise."
 
-  - it: rejects Deployment with PostgreSQL and strategy.type=RollingUpdate
+  - it: rejects Deployment with PostgreSQL and strategy.type=RollingUpdate without leaderElection.enabled=true
     set:
       database:
         engine: postgres
@@ -89,7 +89,16 @@ tests:
     asserts:
       - template: templates/deployment.yaml
         failedTemplate:
-          errorMessage: "strategy.type=RollingUpdate is not supported for Deployment (with either SQLite or PostgreSQL): Miru has no leader election, so overlapping pods during rollout would record duplicate streams, trigger duplicate guardrails, and emit duplicate webhooks. Use strategy.type=Recreate (or workload.kind=StatefulSet)."
+          errorMessage: "strategy.type=RollingUpdate for Deployment requires database.engine=postgres and leaderElection.enabled=true so overlapping pods during rollout cannot record duplicate streams, guardrails, or webhooks. Use strategy.type=Recreate (or workload.kind=StatefulSet) otherwise."
+
+  - it: rejects leaderElection.enabled=true when database.engine is sqlite
+    set:
+      leaderElection:
+        enabled: true
+    asserts:
+      - template: templates/deployment.yaml
+        failedTemplate:
+          errorMessage: "leaderElection.enabled=true requires database.engine=postgres (SQLite deployments must use Recreate or StatefulSet)."
 
   - it: rejects replicaCount above 1
     set:

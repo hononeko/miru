@@ -12,6 +12,11 @@ both directories:
 Never modify an already-shipped migration file (Flyway checksum validation fails on existing
 installs).
 
+Keep migrations expand/contract compatible with the previous release's running code (during a
+PostgreSQL `RollingUpdate`, old leader pods still run until the new pod takes over): add columns as
+nullable/defaulted first and defer drops or renames to a follow-up release. For large PostgreSQL
+indexes, use `CREATE INDEX CONCURRENTLY` with Flyway `executeInTransaction=false` (`*.sql.conf`).
+
 ### SQLite vs. PostgreSQL Dialect Gotchas
 
 | Concern | SQLite | PostgreSQL |

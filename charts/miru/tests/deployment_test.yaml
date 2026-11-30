@@ -209,3 +209,76 @@ tests:
       - template: templates/configmap.yaml
         isNull:
           path: data.TAUTULLI_IMPORT_TMP_DIR
+      - template: templates/configmap.yaml
+        equal:
+          path: data.LEADER_ELECTION_ENABLED
+          value: "false"
+      - template: templates/deployment.yaml
+        equal:
+          path: spec.strategy.type
+          value: Recreate
+      - template: templates/deployment.yaml
+        isNull:
+          path: spec.template.spec.containers[0].lifecycle
+
+  - it: renders RollingUpdate defaults, preStop sleep hook, and LEADER_ELECTION_ENABLED=true on PostgreSQL
+    set:
+      database:
+        engine: postgres
+        postgres:
+          url: jdbc:postgresql://postgres:5432/miru
+          user: miru
+          password: pg-password
+      leaderElection:
+        enabled: true
+      strategy:
+        type: RollingUpdate
+    asserts:
+      - template: templates/configmap.yaml
+        equal:
+          path: data.LEADER_ELECTION_ENABLED
+          value: "true"
+      - template: templates/deployment.yaml
+        equal:
+          path: spec.strategy
+          value:
+            type: RollingUpdate
+            rollingUpdate:
+              maxSurge: 1
+              maxUnavailable: 0
+      - template: templates/deployment.yaml
+        equal:
+          path: spec.template.spec.containers[0].lifecycle
+          value:
+            preStop:
+              sleep:
+                seconds: 5
+
+  - it: honors custom rollingUpdate and omits preStop hook when leaderElection.preStopSleepSeconds is 0
+    set:
+      database:
+        engine: postgres
+        postgres:
+          url: jdbc:postgresql://postgres:5432/miru
+          user: miru
+          password: pg-password
+      leaderElection:
+        enabled: true
+        preStopSleepSeconds: 0
+      strategy:
+        type: RollingUpdate
+        rollingUpdate:
+          maxSurge: 2
+          maxUnavailable: 0
+    asserts:
+      - template: templates/deployment.yaml
+        equal:
+          path: spec.strategy
+          value:
+            type: RollingUpdate
+            rollingUpdate:
+              maxSurge: 2
+              maxUnavailable: 0
+      - template: templates/deployment.yaml
+        isNull:
+          path: spec.template.spec.containers[0].lifecycle

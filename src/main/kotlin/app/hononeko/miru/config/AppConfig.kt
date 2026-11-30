@@ -230,6 +230,24 @@ data class TautulliImportConfig(
     }
 }
 
+data class LeaderElectionConfig(
+    val enabled: Boolean = false,
+    val lockKey: Long = DEFAULT_LOCK_KEY,
+    val retryIntervalSeconds: Int = DEFAULT_RETRY_INTERVAL_SECONDS,
+    val healthCheckIntervalSeconds: Int = DEFAULT_HEALTH_CHECK_INTERVAL_SECONDS,
+) {
+    companion object {
+        /** Deterministic 64-bit PostgreSQL advisory lock key (ASCII "MIRULEAD"). */
+        const val DEFAULT_LOCK_KEY: Long = 0x4D495255_4C454144L
+        const val DEFAULT_RETRY_INTERVAL_SECONDS = 1
+        const val MIN_RETRY_INTERVAL_SECONDS = 1
+        const val MAX_RETRY_INTERVAL_SECONDS = 60
+        const val DEFAULT_HEALTH_CHECK_INTERVAL_SECONDS = 5
+        const val MIN_HEALTH_CHECK_INTERVAL_SECONDS = 1
+        const val MAX_HEALTH_CHECK_INTERVAL_SECONDS = 60
+    }
+}
+
 data class AppConfig(
     val server: ServerConfig,
     val database: DatabaseConfig,
@@ -242,6 +260,7 @@ data class AppConfig(
     val jellyfin: JellyfinConfig = JellyfinConfig(),
     val statsCache: StatsCacheConfig = StatsCacheConfig(),
     val tautulliImport: TautulliImportConfig = TautulliImportConfig(),
+    val leaderElection: LeaderElectionConfig = LeaderElectionConfig(),
 )
 
 private val stagingDirLogger = LoggerFactory.getLogger("app.hononeko.miru.config.TautulliImportStaging")
@@ -319,6 +338,7 @@ object AppConfigLoader {
             val metrics = parseMetricsConfig(get, errors)
             val statsCache = parseStatsCacheConfig(get, errors)
             val tautulliImport = parseTautulliImportConfig(get, errors)
+            val leaderElection = parseLeaderElectionConfig(get, database, errors)
 
             ensure(errors.isEmpty()) {
                 MiruError.ValidationError(
@@ -339,6 +359,7 @@ object AppConfigLoader {
                 jellyfin = jellyfin,
                 statsCache = statsCache,
                 tautulliImport = tautulliImport,
+                leaderElection = leaderElection,
             )
         }
 
@@ -647,6 +668,63 @@ object AppConfigLoader {
         return TautulliImportConfig(
             maxUploadBytes = maxUploadBytes ?: TautulliImportConfig.DEFAULT_MAX_UPLOAD_BYTES,
             tmpDir = tmpDir,
+        )
+    }
+
+    private fun parseLeaderElectionConfig(
+        get: (String, String, String?) -> String?,
+        database: DatabaseConfig,
+        errors: MutableMap<String, String>,
+    ): LeaderElectionConfig {
+        val enabledRaw = get("LEADER_ELECTION_ENABLED", "miru.leaderElection.enabled", null) ?: "false"
+        val enabled = enabledRaw.toBooleanStrictOrNull()
+        if (enabled == null) {
+            errors["LEADER_ELECTION_ENABLED"] = "must be 'true' or 'false'"
+        }
+        val effectiveEnabled = enabled ?: false
+        if (effectiveEnabled && database !is DatabaseConfig.Postgres) {
+            errors["LEADER_ELECTION_ENABLED"] =
+                "requires DB_ENGINE=postgres (SQLite deployments must use Recreate or StatefulSet)"
+        }
+
+        val lockKeyRaw = get("LEADER_ELECTION_LOCK_KEY", "miru.leaderElection.lockKey", null)
+        val lockKey =
+            if (lockKeyRaw == null) {
+                LeaderElectionConfig.DEFAULT_LOCK_KEY
+            } else {
+                lockKeyRaw.toLongOrNull().also { parsed ->
+                    if (parsed == null) {
+                        errors["LEADER_ELECTION_LOCK_KEY"] = "must be a valid 64-bit integer"
+                    }
+                } ?: LeaderElectionConfig.DEFAULT_LOCK_KEY
+            }
+
+        val retryIntervalSeconds =
+            parseBoundedInt(
+                envKey = "LEADER_ELECTION_RETRY_INTERVAL_SECONDS",
+                hoconPath = "miru.leaderElection.retryIntervalSeconds",
+                default = LeaderElectionConfig.DEFAULT_RETRY_INTERVAL_SECONDS,
+                min = LeaderElectionConfig.MIN_RETRY_INTERVAL_SECONDS,
+                max = LeaderElectionConfig.MAX_RETRY_INTERVAL_SECONDS,
+                get = get,
+                errors = errors,
+            )
+        val healthCheckIntervalSeconds =
+            parseBoundedInt(
+                envKey = "LEADER_ELECTION_HEALTH_CHECK_INTERVAL_SECONDS",
+                hoconPath = "miru.leaderElection.healthCheckIntervalSeconds",
+                default = LeaderElectionConfig.DEFAULT_HEALTH_CHECK_INTERVAL_SECONDS,
+                min = LeaderElectionConfig.MIN_HEALTH_CHECK_INTERVAL_SECONDS,
+                max = LeaderElectionConfig.MAX_HEALTH_CHECK_INTERVAL_SECONDS,
+                get = get,
+                errors = errors,
+            )
+
+        return LeaderElectionConfig(
+            enabled = effectiveEnabled,
+            lockKey = lockKey,
+            retryIntervalSeconds = retryIntervalSeconds,
+            healthCheckIntervalSeconds = healthCheckIntervalSeconds,
         )
     }
 

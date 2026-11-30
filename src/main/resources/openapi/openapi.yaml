@@ -1241,6 +1241,8 @@ paths:
                 $ref: '#/components/schemas/ProblemDetails'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /api/v1/admin/imports/tautulli/uploads/{uploadId}/chunks/{index}:
     put:
@@ -1309,6 +1311,8 @@ paths:
                 $ref: '#/components/schemas/ProblemDetails'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /api/v1/admin/imports/tautulli/uploads/{uploadId}/finalize:
     post:
@@ -1364,6 +1368,8 @@ paths:
                 $ref: '#/components/schemas/ProblemDetails'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /api/v1/admin/imports/tautulli/uploads/{uploadId}:
     delete:
@@ -1401,6 +1407,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /api/v1/admin/imports/tautulli/uploads/{uploadId}/run:
     post:
@@ -1462,6 +1470,8 @@ paths:
                 $ref: '#/components/schemas/ProblemDetails'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /api/v1/admin/imports/tautulli/jobs/{jobId}:
     get:
@@ -1503,6 +1513,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /api/v1/admin/guardrails:
     get:
@@ -1988,6 +2000,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /api/v1/admin/plex/oauth/poll/{pinId}:
     get:
@@ -2042,6 +2056,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /api/v1/admin/plex/oauth/servers:
     get:
@@ -2104,6 +2120,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /api/v1/admin/plex/oauth/select:
     post:
@@ -2165,6 +2183,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /api/v1/admin/jellyfin/status:
     get:
@@ -2249,6 +2269,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /api/v1/admin/jellyfin/quick-connect/{attemptId}:
     get:
@@ -2302,6 +2324,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /api/v1/servers:
     get:
@@ -2410,6 +2434,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /api/v1/admin/servers/{id}:
     patch:
@@ -2916,6 +2942,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /api/v1/streams/{sessionId}/terminate:
     post:
@@ -2994,6 +3022,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /api/v1/users:
     get:
@@ -4023,6 +4053,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /api/v2:
     get:
@@ -4243,6 +4275,18 @@ components:
   responses:
     PayloadTooLarge:
       description: Request body exceeds the 64 KiB maximum allowed size
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    ServiceUnavailable:
+      description: Temporarily unavailable while this standby follower waits during a rolling update; retry after Retry-After
+      headers:
+        Retry-After:
+          description: Suggested wait time in seconds before retrying
+          schema:
+            type: string
+            example: '2'
       content:
         application/problem+json:
           schema:

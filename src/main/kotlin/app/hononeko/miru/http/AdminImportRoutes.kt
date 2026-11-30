@@ -35,7 +35,7 @@ const val MAX_TAUTULLI_UPLOAD_BYTES: Long = 256L * 1024L * 1024L
  * and the small form fields, and also the parser reading ahead of the file copy: Ktor's limit must
  * never trip before Miru's own check, because its failure surfaces as an unhandled 500.
  */
-private const val MULTIPART_OVERHEAD_BYTES: Long = 16L * 1024L * 1024L
+internal const val MULTIPART_OVERHEAD_BYTES: Long = 16L * 1024L * 1024L
 private const val STREAM_BUFFER_SIZE = 16 * 1024
 private const val BYTES_PER_MIB = 1024.0 * 1024.0
 

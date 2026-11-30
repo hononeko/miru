@@ -31,8 +31,10 @@ import app.hononeko.miru.http.adminImportRoutes
 import app.hononeko.miru.http.artworkRoutes
 import app.hononeko.miru.http.authRoutes
 import app.hononeko.miru.http.createDedicatedMetricsServer
+import app.hononeko.miru.http.findPayloadTooLargeCause
 import app.hononeko.miru.http.healthRoutes
 import app.hononeko.miru.http.historyStatsRoutes
+import app.hononeko.miru.http.installRequestBodyLimit
 import app.hononeko.miru.http.installRequestLogging
 import app.hononeko.miru.http.installSecurityHeaders
 import app.hononeko.miru.http.jellyfinQuickConnectRoutes
@@ -40,6 +42,7 @@ import app.hononeko.miru.http.libraryRoutes
 import app.hononeko.miru.http.mediaDetailsRoutes
 import app.hononeko.miru.http.metricsRoutes
 import app.hononeko.miru.http.openApiRoutes
+import app.hononeko.miru.http.payloadTooLargeErrorForCall
 import app.hononeko.miru.http.plexOAuthRoutes
 import app.hononeko.miru.http.resolveWebContentSecurityPolicy
 import app.hononeko.miru.http.respondError
@@ -117,6 +120,7 @@ import io.ktor.server.netty.Netty
 import io.ktor.server.netty.NettyApplicationEngine
 import io.ktor.server.plugins.BadRequestException
 import io.ktor.server.plugins.CannotTransformContentToTypeException
+import io.ktor.server.plugins.PayloadTooLargeException
 import io.ktor.server.plugins.UnsupportedMediaTypeException
 import io.ktor.server.plugins.compression.Compression
 import io.ktor.server.plugins.compression.condition
@@ -154,6 +158,9 @@ internal const val NETTY_SHUTDOWN_TIMEOUT_MS = 3_000L
 private const val METRICS_SERVER_STOP_GRACE_MS = 500L
 private const val METRICS_SERVER_STOP_TIMEOUT_MS = 2_000L
 private const val MILLIS_PER_SECOND = 1_000L
+
+/** Default request body size limit enforced on JSON and general API endpoints (64 KiB). */
+const val DEFAULT_JSON_BODY_LIMIT_BYTES: Long = 64L * 1024L
 
 val MiruJson: Json =
     Json {
@@ -1274,6 +1281,7 @@ fun Application.miruModule(
     mediaServerManagementService: MediaServerManagementService? = null,
     syncServerUsers: (suspend (serverId: String) -> Unit)? = null,
     tautulliMaxUploadBytes: Long = MAX_TAUTULLI_UPLOAD_BYTES,
+    jsonMaxBodyBytes: Long = DEFAULT_JSON_BODY_LIMIT_BYTES,
 ) {
     ensureSseShutdownJob()
     if (realtime != null) {
@@ -1313,7 +1321,8 @@ fun Application.miruModule(
 
     installSecurityHeaders(resolveWebContentSecurityPolicy(config.server.staticWebDir))
     installConfiguredCors(config.server.corsAllowedOrigins)
-    installDefaultStatusPages()
+    installRequestBodyLimit(jsonMaxBodyBytes = jsonMaxBodyBytes, tautulliMaxUploadBytes = tautulliMaxUploadBytes)
+    installDefaultStatusPages(jsonMaxBodyBytes = jsonMaxBodyBytes, tautulliMaxUploadBytes = tautulliMaxUploadBytes)
 
     val readinessService = ReadinessService(readinessChecks)
 
@@ -1530,14 +1539,24 @@ private fun Application.installConfiguredCors(allowedOrigins: List<String>) {
     }
 }
 
-private fun Application.installDefaultStatusPages() {
+private fun Application.installDefaultStatusPages(
+    jsonMaxBodyBytes: Long,
+    tautulliMaxUploadBytes: Long,
+) {
     install(StatusPages) {
+        exception<PayloadTooLargeException> { call, _ ->
+            call.respondError(payloadTooLargeErrorForCall(call, jsonMaxBodyBytes, tautulliMaxUploadBytes))
+        }
         exception<BadRequestException> { call, cause ->
-            call.respondError(
-                MiruError.ValidationError(
-                    message = cause.message ?: "Malformed request payload",
-                ),
-            )
+            val error =
+                if (findPayloadTooLargeCause(cause) != null) {
+                    payloadTooLargeErrorForCall(call, jsonMaxBodyBytes, tautulliMaxUploadBytes)
+                } else {
+                    MiruError.ValidationError(
+                        message = cause.message ?: "Malformed request payload",
+                    )
+                }
+            call.respondError(error)
         }
         // Both are IOExceptions, not BadRequestExceptions: without these, a body that is not JSON is a 500
         exception<UnsupportedMediaTypeException> { call, _ -> call.respondError(nonJsonRequestBodyError()) }

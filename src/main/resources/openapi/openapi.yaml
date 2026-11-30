@@ -240,6 +240,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '429':
           description: Rate limit exceeded for initial setup attempts
           headers:
@@ -287,6 +289,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '429':
           description: Rate limit exceeded for authentication attempts
           headers:
@@ -374,6 +378,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
 
   /api/v1/auth/me/avatar:
     put:
@@ -511,6 +517,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
 
   /api/v1/auth/me/password:
     post:
@@ -552,6 +560,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
 
   /api/v1/admin/accounts:
     get:
@@ -635,6 +645,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
 
   /api/v1/admin/accounts/{id}:
     patch:
@@ -702,6 +714,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
     delete:
       tags: [Admin]
       operationId: deleteAccount
@@ -909,6 +923,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
 
   /api/v1/admin/accounts/{id}/media-user-link-mode:
     put:
@@ -974,6 +990,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
 
   /api/v1/admin/api-keys:
     get:
@@ -1054,6 +1072,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
 
   /api/v1/admin/api-keys/{id}:
     delete:
@@ -1248,6 +1268,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
 
   /api/v1/admin/guardrails/audit:
     get:
@@ -1377,6 +1399,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
 
   /api/v1/admin/webhooks/{id}:
     patch:
@@ -1430,6 +1454,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
     delete:
       tags: [Admin]
       operationId: deleteWebhook
@@ -1759,6 +1785,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '502':
           description: Upstream Plex.tv error
           content:
@@ -1818,6 +1846,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '502':
           description: Upstream Plex.tv error
           content:
@@ -1900,6 +1930,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '502':
           description: Jellyfin server unreachable or returned an upstream error
           content:
@@ -2590,6 +2622,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '502':
           description: Upstream media server unavailable or rejected termination, for example because the server does not have the feature enabled
           content:
@@ -2763,6 +2797,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
 
   /api/v1/history:
     get:
@@ -3839,6 +3875,14 @@ components:
     BearerAuth:
       type: http
       scheme: bearer
+
+  responses:
+    PayloadTooLarge:
+      description: Request body exceeds the 64 KiB maximum allowed size
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
 
   schemas:
     TautulliResponse:

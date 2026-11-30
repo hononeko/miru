@@ -11,7 +11,7 @@ mounted in `Application.kt` (`miruModule` / `registerAuthenticatedRoutes`). Addi
 | `SystemRoutes.kt` | `/healthz`, `/readyz`, `/api/v1/openapi.yaml` | Public | `ReadinessService`; serves `src/main/resources/openapi/openapi.yaml` |
 | `MetricsRoutes.kt` | `/metrics` | Public (opt-in; separate port by default) | `MiruMetricsService`; dedicated Netty server if `METRICS_PORT != MIRU_PORT` |
 | `AuthRoutes.kt` | `/api/v1/auth/*` (incl. `/me/profile`, `/me/avatar`, `/me/preferences`), `/api/v1/admin/accounts/*`, `/api/v1/admin/api-keys/*` | Public (providers/setup/login/logout/oidc), Auth (`/me*`), `ADMIN` (accounts/keys) | `AuthService`, `OidcAuthService`, `AuthRateLimiter`, `AuthDtos.kt` |
-| `ServerRoutes.kt` | `/api/v1/servers`, `/api/v1/admin/servers/*` | Auth (list), `ADMIN` (status/disconnect/delete) | `MediaServerRegistry`, `MediaServerManagementService`, `ServerDtos.kt` |
+| `ServerRoutes.kt` | `/api/v1/servers`, `/api/v1/admin/servers/*` | Auth (list), `ADMIN` (status/edit/disconnect/delete) | `MediaServerRegistry`, `MediaServerManagementService`, `ServerDtos.kt` |
 | `PlexOAuthRoutes.kt` | `/api/v1/admin/plex/*` | `ADMIN` | `PlexOAuthService`, `PlexOAuthDtos.kt` |
 | `JellyfinQuickConnectRoutes.kt` | `/api/v1/admin/jellyfin/*` | `ADMIN` | `JellyfinQuickConnectService`, `JellyfinQuickConnectDtos.kt` |
 | `StreamsAndUsersRoutes.kt` | `/api/v1/streams`, `/api/v1/streams/events` (SSE), `/api/v1/users`, `/api/v1/users/{id}` (`GET`/`PATCH`) | Auth (`USER` scoped to linked IDs), `ADMIN` (`GET /users`, `PATCH /users/{id}`) | `StreamsAndUsersService`, `SessionEventFrames.kt` (encode-once fan-out), `StreamsAndUsersDtos.kt` |

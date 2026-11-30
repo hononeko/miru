@@ -193,7 +193,11 @@ class WebhookRunner(
         return if (current != null && current.id == fallbackServerId) {
             current
         } else {
-            WebhookServerPayload(id = fallbackServerId, name = resolved?.name ?: current?.name)
+            WebhookServerPayload(
+                id = fallbackServerId,
+                name = resolved?.name ?: current?.name,
+                externalUrl = resolved?.externalUrl ?: current?.externalUrl,
+            )
         }
     }
 }

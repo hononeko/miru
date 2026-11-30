@@ -619,6 +619,9 @@ private fun FunSpecRootScope.statsCacheWriteCoverageTests(envProvider: () -> Sta
                     "history reads" to { env.history.findById("p-1").shouldBeRight() },
                     "last seen" to { env.users.updateLastSeen("u-alice", lastSeenAtMs = 11_000L).shouldBeRight() },
                     "server reads" to { env.servers.findAll().shouldBeRight() },
+                    "server externalUrl" to {
+                        env.servers.updateExternalUrl("srv-1", "https://plex.example.com", updatedAtMs = 11_500L).shouldBeRight()
+                    },
                     "account link mode" to { env.accounts.updateMediaUserLinkMode("acc-alice", "MANUAL", 12_000L).shouldBeRight() },
                     "account password" to { env.accounts.updatePasswordHash("acc-alice", "hash-2", 13_000L).shouldBeRight() },
                 )

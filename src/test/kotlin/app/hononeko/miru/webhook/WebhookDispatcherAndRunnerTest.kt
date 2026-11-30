@@ -817,4 +817,115 @@ class WebhookDispatcherAndRunnerTest :
                 dir.toFile().deleteRecursively()
             }
         }
+
+        test("WebhookRunner populates server.externalUrl when present and omits it when null") {
+            val dir = Files.createTempDirectory("miru-wh-exturl-")
+            val db = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dir.resolve("miru.db").toString())).shouldBeRight()
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val deliveredBodies = mutableListOf<String>()
+            val httpClient =
+                createWebhookHttpClient(
+                    engine =
+                        MockEngine { request ->
+                            deliveredBodies += (request.body as TextContent).text
+                            respond(content = """{"ok":true}""", status = HttpStatusCode.OK)
+                        },
+                )
+
+            try {
+                val targetRepo = ExposedWebhookTargetRepository(db)
+                val deliveryRepo = ExposedWebhookDeliveryRepository(db)
+                val userRepo = ExposedUserRepository(db)
+                targetRepo
+                    .insert(
+                        WebhookTargetRecord(
+                            id = "wh-ext",
+                            name = "Health Notifier",
+                            url = "http://notifier.local:8080/health",
+                            subscribedEvents =
+                                listOf(
+                                    WebhookEventType.SERVER_UNREACHABLE,
+                                    WebhookEventType.SERVER_RECOVERED,
+                                ),
+                            cooldownSeconds = 0,
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+
+                val healthSignals = MutableSharedFlow<ReconcileHealthSignal>(extraBufferCapacity = 8)
+                val evaluator = WebhookEventEvaluator(unreachableFailureThreshold = 1)
+                val dispatcher =
+                    WebhookDispatcher(
+                        httpClientProvider = { httpClient },
+                        deliveryRepository = deliveryRepo,
+                        encryptionKey = TEST_ENC_KEY,
+                        appVersion = "1.5.0",
+                        scope = scope,
+                        dnsResolver = LAN_DNS,
+                        delayFn = {},
+                    )
+                val runner =
+                    WebhookRunner(
+                        sessionEvents = MutableSharedFlow(),
+                        currentSessionsProvider = { emptyList() },
+                        terminatedEvents = MutableSharedFlow(),
+                        reconcileHealthSignals = healthSignals,
+                        targetRepository = targetRepo,
+                        userRepository = userRepo,
+                        serverInfoProvider = { WebhookServerPayload("srv-1", "Main Plex", "https://plex.example.com") },
+                        serverInfoByIdProvider = { sid ->
+                            when (sid) {
+                                "srv-1" -> WebhookServerPayload("srv-1", "Main Plex", "https://plex.example.com")
+                                else -> WebhookServerPayload("srv-2", "No External", null)
+                            }
+                        },
+                        evaluator = evaluator,
+                        dispatcher = dispatcher,
+                        scope = scope,
+                    )
+
+                dispatcher.start()
+                runner.start()
+                delay(50.milliseconds)
+
+                healthSignals.emit(
+                    ReconcileHealthSignal(
+                        reachable = false,
+                        errorMessage = "down",
+                        timestampMs = 1_000L,
+                        serverId = "srv-1",
+                    ),
+                )
+                healthSignals.emit(
+                    ReconcileHealthSignal(
+                        reachable = true,
+                        errorMessage = null,
+                        timestampMs = 2_000L,
+                        serverId = "srv-2",
+                    ),
+                )
+
+                withTimeout(5_000L) {
+                    while (deliveredBodies.size < 2) {
+                        delay(25.milliseconds)
+                    }
+                }
+
+                val payloads = deliveredBodies.map { MiruJson.decodeFromString<WebhookPayload>(it) }
+                val srv1 = payloads.first { it.server?.id == "srv-1" }
+                srv1.server?.externalUrl shouldBe "https://plex.example.com"
+
+                val srv2Body = deliveredBodies.first { MiruJson.decodeFromString<WebhookPayload>(it).server?.id == "srv-2" }
+                srv2Body shouldNotContain "externalUrl"
+
+                runner.stop()
+                dispatcher.stop()
+            } finally {
+                httpClient.close()
+                scope.cancel()
+                db.close()
+                dir.toFile().deleteRecursively()
+            }
+        }
     })

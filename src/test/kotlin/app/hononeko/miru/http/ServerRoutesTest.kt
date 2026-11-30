@@ -1,0 +1,443 @@
+package app.hononeko.miru.http
+
+import app.hononeko.miru.MiruJson
+import app.hononeko.miru.adapter.MediaServerRegistry
+import app.hononeko.miru.adapter.jellyfin.JellyfinRuntimeManager
+import app.hononeko.miru.adapter.plex.PlexRuntimeManager
+import app.hononeko.miru.auth.Argon2Params
+import app.hononeko.miru.auth.Argon2idPasswordHasher
+import app.hononeko.miru.auth.AuthService
+import app.hononeko.miru.auth.CredentialCrypto
+import app.hononeko.miru.auth.MiruRole
+import app.hononeko.miru.config.AppConfig
+import app.hononeko.miru.config.AuthConfig
+import app.hononeko.miru.config.AuthMode
+import app.hononeko.miru.config.DatabaseConfig
+import app.hononeko.miru.config.JellyfinConfig
+import app.hononeko.miru.config.MetricsConfig
+import app.hononeko.miru.config.PlexConfig
+import app.hononeko.miru.config.ServerConfig
+import app.hononeko.miru.config.SessionConfig
+import app.hononeko.miru.miruModule
+import app.hononeko.miru.persistence.DatabaseFactory
+import app.hononeko.miru.persistence.DatabaseHandle
+import app.hononeko.miru.persistence.model.MediaServerRecord
+import app.hononeko.miru.persistence.model.UserRecord
+import app.hononeko.miru.persistence.repository.CachingMediaServerRepository
+import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
+import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
+import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.repository.ExposedUserRepository
+import app.hononeko.miru.service.MediaServerManagementService
+import ch.qos.logback.classic.Level
+import ch.qos.logback.classic.Logger
+import ch.qos.logback.classic.spi.ILoggingEvent
+import ch.qos.logback.core.read.ListAppender
+import io.kotest.assertions.arrow.core.shouldBeRight
+import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.collections.shouldContain
+import io.kotest.matchers.collections.shouldHaveSize
+import io.kotest.matchers.maps.shouldContainKey
+import io.kotest.matchers.nulls.shouldBeNull
+import io.kotest.matchers.nulls.shouldNotBeNull
+import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldNotContain
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.client.request.get
+import io.ktor.client.request.header
+import io.ktor.client.request.patch
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.contentType
+import io.ktor.http.headersOf
+import io.ktor.server.testing.ApplicationTestBuilder
+import io.ktor.server.testing.testApplication
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.slf4j.LoggerFactory
+import java.nio.file.Files
+import java.nio.file.Path
+
+private const val SRV_ENC_KEY = "server-routes-encryption-key-32-chars"
+private const val SRV_SESSION_SECRET = "server-routes-session-secret-32-chars"
+private const val ENV_PLEX_URL = "http://plex-env-internal:32400"
+private const val ENV_PLEX_TOKEN = "plex-env-secret-token"
+private const val ENV_JF_URL = "http://jellyfin-env-internal:8096"
+private const val ENV_JF_KEY = "jellyfin-env-secret-api-key"
+
+private class ServerRoutesHarness(
+    val dir: Path,
+    val handle: DatabaseHandle,
+    val serverRepo: CachingMediaServerRepository,
+    val userRepo: ExposedUserRepository,
+    val accountRepo: ExposedAuthAccountRepository,
+    val authService: AuthService,
+    val plexRuntime: PlexRuntimeManager,
+    val jfRuntime: JellyfinRuntimeManager,
+    val registry: MediaServerRegistry,
+    val managementService: MediaServerManagementService,
+    val appConfig: AppConfig,
+) : AutoCloseable {
+    fun seedAdminAndViewerKeys(): Triple<String, String, String> =
+        runBlocking {
+            val admin = authService.setupInitialAdmin("admin", "AdminPassword123!").shouldBeRight()
+            val viewer = authService.createAccount("viewer", "ViewerPassword123!", role = MiruRole.USER).shouldBeRight()
+            val adminKey =
+                authService
+                    .createApiKey(accountId = admin.principal.accountId, name = "admin-key", role = MiruRole.ADMIN)
+                    .shouldBeRight()
+                    .rawKey
+            val viewerKey =
+                authService
+                    .createApiKey(accountId = viewer.account.id, name = "viewer-key", role = MiruRole.USER)
+                    .shouldBeRight()
+                    .rawKey
+            Triple(adminKey, viewerKey, viewer.account.id)
+        }
+
+    fun setupInto(builder: ApplicationTestBuilder) {
+        builder.application {
+            miruModule(
+                config = appConfig,
+                authService = authService,
+                mediaServerRegistry = registry,
+                mediaServerManagementService = managementService,
+            )
+        }
+    }
+
+    override fun close() {
+        runCatching { runBlocking { registry.stop() } }
+        handle.close()
+        dir.toFile().deleteRecursively()
+    }
+}
+
+private fun createServerRoutesHarness(
+    plexConfig: PlexConfig =
+        PlexConfig(
+            baseUrl = ENV_PLEX_URL,
+            token = ENV_PLEX_TOKEN,
+            encryptionKey = SRV_ENC_KEY,
+            websocketEnabled = false,
+        ),
+    jfConfig: JellyfinConfig = JellyfinConfig(websocketEnabled = false),
+): ServerRoutesHarness {
+    val dir = Files.createTempDirectory("miru-server-routes-test-")
+    val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dir.resolve("miru.db").toString())).shouldBeRight()
+    val serverRepo = CachingMediaServerRepository(ExposedMediaServerRepository(handle))
+    val userRepo = ExposedUserRepository(handle)
+    val accountRepo = ExposedAuthAccountRepository(handle)
+    val authService =
+        AuthService(
+            accountRepository = accountRepo,
+            sessionRepository = ExposedAuthSessionRepository(handle),
+            apiKeyRepository = ExposedApiKeyRepository(handle),
+            userRepository = userRepo,
+            passwordHasher = Argon2idPasswordHasher(Argon2Params(iterations = 1, memoryKb = 1024, parallelism = 1)),
+            authConfig = AuthConfig(mode = AuthMode.LOCAL, sessionSecret = SRV_SESSION_SECRET),
+        )
+    val plexEngine =
+        MockEngine { req ->
+            when (req.url.encodedPath) {
+                "/" ->
+                    respond(
+                        """{"MediaContainer":{"machineIdentifier":"plex-env-mid","friendlyName":"Env Plex","version":"1.41"}}""",
+                        headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    )
+                else ->
+                    respond(
+                        """{"MediaContainer":{"size":0}}""",
+                        headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    )
+            }
+        }
+    val jfEngine =
+        MockEngine { req ->
+            when (req.url.encodedPath) {
+                "/System/Info" ->
+                    respond(
+                        """{"Id":"jf-mid-1","ServerName":"Studio Jellyfin","Version":"10.10.3"}""",
+                        headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    )
+                else ->
+                    respond("[]", headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()))
+            }
+        }
+    val plexRuntime =
+        PlexRuntimeManager(
+            plexConfig = plexConfig,
+            databaseHandle = handle,
+            sessionConfig = SessionConfig(),
+            mediaServerRepository = serverRepo,
+            httpClientEngineFactory = { plexEngine },
+            plexTvBaseUrl = "https://plex.tv",
+        )
+    val jfRuntime =
+        JellyfinRuntimeManager(
+            jellyfinConfig = jfConfig,
+            databaseHandle = handle,
+            sessionConfig = SessionConfig(),
+            mediaServerRepository = serverRepo,
+            httpClientEngineFactory = { jfEngine },
+            encryptionKey = SRV_ENC_KEY,
+        )
+    val registry =
+        MediaServerRegistry(
+            runtimes = listOf(plexRuntime, jfRuntime),
+            mediaServerRepository = serverRepo,
+            jellyfinConfig = jfConfig,
+            userRepository = userRepo,
+        )
+    val managementService =
+        MediaServerManagementService(
+            mediaServerRegistry = registry,
+            mediaServerRepository = serverRepo,
+            encryptionKey = SRV_ENC_KEY,
+            clock = { 1_700_000_005_000L },
+        )
+    val appConfig =
+        AppConfig(
+            server = ServerConfig(host = "127.0.0.1", port = 8080),
+            database = DatabaseConfig.Sqlite(":memory:"),
+            plex = plexConfig,
+            jellyfin = jfConfig,
+            session = SessionConfig(),
+            auth = AuthConfig(mode = AuthMode.LOCAL, sessionSecret = SRV_SESSION_SECRET),
+            metrics = MetricsConfig(enabled = false),
+        )
+    return ServerRoutesHarness(
+        dir = dir,
+        handle = handle,
+        serverRepo = serverRepo,
+        userRepo = userRepo,
+        accountRepo = accountRepo,
+        authService = authService,
+        plexRuntime = plexRuntime,
+        jfRuntime = jfRuntime,
+        registry = registry,
+        managementService = managementService,
+        appConfig = appConfig,
+    )
+}
+
+class ServerRoutesTest :
+    FunSpec({
+        test(
+            "PATCH /api/v1/admin/servers/{id} enforces ADMIN RBAC, validates externalUrl, " +
+                "audits, clears, and supports env-managed servers",
+        ) {
+            createServerRoutesHarness().use { harness ->
+                val (adminKey, viewerKey, _) = harness.seedAdminAndViewerKeys()
+                harness.plexRuntime.initialize().shouldBeRight()
+                val plexId = harness.plexRuntime.serverIdProvider().shouldBeRight()
+
+                val encryptedJf = CredentialCrypto.encrypt("jf-token-xyz", SRV_ENC_KEY).shouldBeRight()
+                harness.serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-jf-ui",
+                            name = "Studio Jellyfin",
+                            serverType = "jellyfin",
+                            machineId = "jf-mid-1",
+                            baseUrl = "http://jellyfin-internal:8096",
+                            encryptedToken = encryptedJf,
+                            clientIdentifier = "miru-jf",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                harness.jfRuntime.reloadFromStoredCredentials().shouldBeRight()
+                harness.jfRuntime.serverIdProvider().shouldBeRight()
+
+                val logAppender = ListAppender<ILoggingEvent>()
+                logAppender.start()
+                val mgmtLogger = LoggerFactory.getLogger(MediaServerManagementService::class.java) as Logger
+                mgmtLogger.addAppender(logAppender)
+
+                try {
+                    testApplication {
+                        harness.setupInto(this)
+
+                        // 1. Unauthenticated -> 401
+                        val unauthResp =
+                            client.patch("/api/v1/admin/servers/$plexId") {
+                                contentType(ContentType.Application.Json)
+                                setBody("""{"externalUrl":"https://plex.example.com"}""")
+                            }
+                        unauthResp.status shouldBe HttpStatusCode.Unauthorized
+
+                        // 2. Non-admin USER -> 403
+                        val forbiddenResp =
+                            client.patch("/api/v1/admin/servers/$plexId") {
+                                header("X-Api-Key", viewerKey)
+                                contentType(ContentType.Application.Json)
+                                setBody("""{"externalUrl":"https://plex.example.com"}""")
+                            }
+                        forbiddenResp.status shouldBe HttpStatusCode.Forbidden
+
+                        // 3. Unknown server ID -> 404
+                        val notFoundResp =
+                            client.patch("/api/v1/admin/servers/missing-id") {
+                                header("X-Api-Key", adminKey)
+                                contentType(ContentType.Application.Json)
+                                setBody("""{"externalUrl":"https://plex.example.com"}""")
+                            }
+                        notFoundResp.status shouldBe HttpStatusCode.NotFound
+
+                        // 4. Invalid URL -> 400 with fieldErrors["externalUrl"]
+                        val invalidResp =
+                            client.patch("/api/v1/admin/servers/srv-jf-ui") {
+                                header("X-Api-Key", adminKey)
+                                contentType(ContentType.Application.Json)
+                                setBody("""{"externalUrl":"ftp://user:pass@jellyfin.example.com?q=1"}""")
+                            }
+                        invalidResp.status shouldBe HttpStatusCode.BadRequest
+                        val problem = MiruJson.decodeFromString<ProblemDetails>(invalidResp.bodyAsText())
+                        problem.errors.shouldNotBeNull() shouldContainKey "externalUrl"
+
+                        // 5. Env-managed Plex server IS editable via PATCH (normalization strips trailing /)
+                        val envUpdateResp =
+                            client.patch("/api/v1/admin/servers/$plexId") {
+                                header("X-Api-Key", adminKey)
+                                contentType(ContentType.Application.Json)
+                                setBody("""{"externalUrl":"  https://app.plex.tv/  "}""")
+                            }
+                        envUpdateResp.status shouldBe HttpStatusCode.OK
+                        val updatedEnv = MiruJson.decodeFromString<AdminServerStatusDto>(envUpdateResp.bodyAsText())
+                        updatedEnv.id shouldBe plexId
+                        updatedEnv.credentialSource shouldBe PlexCredentialSource.ENV_OVERRIDE
+                        updatedEnv.baseUrl shouldBe ENV_PLEX_URL
+                        updatedEnv.externalUrl shouldBe "https://app.plex.tv"
+
+                        // 6. UI-configured Jellyfin server accepts reverse-proxy path prefix
+                        val jfUpdateResp =
+                            client.patch("/api/v1/admin/servers/srv-jf-ui") {
+                                header("X-Api-Key", adminKey)
+                                contentType(ContentType.Application.Json)
+                                setBody("""{"externalUrl":"https://media.example.com/jellyfin/"}""")
+                            }
+                        jfUpdateResp.status shouldBe HttpStatusCode.OK
+                        val updatedJf = MiruJson.decodeFromString<AdminServerStatusDto>(jfUpdateResp.bodyAsText())
+                        updatedJf.externalUrl shouldBe "https://media.example.com/jellyfin"
+
+                        // 7. GET /api/v1/admin/servers shows both baseUrl and externalUrl
+                        val adminListResp =
+                            client.get("/api/v1/admin/servers") {
+                                header("X-Api-Key", adminKey)
+                            }
+                        adminListResp.status shouldBe HttpStatusCode.OK
+                        val adminList = MiruJson.decodeFromString<AdminServersResponse>(adminListResp.bodyAsText())
+                        adminList.servers.first { it.id == plexId }.externalUrl shouldBe "https://app.plex.tv"
+                        adminList.servers.first { it.id == "srv-jf-ui" }.externalUrl shouldBe "https://media.example.com/jellyfin"
+
+                        // 8. GET /api/v1/servers returns externalUrl without leaking baseUrl or machineId
+                        val publicListResp =
+                            client.get("/api/v1/servers") {
+                                header("X-Api-Key", adminKey)
+                            }
+                        publicListResp.status shouldBe HttpStatusCode.OK
+                        val publicBody = publicListResp.bodyAsText()
+                        publicBody shouldNotContain ENV_PLEX_URL
+                        publicBody shouldNotContain "jellyfin-internal"
+                        publicBody shouldNotContain "plex-env-mid"
+                        publicBody shouldNotContain "jf-mid-1"
+                        val publicList = MiruJson.decodeFromString<MediaServersResponse>(publicBody)
+                        publicList.servers.first { it.id == plexId }.externalUrl shouldBe "https://app.plex.tv"
+                        publicList.servers.first { it.id == "srv-jf-ui" }.externalUrl shouldBe "https://media.example.com/jellyfin"
+
+                        // 9. Clearing externalUrl via blank string or null removes it and omits from JSON
+                        val clearResp =
+                            client.patch("/api/v1/admin/servers/srv-jf-ui") {
+                                header("X-Api-Key", adminKey)
+                                contentType(ContentType.Application.Json)
+                                setBody("""{"externalUrl":"   "}""")
+                            }
+                        clearResp.status shouldBe HttpStatusCode.OK
+                        val clearedJf = MiruJson.decodeFromString<AdminServerStatusDto>(clearResp.bodyAsText())
+                        clearedJf.externalUrl.shouldBeNull()
+
+                        val publicAfterClear =
+                            client.get("/api/v1/servers") {
+                                header("X-Api-Key", adminKey)
+                            }
+                        val serversJson = MiruJson.parseToJsonElement(publicAfterClear.bodyAsText()).jsonObject["servers"]!!.jsonArray
+                        val jfPublicObj = serversJson.first { it.jsonObject["id"]?.jsonPrimitive?.content == "srv-jf-ui" }.jsonObject
+                        jfPublicObj.containsKey("externalUrl") shouldBe false
+                    }
+
+                    val auditMessages = logAppender.list.map { it.formattedMessage }
+                    auditMessages.any {
+                        it.contains("action=update_external_url") &&
+                            it.contains("serverId=$plexId") &&
+                            it.contains("externalUrl=https://app.plex.tv")
+                    } shouldBe true
+                    auditMessages.any {
+                        it.contains("action=update_external_url") &&
+                            it.contains("serverId=srv-jf-ui") &&
+                            it.contains("externalUrl=<cleared>")
+                    } shouldBe true
+                } finally {
+                    mgmtLogger.detachAppender(logAppender)
+                }
+            }
+        }
+
+        test("GET /api/v1/servers scopes externalUrl to linked servers for USER and allows editing env-managed Jellyfin") {
+            val envJfConfig = JellyfinConfig(baseUrl = ENV_JF_URL, apiKey = ENV_JF_KEY, websocketEnabled = false)
+            createServerRoutesHarness(
+                plexConfig = PlexConfig(encryptionKey = SRV_ENC_KEY, websocketEnabled = false),
+                jfConfig = envJfConfig,
+            ).use { harness ->
+                val (adminKey, viewerKey, viewerAccountId) = harness.seedAdminAndViewerKeys()
+                harness.jfRuntime.initialize().shouldBeRight()
+                val jfId = harness.jfRuntime.serverIdProvider().shouldBeRight()
+
+                val jfUser =
+                    UserRecord(
+                        id = "u-jf-viewer",
+                        serverId = jfId,
+                        externalUserId = "ext-1",
+                        username = "viewer",
+                        createdAtMs = 1_000L,
+                        updatedAtMs = 1_000L,
+                    )
+                harness.userRepo.upsert(jfUser).shouldBeRight()
+                harness.accountRepo.replaceLinkedMediaUserIds(viewerAccountId, setOf(jfUser.id), 1_000L).shouldBeRight()
+
+                testApplication {
+                    harness.setupInto(this)
+
+                    val patchResp =
+                        client.patch("/api/v1/admin/servers/$jfId") {
+                            header("X-Api-Key", adminKey)
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"externalUrl":"https://jf.example.com/"}""")
+                        }
+                    patchResp.status shouldBe HttpStatusCode.OK
+                    val updated = MiruJson.decodeFromString<AdminServerStatusDto>(patchResp.bodyAsText())
+                    updated.credentialSource shouldBe PlexCredentialSource.ENV_OVERRIDE
+                    updated.externalUrl shouldBe "https://jf.example.com"
+
+                    val viewerServersResp =
+                        client.get("/api/v1/servers") {
+                            header("X-Api-Key", viewerKey)
+                        }
+                    viewerServersResp.status shouldBe HttpStatusCode.OK
+                    val viewerBody = viewerServersResp.bodyAsText()
+                    viewerBody shouldNotContain ENV_JF_URL
+                    val viewerServers = MiruJson.decodeFromString<MediaServersResponse>(viewerBody)
+                    viewerServers.servers shouldHaveSize 1
+                    viewerServers.servers.single().id shouldBe jfId
+                    viewerServers.servers.single().externalUrl shouldBe "https://jf.example.com"
+                }
+            }
+        }
+    })

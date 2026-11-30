@@ -202,7 +202,11 @@ class MediaServerRegistry(
             }
         }
         val dbRecord = mediaServerRepository.findById(normalizedId).getOrNull() ?: return null
-        return WebhookServerPayload(id = dbRecord.id, name = dbRecord.name)
+        return WebhookServerPayload(
+            id = dbRecord.id,
+            name = dbRecord.name,
+            externalUrl = dbRecord.externalUrl?.trim()?.takeIf { it.isNotEmpty() },
+        )
     }
 
     suspend fun currentDefaultServerName(): String? {
@@ -312,6 +316,7 @@ class MediaServerRegistry(
                     reachable = reachable,
                     websocketEnabled = if (configured) runtime.websocketEnabled() else false,
                     websocketState = if (configured) runtime.connectionState().toStatusLabel() else "DISCONNECTED",
+                    externalUrl = matchedRecord?.externalUrl,
                 )
         }
 
@@ -326,6 +331,7 @@ class MediaServerRegistry(
                         reachable = false,
                         websocketEnabled = false,
                         websocketState = "DISCONNECTED",
+                        externalUrl = record.externalUrl,
                     )
             }
         }
@@ -355,6 +361,24 @@ class MediaServerRegistry(
         }
 
         return AdminServersResponse(servers = items)
+    }
+
+    suspend fun adminServerStatus(serverId: String): AdminServerStatusDto? {
+        val dbServers = mediaServerRepository.findAll().getOrNull().orEmpty()
+        val record = dbServers.firstOrNull { it.id == serverId } ?: return null
+        val counts = mediaServerRepository.countServerData(serverId).getOrNull() ?: ServerDataCounts()
+        val dataCounts = mapOf(serverId to counts)
+        val matchedRuntime =
+            runtimes.firstOrNull { runtime ->
+                val matchedRecord = matchRecordForRuntime(runtime, dbServers)
+                val resolvedId = runtime.cachedServerIdOrNull() ?: matchedRecord?.id
+                resolvedId == serverId
+            }
+        return if (matchedRuntime != null) {
+            buildRuntimeAdminStatus(matchedRuntime, record, serverId, dataCounts)
+        } else {
+            buildUnmatchedAdminStatus(record, dataCounts)
+        }
     }
 
     private suspend fun buildRuntimeAdminStatus(
@@ -398,6 +422,7 @@ class MediaServerRegistry(
             credentialSource = credentialSource,
             machineId = machineId,
             baseUrl = baseUrl,
+            externalUrl = matchedRecord?.externalUrl,
             reachable = reachable,
             websocketEnabled = if (configured) runtime.websocketEnabled() else false,
             websocketState = if (configured) runtime.connectionState().toStatusLabel() else "DISCONNECTED",
@@ -428,6 +453,7 @@ class MediaServerRegistry(
                 },
             machineId = record.machineId,
             baseUrl = record.baseUrl,
+            externalUrl = record.externalUrl,
             reachable = false,
             websocketEnabled = false,
             websocketState = "DISCONNECTED",

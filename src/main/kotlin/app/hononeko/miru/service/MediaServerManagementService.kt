@@ -1,9 +1,11 @@
 package app.hononeko.miru.service
 
+import app.hononeko.miru.adapter.MediaServerExternalUrl
 import app.hononeko.miru.adapter.MediaServerRegistry
 import app.hononeko.miru.auth.CredentialCrypto
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.http.AdminServerStatusDto
 import app.hononeko.miru.http.DisconnectServerResponse
 import app.hononeko.miru.http.RemoveServerResponse
 import app.hononeko.miru.persistence.model.MediaServerRecord
@@ -152,6 +154,35 @@ class MediaServerManagementService(
                 deletedUsers = counts.users,
                 deletedLibraries = counts.libraries,
             )
+        }
+
+    suspend fun updateExternalUrl(
+        principal: MiruPrincipal,
+        serverId: String,
+        externalUrl: String?,
+    ): Either<MiruError, AdminServerStatusDto> =
+        either {
+            val trimmedId = validateServerId(serverId).bind()
+            val normalizedExternalUrl = MediaServerExternalUrl.validate(externalUrl).bind()
+
+            mediaServerRepository.findById(trimmedId).bind()
+                ?: raise(MiruError.NotFound(resource = "Media server", id = trimmedId))
+
+            val updated =
+                mediaServerRepository.updateExternalUrl(trimmedId, normalizedExternalUrl, clock()).bind()
+                    ?: raise(MiruError.NotFound(resource = "Media server", id = trimmedId))
+
+            logger.info(
+                "Admin action=update_external_url admin={} serverId={} serverName={} serverType={} externalUrl={}",
+                principal.username,
+                updated.id,
+                updated.name,
+                updated.serverType.lowercase(),
+                normalizedExternalUrl ?: "<cleared>",
+            )
+
+            mediaServerRegistry.adminServerStatus(updated.id)
+                ?: raise(MiruError.NotFound(resource = "Media server", id = trimmedId))
         }
 
     private suspend fun revokeRemoteCredentialsBestEffort(

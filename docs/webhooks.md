@@ -172,6 +172,7 @@ Fields without a value are left out rather than sent as `null`.
 | --- | --- | --- |
 | `id` | string | ID in Miru. |
 | `name` | string | Name of the server, if known. |
+| `externalUrl` | string | Browser-reachable URL configured for the server, if set. |
 | `username` | string | Username. |
 | `displayName` | string | The person's name: the one set in Miru, else their name from the media server, if there is one. |
 
@@ -206,7 +207,7 @@ A stream stopped by a guardrail:
   "event": "stream.terminated",
   "eventId": "5c0b0e62-1a52-4c52-9a30-5f0f6b7d7f0e",
   "timestamp": "2026-11-25T18:04:05Z",
-  "server": { "id": "srv-1", "name": "Plex" },
+  "server": { "id": "srv-1", "name": "Plex", "externalUrl": "https://plex.example.com" },
   "user": { "id": "u-1", "username": "alice", "displayName": "Alice" },
   "session": {
     "sessionKey": "42",
@@ -243,7 +244,7 @@ The media server is back after five minutes:
   "event": "server.recovered",
   "eventId": "0d6a5b1e-7f0c-4b0b-8f53-3b1f5d1c9a77",
   "timestamp": "2026-11-25T18:09:05Z",
-  "server": { "id": "srv-1", "name": "Plex" },
+  "server": { "id": "srv-1", "name": "Plex", "externalUrl": "https://plex.example.com" },
   "details": { "outageDurationSec": 300 }
 }
 ```
@@ -256,7 +257,7 @@ A viewer finishes watching an episode:
   "event": "playback.watched",
   "eventId": "9c2e34d1-6f3c-4d2f-b1f8-3d8a7e0b4c11",
   "timestamp": "2026-11-25T19:02:00Z",
-  "server": { "id": "srv-1", "name": "Plex" },
+  "server": { "id": "srv-1", "name": "Plex", "externalUrl": "https://plex.example.com" },
   "user": { "id": "u-1", "username": "alice", "displayName": "Alice" },
   "session": {
     "sessionKey": "42",

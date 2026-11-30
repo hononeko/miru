@@ -51,6 +51,13 @@ class CachingMediaServerRepository(
         updatedAtMs: Long,
     ): Either<MiruError.PersistenceError, MediaServerRecord?> = invalidatingAfter { delegate.clearCredentials(id, updatedAtMs) }
 
+    override suspend fun updateExternalUrl(
+        id: String,
+        externalUrl: String?,
+        updatedAtMs: Long,
+    ): Either<MiruError.PersistenceError, MediaServerRecord?> =
+        invalidatingAfter { delegate.updateExternalUrl(id, externalUrl, updatedAtMs) }
+
     override suspend fun delete(id: String): Either<MiruError.PersistenceError, Boolean> = invalidatingAfter { delegate.delete(id) }
 
     // Counts of other tables, which change on every play; not reference data.

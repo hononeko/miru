@@ -251,6 +251,14 @@ private fun FunSpecRootScope.cachingMediaServerTests(handleProvider: () -> Datab
                     .shouldBeRight()
             } shouldBe 1
             servers.findById("srv-1").shouldBeRight()?.baseUrl shouldBe "http://srv-1.lan:32400"
+            readsAfter {
+                servers.updateExternalUrl("srv-1", "https://plex.example.com", 350L).shouldBeRight()
+            } shouldBe 1
+            servers.findById("srv-1").shouldBeRight()?.externalUrl shouldBe "https://plex.example.com"
+            readsAfter {
+                servers.updateExternalUrl("srv-1", null, 360L).shouldBeRight()
+            } shouldBe 1
+            servers.findById("srv-1").shouldBeRight()?.externalUrl.shouldBeNull()
             readsAfter { servers.clearCredentials("srv-2", 400L).shouldBeRight() } shouldBe 1
             servers.findById("srv-2").shouldBeRight()?.encryptedToken.shouldBeNull()
             readsAfter { servers.delete("srv-2").shouldBeRight() shouldBe true } shouldBe 1

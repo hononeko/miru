@@ -24,7 +24,12 @@ fun Route.jellyfinQuickConnectRoutes(
 
             post("/quick-connect") {
                 val request = call.receive<JellyfinQuickConnectStartRequest>()
-                call.respondEither(jellyfinQuickConnectService.startQuickConnect(request.baseUrl))
+                call.respondEither(
+                    jellyfinQuickConnectService.startQuickConnect(
+                        rawBaseUrl = request.baseUrl,
+                        rawExternalUrl = request.externalUrl,
+                    ),
+                )
             }
 
             get("/quick-connect/{attemptId}") {

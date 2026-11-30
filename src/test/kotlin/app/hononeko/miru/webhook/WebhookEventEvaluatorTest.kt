@@ -98,7 +98,7 @@ private fun makeSession(
         lastSeenAtMs = 2_000L,
     )
 
-private val testServer = WebhookServerPayload(id = "srv-1", name = "Main Plex")
+private val testServer = WebhookServerPayload(id = "srv-1", name = "Main Plex", externalUrl = "https://plex.example.com")
 private val testUser =
     UserRecord(
         id = "u-1",
@@ -856,6 +856,12 @@ class WebhookEventEvaluatorTest :
                 )
             MiruJson.encodeToJsonElement(bareSession).jsonObject.keys shouldBe
                 setOf("sessionKey", "state", "mediaType", "title", "streamDecision", "hwTranscode")
+
+            val bareServer = WebhookServerPayload(id = "srv-bare", name = "Bare Server", externalUrl = null)
+            val bareServerJson = MiruJson.encodeToJsonElement(bareServer).jsonObject
+            bareServerJson.shouldNotContainKey("externalUrl")
+            val fullServerJson = MiruJson.encodeToJsonElement(testServer).jsonObject
+            fullServerJson["externalUrl"]?.jsonPrimitive?.content shouldBe "https://plex.example.com"
         }
     })
 

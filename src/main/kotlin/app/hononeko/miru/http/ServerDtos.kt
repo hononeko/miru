@@ -11,6 +11,7 @@ data class MediaServerSummaryDto(
     val reachable: Boolean,
     val websocketEnabled: Boolean,
     val websocketState: String,
+    val externalUrl: String? = null,
 )
 
 @Serializable
@@ -34,6 +35,7 @@ data class AdminServerStatusDto(
     val credentialSource: PlexCredentialSource,
     val machineId: String? = null,
     val baseUrl: String? = null,
+    val externalUrl: String? = null,
     val reachable: Boolean,
     val websocketEnabled: Boolean,
     val websocketState: String,
@@ -47,6 +49,11 @@ data class AdminServerStatusDto(
 @Serializable
 data class AdminServersResponse(
     val servers: List<AdminServerStatusDto>,
+)
+
+@Serializable
+data class UpdateMediaServerRequest(
+    val externalUrl: String? = null,
 )
 
 @Serializable

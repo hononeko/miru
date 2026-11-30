@@ -10,11 +10,12 @@ data class MediaServerRecord(
     val clientIdentifier: String? = null,
     val createdAtMs: Long,
     val updatedAtMs: Long,
+    val externalUrl: String? = null,
 ) {
     override fun toString(): String =
         "MediaServerRecord(id=$id, name=$name, serverType=$serverType, machineId=$machineId, baseUrl=$baseUrl, " +
-            "encryptedToken=${if (encryptedToken != null) "***" else "null"}, clientIdentifier=$clientIdentifier, " +
-            "createdAtMs=$createdAtMs, updatedAtMs=$updatedAtMs)"
+            "externalUrl=$externalUrl, encryptedToken=${if (encryptedToken != null) "***" else "null"}, " +
+            "clientIdentifier=$clientIdentifier, createdAtMs=$createdAtMs, updatedAtMs=$updatedAtMs)"
 }
 
 /**

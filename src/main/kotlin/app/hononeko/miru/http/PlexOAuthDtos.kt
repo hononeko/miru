@@ -24,6 +24,7 @@ data class PlexConnectionStatus(
     val serverName: String? = null,
     val machineId: String? = null,
     val baseUrl: String? = null,
+    val externalUrl: String? = null,
     val reachable: Boolean,
     val statusMessage: String? = null,
 )
@@ -73,6 +74,7 @@ data class PlexSelectServerRequest(
     val pinId: Long? = null,
     val machineId: String,
     val connectionUri: String,
+    val externalUrl: String? = null,
 )
 
 @Serializable

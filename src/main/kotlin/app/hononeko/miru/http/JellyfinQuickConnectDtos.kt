@@ -19,6 +19,7 @@ data class JellyfinConnectionStatus(
     val serverName: String? = null,
     val machineId: String? = null,
     val baseUrl: String? = null,
+    val externalUrl: String? = null,
     val version: String? = null,
     val reachable: Boolean,
     val statusMessage: String? = null,
@@ -27,6 +28,7 @@ data class JellyfinConnectionStatus(
 @Serializable
 data class JellyfinQuickConnectStartRequest(
     val baseUrl: String,
+    val externalUrl: String? = null,
 )
 
 @Serializable

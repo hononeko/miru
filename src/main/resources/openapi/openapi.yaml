@@ -2101,6 +2101,59 @@ paths:
                 $ref: '#/components/schemas/ProblemDetails'
 
   /api/v1/admin/servers/{id}:
+    patch:
+      tags: [Admin, Servers]
+      operationId: updateAdminServer
+      summary: Update configurable settings (external URL) for a media server (admin only)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateMediaServerRequest'
+      responses:
+        '200':
+          description: Updated media server status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminServerStatusDto'
+        '400':
+          description: Invalid server ID or external URL
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Media server not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
     delete:
       tags: [Admin, Servers]
       operationId: removeAdminServer
@@ -6168,6 +6221,9 @@ components:
         baseUrl:
           type: string
           nullable: true
+        externalUrl:
+          type: string
+          nullable: true
         reachable:
           type: boolean
         statusMessage:
@@ -6262,6 +6318,10 @@ components:
           type: string
         connectionUri:
           type: string
+        externalUrl:
+          type: string
+          maxLength: 2048
+          nullable: true
 
     PlexSelectServerResponse:
       type: object
@@ -6305,6 +6365,9 @@ components:
         baseUrl:
           type: string
           nullable: true
+        externalUrl:
+          type: string
+          nullable: true
         version:
           type: string
           nullable: true
@@ -6320,6 +6383,10 @@ components:
       properties:
         baseUrl:
           type: string
+        externalUrl:
+          type: string
+          maxLength: 2048
+          nullable: true
 
     JellyfinQuickConnectStartResponse:
       type: object
@@ -6527,6 +6594,9 @@ components:
           type: boolean
         websocketState:
           type: string
+        externalUrl:
+          type: string
+          nullable: true
 
     MediaServersResponse:
       type: object
@@ -6572,6 +6642,9 @@ components:
         baseUrl:
           type: string
           nullable: true
+        externalUrl:
+          type: string
+          nullable: true
         reachable:
           type: boolean
         websocketEnabled:
@@ -6602,6 +6675,14 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/AdminServerStatusDto'
+
+    UpdateMediaServerRequest:
+      type: object
+      properties:
+        externalUrl:
+          type: string
+          maxLength: 2048
+          nullable: true
 
     DisconnectServerResponse:
       type: object
@@ -6657,6 +6738,9 @@ components:
           type: string
           nullable: true
         serverType:
+          type: string
+          nullable: true
+        externalUrl:
           type: string
           nullable: true
         ratingKey:

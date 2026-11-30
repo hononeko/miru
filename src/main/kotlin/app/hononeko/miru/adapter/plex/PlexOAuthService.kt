@@ -1,5 +1,6 @@
 package app.hononeko.miru.adapter.plex
 
+import app.hononeko.miru.adapter.MediaServerExternalUrl
 import app.hononeko.miru.auth.CredentialCrypto
 import app.hononeko.miru.config.PlexConfig
 import app.hononeko.miru.domain.error.MiruError
@@ -87,6 +88,9 @@ class PlexOAuthService(
                     ?: if (source == PlexCredentialSource.ENV_OVERRIDE) plexConfig.baseUrl else storedServer?.baseUrl
             val matchingDbServer =
                 storedServer
+                    ?: runtimeManager.currentMachineId()?.let { mid ->
+                        allServers.firstOrNull { it.machineId == mid }
+                    }
                     ?: allServers.firstOrNull { server ->
                         server.serverType.equals("plex", ignoreCase = true) &&
                             activeUrl != null &&
@@ -101,6 +105,7 @@ class PlexOAuthService(
                     serverName = storedServer?.name,
                     machineId = storedServer?.machineId,
                     baseUrl = activeUrl,
+                    externalUrl = storedServer?.externalUrl,
                     reachable = false,
                     statusMessage = "MIRU_ENCRYPTION_KEY must be configured (>= 32 chars) to decrypt stored credentials",
                 )
@@ -114,6 +119,7 @@ class PlexOAuthService(
                     serverName = matchingDbServer?.name,
                     machineId = matchingDbServer?.machineId ?: runtimeManager.currentMachineId(),
                     baseUrl = activeUrl,
+                    externalUrl = matchingDbServer?.externalUrl,
                     reachable = false,
                     statusMessage = "Plex adapter is not active",
                 )
@@ -121,6 +127,9 @@ class PlexOAuthService(
 
             runtimeManager.adapter.checkHealth().fold(
                 ifRight = { identity ->
+                    val statusRecord =
+                        matchingDbServer
+                            ?: allServers.firstOrNull { it.machineId == identity.machineIdentifier }
                     PlexConnectionStatus(
                         configured = true,
                         credentialSource = source,
@@ -128,6 +137,7 @@ class PlexOAuthService(
                         serverName = identity.friendlyName,
                         machineId = identity.machineIdentifier,
                         baseUrl = activeUrl,
+                        externalUrl = statusRecord?.externalUrl,
                         reachable = true,
                         statusMessage =
                             if (source == PlexCredentialSource.ENV_OVERRIDE) {
@@ -145,6 +155,7 @@ class PlexOAuthService(
                         serverName = matchingDbServer?.name,
                         machineId = matchingDbServer?.machineId ?: runtimeManager.currentMachineId(),
                         baseUrl = activeUrl,
+                        externalUrl = matchingDbServer?.externalUrl,
                         reachable = false,
                         statusMessage = healthError.message,
                     )
@@ -261,6 +272,7 @@ class PlexOAuthService(
         pinId: Long? = null,
         machineId: String,
         connectionUri: String,
+        externalUrl: String? = null,
     ): Either<MiruError, PlexSelectServerResponse> =
         either {
             val trimmedMachineId = machineId.trim()
@@ -272,6 +284,14 @@ class PlexOAuthService(
             if (normalizedUri.isEmpty() || !isValidHttpUrl(normalizedUri)) {
                 validationErrors["connectionUri"] = "must be a valid http:// or https:// URL"
             }
+            val normalizedExternalUrl =
+                MediaServerExternalUrl.validate(externalUrl).fold(
+                    ifLeft = { err ->
+                        validationErrors.putAll(err.fieldErrors)
+                        null
+                    },
+                    ifRight = { it },
+                )
             ensure(validationErrors.isEmpty()) {
                 MiruError.ValidationError(
                     message = "Invalid Plex server selection parameters",
@@ -318,15 +338,18 @@ class PlexOAuthService(
                 resolvedPinId = resolvedPinId,
                 selectedServer = selectedServer,
                 normalizedUri = normalizedUri,
+                normalizedExternalUrl = normalizedExternalUrl,
                 encryptedToken = encryptedToken,
                 clientIdentifier = clientIdentifier,
             ).bind()
         }
 
+    @Suppress("LongParameterList")
     private suspend fun persistAndActivateSelection(
         resolvedPinId: Long,
         selectedServer: DiscoveredPlexServer,
         normalizedUri: String,
+        normalizedExternalUrl: String?,
         encryptedToken: String,
         clientIdentifier: String,
     ): Either<MiruError, PlexSelectServerResponse> =
@@ -343,6 +366,7 @@ class PlexOAuthService(
                                 serverType = "plex",
                                 machineId = selectedServer.machineId,
                                 baseUrl = normalizedUri,
+                                externalUrl = normalizedExternalUrl,
                                 encryptedToken = encryptedToken,
                                 clientIdentifier = clientIdentifier,
                                 createdAtMs = existing?.createdAtMs ?: nowMs,

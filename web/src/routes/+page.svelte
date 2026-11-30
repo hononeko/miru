@@ -441,7 +441,7 @@
 		</section>
 
 		<!-- Historical Activity Overview (scoped to 7d / 30d / 90d) -->
-		<div class="flex flex-col gap-4 border-t border-border pt-4 sm:pt-5">
+		<div class="mt-3 flex flex-col gap-4 border-t border-border pt-6 sm:mt-4 sm:pt-7">
 			<div class="flex flex-wrap items-center justify-between gap-2">
 				<h2 class="font-heading text-base font-semibold text-fg-primary">Activity Overview</h2>
 				<RangeTabs value={range} includeAll={false} onchange={(r) => (range = r)} />

@@ -114,7 +114,7 @@
 				<button
 					type="button"
 					onclick={onopen}
-					class="inline-flex min-h-6 cursor-pointer items-center rounded-sm font-mono text-xs font-semibold text-cyan-hi hover:underline"
+					class="inline-flex min-h-6 cursor-pointer items-center rounded-sm font-heading text-xs font-semibold text-cyan-hi hover:underline"
 				>
 					Details
 				</button>

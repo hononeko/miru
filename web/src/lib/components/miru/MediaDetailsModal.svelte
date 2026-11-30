@@ -278,7 +278,7 @@
 
 					<div class="flex min-w-0 flex-1 flex-col gap-2">
 						<div class="flex flex-wrap items-center gap-1.5">
-							<Tag tone="primary" mono>{data.mediaType.replace('_', ' ').toUpperCase()}</Tag>
+							<Tag tone="neutral">{data.mediaType.replace('_', ' ')}</Tag>
 							{#if serversStore.hasMultipleServers || serversStore.isDisconnected(data.serverId)}
 								<ServerBadge
 									serverId={data.serverId}
@@ -287,13 +287,13 @@
 								/>
 							{/if}
 							{#if episodeCode}
-								<Tag tone="cyan" mono>{episodeCode}</Tag>
+								<Tag tone="neutral" mono>{episodeCode}</Tag>
 							{/if}
 							{#if data.contentRating ?? data.series?.contentRating}
-								<Tag tone="neutral" mono>{data.contentRating ?? data.series?.contentRating}</Tag>
+								<Tag tone="neutral">{data.contentRating ?? data.series?.contentRating}</Tag>
 							{/if}
 							{#if data.technical?.videoResolution}
-								<Tag mono>{data.technical.videoResolution.toUpperCase()}</Tag>
+								<Tag tone="neutral" mono>{data.technical.videoResolution.toUpperCase()}</Tag>
 							{/if}
 						</div>
 
@@ -310,7 +310,7 @@
 							<div class="flex flex-wrap gap-1.5 pt-0.5">
 								{#each displayGenres.slice(0, 6) as genre}
 									<span
-										class="rounded-md border border-border bg-surface/85 px-2 py-0.5 text-[11px] font-medium text-fg-secondary"
+										class="rounded-md border border-border bg-surface/85 px-2 py-0.5 text-xs font-medium text-fg-secondary"
 									>
 										{genre}
 									</span>
@@ -325,7 +325,7 @@
 			<div class="flex flex-col gap-4 p-5 sm:p-6">
 				<!-- Synopsis -->
 				<section class="flex flex-col gap-1.5">
-					<h2 class="font-heading text-[11px] font-semibold uppercase tracking-wider text-fg-muted">
+					<h2 class="font-heading text-xs font-semibold uppercase tracking-wider text-fg-muted">
 						Synopsis
 					</h2>
 					<p class="text-xs leading-relaxed text-fg-secondary sm:text-sm">
@@ -340,8 +340,8 @@
 							<section class="flex flex-col gap-3 rounded-xl border border-border bg-elevated/70 p-4">
 								<div class="flex items-start justify-between gap-2">
 									<div class="flex items-center gap-2">
-										<Tv class="h-4 w-4 text-cyan-hi" />
-										<h2 class="font-heading text-xs font-semibold uppercase tracking-wider text-cyan-hi">
+										<Tv class="h-4 w-4 text-fg-secondary" />
+										<h2 class="font-heading text-xs font-semibold uppercase tracking-wider text-fg-primary">
 											Series Overview
 										</h2>
 									</div>
@@ -357,7 +357,7 @@
 													);
 												}
 											}}
-											class="cursor-pointer font-mono text-[11px] font-semibold text-cyan-hi hover:underline"
+											class="cursor-pointer font-heading text-xs font-semibold text-cyan-hi hover:underline"
 										>
 											View Series →
 										</button>
@@ -377,7 +377,7 @@
 
 								<div class="grid grid-cols-2 gap-2">
 									<div class="rounded-lg border border-border bg-surface px-3 py-2">
-										<span class="block text-[10px] font-semibold uppercase tracking-wider text-fg-muted">
+										<span class="block text-xs font-medium text-fg-muted">
 											Seasons
 										</span>
 										<span class="font-mono text-base font-bold text-fg-primary tabular-nums">
@@ -385,7 +385,7 @@
 										</span>
 									</div>
 									<div class="rounded-lg border border-border bg-surface px-3 py-2">
-										<span class="block text-[10px] font-semibold uppercase tracking-wider text-fg-muted">
+										<span class="block text-xs font-medium text-fg-muted">
 											Total Episodes
 										</span>
 										<span class="font-mono text-base font-bold text-fg-primary tabular-nums">
@@ -406,17 +406,17 @@
 							<section class="flex flex-col gap-3 rounded-xl border border-border bg-elevated/70 p-4">
 								<div class="flex items-start justify-between gap-2">
 									<div class="flex items-center gap-2">
-										<Layers class="h-4 w-4 text-primary-text" />
-										<h2 class="font-heading text-xs font-semibold uppercase tracking-wider text-primary-text">
+										<Layers class="h-4 w-4 text-fg-secondary" />
+										<h2 class="font-heading text-xs font-semibold uppercase tracking-wider text-fg-primary">
 											Season Details
 										</h2>
 									</div>
 									{#if data.season.currentEpisodeIndex != null && data.season.episodeCount != null}
-										<Tag tone="primary" mono>
+										<Tag tone="neutral" mono>
 											Episode {data.season.currentEpisodeIndex} of {data.season.episodeCount}
 										</Tag>
 									{:else if data.season.currentEpisodeIndex != null}
-										<Tag tone="primary" mono>Episode {data.season.currentEpisodeIndex}</Tag>
+										<Tag tone="neutral" mono>Episode {data.season.currentEpisodeIndex}</Tag>
 									{:else if data.season.episodeCount != null}
 										<Tag tone="neutral" mono>{data.season.episodeCount} Episodes</Tag>
 									{/if}
@@ -449,7 +449,7 @@
 													);
 												}
 											}}
-											class="shrink-0 cursor-pointer font-mono text-[11px] font-semibold text-primary-text hover:underline"
+											class="shrink-0 cursor-pointer font-heading text-xs font-semibold text-cyan-hi hover:underline"
 										>
 											View Season →
 										</button>
@@ -458,15 +458,15 @@
 
 								{#if seasonProgressPercent !== null}
 									<div class="flex flex-col gap-1">
-										<div class="flex items-center justify-between font-mono text-[10px] text-fg-muted">
+										<div class="flex items-center justify-between text-xs text-fg-muted">
 											<span>Season position</span>
-											<span class="tabular-nums">
+											<span class="font-mono tabular-nums">
 												{data.season.currentEpisodeIndex}/{data.season.episodeCount}
 											</span>
 										</div>
 										<div class="h-1.5 w-full overflow-hidden rounded-full bg-subtle">
 											<div
-												class="h-full rounded-full bg-primary transition-[width] duration-500 ease-[var(--ease-out-quart)]"
+												class="h-full rounded-full bg-cyan transition-[width] duration-500 ease-[var(--ease-out-quart)]"
 												style:width={`${seasonProgressPercent}%`}
 											></div>
 										</div>
@@ -485,7 +485,7 @@
 					<!-- Credits & Library strip for standalone movies / items -->
 					<section class="grid grid-cols-2 gap-3 rounded-xl border border-border bg-elevated/70 p-4 sm:grid-cols-4">
 						<div>
-							<span class="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-fg-muted">
+							<span class="flex items-center gap-1 text-xs font-medium text-fg-muted">
 								<Film class="h-3 w-3" /> Director
 							</span>
 							<p class="mt-1 text-xs font-medium text-fg-primary">
@@ -493,7 +493,7 @@
 							</p>
 						</div>
 						<div>
-							<span class="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-fg-muted">
+							<span class="flex items-center gap-1 text-xs font-medium text-fg-muted">
 								<Calendar class="h-3 w-3" /> Released
 							</span>
 							<p class="mt-1 font-mono text-xs font-medium text-fg-primary">
@@ -501,7 +501,7 @@
 							</p>
 						</div>
 						<div>
-							<span class="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-fg-muted">
+							<span class="flex items-center gap-1 text-xs font-medium text-fg-muted">
 								<FolderOpen class="h-3 w-3" /> Library
 							</span>
 							<p class="mt-1 text-xs font-medium text-fg-primary">
@@ -509,7 +509,7 @@
 							</p>
 						</div>
 						<div>
-							<span class="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-fg-muted">
+							<span class="flex items-center gap-1 text-xs font-medium text-fg-muted">
 								<Clock class="h-3 w-3" /> Added
 							</span>
 							<p class="mt-1 font-mono text-xs font-medium text-fg-primary">
@@ -524,15 +524,15 @@
 					{#if data.technical}
 						<section class="flex flex-col gap-3 rounded-xl border border-border bg-elevated/70 p-4">
 							<div class="flex items-center gap-2">
-								<HardDrive class="h-4 w-4 text-cyan-hi" />
-								<h2 class="font-heading text-xs font-semibold uppercase tracking-wider text-cyan-hi">
+								<HardDrive class="h-4 w-4 text-fg-secondary" />
+								<h2 class="font-heading text-xs font-semibold uppercase tracking-wider text-fg-primary">
 									Technical Specs
 								</h2>
 							</div>
 							<dl class="grid grid-cols-2 gap-x-3 gap-y-2 text-xs">
 								{#each technicalItems as spec}
 									<div>
-										<dt class="text-[10px] font-semibold uppercase tracking-wider text-fg-muted">
+										<dt class="text-xs font-medium text-fg-muted">
 											{spec.label}
 										</dt>
 										<dd class="mt-0.5 font-mono text-xs font-medium text-fg-primary tabular-nums">
@@ -543,12 +543,12 @@
 							</dl>
 							{#if data.technical.subtitleLanguages.length > 0}
 								<div class="border-t border-border pt-2.5">
-									<span class="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-fg-muted">
+									<span class="flex items-center gap-1 text-xs font-medium text-fg-muted">
 										<Subtitles class="h-3 w-3" /> Subtitles
 									</span>
 									<div class="mt-1.5 flex flex-wrap gap-1">
 										{#each data.technical.subtitleLanguages as lang}
-											<Tag tone="neutral" mono>{lang}</Tag>
+											<Tag tone="neutral">{lang}</Tag>
 										{/each}
 									</div>
 								</div>
@@ -563,21 +563,21 @@
 					>
 						<div class="flex flex-wrap items-center justify-between gap-2">
 							<div class="flex items-center gap-2">
-								<Play class="h-4 w-4 text-direct-play" />
-								<h2 class="font-heading text-xs font-semibold uppercase tracking-wider text-direct-play">
+								<Play class="h-4 w-4 text-fg-secondary" />
+								<h2 class="font-heading text-xs font-semibold uppercase tracking-wider text-fg-primary">
 									Miru Play Summary
 								</h2>
 							</div>
 							{#if data.playSummary.averageCompletionPercent != null}
 								<Tag mono>
-									{formatStatPercent(data.playSummary.averageCompletionPercent, 0)} AVG COMPLETION
+									{formatStatPercent(data.playSummary.averageCompletionPercent, 0)} avg completion
 								</Tag>
 							{/if}
 						</div>
 
 						<div class="grid grid-cols-3 gap-2">
 							<div class="rounded-lg border border-border bg-surface px-2.5 py-2">
-								<span class="block text-[10px] font-semibold uppercase tracking-wider text-fg-muted">
+								<span class="block text-xs font-medium text-fg-muted">
 									Plays
 								</span>
 								<span class="font-mono text-sm font-bold text-fg-primary tabular-nums">
@@ -585,15 +585,15 @@
 								</span>
 							</div>
 							<div class="rounded-lg border border-border bg-surface px-2.5 py-2">
-								<span class="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-fg-muted">
-									<Users class="h-2.5 w-2.5" /> Users
+								<span class="flex items-center gap-1 text-xs font-medium text-fg-muted">
+									<Users class="h-3 w-3" /> Users
 								</span>
 								<span class="font-mono text-sm font-bold text-fg-primary tabular-nums">
 									{data.playSummary.uniqueUsers}
 								</span>
 							</div>
 							<div class="rounded-lg border border-border bg-surface px-2.5 py-2">
-								<span class="block text-[10px] font-semibold uppercase tracking-wider text-fg-muted">
+								<span class="block text-xs font-medium text-fg-muted">
 									Watch Time
 								</span>
 								<span class="font-mono text-sm font-bold text-fg-primary tabular-nums">
@@ -602,7 +602,7 @@
 							</div>
 						</div>
 
-						<div class="flex flex-wrap items-center gap-1.5 text-[11px]">
+						<div class="flex flex-wrap items-center gap-1.5 text-xs">
 							<Tag tone="direct-play" mono>{data.playSummary.directPlay} Direct Play</Tag>
 							<Tag tone="direct-stream" mono>{data.playSummary.directStream} Direct Stream</Tag>
 							<Tag tone="hw-transcode" mono>{data.playSummary.transcode} Transcode</Tag>
@@ -620,7 +620,7 @@
 						</div>
 
 						{#if data.seriesPlaySummary && data.seriesPlaySummary.totalPlays > 0 && data.mediaType !== 'movie' && data.mediaType !== 'show'}
-							<div class="border-t border-border pt-2.5 text-[11px] text-fg-secondary">
+							<div class="border-t border-border pt-2.5 text-xs text-fg-secondary">
 								<span class="font-heading font-semibold text-fg-primary">Series Total:</span>
 								{formatCount(data.seriesPlaySummary.totalPlays, 'play', 'plays')} · {formatCount(data.seriesPlaySummary.uniqueUsers, 'user', 'users')} ·
 								{formatDurationSec(data.seriesPlaySummary.totalWatchDurationSec)} watched

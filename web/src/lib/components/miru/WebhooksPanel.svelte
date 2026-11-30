@@ -391,12 +391,12 @@
 <section class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
 	<div class="flex flex-wrap items-center justify-between gap-2">
 		<div class="flex items-center gap-2">
-			<Webhook class="h-4 w-4 text-primary-text" />
+			<Webhook class="h-4 w-4 text-fg-secondary" />
 			<div>
 				<h2 class="font-heading text-sm font-semibold text-fg-primary">
 					Outbound Webhooks &amp; Delivery Log
 				</h2>
-				<p class="mt-0.5 text-[11px] text-fg-muted">
+				<p class="mt-0.5 text-xs text-fg-muted text-pretty">
 					Push signed JSON events for transcodes, stream caps, buffering spikes, terminations, and media server outages
 				</p>
 			</div>
@@ -418,7 +418,7 @@
 			<AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-warning" />
 			<div>
 				<p class="font-heading font-semibold text-warning">MIRU_ENCRYPTION_KEY is not configured</p>
-				<p class="mt-0.5 text-[11px]">
+				<p class="mt-0.5 text-xs text-pretty">
 					Webhooks without a signing secret or auth header work normally, but set
 					<code class="font-mono text-fg-primary">MIRU_ENCRYPTION_KEY</code> (&ge; 32 chars) to store
 					HMAC signing secrets or custom auth headers encrypted at rest.
@@ -428,7 +428,7 @@
 	{/if}
 
 	{#if loadingTargets}
-		<p class="py-5 text-center font-mono text-xs text-fg-muted">Loading outbound webhooks…</p>
+		<p class="py-5 text-center text-xs text-fg-muted">Loading outbound webhooks…</p>
 	{:else if targets.length === 0}
 		<EmptyState
 			compact
@@ -444,27 +444,27 @@
 						<div class="min-w-0 flex-1">
 							<div class="flex flex-wrap items-center gap-1.5">
 								<h3 class="font-heading text-sm font-semibold text-fg-primary">{target.name}</h3>
-								<StatusBadge tone={target.enabled ? 'direct-play' : 'neutral'} mono>
-									{target.enabled ? 'ENABLED' : 'DISABLED'}
+								<StatusBadge tone={target.enabled ? 'direct-play' : 'neutral'}>
+									{target.enabled ? 'Enabled' : 'Disabled'}
 								</StatusBadge>
 								{#if target.hasSigningSecret}
-									<Tag tone="cyan" mono>
-										<Lock class="h-2.5 w-2.5" />
+									<Tag tone="neutral">
+										<Lock class="h-3 w-3" />
 										Signed
 									</Tag>
 								{/if}
 								{#if target.hasAuthHeader}
-									<Tag tone="primary" mono>
-										<KeyRound class="h-2.5 w-2.5" />
+									<Tag tone="neutral">
+										<KeyRound class="h-3 w-3" />
 										Auth header{target.authHeaderName ? `: ${target.authHeaderName}` : ''}
 									</Tag>
 								{/if}
 								{#if target.transcode4kOnly}
-									<Tag mono>4K ONLY</Tag>
+									<Tag tone="neutral">4K only</Tag>
 								{/if}
 							</div>
 
-							<p class="mt-1 truncate font-mono text-[11px] text-fg-muted" title={target.url}>
+							<p class="mt-1 truncate font-mono text-xs text-fg-muted" title={target.url}>
 								{target.url}
 							</p>
 
@@ -474,9 +474,9 @@
 								{/each}
 							</div>
 
-							<p class="mt-2 font-mono text-[10px] text-fg-muted">
-								Cooldown {target.cooldownSeconds}s · Concurrent &gt; {target.concurrentStreamThreshold} ·
-								Buffering &ge; {target.bufferingSpikeThreshold} / {target.bufferingWindowSeconds}s
+							<p class="mt-2 text-xs text-fg-muted text-pretty">
+								Cooldown <span class="font-mono tabular-nums">{target.cooldownSeconds}s</span> · Concurrent <span class="font-mono tabular-nums">&gt;&nbsp;{target.concurrentStreamThreshold}</span> ·
+								Buffering <span class="font-mono tabular-nums">&ge;&nbsp;{target.bufferingSpikeThreshold}&nbsp;/&nbsp;{target.bufferingWindowSeconds}s</span>
 							</p>
 						</div>
 
@@ -491,7 +491,7 @@
 								{target.enabled ? 'Disable' : 'Enable'}
 							</Button>
 							<Button
-								variant="cyan"
+								variant="outline"
 								size="sm"
 								disabled={testingTargetId === target.id}
 								onclick={() => void handleSendTest(target)}
@@ -537,14 +537,14 @@
 									Test {lastTest.status === 'DELIVERED' ? 'Delivered' : 'Failed'}
 								</span>
 								{#if lastTest.httpStatus !== null && lastTest.httpStatus !== undefined}
-									<span class="font-mono text-[11px]">HTTP {lastTest.httpStatus}</span>
+									<span class="font-mono text-xs tabular-nums">HTTP {lastTest.httpStatus}</span>
 								{/if}
 								{#if lastTest.durationMs !== null && lastTest.durationMs !== undefined}
-									<span class="font-mono text-[11px]">{lastTest.durationMs}ms</span>
+									<span class="font-mono text-xs tabular-nums">{lastTest.durationMs}ms</span>
 								{/if}
 							</div>
 							{#if lastTest.errorMessage}
-								<span class="font-mono text-[11px]">{lastTest.errorMessage}</span>
+								<span class="font-mono text-xs">{lastTest.errorMessage}</span>
 							{/if}
 						</div>
 					{/if}
@@ -573,7 +573,7 @@
 						aria-label="Filter deliveries by target"
 						value={deliveryTargetFilter}
 						onchange={(e) => void loadDeliveries(deliveryStatusFilter, e.currentTarget.value, 0)}
-						class="rounded-lg border border-input-border bg-canvas px-2 py-1 text-[11px] text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+						class="rounded-lg border border-input-border bg-canvas px-2 py-1 text-xs text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 					>
 						<option value="ALL">All targets</option>
 						{#each targets as t (t.id)}
@@ -619,20 +619,20 @@
 					<div class="flex flex-col gap-1.5 rounded-lg border border-border bg-canvas px-3 py-2.5 text-xs">
 						<div class="flex flex-wrap items-center justify-between gap-2">
 							<div class="flex flex-wrap items-center gap-1.5">
-								<StatusBadge tone={deliveryStatusTone(item.status)} mono>
+								<StatusBadge tone={deliveryStatusTone(item.status)}>
 									{item.status}
 								</StatusBadge>
-								<Tag tone="cyan" mono>{item.eventType}</Tag>
+								<Tag tone="neutral" mono>{item.eventType}</Tag>
 								<span class="font-heading font-semibold text-fg-primary">{item.targetName}</span>
 								{#if item.httpStatus !== null && item.httpStatus !== undefined}
 									<Tag tone="neutral" mono>HTTP {item.httpStatus}</Tag>
 								{/if}
 								{#if item.durationMs !== null && item.durationMs !== undefined}
-									<span class="font-mono text-[10px] text-fg-muted tabular-nums">
+									<span class="font-mono text-xs text-fg-muted tabular-nums">
 										{item.durationMs}ms
 									</span>
 								{/if}
-								<span class="font-mono text-[10px] text-fg-muted tabular-nums">
+								<span class="font-mono text-xs text-fg-muted tabular-nums">
 									{item.attemptCount} {item.attemptCount === 1 ? 'attempt' : 'attempts'}
 								</span>
 							</div>
@@ -643,7 +643,7 @@
 										type="button"
 										onclick={() => toggleErrorDetail(item.id)}
 										aria-expanded={errorExpanded}
-										class="inline-flex cursor-pointer items-center gap-1 rounded-md border border-danger/40 bg-danger-soft px-2 py-0.5 font-heading text-[10px] font-semibold text-danger"
+										class="inline-flex cursor-pointer items-center gap-1 rounded-md border border-danger/40 bg-danger-soft px-2 py-0.5 font-heading text-xs font-semibold text-danger"
 									>
 										<span>{errorExpanded ? 'Hide error' : 'Error details'}</span>
 										<ChevronDown
@@ -651,14 +651,14 @@
 										/>
 									</button>
 								{/if}
-								<span class="font-mono text-[10px] text-fg-muted">
+								<span class="font-mono text-xs text-fg-muted">
 									<Timestamp at={item.createdAtMs} />
 								</span>
 							</div>
 						</div>
 
 						{#if item.errorMessage && errorExpanded}
-							<p class="rounded-md border border-danger/30 bg-danger-soft/60 px-2.5 py-1.5 font-mono text-[11px] text-danger">
+							<p class="rounded-md border border-danger/30 bg-danger-soft/60 px-2.5 py-1.5 font-mono text-xs text-danger">
 								{item.errorMessage}
 							</p>
 						{/if}
@@ -667,7 +667,7 @@
 			</div>
 
 			{#if deliveryTotalCount > DELIVERY_PAGE_SIZE}
-				<div class="flex items-center justify-between border-t border-border pt-2 text-[11px] text-fg-muted">
+				<div class="flex items-center justify-between border-t border-border pt-2 text-xs text-fg-muted">
 					<span class="font-mono tabular-nums">
 						Showing {deliveryOffset + 1}–{Math.min(deliveryOffset + deliveries.length, deliveryTotalCount)} of {deliveryTotalCount}
 					</span>
@@ -745,7 +745,7 @@
 				class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-xs text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 			/>
 			{#if editingTarget && formOriginalRedactedUrl.includes('?***')}
-				<span class="text-[10px] text-fg-muted">
+				<span class="text-xs text-fg-muted">
 					Query parameters are redacted; leave unchanged to keep the existing stored URL.
 				</span>
 			{/if}
@@ -765,9 +765,9 @@
 						<div class="min-w-0">
 							<p class="font-heading font-semibold text-fg-primary">
 								{ev.label}
-								<span class="ml-1 font-mono text-[10px] font-normal text-fg-muted">{ev.key}</span>
+								<span class="ml-1 font-mono text-xs font-normal text-fg-muted">{ev.key}</span>
 							</p>
-							<p class="mt-0.5 text-[10px] text-fg-muted">{ev.description}</p>
+							<p class="mt-0.5 text-xs text-fg-muted">{ev.description}</p>
 						</div>
 						<input
 							type="checkbox"
@@ -783,14 +783,14 @@
 		<label class="flex cursor-pointer items-center justify-between rounded-lg border border-border bg-elevated px-3 py-2 text-xs">
 			<div>
 				<span class="font-heading font-semibold text-fg-primary">4K Video Transcodes Only</span>
-				<p class="text-[10px] text-fg-muted">Only emit transcode.started for 4K / UHD streams</p>
+				<p class="text-xs text-fg-muted">Only emit transcode.started for 4K / UHD streams</p>
 			</div>
 			<input type="checkbox" bind:checked={formTranscode4kOnly} class="h-4 w-4 accent-cyan" />
 		</label>
 
 		<div class="grid grid-cols-2 gap-2.5">
 			<label class="flex flex-col gap-1">
-				<span class="font-heading text-[11px] font-semibold text-fg-primary">Cooldown (sec)</span>
+				<span class="font-heading text-xs font-semibold text-fg-primary">Cooldown (sec)</span>
 				<input
 					type="number"
 					min={0}
@@ -801,7 +801,7 @@
 				/>
 			</label>
 			<label class="flex flex-col gap-1">
-				<span class="font-heading text-[11px] font-semibold text-fg-primary">Concurrent Limit</span>
+				<span class="font-heading text-xs font-semibold text-fg-primary">Concurrent Limit</span>
 				<input
 					type="number"
 					min={2}
@@ -812,7 +812,7 @@
 				/>
 			</label>
 			<label class="flex flex-col gap-1">
-				<span class="font-heading text-[11px] font-semibold text-fg-primary">Buffering Spikes</span>
+				<span class="font-heading text-xs font-semibold text-fg-primary">Buffering Spikes</span>
 				<input
 					type="number"
 					min={2}
@@ -823,7 +823,7 @@
 				/>
 			</label>
 			<label class="flex flex-col gap-1">
-				<span class="font-heading text-[11px] font-semibold text-fg-primary">Buffering Window (sec)</span>
+				<span class="font-heading text-xs font-semibold text-fg-primary">Buffering Window (sec)</span>
 				<input
 					type="number"
 					min={10}
@@ -852,7 +852,7 @@
 				/>
 			</label>
 			{#if editingTarget?.hasSigningSecret}
-				<label class="flex cursor-pointer items-center gap-2 text-[11px] text-fg-secondary">
+				<label class="flex cursor-pointer items-center gap-2 text-xs text-fg-secondary">
 					<input
 						type="checkbox"
 						bind:checked={formClearSigningSecret}
@@ -872,7 +872,7 @@
 				Custom Auth Header (optional)
 			</span>
 			<label class="flex flex-col gap-1">
-				<span class="font-heading text-[11px] text-fg-secondary">Header Name</span>
+				<span class="font-heading text-xs text-fg-secondary">Header Name</span>
 				<input
 					type="text"
 					maxlength={128}
@@ -883,7 +883,7 @@
 				/>
 			</label>
 			<label class="flex flex-col gap-1">
-				<span class="font-heading text-[11px] text-fg-secondary">Header Value</span>
+				<span class="font-heading text-xs text-fg-secondary">Header Value</span>
 				<input
 					type="password"
 					autocomplete="new-password"
@@ -895,7 +895,7 @@
 				/>
 			</label>
 			{#if editingTarget?.hasAuthHeader}
-				<label class="flex cursor-pointer items-center gap-2 text-[11px] text-fg-secondary">
+				<label class="flex cursor-pointer items-center gap-2 text-xs text-fg-secondary">
 					<input
 						type="checkbox"
 						bind:checked={formClearAuthHeader}

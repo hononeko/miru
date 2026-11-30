@@ -52,16 +52,18 @@ test.describe('Libraries browsing, admin-triggered deep sync & media details', (
 		await page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('link', { name: 'Libraries' }).click();
 		await expect(page).toHaveURL(`${miru.baseUrl}/libraries`);
 
-		// Initial fast-synced sections appear
-		await expect(page.getByRole('button', { name: /Movies/ })).toBeVisible();
-		await expect(page.getByRole('button', { name: /TV Shows/ })).toBeVisible();
+		// Initial fast-synced sections appear as links to detail pages
+		await expect(page.getByRole('link', { name: /Movies/ })).toBeVisible();
+		await expect(page.getByRole('link', { name: /TV Shows/ })).toBeVisible();
 
 		// Admin triggers deep sync
 		await page.getByRole('button', { name: 'Sync Libraries' }).click();
 		await expect(page.getByText(/Synced 2 sections \(5 items\)/)).toBeVisible();
+		await expect(page.getByRole('link', { name: /TV Shows/ })).toContainText('1 season · 2 episodes');
 
-		// Movies section breakdown, snapshot badge & Recently Added grid populated
-		await page.getByRole('button', { name: /Movies/ }).click();
+		// Open Movies section detail page -> breakdown, Growth History & Recently Added grid populated
+		await page.getByRole('link', { name: /Movies/ }).click();
+		await expect(page).toHaveURL(/\/libraries\/1/);
 		await expect(page.getByRole('heading', { name: 'Movies · Technical Breakdown' })).toBeVisible();
 		await expect(page.getByRole('heading', { name: 'Growth History' })).toBeVisible();
 		await expect(page.getByText('No additions or removals recorded yet')).toBeVisible();
@@ -80,15 +82,17 @@ test.describe('Libraries browsing, admin-triggered deep sync & media details', (
 		await mediaDialog.getByRole('button', { name: 'Close', exact: true }).click();
 		await expect(mediaDialog).not.toBeVisible();
 
-		// Switch to TV Shows section and inspect Episode Media Details (with Series Overview & Season Details)
-		await page.getByRole('button', { name: /TV Shows/ }).click();
+		// Return to Libraries overview, open TV Shows detail page, and verify grouped episode card + Media Details
+		await page.locator('main').getByRole('link', { name: 'Libraries' }).click();
+		await expect(page).toHaveURL(`${miru.baseUrl}/libraries`);
+		await page.getByRole('link', { name: /TV Shows/ }).click();
+		await expect(page).toHaveURL(/\/libraries\/2/);
 		await expect(page.getByRole('heading', { name: 'TV Shows · Technical Breakdown' })).toBeVisible();
-		await expect(page.getByText('1 season · 2 episodes')).toBeVisible();
-		await expect(page.getByRole('button', { name: /Good News About Hell/ })).toBeVisible();
+		const severanceGroup = page.getByRole('button', { name: /Severance.*2 new episodes/i });
+		await expect(severanceGroup).toBeVisible();
 
-		await page.getByRole('button', { name: /Good News About Hell/ }).click();
+		await severanceGroup.click();
 		await expect(mediaDialog).toBeVisible();
-		await expect(mediaDialog.getByRole('heading', { name: 'Good News About Hell' })).toBeVisible();
 		await expect(mediaDialog.getByRole('heading', { name: 'Series Overview' })).toBeVisible();
 		await expect(mediaDialog.getByRole('heading', { name: 'Season Details' })).toBeVisible();
 		await expect(mediaDialog).toContainText('Severance');
@@ -109,11 +113,12 @@ test.describe('Libraries browsing, admin-triggered deep sync & media details', (
 		await expect(page).toHaveURL(`${miru.baseUrl}/libraries`);
 
 		// Bob has Movies (key 1) shared in mockPlex, not TV Shows (key 2)
-		await expect(page.getByRole('button', { name: /Movies/ })).toBeVisible();
-		await expect(page.getByRole('button', { name: /TV Shows/ })).toHaveCount(0);
+		await expect(page.getByRole('link', { name: /Movies/ })).toBeVisible();
+		await expect(page.getByRole('link', { name: /TV Shows/ })).toHaveCount(0);
 		await expect(page.getByRole('button', { name: 'Sync Libraries' })).toHaveCount(0);
 
-		// The hygiene report is for admins only, in the UI and the API
+		// Open Movies detail page: the hygiene report is for admins only, in the UI and the API
+		await page.getByRole('link', { name: /Movies/ }).click();
 		await expect(page.getByRole('heading', { name: 'Movies · Technical Breakdown' })).toBeVisible();
 		await expect(page.getByText('Hygiene / Stale Media')).toHaveCount(0);
 		const staleReport = await page.request.get(`${miru.baseUrl}/api/v1/libraries/1/stale`);

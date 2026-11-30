@@ -20,14 +20,14 @@ describe('ProxiedImage', () => {
 		const img = screen.getByRole('img', { name: 'Alex Kerr' }) as HTMLImageElement;
 		expect(img.getAttribute('src')).toBe('/api/v1/users/u-1/avatar');
 		expect(img.className).toContain('opacity-0');
-		expect(container.textContent).toContain('A');
+		expect(container.textContent).toContain('AK');
 
 		await fireEvent.load(img);
 		expect(img.className).toContain('opacity-100');
 		expect(container.querySelector('span[aria-hidden="true"]')).toBeNull();
 	});
 
-	it('falls back cleanly to initial when avatar image fails to load', async () => {
+	it('falls back cleanly to initials when avatar image fails to load', async () => {
 		const { container } = render(ProxiedImage, {
 			props: {
 				src: '/api/v1/users/u-missing/avatar',
@@ -41,10 +41,29 @@ describe('ProxiedImage', () => {
 		await fireEvent.error(img);
 
 		expect(screen.queryByRole('img')).toBeNull();
-		expect(container.textContent?.trim()).toBe('Y');
+		expect(container.textContent?.trim()).toBe('YT');
 	});
 
-	it('blocks non-proxy external URLs and renders initial fallback', () => {
+	it('falls back to initials when an avatar returns a 1x1 transparent placeholder', async () => {
+		const { container } = render(ProxiedImage, {
+			props: {
+				src: '/api/v1/users/u-jellyfin/avatar',
+				alt: 'Maya Lin',
+				fallbackLabel: 'Maya Lin',
+				variant: 'avatar'
+			}
+		});
+
+		const img = screen.getByRole('img', { name: 'Maya Lin' }) as HTMLImageElement;
+		Object.defineProperty(img, 'naturalWidth', { value: 1, configurable: true });
+		Object.defineProperty(img, 'naturalHeight', { value: 1, configurable: true });
+		await fireEvent.load(img);
+
+		expect(screen.queryByRole('img')).toBeNull();
+		expect(container.textContent?.trim()).toBe('ML');
+	});
+
+	it('blocks non-proxy external URLs and renders initials fallback', () => {
 		const { container } = render(ProxiedImage, {
 			props: {
 				src: 'https://plex.tv/users/raw/avatar?X-Plex-Token=secret',
@@ -55,7 +74,7 @@ describe('ProxiedImage', () => {
 		});
 
 		expect(screen.queryByRole('img')).toBeNull();
-		expect(container.textContent?.trim()).toBe('B');
+		expect(container.textContent?.trim()).toBe('BU');
 	});
 
 	it('renders initial fallback when src is null', () => {

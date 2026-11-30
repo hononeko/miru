@@ -1,8 +1,9 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '$api/client';
-import type { LibraryGrowthDayResponse, LibraryStatsResponse } from '$api/types';
+import type { LibraryGrowthDayResponse, LibraryStatsResponse, RecentMediaItemResponse } from '$api/types';
 import { authStore } from '$stores/auth.svelte';
+import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 import LibrarySectionDetail from './LibrarySectionDetail.svelte';
 
 function makeStats(growth: LibraryGrowthDayResponse[], sectionType = 'movie'): LibraryStatsResponse {
@@ -225,5 +226,59 @@ describe('LibrarySectionDetail', () => {
 		await new Promise((resolve) => setTimeout(resolve));
 		expect(screen.getByRole('button', { name: /Third Movie/ })).toBeTruthy();
 		expect(screen.queryByRole('button', { name: /Second Movie/ })).toBeNull();
+	});
+
+	it('groups multiple recently added TV episodes by series while keeping single-episode titles visible', async () => {
+		const openSpy = vi.spyOn(mediaDetailsModal, 'open').mockResolvedValue();
+		const recentEpisodes: RecentMediaItemResponse[] = [
+			{
+				ratingKey: 'ep-2',
+				serverId: 'srv-1',
+				sectionKey: '2',
+				mediaType: 'episode',
+				title: 'Half Loop',
+				grandparentTitle: 'Severance',
+				addedAtMs: 2_000,
+				videoResolution: '4k'
+			},
+			{
+				ratingKey: 'ep-1',
+				serverId: 'srv-1',
+				sectionKey: '2',
+				mediaType: 'episode',
+				title: 'Good News About Hell',
+				grandparentTitle: 'Severance',
+				addedAtMs: 1_000,
+				videoResolution: '4k'
+			},
+			{
+				ratingKey: 'ep-solo',
+				serverId: 'srv-1',
+				sectionKey: '2',
+				mediaType: 'episode',
+				title: 'Dulcinea',
+				grandparentTitle: 'The Expanse',
+				addedAtMs: 1_500,
+				videoResolution: '1080p'
+			}
+		];
+
+		render(LibrarySectionDetail, {
+			props: {
+				stats: { ...makeStats([], 'show'), section: { ...makeStats([], 'show').section, title: 'TV Shows', sectionKey: '2' } },
+				recentItems: recentEpisodes
+			}
+		});
+
+		const severanceCard = screen.getByRole('button', { name: /Severance.*2 new episodes/i });
+		expect(severanceCard).toBeTruthy();
+		expect(screen.queryByRole('button', { name: /Good News About Hell/i })).toBeNull();
+
+		// Single-episode series keeps episode title visible
+		expect(screen.getByRole('button', { name: /Dulcinea.*The Expanse/i })).toBeTruthy();
+
+		// Clicking the grouped series card opens the newest episode
+		await fireEvent.click(severanceCard);
+		expect(openSpy).toHaveBeenCalledWith('ep-2', { serverId: 'srv-1' });
 	});
 });

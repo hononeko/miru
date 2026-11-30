@@ -51,7 +51,7 @@
 					data-status={status?.kind ?? 'not-connected'}
 					class={cn('h-1.5 w-1.5 rounded-full', status?.dotClass ?? 'bg-fg-muted')}
 				></span>
-				<span class="font-mono text-[10px] uppercase">{server.serverType}</span>
+				<span class="font-heading text-xs font-medium text-fg-muted">{server.serverType.toUpperCase()}</span>
 				<span>{server.name}</span>
 				{#if !server.configured}
 					<span class="font-normal text-fg-muted">(Disconnected)</span>

@@ -26,5 +26,6 @@ export const TAG_BORDERS: Record<BadgeTone, string> = {
 	danger: 'border-danger/40'
 };
 
-export const BADGE_TEXT = 'text-[10px] font-semibold leading-tight whitespace-nowrap';
-export const badgeCase = (mono: boolean) => (mono ? 'font-mono normal-case tracking-normal' : 'uppercase tracking-wider');
+export const BADGE_TEXT = 'text-xs font-semibold leading-none whitespace-nowrap';
+export const badgeCase = (mono: boolean) =>
+	mono ? 'font-mono normal-case tracking-normal' : 'font-heading normal-case tracking-normal';

@@ -24,7 +24,6 @@
 		StatsRange,
 		ThemePreference,
 		TimeFormatPreference,
-		UpdateProfileRequest,
 		UpdateUserPreferencesRequest
 	} from '$api/types';
 	import { cn, formatPreferencePreview, validatePassword } from '$lib/utils';
@@ -42,6 +41,7 @@
 	});
 	let previewSampleMs = $state(Date.now());
 	let saveError = $state<string | null>(null);
+	let savingAll = $state(false);
 	let currentPassword = $state('');
 	let newPassword = $state('');
 	let confirmNewPassword = $state('');
@@ -49,13 +49,15 @@
 	let passwordError = $state<string | null>(null);
 	let passwordSuccess = $state<string | null>(null);
 	let profileDisplayName = $state('');
-	let profileSubmitting = $state(false);
+	let pendingClearDisplayName = $state(false);
+	let pendingAvatarFile = $state<File | null>(null);
+	let pendingAvatarPreviewUrl = $state<string | null>(null);
+	let pendingRemoveAvatar = $state(false);
 	let profileError = $state<string | null>(null);
-	let profileSuccess = $state<string | null>(null);
 	let avatarInputEl: HTMLInputElement | undefined = $state();
 	let savedOnClose = false;
 	let confirmingSignOut = $state(false);
-	let signOutFooterEl: HTMLDivElement | undefined = $state();
+	let signOutBarEl: HTMLDivElement | undefined = $state();
 
 	const canEditProfile = $derived(authStore.authMode !== 'none' && authStore.authenticated);
 
@@ -94,6 +96,29 @@
 		{ value: 'duration', label: 'Watch time' }
 	];
 
+	/** The account's own display name, which the field edits; a name taken from a linked server is only its placeholder. */
+	function ownDisplayName(principal: PrincipalResponse | null | undefined): string {
+		return principal?.hasCustomDisplayName ? (principal.displayName ?? '') : '';
+	}
+
+	const savedOwnDisplayName = $derived(ownDisplayName(authStore.principal));
+	const hasProfileChanges = $derived(
+		canEditProfile &&
+			(pendingClearDisplayName ||
+				profileDisplayName.trim() !== savedOwnDisplayName.trim() ||
+				pendingAvatarFile !== null ||
+				pendingRemoveAvatar)
+	);
+
+	const showClearDisplayName = $derived(
+		(Boolean(authStore.principal?.hasCustomDisplayName) && !pendingClearDisplayName) ||
+			profileDisplayName.trim().length > 0
+	);
+
+	const showRemoveAvatar = $derived(
+		pendingAvatarFile !== null ||
+			(Boolean(authStore.principal?.hasCustomAvatar) && !pendingRemoveAvatar)
+	);
 
 	const hasUnsavedChanges = $derived(
 		draft.theme !== preferencesStore.prefs.theme ||
@@ -102,14 +127,27 @@
 			draft.defaultStatsRange !== preferencesStore.prefs.defaultStatsRange ||
 			draft.relativeTimestamps !== preferencesStore.prefs.relativeTimestamps ||
 			draft.analyticsMetric !== preferencesStore.prefs.analyticsMetric ||
+			hasProfileChanges ||
 			Boolean(currentPassword || newPassword || confirmNewPassword)
 	);
 
 	const previewText = $derived(formatPreferencePreview(draft, previewSampleMs));
 
-	/** The account's own display name, which the field edits; a name taken from a linked server is only its placeholder. */
-	function ownDisplayName(principal: PrincipalResponse | null | undefined): string {
-		return principal?.hasCustomDisplayName ? (principal.displayName ?? '') : '';
+	$effect(() => {
+		const url = pendingAvatarPreviewUrl;
+		return () => {
+			if (url && typeof URL.revokeObjectURL === 'function') {
+				URL.revokeObjectURL(url);
+			}
+		};
+	});
+
+	function resetStagedProfile() {
+		pendingClearDisplayName = false;
+		pendingAvatarFile = null;
+		pendingAvatarPreviewUrl = null;
+		pendingRemoveAvatar = false;
+		profileError = null;
 	}
 
 	function syncDraftFromStore() {
@@ -128,8 +166,7 @@
 		confirmNewPassword = '';
 		passwordError = null;
 		passwordSuccess = null;
-		profileError = null;
-		profileSuccess = null;
+		resetStagedProfile();
 		// Untracked: saving the profile updates the principal, which must not reset the open modal
 		profileDisplayName = untrack(() => ownDisplayName(authStore.principal));
 	}
@@ -165,52 +202,22 @@
 		confirmNewPassword = '';
 		passwordError = null;
 		passwordSuccess = null;
-		profileError = null;
-		profileSuccess = null;
+		resetStagedProfile();
 		confirmingSignOut = false;
 		preferencesStore.closeModal();
 	}
 
-	async function submitProfilePatch(body: UpdateProfileRequest, successMessage: string) {
+	function handleClearDisplayName() {
+		profileDisplayName = '';
+		pendingClearDisplayName = Boolean(authStore.principal?.hasCustomDisplayName);
 		profileError = null;
-		profileSuccess = null;
-		profileSubmitting = true;
-		try {
-			const updated = unwrap(
-				await api.PATCH('/api/v1/auth/me/profile', {
-					body
-				})
-			);
-			authStore.setPrincipal(updated);
-			profileDisplayName = ownDisplayName(updated);
-			profileSuccess = successMessage;
-		} catch (err) {
-			profileError = err instanceof MiruApiError ? err.detail : 'Failed to update profile';
-		} finally {
-			profileSubmitting = false;
-		}
 	}
 
-	async function handleSaveDisplayName() {
-		const trimmed = profileDisplayName.trim();
-		if (!trimmed) {
-			profileError = 'Display name must not be blank. Use Clear to remove it.';
-			profileSuccess = null;
-			return;
-		}
-		await submitProfilePatch({ displayName: trimmed }, 'Display name updated.');
-	}
-
-	async function handleClearDisplayName() {
-		await submitProfilePatch({ clearDisplayName: true }, 'Display name cleared.');
-	}
-
-	async function handleAvatarFileSelected(e: Event) {
+	function handleAvatarFileSelected(e: Event) {
 		const input = e.currentTarget as HTMLInputElement;
 		const file = input.files?.[0];
 		if (!file) return;
 		profileError = null;
-		profileSuccess = null;
 
 		const validationMsg = validateAvatarFile(file);
 		if (validationMsg) {
@@ -219,49 +226,84 @@
 			return;
 		}
 
-		profileSubmitting = true;
-		try {
-			const updated = await uploadBinaryAvatar<PrincipalResponse>('/api/v1/auth/me/avatar', file);
-			authStore.setPrincipal(updated);
-			profileSuccess = 'Avatar uploaded.';
-		} catch (err) {
-			profileError = err instanceof MiruApiError ? err.detail : 'Failed to upload avatar';
-		} finally {
-			profileSubmitting = false;
-			input.value = '';
-		}
+		pendingAvatarFile = file;
+		pendingRemoveAvatar = false;
+		pendingAvatarPreviewUrl =
+			typeof URL.createObjectURL === 'function' ? URL.createObjectURL(file) : null;
+		input.value = '';
 	}
 
-	async function handleRemoveAvatar() {
+	function handleRemoveAvatar() {
+		pendingAvatarFile = null;
+		pendingAvatarPreviewUrl = null;
+		pendingRemoveAvatar = Boolean(authStore.principal?.hasCustomAvatar);
 		profileError = null;
-		profileSuccess = null;
-		profileSubmitting = true;
-		try {
-			const updated = unwrap(await api.DELETE('/api/v1/auth/me/avatar'));
-			authStore.setPrincipal(updated);
-			profileSuccess = 'Custom avatar removed.';
-		} catch (err) {
-			profileError = err instanceof MiruApiError ? err.detail : 'Failed to remove avatar';
-		} finally {
-			profileSubmitting = false;
-		}
 	}
 
 	function handleCancel() {
 		savedOnClose = false;
 		themeStore.set(preferencesStore.prefs.theme);
+		resetStagedProfile();
 		preferencesStore.closeModal();
 	}
 
 	async function handleSave(e: SubmitEvent) {
 		e.preventDefault();
 		saveError = null;
+		profileError = null;
+		savingAll = true;
 		try {
+			if (canEditProfile) {
+				const trimmed = profileDisplayName.trim();
+				const hadCustom = Boolean(authStore.principal?.hasCustomDisplayName);
+				const currentSaved = ownDisplayName(authStore.principal).trim();
+
+				if (pendingClearDisplayName || (hadCustom && !trimmed)) {
+					const updated = unwrap(
+						await api.PATCH('/api/v1/auth/me/profile', {
+							body: { clearDisplayName: true }
+						})
+					);
+					authStore.setPrincipal(updated);
+					profileDisplayName = ownDisplayName(updated);
+					pendingClearDisplayName = false;
+				} else if (trimmed && trimmed !== currentSaved) {
+					const updated = unwrap(
+						await api.PATCH('/api/v1/auth/me/profile', {
+							body: { displayName: trimmed }
+						})
+					);
+					authStore.setPrincipal(updated);
+					profileDisplayName = ownDisplayName(updated);
+				}
+
+				if (pendingAvatarFile) {
+					const updated = await uploadBinaryAvatar<PrincipalResponse>(
+						'/api/v1/auth/me/avatar',
+						pendingAvatarFile
+					);
+					authStore.setPrincipal(updated);
+					pendingAvatarFile = null;
+					pendingAvatarPreviewUrl = null;
+				} else if (pendingRemoveAvatar) {
+					const updated = unwrap(await api.DELETE('/api/v1/auth/me/avatar'));
+					authStore.setPrincipal(updated);
+					pendingRemoveAvatar = false;
+				}
+			}
+
 			await preferencesStore.save(draft);
 			savedOnClose = true;
 			preferencesStore.closeModal();
 		} catch (err) {
-			saveError = err instanceof Error ? err.message : 'Failed to save preferences';
+			saveError =
+				err instanceof MiruApiError
+					? err.detail
+					: err instanceof Error
+						? err.message
+						: 'Failed to save preferences';
+		} finally {
+			savingAll = false;
 		}
 	}
 
@@ -303,11 +345,11 @@
 		}
 	}
 
-	// The confirmation replaces the footer: a popover would open below this dialog, which is in the top layer.
+	// The confirmation renders inside the dialog: a popover would open below this dialog, which is in the top layer.
 	async function askToSignOut() {
 		confirmingSignOut = true;
 		await tick();
-		signOutFooterEl?.querySelector('button')?.focus();
+		signOutBarEl?.querySelector('button')?.focus();
 	}
 
 	async function cancelSignOut() {
@@ -331,7 +373,7 @@
 		const dialog = dialogEl;
 		if (!dialog || !confirmingSignOut) return;
 		const dismissOnOutsideClick = (e: MouseEvent) => {
-			if (!(e.target instanceof Node && signOutFooterEl?.contains(e.target))) void cancelSignOut();
+			if (!(e.target instanceof Node && signOutBarEl?.contains(e.target))) void cancelSignOut();
 		};
 		dialog.addEventListener('click', dismissOnOutsideClick);
 		return () => dialog.removeEventListener('click', dismissOnOutsideClick);
@@ -355,24 +397,32 @@
 		<div class="h-1 w-10 rounded-full bg-border-strong"></div>
 	</div>
 
-	<!-- Account Summary Header -->
-	<div class="flex items-start gap-3 border-b border-border px-5 py-4">
+	<!-- Account Summary Header (outside the preferences form) -->
+	<div class="flex items-start justify-between gap-3 border-b border-border px-5 py-4">
 		<div class="flex min-w-0 items-center gap-3">
-			<ProxiedImage
-				src={authStore.principal?.avatarUrl}
-				alt={principalDisplayLabel}
-				fallbackLabel={principalDisplayLabel}
-				variant="avatar"
-				class="h-10 w-10 text-sm"
-			/>
+			{#if pendingAvatarPreviewUrl}
+				<img
+					src={pendingAvatarPreviewUrl}
+					alt={principalDisplayLabel}
+					class="h-10 w-10 shrink-0 rounded-full border border-primary/70 bg-surface object-cover"
+				/>
+			{:else}
+				<ProxiedImage
+					src={pendingRemoveAvatar ? null : authStore.principal?.avatarUrl}
+					alt={principalDisplayLabel}
+					fallbackLabel={principalDisplayLabel}
+					variant="avatar"
+					class="h-10 w-10 text-sm"
+				/>
+			{/if}
 			<div class="min-w-0">
 				<div class="flex flex-wrap items-center gap-2">
 					<h2 id="user-preferences-title" class="truncate font-heading text-base font-semibold text-fg-primary">
 						{principalDisplayLabel}
 					</h2>
-					<Tag tone={authStore.principal?.role === 'ADMIN' ? 'primary' : 'neutral'}>
-						{authStore.principal?.role ?? 'USER'}
-					</Tag>
+					{#if authStore.principal?.role === 'ADMIN'}
+						<Tag tone="neutral">Admin</Tag>
+					{/if}
 				</div>
 				<p class="mt-0.5 truncate text-xs text-fg-secondary">
 					{#if authStore.principal?.displayName && authStore.principal.displayName !== authStore.principal.username}
@@ -387,14 +437,44 @@
 				</p>
 			</div>
 		</div>
+		{#if authStore.authMode !== 'none' && authStore.authenticated && !confirmingSignOut}
+			<Button
+				type="button"
+				variant="destructive"
+				size="sm"
+				data-sign-out
+				class="shrink-0"
+				onclick={() => void askToSignOut()}
+			>
+				<LogOut class="h-3.5 w-3.5" />
+				Sign Out
+			</Button>
+		{/if}
 	</div>
+
+	{#if confirmingSignOut}
+		<div
+			bind:this={signOutBarEl}
+			role="group"
+			aria-labelledby={signOutTitleId}
+			aria-describedby={hasUnsavedChanges ? `${signOutTitleId}-description` : undefined}
+			class="animate-fade-in shrink-0 border-b border-border bg-elevated/70 px-5 py-3.5"
+		>
+			<SignOutConfirmation
+				titleId={signOutTitleId}
+				description={hasUnsavedChanges ? 'Your unsaved changes will be lost.' : undefined}
+				oncancel={() => void cancelSignOut()}
+				onsignedout={handleCancel}
+			/>
+		</div>
+	{/if}
 
 	<!-- Preferences form: flex-auto, not flex-1, because WebKit before 26.4 resolves a 0% basis to 0px in an
 	auto-height dialog and collapses the modal -->
 	<form onsubmit={handleSave} class="flex min-h-0 flex-auto flex-col">
 		<div data-modal-body class="flex min-h-0 flex-col gap-5 overflow-y-auto overscroll-contain px-5 py-4">
 			{#if saveError}
-				<div class="rounded-xl border border-danger/50 bg-danger-soft px-3.5 py-2.5 text-xs text-danger">
+				<div role="alert" class="rounded-xl border border-danger/50 bg-danger-soft px-3.5 py-2.5 text-xs text-danger">
 					{saveError}
 				</div>
 			{/if}
@@ -405,7 +485,7 @@
 						<span class="font-heading text-xs font-semibold uppercase tracking-wider text-fg-secondary">
 							Profile
 						</span>
-						<span class="font-mono text-[10px] text-fg-muted">
+						<span class="text-xs text-fg-muted">
 							@{authStore.principal?.username}
 						</span>
 					</div>
@@ -413,11 +493,6 @@
 					{#if profileError}
 						<div role="alert" class="rounded-xl border border-danger/50 bg-danger-soft px-3.5 py-2.5 text-xs text-danger">
 							{profileError}
-						</div>
-					{/if}
-					{#if profileSuccess}
-						<div role="status" class="rounded-xl border border-direct-play/50 bg-direct-play-soft px-3.5 py-2.5 text-xs text-direct-play">
-							{profileSuccess}
 						</div>
 					{/if}
 
@@ -432,24 +507,20 @@
 								maxlength={100}
 								placeholder={authStore.principal?.displayName || authStore.principal?.username || 'Display name'}
 								bind:value={profileDisplayName}
+								oninput={() => {
+									if (profileDisplayName.trim().length > 0) {
+										pendingClearDisplayName = false;
+									}
+								}}
 								class="min-w-0 flex-1 rounded-lg border border-input-border bg-canvas px-3 py-1.5 text-xs text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 							/>
-							<Button
-								type="button"
-								variant="outline"
-								size="sm"
-								disabled={profileSubmitting}
-								onclick={() => void handleSaveDisplayName()}
-							>
-								Save Name
-							</Button>
-							{#if authStore.principal?.hasCustomDisplayName}
+							{#if showClearDisplayName}
 								<Button
 									type="button"
 									variant="ghost"
 									size="sm"
-									disabled={profileSubmitting}
-									onclick={() => void handleClearDisplayName()}
+									disabled={savingAll}
+									onclick={handleClearDisplayName}
 								>
 									Clear
 								</Button>
@@ -460,13 +531,21 @@
 					<div class="flex flex-col gap-2 border-t border-border pt-3">
 						<span class="text-xs font-medium text-fg-secondary">Avatar</span>
 						<div class="flex flex-wrap items-center gap-3">
-							<ProxiedImage
-								src={authStore.principal?.avatarUrl}
-								alt={principalDisplayLabel}
-								fallbackLabel={principalDisplayLabel}
-								variant="avatar"
-								class="h-11 w-11 text-sm"
-							/>
+							{#if pendingAvatarPreviewUrl}
+								<img
+									src={pendingAvatarPreviewUrl}
+									alt={principalDisplayLabel}
+									class="h-11 w-11 shrink-0 rounded-full border border-primary/70 bg-surface object-cover"
+								/>
+							{:else}
+								<ProxiedImage
+									src={pendingRemoveAvatar ? null : authStore.principal?.avatarUrl}
+									alt={principalDisplayLabel}
+									fallbackLabel={principalDisplayLabel}
+									variant="avatar"
+									class="h-11 w-11 text-sm"
+								/>
+							{/if}
 							<input
 								bind:this={avatarInputEl}
 								type="file"
@@ -480,19 +559,19 @@
 									type="button"
 									variant="outline"
 									size="sm"
-									disabled={profileSubmitting}
+									disabled={savingAll}
 									onclick={() => avatarInputEl?.click()}
 								>
 									<Upload class="h-3.5 w-3.5" />
 									Upload Avatar
 								</Button>
-								{#if authStore.principal?.hasCustomAvatar}
+								{#if showRemoveAvatar}
 									<Button
 										type="button"
 										variant="ghost"
 										size="sm"
-										disabled={profileSubmitting}
-										onclick={() => void handleRemoveAvatar()}
+										disabled={savingAll}
+										onclick={handleRemoveAvatar}
 									>
 										<Trash2 class="h-3.5 w-3.5" />
 										Remove Avatar
@@ -500,8 +579,14 @@
 								{/if}
 							</div>
 						</div>
-						<p class="text-[10px] text-fg-muted">
-							PNG, JPEG, or WebP up to 512 KiB.
+						<p class="text-xs text-fg-muted">
+							{#if pendingAvatarFile}
+								New avatar staged — click Save Preferences to apply.
+							{:else if pendingRemoveAvatar}
+								Custom avatar will be removed when you save.
+							{:else}
+								PNG, JPEG, or WebP up to 512 KiB.
+							{/if}
 						</p>
 					</div>
 				</section>
@@ -514,7 +599,7 @@
 						Appearance
 					</span>
 					{#if draft.theme === 'system'}
-						<span class="font-mono text-[11px] text-fg-muted">
+						<span class="text-xs text-fg-muted">
 							System ({themeStore.systemTheme})
 						</span>
 					{/if}
@@ -549,7 +634,7 @@
 				</div>
 
 				<div class="flex items-center justify-between gap-2 rounded-xl border border-border bg-elevated/70 px-3.5 py-2.5">
-					<span class="text-[11px] font-medium text-fg-muted">Preview</span>
+					<span class="text-xs font-medium text-fg-muted">Preview</span>
 					<span class="font-mono text-xs font-semibold text-cyan-hi tabular-nums">
 						{previewText}
 					</span>
@@ -570,7 +655,7 @@
 				<div class="flex flex-col gap-1.5">
 					<span class="text-xs font-medium text-fg-secondary">Rank stats by</span>
 					<SegmentedControl options={ANALYTICS_METRIC_OPTIONS} value={draft.analyticsMetric} onchange={(next) => (draft.analyticsMetric = next)} label="Rank stats by" fullWidth />
-					<p class="text-[11px] text-fg-muted">
+					<p class="text-xs text-fg-muted">
 						Used for heatmaps, client and codec shares, rankings, and Year in Review highlights.
 					</p>
 				</div>
@@ -580,7 +665,7 @@
 						<p id="relative-ts-label" class="text-xs font-semibold text-fg-primary">
 							Relative Timestamps
 						</p>
-						<p class="text-[11px] text-fg-muted">
+						<p class="text-xs text-fg-muted">
 							Show "5m ago" alongside or instead of absolute timestamps
 						</p>
 					</div>
@@ -613,7 +698,7 @@
 						<span class="font-heading text-xs font-semibold uppercase tracking-wider text-fg-secondary">
 							Change Password
 						</span>
-						<span class="font-mono text-[10px] text-fg-muted">Local account</span>
+						<span class="text-xs text-fg-muted">Local account</span>
 					</div>
 
 					{#if passwordError}
@@ -658,7 +743,7 @@
 							</label>
 						</div>
 						<div class="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-							<span class="text-[10px] text-fg-muted">
+							<span class="text-xs text-fg-muted">
 								Min 12 chars with lowercase, uppercase, and digit
 							</span>
 							<Button
@@ -677,39 +762,14 @@
 		</div>
 
 		<!-- Footer -->
-		{#if confirmingSignOut}
-			<div
-				bind:this={signOutFooterEl}
-				role="group"
-				aria-labelledby={signOutTitleId}
-				aria-describedby={hasUnsavedChanges ? `${signOutTitleId}-description` : undefined}
-				class="animate-fade-in border-t border-border px-5 py-3.5 safe-pb"
-			>
-				<SignOutConfirmation
-					titleId={signOutTitleId}
-					description={hasUnsavedChanges ? 'Your unsaved changes will be lost.' : undefined}
-					oncancel={() => void cancelSignOut()}
-					onsignedout={handleCancel}
-				/>
-			</div>
-		{:else}
-			<div class="flex flex-wrap items-center justify-between gap-2 border-t border-border px-5 py-3.5 safe-pb">
-				<div>
-					{#if authStore.authMode !== 'none' && authStore.authenticated}
-						<Button variant="destructive" size="sm" data-sign-out onclick={() => void askToSignOut()}>
-							<LogOut class="h-3.5 w-3.5" />
-							Sign Out
-						</Button>
-					{/if}
-				</div>
-				<div class="flex items-center gap-2">
-					<Button variant="ghost" size="sm" onclick={handleCancel}>
-						Cancel
-					</Button>
-					<Button type="submit" variant="primary" size="sm" disabled={preferencesStore.saving}>
-						{preferencesStore.saving ? 'Saving…' : 'Save Preferences'}
-					</Button>
-				</div>
+		{#if !confirmingSignOut}
+			<div class="flex items-center justify-end gap-2 border-t border-border px-5 py-3.5 safe-pb">
+				<Button type="button" variant="ghost" size="sm" onclick={handleCancel}>
+					Cancel
+				</Button>
+				<Button type="submit" variant="primary" size="sm" disabled={savingAll || preferencesStore.saving}>
+					{savingAll || preferencesStore.saving ? 'Saving…' : 'Save Preferences'}
+				</Button>
 			</div>
 		{/if}
 	</form>

@@ -118,13 +118,13 @@
 					<Tag tone="neutral">{userLabel}</Tag>
 				{:else if userLabel}
 					<a href={`/users/${encodeURIComponent(detail.userId)}`}>
-						<Tag tone="primary">{userLabel}</Tag>
+						<Tag tone="neutral">{userLabel}</Tag>
 					</a>
 				{/if}
 				<button
 					type="button"
 					onclick={() => onopenMedia(detail.media.ratingKey, detail.serverId)}
-					class="cursor-pointer font-mono text-[11px] font-semibold text-cyan-hi hover:underline"
+					class="cursor-pointer font-heading text-xs font-semibold text-cyan-hi hover:underline"
 				>
 					Media info →
 				</button>
@@ -136,13 +136,13 @@
 	<div class="flex flex-col gap-2 rounded-xl border border-border bg-elevated p-3">
 		<div class="flex items-center justify-between text-xs">
 			<span class="font-heading font-semibold text-fg-secondary">Completion</span>
-			<span class="font-mono font-semibold text-direct-play tabular-nums">
+			<span class="font-mono font-semibold text-cyan-hi tabular-nums">
 				{formatClockMs(detail.viewOffsetMs)} / {formatClockMs(detail.media.durationMs)} ({pct.toFixed(1)}%)
 			</span>
 		</div>
 		<div class="h-1.5 w-full overflow-hidden rounded-full bg-subtle">
 			<div
-				class="h-full rounded-full bg-direct-play"
+				class="h-full rounded-full bg-cyan"
 				style:width={`${pct}%`}
 			></div>
 		</div>
@@ -150,7 +150,7 @@
 
 	<!-- Stream & Transcode -->
 	<div class="flex flex-col gap-2 rounded-xl border border-border bg-elevated p-3.5">
-		<h4 class="font-heading text-[10px] font-semibold uppercase tracking-wider text-cyan-hi">
+		<h4 class="font-heading text-xs font-semibold text-fg-primary">
 			Stream & Transcode
 		</h4>
 		<dl class="flex flex-col gap-1.5 text-xs">
@@ -160,37 +160,37 @@
 			</div>
 			<div class="flex items-center justify-between gap-2">
 				<dt class="text-fg-muted">Video</dt>
-				<dd class="font-mono text-[11px] text-fg-primary">
+				<dd class="font-mono text-xs text-fg-primary">
 					{videoSummary}
 				</dd>
 			</div>
 			<div class="flex items-center justify-between gap-2">
 				<dt class="text-fg-muted">Audio</dt>
-				<dd class="font-mono text-[11px] text-fg-primary">
+				<dd class="font-mono text-xs text-fg-primary">
 					{audioSummary}
 				</dd>
 			</div>
 			{#if containerSummary}
 				<div class="flex items-center justify-between gap-2">
 					<dt class="text-fg-muted">Container</dt>
-					<dd class="font-mono text-[11px] text-fg-primary">{containerSummary}</dd>
+					<dd class="font-mono text-xs text-fg-primary">{containerSummary}</dd>
 				</div>
 			{/if}
 			{#if subtitleSummary}
 				<div class="flex items-center justify-between gap-2">
 					<dt class="text-fg-muted">Subtitles</dt>
-					<dd class="font-mono text-[11px] text-fg-primary">{subtitleSummary}</dd>
+					<dd class="font-mono text-xs text-fg-primary">{subtitleSummary}</dd>
 				</div>
 			{/if}
 			<div class="flex items-center justify-between gap-2">
 				<dt class="text-fg-muted">Hardware Accel</dt>
-				<dd class="font-mono text-[11px] text-cyan-hi">
+				<dd class="font-mono text-xs text-fg-primary">
 					{detail.streamTech.hwTranscode ? 'Enabled (HW)' : 'No'}
 				</dd>
 			</div>
 			<div class="flex items-center justify-between gap-2">
 				<dt class="text-fg-muted">Bandwidth</dt>
-				<dd class="font-mono text-[11px] text-fg-primary tabular-nums">
+				<dd class="font-mono text-xs text-fg-primary tabular-nums">
 					{detail.streamTech.bandwidthKbps ? formatBandwidthKbps(detail.streamTech.bandwidthKbps) : '—'}
 				</dd>
 			</div>
@@ -199,23 +199,23 @@
 
 	<!-- Player & Network -->
 	<div class="flex flex-col gap-2 rounded-xl border border-border bg-elevated p-3.5">
-		<h4 class="font-heading text-[10px] font-semibold uppercase tracking-wider text-cyan-hi">
+		<h4 class="font-heading text-xs font-semibold text-fg-primary">
 			Player & Network
 		</h4>
 		<dl class="flex flex-col gap-1.5 text-xs">
 			<div class="flex items-center justify-between gap-2">
 				<dt class="text-fg-muted">Player</dt>
-				<dd class="font-mono text-[11px] text-fg-primary">{detail.player.playerName || '—'}</dd>
+				<dd class="text-xs font-medium text-fg-primary">{detail.player.playerName || '—'}</dd>
 			</div>
 			<div class="flex items-center justify-between gap-2">
 				<dt class="text-fg-muted">Platform / App</dt>
-				<dd class="font-mono text-[11px] text-fg-secondary">
+				<dd class="text-xs text-fg-secondary">
 					{[detail.player.playerPlatform, detail.player.playerProduct].filter(Boolean).join(' · ') || '—'}
 				</dd>
 			</div>
 			<div class="flex items-center justify-between gap-2">
 				<dt class="text-fg-muted">Network</dt>
-				<dd class="font-mono text-[11px] text-direct-play">
+				<dd class="font-mono text-xs text-fg-primary">
 					{[detail.player.location?.toUpperCase(), detail.player.ipAddress].filter(Boolean).join(' · ') || '—'}
 				</dd>
 			</div>
@@ -224,21 +224,21 @@
 
 	<!-- Session Timing -->
 	<div class="flex flex-col gap-2 rounded-xl border border-border bg-elevated p-3.5">
-		<h4 class="font-heading text-[10px] font-semibold uppercase tracking-wider text-cyan-hi">
+		<h4 class="font-heading text-xs font-semibold text-fg-primary">
 			Session Timing
 		</h4>
 		<dl class="flex flex-col gap-1.5 text-xs">
 			<div class="flex items-center justify-between gap-2">
 				<dt class="text-fg-muted">Started</dt>
-				<dd class="font-mono text-[11px] text-fg-secondary"><Timestamp at={detail.startedAtMs} absolute /></dd>
+				<dd class="font-mono text-xs text-fg-secondary"><Timestamp at={detail.startedAtMs} absolute /></dd>
 			</div>
 			<div class="flex items-center justify-between gap-2">
 				<dt class="text-fg-muted">Stopped</dt>
-				<dd class="font-mono text-[11px] text-fg-secondary"><Timestamp at={detail.stoppedAtMs} absolute /></dd>
+				<dd class="font-mono text-xs text-fg-secondary"><Timestamp at={detail.stoppedAtMs} absolute /></dd>
 			</div>
 			<div class="flex items-center justify-between gap-2">
 				<dt class="text-fg-muted">Watched / Paused</dt>
-				<dd class="font-mono text-[11px] text-fg-primary tabular-nums">
+				<dd class="font-mono text-xs text-fg-primary tabular-nums">
 					{formatDurationSec(detail.watchedDurationSec)} / {formatDurationSec(detail.pausedDurationSec)}
 				</dd>
 			</div>

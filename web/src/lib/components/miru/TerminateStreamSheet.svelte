@@ -150,7 +150,7 @@
 							alt={displayUser}
 							fallbackLabel={displayUser}
 							variant="avatar"
-							class="h-5 w-5 text-[9px]"
+							class="h-6 w-6 text-xs"
 						/>
 						<span class="truncate font-heading font-semibold text-fg-primary">{displayUser}</span>
 						{#if playerLabel}
@@ -177,6 +177,10 @@
 						{(stream.player.location ?? 'lan').toUpperCase()}
 					</Tag>
 				</div>
+
+				<p class="truncate font-mono text-xs text-fg-muted">
+					{stream.sessionId ? `Session ${stream.sessionId}` : `Key ${stream.sessionKey}`}
+				</p>
 			</div>
 
 			<div class="flex flex-col gap-2">
@@ -186,7 +190,7 @@
 						<button
 							type="button"
 							onclick={() => (reason = preset.text)}
-							class="cursor-pointer rounded-lg border border-border-strong bg-elevated px-2.5 py-1.5 font-heading text-[11px] font-medium text-fg-secondary transition-colors hover:border-cyan hover:text-fg-primary"
+							class="cursor-pointer rounded-lg border border-border-strong bg-elevated px-2.5 py-1.5 font-heading text-xs font-medium text-fg-secondary transition-colors hover:border-cyan hover:text-fg-primary"
 						>
 							{preset.label}
 						</button>
@@ -197,7 +201,7 @@
 			<label class="flex flex-col gap-1.5">
 				<div class="flex items-center justify-between gap-2">
 					<span class="font-heading text-xs font-semibold text-fg-primary">Message to viewer</span>
-					<span class="font-mono text-[10px] text-fg-muted tabular-nums">
+					<span class="font-mono text-xs text-fg-muted tabular-nums">
 						{reason.trim().length}/500
 					</span>
 				</div>
@@ -206,9 +210,9 @@
 					maxlength={500}
 					bind:value={reason}
 					placeholder="Optional message shown in the viewer's client (leave blank for default)"
-					class="rounded-xl border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+					class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 				></textarea>
-				<span class="text-[11px] text-fg-muted">
+				<span class="text-xs text-pretty text-fg-muted">
 					Leaving this blank sends &ldquo;Stream terminated by administrator&rdquo;.
 				</span>
 			</label>

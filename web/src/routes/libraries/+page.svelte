@@ -4,18 +4,12 @@
 	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
 	import Server from '@lucide/svelte/icons/server';
 	import { api, MiruApiError, unwrap } from '$api/client';
-	import type {
-		LibrarySectionResponse,
-		LibraryStatsResponse,
-		PlexConnectionStatus,
-		RecentMediaItemResponse
-	} from '$api/types';
+	import type { LibrarySectionResponse, PlexConnectionStatus } from '$api/types';
 	import Tag from '$components/ui/Tag.svelte';
 	import Button from '$components/ui/Button.svelte';
 	import PageHeader from '$components/ui/PageHeader.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
-	import LibrarySectionDetail from '$components/miru/LibrarySectionDetail.svelte';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import ServerFilterBar from '$components/miru/ServerFilterBar.svelte';
 	import UnlinkedUserEmptyState from '$components/miru/UnlinkedUserEmptyState.svelte';
@@ -25,11 +19,7 @@
 
 	let libraries = $state<LibrarySectionResponse[]>([]);
 	let selectedServerId = $state<string | null>(null);
-	let selectedKey = $state<string | null>(null);
-	let stats = $state<LibraryStatsResponse | null>(null);
-	let recentItems = $state<RecentMediaItemResponse[]>([]);
 	let loadingList = $state(true);
-	let loadingSection = $state(false);
 	let syncing = $state(false);
 	let syncNotice = $state<string | null>(null);
 	let error = $state<string | null>(null);
@@ -39,9 +29,11 @@
 		return `${lib.serverId}:${lib.sectionKey}`;
 	}
 
-	const selectedLibrary = $derived(
-		selectedKey ? libraries.find((lib) => libraryKey(lib) === selectedKey) ?? null : null
-	);
+	function libraryHref(lib: Pick<LibrarySectionResponse, 'serverId' | 'sectionKey'>): string {
+		const base = `/libraries/${encodeURIComponent(lib.sectionKey)}`;
+		const sid = lib.serverId?.trim();
+		return sid ? `${base}?serverId=${encodeURIComponent(sid)}` : base;
+	}
 
 	$effect(() => {
 		if (authStore.isAdmin) {
@@ -54,9 +46,6 @@
 	async function loadLibraries(serverFilter: string | null = selectedServerId) {
 		if (authStore.isUnlinkedUser) {
 			libraries = [];
-			selectedKey = null;
-			stats = null;
-			recentItems = [];
 			error = null;
 			loadingList = false;
 			return;
@@ -68,54 +57,10 @@
 				await api.GET('/api/v1/libraries', serverFilter ? { params: { query: { serverId: serverFilter } } } : undefined)
 			);
 			libraries = res.libraries;
-			if (res.libraries.length === 0) {
-				selectedKey = null;
-				stats = null;
-				recentItems = [];
-			} else if (!selectedKey || !res.libraries.some((lib) => libraryKey(lib) === selectedKey)) {
-				selectedKey = libraryKey(res.libraries[0]);
-			}
 		} catch (e) {
 			error = e instanceof MiruApiError ? e.detail : 'Failed to load library sections';
 		} finally {
 			loadingList = false;
-		}
-	}
-
-	async function loadSectionDetails(lib: LibrarySectionResponse) {
-		loadingSection = true;
-		try {
-			const [sRes, rRes] = await Promise.all([
-				api.GET('/api/v1/libraries/{id}/stats', {
-					params: {
-						path: { id: lib.sectionKey },
-						...(lib.serverId ? { query: { serverId: lib.serverId } } : {})
-					}
-				}),
-				api.GET('/api/v1/libraries/{id}/recent', {
-					params: {
-						path: { id: lib.sectionKey },
-						query: {
-							limit: 12,
-							...(lib.serverId ? { serverId: lib.serverId } : {})
-						}
-					}
-				})
-			]);
-			stats = unwrap(sRes);
-			recentItems = unwrap(rRes).items;
-		} catch (e) {
-			if (e instanceof MiruApiError && (e.status === 403 || e.status === 404)) {
-				stats = null;
-				recentItems = [];
-				selectedKey = null;
-				error = 'Access to this library is no longer available';
-				void loadLibraries(selectedServerId);
-			} else {
-				error = e instanceof MiruApiError ? e.detail : 'Failed to load library details';
-			}
-		} finally {
-			loadingSection = false;
 		}
 	}
 
@@ -137,7 +82,6 @@
 			);
 			syncNotice = `Synced ${formatCount(summary.syncedSections, 'section', 'sections')} (${formatCount(summary.totalItemsSynced, 'item', 'items')})`;
 			await loadLibraries(selectedServerId);
-			if (selectedLibrary) await loadSectionDetails(selectedLibrary);
 		} catch (e) {
 			error = e instanceof MiruApiError ? e.detail : 'Library sync failed';
 		} finally {
@@ -156,12 +100,6 @@
 		}
 	});
 
-	$effect(() => {
-		if (selectedLibrary && !authStore.isUnlinkedUser) {
-			void loadSectionDetails(selectedLibrary);
-		}
-	});
-
 	const totalBytes = $derived(libraries.reduce((sum, l) => sum + l.totalSizeBytes, 0));
 	const latestSync = $derived.by(() => {
 		const times = libraries.map((l) => l.lastSyncedAtMs ?? 0).filter((t) => t > 0);
@@ -177,7 +115,7 @@
 	<PageHeader title="Libraries" subtitle={`${formatCount(libraries.length, 'section', 'sections')} · ${formatBytes(totalBytes)} total storage`}>
 		{#snippet actions()}
 			{#if latestSync}
-				<span class="hidden font-mono text-[11px] text-fg-muted sm:inline">
+				<span class="hidden text-xs text-fg-muted sm:inline">
 					Last synced <Timestamp at={latestSync} />
 				</span>
 			{/if}
@@ -194,7 +132,6 @@
 		{selectedServerId}
 		onchange={(serverId) => {
 			selectedServerId = serverId;
-			selectedKey = null;
 			void loadLibraries(serverId);
 		}}
 	/>
@@ -233,7 +170,7 @@
 	{#if authStore.isUnlinkedUser}
 		<UnlinkedUserEmptyState context="shared libraries" />
 	{:else if loadingList}
-		<div class="rounded-xl border border-border bg-surface p-10 text-center font-mono text-xs text-fg-muted">
+		<div class="rounded-xl border border-border bg-surface p-10 text-center text-xs text-fg-muted">
 			Loading library sections…
 		</div>
 	{:else if !error && libraries.length === 0}
@@ -245,7 +182,6 @@
 					label: 'Show all servers',
 					onclick: () => {
 						selectedServerId = null;
-						selectedKey = null;
 						void loadLibraries(null);
 					}
 				}}
@@ -263,58 +199,58 @@
 			/>
 		{/if}
 	{:else if libraries.length > 0}
-		<!-- Section Selector Cards -->
+		<!-- Section Overview Cards linking to /libraries/[key] -->
 		<section class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 lg:gap-4">
 			{#each libraries as lib (libraryKey(lib))}
-				{@const key = libraryKey(lib)}
-				{@const selected = key === selectedKey}
-				<button
-					type="button"
-					onclick={() => (selectedKey = key)}
-					class={cn(
-						'miru-card-hover flex flex-col gap-2 rounded-xl border p-4 text-left active:scale-[0.99] motion-reduce:active:scale-100 cursor-pointer',
-						selected
-							? 'border-cyan bg-cyan-soft/70 ring-1 ring-cyan'
-							: 'border-border bg-surface hover:border-border-strong'
-					)}
+				<a
+					href={libraryHref(lib)}
+					class="group miru-card-hover flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 text-left hover:border-cyan hover:shadow-sm dark:hover:shadow-none"
 				>
-					<div class="flex items-center justify-between gap-2">
-						<span class="font-heading text-base font-semibold text-fg-primary">{lib.title}</span>
-						<div class="flex shrink-0 items-center gap-1.5">
-							{#if serversStore.hasMultipleServers || serversStore.isDisconnected(lib.serverId)}
-								<ServerBadge
-									serverId={lib.serverId}
-									serverType={lib.serverType}
-									serverName={lib.serverName}
-								/>
-							{/if}
-							<Tag tone={selected ? 'cyan' : 'neutral'} mono>{lib.sectionType.toUpperCase()}</Tag>
-						</div>
+					<div class="flex items-start justify-between gap-2">
+						<h2 class="truncate font-heading text-base font-semibold text-fg-primary group-hover:text-cyan-hi">
+							{lib.title}
+						</h2>
+						<Tag tone="neutral" class="shrink-0">{lib.sectionType.toUpperCase()}</Tag>
 					</div>
+					{#if serversStore.hasMultipleServers || serversStore.isDisconnected(lib.serverId)}
+						<div class="flex flex-wrap items-center gap-1.5">
+							<ServerBadge
+								serverId={lib.serverId}
+								serverType={lib.serverType}
+								serverName={lib.serverName}
+							/>
+						</div>
+					{/if}
 					<div class="flex items-baseline justify-between gap-2">
 						<span class="font-mono text-2xl font-bold text-fg-primary tabular-nums">
 							{lib.itemCount.toLocaleString()}
 						</span>
-						<span class={cn('font-mono text-sm font-semibold tabular-nums', selected ? 'text-cyan-hi' : 'text-fg-secondary')}>
+						<span class="font-mono text-sm font-semibold text-fg-secondary tabular-nums">
 							{formatBytes(lib.totalSizeBytes)}
 						</span>
 					</div>
-					<p class="truncate text-[11px] text-fg-muted">
-						{#if lib.sectionType === 'show'}
-							{formatCount(lib.childCount, 'season', 'seasons')} · {formatCount(lib.leafCount, 'episode', 'episodes')}
-						{:else if lib.sectionType === 'artist'}
-							{formatCount(lib.childCount, 'album', 'albums')} · {formatCount(lib.leafCount, 'track', 'tracks')}
-						{:else}
-							{formatDurationSec(Math.floor(lib.totalDurationMs / 1000))} total runtime
-						{/if}
-					</p>
-				</button>
+					<div class="mt-auto flex items-center justify-between gap-2 border-t border-border pt-2.5 text-xs">
+						<p class="truncate text-fg-muted">
+							{#if lib.sectionType === 'show'}
+								{formatCount(lib.childCount, 'season', 'seasons')} · {formatCount(lib.leafCount, 'episode', 'episodes')}
+							{:else if lib.sectionType === 'artist'}
+								{formatCount(lib.childCount, 'album', 'albums')} · {formatCount(lib.leafCount, 'track', 'tracks')}
+							{:else}
+								{formatDurationSec(Math.floor(lib.totalDurationMs / 1000))} total runtime
+							{/if}
+						</p>
+						<span class="inline-flex shrink-0 items-center gap-0.5 font-heading text-xs font-semibold text-cyan-hi">
+							View
+							<span
+								aria-hidden="true"
+								class="inline-block transition-transform duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 motion-reduce:group-hover:translate-x-0"
+							>
+								→
+							</span>
+						</span>
+					</div>
+				</a>
 			{/each}
 		</section>
-
-		<!-- Breakdown + Growth Row + Recently Added -->
-		{#if stats}
-			<LibrarySectionDetail {stats} {recentItems} {loadingSection} />
-		{/if}
 	{/if}
 </div>

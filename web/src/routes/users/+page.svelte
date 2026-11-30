@@ -135,7 +135,7 @@
 			{error}
 		</div>
 	{:else if loading}
-		<div class="rounded-xl border border-border bg-surface p-10 text-center font-mono text-xs text-fg-muted">
+		<div class="rounded-xl border border-border bg-surface p-10 text-center text-xs text-fg-muted">
 			Loading media users…
 		</div>
 	{:else if filteredUsers.length === 0}
@@ -161,7 +161,7 @@
 			/>
 		{/if}
 	{:else}
-		<div class="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+		<div class="grid grid-cols-1 gap-3.5 md:grid-cols-2 xl:grid-cols-3">
 			{#each filteredUsers as user (user.id)}
 				{@const profiles = getLinkedProfiles(user)}
 				{@const showServerBadges =
@@ -171,64 +171,69 @@
 				<a
 					href={`/users/${encodeURIComponent(user.id)}`}
 					class={cn(
-						'group miru-card-hover flex flex-col gap-4 rounded-xl border bg-surface p-4 hover:border-cyan hover:shadow-sm dark:hover:shadow-none',
+						'group miru-card-hover flex flex-col gap-3 rounded-xl border bg-surface p-4 hover:border-cyan hover:shadow-sm dark:hover:shadow-none',
 						user.isStreaming ? 'border-border-strong' : 'border-border'
 					)}
 				>
-					<div class="flex items-center justify-between gap-3">
-						<div class="flex min-w-0 items-center gap-3">
+					<div class="flex items-start justify-between gap-3">
+						<div class="flex min-w-0 flex-1 items-center gap-3">
 							<ProxiedImage
 								src={user.avatarUrl}
 								alt={user.displayName || user.username}
 								fallbackLabel={user.displayName || user.username}
 								variant="avatar"
-								class="h-11 w-11 text-base"
+								class="h-10 w-10 text-sm"
 							/>
-							<div class="min-w-0">
-								<h2 class="truncate font-heading text-[15px] font-semibold text-fg-primary group-hover:text-cyan-hi">
+							<div class="min-w-0 flex-1">
+								<h2 class="truncate font-heading text-sm font-semibold text-fg-primary group-hover:text-cyan-hi sm:text-base">
 									{user.displayName || user.username}
 								</h2>
-								<p class="truncate text-[11px] text-fg-muted">
+								<p class="truncate text-xs text-fg-muted">
 									@{user.username} · {#if user.isStreaming}Active now{:else}<Timestamp at={user.lastSeenAtMs} />{/if}
 								</p>
 							</div>
 						</div>
 
-						<div class="flex shrink-0 flex-col items-end gap-1">
-							<Tag tone={user.isAdmin ? 'primary' : 'neutral'}>{user.isAdmin ? 'ADMIN' : 'USER'}</Tag>
-							{#if user.isStreaming}
-								<StatusBadge tone="direct-play" pulse>LIVE · {user.activeStreamCount}</StatusBadge>
-							{/if}
-							{#if showServerBadges}
-								<div class="flex flex-wrap justify-end gap-1">
-									{#each profiles as profile (profile.userId)}
-										<ServerBadge
-											serverId={profile.serverId}
-											serverType={profile.serverType}
-											serverName={profile.serverName}
-										/>
-									{/each}
-								</div>
-							{/if}
-						</div>
+						{#if user.isAdmin || user.isStreaming}
+							<div class="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
+								{#if user.isAdmin}
+									<Tag tone="neutral">Admin</Tag>
+								{/if}
+								{#if user.isStreaming}
+									<StatusBadge tone="direct-play" pulse>LIVE · {user.activeStreamCount}</StatusBadge>
+								{/if}
+							</div>
+						{/if}
 					</div>
 
-					<div
-						class={cn(
-							'flex items-center justify-between rounded-lg border px-3 py-2 text-[11px]',
-							user.isStreaming
-								? 'border-cyan/60 bg-cyan-soft text-cyan-hi font-medium'
-								: 'border-border bg-elevated text-fg-secondary'
-						)}
-					>
-						<span>
-							{#if user.isStreaming}
-								Streaming {formatCount(user.activeStreamCount, 'active session', 'active sessions')}
-							{:else}
-								Last seen <Timestamp at={user.lastSeenAtMs} />
-							{/if}
-						</span>
-						<span class="inline-flex items-center gap-0.5 font-mono text-[10px]">
+					{#if showServerBadges}
+						<div class="flex flex-wrap items-center gap-1.5">
+							{#each profiles as profile (profile.userId)}
+								<ServerBadge
+									serverId={profile.serverId}
+									serverType={profile.serverType}
+									serverName={profile.serverName}
+								/>
+							{/each}
+						</div>
+					{/if}
+
+					<div class="mt-auto flex items-end justify-between gap-3 border-t border-border pt-2.5">
+						<div class="flex items-end gap-5">
+							<div>
+								<p class="text-xs text-fg-muted">Total Plays</p>
+								<p class="font-mono text-base font-bold text-fg-primary tabular-nums sm:text-lg">
+									{user.totalPlays.toLocaleString()}
+								</p>
+							</div>
+							<div>
+								<p class="text-xs text-fg-muted">Watch Time</p>
+								<p class="font-mono text-base font-bold text-fg-primary tabular-nums sm:text-lg">
+									{formatDurationSec(user.totalWatchDurationSec)}
+								</p>
+							</div>
+						</div>
+						<span class="inline-flex shrink-0 items-center gap-0.5 font-heading text-xs font-semibold text-cyan-hi">
 							View
 							<span
 								aria-hidden="true"
@@ -237,21 +242,6 @@
 								→
 							</span>
 						</span>
-					</div>
-
-					<div class="grid grid-cols-2 gap-3">
-						<div>
-							<p class="text-[10px] text-fg-muted">Total Plays</p>
-							<p class="font-mono text-lg font-bold text-fg-primary tabular-nums">
-								{user.totalPlays.toLocaleString()}
-							</p>
-						</div>
-						<div>
-							<p class="text-[10px] text-fg-muted">Watch Time</p>
-							<p class="font-mono text-lg font-bold text-fg-primary tabular-nums">
-								{formatDurationSec(user.totalWatchDurationSec)}
-							</p>
-						</div>
 					</div>
 				</a>
 			{/each}

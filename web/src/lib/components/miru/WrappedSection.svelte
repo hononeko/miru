@@ -56,7 +56,7 @@
 				<h2 class="font-heading text-sm font-semibold text-fg-primary">
 					Year in Review
 				</h2>
-				<p class="text-[11px] text-fg-secondary">
+				<p class="text-xs text-fg-secondary">
 					Annual playback highlights, binge streaks, and favorite titles for {year}
 				</p>
 			</div>
@@ -68,7 +68,7 @@
 			{/if}
 
 			<Button
-				variant="cyan"
+				variant="outline"
 				size="sm"
 				disabled={!wrapped || wrapped.totalPlays === 0}
 				onclick={() => (sheetOpen = true)}
@@ -84,7 +84,7 @@
 			{error}
 		</div>
 	{:else if loading && !wrapped}
-		<p class="py-6 text-center font-mono text-xs text-fg-muted">
+		<p class="py-6 text-center text-xs text-fg-muted">
 			Loading {year} Year in Review…
 		</p>
 	{:else if wrapped && wrapped.totalPlays === 0}
@@ -97,49 +97,49 @@
 	{:else if wrapped}
 		<div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
 			<div class="rounded-lg bg-elevated px-3 py-2.5">
-				<span class="text-[10px] font-semibold uppercase tracking-wider text-fg-muted">
+				<span class="font-heading text-xs font-semibold text-fg-muted">
 					{wrapped.year} Watch Time
 				</span>
 				<p class="mt-1 font-mono text-base font-bold text-fg-primary tabular-nums">
 					{formatDurationSec(wrapped.totalWatchDurationSec)}
 				</p>
-				<p class="text-[10px] text-fg-secondary">
+				<p class="text-xs text-fg-secondary">
 					{formatCount(wrapped.totalPlays, 'play', 'plays')} across {formatCount(wrapped.activeDaysCount, 'active day', 'active days')}
 				</p>
 			</div>
 
 			<div class="rounded-lg bg-elevated px-3 py-2.5">
-				<span class="text-[10px] font-semibold uppercase tracking-wider text-fg-muted">
+				<span class="font-heading text-xs font-semibold text-fg-muted">
 					Binge & Completion
 				</span>
 				<p class="mt-1 font-mono text-base font-bold text-cyan-hi tabular-nums">
 					{wrapped.longestBingeStreakDays}d streak · {formatStatPercent(wrapped.averageCompletionPercent, 0)}
 				</p>
-				<p class="text-[10px] text-fg-secondary">
+				<p class="text-xs text-fg-secondary">
 					{formatCount(wrapped.completedPlays, 'completed session', 'completed sessions')}
 				</p>
 			</div>
 
 			<div class="rounded-lg bg-elevated px-3 py-2.5">
-				<span class="text-[10px] font-semibold uppercase tracking-wider text-fg-muted">
+				<span class="font-heading text-xs font-semibold text-fg-muted">
 					Top Movie & Show
 				</span>
 				<p class="mt-1 truncate font-heading text-xs font-semibold text-fg-primary">
 					{wrapped.topMovies[0]?.title ?? 'No movies'}
 				</p>
-				<p class="truncate text-[10px] text-fg-secondary">
+				<p class="truncate text-xs text-fg-secondary">
 					Show: {wrapped.topShows[0]?.title ?? 'No shows'}
 				</p>
 			</div>
 
 			<div class="rounded-lg bg-elevated px-3 py-2.5">
-				<span class="text-[10px] font-semibold uppercase tracking-wider text-fg-muted">
+				<span class="font-heading text-xs font-semibold text-fg-muted">
 					Peak Activity
 				</span>
-				<p class="mt-1 font-mono text-sm font-bold text-primary-text">
+				<p class="mt-1 font-heading text-sm font-bold text-fg-primary">
 					{wrapped.peakMonth ? `${wrapped.peakMonth} · ${wrapped.peakDayOfWeek ?? ''}` : 'No plays'}
 				</p>
-				<p class="text-[10px] text-fg-secondary">
+				<p class="text-xs text-fg-secondary">
 					{formatCount(wrapped.uniqueMoviesCount, 'movie', 'movies')} · {formatCount(wrapped.uniqueShowsCount, 'show', 'shows')}
 				</p>
 			</div>
@@ -154,26 +154,26 @@
 	description="Annual playback summary, monthly cadence, top media, and most-rewatched favorites"
 >
 	{#if !wrapped}
-		<p class="py-8 text-center font-mono text-xs text-fg-muted">
+		<p class="py-8 text-center text-xs text-fg-muted">
 			{loading ? 'Loading Year in Review…' : 'No Year in Review data available'}
 		</p>
 	{:else}
 		<div class="flex flex-col gap-4">
 			<div class="grid grid-cols-2 gap-2.5">
 				<div class="rounded-lg border border-border bg-elevated p-3">
-					<span class="text-[10px] font-semibold uppercase text-fg-muted">Total Watch Time</span>
+					<span class="font-heading text-xs font-semibold text-fg-muted">Total Watch Time</span>
 					<p class="mt-1 font-mono text-lg font-bold text-cyan-hi tabular-nums">
 						{formatDurationSec(wrapped.totalWatchDurationSec)}
 					</p>
-					<p class="text-[10px] text-fg-secondary">{formatCount(wrapped.totalPlays, 'play', 'plays')}</p>
+					<p class="text-xs text-fg-secondary">{formatCount(wrapped.totalPlays, 'play', 'plays')}</p>
 				</div>
 				<div class="rounded-lg border border-border bg-elevated p-3">
-					<span class="text-[10px] font-semibold uppercase text-fg-muted">Longest Streak</span>
-					<p class="mt-1 flex items-center gap-1 font-mono text-lg font-bold text-primary-text tabular-nums">
-						<Flame class="h-4 w-4" aria-hidden="true" />
+					<span class="font-heading text-xs font-semibold text-fg-muted">Longest Streak</span>
+					<p class="mt-1 flex items-center gap-1 font-mono text-lg font-bold text-fg-primary tabular-nums">
+						<Flame class="h-4 w-4 text-fg-secondary" aria-hidden="true" />
 						{formatCount(wrapped.longestBingeStreakDays, 'day', 'days')}
 					</p>
-					<p class="text-[10px] text-fg-secondary">
+					<p class="text-xs text-fg-secondary">
 						{formatStatPercent(wrapped.averageCompletionPercent)} avg completion
 					</p>
 				</div>
@@ -185,7 +185,7 @@
 						Monthly Activity ({wrapped.year})
 					</span>
 					{#if wrapped.peakMonth}
-						<Tag tone="cyan" mono>Peak: {wrapped.peakMonth}</Tag>
+						<Tag tone="neutral" mono>Peak: {wrapped.peakMonth}</Tag>
 					{/if}
 				</div>
 				<BarChart points={wrappedMonthBars} heightClass="h-28" />
@@ -199,7 +199,7 @@
 							<span class="truncate font-medium text-fg-primary">
 								{idx + 1}. {movie.title}
 							</span>
-							<span class="shrink-0 font-mono text-[11px] text-fg-secondary tabular-nums">
+							<span class="shrink-0 font-mono text-xs text-fg-secondary tabular-nums">
 								{formatCount(movie.playCount, 'play', 'plays')} · {formatDurationSec(movie.watchDurationSec)}
 							</span>
 						</div>
@@ -215,7 +215,7 @@
 							<span class="truncate font-medium text-fg-primary">
 								{idx + 1}. {show.title}
 							</span>
-							<span class="shrink-0 font-mono text-[11px] text-fg-secondary tabular-nums">
+							<span class="shrink-0 font-mono text-xs text-fg-secondary tabular-nums">
 								{formatCount(show.playCount, 'play', 'plays')} · {formatDurationSec(show.watchDurationSec)}
 							</span>
 						</div>
@@ -233,7 +233,7 @@
 							<span class="truncate font-medium text-fg-primary">
 								{item.grandparentTitle ? `${item.grandparentTitle} · ${item.title}` : item.title}
 							</span>
-							<Tag tone="primary" mono>{item.playCount}x</Tag>
+							<Tag tone="neutral" mono>{item.playCount}x</Tag>
 						</div>
 					{/each}
 				</div>

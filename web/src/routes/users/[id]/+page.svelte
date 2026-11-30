@@ -305,7 +305,7 @@
 			</div>
 		</div>
 	{:else if loading && !detail}
-		<div class="rounded-xl border border-border bg-surface p-10 text-center font-mono text-xs text-fg-muted">
+		<div class="rounded-xl border border-border bg-surface p-10 text-center text-xs text-fg-muted">
 			Loading user profile…
 		</div>
 	{:else if detail && stats}
@@ -331,7 +331,7 @@
 			{/snippet}
 			{#snippet badges()}
 				{#if detail!.user.isAdmin}
-					<Tag tone="primary">ADMIN</Tag>
+					<Tag tone="neutral">Admin</Tag>
 				{/if}
 				{#if showServerBadges}
 					{#each linkedProfiles as profile (profile.userId)}
@@ -346,7 +346,6 @@
 					<StatusBadge
 						tone={activeHeaderBadge.tone}
 						pulse={activeHeaderBadge.pulse}
-						class="normal-case tracking-normal"
 					>
 						{activeHeaderBadge.label}{#if detail!.activeStreams.length > 1} (+{detail!.activeStreams.length - 1}){/if}
 					</StatusBadge>
@@ -379,25 +378,21 @@
 				label={`Plays (${range})`}
 				value={stats.totalPlays.toLocaleString()}
 				subtitle={detail.totalPlays > 0 ? `${formatCount(detail.totalPlays, 'lifetime play', 'lifetime plays')}` : 'No plays yet'}
-				dotClass="bg-primary"
 			/>
 			<KpiCard
 				label={`Watch Time (${range})`}
 				value={stats.totalPlays > 0 ? formatDurationSec(stats.totalWatchDurationSec) : '—'}
 				subtitle={detail.totalPlays > 0 ? `${formatDurationSec(detail.totalWatchDurationSec)} lifetime` : 'No plays yet'}
-				dotClass="bg-cyan"
 			/>
 			<KpiCard
 				label="Avg Completion"
 				value={stats.totalPlays > 0 ? formatStatPercent(stats.averageCompletionPercent) : '—'}
 				subtitle={stats.totalPlays > 0 ? formatCount(stats.completedPlays, 'completed play', 'completed plays') : 'No plays yet'}
-				dotClass="bg-direct-play"
 			/>
 			<KpiCard
 				label="Longest Binge Streak"
 				value={stats.totalPlays > 0 ? formatCount(stats.longestBingeStreakDays, 'day', 'days') : '—'}
 				subtitle={stats.totalPlays > 0 ? `Peak ${formatCount(stats.maxDailyPlays, 'play', 'plays')} in a day` : 'No plays yet'}
-				dotClass="bg-primary"
 			/>
 			<KpiCard
 				label="Direct Play"
@@ -405,13 +400,11 @@
 				subtitle={stats.decisionBreakdown.total > 0
 					? `${stats.decisionBreakdown.directPlay} Direct Play · ${stats.decisionBreakdown.directStream} Direct Stream`
 					: 'No plays yet'}
-				dotClass="bg-direct-play"
 			/>
 			<KpiCard
 				label="Transcodes"
 				value={transcodeSummary.value}
 				subtitle={transcodeSummary.subtitle}
-				dotClass="bg-hw-transcode"
 			/>
 		</section>
 
@@ -423,7 +416,7 @@
 						Daily Activity ({range})
 					</h2>
 					{#if peakDay && (analyticsMetric === 'duration' ? peakDay.watchDurationSec > 0 : peakDay.playCount > 0)}
-						<span class="font-mono text-[11px] font-medium text-primary-text">
+						<span class="font-mono text-xs font-medium text-fg-secondary tabular-nums">
 							Peak: {analyticsMetric === 'duration' ? formatDurationSec(peakDay.watchDurationSec) : formatCount(peakDay.playCount, 'play', 'plays')} ({peakDay.date})
 						</span>
 					{/if}
@@ -439,16 +432,16 @@
 											{formatCalendarDate(day.date, preferencesStore.prefs.dateFormat)}
 										</span>
 										{#if peakDay?.date === day.date}
-											<Tag tone="primary" mono>PEAK</Tag>
+											<Tag tone="neutral">Peak</Tag>
 										{/if}
 									</div>
-									<span class="font-mono text-[11px] text-cyan-hi tabular-nums">
+									<span class="font-mono text-xs text-cyan-hi tabular-nums">
 										{formatCount(day.playCount, 'play', 'plays')} · {formatDurationSec(day.watchDurationSec)}
 									</span>
 								</div>
 
 								{#if day.playCount === 0}
-									<p class="text-[11px] text-fg-muted">No plays recorded</p>
+									<p class="text-xs text-fg-muted">No plays recorded</p>
 								{:else if day.media.length > 0}
 									<div class="flex max-h-48 flex-col gap-1 overflow-y-auto">
 										{#each day.media as item (`${item.mediaType}:${item.ratingKey}:${item.title}`)}
@@ -463,10 +456,10 @@
 												}}
 												class="group flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg bg-elevated px-2.5 py-1.5 text-left transition-colors hover:bg-subtle/80"
 											>
-												<span class="truncate font-heading text-[11px] font-semibold text-fg-primary group-hover:text-cyan-hi">
+												<span class="truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-cyan-hi">
 													{item.title}
 												</span>
-												<span class="shrink-0 font-mono text-[10px] text-fg-secondary tabular-nums">
+												<span class="shrink-0 font-mono text-xs text-fg-secondary tabular-nums">
 													{formatCount(item.playCount, 'play', 'plays')} · {formatDurationSec(item.watchDurationSec)}
 												</span>
 											</button>
@@ -497,23 +490,19 @@
 									class="group flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg bg-elevated px-3 py-2 text-left transition-colors hover:bg-subtle/60"
 								>
 									<div class="flex min-w-0 items-center gap-2.5">
-										<span
-											class={idx === 0
-												? 'font-mono text-xs font-bold text-primary-text'
-												: 'font-mono text-xs font-bold text-cyan-hi'}
-										>
+										<span class="font-mono text-xs font-bold text-fg-secondary tabular-nums">
 											{String(idx + 1).padStart(2, '0')}
 										</span>
 										<div class="min-w-0">
 											<p class="truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-cyan-hi">
 												{item.grandparentTitle ? `${item.grandparentTitle} · ${item.title}` : item.title}
 											</p>
-											<p class="text-[10px] text-fg-muted">
+											<p class="text-xs text-fg-muted">
 												{formatCount(item.playCount, 'play', 'plays')} · {formatDurationSec(item.watchDurationSec)}
 											</p>
 										</div>
 									</div>
-									<Tag tone={idx === 0 ? 'primary' : 'cyan'} mono>{item.playCount}x</Tag>
+									<Tag tone="neutral" mono>{item.playCount}x</Tag>
 								</button>
 							{/each}
 						</div>
@@ -531,13 +520,13 @@
 							<div class="flex flex-col gap-1">
 								<div class="flex items-center justify-between text-xs">
 									<span class="truncate font-medium text-fg-primary">{plat.platform}</span>
-									<span class="shrink-0 font-mono text-[11px] text-fg-secondary tabular-nums">
+									<span class="shrink-0 font-mono text-xs text-fg-secondary tabular-nums">
 										{analyticsMetric === 'duration' ? formatDurationSec(plat.watchDurationSec) : plat.playCount} · {formatStatPercent(plat.percent)}
 									</span>
 								</div>
 								<div class="h-1.5 w-full overflow-hidden rounded-full bg-subtle">
 									<div
-										class={`h-full rounded-full transition-[width] duration-500 ease-[var(--ease-out-quart)] ${idx === 0 ? 'bg-primary' : 'bg-cyan'} ${plat.percent > 0 ? 'min-w-0.5' : ''}`}
+										class={`h-full rounded-full transition-[width] duration-500 ease-[var(--ease-out-quart)] ${idx === 0 ? 'bg-chart-1' : 'bg-chart-2'} ${plat.percent > 0 ? 'min-w-0.5' : ''}`}
 										style:width={statBarWidth(plat.percent)}
 									></div>
 								</div>
@@ -549,7 +538,7 @@
 				{#if stats.libraryBreakdown.length > 0}
 					<div class="flex flex-wrap gap-1.5 border-t border-border pt-3">
 						{#each stats.libraryBreakdown as lib}
-							<Tag tone="cyan" mono>
+							<Tag tone="neutral" mono>
 								{lib.librarySectionTitle || 'Unknown library'} · {formatStatPercent(lib.percent, 0)}
 							</Tag>
 						{/each}

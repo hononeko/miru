@@ -213,8 +213,8 @@
 											point.value <= 0
 												? 'bg-subtle/80 group-hover:bg-border-strong'
 												: isPeak
-													? 'bg-primary group-hover:bg-primary/85'
-													: 'bg-cyan/85 group-hover:bg-cyan-hi'
+													? 'bg-chart-1 group-hover:bg-chart-1/85'
+													: 'bg-chart-2/85 group-hover:bg-chart-2'
 										)}
 										style:bottom={`${baselinePct}%`}
 										style:height={`${barHeightPct(point.value)}%`}
@@ -254,14 +254,14 @@
 							<div class="flex flex-col items-center leading-tight">
 								<span
 									class={cn(
-										'h-3 whitespace-nowrap font-mono text-[9px] tabular-nums',
-										isOpen || isPeak ? 'font-semibold text-primary-text' : 'text-fg-muted'
+										'h-3.5 whitespace-nowrap font-mono text-chart-tick tabular-nums',
+										isOpen || isPeak ? 'font-semibold text-fg-primary' : 'text-fg-muted'
 									)}
 								>
 									{showLabel ? point.label : ''}
 								</span>
 								{#if hasSubLabels}
-									<span class="h-3 whitespace-nowrap font-mono text-[8px] text-fg-muted">
+									<span class="h-3.5 whitespace-nowrap font-mono text-chart-tick text-fg-muted">
 										{showLabel ? (point.subLabel ?? '') : ''}
 									</span>
 								{/if}
@@ -280,7 +280,7 @@
 									{@render detail(point, idx, () => (openKey = null))}
 								{:else}
 									<div class="flex flex-col gap-1">
-										<span class="font-mono text-[11px] font-semibold text-cyan-hi">
+										<span class="font-mono text-xs font-semibold text-cyan-hi">
 											{point.label}{point.subLabel ? ` · ${point.subLabel}` : ''}
 										</span>
 										<p class="text-xs text-fg-secondary">
@@ -296,7 +296,7 @@
 		</div>
 
 		{#if canScrollLeft || canScrollRight}
-			<p data-testid="bar-chart-scroll-cue" class="mt-1 text-right text-[11px] text-fg-muted">
+			<p data-testid="bar-chart-scroll-cue" class="mt-1 text-right text-xs text-fg-muted">
 				Scroll horizontally to view full range
 			</p>
 		{/if}

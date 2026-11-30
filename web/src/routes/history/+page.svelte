@@ -485,7 +485,7 @@
 		<div class="overflow-x-auto">
 			<table class="w-full border-collapse text-left">
 				<thead>
-					<tr class="border-b border-border bg-elevated font-heading text-[10px] font-semibold uppercase tracking-wider text-fg-muted">
+					<tr class="border-b border-border bg-elevated font-heading text-xs font-semibold text-fg-muted">
 						{#each visibleColumns as column (column.label)}
 							{#if column.sort}
 								{@const sort = column.sort}
@@ -498,7 +498,7 @@
 										type="button"
 										onclick={() => sortByField(sort)}
 										class={cn(
-											'group inline-flex w-full cursor-pointer items-center gap-1 px-4 py-2.5 uppercase transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring',
+											'group inline-flex w-full cursor-pointer items-center gap-1 px-4 py-2.5 transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring',
 											column.alignRight && 'justify-end',
 											active && 'text-fg-primary'
 										)}
@@ -507,9 +507,9 @@
 										{#if !active}
 											<ArrowUpDown class="h-3 w-3 opacity-50 transition-opacity group-hover:opacity-100" />
 										{:else if sortDir === 'desc'}
-											<ArrowDown class="h-3 w-3 text-primary-text" />
+											<ArrowDown class="h-3 w-3 text-fg-primary" />
 										{:else}
-											<ArrowUp class="h-3 w-3 text-primary-text" />
+											<ArrowUp class="h-3 w-3 text-fg-primary" />
 										{/if}
 									</button>
 								</th>
@@ -522,7 +522,7 @@
 				<tbody class="divide-y divide-border text-xs">
 					{#if loading && items.length === 0}
 						<tr>
-							<td colspan={visibleColumns.length} class="px-4 py-12 text-center font-mono text-xs text-fg-muted">
+							<td colspan={visibleColumns.length} class="px-4 py-12 text-center text-xs text-fg-muted">
 								Loading playback history…
 							</td>
 						</tr>
@@ -548,7 +548,7 @@
 									selected ? 'bg-primary-soft/80' : 'hover:bg-elevated/70'
 								)}
 							>
-								<td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-fg-secondary tabular-nums">
+								<td class="whitespace-nowrap px-4 py-3 font-mono text-xs text-fg-secondary tabular-nums">
 									<Timestamp at={item.stoppedAtMs} />
 								</td>
 								{#if authStore.isAdmin}
@@ -571,7 +571,7 @@
 										</span>
 									</button>
 									<div class="flex flex-wrap items-center gap-1.5">
-										<p class="truncate text-[11px] text-fg-muted">{titles.secondary}</p>
+										<p class="truncate text-xs text-fg-muted">{titles.secondary}</p>
 										{#if serversStore.hasMultipleServers || serversStore.isDisconnected(item.serverId)}
 											<ServerBadge
 												serverId={item.serverId}
@@ -587,12 +587,12 @@
 								<td class="whitespace-nowrap px-4 py-3">
 									<StatusBadge tone={dec.tone}>{dec.shortLabel}</StatusBadge>
 								</td>
-								<td class="whitespace-nowrap px-4 py-3 text-right font-mono text-[11px] text-fg-primary tabular-nums">
+								<td class="whitespace-nowrap px-4 py-3 text-right font-mono text-xs text-fg-primary tabular-nums">
 									{formatDurationSec(item.watchedDurationSec)}
 								</td>
 								<td
 									class={cn(
-										'whitespace-nowrap px-4 py-3 text-right font-mono text-[11px] font-semibold tabular-nums',
+										'whitespace-nowrap px-4 py-3 text-right font-mono text-xs font-semibold tabular-nums',
 										item.isWatched ? 'text-cyan-hi' : 'text-fg-muted'
 									)}
 								>
@@ -609,7 +609,7 @@
 	<!-- MOBILE COMPACT CARDS (< md) -->
 	<div class="flex flex-col gap-2.5 md:hidden">
 		{#if loading && items.length === 0}
-			<div class="rounded-xl border border-border bg-surface p-8 text-center font-mono text-xs text-fg-muted">
+			<div class="rounded-xl border border-border bg-surface p-8 text-center text-xs text-fg-muted">
 				Loading playback history…
 			</div>
 		{:else if !error && items.length === 0}
@@ -634,7 +634,7 @@
 	<!-- Pagination Footer -->
 	{#if totalPages > 0}
 		<div class="flex flex-wrap items-center justify-between gap-3 pt-1">
-			<span class="font-mono text-[11px] text-fg-muted tabular-nums">
+			<span class="font-mono text-xs text-fg-muted tabular-nums">
 				Page {pageNum} of {totalPages} · {totalCount.toLocaleString()} total
 			</span>
 			<div class="flex items-center gap-1.5">
@@ -670,7 +670,7 @@
 	description="Technical stream, player, and timing breakdown"
 >
 	{#if detailLoading}
-		<div class="py-10 text-center font-mono text-xs text-fg-muted">Loading session details…</div>
+		<div class="py-10 text-center text-xs text-fg-muted">Loading session details…</div>
 	{:else if detailError}
 		<div class="rounded-lg border border-danger/50 bg-danger-soft p-3 text-xs text-danger">
 			{detailError}

@@ -137,7 +137,7 @@
 							{item.label}
 						</span>
 						{#if item.badge}
-							<span class="rounded-full bg-cyan px-2 py-0.5 font-mono text-[10px] font-semibold text-cyan-fg">
+							<span class="rounded-full bg-cyan px-2 py-0.5 font-mono text-xs font-semibold text-cyan-fg tabular-nums">
 								{item.badge}
 							</span>
 						{/if}
@@ -150,7 +150,7 @@
 			{#if serversStore.hasMultipleServers}
 				<div class="flex flex-col rounded-lg border border-border bg-canvas" data-testid="sidebar-server-status">
 					<div class="flex flex-col gap-2 px-3 pt-2 pb-2.5">
-						<p class="font-heading text-[10px] font-semibold tracking-wider text-fg-muted uppercase">
+						<p class="font-heading text-xs font-semibold text-fg-muted">
 							Media servers
 						</p>
 						<ServerStatusList servers={serversStore.configuredServers} stale={serversStore.stale} />
@@ -161,11 +161,11 @@
 						data-testid="live-connection-status"
 						data-status={streamsStore.status}
 					>
-						<span class="flex min-w-0 items-center gap-2 font-heading text-[11px] font-semibold text-fg-primary">
+						<span class="flex min-w-0 items-center gap-2 font-heading text-xs font-semibold text-fg-primary">
 							<span class={cn('h-2 w-2 shrink-0 rounded-full', connection.dotClass)}></span>
 							<span class="truncate">Live updates</span>
 						</span>
-						<span class="shrink-0 font-mono text-[10px] font-semibold uppercase text-fg-secondary">
+						<span class="shrink-0 font-heading text-xs font-semibold text-fg-secondary">
 							{connection.label}
 						</span>
 					</div>
@@ -176,13 +176,13 @@
 					data-testid="live-connection-status"
 					data-status={streamsStore.status}
 				>
-					<span class="flex min-w-0 items-center gap-2 font-heading text-[11px] font-semibold text-fg-primary">
+					<span class="flex min-w-0 items-center gap-2 font-heading text-xs font-semibold text-fg-primary">
 						<span class={cn('h-2 w-2 shrink-0 rounded-full', connection.dotClass)}></span>
 						<span class="truncate" title={telemetryTargetLabel}>
 							{telemetryTargetLabel}
 						</span>
 					</span>
-					<span class="shrink-0 font-mono text-[10px] font-semibold uppercase text-fg-secondary">
+					<span class="shrink-0 font-heading text-xs font-semibold text-fg-secondary">
 						{connection.label}
 					</span>
 				</div>
@@ -206,7 +206,7 @@
 						<p class="truncate font-heading text-xs font-semibold text-fg-primary">
 							{principalLabel}
 						</p>
-						<p class="text-[10px] text-fg-muted">
+						<p class="text-xs text-fg-muted">
 							{authStore.principal?.role === 'ADMIN' ? 'Admin' : 'User'}
 						</p>
 					</div>
@@ -258,7 +258,7 @@
 				</div>
 			</div>
 			{#if serverVersion}
-				<p class="px-1 text-center font-mono text-[10px] text-fg-muted">
+				<p class="px-1 text-center font-mono text-xs text-fg-muted tabular-nums">
 					Miru v{serverVersion}
 				</p>
 			{/if}
@@ -293,7 +293,7 @@
 						</span>
 						<span
 							class={cn(
-								'text-center font-heading text-[10px] leading-tight',
+								'text-center font-heading text-xs leading-tight',
 								active ? 'font-semibold text-fg-primary' : 'font-medium text-fg-muted'
 							)}
 						>
@@ -351,7 +351,7 @@
 				{#if serversStore.hasMultipleServers}
 					<ServerStatusPopover servers={serversStore.configuredServers} stale={serversStore.stale} />
 				{/if}
-				<StatusBadge tone={connection.tone} pulse={connection.live} mono class="shrink-0">
+				<StatusBadge tone={connection.tone} pulse={connection.live} class="shrink-0">
 					{connectionShortLabel}
 				</StatusBadge>
 				<button
@@ -364,7 +364,7 @@
 						alt=""
 						fallbackLabel={principalLabel}
 						variant="avatar"
-						class="h-6 w-6 text-[11px]"
+						class="h-6 w-6 text-xs"
 					/>
 					<span class={cn('truncate', serversStore.hasMultipleServers && !connection.live ? 'sr-only sm:not-sr-only' : '')}>
 						{principalLabel}
@@ -404,7 +404,7 @@
 						<Icon class="h-4 w-4" />
 						{#if item.badge}
 							<span
-								class="absolute -top-0.5 right-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-cyan px-1 font-mono text-[9px] font-bold text-cyan-fg"
+								class="absolute -top-1 right-1 flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-cyan px-1 font-mono text-xs leading-none font-bold text-cyan-fg tabular-nums"
 							>
 								{item.badge}
 							</span>
@@ -412,7 +412,7 @@
 					</span>
 					<span
 						class={cn(
-							'text-center font-heading text-[10px] leading-tight',
+							'text-center font-heading text-xs leading-tight',
 							active ? 'font-semibold text-fg-primary' : 'font-medium text-fg-muted'
 						)}
 					>

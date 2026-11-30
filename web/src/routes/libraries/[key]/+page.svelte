@@ -84,7 +84,7 @@
 	{#if authStore.isUnlinkedUser}
 		<UnlinkedUserEmptyState context="shared libraries" />
 	{:else if loading && !stats}
-		<div class="rounded-xl border border-border bg-surface p-10 text-center font-mono text-xs text-fg-muted">
+		<div class="rounded-xl border border-border bg-surface p-10 text-center text-xs text-fg-muted">
 			Loading library section…
 		</div>
 	{:else if accessDenied}

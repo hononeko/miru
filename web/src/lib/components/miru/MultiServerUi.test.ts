@@ -111,6 +111,26 @@ describe('Multi-server UI components', () => {
 		expect(screen.getByRole('img', { name: 'Alice' }).getAttribute('src')).toBe('/api/v1/users/u-jf/avatar');
 	});
 
+	it('renders ServerBadge with equal neutral styling and distinct type glyphs for Plex and Jellyfin', () => {
+		makeTwoServers();
+		const { container } = render(ServerBadge, {
+			props: { serverId: 'srv-plex', serverType: 'plex', serverName: 'Home Plex' }
+		});
+		const plexBadge = screen.getByText('PLEX · Home Plex').closest('[data-badge="tag"]')!;
+		expect(plexBadge.className).toContain('bg-elevated');
+		expect(plexBadge.className).not.toContain('bg-primary-soft');
+		expect(container.querySelector('[data-server-glyph="plex"]')).toBeTruthy();
+		cleanup();
+
+		const jfRender = render(ServerBadge, {
+			props: { serverId: 'srv-jf', serverType: 'jellyfin', serverName: 'Studio Jellyfin' }
+		});
+		const jfBadge = screen.getByText('JELLYFIN · Studio Jellyfin').closest('[data-badge="tag"]')!;
+		expect(jfBadge.className).toContain('bg-elevated');
+		expect(jfBadge.className).not.toContain('bg-cyan-soft');
+		expect(jfRender.container.querySelector('[data-server-glyph="jellyfin"]')).toBeTruthy();
+	});
+
 	it('renders ServerBadge and ServerFilterBar when multiple servers are configured and emits filter selection', async () => {
 		makeTwoServers();
 		const onchange = vi.fn();

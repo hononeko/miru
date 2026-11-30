@@ -28,7 +28,7 @@
 </div>
 <div class="flex flex-wrap gap-x-3 gap-y-1">
 	{#each segments as segment}
-		<span class="inline-flex items-center gap-1.5 font-mono text-[10px] text-fg-secondary" title={segment.title}>
+		<span class="inline-flex items-center gap-1.5 font-mono text-xs text-fg-secondary tabular-nums" title={segment.title}>
 			<span class={`h-2 w-2 rounded-full ${segment.colorClass}`}></span>
 			{segment.name} {formatStatPercent(segment.percent, 0)}
 		</span>

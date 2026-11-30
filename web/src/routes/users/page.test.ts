@@ -46,7 +46,7 @@ describe('Users page', () => {
 		authStore.principal = null;
 	});
 
-	it('shows the role of every user, with a separate LIVE badge while they stream', async () => {
+	it('shows an Admin badge only for admins, with a separate LIVE badge while users stream', async () => {
 		vi.spyOn(api, 'GET').mockResolvedValue({
 			data: {
 				users: [
@@ -66,13 +66,13 @@ describe('Users page', () => {
 			const card = screen.getByRole('heading', { name: username }).closest('a')!;
 			return Array.from(card.querySelectorAll('[data-badge]'), (b) => b.textContent?.trim());
 		};
-		expect(badges('live-admin')).toEqual(['ADMIN', 'LIVE · 2']);
-		expect(badges('live-user')).toEqual(['USER', 'LIVE · 1']);
-		expect(badges('idle-admin')).toEqual(['ADMIN']);
-		expect(badges('idle-user')).toEqual(['USER']);
-		// The role is a label, streaming is a state: they look different
-		const card = screen.getByRole('heading', { name: 'live-user' }).closest('a')!;
-		expect(card.querySelector('[data-badge="tag"]')?.textContent?.trim()).toBe('USER');
-		expect(card.querySelector('[data-badge="status"]')?.textContent?.trim()).toBe('LIVE · 1');
+		expect(badges('live-admin')).toEqual(['Admin', 'LIVE · 2']);
+		expect(badges('live-user')).toEqual(['LIVE · 1']);
+		expect(badges('idle-admin')).toEqual(['Admin']);
+		expect(badges('idle-user')).toEqual([]);
+		// Admin is a neutral label tag, streaming is a status pill: they look different
+		const adminCard = screen.getByRole('heading', { name: 'live-admin' }).closest('a')!;
+		expect(adminCard.querySelector('[data-badge="tag"]')?.textContent?.trim()).toBe('Admin');
+		expect(adminCard.querySelector('[data-badge="status"]')?.textContent?.trim()).toBe('LIVE · 2');
 	});
 });

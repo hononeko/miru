@@ -21,10 +21,10 @@
 	<div class="min-w-0">
 		<p id={titleId} class="font-heading text-xs font-semibold text-fg-primary [overflow-wrap:anywhere]">{title}</p>
 		{#if description}
-			<p id={`${titleId}-description`} class="mt-0.5 text-[11px] text-fg-secondary">{description}</p>
+			<p id={`${titleId}-description`} class="mt-0.5 text-xs text-pretty text-fg-secondary">{description}</p>
 		{/if}
 		{#if error}
-			<p role="alert" class="mt-1.5 text-[11px] text-danger">{error}</p>
+			<p role="alert" class="mt-1.5 text-xs text-danger">{error}</p>
 		{/if}
 	</div>
 	<div class="ml-auto flex items-center gap-2">

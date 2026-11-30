@@ -85,7 +85,12 @@ describe('Login page OIDC click handling', () => {
 			const usernameInput = screen.getByLabelText('Username');
 			const passwordInput = screen.getByLabelText('Password');
 			const submitBtn = screen.getByRole('button', { name: 'Sign In' });
+			const ssoLink = screen.getByRole('link', { name: 'Sign in with Mock SSO' });
+			// Only one primary filled button when both SSO and local sign-in are shown
 			expect(submitBtn.className).toContain('btn-sheen');
+			expect(submitBtn.className).toContain('bg-primary');
+			expect(ssoLink.className).toContain('bg-transparent');
+			expect(ssoLink.className).not.toContain('bg-cyan');
 
 			await fireEvent.input(usernameInput, { target: { value: 'admin' } });
 			await fireEvent.input(passwordInput, { target: { value: 'wrong' } });
@@ -93,6 +98,8 @@ describe('Login page OIDC click handling', () => {
 
 			const firstAlert = await screen.findByRole('alert');
 			expect(firstAlert.className).toContain('animate-shake');
+			// Local credential error sits inside the form near the submit button
+			expect(submitBtn.closest('form')?.contains(firstAlert)).toBe(true);
 
 			await fireEvent.submit(submitBtn.closest('form')!);
 			const secondAlert = await screen.findByRole('alert');

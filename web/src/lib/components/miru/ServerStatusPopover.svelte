@@ -54,7 +54,7 @@
 		<span
 			aria-hidden="true"
 			class={cn(
-				'ml-0.5 font-mono text-[10px] font-semibold tabular-nums',
+				'ml-0.5 font-mono text-xs font-semibold tabular-nums',
 				degraded ? 'text-danger' : 'text-fg-secondary'
 			)}
 		>
@@ -70,7 +70,7 @@
 			aria-label="Media server status"
 			class="z-50 w-64 max-w-[calc(100vw-1.5rem)] rounded-xl border border-border-strong bg-surface p-3 text-fg-primary shadow-xl outline-none data-[state=open]:animate-popover-in"
 		>
-			<p class="mb-2 font-heading text-[10px] font-semibold tracking-wider text-fg-muted uppercase">
+			<p class="mb-2 font-heading text-xs font-semibold text-fg-muted">
 				Media servers
 			</p>
 			<ServerStatusList {servers} {stale} />

@@ -36,13 +36,12 @@ main() (Application.kt)
 
 ## Background Lifecycle Contract
 
-All background workers start on Ktor `ApplicationStarted`, stop with a bounded timeout on
-`ApplicationStopping`, and cancel their `SupervisorJob` scopes (with HTTP clients + DB closed on
-`ApplicationStopped` or in `cleanupOnStartupFailure`):
+All workers stop with a bounded timeout on `ApplicationStopping` and cancel their `SupervisorJob`
+scopes (with HTTP clients + DB closed on `ApplicationStopped` or in `cleanupOnStartupFailure`):
 
-- `MediaServerRegistry` (merges `sessionEvents` + `reconcileHealth`, starts/stops Plex & Jellyfin runtimes)
-- `LibraryStatsCollector` and `PlexUserSyncService` (one per configured runtime, plus `onReloadLibrarySync` hook)
-- `StreamGuardrailRunner`, `WebhookSourceRunner`, `WebhookRail`, `WebhookDispatcher`, `SessionCleanupService`, `MiruMetricsService`, `TautulliImportJobManager`
+- **Always-on (`ApplicationStarted`/`ApplicationStopping`):** HTTP server, `/healthz`/`/readyz`, and `MiruMetricsService`.
+- **Leader-gated** (started on `ApplicationStarted` when `LEADER_ELECTION_ENABLED=false`, or managed by `LeaderElectionCoordinator` acquire/loss callbacks on PostgreSQL when `true`): `MediaServerRegistry` (merges `sessionEvents` + `reconcileHealth`, runs Plex & Jellyfin runtimes), `LibraryStatsCollector`, `PlexUserSyncService` (plus `onReloadLibrarySync`), `StreamGuardrailRunner`, `WebhookSourceRunner`, `WebhookRail`, `WebhookDispatcher`, `SessionCleanupService`, and `TautulliImportJobManager`.
+- **Leadership transitions:** `Application.kt` resets/cancels SSE streams and runs `invalidateAllCaches()` across `AuthService`, `StatsResultCache`, `CachingMediaServerRepository`, `CachingWebhookTargetRepository`, and `LiveActiveSessionRepository`, stopping leader workers before releasing the PostgreSQL advisory lock.
 
 ## Metrics Listener Contract
 

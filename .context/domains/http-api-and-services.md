@@ -34,7 +34,7 @@ Exact path for route modules: `src/main/kotlin/app/hononeko/miru/http/<File>.kt`
 | `StreamsAndUsersService.kt` | Active stream list/DTO mapping (joins live technical info), user directory, user detail, admin alias updates |
 | `ViewerIdentityResolver.kt` | Unified person/account identity & display-name resolution across linked media-server profiles |
 | `HistoryAndStatsService.kt` | Paginated history, overview KPIs, SQL-pushed heatmap & clients/codecs, Wrapped, unified per-user stats (`DailyStatsAggregator.kt`, `StatsAccumulators.kt`) |
-| `StatsResultCache.kt`, `StatsCacheInvalidatingRepositories.kt` | In-memory stats result cache with write-through repository wrappers that invalidate affected cache entries on plays/user/account mutations |
+| `StatsResultCache.kt`, `StatsCacheInvalidatingRepositories.kt` | In-memory stats result cache with write-through repository wrappers that invalidate affected cache entries on plays/user/account mutations; bypassed on followers (`isCacheActive = isLeader`) and cleared on leadership handoff |
 | `LibraryQueryService.kt` | Library sections, growth snapshots, recently added, stale-media report (`ADMIN`) |
 | `MediaDetailsService.kt` | Live upstream metadata + series/season context merged with RBAC-scoped play summaries |
 | `StreamControlService.kt` | Manual stream termination, guardrail rule CRUD, termination audit log, emits `WebhookEvent.StreamTerminated` via `WebhookEmitter` |

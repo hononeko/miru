@@ -47,4 +47,6 @@ Reference route modules:
 - **Never log query strings or tokens:** `RequestLogging.kt` and `ProblemDetails.kt` log `request.path()` only; follow the same rule in custom route logs.
 - **SSE & streaming:** If adding an SSE endpoint, exclude its path from Ktor `Compression` in `Application.kt` (`installResponseCompression`) and bypass it in `web/src/service-worker.ts`.
 - **Static fallback collisions:** `StaticWebRoutes.kt` reserves `/api`, `/healthz`, `/readyz`; top-level paths outside those are caught by the SPA fallback.
+- **Request body limit (64 KiB):** `RequestBodyLimit.kt` caps JSON/general endpoints at 64 KiB (`413`); explicitly exempt larger upload endpoints in `Application.kt` / the route module.
+- **Follower mode (`Route.leaderOnly`):** Wrap SSE or endpoints backed by pod-local leader state (such as chunked upload staging) in `Route.leaderOnly` (`LeaderOnlyPlugin.kt`) so followers answer `503` + `Retry-After`.
 - **Keep `.context/` in sync:** If you added a new `*Routes.kt` file, add it to `.context/domains/http-api-and-services.md` and run `bun .context/sync-inventory.mjs --check`.

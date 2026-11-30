@@ -308,6 +308,7 @@ private fun createOidcHarness(
     oidcEnabled: Boolean = true,
     includeEndSessionEndpoint: Boolean = true,
     autoLinkByEmail: Boolean = true,
+    encryptionKey: String? = null,
     scenarioProvider: () -> MockIdpScenario = { MockIdpScenario() },
     expectedChallengeHolder: MutableMap<String, String> = mutableMapOf(),
 ): OidcTestHarness {
@@ -386,6 +387,7 @@ private fun createOidcHarness(
                 emailLinker = emailLinker,
                 authConfig = authConfig,
                 clock = { nowMs.get() },
+                encryptionKey = encryptionKey,
             )
         }
 
@@ -393,7 +395,7 @@ private fun createOidcHarness(
         AppConfig(
             server = ServerConfig(host = "127.0.0.1", port = 8080),
             database = DatabaseConfig.Sqlite(dbPath),
-            plex = PlexConfig(baseUrl = "http://plex.local:32400", token = "plex-token"),
+            plex = PlexConfig(baseUrl = "http://plex.local:32400", token = "plex-token", encryptionKey = encryptionKey),
             session = SessionConfig(),
             auth = authConfig,
         )
@@ -1564,6 +1566,90 @@ class OidcAuthRoutesTest :
 
                     harness.emailLinker.relinkAll().shouldBeRight() shouldBe 0
                     harness.accountRepo.findLinkedMediaUserIds(ssoMe.accountId).shouldBeRight().shouldBeEmpty()
+                }
+            }
+        }
+
+        test("completes OIDC HTTP login across server restart when MIRU_ENCRYPTION_KEY is configured") {
+            val encKey = "miru-oidc-route-test-encryption-key-32-chars"
+            val scenario = MockIdpScenario(subject = "sub-restart", preferredUsername = "restartuser", email = "restart@miru.local")
+            val expectedChallengeHolder = mutableMapOf<String, String>()
+
+            createOidcHarness(
+                encryptionKey = encKey,
+                scenarioProvider = { scenario },
+                expectedChallengeHolder = expectedChallengeHolder,
+            ).use { harness ->
+                lateinit var stateFromInstanceA: String
+                lateinit var rawSetCookieValue: String
+
+                // Instance A handles /login and issues encrypted miru_oidc_tx cookie
+                testApplication {
+                    setupApp(harness)
+                    val client = createClient { followRedirects = false }
+                    val start = client.get("/api/v1/auth/oidc/login")
+                    start.status shouldBe HttpStatusCode.Found
+                    val location = Url(start.headers[HttpHeaders.Location].shouldNotBeNull())
+                    stateFromInstanceA = location.parameters["state"].shouldNotBeNull()
+                    expectedChallengeHolder["code-restart"] = location.parameters["code_challenge"].shouldNotBeNull()
+                    expectedChallengeHolder["nonce:code-restart"] = location.parameters["nonce"].shouldNotBeNull()
+
+                    val setCookies = start.headers.getAll(HttpHeaders.SetCookie).orEmpty()
+                    val txSetCookieHeader = setCookies.first { it.startsWith("miru_oidc_tx=") }
+                    txSetCookieHeader shouldContain "HttpOnly"
+                    txSetCookieHeader shouldContain "SameSite=Lax"
+                    txSetCookieHeader shouldContain "Max-Age=600"
+                    txSetCookieHeader shouldContain "Path=/api/v1/auth/oidc"
+                    rawSetCookieValue = extractCookieValue(setCookies, "miru_oidc_tx").shouldNotBeNull()
+                    io.ktor.http.parseServerSetCookieHeader(txSetCookieHeader).value.startsWith("v1:") shouldBe true
+                }
+
+                // Instance B starts fresh with empty in-memory maps against the same DB & encryption key
+                val restartedOidcService =
+                    OidcAuthService(
+                        oidcClient = harness.oidcClient!!,
+                        authService = harness.authService,
+                        accountRepository = harness.accountRepo,
+                        emailLinker = harness.emailLinker,
+                        authConfig = harness.appConfig.auth,
+                        clock = { harness.nowMs.get() },
+                        encryptionKey = encKey,
+                    )
+
+                testApplication {
+                    application {
+                        miruModule(
+                            config = harness.appConfig,
+                            authService = harness.authService,
+                            oidcAuthService = restartedOidcService,
+                        )
+                    }
+                    val client = createClient { followRedirects = false }
+
+                    // Send raw Set-Cookie value back in Cookie header just as a browser does
+                    val callback =
+                        client.get("/api/v1/auth/oidc/callback?code=code-restart&state=$stateFromInstanceA") {
+                            header(HttpHeaders.Cookie, "miru_oidc_tx=$rawSetCookieValue")
+                        }
+                    callback.status shouldBe HttpStatusCode.Found
+                    callback.headers[HttpHeaders.Location] shouldBe "/"
+
+                    val callbackCookies = callback.headers.getAll(HttpHeaders.SetCookie).orEmpty()
+                    val clearedTxHeader = callbackCookies.first { it.startsWith("miru_oidc_tx=") }
+                    clearedTxHeader shouldContain "Max-Age=0"
+                    val session = extractCookieValue(callbackCookies, SESSION_COOKIE_NAME).shouldNotBeNull()
+                    client.me(session).username shouldBe "restartuser"
+
+                    // Replaying the same cookie + state on Instance B is rejected and clears the cookie
+                    val replay =
+                        client.get("/api/v1/auth/oidc/callback?code=code-restart&state=$stateFromInstanceA") {
+                            header(HttpHeaders.Cookie, "miru_oidc_tx=$rawSetCookieValue")
+                            header(HttpHeaders.Accept, "application/json")
+                        }
+                    replay.status shouldBe HttpStatusCode.Unauthorized
+                    val replayTxHeader =
+                        replay.headers.getAll(HttpHeaders.SetCookie).orEmpty().first { it.startsWith("miru_oidc_tx=") }
+                    replayTxHeader shouldContain "Max-Age=0"
                 }
             }
         }

@@ -1,6 +1,8 @@
 package app.hononeko.miru.auth.oidc
 
+import app.hononeko.miru.MiruJson
 import app.hononeko.miru.auth.AuthService
+import app.hononeko.miru.auth.CredentialCrypto
 import app.hononeko.miru.auth.EmailMediaUserLinker
 import app.hononeko.miru.auth.MediaUserLinkMode
 import app.hononeko.miru.auth.MiruRole
@@ -12,11 +14,14 @@ import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import arrow.core.Either
+import arrow.core.getOrElse
 import arrow.core.raise.either
 import arrow.core.raise.ensure
 import io.ktor.http.URLBuilder
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -33,10 +38,12 @@ class OidcAuthService(
     private val authConfig: AuthConfig,
     private val clock: () -> Long = { System.currentTimeMillis() },
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
+    private val encryptionKey: String? = null,
 ) {
     private val logger = LoggerFactory.getLogger(OidcAuthService::class.java)
     private val txMutex = Mutex()
     private val pendingTransactions = LinkedHashMap<String, OidcPendingTransaction>()
+    private val consumedStatelessStates = LinkedHashMap<String, Long>()
     private val urlEncoder = Base64.getUrlEncoder().withoutPadding()
 
     suspend fun startAuthorization(): Either<MiruError, OidcAuthorizationStart> =
@@ -53,15 +60,7 @@ class OidcAuthService(
             val codeChallenge = computeS256Challenge(codeVerifier)
 
             val now = clock()
-            val tx =
-                OidcPendingTransaction(
-                    state = state,
-                    nonce = nonce,
-                    codeVerifier = codeVerifier,
-                    createdAtMs = now,
-                    expiresAtMs = now + TX_TTL_MS,
-                )
-            storeTransaction(tx, now)
+            val expiresAtMs = now + TX_TTL_MS
 
             val authUrl =
                 URLBuilder(discovery.authorizationEndpoint)
@@ -76,7 +75,29 @@ class OidcAuthService(
                         parameters.append("code_challenge_method", "S256")
                     }.buildString()
 
-            val txCookieValue = TokenCrypto.signSessionToken(state, authConfig.sessionSecret)
+            val txCookieValue =
+                if (CredentialCrypto.isValidKey(encryptionKey)) {
+                    val payload =
+                        OidcStatelessTransaction(
+                            state = state,
+                            nonce = nonce,
+                            codeVerifier = codeVerifier,
+                            expiresAtMs = expiresAtMs,
+                        )
+                    CredentialCrypto.encrypt(MiruJson.encodeToString(payload), encryptionKey).bind()
+                } else {
+                    val tx =
+                        OidcPendingTransaction(
+                            state = state,
+                            nonce = nonce,
+                            codeVerifier = codeVerifier,
+                            createdAtMs = now,
+                            expiresAtMs = expiresAtMs,
+                        )
+                    storeTransaction(tx, now)
+                    TokenCrypto.signSessionToken(state, authConfig.sessionSecret)
+                }
+
             OidcAuthorizationStart(
                 authorizationUrl = authUrl,
                 state = state,
@@ -108,30 +129,15 @@ class OidcAuthService(
             val rawTxCookie = txCookie?.trim()?.takeIf { it.isNotEmpty() }
                 ?: raise(MiruError.Unauthorized("Missing OIDC transaction cookie"))
 
-            val signedState =
-                TokenCrypto.verifySignedSessionToken(rawTxCookie, authConfig.sessionSecret)
-                    ?: raise(MiruError.Unauthorized("Invalid OIDC transaction cookie"))
-
-            val stateMatches =
-                MessageDigest.isEqual(
-                    signedState.toByteArray(Charsets.UTF_8),
-                    trimmedState.toByteArray(Charsets.UTF_8),
-                )
-            ensure(stateMatches) {
-                MiruError.Unauthorized("OIDC state mismatch")
-            }
-
             val now = clock()
-            val pending =
-                consumeTransaction(trimmedState, now)
-                    ?: raise(MiruError.Unauthorized("OIDC transaction not found or expired"))
+            val tx = resolveCallbackTransaction(trimmedState = trimmedState, rawTxCookie = rawTxCookie, nowMs = now).bind()
 
-            val tokenResponse = oidcClient.exchangeCode(trimmedCode, pending.codeVerifier).bind()
+            val tokenResponse = oidcClient.exchangeCode(trimmedCode, tx.codeVerifier).bind()
             val rawIdToken =
                 tokenResponse.idToken?.takeIf { it.isNotBlank() }
                     ?: raise(MiruError.UpstreamAuthError("oidc", "OIDC token response did not include an id_token"))
 
-            val claims = oidcClient.verifyIdToken(rawIdToken, expectedNonce = pending.nonce).bind()
+            val claims = oidcClient.verifyIdToken(rawIdToken, expectedNonce = tx.nonce).bind()
             val enriched = enrichClaimsFromUserInfo(claims, tokenResponse.accessToken).bind()
             val role = mapGroupsToRole(enriched.claims.groups).bind()
 
@@ -436,16 +442,74 @@ class OidcAuthService(
         return urlEncoder.encodeToString(digest)
     }
 
+    private data class ResolvedTransaction(
+        val nonce: String,
+        val codeVerifier: String,
+    )
+
+    private suspend fun resolveCallbackTransaction(
+        trimmedState: String,
+        rawTxCookie: String,
+        nowMs: Long,
+    ): Either<MiruError, ResolvedTransaction> =
+        either {
+            if (CredentialCrypto.isValidKey(encryptionKey) && rawTxCookie.startsWith(STATELESS_TX_PREFIX)) {
+                val decrypted =
+                    CredentialCrypto
+                        .decrypt(rawTxCookie, encryptionKey)
+                        .getOrElse { raise(MiruError.Unauthorized("Invalid OIDC transaction cookie")) }
+                val payload =
+                    decodeStatelessTransaction(decrypted)
+                        ?: raise(MiruError.Unauthorized("Invalid OIDC transaction cookie"))
+                ensureStateMatches(expected = payload.state, actual = trimmedState).bind()
+                ensure(nowMs <= payload.expiresAtMs) {
+                    MiruError.Unauthorized("OIDC transaction not found or expired")
+                }
+                ensure(markStatelessStateConsumed(trimmedState, payload.expiresAtMs, nowMs)) {
+                    MiruError.Unauthorized("OIDC transaction not found or expired")
+                }
+                ResolvedTransaction(nonce = payload.nonce, codeVerifier = payload.codeVerifier)
+            } else {
+                val signedState =
+                    TokenCrypto.verifySignedSessionToken(rawTxCookie, authConfig.sessionSecret)
+                        ?: raise(MiruError.Unauthorized("Invalid OIDC transaction cookie"))
+                ensureStateMatches(expected = signedState, actual = trimmedState).bind()
+                val pending =
+                    consumeTransaction(trimmedState, nowMs)
+                        ?: raise(MiruError.Unauthorized("OIDC transaction not found or expired"))
+                ResolvedTransaction(nonce = pending.nonce, codeVerifier = pending.codeVerifier)
+            }
+        }
+
+    private fun decodeStatelessTransaction(json: String): OidcStatelessTransaction? =
+        try {
+            MiruJson.decodeFromString<OidcStatelessTransaction>(json)
+        } catch (_: SerializationException) {
+            null
+        }
+
+    private fun ensureStateMatches(
+        expected: String,
+        actual: String,
+    ): Either<MiruError.Unauthorized, Unit> =
+        either {
+            val stateMatches =
+                MessageDigest.isEqual(
+                    expected.toByteArray(Charsets.UTF_8),
+                    actual.toByteArray(Charsets.UTF_8),
+                )
+            ensure(stateMatches) {
+                MiruError.Unauthorized("OIDC state mismatch")
+            }
+        }
+
     private suspend fun storeTransaction(
         tx: OidcPendingTransaction,
         nowMs: Long,
     ) {
         txMutex.withLock {
-            pruneExpiredLocked(nowMs)
-            while (pendingTransactions.size >= MAX_PENDING_TRANSACTIONS) {
-                val oldestKey = pendingTransactions.keys.firstOrNull() ?: break
-                pendingTransactions.remove(oldestKey)
-            }
+            pendingTransactions.pruneExpired { it.expiresAtMs <= nowMs }
+            pendingTransactions.evictOldestToCap(MAX_PENDING_TRANSACTIONS)
             pendingTransactions[tx.state] = tx
         }
     }
@@ -455,17 +519,38 @@ class OidcAuthService(
         nowMs: Long,
     ): OidcPendingTransaction? =
         txMutex.withLock {
-            pruneExpiredLocked(nowMs)
+            pendingTransactions.pruneExpired { it.expiresAtMs <= nowMs }
             val tx = pendingTransactions.remove(state) ?: return@withLock null
             if (tx.expiresAtMs <= nowMs) null else tx
         }
 
-    private fun pruneExpiredLocked(nowMs: Long) {
-        val iterator = pendingTransactions.entries.iterator()
+    private suspend fun markStatelessStateConsumed(
+        state: String,
+        expiresAtMs: Long,
+        nowMs: Long,
+    ): Boolean =
+        txMutex.withLock {
+            consumedStatelessStates.pruneExpired { it < nowMs }
+            if (consumedStatelessStates.containsKey(state)) {
+                return@withLock false
+            }
+            consumedStatelessStates.evictOldestToCap(MAX_PENDING_TRANSACTIONS)
+            consumedStatelessStates[state] = expiresAtMs
+            true
+        }
+
+    private fun <V> MutableMap<String, V>.pruneExpired(isExpired: (V) -> Boolean) {
+        val iterator = entries.iterator()
         while (iterator.hasNext()) {
-            if (iterator.next().value.expiresAtMs <= nowMs) {
+            if (isExpired(iterator.next().value)) {
                 iterator.remove()
             }
+        }
+    }
+
+    private fun <V> MutableMap<String, V>.evictOldestToCap(maxSize: Int) {
+        while (size >= maxSize) {
+            remove(keys.first())
         }
     }
 
@@ -473,6 +558,7 @@ class OidcAuthService(
         const val PROVIDER_OIDC = "OIDC"
         const val TX_TTL_MS = 10L * 60L * 1000L
         const val MAX_PENDING_TRANSACTIONS = 1_000
+        private const val STATELESS_TX_PREFIX = "v1:"
         private const val TOKEN_BYTES = 32
         private const val MAX_USERNAME_ATTEMPTS = 100
         private val INVALID_USERNAME_CHAR_REGEX = Regex("[^A-Za-z0-9._-]")

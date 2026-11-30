@@ -56,6 +56,12 @@ class CredentialCryptoTest :
         }
 
         test("validates encryption key length and rejects malformed payloads") {
+            CredentialCrypto.isValidKey(null) shouldBe false
+            CredentialCrypto.isValidKey("   ") shouldBe false
+            CredentialCrypto.isValidKey(" ".repeat(CredentialCrypto.MIN_KEY_LENGTH)) shouldBe false
+            CredentialCrypto.isValidKey("too-short-key") shouldBe false
+            CredentialCrypto.isValidKey(validKey) shouldBe true
+
             CredentialCrypto.encrypt("tok", null).shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
             CredentialCrypto.encrypt("tok", "   ").shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
             CredentialCrypto.encrypt("tok", "too-short-key").shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()

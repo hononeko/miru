@@ -29,7 +29,7 @@ object CredentialCrypto {
     private val urlDecoder: Base64.Decoder = Base64.getUrlDecoder()
 
     fun isValidKey(encryptionKey: String?): Boolean =
-        encryptionKey != null && encryptionKey.length >= MIN_KEY_LENGTH
+        !encryptionKey.isNullOrBlank() && encryptionKey.length >= MIN_KEY_LENGTH
 
     fun validateKey(encryptionKey: String?): Either<MiruError.ValidationError, String> =
         either {

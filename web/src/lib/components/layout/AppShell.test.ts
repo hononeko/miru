@@ -69,13 +69,13 @@ describe('AppShell user avatars', () => {
 		expect(imgs).toHaveLength(3);
 		expect(imgs.every((img) => img.getAttribute('src') === '/api/v1/users/acc-3/avatar?v=7')).toBe(true);
 		expect(screen.getAllByRole('img', { name: 'Elena K' })).toHaveLength(1);
-		expect(screen.getAllByText('Elena K').length).toBeGreaterThanOrEqual(2);
+		expect(screen.getAllByText('Elena K').length).toBeGreaterThanOrEqual(1);
 		expect(screen.queryByText('elena.k')).toBeNull();
 		const titles = screen.getAllByRole('button', { name: /Open user preferences/ }).map((b) => b.getAttribute('title'));
-		expect(titles).toContain('Elena K');
+		expect(titles.filter((t) => t === 'Elena K')).toHaveLength(2);
 	});
 
-	it('renders initial fallback across desktop sidebar, tablet rail, and mobile header when avatarUrl is null', () => {
+	it('renders initial fallback across desktop sidebar, tablet rail, and mobile bottom nav when avatarUrl is null', () => {
 		authStore.principal = {
 			accountId: 'acc-2',
 			username: 'alice',
@@ -270,6 +270,48 @@ describe('AppShell media server status', () => {
 		await waitFor(() => expect(screen.getAllByRole('list', { name: 'Media server status' })).toHaveLength(2));
 	});
 
+	it('places the live badge near the mobile logo, server status on the right, and Profile in mobile bottom navigation', async () => {
+		streamsStore.status = 'connected';
+		setServers([plex, jellyfin]);
+
+		render(AppShell);
+
+		const header = document.querySelector('header')!;
+		expect(header.children).toHaveLength(2);
+		const leftGroup = header.children[0] as HTMLElement;
+		const rightGroup = header.children[1] as HTMLElement;
+
+		const brandLink = leftGroup.querySelector('a[href="/"]');
+		const liveBadge = leftGroup.querySelector('[data-badge="status"]');
+		expect(brandLink).toBeTruthy();
+		expect(brandLink?.textContent).toContain('Miru');
+		expect(liveBadge).toBeTruthy();
+		expect(liveBadge?.textContent?.trim()).toBe('Live');
+
+		const trigger = mobileTrigger()!;
+		expect(rightGroup.contains(trigger)).toBe(true);
+		expect(leftGroup.contains(trigger)).toBe(false);
+		expect(rightGroup.contains(liveBadge)).toBe(false);
+		expect(header.querySelector('button[title]')).toBeNull();
+
+		const mobileNav = screen.getByRole('navigation', { name: 'Mobile navigation' });
+		const profileButton = screen.getByRole('button', { name: /^Profile Open user preferences$/ });
+		expect(mobileNav.contains(profileButton)).toBe(true);
+		expect(header.contains(profileButton)).toBe(false);
+		expect(profileButton.getAttribute('aria-expanded')).toBe('false');
+		await fireEvent.click(profileButton);
+		expect(profileButton.getAttribute('aria-expanded')).toBe('true');
+		preferencesStore.closeModal();
+
+		// In single-server mode, the live badge stays in the left group beside the logo and the right header cluster hides
+		serversStore.servers = [plex];
+		await tick();
+		expect(leftGroup.contains(header.querySelector('[data-badge="status"]'))).toBe(true);
+		expect(mobileTrigger()).toBeNull();
+		expect(header.children).toHaveLength(1);
+		expect(mobileNav.contains(profileButton)).toBe(true);
+	});
+
 	it('shows Unknown for every server when the last status refresh failed', () => {
 		setServers([plex, jellyfin]);
 		serversStore.stale = true;
@@ -454,7 +496,7 @@ describe('AppShell sign out', () => {
 	it('does not leak the avatar fallback initial into the user menu accessible name when avatarUrl is null', () => {
 		render(AppShell);
 		expect(screen.getByRole('button', { name: /^alice User Open user preferences$/ })).toBeTruthy();
-		expect(screen.getByRole('button', { name: /^alice Open user preferences$/ })).toBeTruthy();
+		expect(screen.getByRole('button', { name: /^Profile Open user preferences$/ })).toBeTruthy();
 	});
 
 	it('shows the Year in Review navigation link for regular viewers without internal codenames', () => {

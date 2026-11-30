@@ -95,10 +95,11 @@ test.describe('Responsive mobile viewport: bottom navigation, compact cards & us
 		await mobileNav.getByRole('link', { name: 'Live' }).click();
 		await expect(page).toHaveURL(`${miru.baseUrl}/`);
 
-		// Open mobile header user preferences menu
-		const userMenuBtn = mobileHeader.getByRole('button', { name: 'Open user preferences' });
+		// Open mobile bottom-nav Profile item (user preferences sheet)
+		const userMenuBtn = mobileNav.getByRole('button', { name: /Open user preferences/ });
 		await expect(userMenuBtn).toBeVisible();
-		await expect(userMenuBtn).toContainText(E2E_ADMIN_USERNAME);
+		await expect(userMenuBtn).toContainText('Profile');
+		await expect(mobileHeader.getByRole('button', { name: /Open user preferences/ })).toHaveCount(0);
 		await userMenuBtn.click();
 
 		const prefsDialog = page.locator('dialog[aria-labelledby="user-preferences-title"]');
@@ -117,7 +118,7 @@ test.describe('Responsive mobile viewport: bottom navigation, compact cards & us
 			.toBe(false);
 
 		await page.reload();
-		await mobileHeader.getByRole('button', { name: 'Open user preferences' }).click();
+		await mobileNav.getByRole('button', { name: /Open user preferences/ }).click();
 		await expect(prefsDialog).toBeVisible();
 		await expect(
 			prefsDialog.getByRole('radiogroup', { name: 'Color theme' }).getByRole('radio', { name: 'Light' })

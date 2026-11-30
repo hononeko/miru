@@ -14,20 +14,24 @@
 	import ServerFilterBar from '$components/miru/ServerFilterBar.svelte';
 	import UnlinkedUserEmptyState from '$components/miru/UnlinkedUserEmptyState.svelte';
 	import { latestRequest } from '$lib/latestRequest';
+	import { readRouteCache, writeRouteCache } from '$lib/routeCache';
 	import { authStore } from '$stores/auth.svelte';
 	import { serversStore } from '$stores/servers.svelte';
 	import { cn, formatBytes, formatCount, formatDurationSec } from '$lib/utils';
 
-	let libraries = $state<LibrarySectionResponse[]>([]);
+	const librariesCacheKey = (serverId: string | null) => `libraries:${serverId ?? 'all'}`;
+	const initialLibraries = readRouteCache<LibrarySectionResponse[]>(librariesCacheKey(null));
+
+	let libraries = $state<LibrarySectionResponse[]>(initialLibraries ?? []);
 	let selectedServerId = $state<string | null>(null);
 	let loadedServerId = $state<string | null>(null);
-	let loadingList = $state(true);
-	let hasLoaded = $state(false);
+	let loadingList = $state(initialLibraries === null);
+	let hasLoaded = $state(initialLibraries !== null);
 	let refreshing = $state(false);
 	let syncing = $state(false);
 	let syncNotice = $state<string | null>(null);
 	let error = $state<string | null>(null);
-	let plexStatus = $state<PlexConnectionStatus | null>(null);
+	let plexStatus = $state<PlexConnectionStatus | null>(readRouteCache<PlexConnectionStatus>('live:plexStatus'));
 
 	const startLibrariesRequest = latestRequest();
 	let refreshTimer: ReturnType<typeof setTimeout> | null = null;
@@ -54,7 +58,10 @@
 	$effect(() => {
 		if (authStore.isAdmin) {
 			void api.GET('/api/v1/admin/plex/status').then((res) => {
-				if (res.data) plexStatus = res.data;
+				if (res.data) {
+					plexStatus = res.data;
+					writeRouteCache('live:plexStatus', res.data);
+				}
 			}).catch(() => {});
 		}
 	});
@@ -70,7 +77,16 @@
 			hasLoaded = true;
 			return;
 		}
-		loadingList = true;
+		const key = librariesCacheKey(serverFilter);
+		const cached = readRouteCache<LibrarySectionResponse[]>(key);
+		if (cached && serverFilter !== loadedServerId) {
+			libraries = cached;
+			loadedServerId = serverFilter;
+			hasLoaded = true;
+			loadingList = false;
+		} else if (!hasLoaded) {
+			loadingList = true;
+		}
 		error = null;
 		if (hasLoaded) {
 			refreshTimer = setTimeout(() => {
@@ -85,6 +101,7 @@
 			libraries = res.libraries;
 			loadedServerId = serverFilter;
 			hasLoaded = true;
+			writeRouteCache(key, res.libraries);
 		} catch (e) {
 			if (!isLatest()) return;
 			error = e instanceof MiruApiError ? e.detail : 'Failed to load library sections';
@@ -145,7 +162,12 @@
 </svelte:head>
 
 <div class="flex flex-col gap-5">
-	<PageHeader title="Libraries" subtitle={`${formatCount(libraries.length, 'section', 'sections')} · ${formatBytes(totalBytes)} total storage`}>
+	<PageHeader
+		title="Libraries"
+		subtitle={hasLoaded
+			? `${formatCount(libraries.length, 'section', 'sections')} · ${formatBytes(totalBytes)} total storage`
+			: 'Synced library sections & storage totals'}
+	>
 		{#snippet actions()}
 			{#if latestSync}
 				<span class="hidden text-xs text-fg-muted sm:inline">

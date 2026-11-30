@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onDestroy, untrack } from 'svelte';
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type {
 		AnalyticsMetricPreference,
@@ -10,6 +11,7 @@
 	} from '$api/types';
 	import RangeTabs from '$components/ui/RangeTabs.svelte';
 	import { latestRequest } from '$lib/latestRequest';
+	import { readRouteCache, writeRouteCache } from '$lib/routeCache';
 	import { authStore } from '$stores/auth.svelte';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
@@ -36,15 +38,47 @@
 		return r === 'all' ? '30d' : r;
 	}
 
+	const overviewKey = (r: StatsRange, m: AnalyticsMetricPreference, sid: string | null) =>
+		`history:overview:${r}:${m}:${sid ?? 'all'}`;
+	const clientsKey = (r: StatsRange, m: AnalyticsMetricPreference, sid: string | null) =>
+		`history:clients:${r}:${m}:${sid ?? 'all'}`;
+	const heatmapKey = (hr: HeatmapRange, m: AnalyticsMetricPreference, sid: string | null) =>
+		`history:heatmap:${hr}:${m}:${sid ?? 'all'}`;
+
 	let lastDefaultRange = normalizeRange(preferencesStore.prefs.defaultStatsRange);
 	let range = $state<StatsRange>(lastDefaultRange);
 	let heatmapRange = $state<HeatmapRange>('7d');
-	let overview = $state<OverviewStatsResponse | null>(null);
-	let heatmap = $state<HeatmapStatsResponse | null>(null);
-	let clientStats = $state<ClientStatsResponse | null>(null);
-	let loadingStats = $state(true);
-	let loadingHeatmap = $state(true);
+
+	const initialServerId = untrack(() => selectedServerId);
+	const initialMetric = untrack(() => preferencesStore.prefs.analyticsMetric);
+	const initialOverview = readRouteCache<OverviewStatsResponse>(
+		overviewKey(lastDefaultRange, initialMetric, initialServerId)
+	);
+	const initialClients = readRouteCache<ClientStatsResponse>(
+		clientsKey(lastDefaultRange, initialMetric, initialServerId)
+	);
+	const initialHeatmap = readRouteCache<HeatmapStatsResponse>(
+		heatmapKey('7d', initialMetric, initialServerId)
+	);
+
+	let overview = $state<OverviewStatsResponse | null>(initialOverview);
+	let heatmap = $state<HeatmapStatsResponse | null>(initialHeatmap);
+	let clientStats = $state<ClientStatsResponse | null>(initialClients);
+	let loadingStats = $state(initialOverview === null || initialClients === null);
+	let refreshingStats = $state(false);
+	let loadingHeatmap = $state(initialHeatmap === null);
 	let statsError = $state<string | null>(null);
+
+	let statsRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+
+	function clearStatsRefreshTimer() {
+		if (statsRefreshTimer !== null) {
+			clearTimeout(statsRefreshTimer);
+			statsRefreshTimer = null;
+		}
+	}
+
+	onDestroy(clearStatsRefreshTimer);
 
 	$effect(() => {
 		const nextDefault = normalizeRange(preferencesStore.prefs.defaultStatsRange);
@@ -67,15 +101,30 @@
 		serverId: string | null
 	) {
 		const isLatest = startOverviewRequest();
+		clearStatsRefreshTimer();
 		if (authStore.isUnlinkedUser) {
 			overview = null;
 			clientStats = null;
 			statsError = null;
 			loadingStats = false;
+			refreshingStats = false;
 			return;
 		}
-		loadingStats = true;
+		const oKey = overviewKey(selectedRange, selectedMetric, serverId);
+		const cKey = clientsKey(selectedRange, selectedMetric, serverId);
+		const cachedOverview = readRouteCache<OverviewStatsResponse>(oKey);
+		const cachedClients = readRouteCache<ClientStatsResponse>(cKey);
+		if (cachedOverview) overview = cachedOverview;
+		if (cachedClients) clientStats = cachedClients;
+
+		const hasBothCached = cachedOverview !== null && cachedClients !== null;
+		loadingStats = !hasBothCached;
 		statsError = null;
+		if (overview !== null) {
+			statsRefreshTimer = setTimeout(() => {
+				if (isLatest()) refreshingStats = true;
+			}, 150);
+		}
 		const query = {
 			range: selectedRange,
 			metric: selectedMetric,
@@ -89,11 +138,17 @@
 			if (!isLatest()) return;
 			overview = unwrap(overviewRes);
 			clientStats = unwrap(clientsRes);
+			writeRouteCache(oKey, overview);
+			writeRouteCache(cKey, clientStats);
 		} catch (e) {
 			if (!isLatest()) return;
 			statsError = e instanceof MiruApiError ? e.detail : 'Failed to load overview stats';
 		} finally {
-			if (isLatest()) loadingStats = false;
+			if (isLatest()) {
+				clearStatsRefreshTimer();
+				loadingStats = false;
+				refreshingStats = false;
+			}
 		}
 	}
 
@@ -108,7 +163,14 @@
 			loadingHeatmap = false;
 			return;
 		}
-		loadingHeatmap = true;
+		const hKey = heatmapKey(selectedHeatmapRange, selectedMetric, serverId);
+		const cachedHeatmap = readRouteCache<HeatmapStatsResponse>(hKey);
+		if (cachedHeatmap) {
+			heatmap = cachedHeatmap;
+			loadingHeatmap = false;
+		} else {
+			loadingHeatmap = true;
+		}
 		try {
 			const res = unwrap(
 				await api.GET('/api/v1/stats/heatmap', {
@@ -121,7 +183,10 @@
 					}
 				})
 			);
-			if (isLatest()) heatmap = res;
+			if (isLatest()) {
+				heatmap = res;
+				writeRouteCache(hKey, res);
+			}
 		} catch {
 			// Keep previous heatmap state if overview already reports error
 		} finally {
@@ -131,12 +196,22 @@
 
 	$effect(() => {
 		void authStore.isUnlinkedUser;
-		void loadOverview(range, analyticsMetric, selectedServerId);
+		const r = range;
+		const m = analyticsMetric;
+		const sid = selectedServerId;
+		untrack(() => {
+			void loadOverview(r, m, sid);
+		});
 	});
 
 	$effect(() => {
 		void authStore.isUnlinkedUser;
-		void loadHeatmap(heatmapRange, analyticsMetric, selectedServerId);
+		const hr = heatmapRange;
+		const m = analyticsMetric;
+		const sid = selectedServerId;
+		untrack(() => {
+			void loadHeatmap(hr, m, sid);
+		});
 	});
 
 	const topWatched = $derived.by(() => {
@@ -170,7 +245,7 @@
 			aria-label="Overview metrics"
 			class={cn(
 				'grid grid-cols-1 divide-y divide-border rounded-xl border border-border bg-surface shadow-xs transition-opacity duration-150 sm:grid-cols-2 sm:divide-x sm:divide-y-0 dark:shadow-none',
-				loadingStats && overview && 'opacity-65'
+				refreshingStats && overview && 'opacity-65'
 			)}
 		>
 			<div class="flex flex-col justify-between gap-2 px-4 py-3">
@@ -237,7 +312,7 @@
 		<section
 			class={cn(
 				'grid grid-cols-1 gap-4 transition-opacity duration-150 lg:grid-cols-3',
-				loadingStats && overview && 'opacity-65'
+				refreshingStats && overview && 'opacity-65'
 			)}
 		>
 			<DailyActivityPanel
@@ -245,7 +320,7 @@
 				{range}
 				metric={analyticsMetric}
 				{selectedServerId}
-				loading={loadingStats}
+				loading={loadingStats && !overview}
 				class="lg:col-span-2"
 			/>
 
@@ -253,7 +328,7 @@
 				items={topWatched}
 				{range}
 				metric={analyticsMetric}
-				loading={loadingStats}
+				loading={loadingStats && !overview}
 				onselect={(item) =>
 					void mediaDetailsModal.open(item.ratingKey, {
 						preferSeries: item.kind === 'TV Show',
@@ -263,12 +338,12 @@
 		</section>
 
 		<section class="flex flex-col gap-4" aria-label="Watch analytics">
-			<ClientsCodecsPanel {clientStats} metric={analyticsMetric} loading={loadingStats} />
+			<ClientsCodecsPanel {clientStats} metric={analyticsMetric} loading={loadingStats && !clientStats} />
 			<ViewingHeatmap
 				{heatmap}
 				range={heatmapRange}
 				metric={analyticsMetric}
-				loading={loadingHeatmap}
+				loading={loadingHeatmap && !heatmap}
 				serverId={selectedServerId}
 				onchangeRange={(next) => (heatmapRange = next)}
 				{onInspectHour}

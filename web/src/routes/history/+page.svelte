@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount, tick } from 'svelte';
+	import { onDestroy, onMount, tick, untrack } from 'svelte';
 	import { replaceState } from '$app/navigation';
 	import { page } from '$app/state';
 	import ArrowDown from '@lucide/svelte/icons/arrow-down';
@@ -29,6 +29,7 @@
 	import { serversStore } from '$stores/servers.svelte';
 	import { searchShortcut } from '$lib/actions/searchShortcut';
 	import { latestRequest } from '$lib/latestRequest';
+	import { readRouteCache, writeRouteCache } from '$lib/routeCache';
 	import {
 		buildPaginationItems,
 		cn,
@@ -67,13 +68,38 @@
 		completion_percent: 'desc'
 	};
 
-	let items = $state<HistoryItemDto[]>([]);
-	let users = $state<UserSummaryDto[]>([]);
+	interface HistoryLogSnapshot {
+		items: HistoryItemDto[];
+		totalCount: number;
+		totalPages: number;
+	}
+
+	const historyLogKey = (serverId: string | null) => `history:log:${serverId ?? 'all'}`;
+	const historyUsersKey = (serverId: string | null) => `history:users:${serverId ?? 'all'}`;
+
+	const initialUrlParams = page.url?.searchParams;
+	const initialFromParam = initialUrlParams?.get('from')?.trim();
+	const initialToParam = initialUrlParams?.get('to')?.trim();
+	const initialHasTimeParam =
+		Boolean(initialFromParam && !Number.isNaN(Date.parse(initialFromParam))) ||
+		Boolean(initialToParam && !Number.isNaN(Date.parse(initialToParam)));
+	const initialQParam = initialUrlParams?.get('q')?.trim() ?? '';
+	const initialServerParam = initialUrlParams?.get('serverId')?.trim() || null;
+	const initialLog =
+		!initialHasTimeParam && !initialQParam
+			? readRouteCache<HistoryLogSnapshot>(historyLogKey(initialServerParam))
+			: null;
+	const initialUsers = readRouteCache<UserSummaryDto[]>(historyUsersKey(initialServerParam));
+
+	let items = $state<HistoryItemDto[]>(initialLog?.items ?? []);
+	let users = $state<UserSummaryDto[]>(initialUsers ?? []);
 	let pageNum = $state(1);
 	let pageSize = $state(25);
-	let totalCount = $state(0);
-	let totalPages = $state(0);
-	let loading = $state(true);
+	let totalCount = $state(initialLog?.totalCount ?? 0);
+	let totalPages = $state(initialLog?.totalPages ?? 0);
+	let hasLoaded = $state(initialLog !== null);
+	let loading = $state(initialLog === null);
+	let refreshing = $state(false);
 	let error = $state<string | null>(null);
 
 	let searchInput = $state('');
@@ -101,6 +127,19 @@
 	let detailError = $state<string | null>(null);
 
 	let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+	let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+
+	function clearRefreshTimer() {
+		if (refreshTimer !== null) {
+			clearTimeout(refreshTimer);
+			refreshTimer = null;
+		}
+	}
+
+	onDestroy(() => {
+		clearRefreshTimer();
+		if (debounceTimer) clearTimeout(debounceTimer);
+	});
 
 	function onSearchInput(val: string) {
 		searchInput = val;
@@ -215,6 +254,7 @@
 				await api.GET('/api/v1/users', serverId ? { params: { query: { serverId } } } : undefined)
 			);
 			users = res.users;
+			writeRouteCache(historyUsersKey(serverId), res.users);
 		} catch {
 			// Optional user filter dropdown
 		}
@@ -314,15 +354,44 @@
 
 	async function loadHistory() {
 		const isLatest = startHistoryRequest();
+		clearRefreshTimer();
 		if (authStore.isUnlinkedUser) {
 			items = [];
 			totalCount = 0;
 			totalPages = 0;
+			hasLoaded = true;
 			error = null;
 			loading = false;
+			refreshing = false;
 			return;
 		}
-		loading = true;
+		const isDefaultLogQuery =
+			!q &&
+			!userId &&
+			!mediaType &&
+			!decision &&
+			!fromIso &&
+			!toIso &&
+			pageNum === 1 &&
+			pageSize === 25 &&
+			sortBy === 'stopped_at' &&
+			sortDir === 'desc';
+		const cacheKey = isDefaultLogQuery ? historyLogKey(selectedServerId) : null;
+		const cached = cacheKey ? readRouteCache<HistoryLogSnapshot>(cacheKey) : null;
+		if (cached) {
+			items = cached.items;
+			totalCount = cached.totalCount;
+			totalPages = cached.totalPages;
+			hasLoaded = true;
+			loading = false;
+		} else {
+			loading = true;
+		}
+		if (items.length > 0) {
+			refreshTimer = setTimeout(() => {
+				if (isLatest()) refreshing = true;
+			}, 150);
+		}
 		error = null;
 		try {
 			const res = unwrap(
@@ -348,6 +417,14 @@
 			items = res.items;
 			totalCount = res.totalCount;
 			totalPages = res.totalPages;
+			hasLoaded = true;
+			if (cacheKey) {
+				writeRouteCache(cacheKey, {
+					items: res.items,
+					totalCount: res.totalCount,
+					totalPages: res.totalPages
+				});
+			}
 			if (res.totalPages > 0 && pageNum > res.totalPages) {
 				pageNum = res.totalPages;
 			}
@@ -355,7 +432,11 @@
 			if (!isLatest()) return;
 			error = e instanceof MiruApiError ? e.detail : 'Failed to load playback history';
 		} finally {
-			if (isLatest()) loading = false;
+			if (isLatest()) {
+				clearRefreshTimer();
+				loading = false;
+				refreshing = false;
+			}
 		}
 	}
 
@@ -490,7 +571,9 @@
 		void sortDir;
 		void pageNum;
 		void pageSize;
-		void loadHistory();
+		untrack(() => {
+			void loadHistory();
+		});
 	});
 
 	// The text as typed, so that Reset is there before the search is applied and for blank searches too
@@ -508,7 +591,7 @@
 	<!-- The count belongs to the subtitle: the right-hand slot is for what acts on the page -->
 	<PageHeader
 		title="Playback History"
-		subtitle={`${formatCount(totalCount, 'play', 'plays')} · ${
+		subtitle={`${hasLoaded ? `${formatCount(totalCount, 'play', 'plays')} · ` : ''}${
 			authStore.isAdmin
 				? 'Activity analytics and searchable playback log across all users & devices'
 				: 'Your playback analytics and watch history across devices'
@@ -550,9 +633,11 @@
 	>
 		<div class="flex flex-wrap items-baseline justify-between gap-2">
 			<h2 class="font-heading text-base font-semibold text-fg-primary">Playback Log</h2>
-			<span class="font-mono text-xs text-fg-muted tabular-nums">
-				{formatCount(totalCount, 'play', 'plays')}
-			</span>
+			{#if hasLoaded}
+				<span class="font-mono text-xs text-fg-muted tabular-nums">
+					{formatCount(totalCount, 'play', 'plays')}
+				</span>
+			{/if}
 		</div>
 
 	<!-- Filter Toolbar -->
@@ -725,7 +810,7 @@
 	<div
 		class={cn(
 			'hidden md:block overflow-hidden rounded-xl border border-border bg-surface transition-opacity duration-150',
-			loading && items.length > 0 && 'opacity-65'
+			refreshing && items.length > 0 && 'opacity-65'
 		)}
 	>
 		<div class="overflow-x-auto">
@@ -853,7 +938,7 @@
 	</div>
 
 	<!-- MOBILE COMPACT CARDS (< md) -->
-	<div class={cn('flex flex-col gap-2.5 transition-opacity duration-150 md:hidden', loading && items.length > 0 && 'opacity-65')}>
+	<div class={cn('flex flex-col gap-2.5 transition-opacity duration-150 md:hidden', refreshing && items.length > 0 && 'opacity-65')}>
 		{#if loading && items.length === 0}
 			<div class="rounded-xl border border-border bg-surface p-8 text-center text-xs text-fg-muted">
 				Loading playback history…

@@ -195,7 +195,10 @@
 			onclick={() => !option.disabled && onchange(option.value)}
 			onkeydown={(event) => handleKeydown(event, index)}
 			class={cn(
-				'relative z-[1] inline-flex min-h-8 sm:min-h-7 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-md border px-2.5 py-1 text-xs transition-[background-color,border-color,color,transform] duration-150 ease-[var(--ease-out-quart)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring active:scale-[0.97] disabled:pointer-events-none disabled:opacity-50 motion-reduce:transition-none motion-reduce:active:scale-100',
+				'relative z-[1] inline-flex min-h-8 sm:min-h-7 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-md border px-2.5 py-1 text-xs duration-150 ease-[var(--ease-out-quart)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring active:scale-[0.97] disabled:pointer-events-none disabled:opacity-50 motion-reduce:transition-none motion-reduce:active:scale-100',
+				indicator
+					? 'transition-[color,transform]'
+					: 'transition-[background-color,border-color,color,transform]',
 				fullWidth ? 'whitespace-normal text-center leading-tight' : 'whitespace-nowrap',
 				mono ? 'font-mono tabular-nums' : 'font-heading',
 				active

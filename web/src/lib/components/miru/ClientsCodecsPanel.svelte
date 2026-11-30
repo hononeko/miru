@@ -47,6 +47,7 @@
 
 	const isMobile = useMediaQuery(MOBILE_VIEWPORT_QUERY);
 	let activeTab = $state<BreakdownTab>('players');
+	let animateTabPanel = $state(false);
 	let openRow = $state<{ groupId: BreakdownTab; item: ClientBreakdownItemDto } | null>(null);
 	let rowAnchor = $state<PopoverAnchorTarget | null>(null);
 	let rowTriggerEl: HTMLElement | null = null;
@@ -243,7 +244,10 @@
 		<SegmentedControl
 			options={tabOptions}
 			value={activeTab}
-			onchange={(next) => (activeTab = next)}
+			onchange={(next) => {
+				animateTabPanel = true;
+				activeTab = next;
+			}}
 			label="Playback breakdown"
 			role="tablist"
 			idPrefix="breakdown"
@@ -255,7 +259,7 @@
 				role="tabpanel"
 				id={`breakdown-panel-${activeGroup.id}`}
 				aria-labelledby={`breakdown-tab-${activeGroup.id}`}
-				class="animate-panel-in flex flex-col gap-3"
+				class={cn('flex flex-col gap-3', animateTabPanel && 'animate-panel-in')}
 			>
 				<div class="flex items-start justify-between gap-2">
 					<div>

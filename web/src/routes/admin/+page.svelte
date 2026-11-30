@@ -80,6 +80,7 @@
 	} from '$lib/tautulliUpload';
 	import { jellyfinQuickConnectTarget, jellyfinQuickConnectUrl } from '$lib/jellyfin';
 	import { latestRequest } from '$lib/latestRequest';
+	import { readRouteCache, writeRouteCache } from '$lib/routeCache';
 	import { parseReleaseNotes, type ReleaseNoteInline } from '$lib/releaseNotes';
 	import ActionMenu, { type ActionMenuItem } from '$components/ui/ActionMenu.svelte';
 	import ConfirmDestructiveButton from '$components/ui/ConfirmDestructiveButton.svelte';
@@ -155,13 +156,33 @@
 		window.history.replaceState(window.history.state, '', nextUrl);
 	}
 
-	let accounts = $state<AccountResponse[]>([]);
-	let emailLinkingEnabled = $state(false);
-	let apiKeys = $state<ApiKeyResponse[]>([]);
-	let mediaUsers = $state<UserSummaryDto[]>([]);
-	let health = $state<HealthResponse | null>(null);
-	let readiness = $state<ReadinessResponse | null>(null);
-	let systemUpdate = $state<SystemUpdateStatusResponse | null>(null);
+	interface AdminConsoleSnapshot {
+		accounts: AccountResponse[];
+		emailLinkingEnabled: boolean;
+		apiKeys: ApiKeyResponse[];
+		mediaUsers: UserSummaryDto[];
+		health: HealthResponse | null;
+		readiness: ReadinessResponse | null;
+		plexStatus: PlexConnectionStatus | null;
+		jellyfinStatus: JellyfinConnectionStatus | null;
+		adminServers: AdminServerStatusDto[];
+		guardrails: GuardrailRuleDto[];
+		auditEntries: TerminationAuditEntryDto[];
+		auditTotalCount: number;
+		loadedAuditSourceFilter: 'ALL' | TerminationAuditSource;
+		systemUpdate: SystemUpdateStatusResponse | null;
+	}
+
+	const ADMIN_CACHE_KEY = 'admin:console';
+	const cachedAdmin = readRouteCache<AdminConsoleSnapshot>(ADMIN_CACHE_KEY);
+
+	let accounts = $state<AccountResponse[]>(cachedAdmin?.accounts ?? []);
+	let emailLinkingEnabled = $state(cachedAdmin?.emailLinkingEnabled ?? false);
+	let apiKeys = $state<ApiKeyResponse[]>(cachedAdmin?.apiKeys ?? []);
+	let mediaUsers = $state<UserSummaryDto[]>(cachedAdmin?.mediaUsers ?? []);
+	let health = $state<HealthResponse | null>(cachedAdmin?.health ?? null);
+	let readiness = $state<ReadinessResponse | null>(cachedAdmin?.readiness ?? null);
+	let systemUpdate = $state<SystemUpdateStatusResponse | null>(cachedAdmin?.systemUpdate ?? null);
 	let releaseNotesOpen = $state(false);
 	const latestRelease = $derived(systemUpdate?.updateAvailable ? (systemUpdate.latestRelease ?? null) : null);
 	const releaseNotesBlocks = $derived(latestRelease ? parseReleaseNotes(latestRelease.body) : []);
@@ -178,9 +199,9 @@
 	const releaseGitHubHref = $derived(
 		safeHttpUrl(latestRelease?.htmlUrl) ?? 'https://github.com/hononeko/miru/releases'
 	);
-	let plexStatus = $state<PlexConnectionStatus | null>(null);
-	let jellyfinStatus = $state<JellyfinConnectionStatus | null>(null);
-	let adminServers = $state<AdminServerStatusDto[]>([]);
+	let plexStatus = $state<PlexConnectionStatus | null>(cachedAdmin?.plexStatus ?? null);
+	let jellyfinStatus = $state<JellyfinConnectionStatus | null>(cachedAdmin?.jellyfinStatus ?? null);
+	let adminServers = $state<AdminServerStatusDto[]>(cachedAdmin?.adminServers ?? []);
 	let serverNotice = $state<string | null>(null);
 	let editExternalUrlTarget = $state<AdminServerStatusDto | null>(null);
 	let editExternalUrlOpen = $state(false);
@@ -196,11 +217,13 @@
 	let removeConfirmName = $state('');
 	let removeSubmitting = $state(false);
 	let removeError = $state<string | null>(null);
-	let guardrails = $state<GuardrailRuleDto[]>([]);
-	let auditEntries = $state<TerminationAuditEntryDto[]>([]);
-	let auditTotalCount = $state(0);
+	let guardrails = $state<GuardrailRuleDto[]>(cachedAdmin?.guardrails ?? []);
+	let auditEntries = $state<TerminationAuditEntryDto[]>(cachedAdmin?.auditEntries ?? []);
+	let auditTotalCount = $state(cachedAdmin?.auditTotalCount ?? 0);
 	let auditSourceFilter = $state<'ALL' | TerminationAuditSource>('ALL');
-	let loadedAuditSourceFilter = $state<'ALL' | TerminationAuditSource>('ALL');
+	let loadedAuditSourceFilter = $state<'ALL' | TerminationAuditSource>(
+		cachedAdmin?.loadedAuditSourceFilter ?? 'ALL'
+	);
 	const AUDIT_SOURCE_OPTIONS: ReadonlyArray<SegmentOption<'ALL' | TerminationAuditSource>> = [
 		{ value: 'ALL', label: 'All' },
 		{ value: 'MANUAL', label: 'Manual' },
@@ -208,8 +231,8 @@
 	];
 	let auditLoading = $state(false);
 	let guardrailError = $state<string | null>(null);
-	let loading = $state(true);
-	let hasLoaded = $state(false);
+	let loading = $state(cachedAdmin === null);
+	let hasLoaded = $state(cachedAdmin !== null);
 	let error = $state<string | null>(null);
 	const startAuditRequest = latestRequest();
 
@@ -616,9 +639,28 @@
 		importAbortController?.abort();
 		clearStagedUpload();
 	});
+	function cacheAdminSnapshot() {
+		writeRouteCache<AdminConsoleSnapshot>(ADMIN_CACHE_KEY, {
+			accounts,
+			emailLinkingEnabled,
+			apiKeys,
+			mediaUsers,
+			health,
+			readiness,
+			plexStatus,
+			jellyfinStatus,
+			adminServers,
+			guardrails,
+			auditEntries,
+			auditTotalCount,
+			loadedAuditSourceFilter,
+			systemUpdate
+		});
+	}
+
 	async function loadAll() {
 		const requestedAuditSource = auditSourceFilter;
-		loading = true;
+		loading = !hasLoaded;
 		error = null;
 		guardrailError = null;
 		try {
@@ -663,6 +705,7 @@
 				loadedAuditSourceFilter = requestedAuditSource;
 			}
 			hasLoaded = true;
+			cacheAdminSnapshot();
 		} catch (e) {
 			error = e instanceof MiruApiError ? e.detail : 'Failed to load admin console';
 		} finally {
@@ -807,7 +850,10 @@
 		void api
 			.GET('/api/v1/admin/system/update')
 			.then((res) => {
-				if (res.data) systemUpdate = res.data;
+				if (res.data) {
+					systemUpdate = res.data;
+					if (hasLoaded) cacheAdminSnapshot();
+				}
 			})
 			.catch(() => {});
 		const syncSection = () => {

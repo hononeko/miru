@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { evictCachedImageUrl, isCachedImageUrl, markCachedImageUrl } from '$lib/routeCache';
 	import { cn, safeInitials } from '$lib/utils';
 
 	type Props = {
@@ -39,6 +40,10 @@
 		return resolvedSrc;
 	});
 
+	const isLoaded = $derived(
+		safeSrc !== null && (loadedSrc === safeSrc || isCachedImageUrl(safeSrc))
+	);
+
 	function isDegenerateImage(img: HTMLImageElement): boolean {
 		// Reject 1x1 transparent placeholder responses in real browsers while keeping synthetic unit tests working
 		return img.naturalWidth === 1 && img.naturalHeight === 1;
@@ -49,9 +54,11 @@
 		if (!target || !imgEl) return;
 		if (imgEl.complete && imgEl.naturalWidth > 0) {
 			if (isDegenerateImage(imgEl)) {
+				evictCachedImageUrl(target);
 				failedSrc = target;
 				if (loadedSrc === target) loadedSrc = null;
 			} else {
+				markCachedImageUrl(target);
 				loadedSrc = target;
 			}
 		}
@@ -66,7 +73,7 @@
 			className
 		)}
 	>
-		{#if !safeSrc || loadedSrc !== safeSrc}
+		{#if !safeSrc || !isLoaded}
 			<span aria-hidden={Boolean(safeSrc) || alt === ''}>{safeInitials(fallbackLabel || alt)}</span>
 		{/if}
 		{#if safeSrc}
@@ -79,19 +86,23 @@
 				onload={(e) => {
 					const el = e.currentTarget as HTMLImageElement;
 					if (isDegenerateImage(el)) {
+						if (safeSrc) evictCachedImageUrl(safeSrc);
 						if (safeSrc) failedSrc = safeSrc;
 						if (loadedSrc === safeSrc) loadedSrc = null;
 						return;
 					}
+					if (safeSrc) markCachedImageUrl(safeSrc);
 					loadedSrc = safeSrc;
 				}}
 				onerror={() => {
+					if (safeSrc) evictCachedImageUrl(safeSrc);
 					if (safeSrc) failedSrc = safeSrc;
 					if (loadedSrc === safeSrc) loadedSrc = null;
 				}}
 				class={cn(
-					'absolute inset-0 h-full w-full object-cover text-transparent transition-opacity duration-150',
-					loadedSrc === safeSrc ? 'bg-surface opacity-100' : 'opacity-0'
+					'absolute inset-0 h-full w-full object-cover text-transparent',
+					!isCachedImageUrl(safeSrc) && 'transition-opacity duration-150',
+					isLoaded ? 'bg-surface opacity-100' : 'opacity-0'
 				)}
 			/>
 		{/if}
@@ -102,7 +113,11 @@
 		{alt}
 		loading="lazy"
 		decoding="async"
+		onload={() => {
+			if (safeSrc) markCachedImageUrl(safeSrc);
+		}}
 		onerror={() => {
+			if (safeSrc) evictCachedImageUrl(safeSrc);
 			if (safeSrc) failedSrc = safeSrc;
 		}}
 		class={cn('shrink-0 rounded-lg border border-border-strong bg-elevated object-cover', className)}

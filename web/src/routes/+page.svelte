@@ -18,6 +18,7 @@
 	import RecentlyWatchedPanel from '$components/miru/RecentlyWatchedPanel.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import { latestRequest } from '$lib/latestRequest';
+	import { readRouteCache, writeRouteCache } from '$lib/routeCache';
 	import { authStore } from '$stores/auth.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { serversStore } from '$stores/servers.svelte';
@@ -38,16 +39,32 @@
 	import { describeLiveConnection } from '$lib/liveConnection';
 
 	const RECENT_PLAYS_LIMIT = 6;
+	const recentCacheKey = (serverId: string | null) => `live:recent:${serverId ?? 'all'}`;
+	const initialRecent = readRouteCache<HistoryItemDto[]>(recentCacheKey(null));
 
-	let recentPlays = $state<HistoryItemDto[]>([]);
-	let loadingRecent = $state(true);
+	let recentPlays = $state<HistoryItemDto[]>(initialRecent ?? []);
+	let hasLoadedRecent = $state(initialRecent !== null);
+	let loadingRecent = $state(initialRecent === null);
+	let refreshingRecent = $state(false);
 	let recentError = $state<string | null>(null);
-	let plexStatus = $state<PlexConnectionStatus | null>(null);
+	let plexStatus = $state<PlexConnectionStatus | null>(readRouteCache<PlexConnectionStatus>('live:plexStatus'));
 	let selectedServerId = $state<string | null>(null);
 	let terminateTarget = $state<ActiveStreamDto | null>(null);
 	let terminateSheetOpen = $state(false);
 	const terminations = new TerminationTracker();
-	onDestroy(() => terminations.dispose());
+	let recentRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+
+	function clearRecentRefreshTimer() {
+		if (recentRefreshTimer !== null) {
+			clearTimeout(recentRefreshTimer);
+			recentRefreshTimer = null;
+		}
+	}
+
+	onDestroy(() => {
+		clearRecentRefreshTimer();
+		terminations.dispose();
+	});
 
 	function openTerminateSheet(stream: ActiveStreamDto) {
 		terminateTarget = stream;
@@ -62,7 +79,10 @@
 	$effect(() => {
 		if (authStore.isAdmin) {
 			void api.GET('/api/v1/admin/plex/status').then((res) => {
-				if (res.data) plexStatus = res.data;
+				if (res.data) {
+					plexStatus = res.data;
+					writeRouteCache('live:plexStatus', res.data);
+				}
 			}).catch(() => {});
 		}
 	});
@@ -75,13 +95,28 @@
 
 	async function loadRecentPlays(serverId: string | null) {
 		const isLatest = startRecentRequest();
+		clearRecentRefreshTimer();
 		if (authStore.isUnlinkedUser) {
 			recentPlays = [];
 			recentError = null;
 			loadingRecent = false;
+			refreshingRecent = false;
 			return;
 		}
-		loadingRecent = true;
+		const key = recentCacheKey(serverId);
+		const cached = readRouteCache<HistoryItemDto[]>(key);
+		if (cached) {
+			recentPlays = cached;
+			hasLoadedRecent = true;
+			loadingRecent = false;
+		} else if (!hasLoadedRecent) {
+			loadingRecent = true;
+		}
+		if (hasLoadedRecent) {
+			recentRefreshTimer = setTimeout(() => {
+				if (isLatest()) refreshingRecent = true;
+			}, 150);
+		}
 		recentError = null;
 		try {
 			const res = unwrap(
@@ -99,11 +134,17 @@
 			);
 			if (!isLatest()) return;
 			recentPlays = res.items;
+			hasLoadedRecent = true;
+			writeRouteCache(key, res.items);
 		} catch (e) {
 			if (!isLatest()) return;
 			recentError = e instanceof MiruApiError ? e.detail : 'Failed to load recent plays';
 		} finally {
-			if (isLatest()) loadingRecent = false;
+			if (isLatest()) {
+				clearRecentRefreshTimer();
+				loadingRecent = false;
+				refreshingRecent = false;
+			}
 		}
 	}
 
@@ -130,7 +171,10 @@
 
 	$effect(() => {
 		void authStore.isUnlinkedUser;
-		void loadRecentPlays(selectedServerId);
+		const serverId = selectedServerId;
+		untrack(() => {
+			void loadRecentPlays(serverId);
+		});
 	});
 
 	const visibleStreams = $derived(
@@ -369,7 +413,7 @@
 
 		<RecentlyWatchedPanel
 			items={recentPlays}
-			loading={loadingRecent}
+			loading={hasLoadedRecent ? refreshingRecent : loadingRecent}
 			error={recentError}
 			{analyticsHref}
 			showUser={authStore.isAdmin}

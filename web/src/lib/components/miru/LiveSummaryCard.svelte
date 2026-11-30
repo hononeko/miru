@@ -1,5 +1,6 @@
 <script lang="ts">
 	import type { ActiveStreamDto } from '$api/types';
+	import { smoothResize } from '$lib/actions/smoothResize';
 	import { cn, formatBandwidthKbps, formatCount, formatStatPercent, statBarWidth } from '$lib/utils';
 	import Gauge from '@lucide/svelte/icons/gauge';
 	import Radio from '@lucide/svelte/icons/radio';
@@ -83,10 +84,11 @@
 </script>
 
 <section
+	use:smoothResize
 	aria-label="Live metrics"
 	data-stale={stale ? 'true' : undefined}
 	class={cn(
-		'overflow-hidden rounded-xl border bg-surface shadow-xs dark:shadow-none',
+		'overflow-hidden rounded-xl border bg-surface shadow-xs transition-[border-color] duration-150 dark:shadow-none',
 		stale && totalCount > 0 ? 'border-dashed border-border-strong' : 'border-border'
 	)}
 >
@@ -231,7 +233,7 @@
 	{#if activeBreakdown.length > 0}
 		<div
 			data-testid="live-delivery-breakdown"
-			class="flex flex-col gap-2 border-t border-border bg-elevated/45 px-3.5 py-2.5 sm:px-4 sm:py-3"
+			class="animate-panel-in flex flex-col gap-2 border-t border-border bg-elevated/45 px-3.5 py-2.5 sm:px-4 sm:py-3"
 		>
 			<h2 class="font-heading text-xs font-semibold text-fg-secondary">Stream Delivery</h2>
 

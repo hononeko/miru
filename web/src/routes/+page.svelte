@@ -24,6 +24,7 @@
 	import DailyActivityPanel from '$components/miru/DailyActivityPanel.svelte';
 	import ViewingHeatmap from '$components/miru/ViewingHeatmap.svelte';
 	import ClientsCodecsPanel from '$components/miru/ClientsCodecsPanel.svelte';
+	import { smoothResize } from '$lib/actions/smoothResize';
 	import { latestRequest } from '$lib/latestRequest';
 	import { authStore } from '$stores/auth.svelte';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
@@ -325,7 +326,7 @@
 		/>
 
 		<!-- Active Streams Section -->
-		<section class="flex flex-col gap-3">
+		<section use:smoothResize class="flex flex-col gap-3">
 			<div class="flex items-center justify-between gap-2">
 				<h2 class="font-heading text-base font-semibold text-fg-primary">
 					Active Streams ({selectedServerId ? visibleStreams.length : streamsStore.totalCount})
@@ -453,7 +454,10 @@
 			{:else}
 				<section
 					aria-label="Overview metrics"
-					class="grid grid-cols-1 divide-y divide-border rounded-xl border border-border bg-surface shadow-xs sm:grid-cols-2 sm:divide-x sm:divide-y-0 dark:shadow-none"
+					class={cn(
+						'grid grid-cols-1 divide-y divide-border rounded-xl border border-border bg-surface shadow-xs transition-opacity duration-150 sm:grid-cols-2 sm:divide-x sm:divide-y-0 dark:shadow-none',
+						loadingStats && overview && 'opacity-65'
+					)}
 				>
 					<div class="flex flex-col justify-between gap-2 px-4 py-3">
 						<div class="flex items-baseline justify-between gap-2">
@@ -516,7 +520,12 @@
 					</div>
 				</section>
 
-				<section class="grid grid-cols-1 gap-4 lg:grid-cols-3">
+				<section
+					class={cn(
+						'grid grid-cols-1 gap-4 transition-opacity duration-150 lg:grid-cols-3',
+						loadingStats && overview && 'opacity-65'
+					)}
+				>
 					<DailyActivityPanel
 						playsPerDay={overview?.playsPerDay ?? []}
 						{range}
@@ -526,7 +535,9 @@
 						class="lg:col-span-2"
 					/>
 
-					<div class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none">
+					<div
+						class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none"
+					>
 						<h3 class="font-heading text-sm font-semibold text-fg-primary">Top Watched ({range})</h3>
 						{#if topWatched.length === 0}
 							<div class="flex flex-1 items-center justify-center rounded-lg bg-elevated/50 py-8 text-xs text-fg-muted">

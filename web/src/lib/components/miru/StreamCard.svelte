@@ -75,7 +75,7 @@
 <article
 	data-stale={stale ? 'true' : undefined}
 	class={cn(
-		'miru-card-hover flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs hover:border-border-strong hover:shadow-sm dark:shadow-none dark:hover:shadow-none',
+		'flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs transition-[border-color,background-color] duration-150 ease-[var(--ease-out-quart)] dark:shadow-none',
 		!isPaused && !stale && 'stream-card-live',
 		stale && 'border-dashed border-border-strong bg-canvas',
 		className
@@ -86,7 +86,7 @@
 			type="button"
 			onclick={openMedia}
 			aria-label={`View media details for ${titles.primary}`}
-			class="shrink-0 cursor-pointer rounded-lg transition-transform hover:scale-[1.02]"
+			class="group shrink-0 cursor-pointer overflow-hidden rounded-lg"
 		>
 			<ProxiedImage
 				src={stream.media.thumbUrl}
@@ -94,7 +94,10 @@
 				alt={titles.primary}
 				fallbackLabel={titles.primary}
 				variant="poster"
-				class={cn('h-24 w-16 sm:h-[104px] sm:w-[70px]', stale && 'opacity-70 saturate-50')}
+				class={cn(
+					'h-24 w-16 transition-transform duration-200 ease-[var(--ease-out-quart)] group-hover:scale-[1.03] motion-reduce:transition-none motion-reduce:group-hover:scale-100 sm:h-[104px] sm:w-[70px]',
+					stale && 'opacity-70 saturate-50'
+				)}
 			/>
 		</button>
 
@@ -106,15 +109,19 @@
 					<button
 						type="button"
 						onclick={openMedia}
-						class="block max-w-full cursor-pointer text-left hover:underline"
+						class="group block max-w-full cursor-pointer text-left"
 					>
 						<h3
-							class="line-clamp-2 font-heading text-sm font-semibold break-words text-fg-primary sm:text-base"
+							class="line-clamp-2 font-heading text-sm font-semibold break-words text-fg-primary transition-colors group-hover:text-cyan-hi group-hover:underline sm:text-base"
 						>
 							{titles.primary}
 						</h3>
+						{#if titles.secondary}
+							<p class="truncate text-xs text-fg-secondary transition-colors group-hover:text-fg-primary">
+								{titles.secondary}
+							</p>
+						{/if}
 					</button>
-					<p class="truncate text-xs text-fg-secondary">{titles.secondary}</p>
 				</div>
 				<div
 					class="flex min-w-0 flex-wrap items-center gap-1.5 @lg:max-w-[60%] @lg:shrink-0 @lg:justify-end"

@@ -27,6 +27,10 @@
 		barClass?: string;
 		emptyMessage?: string;
 		highlightPeak?: boolean;
+		/** Optional Y-axis tick formatter (positive-only series); renders reference ticks and subtle gridlines. */
+		formatTick?: (value: number) => string;
+		/** When set on stacked bars, highlights matching segments and softly dims the rest. */
+		highlightSegment?: string | null;
 		ariaLabel?: string;
 		class?: string;
 		detail?: Snippet<[BarPoint, number, () => void]>;
@@ -38,6 +42,8 @@
 		barClass = '',
 		emptyMessage = 'No plays in this range',
 		highlightPeak = true,
+		formatTick,
+		highlightSegment = null,
 		ariaLabel = 'Bar chart',
 		class: className = '',
 		detail
@@ -84,15 +90,37 @@
 		)
 	);
 	const hasSubLabels = $derived(points.some((p) => Boolean(p.subLabel)));
+	const showYAxis = $derived(Boolean(formatTick) && maxNegative === 0 && maxValue > 0);
+	const midTickValue = $derived.by(() => {
+		if (!showYAxis || maxValue < 2) return null;
+		const half = Math.round(maxValue / 2);
+		return half > 0 && half < maxValue ? half : null;
+	});
+	const maxTickLabel = $derived(showYAxis && formatTick ? formatTick(maxValue) : '');
+	const midTickLabel = $derived(
+		showYAxis && formatTick && midTickValue !== null ? formatTick(midTickValue) : null
+	);
+	const zeroTickLabel = $derived(showYAxis && formatTick ? formatTick(0) : '');
+	const showMidTick = $derived(
+		midTickLabel !== null && midTickLabel !== maxTickLabel && midTickLabel !== zeroTickLabel
+	);
 
 	function barHeightPct(value: number): number {
-		return value > 0 ? Math.max(8, Math.round(value * pctPerUnit)) : 4;
+		return value > 0 ? Math.max(8, Math.round(value * pctPerUnit)) : 2;
 	}
 
 	function shouldShowLabel(idx: number): boolean {
 		if (!isDense) return true;
 		const lastIdx = points.length - 1;
-		if (idx === 0 || idx === lastIdx) return true;
+		// When a month/year boundary lands right next to the first or last bar (e.g. 31 Oct -> 01 Nov),
+		// yield to that boundary tick so adjacent month labels never collide.
+		if (idx === 0) return !points[1]?.subLabel && !points[2]?.subLabel;
+		if (idx === lastIdx) {
+			return (
+				Boolean(points[lastIdx]?.subLabel) ||
+				(!points[lastIdx - 1]?.subLabel && !points[lastIdx - 2]?.subLabel)
+			);
+		}
 		if (points[idx]?.subLabel) return true;
 		const step = points.length > 45 ? 7 : 5;
 		if (idx % step !== 0) return false;
@@ -181,186 +209,225 @@
 		{emptyMessage}
 	</div>
 {:else}
-	<div class="relative w-full">
-		{#if canScrollLeft}
+	<div class="flex w-full flex-1 items-stretch gap-2">
+		{#if showYAxis}
 			<div
 				aria-hidden="true"
-				class="pointer-events-none absolute inset-y-0 left-0 z-10 w-5 bg-gradient-to-r from-surface to-transparent"
-			></div>
-		{/if}
-		{#if canScrollRight}
-			<div
-				aria-hidden="true"
-				class="pointer-events-none absolute inset-y-0 right-0 z-10 w-5 bg-gradient-to-l from-surface to-transparent"
-			></div>
-		{/if}
-
-		<!-- p-1: the scroll container clips the ring around an open bar without it -->
-		<div
-			bind:this={scrollEl}
-			onscroll={updateScrollCue}
-			class={cn('w-full overflow-x-auto p-1', className)}
-		>
-			<div
-				role="group"
-				aria-label={ariaLabel}
-				class={cn('flex items-end', trackGapClass, heightClass)}
+				data-testid="bar-chart-y-axis"
+				class={cn(
+					'flex shrink-0 flex-col justify-between pt-1 text-right font-mono text-[length:var(--text-chart-tick)] leading-none text-fg-muted tabular-nums select-none',
+					hasSubLabels ? 'pb-9' : 'pb-[1.375rem]'
+				)}
 			>
-				{#each points as point, idx (pointKey(point, idx))}
-					{@const key = pointKey(point, idx)}
-					{@const isOpen = openKey === key}
-					{@const isPeak = highlightPeak && point.value === maxValue && point.value > 0}
-					{@const activeSegments = point.segments?.filter((s) => s.value > 0) ?? []}
-					{@const negativeValue = point.negative?.value ?? 0}
-					{@const hasUpperBar = point.value > 0 || negativeValue === 0}
-					{@const showLabel = shouldShowLabel(idx)}
-					{@const isTabStop = idx === effectiveActiveIdx}
-					<Popover.Root
-						open={isOpen}
-						onOpenChange={(next) => {
-							if (next) {
-								openKey = key;
-								activeIdx = idx;
-							} else if (openKey === key) {
-								openKey = null;
-							}
-						}}
-					>
-						<Popover.Trigger
-							type="button"
-							data-bar-idx={idx}
-							tabindex={isTabStop ? 0 : -1}
-							aria-label={accessibleName(point, idx)}
-							onclick={() => (activeIdx = idx)}
-							onfocus={() => (activeIdx = idx)}
-							onkeydown={(e) => handleBarKeydown(e, idx)}
-							class={cn(
-								'group flex h-full flex-1 cursor-pointer flex-col items-center justify-end gap-1 focus-visible:outline-none',
-								barWidthClass,
-								barClass
-							)}
-						>
-							<div class="relative w-full flex-1">
-								{#if activeSegments.length > 0}
-									<div
-										class="absolute inset-x-0 flex flex-col-reverse gap-[2px] overflow-hidden rounded-t-sm transition-[height,opacity] duration-300 ease-[var(--ease-out-quart)]"
-										style:bottom={`${baselinePct}%`}
-										style:height={`${barHeightPct(point.value)}%`}
-									>
-										{#each activeSegments as seg (seg.label)}
-											{@const segPct = point.value > 0 ? (seg.value / point.value) * 100 : 0}
-											<div
-												class={cn(
-													'min-h-[2px] w-full transition-opacity group-hover:opacity-90',
-													seg.colorClass
-												)}
-												style:height={`${segPct}%`}
-											></div>
-										{/each}
-									</div>
-								{:else if hasUpperBar}
-									<div
-										class={cn(
-											'absolute inset-x-0 rounded-t-sm transition-[height,background-color,opacity] duration-300 ease-[var(--ease-out-quart)]',
-											point.value <= 0
-												? 'bg-subtle/80 group-hover:bg-border-strong'
-												: isPeak
-													? 'bg-chart-1 group-hover:bg-chart-1/85'
-													: 'bg-chart-2/85 group-hover:bg-chart-2'
-										)}
-										style:bottom={`${baselinePct}%`}
-										style:height={`${barHeightPct(point.value)}%`}
-									></div>
-								{/if}
-								{#if maxNegative > 0}
-									<div
-										class="absolute -inset-x-[3px] h-px bg-border-strong sm:-inset-x-1"
-										style:bottom={`${baselinePct}%`}
-									></div>
-								{/if}
-								{#if point.negative && negativeValue > 0}
-									<div
-										class={cn(
-											'absolute inset-x-0 rounded-b-sm transition-[height,opacity] duration-300 ease-[var(--ease-out-quart)] group-hover:opacity-90',
-											point.negative.colorClass
-										)}
-										style:top={`${100 - baselinePct}%`}
-										style:height={`${barHeightPct(negativeValue)}%`}
-									></div>
-								{/if}
-								<!-- One outline around the bars above and below the baseline -->
-								<div
-									data-testid="bar-outline"
-									class={cn(
-										'pointer-events-none absolute inset-x-0 transition-[top,bottom,box-shadow] duration-300 ease-[var(--ease-out-quart)]',
-										'group-focus-visible:ring-2 group-focus-visible:ring-focus-ring group-focus-visible:ring-offset-1 group-focus-visible:ring-offset-surface',
-										hasUpperBar && 'rounded-t-sm',
-										negativeValue > 0 && 'rounded-b-sm',
-										isOpen && 'ring-2 ring-focus-ring ring-offset-1 ring-offset-surface'
-									)}
-									style:top={`${100 - baselinePct - (hasUpperBar ? barHeightPct(point.value) : 0)}%`}
-									style:bottom={`${baselinePct - (negativeValue > 0 ? barHeightPct(negativeValue) : 0)}%`}
-								></div>
-							</div>
+				<span>{maxTickLabel}</span>
+				{#if showMidTick}
+					<span>{midTickLabel}</span>
+				{/if}
+				<span>{zeroTickLabel}</span>
+			</div>
+		{/if}
 
-							<div
-								data-testid="bar-label-group"
+		<div class="relative flex min-w-0 flex-1 flex-col">
+			{#if maxNegative === 0 && maxValue > 0}
+				<div
+					aria-hidden="true"
+					class={cn(
+						'pointer-events-none absolute inset-x-1 top-1',
+						hasSubLabels ? 'bottom-9' : 'bottom-[1.375rem]'
+					)}
+				>
+					<div class="absolute inset-x-0 top-0 border-t border-dashed border-border-strong/45"></div>
+					{#if showMidTick || !showYAxis}
+						<div class="absolute inset-x-0 top-1/2 border-t border-dashed border-border-strong/35"></div>
+					{/if}
+					<div class="absolute inset-x-0 bottom-0 border-t border-border-strong/80"></div>
+				</div>
+			{/if}
+
+			{#if canScrollLeft}
+				<div
+					aria-hidden="true"
+					class="pointer-events-none absolute inset-y-0 left-0 z-10 w-6 bg-gradient-to-r from-surface to-transparent"
+				></div>
+			{/if}
+			{#if canScrollRight}
+				<div
+					aria-hidden="true"
+					class="pointer-events-none absolute inset-y-0 right-0 z-10 w-6 bg-gradient-to-l from-surface to-transparent"
+				></div>
+			{/if}
+
+			<!-- p-1: the scroll container clips the ring around an open bar without it -->
+			<div
+				bind:this={scrollEl}
+				onscroll={updateScrollCue}
+				class={cn('relative z-[1] flex w-full flex-1 overflow-x-auto p-1', className)}
+			>
+				<div
+					role="group"
+					aria-label={ariaLabel}
+					class={cn('flex w-full items-end', trackGapClass, heightClass)}
+				>
+					{#each points as point, idx (pointKey(point, idx))}
+						{@const key = pointKey(point, idx)}
+						{@const isOpen = openKey === key}
+						{@const isPeak = highlightPeak && point.value === maxValue && point.value > 0}
+						{@const activeSegments = point.segments?.filter((s) => s.value > 0) ?? []}
+						{@const negativeValue = point.negative?.value ?? 0}
+						{@const hasUpperBar = point.value > 0 || negativeValue === 0}
+						{@const showLabel = shouldShowLabel(idx)}
+						{@const isTabStop = idx === effectiveActiveIdx}
+						<Popover.Root
+							open={isOpen}
+							onOpenChange={(next) => {
+								if (next) {
+									openKey = key;
+									activeIdx = idx;
+								} else if (openKey === key) {
+									openKey = null;
+								}
+							}}
+						>
+							<Popover.Trigger
+								type="button"
+								data-bar-idx={idx}
+								tabindex={isTabStop ? 0 : -1}
+								aria-label={accessibleName(point, idx)}
+								onclick={() => (activeIdx = idx)}
+								onfocus={() => (activeIdx = idx)}
+								onkeydown={(e) => handleBarKeydown(e, idx)}
 								class={cn(
-									'flex w-full min-w-0 flex-col leading-tight',
-									isDense && idx === 0
-										? 'items-start'
-										: isDense && idx === points.length - 1
-											? 'items-end'
-											: 'items-center'
+									'group flex h-full flex-1 cursor-pointer flex-col items-center justify-end gap-1 rounded-t-md transition-colors duration-150 hover:bg-elevated/55 focus-visible:outline-none',
+									isOpen && 'bg-elevated/70',
+									barWidthClass,
+									barClass
 								)}
 							>
-								<span
+								<div class="relative w-full flex-1">
+									{#if activeSegments.length > 0}
+										<div
+											class="absolute inset-x-0 flex flex-col-reverse overflow-hidden rounded-t-sm transition-[height,opacity] duration-300 ease-[var(--ease-out-quart)]"
+											style:bottom={`${baselinePct}%`}
+											style:height={`${barHeightPct(point.value)}%`}
+										>
+											{#each activeSegments as seg (seg.label)}
+												{@const segPct = point.value > 0 ? (seg.value / point.value) * 100 : 0}
+												{@const isDimmed =
+													highlightSegment !== null && seg.label !== highlightSegment}
+												<div
+													class={cn(
+														'min-h-[2px] w-full transition-opacity duration-150',
+														seg.colorClass,
+														isDimmed ? 'opacity-20' : 'group-hover:opacity-90'
+													)}
+													style:height={`${segPct}%`}
+												></div>
+											{/each}
+										</div>
+									{:else if hasUpperBar}
+										<div
+											class={cn(
+												'absolute inset-x-0 rounded-t-sm transition-[height,background-color,opacity] duration-300 ease-[var(--ease-out-quart)]',
+												point.value <= 0
+													? 'bg-border-strong/55 group-hover:bg-border-strong'
+													: isPeak
+														? 'bg-chart-1 group-hover:bg-chart-1/85'
+														: 'bg-chart-2/85 group-hover:bg-chart-2'
+											)}
+											style:bottom={`${baselinePct}%`}
+											style:height={`${barHeightPct(point.value)}%`}
+										></div>
+									{/if}
+									{#if maxNegative > 0}
+										<div
+											class="absolute -inset-x-[3px] h-px bg-border-strong sm:-inset-x-1"
+											style:bottom={`${baselinePct}%`}
+										></div>
+									{/if}
+									{#if point.negative && negativeValue > 0}
+										<div
+											class={cn(
+												'absolute inset-x-0 rounded-b-sm transition-[height,opacity] duration-300 ease-[var(--ease-out-quart)] group-hover:opacity-90',
+												point.negative.colorClass
+											)}
+											style:top={`${100 - baselinePct}%`}
+											style:height={`${barHeightPct(negativeValue)}%`}
+										></div>
+									{/if}
+									<!-- One outline around the bars above and below the baseline -->
+									<div
+										data-testid="bar-outline"
+										class={cn(
+											'pointer-events-none absolute inset-x-0 transition-[top,bottom,box-shadow] duration-300 ease-[var(--ease-out-quart)]',
+											'group-focus-visible:ring-2 group-focus-visible:ring-focus-ring group-focus-visible:ring-offset-1 group-focus-visible:ring-offset-surface',
+											hasUpperBar && 'rounded-t-sm',
+											negativeValue > 0 && 'rounded-b-sm',
+											isOpen && 'ring-2 ring-focus-ring ring-offset-1 ring-offset-surface'
+										)}
+										style:top={`${100 - baselinePct - (hasUpperBar ? barHeightPct(point.value) : 0)}%`}
+										style:bottom={`${baselinePct - (negativeValue > 0 ? barHeightPct(negativeValue) : 0)}%`}
+									></div>
+								</div>
+
+								<div
+									data-testid="bar-label-group"
 									class={cn(
-										'h-3.5 whitespace-nowrap font-mono text-chart-tick tabular-nums',
-										isOpen || isPeak ? 'font-semibold text-fg-primary' : 'text-fg-muted'
+										'flex w-full min-w-0 flex-col leading-tight',
+										isDense && idx === 0
+											? 'items-start'
+											: isDense && idx === points.length - 1
+												? 'items-end'
+												: 'items-center'
 									)}
 								>
-									{showLabel ? point.label : ''}
-								</span>
-								{#if hasSubLabels}
-									<span class="h-3.5 whitespace-nowrap font-mono text-chart-tick text-fg-muted">
-										{showLabel ? (point.subLabel ?? '') : ''}
+									<span
+										class={cn(
+											'h-3.5 whitespace-nowrap font-mono text-[length:var(--text-chart-tick)] tabular-nums',
+											isOpen || isPeak ? 'font-semibold text-fg-primary' : 'text-fg-muted'
+										)}
+									>
+										{showLabel ? point.label : ''}
 									</span>
-								{/if}
-							</div>
-						</Popover.Trigger>
-
-						<Popover.Portal>
-							<Popover.Content
-								side="top"
-								sideOffset={8}
-								collisionPadding={12}
-								class="z-50 w-72 max-w-[calc(100vw-1.5rem)] rounded-xl border border-border-strong bg-surface p-3 text-fg-primary shadow-xl outline-none data-[state=open]:animate-popover-in"
-							>
-								<Popover.Arrow class="text-border-strong" width={10} height={5} />
-								{#if detail}
-									{@render detail(point, idx, () => (openKey = null))}
-								{:else}
-									<div class="flex flex-col gap-1">
-										<span class="font-mono text-xs font-semibold text-cyan-hi">
-											{point.label}{point.subLabel ? ` · ${point.subLabel}` : ''}
+									{#if hasSubLabels}
+										<span class="h-3.5 whitespace-nowrap font-mono text-[length:var(--text-chart-tick)] text-fg-muted">
+											{showLabel ? (point.subLabel ?? '') : ''}
 										</span>
-										<p class="text-xs text-fg-secondary">
-											{point.tooltip ?? String(point.value)}
-										</p>
-									</div>
-								{/if}
-							</Popover.Content>
-						</Popover.Portal>
-					</Popover.Root>
-				{/each}
+									{/if}
+								</div>
+							</Popover.Trigger>
+
+							<Popover.Portal>
+								<Popover.Content
+									side="top"
+									sideOffset={8}
+									collisionPadding={12}
+									class="z-50 w-72 max-w-[calc(100vw-1.5rem)] rounded-xl border border-border-strong bg-surface p-3 text-fg-primary shadow-xl outline-none data-[state=open]:animate-popover-in"
+								>
+									<Popover.Arrow class="text-border-strong" width={10} height={5} />
+									{#if detail}
+										{@render detail(point, idx, () => (openKey = null))}
+									{:else}
+										<div class="flex flex-col gap-1">
+											<span class="font-mono text-xs font-semibold text-cyan-hi">
+												{point.label}{point.subLabel ? ` · ${point.subLabel}` : ''}
+											</span>
+											<p class="text-xs text-fg-secondary">
+												{point.tooltip ?? String(point.value)}
+											</p>
+										</div>
+									{/if}
+								</Popover.Content>
+							</Popover.Portal>
+						</Popover.Root>
+					{/each}
+				</div>
 			</div>
 		</div>
-
-		{#if canScrollLeft || canScrollRight}
-			<p data-testid="bar-chart-scroll-cue" class="mt-1 text-right text-xs text-fg-muted">
-				Scroll horizontally to view full range
-			</p>
-		{/if}
 	</div>
+
+	{#if canScrollLeft || canScrollRight}
+		<p data-testid="bar-chart-scroll-cue" class="mt-1 px-1 text-right text-xs text-fg-muted">
+			Scroll horizontally for full range
+		</p>
+	{/if}
 {/if}

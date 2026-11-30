@@ -1,0 +1,371 @@
+<script lang="ts">
+	import type { AnalyticsMetricPreference, DailyPlayStatDto, StatsRange } from '$api/types';
+	import Tag from '$components/ui/Tag.svelte';
+	import BarChart, { type BarPoint, type BarSegment } from './BarChart.svelte';
+	import DailyActivityMobile, { type ViewerLegendEntry } from './DailyActivityMobile.svelte';
+	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
+	import { preferencesStore } from '$stores/preferences.svelte';
+	import { MOBILE_VIEWPORT_QUERY, useMediaQuery } from '$lib/viewport';
+	import {
+		cn,
+		fillDailyPlaySeries,
+		formatCalendarDate,
+		formatCalendarMonthDay,
+		formatCount,
+		formatDurationSec,
+		getCalendarDateAxisParts,
+		mediaUserLabel
+	} from '$lib/utils';
+
+	type Props = {
+		playsPerDay: DailyPlayStatDto[];
+		range: StatsRange;
+		metric: AnalyticsMetricPreference;
+		selectedServerId?: string | null;
+		loading?: boolean;
+		class?: string;
+	};
+
+	let {
+		playsPerDay,
+		range,
+		metric,
+		selectedServerId = null,
+		loading = false,
+		class: className = ''
+	}: Props = $props();
+
+	const DAILY_USER_COLORS = ['bg-chart-1', 'bg-chart-2', 'bg-chart-3', 'bg-chart-4'] as const;
+	const DAILY_OTHER_COLOR = 'bg-fg-muted';
+
+	const isMobile = useMediaQuery(MOBILE_VIEWPORT_QUERY);
+
+	let byViewer = $state(false);
+	let highlightedViewer = $state<string | null>(null);
+
+	function userDisplayLabel(user: {
+		displayName?: string | null;
+		username: string;
+		deactivated?: boolean;
+	}): string {
+		return mediaUserLabel(user.displayName?.trim() || user.username, user.deactivated);
+	}
+
+	function dailyMediaKindLabel(mediaType: string): string {
+		const normalized = mediaType.toLowerCase();
+		if (normalized === 'show' || normalized === 'episode') return 'TV Show';
+		if (normalized === 'movie') return 'Movie';
+		if (normalized === 'track') return 'Music';
+		if (normalized === 'live_tv') return 'Live TV';
+		return normalized ? normalized.charAt(0).toUpperCase() + normalized.slice(1) : 'Media';
+	}
+
+	function formatAxisTick(value: number): string {
+		if (metric === 'duration') {
+			if (value <= 0) return '0m';
+			if (value >= 3600) {
+				const hours = value / 3600;
+				return hours < 10 && !Number.isInteger(Math.round(hours * 2) / 2)
+					? `${Math.round(hours)}h`
+					: `${Number.isInteger(hours) ? hours : hours.toFixed(hours < 10 ? 1 : 0)}h`;
+			}
+			return `${Math.max(1, Math.round(value / 60))}m`;
+		}
+		return String(Math.round(value));
+	}
+
+	const dailyDays = $derived(fillDailyPlaySeries(playsPerDay, range));
+
+	const dailyUserLegend = $derived.by<ViewerLegendEntry[]>(() => {
+		const totals = new Map<string, { id: string; label: string; total: number }>();
+		for (const day of dailyDays) {
+			for (const u of day.users ?? []) {
+				const val = metric === 'duration' ? u.watchDurationSec : u.playCount;
+				const label = userDisplayLabel(u);
+				const prev = totals.get(u.userId);
+				if (prev) {
+					prev.total += val;
+				} else {
+					totals.set(u.userId, { id: u.userId, label, total: val });
+				}
+			}
+		}
+		const sorted = Array.from(totals.values()).sort(
+			(a, b) => b.total - a.total || a.label.localeCompare(b.label)
+		);
+		const top: ViewerLegendEntry[] = sorted.slice(0, DAILY_USER_COLORS.length).map((u, idx) => ({
+			id: u.id,
+			label: u.label,
+			colorClass: DAILY_USER_COLORS[idx] as string
+		}));
+		if (sorted.length > DAILY_USER_COLORS.length) {
+			top.push({ id: '__other__', label: 'Other', colorClass: DAILY_OTHER_COLOR });
+		}
+		return top;
+	});
+
+	const dailyUserColorMap = $derived.by(() => {
+		const map = new Map<string, string>();
+		for (const item of dailyUserLegend) {
+			if (item.id !== '__other__') {
+				map.set(item.id, item.colorClass);
+			}
+		}
+		return map;
+	});
+
+	// Reset viewer highlight when the legend changes or stacking is turned off
+	$effect(() => {
+		if (!byViewer || dailyUserLegend.length <= 1) {
+			highlightedViewer = null;
+			return;
+		}
+		if (highlightedViewer && !dailyUserLegend.some((entry) => entry.label === highlightedViewer)) {
+			highlightedViewer = null;
+		}
+	});
+
+	const showStackedUsers = $derived(byViewer && dailyUserLegend.length > 1);
+
+	const dailyBars = $derived.by<BarPoint[]>(() => {
+		const days = dailyDays;
+		const colorOrder = new Map(dailyUserLegend.map((item, i) => [item.id, i]));
+		return days.map((d, idx) => {
+			const axis = getCalendarDateAxisParts(d.date, idx > 0 ? days[idx - 1].date : null);
+			const value = metric === 'duration' ? d.watchDurationSec : d.playCount;
+			let segments: BarSegment[] | undefined;
+			if (showStackedUsers && (d.users?.length ?? 0) > 0) {
+				const bucketTotals = new Map<
+					string,
+					{ label: string; value: number; colorClass: string; order: number }
+				>();
+				for (const u of d.users) {
+					const uVal = metric === 'duration' ? u.watchDurationSec : u.playCount;
+					if (uVal <= 0) continue;
+					const mappedColor = dailyUserColorMap.get(u.userId);
+					const key = mappedColor ? u.userId : '__other__';
+					const label = mappedColor ? userDisplayLabel(u) : 'Other';
+					const colorClass = mappedColor ?? DAILY_OTHER_COLOR;
+					const order = colorOrder.get(key) ?? 99;
+					const prev = bucketTotals.get(key);
+					if (prev) {
+						prev.value += uVal;
+					} else {
+						bucketTotals.set(key, { label, value: uVal, colorClass, order });
+					}
+				}
+				segments = Array.from(bucketTotals.values())
+					.sort((a, b) => a.order - b.order)
+					.map(({ label, value: segValue, colorClass }) => ({
+						label,
+						value: segValue,
+						colorClass
+					}));
+			}
+			const formattedDate = formatCalendarDate(d.date, preferencesStore.prefs.dateFormat);
+			const playsText = formatCount(d.playCount, 'play', 'plays');
+			return {
+				id: d.date,
+				label: axis.dayLabel,
+				subLabel: axis.monthLabel,
+				value,
+				tooltip: `${formattedDate}: ${playsText} (${formatDurationSec(d.watchDurationSec)})`,
+				ariaLabel: `${formattedDate}: ${playsText}, ${formatDurationSec(d.watchDurationSec)}`,
+				segments
+			};
+		});
+	});
+
+	const peakDay = $derived.by(() => {
+		if (playsPerDay.length === 0) return null;
+		return playsPerDay.reduce(
+			(best, cur) =>
+				(metric === 'duration'
+					? cur.watchDurationSec > best.watchDurationSec
+					: cur.playCount > best.playCount)
+					? cur
+					: best,
+			playsPerDay[0]
+		);
+	});
+
+	const dateFormat = $derived(preferencesStore.prefs.dateFormat);
+
+	function toggleByViewer() {
+		byViewer = !byViewer;
+		if (!byViewer) highlightedViewer = null;
+	}
+
+	function toggleHighlightViewer(label: string) {
+		highlightedViewer = highlightedViewer === label ? null : label;
+	}
+</script>
+
+<div
+	class={cn(
+		'flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none',
+		className
+	)}
+>
+	{#if isMobile.current}
+		<DailyActivityMobile
+			{dailyDays}
+			{peakDay}
+			{range}
+			{metric}
+			legend={dailyUserLegend}
+			colorMap={dailyUserColorMap}
+			otherColorClass={DAILY_OTHER_COLOR}
+			{byViewer}
+			{highlightedViewer}
+			{selectedServerId}
+			{loading}
+			formatTick={formatAxisTick}
+			onToggleByViewer={toggleByViewer}
+			onToggleHighlightViewer={toggleHighlightViewer}
+		/>
+	{:else}
+		<div class="flex flex-wrap items-center justify-between gap-2">
+			<h3 class="font-heading text-sm font-semibold text-fg-primary">
+				{metric === 'duration' ? 'Watch Time Per Day' : 'Plays Per Day'} ({range})
+			</h3>
+
+			<div class="flex flex-wrap items-center gap-2.5">
+				{#if peakDay && (metric === 'duration' ? peakDay.watchDurationSec > 0 : peakDay.playCount > 0)}
+					<span class="font-mono text-xs font-medium text-fg-secondary tabular-nums">
+						Peak: {metric === 'duration'
+							? formatDurationSec(peakDay.watchDurationSec)
+							: formatCount(peakDay.playCount, 'play', 'plays')} ({formatCalendarMonthDay(peakDay.date, dateFormat)})
+					</span>
+				{/if}
+				{#if dailyUserLegend.length > 1}
+					<button
+						type="button"
+						aria-pressed={byViewer}
+						onclick={toggleByViewer}
+						class={cn(
+							'inline-flex min-h-7 cursor-pointer items-center rounded-lg border px-2.5 py-1 font-heading text-xs font-semibold transition-colors',
+							byViewer
+								? 'border-cyan/60 bg-cyan-soft text-cyan-hi'
+								: 'border-border bg-surface text-fg-secondary hover:border-border-strong hover:text-fg-primary'
+						)}
+					>
+						By viewer
+					</button>
+				{/if}
+			</div>
+		</div>
+
+		{#if showStackedUsers}
+			<div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Highlight viewer">
+				{#each dailyUserLegend as entry (entry.id)}
+					{@const active = highlightedViewer === entry.label}
+					<button
+						type="button"
+						aria-pressed={active}
+						onclick={() => toggleHighlightViewer(entry.label)}
+						class={cn(
+							'inline-flex min-h-6 cursor-pointer items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs transition-colors',
+							active
+								? 'border-cyan/60 bg-cyan-soft font-semibold text-cyan-hi'
+								: highlightedViewer !== null
+									? 'border-border bg-surface text-fg-muted opacity-65 hover:opacity-100'
+									: 'border-border bg-surface text-fg-primary hover:border-border-strong'
+						)}
+					>
+						<span class={cn('h-2 w-2 rounded-full', entry.colorClass)}></span>
+						<span>{entry.label}</span>
+					</button>
+				{/each}
+			</div>
+		{/if}
+
+		<BarChart
+			points={dailyBars}
+			heightClass="h-full min-h-48"
+			highlightPeak={!showStackedUsers}
+			formatTick={formatAxisTick}
+			highlightSegment={showStackedUsers ? highlightedViewer : null}
+			emptyMessage={loading ? 'Loading stats…' : 'No plays in this range'}
+			ariaLabel={metric === 'duration' ? 'Watch time per day' : 'Plays per day'}
+		>
+			{#snippet detail(_point, idx, close)}
+				{@const day = dailyDays[idx]}
+				{#if day}
+					<div class="flex flex-col gap-2.5 text-xs">
+						<div class="flex items-center justify-between gap-2 border-b border-border pb-2">
+							<div class="flex items-center gap-1.5">
+								<span class="font-mono text-xs font-semibold text-fg-primary">
+									{formatCalendarDate(day.date, dateFormat)}
+								</span>
+								{#if peakDay?.date === day.date}
+									<Tag tone="neutral">Peak</Tag>
+								{/if}
+							</div>
+							<span class="font-mono text-xs text-cyan-hi tabular-nums">
+								{formatCount(day.playCount, 'play', 'plays')} · {formatDurationSec(day.watchDurationSec)}
+							</span>
+						</div>
+
+						{#if day.playCount === 0}
+							<p class="text-xs text-fg-muted">No plays recorded</p>
+						{/if}
+
+						{#if day.users.length > 0}
+							<div class="flex flex-col gap-1">
+								<span class="font-heading text-xs font-semibold text-fg-muted">Viewers</span>
+								<div class="flex flex-wrap gap-1.5">
+									{#each day.users as viewer (viewer.userId)}
+										{@const viewerColor = showStackedUsers ? (dailyUserColorMap.get(viewer.userId) ?? DAILY_OTHER_COLOR) : null}
+										<span class="inline-flex items-center gap-1.5 rounded-md border border-border bg-elevated px-2 py-0.5 text-xs text-fg-primary">
+											{#if viewerColor}
+												<span class={cn('h-1.5 w-1.5 rounded-full', viewerColor)}></span>
+											{/if}
+											<span class="font-medium">{userDisplayLabel(viewer)}</span>
+											<span class="font-mono text-xs text-fg-muted tabular-nums">
+												{metric === 'duration' ? formatDurationSec(viewer.watchDurationSec) : viewer.playCount}
+											</span>
+										</span>
+									{/each}
+								</div>
+							</div>
+						{/if}
+
+						{#if day.media.length > 0}
+							<div class="flex flex-col gap-1">
+								<span class="font-heading text-xs font-semibold text-fg-muted">Played Media</span>
+								<div class="flex max-h-48 flex-col gap-1 overflow-y-auto">
+									{#each day.media as item (`${item.mediaType}:${item.ratingKey}:${item.title}`)}
+										<button
+											type="button"
+											onclick={() => {
+												close();
+												void mediaDetailsModal.open(item.ratingKey, {
+													preferSeries: item.mediaType === 'show',
+													...(selectedServerId ? { serverId: selectedServerId } : {})
+												});
+											}}
+											class="group flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg bg-elevated px-2.5 py-1.5 text-left transition-colors hover:bg-subtle/80"
+										>
+											<div class="min-w-0">
+												<p class="truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-cyan-hi">
+													{item.title}
+												</p>
+												<p class="truncate text-xs text-fg-muted">
+													{dailyMediaKindLabel(item.mediaType)}{item.users.length > 0 ? ` · ${item.users.join(', ')}` : ''}
+												</p>
+											</div>
+											<span class="shrink-0 font-mono text-xs text-fg-secondary tabular-nums">
+												{formatCount(item.playCount, 'play', 'plays')} · {formatDurationSec(item.watchDurationSec)}
+											</span>
+										</button>
+									{/each}
+								</div>
+							</div>
+						{/if}
+					</div>
+				{/if}
+			{/snippet}
+		</BarChart>
+	{/if}
+</div>

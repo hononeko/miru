@@ -265,4 +265,50 @@ describe('BarChart', () => {
 		expect(bars[2].getAttribute('aria-expanded')).toBe('true');
 		expect(screen.getByText('Day 3: 6 plays')).toBeTruthy();
 	});
+
+	it('renders Y-axis reference ticks when formatTick is provided and dims non-matching segments on highlightSegment', () => {
+		const points: BarPoint[] = [
+			{
+				id: 'd1',
+				label: '01',
+				value: 10,
+				segments: [
+					{ label: 'Elena', value: 6, colorClass: 'bg-chart-1' },
+					{ label: 'Alex', value: 4, colorClass: 'bg-chart-2' }
+				]
+			}
+		];
+
+		const { container } = render(BarChart, {
+			props: {
+				points,
+				formatTick: (v) => `${v}`,
+				highlightSegment: 'Elena'
+			}
+		});
+
+		const axis = screen.getByTestId('bar-chart-y-axis');
+		expect(axis.textContent).toContain('10');
+		expect(axis.textContent).toContain('5');
+		expect(axis.textContent).toContain('0');
+
+		expect(container.querySelector('.bg-chart-1')?.className).not.toContain('opacity-20');
+		expect(container.querySelector('.bg-chart-2')?.className).toContain('opacity-20');
+	});
+
+	it('suppresses edge x-axis label when a month boundary lands right after the first bar', () => {
+		const points: BarPoint[] = Array.from({ length: 30 }, (_, idx) => ({
+			id: idx === 0 ? '2026-10-31' : `2026-11-${String(idx).padStart(2, '0')}`,
+			label: idx === 0 ? '31' : String(idx).padStart(2, '0'),
+			subLabel: idx === 0 ? 'Oct' : idx === 1 ? 'Nov' : undefined,
+			value: idx === 1 ? 5 : 1,
+			ariaLabel: idx === 0 ? '2026-10-31: 1 play' : `2026-11-${String(idx).padStart(2, '0')}: 1 play`
+		}));
+
+		const { container } = render(BarChart, { props: { points } });
+		const labelGroups = container.querySelectorAll<HTMLElement>('[data-testid="bar-label-group"]');
+
+		expect(labelGroups[0].textContent?.trim()).toBe('');
+		expect(labelGroups[1].textContent?.replace(/\s+/g, ' ').trim()).toBe('01 Nov');
+	});
 });

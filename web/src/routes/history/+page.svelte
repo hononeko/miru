@@ -25,8 +25,10 @@
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { serversStore } from '$stores/servers.svelte';
+	import { searchShortcut } from '$lib/actions/searchShortcut';
 	import { latestRequest } from '$lib/latestRequest';
 	import {
+		buildPaginationItems,
 		cn,
 		formatCalendarDate,
 		formatCount,
@@ -83,6 +85,10 @@
 	let toIso = $state<string | null>(null);
 	let sortBy = $state<SortField>('stopped_at');
 	let sortDir = $state<SortDirection>('desc');
+	let pageJumpInput = $state<string | number>('1');
+	let jumpDate = $state('');
+	let jumpingToDate = $state(false);
+	let jumpStatus = $state<string | null>(null);
 
 	// Detail drawer / mobile bottom sheet
 	let selectedId = $state<string | null>(null);
@@ -95,6 +101,7 @@
 
 	function onSearchInput(val: string) {
 		searchInput = val;
+		jumpStatus = null;
 		if (debounceTimer) clearTimeout(debounceTimer);
 		debounceTimer = setTimeout(() => {
 			q = val.trim();
@@ -109,6 +116,7 @@
 			sortBy = field;
 			sortDir = INITIAL_SORT_DIR[field];
 		}
+		jumpStatus = null;
 		pageNum = 1;
 	}
 
@@ -122,13 +130,34 @@
 		decision = '';
 		fromIso = null;
 		toIso = null;
+		jumpDate = '';
+		jumpStatus = null;
 		pageNum = 1;
 	}
 
 	function clearTimeWindow() {
 		fromIso = null;
 		toIso = null;
+		jumpStatus = null;
 		pageNum = 1;
+	}
+
+	function goToPage(target: number) {
+		if (totalPages <= 0) return;
+		const clamped = Math.min(Math.max(1, Math.floor(target)), totalPages);
+		pageNum = clamped;
+		pageJumpInput = String(clamped);
+		jumpStatus = null;
+	}
+
+	function submitPageJump(event: SubmitEvent) {
+		event.preventDefault();
+		const parsed = Number.parseInt(String(pageJumpInput ?? '').trim(), 10);
+		if (!Number.isFinite(parsed) || totalPages <= 0) {
+			pageJumpInput = String(pageNum);
+			return;
+		}
+		goToPage(parsed);
 	}
 
 	function isoParam(name: string): string | null {
@@ -180,6 +209,95 @@
 
 	const startHistoryRequest = latestRequest();
 	const startDetailRequest = latestRequest();
+	const startJumpRequest = latestRequest();
+
+	function parseLocalCalendarDate(dateStr: string): { startOfDayMs: number; endOfDayMs: number } | null {
+		const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr.trim());
+		if (!match) return null;
+		const year = Number(match[1]);
+		const month = Number(match[2]);
+		const day = Number(match[3]);
+		const start = new Date(year, month - 1, day, 0, 0, 0, 0);
+		if (start.getFullYear() !== year || start.getMonth() !== month - 1 || start.getDate() !== day) {
+			return null;
+		}
+		const end = new Date(year, month - 1, day, 23, 59, 59, 999);
+		return { startOfDayMs: start.getTime(), endOfDayMs: end.getTime() };
+	}
+
+	async function jumpToDate(dateStr: string) {
+		jumpDate = dateStr;
+		const trimmed = dateStr.trim();
+		if (!trimmed) {
+			jumpStatus = null;
+			return;
+		}
+		const bounds = parseLocalCalendarDate(trimmed);
+		if (!bounds) return;
+
+		const isLatest = startJumpRequest();
+		const targetSortDir: SortDirection = sortBy === 'stopped_at' ? sortDir : 'desc';
+		const hadTimeWindow = Boolean(fromIso || toIso);
+		const sharedFilters = {
+			q: q || undefined,
+			serverId: selectedServerId || undefined,
+			userId: authStore.isAdmin ? userId || undefined : undefined,
+			mediaType: mediaType || undefined,
+			decision: decision || undefined
+		};
+
+		jumpingToDate = true;
+		jumpStatus = null;
+		error = null;
+		try {
+			const probeQuery =
+				targetSortDir === 'desc'
+					? { ...sharedFilters, from: new Date(bounds.endOfDayMs + 1).toISOString(), page: 1, pageSize: 1 }
+					: { ...sharedFilters, to: new Date(bounds.startOfDayMs - 1).toISOString(), page: 1, pageSize: 1 };
+
+			const [probeRes, overallRes] = await Promise.all([
+				api.GET('/api/v1/history', { params: { query: probeQuery } }),
+				hadTimeWindow
+					? api.GET('/api/v1/history', { params: { query: { ...sharedFilters, page: 1, pageSize: 1 } } })
+					: Promise.resolve(null)
+			]);
+			if (!isLatest()) return;
+
+			const probe = unwrap(probeRes);
+			const overall = overallRes ? unwrap(overallRes) : null;
+			const knownTotalCount = overall ? overall.totalCount : totalCount;
+			const knownTotalPages = overall
+				? Math.ceil(overall.totalCount / pageSize)
+				: totalPages;
+			const countBefore = probe.totalCount;
+			const rawPage = Math.floor(countBefore / pageSize) + 1;
+			const targetPage = knownTotalPages > 0 ? Math.min(Math.max(1, rawPage), knownTotalPages) : 1;
+
+			fromIso = null;
+			toIso = null;
+			sortBy = 'stopped_at';
+			sortDir = targetSortDir;
+			pageNum = targetPage;
+			pageJumpInput = String(targetPage);
+
+			const displayDate = formatCalendarDate(trimmed, preferencesStore.prefs.dateFormat);
+			if (knownTotalCount === 0) {
+				jumpStatus = 'No matching plays to jump to';
+			} else if (countBefore >= knownTotalCount) {
+				jumpStatus =
+					targetSortDir === 'desc'
+						? `No plays on or before ${displayDate} — showing page ${targetPage}`
+						: `No plays on or after ${displayDate} — showing page ${targetPage}`;
+			} else {
+				jumpStatus = `Jumped to page ${targetPage} for ${displayDate}`;
+			}
+		} catch (e) {
+			if (!isLatest()) return;
+			error = e instanceof MiruApiError ? e.detail : 'Failed to jump to date';
+		} finally {
+			if (isLatest()) jumpingToDate = false;
+		}
+	}
 
 	async function loadHistory() {
 		const isLatest = startHistoryRequest();
@@ -217,6 +335,9 @@
 			items = res.items;
 			totalCount = res.totalCount;
 			totalPages = res.totalPages;
+			if (res.totalPages > 0 && pageNum > res.totalPages) {
+				pageNum = res.totalPages;
+			}
 		} catch (e) {
 			if (!isLatest()) return;
 			error = e instanceof MiruApiError ? e.detail : 'Failed to load playback history';
@@ -301,6 +422,10 @@
 		}
 	});
 
+	$effect(() => {
+		pageJumpInput = String(pageNum);
+	});
+
 	// Re-run whenever query inputs change
 	$effect(() => {
 		void authStore.isUnlinkedUser;
@@ -322,6 +447,7 @@
 	const hasActiveFilters = $derived(
 		Boolean(searchInput || q || selectedServerId || userId || mediaType || decision || fromIso || toIso)
 	);
+	const paginationItems = $derived(buildPaginationItems(pageNum, totalPages));
 </script>
 
 <svelte:head>
@@ -347,6 +473,7 @@
 		onchange={(serverId) => {
 			selectedServerId = serverId;
 			userId = '';
+			jumpStatus = null;
 			pageNum = 1;
 			void loadUsers(serverId);
 		}}
@@ -358,13 +485,16 @@
 			<Search class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-fg-muted" />
 			<input
 				type="search"
+				use:searchShortcut
 				value={searchInput}
 				oninput={(e) => onSearchInput(e.currentTarget.value)}
 				placeholder="Search title, show, season…"
 				aria-label="Search playback history"
+				aria-keyshortcuts="/"
+				title="Press / to focus search"
 				class={cn(
 					'w-full rounded-lg border border-input-border bg-surface py-2 pl-9 text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring [&::-webkit-search-cancel-button]:hidden',
-					hasActiveFilters ? 'pr-24' : 'pr-3'
+					hasActiveFilters ? 'pr-24' : 'pr-3 sm:pr-10'
 				)}
 			/>
 			{#if hasActiveFilters}
@@ -378,6 +508,13 @@
 					Reset
 					<X class="h-3.5 w-3.5" />
 				</Button>
+			{:else}
+				<kbd
+					aria-hidden="true"
+					class="pointer-events-none absolute right-2.5 top-1/2 hidden -translate-y-1/2 items-center justify-center rounded border border-border-strong bg-elevated px-1.5 py-0.5 font-mono text-xs leading-none text-fg-muted sm:inline-flex"
+				>
+					/
+				</kbd>
 			{/if}
 		</div>
 
@@ -387,6 +524,7 @@
 					value={userId}
 					onchange={(e) => {
 						userId = e.currentTarget.value;
+						jumpStatus = null;
 						pageNum = 1;
 					}}
 					aria-label="Filter by user"
@@ -401,7 +539,10 @@
 
 			<select
 				bind:value={mediaType}
-				onchange={() => (pageNum = 1)}
+				onchange={() => {
+					jumpStatus = null;
+					pageNum = 1;
+				}}
 				aria-label="Filter by media type"
 				class="rounded-lg border border-input-border bg-surface px-2.5 py-2 text-xs font-medium text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 			>
@@ -414,7 +555,10 @@
 
 			<select
 				bind:value={decision}
-				onchange={() => (pageNum = 1)}
+				onchange={() => {
+					jumpStatus = null;
+					pageNum = 1;
+				}}
 				aria-label="Filter by stream decision"
 				class="rounded-lg border border-input-border bg-surface px-2.5 py-2 text-xs font-medium text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 			>
@@ -423,6 +567,21 @@
 				<option value="direct_stream">Direct Stream</option>
 				<option value="transcode">Transcode</option>
 			</select>
+
+			<div class="flex items-center gap-1.5">
+				<label for="history-jump-date" class="whitespace-nowrap text-xs font-medium text-fg-muted">
+					Jump to date
+				</label>
+				<input
+					id="history-jump-date"
+					type="date"
+					value={jumpDate}
+					disabled={jumpingToDate}
+					onchange={(e) => void jumpToDate(e.currentTarget.value)}
+					aria-label="Jump to date"
+					class="rounded-lg border border-input-border bg-surface px-2.5 py-2 font-mono text-xs text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+				/>
+			</div>
 
 			<!-- The compact cards below md have no column headers to sort by -->
 			<div class="flex items-center gap-2 md:hidden">
@@ -472,6 +631,12 @@
 				</button>
 			</span>
 		</div>
+	{/if}
+
+	{#if jumpStatus}
+		<p role="status" data-testid="history-jump-status" class="text-xs text-fg-muted">
+			{jumpStatus}
+		</p>
 	{/if}
 
 	{#if error}
@@ -637,26 +802,72 @@
 			<span class="font-mono text-xs text-fg-muted tabular-nums">
 				Page {pageNum} of {totalPages} · {totalCount.toLocaleString()} total
 			</span>
-			<div class="flex items-center gap-1.5">
-				<Button
-					variant="secondary"
-					size="sm"
-					disabled={pageNum <= 1 || loading}
-					onclick={() => (pageNum = Math.max(1, pageNum - 1))}
-				>
-					<ChevronLeft class="h-3.5 w-3.5" />
-					Prev
-				</Button>
-				<Button
-					variant="secondary"
-					size="sm"
-					disabled={pageNum >= totalPages || loading}
-					onclick={() => (pageNum = Math.min(totalPages, pageNum + 1))}
-				>
-					Next
-					<ChevronRight class="h-3.5 w-3.5" />
-				</Button>
-			</div>
+			<nav aria-label="History pagination" class="flex flex-wrap items-center gap-2">
+				<div class="flex items-center gap-1.5">
+					<Button
+						variant="secondary"
+						size="sm"
+						disabled={pageNum <= 1 || loading}
+						onclick={() => goToPage(pageNum - 1)}
+					>
+						<ChevronLeft class="h-3.5 w-3.5" />
+						Prev
+					</Button>
+
+					{#if totalPages > 1}
+						<div class="hidden items-center gap-1 sm:flex">
+							{#each paginationItems as item, idx (`${item}-${idx}`)}
+								{#if item === 'ellipsis'}
+									<span aria-hidden="true" class="px-1.5 font-mono text-xs text-fg-muted">…</span>
+								{:else}
+									{@const active = item === pageNum}
+									<Button
+										variant="outline"
+										size="sm"
+										disabled={loading}
+										aria-label={`Page ${item}`}
+										aria-current={active ? 'page' : undefined}
+										onclick={() => goToPage(item)}
+										class={cn(
+											'min-w-8 px-2 font-mono tabular-nums',
+											active && 'border-cyan/60 bg-cyan-soft text-cyan-hi hover:bg-cyan-soft'
+										)}
+									>
+										{item}
+									</Button>
+								{/if}
+							{/each}
+						</div>
+					{/if}
+
+					<Button
+						variant="secondary"
+						size="sm"
+						disabled={pageNum >= totalPages || loading}
+						onclick={() => goToPage(pageNum + 1)}
+					>
+						Next
+						<ChevronRight class="h-3.5 w-3.5" />
+					</Button>
+				</div>
+
+				{#if totalPages > 1}
+					<form onsubmit={submitPageJump} novalidate class="flex items-center gap-1.5">
+						<label for="history-page-jump" class="sr-only">Go to page</label>
+						<input
+							id="history-page-jump"
+							type="number"
+							inputmode="numeric"
+							min={1}
+							max={totalPages}
+							bind:value={pageJumpInput}
+							aria-label="Go to page"
+							class="h-8 w-16 rounded-lg border border-input-border bg-surface px-2 text-center font-mono text-xs text-fg-primary tabular-nums focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+						/>
+						<Button type="submit" variant="outline" size="sm" disabled={loading}>Go</Button>
+					</form>
+				{/if}
+			</nav>
 		</div>
 	{/if}
 	{/if}

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+	buildPaginationItems,
 	fillDailyPlaySeries,
 	formatActiveStreamBadge,
 	formatStatPercent,
@@ -376,5 +377,25 @@ describe('safeInitials', () => {
 		expect(safeInitials('alice')).toBe('A');
 		expect(safeInitials('   ')).toBe('?');
 		expect(safeInitials(null)).toBe('?');
+	});
+});
+
+describe('buildPaginationItems', () => {
+	it('returns all pages when totalPages <= 7 and collapses larger ranges with ellipses', () => {
+		expect(buildPaginationItems(1, 0)).toEqual([]);
+		expect(buildPaginationItems(1, 1)).toEqual([1]);
+		expect(buildPaginationItems(3, 5)).toEqual([1, 2, 3, 4, 5]);
+		expect(buildPaginationItems(4, 7)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+
+		expect(buildPaginationItems(1, 32)).toEqual([1, 2, 3, 4, 5, 'ellipsis', 32]);
+		expect(buildPaginationItems(4, 32)).toEqual([1, 2, 3, 4, 5, 'ellipsis', 32]);
+		expect(buildPaginationItems(5, 32)).toEqual([1, 'ellipsis', 4, 5, 6, 'ellipsis', 32]);
+		expect(buildPaginationItems(16, 32)).toEqual([1, 'ellipsis', 15, 16, 17, 'ellipsis', 32]);
+		expect(buildPaginationItems(29, 32)).toEqual([1, 'ellipsis', 28, 29, 30, 31, 32]);
+		expect(buildPaginationItems(32, 32)).toEqual([1, 'ellipsis', 28, 29, 30, 31, 32]);
+
+		// Out-of-range page numbers clamp cleanly
+		expect(buildPaginationItems(-5, 32)).toEqual([1, 2, 3, 4, 5, 'ellipsis', 32]);
+		expect(buildPaginationItems(99, 32)).toEqual([1, 'ellipsis', 28, 29, 30, 31, 32]);
 	});
 });

@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '$api/client';
 import type { UserSummaryDto } from '$api/types';
@@ -74,5 +74,28 @@ describe('Users page', () => {
 		const adminCard = screen.getByRole('heading', { name: 'live-admin' }).closest('a')!;
 		expect(adminCard.querySelector('[data-badge="tag"]')?.textContent?.trim()).toBe('Admin');
 		expect(adminCard.querySelector('[data-badge="status"]')?.textContent?.trim()).toBe('LIVE · 2');
+	});
+
+	it('focuses the user filter when `/` is pressed outside inputs and ignores `/` inside inputs', async () => {
+		vi.spyOn(api, 'GET').mockResolvedValue({
+			data: { users: [makeUser('alice', true, 0), makeUser('bob', false, 0)] },
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		render(UsersPage);
+		await screen.findByRole('heading', { name: 'alice' });
+
+		const filterInput = screen.getByRole('searchbox', { name: 'Filter users' }) as HTMLInputElement;
+		expect(filterInput.getAttribute('aria-keyshortcuts')).toBe('/');
+
+		await fireEvent.keyDown(window, { key: '/' });
+		expect(document.activeElement).toBe(filterInput);
+
+		const externalInput = document.createElement('input');
+		document.body.appendChild(externalInput);
+		externalInput.focus();
+		await fireEvent.keyDown(externalInput, { key: '/' });
+		expect(document.activeElement).toBe(externalInput);
+		externalInput.remove();
 	});
 });

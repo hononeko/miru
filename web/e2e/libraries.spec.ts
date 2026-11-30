@@ -1,3 +1,4 @@
+import fs from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
 import { startMockPlexServer, type MockPlexServer } from './helpers/mock-plex';
 import {
@@ -98,13 +99,53 @@ test.describe('Libraries browsing, admin-triggered deep sync & media details', (
 		await expect(mediaDialog).toContainText('Severance');
 		await mediaDialog.getByRole('button', { name: 'Close', exact: true }).click();
 
-		// Switch to Hygiene / Stale Media tab and verify threshold & sort controls
+		// Switch to Hygiene / Stale Media tab and verify threshold, sortable table, cards toggle, and CSV export
 		await page.getByRole('tab', { name: 'Hygiene / Stale Media' }).click();
 		await expect(page.getByText('Reclaimable Storage')).toBeVisible();
 		await expect(page.getByRole('heading', { name: 'Stale & Unwatched Media · TV Shows' })).toBeVisible();
 		await page.getByRole('radiogroup', { name: 'Unwatched threshold' }).getByRole('radio', { name: 'Never played' }).click();
 		await page.getByRole('radiogroup', { name: 'Stale media sort' }).getByRole('radio', { name: 'Oldest first' }).click();
 		await expect(page.getByRole('button', { name: /Half Loop/ })).toBeVisible();
+
+		// Sortable table is default, names the server per row, and updates aria-sort on column clicks
+		const staleTable = page.locator('table');
+		await expect(staleTable).toBeVisible();
+		for (const headerName of ['Title', 'Server', 'Size', 'Added', 'Last Played']) {
+			await expect(staleTable.getByRole('columnheader', { name: headerName, exact: true })).toBeVisible();
+		}
+		const staleRows = staleTable.locator('tbody tr');
+		await expect(staleRows).toHaveCount(2);
+		for (let i = 0; i < 2; i++) {
+			await expect(staleRows.nth(i)).toContainText('Miru Lab Plex');
+		}
+		const titleHeader = staleTable.getByRole('columnheader', { name: 'Title', exact: true });
+		await titleHeader.getByRole('button').click();
+		await expect(titleHeader).toHaveAttribute('aria-sort', 'ascending');
+		await titleHeader.getByRole('button').click();
+		await expect(titleHeader).toHaveAttribute('aria-sort', 'descending');
+
+		// Switch between Cards and Table views
+		const staleViewGroup = page.getByRole('radiogroup', { name: 'Stale media view' });
+		await staleViewGroup.getByRole('radio', { name: 'Cards' }).click();
+		await expect(staleTable).toHaveCount(0);
+		await expect(page.getByRole('button', { name: /Half Loop/ })).toBeVisible();
+		await staleViewGroup.getByRole('radio', { name: 'Table' }).click();
+		await expect(staleTable).toBeVisible();
+
+		// Export CSV downloads full filtered dataset with headers and server named per row
+		const [download] = await Promise.all([
+			page.waitForEvent('download'),
+			page.getByRole('button', { name: 'Export CSV' }).click()
+		]);
+		expect(download.suggestedFilename()).toBe('miru-stale-tv-shows-never-played.csv');
+		const csvPath = await download.path();
+		expect(csvPath).toBeTruthy();
+		const csvContent = await fs.readFile(csvPath!, 'utf8');
+		expect(csvContent.split('\r\n')[0]).toBe(
+			'Title,Series,Year,Type,Server,Server Type,Size Bytes,Size,Resolution,Video Codec,Added,Last Played,Play Count,Rating Key'
+		);
+		expect(csvContent).toContain('Half Loop,Severance');
+		expect(csvContent).toContain('Miru Lab Plex');
 	});
 
 	test('non-admin USER sees only shared Plex libraries, handles unshared /403 routes, and updates on revocation', async ({ page }) => {

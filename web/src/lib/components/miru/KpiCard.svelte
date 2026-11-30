@@ -21,7 +21,7 @@
 
 <div
 	class={cn(
-		'flex flex-col justify-between gap-2 rounded-xl border border-border bg-surface p-3 shadow-xs transition-colors duration-150 hover:border-border-strong sm:p-4 dark:shadow-none',
+		'flex flex-col justify-between gap-1.5 rounded-xl border border-border bg-surface p-3 shadow-xs transition-colors duration-150 hover:border-border-strong sm:gap-2 sm:p-4 dark:shadow-none',
 		className
 	)}
 >

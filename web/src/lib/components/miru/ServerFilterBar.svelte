@@ -10,20 +10,45 @@
 	};
 
 	let { selectedServerId, onchange, class: className = '' }: Props = $props();
+
+	let scrollerEl: HTMLDivElement | undefined = $state();
+	let canScrollRight = $state(false);
+
+	function updateOverflow() {
+		if (!scrollerEl) {
+			canScrollRight = false;
+			return;
+		}
+		canScrollRight = scrollerEl.scrollWidth - scrollerEl.clientWidth - scrollerEl.scrollLeft > 4;
+	}
+
+	$effect(() => {
+		const el = scrollerEl;
+		void serversStore.servers.length;
+		if (!el) return;
+		updateOverflow();
+		if (typeof ResizeObserver === 'undefined') return;
+		const observer = new ResizeObserver(() => updateOverflow());
+		observer.observe(el);
+		return () => observer.disconnect();
+	});
 </script>
 
 {#if serversStore.servers.length > 1}
-	<div
-		role="group"
-		aria-label="Filter by media server"
-		class={cn('flex flex-wrap items-center gap-1.5', className)}
-	>
+	<div class={cn('relative', className)}>
+		<div
+			bind:this={scrollerEl}
+			onscroll={updateOverflow}
+			role="group"
+			aria-label="Filter by media server"
+			class="flex flex-nowrap items-center gap-1.5 overflow-x-auto p-0.5 sm:flex-wrap sm:overflow-visible sm:p-0"
+		>
 		<button
 			type="button"
 			aria-pressed={selectedServerId === null}
 			onclick={() => onchange(null)}
 			class={cn(
-				'inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-heading text-xs font-semibold transition-colors',
+				'inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1.5 font-heading text-xs font-semibold transition-colors',
 				selectedServerId === null
 					? 'border-cyan/60 bg-cyan-soft text-cyan-hi'
 					: 'border-border bg-surface text-fg-secondary hover:border-border-strong hover:text-fg-primary'
@@ -40,7 +65,7 @@
 				title={status ? `${server.name}: ${status.label}` : `${server.name}: not connected`}
 				onclick={() => onchange(server.id)}
 				class={cn(
-					'inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-heading text-xs font-semibold transition-colors',
+					'inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1.5 font-heading text-xs font-semibold transition-colors',
 					active
 						? 'border-cyan/60 bg-cyan-soft text-cyan-hi'
 						: 'border-border bg-surface text-fg-secondary hover:border-border-strong hover:text-fg-primary'
@@ -58,5 +83,12 @@
 				{/if}
 			</button>
 		{/each}
+		</div>
+		{#if canScrollRight}
+			<div
+				aria-hidden="true"
+				class="pointer-events-none absolute inset-y-0 right-0 w-7 bg-gradient-to-l from-canvas to-transparent sm:hidden"
+			></div>
+		{/if}
 	</div>
 {/if}

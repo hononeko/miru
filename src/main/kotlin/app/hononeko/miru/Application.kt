@@ -1196,7 +1196,7 @@ private fun initAuthService(
     return authService
 }
 
-private fun initOidcServices(
+internal fun initOidcServices(
     appConfig: AppConfig,
     authService: AuthService,
     accountRepository: AuthAccountRepository,
@@ -1211,6 +1211,7 @@ private fun initOidcServices(
             accountRepository = accountRepository,
             emailLinker = emailLinker,
             authConfig = appConfig.auth,
+            encryptionKey = appConfig.plex.encryptionKey,
         )
     return oidcClient to oidcAuthService
 }

@@ -33,10 +33,10 @@ Principal lookup order when `AUTH_MODE != NONE`:
 | Email auto-linker | `src/main/kotlin/app/hononeko/miru/auth/EmailMediaUserLinker.kt` | Links `OIDC` accounts in `AUTO` mode to media users matching their IdP-verified email; runs on OIDC sign-in, mode toggle, and after every user sync |
 | Passwords | `src/main/kotlin/app/hononeko/miru/auth/PasswordHasher.kt`, `src/main/kotlin/app/hononeko/miru/auth/PasswordPolicy.kt` | Argon2id hashing (BouncyCastle) + password strength rules enforced on setup, password change, and `MIRU_ADMIN_PASSWORD` |
 | Tokens & HMAC | `src/main/kotlin/app/hononeko/miru/auth/TokenCrypto.kt` | `SecureRandom` token generation, SHA-256 / HMAC-SHA256 hashing (`AUTH_SESSION_SECRET` >= 32 chars); raw tokens/keys are never persisted |
-| Encryption at rest | `src/main/kotlin/app/hononeko/miru/auth/CredentialCrypto.kt` | AES-256-GCM (`v1:<iv>.<ct+tag>`) with SHA-256 key derived from `MIRU_ENCRYPTION_KEY` (>= 32 chars); encrypts stored Plex/Jellyfin tokens and webhook secrets/headers |
+| Encryption at rest | `src/main/kotlin/app/hononeko/miru/auth/CredentialCrypto.kt` | AES-256-GCM (`v1:<iv>.<ct+tag>`) with SHA-256 key derived from `MIRU_ENCRYPTION_KEY` (>= 32 chars); encrypts stored Plex/Jellyfin tokens, webhook secrets/headers, and stateless OIDC tx cookies |
 | Rate limiting | `src/main/kotlin/app/hononeko/miru/auth/AuthRateLimiter.kt` | Sliding-window IP + per-account failure throttling for `/login` and `/setup` -> `429 TooManyRequests` with `Retry-After` |
 | Session GC | `src/main/kotlin/app/hononeko/miru/auth/SessionCleanupService.kt` | Background periodic purge of expired rows in `auth_sessions` |
-| OIDC stack | `src/main/kotlin/app/hononeko/miru/auth/oidc` | `OidcAuthService.kt` (PKCE `S256`, state/nonce cookies, group->role mapping, JIT account provisioning), `OidcClient.kt` (discovery, token exchange, JWKS caching), `OidcJwtVerifier.kt` (RSA/EC signature + claims validation), `OidcModels.kt` |
+| OIDC stack | `src/main/kotlin/app/hononeko/miru/auth/oidc` | `OidcAuthService.kt` (PKCE `S256`, AES-256-GCM stateless / HMAC fallback tx cookies with bounded replay cache, group->role mapping, JIT account provisioning), `OidcClient.kt` (discovery, token exchange, JWKS caching), `OidcJwtVerifier.kt` (RSA/EC signature + claims validation), `OidcModels.kt` |
 
 ## HTTP, Privacy & SSRF Controls
 

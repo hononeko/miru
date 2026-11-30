@@ -90,6 +90,17 @@ data class OidcPendingTransaction(
             "createdAtMs=$createdAtMs, expiresAtMs=$expiresAtMs)"
 }
 
+@Serializable
+internal data class OidcStatelessTransaction(
+    val state: String,
+    val nonce: String,
+    val codeVerifier: String,
+    val expiresAtMs: Long,
+) {
+    override fun toString(): String =
+        "OidcStatelessTransaction(state=$state, nonce=***, codeVerifier=***, expiresAtMs=$expiresAtMs)"
+}
+
 data class OidcAuthorizationStart(
     val authorizationUrl: String,
     val state: String,

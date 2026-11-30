@@ -45,10 +45,12 @@ test.describe('Live Activity SSE, stream lifecycle, KPI strip & Top Watched rang
 			'connected'
 		);
 
-		const kpiSection = page.getByRole('region', { name: 'Key activity metrics' });
+		const liveMetrics = page.getByRole('region', { name: 'Live metrics' });
+		const overviewMetrics = page.getByRole('region', { name: 'Overview metrics' });
 		await expect(page.getByRole('heading', { name: 'Active Streams (0)' })).toBeVisible();
 		await expect(page.getByText('No active streams right now')).toBeVisible();
-		await expect(kpiSection).toContainText('0 playing · 0 paused');
+		await expect(liveMetrics).toContainText('0 playing');
+		await expect(liveMetrics).toContainText('0 paused');
 
 		const baseSession: MockPlexSession = {
 			sessionKey: 'live-sess-1',
@@ -88,8 +90,9 @@ test.describe('Live Activity SSE, stream lifecycle, KPI strip & Top Watched rang
 		await expect(streamCard).toContainText('Playing');
 		await expect(streamCard).toContainText('Direct Play');
 		await expect(streamCard).toContainText('Alice Admin');
-		await expect(kpiSection).toContainText('1 playing · 0 paused');
-		await expect(kpiSection).toContainText('8.5 Mbps');
+		await expect(liveMetrics).toContainText('1 playing');
+		await expect(liveMetrics).toContainText('0 paused');
+		await expect(liveMetrics).toContainText('8.5 Mbps');
 
 		// 2. Stream pause -> updates live over SSE
 		const pausedSession: MockPlexSession = { ...baseSession, state: 'paused', viewOffsetMs: 1_500_000 };
@@ -97,7 +100,8 @@ test.describe('Live Activity SSE, stream lifecycle, KPI strip & Top Watched rang
 		mockPlex.pushPlayingNotification(pausedSession.sessionKey, pausedSession.ratingKey, 'paused', pausedSession.viewOffsetMs);
 
 		await expect(streamCard).toContainText('Paused');
-		await expect(kpiSection).toContainText('0 playing · 1 paused');
+		await expect(liveMetrics).toContainText('0 playing');
+		await expect(liveMetrics).toContainText('1 paused');
 
 		// 3. Stream unpause (resume playing) -> updates live over SSE
 		const resumedSession: MockPlexSession = { ...baseSession, state: 'playing', viewOffsetMs: 1_800_000 };
@@ -105,7 +109,8 @@ test.describe('Live Activity SSE, stream lifecycle, KPI strip & Top Watched rang
 		mockPlex.pushPlayingNotification(resumedSession.sessionKey, resumedSession.ratingKey, 'playing', resumedSession.viewOffsetMs);
 
 		await expect(streamCard).toContainText('Playing');
-		await expect(kpiSection).toContainText('1 playing · 0 paused');
+		await expect(liveMetrics).toContainText('1 playing');
+		await expect(liveMetrics).toContainText('0 paused');
 
 		// 4. Stream stop -> removes card and returns KPIs to 0
 		mockPlex.setActiveSessions([]);
@@ -114,30 +119,29 @@ test.describe('Live Activity SSE, stream lifecycle, KPI strip & Top Watched rang
 		// Well within the poll interval: the reported stop ends the stream without waiting for another missed poll
 		await expect(page.getByRole('heading', { name: 'Active Streams (0)' })).toBeVisible({ timeout: 4_000 });
 		await expect(page.getByText('No active streams right now')).toBeVisible();
-		await expect(kpiSection).toContainText('0 playing · 0 paused');
+		await expect(liveMetrics).toContainText('0 playing');
+		await expect(liveMetrics).toContainText('0 paused');
 
-		// 5. Top Watched range switching (7d -> 30d -> 90d -> all)
+		// 5. Top Watched range switching (7d -> 30d -> 90d; unbounded 'all' is omitted from Live Activity)
 		const topWatchedCard = page.locator('section').filter({ hasText: 'Top Watched' }).locator('> div').last();
+		const timeRangeGroup = page.getByRole('radiogroup', { name: 'Time range', exact: true });
+		await expect(timeRangeGroup.getByRole('radio', { name: 'all', exact: true })).toHaveCount(0);
 
-		await page.getByRole('radiogroup', { name: 'Time range', exact: true }).getByRole('radio', { name: '7d', exact: true }).click();
+		await timeRangeGroup.getByRole('radio', { name: '7d', exact: true }).click();
 		await expect(topWatchedCard.getByRole('heading', { name: 'Top Watched (7d)' })).toBeVisible();
 		await expect(topWatchedCard).toContainText('Spirited Away');
 		await expect(topWatchedCard).not.toContainText('Akira');
 		await expect(topWatchedCard).not.toContainText('Blade Runner 2049');
 
-		await page.getByRole('radiogroup', { name: 'Time range', exact: true }).getByRole('radio', { name: '30d', exact: true }).click();
+		await timeRangeGroup.getByRole('radio', { name: '30d', exact: true }).click();
 		await expect(topWatchedCard.getByRole('heading', { name: 'Top Watched (30d)' })).toBeVisible();
 		await expect(topWatchedCard).toContainText('Akira');
 		await expect(topWatchedCard).not.toContainText('Blade Runner 2049');
 
-		await page.getByRole('radiogroup', { name: 'Time range', exact: true }).getByRole('radio', { name: '90d', exact: true }).click();
+		await timeRangeGroup.getByRole('radio', { name: '90d', exact: true }).click();
 		await expect(topWatchedCard.getByRole('heading', { name: 'Top Watched (90d)' })).toBeVisible();
 		await expect(topWatchedCard).toContainText('Blade Runner 2049');
-
-		await page.getByRole('radiogroup', { name: 'Time range', exact: true }).getByRole('radio', { name: 'all', exact: true }).click();
-		await expect(topWatchedCard.getByRole('heading', { name: 'Top Watched (all)' })).toBeVisible();
-		await expect(topWatchedCard).toContainText('Severance');
-		await expect(kpiSection).toContainText('Direct Play (all)');
+		await expect(overviewMetrics).toContainText('Direct Play (90d)');
 
 		// 6. Viewing Heatmap & Clients/Codecs/Transcode analytics on Live page
 		await expect(page.getByRole('heading', { name: 'Viewing Heatmap (7d)' })).toBeVisible();

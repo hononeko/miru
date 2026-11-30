@@ -276,10 +276,12 @@ test.describe.serial('Multi-server Plex + Jellyfin E2E (live SSE, artwork proxy,
 		});
 
 		await page.reload();
+		await page.getByRole('tab', { name: 'Accounts' }).click();
 		const accountsSection = page.locator('section').filter({ hasText: 'Accounts & Linked Media Users' });
 		const jfOnlyRow = accountsSection.locator('> div > div').filter({ hasText: 'jf_only_alice' });
 		await expect(jfOnlyRow).toBeVisible();
-		await jfOnlyRow.getByRole('button', { name: 'Link Users' }).click();
+		await jfOnlyRow.getByRole('button', { name: 'More actions for jf_only_alice' }).click();
+		await page.getByRole('menuitem', { name: 'Link Users' }).click();
 		const linkDialog = page.getByRole('dialog');
 		await expect(linkDialog).toContainText('JELLYFIN');
 		await expect(linkDialog).toContainText('PLEX');

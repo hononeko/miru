@@ -31,6 +31,8 @@
 		fullWidth?: boolean;
 		/** Use "tablist" when the control switches distinct tab panels */
 		role?: 'radiogroup' | 'tablist';
+		/** When role="tablist", sets id="{idPrefix}-tab-{value}" and aria-controls="{idPrefix}-panel-{value}" */
+		idPrefix?: string;
 		class?: string;
 	};
 
@@ -42,6 +44,7 @@
 		mono = false,
 		fullWidth = false,
 		role = 'radiogroup',
+		idPrefix,
 		class: className = ''
 	}: Props = $props();
 
@@ -100,16 +103,18 @@
 		<button
 			bind:this={buttons[index]}
 			type="button"
+			id={isTabs && idPrefix ? `${idPrefix}-tab-${option.value}` : undefined}
 			role={isTabs ? 'tab' : 'radio'}
 			aria-checked={isTabs ? undefined : active}
 			aria-selected={isTabs ? active : undefined}
+			aria-controls={isTabs && idPrefix ? `${idPrefix}-panel-${option.value}` : undefined}
 			disabled={option.disabled}
 			tabindex={option.disabled ? -1 : active || (selectedIndex < 0 && index === firstEnabledIndex) ? 0 : -1}
 			title={option.title}
 			onclick={() => !option.disabled && onchange(option.value)}
 			onkeydown={(event) => handleKeydown(event, index)}
 			class={cn(
-				'inline-flex min-h-7 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-md border px-2.5 py-1 text-xs transition-[background-color,border-color,color,transform] duration-150 ease-[var(--ease-out-quart)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring active:scale-[0.97] disabled:pointer-events-none disabled:opacity-50 motion-reduce:transition-none motion-reduce:active:scale-100',
+				'inline-flex min-h-8 sm:min-h-7 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-md border px-2.5 py-1 text-xs transition-[background-color,border-color,color,transform] duration-150 ease-[var(--ease-out-quart)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring active:scale-[0.97] disabled:pointer-events-none disabled:opacity-50 motion-reduce:transition-none motion-reduce:active:scale-100',
 				fullWidth ? 'whitespace-normal text-center leading-tight' : 'whitespace-nowrap',
 				mono ? 'font-mono tabular-nums' : 'font-heading',
 				active

@@ -92,6 +92,8 @@ test.describe('Admin console: Plex PIN OAuth, Tautulli import, local accounts & 
 		await expect(plexSection).toContainText('Miru Lab Plex');
 
 		// --- 2. Tautulli Dry-Run & Import Flow ---
+		await page.getByRole('tab', { name: 'Import' }).click();
+		await expect(page).toHaveURL(`${miru.baseUrl}/admin#import`);
 		const importSection = page.locator('section').filter({ hasText: 'Data Import (Tautulli)' });
 		await importSection.locator('input[type="file"]').setInputFiles(fixture.filePath);
 		await expect(importSection).toContainText('tautulli.db');
@@ -114,6 +116,8 @@ test.describe('Admin console: Plex PIN OAuth, Tautulli import, local accounts & 
 		await expect(importSection.locator('div').filter({ hasText: /^Skipped Duplicates\s*30$/ }).first()).toBeVisible();
 
 		// --- 3. Local Account Creation, Media User Linking & Deletion ---
+		await page.getByRole('tab', { name: 'Accounts' }).click();
+		await expect(page).toHaveURL(`${miru.baseUrl}/admin#accounts`);
 		await page.getByRole('button', { name: 'Create Account' }).click();
 		const createSheet = page.getByRole('dialog');
 		await expect(createSheet.getByText('Create Local Account')).toBeVisible();
@@ -136,8 +140,9 @@ test.describe('Admin console: Plex PIN OAuth, Tautulli import, local accounts & 
 		await expect(memberRow).toBeVisible();
 		await expect(memberRow).toContainText('No linked media users');
 
-		// Link Alice Admin media user to e2e_member
-		await memberRow.getByRole('button', { name: 'Link Users' }).click();
+		// Link Alice Admin media user to e2e_member via row overflow menu
+		await memberRow.getByRole('button', { name: 'More actions for e2e_member' }).click();
+		await page.getByRole('menuitem', { name: 'Link Users' }).click();
 		const linkSheet = page.getByRole('dialog');
 		await expect(linkSheet).toContainText('Link Media Users · e2e_member');
 		await linkSheet.locator('label').filter({ hasText: 'Alice Admin' }).locator('input[type="checkbox"]').check();
@@ -145,20 +150,25 @@ test.describe('Admin console: Plex PIN OAuth, Tautulli import, local accounts & 
 		await expect(linkSheet).not.toBeVisible();
 		await expect(memberRow).toContainText('Alice Admin');
 
-		// Delete e2e_member account, which asks first
+		// Delete e2e_member account via overflow menu, which asks first
 		const deleteConfirmation = page.getByRole('dialog', { name: "Delete account 'e2e_member'?" });
-		await memberRow.getByRole('button', { name: 'Delete' }).click();
+		const memberOverflowBtn = memberRow.getByRole('button', { name: 'More actions for e2e_member' });
+		await memberOverflowBtn.click();
+		await page.getByRole('menuitem', { name: 'Delete' }).click();
 		await expect(deleteConfirmation.getByRole('button', { name: 'Cancel' })).toBeFocused();
 		await deleteConfirmation.getByRole('button', { name: 'Cancel' }).click();
 		await expect(deleteConfirmation).not.toBeVisible();
-		await expect(memberRow.getByRole('button', { name: 'Delete' })).toBeFocused();
-		await memberRow.getByRole('button', { name: 'Delete' }).click();
+		await expect(memberOverflowBtn).toBeFocused();
+		await memberOverflowBtn.click();
+		await page.getByRole('menuitem', { name: 'Delete' }).click();
 		await deleteConfirmation.getByRole('button', { name: 'Delete' }).click();
 		await expect(page.getByText("Deleted account 'e2e_member'.")).toBeVisible();
 		await expect(deleteConfirmation).not.toBeVisible();
 		await expect(accountsSection.locator('> div > div').filter({ hasText: 'e2e_member' })).toHaveCount(0);
 
 		// --- 4. API Key Creation (with Expiration Interval), Live Verification & Revocation ---
+		await page.getByRole('tab', { name: 'API Keys' }).click();
+		await expect(page).toHaveURL(`${miru.baseUrl}/admin#api-keys`);
 		await page.getByRole('button', { name: 'New API Key' }).click();
 		const keySheet = page.getByRole('dialog');
 		await expect(keySheet.getByText('Create API Key')).toBeVisible();
@@ -201,7 +211,9 @@ test.describe('Admin console: Plex PIN OAuth, Tautulli import, local accounts & 
 		expect(authRevoked.status()).toBe(401);
 
 		// --- 5. Stream Guardrails Configuration & Audit Log ---
-		const guardrailsSection = page.locator('section').filter({ hasText: 'Stream Guardrails & Termination Audit' });
+		await page.getByRole('tab', { name: 'Guardrails' }).click();
+		await expect(page).toHaveURL(`${miru.baseUrl}/admin#guardrails`);
+		const guardrailsSection = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Stream Guardrails' }) });
 		await expect(guardrailsSection).toBeVisible();
 		await expect(guardrailsSection).toContainText('4K Video Transcode');
 		await expect(guardrailsSection).toContainText('Paused Stream Timeout');
@@ -219,7 +231,9 @@ test.describe('Admin console: Plex PIN OAuth, Tautulli import, local accounts & 
 		await expect(guardrailsSection).toContainText('DRY-RUN WARN');
 		await expect(guardrailsSection).toContainText('Dry-run 4K notice');
 
+		// Reload preserves active #guardrails section
 		await page.reload();
+		await expect(page.getByRole('tab', { name: 'Guardrails' })).toHaveAttribute('aria-selected', 'true');
 		await expect(guardrailsSection).toContainText('DRY-RUN WARN');
 		await expect(guardrailsSection).toContainText('Dry-run 4K notice');
 	});

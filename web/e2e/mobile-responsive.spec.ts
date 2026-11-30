@@ -81,6 +81,16 @@ test.describe('Responsive mobile viewport: bottom navigation, compact cards & us
 		await mobileNav.getByRole('link', { name: 'Admin' }).click();
 		await expect(page).toHaveURL(`${miru.baseUrl}/admin`);
 		await expect(page.getByRole('heading', { name: 'Admin & Access Control' })).toBeVisible();
+		// All 6 Admin sections are reachable in one tap at phone width without horizontal overflow
+		for (const section of ['Servers', 'Accounts', 'API Keys', 'Guardrails', 'Webhooks', 'Import']) {
+			await expect(page.getByRole('tab', { name: section })).toBeVisible();
+		}
+		await page.getByRole('tab', { name: 'Accounts' }).tap();
+		await expect(page.getByRole('heading', { name: 'Accounts & Linked Media Users' })).toBeVisible();
+		const hasHorizontalOverflow = await page.evaluate(
+			() => document.documentElement.scrollWidth > document.documentElement.clientWidth
+		);
+		expect(hasHorizontalOverflow).toBe(false);
 
 		await mobileNav.getByRole('link', { name: 'Live' }).click();
 		await expect(page).toHaveURL(`${miru.baseUrl}/`);

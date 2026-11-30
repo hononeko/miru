@@ -12,6 +12,7 @@
 	import Link2 from '@lucide/svelte/icons/link-2';
 	import Loader2 from '@lucide/svelte/icons/loader-2';
 	import Plus from '@lucide/svelte/icons/plus';
+	import Power from '@lucide/svelte/icons/power';
 	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
 	import Server from '@lucide/svelte/icons/server';
 	import ShieldAlert from '@lucide/svelte/icons/shield-alert';
@@ -19,6 +20,8 @@
 	import Trash2 from '@lucide/svelte/icons/trash-2';
 	import Unplug from '@lucide/svelte/icons/unplug';
 	import Upload from '@lucide/svelte/icons/upload';
+	import Users from '@lucide/svelte/icons/users';
+	import Webhook from '@lucide/svelte/icons/webhook';
 	import X from '@lucide/svelte/icons/x';
 	import {
 		api,
@@ -65,8 +68,9 @@
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import { copyTextWhenReady } from '$lib/clipboard';
 	import { jellyfinQuickConnectUrl } from '$lib/jellyfin';
-	import DeleteAccountButton from '$components/miru/DeleteAccountButton.svelte';
+	import ActionMenu, { type ActionMenuItem } from '$components/ui/ActionMenu.svelte';
 	import ConfirmDestructiveButton from '$components/ui/ConfirmDestructiveButton.svelte';
+	import ConfirmDialog from '$components/ui/ConfirmDialog.svelte';
 	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import WebhooksPanel from '$components/miru/WebhooksPanel.svelte';
@@ -87,8 +91,44 @@
 		type ApiKeyExpiryPreset
 	} from '$lib/utils';
 
+	type AdminSectionId = 'servers' | 'accounts' | 'api-keys' | 'guardrails' | 'webhooks' | 'import';
 	type WizardStep = 'starting' | 'waiting' | 'expired' | 'discovering' | 'select' | 'saving' | 'done';
 	type JellyfinWizardStep = 'url' | 'starting' | 'waiting' | 'expired' | 'error' | 'done';
+
+	const ADMIN_SECTIONS: ReadonlyArray<SegmentOption<AdminSectionId>> = [
+		{ value: 'servers', label: 'Servers', icon: Server },
+		{ value: 'accounts', label: 'Accounts', icon: Users },
+		{ value: 'api-keys', label: 'API Keys', icon: KeyRound },
+		{ value: 'guardrails', label: 'Guardrails', icon: ShieldAlert },
+		{ value: 'webhooks', label: 'Webhooks', icon: Webhook },
+		{ value: 'import', label: 'Import', icon: Upload }
+	];
+
+	const VALID_SECTIONS = new Set<AdminSectionId>(ADMIN_SECTIONS.map((section) => section.value));
+
+	function parseAdminSection(raw: string | null | undefined): AdminSectionId | null {
+		if (!raw) return null;
+		const normalized = raw.trim().toLowerCase() as AdminSectionId;
+		return VALID_SECTIONS.has(normalized) ? normalized : null;
+	}
+
+	function readSectionFromUrl(): AdminSectionId {
+		if (typeof window === 'undefined') return 'servers';
+		const params = new URLSearchParams(window.location.search);
+		const fromQuery = parseAdminSection(params.get('section'));
+		if (fromQuery) return fromQuery;
+		const fromHash = parseAdminSection(window.location.hash.replace(/^#/, ''));
+		return fromHash ?? 'servers';
+	}
+
+	let activeSection = $state<AdminSectionId>(readSectionFromUrl());
+
+	function selectSection(section: AdminSectionId) {
+		activeSection = section;
+		if (typeof window === 'undefined') return;
+		const nextUrl = `${window.location.pathname}#${section}`;
+		window.history.replaceState(window.history.state, '', nextUrl);
+	}
 
 	let accounts = $state<AccountResponse[]>([]);
 	let emailLinkingEnabled = $state(false);
@@ -149,6 +189,82 @@
 	// Manage Account Sheet & inline actions
 	let accountNotice = $state<string | null>(null);
 	let accountActionBusyId = $state<string | null>(null);
+	let accountMenuTriggerRefs = $state<Record<string, HTMLButtonElement | null>>({});
+	let deleteAccountTarget = $state<AccountResponse | null>(null);
+	let deleteAccountOpen = $state(false);
+	let deleteAccountTriggerEl = $state<HTMLButtonElement | null>(null);
+
+	function openDeleteAccountConfirm(acc: AccountResponse) {
+		deleteAccountTarget = acc;
+		deleteAccountTriggerEl = accountMenuTriggerRefs[acc.id] ?? null;
+		deleteAccountOpen = true;
+	}
+
+	function deleteAccountDescription(acc: AccountResponse): string {
+		return (
+			'Signs them out and deletes their API keys and preferences. Watch history stays.' +
+			(acc.authProvider === 'OIDC' ? ' They can sign in with SSO again, as a new account.' : '')
+		);
+	}
+
+	function serverOverflowItems(srv: AdminServerStatusDto, envManaged: boolean): ActionMenuItem[] {
+		if (envManaged || !srv.id) return [];
+		const items: ActionMenuItem[] = [];
+		if (srv.canDisconnect) {
+			items.push({
+				id: 'disconnect',
+				label: 'Disconnect',
+				icon: Unplug,
+				opensDialog: true,
+				onselect: () => openDisconnectSheet(srv)
+			});
+		}
+		if (srv.canRemove) {
+			items.push({
+				id: 'remove',
+				label: 'Remove',
+				icon: Trash2,
+				tone: 'danger',
+				separatorBefore: items.length > 0,
+				opensDialog: true,
+				onselect: () => openRemoveSheet(srv)
+			});
+		}
+		return items;
+	}
+
+	function accountOverflowItems(acc: AccountResponse, disableReason: string | null): ActionMenuItem[] {
+		const items: ActionMenuItem[] = [
+			{
+				id: 'link',
+				label: 'Link Users',
+				icon: Link2,
+				opensDialog: true,
+				onselect: () => openLinkSheet(acc)
+			},
+			{
+				id: 'toggle-disabled',
+				label: acc.disabled ? 'Enable' : 'Disable',
+				icon: Power,
+				disabled: accountActionBusyId === acc.id || disableReason !== null,
+				title: disableReason ?? undefined,
+				onselect: () => void handleToggleDisabled(acc)
+			}
+		];
+		if (acc.id !== authStore.principal?.accountId) {
+			items.push({
+				id: 'delete',
+				label: 'Delete',
+				icon: Trash2,
+				tone: 'danger',
+				separatorBefore: true,
+				opensDialog: true,
+				onselect: () => openDeleteAccountConfirm(acc)
+			});
+		}
+		return items;
+	}
+
 	let manageTarget = $state<AccountResponse | null>(null);
 	let manageOpen = $state(false);
 	// 'AUTO': the role comes from the account's SSO groups
@@ -487,6 +603,15 @@
 
 	onMount(() => {
 		void loadAll();
+		const syncSection = () => {
+			activeSection = readSectionFromUrl();
+		};
+		window.addEventListener('hashchange', syncSection);
+		window.addEventListener('popstate', syncSection);
+		return () => {
+			window.removeEventListener('hashchange', syncSection);
+			window.removeEventListener('popstate', syncSection);
+		};
 	});
 
 	function handleWizardOpenChange(open: boolean) {
@@ -1360,788 +1485,759 @@
 		</div>
 	{/if}
 
-	<!-- Media Servers & Readiness -->
-	<section class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
-		<div class="flex flex-wrap items-center justify-between gap-2">
-			<div class="flex items-center gap-2">
-				<Server class="h-4 w-4 text-fg-secondary" />
-				<h2 class="font-heading text-sm font-semibold text-fg-primary">
-					Media Servers &amp; Readiness
-				</h2>
-			</div>
-			{#if adminServers.length === 0 && plexStatus}
-				<div class="flex flex-wrap items-center gap-1.5">
-					<StatusBadge
-						tone={plexStatus.reachable ? 'direct-play' : plexStatus.configured ? 'warning' : 'neutral'}
+	<div class="sticky top-[57px] z-20 -mx-1 bg-canvas/95 px-1 py-2 backdrop-blur-md md:top-0">
+		<SegmentedControl
+			role="tablist"
+			idPrefix="admin"
+			label="Admin sections"
+			options={ADMIN_SECTIONS}
+			value={activeSection}
+			onchange={selectSection}
+			class="grid w-full grid-cols-3 sm:inline-flex sm:w-auto"
+		/>
+	</div>
+
+	<div
+		role="tabpanel"
+		id={`admin-panel-${activeSection}`}
+		aria-labelledby={`admin-tab-${activeSection}`}
+		class="flex flex-col gap-5"
+	>
+		{#if activeSection === 'servers'}
+			<!-- Media Servers & Readiness -->
+			<section class="overflow-hidden rounded-xl border border-border bg-surface">
+				<div class="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3.5">
+					<div class="flex items-center gap-2">
+						<Server class="h-4 w-4 shrink-0 text-fg-secondary" />
+						<h2 class="font-heading text-sm font-semibold text-fg-primary">
+							Media Servers &amp; Readiness
+						</h2>
+					</div>
+					{#if adminServers.length === 0 && plexStatus}
+						<div class="flex flex-wrap items-center gap-1.5">
+							<StatusBadge
+								tone={plexStatus.reachable ? 'direct-play' : plexStatus.configured ? 'warning' : 'neutral'}
+							>
+								{plexStatus.reachable ? 'CONNECTED' : plexStatus.configured ? 'UNREACHABLE' : 'NOT CONFIGURED'}
+							</StatusBadge>
+							<Tag
+								tone={plexStatus.credentialSource === 'ENV_OVERRIDE' ? 'cyan' : 'neutral'}
+							>
+								{credentialSourceLabel(plexStatus.credentialSource)}
+							</Tag>
+						</div>
+					{/if}
+				</div>
+
+				{#if serverNotice}
+					<div
+						role="status"
+						class="flex items-start justify-between gap-3 border-b border-border bg-direct-play-soft px-4 py-2.5 text-xs text-direct-play"
 					>
-						{plexStatus.reachable ? 'CONNECTED' : plexStatus.configured ? 'UNREACHABLE' : 'NOT CONFIGURED'}
-					</StatusBadge>
-					<Tag
-						tone={plexStatus.credentialSource === 'ENV_OVERRIDE' ? 'cyan' : 'neutral'}
-					>
-						{credentialSourceLabel(plexStatus.credentialSource)}
-					</Tag>
-				</div>
-			{/if}
-		</div>
-
-		{#if serverNotice}
-			<div
-				role="status"
-				class="flex items-start justify-between gap-3 rounded-xl border border-direct-play/50 bg-direct-play-soft px-3.5 py-2.5 text-xs text-direct-play"
-			>
-				<p class="leading-relaxed">{serverNotice}</p>
-				<button
-					type="button"
-					aria-label="Dismiss server notice"
-					onclick={() => (serverNotice = null)}
-					class="shrink-0 cursor-pointer rounded p-0.5 text-direct-play/80 hover:text-direct-play"
-				>
-					<X class="h-3.5 w-3.5" />
-				</button>
-			</div>
-		{/if}
-
-		{#if adminServers.length > 0}
-			{#if plexStatus?.credentialSource === 'ENV_OVERRIDE'}
-				<div class="flex items-start gap-2.5 rounded-xl border border-cyan/40 bg-cyan-soft/50 px-3.5 py-2.5 text-xs text-fg-secondary">
-					<AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-cyan-hi" />
-					<div>
-						<p class="font-heading font-semibold text-cyan-hi">Environment override active (PLEX_URL / PLEX_TOKEN)</p>
-						<p class="mt-0.5 text-xs text-pretty">
-							You can still run Plex OAuth to save encrypted credentials in the database, but Miru will continue using environment variables until they are removed.
-						</p>
+						<p class="leading-relaxed">{serverNotice}</p>
+						<button
+							type="button"
+							aria-label="Dismiss server notice"
+							onclick={() => (serverNotice = null)}
+							class="shrink-0 cursor-pointer rounded p-0.5 text-direct-play/80 hover:text-direct-play"
+						>
+							<X class="h-3.5 w-3.5" />
+						</button>
 					</div>
-				</div>
-			{/if}
+				{/if}
 
-			{#if jellyfinStatus?.credentialSource === 'ENV_OVERRIDE'}
-				<div class="flex items-start gap-2.5 rounded-xl border border-cyan/40 bg-cyan-soft/50 px-3.5 py-2.5 text-xs text-fg-secondary">
-					<AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-cyan-hi" />
-					<div>
-						<p class="font-heading font-semibold text-cyan-hi">Environment override active (JELLYFIN_URL / JELLYFIN_API_KEY)</p>
-						<p class="mt-0.5 text-xs text-pretty">
-							Jellyfin is managed via environment variables. Remove them to configure or reconnect Jellyfin from the Admin UI with Quick Connect.
-						</p>
-					</div>
-				</div>
-			{/if}
-
-			{#if (plexStatus && !plexStatus.encryptionKeyConfigured) || (jellyfinStatus && !jellyfinStatus.encryptionKeyConfigured)}
-				<div class="flex items-start gap-2.5 rounded-xl border border-warning/50 bg-warning-soft px-3.5 py-2.5 text-xs text-fg-secondary">
-					<AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-warning" />
-					<div>
-						<p class="font-heading font-semibold text-warning">MIRU_ENCRYPTION_KEY is not configured</p>
-						<p class="mt-0.5 text-xs text-pretty">
-							Set <code class="font-mono text-fg-primary">MIRU_ENCRYPTION_KEY</code> (at least 32 characters) in your environment to save Plex OAuth and Jellyfin Quick Connect credentials encrypted at rest.
-						</p>
-					</div>
-				</div>
-			{/if}
-
-			<div class="flex flex-col gap-2.5">
-				{#each adminServers as srv (srv.id ?? `${srv.serverType}:${srv.name}`)}
-					{@const wsBadge = websocketReadinessBadge(srv)}
-					{@const connBadge = serverConnectionBadge(srv)}
-					{@const envManaged = isEnvManagedServer(srv)}
-					{@const secondaryHistorical = !srv.configured && srv.id !== null && hasAnotherConfiguredServerOfType(srv)}
-					<div class="flex flex-col gap-3 rounded-xl border border-border bg-elevated p-3.5 sm:flex-row sm:items-center sm:justify-between">
-						<div class="min-w-0 flex-1">
-							<div class="flex flex-wrap items-center gap-1.5">
-								<p class="font-heading text-sm font-semibold text-fg-primary">
-									{srv.name}
+				{#if adminServers.length > 0 || plexStatus || jellyfinStatus}
+					{#if plexStatus?.credentialSource === 'ENV_OVERRIDE'}
+						<div class="flex items-start gap-2.5 border-b border-border bg-cyan-soft/50 px-4 py-2.5 text-xs text-fg-secondary">
+							<AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-cyan-hi" />
+							<div>
+								<p class="font-heading font-semibold text-cyan-hi">Environment override active (PLEX_URL / PLEX_TOKEN)</p>
+								<p class="mt-0.5 text-xs text-pretty">
+									You can still run Plex OAuth to save encrypted credentials in the database, but Miru will continue using environment variables until they are removed.
 								</p>
-								<Tag tone="neutral">
-									{srv.serverType.toUpperCase()}
-								</Tag>
-								<StatusBadge tone={connBadge.tone}>
-									{connBadge.label}
-								</StatusBadge>
-								<StatusBadge tone={wsBadge.tone}>{wsBadge.label}</StatusBadge>
-								<Tag
-									tone={srv.credentialSource === 'ENV_OVERRIDE' ? 'cyan' : 'neutral'}
-								>
-									{credentialSourceLabel(srv.credentialSource)}
-								</Tag>
 							</div>
-							<p class={srv.baseUrl ? 'mt-1 truncate font-mono text-xs text-fg-muted' : 'mt-1 text-xs text-fg-muted text-pretty'}>
-								{#if srv.baseUrl}
-									{srv.baseUrl}{srv.machineId ? ` · ${srv.machineId}` : ''}
-								{:else if srv.serverType === 'plex'}
-									Use Plex PIN OAuth to sign in and auto-discover your server without extracting X-Plex-Token manually.
-								{:else}
-									Connect your Jellyfin server with Quick Connect — enter your server URL and approve the code as a Jellyfin administrator.
-								{/if}
-							</p>
-							{#if srv.statusMessage && !srv.reachable}
-								<p class="mt-1 text-xs text-fg-secondary">{srv.statusMessage}</p>
-							{/if}
 						</div>
-						<div class="flex shrink-0 flex-wrap items-center gap-2">
-							{#if envManaged}
-								<Tag tone="cyan">ENV MANAGED</Tag>
-							{/if}
-							{#if srv.serverType === 'plex' && !secondaryHistorical}
-								<Button variant="outline" size="md" onclick={startPlexOAuthWizard}>
-									<Link2 class="h-3.5 w-3.5" />
-									{srv.configured ? 'Reconnect Plex' : 'Connect with Plex'}
-								</Button>
-							{:else if srv.serverType === 'jellyfin' && !envManaged && !secondaryHistorical}
-								<Button
-									variant="outline"
-									size="md"
-									disabled={jellyfinStatus !== null && !jellyfinStatus.encryptionKeyConfigured}
-									title={jellyfinStatus && !jellyfinStatus.encryptionKeyConfigured
-										? 'MIRU_ENCRYPTION_KEY must be configured (>= 32 characters)'
-										: undefined}
-									onclick={openJellyfinWizard}
-								>
-									<Link2 class="h-3.5 w-3.5" />
-									{srv.configured ? 'Reconnect Jellyfin' : 'Connect Jellyfin'}
-								</Button>
-							{/if}
-							{#if !envManaged && srv.canDisconnect && srv.id}
-								<Button
-									variant="outline"
-									size="md"
-									onclick={() => openDisconnectSheet(srv)}
-								>
-									<Unplug class="h-3.5 w-3.5" />
-									Disconnect
-								</Button>
-							{/if}
-							{#if !envManaged && srv.canRemove && srv.id}
-								<Button
-									variant="destructive"
-									size="md"
-									onclick={() => openRemoveSheet(srv)}
-								>
-									<Trash2 class="h-3.5 w-3.5" />
-									Remove
-								</Button>
-							{/if}
+					{/if}
+
+					{#if jellyfinStatus?.credentialSource === 'ENV_OVERRIDE'}
+						<div class="flex items-start gap-2.5 border-b border-border bg-cyan-soft/50 px-4 py-2.5 text-xs text-fg-secondary">
+							<AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-cyan-hi" />
+							<div>
+								<p class="font-heading font-semibold text-cyan-hi">Environment override active (JELLYFIN_URL / JELLYFIN_API_KEY)</p>
+								<p class="mt-0.5 text-xs text-pretty">
+									Jellyfin is managed via environment variables. Remove them to configure or reconnect Jellyfin from the Admin UI with Quick Connect.
+								</p>
+							</div>
 						</div>
-					</div>
-				{/each}
-			</div>
-		{:else if plexStatus || jellyfinStatus}
-			{#if plexStatus?.credentialSource === 'ENV_OVERRIDE'}
-				<div class="flex items-start gap-2.5 rounded-xl border border-cyan/40 bg-cyan-soft/50 px-3.5 py-2.5 text-xs text-fg-secondary">
-					<AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-cyan-hi" />
-					<div>
-						<p class="font-heading font-semibold text-cyan-hi">Environment override active (PLEX_URL / PLEX_TOKEN)</p>
-						<p class="mt-0.5 text-xs text-pretty">
-							You can still run Plex OAuth to save encrypted credentials in the database, but Miru will continue using environment variables until they are removed.
-						</p>
-					</div>
-				</div>
-			{/if}
+					{/if}
 
-			{#if jellyfinStatus?.credentialSource === 'ENV_OVERRIDE'}
-				<div class="flex items-start gap-2.5 rounded-xl border border-cyan/40 bg-cyan-soft/50 px-3.5 py-2.5 text-xs text-fg-secondary">
-					<AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-cyan-hi" />
-					<div>
-						<p class="font-heading font-semibold text-cyan-hi">Environment override active (JELLYFIN_URL / JELLYFIN_API_KEY)</p>
-						<p class="mt-0.5 text-xs text-pretty">
-							Jellyfin is managed via environment variables. Remove them to configure or reconnect Jellyfin from the Admin UI with Quick Connect.
-						</p>
-					</div>
-				</div>
-			{/if}
+					{#if (plexStatus && !plexStatus.encryptionKeyConfigured) || (jellyfinStatus && !jellyfinStatus.encryptionKeyConfigured)}
+						<div class="flex items-start gap-2.5 border-b border-border bg-warning-soft px-4 py-2.5 text-xs text-fg-secondary">
+							<AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-warning" />
+							<div>
+								<p class="font-heading font-semibold text-warning">MIRU_ENCRYPTION_KEY is not configured</p>
+								<p class="mt-0.5 text-xs text-pretty">
+									Set <code class="font-mono text-fg-primary">MIRU_ENCRYPTION_KEY</code> (at least 32 characters) in your environment to save Plex OAuth and Jellyfin Quick Connect credentials encrypted at rest.
+								</p>
+							</div>
+						</div>
+					{/if}
+				{/if}
 
-			{#if (plexStatus && !plexStatus.encryptionKeyConfigured) || (jellyfinStatus && !jellyfinStatus.encryptionKeyConfigured)}
-				<div class="flex items-start gap-2.5 rounded-xl border border-warning/50 bg-warning-soft px-3.5 py-2.5 text-xs text-fg-secondary">
-					<AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-warning" />
-					<div>
-						<p class="font-heading font-semibold text-warning">MIRU_ENCRYPTION_KEY is not configured</p>
-						<p class="mt-0.5 text-xs text-pretty">
-							Set <code class="font-mono text-fg-primary">MIRU_ENCRYPTION_KEY</code> (at least 32 characters) in your environment to save Plex OAuth and Jellyfin Quick Connect credentials encrypted at rest.
-						</p>
+				{#if adminServers.length > 0}
+					<div class="divide-y divide-border">
+						{#each adminServers as srv (srv.id ?? `${srv.serverType}:${srv.name}`)}
+							{@const wsBadge = websocketReadinessBadge(srv)}
+							{@const connBadge = serverConnectionBadge(srv)}
+							{@const envManaged = isEnvManagedServer(srv)}
+							{@const secondaryHistorical = !srv.configured && srv.id !== null && hasAnotherConfiguredServerOfType(srv)}
+							{@const hasPrimaryConnect =
+								(srv.serverType === 'plex' && !secondaryHistorical) ||
+								(srv.serverType === 'jellyfin' && !envManaged && !secondaryHistorical)}
+							{@const overflowItems = hasPrimaryConnect ? serverOverflowItems(srv, envManaged) : []}
+							<div class="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
+								<div class="min-w-0 flex-1">
+									<div class="flex flex-wrap items-center gap-1.5">
+										<p class="font-heading text-sm font-semibold text-fg-primary">
+											{srv.name}
+										</p>
+										<Tag tone="neutral">
+											{srv.serverType.toUpperCase()}
+										</Tag>
+										<StatusBadge tone={connBadge.tone}>
+											{connBadge.label}
+										</StatusBadge>
+										<StatusBadge tone={wsBadge.tone}>{wsBadge.label}</StatusBadge>
+										<Tag
+											tone={srv.credentialSource === 'ENV_OVERRIDE' ? 'cyan' : 'neutral'}
+										>
+											{credentialSourceLabel(srv.credentialSource)}
+										</Tag>
+									</div>
+									<p class={srv.baseUrl ? 'mt-1 truncate font-mono text-xs text-fg-muted' : 'mt-1 text-xs text-fg-muted text-pretty'}>
+										{#if srv.baseUrl}
+											{srv.baseUrl}{srv.machineId ? ` · ${srv.machineId}` : ''}
+										{:else if srv.serverType === 'plex'}
+											Use Plex PIN OAuth to sign in and auto-discover your server without extracting X-Plex-Token manually.
+										{:else}
+											Connect your Jellyfin server with Quick Connect — enter your server URL and approve the code as a Jellyfin administrator.
+										{/if}
+									</p>
+									{#if srv.statusMessage && !srv.reachable}
+										<p class="mt-1 text-xs text-fg-secondary">{srv.statusMessage}</p>
+									{/if}
+								</div>
+								<div class="flex shrink-0 items-center gap-1.5">
+									{#if envManaged}
+										<Tag tone="cyan">ENV MANAGED</Tag>
+									{/if}
+									{#if srv.serverType === 'plex' && !secondaryHistorical}
+										<Button variant={srv.configured ? 'outline' : 'primary'} size="sm" onclick={startPlexOAuthWizard}>
+											<Link2 class="h-3.5 w-3.5" />
+											{srv.configured ? 'Reconnect Plex' : 'Connect with Plex'}
+										</Button>
+									{:else if srv.serverType === 'jellyfin' && !envManaged && !secondaryHistorical}
+										<Button
+											variant={srv.configured ? 'outline' : 'primary'}
+											size="sm"
+											disabled={jellyfinStatus !== null && !jellyfinStatus.encryptionKeyConfigured}
+											title={jellyfinStatus && !jellyfinStatus.encryptionKeyConfigured
+												? 'MIRU_ENCRYPTION_KEY must be configured (>= 32 characters)'
+												: undefined}
+											onclick={openJellyfinWizard}
+										>
+											<Link2 class="h-3.5 w-3.5" />
+											{srv.configured ? 'Reconnect Jellyfin' : 'Connect Jellyfin'}
+										</Button>
+									{:else if !envManaged && srv.canRemove && srv.id}
+										<Button
+											variant="destructive"
+											size="sm"
+											onclick={() => openRemoveSheet(srv)}
+										>
+											<Trash2 class="h-3.5 w-3.5" />
+											Remove
+										</Button>
+									{/if}
+									{#if overflowItems.length > 0}
+										<ActionMenu
+											label={`More actions for ${srv.name}`}
+											items={overflowItems}
+										/>
+									{/if}
+								</div>
+							</div>
+						{/each}
 					</div>
-				</div>
-			{/if}
+				{:else if plexStatus || jellyfinStatus}
+					<div class="divide-y divide-border">
+						{#if plexStatus}
+							<div class="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
+								<div class="min-w-0">
+									<p class="font-heading text-sm font-semibold text-fg-primary">
+										{plexStatus.serverName || (plexStatus.configured ? 'Plex Media Server' : 'No Plex server connected')}
+									</p>
+									<p class={plexStatus.baseUrl ? 'mt-0.5 truncate font-mono text-xs text-fg-muted' : 'mt-0.5 text-xs text-fg-muted text-pretty'}>
+										{#if plexStatus.baseUrl}
+											{plexStatus.baseUrl}{plexStatus.machineId ? ` · ${plexStatus.machineId}` : ''}
+										{:else}
+											Use Plex PIN OAuth to sign in and auto-discover your server without extracting X-Plex-Token manually.
+										{/if}
+									</p>
+									{#if plexStatus.statusMessage && !plexStatus.reachable}
+										<p class="mt-1 text-xs text-fg-secondary">{plexStatus.statusMessage}</p>
+									{/if}
+								</div>
+								<div class="flex shrink-0 items-center gap-1.5">
+									<Button variant={plexStatus.configured ? 'outline' : 'primary'} size="sm" onclick={startPlexOAuthWizard}>
+										<Link2 class="h-3.5 w-3.5" />
+										{plexStatus.configured ? 'Reconnect Plex' : 'Connect with Plex'}
+									</Button>
+								</div>
+							</div>
+						{/if}
 
-			{#if plexStatus}
-				<div class="flex flex-col gap-3 rounded-xl border border-border bg-elevated p-3.5 sm:flex-row sm:items-center sm:justify-between">
-					<div class="min-w-0">
-						<p class="font-heading text-sm font-semibold text-fg-primary">
-							{plexStatus.serverName || (plexStatus.configured ? 'Plex Media Server' : 'No Plex server connected')}
-						</p>
-						<p class={plexStatus.baseUrl ? 'mt-0.5 truncate font-mono text-xs text-fg-muted' : 'mt-0.5 text-xs text-fg-muted text-pretty'}>
-							{#if plexStatus.baseUrl}
-								{plexStatus.baseUrl}{plexStatus.machineId ? ` · ${plexStatus.machineId}` : ''}
-							{:else}
-								Use Plex PIN OAuth to sign in and auto-discover your server without extracting X-Plex-Token manually.
-							{/if}
-						</p>
-						{#if plexStatus.statusMessage && !plexStatus.reachable}
-							<p class="mt-1 text-xs text-fg-secondary">{plexStatus.statusMessage}</p>
+						{#if jellyfinStatus}
+							<div class="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
+								<div class="min-w-0">
+									<div class="flex flex-wrap items-center gap-1.5">
+										<p class="font-heading text-sm font-semibold text-fg-primary">
+											{jellyfinStatus.serverName || (jellyfinStatus.configured ? 'Jellyfin Server' : 'No Jellyfin server connected')}
+										</p>
+										<Tag tone="neutral">JELLYFIN</Tag>
+										<StatusBadge
+											tone={jellyfinStatus.reachable ? 'direct-play' : jellyfinStatus.configured ? 'warning' : 'neutral'}
+										>
+											{jellyfinStatus.reachable ? 'CONNECTED' : jellyfinStatus.configured ? 'UNREACHABLE' : 'NOT CONFIGURED'}
+										</StatusBadge>
+										<Tag
+											tone={jellyfinStatus.credentialSource === 'ENV_OVERRIDE' ? 'cyan' : 'neutral'}
+										>
+											{credentialSourceLabel(jellyfinStatus.credentialSource)}
+										</Tag>
+									</div>
+									<p class={jellyfinStatus.baseUrl ? 'mt-0.5 truncate font-mono text-xs text-fg-muted' : 'mt-0.5 text-xs text-fg-muted text-pretty'}>
+										{#if jellyfinStatus.baseUrl}
+											{jellyfinStatus.baseUrl}{jellyfinStatus.machineId ? ` · ${jellyfinStatus.machineId}` : ''}{jellyfinStatus.version ? ` · v${jellyfinStatus.version}` : ''}
+										{:else}
+											Connect your Jellyfin server with Quick Connect — enter your server URL and approve the code as a Jellyfin administrator.
+										{/if}
+									</p>
+									{#if jellyfinStatus.statusMessage && !jellyfinStatus.reachable}
+										<p class="mt-1 text-xs text-fg-secondary">{jellyfinStatus.statusMessage}</p>
+									{/if}
+								</div>
+								<div class="flex shrink-0 items-center gap-1.5">
+									{#if jellyfinStatus.credentialSource === 'ENV_OVERRIDE'}
+										<Tag tone="cyan">ENV MANAGED</Tag>
+									{:else}
+										<Button
+											variant={jellyfinStatus.configured ? 'outline' : 'primary'}
+											size="sm"
+											disabled={!jellyfinStatus.encryptionKeyConfigured}
+											title={!jellyfinStatus.encryptionKeyConfigured
+												? 'MIRU_ENCRYPTION_KEY must be configured (>= 32 characters)'
+												: undefined}
+											onclick={openJellyfinWizard}
+										>
+											<Link2 class="h-3.5 w-3.5" />
+											{jellyfinStatus.configured ? 'Reconnect Jellyfin' : 'Connect Jellyfin'}
+										</Button>
+									{/if}
+								</div>
+							</div>
 						{/if}
 					</div>
-					<div class="flex shrink-0 items-center gap-2">
-						<Button variant="outline" size="md" onclick={startPlexOAuthWizard}>
-							<Link2 class="h-3.5 w-3.5" />
-							{plexStatus.configured ? 'Reconnect Plex' : 'Connect with Plex'}
+				{:else if loading}
+					<p class="px-4 py-6 text-center text-xs text-fg-muted">Checking media server connections…</p>
+				{/if}
+			</section>
+
+			<!-- System Health (/readyz & /healthz) -->
+			{#if readiness || health}
+				<section class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface px-4 py-3">
+					<div class="flex flex-wrap items-center gap-2">
+						<span class="font-heading text-xs font-semibold text-fg-primary">System Status</span>
+						{#if health?.version}
+							<Tag tone="cyan" mono>v{health.version}</Tag>
+						{/if}
+					</div>
+					{#if readiness?.checks}
+						<div class="flex flex-wrap items-center gap-2">
+							{#each Object.entries(readiness.checks) as [name, check]}
+								<StatusBadge tone={check.status === 'healthy' ? 'direct-play' : 'danger'} mono>
+									{name.toUpperCase()} · {check.status.toUpperCase()}
+								</StatusBadge>
+							{/each}
+						</div>
+					{/if}
+				</section>
+			{/if}
+		{:else if activeSection === 'accounts'}
+			<!-- Accounts & Linked Media Users -->
+			<section class="overflow-hidden rounded-xl border border-border bg-surface">
+				<div class="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-3.5">
+					<div class="flex flex-wrap items-center gap-2">
+						<Users class="h-4 w-4 shrink-0 text-fg-secondary" />
+						<h2 class="font-heading text-sm font-semibold text-fg-primary">
+							Accounts &amp; Linked Media Users
+						</h2>
+						<Tag tone="neutral" mono>AUTH = {activeProviderLabel}</Tag>
+					</div>
+					{#if authStore.localEnabled}
+						<Button variant="primary" size="sm" onclick={() => (createAccountOpen = true)}>
+							<Plus class="h-3.5 w-3.5" />
+							Create Account
+						</Button>
+					{/if}
+				</div>
+
+				{#if accountNotice}
+					<p role="status" class="border-b border-border bg-direct-play-soft px-4 py-2.5 text-xs text-direct-play">
+						{accountNotice}
+					</p>
+				{/if}
+
+				{#if loading}
+					<p class="px-4 py-6 text-center text-xs text-fg-muted">Loading accounts…</p>
+				{:else if accounts.length === 0}
+					<div class="p-4">
+						<EmptyState compact title="No accounts yet" />
+					</div>
+				{:else}
+					<div class="divide-y divide-border">
+						{#each accounts as acc (acc.id)}
+							{@const disableReason = disableToggleGuardReason(acc)}
+							<div class="flex flex-col gap-3 px-4 py-3.5 md:flex-row md:items-center md:justify-between">
+								<div class="flex min-w-0 items-center gap-3">
+									<ProxiedImage
+										src={acc.avatarUrl}
+										alt={acc.displayName || acc.username}
+										fallbackLabel={acc.displayName || acc.username}
+										variant="avatar"
+										class="h-9 w-9 shrink-0 text-xs"
+									/>
+									<div class="min-w-0">
+										<p class="truncate font-heading text-sm font-semibold text-fg-primary">
+											{acc.displayName || acc.username}
+										</p>
+										<p class="text-xs text-fg-muted text-pretty">
+											{#if acc.displayName && acc.displayName !== acc.username}
+												@{acc.username} ·
+											{/if}
+											{acc.email || 'No email'} · Created <Timestamp at={acc.createdAtMs} />
+										</p>
+									</div>
+								</div>
+
+								<div class="flex flex-wrap items-center justify-between gap-3 md:justify-end">
+									<div class="flex flex-wrap items-center gap-1.5">
+										{#if acc.disabled}
+											<StatusBadge tone="danger">DISABLED</StatusBadge>
+										{/if}
+										{#if acc.role === 'ADMIN'}
+											<Tag tone="primary">ADMIN</Tag>
+										{:else if acc.linkedMediaUserIds.length === 0}
+											<Tag tone="neutral">No linked media users</Tag>
+										{:else}
+											{#each acc.linkedMediaUserIds as mId}
+												<Tag tone="neutral">{mediaUserName(mId)}</Tag>
+											{/each}
+										{/if}
+									</div>
+
+									<div class="flex shrink-0 items-center gap-1.5">
+										<Button variant="outline" size="sm" onclick={() => openManageAccount(acc)}>
+											<SlidersHorizontal class="h-3.5 w-3.5" />
+											Manage
+										</Button>
+										<ActionMenu
+											label={`More actions for ${acc.username}`}
+											items={accountOverflowItems(acc, disableReason)}
+											bind:triggerRef={accountMenuTriggerRefs[acc.id]}
+										/>
+									</div>
+								</div>
+							</div>
+						{/each}
+					</div>
+				{/if}
+			</section>
+		{:else if activeSection === 'api-keys'}
+			<!-- API Keys -->
+			<section class="overflow-hidden rounded-xl border border-border bg-surface">
+				<div class="flex flex-col gap-3 border-b border-border px-4 py-3.5 sm:flex-row sm:items-start sm:justify-between">
+					<div class="min-w-0 flex-1">
+						<div class="flex items-center gap-2">
+							<KeyRound class="h-4 w-4 shrink-0 text-fg-secondary" />
+							<h2 class="font-heading text-sm font-semibold text-fg-primary">
+								API Keys
+							</h2>
+						</div>
+						<p class="mt-0.5 text-xs text-fg-muted text-pretty">
+							Send in the <code class="font-mono">X-Api-Key</code> or <code class="font-mono">Authorization: Bearer</code> header · Hashed at rest · Raw key shown once
+						</p>
+					</div>
+					<Button variant="primary" size="sm" onclick={() => (createKeyOpen = true)} class="self-start shrink-0">
+						<KeyRound class="h-3.5 w-3.5" />
+						New API Key
+					</Button>
+				</div>
+
+				{#if createdRawKey}
+					<div class="flex flex-wrap items-center justify-between gap-3 border-b border-border bg-direct-play-soft px-4 py-3.5">
+						<div class="min-w-0">
+							<p class="font-heading text-xs font-semibold text-direct-play">
+								New API Key Created — Copy now, it will not be shown again
+							</p>
+							<p class="mt-1 break-all font-mono text-xs font-semibold text-fg-primary">
+								{createdRawKey}
+							</p>
+						</div>
+						<Button variant="outline" size="sm" onclick={copyKey}>
+							{#if copied}
+								<Check class="h-3.5 w-3.5" /> Copied
+							{:else}
+								<Copy class="h-3.5 w-3.5" /> Copy Key
+							{/if}
+						</Button>
+					</div>
+				{/if}
+
+				{#if apiKeys.length === 0}
+					<div class="p-4">
+						<EmptyState compact title="No API keys yet" description="Tools such as Kometa, Seerr or Grafana sign in with an API key." />
+					</div>
+				{:else}
+					<div class="divide-y divide-border">
+						{#each apiKeys as key (key.id)}
+							{@const status = getApiKeyStatus(key)}
+							{@const revoked = status === 'REVOKED'}
+							{@const expired = status === 'EXPIRED'}
+							<div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+								<div class="min-w-0">
+									<p class={revoked || expired ? 'font-heading text-xs font-semibold text-fg-muted line-through' : 'font-heading text-xs font-semibold text-fg-primary'}>
+										{key.name}
+									</p>
+									<p class="mt-0.5 text-xs text-fg-muted text-pretty">
+										<span class="font-mono">{key.keyPrefix}…</span> · {key.role} · {#if revoked}Revoked <Timestamp at={key.revokedAtMs} />{:else if key.lastUsedAtMs}Last used <Timestamp at={key.lastUsedAtMs} />{:else}Never used{/if} · {formatApiKeyExpiry(key.expiresAtMs, Date.now(), preferencesStore.prefs)}
+									</p>
+								</div>
+								<div class="flex shrink-0 items-center gap-2">
+									<StatusBadge tone={revoked ? 'danger' : expired ? 'warning' : 'direct-play'}>
+										{status}
+									</StatusBadge>
+									{#if !revoked}
+										<ConfirmDestructiveButton
+											id={`revoke-key-${key.id}`}
+											title={`Revoke API key '${key.name}'?`}
+											description={revokeKeyDescription(key)}
+											confirmLabel="Revoke"
+											busyLabel="Revoking…"
+											triggerLabel={`Revoke API key ${key.name}`}
+											onconfirm={() => handleRevokeKey(key.id)}
+										>
+											Revoke
+										</ConfirmDestructiveButton>
+									{/if}
+								</div>
+							</div>
+						{/each}
+					</div>
+				{/if}
+			</section>
+		{:else if activeSection === 'guardrails'}
+			<!-- Stream Guardrails -->
+			<section class="overflow-hidden rounded-xl border border-border bg-surface">
+				<div class="flex flex-col gap-3 border-b border-border px-4 py-3.5 sm:flex-row sm:items-start sm:justify-between">
+					<div class="min-w-0 flex-1">
+						<div class="flex items-center gap-2">
+							<ShieldAlert class="h-4 w-4 shrink-0 text-fg-secondary" />
+							<h2 class="font-heading text-sm font-semibold text-fg-primary">
+								Stream Guardrails
+							</h2>
+						</div>
+						<p class="mt-0.5 text-xs text-fg-muted text-pretty">
+							Automated resource-protection rules (default disabled; test safely with Dry-Run Warn before enforcing)
+						</p>
+					</div>
+					<Tag tone="neutral" class="self-start shrink-0">Evaluated on stream updates</Tag>
+				</div>
+
+				{#if guardrailError}
+					<div role="alert" class="border-b border-border bg-danger-soft px-4 py-2.5 text-xs text-danger">
+						{guardrailError}
+					</div>
+				{/if}
+
+				{#if guardrails.length > 0}
+					<div class="divide-y divide-border">
+						{#each guardrails as rule (rule.ruleType)}
+							<div class="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
+								<div class="min-w-0 flex-1 space-y-1.5">
+									<div class="flex flex-wrap items-center gap-1.5">
+										<h3 class="font-heading text-sm font-semibold text-fg-primary">
+											{guardrailTitle(rule.ruleType)}
+										</h3>
+										<StatusBadge tone={guardrailModeTone(rule.mode)}>
+											{guardrailModeLabel(rule.mode)}
+										</StatusBadge>
+										<Tag tone="neutral">{guardrailThresholdLabel(rule)}</Tag>
+										{#if rule.isOverridden}
+											<Tag tone="neutral">Configured</Tag>
+										{/if}
+									</div>
+									<p class="text-xs text-fg-secondary text-pretty" title={rule.message}>
+										&ldquo;{rule.message}&rdquo;
+									</p>
+									<p class="text-xs text-fg-muted">
+										{#if rule.updatedAtMs}
+											Updated <Timestamp at={rule.updatedAtMs} />{rule.updatedBy ? ` · ${rule.updatedBy}` : ''}
+										{:else}
+											Environment default
+										{/if}
+									</p>
+								</div>
+
+								<div class="flex shrink-0 items-center">
+									<Button variant="outline" size="sm" onclick={() => openEditGuardrail(rule)}>
+										<SlidersHorizontal class="h-3.5 w-3.5" />
+										Configure
+									</Button>
+								</div>
+							</div>
+						{/each}
+					</div>
+				{:else if loading}
+					<p class="px-4 py-6 text-center text-xs text-fg-muted">Loading guardrail rules…</p>
+				{/if}
+			</section>
+
+			<!-- Termination & Guardrail Audit Log -->
+			<section class="overflow-hidden rounded-xl border border-border bg-surface">
+				<div class="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3.5">
+					<div class="flex items-center gap-2">
+						<h3 class="font-heading text-sm font-semibold text-fg-primary">
+							Termination &amp; Guardrail Audit Log
+						</h3>
+						<Tag tone="neutral" mono>{auditTotalCount}</Tag>
+					</div>
+					<div class="flex flex-wrap items-center gap-1.5">
+						<SegmentedControl
+							options={AUDIT_SOURCE_OPTIONS}
+							value={auditSourceFilter}
+							onchange={(source) => void loadAudit(source)}
+							label="Audit log source"
+						/>
+						<Button
+							variant="outline"
+							size="sm"
+							disabled={auditLoading}
+							onclick={() => void loadAudit(auditSourceFilter)}
+						>
+							<RefreshCw class={`h-3 w-3 ${auditLoading ? 'animate-spin' : ''}`} />
+							Refresh
 						</Button>
 					</div>
 				</div>
-			{/if}
 
-			{#if jellyfinStatus}
-				<div class="flex flex-col gap-3 rounded-xl border border-border bg-elevated p-3.5 sm:flex-row sm:items-center sm:justify-between">
-					<div class="min-w-0">
-						<div class="flex flex-wrap items-center gap-1.5">
-							<p class="font-heading text-sm font-semibold text-fg-primary">
-								{jellyfinStatus.serverName || (jellyfinStatus.configured ? 'Jellyfin Server' : 'No Jellyfin server connected')}
-							</p>
-							<Tag tone="neutral">JELLYFIN</Tag>
-							<StatusBadge
-								tone={jellyfinStatus.reachable ? 'direct-play' : jellyfinStatus.configured ? 'warning' : 'neutral'}
-							>
-								{jellyfinStatus.reachable ? 'CONNECTED' : jellyfinStatus.configured ? 'UNREACHABLE' : 'NOT CONFIGURED'}
-							</StatusBadge>
-							<Tag
-								tone={jellyfinStatus.credentialSource === 'ENV_OVERRIDE' ? 'cyan' : 'neutral'}
-							>
-								{credentialSourceLabel(jellyfinStatus.credentialSource)}
-							</Tag>
-						</div>
-						<p class={jellyfinStatus.baseUrl ? 'mt-0.5 truncate font-mono text-xs text-fg-muted' : 'mt-0.5 text-xs text-fg-muted text-pretty'}>
-							{#if jellyfinStatus.baseUrl}
-								{jellyfinStatus.baseUrl}{jellyfinStatus.machineId ? ` · ${jellyfinStatus.machineId}` : ''}{jellyfinStatus.version ? ` · v${jellyfinStatus.version}` : ''}
-							{:else}
-								Connect your Jellyfin server with Quick Connect — enter your server URL and approve the code as a Jellyfin administrator.
-							{/if}
-						</p>
-						{#if jellyfinStatus.statusMessage && !jellyfinStatus.reachable}
-							<p class="mt-1 text-xs text-fg-secondary">{jellyfinStatus.statusMessage}</p>
-						{/if}
-					</div>
-					<div class="flex shrink-0 items-center gap-2">
-						{#if jellyfinStatus.credentialSource === 'ENV_OVERRIDE'}
-							<Tag tone="cyan">ENV MANAGED</Tag>
-						{:else}
-							<Button
-								variant="outline"
-								size="md"
-								disabled={!jellyfinStatus.encryptionKeyConfigured}
-								title={!jellyfinStatus.encryptionKeyConfigured
-									? 'MIRU_ENCRYPTION_KEY must be configured (>= 32 characters)'
-									: undefined}
-								onclick={openJellyfinWizard}
-							>
-								<Link2 class="h-3.5 w-3.5" />
-								{jellyfinStatus.configured ? 'Reconnect Jellyfin' : 'Connect Jellyfin'}
-							</Button>
-						{/if}
-					</div>
-				</div>
-			{/if}
-		{:else if loading}
-			<p class="py-4 text-center text-xs text-fg-muted">Checking media server connections…</p>
-		{/if}
-	</section>
-
-	<!-- Accounts & Linked Media Users -->
-	<section class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
-		<div class="flex flex-wrap items-center justify-between gap-2">
-			<div class="flex flex-wrap items-center gap-2">
-				<h2 class="font-heading text-sm font-semibold text-fg-primary">
-					Accounts & Linked Media Users
-				</h2>
-				<Tag tone="neutral" mono>AUTH = {activeProviderLabel}</Tag>
-			</div>
-			{#if authStore.localEnabled}
-				<Button variant="outline" size="sm" onclick={() => (createAccountOpen = true)}>
-					<Plus class="h-3.5 w-3.5" />
-					Create Account
-				</Button>
-			{/if}
-		</div>
-
-		{#if accountNotice}
-			<p role="status" class="rounded-xl border border-direct-play/50 bg-direct-play-soft px-3.5 py-2.5 text-xs text-direct-play">
-				{accountNotice}
-			</p>
-		{/if}
-
-		{#if loading}
-			<p class="py-6 text-center text-xs text-fg-muted">Loading accounts…</p>
-		{:else if accounts.length === 0}
-			<EmptyState compact title="No accounts yet" />
-		{:else}
-			<div class="flex flex-col gap-2.5">
-				{#each accounts as acc (acc.id)}
-					{@const disableReason = disableToggleGuardReason(acc)}
-					<div class="flex flex-col gap-3 rounded-xl border border-border bg-elevated p-3.5 md:flex-row md:items-center md:justify-between">
-						<div class="flex items-center gap-3">
-							<ProxiedImage
-								src={acc.avatarUrl}
-								alt={acc.displayName || acc.username}
-								fallbackLabel={acc.displayName || acc.username}
-								variant="avatar"
-								class="h-9 w-9 text-xs"
+				{#if auditEntries.length === 0}
+					<div class="p-4">
+						{#if auditSourceFilter !== 'ALL'}
+							<EmptyState
+								compact
+								title="No audit events match this filter"
+								action={{ label: 'Show all sources', onclick: () => void loadAudit('ALL') }}
+								class="py-4"
 							/>
-							<div>
-								<p class="font-heading text-sm font-semibold text-fg-primary">
-									{acc.displayName || acc.username}
-								</p>
-								<p class="text-xs text-fg-muted">
-									{#if acc.displayName && acc.displayName !== acc.username}
-										@{acc.username} ·
-									{/if}
-									{acc.email || 'No email'} · Created <Timestamp at={acc.createdAtMs} />
-								</p>
-							</div>
-						</div>
-
-						<div class="flex flex-wrap items-center gap-1.5">
-							<Tag tone={acc.authProvider === 'OIDC' ? 'cyan' : 'neutral'}>
-								{acc.authProvider}
-							</Tag>
-							{#if acc.disabled}
-								<StatusBadge tone="danger">DISABLED</StatusBadge>
-							{/if}
-							{#if acc.authProvider === 'OIDC' && acc.role !== 'ADMIN'}
-								<Tag tone="neutral">
-									{acc.mediaUserLinkMode === 'MANUAL'
-										? 'Linked manually'
-										: emailLinkingEnabled
-											? 'Linked by email'
-											: 'Email linking off'}
-								</Tag>
-							{/if}
-							<Tag tone="neutral">{acc.role}</Tag>
-							{#if acc.authProvider === 'OIDC' && acc.roleMode === 'MANUAL'}
-								<Tag tone="neutral">Role set manually</Tag>
-							{/if}
-							{#if acc.role === 'ADMIN'}
-								<Tag tone="neutral">All Media Users</Tag>
-							{:else if acc.linkedMediaUserIds.length === 0}
-								<Tag tone="neutral">No linked media users</Tag>
-							{:else}
-								{#each acc.linkedMediaUserIds as mId}
-									<Tag tone="neutral">{mediaUserName(mId)}</Tag>
-								{/each}
-							{/if}
-						</div>
-
-						<!-- Two even columns on phones, so Delete never ends up alone on its own row -->
-						<div class="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
-							<Button variant="outline" size="sm" onclick={() => openLinkSheet(acc)}>
-								<Link2 class="h-3.5 w-3.5" />
-								Link Users
-							</Button>
-							<Button variant="outline" size="sm" onclick={() => openManageAccount(acc)}>
-								<SlidersHorizontal class="h-3.5 w-3.5" />
-								Manage
-							</Button>
-							<Button
-								variant="outline"
-								size="sm"
-								disabled={accountActionBusyId === acc.id || disableReason !== null}
-								title={disableReason ?? undefined}
-								onclick={() => handleToggleDisabled(acc)}
-							>
-								{acc.disabled ? 'Enable' : 'Disable'}
-							</Button>
-							{#if acc.id !== authStore.principal?.accountId}
-								<DeleteAccountButton account={acc} ondelete={handleDeleteAccount} />
-							{/if}
-						</div>
+						{:else}
+							<EmptyState compact title="No terminations or guardrail events yet" class="py-4" />
+						{/if}
 					</div>
-				{/each}
-			</div>
-		{/if}
-	</section>
-
-	<!-- API Keys -->
-	<section class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
-		<!-- Each section creates its own items, as Webhooks does -->
-		<div class="flex flex-wrap items-center justify-between gap-2">
-			<div>
-				<h2 class="font-heading text-sm font-semibold text-fg-primary">
-					API Keys
-				</h2>
-				<p class="mt-0.5 text-xs text-fg-muted text-pretty">
-					Send in the <code class="font-mono">X-Api-Key</code> or <code class="font-mono">Authorization: Bearer</code> header · Hashed at rest · Raw key shown once
-				</p>
-			</div>
-			<Button variant="outline" size="sm" onclick={() => (createKeyOpen = true)}>
-				<KeyRound class="h-3.5 w-3.5" />
-				New API Key
-			</Button>
-		</div>
-
-		{#if createdRawKey}
-			<div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-direct-play bg-direct-play-soft p-3.5">
-				<div class="min-w-0">
-					<p class="font-heading text-xs font-semibold text-direct-play">
-						New API Key Created — Copy now, it will not be shown again
-					</p>
-					<p class="mt-1 break-all font-mono text-xs font-semibold text-fg-primary">
-						{createdRawKey}
-					</p>
-				</div>
-				<Button variant="outline" size="sm" onclick={copyKey}>
-					{#if copied}
-						<Check class="h-3.5 w-3.5" /> Copied
-					{:else}
-						<Copy class="h-3.5 w-3.5" /> Copy Key
-					{/if}
-				</Button>
-			</div>
-		{/if}
-
-		{#if apiKeys.length === 0}
-			<EmptyState compact title="No API keys yet" description="Tools such as Kometa, Seerr or Grafana sign in with an API key." />
-		{:else}
-			<div class="flex flex-col gap-2">
-				{#each apiKeys as key (key.id)}
-					{@const status = getApiKeyStatus(key)}
-					{@const revoked = status === 'REVOKED'}
-					{@const expired = status === 'EXPIRED'}
-					<div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-elevated px-3.5 py-2.5">
-						<div class="min-w-0">
-							<p class={revoked || expired ? 'font-heading text-xs font-semibold text-fg-muted line-through' : 'font-heading text-xs font-semibold text-fg-primary'}>
-								{key.name}
-							</p>
-							<p class="mt-0.5 text-xs text-fg-muted text-pretty">
-								<span class="font-mono">{key.keyPrefix}…</span> · {key.role} · {#if revoked}Revoked <Timestamp at={key.revokedAtMs} />{:else if key.lastUsedAtMs}Last used <Timestamp at={key.lastUsedAtMs} />{:else}Never used{/if} · {formatApiKeyExpiry(key.expiresAtMs, Date.now(), preferencesStore.prefs)}
-							</p>
-						</div>
-						<div class="flex items-center gap-2">
-							<StatusBadge tone={revoked ? 'danger' : expired ? 'warning' : 'direct-play'}>
-								{status}
-							</StatusBadge>
-							{#if !revoked}
-								<ConfirmDestructiveButton
-									id={`revoke-key-${key.id}`}
-									title={`Revoke API key '${key.name}'?`}
-									description={revokeKeyDescription(key)}
-									confirmLabel="Revoke"
-									busyLabel="Revoking…"
-									triggerLabel={`Revoke API key ${key.name}`}
-									onconfirm={() => handleRevokeKey(key.id)}
-								>
-									Revoke
-								</ConfirmDestructiveButton>
-							{/if}
-						</div>
-					</div>
-				{/each}
-			</div>
-		{/if}
-	</section>
-
-	<!-- Stream Guardrails & Audit Log -->
-	<section class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
-		<div class="flex flex-wrap items-center justify-between gap-2">
-			<div class="flex items-center gap-2">
-				<ShieldAlert class="h-4 w-4 text-fg-secondary" />
-				<div>
-					<h2 class="font-heading text-sm font-semibold text-fg-primary">
-						Stream Guardrails &amp; Termination Audit
-					</h2>
-					<p class="mt-0.5 text-xs text-fg-muted text-pretty">
-						Automated resource-protection rules (default disabled; test safely with Dry-Run Warn before enforcing)
-					</p>
-				</div>
-			</div>
-			<Tag tone="neutral">Evaluated on stream updates</Tag>
-		</div>
-
-		{#if guardrailError}
-			<div role="alert" class="rounded-xl border border-danger/50 bg-danger-soft px-4 py-3 text-xs text-danger">
-				{guardrailError}
-			</div>
-		{/if}
-
-		{#if guardrails.length > 0}
-			<div class="grid grid-cols-1 gap-2.5 lg:grid-cols-3">
-				{#each guardrails as rule (rule.ruleType)}
-					<div class="flex flex-col justify-between gap-3 rounded-xl border border-border bg-elevated p-3.5">
-						<div class="flex flex-col gap-2">
-							<div class="flex flex-wrap items-start justify-between gap-2">
-								<h3 class="font-heading text-xs font-semibold text-fg-primary">
-									{guardrailTitle(rule.ruleType)}
-								</h3>
-								<StatusBadge tone={guardrailModeTone(rule.mode)}>
-									{guardrailModeLabel(rule.mode)}
-								</StatusBadge>
-							</div>
-							<div class="flex flex-wrap items-center gap-1.5">
-								<Tag tone="neutral">{guardrailThresholdLabel(rule)}</Tag>
-								{#if rule.isOverridden}
-									<Tag tone="neutral">Configured</Tag>
-								{/if}
-							</div>
-							<p class="line-clamp-2 text-xs text-fg-secondary text-pretty" title={rule.message}>
-								&ldquo;{rule.message}&rdquo;
-							</p>
-						</div>
-
-						<div class="flex items-center justify-between gap-2 border-t border-border pt-2.5">
-							<span class="truncate text-xs text-fg-muted">
-								{#if rule.updatedAtMs}
-									<Timestamp at={rule.updatedAtMs} />{rule.updatedBy ? ` · ${rule.updatedBy}` : ''}
-								{:else}
-									Environment default
-								{/if}
-							</span>
-							<Button variant="outline" size="sm" onclick={() => openEditGuardrail(rule)}>
-								<SlidersHorizontal class="h-3.5 w-3.5" />
-								Configure
-							</Button>
-						</div>
-					</div>
-				{/each}
-			</div>
-		{:else if loading}
-			<p class="py-4 text-center text-xs text-fg-muted">Loading guardrail rules…</p>
-		{/if}
-
-		<div class="flex flex-col gap-2.5 rounded-xl border border-border bg-elevated p-3.5">
-			<div class="flex flex-wrap items-center justify-between gap-2">
-				<div class="flex items-center gap-2">
-					<h3 class="font-heading text-xs font-semibold text-fg-primary">
-						Termination &amp; Guardrail Audit Log
-					</h3>
-					<Tag tone="neutral" mono>{auditTotalCount}</Tag>
-				</div>
-				<div class="flex flex-wrap items-center gap-1.5">
-					<SegmentedControl
-						options={AUDIT_SOURCE_OPTIONS}
-						value={auditSourceFilter}
-						onchange={(source) => void loadAudit(source)}
-						label="Audit log source"
-					/>
-					<Button
-						variant="outline"
-						size="sm"
-						disabled={auditLoading}
-						onclick={() => void loadAudit(auditSourceFilter)}
-					>
-						<RefreshCw class={`h-3 w-3 ${auditLoading ? 'animate-spin' : ''}`} />
-						Refresh
-					</Button>
-				</div>
-			</div>
-
-			{#if auditEntries.length === 0}
-				{#if auditSourceFilter !== 'ALL'}
-					<EmptyState
-						compact
-						title="No audit events match this filter"
-						action={{ label: 'Show all sources', onclick: () => void loadAudit('ALL') }}
-						class="py-4"
-					/>
 				{:else}
-					<EmptyState compact title="No terminations or guardrail events yet" class="py-4" />
-				{/if}
-			{:else}
-				<div class="flex flex-col gap-2">
-					{#each auditEntries as entry (entry.id)}
-						<div class="flex flex-col gap-1.5 rounded-lg border border-border bg-canvas px-3 py-2.5 text-xs">
-							<div class="flex flex-wrap items-center justify-between gap-2">
-								<div class="flex flex-wrap items-center gap-1.5">
-									<StatusBadge
-										tone={auditActionTone(entry.action)}
-									>
-										{auditActionLabel(entry.action)}
-									</StatusBadge>
-									<span class="font-heading font-semibold text-fg-primary">
-										{entry.actorName}
+					<div class="divide-y divide-border">
+						{#each auditEntries as entry (entry.id)}
+							<div class="flex flex-col gap-1.5 px-4 py-3 text-xs">
+								<div class="flex flex-wrap items-center justify-between gap-2">
+									<div class="flex flex-wrap items-center gap-1.5">
+										<StatusBadge tone={auditActionTone(entry.action)}>
+											{auditActionLabel(entry.action)}
+										</StatusBadge>
+										<span class="font-heading font-semibold text-fg-primary">
+											{entry.actorName}
+										</span>
+										<span class="text-fg-muted">→</span>
+										<span class="font-heading font-semibold text-cyan-hi">
+											{entry.targetUsername || entry.targetUserId || 'Unknown user'}
+										</span>
+										<span class="text-fg-secondary">· {entry.mediaTitle}</span>
+										{#if entry.videoResolution || entry.streamDecision}
+											<Tag tone="neutral" mono>
+												{[entry.videoResolution?.toUpperCase(), formatStreamDecision(entry.streamDecision)]
+													.filter(Boolean)
+													.join(' · ')}
+											</Tag>
+										{/if}
+									</div>
+									<span class="font-mono text-xs text-fg-muted">
+										<Timestamp at={entry.createdAtMs} />
 									</span>
-									<span class="text-fg-muted">→</span>
-									<span class="font-heading font-semibold text-cyan-hi">
-										{entry.targetUsername || entry.targetUserId || 'Unknown user'}
-									</span>
-									<span class="text-fg-secondary">· {entry.mediaTitle}</span>
-									{#if entry.videoResolution || entry.streamDecision}
-										<Tag tone="neutral" mono>
-											{[entry.videoResolution?.toUpperCase(), formatStreamDecision(entry.streamDecision)]
-												.filter(Boolean)
-												.join(' · ')}
-										</Tag>
-									{/if}
 								</div>
+								<p class="text-xs text-fg-secondary">
+									&ldquo;{entry.reason}&rdquo;
+								</p>
+								{#if entry.errorDetail}
+									<p class="font-mono text-xs text-danger">
+										Error: {entry.errorDetail}
+									</p>
+								{/if}
+							</div>
+						{/each}
+					</div>
+				{/if}
+			</section>
+		{:else if activeSection === 'webhooks'}
+			<!-- Outbound Webhooks -->
+			<WebhooksPanel />
+		{:else if activeSection === 'import'}
+			<!-- Data Import (Tautulli) -->
+			<section class="overflow-hidden rounded-xl border border-border bg-surface">
+				<div class="flex flex-col gap-3 border-b border-border px-4 py-3.5 sm:flex-row sm:items-start sm:justify-between">
+					<div class="min-w-0 flex-1">
+						<div class="flex items-center gap-2">
+							<Upload class="h-4 w-4 shrink-0 text-fg-secondary" />
+							<h2 class="font-heading text-sm font-semibold text-fg-primary">
+								Data Import (Tautulli)
+							</h2>
+						</div>
+						<p class="mt-0.5 text-xs text-fg-muted text-pretty">
+							Upload a <span class="font-mono">tautulli.db</span> SQLite database (max 256 MiB) to import historical users and playback sessions.
+						</p>
+					</div>
+					<Tag tone="neutral" class="self-start shrink-0">Safe to re-run</Tag>
+				</div>
+
+				<div class="flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center sm:justify-between">
+					<div class="flex min-w-0 flex-1 items-center gap-3">
+						<label class="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-border-strong bg-canvas px-3 py-2 font-heading text-xs font-semibold text-fg-primary transition-colors hover:border-cyan">
+							<Upload class="h-3.5 w-3.5 text-cyan" />
+							<span>Choose .db File</span>
+							<input
+								type="file"
+								accept=".db,.sqlite,.sqlite3"
+								onchange={handleImportFileChange}
+								class="sr-only"
+							/>
+						</label>
+						{#if selectedImportFile}
+							<div class="min-w-0">
+								<p class="truncate font-mono text-xs font-semibold text-fg-primary">
+									{selectedImportFile.name}
+								</p>
+								<p class="font-mono text-xs text-fg-muted">
+									{formatBytes(selectedImportFile.size)}
+								</p>
+							</div>
+						{:else}
+							<span class="text-xs text-fg-muted">No database file selected</span>
+						{/if}
+					</div>
+
+					<div class="flex flex-wrap items-center gap-2">
+						<Button
+							variant="outline"
+							size="md"
+							disabled={!selectedImportFile || importFileInvalid || importSubmitting}
+							onclick={() => runTautulliImport(true)}
+						>
+							<FileSpreadsheet class="h-3.5 w-3.5" />
+							{importSubmitting ? 'Processing…' : 'Dry Run Preview'}
+						</Button>
+						<Button
+							variant="primary"
+							size="md"
+							disabled={!selectedImportFile || importFileInvalid || importSubmitting}
+							onclick={() => runTautulliImport(false)}
+						>
+							<Upload class="h-3.5 w-3.5" />
+							{importSubmitting ? 'Importing…' : 'Run Import'}
+						</Button>
+					</div>
+				</div>
+
+				{#if importError}
+					<div role="alert" class="border-t border-border bg-danger-soft px-4 py-3 text-xs text-danger">
+						{importError}
+					</div>
+				{/if}
+
+				{#if importReport}
+					<div class="flex flex-col gap-3 border-t border-border px-4 py-4">
+						<div class="flex flex-wrap items-center justify-between gap-2">
+							<div class="flex items-center gap-2">
+								<StatusBadge tone={importReport.dryRun ? 'cyan' : 'direct-play'}>
+									{importReport.dryRun ? 'DRY RUN PREVIEW' : 'IMPORT COMPLETE'}
+								</StatusBadge>
 								<span class="font-mono text-xs text-fg-muted">
-									<Timestamp at={entry.createdAtMs} />
+									Server: {importReport.serverId}
 								</span>
 							</div>
-							<p class="text-xs text-fg-secondary">
-								&ldquo;{entry.reason}&rdquo;
-							</p>
-							{#if entry.errorDetail}
-								<p class="font-mono text-xs text-danger">
-									Error: {entry.errorDetail}
-								</p>
-							{/if}
+							<span class="font-mono text-xs text-fg-muted tabular-nums">
+								Users upserted: {importReport.usersUpserted}
+							</span>
 						</div>
-					{/each}
-				</div>
-			{/if}
-		</div>
-	</section>
 
-	<!-- Outbound Webhooks -->
-	<WebhooksPanel />
+						<div class="grid grid-cols-2 gap-4 border-t border-border pt-3 sm:grid-cols-5">
+							<div>
+								<p class="text-xs font-medium text-fg-muted">Users</p>
+								<p class="mt-0.5 font-mono text-base font-bold text-fg-primary tabular-nums">{importReport.usersDiscovered}</p>
+							</div>
+							<div>
+								<p class="text-xs font-medium text-fg-muted">Rows Read</p>
+								<p class="mt-0.5 font-mono text-base font-bold text-fg-primary tabular-nums">{importReport.historyRowsRead}</p>
+							</div>
+							<div>
+								<p class="text-xs font-medium text-fg-muted">
+									{importReport.dryRun ? 'Would Import' : 'Imported'}
+								</p>
+								<p class="mt-0.5 font-mono text-base font-bold text-direct-play tabular-nums">{importReport.historyImported}</p>
+							</div>
+							<div>
+								<p class="text-xs font-medium text-fg-muted">Skipped Duplicates</p>
+								<p class="mt-0.5 font-mono text-base font-bold text-fg-secondary tabular-nums">{importReport.historySkippedDuplicate}</p>
+							</div>
+							<div>
+								<p class="text-xs font-medium text-fg-muted">Malformed</p>
+								<p class={importReport.malformedRows > 0 ? 'mt-0.5 font-mono text-base font-bold text-danger tabular-nums' : 'mt-0.5 font-mono text-base font-bold text-fg-secondary tabular-nums'}>
+									{importReport.malformedRows}
+								</p>
+							</div>
+						</div>
 
-	<!-- Data Import (Tautulli) -->
-	<section class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
-		<div class="flex flex-wrap items-center justify-between gap-2">
-			<div>
-				<h2 class="font-heading text-sm font-semibold text-fg-primary">
-					Data Import (Tautulli)
-				</h2>
-				<p class="mt-0.5 text-xs text-fg-muted text-pretty">
-					Upload a <span class="font-mono">tautulli.db</span> SQLite database (max 256 MiB) to import historical users and playback sessions.
-				</p>
-			</div>
-			<Tag tone="neutral">Safe to re-run</Tag>
-		</div>
-
-		<div class="flex flex-col gap-3 rounded-xl border border-border bg-elevated p-3.5 sm:flex-row sm:items-center sm:justify-between">
-			<div class="flex min-w-0 flex-1 items-center gap-3">
-				<label class="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-border-strong bg-canvas px-3 py-2 font-heading text-xs font-semibold text-fg-primary transition-colors hover:border-cyan">
-					<Upload class="h-3.5 w-3.5 text-cyan" />
-					<span>Choose .db File</span>
-					<input
-						type="file"
-						accept=".db,.sqlite,.sqlite3"
-						onchange={handleImportFileChange}
-						class="sr-only"
-					/>
-				</label>
-				{#if selectedImportFile}
-					<div class="min-w-0">
-						<p class="truncate font-mono text-xs font-semibold text-fg-primary">
-							{selectedImportFile.name}
-						</p>
-						<p class="font-mono text-xs text-fg-muted">
-							{formatBytes(selectedImportFile.size)}
-						</p>
-					</div>
-				{:else}
-					<span class="text-xs text-fg-muted">No database file selected</span>
-				{/if}
-			</div>
-
-			<div class="flex flex-wrap items-center gap-2">
-				<Button
-					variant="outline"
-					size="md"
-					disabled={!selectedImportFile || importFileInvalid || importSubmitting}
-					onclick={() => runTautulliImport(true)}
-				>
-					<FileSpreadsheet class="h-3.5 w-3.5" />
-					{importSubmitting ? 'Processing…' : 'Dry Run Preview'}
-				</Button>
-				<Button
-					variant="primary"
-					size="md"
-					disabled={!selectedImportFile || importFileInvalid || importSubmitting}
-					onclick={() => runTautulliImport(false)}
-				>
-					<Upload class="h-3.5 w-3.5" />
-					{importSubmitting ? 'Importing…' : 'Run Import'}
-				</Button>
-			</div>
-		</div>
-
-		{#if importError}
-			<div role="alert" class="rounded-xl border border-danger/50 bg-danger-soft px-4 py-3 text-xs text-danger">
-				{importError}
-			</div>
-		{/if}
-
-		{#if importReport}
-			<div class="flex flex-col gap-3 rounded-xl border border-border bg-elevated p-3.5">
-				<div class="flex flex-wrap items-center justify-between gap-2">
-					<div class="flex items-center gap-2">
-						<StatusBadge tone={importReport.dryRun ? 'cyan' : 'direct-play'}>
-							{importReport.dryRun ? 'DRY RUN PREVIEW' : 'IMPORT COMPLETE'}
-						</StatusBadge>
-						<span class="font-mono text-xs text-fg-muted">
-							Server: {importReport.serverId}
-						</span>
-					</div>
-					<span class="font-mono text-xs text-fg-muted tabular-nums">
-						Users upserted: {importReport.usersUpserted}
-					</span>
-				</div>
-
-				<div class="grid grid-cols-2 gap-2.5 sm:grid-cols-5">
-					<div class="rounded-lg border border-border bg-canvas px-3 py-2">
-						<p class="text-xs font-medium text-fg-muted">Users</p>
-						<p class="mt-0.5 font-mono text-base font-bold text-fg-primary tabular-nums">{importReport.usersDiscovered}</p>
-					</div>
-					<div class="rounded-lg border border-border bg-canvas px-3 py-2">
-						<p class="text-xs font-medium text-fg-muted">Rows Read</p>
-						<p class="mt-0.5 font-mono text-base font-bold text-fg-primary tabular-nums">{importReport.historyRowsRead}</p>
-					</div>
-					<div class="rounded-lg border border-border bg-canvas px-3 py-2">
-						<p class="text-xs font-medium text-fg-muted">
-							{importReport.dryRun ? 'Would Import' : 'Imported'}
-						</p>
-						<p class="mt-0.5 font-mono text-base font-bold text-direct-play tabular-nums">{importReport.historyImported}</p>
-					</div>
-					<div class="rounded-lg border border-border bg-canvas px-3 py-2">
-						<p class="text-xs font-medium text-fg-muted">Skipped Duplicates</p>
-						<p class="mt-0.5 font-mono text-base font-bold text-fg-secondary tabular-nums">{importReport.historySkippedDuplicate}</p>
-					</div>
-					<div class="rounded-lg border border-border bg-canvas px-3 py-2">
-						<p class="text-xs font-medium text-fg-muted">Malformed</p>
-						<p class={importReport.malformedRows > 0 ? 'mt-0.5 font-mono text-base font-bold text-danger tabular-nums' : 'mt-0.5 font-mono text-base font-bold text-fg-secondary tabular-nums'}>
-							{importReport.malformedRows}
-						</p>
-					</div>
-				</div>
-
-				{#if importReport.warnings.length > 0}
-					<div class="rounded-lg border border-border bg-canvas">
-						<button
-							type="button"
-							onclick={() => (warningsOpen = !warningsOpen)}
-							class="flex w-full cursor-pointer items-center justify-between px-3 py-2 text-left text-xs font-semibold text-fg-secondary hover:text-fg-primary"
-						>
-							<span>Warnings ({importReport.warnings.length})</span>
-							<ChevronDown class={warningsOpen ? 'h-4 w-4 rotate-180 transition-transform' : 'h-4 w-4 transition-transform'} />
-						</button>
-						{#if warningsOpen}
-							<ul class="flex flex-col gap-1 border-t border-border px-3 py-2 font-mono text-xs text-fg-muted">
-								{#each importReport.warnings as warning}
-									<li>• {warning}</li>
-								{/each}
-							</ul>
+						{#if importReport.warnings.length > 0}
+							<div class="border-t border-border pt-2.5">
+								<button
+									type="button"
+									onclick={() => (warningsOpen = !warningsOpen)}
+									class="flex w-full cursor-pointer items-center justify-between py-1 text-left text-xs font-semibold text-fg-secondary hover:text-fg-primary"
+								>
+									<span>Warnings ({importReport.warnings.length})</span>
+									<ChevronDown class={warningsOpen ? 'h-4 w-4 rotate-180 transition-transform' : 'h-4 w-4 transition-transform'} />
+								</button>
+								{#if warningsOpen}
+									<ul class="mt-1.5 flex flex-col gap-1 font-mono text-xs text-fg-muted">
+										{#each importReport.warnings as warning}
+											<li>• {warning}</li>
+										{/each}
+									</ul>
+								{/if}
+							</div>
 						{/if}
 					</div>
 				{/if}
-			</div>
+			</section>
 		{/if}
-	</section>
-
-	<!-- System Health (/readyz & /healthz) -->
-	{#if readiness || health}
-		<section class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface px-4 py-3">
-			<div class="flex flex-wrap items-center gap-2">
-				<span class="font-heading text-xs font-semibold text-fg-primary">System Status</span>
-				{#if health?.version}
-					<Tag tone="cyan" mono>v{health.version}</Tag>
-				{/if}
-			</div>
-			{#if readiness?.checks}
-				<div class="flex flex-wrap items-center gap-2">
-					{#each Object.entries(readiness.checks) as [name, check]}
-						<StatusBadge tone={check.status === 'healthy' ? 'direct-play' : 'danger'} mono>
-							{name.toUpperCase()} · {check.status.toUpperCase()}
-						</StatusBadge>
-					{/each}
-				</div>
-			{/if}
-		</section>
-	{/if}
+	</div>
 </div>
 
 <!-- Plex PIN OAuth Wizard Sheet -->
@@ -2895,6 +2991,35 @@
 				</div>
 			{/if}
 
+			<div class="flex flex-wrap items-center gap-1.5 border-b border-border pb-3">
+				<Tag tone={manageTarget.authProvider === 'OIDC' ? 'cyan' : 'neutral'}>
+					{manageTarget.authProvider}
+				</Tag>
+				<Tag tone="neutral">{manageTarget.role}</Tag>
+				{#if manageTarget.role === 'ADMIN'}
+					<Tag tone="neutral">All Media Users</Tag>
+				{:else if manageTarget.authProvider === 'OIDC'}
+					<Tag tone="neutral">
+						{manageTarget.mediaUserLinkMode === 'MANUAL'
+							? 'Linked manually'
+							: emailLinkingEnabled
+								? 'Linked by email'
+								: 'Email linking off'}
+					</Tag>
+				{:else if manageTarget.linkedMediaUserIds.length === 0}
+					<Tag tone="neutral">No linked media users</Tag>
+				{:else}
+					<Tag tone="neutral">
+						{manageTarget.linkedMediaUserIds.length} linked media {manageTarget.linkedMediaUserIds.length === 1 ? 'user' : 'users'}
+					</Tag>
+				{/if}
+				{#if manageTarget.authProvider === 'OIDC'}
+					<Tag tone="neutral">
+						{manageTarget.roleMode === 'MANUAL' ? 'Role set manually' : 'Role from SSO groups'}
+					</Tag>
+				{/if}
+			</div>
+
 			<div class="flex flex-col gap-2.5 rounded-xl border border-border bg-elevated p-3.5">
 				<span class="font-heading text-xs font-semibold uppercase tracking-wider text-fg-secondary">
 					Profile
@@ -3228,3 +3353,17 @@
 		</form>
 	{/if}
 </Sheet>
+
+<ConfirmDialog
+	bind:open={deleteAccountOpen}
+	onOpenChange={(next) => {
+		deleteAccountOpen = next;
+	}}
+	id={`delete-account-${deleteAccountTarget?.id ?? 'none'}`}
+	title={`Delete account '${deleteAccountTarget?.username ?? ''}'?`}
+	description={deleteAccountTarget ? deleteAccountDescription(deleteAccountTarget) : ''}
+	confirmLabel="Delete"
+	busyLabel="Deleting…"
+	onconfirm={() => (deleteAccountTarget ? handleDeleteAccount(deleteAccountTarget) : Promise.resolve(null))}
+	returnFocusTo={deleteAccountTriggerEl}
+/>

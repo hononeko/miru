@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '$api/client';
 import type { AdminServerStatusDto, UserSummaryDto } from '$api/types';
@@ -169,6 +169,7 @@ describe('Multi-server Admin & Users views', () => {
 		cleanup();
 		serversStore.reset();
 		authStore.principal = null;
+		window.history.replaceState(null, '', '/admin');
 	});
 
 	it('renders per-server readiness cards and unambiguous server badges in RBAC Link Media Users sheet', async () => {
@@ -183,9 +184,12 @@ describe('Multi-server Admin & Users views', () => {
 			expect(screen.getByText('WS RECONNECTING')).toBeTruthy();
 		});
 
-		expect(screen.getByText('Alice (Studio Jellyfin)')).toBeTruthy();
+		await fireEvent.click(screen.getByRole('tab', { name: 'Accounts' }));
+		await waitFor(() => expect(screen.getByText('Alice (Studio Jellyfin)')).toBeTruthy());
 
-		await fireEvent.click(screen.getByRole('button', { name: 'Link Users' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'More actions for alice-viewer' }));
+		const menu = await waitFor(() => screen.getByRole('menu'));
+		await fireEvent.click(within(menu).getByRole('menuitem', { name: 'Link Users' }));
 		await waitFor(() => {
 			expect(screen.getByRole('heading', { name: 'Link Media Users · alice-viewer' })).toBeTruthy();
 		});
@@ -199,8 +203,11 @@ describe('Multi-server Admin & Users views', () => {
 		const put = vi.spyOn(api, 'PUT').mockResolvedValue({ data: {}, response: new Response(null, { status: 200 }) } as never);
 
 		render(AdminPage);
-		await waitFor(() => expect(screen.getByRole('button', { name: 'Link Users' })).toBeTruthy());
-		await fireEvent.click(screen.getByRole('button', { name: 'Link Users' }));
+		await fireEvent.click(screen.getByRole('tab', { name: 'Accounts' }));
+		await waitFor(() => expect(screen.getByRole('button', { name: 'More actions for alice-viewer' })).toBeTruthy());
+		await fireEvent.click(screen.getByRole('button', { name: 'More actions for alice-viewer' }));
+		const menu = await waitFor(() => screen.getByRole('menu'));
+		await fireEvent.click(within(menu).getByRole('menuitem', { name: 'Link Users' }));
 		await waitFor(() => expect(screen.getByRole('heading', { name: 'Link Media Users · alice-viewer' })).toBeTruthy());
 
 		const box = (externalId: string) =>

@@ -13,7 +13,8 @@ const PAGES = [
 	{ path: '/users', ready: (page: Page) => page.getByText('alice').first().waitFor({ state: 'visible' }) },
 	{ path: '/libraries', ready: (page: Page) => page.getByText('Movies').first().waitFor({ state: 'visible' }) },
 	{ path: '/libraries/1', ready: (page: Page) => page.getByRole('heading', { name: /Technical Breakdown/ }).waitFor({ state: 'visible' }) },
-	{ path: '/admin', ready: (page: Page) => page.locator('main').getByText('Home Plex').first().waitFor({ state: 'visible' }) }
+	{ path: '/admin', ready: (page: Page) => page.locator('main').getByText('Home Plex').first().waitFor({ state: 'visible' }) },
+	{ path: '/admin#accounts', ready: (page: Page) => page.getByRole('heading', { name: 'Accounts & Linked Media Users' }).waitFor({ state: 'visible' }) }
 ] as const;
 const VIEWPORTS = [
 	{ name: 'desktop', width: 1280, height: 800 },

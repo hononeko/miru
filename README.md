@@ -8,7 +8,7 @@ Built with **Kotlin 2.4 / JDK 25**, **Ktor 3**, **Arrow-kt**, and dual **SQLite 
 
 ### Desktop — Live Activity
 
-![Miru desktop dashboard showing live Plex and Jellyfin streams, bandwidth, direct play ratio, watch time, session breakdown, plays per day, and top watched titles](docs/screenshots/dashboard_web.png)
+![Miru desktop dashboard showing live Plex and Jellyfin streams, LAN and WAN bandwidth, stream delivery breakdown, active session cards, and recently watched plays with posters](docs/screenshots/dashboard_web.png)
 
 ### Mobile PWA — Dark & Light Themes
 

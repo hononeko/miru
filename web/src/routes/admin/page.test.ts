@@ -768,6 +768,99 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 				expect(screen.getByRole('heading', { name: 'API Keys' })).toBeTruthy();
 			});
 		});
+
+		it('keeps WebhooksPanel mounted across tab switches without refetching or flashing its loader', async () => {
+			const getSpy = vi.mocked(api.GET);
+			const webhookCalls = () =>
+				getSpy.mock.calls.filter((call) => (call as unknown[])[0] === '/api/v1/admin/webhooks').length;
+
+			render(AdminPage);
+			await waitFor(() => expect(screen.getByRole('heading', { name: 'Media Servers & Readiness' })).toBeTruthy());
+			expect(webhookCalls()).toBe(0);
+
+			await openTab('Webhooks');
+			await waitFor(() => expect(screen.getByText('No webhooks yet')).toBeTruthy());
+			expect(webhookCalls()).toBe(1);
+
+			await openTab('Servers');
+			expect(screen.getByRole('heading', { name: 'Media Servers & Readiness' })).toBeTruthy();
+
+			await openTab('Webhooks');
+			expect(screen.queryByText('Loading outbound webhooks…')).toBeNull();
+			expect(screen.getByText('No webhooks yet')).toBeTruthy();
+			expect(webhookCalls()).toBe(1);
+		});
+
+		it('keeps existing accounts rendered without flashing Loading accounts during post-mutation reloads', async () => {
+			let resolveReloadAccounts!: (value: unknown) => void;
+			let accountGets = 0;
+			const baseImpl = vi.mocked(api.GET).getMockImplementation() as (
+				url: string,
+				opts?: unknown
+			) => Promise<unknown>;
+			vi.mocked(api.GET).mockImplementation(((url: string, opts?: unknown) => {
+				if (url === '/api/v1/admin/accounts') {
+					accountGets++;
+					if (accountGets >= 2) {
+						return new Promise((resolve) => {
+							resolveReloadAccounts = resolve;
+						});
+					}
+				}
+				return baseImpl(url, opts);
+			}) as never);
+			vi.spyOn(api, 'PUT').mockResolvedValueOnce({
+				data: makeAccounts()[1],
+				response: new Response(null, { status: 200 })
+			} as never);
+
+			render(AdminPage);
+			await openTab('Accounts');
+			await waitFor(() => expect(screen.getByText('bob')).toBeTruthy());
+
+			const menu = await openRowMenu('bob');
+			await fireEvent.click(within(menu).getByRole('menuitem', { name: 'Link Users' }));
+			const dialog = await waitFor(() => screen.getByRole('dialog'));
+			await fireEvent.click(within(dialog).getByRole('button', { name: 'Save Linked Users' }));
+
+			await waitFor(() => expect(accountGets).toBe(2));
+			expect(screen.queryByText('Loading accounts…')).toBeNull();
+			expect(screen.getByText('bob')).toBeTruthy();
+
+			resolveReloadAccounts({
+				data: {
+					accounts: makeAccounts(),
+					emailLinkingEnabled: false
+				},
+				response: new Response(null, { status: 200 })
+			});
+			await waitFor(() => expect(screen.getByText('bob')).toBeTruthy());
+		});
+
+		it('shows Loading API keys instead of flashing No API keys yet on initial direct navigation', async () => {
+			let resolveKeys!: (value: unknown) => void;
+			const baseImpl = vi.mocked(api.GET).getMockImplementation() as (
+				url: string,
+				opts?: unknown
+			) => Promise<unknown>;
+			vi.mocked(api.GET).mockImplementation(((url: string, opts?: unknown) => {
+				if (url === '/api/v1/admin/api-keys') {
+					return new Promise((resolve) => {
+						resolveKeys = resolve;
+					});
+				}
+				return baseImpl(url, opts);
+			}) as never);
+
+			window.history.replaceState(null, '', '/admin#api-keys');
+			render(AdminPage);
+
+			expect(screen.getByText('Loading API keys…')).toBeTruthy();
+			expect(screen.queryByText('No API keys yet')).toBeNull();
+
+			resolveKeys({ data: { apiKeys: [] }, response: new Response(null, { status: 200 }) });
+			await waitFor(() => expect(screen.getByText('No API keys yet')).toBeTruthy());
+		});
 	});
 
 	describe('Tautulli import size limit', () => {

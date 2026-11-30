@@ -30,6 +30,7 @@
 	import ConfirmDialog from '$components/ui/ConfirmDialog.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import Sheet from '$components/ui/Sheet.svelte';
+	import { latestRequest } from '$lib/latestRequest';
 	import { preferencesStore } from '$stores/preferences.svelte';
 
 	type ScopeableServer = {
@@ -247,7 +248,9 @@
 	let fetchedServers = $state<Array<ScopeableServer & { id: string }>>([]);
 	let encryptionKeyConfigured = $state(true);
 	let loadingTargets = $state(true);
+	let hasLoadedTargets = $state(false);
 	let panelError = $state<string | null>(null);
+	const startTargetsRequest = latestRequest();
 
 	const availableServers = $derived.by(() => {
 		const source = propServers ?? fetchedServers;
@@ -268,6 +271,7 @@
 	let deliveries = $state<WebhookDeliveryDto[]>([]);
 	let deliveryTotalCount = $state(0);
 	let deliveryStatusFilter = $state<'ALL' | WebhookDeliveryStatus>('ALL');
+	let loadedDeliveryStatusFilter = $state<'ALL' | WebhookDeliveryStatus>('ALL');
 	const DELIVERY_STATUS_OPTIONS: ReadonlyArray<SegmentOption<'ALL' | WebhookDeliveryStatus>> = [
 		{ value: 'ALL', label: 'All' },
 		{ value: 'DELIVERED', label: 'Delivered' },
@@ -275,9 +279,11 @@
 		{ value: 'FAILED', label: 'Failed' }
 	];
 	let deliveryTargetFilter = $state<string>('ALL');
+	let loadedDeliveryTargetFilter = $state<string>('ALL');
 	let deliveryOffset = $state(0);
 	let loadingDeliveries = $state(false);
 	let expandedErrorIds = $state<Record<string, boolean>>({});
+	const startDeliveriesRequest = latestRequest();
 
 	// Per-target transient states
 	let testingTargetId = $state<string | null>(null);
@@ -351,16 +357,22 @@
 	let formError = $state<string | null>(null);
 
 	async function loadTargets() {
+		const isLatest = startTargetsRequest();
 		loadingTargets = true;
 		panelError = null;
 		try {
 			const res = unwrap(await api.GET('/api/v1/admin/webhooks'));
+			if (!isLatest()) return;
 			targets = res.targets;
 			encryptionKeyConfigured = res.encryptionKeyConfigured;
+			hasLoadedTargets = true;
 		} catch (e) {
+			if (!isLatest()) return;
 			panelError = e instanceof MiruApiError ? e.detail : 'Failed to load outbound webhooks';
 		} finally {
-			loadingTargets = false;
+			if (isLatest()) {
+				loadingTargets = false;
+			}
 		}
 	}
 
@@ -369,6 +381,7 @@
 		targetFilter: string = deliveryTargetFilter,
 		offset: number = deliveryOffset
 	) {
+		const isLatest = startDeliveriesRequest();
 		deliveryStatusFilter = statusFilter;
 		deliveryTargetFilter = targetFilter;
 		deliveryOffset = offset;
@@ -386,12 +399,18 @@
 					}
 				})
 			);
+			if (!isLatest()) return;
 			deliveries = data.items;
 			deliveryTotalCount = data.totalCount;
+			loadedDeliveryStatusFilter = statusFilter;
+			loadedDeliveryTargetFilter = targetFilter;
 		} catch (e) {
+			if (!isLatest()) return;
 			panelError = e instanceof MiruApiError ? e.detail : 'Failed to load webhook deliveries';
 		} finally {
-			loadingDeliveries = false;
+			if (isLatest()) {
+				loadingDeliveries = false;
+			}
 		}
 	}
 
@@ -718,7 +737,7 @@
 			</div>
 		{/if}
 
-		{#if loadingTargets}
+		{#if loadingTargets && !hasLoadedTargets}
 			<p class="px-4 py-6 text-center text-xs text-fg-muted">Loading outbound webhooks…</p>
 		{:else if targets.length === 0}
 			<div class="p-4">
@@ -858,7 +877,10 @@
 				<SegmentedControl
 					options={DELIVERY_STATUS_OPTIONS}
 					value={deliveryStatusFilter}
-					onchange={(status) => void loadDeliveries(status, deliveryTargetFilter, 0)}
+					onchange={(status) => {
+						if (status === deliveryStatusFilter) return;
+						void loadDeliveries(status, deliveryTargetFilter, 0);
+					}}
 					label="Delivery status"
 				/>
 
@@ -890,7 +912,7 @@
 
 		{#if deliveries.length === 0}
 			<div class="p-4">
-				{#if deliveryStatusFilter !== 'ALL' || deliveryTargetFilter !== 'ALL'}
+				{#if loadedDeliveryStatusFilter !== 'ALL' || loadedDeliveryTargetFilter !== 'ALL'}
 					<EmptyState
 						compact
 						title="No deliveries match these filters"

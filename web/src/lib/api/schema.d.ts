@@ -2712,7 +2712,7 @@ export interface components {
             offset: number;
         };
         /** @enum {string} */
-        WebhookEventType: "transcode.started" | "stream.concurrent_limit" | "stream.buffering_spike" | "stream.terminated" | "server.unreachable" | "server.recovered" | "playback.watched";
+        WebhookEventType: "transcode.started" | "stream.decision_changed" | "stream.concurrent_limit" | "stream.buffering_spike" | "bandwidth.threshold" | "stream.terminated" | "stream.terminate_failed" | "guardrail.warned" | "server.unreachable" | "server.recovered" | "server.realtime_degraded" | "server.realtime_restored" | "playback.started" | "playback.stopped" | "playback.paused" | "playback.resumed" | "playback.watched" | "library.item_added" | "library.sync_completed" | "library.sync_failed" | "user.new_device" | "user.added" | "user.access_revoked" | "auth.unlinked_user_login" | "auth.rate_limited" | "import.completed" | "import.failed";
         /** @enum {string} */
         WebhookDeliveryStatus: "DELIVERED" | "RETRYING" | "FAILED";
         /**
@@ -2734,6 +2734,9 @@ export interface components {
             bufferingSpikeThreshold: number;
             bufferingWindowSeconds: number;
             transcode4kOnly: boolean;
+            transcodeSwOnly: boolean;
+            bandwidthThresholdMbps: number;
+            bandwidthWanOnly: boolean;
             serverScope: components["schemas"]["WebhookServerScope"];
             /** @description Media server IDs matched when serverScope is SELECTED; empty when serverScope is ALL or all scoped servers were removed. */
             serverIds: string[];
@@ -2765,6 +2768,12 @@ export interface components {
             bufferingWindowSeconds: number;
             /** @default false */
             transcode4kOnly: boolean;
+            /** @default false */
+            transcodeSwOnly: boolean;
+            /** @default 50 */
+            bandwidthThresholdMbps: number;
+            /** @default true */
+            bandwidthWanOnly: boolean;
             /** @default ALL */
             serverScope: components["schemas"]["WebhookServerScope"];
             /**
@@ -2788,6 +2797,9 @@ export interface components {
             bufferingSpikeThreshold?: number | null;
             bufferingWindowSeconds?: number | null;
             transcode4kOnly?: boolean | null;
+            transcodeSwOnly?: boolean | null;
+            bandwidthThresholdMbps?: number | null;
+            bandwidthWanOnly?: boolean | null;
             serverScope?: components["schemas"]["WebhookServerScope"];
             /** @description Replacement list of media server IDs when serverScope is SELECTED; must be empty when serverScope is ALL. */
             serverIds?: string[] | null;
@@ -5008,7 +5020,7 @@ export interface operations {
         parameters: {
             query?: {
                 targetId?: string;
-                eventType?: "transcode.started" | "stream.concurrent_limit" | "stream.buffering_spike" | "stream.terminated" | "server.unreachable" | "server.recovered" | "playback.watched" | "webhook.test";
+                eventType?: "transcode.started" | "stream.decision_changed" | "stream.concurrent_limit" | "stream.buffering_spike" | "bandwidth.threshold" | "stream.terminated" | "stream.terminate_failed" | "guardrail.warned" | "server.unreachable" | "server.recovered" | "server.realtime_degraded" | "server.realtime_restored" | "playback.started" | "playback.stopped" | "playback.paused" | "playback.resumed" | "playback.watched" | "library.item_added" | "library.sync_completed" | "library.sync_failed" | "user.new_device" | "user.added" | "user.access_revoked" | "auth.unlinked_user_login" | "auth.rate_limited" | "import.completed" | "import.failed" | "webhook.test";
                 status?: components["schemas"]["WebhookDeliveryStatus"];
                 limit?: number;
                 offset?: number;

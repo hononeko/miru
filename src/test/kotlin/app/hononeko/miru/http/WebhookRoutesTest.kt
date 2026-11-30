@@ -924,4 +924,95 @@ class WebhookRoutesTest :
                 }
             }
         }
+
+        test("supports transcodeSwOnly, bandwidthThresholdMbps, bandwidthWanOnly, and expanded event types with validation") {
+            createWebhookRoutesHarness().use { h ->
+                val adminLogin = h.authService.setupInitialAdmin("admin", "AdminPass1234").shouldBeRight()
+                testApplication {
+                    application {
+                        miruModule(
+                            config = h.appConfig,
+                            authService = h.authService,
+                            webhookService = h.webhookService,
+                        )
+                    }
+
+                    // Reject bandwidthThresholdMbps out of bounds (0 and 10_001)
+                    for (invalidMbps in listOf(0, 10_001)) {
+                        val badRes =
+                            client.post("/api/v1/admin/webhooks") {
+                                cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                                contentType(ContentType.Application.Json)
+                                setBody(
+                                    MiruJson.encodeToString(
+                                        CreateWebhookTargetRequest.serializer(),
+                                        CreateWebhookTargetRequest(
+                                            name = "Bad BW",
+                                            url = "http://192.168.1.50/bw",
+                                            subscribedEvents = listOf("bandwidth.threshold"),
+                                            bandwidthThresholdMbps = invalidMbps,
+                                        ),
+                                    ),
+                                )
+                            }
+                        badRes.status shouldBe HttpStatusCode.BadRequest
+                        badRes.bodyAsText() shouldContain "bandwidthThresholdMbps"
+                    }
+
+                    // Create with new events + filters
+                    val createRes =
+                        client.post("/api/v1/admin/webhooks") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            contentType(ContentType.Application.Json)
+                            setBody(
+                                MiruJson.encodeToString(
+                                    CreateWebhookTargetRequest.serializer(),
+                                    CreateWebhookTargetRequest(
+                                        name = "Expanded Ops Hook",
+                                        url = "http://192.168.1.50/ops",
+                                        subscribedEvents =
+                                            listOf(
+                                                "playback.started",
+                                                "library.item_added",
+                                                "bandwidth.threshold",
+                                                "guardrail.warned",
+                                                "auth.rate_limited",
+                                            ),
+                                        transcodeSwOnly = true,
+                                        bandwidthThresholdMbps = 75,
+                                        bandwidthWanOnly = false,
+                                    ),
+                                ),
+                            )
+                        }
+                    createRes.status shouldBe HttpStatusCode.Created
+                    val created = MiruJson.decodeFromString<WebhookTargetDto>(createRes.bodyAsText())
+                    created.transcodeSwOnly shouldBe true
+                    created.bandwidthThresholdMbps shouldBe 75
+                    created.bandwidthWanOnly shouldBe false
+
+                    // PATCH updates bandwidthThresholdMbps and toggles flags
+                    val patchRes =
+                        client.patch("/api/v1/admin/webhooks/${created.id}") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            contentType(ContentType.Application.Json)
+                            setBody(
+                                MiruJson.encodeToString(
+                                    UpdateWebhookTargetRequest.serializer(),
+                                    UpdateWebhookTargetRequest(
+                                        transcodeSwOnly = false,
+                                        bandwidthThresholdMbps = 120,
+                                        bandwidthWanOnly = true,
+                                    ),
+                                ),
+                            )
+                        }
+                    patchRes.status shouldBe HttpStatusCode.OK
+                    val patched = MiruJson.decodeFromString<WebhookTargetDto>(patchRes.bodyAsText())
+                    patched.transcodeSwOnly shouldBe false
+                    patched.bandwidthThresholdMbps shouldBe 120
+                    patched.bandwidthWanOnly shouldBe true
+                }
+            }
+        }
     })

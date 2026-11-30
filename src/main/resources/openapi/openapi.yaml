@@ -1878,12 +1878,32 @@ paths:
             type: string
             enum:
               - transcode.started
+              - stream.decision_changed
               - stream.concurrent_limit
               - stream.buffering_spike
+              - bandwidth.threshold
               - stream.terminated
+              - stream.terminate_failed
+              - guardrail.warned
               - server.unreachable
               - server.recovered
+              - server.realtime_degraded
+              - server.realtime_restored
+              - playback.started
+              - playback.stopped
+              - playback.paused
+              - playback.resumed
               - playback.watched
+              - library.item_added
+              - library.sync_completed
+              - library.sync_failed
+              - user.new_device
+              - user.added
+              - user.access_revoked
+              - auth.unlinked_user_login
+              - auth.rate_limited
+              - import.completed
+              - import.failed
               - webhook.test
         - name: status
           in: query
@@ -7481,12 +7501,32 @@ components:
       type: string
       enum:
         - transcode.started
+        - stream.decision_changed
         - stream.concurrent_limit
         - stream.buffering_spike
+        - bandwidth.threshold
         - stream.terminated
+        - stream.terminate_failed
+        - guardrail.warned
         - server.unreachable
         - server.recovered
+        - server.realtime_degraded
+        - server.realtime_restored
+        - playback.started
+        - playback.stopped
+        - playback.paused
+        - playback.resumed
         - playback.watched
+        - library.item_added
+        - library.sync_completed
+        - library.sync_failed
+        - user.new_device
+        - user.added
+        - user.access_revoked
+        - auth.unlinked_user_login
+        - auth.rate_limited
+        - import.completed
+        - import.failed
 
     WebhookDeliveryStatus:
       type: string
@@ -7512,6 +7552,9 @@ components:
         - bufferingSpikeThreshold
         - bufferingWindowSeconds
         - transcode4kOnly
+        - transcodeSwOnly
+        - bandwidthThresholdMbps
+        - bandwidthWanOnly
         - serverScope
         - serverIds
         - createdAtMs
@@ -7545,6 +7588,12 @@ components:
         bufferingWindowSeconds:
           type: integer
         transcode4kOnly:
+          type: boolean
+        transcodeSwOnly:
+          type: boolean
+        bandwidthThresholdMbps:
+          type: integer
+        bandwidthWanOnly:
           type: boolean
         serverScope:
           $ref: '#/components/schemas/WebhookServerScope'
@@ -7625,6 +7674,17 @@ components:
         transcode4kOnly:
           type: boolean
           default: false
+        transcodeSwOnly:
+          type: boolean
+          default: false
+        bandwidthThresholdMbps:
+          type: integer
+          minimum: 1
+          maximum: 10000
+          default: 50
+        bandwidthWanOnly:
+          type: boolean
+          default: true
         serverScope:
           $ref: '#/components/schemas/WebhookServerScope'
           default: ALL
@@ -7693,6 +7753,17 @@ components:
           maximum: 3600
           nullable: true
         transcode4kOnly:
+          type: boolean
+          nullable: true
+        transcodeSwOnly:
+          type: boolean
+          nullable: true
+        bandwidthThresholdMbps:
+          type: integer
+          minimum: 1
+          maximum: 10000
+          nullable: true
+        bandwidthWanOnly:
           type: boolean
           nullable: true
         serverScope:

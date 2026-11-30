@@ -21,9 +21,13 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.double
 import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
@@ -334,7 +338,7 @@ class WebhookRailTest :
 
             // Every field has a row with its type, and no row is about a field that is not sent
             val documentedTypes =
-                Regex("""(?m)^\| `(\w+)` \| (string|integer|number|boolean|object) \| .* \|$""")
+                Regex("""(?m)^\| `(\w+)` \| (string|integer|number|boolean|object|array) \| .* \|$""")
                     .findAll(docs)
                     .map { it.groupValues[1] to it.groupValues[2] }
                     .toSet()
@@ -381,13 +385,160 @@ class WebhookRailTest :
             MiruJson.encodeToJsonElement(defaultTestServer).jsonObject["externalUrl"]?.jsonPrimitive?.content shouldBe
                 "https://plex.example.com"
         }
+
+        test("enforces transcodeSwOnly filter, bandwidth threshold hysteresis, and omits server on Miru-wide auth events") {
+            val swOnly =
+                testWebhookTarget(
+                    id = "wh-sw",
+                    events = listOf(WebhookEventType.TRANSCODE_STARTED),
+                    transcodeSwOnly = true,
+                    cooldownSeconds = 0,
+                )
+            val swAnd4k =
+                testWebhookTarget(
+                    id = "wh-sw-4k",
+                    events = listOf(WebhookEventType.TRANSCODE_STARTED),
+                    transcode4kOnly = true,
+                    transcodeSwOnly = true,
+                    cooldownSeconds = 0,
+                )
+            val wanBw =
+                testWebhookTarget(
+                    id = "wh-wan-bw",
+                    events = listOf(WebhookEventType.BANDWIDTH_THRESHOLD),
+                    bandwidthThresholdMbps = 25,
+                    bandwidthWanOnly = true,
+                    cooldownSeconds = 0,
+                )
+            val totalBw =
+                testWebhookTarget(
+                    id = "wh-total-bw",
+                    events = listOf(WebhookEventType.BANDWIDTH_THRESHOLD),
+                    bandwidthThresholdMbps = 40,
+                    bandwidthWanOnly = false,
+                    cooldownSeconds = 0,
+                )
+            val allAuth =
+                testWebhookTarget(
+                    id = "wh-all-auth",
+                    events = listOf(WebhookEventType.AUTH_RATE_LIMITED, WebhookEventType.AUTH_UNLINKED_USER_LOGIN),
+                    serverScope = WebhookServerScope.ALL,
+                    cooldownSeconds = 0,
+                )
+            val scopedAuth =
+                testWebhookTarget(
+                    id = "wh-scoped-auth",
+                    events = listOf(WebhookEventType.AUTH_RATE_LIMITED, WebhookEventType.AUTH_UNLINKED_USER_LOGIN),
+                    serverScope = WebhookServerScope.SELECTED,
+                    serverIds = listOf("srv-1"),
+                    cooldownSeconds = 0,
+                )
+
+            val resolver =
+                FakeWebhookContextResolver(
+                    servers = mapOf("srv-1" to defaultTestServer),
+                    defaultServer = defaultTestServer,
+                    users = mapOf("u-1" to defaultTestUser),
+                )
+            val (rail, _) =
+                createInMemoryWebhookRail(
+                    targets = listOf(swOnly, swAnd4k, wanBw, totalBw, allAuth, scopedAuth),
+                    resolver = resolver,
+                )
+
+            // HW 4K transcode -> excluded by both SW-only targets
+            val hw4k =
+                testActiveSession(
+                    streamDecision = "transcode",
+                    videoDecision = "transcode",
+                    videoResolution = "4k",
+                    hwTranscode = true,
+                )
+            rail.process(WebhookEvent.TranscodeStarted.fromSession(hw4k, is4k = true, timestampMs = 1_000L)).shouldBeEmpty()
+
+            // SW 1080p transcode -> matches wh-sw only
+            val sw1080 =
+                testActiveSession(
+                    streamDecision = "transcode",
+                    videoDecision = "transcode",
+                    videoResolution = "1080p",
+                    hwTranscode = false,
+                )
+            rail.process(WebhookEvent.TranscodeStarted.fromSession(sw1080, is4k = false, timestampMs = 2_000L))
+                .map { it.target.id } shouldBe listOf("wh-sw")
+
+            // SW 4K transcode -> matches both wh-sw and wh-sw-4k
+            val sw4k = sw4kSession()
+            rail.process(WebhookEvent.TranscodeStarted.fromSession(sw4k, is4k = true, timestampMs = 3_000L))
+                .map { it.target.id } shouldBe listOf("wh-sw", "wh-sw-4k")
+
+            // Bandwidth: 30 Mbps WAN + 20 Mbps LAN = 50 Mbps total -> triggers both wh-wan-bw (>25) and wh-total-bw (>40)
+            val bwMatches =
+                rail.process(
+                    WebhookEvent.BandwidthThreshold(
+                        serverId = "srv-1",
+                        wanBandwidthKbps = 30_000,
+                        totalBandwidthKbps = 50_000,
+                        wanStreamCount = 2,
+                        activeStreamCount = 3,
+                        timestampMs = 4_000L,
+                    ),
+                )
+            bwMatches.map { it.target.id } shouldBe listOf("wh-wan-bw", "wh-total-bw")
+            bwMatches[0].payload.details["bandwidthMbps"]?.jsonPrimitive?.double shouldBe 30.0
+            bwMatches[0].payload.details["wanOnly"]?.jsonPrimitive?.boolean shouldBe true
+            bwMatches[0].payload.details["streamCount"]?.jsonPrimitive?.int shouldBe 2
+            bwMatches[1].payload.details["bandwidthMbps"]?.jsonPrimitive?.double shouldBe 50.0
+            bwMatches[1].payload.details["wanOnly"]?.jsonPrimitive?.boolean shouldBe false
+            bwMatches[1].payload.details["streamCount"]?.jsonPrimitive?.int shouldBe 3
+
+            // Still elevated -> watermark suppresses repeat even with cooldownSeconds=0
+            rail
+                .process(
+                    WebhookEvent.BandwidthThreshold("srv-1", 32_000, 52_000, 2, 3, timestampMs = 5_000L),
+                ).shouldBeEmpty()
+
+            // Drop WAN below 25 Mbps while total stays 45 Mbps -> only wh-wan-bw re-arms
+            rail.syncBandwidthNow("srv-1", wanBandwidthKbps = 20_000, totalBandwidthKbps = 45_000)
+            val rearmedMatches =
+                rail.process(
+                    WebhookEvent.BandwidthThreshold("srv-1", 28_000, 48_000, 2, 3, timestampMs = 6_000L),
+                )
+            rearmedMatches.map { it.target.id } shouldBe listOf("wh-wan-bw")
+
+            // Miru-wide auth events match ALL targets only and omit `server` from payload JSON
+            val rateLimited =
+                rail.process(
+                    WebhookEvent.AuthRateLimited(
+                        endpoint = "login",
+                        limitType = "ip",
+                        clientIp = "203.0.113.5",
+                        retryAfterSeconds = 60,
+                        timestampMs = 7_000L,
+                    ),
+                )
+            rateLimited.map { it.target.id } shouldBe listOf("wh-all-auth")
+            rateLimited[0].payload.server shouldBe null
+            MiruJson.encodeToJsonElement(rateLimited[0].payload).jsonObject shouldNotContainKey "server"
+        }
     })
+
+private fun sw4kSession() =
+    testActiveSession(
+        sessionKey = "15",
+        ratingKey = "rk-sw-4k",
+        streamDecision = "transcode",
+        videoDecision = "transcode",
+        videoResolution = "4k",
+        hwTranscode = false,
+    )
 
 /** The names and types of the fields in [json] and in the objects it contains. */
 private fun typesOf(json: JsonObject): List<Pair<String, String>> =
     json.flatMap { (name, value) ->
         when {
             value is JsonObject -> listOf(name to "object") + typesOf(value)
+            value is JsonArray -> listOf(name to "array")
             value.jsonPrimitive.isString -> listOf(name to "string")
             value.jsonPrimitive.booleanOrNull != null -> listOf(name to "boolean")
             value.jsonPrimitive.longOrNull != null -> listOf(name to "integer")
@@ -397,7 +548,14 @@ private fun typesOf(json: JsonObject): List<Pair<String, String>> =
 
 private suspend fun samplePayloadOfEveryEvent(): Map<String, WebhookPayload> {
     val seq = AtomicInteger(0)
-    val target = testWebhookTarget(cooldownSeconds = 0, concurrentStreamThreshold = 2, bufferingSpikeThreshold = 2)
+    val target =
+        testWebhookTarget(
+            cooldownSeconds = 0,
+            concurrentStreamThreshold = 2,
+            bufferingSpikeThreshold = 2,
+            bandwidthThresholdMbps = 20,
+            bandwidthWanOnly = false,
+        )
     val (rail, sink) =
         createInMemoryWebhookRail(
             targets = listOf(target),
@@ -409,50 +567,56 @@ private suspend fun samplePayloadOfEveryEvent(): Map<String, WebhookPayload> {
             idGenerator = { "evt-${seq.incrementAndGet()}" },
         )
     val emitted = RecordingWebhookEmitter()
-    val sessionSource = SessionWebhookSource(emitter = emitted)
+    val sessionSource = SessionWebhookSource(emitter = emitted, deviceSeenChecker = { _, _ -> false })
     val healthSource = ServerHealthWebhookSource(emitter = emitted)
 
     val base = testActiveSession(streamDecision = "transcode", videoDecision = "transcode", videoResolution = "4k", hwTranscode = true)
-    val session = base.copy(media = base.media.copy(grandparentTitle = "Severance"))
+    val richMedia =
+        MediaMetadataRecord(
+            ratingKey = base.media.ratingKey,
+            mediaType = "episode",
+            title = "Half Loop",
+            parentTitle = "Season 1",
+            grandparentTitle = "Severance",
+            parentIndex = 1,
+            mediaIndex = 2,
+            year = 2022,
+            librarySectionKey = "2",
+            durationMs = 3_000_000L,
+        )
+    val session =
+        base.copy(
+            media = richMedia,
+            streamTech = base.streamTech.copy(bandwidthKbps = 25_000),
+            player = base.player.copy(playerMachineId = "dev-tv-1", playerProduct = "Plex for Apple TV"),
+        )
     val others = listOf(testActiveSession(sessionKey = "11"), testActiveSession(sessionKey = "12"))
+    val paused = session.copy(state = "paused", pausedDurationSec = 15)
     val buffering = session.copy(state = "buffering")
     val watchedHistory =
         testPlaybackHistory(
-            media =
-                MediaMetadataRecord(
-                    ratingKey = session.media.ratingKey,
-                    mediaType = "episode",
-                    title = "Half Loop",
-                    parentTitle = "Season 1",
-                    grandparentTitle = "Severance",
-                    parentIndex = 1,
-                    mediaIndex = 2,
-                    year = 2022,
-                    librarySectionKey = "2",
-                    durationMs = 3_000_000L,
-                ),
+            media = richMedia,
             streamTech = session.streamTech,
             startedAtMs = 10_000L,
             stoppedAtMs = 45_000L,
         )
 
     sessionSource.onSessionEvent(SessionEvent.SessionStarted("srv-1", session.key, 10_000L, session), others + session)
+    sessionSource.onSessionEvent(
+        SessionEvent.SessionUpdated("srv-1", paused.key, 12_000L, paused, "playing", "direct_play", true),
+        listOf(paused),
+    )
+    sessionSource.onSessionEvent(
+        SessionEvent.SessionUpdated("srv-1", session.key, 15_000L, session, "paused", "transcode", false),
+        listOf(session),
+    )
     for (atMs in listOf(20_000L, 30_000L)) {
         sessionSource.onSessionEvent(
             SessionEvent.SessionUpdated("srv-1", buffering.key, atMs, buffering, "playing", "transcode", false),
             listOf(buffering),
         )
     }
-    emitted.emit(
-        WebhookEvent.StreamTerminated.fromSession(
-            session = session,
-            reason = "4K",
-            source = TerminationAuditSource.GUARDRAIL,
-            ruleType = GuardrailRuleType.TRANSCODE_4K,
-            actorName = "guardrail",
-            timestampMs = 40_000L,
-        ),
-    )
+    emitSampleOperationalEvents(emitted, session)
     sessionSource.onSessionEvent(
         SessionEvent.SessionStopped("srv-1", session.key, 45_000L, session, watchedHistory, false, StopReason.EXPLICIT_STOP, true),
         emptyList(),
@@ -467,4 +631,75 @@ private suspend fun samplePayloadOfEveryEvent(): Map<String, WebhookPayload> {
     }
     val payloads = sink.deliveries.map { it.payload } + buildTestWebhookPayload(defaultTestServer, 90_000L, eventId = "evt-test")
     return payloads.associateBy { it.event }
+}
+
+private fun emitSampleOperationalEvents(
+    emitted: RecordingWebhookEmitter,
+    session: app.hononeko.miru.persistence.model.ActiveSessionRecord,
+) {
+    emitted.emit(
+        WebhookEvent.StreamTerminated.fromSession(
+            session = session,
+            reason = "4K",
+            source = TerminationAuditSource.GUARDRAIL,
+            ruleType = GuardrailRuleType.TRANSCODE_4K,
+            actorName = "guardrail",
+            timestampMs = 40_000L,
+        ),
+    )
+    emitted.emit(
+        WebhookEvent.StreamTerminateFailed(
+            serverId = "srv-1",
+            userId = session.userId,
+            sessionKey = session.sessionKey,
+            ratingKey = session.media.ratingKey,
+            session = session.toWebhookSessionPayload(),
+            reason = "4K",
+            source = TerminationAuditSource.GUARDRAIL,
+            ruleType = GuardrailRuleType.TRANSCODE_4K,
+            actorName = "guardrail",
+            errorMessage = "upstream 502",
+            timestampMs = 41_000L,
+        ),
+    )
+    emitted.emit(
+        WebhookEvent.GuardrailWarned(
+            serverId = "srv-1",
+            userId = session.userId,
+            sessionKey = session.sessionKey,
+            ratingKey = session.media.ratingKey,
+            session = session.toWebhookSessionPayload(),
+            ruleType = GuardrailRuleType.TRANSCODE_4K,
+            reason = "4K dry-run warning",
+            actorName = "guardrail",
+            timestampMs = 42_000L,
+        ),
+    )
+    emitted.emit(WebhookEvent.ServerRealtimeDegraded("srv-1", "BACKOFF", 60L, 4, 81_000L))
+    emitted.emit(WebhookEvent.ServerRealtimeRestored("srv-1", 120L, 82_000L))
+    emitted.emit(
+        WebhookEvent.LibraryItemAdded(
+            serverId = "srv-1",
+            sectionKey = "2",
+            sectionTitle = "TV Shows",
+            mediaType = "episode",
+            ratingKey = "ep-1",
+            title = "Hello, Ms. Cobel",
+            grandparentTitle = "Severance",
+            parentTitle = "Season 2",
+            year = 2025,
+            videoResolution = "4k",
+            addedCount = 2,
+            itemTitles = listOf("Hello, Ms. Cobel", "Goodbye, Mrs. Selvig"),
+            timestampMs = 83_000L,
+        ),
+    )
+    emitted.emit(WebhookEvent.LibrarySyncCompleted("srv-1", "DEEP", 2, 150, 2, 1, 84_000L))
+    emitted.emit(WebhookEvent.LibrarySyncFailed("srv-1", "DEEP", 1, 1, "timeout", 85_000L))
+    emitted.emit(WebhookEvent.UserAdded("srv-1", "u-1", "ext-1", "alice", false, 86_000L))
+    emitted.emit(WebhookEvent.UserAccessRevoked("srv-1", "u-1", "ext-1", "alice", 87_000L))
+    emitted.emit(WebhookEvent.AuthUnlinkedUserLogin("acc-1", "carol", "OIDC", "carol@example.com", true, 88_000L))
+    emitted.emit(WebhookEvent.AuthRateLimited("login", "account", "203.0.113.5", "alice", 60, 89_000L))
+    emitted.emit(WebhookEvent.ImportCompleted("srv-1", "job-1", false, 10, 500, 3, 1, 4_200L, 90_000L))
+    emitted.emit(WebhookEvent.ImportFailed("srv-1", "job-2", false, "corrupt sqlite", 300L, 91_000L))
 }

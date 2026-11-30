@@ -11,14 +11,26 @@ enum class WebhookEventType(
     @SerialName("transcode.started")
     TRANSCODE_STARTED("transcode.started"),
 
+    @SerialName("stream.decision_changed")
+    STREAM_DECISION_CHANGED("stream.decision_changed"),
+
     @SerialName("stream.concurrent_limit")
     STREAM_CONCURRENT_LIMIT("stream.concurrent_limit"),
 
     @SerialName("stream.buffering_spike")
     STREAM_BUFFERING_SPIKE("stream.buffering_spike"),
 
+    @SerialName("bandwidth.threshold")
+    BANDWIDTH_THRESHOLD("bandwidth.threshold"),
+
     @SerialName("stream.terminated")
     STREAM_TERMINATED("stream.terminated"),
+
+    @SerialName("stream.terminate_failed")
+    STREAM_TERMINATE_FAILED("stream.terminate_failed"),
+
+    @SerialName("guardrail.warned")
+    GUARDRAIL_WARNED("guardrail.warned"),
 
     @SerialName("server.unreachable")
     SERVER_UNREACHABLE("server.unreachable"),
@@ -26,8 +38,56 @@ enum class WebhookEventType(
     @SerialName("server.recovered")
     SERVER_RECOVERED("server.recovered"),
 
+    @SerialName("server.realtime_degraded")
+    SERVER_REALTIME_DEGRADED("server.realtime_degraded"),
+
+    @SerialName("server.realtime_restored")
+    SERVER_REALTIME_RESTORED("server.realtime_restored"),
+
+    @SerialName("playback.started")
+    PLAYBACK_STARTED("playback.started"),
+
+    @SerialName("playback.stopped")
+    PLAYBACK_STOPPED("playback.stopped"),
+
+    @SerialName("playback.paused")
+    PLAYBACK_PAUSED("playback.paused"),
+
+    @SerialName("playback.resumed")
+    PLAYBACK_RESUMED("playback.resumed"),
+
     @SerialName("playback.watched")
     PLAYBACK_WATCHED("playback.watched"),
+
+    @SerialName("library.item_added")
+    LIBRARY_ITEM_ADDED("library.item_added"),
+
+    @SerialName("library.sync_completed")
+    LIBRARY_SYNC_COMPLETED("library.sync_completed"),
+
+    @SerialName("library.sync_failed")
+    LIBRARY_SYNC_FAILED("library.sync_failed"),
+
+    @SerialName("user.new_device")
+    USER_NEW_DEVICE("user.new_device"),
+
+    @SerialName("user.added")
+    USER_ADDED("user.added"),
+
+    @SerialName("user.access_revoked")
+    USER_ACCESS_REVOKED("user.access_revoked"),
+
+    @SerialName("auth.unlinked_user_login")
+    AUTH_UNLINKED_USER_LOGIN("auth.unlinked_user_login"),
+
+    @SerialName("auth.rate_limited")
+    AUTH_RATE_LIMITED("auth.rate_limited"),
+
+    @SerialName("import.completed")
+    IMPORT_COMPLETED("import.completed"),
+
+    @SerialName("import.failed")
+    IMPORT_FAILED("import.failed"),
     ;
 
     companion object {
@@ -69,6 +129,9 @@ data class WebhookTargetRecord(
     val bufferingSpikeThreshold: Int = DEFAULT_BUFFERING_SPIKE_THRESHOLD,
     val bufferingWindowSeconds: Int = DEFAULT_BUFFERING_WINDOW_SECONDS,
     val transcode4kOnly: Boolean = false,
+    val transcodeSwOnly: Boolean = false,
+    val bandwidthThresholdMbps: Int = DEFAULT_BANDWIDTH_THRESHOLD_MBPS,
+    val bandwidthWanOnly: Boolean = true,
     val serverScope: WebhookServerScope = WebhookServerScope.ALL,
     val serverIds: List<String> = emptyList(),
     val createdAtMs: Long,
@@ -87,7 +150,8 @@ data class WebhookTargetRecord(
             "hasAuthHeader=${encryptedAuthHeaderValue != null}, cooldownSeconds=$cooldownSeconds, " +
             "concurrentStreamThreshold=$concurrentStreamThreshold, bufferingSpikeThreshold=$bufferingSpikeThreshold, " +
             "bufferingWindowSeconds=$bufferingWindowSeconds, transcode4kOnly=$transcode4kOnly, " +
-            "serverScope=$serverScope, serverIds=$serverIds, " +
+            "transcodeSwOnly=$transcodeSwOnly, bandwidthThresholdMbps=$bandwidthThresholdMbps, " +
+            "bandwidthWanOnly=$bandwidthWanOnly, serverScope=$serverScope, serverIds=$serverIds, " +
             "createdAtMs=$createdAtMs, updatedAtMs=$updatedAtMs)"
 
     companion object {
@@ -106,6 +170,10 @@ data class WebhookTargetRecord(
         const val DEFAULT_BUFFERING_WINDOW_SECONDS = 120
         const val MIN_BUFFERING_WINDOW_SECONDS = 10
         const val MAX_BUFFERING_WINDOW_SECONDS = 3_600
+
+        const val DEFAULT_BANDWIDTH_THRESHOLD_MBPS = 50
+        const val MIN_BANDWIDTH_THRESHOLD_MBPS = 1
+        const val MAX_BANDWIDTH_THRESHOLD_MBPS = 10_000
     }
 }
 

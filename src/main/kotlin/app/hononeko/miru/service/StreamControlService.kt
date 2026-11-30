@@ -27,6 +27,7 @@ import app.hononeko.miru.persistence.repository.StreamTerminationAuditRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.webhook.WebhookEmitter
 import app.hononeko.miru.webhook.WebhookEvent
+import app.hononeko.miru.webhook.toWebhookSessionPayload
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
@@ -136,6 +137,20 @@ class StreamControlService(
                         kv("sessionId", audit.sessionId),
                         kv("targetUser", targetUsername ?: session.userId),
                         kv("reason", error.message),
+                    )
+                    webhookEmitter.emit(
+                        WebhookEvent.StreamTerminateFailed(
+                            serverId = session.serverId,
+                            userId = session.userId,
+                            sessionKey = session.sessionKey,
+                            ratingKey = session.media.ratingKey,
+                            session = session.toWebhookSessionPayload(),
+                            reason = effectiveReason,
+                            source = TerminationAuditSource.MANUAL,
+                            actorName = principal.username,
+                            errorMessage = error.message,
+                            timestampMs = audit.createdAtMs,
+                        ),
                     )
                 }.bind()
 
@@ -389,17 +404,50 @@ class StreamControlService(
                 )
         }
 
-        if (audit.action == TerminationAuditAction.TERMINATED) {
-            webhookEmitter.emit(
-                WebhookEvent.StreamTerminated.fromSession(
-                    session = session,
-                    reason = decision.reason,
-                    source = TerminationAuditSource.GUARDRAIL,
-                    ruleType = decision.ruleType,
-                    actorName = audit.actorName,
-                    timestampMs = audit.createdAtMs,
-                ),
-            )
+        when (audit.action) {
+            TerminationAuditAction.TERMINATED ->
+                webhookEmitter.emit(
+                    WebhookEvent.StreamTerminated.fromSession(
+                        session = session,
+                        reason = decision.reason,
+                        source = TerminationAuditSource.GUARDRAIL,
+                        ruleType = decision.ruleType,
+                        actorName = audit.actorName,
+                        timestampMs = audit.createdAtMs,
+                    ),
+                )
+
+            TerminationAuditAction.WARNED ->
+                webhookEmitter.emit(
+                    WebhookEvent.GuardrailWarned(
+                        serverId = session.serverId,
+                        userId = session.userId,
+                        sessionKey = session.sessionKey,
+                        ratingKey = session.media.ratingKey,
+                        session = session.toWebhookSessionPayload(),
+                        ruleType = decision.ruleType,
+                        reason = decision.reason,
+                        actorName = audit.actorName,
+                        timestampMs = audit.createdAtMs,
+                    ),
+                )
+
+            TerminationAuditAction.TERMINATE_FAILED ->
+                webhookEmitter.emit(
+                    WebhookEvent.StreamTerminateFailed(
+                        serverId = session.serverId,
+                        userId = session.userId,
+                        sessionKey = session.sessionKey,
+                        ratingKey = session.media.ratingKey,
+                        session = session.toWebhookSessionPayload(),
+                        reason = decision.reason,
+                        source = TerminationAuditSource.GUARDRAIL,
+                        ruleType = decision.ruleType,
+                        actorName = audit.actorName,
+                        errorMessage = (outcome as? Either.Left)?.value?.message ?: "Stream termination failed",
+                        timestampMs = audit.createdAtMs,
+                    ),
+                )
         }
     }
 

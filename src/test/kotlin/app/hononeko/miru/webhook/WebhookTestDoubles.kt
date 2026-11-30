@@ -110,6 +110,7 @@ class FakeWebhookContextResolver(
     }
 }
 
+@Suppress("LongParameterList")
 fun testWebhookTarget(
     id: String = "wh-1",
     enabled: Boolean = true,
@@ -119,6 +120,9 @@ fun testWebhookTarget(
     bufferingSpikeThreshold: Int = 3,
     bufferingWindowSeconds: Int = 120,
     transcode4kOnly: Boolean = false,
+    transcodeSwOnly: Boolean = false,
+    bandwidthThresholdMbps: Int = WebhookTargetRecord.DEFAULT_BANDWIDTH_THRESHOLD_MBPS,
+    bandwidthWanOnly: Boolean = true,
     serverScope: WebhookServerScope = WebhookServerScope.ALL,
     serverIds: List<String> = emptyList(),
 ): WebhookTargetRecord =
@@ -133,6 +137,9 @@ fun testWebhookTarget(
         bufferingSpikeThreshold = bufferingSpikeThreshold,
         bufferingWindowSeconds = bufferingWindowSeconds,
         transcode4kOnly = transcode4kOnly,
+        transcodeSwOnly = transcodeSwOnly,
+        bandwidthThresholdMbps = bandwidthThresholdMbps,
+        bandwidthWanOnly = bandwidthWanOnly,
         serverScope = serverScope,
         serverIds = serverIds,
         createdAtMs = 1_000L,

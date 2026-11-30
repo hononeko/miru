@@ -51,6 +51,8 @@ interface ManagedMediaServerRuntime : RealtimeLifecycle {
     val sessionEngine: SessionStateEngine
     val serverIdProvider: suspend () -> Either<MiruError, String>
     val reconcileHealth: SharedFlow<ReconcileHealthSignal>
+    val realtimeConnection: SharedFlow<RealtimeConnectionSignal>?
+        get() = null
 
     fun isConfigured(): Boolean
 
@@ -103,6 +105,13 @@ class MediaServerRegistry(
         )
     val reconcileHealth: SharedFlow<ReconcileHealthSignal> = _reconcileHealth.asSharedFlow()
 
+    private val _realtimeConnection =
+        MutableSharedFlow<RealtimeConnectionSignal>(
+            extraBufferCapacity = MERGED_HEALTH_BUFFER_CAPACITY,
+            onBufferOverflow = BufferOverflow.DROP_OLDEST,
+        )
+    val realtimeConnection: SharedFlow<RealtimeConnectionSignal> = _realtimeConnection.asSharedFlow()
+
     override fun start() {
         synchronized(lock) {
             if (!scope.isActive) {
@@ -122,6 +131,14 @@ class MediaServerRegistry(
                                 _reconcileHealth.emit(signal)
                             }
                         }
+                    runtime.realtimeConnection?.let { rtFlow ->
+                        collectorJobs +=
+                            scope.launch(CoroutineName("registry-realtime-${runtime.serverType}")) {
+                                rtFlow.collect { signal ->
+                                    _realtimeConnection.emit(signal)
+                                }
+                            }
+                    }
                 }
             }
         }

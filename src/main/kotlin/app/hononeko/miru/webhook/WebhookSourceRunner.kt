@@ -1,5 +1,6 @@
 package app.hononeko.miru.webhook
 
+import app.hononeko.miru.adapter.RealtimeConnectionSignal
 import app.hononeko.miru.adapter.ReconcileHealthSignal
 import app.hononeko.miru.persistence.model.ActiveSessionRecord
 import app.hononeko.miru.session.SessionEvent
@@ -14,8 +15,9 @@ import kotlinx.coroutines.supervisorScope
 import org.slf4j.LoggerFactory
 
 /**
- * Thin background collector that connects Miru's live [sessionEvents] and [reconcileHealthSignals]
- * flows to [SessionWebhookSource] and [ServerHealthWebhookSource].
+ * Thin background collector that connects Miru's live [sessionEvents], [reconcileHealthSignals],
+ * and [realtimeConnectionSignals] flows to [SessionWebhookSource], [ServerHealthWebhookSource],
+ * and [RealtimeConnectionWebhookSource].
  *
  * Direct event producers (such as [app.hononeko.miru.service.StreamControlService]) emit straight onto
  * [WebhookEmitter] and do not need to be wired through this runner.
@@ -27,6 +29,8 @@ class WebhookSourceRunner(
     private val sessionSource: SessionWebhookSource,
     private val healthSource: ServerHealthWebhookSource,
     private val scope: CoroutineScope,
+    private val realtimeConnectionSignals: SharedFlow<RealtimeConnectionSignal>? = null,
+    private val realtimeConnectionSource: RealtimeConnectionWebhookSource? = null,
 ) {
     private val logger = LoggerFactory.getLogger(WebhookSourceRunner::class.java)
     private val lock = Any()
@@ -41,6 +45,7 @@ class WebhookSourceRunner(
     suspend fun stop() {
         val current = synchronized(lock) { job.also { job = null } }
         current?.cancelAndJoin()
+        realtimeConnectionSource?.stop()
     }
 
     private suspend fun run() {
@@ -64,6 +69,21 @@ class WebhookSourceRunner(
                         throw e
                     } catch (e: Exception) {
                         logger.warn("Webhook server health source failed: {}", e.message)
+                    }
+                }
+            }
+            val rtSignals = realtimeConnectionSignals
+            val rtSource = realtimeConnectionSource
+            if (rtSignals != null && rtSource != null) {
+                launch(CoroutineName("webhook-source-realtime")) {
+                    rtSignals.collect { signal ->
+                        try {
+                            rtSource.onSignal(signal)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            logger.warn("Webhook realtime connection source failed: {}", e.message)
+                        }
                     }
                 }
             }

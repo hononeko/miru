@@ -139,11 +139,22 @@ class WebhookRail(
             val streamCount: Int,
             val isStop: Boolean,
         ) : RailCommand
+
+        data class SyncBandwidth(
+            val serverId: String,
+            val wanBandwidthKbps: Int,
+            val totalBandwidthKbps: Int,
+        ) : RailCommand
     }
 
     private data class ConcurrentAlertWatermark(
         val alertedCount: Int,
         val threshold: Int,
+    )
+
+    private data class BandwidthAlertWatermark(
+        val thresholdMbps: Int,
+        val wanOnly: Boolean,
     )
 
     private data class PendingMatch(
@@ -156,6 +167,7 @@ class WebhookRail(
     private val evalMutex = Mutex()
     private val channel = Channel<RailCommand>(capacity = queueCapacity.coerceAtLeast(1))
     private val concurrentWatermarks = linkedMapOf<Pair<String, String>, ConcurrentAlertWatermark>()
+    private val bandwidthWatermarks = linkedMapOf<Pair<String, String>, BandwidthAlertWatermark>()
     private var workerJob: Job? = null
 
     fun start(): Job =
@@ -191,6 +203,21 @@ class WebhookRail(
         isStop: Boolean,
     ): Boolean = channel.trySend(RailCommand.SyncConcurrency(userId = userId, streamCount = streamCount, isStop = isStop)).isSuccess
 
+    /** Enqueues a bandwidth drop/update onto the FIFO channel to re-arm elevated bandwidth alerts once usage drops below threshold. */
+    internal fun syncBandwidth(
+        serverId: String,
+        wanBandwidthKbps: Int,
+        totalBandwidthKbps: Int,
+    ): Boolean =
+        channel
+            .trySend(
+                RailCommand.SyncBandwidth(
+                    serverId = serverId,
+                    wanBandwidthKbps = wanBandwidthKbps,
+                    totalBandwidthKbps = totalBandwidthKbps,
+                ),
+            ).isSuccess
+
     /** Synchronously evaluates a single [event], enqueues matched deliveries, and returns all matches. */
     suspend fun process(event: WebhookEvent): List<OutboundWebhookMatch> {
         val targets = targetProvider.enabledTargets()
@@ -198,7 +225,12 @@ class WebhookRail(
         if (matched.isEmpty()) return emptyList()
 
         // Lazy enrichment: resolve server & viewer context once only when at least one target matched.
-        val server = contextResolver.resolveServer(event.serverId)
+        val server =
+            if (event.serverId != null || event.resolvesDefaultServer) {
+                contextResolver.resolveServer(event.serverId)
+            } else {
+                null
+            }
         val user = event.userId?.let { contextResolver.resolveUser(it) }
         val timestampIso = Instant.ofEpochMilli(event.timestampMs).toString()
 
@@ -235,6 +267,21 @@ class WebhookRail(
         }
     }
 
+    /** Synchronous counterpart of [syncBandwidth] for deterministic tests and rail worker execution. */
+    internal suspend fun syncBandwidthNow(
+        serverId: String,
+        wanBandwidthKbps: Int,
+        totalBandwidthKbps: Int,
+    ) {
+        evalMutex.withLock {
+            syncBandwidthLocked(
+                serverId = serverId,
+                wanBandwidthKbps = wanBandwidthKbps,
+                totalBandwidthKbps = totalBandwidthKbps,
+            )
+        }
+    }
+
     private suspend fun runWorker() {
         for (command in channel) {
             try {
@@ -245,6 +292,13 @@ class WebhookRail(
                             userId = command.userId,
                             streamCount = command.streamCount,
                             isStop = command.isStop,
+                        )
+
+                    is RailCommand.SyncBandwidth ->
+                        syncBandwidthNow(
+                            serverId = command.serverId,
+                            wanBandwidthKbps = command.wanBandwidthKbps,
+                            totalBandwidthKbps = command.totalBandwidthKbps,
                         )
                 }
             } catch (e: CancellationException) {
@@ -267,25 +321,78 @@ class WebhookRail(
             }
         if (subscribed.isEmpty()) return emptyList()
 
-        return if (event is WebhookEvent.StreamConcurrentLimit) {
-            matchConcurrentLimitLocked(event, subscribed)
-        } else {
-            val matches = mutableListOf<PendingMatch>()
-            for (target in subscribed) {
-                val details = event.detailsFor(target) ?: continue
-                val acquired =
-                    cooldownTracker.tryAcquire(
-                        targetId = target.id,
-                        eventKey = event.eventType.eventKey,
-                        scopeKey = event.cooldownScope,
-                        cooldownSeconds = target.cooldownSeconds,
-                        nowMs = event.timestampMs,
-                    )
-                if (acquired) {
-                    matches += PendingMatch(target = target, details = details)
+        return when (event) {
+            is WebhookEvent.StreamConcurrentLimit -> matchConcurrentLimitLocked(event, subscribed)
+            is WebhookEvent.BandwidthThreshold -> matchBandwidthThresholdLocked(event, subscribed)
+            else -> {
+                val matches = mutableListOf<PendingMatch>()
+                for (target in subscribed) {
+                    val details = event.detailsFor(target) ?: continue
+                    val acquired =
+                        cooldownTracker.tryAcquire(
+                            targetId = target.id,
+                            eventKey = event.eventType.eventKey,
+                            scopeKey = event.cooldownScope,
+                            cooldownSeconds = target.cooldownSeconds,
+                            nowMs = event.timestampMs,
+                        )
+                    if (acquired) {
+                        matches += PendingMatch(target = target, details = details)
+                    }
                 }
+                matches
             }
-            matches
+        }
+    }
+
+    private fun matchBandwidthThresholdLocked(
+        event: WebhookEvent.BandwidthThreshold,
+        subscribed: List<WebhookTargetRecord>,
+    ): List<PendingMatch> {
+        val matches = mutableListOf<PendingMatch>()
+        for (target in subscribed) {
+            val pairKey = target.id to event.serverId
+            val details = event.detailsFor(target)
+            if (details == null) {
+                bandwidthWatermarks.remove(pairKey)
+                continue
+            }
+            if (pairKey in bandwidthWatermarks) {
+                continue
+            }
+            val acquired =
+                cooldownTracker.tryAcquire(
+                    targetId = target.id,
+                    eventKey = event.eventType.eventKey,
+                    scopeKey = event.cooldownScope,
+                    cooldownSeconds = target.cooldownSeconds,
+                    nowMs = event.timestampMs,
+                )
+            if (!acquired) continue
+
+            bandwidthWatermarks[pairKey] =
+                BandwidthAlertWatermark(
+                    thresholdMbps = target.bandwidthThresholdMbps,
+                    wanOnly = target.bandwidthWanOnly,
+                )
+            matches += PendingMatch(target = target, details = details)
+        }
+        return matches
+    }
+
+    private fun syncBandwidthLocked(
+        serverId: String,
+        wanBandwidthKbps: Int,
+        totalBandwidthKbps: Int,
+    ) {
+        val iterator = bandwidthWatermarks.entries.iterator()
+        while (iterator.hasNext()) {
+            val entry = iterator.next()
+            if (entry.key.second != serverId) continue
+            val effectiveKbps = if (entry.value.wanOnly) wanBandwidthKbps else totalBandwidthKbps
+            if (effectiveKbps <= entry.value.thresholdMbps * KBPS_PER_MBPS) {
+                iterator.remove()
+            }
         }
     }
 
@@ -354,5 +461,6 @@ class WebhookRail(
 
     companion object {
         const val DEFAULT_QUEUE_CAPACITY = 256
+        private const val KBPS_PER_MBPS = 1_000
     }
 }

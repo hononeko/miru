@@ -2,15 +2,18 @@ package app.hononeko.miru.webhook
 
 import app.hononeko.miru.adapter.ServerSummary
 import app.hononeko.miru.persistence.model.ActiveSessionRecord
+import app.hononeko.miru.persistence.model.MediaMetadataRecord
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.model.WebhookEventType
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.time.Instant
 import java.util.UUID
+import kotlin.math.roundToLong
 
 @Serializable
 data class WebhookServerPayload(
@@ -127,6 +130,28 @@ fun toWatchedWebhookSessionPayload(
         playerPlatform = history.player.playerPlatform,
         bandwidthKbps = history.streamTech.bandwidthKbps,
     )
+
+fun toStoppedWebhookSessionPayload(
+    session: ActiveSessionRecord,
+    history: PlaybackHistoryRecord?,
+): WebhookSessionPayload =
+    if (history != null) {
+        toWatchedWebhookSessionPayload(session, history)
+    } else {
+        session.toWebhookSessionPayload().copy(state = "stopped")
+    }
+
+internal fun JsonObjectBuilder.putOptionalMediaFields(media: MediaMetadataRecord) {
+    put("ratingKey", media.ratingKey)
+    media.parentTitle?.takeIf { it.isNotBlank() }?.let { put("parentTitle", it) }
+    media.parentIndex?.let { put("parentIndex", it) }
+    media.mediaIndex?.let { put("mediaIndex", it) }
+    media.year?.let { put("year", it) }
+    media.librarySectionKey?.takeIf { it.isNotBlank() }?.let { put("librarySectionKey", it) }
+    put("durationMs", media.durationMs)
+}
+
+internal fun roundWebhookNumber(value: Double): Double = (value * 100.0).roundToLong() / 100.0
 
 fun UserRecord.toWebhookUserPayload(): WebhookUserPayload =
     WebhookUserPayload(

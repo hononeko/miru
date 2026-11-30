@@ -1,10 +1,12 @@
 package app.hononeko.miru.adapter.jellyfin
 
 import app.hononeko.miru.adapter.ManagedMediaServerRuntime
+import app.hononeko.miru.adapter.RealtimeConnectionSignal
 import app.hononeko.miru.adapter.ReconcileHealthSignal
 import app.hononeko.miru.adapter.ServerSummary
 import app.hononeko.miru.adapter.plex.ConnectionState
 import app.hononeko.miru.adapter.plex.DelegatingMediaServerAdapter
+import app.hononeko.miru.adapter.plex.toRealtimeConnectionSignal
 import app.hononeko.miru.adapter.plex.RealtimeLifecycle
 import app.hononeko.miru.auth.CredentialCrypto
 import app.hononeko.miru.config.JellyfinConfig
@@ -110,6 +112,13 @@ class JellyfinRuntimeManager(
             onBufferOverflow = BufferOverflow.DROP_OLDEST,
         )
     override val reconcileHealth: SharedFlow<ReconcileHealthSignal> = _reconcileHealth.asSharedFlow()
+
+    private val _realtimeConnection =
+        MutableSharedFlow<RealtimeConnectionSignal>(
+            extraBufferCapacity = RECONCILE_HEALTH_BUFFER_CAPACITY,
+            onBufferOverflow = BufferOverflow.DROP_OLDEST,
+        )
+    override val realtimeConnection: SharedFlow<RealtimeConnectionSignal> = _realtimeConnection.asSharedFlow()
 
     private val lifecycleLock = Any()
     private val reloadMutex = Mutex()
@@ -383,6 +392,13 @@ class JellyfinRuntimeManager(
         val forwarderJob =
             listener?.let { activeListener ->
                 pipelineScope.launch(CoroutineName("jellyfin-event-forwarder")) {
+                    launch(CoroutineName("jellyfin-ws-state-forwarder")) {
+                        activeListener.connectionState.collect { state ->
+                            state.toRealtimeConnectionSignal(clock(), cachedServerId ?: currentServerSummary()?.id)?.let {
+                                _realtimeConnection.tryEmit(it)
+                            }
+                        }
+                    }
                     activeListener.events.collect { event ->
                         adapter.emitEvent(event)
                     }

@@ -123,6 +123,9 @@ class ExposedWebhookTargetRepository(
                 it[bufferingSpikeThreshold] = record.bufferingSpikeThreshold
                 it[bufferingWindowSeconds] = record.bufferingWindowSeconds
                 it[transcode4kOnly] = record.transcode4kOnly
+                it[transcodeSwOnly] = record.transcodeSwOnly
+                it[bandwidthThresholdMbps] = record.bandwidthThresholdMbps
+                it[bandwidthWanOnly] = record.bandwidthWanOnly
                 it[serverScope] = record.serverScope.name
                 it[createdAtMs] = record.createdAtMs
                 it[updatedAtMs] = record.updatedAtMs
@@ -148,6 +151,9 @@ class ExposedWebhookTargetRepository(
                     it[bufferingSpikeThreshold] = record.bufferingSpikeThreshold
                     it[bufferingWindowSeconds] = record.bufferingWindowSeconds
                     it[transcode4kOnly] = record.transcode4kOnly
+                    it[transcodeSwOnly] = record.transcodeSwOnly
+                    it[bandwidthThresholdMbps] = record.bandwidthThresholdMbps
+                    it[bandwidthWanOnly] = record.bandwidthWanOnly
                     it[serverScope] = record.serverScope.name
                     it[updatedAtMs] = record.updatedAtMs
                 }
@@ -347,6 +353,9 @@ private fun ResultRow.toWebhookTargetRecord(serverIds: List<String>): WebhookTar
         bufferingSpikeThreshold = this[WebhookTargetsTable.bufferingSpikeThreshold],
         bufferingWindowSeconds = this[WebhookTargetsTable.bufferingWindowSeconds],
         transcode4kOnly = this[WebhookTargetsTable.transcode4kOnly],
+        transcodeSwOnly = this[WebhookTargetsTable.transcodeSwOnly],
+        bandwidthThresholdMbps = this[WebhookTargetsTable.bandwidthThresholdMbps],
+        bandwidthWanOnly = this[WebhookTargetsTable.bandwidthWanOnly],
         serverScope = parseServerScope(this[WebhookTargetsTable.serverScope]),
         serverIds = serverIds,
         createdAtMs = this[WebhookTargetsTable.createdAtMs],

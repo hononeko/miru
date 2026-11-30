@@ -13,6 +13,8 @@ import app.hononeko.miru.config.AuthConfig
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
+import app.hononeko.miru.webhook.WebhookEmitter
+import app.hononeko.miru.webhook.WebhookEvent
 import arrow.core.Either
 import arrow.core.getOrElse
 import arrow.core.raise.either
@@ -39,6 +41,7 @@ class OidcAuthService(
     private val clock: () -> Long = { System.currentTimeMillis() },
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
     private val encryptionKey: String? = null,
+    private val webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
 ) {
     private val logger = LoggerFactory.getLogger(OidcAuthService::class.java)
     private val txMutex = Mutex()
@@ -157,6 +160,18 @@ class OidcAuthService(
                     accountRepository.findLinkedMediaUserIds(account.id).bind()
                 }
             val loginResult = authService.issueSessionForAccount(account, linkedMediaUserIds).bind()
+            if (account.role != MiruRole.ADMIN.name && linkedMediaUserIds.isEmpty()) {
+                webhookEmitter.emit(
+                    WebhookEvent.AuthUnlinkedUserLogin(
+                        accountId = account.id,
+                        username = account.username,
+                        authProvider = account.authProvider,
+                        email = account.email,
+                        emailVerified = account.emailVerified,
+                        timestampMs = now,
+                    ),
+                )
+            }
 
             OidcCallbackResult(
                 loginResult = loginResult,

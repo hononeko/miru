@@ -456,8 +456,26 @@ class WebhookEndToEndIntegrationTest :
                 healthSignals.emit(ReconcileHealthSignal(false, "502 bad gateway", 380_000L, serverId = "srv-jf"))
                 healthSignals.emit(ReconcileHealthSignal(true, null, 400_000L, serverId = "srv-jf"))
 
-                val expectedEvents = WebhookEventType.allKeys.toSet()
-                val expectedJfEvents = setOf("transcode.started", "stream.terminated", "server.unreachable", "server.recovered")
+                val expectedEvents =
+                    setOf(
+                        "playback.started",
+                        "playback.stopped",
+                        "playback.watched",
+                        "transcode.started",
+                        "stream.concurrent_limit",
+                        "stream.buffering_spike",
+                        "stream.terminated",
+                        "server.unreachable",
+                        "server.recovered",
+                    )
+                val expectedJfEvents =
+                    setOf(
+                        "playback.started",
+                        "transcode.started",
+                        "stream.terminated",
+                        "server.unreachable",
+                        "server.recovered",
+                    )
                 fun allInitialDeliveriesArrived(): Boolean {
                     val allHooks = delivered.filter { it.url.endsWith("/events") }
                     val jfHooks = delivered.filter { it.url.endsWith("/jf-only") }
@@ -484,8 +502,7 @@ class WebhookEndToEndIntegrationTest :
                 val jfOnlyDelivered = delivered.filter { it.url.endsWith("/jf-only") }
 
                 // Server-scoped target receives ONLY srv-jf events (zero srv-plex events)
-                jfOnlyDelivered.map { it.event }.toSet() shouldBe
-                    setOf("transcode.started", "stream.terminated", "server.unreachable", "server.recovered")
+                jfOnlyDelivered.map { it.event }.toSet() shouldBe expectedJfEvents
                 jfOnlyDelivered.forEach { item ->
                     MiruJson.decodeFromString<WebhookPayload>(item.body).server?.id shouldBe "srv-jf"
                 }

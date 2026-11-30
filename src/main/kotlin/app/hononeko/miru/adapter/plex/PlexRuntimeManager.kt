@@ -11,6 +11,7 @@ import app.hononeko.miru.adapter.MediaServerEvent
 import app.hononeko.miru.adapter.MediaUser
 import app.hononeko.miru.adapter.MediaUserLibraryAccess
 import app.hononeko.miru.adapter.MediaUserRoster
+import app.hononeko.miru.adapter.RealtimeConnectionSignal
 import app.hononeko.miru.adapter.ReconcileHealthSignal
 import app.hononeko.miru.adapter.ServerIdentity
 import app.hononeko.miru.adapter.ServerSummary
@@ -232,6 +233,13 @@ class PlexRuntimeManager(
             onBufferOverflow = BufferOverflow.DROP_OLDEST,
         )
     override val reconcileHealth: SharedFlow<ReconcileHealthSignal> = _reconcileHealth.asSharedFlow()
+
+    private val _realtimeConnection =
+        MutableSharedFlow<RealtimeConnectionSignal>(
+            extraBufferCapacity = RECONCILE_HEALTH_BUFFER_CAPACITY,
+            onBufferOverflow = BufferOverflow.DROP_OLDEST,
+        )
+    override val realtimeConnection: SharedFlow<RealtimeConnectionSignal> = _realtimeConnection.asSharedFlow()
 
     private val _websocketConnected = MutableStateFlow(false)
     val websocketConnected: StateFlow<Boolean> = _websocketConnected.asStateFlow()
@@ -576,6 +584,9 @@ class PlexRuntimeManager(
             launch(CoroutineName("plex-ws-state-forwarder")) {
                 activeListener.connectionState.collect { state ->
                     _websocketConnected.value = (state == ConnectionState.Connected)
+                    state.toRealtimeConnectionSignal(clock(), cachedServerId ?: currentServerSummary()?.id)?.let {
+                        _realtimeConnection.tryEmit(it)
+                    }
                 }
             }
             launch(CoroutineName("plex-ws-reconnect-forwarder")) {

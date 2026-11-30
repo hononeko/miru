@@ -51,59 +51,195 @@
 		description: string;
 	};
 
+	type EventGroup = {
+		id: string;
+		label: string;
+		events: ReadonlyArray<EventMeta>;
+	};
+
 	const SERVER_SCOPE_OPTIONS: ReadonlyArray<SegmentOption<WebhookServerScope>> = [
 		{ value: 'ALL', label: 'All servers' },
 		{ value: 'SELECTED', label: 'Selected servers' }
 	];
 
-	const WEBHOOK_EVENTS: ReadonlyArray<EventMeta> = [
+	const WEBHOOK_EVENT_GROUPS: ReadonlyArray<EventGroup> = [
 		{
-			key: 'transcode.started',
-			label: 'Transcode Started',
-			description: 'A stream begins or transitions into video transcoding'
+			id: 'playback',
+			label: 'Playback Lifecycle',
+			events: [
+				{
+					key: 'playback.started',
+					label: 'Playback Started',
+					description: 'A viewer begins a new playback session'
+				},
+				{
+					key: 'playback.stopped',
+					label: 'Playback Stopped',
+					description: 'Any playback session ends, with final duration and completion %'
+				},
+				{
+					key: 'playback.paused',
+					label: 'Playback Paused',
+					description: 'A playing stream transitions into paused'
+				},
+				{
+					key: 'playback.resumed',
+					label: 'Playback Resumed',
+					description: 'A paused stream returns to playing'
+				},
+				{
+					key: 'playback.watched',
+					label: 'Playback Watched',
+					description: 'A play finishes and reaches the watched threshold for the first time'
+				}
+			]
 		},
 		{
-			key: 'stream.concurrent_limit',
-			label: 'Concurrent Stream Limit',
-			description: 'A user exceeds the configured simultaneous stream threshold'
+			id: 'streams',
+			label: 'Streams & Bandwidth',
+			events: [
+				{
+					key: 'transcode.started',
+					label: 'Transcode Started',
+					description: 'A stream begins or transitions into video transcoding'
+				},
+				{
+					key: 'stream.decision_changed',
+					label: 'Stream Decision Changed',
+					description: 'A stream switches between Direct Play, Direct Stream, and Transcode'
+				},
+				{
+					key: 'stream.concurrent_limit',
+					label: 'Concurrent Stream Limit',
+					description: 'A user exceeds the configured simultaneous stream threshold'
+				},
+				{
+					key: 'stream.buffering_spike',
+					label: 'Buffering Spike',
+					description: 'A session buffers repeatedly inside the sliding window'
+				},
+				{
+					key: 'bandwidth.threshold',
+					label: 'Bandwidth Threshold',
+					description: 'Aggregate WAN or total server bandwidth exceeds the Mbps threshold'
+				}
+			]
 		},
 		{
-			key: 'stream.buffering_spike',
-			label: 'Buffering Spike',
-			description: 'A session buffers repeatedly inside the sliding window'
+			id: 'guardrails',
+			label: 'Guardrails & Stream Control',
+			events: [
+				{
+					key: 'stream.terminated',
+					label: 'Stream Terminated',
+					description: 'An admin or automated guardrail terminates a live stream'
+				},
+				{
+					key: 'stream.terminate_failed',
+					label: 'Stream Terminate Failed',
+					description: 'A manual or guardrail stream termination fails upstream'
+				},
+				{
+					key: 'guardrail.warned',
+					label: 'Guardrail Warned',
+					description: 'A guardrail in WARN (dry-run) mode triggers on a live stream'
+				}
+			]
 		},
 		{
-			key: 'stream.terminated',
-			label: 'Stream Terminated',
-			description: 'An admin or automated guardrail terminates a live stream'
+			id: 'library',
+			label: 'Library & Imports',
+			events: [
+				{
+					key: 'library.item_added',
+					label: 'Library Item Added',
+					description: 'New media items detected after a debounced scan (grouped per show/artist)'
+				},
+				{
+					key: 'library.sync_completed',
+					label: 'Library Sync Completed',
+					description: 'A fast or deep library sync finishes with section & item counts'
+				},
+				{
+					key: 'library.sync_failed',
+					label: 'Library Sync Failed',
+					description: 'One or more library sections fail to sync'
+				},
+				{
+					key: 'import.completed',
+					label: 'Import Completed',
+					description: 'An async Tautulli SQLite import job completes'
+				},
+				{
+					key: 'import.failed',
+					label: 'Import Failed',
+					description: 'An async Tautulli SQLite import job fails'
+				}
+			]
 		},
 		{
-			key: 'server.unreachable',
-			label: 'Server Unreachable',
-			description: 'A configured media server fails consecutive health/reconciliation checks'
+			id: 'users-auth',
+			label: 'Users & Authentication',
+			events: [
+				{
+					key: 'user.new_device',
+					label: 'User New Device',
+					description: 'A user streams from a client/device machine ID never seen in history'
+				},
+				{
+					key: 'user.added',
+					label: 'User Added',
+					description: 'User sync detects a newly added media server user'
+				},
+				{
+					key: 'user.access_revoked',
+					label: 'User Access Revoked',
+					description: 'User sync deactivates a user who lost server access'
+				},
+				{
+					key: 'auth.unlinked_user_login',
+					label: 'Unlinked SSO Login',
+					description: 'A non-admin OIDC user signs in without a linked media profile'
+				},
+				{
+					key: 'auth.rate_limited',
+					label: 'Auth Rate Limited',
+					description: 'Login or setup requests trip Miru’s auth rate limiter'
+				}
+			]
 		},
 		{
-			key: 'server.recovered',
-			label: 'Server Recovered',
-			description: 'Media server reachability returns after an outage'
-		},
-		{
-			key: 'playback.watched',
-			label: 'Playback Watched',
-			description: 'A play finishes and reaches the watched threshold'
+			id: 'server-health',
+			label: 'Server Health & Realtime',
+			events: [
+				{
+					key: 'server.unreachable',
+					label: 'Server Unreachable',
+					description: 'A configured media server fails consecutive health/reconciliation checks'
+				},
+				{
+					key: 'server.recovered',
+					label: 'Server Recovered',
+					description: 'Media server reachability returns after an outage'
+				},
+				{
+					key: 'server.realtime_degraded',
+					label: 'Realtime Degraded',
+					description: 'A media server WebSocket stays in polling fallback past the threshold'
+				},
+				{
+					key: 'server.realtime_restored',
+					label: 'Realtime Restored',
+					description: 'A media server WebSocket reconnects after realtime degradation'
+				}
+			]
 		}
 	];
 
-	const EVENT_LABELS: Record<string, string> = {
-		'transcode.started': 'transcode.started',
-		'stream.concurrent_limit': 'stream.concurrent_limit',
-		'stream.buffering_spike': 'stream.buffering_spike',
-		'stream.terminated': 'stream.terminated',
-		'server.unreachable': 'server.unreachable',
-		'server.recovered': 'server.recovered',
-		'playback.watched': 'playback.watched',
-		'webhook.test': 'webhook.test'
-	};
+	const EVENT_LABELS: Record<string, string> = Object.fromEntries([
+		...WEBHOOK_EVENT_GROUPS.flatMap((group) => group.events.map((ev) => [ev.key, ev.key])),
+		['webhook.test', 'webhook.test']
+	]);
 
 	const DELIVERY_PAGE_SIZE = 20;
 
@@ -201,6 +337,9 @@
 	let formBufferingThreshold = $state(3);
 	let formBufferingWindowSeconds = $state(120);
 	let formTranscode4kOnly = $state(false);
+	let formTranscodeSwOnly = $state(false);
+	let formBandwidthThresholdMbps = $state(50);
+	let formBandwidthWanOnly = $state(true);
 	let formServerScope = $state<WebhookServerScope>('ALL');
 	let formServerIds = $state<string[]>([]);
 	let formSigningSecret = $state('');
@@ -295,6 +434,9 @@
 		formBufferingThreshold = 3;
 		formBufferingWindowSeconds = 120;
 		formTranscode4kOnly = false;
+		formTranscodeSwOnly = false;
+		formBandwidthThresholdMbps = 50;
+		formBandwidthWanOnly = true;
 		formServerScope = 'ALL';
 		formServerIds = [];
 		formSigningSecret = '';
@@ -318,6 +460,9 @@
 		formBufferingThreshold = target.bufferingSpikeThreshold;
 		formBufferingWindowSeconds = target.bufferingWindowSeconds;
 		formTranscode4kOnly = target.transcode4kOnly;
+		formTranscodeSwOnly = target.transcodeSwOnly ?? false;
+		formBandwidthThresholdMbps = target.bandwidthThresholdMbps ?? 50;
+		formBandwidthWanOnly = target.bandwidthWanOnly ?? true;
 		formServerScope = target.serverScope ?? 'ALL';
 		formServerIds = [...(target.serverIds ?? [])];
 		formSigningSecret = '';
@@ -334,6 +479,17 @@
 			formEvents = formEvents.filter((item) => item !== eventKey);
 		} else {
 			formEvents = [...formEvents, eventKey];
+		}
+	}
+
+	function toggleEventGroup(group: EventGroup) {
+		const keys = group.events.map((ev) => ev.key);
+		const allSelected = keys.every((key) => formEvents.includes(key));
+		if (allSelected) {
+			formEvents = formEvents.filter((item) => !keys.includes(item));
+		} else {
+			const merged = new Set([...formEvents, ...keys]);
+			formEvents = Array.from(merged);
 		}
 	}
 
@@ -390,6 +546,9 @@
 							bufferingSpikeThreshold: Number(formBufferingThreshold),
 							bufferingWindowSeconds: Number(formBufferingWindowSeconds),
 							transcode4kOnly: formTranscode4kOnly,
+							transcodeSwOnly: formTranscodeSwOnly,
+							bandwidthThresholdMbps: Number(formBandwidthThresholdMbps),
+							bandwidthWanOnly: formBandwidthWanOnly,
 							serverScope: formServerScope,
 							serverIds: formServerScope === 'SELECTED' ? formServerIds : [],
 							signingSecret:
@@ -419,6 +578,9 @@
 							bufferingSpikeThreshold: Number(formBufferingThreshold),
 							bufferingWindowSeconds: Number(formBufferingWindowSeconds),
 							transcode4kOnly: formTranscode4kOnly,
+							transcodeSwOnly: formTranscodeSwOnly,
+							bandwidthThresholdMbps: Number(formBandwidthThresholdMbps),
+							bandwidthWanOnly: formBandwidthWanOnly,
 							serverScope: formServerScope,
 							serverIds: formServerScope === 'SELECTED' ? formServerIds : [],
 							signingSecret: formSigningSecret.length > 0 ? formSigningSecret : null,
@@ -592,6 +754,14 @@
 									{/if}
 									{#if target.transcode4kOnly}
 										<Tag tone="neutral">4K only</Tag>
+									{/if}
+									{#if target.transcodeSwOnly}
+										<Tag tone="neutral">SW only</Tag>
+									{/if}
+									{#if target.subscribedEvents.includes('bandwidth.threshold')}
+										<Tag tone="neutral">
+											{target.bandwidthWanOnly ? 'WAN' : 'Total'} &gt; {target.bandwidthThresholdMbps} Mbps
+										</Tag>
 									{/if}
 									{#if target.serverScope === 'SELECTED'}
 										{#if (target.serverIds ?? []).length === 0}
@@ -925,26 +1095,52 @@
 			{/if}
 		</div>
 
-		<div class="flex flex-col gap-1.5">
-			<span class="font-heading text-xs font-semibold text-fg-primary">Subscribed Events</span>
-			<div class="flex flex-col gap-1.5">
-				{#each WEBHOOK_EVENTS as ev (ev.key)}
-					{@const checked = formEvents.includes(ev.key)}
-					<label class="flex cursor-pointer items-start justify-between gap-2 rounded-lg border border-border bg-elevated px-3 py-2 text-xs">
-						<div class="min-w-0">
-							<p class="font-heading font-semibold text-fg-primary">
-								{ev.label}
-								<span class="ml-1 font-mono text-xs font-normal text-fg-muted">{ev.key}</span>
-							</p>
-							<p class="mt-0.5 text-xs text-fg-muted">{ev.description}</p>
+		<div class="flex flex-col gap-2">
+			<div class="flex items-center justify-between gap-2">
+				<span class="font-heading text-xs font-semibold text-fg-primary">Subscribed Events</span>
+				<span class="font-mono text-xs text-fg-muted tabular-nums">{formEvents.length} selected</span>
+			</div>
+			<div class="flex flex-col gap-2.5">
+				{#each WEBHOOK_EVENT_GROUPS as group (group.id)}
+					{@const groupSelectedCount = group.events.filter((ev) => formEvents.includes(ev.key)).length}
+					{@const allGroupSelected = groupSelectedCount === group.events.length}
+					<div class="flex flex-col gap-1.5 rounded-xl border border-border bg-elevated/60 p-2.5">
+						<div class="flex items-center justify-between gap-2 px-0.5">
+							<span class="font-heading text-xs font-semibold text-fg-primary">
+								{group.label}
+								<span class="ml-1 font-mono text-xs font-normal text-fg-muted tabular-nums">
+									{groupSelectedCount}/{group.events.length}
+								</span>
+							</span>
+							<button
+								type="button"
+								onclick={() => toggleEventGroup(group)}
+								class="cursor-pointer font-heading text-xs font-semibold text-cyan hover:underline"
+							>
+								{allGroupSelected ? 'Clear' : 'Select all'}
+							</button>
 						</div>
-						<input
-							type="checkbox"
-							{checked}
-							onchange={() => toggleEvent(ev.key)}
-							class="mt-0.5 h-4 w-4 shrink-0 accent-cyan"
-						/>
-					</label>
+						<div class="flex flex-col gap-1.5">
+							{#each group.events as ev (ev.key)}
+								{@const checked = formEvents.includes(ev.key)}
+								<label class="flex cursor-pointer items-start justify-between gap-2 rounded-lg border border-border bg-canvas px-3 py-2 text-xs">
+									<div class="min-w-0">
+										<p class="font-heading font-semibold text-fg-primary">
+											{ev.label}
+											<span class="ml-1 font-mono text-xs font-normal text-fg-muted">{ev.key}</span>
+										</p>
+										<p class="mt-0.5 text-xs text-fg-muted">{ev.description}</p>
+									</div>
+									<input
+										type="checkbox"
+										{checked}
+										onchange={() => toggleEvent(ev.key)}
+										class="mt-0.5 h-4 w-4 shrink-0 accent-cyan"
+									/>
+								</label>
+							{/each}
+						</div>
+					</div>
 				{/each}
 			</div>
 		</div>
@@ -955,6 +1151,14 @@
 				<p class="text-xs text-fg-muted">Only emit transcode.started for 4K / UHD streams</p>
 			</div>
 			<input type="checkbox" bind:checked={formTranscode4kOnly} class="h-4 w-4 accent-cyan" />
+		</label>
+
+		<label class="flex cursor-pointer items-center justify-between rounded-lg border border-border bg-elevated px-3 py-2 text-xs">
+			<div>
+				<span class="font-heading font-semibold text-fg-primary">Software Transcodes Only</span>
+				<p class="text-xs text-fg-muted">Only emit transcode.started when hardware acceleration is not used</p>
+			</div>
+			<input type="checkbox" bind:checked={formTranscodeSwOnly} class="h-4 w-4 accent-cyan" />
 		</label>
 
 		<div class="grid grid-cols-2 gap-2.5">
@@ -1001,6 +1205,21 @@
 					bind:value={formBufferingWindowSeconds}
 					class="rounded-lg border border-input-border bg-canvas px-2.5 py-1.5 font-mono text-xs text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 				/>
+			</label>
+			<label class="flex flex-col gap-1">
+				<span class="font-heading text-xs font-semibold text-fg-primary">Bandwidth Limit (Mbps)</span>
+				<input
+					type="number"
+					min={1}
+					max={10000}
+					required
+					bind:value={formBandwidthThresholdMbps}
+					class="rounded-lg border border-input-border bg-canvas px-2.5 py-1.5 font-mono text-xs text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+				/>
+			</label>
+			<label class="flex cursor-pointer items-center justify-between self-end rounded-lg border border-border bg-elevated px-3 py-2 text-xs">
+				<span class="font-heading font-semibold text-fg-primary">WAN Only</span>
+				<input type="checkbox" bind:checked={formBandwidthWanOnly} class="h-4 w-4 accent-cyan" />
 			</label>
 		</div>
 

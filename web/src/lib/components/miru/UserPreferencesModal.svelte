@@ -6,6 +6,7 @@
 	import LogOut from '@lucide/svelte/icons/log-out';
 	import Upload from '@lucide/svelte/icons/upload';
 	import Trash2 from '@lucide/svelte/icons/trash-2';
+	import Camera from '@lucide/svelte/icons/camera';
 	import { api, MiruApiError, unwrap, uploadBinaryAvatar, validateAvatarFile } from '$api/client';
 	import Tag from '$components/ui/Tag.svelte';
 	import Button from '$components/ui/Button.svelte';
@@ -410,19 +411,44 @@
 	<!-- Account Summary Header (outside the preferences form) -->
 	<div class="flex items-start justify-between gap-3 border-b border-border px-5 py-4">
 		<div class="flex min-w-0 items-center gap-3">
-			{#if pendingAvatarPreviewUrl}
-				<img
-					src={pendingAvatarPreviewUrl}
-					alt={principalDisplayLabel}
-					class="h-10 w-10 shrink-0 rounded-full border border-primary/70 bg-surface object-cover"
-				/>
+			{#if canEditProfile}
+				<button
+					type="button"
+					onclick={() => avatarInputEl?.click()}
+					title="Change avatar"
+					aria-label="Change avatar"
+					disabled={savingAll}
+					class="group relative shrink-0 cursor-pointer rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-60"
+				>
+					{#if pendingAvatarPreviewUrl}
+						<img
+							src={pendingAvatarPreviewUrl}
+							alt={principalDisplayLabel}
+							class="h-11 w-11 rounded-full border border-primary/70 bg-surface object-cover transition-opacity group-hover:opacity-90"
+						/>
+					{:else}
+						<ProxiedImage
+							src={pendingRemoveAvatar ? null : authStore.principal?.avatarUrl}
+							alt={principalDisplayLabel}
+							fallbackLabel={principalDisplayLabel}
+							variant="avatar"
+							class="h-11 w-11 text-sm transition-opacity group-hover:opacity-90"
+						/>
+					{/if}
+					<span
+						aria-hidden="true"
+						class="absolute -right-0.5 -bottom-0.5 flex h-4.5 w-4.5 items-center justify-center rounded-full border border-border-strong bg-surface text-fg-secondary shadow-xs transition-colors group-hover:border-cyan/60 group-hover:text-cyan-hi"
+					>
+						<Camera class="h-2.5 w-2.5" />
+					</span>
+				</button>
 			{:else}
 				<ProxiedImage
-					src={pendingRemoveAvatar ? null : authStore.principal?.avatarUrl}
+					src={authStore.principal?.avatarUrl}
 					alt={principalDisplayLabel}
 					fallbackLabel={principalDisplayLabel}
 					variant="avatar"
-					class="h-10 w-10 text-sm"
+					class="h-11 w-11 text-sm"
 				/>
 			{/if}
 			<div class="min-w-0">
@@ -432,6 +458,9 @@
 					</h2>
 					{#if authStore.principal?.role === 'ADMIN'}
 						<Tag tone="neutral">Admin</Tag>
+					{/if}
+					{#if authStore.principal?.authProvider === 'OIDC'}
+						<Tag tone="neutral">SSO</Tag>
 					{/if}
 				</div>
 				<p class="mt-0.5 truncate text-xs text-fg-secondary">
@@ -482,7 +511,7 @@
 	<!-- Preferences form: flex-auto, not flex-1, because WebKit before 26.4 resolves a 0% basis to 0px in an
 	auto-height dialog and collapses the modal -->
 	<form onsubmit={handleSave} class="flex min-h-0 flex-auto flex-col">
-		<div data-modal-body class="flex min-h-0 flex-col gap-5 overflow-y-auto overscroll-contain px-5 py-4">
+		<div data-modal-body class="flex min-h-0 flex-col gap-4 overflow-y-auto overscroll-contain px-5 py-4">
 			{#if saveError}
 				<div role="alert" class="rounded-xl border border-danger/50 bg-danger-soft px-3.5 py-2.5 text-xs text-danger">
 					{saveError}
@@ -490,14 +519,14 @@
 			{/if}
 
 			{#if canEditProfile}
-				<section aria-label="Profile" class="flex flex-col gap-3 rounded-xl border border-border bg-elevated p-3.5">
+				<section aria-label="Profile" class="flex flex-col gap-3">
 					<div class="flex items-center justify-between gap-2">
 						<span class="font-heading text-xs font-semibold uppercase tracking-wider text-fg-secondary">
 							Profile
 						</span>
-						<span class="text-xs text-fg-muted">
-							@{authStore.principal?.username}
-						</span>
+						{#if authStore.principal?.authProvider === 'OIDC'}
+							<span class="text-xs text-fg-muted">Account profile</span>
+						{/if}
 					</div>
 
 					{#if profileError}
@@ -536,74 +565,66 @@
 								</Button>
 							{/if}
 						</div>
+						{#if pendingClearDisplayName}
+							<p class="text-xs text-fg-muted">Custom name will be cleared when you save.</p>
+						{:else if !authStore.principal?.hasCustomDisplayName && authStore.principal?.displayName && authStore.principal.displayName !== authStore.principal.username}
+							<p class="text-xs text-fg-muted">Synced from your linked profile — type here to override.</p>
+						{/if}
 					</div>
 
-					<div class="flex flex-col gap-2 border-t border-border pt-3">
-						<span class="text-xs font-medium text-fg-secondary">Avatar</span>
-						<div class="flex flex-wrap items-center gap-3">
-							{#if pendingAvatarPreviewUrl}
-								<img
-									src={pendingAvatarPreviewUrl}
-									alt={principalDisplayLabel}
-									class="h-11 w-11 shrink-0 rounded-full border border-primary/70 bg-surface object-cover"
-								/>
-							{:else}
-								<ProxiedImage
-									src={pendingRemoveAvatar ? null : authStore.principal?.avatarUrl}
-									alt={principalDisplayLabel}
-									fallbackLabel={principalDisplayLabel}
-									variant="avatar"
-									class="h-11 w-11 text-sm"
-								/>
-							{/if}
-							<input
-								bind:this={avatarInputEl}
-								type="file"
-								accept="image/png,image/jpeg,image/webp"
-								aria-label="Upload Avatar"
-								onchange={handleAvatarFileSelected}
-								class="sr-only"
-							/>
-							<div class="flex flex-wrap items-center gap-2">
+					<div class="flex flex-wrap items-center justify-between gap-3 pt-0.5">
+						<div class="min-w-0">
+							<span class="block text-xs font-medium text-fg-secondary">Avatar</span>
+							<p class="text-xs text-fg-muted">
+								{#if pendingAvatarFile}
+									New avatar staged — click Save Preferences to apply.
+								{:else if pendingRemoveAvatar}
+									Custom avatar will be removed when you save.
+								{:else if authStore.principal?.hasCustomAvatar}
+									Custom avatar · PNG, JPEG, or WebP up to 512 KiB.
+								{:else}
+									PNG, JPEG, or WebP up to 512 KiB.
+								{/if}
+							</p>
+						</div>
+						<input
+							bind:this={avatarInputEl}
+							type="file"
+							accept="image/png,image/jpeg,image/webp"
+							aria-label="Upload Avatar"
+							onchange={handleAvatarFileSelected}
+							class="sr-only"
+						/>
+						<div class="flex flex-wrap items-center gap-2">
+							<Button
+								type="button"
+								variant="outline"
+								size="sm"
+								disabled={savingAll}
+								onclick={() => avatarInputEl?.click()}
+							>
+								<Upload class="h-3.5 w-3.5" />
+								Upload Avatar
+							</Button>
+							{#if showRemoveAvatar}
 								<Button
 									type="button"
-									variant="outline"
+									variant="ghost"
 									size="sm"
 									disabled={savingAll}
-									onclick={() => avatarInputEl?.click()}
+									onclick={handleRemoveAvatar}
 								>
-									<Upload class="h-3.5 w-3.5" />
-									Upload Avatar
+									<Trash2 class="h-3.5 w-3.5" />
+									Remove Avatar
 								</Button>
-								{#if showRemoveAvatar}
-									<Button
-										type="button"
-										variant="ghost"
-										size="sm"
-										disabled={savingAll}
-										onclick={handleRemoveAvatar}
-									>
-										<Trash2 class="h-3.5 w-3.5" />
-										Remove Avatar
-									</Button>
-								{/if}
-							</div>
-						</div>
-						<p class="text-xs text-fg-muted">
-							{#if pendingAvatarFile}
-								New avatar staged — click Save Preferences to apply.
-							{:else if pendingRemoveAvatar}
-								Custom avatar will be removed when you save.
-							{:else}
-								PNG, JPEG, or WebP up to 512 KiB.
 							{/if}
-						</p>
+						</div>
 					</div>
 				</section>
 			{/if}
 
 			<!-- Appearance -->
-			<section class="flex flex-col gap-2">
+			<section aria-label="Appearance" class={cn('flex flex-col gap-2', canEditProfile && 'border-t border-border pt-4')}>
 				<div class="flex items-center justify-between gap-2">
 					<span class="font-heading text-xs font-semibold uppercase tracking-wider text-fg-secondary">
 						Appearance
@@ -618,7 +639,7 @@
 			</section>
 
 			<!-- Date & Time Format -->
-			<section class="flex flex-col gap-3">
+			<section aria-label="Date & Time Format" class="flex flex-col gap-3 border-t border-border pt-4">
 				<span class="font-heading text-xs font-semibold uppercase tracking-wider text-fg-secondary">
 					Date & Time Format
 				</span>
@@ -634,7 +655,7 @@
 						<select
 							bind:value={draft.dateFormat}
 							aria-label="Date layout"
-							class="h-[38px] rounded-xl border border-input-border bg-elevated px-3 text-xs font-medium text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+							class="h-[38px] rounded-lg border border-border bg-surface px-3 text-xs font-medium text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 						>
 							{#each DATE_OPTIONS as opt}
 								<option value={opt.value}>{opt.label}</option>
@@ -643,34 +664,7 @@
 					</label>
 				</div>
 
-				<div class="flex items-center justify-between gap-2 rounded-xl border border-border bg-elevated/70 px-3.5 py-2.5">
-					<span class="text-xs font-medium text-fg-muted">Preview</span>
-					<span class="font-mono text-xs font-semibold text-cyan-hi tabular-nums">
-						{previewText}
-					</span>
-				</div>
-			</section>
-
-			<!-- Dashboard Defaults -->
-			<section class="flex flex-col gap-3">
-				<span class="font-heading text-xs font-semibold uppercase tracking-wider text-fg-secondary">
-					Dashboard Defaults
-				</span>
-
-				<div class="flex flex-col gap-1.5">
-					<span class="text-xs font-medium text-fg-secondary">Default Stats Range</span>
-					<SegmentedControl options={RANGE_OPTIONS} value={draft.defaultStatsRange} onchange={(next) => (draft.defaultStatsRange = next)} label="Default stats range" mono fullWidth />
-				</div>
-
-				<div class="flex flex-col gap-1.5">
-					<span class="text-xs font-medium text-fg-secondary">Rank stats by</span>
-					<SegmentedControl options={ANALYTICS_METRIC_OPTIONS} value={draft.analyticsMetric} onchange={(next) => (draft.analyticsMetric = next)} label="Rank stats by" fullWidth />
-					<p class="text-xs text-fg-muted">
-						Used for heatmaps, client and codec shares, rankings, and Year in Review highlights.
-					</p>
-				</div>
-
-				<div class="flex items-center justify-between gap-3 rounded-xl border border-border bg-elevated px-3.5 py-3">
+				<div class="flex items-center justify-between gap-3 py-0.5">
 					<div class="min-w-0">
 						<p id="relative-ts-label" class="text-xs font-semibold text-fg-primary">
 							Relative Timestamps
@@ -700,6 +694,36 @@
 						></span>
 					</button>
 				</div>
+
+				<div class="flex items-center justify-between gap-2 rounded-xl border border-border bg-elevated/70 px-3.5 py-2.5">
+					<span class="text-xs font-medium text-fg-muted">Preview</span>
+					<span class="font-mono text-xs font-semibold text-cyan-hi tabular-nums">
+						{previewText}
+					</span>
+				</div>
+			</section>
+
+			<!-- Dashboard Defaults -->
+			<section aria-label="Dashboard Defaults" class="flex flex-col gap-3 border-t border-border pt-4">
+				<span class="font-heading text-xs font-semibold uppercase tracking-wider text-fg-secondary">
+					Dashboard Defaults
+				</span>
+
+				<div class="flex flex-col gap-1.5">
+					<span class="text-xs font-medium text-fg-secondary">Default Stats Range</span>
+					<SegmentedControl options={RANGE_OPTIONS} value={draft.defaultStatsRange} onchange={(next) => (draft.defaultStatsRange = next)} label="Default stats range" mono fullWidth />
+					<p class="text-xs text-fg-muted">
+						Initial time window for Activity Overview charts.
+					</p>
+				</div>
+
+				<div class="flex flex-col gap-1.5">
+					<span class="text-xs font-medium text-fg-secondary">Rank stats by</span>
+					<SegmentedControl options={ANALYTICS_METRIC_OPTIONS} value={draft.analyticsMetric} onchange={(next) => (draft.analyticsMetric = next)} label="Rank stats by" fullWidth />
+					<p class="text-xs text-fg-muted">
+						Orders Top Watched, heatmaps, breakdowns, and Year in Review highlights.
+					</p>
+				</div>
 			</section>
 
 			{#if canChangePassword}
@@ -722,7 +746,7 @@
 						</div>
 					{/if}
 
-					<div class="flex flex-col gap-2.5 rounded-xl border border-border bg-elevated p-3.5">
+					<div class="flex flex-col gap-2.5">
 						<label class="flex flex-col gap-1">
 							<span class="text-xs font-medium text-fg-secondary">Current Password</span>
 							<input
@@ -776,13 +800,20 @@
 
 		<!-- Footer -->
 		{#if !confirmingSignOut}
-			<div class="flex items-center justify-end gap-2 border-t border-border px-5 py-3.5 safe-pb">
-				<Button type="button" variant="ghost" size="sm" onclick={handleCancel}>
-					Cancel
-				</Button>
-				<Button type="submit" variant="primary" size="sm" disabled={savingAll || preferencesStore.saving}>
-					{savingAll || preferencesStore.saving ? 'Saving…' : 'Save Preferences'}
-				</Button>
+			<div class="flex items-center justify-between gap-2 border-t border-border px-5 py-3.5 safe-pb">
+				{#if hasUnsavedChanges}
+					<span class="text-xs text-fg-muted">Unsaved changes</span>
+				{:else}
+					<span></span>
+				{/if}
+				<div class="flex items-center gap-2">
+					<Button type="button" variant="ghost" size="sm" onclick={handleCancel}>
+						Cancel
+					</Button>
+					<Button type="submit" variant="primary" size="sm" disabled={savingAll || preferencesStore.saving}>
+						{savingAll || preferencesStore.saving ? 'Saving…' : 'Save Preferences'}
+					</Button>
+				</div>
 			</div>
 		{/if}
 	</form>

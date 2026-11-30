@@ -8,8 +8,8 @@
 		HeatmapStatsResponse,
 		HistoryItemDto
 	} from '$api/types';
-	import Tag from '$components/ui/Tag.svelte';
 	import SegmentedControl from '$components/ui/SegmentedControl.svelte';
+	import { smoothResize } from '$lib/actions/smoothResize';
 	import { latestRequest } from '$lib/latestRequest';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import {
@@ -143,9 +143,24 @@
 			?.querySelector<HTMLElement>(`[data-row="${row + step.row}"][data-hour="${hour + step.hour}"]`)
 			?.focus();
 	}
+
+	function openPeakCell() {
+		if (!heatmap?.peakDate || heatmap.peakHour == null) return;
+		const row = days.findIndex((d) => d.date === heatmap.peakDate);
+		if (row < 0) return;
+		const cell = days[row].cells[heatmap.peakHour];
+		if (!cell) return;
+		const anchor = gridEl?.querySelector<HTMLElement>(`[data-row="${row}"][data-hour="${heatmap.peakHour}"]`);
+		if (!anchor) return;
+		anchor.focus();
+		toggleCellPopover(cell, anchor);
+	}
 </script>
 
-<div class="flex flex-col gap-3.5 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none">
+<div
+	use:smoothResize
+	class="flex flex-col gap-3.5 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none"
+>
 	<div class="flex flex-wrap items-center justify-between gap-2">
 		<div>
 			<div class="flex flex-wrap items-center gap-2">
@@ -153,9 +168,13 @@
 					Viewing Heatmap ({range})
 				</h3>
 				{#if heatmap?.peakDate && heatmap.peakHour != null}
-					<Tag tone="cyan" mono>
+					<button
+						type="button"
+						onclick={openPeakCell}
+						class="inline-flex min-h-6 cursor-pointer items-center rounded-md border border-cyan/40 bg-cyan-soft/75 px-2 py-0.5 font-mono text-xs font-semibold text-cyan-hi tabular-nums transition-[background-color,border-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:border-cyan/70 hover:bg-cyan-soft active:scale-[0.97] motion-reduce:active:scale-100"
+					>
 						Peak {heatmap.peakDayName} {formatCalendarMonthDay(heatmap.peakDate, dateFormat)} {String(heatmap.peakHour).padStart(2, '0')}:00 UTC
-					</Tag>
+					</button>
 				{/if}
 			</div>
 			<p class="mt-0.5 text-xs text-fg-muted">
@@ -210,7 +229,7 @@
 
 			<!-- One row per calendar date, newest first, with subtle weekly dividers in 30d -->
 			{#each days as day, row (day.date)}
-				{@const startsNewWeek = range === '30d' && row > 0 && days[row - 1].dayOfWeek === 0}
+				{@const startsNewWeek = days.length > 7 && row > 0 && days[row - 1].dayOfWeek === 0}
 				<div
 					class={cn('flex items-center gap-2', startsNewWeek && 'mt-1.5 border-t border-border/60 pt-1.5')}
 					data-testid="heatmap-day"
@@ -293,7 +312,7 @@
 					refocusAnchor?.focus();
 					refocusAnchor = null;
 				}}
-				class="z-50 w-80 max-w-[calc(100vw-1.5rem)] rounded-xl border border-border-strong bg-surface p-3 text-fg-primary shadow-xl outline-none data-[state=open]:animate-popover-in"
+				class="miru-popover z-50 w-80 max-w-[calc(100vw-1.5rem)] rounded-xl border border-border-strong bg-surface p-3 text-fg-primary shadow-xl outline-none"
 			>
 				<Popover.Arrow class="text-border-strong" width={10} height={5} />
 				{#if popoverCell}

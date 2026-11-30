@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import { Popover } from 'bits-ui';
+	import { prefersReducedMotion } from '$lib/motion';
 	import { cn } from '$lib/utils';
 
 	export interface BarSegment {
@@ -143,6 +144,22 @@
 
 	function pointKey(point: BarPoint, idx: number): string {
 		return point.id ?? `${idx}:${point.label}`;
+	}
+
+	/** Scrolls a bar into view, focuses it, and opens its detail popover. */
+	export function openPointById(id: string) {
+		const idx = points.findIndex((p) => p.id === id);
+		if (idx < 0) return;
+		const key = pointKey(points[idx], idx);
+		activeIdx = idx;
+		openKey = key;
+		const btn = scrollEl?.querySelector<HTMLButtonElement>(`[data-bar-idx="${idx}"]`);
+		btn?.scrollIntoView?.({
+			behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+			inline: 'center',
+			block: 'nearest'
+		});
+		btn?.focus();
 	}
 
 	function handleBarKeydown(e: KeyboardEvent, idx: number) {
@@ -306,7 +323,8 @@
 								<div class="relative w-full flex-1">
 									{#if activeSegments.length > 0}
 										<div
-											class="absolute inset-x-0 flex flex-col-reverse overflow-hidden rounded-t-sm transition-[height,opacity] duration-300 ease-[var(--ease-out-quart)]"
+											class="animate-segments-reveal absolute inset-x-0 flex flex-col-reverse overflow-hidden rounded-t-sm transition-[height,opacity] duration-300 ease-[var(--ease-out-quart)]"
+											style:animation-delay={`${Math.min(idx * 4, 80)}ms`}
 											style:bottom={`${baselinePct}%`}
 											style:height={`${barHeightPct(point.value)}%`}
 										>
@@ -316,7 +334,7 @@
 													highlightSegment !== null && seg.label !== highlightSegment}
 												<div
 													class={cn(
-														'min-h-[2px] w-full transition-opacity duration-150',
+														'min-h-[2px] w-full transition-opacity duration-200 ease-[var(--ease-out-quart)]',
 														seg.colorClass,
 														isDimmed ? 'opacity-20' : 'group-hover:opacity-90'
 													)}
@@ -401,7 +419,7 @@
 									side="top"
 									sideOffset={8}
 									collisionPadding={12}
-									class="z-50 w-72 max-w-[calc(100vw-1.5rem)] rounded-xl border border-border-strong bg-surface p-3 text-fg-primary shadow-xl outline-none data-[state=open]:animate-popover-in"
+									class="miru-popover z-50 w-72 max-w-[calc(100vw-1.5rem)] rounded-xl border border-border-strong bg-surface p-3 text-fg-primary shadow-xl outline-none"
 								>
 									<Popover.Arrow class="text-border-strong" width={10} height={5} />
 									{#if detail}

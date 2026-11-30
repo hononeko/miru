@@ -99,6 +99,10 @@ describe('DailyActivityPanel', () => {
 		await fireEvent.click(elenaBtn);
 		expect(elenaBtn.getAttribute('aria-pressed')).toBe('false');
 		expect(container.querySelector('.opacity-20')).toBeNull();
+
+		// Clicking Peak on desktop opens the peak bar's detail popover directly
+		await fireEvent.click(screen.getByRole('button', { name: /Peak: 11 plays/ }));
+		expect(await screen.findByText('Severance')).toBeTruthy();
 	});
 
 	it('renders a paged 7-day window starting on the latest days with inline details and peak jump on mobile', async () => {

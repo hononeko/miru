@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { createRawSnippet } from 'svelte';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import BarChart, { type BarPoint } from './BarChart.svelte';
 
 function makeSeries(length: number): BarPoint[] {
@@ -310,5 +310,58 @@ describe('BarChart', () => {
 
 		expect(labelGroups[0].textContent?.trim()).toBe('');
 		expect(labelGroups[1].textContent?.replace(/\s+/g, ' ').trim()).toBe('01 Nov');
+	});
+
+	it('opens, toggles, and closes popovers on tall bars clicked with pointer coordinates', async () => {
+		const points: BarPoint[] = [
+			{
+				id: '2026-11-17',
+				label: '17',
+				subLabel: 'Nov',
+				value: 8,
+				tooltip: '2026-11-17: 8 plays',
+				ariaLabel: 'Nov 17: 8 plays'
+			},
+			{
+				id: '2026-11-18',
+				label: '18',
+				value: 4,
+				tooltip: '2026-11-18: 4 plays',
+				ariaLabel: 'Nov 18: 4 plays'
+			}
+		];
+
+		render(BarChart, { props: { points } });
+
+		const bar1 = screen.getByRole('button', { name: '17 Nov, Nov 17: 8 plays' });
+		const bar2 = screen.getByRole('button', { name: 'Nov 18: 4 plays' });
+
+		vi.spyOn(bar1, 'getBoundingClientRect').mockReturnValue(new DOMRect(40, 50, 32, 140));
+		vi.spyOn(bar2, 'getBoundingClientRect').mockReturnValue(new DOMRect(80, 50, 32, 140));
+
+		await fireEvent.pointerDown(bar1, { clientX: 56, clientY: 160 });
+		await fireEvent.click(bar1, { clientX: 56, clientY: 160 });
+		expect(bar1.getAttribute('aria-expanded')).toBe('true');
+		expect(screen.getByText('2026-11-17: 8 plays')).toBeTruthy();
+
+		// Clicking the same tall bar again toggles the popover closed
+		await fireEvent.pointerDown(bar1, { clientX: 56, clientY: 120 });
+		await fireEvent.click(bar1, { clientX: 56, clientY: 120 });
+		expect(bar1.getAttribute('aria-expanded')).toBe('false');
+		await waitFor(() => {
+			expect(screen.queryByText('2026-11-17: 8 plays')).toBeNull();
+		});
+
+		// Clicking a second tall bar opens it cleanly and Escape closes it
+		await fireEvent.pointerDown(bar2, { clientX: 96, clientY: 140 });
+		await fireEvent.click(bar2, { clientX: 96, clientY: 140 });
+		expect(bar2.getAttribute('aria-expanded')).toBe('true');
+		expect(screen.getByText('2026-11-18: 4 plays')).toBeTruthy();
+
+		await fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+		await waitFor(() => {
+			expect(screen.queryByText('2026-11-18: 4 plays')).toBeNull();
+		});
+		expect(bar2.getAttribute('aria-expanded')).toBe('false');
 	});
 });

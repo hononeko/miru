@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ClientStatsResponse } from '$api/types';
 import ClientsCodecsPanel from './ClientsCodecsPanel.svelte';
@@ -225,5 +225,51 @@ describe('ClientsCodecsPanel', () => {
 		await fireEvent.click(screen.getByRole('tab', { name: 'Reasons' }));
 		expect(screen.getByRole('heading', { name: 'Transcode & Direct Stream Reasons' })).toBeTruthy();
 		expect(screen.getByText('Video Transcode')).toBeTruthy();
+	});
+
+	it('opens, toggles, and closes breakdown row popovers on wide rows clicked with pointer coordinates', async () => {
+		const clientStats: ClientStatsResponse = {
+			range: '30d',
+			fromMs: 1_700_000_000_000,
+			totalPlays: 20,
+			totalWatchDurationSec: 54_000,
+			transcodeOrRemuxPlays: 0,
+			players: [
+				{ name: 'Plex for Apple TV', playCount: 15, watchDurationSec: 40_000, percent: 75.0 },
+				{ name: 'Infuse', playCount: 5, watchDurationSec: 14_000, percent: 25.0 }
+			],
+			platforms: [],
+			videoCodecs: [],
+			audioCodecs: [],
+			transcodeReasons: []
+		};
+
+		render(ClientsCodecsPanel, { props: { clientStats, loading: false } });
+
+		const appleTvRow = screen.getByRole('button', { name: /Plex for Apple TV/ });
+		const infuseRow = screen.getByRole('button', { name: /Infuse/ });
+
+		vi.spyOn(appleTvRow, 'getBoundingClientRect').mockReturnValue(
+			new DOMRect(20, 100, 320, 36)
+		);
+		vi.spyOn(infuseRow, 'getBoundingClientRect').mockReturnValue(
+			new DOMRect(20, 140, 320, 36)
+		);
+
+		await fireEvent.click(appleTvRow, { clientX: 260, clientY: 118 });
+		const popover = await screen.findByTestId('breakdown-row-popover');
+		expect(popover.textContent).toContain('Plex for Apple TV');
+		expect(appleTvRow.getAttribute('aria-expanded')).toBe('true');
+
+		// Clicking the same wide row again toggles the popover closed
+		await fireEvent.click(appleTvRow, { clientX: 120, clientY: 118 });
+		await waitFor(() => expect(screen.queryByTestId('breakdown-row-popover')).toBeNull());
+		expect(appleTvRow.getAttribute('aria-expanded')).toBe('false');
+
+		// Clicking a second row opens its popover cleanly
+		await fireEvent.click(infuseRow, { clientX: 180, clientY: 158 });
+		const switchedPopover = await screen.findByTestId('breakdown-row-popover');
+		expect(switchedPopover.textContent).toContain('Infuse');
+		expect(infuseRow.getAttribute('aria-expanded')).toBe('true');
 	});
 });

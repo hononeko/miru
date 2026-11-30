@@ -11,6 +11,7 @@
 	import SegmentedControl from '$components/ui/SegmentedControl.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import { latestRequest } from '$lib/latestRequest';
+	import { createPointerAxisAnchor, type PopoverAnchorTarget } from '$lib/popoverAnchor';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import {
 		HEATMAP_CELL_PLAYS_LIMIT,
@@ -60,7 +61,8 @@
 	const dateFormat = $derived(preferencesStore.prefs.dateFormat);
 
 	let popoverCell = $state<HeatmapCellDto | null>(null);
-	let popoverAnchor = $state<HTMLElement | null>(null);
+	let popoverAnchor = $state<PopoverAnchorTarget | null>(null);
+	let popoverTriggerEl: HTMLElement | null = null;
 	let cellPlays = $state<CellPlays | null>(null);
 	let refocusAnchor: HTMLElement | null = null;
 	const nextPlaysRequest = latestRequest();
@@ -105,14 +107,15 @@
 		}
 	}
 
-	function toggleCellPopover(cell: HeatmapCellDto, anchor: HTMLElement) {
+	function toggleCellPopover(cell: HeatmapCellDto, anchor: HTMLElement, event: MouseEvent | null = null) {
 		selectCell(cell);
 		if (popoverCell && isSameCell(popoverCell, cell)) {
 			closeCellPopover();
 			return;
 		}
 		popoverCell = cell;
-		popoverAnchor = anchor;
+		popoverTriggerEl = anchor;
+		popoverAnchor = createPointerAxisAnchor(anchor, event);
 		if (cell.playCount > 0) {
 			void loadCellPlays(cell);
 		} else {
@@ -125,6 +128,7 @@
 		nextPlaysRequest();
 		popoverCell = null;
 		popoverAnchor = null;
+		popoverTriggerEl = null;
 		cellPlays = null;
 	}
 
@@ -153,7 +157,7 @@
 		const anchor = gridEl?.querySelector<HTMLElement>(`[data-row="${row}"][data-hour="${heatmap.peakHour}"]`);
 		if (!anchor) return;
 		anchor.focus();
-		toggleCellPopover(cell, anchor);
+		toggleCellPopover(cell, anchor, null);
 	}
 </script>
 
@@ -261,7 +265,7 @@
 											title={desc}
 											onmouseenter={() => (hoveredCell = cell)}
 											onfocus={() => selectCell(cell)}
-											onclick={(e) => toggleCellPopover(cell, e.currentTarget)}
+											onclick={(e) => toggleCellPopover(cell, e.currentTarget, e)}
 											onkeydown={(e) => moveFocus(e, row, cell.hour)}
 											class={cn(
 												'h-6 w-full cursor-pointer rounded-[4px] border transition-[border-color,box-shadow] duration-150 focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-focus-ring',
@@ -304,9 +308,9 @@
 				data-testid="heatmap-cell-popover"
 				aria-label={popoverCell ? `Plays ${heatmapCellDescription(popoverCell, dateFormat)}` : undefined}
 				onInteractOutside={(e) => {
-					if (popoverAnchor && e.target instanceof Node && popoverAnchor.contains(e.target)) e.preventDefault();
+					if (popoverTriggerEl && e.target instanceof Node && popoverTriggerEl.contains(e.target)) e.preventDefault();
 				}}
-				onEscapeKeydown={() => (refocusAnchor = popoverAnchor)}
+				onEscapeKeydown={() => (refocusAnchor = popoverTriggerEl)}
 				onCloseAutoFocus={(e) => {
 					e.preventDefault();
 					refocusAnchor?.focus();

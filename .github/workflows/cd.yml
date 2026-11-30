@@ -83,13 +83,54 @@ jobs:
         with:
           previous-tag: ${{ needs.version.outputs.last_tag }}
           tag: ${{ needs.version.outputs.version_tag }}
-          summary: Release notes for ${{ needs.version.outputs.version_tag }}
+          summary: ""
           exclude: |
             test
             ci
-            docs(context)
-            docs(docker)
+            docs
+            refactor
             chore(deps)
+          strip-pattern: ' \([A-Z]+-[0-9]+(, [A-Z]+-[0-9]+)*\)'
+          sort-by-scope: "true"
+          collapse-sections: others
+          scope-labels: |
+            admin: Admin
+            api: API
+            auth: Auth & OIDC
+            ha: High Availability
+            helm: Helm Chart
+            importer: Tautulli Import
+            jellyfin: Jellyfin
+            lifecycle: Runtime
+            live: Live Streams
+            metrics: Metrics
+            plex: Plex
+            rbac: Access Control
+            security: Security
+            servers: Media Servers
+            sessions: Playback
+            stats: Analytics
+            tautulli: Tautulli API
+            ui: Web UI
+            users: Users
+            web: Web UI
+            webhooks: Webhooks
+
+      - name: Add upgrade notes to preview
+        uses: ./.github/actions/release-upgrade-notes
+        with:
+          last-tag: ${{ needs.version.outputs.last_tag }}
+          version: ${{ env.VERSION }}
+          version-tag: ${{ env.VERSION_TAG }}
+
+      - name: Publish release notes preview to summary
+        run: |
+          set -euo pipefail
+          {
+            echo "## Release notes for $VERSION_TAG"
+            echo
+            cat release-notes.md
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Resolve release candidate target
         id: rc-target
@@ -193,9 +234,34 @@ jobs:
           exclude: |
             test
             ci
-            docs(context)
-            docs(docker)
+            docs
+            refactor
             chore(deps)
+          strip-pattern: ' \([A-Z]+-[0-9]+(, [A-Z]+-[0-9]+)*\)'
+          sort-by-scope: "true"
+          collapse-sections: others
+          scope-labels: |
+            admin: Admin
+            api: API
+            auth: Auth & OIDC
+            ha: High Availability
+            helm: Helm Chart
+            importer: Tautulli Import
+            jellyfin: Jellyfin
+            lifecycle: Runtime
+            live: Live Streams
+            metrics: Metrics
+            plex: Plex
+            rbac: Access Control
+            security: Security
+            servers: Media Servers
+            sessions: Playback
+            stats: Analytics
+            tautulli: Tautulli API
+            ui: Web UI
+            users: Users
+            web: Web UI
+            webhooks: Webhooks
 
       - name: Log in to GitHub Container Registry (GHCR)
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
@@ -356,34 +422,17 @@ jobs:
           fi
           echo "draft_id=$draft_id" >> "$GITHUB_OUTPUT"
 
-      - name: Append artifacts and verification to release notes
-        env:
-          DIGEST: ${{ steps.build.outputs.digest }}
-          CHART_DIGEST: ${{ steps.chart.outputs.digest }}
-        run: |
-          set -euo pipefail
-          read -r -a tags <<< "$TAGS"
-          formatted_tags=""
-          for tag in "${tags[@]}"; do
-            if [ -n "$formatted_tags" ]; then formatted_tags+=", "; fi
-            formatted_tags+="\`$tag\`"
-          done
-          {
-            echo
-            echo "## 📦 Artifacts & Verification"
-            echo
-            echo "- **Container image:** \`$IMAGE:$VERSION\` (\`$DIGEST\`)"
-            echo "- **Container tags:** $formatted_tags"
-            echo "- **Helm chart:** \`oci://$REGISTRY/$GITHUB_REPOSITORY_OWNER/charts/miru:$VERSION\` (\`$CHART_DIGEST\`)"
-            echo "- **Docker Compose:** [\`docker-compose.yml\`](https://github.com/$GITHUB_REPOSITORY/releases/download/$VERSION_TAG/docker-compose.yml)"
-            echo
-            echo "Verify build provenance with the [GitHub CLI](https://cli.github.com/):"
-            echo
-            echo "\`\`\`sh"
-            echo "gh attestation verify oci://$IMAGE:$VERSION --repo $GITHUB_REPOSITORY"
-            echo "gh attestation verify oci://$REGISTRY/$GITHUB_REPOSITORY_OWNER/charts/miru:$VERSION --repo $GITHUB_REPOSITORY"
-            echo "\`\`\`"
-          } >> release-notes.md
+      - name: Add upgrade notes, upgrade commands, and verification details
+        uses: ./.github/actions/release-upgrade-notes
+        with:
+          last-tag: ${{ needs.version.outputs.last_tag }}
+          version: ${{ env.VERSION }}
+          version-tag: ${{ env.VERSION_TAG }}
+          image: ${{ env.IMAGE }}
+          image-digest: ${{ steps.build.outputs.digest }}
+          image-tags: ${{ env.TAGS }}
+          chart-ref: oci://${{ env.REGISTRY }}/${{ github.repository_owner }}/charts/miru
+          chart-digest: ${{ steps.chart.outputs.digest }}
 
       - name: Tag & create GitHub Release
         env:

@@ -266,9 +266,41 @@ jobs:
           exclude: |
             test
             ci
-            docs(context)
-            docs(docker)
+            docs
+            refactor
             chore(deps)
+          strip-pattern: ' \([A-Z]+-[0-9]+(, [A-Z]+-[0-9]+)*\)'
+          sort-by-scope: "true"
+          collapse-sections: others
+          scope-labels: |
+            admin: Admin
+            api: API
+            auth: Auth & OIDC
+            ha: High Availability
+            helm: Helm Chart
+            importer: Tautulli Import
+            jellyfin: Jellyfin
+            lifecycle: Runtime
+            live: Live Streams
+            metrics: Metrics
+            plex: Plex
+            rbac: Access Control
+            security: Security
+            servers: Media Servers
+            sessions: Playback
+            stats: Analytics
+            tautulli: Tautulli API
+            ui: Web UI
+            users: Users
+            web: Web UI
+            webhooks: Webhooks
+
+      - name: Add upgrade notes
+        uses: ./.github/actions/release-upgrade-notes
+        with:
+          last-tag: ${{ needs.version.outputs.last_tag }}
+          version: ${{ needs.version.outputs.version }}
+          version-tag: ${{ needs.version.outputs.version_tag }}
 
       - name: Create or update draft release
         env:

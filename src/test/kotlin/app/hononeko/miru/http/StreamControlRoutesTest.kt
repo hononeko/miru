@@ -74,22 +74,29 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.time.Duration.Companion.seconds
 
 private const val TEST_PLEX_TOKEN = "plex-secret-token-control-test"
 
 private class RecordingMediaServerAdapter : MediaServerAdapter {
     override val serverType: String = "plex"
-    val terminatedCalls = mutableListOf<Pair<String, String>>()
+    val terminatedCalls = CopyOnWriteArrayList<Pair<String, String>>()
     var terminateResponse: (sessionId: String, reason: String) -> Either<MiruError, Unit> = { _, _ -> Unit.right() }
 
     override suspend fun terminateSession(
@@ -723,10 +730,10 @@ class StreamControlRoutesTest :
                     )
 
                 // Concurrent WARN across two services -> single WARNED row
-                runTest(UnconfinedTestDispatcher()) {
+                coroutineScope {
                     listOf(
-                        async { harness.service.evaluateActiveSessions(listOf(session)) },
-                        async { secondService.evaluateActiveSessions(listOf(session)) },
+                        async(Dispatchers.Default) { harness.service.evaluateActiveSessions(listOf(session)) },
+                        async(Dispatchers.Default) { secondService.evaluateActiveSessions(listOf(session)) },
                     ).awaitAll()
                 }
                 val afterWarn = harness.auditRepo.query(TerminationAuditFilter()).shouldBeRight()
@@ -744,14 +751,31 @@ class StreamControlRoutesTest :
                     ).shouldBeRight()
                 harness.nowMs += 5_000L
 
-                val emittedEvents = mutableListOf<String>()
-                runTest(UnconfinedTestDispatcher()) {
-                    val j1 = launch { harness.service.terminatedEvents.collect { emittedEvents += "s1:${it.session.sessionKey}" } }
-                    val j2 = launch { secondService.terminatedEvents.collect { emittedEvents += "s2:${it.session.sessionKey}" } }
+                val emittedEvents = CopyOnWriteArrayList<String>()
+                val firstEventReceived = CompletableDeferred<Unit>()
+                coroutineScope {
+                    val j1 =
+                        launch(Dispatchers.Unconfined) {
+                            harness.service.terminatedEvents.collect {
+                                emittedEvents += "s1:${it.session.sessionKey}"
+                                firstEventReceived.complete(Unit)
+                            }
+                        }
+                    val j2 =
+                        launch(Dispatchers.Unconfined) {
+                            secondService.terminatedEvents.collect {
+                                emittedEvents += "s2:${it.session.sessionKey}"
+                                firstEventReceived.complete(Unit)
+                            }
+                        }
                     listOf(
-                        async { harness.service.evaluateActiveSessions(listOf(session)) },
-                        async { secondService.evaluateActiveSessions(listOf(session)) },
+                        async(Dispatchers.Default) { harness.service.evaluateActiveSessions(listOf(session)) },
+                        async(Dispatchers.Default) { secondService.evaluateActiveSessions(listOf(session)) },
                     ).awaitAll()
+                    withTimeout(2.seconds) {
+                        firstEventReceived.await()
+                    }
+                    yield()
                     j1.cancel()
                     j2.cancel()
                 }

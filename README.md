@@ -48,13 +48,14 @@ See [`docs/security.md`](docs/security.md) for the complete source-verified secu
 
 ## Quick Deployment
 
-Multi-arch (`amd64`, `arm64`) images are published at [`ghcr.io/hononeko/miru`](https://github.com/hononeko/miru/pkgs/container/miru) (port `8080`, SQLite in `/data` or PostgreSQL via `DB_ENGINE=postgres`).
+Multi-arch (`amd64`, `arm64`) images are published at [`ghcr.io/hononeko/miru`](https://github.com/hononeko/miru/pkgs/container/miru) with exact (`X.Y.Z`), floating SemVer (`X`, `X.Y`), and `latest` tags (port `8080`, SQLite in `/data` or PostgreSQL via `DB_ENGINE=postgres`).
 
 ### Docker Compose
 
-Copy [`docs/docker-compose.yml`](docs/docker-compose.yml) into an empty directory, generate two 32+ char secrets, and start:
+Download the version-pinned `docker-compose.yml` from the [latest GitHub Release](https://github.com/hononeko/miru/releases/latest) (or copy [`docs/docker-compose.yml`](docs/docker-compose.yml) to track compatible `1.x` releases via `:1`), generate two 32+ char secrets, and start:
 
 ```sh
+curl -fsSLO https://github.com/hononeko/miru/releases/latest/download/docker-compose.yml
 cat > .env <<EOF
 AUTH_SESSION_SECRET=$(openssl rand -base64 48)
 MIRU_ENCRYPTION_KEY=$(openssl rand -base64 48)

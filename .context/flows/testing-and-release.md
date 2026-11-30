@@ -40,9 +40,12 @@ PR branch (Conventional Commits via .githooks/commit-msg)
               ├── publishes `edge` + `X.Y.Z-rc.N` image
               └── publishes `X.Y.Z-rc.N` chart via .github/actions/publish-chart/action.yml
                     └── manual cd.yml (workflow_dispatch):
-                          ├── promotes tested RC -> `X.Y.Z` + `latest`
-                          ├── publishes Helm chart `X.Y.Z` -> oci://ghcr.io/hononeko/charts/miru
-                          └── creates GitHub Release + prunes old RC images & charts
+                          ├── plan: renders notes, finds RC digest, checks Compose & Helm packaging
+                          ├── promote (`release` GitHub Environment approval):
+                          │     ├── Trivy CVE scan -> promotes RC -> `X.Y.Z`, `X.Y`, `X`, `latest`
+                          │     ├── publishes Helm chart `X.Y.Z` -> oci://ghcr.io/hononeko/charts/miru
+                          │     └── creates GitHub Release (chart + stamped docker-compose.yml + digests)
+                          └── prune: removes `<= X.Y.Z` RC images/charts + aged untagged orphans
 ```
 
 ## 4. Release Pitfalls

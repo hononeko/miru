@@ -12,7 +12,7 @@ under `charts/miru/`, GitHub Actions workflows & local actions, Renovate, and do
 | Static analysis | `config/detekt/detekt.yml` | Type-resolved Detekt rules (max line length 140, long method 120, cyclomatic complexity 30) |
 | Frontend build | `web/package.json`, `web/vite.config.ts` | Bun scripts: `api:gen`, `api:check`, `check`, `test`, `build`, `test:e2e` |
 | Commit hook | `.githooks/commit-msg` | Enforces Conventional Commits locally (`git config core.hooksPath .githooks`) |
-| Dependency updates | `renovate.json` | Extends `hononeko/renovate-config` with 7-day release age (exempts `ghcr.io/hononeko/**` and `gcr.io/distroless/**`) |
+| Dependency updates | `renovate.json` | Extends `hononeko/renovate-config` with 7-day release age (exempts `ghcr.io/hononeko/**` and `gcr.io/distroless/**`; disables self-reference updates on `docs/docker-compose.yml`) |
 
 ## Container Image (`Dockerfile`)
 
@@ -51,7 +51,7 @@ publishing RCs (`main.yml`) or releases (`cd.yml`) to `oci://ghcr.io/hononeko/ch
 | `.github/workflows/validate.yml` | Reusable (`workflow_call`) | Parallel jobs: `lint` (actions, Dockerfile, Helm strict + batched kubeconform + `helm-unittest`), `frontend` (`api:check`, `check`, `test`, `build` + `web-build` artifact), `build-jar` (`shadowJar` + `miru-jar` artifact), `detekt` (`detektMain` + `detektTest`), `backend` (`test` + Kover 80% changed-line gate + `integrationTest` with persisted Gradle build cache), `e2e` (2-shard, 4-worker Playwright reusing `miru-jar`, `web-build`, and cached Chromium) |
 | `.github/workflows/image.yml` | Reusable (`workflow_call`) | Multi-arch (or `amd64`-only) buildx build (reusing prebuilt JAR/PWA artifacts when `prebuilt: true`) + `/healthz` smoke test + Trivy CVE scan (`scanners: vuln`, `cache: false`) + optional per-arch GHCR digest push |
 | `.github/workflows/version.yml` | Reusable (`workflow_call`) | Derives next semver / RC / snapshot tags from Conventional Commits via `hononeko/actions/version@v1` |
-| `.github/workflows/cd.yml` | Manual (`workflow_dispatch`) | Promotes tested `main.yml` RC image to stable semver + `latest`, publishes Helm chart via `publish-chart`, creates GitHub Release, prunes old RC images & charts |
+| `.github/workflows/cd.yml` | Manual (`workflow_dispatch`) | `plan` -> `release` Environment approval -> `promote` (Trivy CVE scan, floating `X`/`X.Y`/`X.Y.Z`/`latest` tags with retries, Helm chart via `publish-chart`, stamped `docker-compose.yml` asset, GitHub Release with digests & attestation verify commands) -> `prune` (all `<= X.Y.Z` RC images/charts + aged untagged orphans) |
 | `.github/workflows/snapshot.yml`, `.github/workflows/snapshot-cleanup.yml` | PR `snapshot` label / PR close | Builds on-demand PR snapshot images and deletes them when PR closes |
 | `.github/workflows/codeql.yml` | Push, PR, weekly | Path-filtered on PRs (all three languages on `main`/schedule): CodeQL (`actions`, `java-kotlin`, `javascript-typescript`) using `.github/codeql/codeql-config.yml` |
 | `.github/actions/publish-chart/action.yml` | Composite action | Packages, attests, and pushes `charts/miru` to `oci://ghcr.io/hononeko/charts/miru` for both RCs and stable releases |

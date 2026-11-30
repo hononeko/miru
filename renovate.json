@@ -13,6 +13,12 @@
       "minimumReleaseAge": null
     },
     {
+      "description": "docs/docker-compose.yml tracks the floating major tag and releases attach a version-stamped copy",
+      "matchFileNames": ["docs/docker-compose.yml"],
+      "matchPackageNames": ["ghcr.io/hononeko/miru"],
+      "enabled": false
+    },
+    {
       "description": "gcr.io has no release dates, so updates of the base image would be held back forever",
       "matchDatasources": ["docker"],
       "matchPackageNames": ["gcr.io/distroless/**"],

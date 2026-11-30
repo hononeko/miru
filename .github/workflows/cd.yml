@@ -1,10 +1,15 @@
 name: Continuous Delivery & Release
 
-# Promotes the release candidate published by main.yml for this commit to the stable version: publishes its tested
-# layers as X.Y.Z and `latest`, publishes the Helm chart X.Y.Z (whose default image is X.Y.Z) to
-# oci://ghcr.io/<owner>/charts/miru, creates the GitHub Release with the packaged chart, and prunes the release
-# candidate images and charts it replaces. The image has a config of its own, as the release candidate reports
-# X.Y.Z-rc.N as its version.
+# Promotes the release candidate published by main.yml for this commit to the stable version:
+# 1. `plan` computes floating SemVer tags (X.Y.Z, X.Y, X on >=1.0, latest), renders release notes,
+#    resolves the tested RC digest, and validates Docker Compose stamping and Helm chart packaging.
+# 2. `promote` (gated by the `release` GitHub Environment on main, skipped on dry_run) builds the
+#    release image from the tested RC layers, checks layer identity and version metadata, runs a
+#    blocking Trivy CVE scan, attests provenance, tags the image, publishes and attests the Helm
+#    chart, stamps docker-compose.yml, and creates the GitHub Release with both assets and
+#    verification commands.
+# 3. `prune` deletes release candidate images and charts up to this version plus aged untagged
+#    orphan container manifests.
 on:
   workflow_dispatch:
     inputs:
@@ -14,8 +19,8 @@ on:
         default: false
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.dry_run }}
+  cancel-in-progress: ${{ inputs.dry_run }}
 
 env:
   REGISTRY: ghcr.io
@@ -27,17 +32,18 @@ jobs:
     permissions:
       contents: read
 
-  promote:
-    name: Promote, Tag & Release
+  plan:
+    name: Plan Release
     needs: version
     if: needs.version.outputs.version_type != 'none'
     runs-on: ubuntu-26.04
     permissions:
-      contents: write
-      packages: write
+      contents: read
+      packages: read
       actions: read
-      attestations: write
-      id-token: write
+    outputs:
+      rc_digest: ${{ steps.rc.outputs.digest }}
+      tags: ${{ steps.tags.outputs.tags }}
     env:
       VERSION: ${{ needs.version.outputs.version }}
       VERSION_TAG: ${{ needs.version.outputs.version_tag }}
@@ -55,6 +61,23 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+
+      - name: Compute container tags
+        id: tags
+        run: |
+          set -euo pipefail
+          if ! [[ "$VERSION" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+            echo "::error::Unexpected release version '$VERSION'; expected X.Y.Z"
+            exit 1
+          fi
+          major="${BASH_REMATCH[1]}"
+          minor="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
+          tags=("$VERSION" "$minor")
+          if [ "$major" -ge 1 ]; then
+            tags+=("$major")
+          fi
+          tags+=(latest)
+          echo "tags=${tags[*]}" >> "$GITHUB_OUTPUT"
 
       - name: Release notes
         uses: hononeko/actions/release-notes@v1
@@ -78,38 +101,117 @@ jobs:
           tag: ${{ env.COMMIT_TAG }}
           version: ${{ env.VERSION }}
 
+      - name: Validate Docker Compose release asset
+        run: |
+          set -euo pipefail
+          compose="$RUNNER_TEMP/docker-compose.yml"
+          sed -E "s|^([[:space:]]*image:[[:space:]]*)ghcr\\.io/[^/]+/miru:[^[:space:]]+\$|\\1${IMAGE}:${VERSION}|" \
+            docs/docker-compose.yml > "$compose"
+          if ! grep -qF "image: ${IMAGE}:${VERSION}" "$compose"; then
+            echo "::error::Failed to stamp ${IMAGE}:${VERSION} into docker-compose.yml"
+            exit 1
+          fi
+          AUTH_SESSION_SECRET=ci-session-secret-0123456789abcdefghij \
+            MIRU_ENCRYPTION_KEY=ci-encryption-key-0123456789abcdefghij \
+            docker compose -f "$compose" config --quiet
+
+      - name: Check Helm chart packaging
+        uses: ./.github/actions/publish-chart
+        with:
+          version: ${{ env.VERSION }}
+          dry-run: "true"
+
+      - name: Write release plan summary
+        env:
+          RC_DIGEST: ${{ steps.rc.outputs.digest }}
+          TAGS: ${{ steps.tags.outputs.tags }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## Release Plan"
+            echo
+            echo "| Field | Value |"
+            echo "|---|---|"
+            echo "| Commit | \`$GITHUB_SHA\` |"
+            echo "| Version | \`$VERSION\` (tag \`$VERSION_TAG\`) |"
+            echo "| Container tags | \`$TAGS\` |"
+            echo "| RC digest | \`$RC_DIGEST\` |"
+            echo "| Helm chart | \`oci://$REGISTRY/$GITHUB_REPOSITORY_OWNER/charts/miru:$VERSION\` |"
+            echo "| Release assets | \`miru-$VERSION.tgz\`, \`docker-compose.yml\` |"
+            echo
+            if [ "$DRY_RUN" = "true" ]; then
+              echo "_Dry run: promotion is skipped; \`prune\` will report what would be deleted._"
+            else
+              echo "_Approve the \`release\` environment deployment to promote and publish this commit._"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  promote:
+    name: Promote, Tag & Release
+    needs: [version, plan]
+    if: ${{ !inputs.dry_run && needs.version.outputs.version_type != 'none' }}
+    runs-on: ubuntu-26.04
+    environment:
+      name: release
+      url: https://github.com/${{ github.repository }}/releases/tag/${{ needs.version.outputs.version_tag }}
+    permissions:
+      contents: write
+      packages: write
+      attestations: write
+      id-token: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      VERSION_TAG: ${{ needs.version.outputs.version_tag }}
+      RC_DIGEST: ${{ needs.plan.outputs.rc_digest }}
+      TAGS: ${{ needs.plan.outputs.tags }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Generate release notes
+        uses: hononeko/actions/release-notes@v1
+        with:
+          previous-tag: ${{ needs.version.outputs.last_tag }}
+          tag: ${{ needs.version.outputs.version_tag }}
+          summary: ""
+
+      - name: Log in to GitHub Container Registry (GHCR)
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
       - name: Build release image
         id: build
-        env:
-          RC_DIGEST: ${{ steps.rc.outputs.digest }}
         run: |
-          output="type=image,name=$IMAGE,push-by-digest=true,name-canonical=true,push=true"
-          if [ "$DRY_RUN" = "true" ]; then output=type=cacheonly; fi
+          set -euo pipefail
           docker buildx build - \
             --platform linux/amd64,linux/arm64 \
             --build-context "release-candidate=docker-image://$IMAGE@$RC_DIGEST" \
             --build-arg "VERSION=$VERSION" \
             --provenance mode=max \
             --sbom true \
-            --output "$output" \
+            --output "type=image,name=$IMAGE,push-by-digest=true,name-canonical=true,push=true" \
             --metadata-file "$RUNNER_TEMP/release.json" <<'EOF'
           FROM release-candidate
           ARG VERSION
           LABEL org.opencontainers.image.version="${VERSION}"
           ENV MIRU_VERSION="${VERSION}"
           EOF
-          if [ "$DRY_RUN" = "true" ]; then exit 0; fi
           echo "digest=$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/release.json")" >> "$GITHUB_OUTPUT"
 
       - name: Check release image
-        if: ${{ !inputs.dry_run }}
         env:
-          RC_DIGEST: ${{ steps.rc.outputs.digest }}
           DIGEST: ${{ steps.build.outputs.digest }}
         run: |
+          set -euo pipefail
           config() { docker buildx imagetools inspect "$IMAGE@$1" --format '{{json .Image}}'; }
           rc=$(config "$RC_DIGEST")
           release=$(config "$DIGEST")
@@ -125,8 +227,20 @@ jobs:
             exit 1
           fi
 
+      - name: Scan release image for CVEs (Trivy)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: ${{ env.IMAGE }}@${{ steps.build.outputs.digest }}
+          format: table
+          exit-code: "1"
+          ignore-unfixed: true
+          vuln-type: os,library
+          scanners: vuln
+          severity: CRITICAL,HIGH
+          cache: "false"
+
       - name: Attest build provenance
-        if: ${{ !inputs.dry_run }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
         with:
           subject-name: ${{ env.IMAGE }}
@@ -135,23 +249,35 @@ jobs:
 
       - name: Promote to stable
         env:
-          RC_DIGEST: ${{ steps.rc.outputs.digest }}
           DIGEST: ${{ steps.build.outputs.digest }}
         run: |
-          if [ "$DRY_RUN" = "true" ]; then
-            echo "Dry run: would publish the layers of $IMAGE@$RC_DIGEST as $VERSION and latest"
-            echo "Dry run: would publish the layers of \`$RC_DIGEST\` as \`$VERSION\` and \`latest\`" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          docker buildx imagetools create -t "$IMAGE:$VERSION" -t "$IMAGE:latest" "$IMAGE@$DIGEST"
-          for tag in "$VERSION" latest; do
+          set -euo pipefail
+          read -r -a tags <<< "$TAGS"
+          tag_args=()
+          for tag in "${tags[@]}"; do
+            tag_args+=(-t "$IMAGE:$tag")
+          done
+
+          attempt=1
+          until docker buildx imagetools create "${tag_args[@]}" "$IMAGE@$DIGEST"; do
+            if [ "$attempt" -ge 3 ]; then
+              echo "::error::docker buildx imagetools create failed after $attempt attempts"
+              exit 1
+            fi
+            delay=$((attempt * 5))
+            echo "::warning::docker buildx imagetools create failed (attempt $attempt/3); retrying in ${delay}s..."
+            sleep "$delay"
+            attempt=$((attempt + 1))
+          done
+
+          for tag in "${tags[@]}"; do
             got=$(docker buildx imagetools inspect "$IMAGE:$tag" --format '{{json .Manifest}}' | jq -r .digest)
             if [ "$got" != "$DIGEST" ]; then
               echo "::error::$IMAGE:$tag is $got, expected $DIGEST"
               exit 1
             fi
           done
-          echo "Tagged \`$DIGEST\` as \`$VERSION\` and \`latest\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "Tagged \`$DIGEST\` as \`${tags[*]}\`" >> "$GITHUB_STEP_SUMMARY"
 
       # Its default image, as `helm show values` shows it, is the image promoted above.
       - name: Publish Helm chart
@@ -159,20 +285,67 @@ jobs:
         uses: ./.github/actions/publish-chart
         with:
           version: ${{ env.VERSION }}
-          dry-run: ${{ inputs.dry_run }}
+          dry-run: "false"
+
+      - name: Prepare Docker Compose release asset
+        id: compose
+        run: |
+          set -euo pipefail
+          compose="$RUNNER_TEMP/docker-compose.yml"
+          sed -E "s|^([[:space:]]*image:[[:space:]]*)ghcr\\.io/[^/]+/miru:[^[:space:]]+\$|\\1${IMAGE}:${VERSION}|" \
+            docs/docker-compose.yml > "$compose"
+          if ! grep -qF "image: ${IMAGE}:${VERSION}" "$compose"; then
+            echo "::error::Failed to stamp ${IMAGE}:${VERSION} into docker-compose.yml"
+            exit 1
+          fi
+          AUTH_SESSION_SECRET=ci-session-secret-0123456789abcdefghij \
+            MIRU_ENCRYPTION_KEY=ci-encryption-key-0123456789abcdefghij \
+            docker compose -f "$compose" config --quiet
+          echo "path=$compose" >> "$GITHUB_OUTPUT"
+
+      - name: Append artifacts and verification to release notes
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          CHART_DIGEST: ${{ steps.chart.outputs.digest }}
+        run: |
+          set -euo pipefail
+          read -r -a tags <<< "$TAGS"
+          formatted_tags=""
+          for tag in "${tags[@]}"; do
+            if [ -n "$formatted_tags" ]; then formatted_tags+=", "; fi
+            formatted_tags+="\`$tag\`"
+          done
+          {
+            echo
+            echo "## 📦 Artifacts & Verification"
+            echo
+            echo "- **Container image:** \`$IMAGE:$VERSION\` (\`$DIGEST\`)"
+            echo "- **Container tags:** $formatted_tags"
+            echo "- **Helm chart:** \`oci://$REGISTRY/$GITHUB_REPOSITORY_OWNER/charts/miru:$VERSION\` (\`$CHART_DIGEST\`)"
+            echo "- **Docker Compose:** [\`docker-compose.yml\`](https://github.com/$GITHUB_REPOSITORY/releases/download/$VERSION_TAG/docker-compose.yml)"
+            echo
+            echo "Verify build provenance with the [GitHub CLI](https://cli.github.com/):"
+            echo
+            echo "\`\`\`sh"
+            echo "gh attestation verify oci://$IMAGE:$VERSION --repo $GITHUB_REPOSITORY"
+            echo "gh attestation verify oci://$REGISTRY/$GITHUB_REPOSITORY_OWNER/charts/miru:$VERSION --repo $GITHUB_REPOSITORY"
+            echo "\`\`\`"
+          } >> release-notes.md
 
       - name: Tag & create GitHub Release
-        if: ${{ !inputs.dry_run }}
         env:
           GH_TOKEN: ${{ github.token }}
           CHART: ${{ steps.chart.outputs.path }}
+          COMPOSE: ${{ steps.compose.outputs.path }}
         run: |
+          set -euo pipefail
           gh release create "$VERSION_TAG" --target "$GITHUB_SHA" --title "$VERSION_TAG" --notes-file release-notes.md \
-            "$CHART"
+            "$CHART" "$COMPOSE"
 
   prune:
     name: Prune Release Candidates
-    needs: [version, promote]
+    needs: [version, plan, promote]
+    if: ${{ !cancelled() && needs.version.outputs.version_type != 'none' && (inputs.dry_run || needs.promote.result == 'success') }}
     runs-on: ubuntu-26.04
     permissions:
       contents: read
@@ -184,25 +357,69 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
+      # Match every X.Y.Z-rc.N up to this release (catching escalated lower-version RCs, e.g. 1.3.1-rc.1
+      # superseded by 1.4.0) plus every sha-<commit> tag in this release range.
       - name: Select release candidate tags
         id: select
         env:
+          GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.version.outputs.version }}
           LAST_TAG: ${{ needs.version.outputs.last_tag }}
         run: |
+          set -euo pipefail
           range=HEAD
           if [ -n "$LAST_TAG" ]; then range="$LAST_TAG..HEAD"; fi
           commits=$(git rev-list "$range" | cut -c1-7 | paste -sd'|' -)
-          pattern="^(${VERSION//./\\.}-rc\\.[0-9]+|sha-($commits))$"
+
+          tags=$(gh api --paginate "orgs/$GITHUB_REPOSITORY_OWNER/packages/container/miru/versions" \
+            --jq '.[].metadata.container.tags[]' 2>/dev/null \
+            || gh api --paginate "users/$GITHUB_REPOSITORY_OWNER/packages/container/miru/versions" \
+            --jq '.[].metadata.container.tags[]')
+
+          declare -A rc_bases=()
+          rc_bases["$VERSION"]=1
+          while IFS= read -r tag; do
+            [[ "$tag" =~ ^([0-9]+\.[0-9]+\.[0-9]+)-rc\.[0-9]+$ ]] || continue
+            base="${BASH_REMATCH[1]}"
+            if [ "$(printf '%s\n' "$base" "$VERSION" | sort -V | tail -n 1)" = "$VERSION" ]; then
+              rc_bases["$base"]=1
+            fi
+          done <<< "$tags"
+
+          escaped_bases=()
+          while IFS= read -r base; do
+            [ -n "$base" ] && escaped_bases+=("${base//./\\.}")
+          done < <(printf '%s\n' "${!rc_bases[@]}" | sort -V)
+
+          base_group=$(IFS='|'; echo "${escaped_bases[*]}")
+          if [ -n "$commits" ]; then
+            pattern="^((${base_group})-rc\\.[0-9]+|sha-(${commits}))$"
+          else
+            pattern="^((${base_group})-rc\\.[0-9]+)$"
+          fi
           echo "pattern=$pattern" >> "$GITHUB_OUTPUT"
           echo "Pruning tags matching: $pattern"
 
-      - name: Prune
+      - name: Prune release candidate images
         uses: dataaxiom/ghcr-cleanup-action@ac45a8c04b1eb4b27974ca79a0a74f344c93664b # v1.3.0
         with:
           package: miru
           use-regex: true
           delete-tags: ${{ steps.select.outputs.pattern }}
+          delete-orphaned-images: true
+          validate: true
+          dry-run: ${{ inputs.dry_run }}
+
+      # Clean up unreferenced untagged manifests (moved `edge` pointers, cancelled per-arch pushes) while
+      # keeping a 1-day buffer for in-flight builds; ghcr-cleanup-action preserves platform children and
+      # referrers of all surviving tagged images.
+      - name: Prune untagged orphan images
+        uses: dataaxiom/ghcr-cleanup-action@ac45a8c04b1eb4b27974ca79a0a74f344c93664b # v1.3.0
+        with:
+          package: miru
+          delete-untagged: true
+          delete-orphaned-images: true
+          older-than: 1 day
           validate: true
           dry-run: ${{ inputs.dry_run }}
 
@@ -217,16 +434,29 @@ jobs:
         run: |
           set -euo pipefail
           tags=$(gh api --paginate "orgs/$GITHUB_REPOSITORY_OWNER/packages/container/charts%2Fmiru/versions" \
+            --jq '.[].metadata.container.tags[]' 2>/dev/null \
+            || gh api --paginate "users/$GITHUB_REPOSITORY_OWNER/packages/container/charts%2Fmiru/versions" \
             --jq '.[].metadata.container.tags[]')
-          selected=()
-          while read -r tag; do
+
+          declare -A chart_bases=()
+          while IFS= read -r tag; do
             [[ "$tag" =~ ^([0-9]+\.[0-9]+\.[0-9]+)-rc\.[0-9]+$ ]] || continue
-            if [ "$(printf '%s\n' "${BASH_REMATCH[1]}" "$VERSION" | sort -V | tail -n 1)" = "$VERSION" ]; then
-              selected+=("${tag//./\\.}")
+            base="${BASH_REMATCH[1]}"
+            if [ "$(printf '%s\n' "$base" "$VERSION" | sort -V | tail -n 1)" = "$VERSION" ]; then
+              chart_bases["$base"]=1
             fi
           done <<< "$tags"
+
+          escaped_bases=()
+          while IFS= read -r base; do
+            [ -n "$base" ] && escaped_bases+=("${base//./\\.}")
+          done < <(printf '%s\n' "${!chart_bases[@]}" | sort -V)
+
           pattern=""
-          if [ "${#selected[@]}" -gt 0 ]; then pattern="^($(IFS='|'; echo "${selected[*]}"))$"; fi
+          if [ "${#escaped_bases[@]}" -gt 0 ]; then
+            base_group=$(IFS='|'; echo "${escaped_bases[*]}")
+            pattern="^((${base_group})-rc\\.[0-9]+)$"
+          fi
           echo "pattern=$pattern" >> "$GITHUB_OUTPUT"
           echo "Pruning charts matching: ${pattern:-nothing}"
 
@@ -239,5 +469,6 @@ jobs:
           package: charts/miru
           use-regex: true
           delete-tags: ${{ steps.select-charts.outputs.pattern }}
+          delete-orphaned-images: true
           validate: true
           dry-run: ${{ inputs.dry_run }}

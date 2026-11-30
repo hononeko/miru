@@ -1,0 +1,147 @@
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { DailyPlayStatDto } from '$api/types';
+import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
+import DailyActivityPanel from './DailyActivityPanel.svelte';
+
+function makeDays(count: number): DailyPlayStatDto[] {
+	const endMs = Date.UTC(2026, 10, 30);
+	return Array.from({ length: count }, (_, idx) => {
+		const date = new Date(endMs - (count - 1 - idx) * 86_400_000).toISOString().slice(0, 10);
+		const isPeak = idx === 5;
+		const playCount = isPeak ? 11 : idx === count - 1 ? 4 : idx % 3 === 0 ? 2 : 0;
+		return {
+			date,
+			playCount,
+			watchDurationSec: playCount * 1_800,
+			media:
+				playCount > 0
+					? [
+							{
+								ratingKey: isPeak ? 'rk-peak' : `rk-${idx}`,
+								mediaType: isPeak ? 'show' : 'movie',
+								title: isPeak ? 'Severance' : `Film ${idx}`,
+								playCount,
+								watchDurationSec: playCount * 1_800,
+								users: isPeak ? ['Sergiu', 'Elena'] : ['Sergiu']
+							}
+						]
+					: [],
+			users:
+				playCount > 0
+					? [
+							{
+								userId: 'u-sergiu',
+								username: 'sergiu',
+								displayName: 'Sergiu',
+								deactivated: false,
+								playCount: Math.ceil(playCount / 2),
+								watchDurationSec: Math.ceil(playCount / 2) * 1_800
+							},
+							{
+								userId: 'u-elena',
+								username: 'elena',
+								displayName: 'Elena',
+								deactivated: false,
+								playCount: Math.floor(playCount / 2),
+								watchDurationSec: Math.floor(playCount / 2) * 1_800
+							}
+						].filter((u) => u.playCount > 0)
+					: []
+		};
+	});
+}
+
+function mockMobileViewport(matches: boolean) {
+	vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => ({
+		matches: matches && query.includes('767px'),
+		media: query,
+		onchange: null,
+		addEventListener: vi.fn(),
+		removeEventListener: vi.fn(),
+		addListener: vi.fn(),
+		removeListener: vi.fn(),
+		dispatchEvent: vi.fn()
+	}) as unknown as MediaQueryList);
+}
+
+describe('DailyActivityPanel', () => {
+	afterEach(() => {
+		vi.restoreAllMocks();
+		cleanup();
+	});
+
+	it('defaults to clean single-tone bars with Y-axis ticks on desktop and toggles By viewer with legend isolation', async () => {
+		const { container } = render(DailyActivityPanel, {
+			props: {
+				playsPerDay: makeDays(14),
+				range: '30d',
+				metric: 'plays'
+			}
+		});
+
+		expect(screen.getByRole('heading', { name: 'Plays Per Day (30d)' })).toBeTruthy();
+		expect(screen.getByTestId('bar-chart-y-axis').textContent).toContain('11');
+		expect(screen.queryByRole('group', { name: 'Highlight viewer' })).toBeNull();
+
+		const toggleBtn = screen.getByRole('button', { name: 'By viewer' });
+		expect(toggleBtn.getAttribute('aria-pressed')).toBe('false');
+		await fireEvent.click(toggleBtn);
+		expect(toggleBtn.getAttribute('aria-pressed')).toBe('true');
+
+		const legendGroup = screen.getByRole('group', { name: 'Highlight viewer' });
+		const elenaBtn = within(legendGroup).getByRole('button', { name: 'Elena' });
+		await fireEvent.click(elenaBtn);
+		expect(elenaBtn.getAttribute('aria-pressed')).toBe('true');
+		expect(container.querySelector('.opacity-20')).toBeTruthy();
+
+		// Clicking again clears the highlight
+		await fireEvent.click(elenaBtn);
+		expect(elenaBtn.getAttribute('aria-pressed')).toBe('false');
+		expect(container.querySelector('.opacity-20')).toBeNull();
+	});
+
+	it('renders a paged 7-day window starting on the latest days with inline details and peak jump on mobile', async () => {
+		mockMobileViewport(true);
+		const openSpy = vi.spyOn(mediaDetailsModal, 'open').mockResolvedValue(undefined);
+
+		render(DailyActivityPanel, {
+			props: {
+				playsPerDay: makeDays(20),
+				range: '30d',
+				metric: 'plays',
+				selectedServerId: 'srv-plex'
+			}
+		});
+
+		expect(screen.getByTestId('daily-activity-mobile')).toBeTruthy();
+		expect(screen.getByTestId('daily-window-label').textContent?.trim()).toBe('11-24 – 11-30');
+		expect(screen.getByTestId('daily-mobile-y-axis').textContent).toContain('11');
+
+		const nextBtn = screen.getByRole('button', { name: 'Next 7 days' }) as HTMLButtonElement;
+		const prevBtn = screen.getByRole('button', { name: 'Previous 7 days' }) as HTMLButtonElement;
+		expect(nextBtn.disabled).toBe(true);
+		expect(prevBtn.disabled).toBe(false);
+
+		// Inline detail shows the latest active day without opening a floating popover
+		const detail = screen.getByTestId('daily-mobile-detail');
+		expect(detail.textContent).toContain('2026-11-30');
+		expect(detail.textContent).toContain('4 plays');
+
+		// Peak day (2026-11-16, idx 5 of 20) is outside the latest 7-day window, so Peak acts as a jump button
+		const peakJumpBtn = screen.getByRole('button', { name: /Peak: 11 plays/ });
+		await fireEvent.click(peakJumpBtn);
+
+		const updatedDetail = screen.getByTestId('daily-mobile-detail');
+		expect(updatedDetail.textContent).toContain('11 plays');
+		expect(updatedDetail.textContent).toContain('Severance');
+
+		// Tapping played media opens media details modal with server context
+		await fireEvent.click(within(updatedDetail).getByRole('button', { name: /Severance/ }));
+		expect(openSpy).toHaveBeenCalledWith('rk-peak', { preferSeries: true, serverId: 'srv-plex' });
+
+		// Paging back works smoothly
+		await fireEvent.click(prevBtn);
+		expect(nextBtn.disabled).toBe(false);
+	});
+});

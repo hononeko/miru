@@ -175,4 +175,37 @@ describe('Users page', () => {
 		expect(screen.queryByRole('heading', { name: 'plex-alice' })).toBeNull();
 		expect(screen.getByRole('heading', { name: 'jf-bob' })).toBeTruthy();
 	});
+
+	it('renders cached users immediately on revisit without flashing loading state while revalidating', async () => {
+		const getSpy = vi
+			.spyOn(api, 'GET')
+			.mockResolvedValueOnce({
+				data: { users: [makeUser('alice', true, 0)] },
+				response: new Response(null, { status: 200 })
+			} as never);
+
+		const first = render(UsersPage);
+		await screen.findByRole('heading', { name: 'alice' });
+		first.unmount();
+
+		let resolveRevalidate!: (value: unknown) => void;
+		getSpy.mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					resolveRevalidate = resolve;
+				}) as never
+		);
+
+		render(UsersPage);
+		// Frame 0 on revisit: cached user renders immediately with zero loading placeholder
+		expect(screen.getByRole('heading', { name: 'alice' })).toBeTruthy();
+		expect(screen.queryByText('Loading media users…')).toBeNull();
+
+		resolveRevalidate({
+			data: { users: [makeUser('alice', true, 0), makeUser('bob', false, 1)] },
+			response: new Response(null, { status: 200 })
+		});
+		await screen.findByRole('heading', { name: 'bob' });
+		expect(getSpy).toHaveBeenCalledTimes(2);
+	});
 });

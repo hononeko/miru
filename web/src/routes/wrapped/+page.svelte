@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type { AnalyticsMetricPreference, WrappedStatsResponse } from '$api/types';
 	import BarChart, { type BarPoint } from '$components/miru/BarChart.svelte';
@@ -7,6 +8,7 @@
 	import WrappedSection from '$components/miru/WrappedSection.svelte';
 	import PageHeader from '$components/ui/PageHeader.svelte';
 	import Tag from '$components/ui/Tag.svelte';
+	import { readRouteCache, writeRouteCache } from '$lib/routeCache';
 	import { authStore } from '$stores/auth.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { serversStore } from '$stores/servers.svelte';
@@ -14,11 +16,19 @@
 
 	const currentUtcYear = new Date().getUTCFullYear();
 	const years = [currentUtcYear, currentUtcYear - 1, currentUtcYear - 2];
+	const wrappedCacheKey = (year: number, metric: AnalyticsMetricPreference, serverId: string | null) =>
+		`wrapped:${year}:${metric}:${serverId ?? 'all'}`;
+
+	const initialMetric: AnalyticsMetricPreference =
+		preferencesStore.prefs.analyticsMetric === 'duration' ? 'duration' : 'plays';
+	const initialWrapped = readRouteCache<WrappedStatsResponse>(
+		wrappedCacheKey(currentUtcYear, initialMetric, null)
+	);
 
 	let selectedYear = $state<number>(currentUtcYear);
 	let selectedServerId = $state<string | null>(null);
-	let wrapped = $state<WrappedStatsResponse | null>(null);
-	let loading = $state(true);
+	let wrapped = $state<WrappedStatsResponse | null>(initialWrapped);
+	let loading = $state(initialWrapped === null);
 	let error = $state<string | null>(null);
 	let loadSeq = 0;
 
@@ -45,7 +55,14 @@
 		scopedAdminUserId: string | null
 	) {
 		const seq = ++loadSeq;
-		loading = true;
+		const key = wrappedCacheKey(year, metric, serverId);
+		const cached = readRouteCache<WrappedStatsResponse>(key);
+		if (cached) {
+			wrapped = cached;
+			loading = false;
+		} else {
+			loading = wrapped === null;
+		}
 		error = null;
 		try {
 			const res = unwrap(
@@ -62,6 +79,7 @@
 			);
 			if (seq === loadSeq) {
 				wrapped = res;
+				writeRouteCache(key, res);
 			}
 		} catch (e) {
 			if (seq === loadSeq) {
@@ -94,7 +112,12 @@
 			(authStore.principal.linkedMediaUserIds?.length ?? 0) > 0
 				? authStore.principal.accountId
 				: null;
-		void loadWrapped(selectedYear, analyticsMetric, selectedServerId, scopedAdminUserId);
+		const year = selectedYear;
+		const metric = analyticsMetric;
+		const serverId = selectedServerId;
+		untrack(() => {
+			void loadWrapped(year, metric, serverId, scopedAdminUserId);
+		});
 	});
 </script>
 

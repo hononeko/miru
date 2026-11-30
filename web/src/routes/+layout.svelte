@@ -7,6 +7,7 @@
 	import AppShell from '$components/layout/AppShell.svelte';
 	import MiruLogo from '$components/layout/MiruLogo.svelte';
 	import { consumePendingAuthRedirect, validateAuthRedirect } from '$lib/authRedirect';
+	import { clearRouteCache } from '$lib/routeCache';
 	import { authStore } from '$stores/auth.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { serversStore } from '$stores/servers.svelte';
@@ -49,6 +50,7 @@
 		const pathname = page.url.pathname;
 
 		if (authStore.setupRequired && authStore.localEnabled) {
+			clearRouteCache();
 			serversStore.reset();
 			streamsStore.disconnect();
 			if (pathname !== '/setup') {
@@ -58,6 +60,7 @@
 		}
 
 		if (authStore.authMode !== 'none' && !authStore.authenticated) {
+			clearRouteCache();
 			preferencesStore.clearLoadedAccount();
 			serversStore.reset();
 			streamsStore.disconnect();

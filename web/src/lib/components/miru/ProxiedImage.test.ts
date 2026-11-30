@@ -1,9 +1,15 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { clearRouteCache } from '$lib/routeCache';
 import ProxiedImage from './ProxiedImage.svelte';
 
 describe('ProxiedImage', () => {
+	beforeEach(() => {
+		clearRouteCache();
+	});
+
 	afterEach(() => {
+		clearRouteCache();
 		cleanup();
 	});
 	it('renders avatar proxy URL and reveals image on load while showing initial until ready', async () => {
@@ -149,5 +155,34 @@ describe('ProxiedImage', () => {
 		const thirdImg = screen.getByRole('img', { name: 'Spirited Away' }) as HTMLImageElement;
 		expect(thirdImg.getAttribute('src')).toBe('/api/v1/media/42/thumb?serverId=srv-3');
 		expect(thirdImg.className).toContain('opacity-0');
+	});
+
+	it('paints previously loaded avatar URLs immediately at opacity-100 on remount and evicts on error', async () => {
+		const first = render(ProxiedImage, {
+			props: {
+				src: '/api/v1/users/u-cached/avatar',
+				alt: 'Alex Kerr',
+				fallbackLabel: 'Alex Kerr',
+				variant: 'avatar'
+			}
+		});
+		await fireEvent.load(screen.getByRole('img', { name: 'Alex Kerr' }));
+		first.unmount();
+
+		const second = render(ProxiedImage, {
+			props: {
+				src: '/api/v1/users/u-cached/avatar',
+				alt: 'Alex Kerr',
+				fallbackLabel: 'Alex Kerr',
+				variant: 'avatar'
+			}
+		});
+		const remounted = screen.getByRole('img', { name: 'Alex Kerr' }) as HTMLImageElement;
+		expect(remounted.className).toContain('opacity-100');
+		expect(remounted.className).not.toContain('transition-opacity');
+		expect(second.container.querySelector('span[aria-hidden="true"]')).toBeNull();
+
+		await fireEvent.error(remounted);
+		expect(screen.queryByRole('img')).toBeNull();
 	});
 });

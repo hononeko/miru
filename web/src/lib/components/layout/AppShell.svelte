@@ -177,7 +177,7 @@
 
 			<div class="h-px bg-border"></div>
 
-			<nav aria-label="Primary navigation" class="flex flex-col gap-1">
+			<nav aria-label="Primary navigation" data-sveltekit-preload-code="viewport" class="flex flex-col gap-1">
 				{#each navItems as item}
 					{@const active = isActive(item.href, page.url.pathname)}
 					{@const Icon = item.icon}
@@ -347,7 +347,7 @@
 				<MiruLogo size={32} />
 			</a>
 			<div class="h-px w-10 bg-border"></div>
-			<nav aria-label="Tablet navigation" class="flex w-full flex-col items-center gap-2">
+			<nav aria-label="Tablet navigation" data-sveltekit-preload-code="viewport" class="flex w-full flex-col items-center gap-2">
 				{#each navItems as item}
 					{@const active = isActive(item.href, page.url.pathname)}
 					{@const Icon = item.icon}
@@ -459,6 +459,7 @@
 		<!-- COMPACT MOBILE PWA M3 BOTTOM NAVIGATION BAR (<768px, >=48px tap targets) -->
 		<nav
 			aria-label="Mobile navigation"
+			data-sveltekit-preload-code="viewport"
 			class="fixed inset-x-0 bottom-0 z-40 flex items-center justify-around border-t border-border bg-surface/95 px-1 pt-2 backdrop-blur-md md:hidden safe-pb"
 		>
 			{#each navItems as item}
@@ -467,7 +468,7 @@
 				<a
 					href={item.href}
 					aria-current={active ? 'page' : undefined}
-					class="group flex min-h-[48px] min-w-0 flex-1 flex-col items-center justify-center gap-1"
+					class="group flex min-h-[48px] min-w-0 flex-1 flex-col items-center justify-center gap-1 [-webkit-tap-highlight-color:transparent]"
 				>
 					<span
 						class={cn(
@@ -500,7 +501,7 @@
 				aria-haspopup="dialog"
 				aria-expanded={preferencesStore.modalOpen}
 				title={authStore.principal ? principalLabel : 'User preferences'}
-				class="group flex min-h-[48px] min-w-0 flex-1 cursor-pointer flex-col items-center justify-center gap-1"
+				class="group flex min-h-[48px] min-w-0 flex-1 cursor-pointer flex-col items-center justify-center gap-1 [-webkit-tap-highlight-color:transparent]"
 			>
 				<span
 					class={cn(

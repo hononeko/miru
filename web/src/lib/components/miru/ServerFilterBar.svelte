@@ -130,7 +130,10 @@
 				aria-pressed={selectedServerId === null}
 				onclick={() => onchange(null)}
 				class={cn(
-					'relative z-[1] inline-flex min-h-8 sm:min-h-7 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 py-1 font-heading text-xs font-semibold transition-[color,background-color,border-color,transform] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.97] motion-reduce:transition-none motion-reduce:active:scale-100',
+					'relative z-[1] inline-flex min-h-8 sm:min-h-7 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 py-1 font-heading text-xs font-semibold duration-150 ease-[var(--ease-out-quart)] active:scale-[0.97] motion-reduce:transition-none motion-reduce:active:scale-100',
+					indicator
+						? 'transition-[color,transform]'
+						: 'transition-[color,background-color,border-color,transform]',
 					selectedServerId === null
 						? indicator
 							? 'border-transparent text-cyan-hi'
@@ -150,7 +153,10 @@
 					title={status ? `${server.name}: ${status.label}` : `${server.name}: not connected`}
 					onclick={() => onchange(server.id)}
 					class={cn(
-						'relative z-[1] inline-flex min-h-8 sm:min-h-7 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 py-1 font-heading text-xs font-semibold transition-[color,background-color,border-color,transform] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.97] motion-reduce:transition-none motion-reduce:active:scale-100',
+						'relative z-[1] inline-flex min-h-8 sm:min-h-7 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 py-1 font-heading text-xs font-semibold duration-150 ease-[var(--ease-out-quart)] active:scale-[0.97] motion-reduce:transition-none motion-reduce:active:scale-100',
+						indicator
+							? 'transition-[color,transform]'
+							: 'transition-[color,background-color,border-color,transform]',
 						active
 							? indicator
 								? 'border-transparent text-cyan-hi'

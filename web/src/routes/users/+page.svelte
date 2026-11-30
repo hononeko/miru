@@ -13,17 +13,21 @@
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import ServerFilterBar from '$components/miru/ServerFilterBar.svelte';
 	import { latestRequest } from '$lib/latestRequest';
+	import { readRouteCache, writeRouteCache } from '$lib/routeCache';
 	import { authStore } from '$stores/auth.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { serversStore } from '$stores/servers.svelte';
 	import { searchShortcut } from '$lib/actions/searchShortcut';
 	import { cn, formatCount, formatDurationSec } from '$lib/utils';
 
-	let users = $state<UserSummaryDto[]>([]);
+	const usersCacheKey = (serverId: string | null) => `users:${serverId ?? 'all'}`;
+	const initialUsers = readRouteCache<UserSummaryDto[]>(usersCacheKey(null));
+
+	let users = $state<UserSummaryDto[]>(initialUsers ?? []);
 	let selectedServerId = $state<string | null>(null);
 	let loadedServerId = $state<string | null>(null);
-	let loading = $state(true);
-	let hasLoaded = $state(false);
+	let loading = $state(initialUsers === null);
+	let hasLoaded = $state(initialUsers !== null);
 	let refreshing = $state(false);
 	let error = $state<string | null>(null);
 	let query = $state('');
@@ -48,7 +52,16 @@
 			refreshing = false;
 			return;
 		}
-		loading = true;
+		const key = usersCacheKey(serverId);
+		const cached = readRouteCache<UserSummaryDto[]>(key);
+		if (cached && serverId !== loadedServerId) {
+			users = cached;
+			loadedServerId = serverId;
+			hasLoaded = true;
+			loading = false;
+		} else if (!hasLoaded) {
+			loading = true;
+		}
 		error = null;
 		if (hasLoaded) {
 			refreshTimer = setTimeout(() => {
@@ -63,6 +76,7 @@
 			users = res.users;
 			loadedServerId = serverId;
 			hasLoaded = true;
+			writeRouteCache(key, res.users);
 		} catch (e) {
 			if (!isLatest()) return;
 			error = e instanceof MiruApiError ? e.detail : 'Failed to load users';
@@ -141,7 +155,9 @@
 	{:else}
 	<PageHeader
 		title="Users"
-		subtitle={`${formatCount(users.length, 'media user', 'media users')} · ${streamingCount} streaming now · ${formatCount(totalPlays, 'lifetime play', 'lifetime plays')}`}
+		subtitle={hasLoaded
+			? `${formatCount(users.length, 'media user', 'media users')} · ${streamingCount} streaming now · ${formatCount(totalPlays, 'lifetime play', 'lifetime plays')}`
+			: 'Synced media users & lifetime watch totals'}
 	/>
 
 	<ServerFilterBar

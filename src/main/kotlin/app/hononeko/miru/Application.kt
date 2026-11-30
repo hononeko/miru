@@ -111,6 +111,7 @@ import io.ktor.server.application.ApplicationStopping
 import io.ktor.server.application.install
 import io.ktor.server.config.ApplicationConfig
 import io.ktor.server.engine.EmbeddedServer
+import io.ktor.server.engine.connector
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.netty.Netty
 import io.ktor.server.netty.NettyApplicationEngine
@@ -138,7 +139,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import org.slf4j.LoggerFactory
 import org.slf4j.bridge.SLF4JBridgeHandler
@@ -147,9 +147,10 @@ import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
 private val logger = LoggerFactory.getLogger("app.hononeko.miru.Application")
-private val REALTIME_SHUTDOWN_TIMEOUT = 5.seconds
 private val DEFAULT_SSE_KEEPALIVE_INTERVAL = 15.seconds
 private const val COMPRESSION_MIN_SIZE_BYTES = 1024L
+internal const val NETTY_SHUTDOWN_GRACE_PERIOD_MS = 1_000L
+internal const val NETTY_SHUTDOWN_TIMEOUT_MS = 3_000L
 private const val METRICS_SERVER_STOP_GRACE_MS = 500L
 private const val METRICS_SERVER_STOP_TIMEOUT_MS = 2_000L
 private const val MILLIS_PER_SECOND = 1_000L
@@ -228,7 +229,6 @@ private fun runServer() {
             playbackHistoryRepository, userRepository, mediaServerRepository, accountRepository, statsCache, wiring.libraryRepository,
         )
     attachAccountProfileAutoImporter(authService, accountRepository, userRepository, mediaServerRepository, emailLinker, wiring)
-    val readinessChecks = listOf(NamedReadinessCheck("database", DatabaseReadinessCheck(databaseHandle)))
     val mergedLibrarySyncEvents =
         (listOf(wiring.syncServices.libraryStatsCollector) + wiring.syncServices.additionalLibraryCollectors)
             .map { it.syncEvents }
@@ -254,43 +254,19 @@ private fun runServer() {
         )
 
     val server =
-        embeddedServer(factory = Netty, port = appConfig.server.port, host = appConfig.server.host) {
-            registerLifecycleHandlers(
-                wiring.syncServices,
-                databaseHandle,
-                metricsRuntime,
-                wiring.plexOAuthHttpClient,
-                wiring.jellyfinQuickConnectHttpClient,
-                wiring.webhookBundle.httpClient,
-                oidcClient,
-            )
-            miruModule(
-                config = appConfig,
-                readinessChecks = readinessChecks,
-                appVersion = appVersion,
-                realtime = wiring.mediaServerRegistry,
-                authService = authService,
-                oidcAuthService = oidcAuthService,
-                artworkProxyService = wiring.artworkProxyService,
-                streamsAndUsersService = wiring.streamsAndUsersService,
-                streamControlService = wiring.streamControlService,
-                webhookService = wiring.webhookBundle.service,
-                sessionEvents = wiring.mediaServerRegistry.sessionEvents,
-                sseKeepaliveInterval = DEFAULT_SSE_KEEPALIVE_INTERVAL,
-                historyAndStatsService = historyAndStatsService,
-                libraryQueryService = wiring.libraryQueryService,
-                librarySyncTrigger = wiring.syncServices.compositeLibrarySyncTrigger,
-                mediaDetailsService = wiring.mediaDetailsService,
-                tautulliImporterService = tautulliImporterService,
-                tautulliCompatService = wiring.tautulliCompatService,
-                plexOAuthService = wiring.plexOAuthService,
-                jellyfinQuickConnectService = wiring.jellyfinQuickConnectService,
-                metricsService = metricsRuntime?.service,
-                mediaServerRegistry = wiring.mediaServerRegistry,
-                mediaServerManagementService = mediaServerManagementService,
-                syncServerUsers = { serverId -> wiring.syncServices.syncUsersOf(serverId) },
-            )
-        }
+        buildMainServer(
+            appConfig = appConfig,
+            appVersion = appVersion,
+            databaseHandle = databaseHandle,
+            wiring = wiring,
+            authService = authService,
+            oidcClient = oidcClient,
+            oidcAuthService = oidcAuthService,
+            tautulliImporterService = tautulliImporterService,
+            historyAndStatsService = historyAndStatsService,
+            metricsRuntime = metricsRuntime,
+            mediaServerManagementService = mediaServerManagementService,
+        )
     try {
         metricsRuntime?.dedicatedServer?.let { dedicatedMetricsServer ->
             logger.info("Starting Prometheus metrics listener on {}:{}", appConfig.metrics.host, appConfig.metrics.port)
@@ -309,6 +285,70 @@ private fun runServer() {
             oidcClient,
         )
         throw e
+    }
+}
+
+internal fun buildMainServer(
+    appConfig: AppConfig,
+    appVersion: String,
+    databaseHandle: DatabaseHandle,
+    wiring: CoreServiceWiring,
+    authService: AuthService,
+    oidcClient: OidcClient?,
+    oidcAuthService: OidcAuthService?,
+    tautulliImporterService: TautulliImporterService,
+    historyAndStatsService: HistoryAndStatsService,
+    metricsRuntime: MetricsRuntime?,
+    mediaServerManagementService: MediaServerManagementService,
+): EmbeddedServer<NettyApplicationEngine, NettyApplicationEngine.Configuration> {
+    val readinessChecks = listOf(NamedReadinessCheck("database", DatabaseReadinessCheck(databaseHandle)))
+    return embeddedServer(
+        factory = Netty,
+        configure = {
+            connector {
+                host = appConfig.server.host
+                port = appConfig.server.port
+            }
+            shutdownGracePeriod = NETTY_SHUTDOWN_GRACE_PERIOD_MS
+            shutdownTimeout = NETTY_SHUTDOWN_TIMEOUT_MS
+        },
+    ) {
+        registerLifecycleHandlers(
+            syncServices = wiring.syncServices,
+            databaseHandle = databaseHandle,
+            metricsRuntime = metricsRuntime,
+            realtime = wiring.mediaServerRegistry,
+            wiring.plexOAuthHttpClient,
+            wiring.jellyfinQuickConnectHttpClient,
+            wiring.webhookBundle.httpClient,
+            oidcClient,
+        )
+        miruModule(
+            config = appConfig,
+            readinessChecks = readinessChecks,
+            appVersion = appVersion,
+            realtime = wiring.mediaServerRegistry,
+            authService = authService,
+            oidcAuthService = oidcAuthService,
+            artworkProxyService = wiring.artworkProxyService,
+            streamsAndUsersService = wiring.streamsAndUsersService,
+            streamControlService = wiring.streamControlService,
+            webhookService = wiring.webhookBundle.service,
+            sessionEvents = wiring.mediaServerRegistry.sessionEvents,
+            sseKeepaliveInterval = DEFAULT_SSE_KEEPALIVE_INTERVAL,
+            historyAndStatsService = historyAndStatsService,
+            libraryQueryService = wiring.libraryQueryService,
+            librarySyncTrigger = wiring.syncServices.compositeLibrarySyncTrigger,
+            mediaDetailsService = wiring.mediaDetailsService,
+            tautulliImporterService = tautulliImporterService,
+            tautulliCompatService = wiring.tautulliCompatService,
+            plexOAuthService = wiring.plexOAuthService,
+            jellyfinQuickConnectService = wiring.jellyfinQuickConnectService,
+            metricsService = metricsRuntime?.service,
+            mediaServerRegistry = wiring.mediaServerRegistry,
+            mediaServerManagementService = mediaServerManagementService,
+            syncServerUsers = { serverId -> wiring.syncServices.syncUsersOf(serverId) },
+        )
     }
 }
 
@@ -446,7 +486,7 @@ internal fun createCoreServiceWiring(
     )
 }
 
-private fun createMediaServerManagementService(
+internal fun createMediaServerManagementService(
     appConfig: AppConfig,
     wiring: CoreServiceWiring,
     mediaServerRepository: MediaServerRepository,
@@ -958,6 +998,7 @@ internal fun Application.registerLifecycleHandlers(
         syncServices = syncServices,
         databaseHandle = databaseHandle,
         metricsRuntime = null,
+        realtime = null,
         clients = clients,
     )
 }
@@ -968,10 +1009,38 @@ internal fun Application.registerLifecycleHandlers(
     metricsRuntime: MetricsRuntime?,
     vararg clients: AutoCloseable?,
 ) {
+    registerLifecycleHandlers(
+        syncServices = syncServices,
+        databaseHandle = databaseHandle,
+        metricsRuntime = metricsRuntime,
+        realtime = null,
+        clients = clients,
+    )
+}
+
+internal fun Application.registerLifecycleHandlers(
+    syncServices: SyncServices,
+    databaseHandle: DatabaseHandle,
+    metricsRuntime: MetricsRuntime?,
+    realtime: RealtimeLifecycle?,
+    vararg clients: AutoCloseable?,
+) {
+    ensureSseShutdownJob()
+    val shutdownState = lifecycleShutdownState()
+    shutdownState.hasUnifiedHandler.set(true)
+    if (realtime != null) {
+        shutdownState.registerRealtime(realtime)
+    }
+
     val allCollectors = listOf(syncServices.libraryStatsCollector) + syncServices.additionalLibraryCollectors
     val allUserSyncs = listOf(syncServices.plexUserSyncService) + syncServices.additionalUserSyncServices
     monitor.subscribe(ApplicationStarted) {
-        logger.info("Starting library stats collectors, media user sync, webhooks, and session cleanup")
+        logger.info("Starting real-time pipeline, library stats collectors, media user sync, webhooks, and session cleanup")
+        shutdownState.registeredRealtimes().forEach { activeRealtime ->
+            if (shutdownState.markStartedIfNew(activeRealtime)) {
+                activeRealtime.start()
+            }
+        }
         allCollectors.forEach { collector -> collector.start() }
         allUserSyncs.forEach { userSync -> userSync.start() }
         syncServices.streamGuardrailRunner?.start()
@@ -981,37 +1050,16 @@ internal fun Application.registerLifecycleHandlers(
         metricsRuntime?.service?.start()
     }
     monitor.subscribe(ApplicationStopping) {
-        logger.info("Stopping library stats collectors, media user sync, webhooks, and session cleanup")
-        runBlocking {
-            allCollectors.forEach { collector ->
-                withTimeoutOrNull(REALTIME_SHUTDOWN_TIMEOUT) { collector.stop() }
-                    ?: logger.warn("Library stats collector did not stop within {}", REALTIME_SHUTDOWN_TIMEOUT)
-            }
-            allUserSyncs.forEach { userSync ->
-                withTimeoutOrNull(REALTIME_SHUTDOWN_TIMEOUT) { userSync.stop() }
-                    ?: logger.warn("Media user sync did not stop within {}", REALTIME_SHUTDOWN_TIMEOUT)
-            }
-            syncServices.streamGuardrailRunner?.let { runner ->
-                withTimeoutOrNull(REALTIME_SHUTDOWN_TIMEOUT) { runner.stop() }
-                    ?: logger.warn("Stream guardrail runner did not stop within {}", REALTIME_SHUTDOWN_TIMEOUT)
-            }
-            syncServices.webhookRunner?.let { runner ->
-                withTimeoutOrNull(REALTIME_SHUTDOWN_TIMEOUT) { runner.stop() }
-                    ?: logger.warn("Webhook runner did not stop within {}", REALTIME_SHUTDOWN_TIMEOUT)
-            }
-            syncServices.webhookDispatcher?.let { dispatcher ->
-                withTimeoutOrNull(REALTIME_SHUTDOWN_TIMEOUT) { dispatcher.stop() }
-                    ?: logger.warn("Webhook dispatcher did not stop within {}", REALTIME_SHUTDOWN_TIMEOUT)
-            }
-            syncServices.sessionCleanupService?.let { cleanup ->
-                withTimeoutOrNull(REALTIME_SHUTDOWN_TIMEOUT) { cleanup.stop() }
-                    ?: logger.warn("Auth session cleanup service did not stop within {}", REALTIME_SHUTDOWN_TIMEOUT)
-            }
-            metricsRuntime?.service?.let { service ->
-                withTimeoutOrNull(REALTIME_SHUTDOWN_TIMEOUT) { service.stop() }
-                    ?: logger.warn("Metrics service did not stop within {}", REALTIME_SHUTDOWN_TIMEOUT)
-            }
-        }
+        cancelSseStreams()
+        logger.info("Stopping real-time pipeline, library stats collectors, media user sync, webhooks, and session cleanup")
+        val tasks =
+            buildBackgroundShutdownTasks(
+                syncServices = syncServices,
+                realtimes = shutdownState.registeredRealtimes(),
+                metricsRuntime = metricsRuntime,
+            )
+        val summary = runBlocking { stopAllWithBudget(OVERALL_SHUTDOWN_BUDGET, tasks) }
+        logShutdownSummary(summary, OVERALL_SHUTDOWN_BUDGET, phase = "shutdown")
         syncServices.libraryCollectorScope.cancel()
         syncServices.userSyncScope.cancel()
         syncServices.guardrailScope?.cancel()
@@ -1062,32 +1110,14 @@ internal fun cleanupOnStartupFailure(
     metricsRuntime: MetricsRuntime?,
     vararg clients: AutoCloseable?,
 ) {
-    val allCollectors = listOf(syncServices.libraryStatsCollector) + syncServices.additionalLibraryCollectors
-    val allUserSyncs = listOf(syncServices.plexUserSyncService) + syncServices.additionalUserSyncServices
-    runBlocking {
-        allCollectors.forEach { collector ->
-            withTimeoutOrNull(REALTIME_SHUTDOWN_TIMEOUT) { collector.stop() }
-        }
-        allUserSyncs.forEach { userSync ->
-            withTimeoutOrNull(REALTIME_SHUTDOWN_TIMEOUT) { userSync.stop() }
-        }
-        syncServices.streamGuardrailRunner?.let { runner ->
-            withTimeoutOrNull(REALTIME_SHUTDOWN_TIMEOUT) { runner.stop() }
-        }
-        syncServices.webhookRunner?.let { runner ->
-            withTimeoutOrNull(REALTIME_SHUTDOWN_TIMEOUT) { runner.stop() }
-        }
-        syncServices.webhookDispatcher?.let { dispatcher ->
-            withTimeoutOrNull(REALTIME_SHUTDOWN_TIMEOUT) { dispatcher.stop() }
-        }
-        syncServices.sessionCleanupService?.let { cleanup ->
-            withTimeoutOrNull(REALTIME_SHUTDOWN_TIMEOUT) { cleanup.stop() }
-        }
-        metricsRuntime?.service?.let { service ->
-            withTimeoutOrNull(REALTIME_SHUTDOWN_TIMEOUT) { service.stop() }
-        }
-        withTimeoutOrNull(REALTIME_SHUTDOWN_TIMEOUT) { plexRuntimeManager.stop() }
-    }
+    val tasks =
+        buildBackgroundShutdownTasks(
+            syncServices = syncServices,
+            realtimes = listOf(plexRuntimeManager),
+            metricsRuntime = metricsRuntime,
+        )
+    val summary = runBlocking { stopAllWithBudget(OVERALL_SHUTDOWN_BUDGET, tasks) }
+    logShutdownSummary(summary, OVERALL_SHUTDOWN_BUDGET, phase = "startup failure cleanup")
     syncServices.libraryCollectorScope.cancel()
     syncServices.userSyncScope.cancel()
     syncServices.guardrailScope?.cancel()
@@ -1245,16 +1275,28 @@ fun Application.miruModule(
     syncServerUsers: (suspend (serverId: String) -> Unit)? = null,
     tautulliMaxUploadBytes: Long = MAX_TAUTULLI_UPLOAD_BYTES,
 ) {
+    ensureSseShutdownJob()
     if (realtime != null) {
+        val shutdownState = lifecycleShutdownState()
+        shutdownState.registerRealtime(realtime)
         monitor.subscribe(ApplicationStarted) {
-            logger.info("Starting real-time media server pipeline")
-            realtime.start()
+            if (shutdownState.markStartedIfNew(realtime)) {
+                logger.info("Starting real-time media server pipeline")
+                realtime.start()
+            }
         }
         monitor.subscribe(ApplicationStopping) {
-            logger.info("Stopping real-time media server pipeline")
-            runBlocking {
-                withTimeoutOrNull(REALTIME_SHUTDOWN_TIMEOUT) { realtime.stop() }
-                    ?: logger.warn("Real-time pipeline did not stop within {}", REALTIME_SHUTDOWN_TIMEOUT)
+            if (!shutdownState.hasUnifiedHandler.get()) {
+                cancelSseStreams()
+                logger.info("Stopping real-time media server pipeline")
+                val summary =
+                    runBlocking {
+                        stopAllWithBudget(
+                            OVERALL_SHUTDOWN_BUDGET,
+                            listOf(NamedShutdownTask("realtime-pipeline") { realtime.stop() }),
+                        )
+                    }
+                logShutdownSummary(summary, OVERALL_SHUTDOWN_BUDGET, phase = "realtime shutdown")
             }
         }
     }

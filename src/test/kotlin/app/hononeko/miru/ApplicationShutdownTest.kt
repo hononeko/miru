@@ -1,0 +1,527 @@
+package app.hononeko.miru
+
+import app.hononeko.miru.adapter.jellyfin.JellyfinRuntimeManager
+import app.hononeko.miru.adapter.plex.PlexRuntimeManager
+import app.hononeko.miru.adapter.plex.RealtimeLifecycle
+import app.hononeko.miru.auth.Argon2Params
+import app.hononeko.miru.auth.Argon2idPasswordHasher
+import app.hononeko.miru.auth.AuthService
+import app.hononeko.miru.auth.EmailMediaUserLinker
+import app.hononeko.miru.config.AppConfig
+import app.hononeko.miru.config.AuthConfig
+import app.hononeko.miru.config.AuthMode
+import app.hononeko.miru.config.DatabaseConfig
+import app.hononeko.miru.config.JellyfinConfig
+import app.hononeko.miru.config.MetricsConfig
+import app.hononeko.miru.config.PlexConfig
+import app.hononeko.miru.config.ServerConfig
+import app.hononeko.miru.config.SessionConfig
+import app.hononeko.miru.persistence.DatabaseFactory
+import app.hononeko.miru.persistence.repository.ExposedActiveSessionRepository
+import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
+import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
+import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
+import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
+import app.hononeko.miru.persistence.repository.ExposedUserRepository
+import app.hononeko.miru.service.StatsResultCache
+import app.hononeko.miru.service.StreamsAndUsersService
+import app.hononeko.miru.session.SessionEvent
+import io.kotest.assertions.arrow.core.shouldBeRight
+import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
+import io.kotest.matchers.longs.shouldBeGreaterThanOrEqual
+import io.kotest.matchers.longs.shouldBeLessThan
+import io.kotest.matchers.maps.shouldContainKey
+import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.java.Java
+import io.ktor.client.request.prepareGet
+import io.ktor.client.statement.bodyAsChannel
+import io.ktor.http.HttpStatusCode
+import io.ktor.server.application.ApplicationStopping
+import io.ktor.server.testing.testApplication
+import io.ktor.utils.io.readLine
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
+
+class ApplicationShutdownTest :
+    FunSpec({
+        test("stopAllWithBudget returns empty summary when task list is empty") {
+            val summary = stopAllWithBudget(OVERALL_SHUTDOWN_BUDGET, emptyList())
+            summary.completed shouldBe emptyList()
+            summary.failed shouldBe emptyList()
+            summary.timedOut shouldBe emptyList()
+            summary.errors shouldBe emptyMap()
+        }
+
+        test("stopAllWithBudget executes tasks concurrently rather than sequentially") {
+            withContext(Dispatchers.Default) {
+                val active = AtomicInteger(0)
+                val maxActive = AtomicInteger(0)
+                val tasks =
+                    (1..5).map { idx ->
+                        NamedShutdownTask("worker-$idx") {
+                            val current = active.incrementAndGet()
+                            maxActive.accumulateAndGet(current, ::maxOf)
+                            delay(250.milliseconds)
+                            active.decrementAndGet()
+                        }
+                    }
+
+                val startMs = System.currentTimeMillis()
+                val summary = stopAllWithBudget(2.seconds, tasks)
+                val elapsedMs = System.currentTimeMillis() - startMs
+
+                summary.completed shouldContainExactlyInAnyOrder listOf("worker-1", "worker-2", "worker-3", "worker-4", "worker-5")
+                summary.failed shouldBe emptyList()
+                summary.timedOut shouldBe emptyList()
+                maxActive.get() shouldBe 5
+                // Sequential execution would take >= 1250ms; parallel should finish well under 1000ms.
+                elapsedMs shouldBeLessThan 1_000L
+            }
+        }
+
+        test("stopAllWithBudget enforces single overall budget and names timed-out services") {
+            withContext(Dispatchers.Default) {
+                val tasks =
+                    listOf(
+                        NamedShutdownTask("fast-service") { delay(20.milliseconds) },
+                        NamedShutdownTask("hanging-collector") { delay(10.seconds) },
+                        NamedShutdownTask("hanging-webhook") { delay(10.seconds) },
+                    )
+
+                val startMs = System.currentTimeMillis()
+                val summary = stopAllWithBudget(300.milliseconds, tasks)
+                val elapsedMs = System.currentTimeMillis() - startMs
+
+                summary.completed shouldBe listOf("fast-service")
+                summary.failed shouldBe emptyList()
+                summary.timedOut shouldContainExactlyInAnyOrder listOf("hanging-collector", "hanging-webhook")
+                elapsedMs shouldBeGreaterThanOrEqual 250L
+                elapsedMs shouldBeLessThan 900L
+
+                logShutdownSummary(summary, 300.milliseconds, phase = "budget test")
+            }
+        }
+
+        test("stopAllWithBudget isolates exceptions and self-cancellations from sibling tasks") {
+            withContext(Dispatchers.Default) {
+                val siblingStopped = AtomicBoolean(false)
+                val tasks =
+                    listOf(
+                        NamedShutdownTask("failing-with-message") {
+                            throw IllegalStateException("stop exploded")
+                        },
+                        NamedShutdownTask("failing-without-message") {
+                            throw IllegalStateException()
+                        },
+                        NamedShutdownTask("self-cancelling") {
+                            throw CancellationException("caller-cancelled")
+                        },
+                        NamedShutdownTask("healthy-sibling") {
+                            delay(50.milliseconds)
+                            siblingStopped.set(true)
+                        },
+                    )
+
+                val summary = stopAllWithBudget(2.seconds, tasks)
+
+                siblingStopped.get() shouldBe true
+                summary.completed shouldBe listOf("healthy-sibling")
+                summary.failed shouldContainExactlyInAnyOrder
+                    listOf("failing-with-message", "failing-without-message", "self-cancelling")
+                summary.timedOut shouldBe emptyList()
+                summary.errors shouldContainKey "failing-with-message"
+                summary.errors shouldContainKey "failing-without-message"
+                summary.errors shouldContainKey "self-cancelling"
+
+                logShutdownSummary(summary, 2.seconds, phase = "isolation test")
+            }
+        }
+
+        test("buildBackgroundShutdownTasks includes realtime pipelines, multi-server syncs, runners, and metrics") {
+            val dir = Files.createTempDirectory("miru-shutdown-tasks-")
+            val dbPath = dir.resolve("tasks.db").toString()
+            val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dbPath)).shouldBeRight()
+            try {
+                val mediaServerRepo = ExposedMediaServerRepository(handle)
+                val libraryRepo = ExposedLibraryRepository(handle)
+                val userRepo = ExposedUserRepository(handle)
+                val historyRepo = ExposedPlaybackHistoryRepository(handle)
+                val sessionRepo = ExposedAuthSessionRepository(handle)
+                val plexRuntime =
+                    PlexRuntimeManager(
+                        plexConfig = PlexConfig(baseUrl = "", token = ""),
+                        databaseHandle = handle,
+                        mediaServerRepository = mediaServerRepo,
+                    )
+                val jellyfinRuntime =
+                    JellyfinRuntimeManager(
+                        jellyfinConfig = JellyfinConfig(baseUrl = "", apiKey = ""),
+                        databaseHandle = handle,
+                        mediaServerRepository = mediaServerRepo,
+                        encryptionKey = "",
+                    )
+                val config =
+                    AppConfig(
+                        server = ServerConfig("127.0.0.1", 8080),
+                        database = DatabaseConfig.Sqlite(dbPath),
+                        plex = PlexConfig("", ""),
+                        jellyfin = JellyfinConfig("", ""),
+                        session = SessionConfig(),
+                        auth = AuthConfig(mode = AuthMode.NONE),
+                        metrics = MetricsConfig(enabled = true, host = "127.0.0.1", port = 8080),
+                    )
+                val wiring =
+                    createCoreServiceWiring(
+                        appConfig = config,
+                        appVersion = "test",
+                        databaseHandle = handle,
+                        mediaServerRepository = mediaServerRepo,
+                        userRepository = userRepo,
+                        playbackHistoryRepository = historyRepo,
+                        sessionRepository = sessionRepo,
+                        emailLinker = EmailMediaUserLinker(ExposedAuthAccountRepository(handle), userRepo, config.auth),
+                    )
+                val metricsRuntime =
+                    createMetricsRuntime(
+                        appConfig = config,
+                        plexRuntimeManager = plexRuntime,
+                        libraryRepository = libraryRepo,
+                        mediaServerRepository = mediaServerRepo,
+                        libraryStatsCollector = wiring.syncServices.libraryStatsCollector,
+                        mediaServerRegistry = wiring.mediaServerRegistry,
+                    )
+
+                val tasks =
+                    buildBackgroundShutdownTasks(
+                        syncServices = wiring.syncServices,
+                        realtimes = listOf(plexRuntime, jellyfinRuntime),
+                        metricsRuntime = metricsRuntime,
+                    )
+                val names = tasks.map { it.name }
+                names shouldContainExactlyInAnyOrder
+                    listOf(
+                        "realtime-pipeline-1",
+                        "realtime-pipeline-2",
+                        "library-stats-collector-1",
+                        "library-stats-collector-2",
+                        "media-user-sync-1",
+                        "media-user-sync-2",
+                        "stream-guardrail-runner",
+                        "webhook-runner",
+                        "webhook-dispatcher",
+                        "auth-session-cleanup",
+                        "metrics-service",
+                    )
+
+                // Exercise stopping all tasks under budget via cleanupOnStartupFailure too.
+                cleanupOnStartupFailure(
+                    syncServices = wiring.syncServices,
+                    plexRuntimeManager = wiring.mediaServerRegistry,
+                    databaseHandle = handle,
+                    metricsRuntime = metricsRuntime,
+                    wiring.plexOAuthHttpClient,
+                    wiring.jellyfinQuickConnectHttpClient,
+                    wiring.webhookBundle.httpClient,
+                )
+            } finally {
+                dir.toFile().deleteRecursively()
+            }
+        }
+
+        test("registerLifecycleHandlers coordinates with miruModule so realtime starts and stops once in parallel") {
+            val dir = Files.createTempDirectory("miru-lifecycle-coord-")
+            val dbPath = dir.resolve("coord.db").toString()
+            val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dbPath)).shouldBeRight()
+            val started = AtomicInteger(0)
+            val stopped = AtomicInteger(0)
+            val fakeRealtime =
+                object : RealtimeLifecycle {
+                    override fun start() {
+                        started.incrementAndGet()
+                    }
+
+                    override suspend fun stop() {
+                        delay(50.milliseconds)
+                        stopped.incrementAndGet()
+                    }
+                }
+            try {
+                val mediaServerRepo = ExposedMediaServerRepository(handle)
+                val libraryRepo = ExposedLibraryRepository(handle)
+                val userRepo = ExposedUserRepository(handle)
+                val plexRuntime =
+                    PlexRuntimeManager(
+                        plexConfig = PlexConfig("", ""),
+                        databaseHandle = handle,
+                        mediaServerRepository = mediaServerRepo,
+                    )
+                val syncServices = createSyncServices(plexRuntime, libraryRepo, userRepo)
+                val config =
+                    AppConfig(
+                        server = ServerConfig("127.0.0.1", 8080),
+                        database = DatabaseConfig.Sqlite(dbPath),
+                        plex = PlexConfig("", ""),
+                        session = SessionConfig(),
+                        auth = AuthConfig(mode = AuthMode.NONE),
+                    )
+
+                // Order 1: miruModule called first, then registerLifecycleHandlers with same realtime instance.
+                testApplication {
+                    application {
+                        miruModule(config = config, realtime = fakeRealtime)
+                        registerLifecycleHandlers(
+                            syncServices = syncServices,
+                            databaseHandle = handle,
+                            metricsRuntime = null,
+                            realtime = fakeRealtime,
+                        )
+                    }
+                    startApplication()
+                    started.get() shouldBe 1
+                    stopped.get() shouldBe 0
+                }
+
+                started.get() shouldBe 1
+                stopped.get() shouldBe 1
+
+                // Order 2 (production order): registerLifecycleHandlers first, then miruModule with same realtime.
+                val syncServices2 = createSyncServices(plexRuntime, libraryRepo, userRepo)
+                testApplication {
+                    application {
+                        registerLifecycleHandlers(
+                            syncServices = syncServices2,
+                            databaseHandle = handle,
+                            metricsRuntime = null,
+                            realtime = fakeRealtime,
+                        )
+                        miruModule(config = config, realtime = fakeRealtime)
+                    }
+                    startApplication()
+                    started.get() shouldBe 2
+                    stopped.get() shouldBe 1
+                }
+
+                started.get() shouldBe 2
+                stopped.get() shouldBe 2
+            } finally {
+                dir.toFile().deleteRecursively()
+            }
+        }
+
+        test("SSE /api/v1/streams/events closes immediately on ApplicationStopping without waiting for keepalive") {
+            val dir = Files.createTempDirectory("miru-sse-shutdown-")
+            val dbPath = dir.resolve("sse.db").toString()
+            val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dbPath)).shouldBeRight()
+            try {
+                val userRepo = ExposedUserRepository(handle)
+                val authConfig = AuthConfig(mode = AuthMode.NONE)
+                val authService =
+                    AuthService(
+                        accountRepository = ExposedAuthAccountRepository(handle),
+                        sessionRepository = ExposedAuthSessionRepository(handle),
+                        apiKeyRepository = ExposedApiKeyRepository(handle),
+                        userRepository = userRepo,
+                        passwordHasher = Argon2idPasswordHasher(Argon2Params(memoryKb = 1024, iterations = 1, parallelism = 1)),
+                        authConfig = authConfig,
+                    )
+                val streamsService =
+                    StreamsAndUsersService(
+                        activeSessionRepository = ExposedActiveSessionRepository(handle),
+                        userRepository = userRepo,
+                        playbackHistoryRepository = ExposedPlaybackHistoryRepository(handle),
+                    )
+                val appConfig =
+                    AppConfig(
+                        server = ServerConfig("127.0.0.1", 8080),
+                        database = DatabaseConfig.Sqlite(dbPath),
+                        plex = PlexConfig("", ""),
+                        session = SessionConfig(),
+                        auth = authConfig,
+                    )
+                val eventsFlow = MutableSharedFlow<SessionEvent>(extraBufferCapacity = 16)
+
+                testApplication {
+                    application {
+                        miruModule(
+                            config = appConfig,
+                            authService = authService,
+                            streamsAndUsersService = streamsService,
+                            sessionEvents = eventsFlow,
+                            sseKeepaliveInterval = 30.seconds,
+                        )
+                    }
+                    startApplication()
+
+                    val snapshotReceived = CompletableDeferred<Unit>()
+                    val sseTask =
+                        async {
+                            client.prepareGet("/api/v1/streams/events").execute { response ->
+                                response.status shouldBe HttpStatusCode.OK
+                                val channel = response.bodyAsChannel()
+                                val firstLine = channel.readLine()
+                                firstLine shouldContain "event: snapshot"
+                                snapshotReceived.complete(Unit)
+                                while (!channel.isClosedForRead) {
+                                    channel.readLine() ?: break
+                                }
+                            }
+                        }
+
+                    withTimeout(5.seconds) {
+                        snapshotReceived.await()
+                    }
+
+                    val stopStartMs = System.currentTimeMillis()
+                    application.monitor.raise(ApplicationStopping, application)
+                    withTimeout(2.seconds) {
+                        sseTask.await()
+                    }
+                    val closeElapsedMs = System.currentTimeMillis() - stopStartMs
+                    // Keepalive is 30s; shutdown signal must terminate the SSE stream immediately.
+                    closeElapsedMs shouldBeLessThan 1_000L
+
+                    // New SSE connections after shutdown signal also exit immediately.
+                    client.prepareGet("/api/v1/streams/events").execute { lateResponse ->
+                        lateResponse.status shouldBe HttpStatusCode.OK
+                        val lateChannel = lateResponse.bodyAsChannel()
+                        while (!lateChannel.isClosedForRead) {
+                            lateChannel.readLine() ?: break
+                        }
+                    }
+                }
+            } finally {
+                handle.close()
+                dir.toFile().deleteRecursively()
+            }
+        }
+
+        test("buildMainServer configures Netty shutdown timeouts and closes real Netty SSE stream promptly on stop") {
+            val dir = Files.createTempDirectory("miru-netty-shutdown-")
+            val dbPath = dir.resolve("netty.db").toString()
+            val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dbPath)).shouldBeRight()
+            val httpClient = HttpClient(Java)
+            try {
+                val appVersion = "test-netty"
+                val authConfig = AuthConfig(mode = AuthMode.NONE)
+                val appConfig =
+                    AppConfig(
+                        server = ServerConfig(host = "127.0.0.1", port = 0),
+                        database = DatabaseConfig.Sqlite(dbPath),
+                        plex = PlexConfig("", ""),
+                        jellyfin = JellyfinConfig("", ""),
+                        session = SessionConfig(),
+                        auth = authConfig,
+                        metrics = MetricsConfig(enabled = false),
+                    )
+                val statsCache = StatsResultCache(maxBytes = StatsResultCache.megabytes(1), ttlMs = 60_000L)
+                val mediaServerRepo = ExposedMediaServerRepository(handle)
+                val userRepo = ExposedUserRepository(handle)
+                val playbackHistoryRepo = ExposedPlaybackHistoryRepository(handle)
+                val accountRepo = ExposedAuthAccountRepository(handle)
+                val sessionRepo = ExposedAuthSessionRepository(handle)
+                val emailLinker = EmailMediaUserLinker(accountRepo, userRepo, authConfig)
+                val authService =
+                    AuthService(
+                        accountRepository = accountRepo,
+                        sessionRepository = sessionRepo,
+                        apiKeyRepository = ExposedApiKeyRepository(handle),
+                        userRepository = userRepo,
+                        passwordHasher = Argon2idPasswordHasher(Argon2Params(memoryKb = 1024, iterations = 1, parallelism = 1)),
+                        authConfig = authConfig,
+                        emailLinker = emailLinker,
+                    )
+                val wiring =
+                    createCoreServiceWiring(
+                        appConfig = appConfig,
+                        appVersion = appVersion,
+                        databaseHandle = handle,
+                        mediaServerRepository = mediaServerRepo,
+                        userRepository = userRepo,
+                        playbackHistoryRepository = playbackHistoryRepo,
+                        sessionRepository = sessionRepo,
+                        emailLinker = emailLinker,
+                        accountRepository = accountRepo,
+                    )
+                val server =
+                    buildMainServer(
+                        appConfig = appConfig,
+                        appVersion = appVersion,
+                        databaseHandle = handle,
+                        wiring = wiring,
+                        authService = authService,
+                        oidcClient = null,
+                        oidcAuthService = null,
+                        tautulliImporterService =
+                            createTautulliImporterService(mediaServerRepo, userRepo, playbackHistoryRepo, appConfig, accountRepo) {},
+                        historyAndStatsService =
+                            createHistoryAndStatsService(
+                                playbackHistoryRepo,
+                                userRepo,
+                                mediaServerRepo,
+                                accountRepo,
+                                statsCache,
+                                wiring.libraryRepository,
+                            ),
+                        metricsRuntime = null,
+                        mediaServerManagementService =
+                            createMediaServerManagementService(appConfig, wiring, mediaServerRepo, null, authService),
+                    )
+
+                server.engineConfig.shutdownGracePeriod shouldBe NETTY_SHUTDOWN_GRACE_PERIOD_MS
+                server.engineConfig.shutdownTimeout shouldBe NETTY_SHUTDOWN_TIMEOUT_MS
+
+                server.start(wait = false)
+                val boundPort = server.engine.resolvedConnectors().first().port
+
+                val snapshotReceived = CompletableDeferred<Unit>()
+                val sseClientTask =
+                    async(Dispatchers.IO) {
+                        httpClient.prepareGet("http://127.0.0.1:$boundPort/api/v1/streams/events").execute { response ->
+                            response.status shouldBe HttpStatusCode.OK
+                            val channel = response.bodyAsChannel()
+                            val firstLine = channel.readLine()
+                            firstLine shouldContain "event: snapshot"
+                            snapshotReceived.complete(Unit)
+                            while (!channel.isClosedForRead) {
+                                channel.readLine() ?: break
+                            }
+                        }
+                    }
+
+                withTimeout(5.seconds) {
+                    snapshotReceived.await()
+                }
+
+                val stopStartMs = System.currentTimeMillis()
+                withContext(Dispatchers.IO) {
+                    server.stop(NETTY_SHUTDOWN_GRACE_PERIOD_MS, NETTY_SHUTDOWN_TIMEOUT_MS)
+                }
+                withTimeout(2.seconds) {
+                    sseClientTask.await()
+                }
+                val stopElapsedMs = System.currentTimeMillis() - stopStartMs
+                // SSE stream closes on ApplicationStopPreparing, so Netty shuts down within grace+budget rather than hanging.
+                stopElapsedMs shouldBeLessThan 4_000L
+            } finally {
+                httpClient.close()
+                handle.close()
+                dir.toFile().deleteRecursively()
+            }
+        }
+    })

@@ -169,7 +169,7 @@ describe('Live Activity page fixes', () => {
 		authStore.principal = null;
 	});
 
-	it('keeps Live Session Breakdown visible for even active stream counts', () => {
+	it('shows integrated Stream Delivery breakdown inside Live metrics for even active stream counts', () => {
 		streamsStore.streams = [
 			makeStream('s-1', 'rk-1', 'Ep 1'),
 			makeStream('s-2', 'rk-2', 'Ep 2')
@@ -177,9 +177,10 @@ describe('Live Activity page fixes', () => {
 
 		render(LiveActivityPage);
 
-		const breakdownHeading = screen.getByRole('heading', { name: 'Live Session Breakdown' });
-		expect(breakdownHeading).toBeTruthy();
-		expect(breakdownHeading.closest('div.rounded-xl')?.className).toContain('xl:col-span-2');
+		const liveMetrics = screen.getByRole('region', { name: 'Live metrics' });
+		const deliveryHeading = screen.getByRole('heading', { name: 'Stream Delivery' });
+		expect(liveMetrics.contains(deliveryHeading)).toBe(true);
+		expect(liveMetrics.textContent).toContain('Direct Play');
 	});
 
 	it('says plainly when it is not receiving live updates, and how old the streams it shows are', async () => {
@@ -434,8 +435,21 @@ describe('Live Activity page fixes', () => {
 
 		render(LiveActivityPage);
 
+		const rangeGroup = screen.getByRole('radiogroup', { name: 'Time range' });
+		expect(Array.from(rangeGroup.querySelectorAll('[role="radio"]'), (el) => el.textContent?.trim())).toEqual([
+			'7d',
+			'30d',
+			'90d'
+		]);
+
 		await waitFor(() => {
 			expect(screen.getByText('5 plays · 2 active users')).toBeTruthy();
+		});
+
+		// Clean single-tone bars by default; viewer legend appears when toggled on
+		expect(screen.queryByRole('group', { name: 'Highlight viewer' })).toBeNull();
+		await fireEvent.click(screen.getByRole('button', { name: 'By viewer' }));
+		await waitFor(() => {
 			expect(screen.getAllByText('Elena').length).toBeGreaterThanOrEqual(1);
 			expect(screen.getAllByText('Bob').length).toBeGreaterThanOrEqual(1);
 		});
@@ -500,6 +514,8 @@ describe('Live Activity page fixes', () => {
 
 		render(LiveActivityPage);
 
+		await waitFor(() => expect(screen.getByRole('button', { name: 'By viewer' })).toBeTruthy());
+		await fireEvent.click(screen.getByRole('button', { name: 'By viewer' }));
 		await waitFor(() => expect(screen.getAllByText('Old Roommate (deactivated)').length).toBeGreaterThanOrEqual(1));
 		await fireEvent.click(screen.getByRole('button', { name: /2026-11-18: 3 plays/ }));
 		await waitFor(() => {

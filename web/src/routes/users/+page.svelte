@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onDestroy, onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import Search from '@lucide/svelte/icons/search';
 	import { api, MiruApiError, unwrap } from '$api/client';
@@ -12,6 +12,7 @@
 	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import ServerFilterBar from '$components/miru/ServerFilterBar.svelte';
+	import { latestRequest } from '$lib/latestRequest';
 	import { authStore } from '$stores/auth.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { serversStore } from '$stores/servers.svelte';
@@ -20,26 +21,57 @@
 
 	let users = $state<UserSummaryDto[]>([]);
 	let selectedServerId = $state<string | null>(null);
+	let loadedServerId = $state<string | null>(null);
 	let loading = $state(true);
+	let hasLoaded = $state(false);
+	let refreshing = $state(false);
 	let error = $state<string | null>(null);
 	let query = $state('');
 
+	const startUsersRequest = latestRequest();
+	let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+
+	function clearRefreshTimer() {
+		if (refreshTimer !== null) {
+			clearTimeout(refreshTimer);
+			refreshTimer = null;
+		}
+	}
+
+	onDestroy(clearRefreshTimer);
+
 	async function loadUsers(serverId: string | null = selectedServerId) {
+		const isLatest = startUsersRequest();
+		clearRefreshTimer();
 		if (!authStore.isAdmin) {
 			loading = false;
+			refreshing = false;
 			return;
 		}
 		loading = true;
 		error = null;
+		if (hasLoaded) {
+			refreshTimer = setTimeout(() => {
+				if (isLatest()) refreshing = true;
+			}, 150);
+		}
 		try {
 			const res = unwrap(
 				await api.GET('/api/v1/users', serverId ? { params: { query: { serverId } } } : undefined)
 			);
+			if (!isLatest()) return;
 			users = res.users;
+			loadedServerId = serverId;
+			hasLoaded = true;
 		} catch (e) {
+			if (!isLatest()) return;
 			error = e instanceof MiruApiError ? e.detail : 'Failed to load users';
 		} finally {
-			loading = false;
+			if (isLatest()) {
+				clearRefreshTimer();
+				loading = false;
+				refreshing = false;
+			}
 		}
 	}
 
@@ -115,6 +147,7 @@
 	<ServerFilterBar
 		{selectedServerId}
 		onchange={(serverId) => {
+			if (serverId === selectedServerId) return;
 			selectedServerId = serverId;
 			void loadUsers(serverId);
 		}}
@@ -149,34 +182,41 @@
 		<div class="rounded-xl border border-danger/50 bg-danger-soft px-4 py-3 text-xs text-danger">
 			{error}
 		</div>
-	{:else if loading}
+	{:else if loading && !hasLoaded}
 		<div class="rounded-xl border border-border bg-surface p-10 text-center text-xs text-fg-muted">
 			Loading media users…
 		</div>
 	{:else if filteredUsers.length === 0}
-		{#if query.trim()}
-			<EmptyState title={`No users match “${query.trim()}”`} action={{ label: 'Clear search', onclick: () => (query = '') }} />
-		{:else if selectedServerId}
-			<EmptyState
-				title="No users on this server"
-				description="No synced media users belong to the selected server."
-				action={{
-					label: 'Show all servers',
-					onclick: () => {
-						selectedServerId = null;
-						void loadUsers(null);
-					}
-				}}
-			/>
-		{:else}
-			<EmptyState
-				title="No media users yet"
-				description="Users appear once Miru has synced them from a connected media server."
-				action={{ label: 'Go to Admin', href: '/admin' }}
-			/>
-		{/if}
+		<div class={cn('transition-opacity duration-150', refreshing && 'opacity-65')}>
+			{#if query.trim()}
+				<EmptyState title={`No users match “${query.trim()}”`} action={{ label: 'Clear search', onclick: () => (query = '') }} />
+			{:else if loadedServerId}
+				<EmptyState
+					title="No users on this server"
+					description="No synced media users belong to the selected server."
+					action={{
+						label: 'Show all servers',
+						onclick: () => {
+							selectedServerId = null;
+							void loadUsers(null);
+						}
+					}}
+				/>
+			{:else}
+				<EmptyState
+					title="No media users yet"
+					description="Users appear once Miru has synced them from a connected media server."
+					action={{ label: 'Go to Admin', href: '/admin' }}
+				/>
+			{/if}
+		</div>
 	{:else}
-		<div class="grid grid-cols-1 gap-3.5 md:grid-cols-2 xl:grid-cols-3">
+		<div
+			class={cn(
+				'grid grid-cols-1 gap-3.5 transition-opacity duration-150 md:grid-cols-2 xl:grid-cols-3',
+				refreshing && 'opacity-65'
+			)}
+		>
 			{#each filteredUsers as user (user.id)}
 				{@const profiles = getLinkedProfiles(user)}
 				{@const showServerBadges =

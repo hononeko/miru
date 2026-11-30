@@ -1,8 +1,9 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '$api/client';
 import type { UserSummaryDto } from '$api/types';
 import { authStore } from '$stores/auth.svelte';
+import { serversStore } from '$stores/servers.svelte';
 import UsersPage from './+page.svelte';
 
 vi.mock('$app/navigation', () => ({
@@ -43,6 +44,7 @@ describe('Users page', () => {
 	afterEach(() => {
 		vi.restoreAllMocks();
 		cleanup();
+		serversStore.reset();
 		authStore.principal = null;
 	});
 
@@ -97,5 +99,80 @@ describe('Users page', () => {
 		await fireEvent.keyDown(externalInput, { key: '/' });
 		expect(document.activeElement).toBe(externalInput);
 		externalInput.remove();
+	});
+
+	it('keeps existing user cards rendered without flashing the loading placeholder when switching servers, and ignores stale responses', async () => {
+		serversStore.servers = [
+			{
+				id: 'srv-plex',
+				name: 'Home Plex',
+				serverType: 'plex',
+				configured: true,
+				reachable: true,
+				websocketEnabled: true,
+				websocketState: 'CONNECTED'
+			},
+			{
+				id: 'srv-jf',
+				name: 'Studio Jellyfin',
+				serverType: 'jellyfin',
+				configured: true,
+				reachable: true,
+				websocketEnabled: true,
+				websocketState: 'CONNECTED'
+			}
+		];
+		serversStore.loaded = true;
+
+		let resolvePlex!: (value: unknown) => void;
+		let resolveJf!: (value: unknown) => void;
+		const plexUser = { ...makeUser('plex-alice', false, 0), serverId: 'srv-plex' };
+		const jfUser = { ...makeUser('jf-bob', false, 0), serverId: 'srv-jf' };
+
+		const getSpy = vi.spyOn(api, 'GET').mockImplementation(((
+			_url: string,
+			opts?: { params?: { query?: { serverId?: string } } }
+		) => {
+			const sid = opts?.params?.query?.serverId;
+			if (sid === 'srv-plex') {
+				return new Promise((resolve) => {
+					resolvePlex = resolve;
+				});
+			}
+			if (sid === 'srv-jf') {
+				return new Promise((resolve) => {
+					resolveJf = resolve;
+				});
+			}
+			return Promise.resolve({ data: { users: [plexUser, jfUser] }, response: new Response(null, { status: 200 }) });
+		}) as never);
+
+		render(UsersPage);
+		await screen.findByRole('heading', { name: 'plex-alice' });
+
+		// Clicking already-selected All Servers is a no-op
+		await fireEvent.click(screen.getByRole('button', { name: 'All Servers' }));
+		expect(getSpy).toHaveBeenCalledTimes(1);
+
+		// Switching to Plex keeps existing cards visible instead of flashing "Loading media users…"
+		await fireEvent.click(screen.getByRole('button', { name: /Home Plex/ }));
+		expect(screen.queryByText('Loading media users…')).toBeNull();
+		expect(screen.getByRole('heading', { name: 'plex-alice' })).toBeTruthy();
+
+		// Switching to Jellyfin before Plex finishes drops the stale Plex response
+		await fireEvent.click(screen.getByRole('button', { name: /Studio Jellyfin/ }));
+		expect(screen.queryByText('Loading media users…')).toBeNull();
+
+		resolveJf({ data: { users: [jfUser] }, response: new Response(null, { status: 200 }) });
+		await waitFor(() => {
+			expect(screen.queryByRole('heading', { name: 'plex-alice' })).toBeNull();
+			expect(screen.getByRole('heading', { name: 'jf-bob' })).toBeTruthy();
+		});
+
+		// Late stale Plex response must not overwrite Jellyfin
+		resolvePlex({ data: { users: [plexUser] }, response: new Response(null, { status: 200 }) });
+		await Promise.resolve();
+		expect(screen.queryByRole('heading', { name: 'plex-alice' })).toBeNull();
+		expect(screen.getByRole('heading', { name: 'jf-bob' })).toBeTruthy();
 	});
 });

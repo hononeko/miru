@@ -48,10 +48,76 @@
 		class: className = ''
 	}: Props = $props();
 
+	let containerEl: HTMLDivElement | undefined = $state();
 	let buttons = $state<(HTMLButtonElement | null)[]>([]);
+	let indicator = $state<{ x: number; y: number; width: number; height: number } | null>(null);
+	let animateIndicator = $state(false);
+	let hasMeasured = false;
+	let lastRect: { x: number; y: number; width: number; height: number } | null = null;
 	const selectedIndex = $derived(options.findIndex((option) => option.value === value && !option.disabled));
 	const firstEnabledIndex = $derived(options.findIndex((option) => !option.disabled));
 	const isTabs = $derived(role === 'tablist');
+
+	function measureIndicator(allowAnimate: boolean) {
+		const btn = selectedIndex >= 0 ? buttons[selectedIndex] : null;
+		if (!btn || btn.offsetWidth === 0 || btn.offsetHeight === 0) {
+			if (lastRect !== null) {
+				lastRect = null;
+				indicator = null;
+			}
+			hasMeasured = false;
+			return;
+		}
+		const next = {
+			x: btn.offsetLeft,
+			y: btn.offsetTop,
+			width: btn.offsetWidth,
+			height: btn.offsetHeight
+		};
+		if (
+			lastRect &&
+			lastRect.x === next.x &&
+			lastRect.y === next.y &&
+			lastRect.width === next.width &&
+			lastRect.height === next.height
+		) {
+			return;
+		}
+		lastRect = next;
+		if (!hasMeasured) {
+			hasMeasured = true;
+			animateIndicator = false;
+			indicator = next;
+			if (typeof requestAnimationFrame === 'function') {
+				requestAnimationFrame(() => {
+					animateIndicator = true;
+				});
+			}
+		} else {
+			animateIndicator = allowAnimate;
+			indicator = next;
+			if (!allowAnimate && typeof requestAnimationFrame === 'function') {
+				requestAnimationFrame(() => {
+					animateIndicator = true;
+				});
+			}
+		}
+	}
+
+	$effect(() => {
+		void selectedIndex;
+		void options.length;
+		void fullWidth;
+		measureIndicator(true);
+	});
+
+	$effect(() => {
+		const el = containerEl;
+		if (!el || typeof ResizeObserver === 'undefined') return;
+		const observer = new ResizeObserver(() => measureIndicator(false));
+		observer.observe(el);
+		return () => observer.disconnect();
+	});
 
 	function findEnabledIndex(start: number, step: 1 | -1): number {
 		for (let offset = 0; offset < options.length; offset++) {
@@ -88,15 +154,30 @@
 </script>
 
 <div
+	bind:this={containerEl}
 	{role}
 	aria-label={label}
 	class={cn(
-		'items-center gap-0.5 rounded-lg border border-border bg-surface p-0.5',
+		'relative items-center gap-0.5 rounded-lg border border-border bg-surface p-0.5',
 		fullWidth ? 'grid w-full' : 'inline-flex max-w-full overflow-x-auto',
 		className
 	)}
 	style:grid-template-columns={fullWidth ? `repeat(${Math.max(1, options.length)}, minmax(0, 1fr))` : undefined}
 >
+	{#if indicator}
+		<span
+			aria-hidden="true"
+			data-testid="segmented-indicator"
+			class={cn(
+				'pointer-events-none absolute top-0 left-0 rounded-md border border-cyan/60 bg-cyan-soft',
+				animateIndicator &&
+					'transition-[transform,width,height] duration-[220ms] ease-[var(--ease-out-quart)] motion-reduce:transition-none'
+			)}
+			style:width={`${indicator.width}px`}
+			style:height={`${indicator.height}px`}
+			style:transform={`translate3d(${indicator.x}px, ${indicator.y}px, 0)`}
+		></span>
+	{/if}
 	{#each options as option, index (option.value)}
 		{@const active = index === selectedIndex}
 		{@const Icon = option.icon}
@@ -114,11 +195,13 @@
 			onclick={() => !option.disabled && onchange(option.value)}
 			onkeydown={(event) => handleKeydown(event, index)}
 			class={cn(
-				'inline-flex min-h-8 sm:min-h-7 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-md border px-2.5 py-1 text-xs transition-[background-color,border-color,color,transform] duration-150 ease-[var(--ease-out-quart)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring active:scale-[0.97] disabled:pointer-events-none disabled:opacity-50 motion-reduce:transition-none motion-reduce:active:scale-100',
+				'relative z-[1] inline-flex min-h-8 sm:min-h-7 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-md border px-2.5 py-1 text-xs transition-[background-color,border-color,color,transform] duration-150 ease-[var(--ease-out-quart)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring active:scale-[0.97] disabled:pointer-events-none disabled:opacity-50 motion-reduce:transition-none motion-reduce:active:scale-100',
 				fullWidth ? 'whitespace-normal text-center leading-tight' : 'whitespace-nowrap',
 				mono ? 'font-mono tabular-nums' : 'font-heading',
 				active
-					? 'border-cyan/60 bg-cyan-soft font-semibold text-cyan-hi'
+					? indicator
+						? 'border-transparent font-semibold text-cyan-hi'
+						: 'border-cyan/60 bg-cyan-soft font-semibold text-cyan-hi'
 					: 'border-transparent font-medium text-fg-secondary hover:text-fg-primary'
 			)}
 		>

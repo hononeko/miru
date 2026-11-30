@@ -47,7 +47,6 @@ jobs:
     env:
       VERSION: ${{ needs.version.outputs.version }}
       VERSION_TAG: ${{ needs.version.outputs.version_tag }}
-      COMMIT_TAG: ${{ needs.version.outputs.commit_tag }}
       DRY_RUN: ${{ inputs.dry_run }}
     steps:
       - name: Only main publishes
@@ -85,6 +84,18 @@ jobs:
           previous-tag: ${{ needs.version.outputs.last_tag }}
           tag: ${{ needs.version.outputs.version_tag }}
           summary: Release notes for ${{ needs.version.outputs.version_tag }}
+          exclude: |
+            test
+            ci
+            docs(context)
+            docs(docker)
+            chore(deps)
+
+      - name: Resolve release candidate target
+        id: rc-target
+        uses: ./.github/actions/rc-target
+        with:
+          last-tag: ${{ needs.version.outputs.last_tag }}
 
       - name: Log in to GitHub Container Registry (GHCR)
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
@@ -98,7 +109,7 @@ jobs:
         uses: hononeko/actions/release-candidate@v1
         with:
           image: ${{ env.IMAGE }}
-          tag: ${{ env.COMMIT_TAG }}
+          tag: ${{ steps.rc-target.outputs.tag }}
           version: ${{ env.VERSION }}
 
       - name: Validate Docker Compose release asset
@@ -123,6 +134,7 @@ jobs:
 
       - name: Write release plan summary
         env:
+          RC_TAG: ${{ steps.rc-target.outputs.tag }}
           RC_DIGEST: ${{ steps.rc.outputs.digest }}
           TAGS: ${{ steps.tags.outputs.tags }}
         run: |
@@ -135,6 +147,7 @@ jobs:
             echo "| Commit | \`$GITHUB_SHA\` |"
             echo "| Version | \`$VERSION\` (tag \`$VERSION_TAG\`) |"
             echo "| Container tags | \`$TAGS\` |"
+            echo "| RC target | \`$RC_TAG\` |"
             echo "| RC digest | \`$RC_DIGEST\` |"
             echo "| Helm chart | \`oci://$REGISTRY/$GITHUB_REPOSITORY_OWNER/charts/miru:$VERSION\` |"
             echo "| Release assets | \`miru-$VERSION.tgz\`, \`docker-compose.yml\` |"
@@ -177,6 +190,12 @@ jobs:
           previous-tag: ${{ needs.version.outputs.last_tag }}
           tag: ${{ needs.version.outputs.version_tag }}
           summary: ""
+          exclude: |
+            test
+            ci
+            docs(context)
+            docs(docker)
+            chore(deps)
 
       - name: Log in to GitHub Container Registry (GHCR)
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
@@ -303,6 +322,40 @@ jobs:
             docker compose -f "$compose" config --quiet
           echo "path=$compose" >> "$GITHUB_OUTPUT"
 
+      - name: Merge manual draft release notes
+        id: draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          marker="<!-- release-notes-start -->"
+          draft_json=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=20" \
+            --jq '[.[] | select(.draft == true)][0] // empty')
+          draft_id=""
+          if [ -n "$draft_json" ]; then
+            draft_id=$(jq -r '.id' <<<"$draft_json")
+            existing_body=$(jq -r '.body // ""' <<<"$draft_json")
+            if grep -qF "$marker" <<<"$existing_body"; then
+              manual_prefix=$(awk -v m="$marker" '
+                index($0, m) { exit }
+                { lines[NR] = $0 }
+                END {
+                  n = NR
+                  while (n > 0 && lines[n] ~ /^[[:space:]]*$/) n--
+                  for (i = 1; i <= n; i++) print lines[i]
+                }
+              ' <<<"$existing_body")
+              if [ -n "$manual_prefix" ]; then
+                {
+                  printf '%s\n\n' "$manual_prefix"
+                  cat release-notes.md
+                } > release-notes.tmp
+                mv release-notes.tmp release-notes.md
+              fi
+            fi
+          fi
+          echo "draft_id=$draft_id" >> "$GITHUB_OUTPUT"
+
       - name: Append artifacts and verification to release notes
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
@@ -337,10 +390,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CHART: ${{ steps.chart.outputs.path }}
           COMPOSE: ${{ steps.compose.outputs.path }}
+          DRAFT_ID: ${{ steps.draft.outputs.draft_id }}
         run: |
           set -euo pipefail
           gh release create "$VERSION_TAG" --target "$GITHUB_SHA" --title "$VERSION_TAG" --notes-file release-notes.md \
             "$CHART" "$COMPOSE"
+          if [ -n "$DRAFT_ID" ]; then
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$DRAFT_ID" || \
+              echo "::warning::Failed to delete superseded draft release $DRAFT_ID"
+          fi
 
   prune:
     name: Prune Release Candidates

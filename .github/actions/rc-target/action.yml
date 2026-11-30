@@ -1,0 +1,78 @@
+name: Resolve Release Candidate Target
+description: >-
+  Resolves the latest commit in the release range that touched releasable container or Helm chart paths,
+  falling back to HEAD when no releasable paths changed. Shared by main.yml and cd.yml so both workflows
+  use the same path list.
+
+inputs:
+  last-tag:
+    description: Previous stable release tag (empty before the first release)
+    required: false
+    default: ""
+  ref:
+    description: Git ref to inspect up to
+    required: false
+    default: HEAD
+
+outputs:
+  sha:
+    description: Full 40-character SHA of the release candidate target commit
+    value: ${{ steps.resolve.outputs.sha }}
+  tag:
+    description: Commit image tag for the target commit, e.g. sha-1a2b3c4
+    value: ${{ steps.resolve.outputs.tag }}
+  head-is-releasable:
+    description: '"true" when ref itself is the target commit, "false" when reusing an earlier commit'
+    value: ${{ steps.resolve.outputs.head_is_releasable }}
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve target commit
+      id: resolve
+      shell: bash
+      env:
+        LAST_TAG: ${{ inputs.last-tag }}
+        REF: ${{ inputs.ref }}
+      run: |
+        set -euo pipefail
+        releasable_paths=(
+          src/main
+          web
+          Dockerfile
+          .dockerignore
+          build.gradle.kts
+          settings.gradle.kts
+          gradle.properties
+          .java-version
+          gradle
+          charts/miru
+          .github/actions/publish-chart
+          .github/actions/rc-target
+          .github/workflows/image.yml
+          .github/workflows/main.yml
+          .github/workflows/validate.yml
+        )
+
+        head_sha=$(git rev-parse "$REF")
+        range=$REF
+        if [ -n "$LAST_TAG" ]; then
+          range="$LAST_TAG..$REF"
+        fi
+
+        target_sha=$(git log -1 --format=%H "$range" -- "${releasable_paths[@]}")
+        if [ -z "$target_sha" ]; then
+          target_sha=$head_sha
+          head_is_releasable=true
+        elif [ "$target_sha" = "$head_sha" ]; then
+          head_is_releasable=true
+        else
+          head_is_releasable=false
+        fi
+
+        {
+          echo "sha=$target_sha"
+          echo "tag=sha-${target_sha:0:7}"
+          echo "head_is_releasable=$head_is_releasable"
+        } >> "$GITHUB_OUTPUT"
+        echo "RC target: sha-${target_sha:0:7} ($target_sha, head_is_releasable=$head_is_releasable)"

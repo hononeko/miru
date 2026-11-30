@@ -77,7 +77,7 @@
 			collisionPadding={12}
 			aria-labelledby={titleId}
 			aria-describedby={`${titleId}-description`}
-			class="z-50 w-72 max-w-[calc(100vw-1.5rem)] rounded-xl border border-border-strong bg-surface p-3 text-fg-primary shadow-xl outline-none data-[state=open]:animate-popover-in"
+			class="miru-popover z-50 w-72 max-w-[calc(100vw-1.5rem)] rounded-xl border border-border-strong bg-surface p-3 text-fg-primary shadow-xl outline-none"
 		>
 			<Popover.Arrow class="text-border-strong" width={10} height={5} />
 			<Confirmation

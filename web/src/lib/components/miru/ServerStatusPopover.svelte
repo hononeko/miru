@@ -68,7 +68,7 @@
 			sideOffset={8}
 			collisionPadding={12}
 			aria-label="Media server status"
-			class="z-50 w-64 max-w-[calc(100vw-1.5rem)] rounded-xl border border-border-strong bg-surface p-3 text-fg-primary shadow-xl outline-none data-[state=open]:animate-popover-in"
+			class="miru-popover z-50 w-64 max-w-[calc(100vw-1.5rem)] rounded-xl border border-border-strong bg-surface p-3 text-fg-primary shadow-xl outline-none"
 		>
 			<p class="mb-2 font-heading text-xs font-semibold text-fg-muted">
 				Media servers

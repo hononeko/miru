@@ -1,0 +1,186 @@
+name: Release Upgrade Notes & Artifacts
+description: >-
+  Auto-detects Flyway database migrations, newly added environment variables, and Helm chart values.yaml changes
+  since the previous release, and inserts an Upgrade Notes section (plus Upgrade commands and a collapsed Digests &
+  Provenance Verification block when image and chart digests are provided) into release-notes.md before Full
+  Changelog.
+
+inputs:
+  notes-file:
+    description: Path to the generated release notes Markdown file
+    required: false
+    default: release-notes.md
+  last-tag:
+    description: Previous stable release tag (empty before the first release)
+    required: false
+    default: ""
+  version:
+    description: Release version, e.g. 1.6.0
+    required: true
+  version-tag:
+    description: Git tag for the release, e.g. 1.6.0
+    required: true
+  ref:
+    description: Git ref being released
+    required: false
+    default: HEAD
+  image:
+    description: Container image path without tag, e.g. ghcr.io/hononeko/miru
+    required: false
+    default: ""
+  image-digest:
+    description: Promoted multi-arch container digest (sha256:...); when set with chart-digest, adds Upgrade & Verification blocks
+    required: false
+    default: ""
+  image-tags:
+    description: Space-separated list of promoted container tags, e.g. "1.6.0 1.6 1 latest"
+    required: false
+    default: ""
+  chart-ref:
+    description: OCI Helm chart reference without version, e.g. oci://ghcr.io/hononeko/charts/miru
+    required: false
+    default: ""
+  chart-digest:
+    description: Published Helm chart digest (sha256:...)
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Inject upgrade notes and verification details
+      shell: bash
+      env:
+        NOTES_FILE: ${{ inputs.notes-file }}
+        LAST_TAG: ${{ inputs.last-tag }}
+        VERSION: ${{ inputs.version }}
+        VERSION_TAG: ${{ inputs.version-tag }}
+        REF: ${{ inputs.ref }}
+        IMAGE: ${{ inputs.image }}
+        IMAGE_DIGEST: ${{ inputs.image-digest }}
+        IMAGE_TAGS: ${{ inputs.image-tags }}
+        CHART_REF: ${{ inputs.chart-ref }}
+        CHART_DIGEST: ${{ inputs.chart-digest }}
+      run: |
+        set -euo pipefail
+        extra=$(mktemp)
+        trap 'rm -f "$extra"' EXIT
+
+        target_ref="main"
+        if [ -n "$IMAGE_DIGEST" ] && [ -n "$CHART_DIGEST" ]; then
+          target_ref="$VERSION_TAG"
+        fi
+
+        if [ -n "$LAST_TAG" ]; then
+          upgrade_bullets=()
+
+          migrations=()
+          while IFS= read -r path; do
+            [ -n "$path" ] && migrations+=("${path##*/}")
+          done < <(git diff --name-only --diff-filter=A "$LAST_TAG..$REF" -- src/main/resources/db/migration/sqlite/ | sort -V)
+
+          if [ "${#migrations[@]}" -gt 0 ]; then
+            mig_list=""
+            for m in "${migrations[@]}"; do
+              if [ -n "$mig_list" ]; then mig_list+=", "; fi
+              mig_list+="\`$m\`"
+            done
+            upgrade_bullets+=("- **Database migrations:** Applies $mig_list automatically on startup. Back up your database before upgrading; downgrading to \`$LAST_TAG\` is not supported.")
+          fi
+
+          added_vars=$(git diff -U0 "$LAST_TAG..$REF" -- docs/environment-variables.md \
+            | tr -d '\140' \
+            | sed -n -E 's/^\+\|[[:space:]]*([A-Z][A-Z0-9_]*)[[:space:]]*\|.*/\1/p' \
+            | sort -u)
+          removed_vars=$(git diff -U0 "$LAST_TAG..$REF" -- docs/environment-variables.md \
+            | tr -d '\140' \
+            | sed -n -E 's/^-\|[[:space:]]*([A-Z][A-Z0-9_]*)[[:space:]]*\|.*/\1/p' \
+            | sort -u)
+          new_vars=()
+          while IFS= read -r var; do
+            [ -n "$var" ] && new_vars+=("$var")
+          done < <(comm -23 <(printf '%s\n' "$added_vars" | sed '/^$/d') <(printf '%s\n' "$removed_vars" | sed '/^$/d'))
+
+          if [ "${#new_vars[@]}" -gt 0 ]; then
+            var_list=""
+            for v in "${new_vars[@]}"; do
+              if [ -n "$var_list" ]; then var_list+=", "; fi
+              var_list+="\`$v\`"
+            done
+            upgrade_bullets+=("- **New environment variables:** $var_list — see [\`docs/environment-variables.md\`](https://github.com/$GITHUB_REPOSITORY/blob/$target_ref/docs/environment-variables.md).")
+          fi
+
+          if ! git diff --quiet "$LAST_TAG..$REF" -- charts/miru/values.yaml; then
+            upgrade_bullets+=("- **Helm chart values:** [\`charts/miru/values.yaml\`](https://github.com/$GITHUB_REPOSITORY/compare/$LAST_TAG...$target_ref) was updated — review new or changed keys before \`helm upgrade\`.")
+          fi
+
+          if [ "${#upgrade_bullets[@]}" -gt 0 ]; then
+            {
+              echo "## ⚠️ Upgrade Notes"
+              echo
+              printf '%s\n' "${upgrade_bullets[@]}"
+              echo
+            } >> "$extra"
+          fi
+        fi
+
+        if [ -n "$IMAGE_DIGEST" ] && [ -n "$CHART_DIGEST" ]; then
+          major="${VERSION%%.*}"
+          if [[ "$major" =~ ^[0-9]+$ ]] && [ "$major" -ge 1 ]; then
+            compose_track=":$major"
+          else
+            compose_track=":latest"
+          fi
+
+          read -r -a tags <<< "$IMAGE_TAGS"
+          formatted_tags=""
+          for tag in "${tags[@]}"; do
+            if [ -n "$formatted_tags" ]; then formatted_tags+=", "; fi
+            formatted_tags+="\`$tag\`"
+          done
+
+          {
+            echo "## ⬆️ Upgrade"
+            echo
+            echo "- **Docker Compose (\`$compose_track\`):** \`docker compose pull && docker compose up -d\` (or download pinned [\`docker-compose.yml\`](https://github.com/$GITHUB_REPOSITORY/releases/download/$VERSION_TAG/docker-compose.yml))"
+            echo "- **Helm:** \`helm upgrade miru $CHART_REF --version $VERSION --namespace miru --reuse-values\`"
+            echo
+            echo "<details>"
+            echo "<summary>Digests & Provenance Verification</summary>"
+            echo
+            echo "- **Container image:** \`$IMAGE:$VERSION\` (\`$IMAGE_DIGEST\`)"
+            if [ -n "$formatted_tags" ]; then
+              echo "- **Container tags:** $formatted_tags"
+            fi
+            echo "- **Helm chart:** \`$CHART_REF:$VERSION\` (\`$CHART_DIGEST\`)"
+            echo
+            echo "Verify build provenance with the [GitHub CLI](https://cli.github.com/):"
+            echo
+            echo "\`\`\`sh"
+            echo "gh attestation verify oci://$IMAGE:$VERSION --repo $GITHUB_REPOSITORY"
+            echo "gh attestation verify $CHART_REF:$VERSION --repo $GITHUB_REPOSITORY"
+            echo "\`\`\`"
+            echo
+            echo "</details>"
+            echo
+          } >> "$extra"
+        fi
+
+        if [ -s "$extra" ]; then
+          if grep -q '^\*\*Full Changelog\*\*:' "$NOTES_FILE"; then
+            awk -v extra_file="$extra" '
+              /^\*\*Full Changelog\*\*:/ && !inserted {
+                while ((getline line < extra_file) > 0) print line
+                close(extra_file)
+                inserted = 1
+              }
+              { print }
+            ' "$NOTES_FILE" > "${NOTES_FILE}.tmp"
+            mv "${NOTES_FILE}.tmp" "$NOTES_FILE"
+          else
+            {
+              echo
+              cat "$extra"
+            } >> "$NOTES_FILE"
+          fi
+        fi

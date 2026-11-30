@@ -37,14 +37,14 @@ PR branch (Conventional Commits via .githooks/commit-msg)
   ├── (optional) label "snapshot" -> snapshot.yml publishes ghcr.io/hononeko/miru:pr-<N>
   └── merge to main
         └── main.yml: version.yml + plan (`rc-target` + path-filtered validate)
-              ├── updates rolling Draft GitHub Release (filtered user-focused notes)
+              ├── updates rolling Draft GitHub Release (friendly notes + auto Upgrade Notes)
               ├── publishes `edge` + `X.Y.Z-rc.N` image & chart (skipped when non-releasable & RC exists)
               └── manual cd.yml (workflow_dispatch):
-                    ├── plan: renders filtered notes, resolves `rc-target` digest, checks Compose & Helm
+                    ├── plan: renders friendly notes & Upgrade Notes, resolves `rc-target`, checks Compose & Helm
                     ├── promote (`release` GitHub Environment approval):
                     │     ├── Trivy CVE scan -> promotes RC -> `X.Y.Z`, `X.Y`, `X`, `latest`
                     │     ├── publishes Helm chart `X.Y.Z` -> oci://ghcr.io/hononeko/charts/miru
-                    │     └── creates GitHub Release (merges draft highlights, chart + Compose + digests)
+                    │     └── creates GitHub Release (draft highlights, Upgrade Notes/commands, collapsed digests)
                     └── prune: removes `<= X.Y.Z` RC images/charts + aged untagged orphans
 ```
 

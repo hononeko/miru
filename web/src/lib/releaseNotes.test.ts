@@ -78,6 +78,16 @@ describe('parseReleaseNotes', () => {
 		]);
 	});
 
+	it('strips nested, crafted, and unclosed HTML comments and nested inline HTML tags', () => {
+		expect(parseReleaseNotes('<!<!-- -->-- hidden -->Visible note')).toEqual([
+			{ type: 'paragraph', spans: [{ type: 'text', text: 'Visible note' }] }
+		]);
+		expect(parseReleaseNotes('Keep this <!-- unclosed comment')).toEqual([
+			{ type: 'paragraph', spans: [{ type: 'text', text: 'Keep this' }] }
+		]);
+		expect(parseInlineSpans('Hello <b<br>r>World')).toEqual([{ type: 'text', text: 'Hello World' }]);
+	});
+
 	it('allows only http:// and https:// links and keeps unsafe schemes as plain text', () => {
 		expect(
 			parseInlineSpans(

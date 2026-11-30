@@ -29,8 +29,45 @@ function pushTextSpan(spans: ReleaseNoteInline[], text: string): void {
 	}
 }
 
+function stripInlineHtmlTags(raw: string): string {
+	let current = raw;
+	while (true) {
+		const next = current.replace(INLINE_HTML_TAG_RE, '');
+		if (next === current) return current;
+		current = next;
+	}
+}
+
+function stripHtmlCommentsOnce(input: string): string {
+	let result = '';
+	let cursor = 0;
+	while (cursor < input.length) {
+		const open = input.indexOf('<!--', cursor);
+		if (open === -1) {
+			result += input.slice(cursor);
+			break;
+		}
+		result += input.slice(cursor, open);
+		const close = input.indexOf('-->', open + 4);
+		if (close === -1) {
+			break;
+		}
+		cursor = close + 3;
+	}
+	return result;
+}
+
+function stripHtmlComments(input: string): string {
+	let current = input;
+	while (true) {
+		const next = stripHtmlCommentsOnce(current);
+		if (next === current) return current;
+		current = next;
+	}
+}
+
 export function parseInlineSpans(raw: string): ReleaseNoteInline[] {
-	const cleaned = raw.replace(INLINE_HTML_TAG_RE, '');
+	const cleaned = stripInlineHtmlTags(raw);
 	const spans: ReleaseNoteInline[] = [];
 	let lastIndex = 0;
 
@@ -65,7 +102,7 @@ export function parseInlineSpans(raw: string): ReleaseNoteInline[] {
 
 function stripCommentsAndDetails(markdown: string): string[] {
 	const normalized = markdown.replace(/\r\n?/g, '\n');
-	const withoutComments = normalized.replace(/<!--[\s\S]*?-->/g, '');
+	const withoutComments = stripHtmlComments(normalized);
 	const lines = withoutComments.split('\n');
 	const filtered: string[] = [];
 	let inDetails = false;

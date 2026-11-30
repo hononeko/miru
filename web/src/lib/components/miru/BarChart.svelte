@@ -27,6 +27,7 @@
 		barClass?: string;
 		emptyMessage?: string;
 		highlightPeak?: boolean;
+		ariaLabel?: string;
 		class?: string;
 		detail?: Snippet<[BarPoint, number, () => void]>;
 	};
@@ -37,18 +38,36 @@
 		barClass = '',
 		emptyMessage = 'No plays in this range',
 		highlightPeak = true,
+		ariaLabel = 'Bar chart',
 		class: className = '',
 		detail
 	}: Props = $props();
 
 	let openKey = $state<string | null>(null);
+	let activeIdx = $state(0);
 	let scrollEl: HTMLDivElement | undefined = $state();
 	let canScrollLeft = $state(false);
 	let canScrollRight = $state(false);
 
 	const MIN_SIDE_PCT = 12;
+	const MODERATE_DENSE_THRESHOLD = 14;
+	const SCROLLABLE_DENSE_THRESHOLD = 31;
 
-	const isDense = $derived(points.length > 14);
+	const isDense = $derived(points.length > MODERATE_DENSE_THRESHOLD);
+	const isScrollableDense = $derived(points.length > SCROLLABLE_DENSE_THRESHOLD);
+	const effectiveActiveIdx = $derived(
+		points.length > 0 ? Math.min(activeIdx, points.length - 1) : 0
+	);
+	const trackGapClass = $derived(
+		isScrollableDense ? 'gap-1' : isDense ? 'gap-0.5 sm:gap-1' : 'gap-1.5 sm:gap-2'
+	);
+	const barWidthClass = $derived(
+		isScrollableDense
+			? 'min-w-[24px]'
+			: isDense
+				? 'min-w-[14px] sm:min-w-0'
+				: 'min-w-[20px] sm:min-w-0'
+	);
 	const maxValue = $derived(Math.max(...points.map((p) => p.value), 0));
 	const maxNegative = $derived(Math.max(...points.map((p) => p.negative?.value ?? 0), 0));
 	// Height of the area below the baseline, leaving room for the smallest bar on either side.
@@ -98,6 +117,27 @@
 		return point.id ?? `${idx}:${point.label}`;
 	}
 
+	function handleBarKeydown(e: KeyboardEvent, idx: number) {
+		if (points.length === 0) return;
+		let nextIdx: number | null = null;
+		if (e.key === 'ArrowRight') {
+			nextIdx = Math.min(points.length - 1, idx + 1);
+		} else if (e.key === 'ArrowLeft') {
+			nextIdx = Math.max(0, idx - 1);
+		} else if (e.key === 'Home') {
+			nextIdx = 0;
+		} else if (e.key === 'End') {
+			nextIdx = points.length - 1;
+		}
+		if (nextIdx === null) return;
+		e.preventDefault();
+		if (nextIdx !== idx) {
+			openKey = null;
+			activeIdx = nextIdx;
+			scrollEl?.querySelector<HTMLButtonElement>(`[data-bar-idx="${nextIdx}"]`)?.focus();
+		}
+	}
+
 	function updateScrollCue() {
 		if (!scrollEl) {
 			canScrollLeft = false;
@@ -112,6 +152,7 @@
 	$effect(() => {
 		void points;
 		openKey = null;
+		activeIdx = 0;
 		if (scrollEl) {
 			scrollEl.scrollLeft = 0;
 			updateScrollCue();
@@ -160,7 +201,11 @@
 			onscroll={updateScrollCue}
 			class={cn('w-full overflow-x-auto p-1', className)}
 		>
-			<div class={cn('flex items-end', isDense ? 'gap-1' : 'gap-1.5 sm:gap-2', heightClass)}>
+			<div
+				role="group"
+				aria-label={ariaLabel}
+				class={cn('flex items-end', trackGapClass, heightClass)}
+			>
 				{#each points as point, idx (pointKey(point, idx))}
 					{@const key = pointKey(point, idx)}
 					{@const isOpen = openKey === key}
@@ -169,11 +214,13 @@
 					{@const negativeValue = point.negative?.value ?? 0}
 					{@const hasUpperBar = point.value > 0 || negativeValue === 0}
 					{@const showLabel = shouldShowLabel(idx)}
+					{@const isTabStop = idx === effectiveActiveIdx}
 					<Popover.Root
 						open={isOpen}
 						onOpenChange={(next) => {
 							if (next) {
 								openKey = key;
+								activeIdx = idx;
 							} else if (openKey === key) {
 								openKey = null;
 							}
@@ -181,10 +228,15 @@
 					>
 						<Popover.Trigger
 							type="button"
+							data-bar-idx={idx}
+							tabindex={isTabStop ? 0 : -1}
 							aria-label={accessibleName(point, idx)}
+							onclick={() => (activeIdx = idx)}
+							onfocus={() => (activeIdx = idx)}
+							onkeydown={(e) => handleBarKeydown(e, idx)}
 							class={cn(
 								'group flex h-full flex-1 cursor-pointer flex-col items-center justify-end gap-1 focus-visible:outline-none',
-								isDense ? 'min-w-[24px]' : 'min-w-[24px] sm:min-w-[26px]',
+								barWidthClass,
 								barClass
 							)}
 						>
@@ -251,7 +303,17 @@
 								></div>
 							</div>
 
-							<div class="flex flex-col items-center leading-tight">
+							<div
+								data-testid="bar-label-group"
+								class={cn(
+									'flex w-full min-w-0 flex-col leading-tight',
+									isDense && idx === 0
+										? 'items-start'
+										: isDense && idx === points.length - 1
+											? 'items-end'
+											: 'items-center'
+								)}
+							>
 								<span
 									class={cn(
 										'h-3.5 whitespace-nowrap font-mono text-chart-tick tabular-nums',

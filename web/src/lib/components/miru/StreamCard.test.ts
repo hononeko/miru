@@ -161,8 +161,10 @@ describe('StreamCard layout with a long server name', () => {
 		}
 	});
 
-	it('omits the raw Session ID from the stream card footer', () => {
+	it('omits the raw Session ID from the stream card footer and does not apply hover-lift to the non-clickable card', () => {
 		const { container } = render(StreamCard, { props: { stream: makeStream('playing') } });
+		const article = container.querySelector('article');
+		expect(article?.className).not.toContain('miru-card-hover');
 		expect(container.textContent).not.toContain('Session plex-1');
 		expect(container.textContent).not.toContain('plex-1');
 	});

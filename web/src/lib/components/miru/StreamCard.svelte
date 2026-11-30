@@ -2,7 +2,6 @@
 	import OctagonX from '@lucide/svelte/icons/octagon-x';
 	import type { ActiveStreamDto } from '$api/types';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
-	import Tag from '$components/ui/Tag.svelte';
 	import Button from '$components/ui/Button.svelte';
 	import ProxiedImage from './ProxiedImage.svelte';
 	import ServerBadge from './ServerBadge.svelte';
@@ -169,32 +168,59 @@
 				</a>
 
 				<div class="flex items-center gap-1.5">
-					<Tag tone={locationUpper === 'WAN' ? 'cyan' : 'neutral'} mono>
+					<span
+						class={cn(
+							'inline-flex items-center rounded px-1.5 py-0.5 font-mono text-xs leading-tight',
+							locationUpper === 'WAN'
+								? 'bg-primary-soft font-semibold text-primary-text'
+								: 'bg-elevated font-medium text-fg-secondary'
+						)}
+					>
 						{locationUpper}
-					</Tag>
+					</span>
 					{#if stream.technical.bandwidthKbps}
-						<span class="font-mono text-xs font-semibold text-cyan-hi tabular-nums">
+						<span
+							class={cn(
+								'font-mono text-xs font-semibold tabular-nums',
+								locationUpper === 'WAN' ? 'text-primary-text' : 'text-fg-primary'
+							)}
+						>
 							{formatBandwidthKbps(stream.technical.bandwidthKbps)}
 						</span>
 					{/if}
 				</div>
 			</div>
 
-			<div class="flex flex-wrap items-center gap-1.5">
+			<div class="flex flex-wrap items-center gap-x-2.5 gap-y-1">
 				<StatusBadge tone={decision.tone}>{decision.label}</StatusBadge>
-				{#if videoChain}
-					<Tag tone="neutral" mono>{videoChain}</Tag>
-				{/if}
-				{#if audioChain}
-					<Tag tone="neutral" mono>{audioChain}</Tag>
-				{/if}
-				{#if stream.technical.throttled || stream.technical.transcodeSpeed}
-					<Tag tone="cyan" mono>
-						{stream.technical.throttled ? 'THROTTLED' : 'SPEED'}
-						{#if stream.technical.transcodeSpeed}
-							· {stream.technical.transcodeSpeed.toFixed(1)}x
+				{#if videoChain || audioChain || stream.technical.throttled || stream.technical.transcodeSpeed}
+					<div class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono text-xs text-fg-secondary">
+						{#if videoChain}
+							<span>{videoChain}</span>
 						{/if}
-					</Tag>
+						{#if videoChain && audioChain}
+							<span aria-hidden="true" class="text-fg-muted">·</span>
+						{/if}
+						{#if audioChain}
+							<span>{audioChain}</span>
+						{/if}
+						{#if (videoChain || audioChain) && (stream.technical.throttled || stream.technical.transcodeSpeed)}
+							<span aria-hidden="true" class="text-fg-muted">·</span>
+						{/if}
+						{#if stream.technical.throttled || stream.technical.transcodeSpeed}
+							<span
+								class={cn(
+									'font-medium tabular-nums',
+									stream.technical.throttled ? 'text-warning' : 'text-cyan-hi'
+								)}
+							>
+								{stream.technical.throttled ? 'THROTTLED' : 'SPEED'}
+								{#if stream.technical.transcodeSpeed}
+									· {stream.technical.transcodeSpeed.toFixed(1)}x
+								{/if}
+							</span>
+						{/if}
+					</div>
 				{/if}
 			</div>
 		</div>

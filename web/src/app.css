@@ -275,6 +275,18 @@
 		overflow: hidden;
 		padding-right: var(--scroll-lock-gutter, 0px);
 	}
+
+	/* Auto-hiding page scrollbar on desktop fine-pointer devices; touch devices keep native OS overlay
+	   scrollbars and forced-colors keeps the OS high-contrast scrollbar. PageScrollbar renders the thumb. */
+	@media (hover: hover) and (pointer: fine) and (forced-colors: none) {
+		html {
+			scrollbar-width: none;
+		}
+
+		html::-webkit-scrollbar {
+			display: none;
+		}
+	}
 }
 
 .tabular-nums {

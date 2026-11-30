@@ -6,6 +6,7 @@
 	import { goto } from '$app/navigation';
 	import AppShell from '$components/layout/AppShell.svelte';
 	import MiruLogo from '$components/layout/MiruLogo.svelte';
+	import PageScrollbar from '$components/ui/PageScrollbar.svelte';
 	import { consumePendingAuthRedirect, validateAuthRedirect } from '$lib/authRedirect';
 	import { clearRouteCache } from '$lib/routeCache';
 	import { authStore } from '$stores/auth.svelte';
@@ -128,3 +129,5 @@
 		{/if}
 	</AppShell>
 {/if}
+
+<PageScrollbar />

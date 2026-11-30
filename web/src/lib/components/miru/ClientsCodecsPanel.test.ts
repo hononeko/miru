@@ -43,7 +43,7 @@ describe('ClientsCodecsPanel', () => {
 		expect(screen.getAllByText('12 · 60.0%').length).toBeGreaterThan(0);
 	});
 
-	it('draws each codec list as one stacked bar of its top four codecs and the remaining ones', () => {
+	it('draws each codec list as one stacked bar of its top four codecs and opens popovers with bundled Other items', async () => {
 		const codec = (name: string, percent: number, playCount = 1) => ({
 			name,
 			playCount,
@@ -74,12 +74,11 @@ describe('ClientsCodecsPanel', () => {
 
 		const drawn = (name: string) => {
 			const group = screen.getByRole('group', { name });
-			const bar = Array.from(group.querySelectorAll<HTMLElement>('div[title]'));
+			const bar = Array.from(group.querySelectorAll<HTMLElement>('[data-segment-bar]'));
 			return {
 				widths: bar.map((segment) => segment.style.width),
-				titles: bar.map((segment) => segment.title),
 				colors: bar.map((segment) => /bg-\S+/.exec(segment.className)?.[0]),
-				legend: Array.from(group.querySelectorAll('span[title]'), (item) => item.textContent?.trim())
+				legend: Array.from(group.querySelectorAll('[data-segment-legend]'), (item) => item.textContent?.trim())
 			};
 		};
 
@@ -92,9 +91,16 @@ describe('ClientsCodecsPanel', () => {
 		const audio = drawn('Audio');
 		expect(audio.legend).toEqual(['EAC3 40%', 'AAC 30%', 'TRUEHD 12%', 'DTS 10%', 'Other 8%']);
 		expect(audio.widths).toEqual(['40%', '30%', '12%', '10%', '8%']);
-		expect(audio.titles.at(-1)).toBe('FLAC, OPUS: 8 plays (8m)');
 
-		// The count badge reports every codec seen, not just the ones named.
+		// Tapping "Other" opens a popover detailing the bundled codecs instead of a hover-only title tooltip
+		const audioGroup = screen.getByRole('group', { name: 'Audio' });
+		await fireEvent.click(within(audioGroup).getByRole('button', { name: 'Other 8%' }));
+		const popover = await screen.findByTestId('segmented-bar-popover');
+		expect(popover.textContent).toContain('8 plays · 8m');
+		expect(popover.textContent).toContain('FLAC');
+		expect(popover.textContent).toContain('OPUS');
+
+		// The count readout reports every codec seen, not just the ones named.
 		expect(screen.getByText('11')).toBeTruthy();
 	});
 
@@ -120,7 +126,7 @@ describe('ClientsCodecsPanel', () => {
 		expect(codecsPanel?.textContent).not.toContain('No plays in this range');
 	});
 
-	it('sizes bars in proportion to each share and labels shares under 1% as "<1%"', () => {
+	it('sizes bars in proportion to each share, labels shares under 1% as "<1%", and opens a row detail popover', async () => {
 		const clientStats: ClientStatsResponse = {
 			range: '30d',
 			fromMs: 1_700_000_000_000,
@@ -141,8 +147,14 @@ describe('ClientsCodecsPanel', () => {
 
 		expect(screen.getByText('43 · 4.3%')).toBeTruthy();
 		expect(screen.getByText('1 · <1%')).toBeTruthy();
-		const widths = [...container.querySelectorAll<HTMLElement>('div[title^="Plex"]')].map((bar) => bar.style.width);
+		const widths = [...container.querySelectorAll<HTMLElement>('[data-breakdown-bar]')].map((bar) => bar.style.width);
 		expect(widths).toEqual(['4.3%', '0.1%']);
+
+		await fireEvent.click(screen.getByRole('button', { name: /Plex Web/ }));
+		const popover = await screen.findByTestId('breakdown-row-popover');
+		expect(popover.textContent).toContain('43');
+		expect(popover.textContent).toContain('10m');
+		expect(popover.textContent).toContain('4.3%');
 	});
 
 	it('formats item values as playback duration when metric is duration', () => {

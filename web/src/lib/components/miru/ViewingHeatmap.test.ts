@@ -290,6 +290,11 @@ describe('ViewingHeatmap cell popover', () => {
 		await fireEvent.click(peakCell());
 		await waitFor(() => expect(popover()).toBeNull());
 		expect(peakCell().getAttribute('aria-expanded')).toBe('false');
+
+		// Clicking the Peak shortcut chip opens the peak cell's popover directly
+		await fireEvent.click(screen.getByRole('button', { name: /Peak Fri 11-20 21:00 UTC/ }));
+		expect(await screen.findByTestId('heatmap-cell-popover')).toBeTruthy();
+		expect(peakCell().getAttribute('aria-expanded')).toBe('true');
 	});
 
 	it('shows an empty hour without a request and reports a failed load', async () => {

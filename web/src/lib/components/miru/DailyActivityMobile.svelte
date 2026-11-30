@@ -3,6 +3,8 @@
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 	import type { AnalyticsMetricPreference, DailyPlayStatDto, StatsRange } from '$api/types';
 	import Tag from '$components/ui/Tag.svelte';
+	import { smoothResize } from '$lib/actions/smoothResize';
+	import { authStore } from '$stores/auth.svelte';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import {
@@ -59,6 +61,7 @@
 
 	let windowEnd = $state(0);
 	let selectedDate = $state<string | null>(null);
+	let pageDirection = $state<'left' | 'right' | null>(null);
 
 	function dayValue(day: DailyPlayStatDto): number {
 		return metric === 'duration' ? day.watchDurationSec : day.playCount;
@@ -102,6 +105,7 @@
 	// Reset to the latest 7-day window whenever the series changes
 	$effect(() => {
 		const len = dailyDays.length;
+		pageDirection = null;
 		windowEnd = len;
 		const start = Math.max(0, len - WINDOW_SIZE);
 		selectedDate = defaultSelectedInSlice(dailyDays.slice(start, len));
@@ -149,6 +153,7 @@
 		const len = dailyDays.length;
 		if (len <= WINDOW_SIZE) return;
 		const nextEnd = Math.min(len, Math.max(WINDOW_SIZE, effectiveEnd + delta));
+		pageDirection = delta < 0 ? 'left' : 'right';
 		windowEnd = nextEnd;
 		const nextStart = Math.max(0, nextEnd - WINDOW_SIZE);
 		selectedDate = defaultSelectedInSlice(dailyDays.slice(nextStart, nextEnd));
@@ -160,6 +165,7 @@
 		if (idx < 0) return;
 		const len = dailyDays.length;
 		const nextEnd = Math.min(len, Math.max(WINDOW_SIZE, idx + Math.ceil(WINDOW_SIZE / 2)));
+		pageDirection = nextEnd < effectiveEnd ? 'left' : nextEnd > effectiveEnd ? 'right' : null;
 		windowEnd = nextEnd;
 		selectedDate = peakDay.date;
 	}
@@ -204,7 +210,7 @@
 					aria-pressed={byViewer}
 					onclick={onToggleByViewer}
 					class={cn(
-						'inline-flex min-h-7 shrink-0 cursor-pointer items-center rounded-lg border px-2.5 py-1 font-heading text-xs font-semibold transition-colors',
+						'inline-flex min-h-7 shrink-0 cursor-pointer items-center rounded-lg border px-2.5 py-1 font-heading text-xs font-semibold transition-[background-color,border-color,color,transform] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.97] motion-reduce:active:scale-100',
 						byViewer
 							? 'border-cyan/60 bg-cyan-soft text-cyan-hi'
 							: 'border-border bg-surface text-fg-secondary hover:border-border-strong hover:text-fg-primary'
@@ -239,29 +245,35 @@
 		{/if}
 	</div>
 
-	{#if byViewer && legend.length > 1}
-		<div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Highlight viewer">
-			{#each legend as entry (entry.id)}
-				{@const active = highlightedViewer === entry.label}
-				<button
-					type="button"
-					aria-pressed={active}
-					onclick={() => onToggleHighlightViewer(entry.label)}
-					class={cn(
-						'inline-flex min-h-7 cursor-pointer items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs transition-colors',
-						active
-							? 'border-cyan/60 bg-cyan-soft font-semibold text-cyan-hi'
-							: highlightedViewer !== null
-								? 'border-border bg-surface text-fg-muted opacity-65'
-								: 'border-border bg-surface text-fg-primary'
-					)}
-				>
-					<span class={cn('h-2 w-2 rounded-full', entry.colorClass)}></span>
-					<span>{entry.label}</span>
-				</button>
-			{/each}
-		</div>
-	{/if}
+	<div use:smoothResize={{ duration: 220 }} class="-mb-3">
+		{#if byViewer && legend.length > 1}
+			<div
+				class="animate-panel-in flex flex-wrap items-center gap-1.5 pb-3"
+				role="group"
+				aria-label="Highlight viewer"
+			>
+				{#each legend as entry (entry.id)}
+					{@const active = highlightedViewer === entry.label}
+					<button
+						type="button"
+						aria-pressed={active}
+						onclick={() => onToggleHighlightViewer(entry.label)}
+						class={cn(
+							'inline-flex min-h-7 cursor-pointer items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs transition-[background-color,border-color,color,opacity,transform] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.97] motion-reduce:active:scale-100',
+							active
+								? 'border-cyan/60 bg-cyan-soft font-semibold text-cyan-hi'
+								: highlightedViewer !== null
+									? 'border-border bg-surface text-fg-muted opacity-65'
+									: 'border-border bg-surface text-fg-primary'
+						)}
+					>
+						<span class={cn('h-2 w-2 rounded-full', entry.colorClass)}></span>
+						<span>{entry.label}</span>
+					</button>
+				{/each}
+			</div>
+		{/if}
+	</div>
 
 	{#if dailyDays.length === 0 || maxValue === 0}
 		<div class="flex h-36 items-center justify-center rounded-lg bg-elevated/50 text-xs text-fg-muted">
@@ -317,96 +329,107 @@
 					<div class="absolute inset-x-0 bottom-0 border-t border-border-strong/80"></div>
 				</div>
 
-				<div
-					role="group"
-					aria-label={metric === 'duration' ? 'Watch time per day' : 'Plays per day'}
-					class="relative z-[1] grid h-36 grid-cols-7 gap-1.5 py-1"
-				>
-					{#each visibleDays as day (day.date)}
-						{@const val = dayValue(day)}
-						{@const isSelected = selectedDay?.date === day.date}
-						{@const isPeak = !byViewer && peakDay?.date === day.date && val > 0}
-						{@const segments = buildSegments(day)}
-						{@const formattedDate = formatCalendarDate(day.date, dateFormat)}
-						{@const dayNum = shortDayNumber(day.date)}
-						{@const weekday = shortWeekday(day.date)}
-						{@const playsText = formatCount(day.playCount, 'play', 'plays')}
-						<button
-							type="button"
-							aria-pressed={isSelected}
-							aria-label={`${dayNum} ${weekday}, ${formattedDate}: ${playsText}, ${formatDurationSec(day.watchDurationSec)}`}
-							onclick={() => (selectedDate = day.date)}
-							class={cn(
-								'group flex h-full min-w-0 cursor-pointer flex-col items-center justify-end gap-1 rounded-md px-0.5 transition-colors focus-visible:outline-none',
-								isSelected ? 'bg-elevated/80' : 'hover:bg-elevated/45'
-							)}
-						>
-							<div class="relative w-full flex-1">
-								{#if segments.length > 0}
-									<div
-										class="absolute inset-x-0.5 bottom-0 flex flex-col-reverse overflow-hidden rounded-t-sm transition-[height,opacity] duration-300 ease-[var(--ease-out-quart)]"
-										style:height={`${barHeightPct(val)}%`}
-									>
-										{#each segments as seg (seg.label)}
-											{@const segPct = val > 0 ? (seg.value / val) * 100 : 0}
-											{@const isDimmed =
-												highlightedViewer !== null && seg.label !== highlightedViewer}
-											<div
-												class={cn(
-													'min-h-[2px] w-full transition-opacity duration-150',
-													seg.colorClass,
-													isDimmed && 'opacity-20'
-												)}
-												style:height={`${segPct}%`}
-											></div>
-										{/each}
-									</div>
-								{:else}
+				{#key `${effectiveStart}-${effectiveEnd}`}
+					<div
+						role="group"
+						aria-label={metric === 'duration' ? 'Watch time per day' : 'Plays per day'}
+						class={cn(
+							'relative z-[1] grid h-36 grid-cols-7 gap-1.5 py-1',
+							pageDirection === 'left'
+								? 'animate-slide-from-left'
+								: pageDirection === 'right'
+									? 'animate-slide-from-right'
+									: ''
+						)}
+					>
+						{#each visibleDays as day, dayIdx (day.date)}
+							{@const val = dayValue(day)}
+							{@const isSelected = selectedDay?.date === day.date}
+							{@const isPeak = !byViewer && peakDay?.date === day.date && val > 0}
+							{@const segments = buildSegments(day)}
+							{@const formattedDate = formatCalendarDate(day.date, dateFormat)}
+							{@const dayNum = shortDayNumber(day.date)}
+							{@const weekday = shortWeekday(day.date)}
+							{@const playsText = formatCount(day.playCount, 'play', 'plays')}
+							<button
+								type="button"
+								aria-pressed={isSelected}
+								aria-label={`${dayNum} ${weekday}, ${formattedDate}: ${playsText}, ${formatDurationSec(day.watchDurationSec)}`}
+								onclick={() => (selectedDate = day.date)}
+								class={cn(
+									'group flex h-full min-w-0 cursor-pointer flex-col items-center justify-end gap-1 rounded-md px-0.5 transition-colors focus-visible:outline-none',
+									isSelected ? 'bg-elevated/80' : 'hover:bg-elevated/45'
+								)}
+							>
+								<div class="relative w-full flex-1">
+									{#if segments.length > 0}
+										<div
+											class="animate-segments-reveal absolute inset-x-0.5 bottom-0 flex flex-col-reverse overflow-hidden rounded-t-sm transition-[height,opacity] duration-300 ease-[var(--ease-out-quart)]"
+											style:animation-delay={`${dayIdx * 16}ms`}
+											style:height={`${barHeightPct(val)}%`}
+										>
+											{#each segments as seg (seg.label)}
+												{@const segPct = val > 0 ? (seg.value / val) * 100 : 0}
+												{@const isDimmed =
+													highlightedViewer !== null && seg.label !== highlightedViewer}
+												<div
+													class={cn(
+														'min-h-[2px] w-full transition-opacity duration-200 ease-[var(--ease-out-quart)]',
+														seg.colorClass,
+														isDimmed && 'opacity-20'
+													)}
+													style:height={`${segPct}%`}
+												></div>
+											{/each}
+										</div>
+									{:else}
+										<div
+											class={cn(
+												'absolute inset-x-0.5 bottom-0 rounded-t-sm transition-[height,background-color] duration-300 ease-[var(--ease-out-quart)]',
+												val <= 0
+													? 'bg-border-strong/55'
+													: isPeak
+														? 'bg-chart-1'
+														: 'bg-chart-2/85'
+											)}
+											style:height={`${barHeightPct(val)}%`}
+										></div>
+									{/if}
+
 									<div
 										class={cn(
-											'absolute inset-x-0.5 bottom-0 rounded-t-sm transition-[height,background-color] duration-300 ease-[var(--ease-out-quart)]',
-											val <= 0
-												? 'bg-border-strong/55'
-												: isPeak
-													? 'bg-chart-1'
-													: 'bg-chart-2/85'
+											'pointer-events-none absolute inset-x-0.5 bottom-0 rounded-t-sm transition-shadow duration-150',
+											'group-focus-visible:ring-2 group-focus-visible:ring-focus-ring group-focus-visible:ring-offset-1 group-focus-visible:ring-offset-surface',
+											isSelected && 'ring-2 ring-focus-ring ring-offset-1 ring-offset-surface'
 										)}
 										style:height={`${barHeightPct(val)}%`}
 									></div>
-								{/if}
+								</div>
 
-								<div
-									class={cn(
-										'pointer-events-none absolute inset-x-0.5 bottom-0 rounded-t-sm transition-shadow duration-150',
-										'group-focus-visible:ring-2 group-focus-visible:ring-focus-ring group-focus-visible:ring-offset-1 group-focus-visible:ring-offset-surface',
-										isSelected && 'ring-2 ring-focus-ring ring-offset-1 ring-offset-surface'
-									)}
-									style:height={`${barHeightPct(val)}%`}
-								></div>
-							</div>
-
-							<div class="flex flex-col items-center gap-0.5 leading-none">
-								<span
-									class={cn(
-										'font-mono text-[length:var(--text-chart-tick)] tabular-nums',
-										isSelected || isPeak ? 'font-semibold text-fg-primary' : 'text-fg-muted'
-									)}
-								>
-									{dayNum}
-								</span>
-								<span class="font-mono text-[length:var(--text-chart-tick)] text-fg-muted">
-									{weekday}
-								</span>
-							</div>
-						</button>
-					{/each}
-				</div>
+								<div class="flex flex-col items-center gap-0.5 leading-none">
+									<span
+										class={cn(
+											'font-mono text-[length:var(--text-chart-tick)] tabular-nums',
+											isSelected || isPeak ? 'font-semibold text-fg-primary' : 'text-fg-muted'
+										)}
+									>
+										{dayNum}
+									</span>
+									<span class="font-mono text-[length:var(--text-chart-tick)] text-fg-muted">
+										{weekday}
+									</span>
+								</div>
+							</button>
+						{/each}
+					</div>
+				{/key}
 			</div>
 		</div>
 
 		<!-- Inline selected-day breakdown (replaces cramped floating popover on touch) -->
 		{#if selectedDay}
 			<div
+				use:smoothResize
 				class="flex flex-col gap-2.5 rounded-lg bg-elevated p-3 text-xs"
 				data-testid="daily-mobile-detail"
 			>
@@ -431,15 +454,30 @@
 						<div class="flex flex-wrap gap-1.5">
 							{#each selectedDay.users as viewer (viewer.userId)}
 								{@const viewerColor = byViewer && legend.length > 1 ? (colorMap.get(viewer.userId) ?? otherColorClass) : null}
-								<span class="inline-flex items-center gap-1.5 rounded-md bg-surface px-2 py-0.5 text-xs text-fg-primary">
-									{#if viewerColor}
-										<span class={cn('h-1.5 w-1.5 rounded-full', viewerColor)}></span>
-									{/if}
-									<span class="font-medium">{userDisplayLabel(viewer)}</span>
-									<span class="font-mono text-xs text-fg-muted tabular-nums">
-										{metric === 'duration' ? formatDurationSec(viewer.watchDurationSec) : viewer.playCount}
+								{#if authStore.isAdmin}
+									<a
+										href={`/users/${encodeURIComponent(viewer.userId)}`}
+										class="inline-flex items-center gap-1.5 rounded-md border border-border bg-surface px-2 py-0.5 text-xs text-fg-primary transition-colors hover:border-cyan/60 hover:text-cyan-hi"
+									>
+										{#if viewerColor}
+											<span class={cn('h-1.5 w-1.5 rounded-full', viewerColor)}></span>
+										{/if}
+										<span class="font-medium">{userDisplayLabel(viewer)}</span>
+										<span class="font-mono text-xs text-fg-muted tabular-nums">
+											{metric === 'duration' ? formatDurationSec(viewer.watchDurationSec) : viewer.playCount}
+										</span>
+									</a>
+								{:else}
+									<span class="inline-flex items-center gap-1.5 text-xs text-fg-primary">
+										{#if viewerColor}
+											<span class={cn('h-1.5 w-1.5 rounded-full', viewerColor)}></span>
+										{/if}
+										<span class="font-medium">{userDisplayLabel(viewer)}</span>
+										<span class="font-mono text-xs text-fg-muted tabular-nums">
+											{metric === 'duration' ? formatDurationSec(viewer.watchDurationSec) : viewer.playCount}
+										</span>
 									</span>
-								</span>
+								{/if}
 							{/each}
 						</div>
 					{/if}

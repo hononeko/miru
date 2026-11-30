@@ -11,6 +11,7 @@
 	} from '$api/types';
 	import SegmentedControl from '$components/ui/SegmentedControl.svelte';
 	import Sheet from '$components/ui/Sheet.svelte';
+	import { smoothResize } from '$lib/actions/smoothResize';
 	import { latestRequest } from '$lib/latestRequest';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import {
@@ -58,6 +59,7 @@
 
 	// 0 = newest 7 days; increases when paging back into older weeks in 30d mode
 	let pageOffset = $state(0);
+	let pageDirection = $state<'left' | 'right' | null>(null);
 	let openBlock = $state<OpenBlockState | null>(null);
 	let selectedHourCell = $state<HeatmapCellDto | null>(null);
 	let cellPlays = $state<CellPlays | null>(null);
@@ -136,15 +138,19 @@
 		void loadHourPlays(cell);
 	}
 
-	function openBlockSheet(day: HeatmapDayRow, block: HeatmapHourBlock) {
+	function openBlockSheet(day: HeatmapDayRow, block: HeatmapHourBlock, preferredHour?: number) {
 		const cells = cellsForBlock(day, block);
 		openBlock = { day, block, cells };
-		// Default to the busiest hour in the 4-hour block so plays appear immediately on tap
-		let initial = cells[0] ?? null;
-		for (const c of cells) {
-			const val = metric === 'duration' ? c.watchDurationSec : c.playCount;
-			const cur = initial ? (metric === 'duration' ? initial.watchDurationSec : initial.playCount) : -1;
-			if (val > cur) initial = c;
+		// Default to the requested peak hour or the busiest hour in the 4-hour block
+		let initial =
+			preferredHour !== undefined ? (cells.find((c) => c.hour === preferredHour) ?? null) : null;
+		if (!initial) {
+			initial = cells[0] ?? null;
+			for (const c of cells) {
+				const val = metric === 'duration' ? c.watchDurationSec : c.playCount;
+				const cur = initial ? (metric === 'duration' ? initial.watchDurationSec : initial.playCount) : -1;
+				if (val > cur) initial = c;
+			}
 		}
 		selectedHourCell = initial;
 		if (initial) {
@@ -159,11 +165,26 @@
 		cellPlays = null;
 	}
 
-	function jumpToPeakWeek() {
-		if (!heatmap?.peakDate) return;
+	function stepWeek(delta: number) {
+		const nextPage = Math.min(totalPages - 1, Math.max(0, clampedPage + delta));
+		if (nextPage === clampedPage) return;
+		pageDirection = delta > 0 ? 'left' : 'right';
+		pageOffset = nextPage;
+	}
+
+	function openPeakBlock() {
+		if (!heatmap?.peakDate || heatmap.peakHour == null) return;
 		const idx = days.findIndex((d) => d.date === heatmap.peakDate);
 		if (idx < 0) return;
-		pageOffset = Math.floor(idx / PAGE_DAYS);
+		const targetPage = Math.floor(idx / PAGE_DAYS);
+		if (targetPage !== clampedPage) {
+			pageDirection = targetPage > clampedPage ? 'left' : 'right';
+			pageOffset = targetPage;
+		}
+		const day = days[idx];
+		const block = HEATMAP_FOUR_HOUR_BLOCKS[Math.floor(heatmap.peakHour / 4)];
+		if (!block) return;
+		openBlockSheet(day, block, heatmap.peakHour);
 	}
 
 	const sheetTitle = $derived(
@@ -179,6 +200,7 @@
 </script>
 
 <div
+	use:smoothResize
 	class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none"
 	data-testid="viewing-heatmap-mobile"
 >
@@ -203,19 +225,13 @@
 			</span>
 			{#if heatmap?.peakDate && heatmap.peakHour != null}
 				{@const peakText = `Peak ${heatmap.peakDayName} ${formatCalendarMonthDay(heatmap.peakDate, dateFormat)} ${String(heatmap.peakHour).padStart(2, '0')}:00`}
-				{#if !peakInVisibleDays}
-					<button
-						type="button"
-						onclick={jumpToPeakWeek}
-						class="inline-flex min-h-6 cursor-pointer items-center font-mono text-xs font-medium text-cyan-hi tabular-nums hover:underline"
-					>
-						{peakText}
-					</button>
-				{:else}
-					<span class="font-mono text-xs font-medium text-fg-secondary tabular-nums">
-						{peakText}
-					</span>
-				{/if}
+				<button
+					type="button"
+					onclick={openPeakBlock}
+					class="inline-flex min-h-6 cursor-pointer items-center font-mono text-xs font-medium text-cyan-hi tabular-nums hover:underline"
+				>
+					{peakText}
+				</button>
 			{/if}
 		</div>
 	</div>
@@ -230,7 +246,7 @@
 				<button
 					type="button"
 					disabled={!canOlder}
-					onclick={() => (pageOffset = Math.min(totalPages - 1, clampedPage + 1))}
+					onclick={() => stepWeek(1)}
 					aria-label="Previous 7 days"
 					class="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-fg-secondary transition-colors hover:bg-surface hover:text-fg-primary disabled:pointer-events-none disabled:opacity-35"
 				>
@@ -242,7 +258,7 @@
 				<button
 					type="button"
 					disabled={!canNewer}
-					onclick={() => (pageOffset = Math.max(0, clampedPage - 1))}
+					onclick={() => stepWeek(-1)}
 					aria-label="Next 7 days"
 					class="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-fg-secondary transition-colors hover:bg-surface hover:text-fg-primary disabled:pointer-events-none disabled:opacity-35"
 				>
@@ -252,7 +268,19 @@
 		{/if}
 
 		<!-- 6 four-hour blocks: full 24h day fits without horizontal scroll -->
-		<div role="group" aria-label="Plays by day and 4-hour block" class="flex flex-col gap-1.5">
+		{#key clampedPage}
+			<div
+				role="group"
+				aria-label="Plays by day and 4-hour block"
+				class={cn(
+					'flex flex-col gap-1.5',
+					pageDirection === 'left'
+						? 'animate-slide-from-left'
+						: pageDirection === 'right'
+							? 'animate-slide-from-right'
+							: ''
+				)}
+			>
 			<div class="flex items-center gap-2">
 				<span class="w-16 shrink-0 font-mono text-[length:var(--text-chart-tick)] text-fg-muted">UTC</span>
 				<div class="grid flex-1 grid-cols-6 gap-1.5">
@@ -303,7 +331,8 @@
 					</span>
 				</div>
 			{/each}
-		</div>
+			</div>
+		{/key}
 	{/if}
 
 	<!-- Clean hairline footer -->

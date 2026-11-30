@@ -1,14 +1,15 @@
 <script lang="ts">
+	import { Popover } from 'bits-ui';
 	import type {
 		AnalyticsMetricPreference,
 		ClientBreakdownItemDto,
 		ClientStatsResponse
 	} from '$api/types';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
-	import Tag from '$components/ui/Tag.svelte';
 	import SegmentedBar, { type ShareSegment } from './SegmentedBar.svelte';
+	import { smoothResize } from '$lib/actions/smoothResize';
 	import { MOBILE_VIEWPORT_QUERY, useMediaQuery } from '$lib/viewport';
-	import { formatCount, formatDurationSec, formatStatPercent, statBarWidth } from '$lib/utils';
+	import { cn, formatCount, formatDurationSec, formatStatPercent, statBarWidth } from '$lib/utils';
 
 	type Props = {
 		clientStats: ClientStatsResponse | null;
@@ -45,21 +46,40 @@
 
 	const isMobile = useMediaQuery(MOBILE_VIEWPORT_QUERY);
 	let activeTab = $state<BreakdownTab>('players');
+	let openRow = $state<{ groupId: BreakdownTab; item: ClientBreakdownItemDto } | null>(null);
+	let rowAnchor = $state<HTMLElement | null>(null);
+
+	$effect(() => {
+		void clientStats;
+		void activeTab;
+		openRow = null;
+		rowAnchor = null;
+	});
+
+	function toggleRowPopover(groupId: BreakdownTab, item: ClientBreakdownItemDto, anchor: HTMLElement) {
+		if (openRow?.groupId === groupId && openRow.item.name === item.name) {
+			openRow = null;
+			rowAnchor = null;
+			return;
+		}
+		openRow = { groupId, item };
+		rowAnchor = anchor;
+	}
 
 	function singleList(items: ClientBreakdownItemDto[]): Pick<SectionGroup, 'lists' | 'total'> {
 		return { lists: [{ items: items.slice(0, MAX_ROWS) }], total: items.length };
 	}
 
-	function itemTitle(item: ClientBreakdownItemDto, name = item.name): string {
-		return `${name}: ${formatCount(item.playCount, 'play', 'plays')} (${formatDurationSec(item.watchDurationSec)})`;
+	function itemSummary(item: Pick<ClientBreakdownItemDto, 'playCount' | 'watchDurationSec'>): string {
+		return `${formatCount(item.playCount, 'play', 'plays')} · ${formatDurationSec(item.watchDurationSec)}`;
 	}
 
 	function codecSegments(items: ClientBreakdownItemDto[]): ShareSegment[] {
-		const segments = items.slice(0, CODEC_COLORS.length).map((item, idx) => ({
+		const segments: ShareSegment[] = items.slice(0, CODEC_COLORS.length).map((item, idx) => ({
 			name: item.name,
 			percent: item.percent,
 			colorClass: CODEC_COLORS[idx],
-			title: itemTitle(item)
+			title: itemSummary(item)
 		}));
 		const remaining = items.slice(CODEC_COLORS.length);
 		if (remaining.length === 0) return segments;
@@ -70,10 +90,21 @@
 			watchDurationSec: remaining.reduce((total, item) => total + item.watchDurationSec, 0),
 			percent: remaining.reduce((total, item) => total + item.percent, 0)
 		};
-		const names = remaining.map((item) => item.name).join(', ');
 		return [
 			...segments,
-			{ name: sum.name, percent: sum.percent, colorClass: REMAINING_COLOR, title: itemTitle(sum, names) }
+			{
+				name: sum.name,
+				percent: sum.percent,
+				colorClass: REMAINING_COLOR,
+				title: itemSummary(sum),
+				items:
+					remaining.length > 1
+						? remaining.map((item) => ({
+								name: item.name,
+								summary: `${formatCount(item.playCount, 'play', 'plays')} · ${formatStatPercent(item.percent, 0)}`
+							}))
+						: undefined
+			}
 		];
 	}
 
@@ -151,25 +182,41 @@
 					{#if group.stacked}
 						<SegmentedBar segments={codecSegments(list.items)} />
 					{:else}
-						{#each list.items as item, idx (item.name)}
-							<div class="flex flex-col gap-1">
-								<div class="flex items-center justify-between gap-2 text-xs">
-									<span class="truncate font-medium text-fg-primary" title={item.name}>
-										{item.name}
-									</span>
-									<span class="shrink-0 font-mono text-xs text-fg-secondary tabular-nums">
-										{metric === 'duration' ? formatDurationSec(item.watchDurationSec) : item.playCount} · {formatStatPercent(item.percent)}
-									</span>
-								</div>
-								<div class="h-1.5 w-full overflow-hidden rounded-full bg-subtle">
-									<div
-										class={`h-full rounded-full transition-[width] duration-500 ease-[var(--ease-out-quart)] ${idx === 0 ? 'bg-cyan' : 'bg-cyan/55'} ${item.percent > 0 ? 'min-w-0.5' : ''}`}
-										style:width={statBarWidth(item.percent)}
-										title={itemTitle(item)}
-									></div>
-								</div>
-							</div>
-						{/each}
+						<div class="flex flex-col gap-1">
+							{#each list.items as item, idx (item.name)}
+								{@const isOpen = openRow?.groupId === group.id && openRow.item.name === item.name}
+								<button
+									type="button"
+									aria-expanded={isOpen}
+									aria-haspopup="dialog"
+									onclick={(e) => toggleRowPopover(group.id, item, e.currentTarget)}
+									class={cn(
+										'group -mx-2 flex w-[calc(100%+1rem)] cursor-pointer flex-col gap-1 rounded-lg px-2 py-1.5 text-left transition-[background-color,transform] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.99] motion-reduce:active:scale-100',
+										isOpen ? 'bg-elevated' : 'hover:bg-elevated/65'
+									)}
+								>
+									<div class="flex w-full items-center justify-between gap-2 text-xs">
+										<span class="truncate font-medium text-fg-primary transition-colors group-hover:text-cyan-hi">
+											{item.name}
+										</span>
+										<span class="shrink-0 font-mono text-xs text-fg-secondary tabular-nums">
+											{metric === 'duration' ? formatDurationSec(item.watchDurationSec) : item.playCount} · {formatStatPercent(item.percent)}
+										</span>
+									</div>
+									<div class="h-1.5 w-full overflow-hidden rounded-full bg-subtle">
+										<div
+											data-breakdown-bar={item.name}
+											class={cn(
+												'h-full rounded-full transition-[width] duration-500 ease-[var(--ease-out-quart)]',
+												idx === 0 ? 'bg-cyan' : 'bg-cyan/55',
+												item.percent > 0 && 'min-w-0.5'
+											)}
+											style:width={statBarWidth(item.percent)}
+										></div>
+									</div>
+								</button>
+							{/each}
+						</div>
 					{/if}
 				</div>
 			{/each}
@@ -179,6 +226,7 @@
 
 {#if isMobile.current}
 	<div
+		use:smoothResize
 		class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none"
 		data-testid="clients-codecs-mobile"
 	>
@@ -192,29 +240,33 @@
 			fullWidth
 		/>
 
-		<div
-			role="tabpanel"
-			id={`breakdown-panel-${activeGroup.id}`}
-			aria-labelledby={`breakdown-tab-${activeGroup.id}`}
-			class="flex flex-col gap-3"
-		>
-			<div class="flex items-start justify-between gap-2">
-				<div>
-					<h3 class="font-heading text-sm font-semibold text-fg-primary">{activeGroup.title}</h3>
-					{#if activeGroup.subtitle}
-						<p class="mt-0.5 text-xs text-fg-muted">{activeGroup.subtitle}</p>
-					{/if}
+		{#key activeGroup.id}
+			<div
+				role="tabpanel"
+				id={`breakdown-panel-${activeGroup.id}`}
+				aria-labelledby={`breakdown-tab-${activeGroup.id}`}
+				class="animate-panel-in flex flex-col gap-3"
+			>
+				<div class="flex items-start justify-between gap-2">
+					<div>
+						<h3 class="font-heading text-sm font-semibold text-fg-primary">{activeGroup.title}</h3>
+						{#if activeGroup.subtitle}
+							<p class="mt-0.5 text-xs text-fg-muted">{activeGroup.subtitle}</p>
+						{/if}
+					</div>
+					<span class="font-mono text-xs text-fg-muted tabular-nums">{activeGroup.total}</span>
 				</div>
-				<Tag tone="neutral" mono>{activeGroup.total}</Tag>
-			</div>
 
-			{@render groupBody(activeGroup)}
-		</div>
+				{@render groupBody(activeGroup)}
+			</div>
+		{/key}
 	</div>
 {:else}
 	<div class="grid grid-cols-1 gap-4 md:grid-cols-2">
 		{#each groups as group (group.id)}
-			<div class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none">
+			<div
+				class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none"
+			>
 				<div class="flex items-start justify-between gap-2">
 					<div>
 						<h3 class="font-heading text-sm font-semibold text-fg-primary">{group.title}</h3>
@@ -222,7 +274,7 @@
 							<p class="mt-0.5 text-xs text-fg-muted">{group.subtitle}</p>
 						{/if}
 					</div>
-					<Tag tone="neutral" mono>{group.total}</Tag>
+					<span class="font-mono text-xs text-fg-muted tabular-nums">{group.total}</span>
 				</div>
 
 				{@render groupBody(group)}
@@ -230,3 +282,55 @@
 		{/each}
 	</div>
 {/if}
+
+<Popover.Root
+	open={openRow !== null}
+	onOpenChange={(next) => {
+		if (!next) {
+			openRow = null;
+			rowAnchor = null;
+		}
+	}}
+>
+	<Popover.Portal>
+		<Popover.Content
+			customAnchor={rowAnchor}
+			side="top"
+			sideOffset={6}
+			collisionPadding={12}
+			onInteractOutside={(e) => {
+				if (rowAnchor && e.target instanceof Node && rowAnchor.contains(e.target)) {
+					e.preventDefault();
+				}
+			}}
+			class="miru-popover z-50 w-64 max-w-[calc(100vw-1.5rem)] rounded-xl border border-border-strong bg-surface p-3 text-fg-primary shadow-xl outline-none"
+		>
+			<Popover.Arrow class="text-border-strong" width={10} height={5} />
+			{#if openRow}
+				{@const item = openRow.item}
+				<div class="flex flex-col gap-2 text-xs" data-testid="breakdown-row-popover">
+					<div class="flex items-center justify-between gap-2 border-b border-border pb-1.5">
+						<span class="truncate font-heading font-semibold text-fg-primary">{item.name}</span>
+						<span class="shrink-0 font-mono font-semibold text-cyan-hi tabular-nums">
+							{formatStatPercent(item.percent)}
+						</span>
+					</div>
+					<dl class="grid grid-cols-2 gap-2">
+						<div>
+							<dt class="text-fg-muted">Plays</dt>
+							<dd class="font-mono font-semibold text-fg-primary tabular-nums">
+								{item.playCount.toLocaleString()}
+							</dd>
+						</div>
+						<div>
+							<dt class="text-fg-muted">Watch time</dt>
+							<dd class="font-mono font-semibold text-fg-primary tabular-nums">
+								{formatDurationSec(item.watchDurationSec)}
+							</dd>
+						</div>
+					</dl>
+				</div>
+			{/if}
+		</Popover.Content>
+	</Popover.Portal>
+</Popover.Root>

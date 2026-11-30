@@ -3,6 +3,8 @@
 	import Tag from '$components/ui/Tag.svelte';
 	import BarChart, { type BarPoint, type BarSegment } from './BarChart.svelte';
 	import DailyActivityMobile, { type ViewerLegendEntry } from './DailyActivityMobile.svelte';
+	import { smoothResize } from '$lib/actions/smoothResize';
+	import { authStore } from '$stores/auth.svelte';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { MOBILE_VIEWPORT_QUERY, useMediaQuery } from '$lib/viewport';
@@ -42,6 +44,7 @@
 
 	let byViewer = $state(false);
 	let highlightedViewer = $state<string | null>(null);
+	let barChart: BarChart | undefined = $state();
 
 	function userDisplayLabel(user: {
 		displayName?: string | null;
@@ -232,11 +235,15 @@
 
 			<div class="flex flex-wrap items-center gap-2.5">
 				{#if peakDay && (metric === 'duration' ? peakDay.watchDurationSec > 0 : peakDay.playCount > 0)}
-					<span class="font-mono text-xs font-medium text-fg-secondary tabular-nums">
+					<button
+						type="button"
+						onclick={() => barChart?.openPointById(peakDay.date)}
+						class="inline-flex min-h-6 cursor-pointer items-center rounded-md px-1.5 font-mono text-xs font-medium text-cyan-hi tabular-nums transition-colors hover:bg-cyan-soft/70 hover:underline active:scale-[0.98] motion-reduce:active:scale-100"
+					>
 						Peak: {metric === 'duration'
 							? formatDurationSec(peakDay.watchDurationSec)
 							: formatCount(peakDay.playCount, 'play', 'plays')} ({formatCalendarMonthDay(peakDay.date, dateFormat)})
-					</span>
+					</button>
 				{/if}
 				{#if dailyUserLegend.length > 1}
 					<button
@@ -244,7 +251,7 @@
 						aria-pressed={byViewer}
 						onclick={toggleByViewer}
 						class={cn(
-							'inline-flex min-h-7 cursor-pointer items-center rounded-lg border px-2.5 py-1 font-heading text-xs font-semibold transition-colors',
+							'inline-flex min-h-7 cursor-pointer items-center rounded-lg border px-2.5 py-1 font-heading text-xs font-semibold transition-[background-color,border-color,color,transform] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.97] motion-reduce:active:scale-100',
 							byViewer
 								? 'border-cyan/60 bg-cyan-soft text-cyan-hi'
 								: 'border-border bg-surface text-fg-secondary hover:border-border-strong hover:text-fg-primary'
@@ -256,39 +263,47 @@
 			</div>
 		</div>
 
-		{#if showStackedUsers}
-			<div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Highlight viewer">
-				{#each dailyUserLegend as entry (entry.id)}
-					{@const active = highlightedViewer === entry.label}
-					<button
-						type="button"
-						aria-pressed={active}
-						onclick={() => toggleHighlightViewer(entry.label)}
-						class={cn(
-							'inline-flex min-h-6 cursor-pointer items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs transition-colors',
-							active
-								? 'border-cyan/60 bg-cyan-soft font-semibold text-cyan-hi'
-								: highlightedViewer !== null
-									? 'border-border bg-surface text-fg-muted opacity-65 hover:opacity-100'
-									: 'border-border bg-surface text-fg-primary hover:border-border-strong'
-						)}
+		<div class="flex min-h-0 flex-1 flex-col">
+			<div use:smoothResize={{ duration: 220 }}>
+				{#if showStackedUsers}
+					<div
+						class="animate-panel-in flex flex-wrap items-center gap-1.5 pb-3"
+						role="group"
+						aria-label="Highlight viewer"
 					>
-						<span class={cn('h-2 w-2 rounded-full', entry.colorClass)}></span>
-						<span>{entry.label}</span>
-					</button>
-				{/each}
+						{#each dailyUserLegend as entry (entry.id)}
+							{@const active = highlightedViewer === entry.label}
+							<button
+								type="button"
+								aria-pressed={active}
+								onclick={() => toggleHighlightViewer(entry.label)}
+								class={cn(
+									'inline-flex min-h-6 cursor-pointer items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs transition-[background-color,border-color,color,opacity,transform] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.97] motion-reduce:active:scale-100',
+									active
+										? 'border-cyan/60 bg-cyan-soft font-semibold text-cyan-hi'
+										: highlightedViewer !== null
+											? 'border-border bg-surface text-fg-muted opacity-65 hover:opacity-100'
+											: 'border-border bg-surface text-fg-primary hover:border-border-strong'
+								)}
+							>
+								<span class={cn('h-2 w-2 rounded-full', entry.colorClass)}></span>
+								<span>{entry.label}</span>
+							</button>
+						{/each}
+					</div>
+				{/if}
 			</div>
-		{/if}
 
-		<BarChart
-			points={dailyBars}
-			heightClass="h-full min-h-48"
-			highlightPeak={!showStackedUsers}
-			formatTick={formatAxisTick}
-			highlightSegment={showStackedUsers ? highlightedViewer : null}
-			emptyMessage={loading ? 'Loading stats…' : 'No plays in this range'}
-			ariaLabel={metric === 'duration' ? 'Watch time per day' : 'Plays per day'}
-		>
+			<BarChart
+				bind:this={barChart}
+				points={dailyBars}
+				heightClass="h-full min-h-48"
+				highlightPeak={!showStackedUsers}
+				formatTick={formatAxisTick}
+				highlightSegment={showStackedUsers ? highlightedViewer : null}
+				emptyMessage={loading ? 'Loading stats…' : 'No plays in this range'}
+				ariaLabel={metric === 'duration' ? 'Watch time per day' : 'Plays per day'}
+			>
 			{#snippet detail(_point, idx, close)}
 				{@const day = dailyDays[idx]}
 				{#if day}
@@ -317,15 +332,31 @@
 								<div class="flex flex-wrap gap-1.5">
 									{#each day.users as viewer (viewer.userId)}
 										{@const viewerColor = showStackedUsers ? (dailyUserColorMap.get(viewer.userId) ?? DAILY_OTHER_COLOR) : null}
-										<span class="inline-flex items-center gap-1.5 rounded-md border border-border bg-elevated px-2 py-0.5 text-xs text-fg-primary">
-											{#if viewerColor}
-												<span class={cn('h-1.5 w-1.5 rounded-full', viewerColor)}></span>
-											{/if}
-											<span class="font-medium">{userDisplayLabel(viewer)}</span>
-											<span class="font-mono text-xs text-fg-muted tabular-nums">
-												{metric === 'duration' ? formatDurationSec(viewer.watchDurationSec) : viewer.playCount}
+										{#if authStore.isAdmin}
+											<a
+												href={`/users/${encodeURIComponent(viewer.userId)}`}
+												onclick={close}
+												class="inline-flex items-center gap-1.5 rounded-md border border-border bg-elevated px-2 py-0.5 text-xs text-fg-primary transition-colors hover:border-cyan/60 hover:text-cyan-hi"
+											>
+												{#if viewerColor}
+													<span class={cn('h-1.5 w-1.5 rounded-full', viewerColor)}></span>
+												{/if}
+												<span class="font-medium">{userDisplayLabel(viewer)}</span>
+												<span class="font-mono text-xs text-fg-muted tabular-nums">
+													{metric === 'duration' ? formatDurationSec(viewer.watchDurationSec) : viewer.playCount}
+												</span>
+											</a>
+										{:else}
+											<span class="inline-flex items-center gap-1.5 text-xs text-fg-primary">
+												{#if viewerColor}
+													<span class={cn('h-1.5 w-1.5 rounded-full', viewerColor)}></span>
+												{/if}
+												<span class="font-medium">{userDisplayLabel(viewer)}</span>
+												<span class="font-mono text-xs text-fg-muted tabular-nums">
+													{metric === 'duration' ? formatDurationSec(viewer.watchDurationSec) : viewer.playCount}
+												</span>
 											</span>
-										</span>
+										{/if}
 									{/each}
 								</div>
 							</div>
@@ -366,6 +397,7 @@
 					</div>
 				{/if}
 			{/snippet}
-		</BarChart>
+			</BarChart>
+		</div>
 	{/if}
 </div>

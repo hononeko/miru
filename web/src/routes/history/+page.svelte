@@ -19,6 +19,7 @@
 	import Button from '$components/ui/Button.svelte';
 	import Sheet from '$components/ui/Sheet.svelte';
 	import PlayDetailContent from '$components/miru/PlayDetailContent.svelte';
+	import HistoryAnalyticsSection from '$components/miru/HistoryAnalyticsSection.svelte';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import ServerFilterBar from '$components/miru/ServerFilterBar.svelte';
 	import UnlinkedUserEmptyState from '$components/miru/UnlinkedUserEmptyState.svelte';
@@ -90,6 +91,7 @@
 	let jumpDate = $state('');
 	let jumpingToDate = $state(false);
 	let jumpStatus = $state<string | null>(null);
+	let playbackLogEl: HTMLElement | undefined = $state();
 
 	// Detail drawer / mobile bottom sheet
 	let selectedId = $state<string | null>(null);
@@ -141,6 +143,16 @@
 		toIso = null;
 		jumpStatus = null;
 		pageNum = 1;
+	}
+
+	function applyHeatmapWindow(window: { from: string; to: string }) {
+		fromIso = window.from;
+		toIso = window.to;
+		jumpStatus = null;
+		pageNum = 1;
+		if (typeof playbackLogEl?.scrollIntoView === 'function') {
+			playbackLogEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+		}
 	}
 
 	function goToPage(target: number) {
@@ -388,12 +400,14 @@
 		const paramFrom = isoParam('from');
 		const paramTo = isoParam('to');
 		const windowKey = `${paramFrom ?? ''}/${paramTo ?? ''}`;
+		let jumpToLog = false;
 		if (windowKey !== lastUrlWindow) {
 			lastUrlWindow = windowKey;
 			if (paramFrom || paramTo) {
 				fromIso = paramFrom;
 				toIso = paramTo;
 				pageNum = 1;
+				jumpToLog = true;
 			}
 		}
 		const paramQ = page.url.searchParams.get('q')?.trim() ?? '';
@@ -403,6 +417,7 @@
 				searchInput = paramQ;
 				q = paramQ;
 				pageNum = 1;
+				jumpToLog = true;
 			}
 		}
 		const paramServerId = page.url.searchParams.get('serverId')?.trim() || null;
@@ -412,6 +427,9 @@
 				selectedServerId = paramServerId;
 				pageNum = 1;
 			}
+		}
+		if (jumpToLog && typeof playbackLogEl?.scrollIntoView === 'function') {
+			void tick().then(() => playbackLogEl?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
 		}
 	});
 
@@ -492,10 +510,21 @@
 		title="Playback History"
 		subtitle={`${formatCount(totalCount, 'play', 'plays')} · ${
 			authStore.isAdmin
-				? 'Searchable, filterable playback log across all users & devices'
-				: 'Your playback history across devices'
+				? 'Activity analytics and searchable playback log across all users & devices'
+				: 'Your playback analytics and watch history across devices'
 		}`}
-	/>
+	>
+		{#snippet actions()}
+			{#if !authStore.isUnlinkedUser}
+				<a
+					href="#playback-log"
+					class="inline-flex min-h-7 items-center gap-1 rounded-lg border border-border bg-surface px-2.5 py-1 font-heading text-xs font-semibold text-fg-secondary transition-colors hover:border-border-strong hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+				>
+					Playback Log ↓
+				</a>
+			{/if}
+		{/snippet}
+	</PageHeader>
 
 	{#if authStore.isUnlinkedUser}
 		<UnlinkedUserEmptyState context="playback history" />
@@ -510,6 +539,21 @@
 			void loadUsers(serverId);
 		}}
 	/>
+
+	<HistoryAnalyticsSection {selectedServerId} onInspectHour={applyHeatmapWindow} />
+
+	<section
+		id="playback-log"
+		bind:this={playbackLogEl}
+		aria-label="Playback log"
+		class="mt-2 flex scroll-mt-4 flex-col gap-4 border-t border-border pt-6 sm:pt-7"
+	>
+		<div class="flex flex-wrap items-baseline justify-between gap-2">
+			<h2 class="font-heading text-base font-semibold text-fg-primary">Playback Log</h2>
+			<span class="font-mono text-xs text-fg-muted tabular-nums">
+				{formatCount(totalCount, 'play', 'plays')}
+			</span>
+		</div>
 
 	<!-- Filter Toolbar -->
 	<div class="flex flex-col gap-2.5 lg:flex-row lg:items-center">
@@ -678,7 +722,12 @@
 	{/if}
 
 	<!-- DESKTOP TABLE (>= md) -->
-	<div class="hidden md:block overflow-hidden rounded-xl border border-border bg-surface">
+	<div
+		class={cn(
+			'hidden md:block overflow-hidden rounded-xl border border-border bg-surface transition-opacity duration-150',
+			loading && items.length > 0 && 'opacity-65'
+		)}
+	>
 		<div class="overflow-x-auto">
 			<table class="w-full border-collapse text-left">
 				<thead>
@@ -804,7 +853,7 @@
 	</div>
 
 	<!-- MOBILE COMPACT CARDS (< md) -->
-	<div class="flex flex-col gap-2.5 md:hidden">
+	<div class={cn('flex flex-col gap-2.5 transition-opacity duration-150 md:hidden', loading && items.length > 0 && 'opacity-65')}>
 		{#if loading && items.length === 0}
 			<div class="rounded-xl border border-border bg-surface p-8 text-center text-xs text-fg-muted">
 				Loading playback history…
@@ -902,6 +951,7 @@
 			</nav>
 		</div>
 	{/if}
+	</section>
 	{/if}
 </div>
 

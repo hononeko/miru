@@ -46,7 +46,6 @@ test.describe('Live Activity SSE, stream lifecycle, KPI strip & Top Watched rang
 		);
 
 		const liveMetrics = page.getByRole('region', { name: 'Live metrics' });
-		const overviewMetrics = page.getByRole('region', { name: 'Overview metrics' });
 		await expect(page.getByRole('heading', { name: 'Active Streams (0)' })).toBeVisible();
 		await expect(page.getByText('No active streams right now')).toBeVisible();
 		await expect(liveMetrics).toContainText('0 playing');
@@ -122,8 +121,22 @@ test.describe('Live Activity SSE, stream lifecycle, KPI strip & Top Watched rang
 		await expect(liveMetrics).toContainText('0 playing');
 		await expect(liveMetrics).toContainText('0 paused');
 
-		// 5. Top Watched range switching (7d -> 30d -> 90d; unbounded 'all' is omitted from Live Activity)
-		const topWatchedCard = page.locator('section').filter({ hasText: 'Top Watched' }).locator('> div').last();
+		// 5. Recently Watched & compact Top Watched on Live Activity (without full historical charts)
+		await expect(page.getByRole('heading', { name: 'Recently Watched' })).toBeVisible();
+		await expect(page.getByRole('heading', { name: 'Top Watched (30d)' })).toBeVisible();
+		await expect(page.getByRole('heading', { name: 'Activity Overview' })).toHaveCount(0);
+		await expect(page.getByRole('heading', { name: /Viewing Heatmap/ })).toHaveCount(0);
+
+		// 6. Navigate via Analytics & History link -> Activity Overview first, Playback Log second
+		await page.getByRole('link', { name: 'Analytics & History →' }).click();
+		await expect(page).toHaveURL(`${miru.baseUrl}/history`);
+
+		const overviewMetrics = page.getByRole('region', { name: 'Overview metrics' });
+		const topWatchedCard = page
+			.locator('section[aria-label="Activity overview"] section')
+			.filter({ hasText: 'Top Watched' })
+			.locator('> div')
+			.last();
 		const timeRangeGroup = page.getByRole('radiogroup', { name: 'Time range', exact: true });
 		await expect(timeRangeGroup.getByRole('radio', { name: 'all', exact: true })).toHaveCount(0);
 
@@ -143,7 +156,7 @@ test.describe('Live Activity SSE, stream lifecycle, KPI strip & Top Watched rang
 		await expect(topWatchedCard).toContainText('Blade Runner 2049');
 		await expect(overviewMetrics).toContainText('Direct Play (90d)');
 
-		// 6. Viewing Heatmap & Clients/Codecs/Transcode analytics on Live page
+		// Viewing Heatmap, Clients/Codecs/Transcode analytics & Playback Log below on /history
 		await expect(page.getByRole('heading', { name: 'Viewing Heatmap (7d)' })).toBeVisible();
 		await expect(page.getByTestId('heatmap-day')).toHaveCount(7);
 		const heatmapRangeGroup = page.getByRole('radiogroup', { name: 'Heatmap time range' });
@@ -152,6 +165,7 @@ test.describe('Live Activity SSE, stream lifecycle, KPI strip & Top Watched rang
 		await expect(page.getByTestId('heatmap-day')).toHaveCount(30);
 		await expect(page.getByRole('heading', { name: 'Top Players & Apps' })).toBeVisible();
 		await expect(page.getByRole('heading', { name: 'Transcode & Direct Stream Reasons' })).toBeVisible();
+		await expect(page.getByRole('heading', { name: 'Playback Log' })).toBeVisible();
 	});
 
 	test('admins can terminate an active stream with custom reason while USER principals cannot see or invoke termination', async ({

@@ -3,8 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '$api/client';
 import type {
 	ActiveStreamDto,
-	ClientStatsResponse,
-	HeatmapStatsResponse,
+	HistoryItemDto,
 	OverviewStatsResponse
 } from '$api/types';
 import { authStore } from '$stores/auth.svelte';
@@ -50,39 +49,39 @@ function makeStream(sessionKey: string, ratingKey: string, title: string): Activ
 	};
 }
 
+function makeHistoryItem(id: string, title: string, overrides: Partial<HistoryItemDto> = {}): HistoryItemDto {
+	return {
+		id,
+		serverId: 'srv-1',
+		userId: 'u-1',
+		username: 'vehkiya',
+		displayName: 'Vehkiya',
+		userDeactivated: false,
+		ratingKey: `rk-${id}`,
+		mediaType: 'movie',
+		title,
+		durationMs: 7_200_000,
+		viewOffsetMs: 7_200_000,
+		watchedDurationSec: 5_400,
+		pausedDurationSec: 0,
+		completionPercent: 100,
+		isWatched: true,
+		streamDecision: 'direct_play',
+		hwTranscode: false,
+		startedAtMs: 1_700_000_000_000,
+		stoppedAtMs: 1_700_005_400_000,
+		...overrides
+	};
+}
+
 function makeOverview(): OverviewStatsResponse {
-	const days = Array.from({ length: 20 }, (_, i) => {
-		const date = i === 0 ? '2026-10-30' : `2026-11-${String(i).padStart(2, '0')}`;
-		const isPeak = i === 18;
-		return {
-			date,
-			playCount: isPeak ? 5 : 1,
-			watchDurationSec: isPeak ? 5_400 : 1_200,
-			media: [
-				{
-					ratingKey: isPeak ? 'rk-archer' : `rk-${i}`,
-					mediaType: isPeak ? 'show' : 'movie',
-					title: isPeak ? 'Archer (2009)' : `Movie ${i}`,
-					playCount: isPeak ? 4 : 1,
-					watchDurationSec: isPeak ? 4_200 : 1_200,
-					users: isPeak ? ['Vehkiya', 'Alice'] : ['Vehkiya']
-				}
-			],
-			users: isPeak
-				? [
-						{ userId: 'u-1', username: 'vehkiya', displayName: 'Vehkiya', deactivated: false, playCount: 3, watchDurationSec: 3_600 },
-						{ userId: 'u-2', username: 'alice', displayName: 'Alice', deactivated: false, playCount: 2, watchDurationSec: 1_800 }
-					]
-				: [{ userId: 'u-1', username: 'vehkiya', displayName: 'Vehkiya', deactivated: false, playCount: 1, watchDurationSec: 1_200 }]
-		};
-	});
 	return {
 		range: '30d',
 		fromMs: 1_700_000_000_000,
 		totalPlays: 24,
 		totalWatchDurationSec: 28_200,
 		activeUsers: 2,
-		playsPerDay: days,
+		playsPerDay: [],
 		topMovies: [],
 		topShows: [],
 		decisionBreakdown: {
@@ -99,32 +98,7 @@ function makeOverview(): OverviewStatsResponse {
 	};
 }
 
-const emptyClients: ClientStatsResponse = {
-	range: '30d',
-	fromMs: 1_700_000_000_000,
-	totalPlays: 24,
-	totalWatchDurationSec: 28_200,
-	transcodeOrRemuxPlays: 0,
-	players: [{ name: 'Plezy', playCount: 24, watchDurationSec: 28_200, percent: 100 }],
-	platforms: [],
-	videoCodecs: [],
-	audioCodecs: [],
-	transcodeReasons: []
-};
-
-const emptyHeatmap: HeatmapStatsResponse = {
-	range: '7d',
-	fromMs: 1_700_000_000_000,
-	totalPlays: 24,
-	totalWatchDurationSec: 28_200,
-	maxCellPlays: 0,
-	maxCellWatchDurationSec: 0,
-	peakDayName: null,
-	peakHour: null,
-	cells: []
-};
-
-describe('Live Activity page fixes', () => {
+describe('Live Activity page', () => {
 	beforeEach(() => {
 		authStore.principal = {
 			accountId: 'acc-1',
@@ -139,14 +113,14 @@ describe('Live Activity page fixes', () => {
 		streamsStore.lastUpdatedAtMs = null;
 
 		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/history') {
+				return {
+					data: { items: [], page: 1, pageSize: 5, totalCount: 0, totalPages: 0 },
+					response: new Response(null, { status: 200 })
+				};
+			}
 			if (url === '/api/v1/stats/overview') {
 				return { data: makeOverview(), response: new Response(null, { status: 200 }) };
-			}
-			if (url === '/api/v1/stats/clients') {
-				return { data: emptyClients, response: new Response(null, { status: 200 }) };
-			}
-			if (url === '/api/v1/stats/heatmap') {
-				return { data: emptyHeatmap, response: new Response(null, { status: 200 }) };
 			}
 			return {
 				data: {
@@ -162,6 +136,7 @@ describe('Live Activity page fixes', () => {
 	afterEach(() => {
 		vi.restoreAllMocks();
 		cleanup();
+		serversStore.reset();
 		streamsStore.streams = [];
 		streamsStore.lastUpdatedAtMs = null;
 		streamsStore.lastEventAtMs = null;
@@ -274,34 +249,6 @@ describe('Live Activity page fixes', () => {
 		}
 	});
 
-	it('renders full Plays Per Day history with click popover breakdown and places Viewing Heatmap at bottom', async () => {
-		const openSpy = vi.spyOn(mediaDetailsModal, 'open').mockResolvedValue(undefined);
-		render(LiveActivityPage);
-
-		await waitFor(() => {
-			expect(screen.getByRole('button', { name: /2026-10-30: 1 play/ })).toBeTruthy();
-		});
-
-		const peakBar = screen.getByRole('button', { name: /2026-11-18: 5 plays/ });
-		await fireEvent.click(peakBar);
-
-		await waitFor(() => {
-			expect(screen.getByText('Viewers')).toBeTruthy();
-			expect(screen.getByText('Played Media')).toBeTruthy();
-		});
-
-		const mediaBtn = screen.getByRole('button', { name: /Archer \(2009\)/ });
-		await fireEvent.click(mediaBtn);
-		expect(openSpy).toHaveBeenCalledWith('rk-archer', { preferSeries: true });
-
-		// Viewing Heatmap sits below Top Players & Apps at the bottom of the page.
-		const playersHeading = screen.getByRole('heading', { name: 'Top Players & Apps' });
-		const heatmapHeading = screen.getByRole('heading', { name: 'Viewing Heatmap (7d)' });
-		expect(
-			Boolean(playersHeading.compareDocumentPosition(heatmapHeading) & Node.DOCUMENT_POSITION_FOLLOWING)
-		).toBe(true);
-	});
-
 	it('allows admins to open Terminate sheet, fill preset/custom reason, submit, and shows error or confirmation', async () => {
 		streamsStore.streams = [makeStream('s-1', 'rk-1', 'Ep 1')];
 		const postSpy = vi.spyOn(api, 'POST').mockResolvedValueOnce({
@@ -378,303 +325,142 @@ describe('Live Activity page fixes', () => {
 		expect(screen.queryByRole('button', { name: 'Terminate' })).toBeNull();
 	});
 
-	it('renders unified linked viewer in Plays Per Day legend and bar popover across servers', async () => {
-		const unifiedOverview: OverviewStatsResponse = {
-			range: '30d',
-			fromMs: 1_700_000_000_000,
-			totalPlays: 5,
-			totalWatchDurationSec: 5_400,
-			activeUsers: 2,
-			playsPerDay: [
-				{
-					date: '2026-11-18',
-					playCount: 5,
-					watchDurationSec: 5_400,
-					media: [
-						{
-							ratingKey: 'rk-dune',
-							mediaType: 'movie',
-							title: 'Dune',
-							playCount: 5,
-							watchDurationSec: 5_400,
-							users: ['Elena']
-						}
-					],
-					users: [
-						{ userId: 'acc-elena', username: 'elena', displayName: 'Elena', deactivated: false, playCount: 4, watchDurationSec: 4_200 },
-						{ userId: 'u-bob', username: 'bob', displayName: 'Bob', deactivated: false, playCount: 1, watchDurationSec: 1_200 }
-					]
-				}
-			],
-			topMovies: [],
-			topShows: [],
-			decisionBreakdown: {
-				directPlay: 5,
-				directStream: 0,
-				transcode: 0,
-				hwTranscode: 0,
-				total: 5,
-				directPlayPercent: 100,
-				directStreamPercent: 0,
-				transcodePercent: 0,
-				hwTranscodePercent: 0
+	it('shows Offline on the Live Activity header badge when all configured servers are down without triggering SSE stall notice', async () => {
+		streamsStore.status = 'connected';
+		streamsStore.lastEventAtMs = Date.now();
+		serversStore.applyServers([
+			{
+				id: 'srv-plex',
+				name: 'Home Plex',
+				serverType: 'plex',
+				configured: true,
+				reachable: false,
+				websocketEnabled: true,
+				websocketState: 'BACKOFF'
+			},
+			{
+				id: 'srv-jf',
+				name: 'Studio Jellyfin',
+				serverType: 'jellyfin',
+				configured: true,
+				reachable: false,
+				websocketEnabled: true,
+				websocketState: 'BACKOFF'
 			}
-		};
-		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
-			if (url === '/api/v1/stats/overview') {
-				return { data: unifiedOverview, response: new Response(null, { status: 200 }) };
-			}
-			if (url === '/api/v1/stats/clients') {
-				return { data: emptyClients, response: new Response(null, { status: 200 }) };
-			}
-			if (url === '/api/v1/stats/heatmap') {
-				return { data: emptyHeatmap, response: new Response(null, { status: 200 }) };
-			}
-			return { data: { configured: true, connected: true, credentialSource: 'OAUTH' }, response: new Response(null, { status: 200 }) };
-		}) as never);
-
-		render(LiveActivityPage);
-
-		const rangeGroup = screen.getByRole('radiogroup', { name: 'Time range' });
-		expect(Array.from(rangeGroup.querySelectorAll('[role="radio"]'), (el) => el.textContent?.trim())).toEqual([
-			'7d',
-			'30d',
-			'90d'
 		]);
 
-		await waitFor(() => {
-			expect(screen.getByText('5 plays · 2 active users')).toBeTruthy();
-		});
+		render(LiveActivityPage);
 
-		// Clean single-tone bars by default; viewer legend appears when toggled on
-		expect(screen.queryByRole('group', { name: 'Highlight viewer' })).toBeNull();
-		await fireEvent.click(screen.getByRole('button', { name: 'By viewer' }));
-		await waitFor(() => {
-			expect(screen.getAllByText('Elena').length).toBeGreaterThanOrEqual(1);
-			expect(screen.getAllByText('Bob').length).toBeGreaterThanOrEqual(1);
-		});
-
-		const bar = screen.getByRole('button', { name: /2026-11-18: 5 plays/ });
-		await fireEvent.click(bar);
-
-		await waitFor(() => {
-			expect(screen.getByText('Viewers')).toBeTruthy();
-			expect(screen.getByText('Played Media')).toBeTruthy();
-			expect(screen.getAllByText('5 plays · 1h 30m').length).toBeGreaterThanOrEqual(1);
-			expect(screen.getAllByText('Elena').length).toBeGreaterThanOrEqual(2);
-			expect(screen.getAllByText('4').length).toBeGreaterThanOrEqual(1);
-		});
+		const badge = screen.getByTestId('live-page-connection');
+		expect(badge.textContent?.trim()).toBe('Offline');
+		expect(badge.querySelector('[data-badge="status"]')?.className).toContain('text-danger');
+		expect(screen.queryByTestId('live-stale-notice')).toBeNull();
 	});
 
-	it('labels a viewer who lost access to the server as deactivated in the legend and the day popover', async () => {
-		const overview: OverviewStatsResponse = {
-			range: '30d',
-			fromMs: 1_700_000_000_000,
-			totalPlays: 3,
-			totalWatchDurationSec: 3_600,
-			activeUsers: 2,
-			playsPerDay: [
-				{
-					date: '2026-11-18',
-					playCount: 3,
-					watchDurationSec: 3_600,
-					media: [],
-					users: [
-						{ userId: 'u-yuki', username: 'yuki', displayName: 'Yuki', deactivated: false, playCount: 2, watchDurationSec: 2_400 },
-						{ userId: 'u-old', username: 'old_roommate', displayName: 'Old Roommate', deactivated: true, playCount: 1, watchDurationSec: 1_200 }
-					]
-				}
-			],
-			topMovies: [],
-			topShows: [],
-			decisionBreakdown: {
-				directPlay: 3,
-				directStream: 0,
-				transcode: 0,
-				hwTranscode: 0,
-				total: 3,
-				directPlayPercent: 100,
-				directStreamPercent: 0,
-				transcodePercent: 0,
-				hwTranscodePercent: 0
+	it('renders Recently Watched with link to /history and does not render historical analytics charts on Live Activity', async () => {
+		const stream = makeStream('s-1', 'rk-live', 'Ep 1');
+		streamsStore.streams = [stream];
+		serversStore.applyServers([
+			{
+				id: 'srv-plex',
+				name: 'Home Plex',
+				serverType: 'plex',
+				configured: true,
+				reachable: true,
+				websocketEnabled: true,
+				websocketState: 'CONNECTED'
+			},
+			{
+				id: 'srv-jf',
+				name: 'Studio Jellyfin',
+				serverType: 'jellyfin',
+				configured: true,
+				reachable: true,
+				websocketEnabled: true,
+				websocketState: 'CONNECTED'
 			}
-		};
-		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+		]);
+
+		let historyFetches = 0;
+		const getSpy = vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/history') {
+				historyFetches += 1;
+				return {
+					data: {
+						items:
+							historyFetches === 1
+								? [makeHistoryItem('h-1', 'Spirited Away'), makeHistoryItem('h-2', 'Dune')]
+								: [
+										makeHistoryItem('h-3', 'Archer Finale'),
+										makeHistoryItem('h-1', 'Spirited Away'),
+										makeHistoryItem('h-2', 'Dune')
+									],
+						page: 1,
+						pageSize: 5,
+						totalCount: 2,
+						totalPages: 1
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
 			if (url === '/api/v1/stats/overview') {
-				return { data: overview, response: new Response(null, { status: 200 }) };
-			}
-			if (url === '/api/v1/stats/clients') {
-				return { data: emptyClients, response: new Response(null, { status: 200 }) };
-			}
-			if (url === '/api/v1/stats/heatmap') {
-				return { data: emptyHeatmap, response: new Response(null, { status: 200 }) };
+				return { data: makeOverview(), response: new Response(null, { status: 200 }) };
 			}
 			return { data: { configured: true, connected: true, credentialSource: 'OAUTH' }, response: new Response(null, { status: 200 }) };
 		}) as never);
 
 		render(LiveActivityPage);
 
-		await waitFor(() => expect(screen.getByRole('button', { name: 'By viewer' })).toBeTruthy());
-		await fireEvent.click(screen.getByRole('button', { name: 'By viewer' }));
-		await waitFor(() => expect(screen.getAllByText('Old Roommate (deactivated)').length).toBeGreaterThanOrEqual(1));
-		await fireEvent.click(screen.getByRole('button', { name: /2026-11-18: 3 plays/ }));
+		expect(await screen.findByRole('heading', { name: 'Recently Watched' })).toBeTruthy();
+		expect(await screen.findByText('Spirited Away')).toBeTruthy();
+		expect(screen.getByText('Dune')).toBeTruthy();
+		expect(screen.getByRole('link', { name: 'Analytics & History →' }).getAttribute('href')).toBe('/history');
+
+		// Full historical charts live in /history, not on /
+		expect(screen.queryByRole('heading', { name: 'Activity Overview' })).toBeNull();
+		expect(screen.queryByRole('heading', { name: /Viewing Heatmap/ })).toBeNull();
+		expect(screen.queryByRole('heading', { name: 'Top Players & Apps' })).toBeNull();
+		expect(screen.queryByRole('radiogroup', { name: 'Time range' })).toBeNull();
+		expect(getSpy).not.toHaveBeenCalledWith('/api/v1/stats/clients', expect.anything());
+		expect(getSpy).not.toHaveBeenCalledWith('/api/v1/stats/heatmap', expect.anything());
+
+		// Selecting a server preserves serverId on the Analytics & History link
+		await fireEvent.click(screen.getByRole('button', { name: /Studio Jellyfin/ }));
 		await waitFor(() => {
-			expect(screen.getByText('Viewers')).toBeTruthy();
-			expect(screen.getAllByText('Old Roommate (deactivated)').length).toBeGreaterThanOrEqual(2);
-			expect(screen.queryByText('Yuki (deactivated)')).toBeNull();
+			expect(screen.getByRole('link', { name: 'Analytics & History →' }).getAttribute('href')).toBe(
+				'/history?serverId=srv-jf'
+			);
+			expect(getSpy).toHaveBeenCalledWith('/api/v1/history', {
+				params: {
+					query: {
+						page: 1,
+						pageSize: 5,
+						sortBy: 'stopped_at',
+						sortDir: 'desc',
+						serverId: 'srv-jf'
+					}
+				}
+			});
 		});
-		expect(screen.getByTestId('page-header').textContent).not.toMatch(/SSE|telemetry/i);
-	});
 
-	it('shows dashes and "No plays yet" on empty Direct Play and Watch Time KPIs without 0.0% or Remux jargon', async () => {
-		const emptyOverview: OverviewStatsResponse = {
-			range: '30d',
-			fromMs: Date.parse('2024-05-17T00:00:00Z'),
-			totalPlays: 0,
-			totalWatchDurationSec: 0,
-			activeUsers: 0,
-			playsPerDay: [],
-			topMovies: [],
-			topShows: [],
-			decisionBreakdown: {
-				directPlay: 0,
-				directStream: 0,
-				transcode: 0,
-				hwTranscode: 0,
-				total: 0,
-				directPlayPercent: 0,
-				directStreamPercent: 0,
-				transcodePercent: 0,
-				hwTranscodePercent: 0
-			}
-		};
-		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
-			if (url === '/api/v1/stats/overview') {
-				return { data: emptyOverview, response: new Response(null, { status: 200 }) };
-			}
-			if (url === '/api/v1/stats/clients') {
-				return { data: emptyClients, response: new Response(null, { status: 200 }) };
-			}
-			if (url === '/api/v1/stats/heatmap') {
-				return { data: emptyHeatmap, response: new Response(null, { status: 200 }) };
-			}
-			return { data: { configured: true, connected: true, credentialSource: 'OAUTH' }, response: new Response(null, { status: 200 }) };
-		}) as never);
-
-		const { container } = render(LiveActivityPage);
-
-		await waitFor(() => expect(screen.getAllByText('No plays yet').length).toBeGreaterThanOrEqual(2));
-		expect(container.textContent).not.toMatch(/(?<!\d)0\.0%/);
-		expect(container.textContent).not.toMatch(/\bRemux\b/i);
-	});
-
-	it('fills sparse 30d Plays Per Day with zero-play days and uses singular pluralisation with Direct Stream copy', async () => {
-		const sparseOverview: OverviewStatsResponse = {
-			range: '30d',
-			fromMs: Date.parse('2024-05-17T00:00:00Z'),
-			totalPlays: 1,
-			totalWatchDurationSec: 1_800,
-			activeUsers: 1,
-			playsPerDay: [
-				{
-					date: '2024-06-15',
-					playCount: 1,
-					watchDurationSec: 1_800,
-					media: [
-						{
-							ratingKey: 'rk-1',
-							mediaType: 'movie',
-							title: 'Spirited Away',
-							playCount: 1,
-							watchDurationSec: 1_800,
-							users: ['Vehkiya']
-						}
-					],
-					users: [
-						{
-							userId: 'u-1',
-							username: 'vehkiya',
-							displayName: 'Vehkiya',
-							deactivated: false,
-							playCount: 1,
-							watchDurationSec: 1_800
-						}
-					]
-				}
-			],
-			topMovies: [],
-			topShows: [],
-			decisionBreakdown: {
-				directPlay: 0,
-				directStream: 1,
-				transcode: 0,
-				hwTranscode: 0,
-				total: 1,
-				directPlayPercent: 0,
-				directStreamPercent: 100,
-				transcodePercent: 0,
-				hwTranscodePercent: 0
-			}
-		};
-		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
-			if (url === '/api/v1/stats/overview') {
-				return { data: sparseOverview, response: new Response(null, { status: 200 }) };
-			}
-			if (url === '/api/v1/stats/clients') {
-				return { data: emptyClients, response: new Response(null, { status: 200 }) };
-			}
-			if (url === '/api/v1/stats/heatmap') {
-				return { data: emptyHeatmap, response: new Response(null, { status: 200 }) };
-			}
-			return { data: { configured: true, connected: true, credentialSource: 'OAUTH' }, response: new Response(null, { status: 200 }) };
-		}) as never);
-
-		const { container } = render(LiveActivityPage);
-
-		await waitFor(() => expect(screen.getByText('1 play · 1 active user')).toBeTruthy());
-		expect(container.textContent).toContain('1 Direct Stream');
-		expect(container.textContent).not.toContain('Remux');
-
-		// Zero-play days within the 30d window are filled and clickable
-		const zeroDayButton = screen.getByRole('button', { name: /2024-05-17: 0 plays/ });
-		await fireEvent.click(zeroDayButton);
-		await waitFor(() => expect(screen.getByText('No plays recorded')).toBeTruthy());
-	});
-
-	it('shows Offline on the Live Activity header badge when all configured servers are down without triggering SSE stall notice', async () => {
-		try {
-			streamsStore.status = 'connected';
-			streamsStore.lastEventAtMs = Date.now();
-			serversStore.applyServers([
-				{
-					id: 'srv-plex',
-					name: 'Home Plex',
-					serverType: 'plex',
-					configured: true,
-					reachable: false,
-					websocketEnabled: true,
-					websocketState: 'BACKOFF'
-				},
-				{
-					id: 'srv-jf',
-					name: 'Studio Jellyfin',
-					serverType: 'jellyfin',
-					configured: true,
-					reachable: false,
-					websocketEnabled: true,
-					websocketState: 'BACKOFF'
-				}
-			]);
-
-			render(LiveActivityPage);
-
-			const badge = screen.getByTestId('live-page-connection');
-			expect(badge.textContent?.trim()).toBe('Offline');
-			expect(badge.querySelector('[data-badge="status"]')?.className).toContain('text-danger');
-			expect(screen.queryByTestId('live-stale-notice')).toBeNull();
-		} finally {
-			serversStore.reset();
-		}
+		// Stopping an active stream refreshes Recently Watched & Top Watched
+		const historyCallCount = () =>
+			(getSpy.mock.calls as unknown as Array<[string]>).filter(([u]) => u === '/api/v1/history').length;
+		const countBeforeStop = historyCallCount();
+		streamsStore.applyStopped({
+			timestampMs: 1_700_000_020_000,
+			serverId: 'srv-1',
+			sessionKey: 's-1',
+			ratingKey: 'rk-live',
+			userId: 'u-1',
+			reason: 'explicit_stop',
+			mergedIntoHistory: true,
+			stream
+		});
+		await waitFor(() => {
+			expect(screen.getByText('Archer Finale')).toBeTruthy();
+			expect(historyCallCount()).toBeGreaterThan(countBeforeStop);
+		});
 	});
 
 	it('renders up to 5 Top Watched entries with share bars (without posters) and opens MediaDetailsModal on click', async () => {
@@ -729,14 +515,14 @@ describe('Live Activity page fixes', () => {
 			]
 		};
 		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/history') {
+				return {
+					data: { items: [], page: 1, pageSize: 5, totalCount: 0, totalPages: 0 },
+					response: new Response(null, { status: 200 })
+				};
+			}
 			if (url === '/api/v1/stats/overview') {
 				return { data: overviewWithTop, response: new Response(null, { status: 200 }) };
-			}
-			if (url === '/api/v1/stats/clients') {
-				return { data: emptyClients, response: new Response(null, { status: 200 }) };
-			}
-			if (url === '/api/v1/stats/heatmap') {
-				return { data: emptyHeatmap, response: new Response(null, { status: 200 }) };
 			}
 			return { data: { configured: true, connected: true, credentialSource: 'OAUTH' }, response: new Response(null, { status: 200 }) };
 		}) as never);

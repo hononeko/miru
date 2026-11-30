@@ -16,15 +16,24 @@
 		/** The server the heatmap is filtered to, so a cell lists the same plays it counts. */
 		serverId?: string | null;
 		onchangeRange: (range: HeatmapRange) => void;
+		onInspectHour?: (window: { from: string; to: string }) => void;
 	};
 
-	let { heatmap, range, metric = 'plays', loading = false, serverId = null, onchangeRange }: Props = $props();
+	let {
+		heatmap,
+		range,
+		metric = 'plays',
+		loading = false,
+		serverId = null,
+		onchangeRange,
+		onInspectHour
+	}: Props = $props();
 
 	const isCompact = useMediaQuery(COMPACT_HEATMAP_QUERY);
 </script>
 
 {#if isCompact.current}
-	<ViewingHeatmapMobile {heatmap} {range} {metric} {loading} {serverId} {onchangeRange} />
+	<ViewingHeatmapMobile {heatmap} {range} {metric} {loading} {serverId} {onchangeRange} {onInspectHour} />
 {:else}
-	<ViewingHeatmapDesktop {heatmap} {range} {metric} {loading} {serverId} {onchangeRange} />
+	<ViewingHeatmapDesktop {heatmap} {range} {metric} {loading} {serverId} {onchangeRange} {onInspectHour} />
 {/if}

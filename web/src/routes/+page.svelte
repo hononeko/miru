@@ -1,19 +1,16 @@
 <script lang="ts">
-	import { onDestroy } from 'svelte';
+	import { onDestroy, untrack } from 'svelte';
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type {
 		ActiveStreamDto,
 		AnalyticsMetricPreference,
-		ClientStatsResponse,
-		HeatmapRange,
-		HeatmapStatsResponse,
+		HistoryItemDto,
 		OverviewStatsResponse,
 		PlexConnectionStatus,
 		StatsRange,
 		TerminateStreamResponse
 	} from '$api/types';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
-	import RangeTabs from '$components/ui/RangeTabs.svelte';
 	import PageHeader from '$components/ui/PageHeader.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
 	import StreamCard from '$components/miru/StreamCard.svelte';
@@ -21,10 +18,8 @@
 	import ServerFilterBar from '$components/miru/ServerFilterBar.svelte';
 	import TerminateStreamSheet from '$components/miru/TerminateStreamSheet.svelte';
 	import UnlinkedUserEmptyState from '$components/miru/UnlinkedUserEmptyState.svelte';
-	import DailyActivityPanel from '$components/miru/DailyActivityPanel.svelte';
+	import RecentlyWatchedPanel from '$components/miru/RecentlyWatchedPanel.svelte';
 	import TopWatchedPanel from '$components/miru/TopWatchedPanel.svelte';
-	import ViewingHeatmap from '$components/miru/ViewingHeatmap.svelte';
-	import ClientsCodecsPanel from '$components/miru/ClientsCodecsPanel.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import { latestRequest } from '$lib/latestRequest';
 	import { authStore } from '$stores/auth.svelte';
@@ -35,11 +30,7 @@
 	import { TerminationTracker } from '$stores/terminations.svelte';
 	import {
 		cn,
-		formatCount,
-		formatDurationSec,
 		formatRelativeTime,
-		formatStatPercent,
-		statBarWidth,
 		streamKey
 	} from '$lib/utils';
 	import CircleAlert from '@lucide/svelte/icons/circle-alert';
@@ -51,29 +42,23 @@
 	import X from '@lucide/svelte/icons/x';
 	import { describeLiveConnection } from '$lib/liveConnection';
 
+	const RECENT_PLAYS_LIMIT = 5;
+
 	function normalizeLiveRange(r: StatsRange): StatsRange {
 		return r === 'all' ? '30d' : r;
 	}
 
-	let lastDefaultRange = normalizeLiveRange(preferencesStore.prefs.defaultStatsRange);
-	let range = $state<StatsRange>(lastDefaultRange);
-	let heatmapRange = $state<HeatmapRange>('7d');
+	let recentPlays = $state<HistoryItemDto[]>([]);
+	let loadingRecent = $state(true);
+	let recentError = $state<string | null>(null);
 	let overview = $state<OverviewStatsResponse | null>(null);
-	let heatmap = $state<HeatmapStatsResponse | null>(null);
-	let clientStats = $state<ClientStatsResponse | null>(null);
-	let loadingStats = $state(true);
-	let loadingHeatmap = $state(true);
-	let statsError = $state<string | null>(null);
+	let loadingTopWatched = $state(true);
 	let plexStatus = $state<PlexConnectionStatus | null>(null);
 	let selectedServerId = $state<string | null>(null);
 	let terminateTarget = $state<ActiveStreamDto | null>(null);
 	let terminateSheetOpen = $state(false);
 	const terminations = new TerminationTracker();
 	onDestroy(() => terminations.dispose());
-
-	$effect(() => {
-		terminations.sync(new Set(streamsStore.streams.map((s) => streamKey(s))));
-	});
 
 	function openTerminateSheet(stream: ActiveStreamDto) {
 		terminateTarget = stream;
@@ -86,14 +71,6 @@
 	}
 
 	$effect(() => {
-		const nextDefault = normalizeLiveRange(preferencesStore.prefs.defaultStatsRange);
-		if (nextDefault !== lastDefaultRange) {
-			lastDefaultRange = nextDefault;
-			range = nextDefault;
-		}
-	});
-
-	$effect(() => {
 		if (authStore.isAdmin) {
 			void api.GET('/api/v1/admin/plex/status').then((res) => {
 				if (res.data) plexStatus = res.data;
@@ -101,80 +78,98 @@
 		}
 	});
 
+	const topWatchedRange = $derived(normalizeLiveRange(preferencesStore.prefs.defaultStatsRange));
 	const analyticsMetric = $derived<AnalyticsMetricPreference>(
 		preferencesStore.prefs.analyticsMetric
 	);
+	const analyticsHref = $derived(
+		selectedServerId ? `/history?serverId=${encodeURIComponent(selectedServerId)}` : '/history'
+	);
 
-	const startOverviewRequest = latestRequest();
-	const startHeatmapRequest = latestRequest();
+	const startRecentRequest = latestRequest();
+	const startTopWatchedRequest = latestRequest();
 
-	async function loadOverview(
+	async function loadRecentPlays(serverId: string | null) {
+		const isLatest = startRecentRequest();
+		if (authStore.isUnlinkedUser) {
+			recentPlays = [];
+			recentError = null;
+			loadingRecent = false;
+			return;
+		}
+		loadingRecent = true;
+		recentError = null;
+		try {
+			const res = unwrap(
+				await api.GET('/api/v1/history', {
+					params: {
+						query: {
+							page: 1,
+							pageSize: RECENT_PLAYS_LIMIT,
+							sortBy: 'stopped_at',
+							sortDir: 'desc',
+							...(serverId ? { serverId } : {})
+						}
+					}
+				})
+			);
+			if (!isLatest()) return;
+			recentPlays = res.items;
+		} catch (e) {
+			if (!isLatest()) return;
+			recentError = e instanceof MiruApiError ? e.detail : 'Failed to load recent plays';
+		} finally {
+			if (isLatest()) loadingRecent = false;
+		}
+	}
+
+	async function loadTopWatched(
 		selectedRange: StatsRange,
 		selectedMetric: AnalyticsMetricPreference,
 		serverId: string | null
 	) {
-		const isLatest = startOverviewRequest();
+		const isLatest = startTopWatchedRequest();
 		if (authStore.isUnlinkedUser) {
 			overview = null;
-			clientStats = null;
-			statsError = null;
-			loadingStats = false;
+			loadingTopWatched = false;
 			return;
 		}
-		loadingStats = true;
-		statsError = null;
-		const query = {
-			range: selectedRange,
-			metric: selectedMetric,
-			...(serverId ? { serverId } : {})
-		};
-		try {
-			const [overviewRes, clientsRes] = await Promise.all([
-				api.GET('/api/v1/stats/overview', { params: { query } }),
-				api.GET('/api/v1/stats/clients', { params: { query } })
-			]);
-			if (!isLatest()) return;
-			overview = unwrap(overviewRes);
-			clientStats = unwrap(clientsRes);
-		} catch (e) {
-			if (!isLatest()) return;
-			statsError = e instanceof MiruApiError ? e.detail : 'Failed to load overview stats';
-		} finally {
-			if (isLatest()) loadingStats = false;
-		}
-	}
-
-	async function loadHeatmap(
-		selectedHeatmapRange: HeatmapRange,
-		selectedMetric: AnalyticsMetricPreference,
-		serverId: string | null
-	) {
-		const isLatest = startHeatmapRequest();
-		if (authStore.isUnlinkedUser) {
-			heatmap = null;
-			loadingHeatmap = false;
-			return;
-		}
-		loadingHeatmap = true;
+		loadingTopWatched = true;
 		try {
 			const res = unwrap(
-				await api.GET('/api/v1/stats/heatmap', {
+				await api.GET('/api/v1/stats/overview', {
 					params: {
 						query: {
-							range: selectedHeatmapRange,
+							range: selectedRange,
 							metric: selectedMetric,
 							...(serverId ? { serverId } : {})
 						}
 					}
 				})
 			);
-			if (isLatest()) heatmap = res;
+			if (isLatest()) overview = res;
 		} catch {
-			// Keep previous heatmap state if overview already reports error
+			// Keep previous Top Watched items when a background refresh fails
 		} finally {
-			if (isLatest()) loadingHeatmap = false;
+			if (isLatest()) loadingTopWatched = false;
 		}
 	}
+
+	let prevStreamKeys = new Set<string>();
+	$effect(() => {
+		const keys = new Set(streamsStore.streams.map((s) => streamKey(s)));
+		terminations.sync(keys);
+
+		const stoppedAny = Array.from(prevStreamKeys).some((key) => !keys.has(key));
+		prevStreamKeys = keys;
+		if (stoppedAny) {
+			untrack(() => {
+				if (authStore.isUnlinkedUser) return;
+				void loadRecentPlays(selectedServerId);
+				void loadTopWatched(topWatchedRange, analyticsMetric, selectedServerId);
+			});
+		}
+	});
 
 	$effect(() => {
 		if (selectedServerId && serversStore.loaded && !serversStore.byId(selectedServerId)) {
@@ -184,12 +179,12 @@
 
 	$effect(() => {
 		void authStore.isUnlinkedUser;
-		void loadOverview(range, analyticsMetric, selectedServerId);
+		void loadRecentPlays(selectedServerId);
 	});
 
 	$effect(() => {
 		void authStore.isUnlinkedUser;
-		void loadHeatmap(heatmapRange, analyticsMetric, selectedServerId);
+		void loadTopWatched(topWatchedRange, analyticsMetric, selectedServerId);
 	});
 
 	const visibleStreams = $derived(
@@ -254,8 +249,8 @@
 	const topWatched = $derived.by(() => {
 		if (!overview) return [];
 		const combined = [
-			...overview.topShows.map((s) => ({ ...s, kind: 'TV Show' as const })),
-			...overview.topMovies.map((m) => ({ ...m, kind: 'Movie' as const }))
+			...(overview.topShows ?? []).map((s) => ({ ...s, kind: 'TV Show' as const })),
+			...(overview.topMovies ?? []).map((m) => ({ ...m, kind: 'Movie' as const }))
 		];
 		return combined
 			.sort((a, b) =>
@@ -441,128 +436,34 @@
 			{/if}
 		</section>
 
-		<!-- Historical Activity Overview (scoped to 7d / 30d / 90d) -->
-		<div class="mt-3 flex flex-col gap-4 border-t border-border pt-6 sm:mt-4 sm:pt-7">
-			<div class="flex flex-wrap items-center justify-between gap-2">
-				<h2 class="font-heading text-base font-semibold text-fg-primary">Activity Overview</h2>
-				<RangeTabs value={range} includeAll={false} onchange={(r) => (range = r)} />
-			</div>
+		<!-- Recently Watched & Compact Top Watched -->
+		<section
+			aria-label="Recent activity and highlights"
+			class="mt-3 grid grid-cols-1 gap-4 border-t border-border pt-6 sm:mt-4 sm:pt-7 lg:grid-cols-3"
+		>
+			<RecentlyWatchedPanel
+				items={recentPlays}
+				loading={loadingRecent}
+				error={recentError}
+				{analyticsHref}
+				showUser={authStore.isAdmin}
+				class="lg:col-span-2"
+			/>
 
-			{#if statsError}
-				<div class="rounded-xl border border-danger/50 bg-danger-soft px-4 py-3 text-xs text-danger">
-					{statsError}
-				</div>
-			{:else}
-				<section
-					aria-label="Overview metrics"
-					class={cn(
-						'grid grid-cols-1 divide-y divide-border rounded-xl border border-border bg-surface shadow-xs transition-opacity duration-150 sm:grid-cols-2 sm:divide-x sm:divide-y-0 dark:shadow-none',
-						loadingStats && overview && 'opacity-65'
-					)}
-				>
-					<div class="flex flex-col justify-between gap-2 px-4 py-3">
-						<div class="flex items-baseline justify-between gap-2">
-							<span class="font-heading text-xs font-semibold text-fg-secondary">
-								Direct Play ({range})
-							</span>
-							<span class="font-mono text-lg font-bold tracking-tight text-fg-primary tabular-nums sm:text-xl">
-								{overview
-									? overview.decisionBreakdown.total > 0
-										? formatStatPercent(overview.decisionBreakdown.directPlayPercent)
-										: '—'
-									: '—'}
-							</span>
-						</div>
-						{#if overview && overview.totalPlays > 0}
-							<div class="flex h-1.5 w-full gap-0.5 overflow-hidden rounded-full bg-subtle">
-								<div
-									class={`h-full rounded-full bg-direct-play transition-[width] duration-500 ease-[var(--ease-out-quart)] ${overview.decisionBreakdown.directPlay > 0 ? 'min-w-0.5' : ''}`}
-									style:width={statBarWidth(overview.decisionBreakdown.directPlayPercent)}
-								></div>
-								<div
-									class={`h-full rounded-full bg-direct-stream transition-[width] duration-500 ease-[var(--ease-out-quart)] ${overview.decisionBreakdown.directStream > 0 ? 'min-w-0.5' : ''}`}
-									style:width={statBarWidth(overview.decisionBreakdown.directStreamPercent)}
-								></div>
-								<div
-									class={`h-full rounded-full bg-hw-transcode transition-[width] duration-500 ease-[var(--ease-out-quart)] ${overview.decisionBreakdown.transcode > 0 ? 'min-w-0.5' : ''}`}
-									style:width={statBarWidth(overview.decisionBreakdown.transcodePercent)}
-								></div>
-							</div>
-						{/if}
-						<p class="text-xs text-pretty text-fg-muted">
-							{#if overview}
-								{overview.decisionBreakdown.total > 0
-									? `${overview.decisionBreakdown.directPlay} Direct Play · ${overview.decisionBreakdown.directStream} Direct Stream · ${overview.decisionBreakdown.transcode} Transcode`
-									: 'No plays yet'}
-							{:else}
-								{loadingStats ? 'Loading…' : 'Unavailable'}
-							{/if}
-						</p>
-					</div>
-
-					<div class="flex flex-col justify-between gap-2 px-4 py-3">
-						<div class="flex items-baseline justify-between gap-2">
-							<span class="font-heading text-xs font-semibold text-fg-secondary">
-								Watch Time ({range})
-							</span>
-							<span class="font-mono text-lg font-bold tracking-tight text-fg-primary tabular-nums sm:text-xl">
-								{overview ? (overview.totalPlays > 0 ? formatDurationSec(overview.totalWatchDurationSec) : '—') : '—'}
-							</span>
-						</div>
-						<p class="text-xs text-pretty text-fg-muted">
-							{#if overview}
-								{overview.totalPlays > 0
-									? `${formatCount(overview.totalPlays, 'play', 'plays')} · ${formatCount(overview.activeUsers, 'active user', 'active users')}`
-									: 'No plays yet'}
-							{:else}
-								{loadingStats ? 'Loading…' : 'Unavailable'}
-							{/if}
-						</p>
-					</div>
-				</section>
-
-				<section
-					class={cn(
-						'grid grid-cols-1 gap-4 transition-opacity duration-150 lg:grid-cols-3',
-						loadingStats && overview && 'opacity-65'
-					)}
-				>
-					<DailyActivityPanel
-						playsPerDay={overview?.playsPerDay ?? []}
-						{range}
-						metric={analyticsMetric}
-						{selectedServerId}
-						loading={loadingStats}
-						class="lg:col-span-2"
-					/>
-
-					<TopWatchedPanel
-						items={topWatched}
-						{range}
-						metric={analyticsMetric}
-						loading={loadingStats}
-						onselect={(item) =>
-							void mediaDetailsModal.open(item.ratingKey, {
-								preferSeries: item.kind === 'TV Show',
-								...(selectedServerId ? { serverId: selectedServerId } : {})
-							})}
-					/>
-				</section>
-
-				<!-- Watch Analytics: Clients, Codecs & Transcode Reasons + Viewing Heatmap -->
-				<section class="flex flex-col gap-4" aria-label="Watch analytics">
-					<ClientsCodecsPanel {clientStats} metric={analyticsMetric} loading={loadingStats} />
-					<ViewingHeatmap
-						{heatmap}
-						range={heatmapRange}
-						metric={analyticsMetric}
-						loading={loadingHeatmap}
-						serverId={selectedServerId}
-						onchangeRange={(next) => (heatmapRange = next)}
-					/>
-				</section>
-			{/if}
-		</div>
+			<TopWatchedPanel
+				items={topWatched}
+				range={topWatchedRange}
+				metric={analyticsMetric}
+				loading={loadingTopWatched}
+				headingTag="h2"
+				class={cn('transition-opacity duration-150', loadingTopWatched && overview && 'opacity-65')}
+				onselect={(item) =>
+					void mediaDetailsModal.open(item.ratingKey, {
+						preferSeries: item.kind === 'TV Show',
+						...(selectedServerId ? { serverId: selectedServerId } : {})
+					})}
+			/>
+		</section>
 	{/if}
 </div>
 

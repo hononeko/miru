@@ -25,6 +25,7 @@ data:
   {{- end }}
   DATABASE_MAX_POOL_SIZE: {{ .Values.database.postgres.maxPoolSize | int | quote }}
   {{- end }}
+  LEADER_ELECTION_ENABLED: {{ .Values.leaderElection.enabled | quote }}
   {{- if .Values.plex.url }}
   PLEX_URL: {{ .Values.plex.url | quote }}
   {{- end }}

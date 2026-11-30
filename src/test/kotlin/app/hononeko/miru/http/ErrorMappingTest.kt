@@ -70,6 +70,7 @@ class ErrorMappingTest :
                     MiruError.Conflict("already exists") to HttpStatusCode.Conflict,
                     MiruError.PayloadTooLarge(maxBytes = 1024L, message = "too large") to HttpStatusCode.PayloadTooLarge,
                     MiruError.TooManyRequests("slow down", 15L) to HttpStatusCode.TooManyRequests,
+                    MiruError.ServiceUnavailable("standing by", 2L) to HttpStatusCode.ServiceUnavailable,
                     MiruError.UpstreamAuthError("plex", "invalid token") to HttpStatusCode.BadGateway,
                     MiruError.UpstreamUnavailable("plex", "connection refused") to HttpStatusCode.BadGateway,
                     MiruError.PersistenceError("insert", "constraint violation") to HttpStatusCode.InternalServerError,
@@ -212,6 +213,16 @@ class ErrorMappingTest :
                                 MiruError.TooManyRequests("Too many requests", retryAfterSeconds = 42L).left()
                             call.respondEither(err)
                         }
+                        get("/test/service-unavailable") {
+                            val err: Either<MiruError, SamplePayload> =
+                                MiruError.ServiceUnavailable("Standing by during rollout", retryAfterSeconds = 3L).left()
+                            call.respondEither(err)
+                        }
+                        get("/test/service-unavailable-clamped") {
+                            val err: Either<MiruError, SamplePayload> =
+                                MiruError.ServiceUnavailable(retryAfterSeconds = 0L).left()
+                            call.respondEither(err)
+                        }
                     }
                 }
 
@@ -250,6 +261,21 @@ class ErrorMappingTest :
                 rateLimitResp.status shouldBe HttpStatusCode.TooManyRequests
                 rateLimitResp.headers[HttpHeaders.RetryAfter] shouldBe "42"
                 rateLimitResp.contentType()?.withoutParameters() shouldBe ContentType.Application.ProblemJson
+
+                val unavailableResp = client.get("/test/service-unavailable")
+                unavailableResp.status shouldBe HttpStatusCode.ServiceUnavailable
+                unavailableResp.headers[HttpHeaders.RetryAfter] shouldBe "3"
+                unavailableResp.contentType()?.withoutParameters() shouldBe ContentType.Application.ProblemJson
+                val unavailableProblem = MiruJson.decodeFromString<ProblemDetails>(unavailableResp.bodyAsText())
+                unavailableProblem.type shouldBe "https://miru.hononeko.app/errors/service-unavailable"
+                unavailableProblem.title shouldBe "Service Unavailable"
+                unavailableProblem.status shouldBe 503
+                unavailableProblem.detail shouldBe "Standing by during rollout"
+
+                val clampedUnavailableResp = client.get("/test/service-unavailable-clamped")
+                clampedUnavailableResp.status shouldBe HttpStatusCode.ServiceUnavailable
+                clampedUnavailableResp.headers[HttpHeaders.RetryAfter] shouldBe "1"
+                clampedUnavailableResp.contentType()?.withoutParameters() shouldBe ContentType.Application.ProblemJson
             }
         }
     })

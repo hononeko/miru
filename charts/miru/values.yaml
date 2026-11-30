@@ -34,11 +34,20 @@ terminationGracePeriodSeconds: 30
 # -- Disable Kubernetes service-link env var injection (<SERVICE>_PORT, etc.), which otherwise collides with MIRU_PORT when the Service is named miru.
 enableServiceLinks: false
 
-# -- Deployment strategy. Deployment requires Recreate for both SQLite and PostgreSQL because Miru has no leader
-# election, so overlapping pods during RollingUpdate would record duplicate streams, guardrails, and webhooks.
+# -- Deployment strategy. Defaults to Recreate (required for SQLite). Set type: RollingUpdate with
+# database.engine=postgres and leaderElection.enabled=true for zero-downtime rolling updates.
 # Ignored when workload.kind is StatefulSet (use workload.statefulSet.updateStrategy instead).
 strategy:
   type: Recreate
+
+# -- PostgreSQL advisory-lock leader election. Required for Deployment strategy.type: RollingUpdate.
+leaderElection:
+  # -- Enable PostgreSQL advisory-lock leader election (requires database.engine=postgres).
+  enabled: false
+  # -- Seconds a terminating pod sleeps in lifecycle.preStop before SIGTERM while continuing to pass
+  # /readyz as a standby follower so Services/Endpoints drain traffic cleanly (requires Kubernetes >= 1.30;
+  # set to 0 to omit the preStop hook on older clusters).
+  preStopSleepSeconds: 5
 
 image:
   repository: ghcr.io/hononeko/miru

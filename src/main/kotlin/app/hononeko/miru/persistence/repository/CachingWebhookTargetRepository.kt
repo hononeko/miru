@@ -13,8 +13,13 @@ import arrow.core.Either
  */
 class CachingWebhookTargetRepository(
     private val delegate: WebhookTargetRepository,
+    isCacheActive: () -> Boolean = { true },
 ) : WebhookTargetRepository {
-    private val snapshot = ReferenceTableSnapshot { delegate.findAll() }
+    private val snapshot = ReferenceTableSnapshot(isCacheActive) { delegate.findAll() }
+
+    fun invalidateCache() {
+        snapshot.invalidate()
+    }
 
     override suspend fun findAll(): Either<MiruError.PersistenceError, List<WebhookTargetRecord>> = snapshot.rows()
 

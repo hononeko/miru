@@ -185,14 +185,40 @@ Refuse to render settings that would deploy a pod that cannot start or that woul
 {{- if and .Values.persistence.existingClaim (or (not (empty $dataSource)) (not (empty $dataSourceRef))) -}}
 {{- fail "persistence.dataSource and persistence.dataSourceRef cannot be set when persistence.existingClaim is set." -}}
 {{- end -}}
+{{- $leaderElection := .Values.leaderElection | default dict -}}
+{{- $leaderElectionEnabled := get $leaderElection "enabled" | default false -}}
+{{- if and $leaderElectionEnabled (not (include "miru.isPostgres" .)) -}}
+{{- fail "leaderElection.enabled=true requires database.engine=postgres (SQLite deployments must use Recreate or StatefulSet)." -}}
+{{- end -}}
 {{- if eq $workloadKind "Deployment" -}}
 {{- $strategy := .Values.strategy | default dict -}}
-{{- if eq (get $strategy "type") "RollingUpdate" -}}
-{{- fail "strategy.type=RollingUpdate is not supported for Deployment (with either SQLite or PostgreSQL): Miru has no leader election, so overlapping pods during rollout would record duplicate streams, trigger duplicate guardrails, and emit duplicate webhooks. Use strategy.type=Recreate (or workload.kind=StatefulSet)." -}}
+{{- if and (eq (get $strategy "type") "RollingUpdate") (not (and (include "miru.isPostgres" .) $leaderElectionEnabled)) -}}
+{{- fail "strategy.type=RollingUpdate for Deployment requires database.engine=postgres and leaderElection.enabled=true so overlapping pods during rollout cannot record duplicate streams, guardrails, or webhooks. Use strategy.type=Recreate (or workload.kind=StatefulSet) otherwise." -}}
 {{- end -}}
 {{- if and (eq (get $strategy "type") "Recreate") (get $strategy "rollingUpdate") -}}
 {{- fail "strategy.rollingUpdate cannot be set when strategy.type is Recreate." -}}
 {{- end -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+Whether the database engine is PostgreSQL
+*/}}
+{{- define "miru.isPostgres" -}}
+{{- $engine := lower .Values.database.engine -}}
+{{- if or (eq $engine "postgres") (eq $engine "postgresql") -}}
+true
+{{- end -}}
+{{- end }}
+
+{{/*
+Whether the workload is a Deployment using RollingUpdate (with PostgreSQL leader election)
+*/}}
+{{- define "miru.isRollingUpdateDeployment" -}}
+{{- $workloadKind := (.Values.workload).kind | default "Deployment" -}}
+{{- $strategyType := ((.Values.strategy).type) | default "Recreate" -}}
+{{- if and (eq $workloadKind "Deployment") (eq $strategyType "RollingUpdate") -}}
+true
 {{- end -}}
 {{- end }}
 
@@ -372,6 +398,13 @@ spec:
       {{- if .Values.readinessProbe.enabled }}
       readinessProbe:
         {{- toYaml (omit .Values.readinessProbe "enabled") | nindent 8 }}
+      {{- end }}
+      {{- $preStopSleep := int (((.Values.leaderElection).preStopSleepSeconds) | default 0) }}
+      {{- if and (include "miru.isRollingUpdateDeployment" .) (gt $preStopSleep 0) }}
+      lifecycle:
+        preStop:
+          sleep:
+            seconds: {{ $preStopSleep }}
       {{- end }}
       {{- with .Values.resources }}
       resources:

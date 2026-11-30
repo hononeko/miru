@@ -38,6 +38,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
@@ -84,7 +85,7 @@ class MediaServerRegistry(
     private val jellyfinConfig: JellyfinConfig = JellyfinConfig(),
     private val userRepository: UserRepository? = null,
 ) : RealtimeLifecycle {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("media-server-registry"))
+    private var scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("media-server-registry"))
     private val lock = Any()
     private val collectorJobs = mutableListOf<Job>()
 
@@ -104,6 +105,9 @@ class MediaServerRegistry(
 
     override fun start() {
         synchronized(lock) {
+            if (!scope.isActive) {
+                scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("media-server-registry"))
+            }
             if (collectorJobs.isEmpty()) {
                 for (runtime in runtimes) {
                     collectorJobs +=
@@ -136,7 +140,9 @@ class MediaServerRegistry(
                 launch { runtime.stop() }
             }
         }
-        scope.cancel()
+        synchronized(lock) {
+            scope.cancel()
+        }
     }
 
     suspend fun currentSessions(): List<ActiveSessionRecord> =

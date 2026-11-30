@@ -7,6 +7,7 @@ import app.hononeko.miru.auth.authenticated
 import app.hononeko.miru.auth.requireMiruPrincipal
 import app.hononeko.miru.config.AuthMode
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.leadership.LeadershipState
 import app.hononeko.miru.service.MediaServerManagementService
 import arrow.core.Either
 import arrow.core.raise.either
@@ -22,6 +23,7 @@ fun Route.serverRoutes(
     authService: AuthService,
     authMode: AuthMode,
     mediaServerManagementService: MediaServerManagementService? = null,
+    leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
 ) {
     authenticated(authService = authService, authMode = authMode) {
         get("/api/v1/servers") {
@@ -39,16 +41,22 @@ fun Route.serverRoutes(
             call.respondEither(Either.Right(mediaServerRegistry.listAdminServers()))
         }
 
-        post("/api/v1/admin/servers/{id}/disconnect") {
-            val service =
-                mediaServerManagementService
-                    ?: return@post call.respondError(MiruError.InternalError("Server management service is not configured"))
-            val result =
-                either {
-                    val principal = call.requireMiruPrincipal().bind()
-                    service.disconnectServer(principal, call.parameters["id"].orEmpty()).bind()
-                }
-            call.respondEither(result)
+        leaderOnly(
+            leadershipState = leadershipState,
+            detail = "Server disconnect is temporarily unavailable while this instance is standing by " +
+                "during a rolling update; please retry shortly.",
+        ) {
+            post("/api/v1/admin/servers/{id}/disconnect") {
+                val service =
+                    mediaServerManagementService
+                        ?: return@post call.respondError(MiruError.InternalError("Server management service is not configured"))
+                val result =
+                    either {
+                        val principal = call.requireMiruPrincipal().bind()
+                        service.disconnectServer(principal, call.parameters["id"].orEmpty()).bind()
+                    }
+                call.respondEither(result)
+            }
         }
 
         delete("/api/v1/admin/servers/{id}") {

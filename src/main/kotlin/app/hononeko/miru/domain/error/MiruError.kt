@@ -44,6 +44,11 @@ sealed interface MiruError {
         val retryAfterSeconds: Long = 60L,
     ) : MiruError
 
+    data class ServiceUnavailable(
+        override val message: String = "Service temporarily unavailable; please retry shortly",
+        val retryAfterSeconds: Long = 2L,
+    ) : MiruError
+
     /** [detail] replaces the generic explanation in API responses, so it must be safe to show to clients. */
     data class UpstreamAuthError(
         val provider: String,

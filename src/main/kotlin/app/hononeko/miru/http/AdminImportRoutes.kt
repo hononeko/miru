@@ -11,6 +11,7 @@ import app.hononeko.miru.importer.RunTautulliImportRequest
 import app.hononeko.miru.importer.TautulliImportJobManager
 import app.hononeko.miru.importer.TautulliImportOptions
 import app.hononeko.miru.importer.TautulliImporterService
+import app.hononeko.miru.leadership.LeadershipState
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
@@ -57,6 +58,7 @@ fun Route.adminImportRoutes(
     watchedThresholdPercent: Int = DEFAULT_TAUTULLI_WATCHED_THRESHOLD_PERCENT,
     maxUploadBytes: Long = MAX_TAUTULLI_UPLOAD_BYTES,
     tautulliImportJobManager: TautulliImportJobManager? = null,
+    leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
 ) {
     authenticated(authService = authService, authMode = authMode, requiredRole = MiruRole.ADMIN) {
         route("/api/v1/admin/imports") {
@@ -121,7 +123,13 @@ fun Route.adminImportRoutes(
             }
 
             if (tautulliImportJobManager != null) {
-                tautulliChunkedImportRoutes(tautulliImportJobManager)
+                leaderOnly(
+                    leadershipState = leadershipState,
+                    detail = "Staged Tautulli imports are temporarily unavailable while this instance is standing by " +
+                        "during a rolling update; please retry shortly.",
+                ) {
+                    tautulliChunkedImportRoutes(tautulliImportJobManager)
+                }
             }
         }
     }

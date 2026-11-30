@@ -46,6 +46,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -110,9 +111,10 @@ class JellyfinRuntimeManager(
         )
     override val reconcileHealth: SharedFlow<ReconcileHealthSignal> = _reconcileHealth.asSharedFlow()
 
+    private val lifecycleLock = Any()
     private val reloadMutex = Mutex()
     private val serverIdMutex = Mutex()
-    private val managerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("jellyfin-runtime-manager"))
+    private var managerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("jellyfin-runtime-manager"))
 
     @Volatile
     private var activeBaseUrl: String? = null
@@ -194,10 +196,14 @@ class JellyfinRuntimeManager(
     }
 
     override fun start() {
-        startupJob =
-            managerScope.launch {
-                initialize()
-            }
+        synchronized(lifecycleLock) {
+            if (startupJob?.isActive == true) return
+            val scope = ensureManagerScopeLocked()
+            startupJob =
+                scope.launch {
+                    initialize()
+                }
+        }
     }
 
     suspend fun initialize(): Either<MiruError, Boolean> =
@@ -246,12 +252,11 @@ class JellyfinRuntimeManager(
     }
 
     override suspend fun disconnect(serverId: String?): Either<MiruError, Int> {
-        val pendingStartup = startupJob
-        startupJob = null
+        val (pendingStartup, pendingSync) =
+            synchronized(lifecycleLock) {
+                startupJob.also { startupJob = null } to postReloadSyncJob.also { postReloadSyncJob = null }
+            }
         pendingStartup?.cancelAndJoin()
-
-        val pendingSync = postReloadSyncJob
-        postReloadSyncJob = null
         pendingSync?.cancelAndJoin()
 
         return reloadMutex.withLock {
@@ -272,19 +277,28 @@ class JellyfinRuntimeManager(
     }
 
     override suspend fun stop() {
-        val pendingStartup = startupJob
-        startupJob = null
+        val (pendingStartup, pendingSync) =
+            synchronized(lifecycleLock) {
+                startupJob.also { startupJob = null } to postReloadSyncJob.also { postReloadSyncJob = null }
+            }
         pendingStartup?.cancelAndJoin()
-
-        val pendingSync = postReloadSyncJob
-        postReloadSyncJob = null
         pendingSync?.cancelAndJoin()
 
         reloadMutex.withLock {
             stopActivePipelineLocked()
             clearActiveStateLocked()
+            sessionEngine.resetInMemoryState()
         }
-        managerScope.cancel()
+        synchronized(lifecycleLock) {
+            managerScope.cancel()
+        }
+    }
+
+    private fun ensureManagerScopeLocked(): CoroutineScope {
+        if (!managerScope.isActive) {
+            managerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("jellyfin-runtime-manager"))
+        }
+        return managerScope
     }
 
     private fun clearActiveStateLocked() {
@@ -438,17 +452,19 @@ class JellyfinRuntimeManager(
 
         if (triggerSync) {
             onReloadLibrarySync?.let { syncCallback ->
-                postReloadSyncJob?.cancel()
-                postReloadSyncJob =
-                    managerScope.launch(CoroutineName("jellyfin-post-reload-sync")) {
-                        try {
-                            syncCallback()
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            jellyfinRuntimeLogger.warn("Post-reload Jellyfin library sync failed: {}", e.message)
+                synchronized(lifecycleLock) {
+                    postReloadSyncJob?.cancel()
+                    postReloadSyncJob =
+                        ensureManagerScopeLocked().launch(CoroutineName("jellyfin-post-reload-sync")) {
+                            try {
+                                syncCallback()
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                jellyfinRuntimeLogger.warn("Post-reload Jellyfin library sync failed: {}", e.message)
+                            }
                         }
-                    }
+                }
             }
         }
     }

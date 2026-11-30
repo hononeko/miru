@@ -110,6 +110,16 @@ class SessionStateEngine(
             }
         }
 
+    /** Clears in-memory tracked sessions without modifying the database so a restarted runtime re-recovers cleanly. */
+    suspend fun resetInMemoryState() {
+        mutex.withLock {
+            tracked.clear()
+            liveTechByKey.clear()
+            recovered = false
+            sessionSetVersion.incrementAndGet()
+        }
+    }
+
     override suspend fun onSnapshots(
         snapshots: List<ActiveStreamSnapshot>,
         trigger: ReconcileTrigger,

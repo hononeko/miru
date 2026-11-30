@@ -53,6 +53,7 @@ sealed interface PrincipalCacheLookup {
 class BoundedPrincipalCache(
     private val ttlMs: Long,
     private val maxEntries: Int,
+    private val isCacheActive: () -> Boolean = { true },
 ) {
     init {
         require(ttlMs >= 0L) { "ttlMs must be >= 0" }
@@ -64,7 +65,7 @@ class BoundedPrincipalCache(
     private var generation: Long = 0L
 
     val enabled: Boolean
-        get() = ttlMs > 0L && maxEntries > 0
+        get() = ttlMs > 0L && maxEntries > 0 && isCacheActive()
 
     fun currentGeneration(): Long = synchronized(lock) { generation }
 

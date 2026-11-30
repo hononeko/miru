@@ -6,6 +6,7 @@ import app.hononeko.miru.auth.authenticated
 import app.hononeko.miru.auth.requireMiruPrincipal
 import app.hononeko.miru.config.AuthMode
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.leadership.LeadershipState
 import app.hononeko.miru.service.LibraryQueryService
 import app.hononeko.miru.service.LibrarySyncTrigger
 import arrow.core.Either
@@ -24,6 +25,7 @@ fun Route.libraryRoutes(
     librarySyncTrigger: LibrarySyncTrigger?,
     authService: AuthService,
     authMode: AuthMode,
+    leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
 ) {
     route("/api/v1/libraries") {
         authenticated(authService = authService, authMode = authMode) {
@@ -34,19 +36,25 @@ fun Route.libraryRoutes(
             registerLibraryAdminRoutes(libraryQueryService)
 
             if (librarySyncTrigger != null) {
-                post("/sync") {
-                    val query = call.request.queryParameters
-                    val result =
-                        either {
-                            val deep = parseOptionalBooleanParam(query, "deep", defaultValue = true).bind()
-                            val sectionKey = parseOptionalSectionKeyParam(query, "sectionKey").bind()
-                            val serverId = query["serverId"]?.trim()?.takeIf { it.isNotEmpty() }
-                            librarySyncTrigger
-                                .triggerSync(deep = deep, sectionKey = sectionKey, serverId = serverId)
-                                .bind()
-                                .toResponse()
-                        }
-                    call.respondEither(result)
+                leaderOnly(
+                    leadershipState = leadershipState,
+                    detail = "Library sync is temporarily unavailable while this instance is standing by " +
+                        "during a rolling update; please retry shortly.",
+                ) {
+                    post("/sync") {
+                        val query = call.request.queryParameters
+                        val result =
+                            either {
+                                val deep = parseOptionalBooleanParam(query, "deep", defaultValue = true).bind()
+                                val sectionKey = parseOptionalSectionKeyParam(query, "sectionKey").bind()
+                                val serverId = query["serverId"]?.trim()?.takeIf { it.isNotEmpty() }
+                                librarySyncTrigger
+                                    .triggerSync(deep = deep, sectionKey = sectionKey, serverId = serverId)
+                                    .bind()
+                                    .toResponse()
+                            }
+                        call.respondEither(result)
+                    }
                 }
             }
         }

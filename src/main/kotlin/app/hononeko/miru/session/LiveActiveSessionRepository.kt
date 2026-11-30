@@ -26,6 +26,7 @@ class LiveActiveSessionRepository(
     private val delegate: ActiveSessionRepository,
     private val engines: List<SessionStateEngine>,
     private val mediaServerRepository: MediaServerRepository? = null,
+    private val useLiveEngines: () -> Boolean = { true },
 ) : ActiveSessionRepository by delegate {
     private class Unloaded(
         val versions: List<Long>,
@@ -34,8 +35,15 @@ class LiveActiveSessionRepository(
 
     private val unloaded = AtomicReference<Unloaded?>(null)
 
-    override suspend fun findAll(): Either<MiruError.PersistenceError, List<ActiveSessionRecord>> =
-        either {
+    fun invalidateCache() {
+        unloaded.set(null)
+    }
+
+    override suspend fun findAll(): Either<MiruError.PersistenceError, List<ActiveSessionRecord>> {
+        if (!useLiveEngines()) {
+            return delegate.findAll()
+        }
+        return either {
             repeat(MAX_CONSISTENT_READ_ATTEMPTS) { _ ->
                 val versions = versions()
                 val cached = unloaded.get()?.takeIf { it.versions == versions }
@@ -52,6 +60,7 @@ class LiveActiveSessionRepository(
             // The engines kept changing under us; the table itself is always a consistent answer.
             delegate.findAll().bind()
         }
+    }
 
     private fun versions(): List<Long> = engines.map { it.sessionSetVersion() }
 

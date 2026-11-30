@@ -2808,6 +2808,17 @@ export interface components {
                 "application/problem+json": components["schemas"]["ProblemDetails"];
             };
         };
+        /** @description Temporarily unavailable while this standby follower waits during a rolling update; retry after Retry-After */
+        ServiceUnavailable: {
+            headers: {
+                /** @description Suggested wait time in seconds before retrying */
+                "Retry-After"?: string;
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["ProblemDetails"];
+            };
+        };
     };
     parameters: never;
     requestBodies: never;
@@ -4265,6 +4276,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["PayloadTooLarge"];
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     uploadTautulliChunk: {
@@ -4338,6 +4350,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["PayloadTooLarge"];
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     finalizeTautulliUpload: {
@@ -4406,6 +4419,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["PayloadTooLarge"];
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     deleteTautulliUpload: {
@@ -4453,6 +4467,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     startTautulliImportJob: {
@@ -4525,6 +4540,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["PayloadTooLarge"];
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     getTautulliImportJob: {
@@ -4574,6 +4590,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     listGuardrails: {
@@ -5114,6 +5131,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     pollPlexOAuth: {
@@ -5181,6 +5199,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     discoverPlexServers: {
@@ -5258,6 +5277,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     selectPlexServer: {
@@ -5337,6 +5357,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     getJellyfinConnectionStatus: {
@@ -5445,6 +5466,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     pollJellyfinQuickConnect: {
@@ -5512,6 +5534,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     listServers: {
@@ -5646,6 +5669,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     removeAdminServer: {
@@ -6162,6 +6186,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     terminateStream: {
@@ -6246,6 +6271,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     listUsers: {
@@ -7186,6 +7212,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     tautulliApi: {

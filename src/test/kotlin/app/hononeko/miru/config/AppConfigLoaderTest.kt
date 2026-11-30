@@ -95,6 +95,30 @@ class AppConfigLoaderTest :
                             "not-a-number",
                         ),
                     ),
+                    Bound(
+                        "LEADER_ELECTION_RETRY_INTERVAL_SECONDS",
+                        listOf(
+                            "${LeaderElectionConfig.MIN_RETRY_INTERVAL_SECONDS}",
+                            "${LeaderElectionConfig.MAX_RETRY_INTERVAL_SECONDS}",
+                        ),
+                        listOf(
+                            "${LeaderElectionConfig.MIN_RETRY_INTERVAL_SECONDS - 1}",
+                            "${LeaderElectionConfig.MAX_RETRY_INTERVAL_SECONDS + 1}",
+                            "fast",
+                        ),
+                    ),
+                    Bound(
+                        "LEADER_ELECTION_HEALTH_CHECK_INTERVAL_SECONDS",
+                        listOf(
+                            "${LeaderElectionConfig.MIN_HEALTH_CHECK_INTERVAL_SECONDS}",
+                            "${LeaderElectionConfig.MAX_HEALTH_CHECK_INTERVAL_SECONDS}",
+                        ),
+                        listOf(
+                            "${LeaderElectionConfig.MIN_HEALTH_CHECK_INTERVAL_SECONDS - 1}",
+                            "${LeaderElectionConfig.MAX_HEALTH_CHECK_INTERVAL_SECONDS + 1}",
+                            "slow",
+                        ),
+                    ),
                 )
 
             for (bound in bounds) {
@@ -879,5 +903,86 @@ class AppConfigLoaderTest :
             } finally {
                 tempRoot.toFile().deleteRecursively()
             }
+        }
+
+        test("loads and validates LeaderElectionConfig from env and HOCON and rejects SQLite enablement") {
+            val defaults = AppConfigLoader.load(env = baseSqliteEnv()).shouldBeRight()
+            defaults.leaderElection shouldBe
+                LeaderElectionConfig(
+                    enabled = false,
+                    lockKey = LeaderElectionConfig.DEFAULT_LOCK_KEY,
+                    retryIntervalSeconds = 1,
+                    healthCheckIntervalSeconds = 5,
+                )
+
+            val pgEnv =
+                baseSqliteEnv(
+                    mapOf(
+                        "DB_ENGINE" to "postgres",
+                        "DATABASE_URL" to "jdbc:postgresql://db.local:5432/miru",
+                        "DATABASE_USER" to "miru",
+                        "DATABASE_PASSWORD" to "db-password",
+                        "LEADER_ELECTION_ENABLED" to "true",
+                        "LEADER_ELECTION_LOCK_KEY" to "-42",
+                        "LEADER_ELECTION_RETRY_INTERVAL_SECONDS" to "2",
+                        "LEADER_ELECTION_HEALTH_CHECK_INTERVAL_SECONDS" to "10",
+                    ),
+                )
+            val fromEnv = AppConfigLoader.load(env = pgEnv).shouldBeRight()
+            fromEnv.leaderElection shouldBe
+                LeaderElectionConfig(
+                    enabled = true,
+                    lockKey = -42L,
+                    retryIntervalSeconds = 2,
+                    healthCheckIntervalSeconds = 10,
+                )
+
+            val fromHocon =
+                AppConfigLoader
+                    .load(
+                        env = emptyMap(),
+                        hocon =
+                            MapApplicationConfig(
+                                "miru.database.engine" to "postgres",
+                                "miru.database.postgres.url" to "jdbc:postgresql://db.local:5432/miru",
+                                "miru.database.postgres.user" to "miru",
+                                "miru.database.postgres.password" to "db-password",
+                                "miru.auth.mode" to "none",
+                                "miru.leaderElection.enabled" to "true",
+                                "miru.leaderElection.lockKey" to "9876543210",
+                                "miru.leaderElection.retryIntervalSeconds" to "3",
+                                "miru.leaderElection.healthCheckIntervalSeconds" to "15",
+                            ),
+                    ).shouldBeRight()
+            fromHocon.leaderElection shouldBe
+                LeaderElectionConfig(
+                    enabled = true,
+                    lockKey = 9_876_543_210L,
+                    retryIntervalSeconds = 3,
+                    healthCheckIntervalSeconds = 15,
+                )
+
+            val sqliteEnabled =
+                AppConfigLoader
+                    .load(env = baseSqliteEnv(mapOf("LEADER_ELECTION_ENABLED" to "true")))
+                    .shouldBeLeft()
+            sqliteEnabled.fieldErrors shouldBe
+                mapOf(
+                    "LEADER_ELECTION_ENABLED" to
+                        "requires DB_ENGINE=postgres (SQLite deployments must use Recreate or StatefulSet)",
+                )
+
+            val invalidValues =
+                AppConfigLoader
+                    .load(
+                        env =
+                            baseSqliteEnv(
+                                mapOf(
+                                    "LEADER_ELECTION_ENABLED" to "maybe",
+                                    "LEADER_ELECTION_LOCK_KEY" to "not-a-long",
+                                ),
+                            ),
+                    ).shouldBeLeft()
+            invalidValues.fieldErrors.keys shouldBe setOf("LEADER_ELECTION_ENABLED", "LEADER_ELECTION_LOCK_KEY")
         }
     })

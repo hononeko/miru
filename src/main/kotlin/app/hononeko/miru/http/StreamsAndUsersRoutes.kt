@@ -9,6 +9,7 @@ import app.hononeko.miru.auth.requireMiruPrincipal
 import app.hononeko.miru.config.AuthMode
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.ensureSseShutdownJob
+import app.hononeko.miru.leadership.LeadershipState
 import app.hononeko.miru.service.StreamsAndUsersService
 import app.hononeko.miru.session.SessionEvent
 import arrow.core.Either
@@ -50,9 +51,10 @@ fun Route.streamsAndUsersRoutes(
     streamsAndUsersService: StreamsAndUsersService,
     sessionEvents: SharedFlow<SessionEvent>? = null,
     keepaliveInterval: Duration = DEFAULT_SSE_KEEPALIVE_INTERVAL,
+    leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
 ) {
     val sessionEventFrames = sessionEvents?.let { SessionEventFrames(it, streamsAndUsersService, application) }
-    val sseShutdownJob = application.ensureSseShutdownJob()
+    application.ensureSseShutdownJob()
     authenticated(authService = authService, authMode = authMode) {
         route("/api/v1/streams") {
             get {
@@ -65,27 +67,34 @@ fun Route.streamsAndUsersRoutes(
                 call.respondEither(result)
             }
 
-            sse("/events") {
-                if (sseShutdownJob.isCompleted) {
-                    return@sse
-                }
-                val serverId = call.request.queryParameters["serverId"]?.trim()?.takeIf { it.isNotEmpty() }
-                val principal =
-                    call.requireMiruPrincipal().fold(
-                        ifLeft = { error ->
-                            logger.debug("Unauthorized SSE connection attempt: {}", error.message)
-                            return@sse
-                        },
-                        ifRight = { it },
+            leaderOnly(
+                leadershipState = leadershipState,
+                detail = "Live stream events are temporarily unavailable while this instance is standing by " +
+                    "during a rolling update; please retry shortly.",
+            ) {
+                sse("/events") {
+                    val sseShutdownJob = application.ensureSseShutdownJob()
+                    if (sseShutdownJob.isCompleted) {
+                        return@sse
+                    }
+                    val serverId = call.request.queryParameters["serverId"]?.trim()?.takeIf { it.isNotEmpty() }
+                    val principal =
+                        call.requireMiruPrincipal().fold(
+                            ifLeft = { error ->
+                                logger.debug("Unauthorized SSE connection attempt: {}", error.message)
+                                return@sse
+                            },
+                            ifRight = { it },
+                        )
+                    streamEventsSse(
+                        principal = principal,
+                        streamsAndUsersService = streamsAndUsersService,
+                        sessionEventFrames = sessionEventFrames,
+                        keepaliveInterval = keepaliveInterval,
+                        shutdownJob = sseShutdownJob,
+                        serverId = serverId,
                     )
-                streamEventsSse(
-                    principal = principal,
-                    streamsAndUsersService = streamsAndUsersService,
-                    sessionEventFrames = sessionEventFrames,
-                    keepaliveInterval = keepaliveInterval,
-                    shutdownJob = sseShutdownJob,
-                    serverId = serverId,
-                )
+                }
             }
         }
 

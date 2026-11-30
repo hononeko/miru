@@ -108,6 +108,7 @@ class StatsResultCache(
     private val maxEntries: Int = DEFAULT_MAX_ENTRIES,
     private val maxEntryBytes: Long = maxBytes / MAX_ENTRY_SHARE_DIVISOR,
     private val weigher: (StatsCacheEndpoint<*>, Any) -> Long = ::estimatedRetainedBytes,
+    private val isCacheActive: () -> Boolean = { true },
 ) {
     init {
         require(maxBytes >= 0) { "maxBytes must be >= 0" }
@@ -132,7 +133,7 @@ class StatsResultCache(
     var listener: StatsCacheListener? = null
 
     val enabled: Boolean
-        get() = maxBytes > 0 && maxEntries > 0
+        get() = maxBytes > 0 && maxEntries > 0 && isCacheActive()
 
     fun currentGeneration(): Long = generation.get()
 
@@ -229,11 +230,12 @@ class StatsResultCache(
         value: Any,
         nowMs: Long,
     ) {
+        if (!enabled) return
         val weight = weigher(key.endpoint, value)
         if (weight > maxEntryBytes || weight > maxBytes) return
         synchronized(lock) {
-            // A write landed while this was computed, so the payload may predate it
-            if (key.generation != generation.get()) return
+            // A write landed or leadership changed while this was computed, so the payload may be stale
+            if (!enabled || key.generation != generation.get()) return
             entries.remove(key)?.let { previous -> currentBytes -= previous.weight }
             evictExpiredLocked(nowMs)
             val iterator = entries.values.iterator()

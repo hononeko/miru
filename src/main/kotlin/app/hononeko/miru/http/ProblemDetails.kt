@@ -46,6 +46,7 @@ fun MiruError.toHttpStatus(): HttpStatusCode =
         is MiruError.Conflict -> HttpStatusCode.Conflict
         is MiruError.PayloadTooLarge -> HttpStatusCode.PayloadTooLarge
         is MiruError.TooManyRequests -> HttpStatusCode.TooManyRequests
+        is MiruError.ServiceUnavailable -> HttpStatusCode.ServiceUnavailable
         is MiruError.UpstreamAuthError -> HttpStatusCode.BadGateway
         is MiruError.UpstreamUnavailable -> HttpStatusCode.BadGateway
         is MiruError.PersistenceError -> HttpStatusCode.InternalServerError
@@ -115,6 +116,15 @@ fun MiruError.toProblemDetails(instance: String? = null): ProblemDetails {
             ProblemDetails(
                 type = "https://miru.hononeko.app/errors/too-many-requests",
                 title = "Too Many Requests",
+                status = status.value,
+                detail = message,
+                instance = instance,
+            )
+
+        is MiruError.ServiceUnavailable ->
+            ProblemDetails(
+                type = "https://miru.hononeko.app/errors/service-unavailable",
+                title = "Service Unavailable",
                 status = status.value,
                 detail = message,
                 instance = instance,
@@ -190,8 +200,14 @@ suspend fun ApplicationCall.respondError(error: MiruError) {
             errorLogger.debug("Request error ({}) at {}: {}", status.value, request.path(), error.message)
     }
 
-    if (error is MiruError.TooManyRequests) {
-        response.header(HttpHeaders.RetryAfter, error.retryAfterSeconds.coerceAtLeast(1L).toString())
+    val retryAfterSeconds =
+        when (error) {
+            is MiruError.TooManyRequests -> error.retryAfterSeconds
+            is MiruError.ServiceUnavailable -> error.retryAfterSeconds
+            else -> null
+        }
+    if (retryAfterSeconds != null) {
+        response.header(HttpHeaders.RetryAfter, retryAfterSeconds.coerceAtLeast(1L).toString())
     }
 
     val problem = error.toProblemDetails(instance = request.uri)

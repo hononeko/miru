@@ -15,6 +15,7 @@ import java.util.concurrent.atomic.AtomicReference
  * the write returns. Rows may carry secrets (encrypted tokens), so [toString] never prints them.
  */
 class ReferenceTableSnapshot<T>(
+    private val isCacheActive: () -> Boolean = { true },
     private val load: suspend () -> Either<MiruError.PersistenceError, List<T>>,
 ) {
     private class Loaded<T>(
@@ -32,12 +33,18 @@ class ReferenceTableSnapshot<T>(
     fun generation(): Long = generation.get()
 
     suspend fun rows(): Either<MiruError.PersistenceError, List<T>> {
+        if (!isCacheActive()) return load()
         current()?.let { return Either.Right(it) }
         return loadMutex.withLock {
+            if (!isCacheActive()) return@withLock load()
             current()?.let { return@withLock Either.Right(it) }
             val startedIn = generation.get()
             load().map { rows ->
-                rows.toList().also { snapshot -> loaded.set(Loaded(startedIn, snapshot)) }
+                rows.toList().also { snapshot ->
+                    if (isCacheActive()) {
+                        loaded.set(Loaded(startedIn, snapshot))
+                    }
+                }
             }
         }
     }

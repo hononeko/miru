@@ -57,3 +57,4 @@ Exact path for route modules: `src/main/kotlin/app/hononeko/miru/http/<File>.kt`
 - **SSE & compression:** `/api/v1/streams/events` sends initial `snapshot`, then shared pre-encoded
   `SessionEventFrames` (`session_started` / `session_updated` / `session_stopped`) + keepalive pings.
   Excluded from Ktor gzip/deflate in `Application.kt`.
+- **Follower guard:** `LeaderOnlyPlugin.kt` (`Route.leaderOnly`) returns `503 Service Unavailable` + `Retry-After` on SSE and leader-only mutating routes while standing by as a follower.

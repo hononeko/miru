@@ -18,6 +18,11 @@ spec:
   {{- with .Values.strategy }}
   strategy:
     {{- toYaml . | nindent 4 }}
+    {{- if and (eq .type "RollingUpdate") (not .rollingUpdate) }}
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+    {{- end }}
   {{- end }}
   selector:
     matchLabels:

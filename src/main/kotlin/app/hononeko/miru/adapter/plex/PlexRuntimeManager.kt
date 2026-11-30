@@ -58,6 +58,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -242,9 +243,10 @@ class PlexRuntimeManager(
         )
     val websocketReconnected: SharedFlow<Unit> = _websocketReconnected.asSharedFlow()
 
+    private val lifecycleLock = Any()
     private val reloadMutex = Mutex()
     private val serverIdMutex = Mutex()
-    private val managerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("plex-runtime-manager"))
+    private var managerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("plex-runtime-manager"))
 
     @Volatile
     private var activeBaseUrl: String? = null
@@ -329,10 +331,14 @@ class PlexRuntimeManager(
     }
 
     override fun start() {
-        startupJob =
-            managerScope.launch {
-                initialize()
-            }
+        synchronized(lifecycleLock) {
+            if (startupJob?.isActive == true) return
+            val scope = ensureManagerScopeLocked()
+            startupJob =
+                scope.launch {
+                    initialize()
+                }
+        }
     }
 
     suspend fun initialize(): Either<MiruError, Boolean> =
@@ -378,12 +384,11 @@ class PlexRuntimeManager(
     }
 
     override suspend fun disconnect(serverId: String?): Either<MiruError, Int> {
-        val pendingStartup = startupJob
-        startupJob = null
+        val (pendingStartup, pendingSync) =
+            synchronized(lifecycleLock) {
+                startupJob.also { startupJob = null } to postReloadSyncJob.also { postReloadSyncJob = null }
+            }
         pendingStartup?.cancelAndJoin()
-
-        val pendingSync = postReloadSyncJob
-        postReloadSyncJob = null
         pendingSync?.cancelAndJoin()
 
         return reloadMutex.withLock {
@@ -404,19 +409,28 @@ class PlexRuntimeManager(
     }
 
     override suspend fun stop() {
-        val pendingStartup = startupJob
-        startupJob = null
+        val (pendingStartup, pendingSync) =
+            synchronized(lifecycleLock) {
+                startupJob.also { startupJob = null } to postReloadSyncJob.also { postReloadSyncJob = null }
+            }
         pendingStartup?.cancelAndJoin()
-
-        val pendingSync = postReloadSyncJob
-        postReloadSyncJob = null
         pendingSync?.cancelAndJoin()
 
         reloadMutex.withLock {
             stopActivePipelineLocked()
             clearActiveStateLocked()
+            sessionEngine.resetInMemoryState()
         }
-        managerScope.cancel()
+        synchronized(lifecycleLock) {
+            managerScope.cancel()
+        }
+    }
+
+    private fun ensureManagerScopeLocked(): CoroutineScope {
+        if (!managerScope.isActive) {
+            managerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("plex-runtime-manager"))
+        }
+        return managerScope
     }
 
     private fun clearActiveStateLocked() {
@@ -537,17 +551,19 @@ class PlexRuntimeManager(
 
         if (triggerSync) {
             onReloadLibrarySync?.let { syncCallback ->
-                postReloadSyncJob?.cancel()
-                postReloadSyncJob =
-                    managerScope.launch(CoroutineName("plex-post-reload-sync")) {
-                        try {
-                            syncCallback()
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            runtimeLogger.warn("Post-reload library sync failed: {}", e.message)
+                synchronized(lifecycleLock) {
+                    postReloadSyncJob?.cancel()
+                    postReloadSyncJob =
+                        ensureManagerScopeLocked().launch(CoroutineName("plex-post-reload-sync")) {
+                            try {
+                                syncCallback()
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                runtimeLogger.warn("Post-reload library sync failed: {}", e.message)
+                            }
                         }
-                    }
+                }
             }
         }
     }

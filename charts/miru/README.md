@@ -77,7 +77,29 @@ database:
 
 Set the password with `--set database.postgres.password=...`, or as `DATABASE_PASSWORD` in your `existingSecret`. Keep it out of the URL, which goes into the `ConfigMap`.
 
-Even with PostgreSQL, `Deployment` still requires `strategy.type: Recreate` (and `replicaCount <= 1`): Miru has no leader election, so overlapping pods during a `Deployment` `RollingUpdate` would record duplicate streams, trigger duplicate guardrails, and emit duplicate webhooks. If you prefer a `StatefulSet` controller, `workload.kind: StatefulSet` with `updateStrategy.type: RollingUpdate` terminates `pod-0` before recreating it.
+#### Zero-downtime `RollingUpdate` with PostgreSQL leader election
+
+To roll out new pods without downtime, enable PostgreSQL advisory-lock leader election alongside `strategy.type: RollingUpdate`:
+
+```yaml
+database:
+  engine: postgres
+  postgres:
+    url: jdbc:postgresql://postgres.database.svc.cluster.local:5432/miru
+    user: miru
+
+existingSecret: miru-secrets
+
+leaderElection:
+  enabled: true
+  # Set to 0 on Kubernetes < 1.30 (native lifecycle.preStop.sleep requires K8s >= 1.30).
+  preStopSleepSeconds: 5
+
+strategy:
+  type: RollingUpdate
+```
+
+The new pod boots, passes `/readyz` as a standby follower (bypassing per-pod caches and returning `503 Service Unavailable` + `Retry-After` on leader-only endpoints), waits for the terminating leader to sleep `preStopSleepSeconds` while Services/Endpoints drain, stop background workers, and release the PostgreSQL advisory lock, and then promotes cleanly without duplicate plays, guardrails, or webhooks. When `leaderElection.enabled` is `false` (default), `Deployment` requires `strategy.type: Recreate` (or `workload.kind: StatefulSet`, whose `updateStrategy.type: RollingUpdate` terminates `pod-0` before recreating it).
 
 ### 3. Ingress or Gateway API (`HTTPRoute`)
 
@@ -234,7 +256,7 @@ Miru runs as a single pod (`replicaCount` is capped at `0` or `1` because Miru h
 | **Headless Service** | None | `Service` (`<fullname>-headless`, `clusterIP: None`) |
 | **SQLite PVC (default)** | Standalone `PersistentVolumeClaim` (`<fullname>-data`) | `spec.volumeClaimTemplates` (`data`, creating PVC `data-<fullname>-0`) |
 | **`existingClaim` / `postgres` / `persistence.enabled: false`** | Omits standalone PVC; mounts `existingClaim` or `emptyDir` | Omits `volumeClaimTemplates`; mounts `existingClaim` or `emptyDir` |
-| **Upgrade behavior** | `strategy.type: Recreate` (refuses `RollingUpdate` for both SQLite and PostgreSQL) | `workload.statefulSet.updateStrategy.type: RollingUpdate` or `OnDelete` (terminates `pod-0` before recreating it; `strategy.*` is ignored) |
+| **Upgrade behavior** | `strategy.type: Recreate` (or `RollingUpdate` with `database.engine=postgres` and `leaderElection.enabled=true`) | `workload.statefulSet.updateStrategy.type: RollingUpdate` or `OnDelete` (terminates `pod-0` before recreating it; `strategy.*` is ignored) |
 | **PVC retention on uninstall** | `persistence.keep: true` adds `helm.sh/resource-policy: keep` to `<fullname>-data` | `workload.statefulSet.persistentVolumeClaimRetentionPolicy.whenDeleted` (`Retain` or `Delete`) |
 | **When to choose** | Standard single-pod installs, PostgreSQL deployments, or simple Helm-managed PVCs | GitOps / backup tools expecting `StatefulSet` `volumeClaimTemplates` (e.g. VolSync / Kopiur) or stable pod ordinal DNS (`<fullname>-0.<fullname>-headless`) |
 
@@ -360,8 +382,9 @@ A `Deployment` mounts a standalone PVC named `<fullname>-data` (for example `mir
 Both `values.schema.json` and the chart's `miru.validate` helper reject unsafe or conflicting settings at render/lint time:
 
 - `workload.kind` must be `Deployment` or `StatefulSet`.
-- `replicaCount` must be `0` or `1` (multiple pods would duplicate playback history).
-- `strategy.type: RollingUpdate` is rejected when `workload.kind` is `Deployment` regardless of database engine (`sqlite` or `postgres`), because Miru has no leader election and overlapping pods would record duplicate streams, guardrails, and webhooks (ignored when `workload.kind` is `StatefulSet`, whose `updateStrategy.type: RollingUpdate` terminates `pod-0` before recreating it).
+- `replicaCount` must be `0` or `1` (multiple active pods would duplicate playback history).
+- `leaderElection.enabled: true` is rejected unless `database.engine` is `postgres` (`postgresql`).
+- `strategy.type: RollingUpdate` is rejected when `workload.kind` is `Deployment` unless `database.engine` is `postgres` (`postgresql`) and `leaderElection.enabled` is `true` (ignored when `workload.kind` is `StatefulSet`, whose `updateStrategy.type: RollingUpdate` terminates `pod-0` before recreating it).
 - `strategy.rollingUpdate` cannot be set when `strategy.type` is `Recreate` in `Deployment` mode.
 - `persistence.dataSource` and `persistence.dataSourceRef` cannot be set simultaneously.
 - Neither `persistence.dataSource` nor `persistence.dataSourceRef` may be set alongside `persistence.existingClaim`.

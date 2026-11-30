@@ -20,8 +20,11 @@ import org.jetbrains.exposed.v1.core.ResultRow
 import org.jetbrains.exposed.v1.core.SortOrder
 import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.eq
+import org.jetbrains.exposed.v1.core.statements.UpdateBuilder
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.insert
+import org.jetbrains.exposed.v1.jdbc.insertIgnore
+import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.upsert
 
@@ -35,6 +38,10 @@ interface GuardrailRuleRepository {
 
 interface StreamTerminationAuditRepository {
     suspend fun insert(record: StreamTerminationAuditRecord): Either<MiruError.PersistenceError, StreamTerminationAuditRecord>
+
+    suspend fun insertIfAbsent(record: StreamTerminationAuditRecord): Either<MiruError.PersistenceError, Boolean>
+
+    suspend fun existsByIdempotencyKey(idempotencyKey: String): Either<MiruError.PersistenceError, Boolean>
 
     suspend fun query(
         filter: TerminationAuditFilter = TerminationAuditFilter(),
@@ -103,28 +110,48 @@ class ExposedStreamTerminationAuditRepository(
         record: StreamTerminationAuditRecord,
     ): Either<MiruError.PersistenceError, StreamTerminationAuditRecord> =
         database.exposedQuery("stream_termination_audit_insert") {
-            StreamTerminationAuditTable.insert {
-                it[id] = record.id
-                it[createdAtMs] = record.createdAtMs
-                it[serverId] = record.serverId
-                it[sessionId] = record.sessionId
-                it[sessionKey] = record.sessionKey
-                it[auditSource] = record.source.name
-                it[action] = record.action.name
-                it[ruleType] = record.ruleType?.name
-                it[actorAccountId] = record.actorAccountId
-                it[actorName] = record.actorName
-                it[targetUserId] = record.targetUserId
-                it[targetUsername] = record.targetUsername
-                it[mediaRatingKey] = record.mediaRatingKey
-                it[mediaTitle] = record.mediaTitle
-                it[streamDecision] = record.streamDecision
-                it[videoResolution] = record.videoResolution
-                it[reason] = record.reason
-                it[errorDetail] = record.errorDetail
-            }
+            StreamTerminationAuditTable.insert { populateAuditInsert(it, record) }
             record
         }
+
+    override suspend fun insertIfAbsent(record: StreamTerminationAuditRecord): Either<MiruError.PersistenceError, Boolean> =
+        database.exposedQuery("stream_termination_audit_insert_if_absent") {
+            StreamTerminationAuditTable.insertIgnore { populateAuditInsert(it, record) }.insertedCount > 0
+        }
+
+    override suspend fun existsByIdempotencyKey(idempotencyKey: String): Either<MiruError.PersistenceError, Boolean> =
+        readDatabase.exposedReadQuery("stream_termination_audit_exists_by_idempotency") {
+            StreamTerminationAuditTable
+                .select(StreamTerminationAuditTable.id)
+                .where { StreamTerminationAuditTable.idempotencyKey eq idempotencyKey }
+                .limit(1)
+                .any()
+        }
+
+    private fun populateAuditInsert(
+        stmt: UpdateBuilder<*>,
+        record: StreamTerminationAuditRecord,
+    ) {
+        stmt[StreamTerminationAuditTable.id] = record.id
+        stmt[StreamTerminationAuditTable.createdAtMs] = record.createdAtMs
+        stmt[StreamTerminationAuditTable.serverId] = record.serverId
+        stmt[StreamTerminationAuditTable.sessionId] = record.sessionId
+        stmt[StreamTerminationAuditTable.sessionKey] = record.sessionKey
+        stmt[StreamTerminationAuditTable.auditSource] = record.source.name
+        stmt[StreamTerminationAuditTable.action] = record.action.name
+        stmt[StreamTerminationAuditTable.ruleType] = record.ruleType?.name
+        stmt[StreamTerminationAuditTable.actorAccountId] = record.actorAccountId
+        stmt[StreamTerminationAuditTable.actorName] = record.actorName
+        stmt[StreamTerminationAuditTable.targetUserId] = record.targetUserId
+        stmt[StreamTerminationAuditTable.targetUsername] = record.targetUsername
+        stmt[StreamTerminationAuditTable.mediaRatingKey] = record.mediaRatingKey
+        stmt[StreamTerminationAuditTable.mediaTitle] = record.mediaTitle
+        stmt[StreamTerminationAuditTable.streamDecision] = record.streamDecision
+        stmt[StreamTerminationAuditTable.videoResolution] = record.videoResolution
+        stmt[StreamTerminationAuditTable.reason] = record.reason
+        stmt[StreamTerminationAuditTable.errorDetail] = record.errorDetail
+        stmt[StreamTerminationAuditTable.idempotencyKey] = record.idempotencyKey
+    }
 
     override suspend fun query(filter: TerminationAuditFilter): Either<MiruError.PersistenceError, TerminationAuditPage> {
         val safeLimit = filter.limit.coerceAtLeast(0)
@@ -201,4 +228,5 @@ private fun ResultRow.toStreamTerminationAuditRecord(): StreamTerminationAuditRe
         videoResolution = this[StreamTerminationAuditTable.videoResolution],
         reason = this[StreamTerminationAuditTable.reason],
         errorDetail = this[StreamTerminationAuditTable.errorDetail],
+        idempotencyKey = this[StreamTerminationAuditTable.idempotencyKey],
     )

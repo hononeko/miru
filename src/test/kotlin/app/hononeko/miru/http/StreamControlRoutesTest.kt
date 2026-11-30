@@ -76,7 +76,9 @@ import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import java.nio.file.Files
@@ -693,6 +695,128 @@ class StreamControlRoutesTest :
                 afterSuccess.items.first().action shouldBe TerminationAuditAction.TERMINATED
                 afterSuccess.items.first().errorDetail.shouldBeNull()
                 afterSuccess.items.first().targetUsername shouldBe "Uncle Bob"
+            }
+        }
+
+        test("automated guardrail enforcement is idempotent across concurrent StreamControlService instances") {
+            createHarness(
+                guardrailsConfig =
+                    GuardrailsConfig(
+                        transcode4kMode = GuardrailMode.WARN,
+                        transcode4kMessage = "No 4K transcode",
+                    ),
+            ).use { harness ->
+                val session = seedStreamFixture(harness)
+                val secondService =
+                    StreamControlService(
+                        adapter = harness.adapter,
+                        activeSessionRepository = harness.activeSessionRepo,
+                        userRepository = harness.userRepo,
+                        guardrailRuleRepository = harness.guardrailRepo,
+                        auditRepository = harness.auditRepo,
+                        guardrailsConfig =
+                            GuardrailsConfig(
+                                transcode4kMode = GuardrailMode.WARN,
+                                transcode4kMessage = "No 4K transcode",
+                            ),
+                        clock = { harness.nowMs },
+                    )
+
+                // Concurrent WARN across two services -> single WARNED row
+                runTest(UnconfinedTestDispatcher()) {
+                    listOf(
+                        async { harness.service.evaluateActiveSessions(listOf(session)) },
+                        async { secondService.evaluateActiveSessions(listOf(session)) },
+                    ).awaitAll()
+                }
+                val afterWarn = harness.auditRepo.query(TerminationAuditFilter()).shouldBeRight()
+                afterWarn.totalCount shouldBe 1L
+                afterWarn.items.single().idempotencyKey shouldBe
+                    "guardrail:TRANSCODE_4K:${session.serverId}:${session.sessionKey}:${session.media.ratingKey}:${session.startedAtMs}:WARNED"
+
+                // Switch to ENFORCE and run concurrently -> single TERMINATED row and single StreamTerminatedEvent
+                val adminLogin = harness.authService.setupInitialAdmin("admin", "Admin-password-123").shouldBeRight()
+                harness.service
+                    .updateGuardrail(
+                        adminLogin.principal,
+                        "TRANSCODE_4K",
+                        UpdateGuardrailRuleRequest(mode = GuardrailMode.ENFORCE, message = "4K stopped"),
+                    ).shouldBeRight()
+                harness.nowMs += 5_000L
+
+                val emittedEvents = mutableListOf<String>()
+                runTest(UnconfinedTestDispatcher()) {
+                    val j1 = launch { harness.service.terminatedEvents.collect { emittedEvents += "s1:${it.session.sessionKey}" } }
+                    val j2 = launch { secondService.terminatedEvents.collect { emittedEvents += "s2:${it.session.sessionKey}" } }
+                    listOf(
+                        async { harness.service.evaluateActiveSessions(listOf(session)) },
+                        async { secondService.evaluateActiveSessions(listOf(session)) },
+                    ).awaitAll()
+                    j1.cancel()
+                    j2.cancel()
+                }
+                emittedEvents shouldHaveSize 1
+                val afterEnforce = harness.auditRepo.query(TerminationAuditFilter()).shouldBeRight()
+                afterEnforce.totalCount shouldBe 2L
+                afterEnforce.items.first().action shouldBe TerminationAuditAction.TERMINATED
+                afterEnforce.items.first().idempotencyKey shouldBe
+                    "guardrail:TRANSCODE_4K:${session.serverId}:${session.sessionKey}:${session.media.ratingKey}:${session.startedAtMs}:TERMINATED"
+
+                // Fresh third service sees :TERMINATED in DB and skips terminateOnServer completely
+                val callsBeforeThird = harness.adapter.terminatedCalls.size
+                val thirdService =
+                    StreamControlService(
+                        adapter = harness.adapter,
+                        activeSessionRepository = harness.activeSessionRepo,
+                        userRepository = harness.userRepo,
+                        guardrailRuleRepository = harness.guardrailRepo,
+                        auditRepository = harness.auditRepo,
+                        clock = { harness.nowMs },
+                    )
+                thirdService.evaluateActiveSessions(listOf(session))
+                harness.adapter.terminatedCalls shouldHaveSize callsBeforeThird
+
+                // If terminateOnServer fails AFTER :TERMINATED was already persisted in a race, no TERMINATE_FAILED row is added
+                var checkCount = 0
+                val raceService =
+                    StreamControlService(
+                        adapter = harness.adapter,
+                        activeSessionRepository = harness.activeSessionRepo,
+                        userRepository = harness.userRepo,
+                        guardrailRuleRepository = harness.guardrailRepo,
+                        auditRepository =
+                            object : StreamTerminationAuditRepository by harness.auditRepo {
+                                override suspend fun existsByIdempotencyKey(idempotencyKey: String) =
+                                    Either.Right(checkCount++ > 0)
+                            },
+                        clock = { harness.nowMs },
+                    )
+                harness.adapter.terminateResponse = { _, _ -> MiruError.NotFound("session", "already gone").left() }
+                raceService.evaluateActiveSessions(listOf(session))
+                harness.auditRepo.query(TerminationAuditFilter()).shouldBeRight().totalCount shouldBe 2L
+                harness.adapter.terminateResponse = { _, _ -> Unit.right() }
+
+                // Failing insertIfAbsent does not fail termination and still emits terminated event
+                val failingAuditService =
+                    StreamControlService(
+                        adapter = harness.adapter,
+                        activeSessionRepository = harness.activeSessionRepo,
+                        userRepository = harness.userRepo,
+                        guardrailRuleRepository = harness.guardrailRepo,
+                        auditRepository =
+                            object : StreamTerminationAuditRepository by harness.auditRepo {
+                                override suspend fun existsByIdempotencyKey(idempotencyKey: String) = false.right()
+
+                                override suspend fun insertIfAbsent(record: StreamTerminationAuditRecord) =
+                                    MiruError.PersistenceError("audit_insert", "disk full").left()
+                            },
+                        clock = { harness.nowMs },
+                    )
+                runTest(UnconfinedTestDispatcher()) {
+                    val event = async { failingAuditService.terminatedEvents.first() }
+                    failingAuditService.evaluateActiveSessions(listOf(session))
+                    event.await().ruleType shouldBe GuardrailRuleType.TRANSCODE_4K
+                }
             }
         }
     })

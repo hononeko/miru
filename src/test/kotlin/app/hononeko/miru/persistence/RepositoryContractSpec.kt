@@ -1,7 +1,17 @@
 package app.hononeko.miru.persistence
 
+import app.hononeko.miru.adapter.ActiveStreamSnapshot
+import app.hononeko.miru.adapter.MediaType
+import app.hononeko.miru.adapter.PlaybackState
+import app.hononeko.miru.adapter.StreamDecision
+import app.hononeko.miru.adapter.StreamLocation
+import app.hononeko.miru.adapter.StreamMedia
+import app.hononeko.miru.adapter.StreamPlayer
+import app.hononeko.miru.adapter.StreamTechnicalInfo
+import app.hononeko.miru.adapter.StreamUser
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.auth.MiruRole
+import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.importer.TautulliImportOptions
 import app.hononeko.miru.importer.TautulliImporterService
@@ -31,6 +41,8 @@ import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.PlayerRecord
 import app.hononeko.miru.persistence.model.ResolvedLibraryAccess
+import app.hononeko.miru.persistence.model.SessionFinalizationOutcome
+import app.hononeko.miru.persistence.model.SessionFinalizationRequest
 import app.hononeko.miru.persistence.model.StaleMediaItemRecord
 import app.hononeko.miru.persistence.model.StaleMediaReportRecord
 import app.hononeko.miru.persistence.model.StaleMediaSort
@@ -82,6 +94,16 @@ import app.hononeko.miru.service.HistoryQueryParams
 import app.hononeko.miru.service.LibraryQueryService
 import app.hononeko.miru.service.StreamsAndUsersService
 import app.hononeko.miru.service.ViewerIdentityResolver
+import app.hononeko.miru.session.ReconcileTrigger
+import app.hononeko.miru.session.SessionEvent
+import app.hononeko.miru.session.SessionStateEngine
+import app.hononeko.miru.session.StopReason
+import arrow.core.right
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import java.util.concurrent.atomic.AtomicInteger
 import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.factory.TestFactory
@@ -145,6 +167,8 @@ fun repositoryContractSpec(handleProvider: () -> DatabaseHandle): TestFactory =
         userAliasInvariantTests { ctx }
         activeSessionTests { ctx }
         playbackHistoryTests { ctx }
+        livePlayUniqueIndexAndConcurrencyTests { ctx }
+        livePlayResumeMergeAndRecoveryTests { ctx }
         playbackHistorySummaryTests { ctx }
         mediaPlaySummaryTests { ctx }
         playbackHistorySortTieTests { ctx }
@@ -179,6 +203,7 @@ fun repositoryContractSpec(handleProvider: () -> DatabaseHandle): TestFactory =
         tautulliBatchAndImporterTests { ctx }
         userLibraryAccessTests { ctx }
         guardrailAndAuditTests { ctx }
+        guardrailAuditIdempotencyTests { ctx }
         webhookTests { ctx }
     }
 
@@ -740,6 +765,254 @@ private fun FunSpecRootScope.playbackHistoryTests(ctxProvider: () -> ContractCon
                     ).shouldBeRight()
             userParentPage.totalCount shouldBe 1L
             userParentPage.items shouldContainExactly listOf(r3)
+        }
+    }
+}
+
+private fun contractSnapshot(
+    sessionKey: String = "10",
+    ratingKey: String = "mov-1",
+    state: PlaybackState = PlaybackState.PLAYING,
+    viewOffsetMs: Long = 100_000L,
+    playerMachineId: String = "appletv-1",
+): ActiveStreamSnapshot =
+    ActiveStreamSnapshot(
+        sessionId = "plex-sess-$sessionKey",
+        sessionKey = sessionKey,
+        state = state,
+        viewOffsetMs = viewOffsetMs,
+        media =
+            StreamMedia(
+                ratingKey = ratingKey,
+                mediaType = MediaType.MOVIE,
+                title = "Live Movie $ratingKey",
+                durationMs = 1_000_000L,
+                librarySectionId = "sec-1",
+            ),
+        user = StreamUser(externalId = "1", username = "alice"),
+        player =
+            StreamPlayer(
+                machineIdentifier = playerMachineId,
+                product = "Plex for Apple TV",
+                platform = "tvOS",
+                location = StreamLocation.LAN,
+                isLocal = true,
+            ),
+        technical = StreamTechnicalInfo(decision = StreamDecision.DIRECT_PLAY),
+    )
+
+private fun FunSpecRootScope.livePlayUniqueIndexAndConcurrencyTests(ctxProvider: () -> ContractContext) {
+    context("Live play exactly-once finalization") {
+        test("partial unique index rejects duplicate live_session_key plays while allowing multiple NULL live_session_key rows") {
+            val ctx = ctxProvider()
+            ctx.servers.upsert(sampleServer(id = "srv-1")).shouldBeRight()
+            ctx.users.upsert(sampleUser(id = "u-1", serverId = "srv-1", externalUserId = "1")).shouldBeRight()
+
+            val live =
+                sampleHistory(
+                    id = "hist-live-1",
+                    userId = "u-1",
+                    ratingKey = "mov-1",
+                    startedAtMs = 10_000L,
+                    stoppedAtMs = 120_000L,
+                ).copy(liveSessionKey = "sess-live")
+            ctx.history.insert(live).shouldBeRight()
+            ctx.history.insert(live.copy(id = "hist-live-dup", stoppedAtMs = 125_000L)).shouldBeLeft()
+            ctx.history.insert(live.copy(id = "hist-live-diff-start", startedAtMs = 10_001L)).shouldBeRight()
+            ctx.history.insert(live.copy(id = "hist-live-diff-key", liveSessionKey = "sess-live-2")).shouldBeRight()
+
+            val nullLive1 = live.copy(id = "hist-null-1", liveSessionKey = null)
+            val nullLive2 = live.copy(id = "hist-null-2", liveSessionKey = null)
+            ctx.history.insert(nullLive1).shouldBeRight()
+            ctx.history.insert(nullLive2).shouldBeRight()
+            ctx.history.query(HistoryFilter(serverId = "srv-1")).shouldBeRight().totalCount shouldBe 5L
+        }
+
+        test("two concurrent SessionStateEngine instances finalize the same active session once with one SessionStopped event") {
+            val ctx = ctxProvider()
+            ctx.servers.upsert(sampleServer(id = "srv-1")).shouldBeRight()
+            var nowMs = 10_000L
+            val seq = AtomicInteger(0)
+            fun buildEngine() =
+                SessionStateEngine(
+                    serverIdProvider = { "srv-1".right() },
+                    userRepository = ctx.users,
+                    activeSessionRepository = ctx.sessions,
+                    playbackHistoryRepository = ctx.history,
+                    config = SessionConfig(minPlayDurationSeconds = 60, watchedThresholdPercent = 85),
+                    clock = { nowMs },
+                    idGenerator = { "conc-hist-${seq.incrementAndGet()}" },
+                )
+
+            val engine1 = buildEngine()
+            val engine2 = buildEngine()
+            engine1.reconcile(listOf(contractSnapshot(viewOffsetMs = 10_000L)), ReconcileTrigger.NOTIFICATION).shouldBeRight()
+            engine2.recoverFromPersistence().shouldBeRight()
+            engine1.currentSessions() shouldHaveSize 1
+            engine2.currentSessions() shouldHaveSize 1
+
+            nowMs = 130_000L
+            val stopSnap = listOf(contractSnapshot(state = PlaybackState.STOPPED, viewOffsetMs = 900_000L))
+            val events =
+                coroutineScope {
+                    listOf(
+                        async(Dispatchers.Default) { engine1.reconcile(stopSnap, ReconcileTrigger.NOTIFICATION) },
+                        async(Dispatchers.Default) { engine2.reconcile(stopSnap, ReconcileTrigger.NOTIFICATION) },
+                    ).awaitAll()
+                }.flatMap { it.shouldBeRight() }
+
+            val stopped = events.filterIsInstance<SessionEvent.SessionStopped>()
+            stopped shouldHaveSize 1
+            stopped.single().historyRecord.shouldNotBeNull().watchedDurationSec shouldBe 120
+            stopped.single().historyRecord.shouldNotBeNull().liveSessionKey shouldBe "10"
+
+            val page = ctx.history.query(HistoryFilter(serverId = "srv-1")).shouldBeRight()
+            page.totalCount shouldBe 1L
+            page.items.single().watchedDurationSec shouldBe 120
+            ctx.sessions.findByServer("srv-1").shouldBeRight().shouldBeEmpty()
+            engine1.currentSessions().shouldBeEmpty()
+            engine2.currentSessions().shouldBeEmpty()
+        }
+    }
+}
+
+private fun FunSpecRootScope.livePlayResumeMergeAndRecoveryTests(ctxProvider: () -> ContractContext) {
+    context("Live play resume-merge and recovery") {
+        test("two concurrent SessionStateEngine instances resume-merging the same session do not double watch time") {
+            val ctx = ctxProvider()
+            ctx.servers.upsert(sampleServer(id = "srv-1")).shouldBeRight()
+            ctx.users.upsert(sampleUser(id = "u-1", serverId = "srv-1", externalUserId = "1")).shouldBeRight()
+            ctx.history
+                .insert(
+                    sampleHistory(
+                        id = "hist-prior",
+                        userId = "u-1",
+                        ratingKey = "mov-1",
+                        playerMachineId = "appletv-1",
+                        startedAtMs = 1_000L,
+                        stoppedAtMs = 100_000L,
+                    ).copy(watchedDurationSec = 180, pausedDurationSec = 10, liveSessionKey = "sess-prev"),
+                ).shouldBeRight()
+
+            var nowMs = 150_000L
+            val seq = AtomicInteger(0)
+            fun buildEngine() =
+                SessionStateEngine(
+                    serverIdProvider = { "srv-1".right() },
+                    userRepository = ctx.users,
+                    activeSessionRepository = ctx.sessions,
+                    playbackHistoryRepository = ctx.history,
+                    config = SessionConfig(minPlayDurationSeconds = 120, resumeMergeWindowSeconds = 120, watchedThresholdPercent = 85),
+                    clock = { nowMs },
+                    idGenerator = { "conc-merge-${seq.incrementAndGet()}" },
+                )
+
+            val engine1 = buildEngine()
+            val engine2 = buildEngine()
+            engine1
+                .reconcile(listOf(contractSnapshot(sessionKey = "sess-cur", viewOffsetMs = 500_000L)), ReconcileTrigger.NOTIFICATION)
+                .shouldBeRight()
+            engine2.recoverFromPersistence().shouldBeRight()
+
+            nowMs = 190_000L
+            val stopSnap = listOf(contractSnapshot(sessionKey = "sess-cur", state = PlaybackState.STOPPED, viewOffsetMs = 900_000L))
+            val events =
+                coroutineScope {
+                    listOf(
+                        async(Dispatchers.Default) { engine1.reconcile(stopSnap, ReconcileTrigger.NOTIFICATION) },
+                        async(Dispatchers.Default) { engine2.reconcile(stopSnap, ReconcileTrigger.NOTIFICATION) },
+                    ).awaitAll()
+                }.flatMap { it.shouldBeRight() }
+
+            val stopped = events.filterIsInstance<SessionEvent.SessionStopped>()
+            stopped shouldHaveSize 1
+            stopped.single().mergedIntoHistory shouldBe true
+            val merged = stopped.single().historyRecord.shouldNotBeNull()
+            merged.id shouldBe "hist-prior"
+            merged.watchedDurationSec shouldBe 220
+            merged.startedAtMs shouldBe 1_000L
+            merged.stoppedAtMs shouldBe 190_000L
+            merged.liveSessionKey shouldBe "sess-prev"
+
+            val page = ctx.history.query(HistoryFilter(serverId = "srv-1")).shouldBeRight()
+            page.totalCount shouldBe 1L
+            page.items.single().watchedDurationSec shouldBe 220
+            page.items.single().liveSessionKey shouldBe "sess-prev"
+        }
+
+        test("enforces crash recovery, minPlayDurationSeconds, null playerMachineId match, and insertIgnore deduplication") {
+            val ctx = ctxProvider()
+            ctx.servers.upsert(sampleServer(id = "srv-1")).shouldBeRight()
+            ctx.users.upsert(sampleUser(id = "u-1", serverId = "srv-1", externalUserId = "1")).shouldBeRight()
+
+            val crashed = sampleSession("srv-1", "sess-crash", "mov-crash", "u-1", startedAtMs = 10_000L).copy(lastSeenAtMs = 130_000L)
+            ctx.sessions.upsert(crashed).shouldBeRight()
+            val nowMs = 200_000L
+            val recoveryEngine =
+                SessionStateEngine(
+                    serverIdProvider = { "srv-1".right() },
+                    userRepository = ctx.users,
+                    activeSessionRepository = ctx.sessions,
+                    playbackHistoryRepository = ctx.history,
+                    config = SessionConfig(minPlayDurationSeconds = 60),
+                    clock = { nowMs },
+                )
+            val recoveryEvents = recoveryEngine.reconcile(emptyList(), ReconcileTrigger.PERIODIC).shouldBeRight()
+            val crashedStop = recoveryEvents.single().shouldBeInstanceOf<SessionEvent.SessionStopped>()
+            crashedStop.reason shouldBe StopReason.CRASH_RECOVERY
+            crashedStop.historyRecord.shouldNotBeNull().liveSessionKey shouldBe "sess-crash"
+
+            val shortSession = sampleSession("srv-1", "sess-short", "mov-short", "u-1", startedAtMs = 200_000L)
+            ctx.sessions.upsert(shortSession).shouldBeRight()
+            val shortReq =
+                SessionFinalizationRequest(
+                    session = shortSession,
+                    watchedDurationSec = 15,
+                    pausedDurationSec = 0,
+                    completionPercent = 5.0,
+                    isWatched = false,
+                    peakStreamTech = shortSession.streamTech,
+                    stoppedAtMs = 215_000L,
+                    minPlayDurationSeconds = 60,
+                    resumeMergeWindowSeconds = 120,
+                    watchedThresholdPercent = 85,
+                )
+            ctx.history.finalizeActiveSession(shortReq).shouldBeRight() shouldBe SessionFinalizationOutcome.BelowMinDuration
+            ctx.sessions.findByKey(shortSession.key).shouldBeRight().shouldBeNull()
+
+            ctx.history
+                .finalizeActiveSession(shortReq.copy(watchedDurationSec = 120, stoppedAtMs = 320_000L, resumeMergeWindowSeconds = 0))
+                .shouldBeRight() shouldBe SessionFinalizationOutcome.AlreadyFinalized
+
+            val nullPlayerSeed =
+                sampleHistory(
+                    id = "hist-null-player",
+                    userId = "u-1",
+                    ratingKey = "mov-nullp",
+                    playerMachineId = null,
+                    startedAtMs = 400_000L,
+                    stoppedAtMs = 500_000L,
+                ).copy(liveSessionKey = "sess-np-1")
+            ctx.history.insert(nullPlayerSeed).shouldBeRight()
+            val nullPlayerSession =
+                sampleSession("srv-1", "sess-np-2", "mov-nullp", "u-1", startedAtMs = 520_000L).let {
+                    it.copy(player = it.player.copy(playerMachineId = null))
+                }
+            ctx.sessions.upsert(nullPlayerSession).shouldBeRight()
+            val mergedNullP =
+                ctx.history
+                    .finalizeActiveSession(shortReq.copy(session = nullPlayerSession, watchedDurationSec = 30, stoppedAtMs = 550_000L))
+                    .shouldBeRight()
+                    .shouldBeInstanceOf<SessionFinalizationOutcome.Merged>()
+            mergedNullP.record.id shouldBe "hist-null-player"
+
+            val dupSession = sampleSession("srv-1", "sess-np-1", "mov-nullp", "u-1", startedAtMs = 400_000L)
+            ctx.sessions.upsert(dupSession).shouldBeRight()
+            ctx.history
+                .finalizeActiveSession(
+                    shortReq.copy(session = dupSession, watchedDurationSec = 100, stoppedAtMs = 500_000L, resumeMergeWindowSeconds = 0),
+                ).shouldBeRight() shouldBe SessionFinalizationOutcome.AlreadyFinalized
+            ctx.sessions.findByKey(dupSession.key).shouldBeRight().shouldBeNull()
         }
     }
 }
@@ -4138,6 +4411,52 @@ private fun FunSpecRootScope.guardrailAndAuditTests(ctxProvider: () -> ContractC
                     ).shouldBeRight()
             warnedOnly.totalCount shouldBe 1L
             warnedOnly.items shouldContainExactly listOf(e2)
+        }
+    }
+}
+
+private fun FunSpecRootScope.guardrailAuditIdempotencyTests(ctxProvider: () -> ContractContext) {
+    context("StreamTerminationAuditRepository idempotency") {
+        test("insertIfAbsent deduplicates identical idempotencyKey concurrently and allows multiple NULL keys") {
+            val ctx = ctxProvider()
+            val key = "guardrail:TRANSCODE_4K:srv-1:10:mov-1:1000:WARNED"
+            val base =
+                StreamTerminationAuditRecord(
+                    id = "aud-idem-1",
+                    createdAtMs = 1_000L,
+                    serverId = "srv-1",
+                    sessionId = "plex-1",
+                    sessionKey = "10",
+                    source = TerminationAuditSource.GUARDRAIL,
+                    action = TerminationAuditAction.WARNED,
+                    ruleType = GuardrailRuleType.TRANSCODE_4K,
+                    actorName = "Guardrail: 4K Transcode",
+                    mediaRatingKey = "mov-1",
+                    mediaTitle = "Dune",
+                    reason = "No 4K transcode",
+                    idempotencyKey = key,
+                )
+
+            val results =
+                coroutineScope {
+                    listOf(
+                        async(Dispatchers.Default) { ctx.terminationAudit.insertIfAbsent(base).shouldBeRight() },
+                        async(Dispatchers.Default) {
+                            ctx.terminationAudit.insertIfAbsent(base.copy(id = "aud-idem-2")).shouldBeRight()
+                        },
+                    ).awaitAll()
+                }
+            results.count { it } shouldBe 1
+            results.count { !it } shouldBe 1
+            ctx.terminationAudit.existsByIdempotencyKey(key).shouldBeRight() shouldBe true
+            ctx.terminationAudit.existsByIdempotencyKey("$key:missing").shouldBeRight() shouldBe false
+
+            ctx.terminationAudit.insertIfAbsent(base.copy(id = "aud-null-1", idempotencyKey = null)).shouldBeRight() shouldBe true
+            ctx.terminationAudit.insertIfAbsent(base.copy(id = "aud-null-2", idempotencyKey = null)).shouldBeRight() shouldBe true
+
+            val all = ctx.terminationAudit.query(TerminationAuditFilter()).shouldBeRight()
+            all.totalCount shouldBe 3L
+            all.items.single { it.idempotencyKey == key }.idempotencyKey shouldBe key
         }
     }
 }

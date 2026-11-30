@@ -21,13 +21,13 @@ PostgreSQL, and dual-DB repository tests. Adding a schema change: `flows/add-db-
 | `media_servers` | `MediaServersTable` (`Tables.kt`) | `MediaServerRepository.kt` (+ `CachingMediaServerRepository.kt`) | PK `id`, unique `machine_id`, optional `encrypted_token` (AES-GCM), cascade deletes server data |
 | `users` | `UsersTable` (`Tables.kt`) | `UserRepository.kt` | PK `id`, unique `(server_id, external_user_id)`, admin-set `alias`, `deactivated_at_ms` for revoked server access |
 | `active_sessions` | `ActiveSessionsTable` (`Tables.kt`) | `ActiveSessionRepository.kt` | Composite PK `(server_id, session_key, rating_key)` |
-| `playback_history` | `PlaybackHistoryTable` (`Tables.kt`) | `PlaybackHistoryRepository.kt` | PK `id`, unique nullable `external_import_key` (idempotent Tautulli import), indexed SQL pushdown for heatmap, clients & watch-time queries |
+| `playback_history` | `PlaybackHistoryTable` (`Tables.kt`) | `PlaybackHistoryRepository.kt` | PK `id`, unique nullable `external_import_key` (idempotent Tautulli import) and partial unique `(server_id, live_session_key, rating_key, started_at_ms)` (atomic claim-and-finalize with `active_sessions`), indexed SQL pushdown for heatmap, clients & watch-time queries |
 | `library_sections` | `LibrarySectionsTable` (`Tables.kt`) | `LibraryRepository.kt` | Composite PK `(server_id, section_key)` |
 | `library_snapshots` | `LibrarySnapshotsTable` (`Tables.kt`) | `LibraryRepository.kt` | FK `(server_id, section_key)` -> `library_sections`, stores `aggregates_json` |
 | `media_items_cache` | `MediaItemsCacheTable` (`Tables.kt`) | `LibraryRepository.kt` | Composite PK `(server_id, rating_key)`, `grandparent_rating_key`, single-query stale media join |
 | `user_library_access` | `UserLibraryAccessTable` (`Tables.kt`) | `LibraryRepository.kt` | Composite PK `(server_id, external_user_id)`, `all_libraries` + `section_keys_json` |
 | `guardrail_rules` | `GuardrailRulesTable` (`Tables.kt`) | `GuardrailRepository.kt` | PK `rule_type` (`TRANSCODE_4K`, `PAUSED_TIMEOUT`, `CONCURRENT_STREAMS`) |
-| `stream_termination_audit` | `StreamTerminationAuditTable` (`Tables.kt`) | `GuardrailRepository.kt` | Append-only manual & guardrail termination/warning audit log |
+| `stream_termination_audit` | `StreamTerminationAuditTable` (`Tables.kt`) | `GuardrailRepository.kt` | Append-only manual & guardrail termination/warning audit log with partial unique `idempotency_key` for deduplicated guardrail audits |
 | `auth_accounts` | `AuthAccountsTable` (`AuthTables.kt`) | `AuthRepository.kt` (`AuthAccountRepository`) | Unique `username_normalized`, `role_mode`, `media_user_link_mode`, `email_verified`, `auth_provider`, account display name & stored avatar |
 | `auth_account_media_users` | `AuthAccountMediaUsersTable` (`AuthTables.kt`) | `AuthRepository.kt` (`AuthAccountRepository`) | Join `(account_id, media_user_id)` with unique media-user ownership scoping `USER` visibility & unified stats |
 | `auth_sessions` | `AuthSessionsTable` (`AuthTables.kt`) | `AuthRepository.kt` (`AuthSessionRepository`) | Stores hashed session token (`token_hash`), `expires_at_ms` |

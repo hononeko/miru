@@ -11,10 +11,13 @@ import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.ActiveSessionKey
 import app.hononeko.miru.persistence.model.ActiveSessionRecord
 import app.hononeko.miru.persistence.model.MediaMetadataRecord
-import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.PlayerRecord
+import app.hononeko.miru.persistence.model.SessionFinalizationOutcome
+import app.hononeko.miru.persistence.model.SessionFinalizationRequest
 import app.hononeko.miru.persistence.model.StreamTechRecord
 import app.hononeko.miru.persistence.model.UserRecord
+import app.hononeko.miru.persistence.model.calculateCompletionPercent
+import app.hononeko.miru.persistence.model.moreConvertedStreamTech
 import app.hononeko.miru.persistence.repository.ActiveSessionRepository
 import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.UserRepository
@@ -33,12 +36,9 @@ import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 
 private const val MILLIS_PER_SECOND = 1_000L
-private const val PERCENT_SCALE = 100.0
 private const val SESSION_EVENT_BUFFER_CAPACITY = 256
 private val PAUSED_STATE = PlaybackState.PAUSED.name.lowercase()
 private val STOPPED_STATE = PlaybackState.STOPPED.name.lowercase()
-
-private val CONVERSION_RANK = mapOf("direct_play" to 0, "direct_stream" to 1, "transcode" to 2)
 
 /**
  * Stream details for a history row merged from two segments: the more converted segment's, so a transcode
@@ -47,11 +47,7 @@ private val CONVERSION_RANK = mapOf("direct_play" to 0, "direct_stream" to 1, "t
 internal fun moreConverted(
     earlier: StreamTechRecord,
     later: StreamTechRecord,
-): StreamTechRecord {
-    val earlierRank = CONVERSION_RANK[earlier.streamDecision.lowercase()] ?: 0
-    val laterRank = CONVERSION_RANK[later.streamDecision.lowercase()] ?: 0
-    return if (earlierRank > laterRank) earlier else later
-}
+): StreamTechRecord = moreConvertedStreamTech(earlier, later)
 
 /**
  * Reconciles active stream snapshots into persisted `active_sessions` and finalized `playback_history` records.
@@ -75,11 +71,6 @@ class SessionStateEngine(
         val pausedDurationMs: Long = record.pausedDurationSec * MILLIS_PER_SECOND,
         val fromCrashRecovery: Boolean = false,
         val peakStreamTech: StreamTechRecord = record.streamTech,
-    )
-
-    private data class MergedHistoryResult(
-        val record: PlaybackHistoryRecord,
-        val wasPreviouslyWatched: Boolean,
     )
 
     private val logger = LoggerFactory.getLogger(SessionStateEngine::class.java)
@@ -226,7 +217,7 @@ class SessionStateEngine(
                     for ((key, target) in targets) {
                         val (record, pausedDurationMs) = target
                         val peakTech = tracked[key]?.peakStreamTech ?: record.streamTech
-                        stoppedEvents +=
+                        val stoppedEvent =
                             finalizeSession(
                                 serverId = serverId,
                                 record = record,
@@ -236,6 +227,9 @@ class SessionStateEngine(
                                 eventTimestampMs = nowMs,
                                 peakStreamTech = peakTech,
                             )
+                        if (stoppedEvent != null) {
+                            stoppedEvents += stoppedEvent
+                        }
                     }
                     if (tracked.keys.none { it.serverId == serverId }) {
                         recovered = false
@@ -312,7 +306,7 @@ class SessionStateEngine(
         prev: TrackedSession,
         snapshot: ActiveStreamSnapshot,
         nowMs: Long,
-    ): SessionEvent {
+    ): SessionEvent? {
         val totalPausedMs = accumulatePauseDurationMs(prev, nowMs)
 
         if (snapshot.state == PlaybackState.STOPPED) {
@@ -434,151 +428,108 @@ class SessionStateEngine(
         reason: StopReason,
         eventTimestampMs: Long,
         peakStreamTech: StreamTechRecord = record.streamTech,
-    ): SessionEvent.SessionStopped {
-        activeSessionRepository.deleteByKey(record.key).bind()
-        tracked.remove(record.key)
-        liveTechByKey.remove(record.key)
-        sessionSetVersion.incrementAndGet()
-
+    ): SessionEvent.SessionStopped? {
         val wallSec = ((stoppedAtMs - record.startedAtMs).coerceAtLeast(0L) / MILLIS_PER_SECOND).toInt()
         val pausedSec = (pausedDurationMs / MILLIS_PER_SECOND).toInt().coerceAtMost(wallSec)
         val watchedSec = (wallSec - pausedSec).coerceAtLeast(0)
         val completionPercent = calculateCompletionPercent(record.viewOffsetMs, record.media.durationMs)
         val isWatched = completionPercent >= config.watchedThresholdPercent.toDouble()
 
-        val mergedResult =
-            tryMergeIntoHistory(
-                serverId = serverId,
-                record = record,
-                watchedSec = watchedSec,
-                pausedSec = pausedSec,
-                stoppedAtMs = stoppedAtMs,
-                peakStreamTech = peakStreamTech,
-            )
-        if (mergedResult != null) {
-            return SessionEvent.SessionStopped(
-                serverId = serverId,
-                key = record.key,
-                timestampMs = eventTimestampMs,
-                session = record,
-                historyRecord = mergedResult.record,
-                mergedIntoHistory = true,
-                reason = reason,
-                newlyWatched = !mergedResult.wasPreviouslyWatched && mergedResult.record.isWatched,
-            )
+        if (!playbackHistoryRepository.claimsActiveSessionOnFinalize) {
+            val claimed = activeSessionRepository.deleteByKey(record.key).bind()
+            if (!claimed) {
+                removeTrackedSessionLocked(record.key)
+                logger.debug(
+                    "Active session already finalized elsewhere {} {} {}",
+                    kv("serverId", serverId),
+                    kv("sessionKey", record.sessionKey),
+                    kv("ratingKey", record.media.ratingKey),
+                )
+                return null
+            }
         }
 
-        if (watchedSec < config.minPlayDurationSeconds) {
-            logger.debug(
-                "Not recording a play shorter than the minimum {} {} {} {}",
-                kv("serverId", serverId),
-                kv("watchedSec", watchedSec),
-                kv("minPlayDurationSec", config.minPlayDurationSeconds),
-                kv("completionPercent", completionPercent),
-            )
-            return SessionEvent.SessionStopped(
-                serverId = serverId,
-                key = record.key,
-                timestampMs = eventTimestampMs,
-                session = record,
-                historyRecord = null,
-                mergedIntoHistory = false,
-                reason = reason,
-                newlyWatched = false,
-            )
+        val outcome =
+            playbackHistoryRepository
+                .finalizeActiveSession(
+                    SessionFinalizationRequest(
+                        session = record.copy(serverId = serverId),
+                        watchedDurationSec = watchedSec,
+                        pausedDurationSec = pausedSec,
+                        completionPercent = completionPercent,
+                        isWatched = isWatched,
+                        peakStreamTech = peakStreamTech,
+                        stoppedAtMs = stoppedAtMs,
+                        minPlayDurationSeconds = config.minPlayDurationSeconds,
+                        resumeMergeWindowSeconds = config.resumeMergeWindowSeconds,
+                        watchedThresholdPercent = config.watchedThresholdPercent,
+                    ),
+                    historyIdGenerator = idGenerator,
+                ).bind()
+
+        removeTrackedSessionLocked(record.key)
+
+        return when (outcome) {
+            SessionFinalizationOutcome.AlreadyFinalized -> {
+                logger.debug(
+                    "Active session already finalized elsewhere {} {} {}",
+                    kv("serverId", serverId),
+                    kv("sessionKey", record.sessionKey),
+                    kv("ratingKey", record.media.ratingKey),
+                )
+                null
+            }
+
+            SessionFinalizationOutcome.BelowMinDuration -> {
+                logger.debug(
+                    "Not recording a play shorter than the minimum {} {} {} {}",
+                    kv("serverId", serverId),
+                    kv("watchedSec", watchedSec),
+                    kv("minPlayDurationSec", config.minPlayDurationSeconds),
+                    kv("completionPercent", completionPercent),
+                )
+                SessionEvent.SessionStopped(
+                    serverId = serverId,
+                    key = record.key,
+                    timestampMs = eventTimestampMs,
+                    session = record,
+                    historyRecord = null,
+                    mergedIntoHistory = false,
+                    reason = reason,
+                    newlyWatched = false,
+                )
+            }
+
+            is SessionFinalizationOutcome.Merged ->
+                SessionEvent.SessionStopped(
+                    serverId = serverId,
+                    key = record.key,
+                    timestampMs = eventTimestampMs,
+                    session = record,
+                    historyRecord = outcome.record,
+                    mergedIntoHistory = true,
+                    reason = reason,
+                    newlyWatched = !outcome.wasPreviouslyWatched && outcome.record.isWatched,
+                )
+
+            is SessionFinalizationOutcome.Inserted ->
+                SessionEvent.SessionStopped(
+                    serverId = serverId,
+                    key = record.key,
+                    timestampMs = eventTimestampMs,
+                    session = record,
+                    historyRecord = outcome.record,
+                    mergedIntoHistory = false,
+                    reason = reason,
+                    newlyWatched = outcome.record.isWatched,
+                )
         }
-
-        val historyRecord =
-            PlaybackHistoryRecord(
-                id = idGenerator(),
-                serverId = serverId,
-                userId = record.userId,
-                externalImportKey = null,
-                media = record.media,
-                viewOffsetMs = record.viewOffsetMs,
-                watchedDurationSec = watchedSec,
-                pausedDurationSec = pausedSec,
-                completionPercent = completionPercent,
-                isWatched = isWatched,
-                streamTech = peakStreamTech,
-                player = record.player,
-                startedAtMs = record.startedAtMs,
-                stoppedAtMs = stoppedAtMs,
-            )
-        playbackHistoryRepository.insert(historyRecord).bind()
-
-        return SessionEvent.SessionStopped(
-            serverId = serverId,
-            key = record.key,
-            timestampMs = eventTimestampMs,
-            session = record,
-            historyRecord = historyRecord,
-            mergedIntoHistory = false,
-            reason = reason,
-            newlyWatched = historyRecord.isWatched,
-        )
     }
 
-    private suspend fun Raise<MiruError>.tryMergeIntoHistory(
-        serverId: String,
-        record: ActiveSessionRecord,
-        watchedSec: Int,
-        pausedSec: Int,
-        stoppedAtMs: Long,
-        peakStreamTech: StreamTechRecord = record.streamTech,
-    ): MergedHistoryResult? {
-        if (config.resumeMergeWindowSeconds <= 0) {
-            return null
-        }
-
-        val minStoppedAtMs = record.startedAtMs - config.resumeMergeWindowSeconds * MILLIS_PER_SECOND
-        val candidate =
-            playbackHistoryRepository
-                .findLatestMergeCandidate(
-                    serverId = serverId,
-                    userId = record.userId,
-                    ratingKey = record.media.ratingKey,
-                    minStoppedAtMs = minStoppedAtMs,
-                    playerMachineId = record.player.playerMachineId,
-                ).bind()
-                ?: return null
-
-        val matchesWindowAndPlayer =
-            candidate.stoppedAtMs <= record.startedAtMs &&
-                candidate.player.playerMachineId == record.player.playerMachineId
-        if (!matchesWindowAndPlayer) {
-            return null
-        }
-
-        val mergedViewOffsetMs =
-            if (record.viewOffsetMs > 0L) {
-                maxOf(candidate.viewOffsetMs, record.viewOffsetMs)
-            } else {
-                candidate.viewOffsetMs
-            }
-        val mergedMedia = if (record.media.durationMs > 0L) record.media else candidate.media
-        val mergedCompletion =
-            if (mergedMedia.durationMs > 0L) {
-                calculateCompletionPercent(mergedViewOffsetMs, mergedMedia.durationMs)
-            } else {
-                candidate.completionPercent
-            }
-        val wasPreviouslyWatched = candidate.isWatched
-        val merged =
-            candidate.copy(
-                media = mergedMedia,
-                viewOffsetMs = mergedViewOffsetMs,
-                watchedDurationSec = candidate.watchedDurationSec + watchedSec,
-                pausedDurationSec = candidate.pausedDurationSec + pausedSec,
-                completionPercent = mergedCompletion,
-                isWatched = wasPreviouslyWatched || mergedCompletion >= config.watchedThresholdPercent.toDouble(),
-                streamTech = moreConverted(candidate.streamTech, peakStreamTech),
-                player = record.player,
-                startedAtMs = minOf(candidate.startedAtMs, record.startedAtMs),
-                stoppedAtMs = maxOf(candidate.stoppedAtMs, stoppedAtMs),
-            )
-        playbackHistoryRepository.updateMergedSession(merged).bind()
-        return MergedHistoryResult(record = merged, wasPreviouslyWatched = wasPreviouslyWatched)
+    private fun removeTrackedSessionLocked(key: ActiveSessionKey) {
+        tracked.remove(key)
+        liveTechByKey.remove(key)
+        sessionSetVersion.incrementAndGet()
     }
 
     private suspend fun Raise<MiruError>.resolveUserId(
@@ -670,16 +621,6 @@ class SessionStateEngine(
                     ?: "${snapshot.media.ratingKey}:${snapshot.player.machineIdentifier}",
             ratingKey = snapshot.media.ratingKey,
         )
-
-    private fun calculateCompletionPercent(
-        viewOffsetMs: Long,
-        durationMs: Long,
-    ): Double =
-        if (durationMs > 0L) {
-            ((viewOffsetMs.toDouble() / durationMs.toDouble()) * PERCENT_SCALE).coerceIn(0.0, PERCENT_SCALE)
-        } else {
-            0.0
-        }
 
     @Suppress("LongParameterList")
     private fun buildActiveSessionRecord(

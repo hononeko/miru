@@ -319,8 +319,35 @@ class StreamControlService(
         targetUsername: String?,
     ) {
         val session = decision.session
+        val terminatedKey = guardrailIdempotencyKey(decision.ruleType, session, TerminationAuditAction.TERMINATED)
+        if (decision.mode == GuardrailMode.ENFORCE &&
+            auditRepository.existsByIdempotencyKey(terminatedKey).getOrNull() == true
+        ) {
+            logger.debug(
+                "Skipping guardrail enforcement already recorded elsewhere {} {} {}",
+                kv("rule", decision.ruleType.name),
+                kv("serverId", session.serverId),
+                kv("sessionKey", session.sessionKey),
+            )
+            return
+        }
+
         val outcome =
             if (decision.mode == GuardrailMode.ENFORCE) terminateOnServer(session, decision.reason) else null
+        if (outcome is Either.Left &&
+            decision.mode == GuardrailMode.ENFORCE &&
+            auditRepository.existsByIdempotencyKey(terminatedKey).getOrNull() == true
+        ) {
+            logger.debug(
+                "Skipping failed guardrail audit because session was terminated elsewhere {} {} {}",
+                kv("rule", decision.ruleType.name),
+                kv("serverId", session.serverId),
+                kv("sessionKey", session.sessionKey),
+            )
+            return
+        }
+
+        val action = outcome.toAuditAction()
         val audit =
             session.toAuditRecord(
                 source = TerminationAuditSource.GUARDRAIL,
@@ -328,7 +355,18 @@ class StreamControlService(
                 actorName = guardrailActorName(decision.ruleType),
                 targetUsername = targetUsername,
                 reason = decision.reason,
+                idempotencyKey = guardrailIdempotencyKey(decision.ruleType, session, action),
             ).copy(ruleType = decision.ruleType)
+
+        if (!insertAuditIfAbsent(audit)) {
+            logger.debug(
+                "Skipping duplicate guardrail audit entry {} {} {}",
+                kv("rule", decision.ruleType.name),
+                kv("action", audit.action.name),
+                kv("sessionId", audit.sessionId),
+            )
+            return
+        }
 
         when (outcome) {
             null ->
@@ -361,8 +399,6 @@ class StreamControlService(
                     kv("mediaTitle", audit.mediaTitle),
                 )
         }
-
-        insertAudit(audit)
 
         if (audit.action == TerminationAuditAction.TERMINATED) {
             _terminatedEvents.tryEmit(
@@ -400,12 +436,14 @@ class StreamControlService(
         }
 
     /** [outcome] is null for a dry run, which does not ask the media server for anything. */
+    @Suppress("LongParameterList")
     private fun ActiveSessionRecord.toAuditRecord(
         source: TerminationAuditSource,
         outcome: Either<MiruError, Unit>?,
         actorName: String,
         targetUsername: String?,
         reason: String,
+        idempotencyKey: String? = null,
     ): StreamTerminationAuditRecord =
         StreamTerminationAuditRecord(
             id = idGenerator(),
@@ -414,12 +452,7 @@ class StreamControlService(
             sessionId = sessionId?.takeIf { it.isNotBlank() } ?: sessionKey,
             sessionKey = sessionKey,
             source = source,
-            action =
-                when (outcome) {
-                    null -> TerminationAuditAction.WARNED
-                    is Either.Left -> TerminationAuditAction.TERMINATE_FAILED
-                    is Either.Right -> TerminationAuditAction.TERMINATED
-                },
+            action = outcome.toAuditAction(),
             actorName = actorName,
             targetUserId = userId,
             targetUsername = targetUsername,
@@ -429,7 +462,22 @@ class StreamControlService(
             videoResolution = streamTech.videoResolution,
             reason = reason,
             errorDetail = outcome?.leftOrNull()?.message,
+            idempotencyKey = idempotencyKey,
         )
+
+    private fun Either<MiruError, Unit>?.toAuditAction(): TerminationAuditAction =
+        when (this) {
+            null -> TerminationAuditAction.WARNED
+            is Either.Left -> TerminationAuditAction.TERMINATE_FAILED
+            is Either.Right -> TerminationAuditAction.TERMINATED
+        }
+
+    private fun guardrailIdempotencyKey(
+        ruleType: GuardrailRuleType,
+        session: ActiveSessionRecord,
+        action: TerminationAuditAction,
+    ): String =
+        "guardrail:${ruleType.name}:${session.serverId}:${session.sessionKey}:${session.media.ratingKey}:${session.startedAtMs}:${action.name}"
 
     /** Never fails the caller: by now the media server has already been asked, and its answer is what counts. */
     private suspend fun insertAudit(record: StreamTerminationAuditRecord) {
@@ -443,6 +491,21 @@ class StreamControlService(
             )
         }
     }
+
+    private suspend fun insertAuditIfAbsent(record: StreamTerminationAuditRecord): Boolean =
+        auditRepository.insertIfAbsent(record).fold(
+            ifLeft = { error ->
+                logger.error(
+                    "Failed to persist stream termination audit entry {} {} {} {}",
+                    kv("event", "termination_audit_failed"),
+                    kv("action", record.action.name),
+                    kv("sessionId", record.sessionId),
+                    kv("reason", error.message),
+                )
+                true
+            },
+            ifRight = { inserted -> inserted },
+        )
 
     private fun buildRuleDto(
         ruleType: GuardrailRuleType,

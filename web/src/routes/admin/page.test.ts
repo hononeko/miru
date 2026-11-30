@@ -1274,6 +1274,62 @@ describe('Admin console Jellyfin Quick Connect wizard', () => {
 			expect(screen.queryByRole('button', { name: /Code Copied/ })).toBeNull();
 			expect(screen.getByRole('link', { name: /Open Jellyfin Quick Connect/ }).getAttribute('href')).toBe(quickConnectUrl);
 		});
+
+		it('uses externalUrl over baseUrl for Quick Connect link and request payload when entered, falling back to baseUrl', async () => {
+			setupJellyfinMocks({
+				jellyfinStatus: {
+					configured: false,
+					credentialSource: 'NOT_CONFIGURED',
+					encryptionKeyConfigured: true,
+					reachable: false
+				}
+			});
+			const postSpy = vi.spyOn(api, 'POST').mockResolvedValue({
+				data: {
+					attemptId: 'att-ext',
+					code: '246810',
+					serverName: 'Studio Jellyfin',
+					serverVersion: '10.11.11',
+					expiresAtMs: Date.now() + 600_000
+				},
+				response: new Response(null, { status: 200 })
+			} as never);
+			const originalGet = vi.mocked(api.GET).getMockImplementation()!;
+			vi.mocked(api.GET).mockImplementation((async (url: string, ...rest: unknown[]) => {
+				if (url === '/api/v1/admin/jellyfin/quick-connect/{attemptId}') {
+					return {
+						data: { attemptId: 'att-ext', status: 'PENDING', expiresAtMs: Date.now() + 500_000 },
+						response: new Response(null, { status: 200 })
+					};
+				}
+				return (originalGet as (...args: unknown[]) => unknown)(url, ...rest);
+			}) as never);
+
+			render(AdminPage);
+			await waitFor(() => expect(screen.getByRole('button', { name: 'Connect Jellyfin' })).toBeTruthy());
+			await fireEvent.click(screen.getByRole('button', { name: 'Connect Jellyfin' }));
+
+			const urlInput = await waitFor(() => screen.getByLabelText(/Jellyfin Server URL/i) as HTMLInputElement);
+			const extInput = screen.getByLabelText(/External URL/i) as HTMLInputElement;
+			await fireEvent.input(urlInput, { target: { value: 'http://jellyfin.internal:8096' } });
+			await fireEvent.input(extInput, { target: { value: 'https://media.example.com/jellyfin/' } });
+			await fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
+
+			await waitFor(() => expect(screen.getByTestId('jellyfin-qc-code').textContent?.trim()).toBe('246810'));
+			expect(postSpy).toHaveBeenCalledWith('/api/v1/admin/jellyfin/quick-connect', {
+				body: {
+					baseUrl: 'http://jellyfin.internal:8096',
+					externalUrl: 'https://media.example.com/jellyfin/'
+				}
+			});
+
+			const link = screen.getByRole('link', { name: /Open Jellyfin Quick Connect/ });
+			expect(link.getAttribute('href')).toBe(
+				'https://media.example.com/jellyfin/web/#/quickconnect?code=246810'
+			);
+			expect(screen.getByText('https://media.example.com/jellyfin/')).toBeTruthy();
+			expect(window.open).not.toHaveBeenCalled();
+		});
 	});
 });
 
@@ -1465,9 +1521,14 @@ describe('Admin console Server Disconnect & Remove flows', () => {
 			expect(screen.getByText('Env Plex')).toBeTruthy();
 		});
 
-		// Env-managed row shows ENV MANAGED and has no overflow menu; UI Jellyfin has overflow actions
+		// Env-managed row shows ENV MANAGED and only allows Edit external URL (no Disconnect or Remove)
 		expect(screen.getAllByText('ENV MANAGED').length).toBeGreaterThanOrEqual(1);
-		expect(screen.queryByRole('button', { name: 'More actions for Env Plex' })).toBeNull();
+		await fireEvent.click(screen.getByRole('button', { name: 'More actions for Env Plex' }));
+		const envMenu = await waitFor(() => screen.getByRole('menu'));
+		expect(within(envMenu).getByRole('menuitem', { name: 'Edit external URL' })).toBeTruthy();
+		expect(within(envMenu).queryByRole('menuitem', { name: 'Disconnect' })).toBeNull();
+		expect(within(envMenu).queryByRole('menuitem', { name: 'Remove' })).toBeNull();
+		await fireEvent.keyDown(envMenu, { key: 'Escape' });
 		expect(screen.queryByRole('button', { name: 'Disconnect' })).toBeNull();
 		expect(screen.queryByRole('button', { name: 'Remove' })).toBeNull();
 
@@ -1524,6 +1585,218 @@ describe('Admin console Server Disconnect & Remove flows', () => {
 			});
 			expect(screen.getByRole('status').textContent).toContain("Removed 'Studio Jellyfin'");
 			expect(screen.getByRole('status').textContent).toContain('42 plays');
+		});
+	});
+
+	it('displays and edits externalUrl for both ENV MANAGED and UI-configured servers, handles validation errors, and clears it', async () => {
+		const initial: AdminServerStatusDto[] = [
+			{
+				id: 'srv-plex-env',
+				name: 'Env Plex',
+				serverType: 'plex',
+				configured: true,
+				credentialSource: 'ENV_OVERRIDE',
+				machineId: 'plex-mid',
+				baseUrl: 'http://plex-internal:32400',
+				externalUrl: 'https://app.plex.tv',
+				reachable: true,
+				websocketEnabled: true,
+				websocketState: 'CONNECTED',
+				canDisconnect: false,
+				canRemove: false,
+				dataSummary: { plays: 5, users: 1, libraries: 1 }
+			},
+			{
+				id: 'srv-jf-env',
+				name: 'Env Jellyfin',
+				serverType: 'jellyfin',
+				configured: true,
+				credentialSource: 'ENV_OVERRIDE',
+				machineId: 'jf-mid',
+				baseUrl: 'http://jf-internal:8096',
+				externalUrl: null,
+				reachable: true,
+				websocketEnabled: true,
+				websocketState: 'CONNECTED',
+				canDisconnect: false,
+				canRemove: false,
+				dataSummary: { plays: 3, users: 1, libraries: 1 }
+			}
+		];
+
+		const state = setupMultiServerAdminMocks(initial);
+		let rejectNext = false;
+		const patchSpy = vi.spyOn(api, 'PATCH').mockImplementation((async (url: string, opts: { body?: { externalUrl?: string | null } }) => {
+			if (url === '/api/v1/admin/servers/{id}') {
+				if (rejectNext) {
+					rejectNext = false;
+					return {
+						error: {
+							type: 'about:blank',
+							title: 'Bad Request',
+							status: 400,
+							detail: 'Invalid external URL: must use http:// or https://'
+						},
+						response: new Response(null, { status: 400 })
+					};
+				}
+				const nextUrl = opts.body?.externalUrl ?? null;
+				const updated: AdminServerStatusDto = { ...initial[1], externalUrl: nextUrl };
+				state.setServers([initial[0], updated]);
+				return { data: updated, response: new Response(null, { status: 200 }) };
+			}
+			return { data: {}, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		render(AdminPage);
+
+		await waitFor(() => {
+			expect(screen.getByText('Env Plex')).toBeTruthy();
+			expect(screen.getByText('Env Jellyfin')).toBeTruthy();
+		});
+
+		// Env Plex displays both Internal: and External: URLs cleanly
+		expect(screen.getByText(/http:\/\/plex-internal:32400/)).toBeTruthy();
+		expect(screen.getByText('https://app.plex.tv')).toBeTruthy();
+		expect(screen.getAllByText('Internal:').length).toBe(1);
+		expect(screen.getAllByText('External:').length).toBe(1);
+
+		// Env-managed Jellyfin has overflow menu with Edit external URL even though it has no Connect button
+		await fireEvent.click(screen.getByRole('button', { name: 'More actions for Env Jellyfin' }));
+		const jfMenu = await waitFor(() => screen.getByRole('menu'));
+		await fireEvent.click(within(jfMenu).getByRole('menuitem', { name: 'Edit external URL' }));
+
+		await waitFor(() => {
+			expect(screen.getByRole('heading', { name: 'Edit External URL · Env Jellyfin' })).toBeTruthy();
+		});
+
+		// Validation error from backend stays inline in sheet
+		rejectNext = true;
+		const dialog = screen.getByRole('dialog');
+		const extInput = within(dialog).getByLabelText(/External URL \(optional\)/i) as HTMLInputElement;
+		await fireEvent.input(extInput, { target: { value: 'ftp://bad.example.com' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Save External URL' }));
+
+		await waitFor(() => {
+			expect(screen.getByRole('alert').textContent).toContain('must use http:// or https://');
+		});
+
+		// Valid save persists and shows updated External: URL
+		await fireEvent.input(extInput, { target: { value: 'https://media.example.com/jellyfin' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Save External URL' }));
+
+		await waitFor(() => {
+			expect(patchSpy).toHaveBeenLastCalledWith('/api/v1/admin/servers/{id}', {
+				params: { path: { id: 'srv-jf-env' } },
+				body: { externalUrl: 'https://media.example.com/jellyfin' }
+			});
+			expect(screen.getByRole('status').textContent).toContain(
+				"Updated external URL for 'Env Jellyfin' to https://media.example.com/jellyfin."
+			);
+			expect(screen.getByText('https://media.example.com/jellyfin')).toBeTruthy();
+		});
+
+		// Reopen and clear via Clear URL button
+		await fireEvent.click(screen.getByRole('button', { name: 'More actions for Env Jellyfin' }));
+		const jfMenu2 = await waitFor(() => screen.getByRole('menu'));
+		await fireEvent.click(within(jfMenu2).getByRole('menuitem', { name: 'Edit external URL' }));
+
+		await waitFor(() => expect(screen.getByRole('button', { name: 'Clear URL' })).toBeTruthy());
+		await fireEvent.click(screen.getByRole('button', { name: 'Clear URL' }));
+
+		await waitFor(() => {
+			expect(patchSpy).toHaveBeenLastCalledWith('/api/v1/admin/servers/{id}', {
+				params: { path: { id: 'srv-jf-env' } },
+				body: { externalUrl: null }
+			});
+			expect(screen.getByRole('status').textContent).toContain("Cleared external URL for 'Env Jellyfin'.");
+		});
+	});
+
+	it('sends optional externalUrl on Plex OAuth server selection', async () => {
+		setupMultiServerAdminMocks([]);
+		vi.spyOn(window, 'open').mockReturnValue(null);
+
+		const originalGet = vi.mocked(api.GET).getMockImplementation()!;
+		vi.mocked(api.GET).mockImplementation((async (url: string, ...rest: unknown[]) => {
+			if (url === '/api/v1/admin/plex/status') {
+				return {
+					data: { configured: false, credentialSource: 'NOT_CONFIGURED', encryptionKeyConfigured: true, reachable: false },
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (url === '/api/v1/admin/plex/oauth/poll/{pinId}') {
+				return {
+					data: { pinId: 101, status: 'AUTHORIZED', expiresAtMs: Date.now() + 60_000 },
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (url === '/api/v1/admin/plex/oauth/servers') {
+				return {
+					data: {
+						pinId: 101,
+						servers: [
+							{
+								name: 'Home Plex',
+								machineId: 'mach-plex-1',
+								productVersion: '1.41.0',
+								platform: 'Linux',
+								owned: true,
+								presence: true,
+								connections: [{ uri: 'http://192.168.1.50:32400', protocol: 'http', local: true, relay: false, ipv6: false }]
+							}
+						]
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
+			return (originalGet as (...args: unknown[]) => unknown)(url, ...rest);
+		}) as never);
+
+		const postSpy = vi.spyOn(api, 'POST').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/admin/plex/oauth/start') {
+				return {
+					data: { pinId: 101, authUrl: 'https://app.plex.tv/auth#?code=abc', expiresAtMs: Date.now() + 60_000 },
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (url === '/api/v1/admin/plex/oauth/select') {
+				return {
+					data: {
+						saved: true,
+						hotReloaded: true,
+						envOverrideActive: false,
+						serverName: 'Home Plex',
+						machineId: 'mach-plex-1',
+						baseUrl: 'http://192.168.1.50:32400',
+						credentialSource: 'STORED_ENCRYPTED'
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
+			return { data: {}, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		render(AdminPage);
+		await waitFor(() => expect(screen.getByRole('button', { name: 'Connect with Plex' })).toBeTruthy());
+		await fireEvent.click(screen.getByRole('button', { name: 'Connect with Plex' }));
+
+		await waitFor(() => expect(screen.getByText('1. Select Plex Server')).toBeTruthy(), { timeout: 4_000 });
+
+		const extInput = screen.getByLabelText(/External URL/i) as HTMLInputElement;
+		await fireEvent.input(extInput, { target: { value: 'https://plex.example.com' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Save & Connect Server' }));
+
+		await waitFor(() => {
+			expect(postSpy).toHaveBeenCalledWith('/api/v1/admin/plex/oauth/select', {
+				body: {
+					pinId: 101,
+					machineId: 'mach-plex-1',
+					connectionUri: 'http://192.168.1.50:32400',
+					externalUrl: 'https://plex.example.com'
+				}
+			});
+			expect(screen.getByText('Home Plex Saved')).toBeTruthy();
 		});
 	});
 });

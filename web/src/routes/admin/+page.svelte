@@ -67,7 +67,7 @@
 	import Timestamp from '$components/ui/Timestamp.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import { copyTextWhenReady } from '$lib/clipboard';
-	import { jellyfinQuickConnectUrl } from '$lib/jellyfin';
+	import { jellyfinQuickConnectTarget, jellyfinQuickConnectUrl } from '$lib/jellyfin';
 	import ActionMenu, { type ActionMenuItem } from '$components/ui/ActionMenu.svelte';
 	import ConfirmDestructiveButton from '$components/ui/ConfirmDestructiveButton.svelte';
 	import ConfirmDialog from '$components/ui/ConfirmDialog.svelte';
@@ -140,6 +140,11 @@
 	let jellyfinStatus = $state<JellyfinConnectionStatus | null>(null);
 	let adminServers = $state<AdminServerStatusDto[]>([]);
 	let serverNotice = $state<string | null>(null);
+	let editExternalUrlTarget = $state<AdminServerStatusDto | null>(null);
+	let editExternalUrlOpen = $state(false);
+	let editExternalUrlInput = $state('');
+	let editExternalUrlSubmitting = $state(false);
+	let editExternalUrlError = $state<string | null>(null);
 	let disconnectTarget = $state<AdminServerStatusDto | null>(null);
 	let disconnectOpen = $state(false);
 	let disconnectSubmitting = $state(false);
@@ -207,28 +212,43 @@
 		);
 	}
 
-	function serverOverflowItems(srv: AdminServerStatusDto, envManaged: boolean): ActionMenuItem[] {
-		if (envManaged || !srv.id) return [];
-		const items: ActionMenuItem[] = [];
-		if (srv.canDisconnect) {
-			items.push({
-				id: 'disconnect',
-				label: 'Disconnect',
-				icon: Unplug,
+	function serverOverflowItems(
+		srv: AdminServerStatusDto,
+		envManaged: boolean,
+		excludeRemove = false
+	): ActionMenuItem[] {
+		if (!srv.id) return [];
+		const items: ActionMenuItem[] = [
+			{
+				id: 'edit-external-url',
+				label: 'Edit external URL',
+				icon: ExternalLink,
 				opensDialog: true,
-				onselect: () => openDisconnectSheet(srv)
-			});
-		}
-		if (srv.canRemove) {
-			items.push({
-				id: 'remove',
-				label: 'Remove',
-				icon: Trash2,
-				tone: 'danger',
-				separatorBefore: items.length > 0,
-				opensDialog: true,
-				onselect: () => openRemoveSheet(srv)
-			});
+				onselect: () => openEditExternalUrlSheet(srv)
+			}
+		];
+		if (!envManaged) {
+			if (srv.canDisconnect) {
+				items.push({
+					id: 'disconnect',
+					label: 'Disconnect',
+					icon: Unplug,
+					separatorBefore: true,
+					opensDialog: true,
+					onselect: () => openDisconnectSheet(srv)
+				});
+			}
+			if (srv.canRemove && !excludeRemove) {
+				items.push({
+					id: 'remove',
+					label: 'Remove',
+					icon: Trash2,
+					tone: 'danger',
+					separatorBefore: true,
+					opensDialog: true,
+					onselect: () => openRemoveSheet(srv)
+				});
+			}
 		}
 		return items;
 	}
@@ -374,6 +394,7 @@
 	let discoveredServers = $state<PlexDiscoveredServerDto[]>([]);
 	let selectedMachineId = $state<string>('');
 	let selectedConnectionUri = $state<string>('');
+	let plexExternalUrlInput = $state<string>('');
 	let selectResult = $state<PlexSelectServerResponse | null>(null);
 
 	let pollTimerId: ReturnType<typeof setInterval> | null = null;
@@ -394,6 +415,7 @@
 	let jellyfinWizardOpen = $state(false);
 	let jellyfinWizardStep = $state<JellyfinWizardStep>('url');
 	let jellyfinUrlInput = $state('');
+	let jellyfinExternalUrlInput = $state('');
 	let jellyfinWizardError = $state<string | null>(null);
 	let jellyfinAttemptId = $state<string | null>(null);
 	let jellyfinCode = $state('');
@@ -405,6 +427,7 @@
 	let jellyfinConnectResult = $state<JellyfinQuickConnectPollResponse | null>(null);
 	/** Link to Jellyfin's Quick Connect page with the code filled in; null if the URL can't be built */
 	let jellyfinQuickConnectHref = $state<string | null>(null);
+	let jellyfinQuickConnectTargetUrl = $state('');
 
 	let jellyfinPollTimerId: ReturnType<typeof setInterval> | null = null;
 	let jellyfinCountdownTimerId: ReturnType<typeof setInterval> | null = null;
@@ -630,6 +653,7 @@
 		discoveredServers = [];
 		selectedMachineId = '';
 		selectedConnectionUri = '';
+		plexExternalUrlInput = '';
 		selectResult = null;
 
 		try {
@@ -704,6 +728,9 @@
 	}
 
 	function chooseServer(server: PlexDiscoveredServerDto) {
+		if (server.machineId !== selectedMachineId) {
+			plexExternalUrlInput = '';
+		}
 		selectedMachineId = server.machineId;
 		selectedConnectionUri = server.connections[0]?.uri ?? '';
 	}
@@ -712,13 +739,15 @@
 		if (!selectedMachineId || !selectedConnectionUri.trim()) return;
 		wizardStep = 'saving';
 		wizardError = null;
+		const trimmedExternalUrl = plexExternalUrlInput.trim();
 		try {
 			selectResult = unwrap(
 				await api.POST('/api/v1/admin/plex/oauth/select', {
 					body: {
 						pinId: oauthPinId,
 						machineId: selectedMachineId,
-						connectionUri: selectedConnectionUri.trim()
+						connectionUri: selectedConnectionUri.trim(),
+						...(trimmedExternalUrl ? { externalUrl: trimmedExternalUrl } : {})
 					}
 				})
 			);
@@ -765,6 +794,7 @@
 	function openJellyfinWizard() {
 		stopJellyfinTimers();
 		jellyfinUrlInput = jellyfinStatus?.baseUrl ?? '';
+		jellyfinExternalUrlInput = jellyfinStatus?.externalUrl ?? '';
 		jellyfinWizardError = null;
 		jellyfinAttemptId = null;
 		jellyfinCode = '';
@@ -773,6 +803,7 @@
 		jellyfinServerVersion = null;
 		jellyfinConnectResult = null;
 		jellyfinQuickConnectHref = null;
+		jellyfinQuickConnectTargetUrl = '';
 		jellyfinWizardStep = 'url';
 		jellyfinWizardOpen = true;
 	}
@@ -780,6 +811,7 @@
 	async function startJellyfinQuickConnect(e?: SubmitEvent) {
 		e?.preventDefault();
 		const url = jellyfinUrlInput.trim();
+		const externalUrl = jellyfinExternalUrlInput.trim();
 		if (!url) {
 			jellyfinWizardError = 'Enter your Jellyfin server URL.';
 			return;
@@ -790,6 +822,7 @@
 		jellyfinCodeCopied = false;
 		jellyfinConnectResult = null;
 		jellyfinQuickConnectHref = null;
+		jellyfinQuickConnectTargetUrl = '';
 
 		// Start the copy now, while the click on Connect still counts as a user action; it
 		// completes once the code arrives
@@ -804,7 +837,7 @@
 		try {
 			const started = unwrap(
 				await api.POST('/api/v1/admin/jellyfin/quick-connect', {
-					body: { baseUrl: url }
+					body: externalUrl ? { baseUrl: url, externalUrl } : { baseUrl: url }
 				})
 			);
 			codeReady(started.code);
@@ -814,7 +847,9 @@
 			jellyfinServerVersion = started.serverVersion ?? null;
 			jellyfinExpiresAtMs = started.expiresAtMs;
 			jellyfinNowTickMs = Date.now();
-			jellyfinQuickConnectHref = jellyfinQuickConnectUrl(url, started.code);
+			const targetUrl = jellyfinQuickConnectTarget(url, externalUrl);
+			jellyfinQuickConnectTargetUrl = targetUrl;
+			jellyfinQuickConnectHref = jellyfinQuickConnectUrl(targetUrl, started.code);
 			jellyfinWizardStep = 'waiting';
 
 			void copied.then((ok) => {
@@ -942,6 +977,45 @@
 		return adminServers.some(
 			(other) => other.configured && other.serverType === server.serverType && other.id !== server.id
 		);
+	}
+
+	function openEditExternalUrlSheet(srv: AdminServerStatusDto) {
+		editExternalUrlTarget = srv;
+		editExternalUrlInput = srv.externalUrl ?? '';
+		editExternalUrlError = null;
+		editExternalUrlOpen = true;
+	}
+
+	async function submitExternalUrlUpdate(nextExternalUrl: string | null) {
+		const target = editExternalUrlTarget;
+		const serverId = target?.id;
+		if (!target || !serverId || editExternalUrlSubmitting) return;
+		editExternalUrlSubmitting = true;
+		editExternalUrlError = null;
+		try {
+			const updated = unwrap(
+				await api.PATCH('/api/v1/admin/servers/{id}', {
+					params: { path: { id: serverId } },
+					body: { externalUrl: nextExternalUrl }
+				})
+			);
+			serverNotice = updated.externalUrl
+				? `Updated external URL for '${updated.name}' to ${updated.externalUrl}.`
+				: `Cleared external URL for '${updated.name}'.`;
+			editExternalUrlOpen = false;
+			editExternalUrlTarget = null;
+			await Promise.all([serversStore.refresh(true), loadAll()]);
+		} catch (err) {
+			editExternalUrlError = err instanceof MiruApiError ? err.detail : 'Failed to update external URL';
+		} finally {
+			editExternalUrlSubmitting = false;
+		}
+	}
+
+	async function handleSaveExternalUrl(e: SubmitEvent) {
+		e.preventDefault();
+		const trimmed = editExternalUrlInput.trim();
+		await submitExternalUrlUpdate(trimmed.length > 0 ? trimmed : null);
 	}
 
 	function openDisconnectSheet(srv: AdminServerStatusDto) {
@@ -1591,10 +1665,7 @@
 							{@const connBadge = serverConnectionBadge(srv)}
 							{@const envManaged = isEnvManagedServer(srv)}
 							{@const secondaryHistorical = !srv.configured && srv.id !== null && hasAnotherConfiguredServerOfType(srv)}
-							{@const hasPrimaryConnect =
-								(srv.serverType === 'plex' && !secondaryHistorical) ||
-								(srv.serverType === 'jellyfin' && !envManaged && !secondaryHistorical)}
-							{@const overflowItems = hasPrimaryConnect ? serverOverflowItems(srv, envManaged) : []}
+							{@const overflowItems = serverOverflowItems(srv, envManaged, secondaryHistorical)}
 							<div class="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
 								<div class="min-w-0 flex-1">
 									<div class="flex flex-wrap items-center gap-1.5">
@@ -1614,15 +1685,33 @@
 											{credentialSourceLabel(srv.credentialSource)}
 										</Tag>
 									</div>
-									<p class={srv.baseUrl ? 'mt-1 truncate font-mono text-xs text-fg-muted' : 'mt-1 text-xs text-fg-muted text-pretty'}>
-										{#if srv.baseUrl}
+									{#if srv.baseUrl}
+										<p class="mt-1 truncate font-mono text-xs text-fg-muted">
+											{#if srv.externalUrl}
+												<span class="font-sans font-medium text-fg-secondary">Internal:</span>
+											{/if}
 											{srv.baseUrl}{srv.machineId ? ` · ${srv.machineId}` : ''}
-										{:else if srv.serverType === 'plex'}
-											Use Plex PIN OAuth to sign in and auto-discover your server without extracting X-Plex-Token manually.
-										{:else}
-											Connect your Jellyfin server with Quick Connect — enter your server URL and approve the code as a Jellyfin administrator.
+										</p>
+										{#if srv.externalUrl}
+											<p class="mt-0.5 truncate font-mono text-xs text-fg-muted">
+												<span class="font-sans font-medium text-fg-secondary">External:</span>
+												{srv.externalUrl}
+											</p>
 										{/if}
-									</p>
+									{:else if srv.externalUrl}
+										<p class="mt-1 truncate font-mono text-xs text-fg-muted">
+											<span class="font-sans font-medium text-fg-secondary">External:</span>
+											{srv.externalUrl}
+										</p>
+									{:else}
+										<p class="mt-1 text-xs text-fg-muted text-pretty">
+											{#if srv.serverType === 'plex'}
+												Use Plex PIN OAuth to sign in and auto-discover your server without extracting X-Plex-Token manually.
+											{:else}
+												Connect your Jellyfin server with Quick Connect — enter your server URL and approve the code as a Jellyfin administrator.
+											{/if}
+										</p>
+									{/if}
 									{#if srv.statusMessage && !srv.reachable}
 										<p class="mt-1 text-xs text-fg-secondary">{srv.statusMessage}</p>
 									{/if}
@@ -1677,13 +1766,24 @@
 									<p class="font-heading text-sm font-semibold text-fg-primary">
 										{plexStatus.serverName || (plexStatus.configured ? 'Plex Media Server' : 'No Plex server connected')}
 									</p>
-									<p class={plexStatus.baseUrl ? 'mt-0.5 truncate font-mono text-xs text-fg-muted' : 'mt-0.5 text-xs text-fg-muted text-pretty'}>
-										{#if plexStatus.baseUrl}
+									{#if plexStatus.baseUrl}
+										<p class="mt-0.5 truncate font-mono text-xs text-fg-muted">
+											{#if plexStatus.externalUrl}
+												<span class="font-sans font-medium text-fg-secondary">Internal:</span>
+											{/if}
 											{plexStatus.baseUrl}{plexStatus.machineId ? ` · ${plexStatus.machineId}` : ''}
-										{:else}
-											Use Plex PIN OAuth to sign in and auto-discover your server without extracting X-Plex-Token manually.
+										</p>
+										{#if plexStatus.externalUrl}
+											<p class="mt-0.5 truncate font-mono text-xs text-fg-muted">
+												<span class="font-sans font-medium text-fg-secondary">External:</span>
+												{plexStatus.externalUrl}
+											</p>
 										{/if}
-									</p>
+									{:else}
+										<p class="mt-0.5 text-xs text-fg-muted text-pretty">
+											Use Plex PIN OAuth to sign in and auto-discover your server without extracting X-Plex-Token manually.
+										</p>
+									{/if}
 									{#if plexStatus.statusMessage && !plexStatus.reachable}
 										<p class="mt-1 text-xs text-fg-secondary">{plexStatus.statusMessage}</p>
 									{/if}
@@ -1716,13 +1816,24 @@
 											{credentialSourceLabel(jellyfinStatus.credentialSource)}
 										</Tag>
 									</div>
-									<p class={jellyfinStatus.baseUrl ? 'mt-0.5 truncate font-mono text-xs text-fg-muted' : 'mt-0.5 text-xs text-fg-muted text-pretty'}>
-										{#if jellyfinStatus.baseUrl}
+									{#if jellyfinStatus.baseUrl}
+										<p class="mt-0.5 truncate font-mono text-xs text-fg-muted">
+											{#if jellyfinStatus.externalUrl}
+												<span class="font-sans font-medium text-fg-secondary">Internal:</span>
+											{/if}
 											{jellyfinStatus.baseUrl}{jellyfinStatus.machineId ? ` · ${jellyfinStatus.machineId}` : ''}{jellyfinStatus.version ? ` · v${jellyfinStatus.version}` : ''}
-										{:else}
-											Connect your Jellyfin server with Quick Connect — enter your server URL and approve the code as a Jellyfin administrator.
+										</p>
+										{#if jellyfinStatus.externalUrl}
+											<p class="mt-0.5 truncate font-mono text-xs text-fg-muted">
+												<span class="font-sans font-medium text-fg-secondary">External:</span>
+												{jellyfinStatus.externalUrl}
+											</p>
 										{/if}
-									</p>
+									{:else}
+										<p class="mt-0.5 text-xs text-fg-muted text-pretty">
+											Connect your Jellyfin server with Quick Connect — enter your server URL and approve the code as a Jellyfin administrator.
+										</p>
+									{/if}
 									{#if jellyfinStatus.statusMessage && !jellyfinStatus.reachable}
 										<p class="mt-1 text-xs text-fg-secondary">{jellyfinStatus.statusMessage}</p>
 									{/if}
@@ -2408,6 +2519,21 @@
 									class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-xs text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 								/>
 							</label>
+
+							<label class="mt-1 flex flex-col gap-1">
+								<span class="font-heading text-xs font-semibold text-fg-primary">
+									External URL <span class="font-normal text-fg-muted">(optional)</span>
+								</span>
+								<input
+									type="url"
+									bind:value={plexExternalUrlInput}
+									placeholder="https://plex.example.com"
+									class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-xs text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+								/>
+								<span class="text-xs text-fg-muted">
+									Browser-reachable URL (e.g. <code class="font-mono">https://plex.example.com</code> or <code class="font-mono">https://app.plex.tv</code>) for &ldquo;Open in Plex&rdquo; links and webhooks. Leave blank to keep any existing external URL.
+								</span>
+							</label>
 						</div>
 					{/if}
 
@@ -2477,6 +2603,21 @@
 						Enter the base URL Miru should use to reach your Jellyfin server (<code class="font-mono">http://</code> or <code class="font-mono">https://</code>).
 					</span>
 				</label>
+				<label class="flex flex-col gap-1">
+					<span class="font-heading text-xs font-semibold text-fg-primary">
+						External URL <span class="font-normal text-fg-muted">(optional)</span>
+					</span>
+					<input
+						type="text"
+						inputmode="url"
+						placeholder="https://jellyfin.example.com"
+						bind:value={jellyfinExternalUrlInput}
+						class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+					/>
+					<span class="text-xs text-fg-muted">
+						Optional browser-reachable URL for Docker or Kubernetes setups where Miru connects via an internal address. Used for the Quick Connect link below, &ldquo;Open in Jellyfin&rdquo; links, and webhooks.
+					</span>
+				</label>
 				<div class="flex gap-2">
 					<Button type="button" variant="outline" size="md" onclick={() => handleJellyfinWizardOpenChange(false)} class="flex-1">
 						Cancel
@@ -2540,8 +2681,8 @@
 							<ExternalLink class="h-3.5 w-3.5" />
 							Open Jellyfin Quick Connect
 						</a>
-						<p class="truncate text-center font-mono text-xs text-fg-muted" title={jellyfinUrlInput.trim()}>
-							{jellyfinUrlInput.trim()}
+						<p class="truncate text-center font-mono text-xs text-fg-muted" title={jellyfinQuickConnectTargetUrl}>
+							{jellyfinQuickConnectTargetUrl}
 						</p>
 					</div>
 				{/if}
@@ -3222,6 +3363,84 @@
 			<Button type="submit" variant="primary" size="lg" disabled={manageSubmitting} class="mt-2 w-full">
 				{manageSubmitting ? 'Saving…' : 'Save Account Changes'}
 			</Button>
+		</form>
+	{/if}
+</Sheet>
+
+<!-- Edit Server External URL Sheet -->
+<Sheet
+	bind:open={editExternalUrlOpen}
+	onOpenChange={(v) => {
+		if (editExternalUrlSubmitting) return;
+		editExternalUrlOpen = v;
+		if (!v) {
+			editExternalUrlError = null;
+			editExternalUrlTarget = null;
+		}
+	}}
+	title={`Edit External URL · ${editExternalUrlTarget?.name ?? ''}`}
+	description="Configure the browser-reachable URL used for media links and webhooks"
+>
+	{#if editExternalUrlTarget}
+		<form onsubmit={handleSaveExternalUrl} class="flex flex-col gap-3.5">
+			{#if editExternalUrlError}
+				<div role="alert" class="rounded-lg border border-danger/50 bg-danger-soft px-3 py-2 text-xs text-danger">
+					{editExternalUrlError}
+				</div>
+			{/if}
+
+			{#if editExternalUrlTarget.baseUrl}
+				<div class="rounded-xl border border-border bg-elevated px-3.5 py-2.5 text-xs">
+					<span class="font-heading font-semibold text-fg-secondary">Internal URL</span>
+					<p class="mt-0.5 truncate font-mono text-fg-muted">{editExternalUrlTarget.baseUrl}</p>
+				</div>
+			{/if}
+
+			<label class="flex flex-col gap-1">
+				<span class="font-heading text-xs font-semibold text-fg-primary">
+					External URL <span class="font-normal text-fg-muted">(optional)</span>
+				</span>
+				<input
+					type="text"
+					inputmode="url"
+					placeholder={editExternalUrlTarget.serverType === 'plex'
+						? 'https://plex.example.com'
+						: 'https://jellyfin.example.com'}
+					bind:value={editExternalUrlInput}
+					class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+				/>
+				<span class="text-xs text-fg-muted">
+					{#if editExternalUrlTarget.serverType === 'plex'}
+						Browser-reachable URL (e.g. <code class="font-mono">https://plex.example.com</code> or <code class="font-mono">https://app.plex.tv</code>). Leave blank to clear.
+					{:else}
+						Browser-reachable URL (e.g. <code class="font-mono">https://jellyfin.example.com</code>). Leave blank to clear.
+					{/if}
+				</span>
+			</label>
+
+			<div class="flex flex-wrap items-center justify-end gap-2 pt-1">
+				<Button
+					variant="ghost"
+					size="md"
+					disabled={editExternalUrlSubmitting}
+					onclick={() => (editExternalUrlOpen = false)}
+				>
+					Cancel
+				</Button>
+				{#if editExternalUrlTarget.externalUrl}
+					<Button
+						variant="outline"
+						size="md"
+						disabled={editExternalUrlSubmitting}
+						onclick={() => submitExternalUrlUpdate(null)}
+					>
+						Clear URL
+					</Button>
+				{/if}
+				<Button type="submit" variant="primary" size="md" disabled={editExternalUrlSubmitting}>
+					{editExternalUrlSubmitting ? 'Saving…' : 'Save External URL'}
+				</Button>
+			</div>
 		</form>
 	{/if}
 </Sheet>

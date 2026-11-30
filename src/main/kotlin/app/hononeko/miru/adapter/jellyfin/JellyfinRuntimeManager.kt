@@ -189,7 +189,8 @@ class JellyfinRuntimeManager(
                 ?: servers.firstOrNull { it.serverType.equals(serverType, ignoreCase = true) }
         val id = cachedServerId ?: matched?.id ?: return null
         val name = matched?.name?.trim()?.takeIf { it.isNotEmpty() }
-        return WebhookServerPayload(id = id, name = name)
+        val externalUrl = matched?.externalUrl?.trim()?.takeIf { it.isNotEmpty() }
+        return WebhookServerPayload(id = id, name = name, externalUrl = externalUrl)
     }
 
     override fun start() {

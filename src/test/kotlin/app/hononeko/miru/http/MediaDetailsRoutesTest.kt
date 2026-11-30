@@ -54,6 +54,7 @@ import io.ktor.http.contentType
 import io.ktor.http.headersOf
 import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
+import kotlinx.serialization.json.jsonObject
 import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Instant
@@ -586,6 +587,92 @@ class MediaDetailsRoutesTest :
                     val failBody = failResp.bodyAsText()
                     failBody shouldNotContain PLEX_SECRET_TOKEN
                     failBody shouldNotContain PLEX_SECRET_URL
+                }
+            }
+        }
+
+        test("computes MediaDetailsResponse.externalUrl for Plex (self-hosted and app.plex.tv) without leaking machineId or baseUrl") {
+            createHarness().use { harness ->
+                val admin = harness.authService.setupInitialAdmin("admin", "Admin-strong-password-123").shouldBeRight()
+                harness.serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-plex",
+                            name = "Main Plex",
+                            serverType = "plex",
+                            machineId = "mach-plex-1",
+                            baseUrl = PLEX_SECRET_URL,
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                            externalUrl = "https://plex.example.com",
+                        ),
+                    ).shouldBeRight()
+
+                val plexAdapter =
+                    PlexMediaServerAdapter(
+                        config = PlexConfig(baseUrl = PLEX_SECRET_URL, token = PLEX_SECRET_TOKEN),
+                        httpClient =
+                            createPlexHttpClient(
+                                engine =
+                                    MockEngine { req ->
+                                        val jsonHeaders = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+                                        when (req.url.encodedPath) {
+                                            "/library/metadata/12345" ->
+                                                respond(PlexFixtures.movieMetadataDetailsJson, HttpStatusCode.OK, jsonHeaders)
+                                            else -> respond("missing", HttpStatusCode.NotFound)
+                                        }
+                                    },
+                            ),
+                    )
+                val serviceWithRepo =
+                    MediaDetailsService(
+                        mediaServerAdapter = plexAdapter,
+                        playbackHistoryRepository = harness.historyRepo,
+                        libraryRepository = harness.libraryRepo,
+                        allServerAdaptersProvider = { listOf("srv-plex" to plexAdapter) },
+                        mediaServerRepository = harness.serverRepo,
+                        userRepository = harness.userRepo,
+                    )
+
+                testApplication {
+                    application {
+                        miruModule(
+                            config = harness.appConfig,
+                            authService = harness.authService,
+                            mediaDetailsService = serviceWithRepo,
+                        )
+                    }
+
+                    val selfHostedBody =
+                        client
+                            .get("/api/v1/media/12345") { cookie(SESSION_COOKIE_NAME, admin.signedToken) }
+                            .also { it.status shouldBe HttpStatusCode.OK }
+                            .bodyAsText()
+                    selfHostedBody shouldNotContain PLEX_SECRET_URL
+                    val selfHostedJson = MiruJson.parseToJsonElement(selfHostedBody).jsonObject
+                    selfHostedJson.containsKey("machineId") shouldBe false
+                    val selfHosted = MiruJson.decodeFromString<MediaDetailsResponse>(selfHostedBody)
+                    selfHosted.externalUrl shouldBe
+                        "https://plex.example.com/web/index.html#!/server/mach-plex-1/details?key=%2Flibrary%2Fmetadata%2F12345"
+
+                    harness.serverRepo.updateExternalUrl("srv-plex", "https://app.plex.tv", 2_000L).shouldBeRight()
+                    val plexTvResp =
+                        MiruJson.decodeFromString<MediaDetailsResponse>(
+                            client
+                                .get("/api/v1/media/12345") { cookie(SESSION_COOKIE_NAME, admin.signedToken) }
+                                .also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    plexTvResp.externalUrl shouldBe
+                        "https://app.plex.tv/desktop/#!/server/mach-plex-1/details?key=%2Flibrary%2Fmetadata%2F12345"
+
+                    harness.serverRepo.updateExternalUrl("srv-plex", null, 3_000L).shouldBeRight()
+                    val clearedBody =
+                        client
+                            .get("/api/v1/media/12345") { cookie(SESSION_COOKIE_NAME, admin.signedToken) }
+                            .also { it.status shouldBe HttpStatusCode.OK }
+                            .bodyAsText()
+                    MiruJson.parseToJsonElement(clearedBody).jsonObject.containsKey("externalUrl") shouldBe false
                 }
             }
         }

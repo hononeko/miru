@@ -1,6 +1,7 @@
 package app.hononeko.miru.http
 
 import app.hononeko.miru.adapter.MediaItemDetails
+import app.hononeko.miru.adapter.MediaServerExternalUrl
 import app.hononeko.miru.adapter.MediaTechnicalSpecs
 import app.hononeko.miru.adapter.SeasonDetailsInfo
 import app.hononeko.miru.adapter.SeriesOverviewInfo
@@ -76,6 +77,7 @@ data class MediaDetailsResponse(
     val serverId: String? = null,
     val serverName: String? = null,
     val serverType: String? = null,
+    val externalUrl: String? = null,
     val ratingKey: String,
     val mediaType: String,
     val title: String,
@@ -169,6 +171,7 @@ internal fun MediaItemDetails.toResponse(
         serverId = server?.id,
         serverName = server?.name?.normalizedDisplayName(),
         serverType = server?.serverType?.lowercase(),
+        externalUrl = MediaServerExternalUrl.buildMediaItemUrl(server, ratingKey),
         ratingKey = ratingKey,
         mediaType = mediaType.name.lowercase(),
         title = title,

@@ -9,6 +9,7 @@ object MediaServersTable : Table("media_servers") {
     val serverType = text("server_type")
     val machineId = text("machine_id").uniqueIndex()
     val baseUrl = text("base_url")
+    val externalUrl = text("external_url").nullable()
     val encryptedToken = text("encrypted_token").nullable()
     val clientIdentifier = text("client_identifier").nullable()
     val createdAtMs = long("created_at_ms")

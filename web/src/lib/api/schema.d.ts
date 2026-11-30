@@ -779,7 +779,8 @@ export interface paths {
         delete: operations["removeAdminServer"];
         options?: never;
         head?: never;
-        patch?: never;
+        /** Update configurable settings (external URL) for a media server (admin only) */
+        patch: operations["updateAdminServer"];
         trace?: never;
     };
     "/api/v1/media/{ratingKey}": {
@@ -2226,6 +2227,7 @@ export interface components {
             serverName?: string | null;
             machineId?: string | null;
             baseUrl?: string | null;
+            externalUrl?: string | null;
             reachable: boolean;
             statusMessage?: string | null;
         };
@@ -2269,6 +2271,7 @@ export interface components {
             pinId?: number | null;
             machineId: string;
             connectionUri: string;
+            externalUrl?: string | null;
         };
         PlexSelectServerResponse: {
             saved: boolean;
@@ -2288,12 +2291,14 @@ export interface components {
             serverName?: string | null;
             machineId?: string | null;
             baseUrl?: string | null;
+            externalUrl?: string | null;
             version?: string | null;
             reachable: boolean;
             statusMessage?: string | null;
         };
         JellyfinQuickConnectStartRequest: {
             baseUrl: string;
+            externalUrl?: string | null;
         };
         JellyfinQuickConnectStartResponse: {
             attemptId: string;
@@ -2378,6 +2383,7 @@ export interface components {
             reachable: boolean;
             websocketEnabled: boolean;
             websocketState: string;
+            externalUrl?: string | null;
         };
         MediaServersResponse: {
             servers: components["schemas"]["MediaServerSummaryDto"][];
@@ -2398,6 +2404,7 @@ export interface components {
             credentialSource: components["schemas"]["PlexCredentialSource"];
             machineId?: string | null;
             baseUrl?: string | null;
+            externalUrl?: string | null;
             reachable: boolean;
             websocketEnabled: boolean;
             websocketState: string;
@@ -2410,6 +2417,9 @@ export interface components {
         };
         AdminServersResponse: {
             servers: components["schemas"]["AdminServerStatusDto"][];
+        };
+        UpdateMediaServerRequest: {
+            externalUrl?: string | null;
         };
         DisconnectServerResponse: {
             serverId: string;
@@ -2437,6 +2447,7 @@ export interface components {
             serverId?: string | null;
             serverName?: string | null;
             serverType?: string | null;
+            externalUrl?: string | null;
             ratingKey: string;
             mediaType: string;
             title: string;
@@ -5172,6 +5183,69 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+        };
+    };
+    updateAdminServer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateMediaServerRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated media server status */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminServerStatusDto"];
+                };
+            };
+            /** @description Invalid server ID or external URL */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Media server not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            413: components["responses"]["PayloadTooLarge"];
         };
     };
     getMediaDetails: {

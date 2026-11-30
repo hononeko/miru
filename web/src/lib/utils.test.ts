@@ -23,6 +23,7 @@ import {
 	getCalendarDateAxisParts,
 	getDecisionMeta,
 	mediaUserLabel,
+	safeHttpUrl,
 	pluralize,
 	resolveApiKeyExpiresAtMs,
 	safeInitial,
@@ -397,5 +398,23 @@ describe('buildPaginationItems', () => {
 		// Out-of-range page numbers clamp cleanly
 		expect(buildPaginationItems(-5, 32)).toEqual([1, 2, 3, 4, 5, 'ellipsis', 32]);
 		expect(buildPaginationItems(99, 32)).toEqual([1, 'ellipsis', 28, 29, 30, 31, 32]);
+	});
+});
+
+describe('safeHttpUrl', () => {
+	it('accepts http(s) URLs and rejects unsafe schemes, relative paths, and embedded credentials', () => {
+		expect(safeHttpUrl('https://plex.example.com/web/index.html#!/server/m1/details?key=%2Flibrary%2Fmetadata%2F1')).toBe(
+			'https://plex.example.com/web/index.html#!/server/m1/details?key=%2Flibrary%2Fmetadata%2F1'
+		);
+		expect(safeHttpUrl('  http://192.168.1.50:8096/web/#/details?id=123  ')).toBe(
+			'http://192.168.1.50:8096/web/#/details?id=123'
+		);
+		expect(safeHttpUrl('javascript:alert(1)')).toBeNull();
+		expect(safeHttpUrl('data:text/html,<script>alert(1)</script>')).toBeNull();
+		expect(safeHttpUrl('ftp://files.example.com/a')).toBeNull();
+		expect(safeHttpUrl('https://user:pass@plex.example.com')).toBeNull();
+		expect(safeHttpUrl('/relative/path')).toBeNull();
+		expect(safeHttpUrl('')).toBeNull();
+		expect(safeHttpUrl(null)).toBeNull();
 	});
 });

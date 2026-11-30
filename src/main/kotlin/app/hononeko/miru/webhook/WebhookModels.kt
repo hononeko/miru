@@ -12,6 +12,7 @@ import kotlinx.serialization.json.JsonObject
 data class WebhookServerPayload(
     val id: String,
     val name: String? = null,
+    val externalUrl: String? = null,
 )
 
 @Serializable

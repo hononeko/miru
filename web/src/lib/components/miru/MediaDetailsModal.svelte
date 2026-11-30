@@ -10,6 +10,7 @@
 	import HardDrive from '@lucide/svelte/icons/hard-drive';
 	import Subtitles from '@lucide/svelte/icons/subtitles';
 	import History from '@lucide/svelte/icons/history';
+	import ExternalLink from '@lucide/svelte/icons/external-link';
 	import AlertCircle from '@lucide/svelte/icons/alert-circle';
 	import Tag from '$components/ui/Tag.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
@@ -26,7 +27,8 @@
 		formatClockMs,
 		formatCount,
 		formatDurationSec,
-		formatStatPercent
+		formatStatPercent,
+		safeHttpUrl
 	} from '$lib/utils';
 
 	const titleId = 'media-details-modal-title';
@@ -133,6 +135,15 @@
 			params.set('serverId', sid);
 		}
 		return `/history?${params.toString()}`;
+	});
+
+	const safeExternalUrl = $derived(safeHttpUrl(data?.externalUrl));
+
+	const openExternalLabel = $derived.by(() => {
+		const type = data?.serverType?.trim().toLowerCase();
+		if (type === 'plex') return 'Open in Plex';
+		if (type === 'jellyfin') return 'Open in Jellyfin';
+		return 'Open on server';
 	});
 
 	const technicalItems = $derived.by(() => {
@@ -632,15 +643,28 @@
 		</div>
 
 		<!-- Footer -->
-		<footer class="flex shrink-0 items-center justify-between gap-3 border-t border-border bg-surface px-5 py-3.5 safe-pb">
-			<a
-				href={historyHref}
-				onclick={() => mediaDetailsModal.close()}
-				class="inline-flex h-9 items-center gap-1.5 rounded-lg border border-border bg-elevated px-3 font-heading text-xs font-semibold text-fg-primary transition-colors hover:border-border-strong hover:bg-subtle"
-			>
-				<History class="h-3.5 w-3.5 text-cyan-hi" />
-				Filter in History
-			</a>
+		<footer class="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-t border-border bg-surface px-5 py-3.5 safe-pb">
+			<div class="flex flex-wrap items-center gap-2">
+				<a
+					href={historyHref}
+					onclick={() => mediaDetailsModal.close()}
+					class="inline-flex h-9 items-center gap-1.5 rounded-lg border border-border-strong bg-elevated px-3 font-heading text-xs font-semibold text-fg-primary transition-colors hover:bg-subtle"
+				>
+					<History class="h-3.5 w-3.5 text-cyan-hi" aria-hidden="true" />
+					Filter in History
+				</a>
+				{#if safeExternalUrl}
+					<a
+						href={safeExternalUrl}
+						target="_blank"
+						rel="noopener noreferrer"
+						class="inline-flex h-9 items-center gap-1.5 rounded-lg border border-border-strong bg-elevated px-3 font-heading text-xs font-semibold text-fg-primary transition-colors hover:bg-subtle"
+					>
+						<ExternalLink class="h-3.5 w-3.5 text-cyan-hi" aria-hidden="true" />
+						{openExternalLabel}
+					</a>
+				{/if}
+			</div>
 			<Button variant="secondary" size="md" onclick={() => mediaDetailsModal.close()}>
 				Close
 			</Button>

@@ -163,6 +163,7 @@ fun repositoryContractSpec(handleProvider: () -> DatabaseHandle): TestFactory =
 
         mediaServerTests { ctx }
         mediaServerExclusiveCredentialTests { ctx }
+        mediaServerExternalUrlTests { ctx }
         userTests { ctx }
         userAliasInvariantTests { ctx }
         activeSessionTests { ctx }
@@ -318,6 +319,90 @@ private fun FunSpecRootScope.mediaServerTests(ctxProvider: () -> ContractContext
                     updatedAtMs = 500L,
                 ).shouldBeRight()
                 .shouldBeNull()
+        }
+    }
+}
+
+private fun FunSpecRootScope.mediaServerExternalUrlTests(ctxProvider: () -> ContractContext) {
+    context("MediaServerRepository") {
+        test("persists externalUrl via V22, supports updateExternalUrl set/clear, and preserves it across syncs and credential ops") {
+            val ctx = ctxProvider()
+            val initial =
+                sampleServer(
+                    id = "srv-ext",
+                    name = "External Server",
+                    machineId = "mach-ext",
+                    createdAtMs = 100L,
+                    updatedAtMs = 100L,
+                ).copy(
+                    externalUrl = "https://media.example.com/plex",
+                    encryptedToken = "v1:iv.ct",
+                    clientIdentifier = "cid-ext",
+                )
+            ctx.servers.upsert(initial).shouldBeRight() shouldBe initial
+            ctx.servers.findById("srv-ext").shouldBeRight()?.externalUrl shouldBe "https://media.example.com/plex"
+
+            // Upsert by same id with null externalUrl preserves existing externalUrl
+            val byId =
+                ctx.servers
+                    .upsert(initial.copy(name = "Renamed", externalUrl = null, updatedAtMs = 200L))
+                    .shouldBeRight()
+            byId.externalUrl shouldBe "https://media.example.com/plex"
+
+            // Upsert by machineId with different id and null externalUrl preserves existing externalUrl
+            val byMachine =
+                ctx.servers
+                    .upsert(initial.copy(id = "srv-other", name = "Machine Sync", externalUrl = null, updatedAtMs = 300L))
+                    .shouldBeRight()
+            byMachine.id shouldBe "srv-ext"
+            byMachine.externalUrl shouldBe "https://media.example.com/plex"
+
+            // upsertExclusiveStoredCredentials with null externalUrl preserves existing externalUrl
+            val afterExclusive =
+                ctx.servers
+                    .upsertExclusiveStoredCredentials(
+                        initial.copy(id = "srv-ignored", encryptedToken = "v1:iv2.ct2", externalUrl = null, updatedAtMs = 350L),
+                    ).shouldBeRight()
+            afterExclusive.externalUrl shouldBe "https://media.example.com/plex"
+
+            // updateCredentials preserves existing externalUrl
+            val afterCredUpdate =
+                ctx.servers
+                    .updateCredentials(
+                        id = "srv-ext",
+                        name = "Updated Creds",
+                        baseUrl = "http://internal:32400",
+                        encryptedToken = "v1:iv3.ct3",
+                        clientIdentifier = "cid-2",
+                        updatedAtMs = 400L,
+                    ).shouldBeRight()
+                    .shouldNotBeNull()
+            afterCredUpdate.externalUrl shouldBe "https://media.example.com/plex"
+
+            // clearCredentials preserves existing externalUrl
+            val afterClearCreds = ctx.servers.clearCredentials("srv-ext", updatedAtMs = 450L).shouldBeRight().shouldNotBeNull()
+            afterClearCreds.encryptedToken.shouldBeNull()
+            afterClearCreds.externalUrl shouldBe "https://media.example.com/plex"
+
+            // updateExternalUrl updates and clears externalUrl cleanly, returning null for unknown server
+            val updated =
+                ctx.servers
+                    .updateExternalUrl("srv-ext", "https://app.plex.tv", updatedAtMs = 500L)
+                    .shouldBeRight()
+                    .shouldNotBeNull()
+            updated.externalUrl shouldBe "https://app.plex.tv"
+            updated.updatedAtMs shouldBe 500L
+
+            val cleared =
+                ctx.servers
+                    .updateExternalUrl("srv-ext", null, updatedAtMs = 600L)
+                    .shouldBeRight()
+                    .shouldNotBeNull()
+            cleared.externalUrl.shouldBeNull()
+            cleared.updatedAtMs shouldBe 600L
+            ctx.servers.findById("srv-ext").shouldBeRight()?.externalUrl.shouldBeNull()
+
+            ctx.servers.updateExternalUrl("missing-srv", "https://plex.example.com", updatedAtMs = 700L).shouldBeRight().shouldBeNull()
         }
     }
 }

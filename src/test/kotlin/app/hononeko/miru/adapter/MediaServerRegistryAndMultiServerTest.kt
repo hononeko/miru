@@ -748,7 +748,7 @@ class MediaServerRegistryAndMultiServerTest :
                 pubBeforeStart.count { it.configured } shouldBe 0
 
                 // Fail closed for non-admin callers when userRepository is not wired
-                val viewerPrincipal =
+                    val viewerPrincipal =
                     app.hononeko.miru.auth.MiruPrincipal(
                         accountId = "acc-v",
                         username = "viewer",
@@ -757,10 +757,74 @@ class MediaServerRegistryAndMultiServerTest :
                         linkedMediaUserIds = setOf("u-1"),
                     )
                 registry.listPublicServersFor(viewerPrincipal).shouldBeRight().servers shouldHaveSize 0
+
+                // serverSummaryById includes externalUrl when set on stored record
+                serverRepo.updateExternalUrl("plex-b", "https://plex-b.example.com", 400L).shouldBeRight()
+                val summary = registry.serverSummaryById("plex-b").shouldNotBeNull()
+                summary.id shouldBe "plex-b"
+                summary.name shouldBe "Active Plex B"
+                summary.externalUrl shouldBe "https://plex-b.example.com"
                 registry.stop()
             } finally {
                 handle.close()
                 dir.toFile().deleteRecursively()
+            }
+        }
+
+        test("PlexRuntimeManager and JellyfinRuntimeManager currentServerSummary and MediaDetailsResponse expose Jellyfin externalUrl") {
+            createMultiServerHarness().use { h ->
+                val plexSid = h.plexRuntime.serverIdProvider().shouldBeRight()
+                val jfSid = h.jellyfinRuntime.serverIdProvider().shouldBeRight()
+                h.serverRepo.updateExternalUrl(plexSid, "https://plex.example.com", 10L).shouldBeRight()
+                h.serverRepo.updateExternalUrl(jfSid, "https://media.example.com/jellyfin", 10L).shouldBeRight()
+
+                val plexSummary = h.plexRuntime.currentServerSummary().shouldNotBeNull()
+                plexSummary.id shouldBe plexSid
+                plexSummary.externalUrl shouldBe "https://plex.example.com"
+
+                val jfSummary = h.jellyfinRuntime.currentServerSummary().shouldNotBeNull()
+                jfSummary.id shouldBe jfSid
+                jfSummary.externalUrl shouldBe "https://media.example.com/jellyfin"
+
+                h.registry.serverSummaryById(plexSid).shouldNotBeNull().externalUrl shouldBe "https://plex.example.com"
+                h.registry.serverSummaryById(jfSid).shouldNotBeNull().externalUrl shouldBe "https://media.example.com/jellyfin"
+
+                val admin = h.authService.login("admin", "AdminPass-123!").shouldBeRight()
+                val sectionChecker =
+                    MediaSectionAccessChecker(
+                        libraryRepository = h.libraryRepo,
+                        adapter = h.plexRuntime.adapter,
+                        adapterForServer = { sid -> h.registry.adapterForServer(sid) },
+                    )
+                val detailsService =
+                    MediaDetailsService(
+                        h.plexRuntime.adapter,
+                        h.historyRepo,
+                        h.libraryRepo,
+                        sectionChecker,
+                        adapterForServer = { sid -> h.registry.adapterForServer(sid) },
+                        allServerAdaptersProvider = { h.registry.activeServerAdapters() },
+                        mediaServerRepository = h.serverRepo,
+                    )
+                testApplication {
+                    application {
+                        miruModule(
+                            config = h.appConfig,
+                            authService = h.authService,
+                            mediaDetailsService = detailsService,
+                            mediaServerRegistry = h.registry,
+                        )
+                    }
+                    val jfDetails =
+                        MiruJson.decodeFromString<MediaDetailsResponse>(
+                            client
+                                .get("/api/v1/media/jf-m1?serverId=$jfSid") {
+                                    cookie(SESSION_COOKIE_NAME, admin.signedToken)
+                                }.bodyAsText(),
+                        )
+                    jfDetails.externalUrl shouldBe
+                        "https://media.example.com/jellyfin/web/#/details?id=jf-m1&serverId=jf-mid"
+                }
             }
         }
     })

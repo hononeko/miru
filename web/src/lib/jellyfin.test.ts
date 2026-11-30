@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { jellyfinQuickConnectUrl } from './jellyfin';
+import { jellyfinQuickConnectTarget, jellyfinQuickConnectUrl } from './jellyfin';
 
 describe('jellyfinQuickConnectUrl', () => {
 	it('links to the Quick Connect page of the web app with the code filled in', () => {
@@ -29,10 +29,21 @@ describe('jellyfinQuickConnectUrl', () => {
 		);
 	});
 
-	it('returns null for anything that is not an http(s) URL', () => {
+	it('returns null for anything that is not an http(s) URL or embeds credentials', () => {
 		expect(jellyfinQuickConnectUrl('javascript:alert(1)', '1')).toBeNull();
 		expect(jellyfinQuickConnectUrl('ftp://jf.local', '1')).toBeNull();
 		expect(jellyfinQuickConnectUrl('jf.local:8096', '1')).toBeNull();
+		expect(jellyfinQuickConnectUrl('https://user:pass@jf.local:8096', '1')).toBeNull();
 		expect(jellyfinQuickConnectUrl('', '1')).toBeNull();
+	});
+});
+
+describe('jellyfinQuickConnectTarget', () => {
+	it('prefers externalUrl when non-blank and falls back to baseUrl', () => {
+		expect(jellyfinQuickConnectTarget('http://jellyfin:8096', '  https://jf.example.com/jellyfin  ')).toBe(
+			'https://jf.example.com/jellyfin'
+		);
+		expect(jellyfinQuickConnectTarget(' http://jellyfin:8096 ', '   ')).toBe('http://jellyfin:8096');
+		expect(jellyfinQuickConnectTarget('http://jellyfin:8096', null)).toBe('http://jellyfin:8096');
 	});
 });

@@ -102,6 +102,20 @@ export function cn(...inputs: ClassValue[]): string {
 	return twMerge(clsx(inputs));
 }
 
+export function safeHttpUrl(raw: string | null | undefined): string | null {
+	const trimmed = raw?.trim();
+	if (!trimmed) return null;
+	let parsed: URL;
+	try {
+		parsed = new URL(trimmed);
+	} catch {
+		return null;
+	}
+	if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+	if (!parsed.host || parsed.username || parsed.password) return null;
+	return parsed.toString();
+}
+
 export function streamKey(stream: Pick<ActiveStreamDto, 'serverId' | 'sessionKey'> & { media: { ratingKey: string } }): string {
 	return `${stream.serverId}:${stream.sessionKey}:${stream.media.ratingKey}`;
 }

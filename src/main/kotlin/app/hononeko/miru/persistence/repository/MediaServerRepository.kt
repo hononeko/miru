@@ -59,6 +59,12 @@ interface MediaServerRepository {
         updatedAtMs: Long = System.currentTimeMillis(),
     ): Either<MiruError.PersistenceError, MediaServerRecord?>
 
+    suspend fun updateExternalUrl(
+        id: String,
+        externalUrl: String?,
+        updatedAtMs: Long = System.currentTimeMillis(),
+    ): Either<MiruError.PersistenceError, MediaServerRecord?>
+
     suspend fun countServerData(id: String): Either<MiruError.PersistenceError, ServerDataCounts>
 
     suspend fun countAllServerData(): Either<MiruError.PersistenceError, Map<String, ServerDataCounts>>
@@ -108,6 +114,9 @@ class ExposedMediaServerRepository(
                 it[serverType] = server.serverType
                 it[machineId] = server.machineId
                 it[baseUrl] = server.baseUrl
+                if (server.externalUrl != null) {
+                    it[externalUrl] = server.externalUrl
+                }
                 if (server.encryptedToken != null) {
                     it[encryptedToken] = server.encryptedToken
                 }
@@ -131,6 +140,8 @@ class ExposedMediaServerRepository(
                     it[MediaServersTable.name] = insertValue(MediaServersTable.name)
                     it[MediaServersTable.serverType] = insertValue(MediaServersTable.serverType)
                     it[MediaServersTable.baseUrl] = insertValue(MediaServersTable.baseUrl)
+                    it[MediaServersTable.externalUrl] =
+                        coalesce(insertValue(MediaServersTable.externalUrl), MediaServersTable.externalUrl)
                     it[MediaServersTable.encryptedToken] =
                         coalesce(insertValue(MediaServersTable.encryptedToken), MediaServersTable.encryptedToken)
                     it[MediaServersTable.clientIdentifier] =
@@ -143,6 +154,7 @@ class ExposedMediaServerRepository(
                 it[serverType] = server.serverType
                 it[machineId] = server.machineId
                 it[baseUrl] = server.baseUrl
+                it[externalUrl] = server.externalUrl
                 it[encryptedToken] = server.encryptedToken
                 it[clientIdentifier] = server.clientIdentifier
                 it[createdAtMs] = server.createdAtMs
@@ -193,6 +205,28 @@ class ExposedMediaServerRepository(
             val updatedRows =
                 MediaServersTable.update({ MediaServersTable.id eq id }) {
                     it[MediaServersTable.encryptedToken] = null
+                    it[MediaServersTable.updatedAtMs] = updatedAtMs
+                }
+            if (updatedRows > 0) {
+                MediaServersTable
+                    .selectAll()
+                    .where { MediaServersTable.id eq id }
+                    .singleOrNull()
+                    ?.toMediaServerRecord()
+            } else {
+                null
+            }
+        }
+
+    override suspend fun updateExternalUrl(
+        id: String,
+        externalUrl: String?,
+        updatedAtMs: Long,
+    ): Either<MiruError.PersistenceError, MediaServerRecord?> =
+        database.exposedQuery("media_server_update_external_url") {
+            val updatedRows =
+                MediaServersTable.update({ MediaServersTable.id eq id }) {
+                    it[MediaServersTable.externalUrl] = externalUrl
                     it[MediaServersTable.updatedAtMs] = updatedAtMs
                 }
             if (updatedRows > 0) {

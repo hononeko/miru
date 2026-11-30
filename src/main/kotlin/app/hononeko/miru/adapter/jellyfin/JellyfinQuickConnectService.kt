@@ -1,5 +1,6 @@
 package app.hononeko.miru.adapter.jellyfin
 
+import app.hononeko.miru.adapter.MediaServerExternalUrl
 import app.hononeko.miru.auth.CredentialCrypto
 import app.hononeko.miru.config.JellyfinConfig
 import app.hononeko.miru.domain.error.MiruError
@@ -48,6 +49,7 @@ class JellyfinQuickConnectService(
         var secret: String?,
         val code: String,
         val baseUrl: String,
+        val externalUrl: String? = null,
         val machineId: String,
         val serverName: String,
         val serverVersion: String?,
@@ -99,6 +101,9 @@ class JellyfinQuickConnectService(
                     ?: if (source == PlexCredentialSource.ENV_OVERRIDE) jellyfinConfig.baseUrl else storedServer?.baseUrl
             val matchingDbServer =
                 storedServer
+                    ?: runtimeManager.currentMachineId()?.let { mid ->
+                        allServers.firstOrNull { it.machineId == mid }
+                    }
                     ?: allServers.firstOrNull { server ->
                         server.serverType.equals(JellyfinMediaServerAdapter.PROVIDER_NAME, ignoreCase = true) &&
                             activeUrl != null &&
@@ -113,6 +118,7 @@ class JellyfinQuickConnectService(
                     serverName = storedServer?.name,
                     machineId = storedServer?.machineId,
                     baseUrl = activeUrl,
+                    externalUrl = storedServer?.externalUrl,
                     reachable = false,
                     statusMessage = "MIRU_ENCRYPTION_KEY must be configured (>= 32 chars) to decrypt stored credentials",
                 )
@@ -126,6 +132,7 @@ class JellyfinQuickConnectService(
                     serverName = matchingDbServer?.name,
                     machineId = matchingDbServer?.machineId ?: runtimeManager.currentMachineId(),
                     baseUrl = activeUrl,
+                    externalUrl = matchingDbServer?.externalUrl,
                     reachable = false,
                     statusMessage = "Jellyfin adapter is not active",
                 )
@@ -133,6 +140,9 @@ class JellyfinQuickConnectService(
 
             runtimeManager.adapter.checkHealth().fold(
                 ifRight = { identity ->
+                    val statusRecord =
+                        matchingDbServer
+                            ?: allServers.firstOrNull { it.machineId == identity.machineIdentifier }
                     JellyfinConnectionStatus(
                         configured = true,
                         credentialSource = source,
@@ -140,6 +150,7 @@ class JellyfinQuickConnectService(
                         serverName = identity.friendlyName,
                         machineId = identity.machineIdentifier,
                         baseUrl = activeUrl,
+                        externalUrl = statusRecord?.externalUrl,
                         version = identity.version,
                         reachable = true,
                         statusMessage =
@@ -158,6 +169,7 @@ class JellyfinQuickConnectService(
                         serverName = matchingDbServer?.name,
                         machineId = matchingDbServer?.machineId ?: runtimeManager.currentMachineId(),
                         baseUrl = activeUrl,
+                        externalUrl = matchingDbServer?.externalUrl,
                         reachable = false,
                         statusMessage = healthError.message,
                     )
@@ -165,10 +177,14 @@ class JellyfinQuickConnectService(
             )
         }
 
-    suspend fun startQuickConnect(rawBaseUrl: String): Either<MiruError, JellyfinQuickConnectStartResponse> =
+    suspend fun startQuickConnect(
+        rawBaseUrl: String,
+        rawExternalUrl: String? = null,
+    ): Either<MiruError, JellyfinQuickConnectStartResponse> =
         either {
             CredentialCrypto.validateKey(encryptionKey).bind()
             val normalizedUrl = normalizeAndValidateUrl(rawBaseUrl).bind()
+            val normalizedExternalUrl = MediaServerExternalUrl.validate(rawExternalUrl).bind()
 
             val serverInfo = quickConnectClient.fetchPublicSystemInfo(normalizedUrl).bind()
             val quickConnectEnabled = quickConnectClient.isQuickConnectEnabled(normalizedUrl).bind()
@@ -197,6 +213,7 @@ class JellyfinQuickConnectService(
                         secret = initiated.secret,
                         code = initiated.code,
                         baseUrl = normalizedUrl,
+                        externalUrl = normalizedExternalUrl,
                         machineId = serverInfo.id,
                         serverName = serverInfo.serverName,
                         serverVersion = serverInfo.version,
@@ -404,6 +421,7 @@ class JellyfinQuickConnectService(
                             serverType = JellyfinMediaServerAdapter.PROVIDER_NAME,
                             machineId = attempt.machineId,
                             baseUrl = attempt.baseUrl,
+                            externalUrl = attempt.externalUrl,
                             encryptedToken = encryptedToken,
                             clientIdentifier = attempt.deviceId,
                             createdAtMs = existingSameServer?.createdAtMs ?: nowMs,

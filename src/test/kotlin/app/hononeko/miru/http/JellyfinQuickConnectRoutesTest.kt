@@ -35,6 +35,7 @@ import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.collections.shouldHaveSize
+import io.kotest.matchers.maps.shouldContainKey
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
@@ -947,6 +948,74 @@ class JellyfinQuickConnectRoutesTest :
                     poll.credentialSource shouldBe PlexCredentialSource.ENV_OVERRIDE
                     envHarness.runtimeManager.currentBaseUrl() shouldBe "http://env-jellyfin.local:8096"
                     envHarness.runtimeManager.reloadFromStoredCredentials().shouldBeRight() shouldBe false
+                }
+            }
+        }
+
+        test("validates externalUrl on Quick Connect start, persists it on completion, and preserves it when omitted on reconnect") {
+            val state = MockJellyfinQuickConnectState(authenticated = false)
+            createQuickConnectHarness(state = state).use { harness ->
+                val (adminKey, _) = seedAdminAndUserKeys(harness)
+                testApplication {
+                    setupQcApp(harness)
+
+                    val invalidResp =
+                        client.post("/api/v1/admin/jellyfin/quick-connect") {
+                            header("X-Api-Key", adminKey)
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"baseUrl":"$MOCK_JF_URL","externalUrl":"ftp://invalid.example.com"}""")
+                        }
+                    invalidResp.status shouldBe HttpStatusCode.BadRequest
+                    val invalidProblem = MiruJson.decodeFromString<ProblemDetails>(invalidResp.bodyAsText())
+                    invalidProblem.errors.shouldNotBeNull() shouldContainKey "externalUrl"
+
+                    val startResp =
+                        client.post("/api/v1/admin/jellyfin/quick-connect") {
+                            header("X-Api-Key", adminKey)
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"baseUrl":"$MOCK_JF_URL","externalUrl":"  https://media.example.com/jellyfin/  "}""")
+                        }
+                    startResp.status shouldBe HttpStatusCode.OK
+                    val started = MiruJson.decodeFromString<JellyfinQuickConnectStartResponse>(startResp.bodyAsText())
+
+                    state.authenticated = true
+                    val pollResp =
+                        client.get("/api/v1/admin/jellyfin/quick-connect/${started.attemptId}") {
+                            header("X-Api-Key", adminKey)
+                        }
+                    pollResp.status shouldBe HttpStatusCode.OK
+                    val poll = MiruJson.decodeFromString<JellyfinQuickConnectPollResponse>(pollResp.bodyAsText())
+                    poll.status shouldBe JellyfinQuickConnectStatus.AUTHORIZED
+
+                    val statusAfterConnect =
+                        MiruJson.decodeFromString<JellyfinConnectionStatus>(
+                            client.get("/api/v1/admin/jellyfin/status") { header("X-Api-Key", adminKey) }.bodyAsText(),
+                        )
+                    statusAfterConnect.externalUrl shouldBe "https://media.example.com/jellyfin"
+
+                    // Reconnect without externalUrl must preserve existing externalUrl
+                    state.authenticated = false
+                    state.issuedApiKey = "rotated-jf-key-ext"
+                    val reconnectStart =
+                        MiruJson.decodeFromString<JellyfinQuickConnectStartResponse>(
+                            client
+                                .post("/api/v1/admin/jellyfin/quick-connect") {
+                                    header("X-Api-Key", adminKey)
+                                    contentType(ContentType.Application.Json)
+                                    setBody("""{"baseUrl":"$MOCK_JF_URL"}""")
+                                }.bodyAsText(),
+                        )
+                    state.authenticated = true
+                    val reconnectPoll =
+                        MiruJson.decodeFromString<JellyfinQuickConnectPollResponse>(
+                            client
+                                .get("/api/v1/admin/jellyfin/quick-connect/${reconnectStart.attemptId}") {
+                                    header("X-Api-Key", adminKey)
+                                }.bodyAsText(),
+                        )
+                    reconnectPoll.status shouldBe JellyfinQuickConnectStatus.AUTHORIZED
+                    harness.serverRepo.findByMachineId("jf-mach-1").shouldBeRight()?.externalUrl shouldBe
+                        "https://media.example.com/jellyfin"
                 }
             }
         }

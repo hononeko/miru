@@ -41,6 +41,7 @@ import app.hononeko.miru.persistence.repository.ExposedUserRepository
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldHaveSize
+import io.kotest.matchers.maps.shouldContainKey
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
@@ -1026,6 +1027,94 @@ class PlexOAuthRoutesTest :
                 runCatching { kotlinx.coroutines.runBlocking { registry.stop() } }
                 handle.close()
                 dir.toFile().deleteRecursively()
+            }
+        }
+
+        test("POST /api/v1/admin/plex/oauth/select validates externalUrl, persists it, exposes it on status, and preserves when omitted") {
+            createOAuthHarness(plexConfig = PlexConfig(encryptionKey = ENCRYPTION_KEY, websocketEnabled = false)).use { harness ->
+                val (adminKey, _) = seedKeys(harness)
+
+                testApplication {
+                    setupApp(harness)
+
+                    val startResp =
+                        client.post("/api/v1/admin/plex/oauth/start") {
+                            header("X-Api-Key", adminKey)
+                        }
+                    startResp.status shouldBe HttpStatusCode.OK
+                    val started = MiruJson.decodeFromString<PlexOAuthStartResponse>(startResp.bodyAsText())
+                    client.get("/api/v1/admin/plex/oauth/poll/${started.pinId}") {
+                        header("X-Api-Key", adminKey)
+                    }.status shouldBe HttpStatusCode.OK
+
+                    val invalidSelect =
+                        client.post("/api/v1/admin/plex/oauth/select") {
+                            header("X-Api-Key", adminKey)
+                            contentType(ContentType.Application.Json)
+                            setBody(
+                                MiruJson.encodeToString(
+                                    PlexSelectServerRequest(
+                                        pinId = started.pinId,
+                                        machineId = "mach-plex-1",
+                                        connectionUri = MOCK_SERVER_URL,
+                                        externalUrl = "https://user:pass@plex.example.com",
+                                    ),
+                                ),
+                            )
+                        }
+                    invalidSelect.status shouldBe HttpStatusCode.BadRequest
+                    val invalidProblem = MiruJson.decodeFromString<ProblemDetails>(invalidSelect.bodyAsText())
+                    invalidProblem.errors.shouldNotBeNull() shouldContainKey "externalUrl"
+
+                    val validSelect =
+                        client.post("/api/v1/admin/plex/oauth/select") {
+                            header("X-Api-Key", adminKey)
+                            contentType(ContentType.Application.Json)
+                            setBody(
+                                MiruJson.encodeToString(
+                                    PlexSelectServerRequest(
+                                        pinId = started.pinId,
+                                        machineId = "mach-plex-1",
+                                        connectionUri = MOCK_SERVER_URL,
+                                        externalUrl = "https://plex.example.com/",
+                                    ),
+                                ),
+                            )
+                        }
+                    validSelect.status shouldBe HttpStatusCode.OK
+
+                    val statusAfterSet =
+                        MiruJson.decodeFromString<PlexConnectionStatus>(
+                            client.get("/api/v1/admin/plex/status") { header("X-Api-Key", adminKey) }.bodyAsText(),
+                        )
+                    statusAfterSet.externalUrl shouldBe "https://plex.example.com"
+
+                    // Reconnect without externalUrl must preserve existing externalUrl
+                    val startAgain =
+                        MiruJson.decodeFromString<PlexOAuthStartResponse>(
+                            client.post("/api/v1/admin/plex/oauth/start") { header("X-Api-Key", adminKey) }.bodyAsText(),
+                        )
+                    client.get("/api/v1/admin/plex/oauth/poll/${startAgain.pinId}") {
+                        header("X-Api-Key", adminKey)
+                    }.status shouldBe HttpStatusCode.OK
+                    val reconnectSelect =
+                        client.post("/api/v1/admin/plex/oauth/select") {
+                            header("X-Api-Key", adminKey)
+                            contentType(ContentType.Application.Json)
+                            setBody(
+                                MiruJson.encodeToString(
+                                    PlexSelectServerRequest(
+                                        pinId = startAgain.pinId,
+                                        machineId = "mach-plex-1",
+                                        connectionUri = MOCK_SERVER_URL,
+                                    ),
+                                ),
+                            )
+                        }
+                    reconnectSelect.status shouldBe HttpStatusCode.OK
+                    harness.serverRepo.findByMachineId("mach-plex-1").shouldBeRight()?.externalUrl shouldBe
+                        "https://plex.example.com"
+                }
             }
         }
     })

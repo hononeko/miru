@@ -59,6 +59,7 @@ fun Route.plexOAuthRoutes(
                         pinId = request.pinId,
                         machineId = request.machineId,
                         connectionUri = request.connectionUri,
+                        externalUrl = request.externalUrl,
                     )
                 call.respondEither(result)
             }

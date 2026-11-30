@@ -121,4 +121,53 @@ describe('MediaDetailsModal', () => {
 		expect(container.textContent).not.toContain('Remux');
 		expect(container.textContent).not.toMatch(/\b(direct_play|direct_stream|transcode)\b/);
 	});
+
+	it('renders an Open in Plex / Jellyfin / fallback external link only for valid http(s) URLs', () => {
+		mediaDetailsModal.isOpen = true;
+		mediaDetailsModal.loading = false;
+		mediaDetailsModal.error = null;
+		mediaDetailsModal.data = makeDetails({
+			serverType: 'plex',
+			externalUrl: 'https://app.plex.tv/desktop/#!/server/mach-1/details?key=%2Flibrary%2Fmetadata%2F54321'
+		});
+
+		render(MediaDetailsModal);
+		const plexLink = screen.getByRole('link', { name: 'Open in Plex' });
+		expect(plexLink.getAttribute('href')).toBe(
+			'https://app.plex.tv/desktop/#!/server/mach-1/details?key=%2Flibrary%2Fmetadata%2F54321'
+		);
+		expect(plexLink.getAttribute('target')).toBe('_blank');
+		expect(plexLink.getAttribute('rel')).toBe('noopener noreferrer');
+
+		cleanup();
+		mediaDetailsModal.data = makeDetails({
+			serverType: 'jellyfin',
+			externalUrl: 'https://media.example.com/jellyfin/web/#/details?id=54321&serverId=jf-1'
+		});
+		render(MediaDetailsModal);
+		const jfLink = screen.getByRole('link', { name: 'Open in Jellyfin' });
+		expect(jfLink.getAttribute('href')).toBe(
+			'https://media.example.com/jellyfin/web/#/details?id=54321&serverId=jf-1'
+		);
+		expect(jfLink.getAttribute('target')).toBe('_blank');
+		expect(jfLink.getAttribute('rel')).toBe('noopener noreferrer');
+
+		cleanup();
+		mediaDetailsModal.data = makeDetails({
+			serverType: undefined,
+			externalUrl: 'https://media.example.com/item/54321'
+		});
+		render(MediaDetailsModal);
+		expect(screen.getByRole('link', { name: 'Open on server' })).toBeTruthy();
+
+		for (const unsafeUrl of [null, undefined, '', 'javascript:alert(1)', 'ftp://media.example.com', 'https://user:pass@media.example.com']) {
+			cleanup();
+			mediaDetailsModal.data = makeDetails({
+				serverType: 'plex',
+				externalUrl: unsafeUrl
+			});
+			render(MediaDetailsModal);
+			expect(screen.queryByRole('link', { name: /Open in|Open on server/ })).toBeNull();
+		}
+	});
 });

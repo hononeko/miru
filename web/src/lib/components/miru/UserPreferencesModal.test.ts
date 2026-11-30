@@ -651,4 +651,59 @@ describe('UserPreferencesModal profile', () => {
 			expect(themeStore.mode).toBe('dark');
 		});
 	});
+
+	it('renders a single avatar in the header for OIDC accounts, displays SSO tag, hides Change Password, and wires header avatar click', async () => {
+		authStore.authMode = 'oidc';
+		authStore.principal = {
+			accountId: 'acc-oidc-1',
+			username: 'sso.user',
+			displayName: 'SSO User',
+			hasCustomDisplayName: false,
+			email: 'sso@miru.local',
+			role: 'USER',
+			linkedMediaUserIds: [],
+			authSource: 'SESSION_COOKIE',
+			authProvider: 'OIDC',
+			avatarUrl: '/api/v1/users/acc-oidc-1/avatar',
+			hasCustomAvatar: false
+		};
+
+		render(UserPreferencesModal);
+
+		expect(document.querySelectorAll('img')).toHaveLength(1);
+		expect(profile().querySelectorAll('img')).toHaveLength(0);
+		expect(screen.getByText('SSO')).toBeTruthy();
+		expect(screen.queryByRole('region', { name: 'Change Password' })).toBeNull();
+
+		const fileInput = within(profile()).getByLabelText('Upload Avatar') as HTMLInputElement;
+		const inputClickSpy = vi.spyOn(fileInput, 'click').mockImplementation(() => {});
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Change avatar' }));
+		expect(inputClickSpy).toHaveBeenCalledTimes(1);
+
+		await fireEvent.click(within(profile()).getByRole('button', { name: 'Upload Avatar' }));
+		expect(inputClickSpy).toHaveBeenCalledTimes(2);
+	});
+
+	it('places Relative Timestamps in Date & Time Format, updates Preview immediately, and shows Unsaved changes in footer', async () => {
+		render(UserPreferencesModal);
+
+		const dateTimeSection = screen.getByRole('region', { name: 'Date & Time Format' });
+		const relSwitch = within(dateTimeSection).getByRole('switch', { name: 'Relative Timestamps' });
+		const previewRow = within(dateTimeSection).getByText('Preview').parentElement!;
+
+		expect(screen.queryByText('Unsaved changes')).toBeNull();
+		expect(relSwitch.getAttribute('aria-checked')).toBe('true');
+		expect(previewRow.textContent).toContain('ago');
+
+		await fireEvent.click(relSwitch);
+		expect(relSwitch.getAttribute('aria-checked')).toBe('false');
+		expect(previewRow.textContent).not.toContain('ago');
+		expect(screen.getByText('Unsaved changes')).toBeTruthy();
+
+		await fireEvent.click(relSwitch);
+		expect(relSwitch.getAttribute('aria-checked')).toBe('true');
+		expect(previewRow.textContent).toContain('ago');
+		expect(screen.queryByText('Unsaved changes')).toBeNull();
+	});
 });

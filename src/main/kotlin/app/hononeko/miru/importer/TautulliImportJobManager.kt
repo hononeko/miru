@@ -593,18 +593,6 @@ class TautulliImportJobManager(
                         }
                     }
                     val finishedAtMs = clock()
-                    jobEntry.progress =
-                        TautulliImportProgress(
-                            phase = TautulliImportPhase.DONE,
-                            rowsRead = report.historyRowsRead,
-                            historyImported = report.historyImported,
-                            historySkippedDuplicate = report.historySkippedDuplicate,
-                            malformedRows = report.malformedRows,
-                        )
-                    jobEntry.report = report
-                    jobEntry.status = TautulliImportJobStatus.COMPLETED
-                    jobEntry.finishedAtMs = finishedAtMs
-                    evictExcessFinishedJobs()
                     webhookEmitter.emit(
                         WebhookEvent.ImportCompleted(
                             serverId = report.serverId.takeIf { it.isNotBlank() },
@@ -618,6 +606,18 @@ class TautulliImportJobManager(
                             timestampMs = finishedAtMs,
                         ),
                     )
+                    jobEntry.progress =
+                        TautulliImportProgress(
+                            phase = TautulliImportPhase.DONE,
+                            rowsRead = report.historyRowsRead,
+                            historyImported = report.historyImported,
+                            historySkippedDuplicate = report.historySkippedDuplicate,
+                            malformedRows = report.malformedRows,
+                        )
+                    jobEntry.report = report
+                    jobEntry.finishedAtMs = finishedAtMs
+                    jobEntry.status = TautulliImportJobStatus.COMPLETED
+                    evictExcessFinishedJobs()
                 }
             },
         )
@@ -630,18 +630,6 @@ class TautulliImportJobManager(
         emitWebhook: Boolean = true,
     ) {
         val finishedAtMs = clock()
-        synchronized(stateLock) {
-            if (upload.activeJobId == jobEntry.jobId) {
-                upload.activeJobId = null
-                if (!upload.deleted) {
-                    upload.expiresAtMs = finishedAtMs + uploadIdleTtlMs
-                }
-            }
-            jobEntry.error = problem
-            jobEntry.status = TautulliImportJobStatus.FAILED
-            jobEntry.finishedAtMs = finishedAtMs
-        }
-        evictExcessFinishedJobs()
         if (emitWebhook) {
             webhookEmitter.emit(
                 WebhookEvent.ImportFailed(
@@ -654,6 +642,18 @@ class TautulliImportJobManager(
                 ),
             )
         }
+        synchronized(stateLock) {
+            if (upload.activeJobId == jobEntry.jobId) {
+                upload.activeJobId = null
+                if (!upload.deleted) {
+                    upload.expiresAtMs = finishedAtMs + uploadIdleTtlMs
+                }
+            }
+            jobEntry.error = problem
+            jobEntry.finishedAtMs = finishedAtMs
+            jobEntry.status = TautulliImportJobStatus.FAILED
+        }
+        evictExcessFinishedJobs()
     }
 
     private sealed interface ChunkWriteOutcome {

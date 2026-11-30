@@ -3,6 +3,17 @@ import { createRawSnippet } from 'svelte';
 import { afterEach, describe, expect, it } from 'vitest';
 import BarChart, { type BarPoint } from './BarChart.svelte';
 
+function makeSeries(length: number): BarPoint[] {
+	return Array.from({ length }, (_, idx) => ({
+		id: `day-${idx + 1}`,
+		label: String((idx % 31) + 1).padStart(2, '0'),
+		subLabel: idx === 0 ? 'Nov' : idx === length - 1 && length > 14 ? "Jan '26" : undefined,
+		value: idx === 2 ? 6 : idx === length - 1 ? 3 : 0,
+		tooltip: `Day ${idx + 1}: ${idx === 2 ? 6 : 0} plays`,
+		ariaLabel: `Day ${idx + 1}: ${idx === 2 ? 6 : 0} plays`
+	}));
+}
+
 describe('BarChart', () => {
 	afterEach(() => {
 		cleanup();
@@ -156,5 +167,102 @@ describe('BarChart', () => {
 		const scrollContainer = container.querySelector<HTMLDivElement>('.overflow-x-auto')!;
 		expect(scrollContainer.scrollLeft).toBe(0);
 		expect(screen.getAllByRole('button')).toHaveLength(30);
+	});
+
+	it('uses flexible desktop bar sizing without min-w-[24px] for 7d series', () => {
+		const { container } = render(BarChart, { props: { points: makeSeries(7) } });
+		const track = screen.getByRole('group', { name: 'Bar chart' });
+		const bars = screen.getAllByRole('button');
+		const labelGroups = container.querySelectorAll<HTMLElement>('[data-testid="bar-label-group"]');
+
+		expect(bars).toHaveLength(7);
+		expect(track.className).toContain('gap-1.5');
+		expect(track.className).toContain('sm:gap-2');
+		for (const bar of bars) {
+			expect(bar.className).toContain('h-full');
+			expect(bar.className).toContain('flex-1');
+			expect(bar.className).toContain('min-w-[20px]');
+			expect(bar.className).toContain('sm:min-w-0');
+			expect(bar.className).not.toContain('min-w-[24px]');
+			expect(bar.className).not.toContain('sm:min-w-[26px]');
+		}
+		expect(labelGroups[0].className).toContain('w-full');
+		expect(labelGroups[0].className).toContain('min-w-0');
+		expect(labelGroups[0].className).toContain('items-center');
+		expect(labelGroups[6].className).toContain('items-center');
+	});
+
+	it('fits 30d series without forced desktop min-w-[24px] and aligns edge x-axis labels inward', () => {
+		const { container } = render(BarChart, { props: { points: makeSeries(30) } });
+		const track = screen.getByRole('group', { name: 'Bar chart' });
+		const bars = screen.getAllByRole('button');
+		const labelGroups = container.querySelectorAll<HTMLElement>('[data-testid="bar-label-group"]');
+
+		expect(bars).toHaveLength(30);
+		expect(track.className).toContain('gap-0.5');
+		expect(track.className).toContain('sm:gap-1');
+		for (const bar of bars) {
+			expect(bar.className).toContain('h-full');
+			expect(bar.className).toContain('flex-1');
+			expect(bar.className).toContain('min-w-[14px]');
+			expect(bar.className).toContain('sm:min-w-0');
+			expect(bar.className).not.toContain('min-w-[24px]');
+		}
+		expect(labelGroups[0].className).toContain('w-full');
+		expect(labelGroups[0].className).toContain('min-w-0');
+		expect(labelGroups[0].className).toContain('items-start');
+		expect(labelGroups[15].className).toContain('items-center');
+		expect(labelGroups[29].className).toContain('items-end');
+	});
+
+	it('retains scrollable min-w-[24px] on dense 90d (> 31 points) series', () => {
+		const { container } = render(BarChart, { props: { points: makeSeries(90) } });
+		const track = screen.getByRole('group', { name: 'Bar chart' });
+		const bars = screen.getAllByRole('button');
+		const labelGroups = container.querySelectorAll<HTMLElement>('[data-testid="bar-label-group"]');
+
+		expect(bars).toHaveLength(90);
+		expect(track.className).toContain('gap-1');
+		expect(track.className).not.toContain('gap-0.5');
+		for (const bar of bars) {
+			expect(bar.className).toContain('min-w-[24px]');
+			expect(bar.className).not.toContain('sm:min-w-0');
+		}
+		expect(labelGroups[0].className).toContain('items-start');
+		expect(labelGroups[89].className).toContain('items-end');
+	});
+
+	it('uses roving tabindex with arrow/home/end keyboard navigation and opens popovers on click or Enter', async () => {
+		render(BarChart, { props: { points: makeSeries(30) } });
+		const bars = screen.getAllByRole('button');
+
+		expect(bars.filter((b) => b.getAttribute('tabindex') === '0')).toEqual([bars[0]]);
+		expect(bars.slice(1).every((b) => b.getAttribute('tabindex') === '-1')).toBe(true);
+
+		bars[0].focus();
+		await fireEvent.keyDown(bars[0], { key: 'ArrowRight' });
+		expect(document.activeElement).toBe(bars[1]);
+		expect(bars[1].getAttribute('tabindex')).toBe('0');
+		expect(bars[0].getAttribute('tabindex')).toBe('-1');
+
+		await fireEvent.keyDown(bars[1], { key: 'End' });
+		expect(document.activeElement).toBe(bars[29]);
+		expect(bars[29].getAttribute('tabindex')).toBe('0');
+
+		await fireEvent.keyDown(bars[29], { key: 'ArrowLeft' });
+		expect(document.activeElement).toBe(bars[28]);
+		expect(bars[28].getAttribute('tabindex')).toBe('0');
+
+		await fireEvent.keyDown(bars[28], { key: 'Home' });
+		expect(document.activeElement).toBe(bars[0]);
+		expect(bars[0].getAttribute('tabindex')).toBe('0');
+
+		await fireEvent.keyDown(bars[0], { key: 'Enter' });
+		expect(bars[0].getAttribute('aria-expanded')).toBe('true');
+
+		await fireEvent.click(bars[2]);
+		expect(bars[2].getAttribute('tabindex')).toBe('0');
+		expect(bars[2].getAttribute('aria-expanded')).toBe('true');
+		expect(screen.getByText('Day 3: 6 plays')).toBeTruthy();
 	});
 });

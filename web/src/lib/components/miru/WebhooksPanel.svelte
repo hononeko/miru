@@ -24,7 +24,8 @@
 	import Timestamp from '$components/ui/Timestamp.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
 	import Button from '$components/ui/Button.svelte';
-	import ConfirmDestructiveButton from '$components/ui/ConfirmDestructiveButton.svelte';
+	import ActionMenu, { type ActionMenuItem } from '$components/ui/ActionMenu.svelte';
+	import ConfirmDialog from '$components/ui/ConfirmDialog.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import Sheet from '$components/ui/Sheet.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
@@ -109,6 +110,46 @@
 	let testingTargetId = $state<string | null>(null);
 	let togglingTargetId = $state<string | null>(null);
 	let testResultsByTargetId = $state<Record<string, WebhookDeliveryDto>>({});
+	let menuTriggerRefs = $state<Record<string, HTMLButtonElement | null>>({});
+
+	// Delete confirmation dialog state
+	let deleteTarget = $state<WebhookTargetDto | null>(null);
+	let deleteOpen = $state(false);
+	let deleteTriggerEl = $state<HTMLButtonElement | null>(null);
+
+	function openDeleteConfirm(target: WebhookTargetDto) {
+		deleteTarget = target;
+		deleteTriggerEl = menuTriggerRefs[target.id] ?? null;
+		deleteOpen = true;
+	}
+
+	function webhookMenuItems(target: WebhookTargetDto): ActionMenuItem[] {
+		return [
+			{
+				id: 'test',
+				label: testingTargetId === target.id ? 'Sending…' : 'Send Test',
+				icon: Send,
+				disabled: testingTargetId === target.id,
+				onselect: () => void handleSendTest(target)
+			},
+			{
+				id: 'toggle',
+				label: target.enabled ? 'Disable' : 'Enable',
+				icon: Power,
+				disabled: togglingTargetId === target.id,
+				onselect: () => void handleToggleEnabled(target)
+			},
+			{
+				id: 'delete',
+				label: 'Delete',
+				icon: Trash2,
+				tone: 'danger',
+				separatorBefore: true,
+				opensDialog: true,
+				onselect: () => openDeleteConfirm(target)
+			}
+		];
+	}
 
 	// Create / Edit Sheet state
 	let sheetOpen = $state(false);
@@ -388,176 +429,155 @@
 	const canNextPage = $derived(deliveryOffset + DELIVERY_PAGE_SIZE < deliveryTotalCount);
 </script>
 
-<section class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
-	<div class="flex flex-wrap items-center justify-between gap-2">
-		<div class="flex items-center gap-2">
-			<Webhook class="h-4 w-4 text-fg-secondary" />
-			<div>
-				<h2 class="font-heading text-sm font-semibold text-fg-primary">
-					Outbound Webhooks &amp; Delivery Log
-				</h2>
+<div class="flex flex-col gap-5">
+	<section class="overflow-hidden rounded-xl border border-border bg-surface">
+		<div class="flex flex-col gap-3 border-b border-border px-4 py-3.5 sm:flex-row sm:items-start sm:justify-between">
+			<div class="min-w-0 flex-1">
+				<div class="flex items-center gap-2">
+					<Webhook class="h-4 w-4 shrink-0 text-fg-secondary" />
+					<h2 class="font-heading text-sm font-semibold text-fg-primary">
+						Outbound Webhooks
+					</h2>
+				</div>
 				<p class="mt-0.5 text-xs text-fg-muted text-pretty">
 					Push signed JSON events for transcodes, stream caps, buffering spikes, terminations, and media server outages
 				</p>
 			</div>
+			<Button variant="primary" size="sm" onclick={openCreateSheet} class="self-start shrink-0">
+				<Plus class="h-3.5 w-3.5" />
+				Add Webhook
+			</Button>
 		</div>
-		<Button variant="outline" size="sm" onclick={openCreateSheet}>
-			<Plus class="h-3.5 w-3.5" />
-			Add Webhook
-		</Button>
-	</div>
 
-	{#if panelError}
-		<div role="alert" class="rounded-xl border border-danger/50 bg-danger-soft px-4 py-3 text-xs text-danger">
-			{panelError}
-		</div>
-	{/if}
-
-	{#if !encryptionKeyConfigured}
-		<div class="flex items-start gap-2.5 rounded-xl border border-warning/50 bg-warning-soft px-3.5 py-2.5 text-xs text-fg-secondary">
-			<AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-warning" />
-			<div>
-				<p class="font-heading font-semibold text-warning">MIRU_ENCRYPTION_KEY is not configured</p>
-				<p class="mt-0.5 text-xs text-pretty">
-					Webhooks without a signing secret or auth header work normally, but set
-					<code class="font-mono text-fg-primary">MIRU_ENCRYPTION_KEY</code> (&ge; 32 chars) to store
-					HMAC signing secrets or custom auth headers encrypted at rest.
-				</p>
+		{#if panelError}
+			<div role="alert" class="border-b border-border bg-danger-soft px-4 py-2.5 text-xs text-danger">
+				{panelError}
 			</div>
-		</div>
-	{/if}
+		{/if}
 
-	{#if loadingTargets}
-		<p class="py-5 text-center text-xs text-fg-muted">Loading outbound webhooks…</p>
-	{:else if targets.length === 0}
-		<EmptyState
-			compact
-			title="No webhooks yet"
-			description="Add an HTTP endpoint, such as media-webhook-notifier or your own automation, to receive Miru's events."
-		/>
-	{:else}
-		<div class="flex flex-col gap-2.5">
-			{#each targets as target (target.id)}
-				{@const lastTest = testResultsByTargetId[target.id]}
-				<div class="flex flex-col gap-3 rounded-xl border border-border bg-elevated p-3.5">
-					<div class="flex flex-col gap-2.5 lg:flex-row lg:items-start lg:justify-between">
-						<div class="min-w-0 flex-1">
-							<div class="flex flex-wrap items-center gap-1.5">
-								<h3 class="font-heading text-sm font-semibold text-fg-primary">{target.name}</h3>
-								<StatusBadge tone={target.enabled ? 'direct-play' : 'neutral'}>
-									{target.enabled ? 'Enabled' : 'Disabled'}
-								</StatusBadge>
-								{#if target.hasSigningSecret}
-									<Tag tone="neutral">
-										<Lock class="h-3 w-3" />
-										Signed
-									</Tag>
-								{/if}
-								{#if target.hasAuthHeader}
-									<Tag tone="neutral">
-										<KeyRound class="h-3 w-3" />
-										Auth header{target.authHeaderName ? `: ${target.authHeaderName}` : ''}
-									</Tag>
-								{/if}
-								{#if target.transcode4kOnly}
-									<Tag tone="neutral">4K only</Tag>
-								{/if}
-							</div>
-
-							<p class="mt-1 truncate font-mono text-xs text-fg-muted" title={target.url}>
-								{target.url}
-							</p>
-
-							<div class="mt-2 flex flex-wrap items-center gap-1.5">
-								{#each target.subscribedEvents as ev (ev)}
-									<Tag tone="neutral" mono>{EVENT_LABELS[ev] ?? ev}</Tag>
-								{/each}
-							</div>
-
-							<p class="mt-2 text-xs text-fg-muted text-pretty">
-								Cooldown <span class="font-mono tabular-nums">{target.cooldownSeconds}s</span> · Concurrent <span class="font-mono tabular-nums">&gt;&nbsp;{target.concurrentStreamThreshold}</span> ·
-								Buffering <span class="font-mono tabular-nums">&ge;&nbsp;{target.bufferingSpikeThreshold}&nbsp;/&nbsp;{target.bufferingWindowSeconds}s</span>
-							</p>
-						</div>
-
-						<div class="flex flex-wrap items-center gap-1.5">
-							<Button
-								variant="outline"
-								size="sm"
-								disabled={togglingTargetId === target.id}
-								onclick={() => void handleToggleEnabled(target)}
-							>
-								<Power class="h-3.5 w-3.5" />
-								{target.enabled ? 'Disable' : 'Enable'}
-							</Button>
-							<Button
-								variant="outline"
-								size="sm"
-								disabled={testingTargetId === target.id}
-								onclick={() => void handleSendTest(target)}
-							>
-								<Send class="h-3.5 w-3.5" />
-								{testingTargetId === target.id ? 'Sending…' : 'Send Test'}
-							</Button>
-							<Button variant="outline" size="sm" onclick={() => openEditSheet(target)}>
-								<Pencil class="h-3.5 w-3.5" />
-								Edit
-							</Button>
-							<ConfirmDestructiveButton
-								id={`delete-webhook-${target.id}`}
-								title={`Delete webhook '${target.name}'?`}
-								description="Miru stops sending events to it, and its delivery log is deleted with it. This can't be undone."
-								confirmLabel="Delete"
-								busyLabel="Deleting…"
-								triggerLabel={`Delete webhook ${target.name}`}
-								onconfirm={() => handleDeleteTarget(target.id)}
-							>
-								<Trash2 class="h-3.5 w-3.5" />
-								Delete
-							</ConfirmDestructiveButton>
-						</div>
-					</div>
-
-					{#if lastTest}
-						<div
-							role="status"
-							class={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${
-								lastTest.status === 'DELIVERED'
-									? 'border-direct-play/50 bg-direct-play-soft text-direct-play'
-									: 'border-danger/50 bg-danger-soft text-danger'
-							}`}
-						>
-							<div class="flex items-center gap-2">
-								{#if lastTest.status === 'DELIVERED'}
-									<CheckCircle2 class="h-3.5 w-3.5 shrink-0" />
-								{:else}
-									<AlertTriangle class="h-3.5 w-3.5 shrink-0" />
-								{/if}
-								<span class="font-heading font-semibold">
-									Test {lastTest.status === 'DELIVERED' ? 'Delivered' : 'Failed'}
-								</span>
-								{#if lastTest.httpStatus !== null && lastTest.httpStatus !== undefined}
-									<span class="font-mono text-xs tabular-nums">HTTP {lastTest.httpStatus}</span>
-								{/if}
-								{#if lastTest.durationMs !== null && lastTest.durationMs !== undefined}
-									<span class="font-mono text-xs tabular-nums">{lastTest.durationMs}ms</span>
-								{/if}
-							</div>
-							{#if lastTest.errorMessage}
-								<span class="font-mono text-xs">{lastTest.errorMessage}</span>
-							{/if}
-						</div>
-					{/if}
+		{#if !encryptionKeyConfigured}
+			<div class="flex items-start gap-2.5 border-b border-border bg-warning-soft px-4 py-2.5 text-xs text-fg-secondary">
+				<AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-warning" />
+				<div>
+					<p class="font-heading font-semibold text-warning">MIRU_ENCRYPTION_KEY is not configured</p>
+					<p class="mt-0.5 text-xs text-pretty">
+						Webhooks without a signing secret or auth header work normally, but set
+						<code class="font-mono text-fg-primary">MIRU_ENCRYPTION_KEY</code> (&ge; 32 chars) to store
+						HMAC signing secrets or custom auth headers encrypted at rest.
+					</p>
 				</div>
-			{/each}
-		</div>
-	{/if}
+			</div>
+		{/if}
+
+		{#if loadingTargets}
+			<p class="px-4 py-6 text-center text-xs text-fg-muted">Loading outbound webhooks…</p>
+		{:else if targets.length === 0}
+			<div class="p-4">
+				<EmptyState
+					compact
+					title="No webhooks yet"
+					description="Add an HTTP endpoint, such as media-webhook-notifier or your own automation, to receive Miru's events."
+				/>
+			</div>
+		{:else}
+			<div class="divide-y divide-border">
+				{#each targets as target (target.id)}
+					{@const lastTest = testResultsByTargetId[target.id]}
+					<div class="flex flex-col gap-3 px-4 py-3.5">
+						<div class="flex flex-col gap-2.5 lg:flex-row lg:items-start lg:justify-between">
+							<div class="min-w-0 flex-1">
+								<div class="flex flex-wrap items-center gap-1.5">
+									<h3 class="font-heading text-sm font-semibold text-fg-primary">{target.name}</h3>
+									<StatusBadge tone={target.enabled ? 'direct-play' : 'neutral'}>
+										{target.enabled ? 'Enabled' : 'Disabled'}
+									</StatusBadge>
+									{#if target.hasSigningSecret}
+										<Tag tone="neutral">
+											<Lock class="h-3 w-3" />
+											Signed
+										</Tag>
+									{/if}
+									{#if target.hasAuthHeader}
+										<Tag tone="neutral">
+											<KeyRound class="h-3 w-3" />
+											Auth header{target.authHeaderName ? `: ${target.authHeaderName}` : ''}
+										</Tag>
+									{/if}
+									{#if target.transcode4kOnly}
+										<Tag tone="neutral">4K only</Tag>
+									{/if}
+								</div>
+
+								<p class="mt-1 truncate font-mono text-xs text-fg-muted" title={target.url}>
+									{target.url}
+								</p>
+
+								<div class="mt-2 flex flex-wrap items-center gap-1.5">
+									{#each target.subscribedEvents as ev (ev)}
+										<Tag tone="neutral" mono>{EVENT_LABELS[ev] ?? ev}</Tag>
+									{/each}
+								</div>
+
+								<p class="mt-2 text-xs text-fg-muted text-pretty">
+									Cooldown <span class="font-mono tabular-nums">{target.cooldownSeconds}s</span> · Concurrent <span class="font-mono tabular-nums">&gt;&nbsp;{target.concurrentStreamThreshold}</span> ·
+									Buffering <span class="font-mono tabular-nums">&ge;&nbsp;{target.bufferingSpikeThreshold}&nbsp;/&nbsp;{target.bufferingWindowSeconds}s</span>
+								</p>
+							</div>
+
+							<div class="flex shrink-0 items-center gap-1.5">
+								<Button variant="outline" size="sm" onclick={() => openEditSheet(target)}>
+									<Pencil class="h-3.5 w-3.5" />
+									Edit
+								</Button>
+								<ActionMenu
+									label={`More actions for ${target.name}`}
+									items={webhookMenuItems(target)}
+									bind:triggerRef={menuTriggerRefs[target.id]}
+								/>
+							</div>
+						</div>
+
+						{#if lastTest}
+							<div
+								role="status"
+								class={`flex flex-wrap items-center justify-between gap-2 border-l-2 px-3 py-2 text-xs ${
+									lastTest.status === 'DELIVERED'
+										? 'border-direct-play bg-direct-play-soft/60 text-direct-play'
+										: 'border-danger bg-danger-soft/60 text-danger'
+								}`}
+							>
+								<div class="flex items-center gap-2">
+									{#if lastTest.status === 'DELIVERED'}
+										<CheckCircle2 class="h-3.5 w-3.5 shrink-0" />
+									{:else}
+										<AlertTriangle class="h-3.5 w-3.5 shrink-0" />
+									{/if}
+									<span class="font-heading font-semibold">
+										Test {lastTest.status === 'DELIVERED' ? 'Delivered' : 'Failed'}
+									</span>
+									{#if lastTest.httpStatus !== null && lastTest.httpStatus !== undefined}
+										<span class="font-mono text-xs tabular-nums">HTTP {lastTest.httpStatus}</span>
+									{/if}
+									{#if lastTest.durationMs !== null && lastTest.durationMs !== undefined}
+										<span class="font-mono text-xs tabular-nums">{lastTest.durationMs}ms</span>
+									{/if}
+								</div>
+								{#if lastTest.errorMessage}
+									<span class="font-mono text-xs">{lastTest.errorMessage}</span>
+								{/if}
+							</div>
+						{/if}
+					</div>
+				{/each}
+			</div>
+		{/if}
+	</section>
 
 	<!-- Recent Deliveries -->
-	<div class="flex flex-col gap-2.5 rounded-xl border border-border bg-elevated p-3.5">
-		<div class="flex flex-wrap items-center justify-between gap-2">
+	<section class="overflow-hidden rounded-xl border border-border bg-surface">
+		<div class="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3.5">
 			<div class="flex items-center gap-2">
-				<h3 class="font-heading text-xs font-semibold text-fg-primary">Recent Deliveries</h3>
+				<h3 class="font-heading text-sm font-semibold text-fg-primary">Recent Deliveries</h3>
 				<Tag tone="neutral" mono>{deliveryTotalCount}</Tag>
 			</div>
 			<div class="flex flex-wrap items-center gap-1.5">
@@ -573,7 +593,7 @@
 						aria-label="Filter deliveries by target"
 						value={deliveryTargetFilter}
 						onchange={(e) => void loadDeliveries(deliveryStatusFilter, e.currentTarget.value, 0)}
-						class="rounded-lg border border-input-border bg-canvas px-2 py-1 text-xs text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+						class="h-8 rounded-lg border border-input-border bg-canvas px-2 py-1 text-xs text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 					>
 						<option value="ALL">All targets</option>
 						{#each targets as t (t.id)}
@@ -595,28 +615,30 @@
 		</div>
 
 		{#if deliveries.length === 0}
-			{#if deliveryStatusFilter !== 'ALL' || deliveryTargetFilter !== 'ALL'}
-				<EmptyState
-					compact
-					title="No deliveries match these filters"
-					action={{
-						label: 'Clear filters',
-						onclick: () => {
-							deliveryStatusFilter = 'ALL';
-							deliveryTargetFilter = 'ALL';
-							void loadDeliveries('ALL', 'ALL', 0);
-						}
-					}}
-					class="py-4"
-				/>
-			{:else}
-				<EmptyState compact title="No deliveries yet" class="py-4" />
-			{/if}
+			<div class="p-4">
+				{#if deliveryStatusFilter !== 'ALL' || deliveryTargetFilter !== 'ALL'}
+					<EmptyState
+						compact
+						title="No deliveries match these filters"
+						action={{
+							label: 'Clear filters',
+							onclick: () => {
+								deliveryStatusFilter = 'ALL';
+								deliveryTargetFilter = 'ALL';
+								void loadDeliveries('ALL', 'ALL', 0);
+							}
+						}}
+						class="py-4"
+					/>
+				{:else}
+					<EmptyState compact title="No deliveries yet" class="py-4" />
+				{/if}
+			</div>
 		{:else}
-			<div class="flex flex-col gap-2">
+			<div class="divide-y divide-border">
 				{#each deliveries as item (item.id)}
 					{@const errorExpanded = Boolean(expandedErrorIds[item.id])}
-					<div class="flex flex-col gap-1.5 rounded-lg border border-border bg-canvas px-3 py-2.5 text-xs">
+					<div class="flex flex-col gap-1.5 px-4 py-3 text-xs">
 						<div class="flex flex-wrap items-center justify-between gap-2">
 							<div class="flex flex-wrap items-center gap-1.5">
 								<StatusBadge tone={deliveryStatusTone(item.status)}>
@@ -658,7 +680,7 @@
 						</div>
 
 						{#if item.errorMessage && errorExpanded}
-							<p class="rounded-md border border-danger/30 bg-danger-soft/60 px-2.5 py-1.5 font-mono text-xs text-danger">
+							<p class="border-l-2 border-danger bg-danger-soft/50 px-3 py-1.5 font-mono text-xs text-danger">
 								{item.errorMessage}
 							</p>
 						{/if}
@@ -667,7 +689,7 @@
 			</div>
 
 			{#if deliveryTotalCount > DELIVERY_PAGE_SIZE}
-				<div class="flex items-center justify-between border-t border-border pt-2 text-xs text-fg-muted">
+				<div class="flex items-center justify-between border-t border-border px-4 py-2.5 text-xs text-fg-muted">
 					<span class="font-mono tabular-nums">
 						Showing {deliveryOffset + 1}–{Math.min(deliveryOffset + deliveries.length, deliveryTotalCount)} of {deliveryTotalCount}
 					</span>
@@ -702,8 +724,8 @@
 				</div>
 			{/if}
 		{/if}
-	</div>
-</section>
+	</section>
+</div>
 
 <!-- Create / Edit Webhook Sheet -->
 <Sheet
@@ -917,3 +939,17 @@
 		</Button>
 	</form>
 </Sheet>
+
+<ConfirmDialog
+	bind:open={deleteOpen}
+	onOpenChange={(next) => {
+		deleteOpen = next;
+	}}
+	id={`delete-webhook-${deleteTarget?.id ?? 'none'}`}
+	title={`Delete webhook '${deleteTarget?.name ?? ''}'?`}
+	description="Miru stops sending events to it, and its delivery log is deleted with it. This can't be undone."
+	confirmLabel="Delete"
+	busyLabel="Deleting…"
+	onconfirm={() => (deleteTarget ? handleDeleteTarget(deleteTarget.id) : Promise.resolve(null))}
+	returnFocusTo={deleteTriggerEl}
+/>

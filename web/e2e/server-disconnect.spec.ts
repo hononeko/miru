@@ -32,10 +32,11 @@ test.describe.serial('Admin server disconnect & remove flow (MRU-60 + MRU-64)', 
 		await nav.getByRole('link', { name: 'Admin' }).click();
 		await expect(page).toHaveURL(`${miru.baseUrl}/admin`);
 
-		// Env-managed Plex card has ENV MANAGED badge and no Disconnect/Remove buttons
+		// Env-managed Plex row has ENV MANAGED badge and no overflow menu or Disconnect/Remove buttons
 		const serversSection = page.locator('section').filter({ hasText: 'Media Servers & Readiness' });
 		const plexCard = serversSection.locator('> div > div').filter({ hasText: 'Miru Env Plex' });
 		await expect(plexCard).toContainText('ENV MANAGED');
+		await expect(plexCard.getByRole('button', { name: 'More actions for Miru Env Plex' })).toHaveCount(0);
 		await expect(plexCard.getByRole('button', { name: 'Disconnect' })).toHaveCount(0);
 		await expect(plexCard.getByRole('button', { name: 'Remove' })).toHaveCount(0);
 
@@ -101,10 +102,11 @@ test.describe.serial('Admin server disconnect & remove flow (MRU-60 + MRU-64)', 
 		await page.keyboard.press('Escape');
 		await expect(dialog).not.toBeVisible();
 
-		// Disconnect Jellyfin from Admin UI
+		// Disconnect Jellyfin from Admin UI via server row overflow menu
 		await nav.getByRole('link', { name: 'Admin' }).click();
 		const connectedJfCard = serversSection.locator('> div > div').filter({ hasText: 'Studio Jellyfin' });
-		await connectedJfCard.getByRole('button', { name: 'Disconnect' }).click();
+		await connectedJfCard.getByRole('button', { name: 'More actions for Studio Jellyfin' }).click();
+		await page.getByRole('menuitem', { name: 'Disconnect' }).click();
 		await expect(dialog.getByRole('heading', { name: 'Disconnect · Studio Jellyfin' })).toBeVisible();
 		await expect(dialog).toContainText('Playback history, users, and libraries are kept');
 		await dialog.getByRole('button', { name: 'Disconnect Server' }).click();
@@ -132,10 +134,11 @@ test.describe.serial('Admin server disconnect & remove flow (MRU-60 + MRU-64)', 
 		await nav.getByRole('link', { name: 'Users' }).click();
 		await expect(page.getByRole('link', { name: /diana/i })).toContainText('JELLYFIN · Studio Jellyfin · Disconnected');
 
-		// Remove the disconnected Jellyfin server with typed confirmation
+		// Remove the disconnected Jellyfin server with typed confirmation via overflow menu
 		await nav.getByRole('link', { name: 'Admin' }).click();
 		const disconnectedJfCard = serversSection.locator('> div > div').filter({ hasText: 'Studio Jellyfin' });
-		await disconnectedJfCard.getByRole('button', { name: 'Remove' }).click();
+		await disconnectedJfCard.getByRole('button', { name: 'More actions for Studio Jellyfin' }).click();
+		await page.getByRole('menuitem', { name: 'Remove' }).click();
 		await expect(dialog.getByRole('heading', { name: 'Remove Server & Data · Studio Jellyfin' })).toBeVisible();
 		const confirmBtn = dialog.getByRole('button', { name: 'Remove Server & Data' });
 		await expect(confirmBtn).toBeDisabled();

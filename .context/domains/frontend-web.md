@@ -32,7 +32,7 @@ Defined in `web/vite.config.ts` (`tsconfig` in `web/tsconfig.json`):
 | Users | `web/src/routes/users/+page.svelte` | `ADMIN` | Media user directory with unified person names, play counts & server filter |
 | User detail | `web/src/routes/users/[id]/+page.svelte` | Auth (self or `ADMIN`) | Per-user stats, daily plays, recent plays, `UserNameEditor`, `WrappedSection` |
 | Wrapped | `web/src/routes/wrapped/+page.svelte` | Auth | Viewer-accessible Year in Review across years & servers (`WrappedSection`, `BarChart`) |
-| Admin | `web/src/routes/admin/+page.svelte` | `ADMIN` | Multi-server Plex OAuth & Jellyfin Quick Connect/disconnect/remove, accounts/profiles & media-user linking, API keys, guardrails & audit log, `WebhooksPanel`, Tautulli import |
+| Admin | `web/src/routes/admin/+page.svelte` | `ADMIN` | URL-synced tabbed sections (Servers, Accounts, API Keys, Guardrails, Webhooks, Import): multi-server Plex OAuth & Jellyfin Quick Connect/disconnect/remove, accounts/profiles & media-user linking, API keys, guardrails & audit log, `WebhooksPanel`, Tautulli import |
 | Login | `web/src/routes/login/+page.svelte` | Public | Local login + OIDC SSO redirect button |
 | Setup | `web/src/routes/setup/+page.svelte` | Public (first-run) | Initial local admin account creation when `setupRequired` is true |
 
@@ -54,8 +54,8 @@ Defined in `web/vite.config.ts` (`tsconfig` in `web/tsconfig.json`):
 | Area | Path | Contents |
 |---|---|---|
 | Layout | `web/src/lib/components/layout` | `AppShell.svelte` (nav, server status popover, user menu, `MediaDetailsModal`, `UserPreferencesModal`), `MiruLogo.svelte` |
-| UI primitives | `web/src/lib/components/ui` | `BackLink`, `Button`, `Confirmation`, `ConfirmDestructiveButton`, `EmptyState`, `PageHeader`, `RangeTabs`, `SegmentedControl`, `Sheet`, `StatusBadge`, `Tag`, `Timestamp`, `badgeTones.ts` |
-| Domain widgets | `web/src/lib/components/miru` | `StreamCard`, `BarChart`, `ViewingHeatmap`, `ClientsCodecsPanel`, `KpiCard`, `SegmentedBar`, `LibrarySectionDetail`, `MediaDetailsModal`, `PlayRow`, `PlayDetailContent`, `ProxiedImage`, `ServerBadge`, `ServerFilterBar`, `ServerStatusList`, `ServerStatusPopover`, `TerminateStreamSheet`, `UserNameEditor`, `WrappedSection`, `WebhooksPanel`, `UserPreferencesModal`, `SignOutConfirmation`, `DeleteAccountButton`, `UnlinkedUserEmptyState` |
+| UI primitives | `web/src/lib/components/ui` | `ActionMenu`, `BackLink`, `Button`, `Confirmation`, `ConfirmDestructiveButton`, `ConfirmDialog`, `EmptyState`, `PageHeader`, `RangeTabs`, `SegmentedControl`, `Sheet`, `StatusBadge`, `Tag`, `Timestamp`, `badgeTones.ts` |
+| Domain widgets | `web/src/lib/components/miru` | `StreamCard`, `BarChart`, `ViewingHeatmap`, `ClientsCodecsPanel`, `KpiCard`, `SegmentedBar`, `LibrarySectionDetail`, `MediaDetailsModal`, `PlayRow`, `PlayDetailContent`, `ProxiedImage`, `ServerBadge`, `ServerFilterBar`, `ServerStatusList`, `ServerStatusPopover`, `TerminateStreamSheet`, `UserNameEditor`, `WrappedSection`, `WebhooksPanel`, `UserPreferencesModal`, `SignOutConfirmation`, `UnlinkedUserEmptyState` |
 | Actions & helpers | `web/src/lib/actions`, `web/src/lib` | `modalDialog.ts`, `sheetDrag.ts`, `utils.ts` (formatters, `cn`, `streamKey`, `validatePassword`), `liveConnection.ts`, `latestRequest.ts` (race guard), `serverStatus.ts`, `jellyfin.ts`, `clipboard.ts`, `scrollLock.ts` |
 | PWA & static | `web/src/service-worker.ts`, `web/static` | Offline app-shell caching (explicitly bypasses `/api/`, `/healthz`, `/readyz`), `manifest.webmanifest`, `theme-init.js`, icons |
 

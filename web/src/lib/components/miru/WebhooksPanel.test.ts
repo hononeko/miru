@@ -83,7 +83,7 @@ describe('WebhooksPanel', () => {
 		cleanup();
 	});
 
-	it('renders configured targets with badges, redacted URLs, and expandable failed delivery errors', async () => {
+	it('renders configured targets with badges, redacted URLs, single primary row action, and expandable failed delivery errors', async () => {
 		render(WebhooksPanel);
 
 		await waitFor(() => {
@@ -101,6 +101,13 @@ describe('WebhooksPanel', () => {
 		expect(screen.getByText('FAILED')).toBeTruthy();
 		expect(screen.getByText('HTTP 200')).toBeTruthy();
 		expect(screen.getByText('28ms')).toBeTruthy();
+
+		// Only Edit + overflow menu are visible on the target row
+		expect(screen.getByRole('button', { name: /^Edit$/i })).toBeTruthy();
+		expect(screen.getByRole('button', { name: 'More actions for Media Notifier' })).toBeTruthy();
+		expect(screen.queryByRole('button', { name: /Send Test/i })).toBeNull();
+		expect(screen.queryByRole('button', { name: /^Disable$/i })).toBeNull();
+		expect(screen.queryByRole('button', { name: /^Delete$/i })).toBeNull();
 
 		// Error details are hidden until expanded
 		expect(screen.queryByText('HTTP 502: bad gateway from upstream receiver')).toBeNull();
@@ -183,9 +190,13 @@ describe('WebhooksPanel', () => {
 		} as never);
 
 		render(WebhooksPanel);
-		await waitFor(() => expect(screen.getByRole('button', { name: /Send Test/i })).toBeTruthy());
+		await waitFor(() =>
+			expect(screen.getByRole('button', { name: 'More actions for Media Notifier' })).toBeTruthy()
+		);
 
-		await fireEvent.click(screen.getByRole('button', { name: /Send Test/i }));
+		await fireEvent.click(screen.getByRole('button', { name: 'More actions for Media Notifier' }));
+		const menu = await waitFor(() => screen.getByRole('menu'));
+		await fireEvent.click(within(menu).getByRole('menuitem', { name: /Send Test/i }));
 
 		await waitFor(() => {
 			expect(postSpy).toHaveBeenCalledWith('/api/v1/admin/webhooks/{id}/test', {
@@ -220,8 +231,12 @@ describe('WebhooksPanel', () => {
 		} as never);
 
 		render(WebhooksPanel);
-		await waitFor(() => expect(screen.getByRole('button', { name: /Send Test/i })).toBeTruthy());
-		await fireEvent.click(screen.getByRole('button', { name: /Send Test/i }));
+		await waitFor(() =>
+			expect(screen.getByRole('button', { name: 'More actions for Media Notifier' })).toBeTruthy()
+		);
+		await fireEvent.click(screen.getByRole('button', { name: 'More actions for Media Notifier' }));
+		const menu = await waitFor(() => screen.getByRole('menu'));
+		await fireEvent.click(within(menu).getByRole('menuitem', { name: /Send Test/i }));
 		await waitFor(() => expect(screen.getByText('Test Failed')).toBeTruthy());
 
 		const feedback = screen.getByText('Test Failed').closest('[role="status"]')!;
@@ -270,7 +285,9 @@ describe('WebhooksPanel', () => {
 			expect(screen.getByRole('heading', { name: 'Media Notifier Updated' })).toBeTruthy();
 		});
 
-		await fireEvent.click(screen.getByRole('button', { name: 'Delete webhook Media Notifier Updated' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'More actions for Media Notifier Updated' }));
+		const menu = await waitFor(() => screen.getByRole('menu'));
+		await fireEvent.click(within(menu).getByRole('menuitem', { name: 'Delete' }));
 		const confirmation = await waitFor(() =>
 			screen.getByRole('dialog', { name: "Delete webhook 'Media Notifier Updated'?" })
 		);

@@ -222,7 +222,20 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 		vi.restoreAllMocks();
 		cleanup();
 		authStore.principal = null;
+		window.history.replaceState(null, '', '/admin');
 	});
+
+	async function openTab(name: string) {
+		const tab = screen.getByRole('tab', { name });
+		await fireEvent.click(tab);
+		await waitFor(() => expect(tab.getAttribute('aria-selected')).toBe('true'));
+	}
+
+	async function openRowMenu(name: string): Promise<HTMLElement> {
+		const trigger = screen.getByRole('button', { name: `More actions for ${name}` });
+		await fireEvent.click(trigger);
+		return await waitFor(() => screen.getByRole('menu'));
+	}
 
 	it('renders guardrail rules with mode badges and audit entries, and saves rule edits', async () => {
 		const putSpy = vi.spyOn(api, 'PUT').mockResolvedValueOnce({
@@ -241,6 +254,12 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 		} as never);
 
 		render(AdminPage);
+
+		await waitFor(() => {
+			expect(screen.getByText('v1.2.3-test')).toBeTruthy();
+		});
+
+		await openTab('Guardrails');
 
 		await waitFor(() => {
 			expect(screen.getByText('4K Video Transcode')).toBeTruthy();
@@ -291,7 +310,6 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 			});
 			expect(screen.getByText(/Updated 4K dry-run warning/)).toBeTruthy();
 		});
-		expect(screen.getByText('v1.2.3-test')).toBeTruthy();
 	});
 
 	it('manages account disable toggle, role update, password reset, and enforces self/last-admin guards', async () => {
@@ -309,28 +327,43 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 		}) as never);
 
 		render(AdminPage);
+		await openTab('Accounts');
 
 		await waitFor(() => {
 			expect(screen.getByText('bob')).toBeTruthy();
 			expect(screen.getByText('sso-carol')).toBeTruthy();
 		});
 
-		// Self / last active admin Disable button is disabled
-		const disableButtons = screen.getAllByRole('button', { name: 'Disable' }) as HTMLButtonElement[];
-		expect(disableButtons[0].disabled).toBe(true);
-		expect(disableButtons[1].disabled).toBe(false);
+		// Rows expose one visible primary action (Manage) plus overflow menu
+		expect(screen.queryByRole('button', { name: 'Disable' })).toBeNull();
+		expect(screen.queryByRole('button', { name: 'Link Users' })).toBeNull();
 
-		// Toggle Disable on bob
-		await fireEvent.click(disableButtons[1]);
+		// Self / last active admin Disable action is disabled inside overflow menu
+		const adminMenu = await openRowMenu('admin');
+		const adminDisableItem = within(adminMenu).getByRole('menuitem', { name: 'Disable' });
+		expect(adminDisableItem.getAttribute('aria-disabled')).toBe('true');
+		await fireEvent.keyDown(adminMenu, { key: 'Escape' });
+		await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+
+		// Toggle Disable on bob via overflow menu
+		const bobMenu = await openRowMenu('bob');
+		const bobDisableItem = within(bobMenu).getByRole('menuitem', { name: 'Disable' });
+		expect(bobDisableItem.getAttribute('aria-disabled')).toBe('false');
+		await fireEvent.click(bobDisableItem);
+
 		await waitFor(() => {
 			expect(patchSpy).toHaveBeenCalledWith('/api/v1/admin/accounts/{id}', {
 				params: { path: { id: 'acc-2' } },
 				body: { disabled: true }
 			});
-			expect(screen.getAllByText('DISABLED').length).toBeGreaterThanOrEqual(2);
-			expect(screen.getByRole('button', { name: 'Enable' })).toBeTruthy();
+			expect(screen.getByText('DISABLED')).toBeTruthy();
 			expect(screen.getByText(/Disabled account 'bob'/)).toBeTruthy();
 		});
+
+		const bobDisabledMenu = await openRowMenu('bob');
+		expect(within(bobDisabledMenu).getByRole('menuitem', { name: 'Enable' })).toBeTruthy();
+		await fireEvent.keyDown(bobDisabledMenu, { key: 'Escape' });
+		await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
 
 		// Open Manage sheet for bob (second Manage button)
 		const manageButtons = screen.getAllByRole('button', { name: 'Manage' });
@@ -375,13 +408,22 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 		const [admin, bob, carol] = makeAccounts();
 		showAccounts([admin, { ...bob, role: 'ADMIN' }, carol]);
 		render(AdminPage);
+		await openTab('Accounts');
 		await waitFor(() => expect(screen.getByText('bob')).toBeTruthy());
 
-		const [ownDisable, bobDisable] = screen.getAllByRole('button', { name: 'Disable' }) as HTMLButtonElement[];
-		expect(ownDisable.disabled).toBe(true);
-		expect(ownDisable.title).toBe('Cannot disable your own account');
-		expect(bobDisable.disabled).toBe(false);
-		expect(bobDisable.title).toBe('');
+		const ownMenu = await openRowMenu('admin');
+		const ownDisable = within(ownMenu).getByRole('menuitem', { name: 'Disable' });
+		expect(ownDisable.getAttribute('aria-disabled')).toBe('true');
+		expect(ownDisable.getAttribute('title')).toBe('Cannot disable your own account');
+		await fireEvent.keyDown(ownMenu, { key: 'Escape' });
+		await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+
+		const bobMenu = await openRowMenu('bob');
+		const bobDisable = within(bobMenu).getByRole('menuitem', { name: 'Disable' });
+		expect(bobDisable.getAttribute('aria-disabled')).toBe('false');
+		expect(bobDisable.getAttribute('title')).toBeNull();
+		await fireEvent.keyDown(bobMenu, { key: 'Escape' });
+		await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
 
 		await fireEvent.click(screen.getAllByRole('button', { name: 'Manage' })[0]);
 		await waitFor(() => expect(screen.getByRole('heading', { name: 'Manage Account · admin' })).toBeTruthy());
@@ -397,12 +439,20 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 		const [admin, bob, carol] = makeAccounts();
 		showAccounts([admin, { ...bob, role: 'ADMIN', disabled: true }, carol]);
 		render(AdminPage);
+		await openTab('Accounts');
 		await waitFor(() => expect(screen.getByText('bob')).toBeTruthy());
 
-		const [adminDisable] = screen.getAllByRole('button', { name: 'Disable' }) as HTMLButtonElement[];
-		expect(adminDisable.disabled).toBe(true);
-		expect(adminDisable.title).toBe('Cannot disable the last active admin account');
-		expect((screen.getByRole('button', { name: 'Enable' }) as HTMLButtonElement).disabled).toBe(false);
+		const adminMenu = await openRowMenu('admin');
+		const adminDisable = within(adminMenu).getByRole('menuitem', { name: 'Disable' });
+		expect(adminDisable.getAttribute('aria-disabled')).toBe('true');
+		expect(adminDisable.getAttribute('title')).toBe('Cannot disable the last active admin account');
+		await fireEvent.keyDown(adminMenu, { key: 'Escape' });
+		await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+
+		const bobMenu = await openRowMenu('bob');
+		expect(within(bobMenu).getByRole('menuitem', { name: 'Enable' }).getAttribute('aria-disabled')).toBe('false');
+		await fireEvent.keyDown(bobMenu, { key: 'Escape' });
+		await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
 
 		await fireEvent.click(screen.getAllByRole('button', { name: 'Manage' })[0]);
 		await waitFor(() => expect(screen.getByRole('heading', { name: 'Manage Account · admin' })).toBeTruthy());
@@ -452,6 +502,7 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 		} as never);
 
 		render(AdminPage);
+		await openTab('Accounts');
 		await waitFor(() => expect(screen.getByText('Bob B')).toBeTruthy());
 		expect(screen.getByText(/@bob ·/)).toBeTruthy();
 
@@ -531,30 +582,33 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 	});
 
 	describe('deleting an account', () => {
-		const trigger = (row: number) => screen.getAllByRole('button', { name: /^Delete account / })[row];
 		const confirmation = () => screen.queryByRole('dialog', { name: /^Delete account/ });
 		const inConfirmation = (name: string) =>
 			Array.from(confirmation()!.querySelectorAll('button')).find((b) => b.textContent?.trim() === name)!;
 
-		async function openConfirmation(row: number) {
-			await waitFor(() => expect(screen.getByText('bob')).toBeTruthy());
-			await fireEvent.click(trigger(row));
+		async function openConfirmation(username: string) {
+			await waitFor(() => expect(screen.getByText(username)).toBeTruthy());
+			const menu = await openRowMenu(username);
+			await fireEvent.click(within(menu).getByRole('menuitem', { name: 'Delete' }));
 			await waitFor(() => expect(confirmation()).toBeTruthy());
 		}
 
 		it('asks first and keeps the account when cancelled', async () => {
 			const del = vi.spyOn(api, 'DELETE');
 			render(AdminPage);
+			await openTab('Accounts');
 
-			await openConfirmation(0);
-			expect(trigger(0).getAttribute('aria-expanded')).toBe('true');
+			await openConfirmation('bob');
 			expect(confirmation()!.textContent).toContain("Delete account 'bob'?");
 			expect(confirmation()!.textContent).not.toContain('SSO');
 			await waitFor(() => expect(document.activeElement).toBe(inConfirmation('Cancel')));
 			await fireEvent.click(inConfirmation('Cancel'));
 			await waitFor(() => expect(confirmation()).toBeNull());
+			await waitFor(() =>
+				expect(document.activeElement).toBe(screen.getByRole('button', { name: 'More actions for bob' }))
+			);
 
-			await openConfirmation(1);
+			await openConfirmation('sso-carol');
 			expect(confirmation()!.textContent).toContain("Delete account 'sso-carol'?");
 			expect(confirmation()!.textContent).toContain('They can sign in with SSO again, as a new account.');
 			await fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
@@ -569,8 +623,9 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 			let answer!: (value: unknown) => void;
 			const del = vi.spyOn(api, 'DELETE').mockReturnValue(new Promise((resolve) => (answer = resolve)) as never);
 			render(AdminPage);
+			await openTab('Accounts');
 
-			await openConfirmation(0);
+			await openConfirmation('bob');
 			await fireEvent.click(inConfirmation('Delete'));
 			const pending = await waitFor(() => {
 				const button = inConfirmation('Deleting…');
@@ -590,7 +645,7 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 			answer({ response: new Response(null, { status: 204 }) });
 			await waitFor(() => expect(screen.getByText("Deleted account 'bob'.")).toBeTruthy());
 			await waitFor(() => expect(screen.getByText('sso-carol')).toBeTruthy());
-			expect(confirmation()).toBeNull();
+			await waitFor(() => expect(confirmation()).toBeNull());
 			expect(screen.queryByText('bob')).toBeNull();
 			expect(del).toHaveBeenCalledTimes(1);
 			expect(del).toHaveBeenCalledWith('/api/v1/admin/accounts/{id}', { params: { path: { id: 'acc-2' } } });
@@ -600,25 +655,26 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 			const refused = { status: 409, title: 'Conflict', type: 'about:blank', detail: 'Cannot delete the last remaining active admin account' };
 			const del = vi.spyOn(api, 'DELETE').mockResolvedValue({ error: refused, response: new Response(null, { status: 409 }) } as never);
 			render(AdminPage);
+			await openTab('Accounts');
 
-			await openConfirmation(0);
+			await openConfirmation('bob');
 			await fireEvent.click(inConfirmation('Delete'));
 			await waitFor(() => expect(confirmation()!.querySelector('[role="alert"]')?.textContent).toBe(refused.detail));
 			await new Promise((resolve) => setTimeout(resolve, 50));
-			expect(trigger(0).getAttribute('aria-expanded')).toBe('true');
+			expect(confirmation()).toBeTruthy();
 			expect(inConfirmation('Delete').disabled).toBe(false);
 			expect(screen.queryByText(/Deleted account/)).toBeNull();
 			expect(screen.getByText('bob')).toBeTruthy();
 
 			await fireEvent.click(inConfirmation('Cancel'));
 			await waitFor(() => expect(confirmation()).toBeNull());
-			await openConfirmation(0);
+			await openConfirmation('bob');
 			expect(confirmation()!.querySelector('[role="alert"]')).toBeNull();
 			expect(del).toHaveBeenCalledTimes(1);
 		});
 	});
 
-	it('sets the role of an SSO account and hands it back to its groups', async () => {
+	it('sets the role of an SSO account and moves provider and role-source details into the Manage sheet', async () => {
 		let carol = makeAccounts()[2];
 		const patchSpy = vi.spyOn(api, 'PATCH').mockImplementation((async (
 			_url: string,
@@ -633,8 +689,11 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 		}) as never);
 
 		render(AdminPage);
+		await openTab('Accounts');
 		await waitFor(() => expect(screen.getByText('sso-carol')).toBeTruthy());
+		// Trimmed row: secondary badges live in Manage sheet, not on the list row
 		expect(screen.queryByText('Role set manually')).toBeNull();
+		expect(screen.queryByText('OIDC')).toBeNull();
 
 		async function openCarol(): Promise<HTMLSelectElement> {
 			await fireEvent.click(screen.getAllByRole('button', { name: 'Manage' })[2]);
@@ -649,33 +708,66 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 					body
 				})
 			);
+			await waitFor(() => expect(screen.queryByRole('heading', { name: 'Manage Account · sso-carol' })).toBeNull());
 		}
 
 		// Her role comes from her groups. Choosing that same role by hand keeps it whatever the groups say.
 		let select = await openCarol();
+		expect(screen.getByText('OIDC')).toBeTruthy();
+		expect(screen.getByText('Role from SSO groups')).toBeTruthy();
 		expect(select.value).toBe('AUTO');
 		expect(select.selectedOptions[0].textContent?.trim()).toBe('From SSO groups (now USER)');
 		expect(screen.getByText(/Every SSO sign-in sets the role/)).toBeTruthy();
 		await fireEvent.change(select, { target: { value: 'USER' } });
 		expect(screen.getByText(/SSO sign-in leaves this role as it is/)).toBeTruthy();
 		await save({ role: 'USER' });
-		await waitFor(() => expect(screen.getByText('Role set manually')).toBeTruthy());
+		// Row remains clean; Manage sheet shows the updated manual role badge
+		expect(screen.queryByText('Role set manually')).toBeNull();
 
 		select = await openCarol();
+		expect(screen.getByText('Role set manually')).toBeTruthy();
 		expect(select.value).toBe('USER');
 		await fireEvent.change(select, { target: { value: 'AUTO' } });
 		await save({ roleMode: 'AUTO' });
-		await waitFor(() => expect(screen.queryByText('Role set manually')).toBeNull());
+
+		select = await openCarol();
+		expect(screen.queryByText('Role set manually')).toBeNull();
+		expect(screen.getByText('Role from SSO groups')).toBeTruthy();
 	});
 
 	it('offers SSO groups only for the role of SSO accounts', async () => {
 		render(AdminPage);
+		await openTab('Accounts');
 		await waitFor(() => expect(screen.getByText('bob')).toBeTruthy());
 		await fireEvent.click(screen.getAllByRole('button', { name: 'Manage' })[1]);
 		await waitFor(() => expect(screen.getByRole('heading', { name: 'Manage Account · bob' })).toBeTruthy());
 
 		const select = screen.getByLabelText('Account Role') as HTMLSelectElement;
 		expect([...select.options].map((option) => option.value)).toEqual(['USER', 'ADMIN']);
+	});
+
+	describe('section navigation and URL synchronization', () => {
+		it('initializes from URL hash or query param, updates hash on switch, and supports Arrow keys', async () => {
+			window.history.replaceState(null, '', '/admin?section=guardrails');
+			render(AdminPage);
+			await waitFor(() => expect(screen.getByRole('heading', { name: 'Stream Guardrails' })).toBeTruthy());
+			expect(screen.getByRole('tab', { name: 'Guardrails' }).getAttribute('aria-selected')).toBe('true');
+
+			// ArrowRight moves to Webhooks and updates hash
+			await fireEvent.keyDown(screen.getByRole('tab', { name: 'Guardrails' }), { key: 'ArrowRight' });
+			await waitFor(() => {
+				expect(screen.getByRole('tab', { name: 'Webhooks' }).getAttribute('aria-selected')).toBe('true');
+				expect(window.location.hash).toBe('#webhooks');
+			});
+
+			// hashchange event syncs active section
+			window.history.replaceState(null, '', '/admin#api-keys');
+			await fireEvent(window, new HashChangeEvent('hashchange'));
+			await waitFor(() => {
+				expect(screen.getByRole('tab', { name: 'API Keys' }).getAttribute('aria-selected')).toBe('true');
+				expect(screen.getByRole('heading', { name: 'API Keys' })).toBeTruthy();
+			});
+		});
 	});
 
 	describe('Tautulli import size limit', () => {
@@ -708,6 +800,7 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 			const fetchMock = vi.fn();
 			vi.stubGlobal('fetch', fetchMock);
 			render(AdminPage);
+			await openTab('Import');
 			await waitFor(() => expect(screen.getByRole('heading', { name: 'Data Import (Tautulli)' })).toBeTruthy());
 			expect(importSection().textContent).toContain('max 256 MiB');
 
@@ -743,6 +836,7 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 				)
 			);
 			render(AdminPage);
+			await openTab('Import');
 			await waitFor(() => expect(screen.getByRole('heading', { name: 'Data Import (Tautulli)' })).toBeTruthy());
 			await chooseFile(sizedFile(1024));
 			await fireEvent.click(importButtons()[0]);
@@ -884,6 +978,7 @@ describe('Admin console Jellyfin Quick Connect wizard', () => {
 		cleanup();
 		authStore.principal = null;
 		serversStore.reset();
+		window.history.replaceState(null, '', '/admin');
 	});
 
 	it('disables Connect Jellyfin button when MIRU_ENCRYPTION_KEY is missing and hides flow for ENV_OVERRIDE', async () => {
@@ -1188,6 +1283,7 @@ describe('Admin console Server Disconnect & Remove flows', () => {
 		cleanup();
 		authStore.principal = null;
 		serversStore.reset();
+		window.history.replaceState(null, '', '/admin');
 	});
 
 	function setupMultiServerAdminMocks(initialServers: AdminServerStatusDto[]) {
@@ -1369,14 +1465,16 @@ describe('Admin console Server Disconnect & Remove flows', () => {
 			expect(screen.getByText('Env Plex')).toBeTruthy();
 		});
 
-		// Env-managed card shows ENV MANAGED and only 1 Disconnect button exists (for UI Jellyfin)
+		// Env-managed row shows ENV MANAGED and has no overflow menu; UI Jellyfin has overflow actions
 		expect(screen.getAllByText('ENV MANAGED').length).toBeGreaterThanOrEqual(1);
-		const disconnectBtns = screen.getAllByRole('button', { name: 'Disconnect' });
-		expect(disconnectBtns).toHaveLength(1);
+		expect(screen.queryByRole('button', { name: 'More actions for Env Plex' })).toBeNull();
+		expect(screen.queryByRole('button', { name: 'Disconnect' })).toBeNull();
 		expect(screen.queryByRole('button', { name: 'Remove' })).toBeNull();
 
-		// 1. Open Disconnect confirmation sheet
-		await fireEvent.click(disconnectBtns[0]);
+		// 1. Open Disconnect confirmation sheet via overflow menu
+		await fireEvent.click(screen.getByRole('button', { name: 'More actions for Studio Jellyfin' }));
+		const connectedMenu = await waitFor(() => screen.getByRole('menu'));
+		await fireEvent.click(within(connectedMenu).getByRole('menuitem', { name: 'Disconnect' }));
 		await waitFor(() => {
 			expect(screen.getByRole('heading', { name: 'Disconnect · Studio Jellyfin' })).toBeTruthy();
 			expect(screen.getByText(/Playback history, users, and libraries are kept/i)).toBeTruthy();
@@ -1397,9 +1495,10 @@ describe('Admin console Server Disconnect & Remove flows', () => {
 		expect(serversStore.hasMultipleServers).toBe(false);
 		expect(serversStore.isDisconnected('srv-jf-ui')).toBe(true);
 
-		// 2. Now Remove button is visible on the disconnected card; test typed confirmation
-		const removeBtn = screen.getByRole('button', { name: 'Remove' });
-		await fireEvent.click(removeBtn);
+		// 2. Now Remove action is in the disconnected server's overflow menu; test typed confirmation
+		await fireEvent.click(screen.getByRole('button', { name: 'More actions for Studio Jellyfin' }));
+		const disconnectedMenu = await waitFor(() => screen.getByRole('menu'));
+		await fireEvent.click(within(disconnectedMenu).getByRole('menuitem', { name: 'Remove' }));
 
 		await waitFor(() => {
 			expect(screen.getByRole('heading', { name: 'Remove Server & Data · Studio Jellyfin' })).toBeTruthy();
@@ -1446,6 +1545,7 @@ describe('Admin console API key revocation', () => {
 		vi.restoreAllMocks();
 		cleanup();
 		authStore.principal = null;
+		window.history.replaceState(null, '', '/admin');
 	});
 
 	function setupKeyMocks() {
@@ -1486,6 +1586,7 @@ describe('Admin console API key revocation', () => {
 	it('asks before revoking, says what stops working, and keeps the key when cancelled', async () => {
 		const { del } = setupKeyMocks();
 		render(AdminPage);
+		await fireEvent.click(screen.getByRole('tab', { name: 'API Keys' }));
 
 		await waitFor(() => expect(trigger()).toBeTruthy());
 		await fireEvent.click(trigger());
@@ -1503,6 +1604,7 @@ describe('Admin console API key revocation', () => {
 	it('revokes the key once confirmed', async () => {
 		const { del } = setupKeyMocks();
 		render(AdminPage);
+		await fireEvent.click(screen.getByRole('tab', { name: 'API Keys' }));
 
 		await waitFor(() => expect(trigger()).toBeTruthy());
 		await fireEvent.click(trigger());

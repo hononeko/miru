@@ -131,6 +131,19 @@ export function formatDurationSec(totalSeconds: number | null | undefined): stri
 	return `${seconds}s`;
 }
 
+/**
+ * Formats long library-scale durations using days & hours once past 48h (e.g. "98d 5h" instead of "2357h 20m"),
+ * falling back to formatDurationSec for shorter durations.
+ */
+export function formatCatalogDuration(totalSeconds: number | null | undefined): string {
+	if (!totalSeconds || totalSeconds <= 0) return '0m';
+	const sec = Math.floor(totalSeconds);
+	if (sec < 48 * 3600) return formatDurationSec(sec);
+	const days = Math.floor(sec / 86_400);
+	const hours = Math.floor((sec % 86_400) / 3600);
+	return hours > 0 ? `${days.toLocaleString('en-US')}d ${hours}h` : `${days.toLocaleString('en-US')}d`;
+}
+
 export function formatClockMs(ms: number | null | undefined): string {
 	if (!ms || ms <= 0) return '0:00';
 	const totalSec = Math.floor(ms / 1000);

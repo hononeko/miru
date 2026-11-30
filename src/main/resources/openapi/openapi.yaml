@@ -3761,6 +3761,104 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
 
+  /api/v1/libraries/recent:
+    get:
+      tags: [Libraries]
+      operationId: listCrossLibraryRecentMedia
+      summary: List recently added items across all accessible library sections
+      description: >-
+        Returns the most recently added cached media items across all libraries accessible to the
+        authenticated principal (all synced libraries for ADMIN; shared libraries only for USER).
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: serverId
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 12
+      responses:
+        '200':
+          description: Recently added items across accessible libraries
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CrossLibraryRecentListResponse'
+        '400':
+          description: Invalid query parameter
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/libraries/hygiene:
+    get:
+      tags: [Libraries]
+      operationId: getLibraryHygieneSummary
+      summary: Summarize reclaimable stale media across library sections (ADMIN only)
+      description: >-
+        Aggregates unwatched or never-played cached media counts and reclaimable storage totals
+        grouped by library section across all synced servers or a single filtered server.
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: serverId
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: unwatchedDays
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 36500
+            default: 180
+      responses:
+        '200':
+          description: Per-section and total stale media hygiene summary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LibraryHygieneSummaryResponse'
+        '400':
+          description: Invalid query parameter
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
   /api/v1/libraries/{id}:
     get:
       tags: [Libraries]
@@ -6459,6 +6557,9 @@ components:
           nullable: true
         sectionKey:
           type: string
+        sectionTitle:
+          type: string
+          nullable: true
         mediaType:
           type: string
         title:
@@ -6506,6 +6607,75 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/RecentMediaItemResponse'
+
+    CrossLibraryRecentListResponse:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/RecentMediaItemResponse'
+
+    SectionHygieneSummaryResponse:
+      type: object
+      required:
+        - serverId
+        - sectionKey
+        - title
+        - sectionType
+        - staleCount
+        - reclaimableBytes
+        - neverPlayedCount
+        - totalSizeBytes
+      properties:
+        serverId:
+          type: string
+        serverName:
+          type: string
+          nullable: true
+        serverType:
+          type: string
+          nullable: true
+        sectionKey:
+          type: string
+        title:
+          type: string
+        sectionType:
+          type: string
+        staleCount:
+          type: integer
+        reclaimableBytes:
+          type: integer
+          format: int64
+        neverPlayedCount:
+          type: integer
+        totalSizeBytes:
+          type: integer
+          format: int64
+
+    LibraryHygieneSummaryResponse:
+      type: object
+      required:
+        - unwatchedDays
+        - totalStaleCount
+        - totalReclaimableBytes
+        - neverPlayedCount
+        - sections
+      properties:
+        unwatchedDays:
+          type: integer
+        totalStaleCount:
+          type: integer
+        totalReclaimableBytes:
+          type: integer
+          format: int64
+        neverPlayedCount:
+          type: integer
+        sections:
+          type: array
+          items:
+            $ref: '#/components/schemas/SectionHygieneSummaryResponse'
 
     StaleMediaItemResponse:
       type: object

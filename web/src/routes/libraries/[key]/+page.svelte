@@ -14,6 +14,9 @@
 
 	const sectionKey = $derived(page.params.key ?? '');
 	const requestedServerId = $derived(page.url.searchParams.get('serverId')?.trim() || null);
+	const requestedTab = $derived<'overview' | 'hygiene'>(
+		page.url.searchParams.get('tab') === 'hygiene' ? 'hygiene' : 'overview'
+	);
 
 	let stats = $state<LibraryStatsResponse | null>(null);
 	let recentItems = $state<RecentMediaItemResponse[]>([]);
@@ -130,6 +133,6 @@
 			{/snippet}
 		</PageHeader>
 
-		<LibrarySectionDetail {stats} {recentItems} loadingSection={loading} />
+		<LibrarySectionDetail {stats} {recentItems} loadingSection={loading} initialTab={requestedTab} />
 	{/if}
 </div>

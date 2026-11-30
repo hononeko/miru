@@ -448,6 +448,14 @@ data class StaleMediaReportRecord(
     val neverPlayedCount: Int,
 )
 
+data class SectionStaleSummaryRecord(
+    val serverId: String,
+    val sectionKey: String,
+    val staleCount: Int,
+    val reclaimableBytes: Long,
+    val neverPlayedCount: Int,
+)
+
 data class LibrarySectionRecord(
     val serverId: String,
     val sectionKey: String,

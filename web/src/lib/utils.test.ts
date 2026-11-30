@@ -10,6 +10,7 @@ import {
 	formatBytes,
 	formatCalendarDate,
 	formatCalendarMonthDay,
+	formatCatalogDuration,
 	formatClockMs,
 	formatCount,
 	formatDateTime,
@@ -38,6 +39,14 @@ describe('Miru telemetry formatters', () => {
 		expect(formatDurationSec(300)).toBe('5m');
 		expect(formatDurationSec(3342)).toBe('55m 42s');
 		expect(formatDurationSec(7260)).toBe('2h 1m');
+	});
+
+	it('formats catalog-scale durations with days once past 48 hours', () => {
+		expect(formatCatalogDuration(0)).toBe('0m');
+		expect(formatCatalogDuration(7260)).toBe('2h 1m');
+		expect(formatCatalogDuration(47 * 3600 + 1800)).toBe('47h 30m');
+		expect(formatCatalogDuration(48 * 3600)).toBe('2d');
+		expect(formatCatalogDuration(8_486_400)).toBe('98d 5h');
 	});
 
 	it('formats playback clock timestamps', () => {

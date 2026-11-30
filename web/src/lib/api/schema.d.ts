@@ -1219,6 +1219,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/libraries/recent": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List recently added items across all accessible library sections
+         * @description Returns the most recently added cached media items across all libraries accessible to the authenticated principal (all synced libraries for ADMIN; shared libraries only for USER).
+         */
+        get: operations["listCrossLibraryRecentMedia"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/libraries/hygiene": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Summarize reclaimable stale media across library sections (ADMIN only)
+         * @description Aggregates unwatched or never-played cached media counts and reclaimable storage totals grouped by library section across all synced servers or a single filtered server.
+         */
+        get: operations["getLibraryHygieneSummary"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/libraries/{id}": {
         parameters: {
             query?: never;
@@ -2276,6 +2316,7 @@ export interface components {
             serverName?: string | null;
             serverType?: string | null;
             sectionKey: string;
+            sectionTitle?: string | null;
             mediaType: string;
             title: string;
             parentTitle?: string | null;
@@ -2295,6 +2336,31 @@ export interface components {
         RecentMediaListResponse: {
             sectionKey: string;
             items: components["schemas"]["RecentMediaItemResponse"][];
+        };
+        CrossLibraryRecentListResponse: {
+            items: components["schemas"]["RecentMediaItemResponse"][];
+        };
+        SectionHygieneSummaryResponse: {
+            serverId: string;
+            serverName?: string | null;
+            serverType?: string | null;
+            sectionKey: string;
+            title: string;
+            sectionType: string;
+            staleCount: number;
+            /** Format: int64 */
+            reclaimableBytes: number;
+            neverPlayedCount: number;
+            /** Format: int64 */
+            totalSizeBytes: number;
+        };
+        LibraryHygieneSummaryResponse: {
+            unwatchedDays: number;
+            totalStaleCount: number;
+            /** Format: int64 */
+            totalReclaimableBytes: number;
+            neverPlayedCount: number;
+            sections: components["schemas"]["SectionHygieneSummaryResponse"][];
         };
         StaleMediaItemResponse: {
             ratingKey: string;
@@ -6961,6 +7027,97 @@ export interface operations {
             };
             /** @description Authentication required */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    listCrossLibraryRecentMedia: {
+        parameters: {
+            query?: {
+                serverId?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Recently added items across accessible libraries */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CrossLibraryRecentListResponse"];
+                };
+            };
+            /** @description Invalid query parameter */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    getLibraryHygieneSummary: {
+        parameters: {
+            query?: {
+                serverId?: string;
+                unwatchedDays?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Per-section and total stale media hygiene summary */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibraryHygieneSummaryResponse"];
+                };
+            };
+            /** @description Invalid query parameter */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };

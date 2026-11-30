@@ -481,4 +481,43 @@ describe('LibrarySectionDetail', () => {
 		expect(csvText).toContain('Movie 1,,,movie,Home Plex,plex,5000');
 		expect(csvText).toContain('Movie 2,,,movie,Home Plex,plex,4000');
 	});
+
+	it('opens directly on Hygiene tab when initialTab="hygiene" and hides redundant Server column on single-server reports', async () => {
+		vi.spyOn(api, 'GET').mockResolvedValue({
+			data: {
+				sectionKey: '1',
+				unwatchedDays: 180,
+				sort: 'size_desc',
+				totalStaleCount: 1,
+				totalReclaimableBytes: 8_000,
+				neverPlayedCount: 1,
+				items: [
+					{
+						ratingKey: 'rk-solo',
+						serverId: 'srv-1',
+						serverName: 'Home Plex',
+						serverType: 'plex',
+						sectionKey: '1',
+						mediaType: 'movie',
+						title: 'Untouched Film',
+						addedAtMs: Date.UTC(2025, 0, 1),
+						lastPlayedAtMs: null,
+						playCount: 0,
+						fileSizeBytes: 8_000
+					}
+				]
+			},
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		render(LibrarySectionDetail, {
+			props: { stats: makeStats([]), recentItems: [], initialTab: 'hygiene' }
+		});
+
+		await screen.findByRole('button', { name: 'Untouched Film' });
+		expect(screen.getByRole('tab', { name: 'Hygiene / Stale Media' }).getAttribute('aria-selected')).toBe('true');
+		expect(screen.getByRole('columnheader', { name: 'Title' })).toBeTruthy();
+		expect(screen.getByRole('columnheader', { name: 'Size' })).toBeTruthy();
+		expect(screen.queryByRole('columnheader', { name: 'Server' })).toBeNull();
+	});
 });

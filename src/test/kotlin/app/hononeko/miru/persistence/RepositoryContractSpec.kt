@@ -41,6 +41,7 @@ import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.PlayerRecord
 import app.hononeko.miru.persistence.model.ResolvedLibraryAccess
+import app.hononeko.miru.persistence.model.SectionStaleSummaryRecord
 import app.hononeko.miru.persistence.model.SessionFinalizationOutcome
 import app.hononeko.miru.persistence.model.SessionFinalizationRequest
 import app.hononeko.miru.persistence.model.StaleMediaItemRecord
@@ -183,6 +184,8 @@ fun repositoryContractSpec(handleProvider: () -> DatabaseHandle): TestFactory =
         watchTimePlayTests { ctx }
         staleMediaTests { ctx }
         staleMediaOrderingTests { ctx }
+        crossLibraryRecentTests { ctx }
+        sectionHygieneSummaryTests { ctx }
         queryIndexTests { ctx }
         cascadeTests { ctx }
         disconnectAndRemoveCascadeTests { ctx }
@@ -2367,6 +2370,204 @@ private fun FunSpecRootScope.staleMediaOrderingTests(ctxProvider: () -> Contract
                 StaleMediaReportRecord(items = emptyList(), totalStaleCount = 0, totalReclaimableBytes = 0L, neverPlayedCount = 0)
             ctx.library.findStaleMedia("srv-1", "sec-empty", cutoffMs, limit = 10, offset = 5).shouldBeRight() shouldBe
                 StaleMediaReportRecord(items = emptyList(), totalStaleCount = 0, totalReclaimableBytes = 0L, neverPlayedCount = 0)
+        }
+    }
+}
+
+private fun FunSpecRootScope.crossLibraryRecentTests(ctxProvider: () -> ContractContext) {
+    context("LibraryRepository cross-library recently added") {
+        test("returns recently added items across allowed server/section pairs with deterministic tie-breaking") {
+            val ctx = ctxProvider()
+            ctx.servers.upsert(sampleServer(id = "srv-1")).shouldBeRight()
+            ctx.servers.upsert(sampleServer(id = "srv-2")).shouldBeRight()
+
+            fun item(
+                serverId: String,
+                sectionKey: String,
+                ratingKey: String,
+                addedAtMs: Long,
+            ) = MediaItemCacheRecord(
+                serverId = serverId,
+                ratingKey = ratingKey,
+                sectionKey = sectionKey,
+                mediaType = "movie",
+                title = "Item $serverId-$ratingKey",
+                addedAtMs = addedAtMs,
+                updatedAtMs = addedAtMs,
+            )
+
+            ctx.library
+                .upsertMediaItems(
+                    listOf(
+                        item("srv-1", "sec-1", "rk-a", 1_000L),
+                        item("srv-1", "sec-2", "rk-b", 3_000L),
+                        item("srv-2", "sec-1", "rk-c", 2_000L),
+                        item("srv-1", "sec-1", "rk-d", 2_000L),
+                        item("srv-2", "sec-2", "rk-e", 4_000L),
+                    ),
+                ).shouldBeRight()
+
+            ctx.library.findRecentlyAddedAcrossSections(emptySet(), limit = 10).shouldBeRight().shouldBeEmpty()
+            ctx.library.findRecentlyAddedAcrossSections(setOf("srv-1" to "sec-1"), limit = 0).shouldBeRight().shouldBeEmpty()
+
+            val all =
+                ctx.library
+                    .findRecentlyAddedAcrossSections(
+                        sections = setOf("srv-1" to "sec-1", "srv-1" to "sec-2", "srv-2" to "sec-1", "srv-2" to "sec-2"),
+                        limit = 10,
+                    ).shouldBeRight()
+            all.map { it.serverId to it.ratingKey } shouldContainExactly
+                listOf(
+                    "srv-2" to "rk-e",
+                    "srv-1" to "rk-b",
+                    "srv-1" to "rk-d",
+                    "srv-2" to "rk-c",
+                    "srv-1" to "rk-a",
+                )
+
+            val scoped =
+                ctx.library
+                    .findRecentlyAddedAcrossSections(
+                        sections = setOf("srv-1" to "sec-1", "srv-2" to "sec-1"),
+                        limit = 2,
+                    ).shouldBeRight()
+            scoped.map { it.serverId to it.ratingKey } shouldContainExactly
+                listOf(
+                    "srv-1" to "rk-d",
+                    "srv-2" to "rk-c",
+                )
+        }
+    }
+}
+
+private fun FunSpecRootScope.sectionHygieneSummaryTests(ctxProvider: () -> ContractContext) {
+    context("LibraryRepository section hygiene summary") {
+        test("summarizes stale media by section across all servers or a single server") {
+            val ctx = ctxProvider()
+            ctx.servers.upsert(sampleServer(id = "srv-1")).shouldBeRight()
+            ctx.servers.upsert(sampleServer(id = "srv-2")).shouldBeRight()
+            ctx.users.upsert(sampleUser(id = "u-1", serverId = "srv-1", externalUserId = "1")).shouldBeRight()
+            ctx.users.upsert(sampleUser(id = "u-2", serverId = "srv-2", externalUserId = "2")).shouldBeRight()
+            val dayMs = 86_400_000L
+            val nowMs = 1_000L * dayMs
+            val cutoffMs = nowMs - 180L * dayMs
+
+            val items = buildStaleOrderingItems(nowMs, dayMs)
+            ctx.library.upsertMediaItems(items).shouldBeRight() shouldBe items.size
+            seedStaleOrderingHistory(ctx, nowMs, dayMs)
+
+            // Across all servers: srv-2/sec-stale (100 GB, 2 never played), srv-1/sec-stale (61 GB, 13 stale, 8 never played),
+            // srv-1/sec-other (50 GB, 1 never played).
+            ctx.library
+                .summarizeStaleMediaBySection(
+                    serverId = null,
+                    unwatchedCutoffMs = cutoffMs,
+                    neverPlayedOnly = false,
+                ).shouldBeRight() shouldContainExactly
+                listOf(
+                    SectionStaleSummaryRecord(
+                        serverId = "srv-2",
+                        sectionKey = "sec-stale",
+                        staleCount = 2,
+                        reclaimableBytes = 100_000_000_000L,
+                        neverPlayedCount = 2,
+                    ),
+                    SectionStaleSummaryRecord(
+                        serverId = "srv-1",
+                        sectionKey = "sec-stale",
+                        staleCount = 13,
+                        reclaimableBytes = 61_000_000_000L,
+                        neverPlayedCount = 8,
+                    ),
+                    SectionStaleSummaryRecord(
+                        serverId = "srv-1",
+                        sectionKey = "sec-other",
+                        staleCount = 1,
+                        reclaimableBytes = 50_000_000_000L,
+                        neverPlayedCount = 1,
+                    ),
+                )
+
+            // Filtered to srv-1 only
+            ctx.library
+                .summarizeStaleMediaBySection(
+                    serverId = "srv-1",
+                    unwatchedCutoffMs = cutoffMs,
+                    neverPlayedOnly = false,
+                ).shouldBeRight() shouldContainExactly
+                listOf(
+                    SectionStaleSummaryRecord(
+                        serverId = "srv-1",
+                        sectionKey = "sec-stale",
+                        staleCount = 13,
+                        reclaimableBytes = 61_000_000_000L,
+                        neverPlayedCount = 8,
+                    ),
+                    SectionStaleSummaryRecord(
+                        serverId = "srv-1",
+                        sectionKey = "sec-other",
+                        staleCount = 1,
+                        reclaimableBytes = 50_000_000_000L,
+                        neverPlayedCount = 1,
+                    ),
+                )
+
+            // Never played only (unwatchedCutoffMs = null, neverPlayedOnly = true)
+            ctx.library
+                .summarizeStaleMediaBySection(
+                    serverId = "srv-1",
+                    unwatchedCutoffMs = null,
+                    neverPlayedOnly = true,
+                ).shouldBeRight() shouldContainExactly
+                listOf(
+                    SectionStaleSummaryRecord(
+                        serverId = "srv-1",
+                        sectionKey = "sec-other",
+                        staleCount = 1,
+                        reclaimableBytes = 50_000_000_000L,
+                        neverPlayedCount = 1,
+                    ),
+                    SectionStaleSummaryRecord(
+                        serverId = "srv-1",
+                        sectionKey = "sec-stale",
+                        staleCount = 8,
+                        reclaimableBytes = 42_000_000_000L,
+                        neverPlayedCount = 8,
+                    ),
+                )
+
+            // Null cutoff without neverPlayedOnly falls back to unplayed
+            ctx.library
+                .summarizeStaleMediaBySection(
+                    serverId = "srv-1",
+                    unwatchedCutoffMs = null,
+                    neverPlayedOnly = false,
+                ).shouldBeRight() shouldContainExactly
+                listOf(
+                    SectionStaleSummaryRecord(
+                        serverId = "srv-1",
+                        sectionKey = "sec-other",
+                        staleCount = 1,
+                        reclaimableBytes = 50_000_000_000L,
+                        neverPlayedCount = 1,
+                    ),
+                    SectionStaleSummaryRecord(
+                        serverId = "srv-1",
+                        sectionKey = "sec-stale",
+                        staleCount = 8,
+                        reclaimableBytes = 42_000_000_000L,
+                        neverPlayedCount = 8,
+                    ),
+                )
+
+            // Server with no stale items returns empty list
+            ctx.library
+                .summarizeStaleMediaBySection(
+                    serverId = "srv-nonexistent",
+                    unwatchedCutoffMs = cutoffMs,
+                    neverPlayedOnly = false,
+                ).shouldBeRight()
+                .shouldBeEmpty()
         }
     }
 }

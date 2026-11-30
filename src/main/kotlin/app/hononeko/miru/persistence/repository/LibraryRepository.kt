@@ -12,6 +12,7 @@ import app.hononeko.miru.persistence.model.LibrarySnapshotRecord
 import app.hononeko.miru.persistence.model.MediaItemCacheRecord
 import app.hononeko.miru.persistence.model.MediaItemTechRecord
 import app.hononeko.miru.persistence.model.ResolvedLibraryAccess
+import app.hononeko.miru.persistence.model.SectionStaleSummaryRecord
 import app.hononeko.miru.persistence.model.StaleMediaItemRecord
 import app.hononeko.miru.persistence.model.StaleMediaReportRecord
 import app.hononeko.miru.persistence.model.StaleMediaSort
@@ -37,6 +38,7 @@ import org.jetbrains.exposed.v1.core.greaterEq
 import org.jetbrains.exposed.v1.core.inList
 import org.jetbrains.exposed.v1.core.isNotNull
 import org.jetbrains.exposed.v1.core.lessEq
+import org.jetbrains.exposed.v1.core.or
 import org.jetbrains.exposed.v1.core.statements.StatementType
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.batchUpsert
@@ -117,6 +119,11 @@ interface LibraryRepository {
         limit: Int = 25,
     ): Either<MiruError.PersistenceError, List<MediaItemCacheRecord>>
 
+    suspend fun findRecentlyAddedAcrossSections(
+        sections: Set<Pair<String, String>>,
+        limit: Int = 25,
+    ): Either<MiruError.PersistenceError, List<MediaItemCacheRecord>> = Either.Right(emptyList())
+
     suspend fun findStaleMedia(
         serverId: String,
         sectionKey: String,
@@ -134,6 +141,12 @@ interface LibraryRepository {
                 neverPlayedCount = 0,
             ),
         )
+
+    suspend fun summarizeStaleMediaBySection(
+        serverId: String? = null,
+        unwatchedCutoffMs: Long?,
+        neverPlayedOnly: Boolean = false,
+    ): Either<MiruError.PersistenceError, List<SectionStaleSummaryRecord>> = Either.Right(emptyList())
 
     suspend fun deleteItemsNotIn(
         serverId: String,
@@ -522,6 +535,100 @@ class ExposedLibraryRepository(
                 .orderBy(MediaItemsCacheTable.addedAtMs to SortOrder.DESC, MediaItemsCacheTable.ratingKey to SortOrder.ASC)
                 .limit(safeLimit)
                 .map { it.toMediaItemCacheRecord() }
+        }
+
+    override suspend fun findRecentlyAddedAcrossSections(
+        sections: Set<Pair<String, String>>,
+        limit: Int,
+    ): Either<MiruError.PersistenceError, List<MediaItemCacheRecord>> {
+        val safeLimit = limit.coerceAtLeast(0)
+        if (safeLimit == 0 || sections.isEmpty()) return Either.Right(emptyList())
+        return readDatabase.exposedReadQuery("library_find_recently_added_across_sections") {
+            val byServer = sections.groupBy({ it.first }, { it.second })
+            val condition =
+                byServer.entries
+                    .map { (sid, keys) ->
+                        (MediaItemsCacheTable.serverId eq sid) and (MediaItemsCacheTable.sectionKey inList keys)
+                    }.reduce { acc, next -> acc or next }
+
+            MediaItemsCacheTable
+                .selectAll()
+                .where { condition }
+                .orderBy(
+                    MediaItemsCacheTable.addedAtMs to SortOrder.DESC,
+                    MediaItemsCacheTable.serverId to SortOrder.ASC,
+                    MediaItemsCacheTable.ratingKey to SortOrder.ASC,
+                ).limit(safeLimit)
+                .map { it.toMediaItemCacheRecord() }
+        }
+    }
+
+    override suspend fun summarizeStaleMediaBySection(
+        serverId: String?,
+        unwatchedCutoffMs: Long?,
+        neverPlayedOnly: Boolean,
+    ): Either<MiruError.PersistenceError, List<SectionStaleSummaryRecord>> =
+        readDatabase.exposedReadQuery("library_summarize_stale_by_section") {
+            val args = mutableListOf<Pair<IColumnType<*>, Any?>>()
+            val normalizedServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
+            val historyWhere =
+                if (normalizedServerId != null) {
+                    args += TextColumnType() to normalizedServerId
+                    "WHERE server_id = ?"
+                } else {
+                    ""
+                }
+            val mediaServerPredicate =
+                if (normalizedServerId != null) {
+                    args += TextColumnType() to normalizedServerId
+                    "m.server_id = ? AND "
+                } else {
+                    ""
+                }
+            val stalePredicate =
+                when {
+                    neverPlayedOnly -> "(p.play_count IS NULL OR p.play_count = 0 OR p.last_played_at_ms IS NULL)"
+                    unwatchedCutoffMs != null -> {
+                        args += LongColumnType() to unwatchedCutoffMs
+                        "(p.last_played_at_ms IS NULL OR p.last_played_at_ms <= ?)"
+                    }
+                    else -> "(p.last_played_at_ms IS NULL)"
+                }
+            val sql =
+                """
+                SELECT
+                    m.server_id,
+                    m.section_key,
+                    COUNT(*) AS stale_count,
+                    SUM(CASE WHEN m.file_size_bytes > 0 THEN m.file_size_bytes ELSE 0 END) AS reclaimable_bytes,
+                    SUM(
+                        CASE WHEN p.play_count IS NULL OR p.play_count = 0 OR p.last_played_at_ms IS NULL THEN 1 ELSE 0 END
+                    ) AS never_played_count
+                FROM media_items_cache m
+                LEFT JOIN (
+                    SELECT server_id, rating_key, COUNT(*) AS play_count, MAX(stopped_at_ms) AS last_played_at_ms
+                    FROM playback_history
+                    $historyWhere
+                    GROUP BY server_id, rating_key
+                ) p ON p.server_id = m.server_id AND p.rating_key = m.rating_key
+                WHERE $mediaServerPredicate$stalePredicate
+                GROUP BY m.server_id, m.section_key
+                ORDER BY reclaimable_bytes DESC, stale_count DESC, m.server_id ASC, m.section_key ASC
+                """.trimIndent()
+            exec(sql, args = args, explicitStatementType = StatementType.SELECT) { rs ->
+                val summaries = mutableListOf<SectionStaleSummaryRecord>()
+                while (rs.next()) {
+                    summaries +=
+                        SectionStaleSummaryRecord(
+                            serverId = rs.getString("server_id"),
+                            sectionKey = rs.getString("section_key"),
+                            staleCount = rs.getInt("stale_count"),
+                            reclaimableBytes = rs.getLong("reclaimable_bytes"),
+                            neverPlayedCount = rs.getInt("never_played_count"),
+                        )
+                }
+                summaries
+            }.orEmpty()
         }
 
     override suspend fun findStaleMedia(

@@ -8,9 +8,12 @@ import app.hononeko.miru.persistence.model.LibrarySnapshotRecord
 import app.hononeko.miru.persistence.model.MediaItemCacheRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.StaleMediaItemRecord
+import app.hononeko.miru.service.CrossLibraryRecentResult
+import app.hononeko.miru.service.LibraryHygieneSummaryResult
 import app.hononeko.miru.service.LibraryRecentResult
 import app.hononeko.miru.service.LibraryStaleResult
 import app.hononeko.miru.service.LibraryStatsResult
+import app.hononeko.miru.service.SectionHygieneSummaryResult
 import kotlinx.serialization.Serializable
 import java.time.LocalDate
 
@@ -75,6 +78,7 @@ data class RecentMediaItemResponse(
     val serverName: String? = null,
     val serverType: String? = null,
     val sectionKey: String,
+    val sectionTitle: String? = null,
     val mediaType: String,
     val title: String,
     val parentTitle: String? = null,
@@ -93,6 +97,34 @@ data class RecentMediaItemResponse(
 data class RecentMediaListResponse(
     val sectionKey: String,
     val items: List<RecentMediaItemResponse>,
+)
+
+@Serializable
+data class CrossLibraryRecentListResponse(
+    val items: List<RecentMediaItemResponse>,
+)
+
+@Serializable
+data class SectionHygieneSummaryResponse(
+    val serverId: String,
+    val serverName: String? = null,
+    val serverType: String? = null,
+    val sectionKey: String,
+    val title: String,
+    val sectionType: String,
+    val staleCount: Int,
+    val reclaimableBytes: Long,
+    val neverPlayedCount: Int,
+    val totalSizeBytes: Long,
+)
+
+@Serializable
+data class LibraryHygieneSummaryResponse(
+    val unwatchedDays: Int,
+    val totalStaleCount: Int,
+    val totalReclaimableBytes: Long,
+    val neverPlayedCount: Int,
+    val sections: List<SectionHygieneSummaryResponse>,
 )
 
 @Serializable
@@ -187,13 +219,17 @@ internal fun LibraryStatsResult.toResponse(server: MediaServerRecord? = null): L
         growth = growth.map { it.toResponse() },
     )
 
-internal fun MediaItemCacheRecord.toRecentResponse(server: MediaServerRecord? = null): RecentMediaItemResponse =
+internal fun MediaItemCacheRecord.toRecentResponse(
+    server: MediaServerRecord? = null,
+    sectionTitle: String? = null,
+): RecentMediaItemResponse =
     RecentMediaItemResponse(
         ratingKey = ratingKey,
         serverId = serverId,
         serverName = server?.name?.normalizedDisplayName(),
         serverType = server?.serverType?.lowercase(),
         sectionKey = sectionKey,
+        sectionTitle = sectionTitle,
         mediaType = mediaType,
         title = title,
         parentTitle = parentTitle,
@@ -211,7 +247,46 @@ internal fun MediaItemCacheRecord.toRecentResponse(server: MediaServerRecord? = 
 internal fun LibraryRecentResult.toResponse(server: MediaServerRecord? = null): RecentMediaListResponse =
     RecentMediaListResponse(
         sectionKey = section.sectionKey,
-        items = items.map { it.toRecentResponse(server) },
+        items = items.map { it.toRecentResponse(server = server, sectionTitle = section.title) },
+    )
+
+internal fun CrossLibraryRecentResult.toResponse(
+    serversById: Map<String, MediaServerRecord>,
+): CrossLibraryRecentListResponse =
+    CrossLibraryRecentListResponse(
+        items =
+            items.map { item ->
+                val section = sectionsByKey[item.serverId to item.sectionKey]
+                item.toRecentResponse(
+                    server = serversById[item.serverId],
+                    sectionTitle = section?.title,
+                )
+            },
+    )
+
+internal fun SectionHygieneSummaryResult.toResponse(server: MediaServerRecord? = null): SectionHygieneSummaryResponse =
+    SectionHygieneSummaryResponse(
+        serverId = section.serverId,
+        serverName = server?.name?.normalizedDisplayName(),
+        serverType = server?.serverType?.lowercase(),
+        sectionKey = section.sectionKey,
+        title = section.title,
+        sectionType = section.sectionType,
+        staleCount = staleCount,
+        reclaimableBytes = reclaimableBytes,
+        neverPlayedCount = neverPlayedCount,
+        totalSizeBytes = section.totalSizeBytes,
+    )
+
+internal fun LibraryHygieneSummaryResult.toResponse(
+    serversById: Map<String, MediaServerRecord>,
+): LibraryHygieneSummaryResponse =
+    LibraryHygieneSummaryResponse(
+        unwatchedDays = unwatchedDays,
+        totalStaleCount = totalStaleCount,
+        totalReclaimableBytes = totalReclaimableBytes,
+        neverPlayedCount = neverPlayedCount,
+        sections = sections.map { it.toResponse(serversById[it.section.serverId]) },
     )
 
 internal fun StaleMediaItemRecord.toResponse(server: MediaServerRecord? = null): StaleMediaItemResponse =

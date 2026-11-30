@@ -51,6 +51,8 @@
 		ProblemDetails,
 		ReadinessResponse,
 		RemoveServerResponse,
+		TautulliImportJobResponse,
+		TautulliImportProgress,
 		TautulliImportResponse,
 		TerminationAuditAction,
 		TerminationAuditEntryDto,
@@ -66,7 +68,14 @@
 	import EmptyState from '$components/ui/EmptyState.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
-	import { copyTextWhenReady } from '$lib/clipboard';
+	import { copyTextWhenReady, copyToClipboard } from '$lib/clipboard';
+	import {
+		deleteStagedTautulliUpload,
+		pollTautulliImportJob,
+		startTautulliImportJob,
+		uploadTautulliInChunks,
+		type TautulliUploadProgress
+	} from '$lib/tautulliUpload';
 	import { jellyfinQuickConnectTarget, jellyfinQuickConnectUrl } from '$lib/jellyfin';
 	import ActionMenu, { type ActionMenuItem } from '$components/ui/ActionMenu.svelte';
 	import ConfirmDestructiveButton from '$components/ui/ConfirmDestructiveButton.svelte';
@@ -318,21 +327,89 @@
 	let keySubmitting = $state(false);
 
 	// Tautulli Data Import
+	const TAUTULLI_SLIM_DB_COMMAND =
+		`sqlite3 tautulli-slim.db "ATTACH 'tautulli.db' AS src; CREATE TABLE users AS SELECT * FROM src.users; CREATE TABLE session_history AS SELECT * FROM src.session_history; CREATE TABLE session_history_metadata AS SELECT id, rating_key, title, parent_title, grandparent_title, parent_media_index, media_index, full_title, year, thumb, duration FROM src.session_history_metadata; CREATE TABLE session_history_media_info AS SELECT * FROM src.session_history_media_info;"`;
+	const TAUTULLI_CLI_IMPORT_COMMAND = 'miru import tautulli --file /path/to/tautulli.db';
+
 	let selectedImportFile = $state<File | null>(null);
 	let importSubmitting = $state(false);
 	let importError = $state<string | null>(null);
 	let importReport = $state<TautulliImportResponse | null>(null);
 	let warningsOpen = $state(false);
 	let importFileInvalid = $state(false);
+	let stagedUploadId = $state<string | null>(null);
+	let stagedUploadFile = $state<File | null>(null);
+	let uploadProgress = $state<TautulliUploadProgress | null>(null);
+	let importJobProgress = $state<TautulliImportProgress | null>(null);
+	let importAbortController = $state<AbortController | null>(null);
+	let slimCmdCopied = $state(false);
+	let cliCmdCopied = $state(false);
+
+	function clearStagedUpload() {
+		const previousId = stagedUploadId;
+		stagedUploadId = null;
+		stagedUploadFile = null;
+		if (previousId) {
+			void deleteStagedTautulliUpload(previousId);
+		}
+	}
 
 	function handleImportFileChange(e: Event) {
 		const input = e.currentTarget as HTMLInputElement;
-		selectedImportFile = input.files?.[0] ?? null;
+		const nextFile = input.files?.[0] ?? null;
+		if (nextFile !== stagedUploadFile) {
+			clearStagedUpload();
+		}
+		selectedImportFile = nextFile;
+		uploadProgress = null;
+		importJobProgress = null;
 		const validationError = selectedImportFile ? validateTautulliImportFile(selectedImportFile) : null;
 		importFileInvalid = validationError !== null;
 		importError = validationError;
 		if (validationError) {
 			importReport = null;
+		}
+	}
+
+	function cancelTautulliImport() {
+		importAbortController?.abort();
+		clearStagedUpload();
+	}
+
+	async function ensureStagedUpload(file: File, signal: AbortSignal): Promise<string> {
+		if (stagedUploadId !== null && stagedUploadFile === file) {
+			return stagedUploadId;
+		}
+		clearStagedUpload();
+		const staged = await uploadTautulliInChunks({
+			file,
+			onProgress: (progress) => {
+				uploadProgress = progress;
+			},
+			signal
+		});
+		stagedUploadId = staged.uploadId;
+		stagedUploadFile = file;
+		uploadProgress = null;
+		return staged.uploadId;
+	}
+
+	async function startOrReuploadJob(
+		file: File,
+		dryRun: boolean,
+		signal: AbortSignal
+	): Promise<TautulliImportJobResponse> {
+		const alreadyStaged = stagedUploadId !== null && stagedUploadFile === file;
+		const uploadId = await ensureStagedUpload(file, signal);
+		try {
+			return await startTautulliImportJob({ uploadId, dryRun, signal });
+		} catch (err) {
+			if (alreadyStaged && err instanceof MiruApiError && err.status === 404) {
+				clearStagedUpload();
+				const freshId = await ensureStagedUpload(file, signal);
+				return startTautulliImportJob({ uploadId: freshId, dryRun, signal });
+			}
+			throw err;
 		}
 	}
 
@@ -344,42 +421,96 @@
 			importError = validationError;
 			return;
 		}
+		const controller = new AbortController();
+		importAbortController = controller;
 		importSubmitting = true;
 		importError = null;
 		warningsOpen = false;
+		uploadProgress = null;
+		importJobProgress = null;
+
 		try {
-			const body = new FormData();
-			body.append('file', selectedImportFile);
-			const res = await fetch(`/api/v1/admin/imports/tautulli?dryRun=${dryRun}`, {
-				method: 'POST',
-				credentials: 'include',
-				body
+			const job = await startOrReuploadJob(selectedImportFile, dryRun, controller.signal);
+			importJobProgress = job.progress;
+			const completed = await pollTautulliImportJob({
+				jobId: job.jobId,
+				signal: controller.signal,
+				onProgress: (latest) => {
+					importJobProgress = latest.progress;
+				}
 			});
-			const payload = await res.json().catch(() => null);
-			if (!res.ok) {
-				const problem =
-					payload && typeof payload === 'object' ? (payload as Partial<ProblemDetails>) : undefined;
-				throw new MiruApiError(res.status, problem);
-			}
-			importReport = payload as TautulliImportResponse;
+			importReport = completed.report ?? null;
 			if (!dryRun) {
+				stagedUploadId = null;
+				stagedUploadFile = null;
 				await loadAll();
 			}
 		} catch (err) {
-			if (err instanceof MiruApiError) {
-				// A 413 from a reverse proxy has no Miru problem body; explain the limit ourselves.
+			if (err instanceof Error && err.name === 'AbortError') {
+				importError = null;
+			} else if (err instanceof MiruApiError) {
+				if (err.status === 400 || err.status === 404 || err.status === 413) {
+					clearStagedUpload();
+				}
 				importError =
 					err.status === 413 && err.title !== 'Payload Too Large'
 						? tautulliImportTooLargeMessage(selectedImportFile?.size)
 						: err.detail;
 			} else {
-				// A server or proxy may reset the connection on a too-large body before fetch reads a response.
+				// A server or proxy may reset the connection on a large request before fetch reads a response.
 				importError =
-					'Upload failed before Miru responded. The file may exceed the 256 MiB upload limit, or the connection was interrupted.';
+					'Upload failed before Miru responded. The file may exceed the upload limit, or the connection was interrupted.';
 			}
 		} finally {
+			importAbortController = null;
 			importSubmitting = false;
+			uploadProgress = null;
+			importJobProgress = null;
 		}
+	}
+
+	function formatUploadStatusText(progress: TautulliUploadProgress): string {
+		const pct = progress.percent !== null ? ` ${progress.percent}%` : '';
+		if (progress.phase === 'compressing') {
+			return `Compressing database…${pct}`;
+		}
+		if (progress.phase === 'finalizing') {
+			return 'Verifying uploaded database…';
+		}
+		const sent = `${formatBytes(progress.uploadedBytes)} sent`;
+		if (progress.compressed) {
+			return `Uploading compressed database…${pct} (${sent})`;
+		}
+		const total = progress.totalBytes !== null ? ` / ${formatBytes(progress.totalBytes)}` : '';
+		return `Uploading database…${pct} (${formatBytes(progress.uploadedBytes)}${total})`;
+	}
+
+	function formatImportJobStatusText(progress: TautulliImportProgress): string {
+		switch (progress.phase) {
+			case 'OPENING':
+				return 'Opening SQLite database…';
+			case 'READING_USERS':
+				return 'Reading Tautulli users…';
+			case 'IMPORTING_HISTORY': {
+				const base =
+					`Importing history… ${progress.rowsRead.toLocaleString()} rows read` +
+					` · ${progress.historyImported.toLocaleString()} imported` +
+					` · ${progress.historySkippedDuplicate.toLocaleString()} duplicates`;
+				return progress.malformedRows > 0
+					? `${base} · ${progress.malformedRows.toLocaleString()} malformed`
+					: base;
+			}
+			case 'DONE':
+				return 'Finalizing import report…';
+		}
+	}
+
+	async function copySlimDbCommand() {
+		slimCmdCopied = await copyToClipboard(TAUTULLI_SLIM_DB_COMMAND);
+	}
+
+	async function copyCliImportCommand() {
+		cliCmdCopied = await copyToClipboard(TAUTULLI_CLI_IMPORT_COMMAND);
 	}
 
 	// Plex PIN OAuth Wizard Sheet
@@ -446,6 +577,8 @@
 	onDestroy(() => {
 		stopOAuthTimers();
 		stopJellyfinTimers();
+		importAbortController?.abort();
+		clearStagedUpload();
 	});
 	async function loadAll() {
 		loading = true;
@@ -2222,7 +2355,7 @@
 							</h2>
 						</div>
 						<p class="mt-0.5 text-xs text-fg-muted text-pretty">
-							Upload a <span class="font-mono">tautulli.db</span> SQLite database (max 256 MiB) to import historical users and playback sessions.
+							Upload a <span class="font-mono">tautulli.db</span> SQLite database (max 1 GiB; compressed and uploaded in chunks) to import historical users and playback sessions.
 						</p>
 					</div>
 					<Tag tone="neutral" class="self-start shrink-0">Safe to re-run</Tag>
@@ -2235,7 +2368,7 @@
 							<span>Choose .db File</span>
 							<input
 								type="file"
-								accept=".db,.sqlite,.sqlite3"
+								accept=".db,.sqlite,.sqlite3,.gz"
 								onchange={handleImportFileChange}
 								class="sr-only"
 							/>
@@ -2247,6 +2380,9 @@
 								</p>
 								<p class="font-mono text-xs text-fg-muted">
 									{formatBytes(selectedImportFile.size)}
+									{#if stagedUploadId !== null && stagedUploadFile === selectedImportFile}
+										· Staged on server
+									{/if}
 								</p>
 							</div>
 						{:else}
@@ -2255,6 +2391,16 @@
 					</div>
 
 					<div class="flex flex-wrap items-center gap-2">
+						{#if importSubmitting}
+							<Button
+								variant="outline"
+								size="md"
+								onclick={cancelTautulliImport}
+							>
+								<X class="h-3.5 w-3.5" />
+								Cancel
+							</Button>
+						{/if}
 						<Button
 							variant="outline"
 							size="md"
@@ -2275,6 +2421,40 @@
 						</Button>
 					</div>
 				</div>
+
+				{#if importSubmitting && (uploadProgress || importJobProgress)}
+					<div class="flex flex-col gap-2 border-t border-border bg-canvas/50 px-4 py-3">
+						<div class="flex items-center justify-between gap-2 text-xs">
+							<span class="font-medium text-fg-primary">
+								{#if uploadProgress}
+									{formatUploadStatusText(uploadProgress)}
+								{:else if importJobProgress}
+									{formatImportJobStatusText(importJobProgress)}
+								{/if}
+							</span>
+							{#if uploadProgress && uploadProgress.percent !== null}
+								<span class="font-mono text-xs text-fg-muted tabular-nums">
+									{uploadProgress.percent}%
+								</span>
+							{/if}
+						</div>
+						<div
+							role="progressbar"
+							aria-label="Tautulli import progress"
+							aria-valuemin={0}
+							aria-valuemax={100}
+							aria-valuenow={uploadProgress?.percent ?? undefined}
+							class="relative h-1.5 w-full overflow-hidden rounded-full bg-subtle"
+						>
+							<div
+								class="h-full rounded-full bg-cyan transition-[width] duration-300"
+								style:width={uploadProgress?.percent !== null && uploadProgress?.percent !== undefined
+									? `${uploadProgress.percent}%`
+									: '100%'}
+							></div>
+						</div>
+					</div>
+				{/if}
 
 				{#if importError}
 					<div role="alert" class="border-t border-border bg-danger-soft px-4 py-3 text-xs text-danger">
@@ -2346,6 +2526,49 @@
 						{/if}
 					</div>
 				{/if}
+
+				<details class="border-t border-border px-4 py-3">
+					<summary class="cursor-pointer select-none font-heading text-xs font-semibold text-fg-secondary hover:text-fg-primary">
+						Large database tips
+					</summary>
+					<div class="mt-3 flex flex-col gap-3 text-xs text-fg-muted">
+						<div class="flex flex-col gap-1.5">
+							<div class="flex flex-wrap items-center justify-between gap-2">
+								<p class="text-fg-secondary">
+									Strip unused tables and metadata columns into a compact <span class="font-mono">tautulli-slim.db</span> before uploading (keeps <span class="font-mono">users</span>, <span class="font-mono">session_history</span>, needed <span class="font-mono">session_history_metadata</span> columns, and <span class="font-mono">session_history_media_info</span>):
+								</p>
+								<Button variant="outline" size="sm" onclick={copySlimDbCommand}>
+									{#if slimCmdCopied}
+										<Check class="h-3.5 w-3.5 text-direct-play" />
+										Copied
+									{:else}
+										<Copy class="h-3.5 w-3.5" />
+										Copy SQLite command
+									{/if}
+								</Button>
+							</div>
+							<pre class="overflow-x-auto rounded-lg border border-border bg-canvas px-3 py-2 font-mono text-xs text-fg-primary"><code>{TAUTULLI_SLIM_DB_COMMAND}</code></pre>
+						</div>
+
+						<div class="flex flex-col gap-1.5">
+							<div class="flex flex-wrap items-center justify-between gap-2">
+								<p class="text-fg-secondary">
+									Or import directly on the Miru host with the headless CLI (bypasses HTTP limits):
+								</p>
+								<Button variant="outline" size="sm" onclick={copyCliImportCommand}>
+									{#if cliCmdCopied}
+										<Check class="h-3.5 w-3.5 text-direct-play" />
+										Copied
+									{:else}
+										<Copy class="h-3.5 w-3.5" />
+										Copy CLI command
+									{/if}
+								</Button>
+							</div>
+							<pre class="overflow-x-auto rounded-lg border border-border bg-canvas px-3 py-2 font-mono text-xs text-fg-primary"><code>{TAUTULLI_CLI_IMPORT_COMMAND}</code></pre>
+						</div>
+					</div>
+				</details>
 			</section>
 		{/if}
 	</div>

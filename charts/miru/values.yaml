@@ -200,9 +200,9 @@ networkPolicy:
   extraIngress: []
   extraEgress: []
 
-# -- Writable /tmp emptyDir volume (used for JVM/SQLite scratch files and Tautulli DB imports up to 256MiB).
+# -- Writable /tmp emptyDir volume (used for JVM/SQLite scratch files and PostgreSQL Tautulli DB import staging unless tautulliImport.tmpDir is set).
 tmpVolume:
-  # -- Cap /tmp size to bound ephemeral storage usage. Set to "" for no limit.
+  # -- Cap /tmp size to bound ephemeral storage usage. Set to "" for no limit, or raise above your largest uncompressed Tautulli DB when using PostgreSQL.
   sizeLimit: 512Mi
 
 # -- Persistent storage for SQLite. Disabled automatically when database.engine is postgres/postgresql.
@@ -296,6 +296,13 @@ session:
 # -- Read-only Tautulli compatibility API (/api/v2).
 tautulliCompat:
   enabled: false
+
+# -- Chunked Tautulli SQLite database import settings.
+tautulliImport:
+  # -- Maximum uncompressed Tautulli SQLite database size in bytes (1 MiB to 4 GiB; default 1 GiB).
+  maxUploadBytes: 1073741824
+  # -- Optional staging directory for chunked uploads (defaults to /data/.miru-import-tmp on SQLite, or /tmp/miru-import-tmp on PostgreSQL).
+  tmpDir: ""
 
 # -- Prometheus metrics endpoint & monitoring resources.
 metrics:

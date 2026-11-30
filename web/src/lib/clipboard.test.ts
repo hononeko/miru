@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { copyTextWhenReady } from './clipboard';
+import { copyTextWhenReady, copyToClipboard } from './clipboard';
 
 class FakeClipboardItem {
 	constructor(readonly items: Record<string, Promise<Blob>>) {}
@@ -91,5 +91,28 @@ describe('copyTextWhenReady', () => {
 		} finally {
 			process.off('unhandledRejection', unhandled);
 		}
+	});
+});
+
+describe('copyToClipboard', () => {
+	const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+
+	afterEach(() => {
+		if (originalClipboard) Object.defineProperty(navigator, 'clipboard', originalClipboard);
+		else delete (navigator as { clipboard?: Clipboard }).clipboard;
+	});
+
+	it('writes text via navigator.clipboard.writeText and returns true', async () => {
+		const writeText = vi.fn().mockResolvedValue(undefined);
+		stubClipboard({ writeText } as unknown as Clipboard);
+		expect(await copyToClipboard('miru import tautulli --file /data/tautulli.db')).toBe(true);
+		expect(writeText).toHaveBeenCalledWith('miru import tautulli --file /data/tautulli.db');
+	});
+
+	it('returns false when clipboard is unavailable or rejects', async () => {
+		stubClipboard(undefined);
+		expect(await copyToClipboard('abc')).toBe(false);
+		stubClipboard({ writeText: vi.fn().mockRejectedValue(new Error('denied')) } as unknown as Clipboard);
+		expect(await copyToClipboard('abc')).toBe(false);
 	});
 });

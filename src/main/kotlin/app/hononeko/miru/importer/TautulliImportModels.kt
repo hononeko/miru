@@ -1,10 +1,83 @@
 package app.hononeko.miru.importer
 
+import app.hononeko.miru.http.ProblemDetails
 import kotlinx.serialization.Serializable
 
 const val DEFAULT_TAUTULLI_WATCHED_THRESHOLD_PERCENT = 85
 const val DEFAULT_TAUTULLI_BATCH_SIZE = 500
 const val MAX_TAUTULLI_IMPORT_WARNINGS = 50
+
+@Serializable
+enum class TautulliImportPhase {
+    OPENING,
+    READING_USERS,
+    IMPORTING_HISTORY,
+    DONE,
+}
+
+@Serializable
+data class TautulliImportProgress(
+    val phase: TautulliImportPhase,
+    val rowsRead: Int = 0,
+    val historyImported: Int = 0,
+    val historySkippedDuplicate: Int = 0,
+    val malformedRows: Int = 0,
+)
+
+@Serializable
+enum class TautulliImportJobStatus {
+    RUNNING,
+    COMPLETED,
+    FAILED,
+}
+
+@Serializable
+data class CreateTautulliUploadRequest(
+    val fileName: String = "tautulli.db",
+    val contentEncoding: String = "identity",
+    val totalSizeBytes: Long? = null,
+)
+
+@Serializable
+data class CreateTautulliUploadResponse(
+    val uploadId: String,
+    val maxChunkBytes: Long,
+    val maxUncompressedBytes: Long,
+    val expiresAtMs: Long,
+)
+
+@Serializable
+data class TautulliUploadChunkResponse(
+    val uploadId: String,
+    val chunkIndex: Int,
+    val receivedBytes: Long,
+)
+
+@Serializable
+data class FinalizeTautulliUploadResponse(
+    val uploadId: String,
+    val ready: Boolean,
+    val uncompressedBytes: Long,
+)
+
+@Serializable
+data class RunTautulliImportRequest(
+    val dryRun: Boolean = false,
+    val serverId: String? = null,
+)
+
+@Serializable
+data class TautulliImportJobResponse(
+    val jobId: String,
+    val uploadId: String,
+    val dryRun: Boolean,
+    val status: TautulliImportJobStatus,
+    val progress: TautulliImportProgress,
+    val report: TautulliImportReport? = null,
+    val error: ProblemDetails? = null,
+    val startedAtMs: Long,
+    val finishedAtMs: Long? = null,
+)
 
 data class TautulliImportOptions(
     val dryRun: Boolean = false,

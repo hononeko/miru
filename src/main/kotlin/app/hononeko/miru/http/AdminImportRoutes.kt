@@ -5,21 +5,31 @@ import app.hononeko.miru.auth.MiruRole
 import app.hononeko.miru.auth.authenticated
 import app.hononeko.miru.config.AuthMode
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.importer.CreateTautulliUploadRequest
 import app.hononeko.miru.importer.DEFAULT_TAUTULLI_WATCHED_THRESHOLD_PERCENT
+import app.hononeko.miru.importer.RunTautulliImportRequest
+import app.hononeko.miru.importer.TautulliImportJobManager
 import app.hononeko.miru.importer.TautulliImportOptions
 import app.hononeko.miru.importer.TautulliImporterService
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
 import io.ktor.http.ContentType
+import io.ktor.http.HttpStatusCode
 import io.ktor.http.Parameters
 import io.ktor.http.content.MultiPartData
 import io.ktor.http.content.PartData
 import io.ktor.server.request.contentLength
 import io.ktor.server.request.contentType
+import io.ktor.server.request.receive
+import io.ktor.server.request.receiveChannel
 import io.ktor.server.request.receiveMultipart
+import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
+import io.ktor.server.routing.delete
+import io.ktor.server.routing.get
 import io.ktor.server.routing.post
+import io.ktor.server.routing.put
 import io.ktor.server.routing.route
 import io.ktor.utils.io.readAvailable
 import java.io.IOException
@@ -46,6 +56,7 @@ fun Route.adminImportRoutes(
     authMode: AuthMode,
     watchedThresholdPercent: Int = DEFAULT_TAUTULLI_WATCHED_THRESHOLD_PERCENT,
     maxUploadBytes: Long = MAX_TAUTULLI_UPLOAD_BYTES,
+    tautulliImportJobManager: TautulliImportJobManager? = null,
 ) {
     authenticated(authService = authService, authMode = authMode, requiredRole = MiruRole.ADMIN) {
         route("/api/v1/admin/imports") {
@@ -108,6 +119,107 @@ fun Route.adminImportRoutes(
                     }
                 }
             }
+
+            if (tautulliImportJobManager != null) {
+                tautulliChunkedImportRoutes(tautulliImportJobManager)
+            }
+        }
+    }
+}
+
+private fun Route.tautulliChunkedImportRoutes(jobManager: TautulliImportJobManager) {
+    route("/tautulli") {
+        post("/uploads") {
+            val request = call.receive<CreateTautulliUploadRequest>()
+            val result =
+                jobManager.createUpload(
+                    fileName = request.fileName,
+                    contentEncoding = request.contentEncoding,
+                    totalSizeBytes = request.totalSizeBytes,
+                )
+            call.respondEither(result, HttpStatusCode.Created)
+        }
+
+        put("/uploads/{uploadId}/chunks/{index}") {
+            val uploadId = call.parameters["uploadId"]?.trim()?.takeIf { it.isNotEmpty() }
+            if (uploadId == null) {
+                call.respondError(
+                    MiruError.ValidationError("uploadId is required", fieldErrors = mapOf("uploadId" to "is required")),
+                )
+                return@put
+            }
+            val chunkIndex = call.parameters["index"]?.toIntOrNull()
+            if (chunkIndex == null || chunkIndex < 0) {
+                call.respondError(
+                    MiruError.ValidationError(
+                        "Chunk index must be a non-negative integer",
+                        fieldErrors = mapOf("index" to "must be a non-negative integer"),
+                    ),
+                )
+                return@put
+            }
+            val result =
+                jobManager.appendChunk(
+                    uploadId = uploadId,
+                    chunkIndex = chunkIndex,
+                    channel = call.receiveChannel(),
+                    declaredLength = call.request.contentLength(),
+                )
+            call.respondEither(result)
+        }
+
+        post("/uploads/{uploadId}/finalize") {
+            val uploadId = call.parameters["uploadId"]?.trim()?.takeIf { it.isNotEmpty() }
+            if (uploadId == null) {
+                call.respondError(
+                    MiruError.ValidationError("uploadId is required", fieldErrors = mapOf("uploadId" to "is required")),
+                )
+                return@post
+            }
+            call.respondEither(jobManager.finalizeUpload(uploadId))
+        }
+
+        delete("/uploads/{uploadId}") {
+            val uploadId = call.parameters["uploadId"]?.trim()?.takeIf { it.isNotEmpty() }
+            if (uploadId == null) {
+                call.respondError(
+                    MiruError.ValidationError("uploadId is required", fieldErrors = mapOf("uploadId" to "is required")),
+                )
+                return@delete
+            }
+            jobManager.deleteUpload(uploadId).fold(
+                ifLeft = { call.respondError(it) },
+                ifRight = { call.respond(HttpStatusCode.NoContent) },
+            )
+        }
+
+        post("/uploads/{uploadId}/run") {
+            val uploadId = call.parameters["uploadId"]?.trim()?.takeIf { it.isNotEmpty() }
+            if (uploadId == null) {
+                call.respondError(
+                    MiruError.ValidationError("uploadId is required", fieldErrors = mapOf("uploadId" to "is required")),
+                )
+                return@post
+            }
+            val request = call.receive<RunTautulliImportRequest>()
+            val result =
+                jobManager.startJob(
+                    uploadId = uploadId,
+                    dryRun = request.dryRun,
+                    serverId = request.serverId,
+                )
+            call.respondEither(result, HttpStatusCode.Accepted)
+        }
+
+        get("/jobs/{jobId}") {
+            val jobId = call.parameters["jobId"]?.trim()?.takeIf { it.isNotEmpty() }
+            if (jobId == null) {
+                call.respondError(
+                    MiruError.ValidationError("jobId is required", fieldErrors = mapOf("jobId" to "is required")),
+                )
+                return@get
+            }
+            call.respondEither(jobManager.getJob(jobId))
         }
     }
 }

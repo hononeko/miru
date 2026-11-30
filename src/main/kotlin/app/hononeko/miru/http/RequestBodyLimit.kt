@@ -1,6 +1,7 @@
 package app.hononeko.miru.http
 
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.importer.TautulliImportJobManager
 import io.ktor.http.HttpMethod
 import io.ktor.server.application.Application
 import io.ktor.server.application.ApplicationCall
@@ -12,6 +13,9 @@ import io.ktor.server.request.httpMethod
 import io.ktor.server.request.path
 
 private const val TAUTULLI_IMPORT_PATH = "/api/v1/admin/imports/tautulli"
+private const val TAUTULLI_UPLOADS_PREFIX = "/api/v1/admin/imports/tautulli/uploads/"
+private const val TAUTULLI_CHUNK_OVERHEAD_BYTES = 64L * 1024L
+private const val TAUTULLI_CHUNK_PATH_PARTS = 3
 private const val SELF_AVATAR_PATH = "/api/v1/auth/me/avatar"
 private const val ADMIN_ACCOUNTS_PREFIX = "/api/v1/admin/accounts/"
 private const val AVATAR_SUFFIX = "/avatar"
@@ -46,6 +50,8 @@ internal fun resolveRequestBodyLimitBytes(
     val path = call.request.path()
     return when {
         isTautulliImportRequest(method, path) -> tautulliMaxUploadBytes + MULTIPART_OVERHEAD_BYTES
+        isTautulliChunkUploadRequest(method, path) ->
+            TautulliImportJobManager.MAX_CHUNK_BYTES + TAUTULLI_CHUNK_OVERHEAD_BYTES
         isAvatarUploadRequest(method, path) -> Long.MAX_VALUE
         else -> jsonMaxBodyBytes
     }
@@ -85,6 +91,18 @@ private fun isTautulliImportRequest(
     method: HttpMethod,
     path: String,
 ): Boolean = method == HttpMethod.Post && path == TAUTULLI_IMPORT_PATH
+
+private fun isTautulliChunkUploadRequest(
+    method: HttpMethod,
+    path: String,
+): Boolean {
+    if (method != HttpMethod.Put || !path.startsWith(TAUTULLI_UPLOADS_PREFIX)) return false
+    val parts = path.removePrefix(TAUTULLI_UPLOADS_PREFIX).split('/')
+    return parts.size == TAUTULLI_CHUNK_PATH_PARTS &&
+        parts[0].isNotEmpty() &&
+        parts[1] == "chunks" &&
+        parts[2].isNotEmpty()
+}
 
 private fun isAvatarUploadRequest(
     method: HttpMethod,

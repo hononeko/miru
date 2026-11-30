@@ -24,8 +24,8 @@ main() (Application.kt)
 | Area | Path | Responsibility & Contracts |
 |---|---|---|
 | Entrypoint & DI | `src/main/kotlin/app/hononeko/miru/Application.kt`, `src/main/kotlin/app/hononeko/miru/ServiceFactories.kt`, `src/main/kotlin/app/hononeko/miru/ShutdownCoordinator.kt` | `MiruJson` (`ignoreUnknownKeys`, `encodeDefaults`, `explicitNulls = false`), `miruModule(...)`, `registerLifecycleHandlers`, `cleanupOnStartupFailure`, bounded parallel `stopAllWithBudget` + `ensureSseShutdownJob`, `LazyCloseableHttpClient`, `resolveAppVersion()`; `ServiceFactories.kt` builds identity-aware history/tautulli/importer services |
-| Config loader | `src/main/kotlin/app/hononeko/miru/config/AppConfig.kt` | Typed `AppConfig` + `AppConfigLoader` (`Either<MiruError.ValidationError, AppConfig>`). Precedence: env var > HOCON (`application.conf`) > default. Secrets redacted in `toString()` |
-| Config defaults | `src/main/resources/application.conf` | HOCON fallback tree (`miru.*`) for server, database, plex, jellyfin, security, session, tautulliCompat, metrics, guardrails, auth |
+| Config loader | `src/main/kotlin/app/hononeko/miru/config/AppConfig.kt` | Typed `AppConfig` + `AppConfigLoader` (`Either<MiruError.ValidationError, AppConfig>`) + `TautulliImportConfig` / `resolveTautulliImportStagingDir`. Precedence: env var > HOCON (`application.conf`) > default. Secrets redacted in `toString()` |
+| Config defaults | `src/main/resources/application.conf` | HOCON fallback tree (`miru.*`) for server, database, plex, jellyfin, security, session, tautulliCompat, tautulliImport, metrics, guardrails, auth |
 | Domain errors | `src/main/kotlin/app/hononeko/miru/domain/error/MiruError.kt` | Sealed `MiruError` (`ValidationError`, `Unauthorized`, `Forbidden`, `NotFound`, `Conflict`, `TooManyRequests`, `UpstreamAuthError`, `UpstreamUnavailable`, `PersistenceError`, `InternalError`) |
 | Error mapper | `src/main/kotlin/app/hononeko/miru/http/ProblemDetails.kt` | Maps `MiruError` -> HTTP status + RFC 7807 `application/problem+json` (`https://miru.hononeko.app/errors/*`), sets `Retry-After` on 429, logs path only (never query) |
 | Readiness probes | `src/main/kotlin/app/hononeko/miru/health/ReadinessCheck.kt` | `ReadinessCheck` fun interface + `ReadinessService` (evaluates named checks concurrently for `/readyz`; DB check in `persistence/DatabaseReadinessCheck.kt`, passing probes logged at debug) |
@@ -41,7 +41,7 @@ All background workers start on Ktor `ApplicationStarted`, stop with a bounded t
 
 - `MediaServerRegistry` (merges `sessionEvents` + `reconcileHealth`, starts/stops Plex & Jellyfin runtimes)
 - `LibraryStatsCollector` and `PlexUserSyncService` (one per configured runtime, plus `onReloadLibrarySync` hook)
-- `StreamGuardrailRunner`, `WebhookRunner`, `WebhookDispatcher`, `SessionCleanupService`, `MiruMetricsService`
+- `StreamGuardrailRunner`, `WebhookRunner`, `WebhookDispatcher`, `SessionCleanupService`, `MiruMetricsService`, `TautulliImportJobManager`
 
 ## Metrics Listener Contract
 

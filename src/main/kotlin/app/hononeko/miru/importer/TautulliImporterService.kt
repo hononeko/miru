@@ -15,6 +15,8 @@ import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.session.moreConverted
 import arrow.core.Either
 import arrow.core.raise.either
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import org.slf4j.LoggerFactory
 import java.nio.file.Path
 import java.util.UUID
@@ -47,13 +49,20 @@ class TautulliImporterService(
     suspend fun import(
         file: Path,
         options: TautulliImportOptions = TautulliImportOptions(watchedThresholdPercent = defaultWatchedThresholdPercent),
+        onProgress: (TautulliImportProgress) -> Unit = {},
     ): Either<MiruError, TautulliImportReport> =
         either {
+            currentCoroutineContext().ensureActive()
+            onProgress(TautulliImportProgress(phase = TautulliImportPhase.OPENING))
+
             TautulliSqliteReader.open(file).bind().use { session ->
                 val warnings = mutableListOf<String>()
                 val nowMs = clock()
                 val thresholdPercent = options.watchedThresholdPercent.coerceIn(1, 100)
                 val batchSize = options.batchSize.coerceAtLeast(1)
+
+                currentCoroutineContext().ensureActive()
+                onProgress(TautulliImportProgress(phase = TautulliImportPhase.READING_USERS))
 
                 val (rawUsers, userMalformed) = session.readUsers(warnings).bind()
                 var malformedRows = userMalformed
@@ -73,10 +82,37 @@ class TautulliImporterService(
                 val batchState = BatchImportState(batchSize = batchSize)
                 val currentGroup = mutableListOf<ValidatedHistoryRow>()
                 var currentGroupKey: String? = null
+                var rowsReadSoFar = 0
+                var parseMalformedSoFar = 0
+                var lastProgressRowsRead = 0
+
+                fun emitImportingProgress() {
+                    onProgress(
+                        TautulliImportProgress(
+                            phase = TautulliImportPhase.IMPORTING_HISTORY,
+                            rowsRead = rowsReadSoFar,
+                            historyImported = batchState.importedCount,
+                            historySkippedDuplicate = batchState.skippedDuplicateCount,
+                            malformedRows = malformedRows + parseMalformedSoFar,
+                        ),
+                    )
+                }
+
+                emitImportingProgress()
 
                 val streamSummary =
                     session
-                        .streamHistoryGrouped(warnings) { rawRow ->
+                        .streamHistoryGrouped(
+                            warnings = warnings,
+                            onRowProgress = { totalRead, parseMalformed ->
+                                rowsReadSoFar = totalRead
+                                parseMalformedSoFar = parseMalformed
+                                if (totalRead - lastProgressRowsRead >= DEFAULT_TAUTULLI_BATCH_SIZE) {
+                                    lastProgressRowsRead = totalRead
+                                    emitImportingProgress()
+                                }
+                            },
+                        ) { rawRow ->
                             either {
                                 val validated = validateHistoryRow(rawRow, warnings)
                                 if (validated == null) {
@@ -94,6 +130,8 @@ class TautulliImporterService(
                                         batchState.buffer += record
                                         if (batchState.buffer.size >= batchSize) {
                                             flushBatch(options.dryRun, batchState).bind()
+                                            lastProgressRowsRead = rowsReadSoFar
+                                            emitImportingProgress()
                                         }
                                     }
                                     currentGroupKey = validated.importKey
@@ -102,7 +140,9 @@ class TautulliImporterService(
                             }
                         }.bind()
 
+                rowsReadSoFar = streamSummary.historyRowsRead
                 malformedRows += streamSummary.malformedRows
+                parseMalformedSoFar = 0
 
                 if (currentGroup.isNotEmpty()) {
                     batchState.buffer +=
@@ -116,6 +156,7 @@ class TautulliImporterService(
                 }
                 if (batchState.buffer.isNotEmpty()) {
                     flushBatch(options.dryRun, batchState).bind()
+                    emitImportingProgress()
                 }
 
                 logger.info(
@@ -129,21 +170,32 @@ class TautulliImporterService(
                     malformedRows,
                 )
 
-                TautulliImportReport(
-                    dryRun = options.dryRun,
-                    serverId = serverId,
-                    usersDiscovered = discoveredUsers.size,
-                    usersUpserted = usersUpserted,
-                    historyRowsRead = streamSummary.historyRowsRead,
-                    historyImported = batchState.importedCount,
-                    historySkippedDuplicate = batchState.skippedDuplicateCount,
-                    malformedRows = malformedRows,
-                    warnings = warnings.take(MAX_TAUTULLI_IMPORT_WARNINGS),
+                val report =
+                    TautulliImportReport(
+                        dryRun = options.dryRun,
+                        serverId = serverId,
+                        usersDiscovered = discoveredUsers.size,
+                        usersUpserted = usersUpserted,
+                        historyRowsRead = streamSummary.historyRowsRead,
+                        historyImported = batchState.importedCount,
+                        historySkippedDuplicate = batchState.skippedDuplicateCount,
+                        malformedRows = malformedRows,
+                        warnings = warnings.take(MAX_TAUTULLI_IMPORT_WARNINGS),
+                    )
+                onProgress(
+                    TautulliImportProgress(
+                        phase = TautulliImportPhase.DONE,
+                        rowsRead = report.historyRowsRead,
+                        historyImported = report.historyImported,
+                        historySkippedDuplicate = report.historySkippedDuplicate,
+                        malformedRows = report.malformedRows,
+                    ),
                 )
+                report
             }
         }
 
-    private fun collectHistoryUserHints(
+    private suspend fun collectHistoryUserHints(
         session: TautulliSqliteSession,
     ): Either<MiruError.ValidationError, HistoryUserHints> {
         val lastSeenByExternalId = linkedMapOf<String, Long>()
@@ -398,6 +450,7 @@ class TautulliImporterService(
 
             var upserted = 0
             for (user in users) {
+                currentCoroutineContext().ensureActive()
                 val existing = userRepository.findByExternalId(serverId, user.externalUserId).bind()
                 val effectiveLastSeen =
                     listOfNotNull(existing?.lastSeenAtMs, user.lastSeenAtMs).maxOrNull()
@@ -544,6 +597,7 @@ class TautulliImporterService(
         state: BatchImportState,
     ): Either<MiruError, Unit> =
         either {
+            currentCoroutineContext().ensureActive()
             val chunk = state.buffer.toList()
             state.buffer.clear()
             state.batchIndex++

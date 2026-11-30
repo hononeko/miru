@@ -1193,6 +1193,317 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
 
+  /api/v1/admin/imports/tautulli/uploads:
+    post:
+      tags: [Admin]
+      operationId: createTautulliUpload
+      summary: Create a staged chunked upload session for a Tautulli SQLite database
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateTautulliUploadRequest'
+      responses:
+        '201':
+          description: Staged upload session created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreateTautulliUploadResponse'
+        '400':
+          description: Invalid upload metadata
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Maximum active staged upload limit reached
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+
+  /api/v1/admin/imports/tautulli/uploads/{uploadId}/chunks/{index}:
+    put:
+      tags: [Admin]
+      operationId: uploadTautulliChunk
+      summary: Upload a sequential binary chunk for a staged Tautulli database
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: uploadId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: index
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 0
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        '200':
+          description: Chunk appended
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TautulliUploadChunkResponse'
+        '400':
+          description: Invalid chunk index or empty chunk
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Staged upload not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Staged upload is already finalized
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+
+  /api/v1/admin/imports/tautulli/uploads/{uploadId}/finalize:
+    post:
+      tags: [Admin]
+      operationId: finalizeTautulliUpload
+      summary: Finalize, optionally decompress, and validate a staged Tautulli database upload
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: uploadId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Staged upload validated and ready for import
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FinalizeTautulliUploadResponse'
+        '400':
+          description: No chunks uploaded, invalid gzip stream, or invalid SQLite header
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Staged upload not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Staged upload is already finalized
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+
+  /api/v1/admin/imports/tautulli/uploads/{uploadId}:
+    delete:
+      tags: [Admin]
+      operationId: deleteTautulliUpload
+      summary: Cancel any running import job and delete a staged Tautulli upload
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: uploadId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '204':
+          description: Staged upload deleted
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Staged upload not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/admin/imports/tautulli/uploads/{uploadId}/run:
+    post:
+      tags: [Admin]
+      operationId: startTautulliImportJob
+      summary: Start an asynchronous dry-run or full import job against a finalized staged upload
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: uploadId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RunTautulliImportRequest'
+      responses:
+        '202':
+          description: Background import job accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TautulliImportJobResponse'
+        '400':
+          description: Invalid import request
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Staged upload not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Staged upload is not finalized or already has a running job
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+
+  /api/v1/admin/imports/tautulli/jobs/{jobId}:
+    get:
+      tags: [Admin]
+      operationId: getTautulliImportJob
+      summary: Poll status, progress, report, or failure details of an async Tautulli import job
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Current import job snapshot
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TautulliImportJobResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Import job not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
   /api/v1/admin/guardrails:
     get:
       tags: [Admin]
@@ -6193,6 +6504,126 @@ components:
           type: array
           items:
             type: string
+
+    TautulliUploadEncoding:
+      type: string
+      enum: [identity, gzip]
+
+    CreateTautulliUploadRequest:
+      type: object
+      required: [fileName, contentEncoding]
+      properties:
+        fileName:
+          type: string
+        contentEncoding:
+          $ref: '#/components/schemas/TautulliUploadEncoding'
+        totalSizeBytes:
+          type: integer
+          format: int64
+          nullable: true
+
+    CreateTautulliUploadResponse:
+      type: object
+      required: [uploadId, maxChunkBytes, maxUncompressedBytes, expiresAtMs]
+      properties:
+        uploadId:
+          type: string
+        maxChunkBytes:
+          type: integer
+          format: int64
+        maxUncompressedBytes:
+          type: integer
+          format: int64
+        expiresAtMs:
+          type: integer
+          format: int64
+
+    TautulliUploadChunkResponse:
+      type: object
+      required: [uploadId, chunkIndex, receivedBytes]
+      properties:
+        uploadId:
+          type: string
+        chunkIndex:
+          type: integer
+        receivedBytes:
+          type: integer
+          format: int64
+
+    FinalizeTautulliUploadResponse:
+      type: object
+      required: [uploadId, ready, uncompressedBytes]
+      properties:
+        uploadId:
+          type: string
+        ready:
+          type: boolean
+        uncompressedBytes:
+          type: integer
+          format: int64
+
+    RunTautulliImportRequest:
+      type: object
+      properties:
+        dryRun:
+          type: boolean
+          default: false
+        serverId:
+          type: string
+          nullable: true
+
+    TautulliImportPhase:
+      type: string
+      enum: [OPENING, READING_USERS, IMPORTING_HISTORY, DONE]
+
+    TautulliImportProgress:
+      type: object
+      required: [phase, rowsRead, historyImported, historySkippedDuplicate, malformedRows]
+      properties:
+        phase:
+          $ref: '#/components/schemas/TautulliImportPhase'
+        rowsRead:
+          type: integer
+        historyImported:
+          type: integer
+        historySkippedDuplicate:
+          type: integer
+        malformedRows:
+          type: integer
+
+    TautulliImportJobStatus:
+      type: string
+      enum: [RUNNING, COMPLETED, FAILED]
+
+    TautulliImportJobResponse:
+      type: object
+      required: [jobId, uploadId, dryRun, status, progress, startedAtMs]
+      properties:
+        jobId:
+          type: string
+        uploadId:
+          type: string
+        dryRun:
+          type: boolean
+        status:
+          $ref: '#/components/schemas/TautulliImportJobStatus'
+        progress:
+          $ref: '#/components/schemas/TautulliImportProgress'
+        report:
+          allOf:
+            - $ref: '#/components/schemas/TautulliImportResponse'
+          nullable: true
+        error:
+          allOf:
+            - $ref: '#/components/schemas/ProblemDetails'
+          nullable: true
+        startedAtMs:
+          type: integer
+          format: int64
+        finishedAtMs:
+          type: integer
+          format: int64
+          nullable: true
 
     PlexCredentialSource:
       type: string

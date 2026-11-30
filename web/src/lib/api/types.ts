@@ -89,6 +89,16 @@ export type HeatmapRange = HeatmapStatsResponse['range'];
 export type LibrarySyncMode = Schemas['LibrarySyncMode'];
 export type LibrarySyncResponse = Schemas['LibrarySyncResponse'];
 export type TautulliImportResponse = Schemas['TautulliImportResponse'];
+export type TautulliUploadEncoding = Schemas['TautulliUploadEncoding'];
+export type CreateTautulliUploadRequest = Schemas['CreateTautulliUploadRequest'];
+export type CreateTautulliUploadResponse = Schemas['CreateTautulliUploadResponse'];
+export type TautulliUploadChunkResponse = Schemas['TautulliUploadChunkResponse'];
+export type FinalizeTautulliUploadResponse = Schemas['FinalizeTautulliUploadResponse'];
+export type RunTautulliImportRequest = Schemas['RunTautulliImportRequest'];
+export type TautulliImportPhase = Schemas['TautulliImportPhase'];
+export type TautulliImportProgress = Schemas['TautulliImportProgress'];
+export type TautulliImportJobStatus = Schemas['TautulliImportJobStatus'];
+export type TautulliImportJobResponse = Schemas['TautulliImportJobResponse'];
 
 export type MediaServerSummaryDto = Schemas['MediaServerSummaryDto'];
 export type MediaServersResponse = Schemas['MediaServersResponse'];

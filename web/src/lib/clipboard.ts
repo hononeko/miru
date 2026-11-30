@@ -34,3 +34,17 @@ export async function copyTextWhenReady(pending: Promise<string>): Promise<boole
 		return false;
 	}
 }
+
+/** Copies [text] directly to the system clipboard, returning false when unavailable or denied. */
+export async function copyToClipboard(text: string): Promise<boolean> {
+	const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard;
+	if (!clipboard || typeof clipboard.writeText !== 'function') {
+		return false;
+	}
+	try {
+		await clipboard.writeText(text);
+		return true;
+	} catch {
+		return false;
+	}
+}

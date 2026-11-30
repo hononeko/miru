@@ -56,24 +56,45 @@ export function validateAvatarFile(file: File): string | null {
 	return null;
 }
 
-/** Largest Tautulli database the server accepts (`MAX_TAUTULLI_UPLOAD_BYTES` in AdminImportRoutes.kt). */
-export const TAUTULLI_IMPORT_MAX_BYTES = 256 * 1024 * 1024;
+/** Largest Tautulli database the server accepts by default (`TautulliImportConfig.DEFAULT_MAX_UPLOAD_BYTES`, 1 GiB). */
+export const TAUTULLI_IMPORT_MAX_BYTES = 1024 * 1024 * 1024;
+export const TAUTULLI_ALLOWED_EXTENSIONS = ['.db', '.sqlite', '.sqlite3', '.gz'] as const;
 
 const VACUUM_HINT =
 	'SQLite keeps the space of deleted rows until a VACUUM, so run VACUUM on a copy of tautulli.db (or prune its history) and upload the smaller copy.';
 
-export function tautulliImportTooLargeMessage(sizeBytes?: number): string {
-	const received =
-		sizeBytes !== undefined ? ` is ${(sizeBytes / (1024 * 1024)).toFixed(1)} MiB, which` : '';
-	return `This Tautulli database${received} exceeds the maximum upload size of 256 MiB. ${VACUUM_HINT}`;
+function formatUploadLimit(maxBytes: number): string {
+	const gib = 1024 * 1024 * 1024;
+	const mib = 1024 * 1024;
+	if (maxBytes >= gib && maxBytes % gib === 0) {
+		return `${maxBytes / gib} GiB`;
+	}
+	return `${Math.round(maxBytes / mib)} MiB`;
 }
 
-export function validateTautulliImportFile(file: File): string | null {
+export function tautulliImportTooLargeMessage(
+	sizeBytes?: number,
+	maxBytes: number = TAUTULLI_IMPORT_MAX_BYTES
+): string {
+	const limitLabel = formatUploadLimit(maxBytes);
+	const received =
+		sizeBytes !== undefined ? ` is ${(sizeBytes / (1024 * 1024)).toFixed(1)} MiB, which` : '';
+	return `This Tautulli database${received} exceeds the maximum upload size of ${limitLabel}. ${VACUUM_HINT}`;
+}
+
+export function validateTautulliImportFile(
+	file: File,
+	maxBytes: number = TAUTULLI_IMPORT_MAX_BYTES
+): string | null {
 	if (file.size <= 0) {
 		return 'Tautulli database file must not be empty.';
 	}
-	if (file.size > TAUTULLI_IMPORT_MAX_BYTES) {
-		return tautulliImportTooLargeMessage(file.size);
+	const lowerName = file.name.trim().toLowerCase();
+	if (!TAUTULLI_ALLOWED_EXTENSIONS.some((ext) => lowerName.endsWith(ext))) {
+		return 'Unsupported file type. Select a Tautulli SQLite database (.db, .sqlite, .sqlite3, or .gz).';
+	}
+	if (file.size > maxBytes) {
+		return tautulliImportTooLargeMessage(file.size, maxBytes);
 	}
 	return null;
 }

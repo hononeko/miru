@@ -491,6 +491,13 @@
         "enabled": { "type": "boolean" }
       }
     },
+    "tautulliImport": {
+      "type": "object",
+      "properties": {
+        "maxUploadBytes": { "type": "integer", "minimum": 1048576, "maximum": 4294967296 },
+        "tmpDir": { "type": "string" }
+      }
+    },
     "metrics": {
       "type": "object",
       "properties": {

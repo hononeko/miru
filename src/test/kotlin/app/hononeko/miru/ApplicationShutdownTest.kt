@@ -16,6 +16,8 @@ import app.hononeko.miru.config.MetricsConfig
 import app.hononeko.miru.config.PlexConfig
 import app.hononeko.miru.config.ServerConfig
 import app.hononeko.miru.config.SessionConfig
+import app.hononeko.miru.importer.TautulliImportJobManager
+import app.hononeko.miru.importer.TautulliImporterService
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.repository.ExposedActiveSessionRepository
 import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
@@ -230,15 +232,41 @@ class ApplicationShutdownTest :
                     )
 
                 // Exercise stopping all tasks under budget via cleanupOnStartupFailure too.
+                val stagingDir = dir.resolve("import-staging")
+                val importJobManager =
+                    TautulliImportJobManager(
+                        tautulliImporterService =
+                            TautulliImporterService(
+                                mediaServerRepository = mediaServerRepo,
+                                userRepository = userRepo,
+                                playbackHistoryRepository = historyRepo,
+                            ),
+                        stagingDir = stagingDir,
+                    )
+                importJobManager.createUpload("tautulli.db", "identity", 1024L).shouldBeRight()
+                Files.list(stagingDir).use { it.count() } shouldBe 1L
+
+                val tasksWithImporter =
+                    buildBackgroundShutdownTasks(
+                        syncServices = wiring.syncServices,
+                        realtimes = listOf(plexRuntime, jellyfinRuntime),
+                        metricsRuntime = metricsRuntime,
+                        tautulliImportJobManager = importJobManager,
+                    )
+                tasksWithImporter.map { it.name } shouldContainExactlyInAnyOrder
+                    (names + "tautulli-import-jobs")
+
                 cleanupOnStartupFailure(
                     syncServices = wiring.syncServices,
                     plexRuntimeManager = wiring.mediaServerRegistry,
                     databaseHandle = handle,
                     metricsRuntime = metricsRuntime,
+                    tautulliImportJobManager = importJobManager,
                     wiring.plexOAuthHttpClient,
                     wiring.jellyfinQuickConnectHttpClient,
                     wiring.webhookBundle.httpClient,
                 )
+                Files.list(stagingDir).use { it.count() } shouldBe 0L
             } finally {
                 dir.toFile().deleteRecursively()
             }

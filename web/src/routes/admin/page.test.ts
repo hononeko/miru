@@ -796,24 +796,28 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 			vi.unstubAllGlobals();
 		});
 
-		it('states the 256 MiB limit and refuses an oversized file without uploading it', async () => {
+		it('states the 1 GiB limit and refuses oversized, empty, or unsupported files without uploading', async () => {
 			const fetchMock = vi.fn();
 			vi.stubGlobal('fetch', fetchMock);
 			render(AdminPage);
 			await openTab('Import');
 			await waitFor(() => expect(screen.getByRole('heading', { name: 'Data Import (Tautulli)' })).toBeTruthy());
-			expect(importSection().textContent).toContain('max 256 MiB');
+			expect(importSection().textContent).toContain('max 1 GiB');
 
-			await chooseFile(sizedFile(565 * 1000 * 1000));
+			await chooseFile(sizedFile(1200 * 1024 * 1024));
 
 			const alert = await waitFor(() => within(importSection()).getByRole('alert'));
-			expect(alert.textContent).toContain('538.8 MiB');
-			expect(alert.textContent).toContain('256 MiB');
+			expect(alert.textContent).toContain('1200.0 MiB');
+			expect(alert.textContent).toContain('1 GiB');
 			expect(alert.textContent).toContain('VACUUM');
 			for (const button of importButtons()) {
 				expect(button.disabled).toBe(true);
 			}
 			expect(fetchMock).not.toHaveBeenCalledWith(expect.stringContaining('/imports/tautulli'), expect.anything());
+
+			await chooseFile(new File(['hello'], 'notes.txt'));
+			const extAlert = await waitFor(() => within(importSection()).getByRole('alert'));
+			expect(extAlert.textContent).toContain('Unsupported file type');
 
 			await chooseFile(sizedFile(1024));
 			await waitFor(() => expect(within(importSection()).queryByRole('alert')).toBeNull());
@@ -822,9 +826,206 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 			}
 		});
 
+		it('stages once for Dry Run Preview, reuses staged uploadId on Run Import, and exposes Large database tips', async () => {
+			vi.stubGlobal('CompressionStream', undefined);
+			let uploadCreates = 0;
+			let chunkPuts = 0;
+			let runCalls: Array<{ uploadId: string; dryRun: boolean }> = [];
+
+			const mockReport = (dryRun: boolean) => ({
+				dryRun,
+				serverId: 'srv-1',
+				usersDiscovered: 2,
+				usersUpserted: dryRun ? 0 : 2,
+				historyRowsRead: 10,
+				historyImported: 10,
+				historySkippedDuplicate: 0,
+				malformedRows: 0,
+				warnings: []
+			});
+
+			vi.stubGlobal(
+				'fetch',
+				vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+					const url = typeof input === 'string' ? input : input.toString();
+					if (url === '/api/v1/admin/imports/tautulli/uploads' && init?.method === 'POST') {
+						uploadCreates += 1;
+						return new Response(
+							JSON.stringify({
+								uploadId: `up-${uploadCreates}`,
+								maxChunkBytes: 8 * 1024 * 1024,
+								maxUncompressedBytes: 1024 * 1024 * 1024,
+								expiresAtMs: 999999
+							}),
+							{ status: 201 }
+						);
+					}
+					if (url.includes('/chunks/') && init?.method === 'PUT') {
+						chunkPuts += 1;
+						return new Response(
+							JSON.stringify({ uploadId: `up-${uploadCreates}`, chunkIndex: 0, receivedBytes: 1024 }),
+							{ status: 200 }
+						);
+					}
+					if (url.endsWith('/finalize') && init?.method === 'POST') {
+						return new Response(
+							JSON.stringify({ uploadId: `up-${uploadCreates}`, ready: true, uncompressedBytes: 1024 }),
+							{ status: 200 }
+						);
+					}
+					if (url.endsWith('/run') && init?.method === 'POST') {
+						const uploadId = url.split('/')[7];
+						const body = JSON.parse(String(init.body)) as { dryRun: boolean };
+						runCalls.push({ uploadId, dryRun: body.dryRun });
+						return new Response(
+							JSON.stringify({
+								jobId: `job-${runCalls.length}`,
+								uploadId,
+								dryRun: body.dryRun,
+								status: 'RUNNING',
+								progress: {
+									phase: 'OPENING',
+									rowsRead: 0,
+									historyImported: 0,
+									historySkippedDuplicate: 0,
+									malformedRows: 0
+								},
+								startedAtMs: 100
+							}),
+							{ status: 202 }
+						);
+					}
+					if (url.startsWith('/api/v1/admin/imports/tautulli/jobs/')) {
+						const jobNum = Number(url.split('-').pop());
+						const dryRun = runCalls[jobNum - 1]?.dryRun ?? false;
+						return new Response(
+							JSON.stringify({
+								jobId: `job-${jobNum}`,
+								uploadId: `up-${uploadCreates}`,
+								dryRun,
+								status: 'COMPLETED',
+								progress: {
+									phase: 'DONE',
+									rowsRead: 10,
+									historyImported: 10,
+									historySkippedDuplicate: 0,
+									malformedRows: 0
+								},
+								report: mockReport(dryRun),
+								startedAtMs: 100,
+								finishedAtMs: 120
+							}),
+							{ status: 200 }
+						);
+					}
+					if (init?.method === 'DELETE') {
+						return new Response(null, { status: 204 });
+					}
+					return new Response(JSON.stringify({}), { status: 200 });
+				})
+			);
+
+			render(AdminPage);
+			await openTab('Import');
+			await waitFor(() => expect(screen.getByRole('heading', { name: 'Data Import (Tautulli)' })).toBeTruthy());
+
+			// Large database tips collapsible helper + copy buttons
+			const tipsSummary = within(importSection()).getByText('Large database tips');
+			expect(tipsSummary).toBeTruthy();
+			expect(importSection().textContent).toContain('tautulli-slim.db');
+			expect(importSection().textContent).toContain('miru import tautulli --file /path/to/tautulli.db');
+
+			const writeText = vi.fn().mockResolvedValue(undefined);
+			Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+			await fireEvent.click(within(importSection()).getByRole('button', { name: /Copy SQLite command/ }));
+			expect(writeText).toHaveBeenCalledWith(expect.stringContaining('session_history_metadata'));
+			await fireEvent.click(within(importSection()).getByRole('button', { name: /Copy CLI command/ }));
+			expect(writeText).toHaveBeenCalledWith('miru import tautulli --file /path/to/tautulli.db');
+
+			await chooseFile(sizedFile(1024));
+			await fireEvent.click(importButtons()[0]);
+			await waitFor(() => expect(importSection().textContent).toContain('DRY RUN PREVIEW'));
+			expect(uploadCreates).toBe(1);
+			expect(chunkPuts).toBe(1);
+			expect(importSection().textContent).toContain('Staged on server');
+
+			// Run Import reuses staged uploadId without re-uploading!
+			await fireEvent.click(importButtons()[1]);
+			await waitFor(() => expect(importSection().textContent).toContain('IMPORT COMPLETE'));
+			expect(uploadCreates).toBe(1);
+			expect(chunkPuts).toBe(1);
+			expect(runCalls).toEqual([
+				{ uploadId: 'up-1', dryRun: true },
+				{ uploadId: 'up-1', dryRun: false }
+			]);
+			// After non-dry-run completion, staged flag is cleared so a re-run uploads fresh
+			expect(importSection().textContent).not.toContain('Staged on server');
+		});
+
+		it('allows cancelling an in-progress chunked upload and cleans up the server staged upload', async () => {
+			vi.stubGlobal('CompressionStream', undefined);
+			let deleteCalledFor: string | null = null;
+			let releaseChunkPut!: () => void;
+			const chunkPutStarted = new Promise<void>((resolve) => {
+				// resolved inside fetch mock when PUT /chunks/0 begins
+				vi.stubGlobal(
+					'fetch',
+					vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+						const url = typeof input === 'string' ? input : input.toString();
+						if (url.endsWith('/uploads') && init?.method === 'POST') {
+							return new Response(
+								JSON.stringify({
+									uploadId: 'up-cancel',
+									maxChunkBytes: 8 * 1024 * 1024,
+									maxUncompressedBytes: 1024 * 1024 * 1024,
+									expiresAtMs: 999999
+								}),
+								{ status: 201 }
+							);
+						}
+						if (url.includes('/chunks/0') && init?.method === 'PUT') {
+							resolve();
+							await new Promise<void>((res, rej) => {
+								releaseChunkPut = res;
+								init.signal?.addEventListener('abort', () => {
+									rej(new DOMException('Aborted', 'AbortError'));
+								});
+							});
+							return new Response(
+								JSON.stringify({ uploadId: 'up-cancel', chunkIndex: 0, receivedBytes: 1024 }),
+								{ status: 200 }
+							);
+						}
+						if (url.endsWith('/uploads/up-cancel') && init?.method === 'DELETE') {
+							deleteCalledFor = 'up-cancel';
+							return new Response(null, { status: 204 });
+						}
+						return new Response(JSON.stringify({}), { status: 200 });
+					})
+				);
+			});
+
+			render(AdminPage);
+			await openTab('Import');
+			await waitFor(() => expect(screen.getByRole('heading', { name: 'Data Import (Tautulli)' })).toBeTruthy());
+			await chooseFile(sizedFile(1024));
+			await fireEvent.click(importButtons()[0]);
+
+			await chunkPutStarted;
+			const cancelBtn = await waitFor(() => within(importSection()).getByRole('button', { name: /Cancel/ }));
+			expect(within(importSection()).getByRole('progressbar')).toBeTruthy();
+			await fireEvent.click(cancelBtn);
+
+			await waitFor(() => expect(deleteCalledFor).toBe('up-cancel'));
+			await waitFor(() => expect(importButtons()[0].disabled).toBe(false));
+			expect(within(importSection()).queryByRole('alert')).toBeNull();
+			releaseChunkPut?.();
+		});
+
 		it("shows the server's 413 explanation, and explains an upload the connection dropped", async () => {
+			vi.stubGlobal('CompressionStream', undefined);
 			const detail =
-				'The Tautulli database upload is larger than 256 MiB, which exceeds the maximum upload size of 256 MiB.';
+				'The Tautulli database upload exceeds the maximum upload size of 1024 MiB.';
 			vi.stubGlobal(
 				'fetch',
 				vi.fn(
@@ -850,7 +1051,7 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 			);
 			await fireEvent.click(importButtons()[1]);
 			await waitFor(() =>
-				expect(within(importSection()).getByRole('alert').textContent).toContain('256 MiB upload limit')
+				expect(within(importSection()).getByRole('alert').textContent).toContain('Upload failed before Miru responded')
 			);
 		});
 	});

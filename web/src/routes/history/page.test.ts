@@ -279,3 +279,160 @@ describe('History rows for users who lost access', () => {
 		expect(container.textContent).not.toMatch(/\b(direct_play|direct_stream|transcode)\b/);
 	});
 });
+
+describe('History search shortcut, direct pagination, and jump to date', () => {
+	beforeEach(() => {
+		authStore.loading = false;
+		authStore.principal = {
+			accountId: 'acc-1',
+			username: 'admin',
+			email: null,
+			role: 'ADMIN',
+			linkedMediaUserIds: [],
+			authSource: 'SESSION_COOKIE',
+			authProvider: 'LOCAL',
+			avatarUrl: null
+		};
+	});
+
+	afterEach(() => {
+		vi.restoreAllMocks();
+		cleanup();
+		authStore.principal = null;
+		pageState.url = new URL('http://localhost/history');
+	});
+
+	it('focuses search on `/` and ignores `/` inside inputs and select filters', async () => {
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/users') {
+				return { data: { users: [] }, response: new Response(null, { status: 200 }) };
+			}
+			return {
+				data: { items: [], page: 1, pageSize: 25, totalCount: 800, totalPages: 32 },
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
+
+		render(HistoryPage);
+		await screen.findByText('Page 1 of 32 · 800 total');
+
+		const searchInput = screen.getByRole('searchbox', { name: 'Search playback history' }) as HTMLInputElement;
+		expect(searchInput.getAttribute('aria-keyshortcuts')).toBe('/');
+
+		await fireEvent.keyDown(window, { key: '/' });
+		expect(document.activeElement).toBe(searchInput);
+
+		// Does not steal focus from the Go to page numeric input or filter selects
+		const pageJumpInput = screen.getByLabelText('Go to page') as HTMLInputElement;
+		pageJumpInput.focus();
+		await fireEvent.keyDown(pageJumpInput, { key: '/' });
+		expect(document.activeElement).toBe(pageJumpInput);
+
+		const mediaSelect = screen.getByLabelText('Filter by media type') as HTMLSelectElement;
+		mediaSelect.focus();
+		await fireEvent.keyDown(mediaSelect, { key: '/' });
+		expect(document.activeElement).toBe(mediaSelect);
+	});
+
+	it('navigates directly via numbered page buttons and the Go to page input with clamping', async () => {
+		const spy = vi.spyOn(api, 'GET').mockImplementation((async (
+			url: string,
+			init?: { params?: { query?: { page?: number } } }
+		) => {
+			if (url === '/api/v1/users') {
+				return { data: { users: [] }, response: new Response(null, { status: 200 }) };
+			}
+			const reqPage = init?.params?.query?.page ?? 1;
+			return {
+				data: { items: [], page: reqPage, pageSize: 25, totalCount: 800, totalPages: 32 },
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
+
+		render(HistoryPage);
+		await screen.findByText('Page 1 of 32 · 800 total');
+
+		const page32Btn = screen.getByRole('button', { name: 'Page 32' });
+		await fireEvent.click(page32Btn);
+		await screen.findByText('Page 32 of 32 · 800 total');
+		expect(screen.getByRole('button', { name: 'Page 32' }).getAttribute('aria-current')).toBe('page');
+
+		const pageJumpInput = screen.getByLabelText('Go to page') as HTMLInputElement;
+		await fireEvent.input(pageJumpInput, { target: { value: '14' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Go' }));
+		await screen.findByText('Page 14 of 32 · 800 total');
+
+		// Clamps out-of-range page numbers to totalPages
+		await fireEvent.input(pageJumpInput, { target: { value: '999' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Go' }));
+		await screen.findByText('Page 32 of 32 · 800 total');
+
+		const requestedPages = (
+			spy.mock.calls as unknown as Array<[string, { params?: { query?: { page?: number } } }]>
+		)
+			.filter(([url]) => url === '/api/v1/history')
+			.map(([, init]) => init?.params?.query?.page);
+		expect(requestedPages).toContain(14);
+		expect(requestedPages.at(-1)).toBe(32);
+	});
+
+	it('jumps directly to the containing page for a selected date in descending, ascending, and clamped modes', async () => {
+		let probeCount = 77;
+		const spy = vi.spyOn(api, 'GET').mockImplementation((async (
+			url: string,
+			init?: { params?: { query?: Record<string, unknown> } }
+		) => {
+			if (url === '/api/v1/users') {
+				return { data: { users: [] }, response: new Response(null, { status: 200 }) };
+			}
+			const query = init?.params?.query ?? {};
+			if (query.pageSize === 1 && (query.from || query.to)) {
+				return {
+					data: { items: [], page: 1, pageSize: 1, totalCount: probeCount, totalPages: probeCount },
+					response: new Response(null, { status: 200 })
+				};
+			}
+			const reqPage = Number(query.page ?? 1);
+			return {
+				data: { items: [], page: reqPage, pageSize: 25, totalCount: 200, totalPages: 8 },
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
+
+		render(HistoryPage);
+		await screen.findByText('Page 1 of 8 · 200 total');
+
+		// Descending (newest first): 77 newer plays -> floor(77 / 25) + 1 = page 4
+		const dateInput = screen.getByLabelText('Jump to date') as HTMLInputElement;
+		await fireEvent.change(dateInput, { target: { value: '2026-10-15' } });
+		await screen.findByText('Page 4 of 8 · 200 total');
+		expect(screen.getByTestId('history-jump-status').textContent).toContain('Jumped to page 4');
+
+		const expectedAfter = new Date(new Date(2026, 9, 15, 23, 59, 59, 999).getTime() + 1).toISOString();
+		const descProbe = (
+			spy.mock.calls as unknown as Array<[string, { params?: { query?: Record<string, unknown> } }]>
+		).find(([url, init]) => url === '/api/v1/history' && init?.params?.query?.pageSize === 1);
+		expect(descProbe?.[1]?.params?.query?.from).toBe(expectedAfter);
+
+		// Date older than all 200 plays clamps to page 8 with explanatory status
+		probeCount = 200;
+		await fireEvent.change(dateInput, { target: { value: '2020-01-01' } });
+		await screen.findByText('Page 8 of 8 · 200 total');
+		expect(screen.getByTestId('history-jump-status').textContent).toContain('No plays on or before');
+
+		// Switch When column to ascending and jump again -> probes with `to = startOfDay - 1ms`
+		await fireEvent.click(screen.getByRole('columnheader', { name: 'When' }).querySelector('button')!);
+		await screen.findByText('Page 1 of 8 · 200 total');
+		probeCount = 50; // floor(50 / 25) + 1 = page 3
+		await fireEvent.change(dateInput, { target: { value: '2026-06-01' } });
+		await screen.findByText('Page 3 of 8 · 200 total');
+
+		const expectedBefore = new Date(new Date(2026, 5, 1, 0, 0, 0, 0).getTime() - 1).toISOString();
+		const ascProbe = (
+			spy.mock.calls as unknown as Array<[string, { params?: { query?: Record<string, unknown> } }]>
+		)
+			.filter(([url, init]) => url === '/api/v1/history' && init?.params?.query?.pageSize === 1)
+			.at(-1);
+		expect(ascProbe?.[1]?.params?.query?.to).toBe(expectedBefore);
+	});
+});

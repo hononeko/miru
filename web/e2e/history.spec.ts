@@ -51,6 +51,42 @@ test.describe('Playback History filtering, search, pagination, sorting & detail 
 		await expect(page.getByText('Page 1 of 2 · 30 total')).toBeVisible();
 		await expect(desktopRows).toHaveCount(25);
 
+		// Direct page navigation: numbered page button + Go to page input
+		await page.getByRole('navigation', { name: 'History pagination' }).getByRole('button', { name: 'Page 2' }).click();
+		await expect(page.getByText('Page 2 of 2 · 30 total')).toBeVisible();
+		await expect(page.getByRole('button', { name: 'Page 2' })).toHaveAttribute('aria-current', 'page');
+
+		const pageJumpInput = page.getByLabel('Go to page');
+		await pageJumpInput.fill('1');
+		await page.getByRole('button', { name: 'Go', exact: true }).click();
+		await expect(page.getByText('Page 1 of 2 · 30 total')).toBeVisible();
+		await expect(page.getByRole('button', { name: 'Page 1' })).toHaveAttribute('aria-current', 'page');
+
+		// Jump to date: 100 days ago falls after the 26 newest plays (<= 55d old), landing on Page 2
+		const toLocalIsoDate = (date: Date) =>
+			`${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+		const hundredDaysAgo = new Date(Date.now() - 100 * 86_400_000);
+		const jumpDateInput = page.getByLabel('Jump to date');
+		await jumpDateInput.fill(toLocalIsoDate(hundredDaysAgo));
+		await expect(page.getByText('Page 2 of 2 · 30 total')).toBeVisible();
+		await expect(page.getByTestId('history-jump-status')).toContainText('page 2');
+
+		// Jump back to today -> lands on Page 1
+		await jumpDateInput.fill(toLocalIsoDate(new Date()));
+		await expect(page.getByText('Page 1 of 2 · 30 total')).toBeVisible();
+		await expect(page.getByTestId('history-jump-status')).toContainText('page 1');
+
+		// Keyboard shortcut `/` focuses search from outside inputs, but types `/` when already inside an input
+		await page.getByTestId('page-header').click();
+		const searchInput = page.getByLabel('Search playback history');
+		await expect(searchInput).not.toBeFocused();
+		await page.keyboard.press('/');
+		await expect(searchInput).toBeFocused();
+		await page.keyboard.type('/');
+		await expect(searchInput).toHaveValue('/');
+		await page.getByRole('button', { name: 'Reset' }).click();
+		await expect(searchInput).toHaveValue('');
+
 		// Search filter
 		await page.getByLabel('Search playback history').fill('Spirited');
 		await expect(page.getByTestId('page-header')).toContainText('6 plays');

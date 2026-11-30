@@ -71,6 +71,17 @@ test.describe('Users & RBAC isolation (ADMIN vs scoped USER vs unlinked USER)', 
 		await expect(page.getByRole('link', { name: /Alice Admin/ })).toBeVisible();
 		await expect(page.getByRole('link', { name: /Bob Viewer/ })).toBeVisible();
 
+		// `/` focuses user filter outside inputs and types into it without hijacking
+		const filterInput = page.getByLabel('Filter users');
+		await expect(filterInput).not.toBeFocused();
+		await page.keyboard.press('/');
+		await expect(filterInput).toBeFocused();
+		await page.keyboard.type('bob');
+		await expect(page.getByRole('link', { name: /Bob Viewer/ })).toBeVisible();
+		await expect(page.getByRole('link', { name: /Alice Admin/ })).toHaveCount(0);
+		await filterInput.fill('');
+		await expect(page.getByRole('link', { name: /Alice Admin/ })).toBeVisible();
+
 		// Visit Bob's profile as admin
 		await page.getByRole('link', { name: /Bob Viewer/ }).click();
 		await expect(page).toHaveURL(`${miru.baseUrl}/users/${bobMediaUserId}`);

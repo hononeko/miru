@@ -15,6 +15,7 @@
 	import { authStore } from '$stores/auth.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { serversStore } from '$stores/servers.svelte';
+	import { searchShortcut } from '$lib/actions/searchShortcut';
 	import { cn, formatCount, formatDurationSec } from '$lib/utils';
 
 	let users = $state<UserSummaryDto[]>([]);
@@ -123,11 +124,25 @@
 		<Search class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-fg-muted" />
 		<input
 			type="search"
+			use:searchShortcut
 			bind:value={query}
 			placeholder="Filter users…"
 			aria-label="Filter users"
-			class="w-full rounded-lg border border-input-border bg-surface py-2 pl-9 pr-3 text-xs text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+			aria-keyshortcuts="/"
+			title="Press / to focus search"
+			class={cn(
+				'w-full rounded-lg border border-input-border bg-surface py-2 pl-9 text-xs text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring [&::-webkit-search-cancel-button]:hidden',
+				query ? 'pr-3' : 'pr-3 sm:pr-10'
+			)}
 		/>
+		{#if !query}
+			<kbd
+				aria-hidden="true"
+				class="pointer-events-none absolute right-2.5 top-1/2 hidden -translate-y-1/2 items-center justify-center rounded border border-border-strong bg-elevated px-1.5 py-0.5 font-mono text-xs leading-none text-fg-muted sm:inline-flex"
+			>
+				/
+			</kbd>
+		{/if}
 	</div>
 
 	{#if error}

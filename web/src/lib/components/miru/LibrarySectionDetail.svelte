@@ -1,10 +1,17 @@
 <script lang="ts">
+	import ArrowDown from '@lucide/svelte/icons/arrow-down';
+	import ArrowUp from '@lucide/svelte/icons/arrow-up';
+	import ArrowUpDown from '@lucide/svelte/icons/arrow-up-down';
+	import Download from '@lucide/svelte/icons/download';
 	import HardDrive from '@lucide/svelte/icons/hard-drive';
+	import LayoutGrid from '@lucide/svelte/icons/layout-grid';
 	import Sparkles from '@lucide/svelte/icons/sparkles';
+	import Table2 from '@lucide/svelte/icons/table-2';
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type {
 		LibraryStatsResponse,
 		RecentMediaItemResponse,
+		StaleMediaItemResponse,
 		StaleMediaListResponse,
 		StaleMediaSort
 	} from '$api/types';
@@ -17,10 +24,22 @@
 	import KpiCard from '$components/miru/KpiCard.svelte';
 	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
 	import SegmentedBar, { type ShareSegment } from '$components/miru/SegmentedBar.svelte';
+	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import { latestRequest } from '$lib/latestRequest';
+	import {
+		buildStaleMediaCsv,
+		formatStaleDisplayTitle,
+		resolveStaleServerInfo,
+		sortStaleMediaItems,
+		staleMediaCsvFilename,
+		type StaleServerFallback,
+		type StaleSortDirection,
+		type StaleTableSortField
+	} from '$lib/staleMediaCsv';
 	import { authStore } from '$stores/auth.svelte';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
+	import { serversStore } from '$stores/servers.svelte';
 	import {
 		cn,
 		formatBytes,
@@ -40,22 +59,34 @@
 	let { stats, recentItems, loadingSection = false }: Props = $props();
 
 	type SectionTab = 'overview' | 'hygiene';
+	type StaleViewMode = 'table' | 'cards';
 	let activeTab = $state<SectionTab>('overview');
 	// The hygiene report covers the whole server's playback and is only useful to someone who can delete media.
 	const showHygiene = $derived(authStore.isAdmin && activeTab === 'hygiene');
 	const STALE_PAGE_SIZE = 100;
+	const STALE_EXPORT_BATCH_SIZE = 500;
 
 	let unwatchedDays = $state<number>(180);
 	let staleSort = $state<StaleMediaSort>('size_desc');
+	let staleView = $state<StaleViewMode>('table');
+	let tableSortField = $state<StaleTableSortField>('size');
+	let tableSortDir = $state<StaleSortDirection>('desc');
 	let staleReport = $state<StaleMediaListResponse | null>(null);
 	let loadingStale = $state(false);
 	let loadingMoreStale = $state(false);
+	let exportingCsv = $state(false);
 	let staleError = $state<string | null>(null);
 	let staleLoadMoreError = $state<string | null>(null);
+	let staleExportError = $state<string | null>(null);
 
 	const VIEW_OPTIONS: ReadonlyArray<SegmentOption<SectionTab>> = [
 		{ value: 'overview', label: 'Overview & Recent', icon: Sparkles },
 		{ value: 'hygiene', label: 'Hygiene / Stale Media', icon: HardDrive }
+	];
+
+	const STALE_VIEW_OPTIONS: ReadonlyArray<SegmentOption<StaleViewMode>> = [
+		{ value: 'table', label: 'Table', icon: Table2 },
+		{ value: 'cards', label: 'Cards', icon: LayoutGrid }
 	];
 
 	const THRESHOLD_OPTIONS: ReadonlyArray<SegmentOption<number>> = [
@@ -69,6 +100,74 @@
 		{ value: 'size_desc', label: 'Largest first' },
 		{ value: 'age_desc', label: 'Oldest first' }
 	];
+
+	const STALE_COLUMNS: ReadonlyArray<{
+		field: StaleTableSortField;
+		label: string;
+		alignRight?: boolean;
+		hideOnMobile?: boolean;
+	}> = [
+		{ field: 'title', label: 'Title' },
+		{ field: 'server', label: 'Server', hideOnMobile: true },
+		{ field: 'size', label: 'Size', alignRight: true },
+		{ field: 'added', label: 'Added', hideOnMobile: true },
+		{ field: 'last_played', label: 'Last Played', hideOnMobile: true }
+	];
+
+	const INITIAL_STALE_SORT_DIR: Record<StaleTableSortField, StaleSortDirection> = {
+		title: 'asc',
+		server: 'asc',
+		size: 'desc',
+		added: 'asc',
+		last_played: 'asc'
+	};
+
+	function getServerFallback(serverId?: string | null): StaleServerFallback {
+		const targetId = serverId ?? stats.section.serverId;
+		const storeServer = serversStore.byId(targetId);
+		return {
+			serverId: stats.section.serverId,
+			serverName: stats.section.serverName ?? storeServer?.name ?? null,
+			serverType: stats.section.serverType ?? storeServer?.serverType ?? null
+		};
+	}
+
+	function selectStalePresetSort(next: StaleMediaSort) {
+		staleSort = next;
+		if (next === 'age_desc') {
+			tableSortField = 'added';
+			tableSortDir = 'asc';
+		} else {
+			tableSortField = 'size';
+			tableSortDir = 'desc';
+		}
+	}
+
+	function toggleStaleColumnSort(field: StaleTableSortField) {
+		if (tableSortField === field) {
+			tableSortDir = tableSortDir === 'desc' ? 'asc' : 'desc';
+		} else {
+			tableSortField = field;
+			tableSortDir = INITIAL_STALE_SORT_DIR[field];
+		}
+		if (field === 'size') {
+			staleSort = tableSortDir === 'desc' ? 'size_desc' : 'size_asc';
+		} else if (field === 'added') {
+			// Backend AGE_DESC orders oldest/earliest first; AGE_ASC orders newest first.
+			staleSort = tableSortDir === 'asc' ? 'age_desc' : 'age_asc';
+		}
+	}
+
+	function openStaleItemDetails(item: StaleMediaItemResponse) {
+		const sid = item.serverId ?? stats.section.serverId;
+		void mediaDetailsModal.open(item.ratingKey, sid ? { serverId: sid } : undefined);
+	}
+
+	const displayedStaleItems = $derived.by(() =>
+		staleReport
+			? sortStaleMediaItems(staleReport.items, tableSortField, tableSortDir, getServerFallback())
+			: []
+	);
 
 	const paletteColors = ['bg-chart-1', 'bg-chart-2', 'bg-chart-3', 'bg-chart-4', 'bg-fg-muted'];
 
@@ -151,6 +250,7 @@
 		loadingMoreStale = false;
 		staleError = null;
 		staleLoadMoreError = null;
+		staleExportError = null;
 		try {
 			const report = unwrap(
 				await api.GET('/api/v1/libraries/{id}/stale', {
@@ -215,6 +315,76 @@
 			if (staleQueryKey === expectedQueryKey) {
 				loadingMoreStale = false;
 			}
+		}
+	}
+
+	async function exportStaleCsv() {
+		if (!staleReport || exportingCsv || loadingStale || staleReport.totalStaleCount === 0) return;
+
+		const sectionKey = stats.section.sectionKey;
+		const normalizedServerId = stats.section.serverId?.trim() || undefined;
+		const days = unwatchedDays;
+		const sort = staleSort;
+
+		exportingCsv = true;
+		staleExportError = null;
+		try {
+			let allItems: StaleMediaItemResponse[];
+			if (staleReport.items.length >= staleReport.totalStaleCount) {
+				allItems = [...staleReport.items];
+			} else {
+				allItems = [];
+				const seenKeys = new Set<string>();
+				let offset = 0;
+				let expectedTotal = staleReport.totalStaleCount;
+				while (allItems.length < expectedTotal && offset < 100_000) {
+					const batch = unwrap(
+						await api.GET('/api/v1/libraries/{id}/stale', {
+							params: {
+								path: { id: sectionKey },
+								query: {
+									...(normalizedServerId ? { serverId: normalizedServerId } : {}),
+									unwatchedDays: days,
+									sort,
+									limit: STALE_EXPORT_BATCH_SIZE,
+									offset
+								}
+							}
+						})
+					);
+					expectedTotal = batch.totalStaleCount;
+					if (batch.items.length === 0) break;
+					for (const item of batch.items) {
+						if (!seenKeys.has(item.ratingKey)) {
+							seenKeys.add(item.ratingKey);
+							allItems.push(item);
+						}
+					}
+					offset += batch.items.length;
+				}
+			}
+
+			const fallback = getServerFallback();
+			const sorted = sortStaleMediaItems(allItems, tableSortField, tableSortDir, fallback);
+			const csv = buildStaleMediaCsv(sorted, fallback);
+			const filename = staleMediaCsvFilename(stats.section.title, days);
+			const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+			const url = URL.createObjectURL(blob);
+			try {
+				const link = document.createElement('a');
+				link.href = url;
+				link.download = filename;
+				link.style.display = 'none';
+				document.body.appendChild(link);
+				link.click();
+				link.remove();
+			} finally {
+				URL.revokeObjectURL(url);
+			}
+		} catch (e) {
+			staleExportError = e instanceof MiruApiError ? e.detail : 'Failed to export stale media CSV';
+		} finally {
+			exportingCsv = false;
 		}
 	}
 
@@ -486,10 +656,10 @@
 			/>
 		</div>
 
-		<div class="flex flex-col gap-4 rounded-xl border border-border bg-surface p-4">
-			<!-- Threshold & Sort Controls -->
-			<div class="flex flex-wrap items-center justify-between gap-3">
-				<div>
+		<section class="flex flex-col gap-4">
+			<!-- Threshold, Sort, View & Export Controls -->
+			<div class="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
+				<div class="min-w-0">
 					<h2 class="font-heading text-sm font-semibold text-fg-primary">
 						Stale & Unwatched Media · {stats.section.title}
 					</h2>
@@ -499,27 +669,63 @@
 				</div>
 
 				<div class="flex flex-wrap items-center gap-2">
-					<SegmentedControl options={THRESHOLD_OPTIONS} value={unwatchedDays} onchange={(days) => (unwatchedDays = days)} label="Unwatched threshold" mono />
+					<SegmentedControl
+						options={THRESHOLD_OPTIONS}
+						value={unwatchedDays}
+						onchange={(days) => (unwatchedDays = days)}
+						label="Unwatched threshold"
+						mono
+					/>
 
-					<SegmentedControl options={SORT_OPTIONS} value={staleSort} onchange={(next) => (staleSort = next)} label="Stale media sort" />
+					<SegmentedControl
+						options={SORT_OPTIONS}
+						value={staleSort.startsWith('age_') ? 'age_desc' : 'size_desc'}
+						onchange={selectStalePresetSort}
+						label="Stale media sort"
+					/>
+
+					<SegmentedControl
+						options={STALE_VIEW_OPTIONS}
+						value={staleView}
+						onchange={(next) => (staleView = next)}
+						label="Stale media view"
+					/>
+
+					<Button
+						variant="outline"
+						size="sm"
+						disabled={exportingCsv || loadingStale || !staleReport || staleReport.totalStaleCount === 0}
+						onclick={() => void exportStaleCsv()}
+					>
+						<Download class="h-3.5 w-3.5" />
+						{exportingCsv ? 'Exporting…' : 'Export CSV'}
+					</Button>
 				</div>
 			</div>
 
+			{#if staleExportError}
+				<div role="alert" class="rounded-lg border border-danger/50 bg-danger-soft px-4 py-2.5 text-xs text-danger">
+					{staleExportError}
+				</div>
+			{/if}
+
 			{#if staleError}
-				<div class="rounded-lg border border-danger/50 bg-danger-soft px-4 py-3 text-xs text-danger">
+				<div class="rounded-xl border border-danger/50 bg-danger-soft px-4 py-3 text-xs text-danger">
 					{staleError}
 				</div>
 			{:else if loadingStale && !staleReport}
-				<p class="py-10 text-center text-xs text-fg-muted">
+				<div class="rounded-xl border border-border bg-surface py-10 text-center text-xs text-fg-muted">
 					Analyzing library hygiene…
-				</p>
+				</div>
 			{:else if !staleReport || staleReport.items.length === 0}
-				<EmptyState
-					compact
-					title="Nothing here has gone unwatched that long"
-					description="If this section was added recently, a deep library sync fills in its items."
-					class="py-10"
-				/>
+				<div class="rounded-xl border border-border bg-surface">
+					<EmptyState
+						compact
+						title="Nothing here has gone unwatched that long"
+						description="If this section was added recently, a deep library sync fills in its items."
+						class="py-10"
+					/>
+				</div>
 			{:else}
 				<div class="flex items-center justify-between gap-2 text-xs text-fg-muted">
 					<span data-testid="stale-showing-count" class="font-mono text-xs tabular-nums">
@@ -527,67 +733,182 @@
 					</span>
 				</div>
 
-				<div class="grid grid-cols-1 gap-3 md:grid-cols-2">
-					{#each staleReport.items as item (item.ratingKey)}
-						<button
-							type="button"
-							onclick={() => {
-								const sid = item.serverId ?? stats.section.serverId;
-								void mediaDetailsModal.open(item.ratingKey, sid ? { serverId: sid } : undefined);
-							}}
-							class="group flex w-full cursor-pointer items-center gap-3 rounded-xl border border-border bg-elevated/70 p-3 text-left transition-colors hover:border-cyan/60 hover:bg-elevated"
-						>
-							<ProxiedImage
-								src={item.thumbUrl}
-								serverId={item.serverId ?? stats.section.serverId}
-								alt={item.title}
-								fallbackLabel={item.title}
-								variant="poster"
-								class="h-20 w-14 shrink-0"
-							/>
-							<div class="flex min-w-0 flex-1 flex-col gap-1">
-								<div class="flex items-start justify-between gap-2">
-									<p class="truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-cyan-hi">
-										{item.grandparentTitle ? `${item.grandparentTitle} · ${item.title}` : item.title}
-									</p>
-									<span class="shrink-0 font-mono text-xs font-bold text-fg-primary tabular-nums">
-										{formatBytes(item.fileSizeBytes)}
-									</span>
-								</div>
+				{#if staleView === 'table'}
+					<div class="overflow-hidden rounded-xl border border-border bg-surface">
+						<div class="overflow-x-auto">
+							<table class="w-full border-collapse text-left">
+								<thead>
+									<tr class="border-b border-border bg-elevated font-heading text-xs font-semibold text-fg-muted">
+										{#each STALE_COLUMNS as column (column.field)}
+											{@const active = tableSortField === column.field}
+											<th
+												aria-sort={active ? (tableSortDir === 'desc' ? 'descending' : 'ascending') : 'none'}
+												class={cn(
+													'p-0',
+													column.alignRight && 'text-right',
+													column.hideOnMobile && 'hidden md:table-cell'
+												)}
+											>
+												<button
+													type="button"
+													onclick={() => toggleStaleColumnSort(column.field)}
+													class={cn(
+														'group inline-flex w-full cursor-pointer items-center gap-1 px-4 py-2.5 transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring',
+														column.alignRight && 'justify-end',
+														active && 'text-fg-primary'
+													)}
+												>
+													{column.label}
+													{#if !active}
+														<ArrowUpDown class="h-3 w-3 opacity-50 transition-opacity group-hover:opacity-100" />
+													{:else if tableSortDir === 'desc'}
+														<ArrowDown class="h-3 w-3 text-fg-primary" />
+													{:else}
+														<ArrowUp class="h-3 w-3 text-fg-primary" />
+													{/if}
+												</button>
+											</th>
+										{/each}
+									</tr>
+								</thead>
+								<tbody class="divide-y divide-border text-xs">
+									{#each displayedStaleItems as item (item.ratingKey)}
+										{@const displayTitle = formatStaleDisplayTitle(item)}
+										{@const server = resolveStaleServerInfo(item, getServerFallback(item.serverId))}
+										{@const specs = [item.year, item.videoResolution?.toUpperCase(), item.videoCodec?.toUpperCase()].filter(Boolean)}
+										<tr class="transition-colors hover:bg-elevated/70">
+											<td class="px-4 py-3">
+												<div class="flex min-w-0 flex-col gap-1">
+													<button
+														type="button"
+														onclick={() => openStaleItemDetails(item)}
+														class="inline-flex min-h-6 max-w-full cursor-pointer items-center text-left font-heading text-xs font-semibold text-fg-primary hover:text-cyan-hi hover:underline"
+													>
+														<span class="truncate">{displayTitle}</span>
+													</button>
+													{#if specs.length > 0}
+														<p class="truncate font-mono text-xs text-fg-muted">
+															{specs.join(' · ')}
+														</p>
+													{/if}
+													<div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-muted md:hidden">
+														<span class="font-medium text-fg-secondary">{server.name}</span>
+														<span>Added <Timestamp at={item.addedAtMs} /></span>
+														<span>
+															{#if item.lastPlayedAtMs}
+																Last played <Timestamp at={item.lastPlayedAtMs} />
+															{:else}
+																Never played
+															{/if}
+														</span>
+													</div>
+												</div>
+											</td>
+											<td class="hidden whitespace-nowrap px-4 py-3 md:table-cell">
+												{#if server.type}
+													<ServerBadge
+														serverId={server.id}
+														serverType={server.type}
+														serverName={server.name}
+													/>
+												{:else}
+													<span class="text-xs text-fg-secondary">{server.name}</span>
+												{/if}
+											</td>
+											<td class="whitespace-nowrap px-4 py-3 text-right font-mono text-xs font-semibold text-fg-primary tabular-nums">
+												{formatBytes(item.fileSizeBytes)}
+											</td>
+											<td class="hidden whitespace-nowrap px-4 py-3 font-mono text-xs text-fg-secondary tabular-nums md:table-cell">
+												<Timestamp at={item.addedAtMs} />
+											</td>
+											<td class="hidden whitespace-nowrap px-4 py-3 text-xs text-fg-secondary md:table-cell">
+												{#if item.lastPlayedAtMs}
+													<span class="font-mono tabular-nums"><Timestamp at={item.lastPlayedAtMs} /></span>
+													{#if item.playCount > 0}
+														<span class="ml-1.5 text-fg-muted">
+															({formatCount(item.playCount, 'play', 'plays')})
+														</span>
+													{/if}
+												{:else}
+													<Tag tone="warning">Never played</Tag>
+												{/if}
+											</td>
+										</tr>
+									{/each}
+								</tbody>
+							</table>
+						</div>
+					</div>
+				{:else}
+					<div class="grid grid-cols-1 gap-3 md:grid-cols-2">
+						{#each displayedStaleItems as item (item.ratingKey)}
+							{@const server = resolveStaleServerInfo(item, getServerFallback(item.serverId))}
+							<button
+								type="button"
+								onclick={() => openStaleItemDetails(item)}
+								class="group flex w-full cursor-pointer items-center gap-3 rounded-xl border border-border bg-surface p-3 text-left transition-colors hover:border-cyan/60 hover:bg-elevated/60"
+							>
+								<ProxiedImage
+									src={item.thumbUrl}
+									serverId={item.serverId ?? stats.section.serverId}
+									alt={item.title}
+									fallbackLabel={item.title}
+									variant="poster"
+									class="h-20 w-14 shrink-0"
+								/>
+								<div class="flex min-w-0 flex-1 flex-col gap-1">
+									<div class="flex items-start justify-between gap-2">
+										<p class="truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-cyan-hi">
+											{formatStaleDisplayTitle(item)}
+										</p>
+										<span class="shrink-0 font-mono text-xs font-bold text-fg-primary tabular-nums">
+											{formatBytes(item.fileSizeBytes)}
+										</span>
+									</div>
 
-								<div class="flex flex-wrap items-center gap-1.5">
-									{#if item.year}
-										<Tag tone="neutral" mono>{item.year}</Tag>
-									{/if}
-									{#if item.videoResolution}
-										<Tag tone="neutral" mono>{item.videoResolution.toUpperCase()}</Tag>
-									{/if}
-									{#if item.videoCodec}
-										<Tag tone="neutral" mono>{item.videoCodec.toUpperCase()}</Tag>
-									{/if}
-									{#if item.playCount === 0 || !item.lastPlayedAtMs}
-										<Tag tone="warning">Never played</Tag>
-									{:else}
-										<Tag tone="neutral" mono>
-											{formatCount(item.playCount, 'play', 'plays')}
-										</Tag>
-									{/if}
-								</div>
-
-								<div class="flex flex-wrap items-center justify-between gap-2 text-xs text-fg-muted">
-									<span>Added <Timestamp at={item.addedAtMs} /></span>
-									<span>
-										{#if item.lastPlayedAtMs}
-											Last played <Timestamp at={item.lastPlayedAtMs} />
+									<div class="flex flex-wrap items-center gap-1.5">
+										{#if server.type}
+											<ServerBadge
+												serverId={server.id}
+												serverType={server.type}
+												serverName={server.name}
+											/>
 										{:else}
-											Never played
+											<Tag tone="neutral">{server.name}</Tag>
 										{/if}
-									</span>
+										{#if item.year}
+											<Tag tone="neutral" mono>{item.year}</Tag>
+										{/if}
+										{#if item.videoResolution}
+											<Tag tone="neutral" mono>{item.videoResolution.toUpperCase()}</Tag>
+										{/if}
+										{#if item.videoCodec}
+											<Tag tone="neutral" mono>{item.videoCodec.toUpperCase()}</Tag>
+										{/if}
+										{#if item.playCount === 0 || !item.lastPlayedAtMs}
+											<Tag tone="warning">Never played</Tag>
+										{:else}
+											<Tag tone="neutral" mono>
+												{formatCount(item.playCount, 'play', 'plays')}
+											</Tag>
+										{/if}
+									</div>
+
+									<div class="flex flex-wrap items-center justify-between gap-2 text-xs text-fg-muted">
+										<span>Added <Timestamp at={item.addedAtMs} /></span>
+										<span>
+											{#if item.lastPlayedAtMs}
+												Last played <Timestamp at={item.lastPlayedAtMs} />
+											{:else}
+												Never played
+											{/if}
+										</span>
+									</div>
 								</div>
-							</div>
-						</button>
-					{/each}
-				</div>
+							</button>
+						{/each}
+					</div>
+				{/if}
 
 				{#if staleLoadMoreError}
 					<div role="alert" class="rounded-lg border border-danger/50 bg-danger-soft px-4 py-2.5 text-xs text-danger">
@@ -596,7 +917,7 @@
 				{/if}
 
 				{#if staleReport.items.length < staleReport.totalStaleCount}
-					<div class="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
+					<div class="flex flex-wrap items-center justify-between gap-3 pt-1">
 						<span class="font-mono text-xs text-fg-muted tabular-nums">
 							Showing {staleReport.items.length.toLocaleString()} of {formatCount(staleReport.totalStaleCount, 'item', 'items')}
 						</span>
@@ -611,6 +932,6 @@
 					</div>
 				{/if}
 			{/if}
-		</div>
+		</section>
 	</div>
 {/if}

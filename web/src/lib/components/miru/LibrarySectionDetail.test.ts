@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '$api/client';
 import type { LibraryGrowthDayResponse, LibraryStatsResponse, RecentMediaItemResponse } from '$api/types';
@@ -280,5 +280,205 @@ describe('LibrarySectionDetail', () => {
 		// Clicking the grouped series card opens the newest episode
 		await fireEvent.click(severanceCard);
 		expect(openSpy).toHaveBeenCalledWith('ep-2', { serverId: 'srv-1' });
+	});
+
+	it('renders stale media as a sortable table naming the server per row and toggles to cards', async () => {
+		const staleItems = [
+			{
+				ratingKey: 'rk-z',
+				serverId: 'srv-2',
+				serverName: 'Studio Jellyfin',
+				serverType: 'jellyfin',
+				sectionKey: '1',
+				mediaType: 'movie',
+				title: 'Zodiac',
+				addedAtMs: Date.UTC(2025, 0, 5),
+				lastPlayedAtMs: Date.UTC(2025, 3, 10),
+				playCount: 1,
+				fileSizeBytes: 10_000
+			},
+			{
+				ratingKey: 'rk-a',
+				serverId: 'srv-1',
+				serverName: 'Home Plex',
+				serverType: 'plex',
+				sectionKey: '1',
+				mediaType: 'movie',
+				title: 'Akira',
+				addedAtMs: Date.UTC(2025, 2, 1),
+				lastPlayedAtMs: null,
+				playCount: 0,
+				fileSizeBytes: 5_000
+			}
+		];
+
+		const getSpy = vi.spyOn(api, 'GET').mockImplementation((async (
+			_path: string,
+			init?: { params?: { query?: { sort?: string } } }
+		) => ({
+			data: {
+				sectionKey: '1',
+				unwatchedDays: 180,
+				sort: init?.params?.query?.sort ?? 'size_desc',
+				totalStaleCount: 2,
+				totalReclaimableBytes: 15_000,
+				neverPlayedCount: 1,
+				items: staleItems
+			},
+			response: new Response(null, { status: 200 })
+		})) as never);
+
+		const { container } = render(LibrarySectionDetail, { props: { stats: makeStats([]), recentItems: [] } });
+		await fireEvent.click(screen.getByRole('tab', { name: 'Hygiene / Stale Media' }));
+
+		await screen.findByRole('button', { name: 'Zodiac' });
+		const rowTitles = () =>
+			Array.from(container.querySelectorAll('table tbody tr td:first-child button'), (el) =>
+				el.textContent?.trim()
+			);
+
+		// Default sort is Size descending (Zodiac 10 KB before Akira 5 KB) and every row names its server
+		expect(rowTitles()).toEqual(['Zodiac', 'Akira']);
+		expect(screen.getByRole('columnheader', { name: 'Size' }).getAttribute('aria-sort')).toBe('descending');
+		const rows = Array.from(container.querySelectorAll('table tbody tr'));
+		expect(rows[0].textContent).toContain('Studio Jellyfin');
+		expect(rows[1].textContent).toContain('Home Plex');
+
+		// Sort by Title ascending -> Akira then Zodiac
+		await fireEvent.click(screen.getByRole('columnheader', { name: 'Title' }).querySelector('button')!);
+		expect(screen.getByRole('columnheader', { name: 'Title' }).getAttribute('aria-sort')).toBe('ascending');
+		expect(rowTitles()).toEqual(['Akira', 'Zodiac']);
+
+		// Sort by Server descending -> Studio Jellyfin then Home Plex
+		await fireEvent.click(screen.getByRole('columnheader', { name: 'Server' }).querySelector('button')!);
+		expect(rowTitles()).toEqual(['Akira', 'Zodiac']);
+		await fireEvent.click(screen.getByRole('columnheader', { name: 'Server' }).querySelector('button')!);
+		expect(screen.getByRole('columnheader', { name: 'Server' }).getAttribute('aria-sort')).toBe('descending');
+		expect(rowTitles()).toEqual(['Zodiac', 'Akira']);
+
+		// Sort by Last Played ascending -> Never played (Akira) before played (Zodiac)
+		await fireEvent.click(screen.getByRole('columnheader', { name: 'Last Played' }).querySelector('button')!);
+		expect(rowTitles()).toEqual(['Akira', 'Zodiac']);
+
+		// Clicking Added sends backend sort `age_desc` (oldest first), flipping sends `age_asc`
+		await fireEvent.click(screen.getByRole('columnheader', { name: 'Added' }).querySelector('button')!);
+		await waitFor(() => {
+			expect(getSpy).toHaveBeenLastCalledWith(
+				'/api/v1/libraries/{id}/stale',
+				expect.objectContaining({
+					params: expect.objectContaining({
+						query: expect.objectContaining({ sort: 'age_desc' })
+					})
+				})
+			);
+		});
+		await fireEvent.click(screen.getByRole('columnheader', { name: 'Added' }).querySelector('button')!);
+		await waitFor(() => {
+			expect(getSpy).toHaveBeenLastCalledWith(
+				'/api/v1/libraries/{id}/stale',
+				expect.objectContaining({
+					params: expect.objectContaining({
+						query: expect.objectContaining({ sort: 'age_asc' })
+					})
+				})
+			);
+		});
+
+		// Toggle to Cards view and back to Table view
+		const viewGroup = screen.getByRole('radiogroup', { name: 'Stale media view' });
+		await fireEvent.click(viewGroup.querySelector('[role="radio"]:nth-child(2)')!);
+		expect(container.querySelector('table')).toBeNull();
+		expect(screen.getByRole('button', { name: /Akira/ })).toBeTruthy();
+
+		await fireEvent.click(viewGroup.querySelector('[role="radio"]:nth-child(1)')!);
+		expect(container.querySelector('table')).toBeTruthy();
+	});
+
+	it('exports all matching stale media as CSV using limit=500 pagination when more items exist', async () => {
+		const page1 = [
+			{
+				ratingKey: 'rk-1',
+				serverId: 'srv-1',
+				serverName: 'Home Plex',
+				serverType: 'plex',
+				sectionKey: '1',
+				mediaType: 'movie',
+				title: 'Movie 1',
+				addedAtMs: Date.UTC(2025, 0, 1),
+				lastPlayedAtMs: null,
+				playCount: 0,
+				fileSizeBytes: 5_000
+			}
+		];
+		const fullBatch = [
+			...page1,
+			{
+				ratingKey: 'rk-2',
+				serverId: 'srv-1',
+				serverName: 'Home Plex',
+				serverType: 'plex',
+				sectionKey: '1',
+				mediaType: 'movie',
+				title: 'Movie 2',
+				addedAtMs: Date.UTC(2025, 0, 2),
+				lastPlayedAtMs: null,
+				playCount: 0,
+				fileSizeBytes: 4_000
+			}
+		];
+
+		const getSpy = vi.spyOn(api, 'GET').mockImplementation((async (
+			_path: string,
+			init?: { params?: { query?: { limit?: number; offset?: number } } }
+		) => {
+			const limit = init?.params?.query?.limit ?? 100;
+			return {
+				data: {
+					sectionKey: '1',
+					unwatchedDays: 180,
+					sort: 'size_desc',
+					totalStaleCount: 2,
+					totalReclaimableBytes: 9_000,
+					neverPlayedCount: 2,
+					items: limit === 500 ? fullBatch : page1
+				},
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
+
+		let capturedBlob: Blob | null = null;
+		const createUrlSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation((obj) => {
+			capturedBlob = obj as Blob;
+			return 'blob:miru-test';
+		});
+		const revokeUrlSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+		let downloadedFilename = '';
+		const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+			downloadedFilename = this.download;
+		});
+
+		render(LibrarySectionDetail, { props: { stats: makeStats([]), recentItems: [] } });
+		await fireEvent.click(screen.getByRole('tab', { name: 'Hygiene / Stale Media' }));
+		await screen.findByRole('button', { name: 'Movie 1' });
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Export CSV' }));
+
+		await waitFor(() => expect(createUrlSpy).toHaveBeenCalledTimes(1));
+		expect(getSpy).toHaveBeenCalledWith(
+			'/api/v1/libraries/{id}/stale',
+			expect.objectContaining({
+				params: expect.objectContaining({
+					query: expect.objectContaining({ limit: 500, offset: 0 })
+				})
+			})
+		);
+		expect(clickSpy).toHaveBeenCalledTimes(1);
+		expect(revokeUrlSpy).toHaveBeenCalledWith('blob:miru-test');
+		expect(downloadedFilename).toBe('miru-stale-movies-180d.csv');
+		expect(capturedBlob).not.toBeNull();
+		const csvText = await capturedBlob!.text();
+		expect(csvText).toContain('Title,Series,Year,Type,Server,Server Type');
+		expect(csvText).toContain('Movie 1,,,movie,Home Plex,plex,5000');
+		expect(csvText).toContain('Movie 2,,,movie,Home Plex,plex,4000');
 	});
 });

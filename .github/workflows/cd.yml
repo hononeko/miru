@@ -54,7 +54,6 @@ jobs:
       VERSION: ${{ needs.version.outputs.version }}
       VERSION_TAG: ${{ needs.version.outputs.version_tag }}
       TARGET_SHA: ${{ needs.version.outputs.commit_sha }}
-      INPUT_SHA: ${{ inputs.sha }}
       DRY_RUN: ${{ inputs.dry_run }}
     steps:
       - name: Only main publishes
@@ -68,17 +67,13 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-          ref: ${{ needs.version.outputs.commit_sha }}
 
-      - name: Verify target commit is on main
+      - name: Verify target commit is an ancestor of HEAD
         run: |
           set -euo pipefail
-          if [ -n "$INPUT_SHA" ] && [ "$DRY_RUN" != "true" ]; then
-            git fetch --no-tags origin main
-            if ! git merge-base --is-ancestor "$TARGET_SHA" FETCH_HEAD; then
-              echo "::error::Commit '$TARGET_SHA' is not an ancestor of origin/main; dispatch with dry_run to check another branch."
-              exit 1
-            fi
+          if ! git merge-base --is-ancestor "$TARGET_SHA" HEAD; then
+            echo "::error::Commit '$TARGET_SHA' is not an ancestor of $(git rev-parse HEAD)."
+            exit 1
           fi
 
       - name: Compute container tags
@@ -102,6 +97,7 @@ jobs:
         uses: hononeko/actions/release-notes@v1
         with:
           previous-tag: ${{ needs.version.outputs.last_tag }}
+          ref: ${{ needs.version.outputs.commit_sha }}
           tag: ${{ needs.version.outputs.version_tag }}
           summary: ""
           exclude: |
@@ -142,6 +138,7 @@ jobs:
           last-tag: ${{ needs.version.outputs.last_tag }}
           version: ${{ env.VERSION }}
           version-tag: ${{ env.VERSION_TAG }}
+          ref: ${{ needs.version.outputs.commit_sha }}
 
       - name: Publish release notes preview to summary
         run: |
@@ -157,6 +154,7 @@ jobs:
         uses: ./.github/actions/rc-target
         with:
           last-tag: ${{ needs.version.outputs.last_tag }}
+          ref: ${{ needs.version.outputs.commit_sha }}
 
       - name: Log in to GitHub Container Registry (GHCR)
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
@@ -178,8 +176,9 @@ jobs:
         run: |
           set -euo pipefail
           compose="$RUNNER_TEMP/docker-compose.yml"
-          sed -E "s|^([[:space:]]*image:[[:space:]]*)ghcr\\.io/[^/]+/miru:[^[:space:]]+\$|\\1${IMAGE}:${VERSION}|" \
-            docs/docker-compose.yml > "$compose"
+          git show "${TARGET_SHA}:docs/docker-compose.yml" \
+            | sed -E "s|^([[:space:]]*image:[[:space:]]*)ghcr\\.io/[^/]+/miru:[^[:space:]]+\$|\\1${IMAGE}:${VERSION}|" \
+            > "$compose"
           if ! grep -qF "image: ${IMAGE}:${VERSION}" "$compose"; then
             echo "::error::Failed to stamp ${IMAGE}:${VERSION} into docker-compose.yml"
             exit 1
@@ -192,6 +191,7 @@ jobs:
         uses: ./.github/actions/publish-chart
         with:
           version: ${{ env.VERSION }}
+          ref: ${{ needs.version.outputs.commit_sha }}
           dry-run: "true"
 
       - name: Write release plan summary
@@ -246,12 +246,12 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-          ref: ${{ needs.version.outputs.commit_sha }}
 
       - name: Generate release notes
         uses: hononeko/actions/release-notes@v1
         with:
           previous-tag: ${{ needs.version.outputs.last_tag }}
+          ref: ${{ needs.version.outputs.commit_sha }}
           tag: ${{ needs.version.outputs.version_tag }}
           summary: ""
           exclude: |
@@ -393,6 +393,7 @@ jobs:
         uses: ./.github/actions/publish-chart
         with:
           version: ${{ env.VERSION }}
+          ref: ${{ needs.version.outputs.commit_sha }}
           dry-run: "false"
 
       - name: Prepare Docker Compose release asset
@@ -400,8 +401,9 @@ jobs:
         run: |
           set -euo pipefail
           compose="$RUNNER_TEMP/docker-compose.yml"
-          sed -E "s|^([[:space:]]*image:[[:space:]]*)ghcr\\.io/[^/]+/miru:[^[:space:]]+\$|\\1${IMAGE}:${VERSION}|" \
-            docs/docker-compose.yml > "$compose"
+          git show "${TARGET_SHA}:docs/docker-compose.yml" \
+            | sed -E "s|^([[:space:]]*image:[[:space:]]*)ghcr\\.io/[^/]+/miru:[^[:space:]]+\$|\\1${IMAGE}:${VERSION}|" \
+            > "$compose"
           if ! grep -qF "image: ${IMAGE}:${VERSION}" "$compose"; then
             echo "::error::Failed to stamp ${IMAGE}:${VERSION} into docker-compose.yml"
             exit 1
@@ -469,6 +471,7 @@ jobs:
           last-tag: ${{ needs.version.outputs.last_tag }}
           version: ${{ env.VERSION }}
           version-tag: ${{ env.VERSION_TAG }}
+          ref: ${{ needs.version.outputs.commit_sha }}
           image: ${{ env.IMAGE }}
           image-digest: ${{ steps.build.outputs.digest }}
           image-tags: ${{ env.TAGS }}
@@ -505,7 +508,6 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-          ref: ${{ needs.version.outputs.commit_sha }}
 
       # Match every X.Y.Z-rc.N up to this release (catching escalated lower-version RCs, e.g. 1.3.1-rc.1
       # superseded by 1.4.0) plus every sha-<commit> tag in this release range.
@@ -515,10 +517,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.version.outputs.version }}
           LAST_TAG: ${{ needs.version.outputs.last_tag }}
+          TARGET_SHA: ${{ needs.version.outputs.commit_sha }}
         run: |
           set -euo pipefail
-          range=HEAD
-          if [ -n "$LAST_TAG" ]; then range="$LAST_TAG..HEAD"; fi
+          range="$TARGET_SHA"
+          if [ -n "$LAST_TAG" ]; then range="$LAST_TAG..$TARGET_SHA"; fi
           commits=$(git rev-list "$range" | cut -c1-7 | paste -sd'|' -)
 
           tags=$(gh api --paginate "orgs/$GITHUB_REPOSITORY_OWNER/packages/container/miru/versions" \

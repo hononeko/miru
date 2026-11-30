@@ -9,6 +9,10 @@ inputs:
   version:
     description: Version of the chart and of the image it runs, e.g. 1.2.0 or 1.2.0-rc.3
     required: true
+  ref:
+    description: Git ref to package charts/miru from
+    required: false
+    default: HEAD
   dry-run:
     description: '"true" to package and check the chart without pushing it'
     required: false
@@ -41,13 +45,18 @@ runs:
       shell: bash
       env:
         VERSION: ${{ inputs.version }}
+        REF: ${{ inputs.ref }}
         IMAGE: ghcr.io/${{ github.repository_owner }}/miru
       run: |
         set -euo pipefail
+        if [ "$REF" != "HEAD" ] && ! [[ "$REF" =~ ^[0-9a-fA-F]{7,40}$ ]]; then
+          echo "::error::Invalid ref '$REF'; expected HEAD or a 7-40 character hexadecimal commit SHA."
+          exit 1
+        fi
         src="$RUNNER_TEMP/chart-src/miru"
-        mkdir -p "$(dirname "$src")"
         rm -rf "$src"
-        cp -R charts/miru "$src"
+        mkdir -p "$src"
+        git archive "${REF}:charts/miru" | tar -x -C "$src"
         sed -i -E '/^image:/,/^[^[:space:]#]/ s/^  tag: .*/  tag: "'"$VERSION"'"/' "$src/values.yaml"
         default_image=$(helm template miru "$src" --set auth.mode=none --show-only templates/deployment.yaml \
           | sed -n -E 's/^ +image: "(.*)"$/\1/p')

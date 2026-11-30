@@ -1,0 +1,564 @@
+package app.hononeko.miru.http
+
+import app.hononeko.miru.DEFAULT_JSON_BODY_LIMIT_BYTES
+import app.hononeko.miru.MiruJson
+import app.hononeko.miru.artwork.AvatarImageValidator
+import app.hononeko.miru.auth.Argon2Params
+import app.hononeko.miru.auth.Argon2idPasswordHasher
+import app.hononeko.miru.auth.AuthRateLimiter
+import app.hononeko.miru.auth.AuthService
+import app.hononeko.miru.auth.MiruRole
+import app.hononeko.miru.config.AppConfig
+import app.hononeko.miru.config.AuthConfig
+import app.hononeko.miru.config.AuthMode
+import app.hononeko.miru.config.AuthRateLimitConfig
+import app.hononeko.miru.config.DatabaseConfig
+import app.hononeko.miru.config.PlexConfig
+import app.hononeko.miru.config.ServerConfig
+import app.hononeko.miru.config.SessionConfig
+import app.hononeko.miru.importer.TautulliImportReport
+import app.hononeko.miru.importer.TautulliImporterService
+import app.hononeko.miru.miruModule
+import app.hononeko.miru.persistence.DatabaseFactory
+import app.hononeko.miru.persistence.DatabaseHandle
+import app.hononeko.miru.persistence.repository.ExposedActiveSessionRepository
+import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
+import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
+import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.repository.ExposedGuardrailRuleRepository
+import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
+import app.hononeko.miru.persistence.repository.ExposedStreamTerminationAuditRepository
+import app.hononeko.miru.persistence.repository.ExposedUserRepository
+import app.hononeko.miru.persistence.repository.ExposedWebhookDeliveryRepository
+import app.hononeko.miru.persistence.repository.ExposedWebhookTargetRepository
+import app.hononeko.miru.adapter.plex.PlexMediaServerAdapter
+import app.hononeko.miru.adapter.plex.createPlexHttpClient
+import app.hononeko.miru.service.StreamControlService
+import app.hononeko.miru.service.WebhookService
+import app.hononeko.miru.webhook.WebhookDispatcher
+import app.hononeko.miru.webhook.WebhookEventEvaluator
+import app.hononeko.miru.webhook.createWebhookHttpClient
+import io.kotest.assertions.arrow.core.shouldBeRight
+import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.nulls.shouldBeNull
+import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.client.request.HttpRequestBuilder
+import io.ktor.client.request.delete
+import io.ktor.client.request.forms.MultiPartFormDataContent
+import io.ktor.client.request.forms.formData
+import io.ktor.client.request.get
+import io.ktor.client.request.header
+import io.ktor.client.request.patch
+import io.ktor.client.request.post
+import io.ktor.client.request.put
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.HttpResponse
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.Headers
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpMethod
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.contentType
+import io.ktor.server.plugins.BadRequestException
+import io.ktor.server.plugins.PayloadTooLargeException
+import io.ktor.server.request.contentLength
+import io.ktor.server.request.receiveText
+import io.ktor.server.routing.get
+import io.ktor.server.routing.post
+import io.ktor.server.routing.routing
+import io.ktor.server.testing.ApplicationTestBuilder
+import io.ktor.server.testing.testApplication
+import io.ktor.utils.io.ByteReadChannel
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import java.nio.file.Files
+import java.nio.file.Path
+import java.sql.DriverManager
+
+private const val TEST_SESSION_SECRET = "body-limit-test-session-signing-secret-32"
+private const val TEST_ENCRYPTION_KEY = "body-limit-test-encryption-key-32-chars!"
+private const val AVATAR_TEST_BYTES = 100 * 1024
+private val PNG_MAGIC = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+
+private class BodyLimitHarness(
+    val tempDir: Path,
+    val dbHandle: DatabaseHandle,
+    val appConfig: AppConfig,
+    val authService: AuthService,
+    val webhookService: WebhookService,
+    val streamControlService: StreamControlService,
+    val importerService: TautulliImporterService,
+    private val webhookScope: CoroutineScope,
+    private val webhookHttpClient: HttpClient,
+    private val plexHttpClient: HttpClient,
+) : AutoCloseable {
+    override fun close() {
+        webhookScope.cancel()
+        webhookHttpClient.close()
+        plexHttpClient.close()
+        dbHandle.close()
+        tempDir.toFile().deleteRecursively()
+    }
+}
+
+private fun createBodyLimitHarness(): BodyLimitHarness {
+    val dir = Files.createTempDirectory("miru-body-limit-test-")
+    val dbPath = dir.resolve("miru.db").toString()
+    val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dbPath)).shouldBeRight()
+    val authConfig =
+        AuthConfig(
+            mode = AuthMode.LOCAL,
+            sessionSecret = TEST_SESSION_SECRET,
+            rateLimit =
+                AuthRateLimitConfig(
+                    loginMaxPerIp = 100,
+                    loginMaxFailuresPerAccount = 100,
+                    setupMaxPerIp = 100,
+                ),
+        )
+    val userRepo = ExposedUserRepository(handle)
+    val historyRepo = ExposedPlaybackHistoryRepository(handle)
+    val serverRepo = ExposedMediaServerRepository(handle)
+    val accountRepo = ExposedAuthAccountRepository(handle)
+    val authService =
+        AuthService(
+            accountRepository = accountRepo,
+            sessionRepository = ExposedAuthSessionRepository(handle),
+            apiKeyRepository = ExposedApiKeyRepository(handle),
+            userRepository = userRepo,
+            passwordHasher = Argon2idPasswordHasher(Argon2Params(memoryKb = 1024, iterations = 1, parallelism = 1)),
+            authConfig = authConfig,
+        )
+    val appConfig =
+        AppConfig(
+            server = ServerConfig(host = "127.0.0.1", port = 8080),
+            database = DatabaseConfig.Sqlite(dbPath),
+            plex = PlexConfig(baseUrl = "http://plex.local:32400", token = "test-plex-token", encryptionKey = TEST_ENCRYPTION_KEY),
+            session = SessionConfig(),
+            auth = authConfig,
+        )
+    val webhookScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    val webhookClient = createWebhookHttpClient(MockEngine { respond("ok", HttpStatusCode.OK) })
+    val dispatcher =
+        WebhookDispatcher(
+            httpClientProvider = { webhookClient },
+            deliveryRepository = ExposedWebhookDeliveryRepository(handle),
+            encryptionKey = TEST_ENCRYPTION_KEY,
+            appVersion = "test",
+            scope = webhookScope,
+        )
+    val webhookService =
+        WebhookService(
+            targetRepository = ExposedWebhookTargetRepository(handle),
+            deliveryRepository = ExposedWebhookDeliveryRepository(handle),
+            dispatcher = dispatcher,
+            evaluator = WebhookEventEvaluator(watchedThresholdPercent = 90),
+            encryptionKey = TEST_ENCRYPTION_KEY,
+        )
+    val plexClient = createPlexHttpClient(MockEngine { respond("", HttpStatusCode.OK) })
+    val streamControlService =
+        StreamControlService(
+            adapter = PlexMediaServerAdapter(appConfig.plex, plexClient),
+            activeSessionRepository = ExposedActiveSessionRepository(handle),
+            userRepository = userRepo,
+            guardrailRuleRepository = ExposedGuardrailRuleRepository(handle),
+            auditRepository = ExposedStreamTerminationAuditRepository(handle),
+            guardrailsConfig = appConfig.guardrails,
+            authAccountRepository = accountRepo,
+        )
+    val importerService =
+        TautulliImporterService(
+            mediaServerRepository = serverRepo,
+            userRepository = userRepo,
+            playbackHistoryRepository = historyRepo,
+            fallbackBaseUrl = appConfig.plex.baseUrl,
+        )
+    return BodyLimitHarness(
+        tempDir = dir,
+        dbHandle = handle,
+        appConfig = appConfig,
+        authService = authService,
+        webhookService = webhookService,
+        streamControlService = streamControlService,
+        importerService = importerService,
+        webhookScope = webhookScope,
+        webhookHttpClient = webhookClient,
+        plexHttpClient = plexClient,
+    )
+}
+
+private fun ApplicationTestBuilder.setupApp(
+    harness: BodyLimitHarness,
+    jsonMaxBodyBytes: Long = DEFAULT_JSON_BODY_LIMIT_BYTES,
+    tautulliMaxUploadBytes: Long = MAX_TAUTULLI_UPLOAD_BYTES,
+) {
+    application {
+        miruModule(
+            config = harness.appConfig,
+            authService = harness.authService,
+            webhookService = harness.webhookService,
+            streamControlService = harness.streamControlService,
+            tautulliImporterService = harness.importerService,
+            authRateLimiter = AuthRateLimiter(harness.appConfig.auth.rateLimit),
+            tautulliMaxUploadBytes = tautulliMaxUploadBytes,
+            jsonMaxBodyBytes = jsonMaxBodyBytes,
+        )
+    }
+}
+
+/**
+ * Pads a valid JSON object string with trailing spaces before the closing brace so its UTF-8
+ * encoding is exactly [targetBytes].
+ */
+private fun paddedJsonObject(
+    baseJson: String,
+    targetBytes: Int,
+): ByteArray {
+    val trimmed = baseJson.trim()
+    require(trimmed.endsWith("}")) { "Expected JSON object ending with '}'" }
+    val raw = trimmed.toByteArray(Charsets.UTF_8)
+    val padCount = targetBytes - raw.size
+    require(padCount >= 0) { "Base JSON (${raw.size} bytes) already exceeds target $targetBytes bytes" }
+    val padded = trimmed.dropLast(1) + " ".repeat(padCount) + "}"
+    return padded.toByteArray(Charsets.UTF_8).also {
+        require(it.size == targetBytes)
+    }
+}
+
+private fun pngBytes(size: Int): ByteArray = PNG_MAGIC + ByteArray(size - PNG_MAGIC.size) { (it + 1).toByte() }
+
+private fun HttpRequestBuilder.jsonBytesBody(
+    bytes: ByteArray,
+    declareLength: Boolean,
+) {
+    contentType(ContentType.Application.Json)
+    if (declareLength) {
+        setBody(bytes)
+    } else {
+        setBody(ByteReadChannel(bytes))
+    }
+}
+
+private suspend fun HttpResponse.assertPayloadTooLargeProblem(expectedDetailFragment: String) {
+    val problem = shouldBeProblem(status = HttpStatusCode.PayloadTooLarge)
+    problem.type shouldBe "https://miru.hononeko.app/errors/payload-too-large"
+    problem.title shouldBe "Payload Too Large"
+    problem.detail shouldContain expectedDetailFragment
+    problem.errors.shouldBeNull()
+}
+
+private fun createLargeTautulliDbBytes(
+    tempDir: Path,
+    minBytes: Int,
+): ByteArray {
+    val dbFile = tempDir.resolve("large-tautulli.db")
+    DriverManager.getConnection("jdbc:sqlite:${dbFile.toAbsolutePath()}").use { conn ->
+        conn.createStatement().use { stmt ->
+            stmt.executeUpdate("CREATE TABLE users (user_id INTEGER, username TEXT, friendly_name TEXT)")
+            stmt.executeUpdate(
+                "CREATE TABLE session_history (id INTEGER PRIMARY KEY, reference_id INTEGER, started INTEGER, stopped INTEGER, " +
+                    "rating_key TEXT, user_id INTEGER, user TEXT, paused_counter INTEGER, view_offset INTEGER, media_type TEXT)",
+            )
+            stmt.executeUpdate("CREATE TABLE session_history_metadata (id INTEGER PRIMARY KEY, title TEXT, duration INTEGER)")
+            stmt.executeUpdate("CREATE TABLE session_history_media_info (id INTEGER PRIMARY KEY, transcode_decision TEXT)")
+            stmt.executeUpdate("INSERT INTO users VALUES (1, 'alice', 'Alice')")
+            var id = 1
+            while (Files.size(dbFile) < minBytes) {
+                val started = 1_700_000_000L + id * 100L
+                val stopped = started + 1800L
+                val paddingTitle = "Dune Part $id " + "x".repeat(512)
+                stmt.executeUpdate(
+                    "INSERT INTO session_history VALUES ($id, ${100 + id}, $started, $stopped, 'rk-$id', 1, 'alice', 0, 1700, 'movie')",
+                )
+                stmt.executeUpdate("INSERT INTO session_history_metadata VALUES ($id, '$paddingTitle', 1800)")
+                stmt.executeUpdate("INSERT INTO session_history_media_info VALUES ($id, 'direct play')")
+                id++
+            }
+        }
+    }
+    return Files.readAllBytes(dbFile).also { require(it.size >= minBytes) }
+}
+
+class RequestBodyLimitTest :
+    FunSpec({
+        test("POST /api/v1/auth/setup accepts exact 64 KiB JSON body and rejects 64 KiB + 1 with 413") {
+            val limit = DEFAULT_JSON_BODY_LIMIT_BYTES.toInt()
+            val setupPayload = """{"username":"admin","password":"Admin-password-1234"}"""
+
+            // Oversized (both declared Content-Length and chunked stream without Content-Length) returns 413
+            for (declareLength in listOf(true, false)) {
+                createBodyLimitHarness().use { harness ->
+                    testApplication {
+                        setupApp(harness)
+                        val resp =
+                            client.post("/api/v1/auth/setup") {
+                                jsonBytesBody(paddedJsonObject(setupPayload, limit + 1), declareLength = declareLength)
+                            }
+                        resp.assertPayloadTooLargeProblem("64 KiB")
+                    }
+                }
+            }
+
+            // Exact 64 KiB passes RequestBodyLimit and creates the initial admin
+            createBodyLimitHarness().use { harness ->
+                testApplication {
+                    setupApp(harness)
+                    val exactResp =
+                        client.post("/api/v1/auth/setup") {
+                            jsonBytesBody(paddedJsonObject(setupPayload, limit), declareLength = true)
+                        }
+                    exactResp.shouldHaveStatus(HttpStatusCode.Created)
+                }
+            }
+        }
+
+        test("POST /api/v1/auth/login accepts exact 64 KiB JSON body and rejects 64 KiB + 1 with 413") {
+            val limit = DEFAULT_JSON_BODY_LIMIT_BYTES.toInt()
+            val loginPayload = """{"username":"admin","password":"Admin-password-1234"}"""
+
+            createBodyLimitHarness().use { harness ->
+                harness.authService.setupInitialAdmin("admin", "Admin-password-1234").shouldBeRight()
+                testApplication {
+                    setupApp(harness)
+
+                    val exactResp =
+                        client.post("/api/v1/auth/login") {
+                            jsonBytesBody(paddedJsonObject(loginPayload, limit), declareLength = true)
+                        }
+                    exactResp.shouldHaveStatus(HttpStatusCode.OK)
+
+                    for (declareLength in listOf(true, false)) {
+                        val oversizedResp =
+                            client.post("/api/v1/auth/login") {
+                                jsonBytesBody(paddedJsonObject(loginPayload, limit + 1), declareLength = declareLength)
+                            }
+                        oversizedResp.assertPayloadTooLargeProblem("64 KiB")
+                    }
+                }
+            }
+        }
+
+        test("authenticated JSON and text endpoints accept up to 64 KiB and reject 64 KiB + 1 with 413") {
+            val limit = DEFAULT_JSON_BODY_LIMIT_BYTES.toInt()
+            createBodyLimitHarness().use { harness ->
+                val admin = harness.authService.setupInitialAdmin("admin", "Admin-password-1234").shouldBeRight()
+                val adminKey =
+                    harness.authService
+                        .createApiKey(accountId = admin.principal.accountId, name = "admin-key", role = MiruRole.ADMIN)
+                        .shouldBeRight()
+                        .rawKey
+
+                val profileJson = """{"displayName":"Admin User"}"""
+                val webhookJson =
+                    """{"name":"Discord","url":"https://192.168.1.50/hook","subscribedEvents":["transcode.started"]}"""
+                val terminateJson = """{"reason":"Too large"}"""
+
+                testApplication {
+                    setupApp(harness)
+
+                    // Exact 64 KiB accepted on authenticated profile & webhook JSON endpoints
+                    client
+                        .patch("/api/v1/auth/me/profile") {
+                            header("X-Api-Key", adminKey)
+                            jsonBytesBody(paddedJsonObject(profileJson, limit), declareLength = true)
+                        }.shouldHaveStatus(HttpStatusCode.OK)
+
+                    client
+                        .post("/api/v1/admin/webhooks") {
+                            header("X-Api-Key", adminKey)
+                            jsonBytesBody(paddedJsonObject(webhookJson, limit), declareLength = true)
+                        }.shouldHaveStatus(HttpStatusCode.Created)
+
+                    // 64 KiB + 1 rejected (declared and streamed) on JSON endpoints
+                    for (declareLength in listOf(true, false)) {
+                        client
+                            .patch("/api/v1/auth/me/profile") {
+                                header("X-Api-Key", adminKey)
+                                jsonBytesBody(paddedJsonObject(profileJson, limit + 1), declareLength = declareLength)
+                            }.assertPayloadTooLargeProblem("64 KiB")
+
+                        client
+                            .post("/api/v1/admin/webhooks") {
+                                header("X-Api-Key", adminKey)
+                                jsonBytesBody(paddedJsonObject(webhookJson, limit + 1), declareLength = declareLength)
+                            }.assertPayloadTooLargeProblem("64 KiB")
+
+                        // Streamed receiveText() endpoint also maps PayloadTooLargeException directly to 413
+                        client
+                            .post("/api/v1/streams/session-1/terminate") {
+                                header("X-Api-Key", adminKey)
+                                jsonBytesBody(paddedJsonObject(terminateJson, limit + 1), declareLength = declareLength)
+                            }.assertPayloadTooLargeProblem("64 KiB")
+                    }
+                }
+            }
+        }
+
+        test("avatar PUT endpoints keep their 512 KiB bound and 400 errors.avatar contract, while similar paths stay 64 KiB-bounded") {
+            createBodyLimitHarness().use { harness ->
+                val admin = harness.authService.setupInitialAdmin("admin", "Admin-password-1234").shouldBeRight()
+                val adminKey =
+                    harness.authService
+                        .createApiKey(accountId = admin.principal.accountId, name = "admin-key", role = MiruRole.ADMIN)
+                        .shouldBeRight()
+                        .rawKey
+                val member =
+                    harness.authService
+                        .createAccount("member", "Member-password-1234", role = MiruRole.USER)
+                        .shouldBeRight()
+
+                testApplication {
+                    setupApp(harness)
+
+                    val mediumPng = pngBytes(AVATAR_TEST_BYTES) // > 64 KiB, < 512 KiB
+                    val maxPng = pngBytes(AvatarImageValidator.MAX_AVATAR_BYTES)
+                    val tooBigPng = pngBytes(AvatarImageValidator.MAX_AVATAR_BYTES + 1)
+
+                    for (avatarPath in listOf("/api/v1/auth/me/avatar", "/api/v1/admin/accounts/${member.account.id}/avatar")) {
+                        client
+                            .put(avatarPath) {
+                                header("X-Api-Key", adminKey)
+                                contentType(ContentType.Image.PNG)
+                                setBody(mediumPng)
+                            }.shouldHaveStatus(HttpStatusCode.OK)
+
+                        client
+                            .put(avatarPath) {
+                                header("X-Api-Key", adminKey)
+                                contentType(ContentType.Image.PNG)
+                                setBody(maxPng)
+                            }.shouldHaveStatus(HttpStatusCode.OK)
+
+                        for (declareLength in listOf(true, false)) {
+                            client
+                                .put(avatarPath) {
+                                    header("X-Api-Key", adminKey)
+                                    contentType(ContentType.Image.PNG)
+                                    if (declareLength) setBody(tooBigPng) else setBody(ByteReadChannel(tooBigPng))
+                                }.shouldBeProblem(status = HttpStatusCode.BadRequest, field = "avatar")
+                        }
+                    }
+
+                    // Non-matching paths or non-PUT methods still receive the 64 KiB body limit
+                    val oversizedJson = ByteArray(DEFAULT_JSON_BODY_LIMIT_BYTES.toInt() + 1) { ' '.code.toByte() }
+                    for (
+                    (method, path) in listOf(
+                        HttpMethod.Put to "/api/v1/admin/accounts/avatar",
+                        HttpMethod.Put to "/api/v1/admin/accounts//avatar",
+                        HttpMethod.Put to "/api/v1/admin/accounts/a/b/avatar",
+                        HttpMethod.Delete to "/api/v1/auth/me/avatar",
+                    )
+                    ) {
+                        val resp =
+                            when (method) {
+                                HttpMethod.Put ->
+                                    client.put(path) {
+                                        header("X-Api-Key", adminKey)
+                                        setBody(oversizedJson)
+                                    }
+
+                                else ->
+                                    client.delete(path) {
+                                        header("X-Api-Key", adminKey)
+                                        setBody(oversizedJson)
+                                    }
+                            }
+                        resp.assertPayloadTooLargeProblem("64 KiB")
+                    }
+                }
+            }
+        }
+
+        test("Tautulli import accepts valid SQLite uploads larger than 64 KiB and preserves its detailed 413 message") {
+            createBodyLimitHarness().use { harness ->
+                val admin = harness.authService.setupInitialAdmin("admin", "Admin-password-1234").shouldBeRight()
+                val adminKey =
+                    harness.authService
+                        .createApiKey(accountId = admin.principal.accountId, name = "admin-key", role = MiruRole.ADMIN)
+                        .shouldBeRight()
+                        .rawKey
+                val largeDbBytes = createLargeTautulliDbBytes(harness.tempDir, minBytes = 96 * 1024)
+                val fileHeaders =
+                    Headers.build {
+                        append(HttpHeaders.ContentDisposition, "form-data; name=\"file\"; filename=\"tautulli.db\"")
+                    }
+
+                // > 64 KiB upload succeeds under default limits
+                testApplication {
+                    setupApp(harness)
+                    val okResp =
+                        client.post("/api/v1/admin/imports/tautulli?dryRun=true") {
+                            header("X-Api-Key", adminKey)
+                            setBody(MultiPartFormDataContent(formData { append("file", largeDbBytes, fileHeaders) }))
+                        }
+                    okResp.shouldHaveStatus(HttpStatusCode.OK)
+                    MiruJson.decodeFromString<TautulliImportReport>(okResp.bodyAsText()).dryRun shouldBe true
+                }
+
+                // > tautulliMaxUploadBytes + 16 MiB hits RequestBodyLimit and preserves the detailed Tautulli 413 message
+                testApplication {
+                    setupApp(harness, tautulliMaxUploadBytes = 1024L)
+                    val oversizedBytes = ByteArray(17 * 1024 * 1024) { 3 }
+                    val problemResp =
+                        client.post("/api/v1/admin/imports/tautulli?dryRun=true") {
+                            header("X-Api-Key", adminKey)
+                            setBody(MultiPartFormDataContent(formData { append("file", oversizedBytes, fileHeaders) }))
+                        }
+                    val problem = problemResp.shouldBeProblem(status = HttpStatusCode.PayloadTooLarge, field = "file")
+                    problem.detail shouldContain "1 KiB"
+                    problem.detail shouldContain "VACUUM"
+                }
+            }
+        }
+
+        test("respects custom jsonMaxBodyBytes override and finds nested PayloadTooLargeException causes") {
+            createBodyLimitHarness().use { harness ->
+                testApplication {
+                    setupApp(harness, jsonMaxBodyBytes = 512L)
+                    val oversizedResp =
+                        client.post("/api/v1/auth/setup") {
+                            jsonBytesBody(
+                                paddedJsonObject("""{"username":"admin","password":"Admin-password-1234"}""", 513),
+                                declareLength = true,
+                            )
+                        }
+                    oversizedResp.assertPayloadTooLargeProblem("512 bytes")
+                }
+
+                testApplication {
+                    application {
+                        miruModule(config = harness.appConfig)
+                        routing {
+                            get("/test/wrapped-payload-too-large") {
+                                throw BadRequestException(
+                                    "wrapped",
+                                    PayloadTooLargeException(DEFAULT_JSON_BODY_LIMIT_BYTES),
+                                )
+                            }
+                            post("/test/streamed-length") {
+                                call.request.contentLength().shouldBeNull()
+                                val text = call.receiveText()
+                                call.respondEither(arrow.core.Either.Right(mapOf("size" to text.length)))
+                            }
+                        }
+                    }
+                    client.get("/test/wrapped-payload-too-large").assertPayloadTooLargeProblem("64 KiB")
+                    client
+                        .post("/test/streamed-length") {
+                            jsonBytesBody(
+                                paddedJsonObject("""{"ok":true}""", DEFAULT_JSON_BODY_LIMIT_BYTES.toInt()),
+                                declareLength = false,
+                            )
+                        }.shouldHaveStatus(HttpStatusCode.OK)
+                }
+            }
+        }
+    })

@@ -2627,7 +2627,17 @@ export interface components {
             offset: number;
         };
     };
-    responses: never;
+    responses: {
+        /** @description Request body exceeds the 64 KiB maximum allowed size */
+        PayloadTooLarge: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["ProblemDetails"];
+            };
+        };
+    };
     parameters: never;
     requestBodies: never;
     headers: never;
@@ -2913,6 +2923,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            413: components["responses"]["PayloadTooLarge"];
             /** @description Rate limit exceeded for initial setup attempts */
             429: {
                 headers: {
@@ -2974,6 +2985,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            413: components["responses"]["PayloadTooLarge"];
             /** @description Rate limit exceeded for authentication attempts */
             429: {
                 headers: {
@@ -3082,6 +3094,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            413: components["responses"]["PayloadTooLarge"];
         };
     };
     uploadOwnAvatar: {
@@ -3244,6 +3257,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            413: components["responses"]["PayloadTooLarge"];
         };
     };
     changeOwnPassword: {
@@ -3293,6 +3307,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            413: components["responses"]["PayloadTooLarge"];
         };
     };
     listAccounts: {
@@ -3400,6 +3415,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            413: components["responses"]["PayloadTooLarge"];
         };
     };
     deleteAccount: {
@@ -3527,6 +3543,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            413: components["responses"]["PayloadTooLarge"];
         };
     };
     uploadAccountAvatar: {
@@ -3711,6 +3728,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            413: components["responses"]["PayloadTooLarge"];
         };
     };
     setMediaUserLinkMode: {
@@ -3782,6 +3800,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            413: components["responses"]["PayloadTooLarge"];
         };
     };
     listApiKeys: {
@@ -3882,6 +3901,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            413: components["responses"]["PayloadTooLarge"];
         };
     };
     revokeApiKey: {
@@ -4104,6 +4124,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            413: components["responses"]["PayloadTooLarge"];
         };
     };
     listTerminationAudit: {
@@ -4245,6 +4266,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            413: components["responses"]["PayloadTooLarge"];
         };
     };
     deleteWebhook: {
@@ -4354,6 +4376,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            413: components["responses"]["PayloadTooLarge"];
         };
     };
     testWebhook: {
@@ -4684,6 +4707,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            413: components["responses"]["PayloadTooLarge"];
             /** @description Upstream Plex.tv error */
             502: {
                 headers: {
@@ -4762,6 +4786,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            413: components["responses"]["PayloadTooLarge"];
             /** @description Upstream Plex.tv error */
             502: {
                 headers: {
@@ -4869,6 +4894,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            413: components["responses"]["PayloadTooLarge"];
             /** @description Jellyfin server unreachable or returned an upstream error */
             502: {
                 headers: {
@@ -5606,6 +5632,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            413: components["responses"]["PayloadTooLarge"];
             /** @description Upstream media server unavailable or rejected termination, for example because the server does not have the feature enabled */
             502: {
                 headers: {
@@ -5773,6 +5800,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            413: components["responses"]["PayloadTooLarge"];
         };
     };
     listPlaybackHistory: {

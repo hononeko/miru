@@ -114,6 +114,8 @@ httpRoute:
 > Live dashboard updates use Server-Sent Events (`/api/v1/streams/events`) with a 15-second keepalive. Disable response buffering or increase idle timeouts on your ingress controller or gateway if connections close early.
 >
 > When Miru is behind a single trusted ingress controller or gateway, set `server.trustProxyHeaders: true` so rate limiting uses the real client IP from `X-Forwarded-For` (and optionally `auth.cookieSecure: true` if always served over HTTPS).
+>
+> Miru enforces a 64 KiB request body limit on JSON API endpoints (512 KiB on avatar uploads and 256 MiB on Tautulli SQLite imports). Keeping a reverse proxy or ingress controller in front is still recommended as an outer defense; if using web UI Tautulli imports, ensure your proxy/ingress allows at least 272 MiB (e.g. Nginx `proxy-body-size`).
 
 Each entry in `httpRoute.rules` is passed through as written (`matches`, `filters`, `timeouts`, `name`, ...), and gets a `backendRefs` to the Miru Service when it has none. For example, to turn off the gateway's request timeout for the SSE stream:
 

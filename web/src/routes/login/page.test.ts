@@ -1,12 +1,14 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { goto } from '$app/navigation';
+import { consumePendingAuthRedirect } from '$lib/authRedirect';
 import { authStore } from '$stores/auth.svelte';
 import LoginPage from './+page.svelte';
 
+const pageState = vi.hoisted(() => ({ url: new URL('http://localhost/login') }));
+
 vi.mock('$app/state', () => ({
-	page: {
-		url: new URL('http://localhost/login')
-	}
+	page: pageState
 }));
 
 vi.mock('$app/navigation', () => ({
@@ -15,6 +17,8 @@ vi.mock('$app/navigation', () => ({
 
 describe('Login page OIDC click handling', () => {
 	beforeEach(() => {
+		vi.mocked(goto).mockClear();
+		sessionStorage.clear();
 		authStore.oidcEnabled = true;
 		authStore.localEnabled = true;
 		authStore.oidcDisplayName = 'Mock SSO';
@@ -23,7 +27,10 @@ describe('Login page OIDC click handling', () => {
 
 	afterEach(() => {
 		vi.useRealTimers();
+		vi.restoreAllMocks();
 		cleanup();
+		sessionStorage.clear();
+		pageState.url = new URL('http://localhost/login');
 		authStore.oidcEnabled = false;
 		authStore.localEnabled = true;
 		authStore.oidcDisplayName = 'SSO';
@@ -108,5 +115,65 @@ describe('Login page OIDC click handling', () => {
 		} finally {
 			loginSpy.mockRestore();
 		}
+	});
+
+	it('redirects to validated ?next=/info?rating_key=42 after local login and saves it for OIDC', async () => {
+		pageState.url = new URL('http://localhost/login?next=%2Finfo%3Frating_key%3D42');
+		const loginSpy = vi.spyOn(authStore, 'login').mockResolvedValue({
+			accountId: 'acc-1',
+			username: 'admin',
+			email: null,
+			role: 'ADMIN',
+			linkedMediaUserIds: [],
+			authSource: 'SESSION_COOKIE',
+			authProvider: 'LOCAL',
+			avatarUrl: null
+		});
+
+		render(LoginPage);
+
+		const ssoLink = screen.getByRole('link', { name: 'Sign in with Mock SSO' });
+		await fireEvent.click(ssoLink, { button: 0 });
+		expect(consumePendingAuthRedirect()).toBe('/info?rating_key=42');
+
+		// Reset OIDC pending state via pageshow so local submit button becomes enabled again
+		await fireEvent(window, new Event('pageshow'));
+		await fireEvent.input(screen.getByLabelText('Username'), { target: { value: 'admin' } });
+		await fireEvent.input(screen.getByLabelText('Password'), { target: { value: 'SecretPass123!' } });
+		await fireEvent.submit(screen.getByRole('button', { name: 'Sign In' }).closest('form')!);
+
+		await waitFor(() => {
+			expect(goto).toHaveBeenCalledWith('/info?rating_key=42');
+		});
+		expect(loginSpy).toHaveBeenCalledWith('admin', 'SecretPass123!');
+	});
+
+	it('rejects unsafe external ?next=//evil.com for both local login and OIDC redirect storage', async () => {
+		pageState.url = new URL('http://localhost/login?next=%2F%2Fevil.com');
+		vi.spyOn(authStore, 'login').mockResolvedValue({
+			accountId: 'acc-1',
+			username: 'admin',
+			email: null,
+			role: 'ADMIN',
+			linkedMediaUserIds: [],
+			authSource: 'SESSION_COOKIE',
+			authProvider: 'LOCAL',
+			avatarUrl: null
+		});
+
+		render(LoginPage);
+
+		const ssoLink = screen.getByRole('link', { name: 'Sign in with Mock SSO' });
+		await fireEvent.click(ssoLink, { button: 0 });
+		expect(consumePendingAuthRedirect()).toBeNull();
+
+		await fireEvent(window, new Event('pageshow'));
+		await fireEvent.input(screen.getByLabelText('Username'), { target: { value: 'admin' } });
+		await fireEvent.input(screen.getByLabelText('Password'), { target: { value: 'SecretPass123!' } });
+		await fireEvent.submit(screen.getByRole('button', { name: 'Sign In' }).closest('form')!);
+
+		await waitFor(() => {
+			expect(goto).toHaveBeenCalledWith('/');
+		});
 	});
 });

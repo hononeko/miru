@@ -6,6 +6,8 @@ import app.hononeko.miru.persistence.model.AvatarMutation
 import app.hononeko.miru.persistence.model.DisplayNameMutation
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
+import app.hononeko.miru.persistence.model.SessionFinalizationOutcome
+import app.hononeko.miru.persistence.model.SessionFinalizationRequest
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
@@ -35,6 +37,29 @@ class StatsInvalidatingPlaybackHistoryRepository(
 
     override suspend fun updateMergedSession(record: PlaybackHistoryRecord): Either<MiruError.PersistenceError, Boolean> =
         invalidatingAfter(invalidate) { delegate.updateMergedSession(record) }
+
+    override suspend fun finalizeActiveSession(
+        request: SessionFinalizationRequest,
+        historyIdGenerator: () -> String,
+    ): Either<MiruError.PersistenceError, SessionFinalizationOutcome> {
+        var shouldInvalidate = true
+        return try {
+            val result = delegate.finalizeActiveSession(request, historyIdGenerator)
+            shouldInvalidate =
+                result.fold(
+                    ifLeft = { true },
+                    ifRight = { outcome ->
+                        outcome is SessionFinalizationOutcome.Inserted ||
+                            outcome is SessionFinalizationOutcome.Merged
+                    },
+                )
+            result
+        } finally {
+            if (shouldInvalidate) {
+                invalidate()
+            }
+        }
+    }
 }
 
 /**

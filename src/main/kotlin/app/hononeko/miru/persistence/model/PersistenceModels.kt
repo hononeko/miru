@@ -144,7 +144,117 @@ data class PlaybackHistoryRecord(
     val player: PlayerRecord,
     val startedAtMs: Long,
     val stoppedAtMs: Long,
+    val liveSessionKey: String? = null,
 )
+
+data class SessionFinalizationRequest(
+    val session: ActiveSessionRecord,
+    val watchedDurationSec: Int,
+    val pausedDurationSec: Int,
+    val completionPercent: Double,
+    val isWatched: Boolean,
+    val peakStreamTech: StreamTechRecord,
+    val stoppedAtMs: Long,
+    val minPlayDurationSeconds: Int,
+    val resumeMergeWindowSeconds: Int,
+    val watchedThresholdPercent: Int,
+)
+
+sealed interface SessionFinalizationOutcome {
+    data object AlreadyFinalized : SessionFinalizationOutcome
+
+    data object BelowMinDuration : SessionFinalizationOutcome
+
+    data class Inserted(
+        val record: PlaybackHistoryRecord,
+    ) : SessionFinalizationOutcome
+
+    data class Merged(
+        val record: PlaybackHistoryRecord,
+        val wasPreviouslyWatched: Boolean,
+    ) : SessionFinalizationOutcome
+}
+
+private const val COMPLETION_PERCENT_SCALE = 100.0
+private val STREAM_CONVERSION_RANK = mapOf("direct_play" to 0, "direct_stream" to 1, "transcode" to 2)
+
+fun moreConvertedStreamTech(
+    earlier: StreamTechRecord,
+    later: StreamTechRecord,
+): StreamTechRecord {
+    val earlierRank = STREAM_CONVERSION_RANK[earlier.streamDecision.lowercase()] ?: 0
+    val laterRank = STREAM_CONVERSION_RANK[later.streamDecision.lowercase()] ?: 0
+    return if (earlierRank > laterRank) earlier else later
+}
+
+fun calculateCompletionPercent(
+    viewOffsetMs: Long,
+    durationMs: Long,
+): Double =
+    if (durationMs > 0L) {
+        ((viewOffsetMs.toDouble() / durationMs.toDouble()) * COMPLETION_PERCENT_SCALE).coerceIn(0.0, COMPLETION_PERCENT_SCALE)
+    } else {
+        0.0
+    }
+
+internal fun mergeHistoryCandidate(
+    candidate: PlaybackHistoryRecord,
+    request: SessionFinalizationRequest,
+): Pair<PlaybackHistoryRecord, Boolean> {
+    val record = request.session
+    val mergedViewOffsetMs =
+        if (record.viewOffsetMs > 0L) {
+            maxOf(candidate.viewOffsetMs, record.viewOffsetMs)
+        } else {
+            candidate.viewOffsetMs
+        }
+    val mergedMedia = if (record.media.durationMs > 0L) record.media else candidate.media
+    val mergedCompletion =
+        if (mergedMedia.durationMs > 0L) {
+            calculateCompletionPercent(mergedViewOffsetMs, mergedMedia.durationMs)
+        } else {
+            candidate.completionPercent
+        }
+    val wasPreviouslyWatched = candidate.isWatched
+    val merged =
+        candidate.copy(
+            media = mergedMedia,
+            viewOffsetMs = mergedViewOffsetMs,
+            watchedDurationSec = candidate.watchedDurationSec + request.watchedDurationSec,
+            pausedDurationSec = candidate.pausedDurationSec + request.pausedDurationSec,
+            completionPercent = mergedCompletion,
+            isWatched = wasPreviouslyWatched || mergedCompletion >= request.watchedThresholdPercent.toDouble(),
+            streamTech = moreConvertedStreamTech(candidate.streamTech, request.peakStreamTech),
+            player = record.player,
+            startedAtMs = candidate.startedAtMs,
+            stoppedAtMs = maxOf(candidate.stoppedAtMs, request.stoppedAtMs),
+        )
+    return merged to wasPreviouslyWatched
+}
+
+internal fun buildFinalizedHistoryRecord(
+    request: SessionFinalizationRequest,
+    historyId: String,
+): PlaybackHistoryRecord {
+    val record = request.session
+    return PlaybackHistoryRecord(
+        id = historyId,
+        serverId = record.serverId,
+        userId = record.userId,
+        externalImportKey = null,
+        media = record.media,
+        viewOffsetMs = record.viewOffsetMs,
+        watchedDurationSec = request.watchedDurationSec,
+        pausedDurationSec = request.pausedDurationSec,
+        completionPercent = request.completionPercent,
+        isWatched = request.isWatched,
+        streamTech = request.peakStreamTech,
+        player = record.player,
+        startedAtMs = record.startedAtMs,
+        stoppedAtMs = request.stoppedAtMs,
+        liveSessionKey = record.sessionKey,
+    )
+}
 
 enum class HistorySortField {
     STOPPED_AT,

@@ -25,12 +25,16 @@ import app.hononeko.miru.persistence.model.HistoryFilter
 import app.hononeko.miru.persistence.model.MediaMetadataRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.PlayerRecord
+import app.hononeko.miru.persistence.model.SessionFinalizationOutcome
+import app.hononeko.miru.persistence.model.SessionFinalizationRequest
 import app.hononeko.miru.persistence.model.StreamTechRecord
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.ExposedActiveSessionRepository
 import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
+import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
+import arrow.core.Either
 import arrow.core.left
 import arrow.core.right
 import io.kotest.assertions.arrow.core.shouldBeLeft
@@ -1442,6 +1446,149 @@ class SessionStateEngineTest :
                     recovered.reason shouldBe StopReason.CRASH_RECOVERY
                     recovered.historyRecord.shouldNotBeNull().isWatched shouldBe true
                     recovered.newlyWatched shouldBe true
+                }
+            }
+        }
+
+        test("closeAllSessionsForServer skips sessions already finalized by another engine") {
+            runTest {
+                newEnv().use { env ->
+                    env.seedServer()
+                    val engine1 = env.createEngine(config = SessionConfig(minPlayDurationSeconds = 60))
+                    val engine2 = env.createEngine(config = SessionConfig(minPlayDurationSeconds = 60))
+
+                    env.nowMs = 10_000L
+                    engine1
+                        .reconcile(
+                            listOf(
+                                sampleSnapshot(sessionKey = "s-1", ratingKey = "mov-1", viewOffsetMs = 100_000L),
+                                sampleSnapshot(sessionKey = "s-2", ratingKey = "mov-2", viewOffsetMs = 100_000L),
+                            ),
+                            ReconcileTrigger.NOTIFICATION,
+                        ).shouldBeRight()
+                    engine2.recoverFromPersistence().shouldBeRight()
+
+                    // engine2 closes only s-1 via explicit stop
+                    env.nowMs = 130_000L
+                    engine2
+                        .reconcile(
+                            listOf(
+                                sampleSnapshot(
+                                    sessionKey = "s-1",
+                                    ratingKey = "mov-1",
+                                    state = PlaybackState.STOPPED,
+                                    viewOffsetMs = 200_000L,
+                                ),
+                                sampleSnapshot(sessionKey = "s-2", ratingKey = "mov-2", viewOffsetMs = 200_000L),
+                            ),
+                            ReconcileTrigger.NOTIFICATION,
+                        ).shouldBeRight()
+
+                    // engine1 still had s-1 in memory; closeAllSessionsForServer emits only s-2
+                    val closed = engine1.closeAllSessionsForServer(DEFAULT_SERVER_ID).shouldBeRight()
+                    closed shouldHaveSize 1
+                    closed.single().key.sessionKey shouldBe "s-2"
+                    env.history.query(HistoryFilter(serverId = DEFAULT_SERVER_ID)).shouldBeRight().totalCount shouldBe 2L
+                }
+            }
+        }
+
+        test("fallback PlaybackHistoryRepository.finalizeActiveSession works with deleteByKey claim and handles already-claimed sessions") {
+            runTest {
+                newEnv().use { env ->
+                    env.seedServer()
+                    val fallbackHistory =
+                        object : PlaybackHistoryRepository by env.history {
+                            override val claimsActiveSessionOnFinalize: Boolean
+                                get() = false
+
+                            override suspend fun finalizeActiveSession(
+                                request: SessionFinalizationRequest,
+                                historyIdGenerator: () -> String,
+                            ): Either<MiruError.PersistenceError, SessionFinalizationOutcome> =
+                                super<PlaybackHistoryRepository>.finalizeActiveSession(request, historyIdGenerator)
+                        }
+                    val engine =
+                        SessionStateEngine(
+                            serverIdProvider = { DEFAULT_SERVER_ID.right() },
+                            userRepository = env.users,
+                            activeSessionRepository = env.sessions,
+                            playbackHistoryRepository = fallbackHistory,
+                            config = SessionConfig(minPlayDurationSeconds = 60, resumeMergeWindowSeconds = 120),
+                            clock = { env.nowMs },
+                        )
+
+                    // 1) Short play -> BelowMinDuration
+                    env.nowMs = 0L
+                    engine.reconcile(listOf(sampleSnapshot(sessionKey = "f-short", ratingKey = "rk-1")), ReconcileTrigger.NOTIFICATION)
+                        .shouldBeRight()
+                    env.nowMs = 10_000L
+                    val shortStop =
+                        engine
+                            .reconcile(
+                                listOf(sampleSnapshot(sessionKey = "f-short", ratingKey = "rk-1", state = PlaybackState.STOPPED)),
+                                ReconcileTrigger.NOTIFICATION,
+                            ).shouldBeRight()
+                            .single()
+                            .shouldBeInstanceOf<SessionEvent.SessionStopped>()
+                    shortStop.historyRecord.shouldBeNull()
+
+                    // 2) Full play -> Inserted, followed by trailing resume -> Merged
+                    env.nowMs = 100_000L
+                    engine.reconcile(listOf(sampleSnapshot(sessionKey = "f-1", ratingKey = "rk-2")), ReconcileTrigger.NOTIFICATION)
+                        .shouldBeRight()
+                    env.nowMs = 200_000L
+                    val fullStop =
+                        engine
+                            .reconcile(
+                                listOf(
+                                    sampleSnapshot(
+                                        sessionKey = "f-1",
+                                        ratingKey = "rk-2",
+                                        state = PlaybackState.STOPPED,
+                                        viewOffsetMs = 500_000L,
+                                    ),
+                                ),
+                                ReconcileTrigger.NOTIFICATION,
+                            ).shouldBeRight()
+                            .single()
+                            .shouldBeInstanceOf<SessionEvent.SessionStopped>()
+                    fullStop.historyRecord.shouldNotBeNull().watchedDurationSec shouldBe 100
+
+                    env.nowMs = 230_000L
+                    engine.reconcile(listOf(sampleSnapshot(sessionKey = "f-2", ratingKey = "rk-2")), ReconcileTrigger.NOTIFICATION)
+                        .shouldBeRight()
+                    env.nowMs = 260_000L
+                    val mergedStop =
+                        engine
+                            .reconcile(
+                                listOf(
+                                    sampleSnapshot(
+                                        sessionKey = "f-2",
+                                        ratingKey = "rk-2",
+                                        state = PlaybackState.STOPPED,
+                                        viewOffsetMs = 900_000L,
+                                    ),
+                                ),
+                                ReconcileTrigger.NOTIFICATION,
+                            ).shouldBeRight()
+                            .single()
+                            .shouldBeInstanceOf<SessionEvent.SessionStopped>()
+                    mergedStop.mergedIntoHistory shouldBe true
+                    mergedStop.historyRecord.shouldNotBeNull().watchedDurationSec shouldBe 130
+
+                    // 3) Already deleted before finalize -> returns null (no duplicate SessionStopped)
+                    env.nowMs = 500_000L
+                    engine.reconcile(listOf(sampleSnapshot(sessionKey = "f-3", ratingKey = "rk-3")), ReconcileTrigger.NOTIFICATION)
+                        .shouldBeRight()
+                    env.sessions.deleteByKey(ActiveSessionKey(DEFAULT_SERVER_ID, "f-3", "rk-3")).shouldBeRight() shouldBe true
+                    env.nowMs = 600_000L
+                    engine
+                        .reconcile(
+                            listOf(sampleSnapshot(sessionKey = "f-3", ratingKey = "rk-3", state = PlaybackState.STOPPED)),
+                            ReconcileTrigger.NOTIFICATION,
+                        ).shouldBeRight()
+                        .shouldBeEmpty()
                 }
             }
         }

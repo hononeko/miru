@@ -89,6 +89,7 @@ object PlaybackHistoryTable : Table("playback_history") {
     val serverId = text("server_id").references(MediaServersTable.id, onDelete = ReferenceOption.CASCADE)
     val userId = text("user_id").references(UsersTable.id, onDelete = ReferenceOption.CASCADE)
     val externalImportKey = text("external_import_key").nullable().uniqueIndex()
+    val liveSessionKey = text("live_session_key").nullable()
     val ratingKey = text("rating_key")
     val mediaType = text("media_type")
     val title = text("title")
@@ -232,6 +233,7 @@ object StreamTerminationAuditTable : Table("stream_termination_audit") {
     val videoResolution = text("video_resolution").nullable()
     val reason = text("reason")
     val errorDetail = text("error_detail").nullable()
+    val idempotencyKey = text("idempotency_key").nullable()
 
     override val primaryKey = PrimaryKey(id)
 }

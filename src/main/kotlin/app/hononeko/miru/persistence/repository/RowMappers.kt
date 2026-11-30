@@ -166,6 +166,7 @@ internal fun ResultRow.toPlaybackHistoryRecord(): PlaybackHistoryRecord =
             ),
         startedAtMs = this[PlaybackHistoryTable.startedAtMs],
         stoppedAtMs = this[PlaybackHistoryTable.stoppedAtMs],
+        liveSessionKey = this[PlaybackHistoryTable.liveSessionKey],
     )
 
 internal fun ResultRow.toPlaybackHistoryStatsRow(): PlaybackHistoryStatsRow =

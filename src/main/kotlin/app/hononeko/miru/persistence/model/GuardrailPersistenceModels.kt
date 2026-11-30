@@ -57,6 +57,7 @@ data class StreamTerminationAuditRecord(
     val videoResolution: String? = null,
     val reason: String,
     val errorDetail: String? = null,
+    val idempotencyKey: String? = null,
 )
 
 data class TerminationAuditFilter(

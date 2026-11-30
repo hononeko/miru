@@ -22,6 +22,8 @@ import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.OverviewStatsRow
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.PlayerRecord
+import app.hononeko.miru.persistence.model.SessionFinalizationOutcome
+import app.hononeko.miru.persistence.model.SessionFinalizationRequest
 import app.hononeko.miru.persistence.model.StreamTechRecord
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
@@ -39,6 +41,7 @@ import app.hononeko.miru.service.invalidatingStats
 import app.hononeko.miru.session.ReconcileTrigger
 import app.hononeko.miru.session.SessionStateEngine
 import arrow.core.Either
+import arrow.core.left
 import arrow.core.right
 import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
@@ -65,7 +68,14 @@ import java.sql.DriverManager
 import java.time.Instant
 import java.util.concurrent.atomic.AtomicInteger
 
-private val HISTORY_WRITE_METHODS = setOf("insert", "insertIfAbsentByImportKey", "insertBatchIfAbsentByImportKey", "updateMergedSession")
+private val HISTORY_WRITE_METHODS =
+    setOf(
+        "insert",
+        "insertIfAbsentByImportKey",
+        "insertBatchIfAbsentByImportKey",
+        "updateMergedSession",
+        "finalizeActiveSession",
+    )
 private val ADMIN = MiruPrincipal(accountId = "acc-admin", username = "admin", role = MiruRole.ADMIN)
 private const val CONCURRENT_CALLERS = 8
 private const val COALESCE_SETTLE_MS = 200L
@@ -327,6 +337,7 @@ fun statsCacheContractSpec(handleProvider: () -> DatabaseHandle): TestFactory =
         statsCachePlayWriteTests { env }
         statsCacheViewerWriteTests { env }
         statsCacheWriteCoverageTests { env }
+        statsCacheFinalizeSessionTests { env }
         statsCacheClockTests { env }
         statsCacheIsolationTests { env }
         statsCacheConcurrencyTests { env }
@@ -614,6 +625,85 @@ private fun FunSpecRootScope.statsCacheWriteCoverageTests(envProvider: () -> Sta
             for ((name, write) in passive) {
                 withClue(name) { generationsMovedBy(write) shouldBe 0L }
             }
+        }
+    }
+}
+
+private fun FunSpecRootScope.statsCacheFinalizeSessionTests(envProvider: () -> StatsCacheEnv) {
+    context("Stats cache finalizeActiveSession invalidation") {
+        test("invalidates only when finalizeActiveSession writes to history or fails") {
+            val env = envProvider()
+            env.seedServer("srv-1")
+            env.seedUser("u-alice")
+            val sessionsRepo = ExposedActiveSessionRepository(env.handle)
+            val active =
+                app.hononeko.miru.persistence.model.ActiveSessionRecord(
+                    serverId = "srv-1",
+                    sessionKey = "sc-live-1",
+                    sessionId = "plex-sc-1",
+                    userId = "u-alice",
+                    media = statsPlay("p-seed", "srv-1", "u-alice", "mov-live-sc", stoppedAtMs = 5_000L).media,
+                    viewOffsetMs = 1_000_000L,
+                    state = "playing",
+                    streamTech = StreamTechRecord(streamDecision = "direct_play"),
+                    player = PlayerRecord(playerName = "Web", playerPlatform = "Chrome", playerProduct = "Plex Web", location = "lan"),
+                    startedAtMs = 100_000L,
+                    lastSeenAtMs = 200_000L,
+                )
+            sessionsRepo.upsert(active).shouldBeRight()
+            val req =
+                SessionFinalizationRequest(
+                    session = active,
+                    watchedDurationSec = 100,
+                    pausedDurationSec = 0,
+                    completionPercent = 20.0,
+                    isWatched = false,
+                    peakStreamTech = active.streamTech,
+                    stoppedAtMs = 200_000L,
+                    minPlayDurationSeconds = 60,
+                    resumeMergeWindowSeconds = 120,
+                    watchedThresholdPercent = 85,
+                )
+            suspend fun generationsMovedBy(write: suspend () -> Unit): Long {
+                val before = env.cache.currentGeneration()
+                write()
+                return env.cache.currentGeneration() - before
+            }
+
+            generationsMovedBy {
+                env.history.finalizeActiveSession(req).shouldBeRight().shouldBeInstanceOf<SessionFinalizationOutcome.Inserted>()
+            } shouldBe 1L
+            generationsMovedBy {
+                env.history.finalizeActiveSession(req).shouldBeRight() shouldBe SessionFinalizationOutcome.AlreadyFinalized
+            } shouldBe 0L
+
+            val shortActive = active.copy(sessionKey = "sc-live-short", startedAtMs = 1_000_000L, lastSeenAtMs = 1_010_000L)
+            sessionsRepo.upsert(shortActive).shouldBeRight()
+            generationsMovedBy {
+                env.history
+                    .finalizeActiveSession(req.copy(session = shortActive, watchedDurationSec = 10, stoppedAtMs = 1_010_000L))
+                    .shouldBeRight() shouldBe SessionFinalizationOutcome.BelowMinDuration
+            } shouldBe 0L
+
+            val mergeActive = active.copy(sessionKey = "sc-live-merge", startedAtMs = 250_000L, lastSeenAtMs = 290_000L)
+            sessionsRepo.upsert(mergeActive).shouldBeRight()
+            generationsMovedBy {
+                env.history
+                    .finalizeActiveSession(req.copy(session = mergeActive, watchedDurationSec = 40, stoppedAtMs = 290_000L))
+                    .shouldBeRight()
+                    .shouldBeInstanceOf<SessionFinalizationOutcome.Merged>()
+            } shouldBe 1L
+
+            val failingHistory =
+                object : PlaybackHistoryRepository by env.history {
+                    override suspend fun finalizeActiveSession(
+                        request: SessionFinalizationRequest,
+                        historyIdGenerator: () -> String,
+                    ) = MiruError.PersistenceError("active_session_finalize", "io").left()
+                }.invalidatingStats(env.cache)
+            generationsMovedBy {
+                failingHistory.finalizeActiveSession(req).shouldBeLeft()
+            } shouldBe 1L
         }
     }
 }

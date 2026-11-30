@@ -17,13 +17,19 @@ import app.hononeko.miru.persistence.model.MediaPlaySummary
 import app.hononeko.miru.persistence.model.OverviewStatsRow
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.PlaybackHistoryStatsRow
+import app.hononeko.miru.persistence.model.SessionFinalizationOutcome
+import app.hononeko.miru.persistence.model.SessionFinalizationRequest
 import app.hononeko.miru.persistence.model.UserPlaybackBreakdownRow
 import app.hononeko.miru.persistence.model.UserPlaybackSummary
+import app.hononeko.miru.persistence.model.buildFinalizedHistoryRecord
+import app.hononeko.miru.persistence.model.mergeHistoryCandidate
+import app.hononeko.miru.persistence.table.ActiveSessionsTable
 import app.hononeko.miru.persistence.table.AuthAccountMediaUsersTable
 import app.hononeko.miru.persistence.table.MediaItemsCacheTable
 import app.hononeko.miru.persistence.table.PlaybackHistoryTable
 import app.hononeko.miru.persistence.table.UsersTable
 import arrow.core.Either
+import arrow.core.raise.either
 import org.jetbrains.exposed.v1.core.Case
 import org.jetbrains.exposed.v1.core.Coalesce
 import org.jetbrains.exposed.v1.core.Expression
@@ -44,6 +50,7 @@ import org.jetbrains.exposed.v1.core.greaterEq
 import org.jetbrains.exposed.v1.core.inList
 import org.jetbrains.exposed.v1.core.intLiteral
 import org.jetbrains.exposed.v1.core.isNotNull
+import org.jetbrains.exposed.v1.core.isNull
 import org.jetbrains.exposed.v1.core.less
 import org.jetbrains.exposed.v1.core.lessEq
 import org.jetbrains.exposed.v1.core.like
@@ -52,11 +59,13 @@ import org.jetbrains.exposed.v1.core.or
 import org.jetbrains.exposed.v1.core.statements.UpdateBuilder
 import org.jetbrains.exposed.v1.core.sum
 import org.jetbrains.exposed.v1.jdbc.Database
+import org.jetbrains.exposed.v1.jdbc.deleteWhere
 import org.jetbrains.exposed.v1.jdbc.insert
 import org.jetbrains.exposed.v1.jdbc.insertIgnore
 import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.update
+import java.util.UUID
 import kotlin.math.roundToLong
 
 private const val IMPORT_KEY_QUERY_CHUNK_SIZE = 500
@@ -64,6 +73,7 @@ private const val WATCH_TIME_KEY_CHUNK_SIZE = 500
 private const val STATS_STREAM_FETCH_SIZE = 500
 private const val COMPLETION_ROUNDING_SCALE = 100.0
 private const val MILLIS_PER_UTC_HOUR = 3_600_000L
+private const val MILLIS_PER_SECOND = 1_000L
 
 @Suppress("TooManyFunctions")
 interface PlaybackHistoryRepository {
@@ -86,6 +96,43 @@ interface PlaybackHistoryRepository {
     ): Either<MiruError.PersistenceError, PlaybackHistoryRecord?>
 
     suspend fun updateMergedSession(record: PlaybackHistoryRecord): Either<MiruError.PersistenceError, Boolean>
+
+    /** Whether [finalizeActiveSession] atomically deletes the active session row in the same transaction. */
+    val claimsActiveSessionOnFinalize: Boolean
+        get() = false
+
+    suspend fun finalizeActiveSession(
+        request: SessionFinalizationRequest,
+        historyIdGenerator: () -> String = { UUID.randomUUID().toString() },
+    ): Either<MiruError.PersistenceError, SessionFinalizationOutcome> =
+        either {
+            val record = request.session
+            if (request.resumeMergeWindowSeconds > 0) {
+                val minStoppedAtMs = record.startedAtMs - request.resumeMergeWindowSeconds * MILLIS_PER_SECOND
+                val candidate =
+                    findLatestMergeCandidate(
+                        serverId = record.serverId,
+                        userId = record.userId,
+                        ratingKey = record.media.ratingKey,
+                        minStoppedAtMs = minStoppedAtMs,
+                        playerMachineId = record.player.playerMachineId,
+                    ).bind()
+                if (candidate != null &&
+                    candidate.stoppedAtMs <= record.startedAtMs &&
+                    candidate.player.playerMachineId == record.player.playerMachineId
+                ) {
+                    val (merged, wasPreviouslyWatched) = mergeHistoryCandidate(candidate, request)
+                    updateMergedSession(merged).bind()
+                    return@either SessionFinalizationOutcome.Merged(merged, wasPreviouslyWatched)
+                }
+            }
+            if (request.watchedDurationSec < request.minPlayDurationSeconds) {
+                return@either SessionFinalizationOutcome.BelowMinDuration
+            }
+            val historyRecord = buildFinalizedHistoryRecord(request, historyIdGenerator())
+            insert(historyRecord).bind()
+            SessionFinalizationOutcome.Inserted(historyRecord)
+        }
 
     suspend fun query(filter: HistoryFilter): Either<MiruError.PersistenceError, HistoryPage>
 
@@ -354,35 +401,76 @@ class ExposedPlaybackHistoryRepository(
                 ?.toPlaybackHistoryRecord()
         }
 
+    override val claimsActiveSessionOnFinalize: Boolean
+        get() = true
+
+    override suspend fun finalizeActiveSession(
+        request: SessionFinalizationRequest,
+        historyIdGenerator: () -> String,
+    ): Either<MiruError.PersistenceError, SessionFinalizationOutcome> =
+        database.exposedQuery("active_session_finalize") {
+            val record = request.session
+            val key = record.key
+            val deleted =
+                ActiveSessionsTable.deleteWhere {
+                    (ActiveSessionsTable.serverId eq key.serverId) and
+                        (ActiveSessionsTable.sessionKey eq key.sessionKey) and
+                        (ActiveSessionsTable.ratingKey eq key.ratingKey)
+                }
+            if (deleted == 0) {
+                return@exposedQuery SessionFinalizationOutcome.AlreadyFinalized
+            }
+
+            if (request.resumeMergeWindowSeconds > 0) {
+                val minStoppedAtMs = record.startedAtMs - request.resumeMergeWindowSeconds * MILLIS_PER_SECOND
+                val playerMachineId = record.player.playerMachineId
+                val playerCond =
+                    if (playerMachineId != null) {
+                        PlaybackHistoryTable.playerMachineId eq playerMachineId
+                    } else {
+                        PlaybackHistoryTable.playerMachineId.isNull()
+                    }
+                val candidate =
+                    PlaybackHistoryTable
+                        .selectAll()
+                        .where {
+                            (PlaybackHistoryTable.serverId eq key.serverId) and
+                                (PlaybackHistoryTable.userId eq record.userId) and
+                                (PlaybackHistoryTable.ratingKey eq key.ratingKey) and
+                                (PlaybackHistoryTable.stoppedAtMs greaterEq minStoppedAtMs) and
+                                (PlaybackHistoryTable.stoppedAtMs lessEq record.startedAtMs) and
+                                playerCond
+                        }.orderBy(PlaybackHistoryTable.stoppedAtMs to SortOrder.DESC, PlaybackHistoryTable.id to SortOrder.ASC)
+                        .limit(1)
+                        .singleOrNull()
+                        ?.toPlaybackHistoryRecord()
+
+                if (candidate != null) {
+                    val (merged, wasPreviouslyWatched) = mergeHistoryCandidate(candidate, request)
+                    PlaybackHistoryTable.update({ PlaybackHistoryTable.id eq merged.id }) {
+                        populateMergeUpdate(it, merged, updateStartedAt = false)
+                    }
+                    return@exposedQuery SessionFinalizationOutcome.Merged(merged, wasPreviouslyWatched)
+                }
+            }
+
+            if (request.watchedDurationSec < request.minPlayDurationSeconds) {
+                return@exposedQuery SessionFinalizationOutcome.BelowMinDuration
+            }
+
+            val historyRecord = buildFinalizedHistoryRecord(request, historyIdGenerator())
+            val insertedCount = PlaybackHistoryTable.insertIgnore { populateInsert(it, historyRecord) }.insertedCount
+            if (insertedCount == 0) {
+                SessionFinalizationOutcome.AlreadyFinalized
+            } else {
+                SessionFinalizationOutcome.Inserted(historyRecord)
+            }
+        }
+
     override suspend fun updateMergedSession(record: PlaybackHistoryRecord): Either<MiruError.PersistenceError, Boolean> =
         database.exposedQuery("playback_history_update_merged") {
             PlaybackHistoryTable.update({ PlaybackHistoryTable.id eq record.id }) {
-                it[viewOffsetMs] = record.viewOffsetMs
-                it[watchedDurationSec] = record.watchedDurationSec
-                it[pausedDurationSec] = record.pausedDurationSec
-                it[completionPercent] = record.completionPercent
-                it[isWatched] = record.isWatched
-                it[streamDecision] = record.streamTech.streamDecision
-                it[videoDecision] = record.streamTech.videoDecision
-                it[audioDecision] = record.streamTech.audioDecision
-                it[hwTranscode] = record.streamTech.hwTranscode
-                it[videoCodec] = record.streamTech.videoCodec
-                it[audioCodec] = record.streamTech.audioCodec
-                it[videoResolution] = record.streamTech.videoResolution
-                it[bandwidthKbps] = record.streamTech.bandwidthKbps
-                it[transcodeVideoCodec] = record.streamTech.transcodeVideoCodec
-                it[transcodeAudioCodec] = record.streamTech.transcodeAudioCodec
-                it[container] = record.streamTech.container
-                it[transcodeContainer] = record.streamTech.transcodeContainer
-                it[subtitleDecision] = record.streamTech.subtitleDecision
-                it[playerName] = record.player.playerName
-                it[playerPlatform] = record.player.playerPlatform
-                it[playerProduct] = record.player.playerProduct
-                it[playerMachineId] = record.player.playerMachineId
-                it[ipAddress] = record.player.ipAddress
-                it[location] = record.player.location
-                it[startedAtMs] = record.startedAtMs
-                it[stoppedAtMs] = record.stoppedAtMs
+                populateMergeUpdate(it, record, updateStartedAt = true)
             } > 0
         }
 
@@ -1178,6 +1266,7 @@ class ExposedPlaybackHistoryRepository(
         stmt[PlaybackHistoryTable.serverId] = record.serverId
         stmt[PlaybackHistoryTable.userId] = record.userId
         stmt[PlaybackHistoryTable.externalImportKey] = record.externalImportKey
+        stmt[PlaybackHistoryTable.liveSessionKey] = record.liveSessionKey
         stmt[PlaybackHistoryTable.ratingKey] = record.media.ratingKey
         stmt[PlaybackHistoryTable.mediaType] = record.media.mediaType
         stmt[PlaybackHistoryTable.title] = record.media.title
@@ -1216,6 +1305,41 @@ class ExposedPlaybackHistoryRepository(
         stmt[PlaybackHistoryTable.startedAtMs] = record.startedAtMs
         stmt[PlaybackHistoryTable.stoppedAtMs] = record.stoppedAtMs
     }
+}
+
+private fun populateMergeUpdate(
+    stmt: UpdateBuilder<*>,
+    record: PlaybackHistoryRecord,
+    updateStartedAt: Boolean,
+) {
+    stmt[PlaybackHistoryTable.viewOffsetMs] = record.viewOffsetMs
+    stmt[PlaybackHistoryTable.watchedDurationSec] = record.watchedDurationSec
+    stmt[PlaybackHistoryTable.pausedDurationSec] = record.pausedDurationSec
+    stmt[PlaybackHistoryTable.completionPercent] = record.completionPercent
+    stmt[PlaybackHistoryTable.isWatched] = record.isWatched
+    stmt[PlaybackHistoryTable.streamDecision] = record.streamTech.streamDecision
+    stmt[PlaybackHistoryTable.videoDecision] = record.streamTech.videoDecision
+    stmt[PlaybackHistoryTable.audioDecision] = record.streamTech.audioDecision
+    stmt[PlaybackHistoryTable.hwTranscode] = record.streamTech.hwTranscode
+    stmt[PlaybackHistoryTable.videoCodec] = record.streamTech.videoCodec
+    stmt[PlaybackHistoryTable.audioCodec] = record.streamTech.audioCodec
+    stmt[PlaybackHistoryTable.videoResolution] = record.streamTech.videoResolution
+    stmt[PlaybackHistoryTable.bandwidthKbps] = record.streamTech.bandwidthKbps
+    stmt[PlaybackHistoryTable.transcodeVideoCodec] = record.streamTech.transcodeVideoCodec
+    stmt[PlaybackHistoryTable.transcodeAudioCodec] = record.streamTech.transcodeAudioCodec
+    stmt[PlaybackHistoryTable.container] = record.streamTech.container
+    stmt[PlaybackHistoryTable.transcodeContainer] = record.streamTech.transcodeContainer
+    stmt[PlaybackHistoryTable.subtitleDecision] = record.streamTech.subtitleDecision
+    stmt[PlaybackHistoryTable.playerName] = record.player.playerName
+    stmt[PlaybackHistoryTable.playerPlatform] = record.player.playerPlatform
+    stmt[PlaybackHistoryTable.playerProduct] = record.player.playerProduct
+    stmt[PlaybackHistoryTable.playerMachineId] = record.player.playerMachineId
+    stmt[PlaybackHistoryTable.ipAddress] = record.player.ipAddress
+    stmt[PlaybackHistoryTable.location] = record.player.location
+    if (updateStartedAt) {
+        stmt[PlaybackHistoryTable.startedAtMs] = record.startedAtMs
+    }
+    stmt[PlaybackHistoryTable.stoppedAtMs] = record.stoppedAtMs
 }
 
 /** A [ClientStatsRow] for a group of plays, whose watch time is the group's and not on the row. */

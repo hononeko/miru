@@ -90,6 +90,13 @@ Miru keeps the results of stats requests (overview, user, heatmap, clients and w
 | --- | --- | --- |
 | `ENABLE_TAUTULLI_COMPAT_API` | `false` | `true` answers the part of Tautulli's API that Kometa and Seerr use at `/api/v2`. See [Tautulli API](tautulli-api.md). |
 
+## Tautulli import
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `TAUTULLI_MAX_IMPORT_BYTES` | `1073741824` (1 GiB) | Maximum uncompressed `tautulli.db` size in bytes accepted by the chunked import endpoints, from `1048576` (1 MiB) to `4294967296` (4 GiB). |
+| `TAUTULLI_IMPORT_TMP_DIR` | *(auto)* | Staging directory for chunked Tautulli database uploads and decompression. When unset, SQLite deployments stage under `<sqliteParent>/.miru-import-tmp` (the persistent `/data` volume) if writable, and PostgreSQL or in-memory SQLite deployments fall back to `<java.io.tmpdir>/miru-import-tmp`. |
+
 ## Prometheus metrics
 
 | Variable | Default | Description |

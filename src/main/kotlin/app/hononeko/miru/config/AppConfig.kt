@@ -3,12 +3,16 @@ package app.hononeko.miru.config
 import app.hononeko.miru.auth.CredentialCrypto
 import app.hononeko.miru.auth.PasswordPolicy
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.model.GuardrailMode
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
 import io.ktor.server.config.ApplicationConfig
+import org.slf4j.LoggerFactory
 import java.net.URI
+import java.nio.file.Files
+import java.nio.file.Path
 
 enum class AuthMode {
     LOCAL,
@@ -215,6 +219,17 @@ data class StatsCacheConfig(
     }
 }
 
+data class TautulliImportConfig(
+    val maxUploadBytes: Long = DEFAULT_MAX_UPLOAD_BYTES,
+    val tmpDir: String? = null,
+) {
+    companion object {
+        const val DEFAULT_MAX_UPLOAD_BYTES: Long = 1_073_741_824L
+        const val MIN_MAX_UPLOAD_BYTES: Long = 1_048_576L
+        const val MAX_MAX_UPLOAD_BYTES: Long = 4_294_967_296L
+    }
+}
+
 data class AppConfig(
     val server: ServerConfig,
     val database: DatabaseConfig,
@@ -226,7 +241,52 @@ data class AppConfig(
     val metrics: MetricsConfig = MetricsConfig(),
     val jellyfin: JellyfinConfig = JellyfinConfig(),
     val statsCache: StatsCacheConfig = StatsCacheConfig(),
+    val tautulliImport: TautulliImportConfig = TautulliImportConfig(),
 )
+
+private val stagingDirLogger = LoggerFactory.getLogger("app.hononeko.miru.config.TautulliImportStaging")
+
+/**
+ * Resolves the staging directory for chunked Tautulli database uploads.
+ *
+ * Explicit `TAUTULLI_IMPORT_TMP_DIR` wins; otherwise file-backed SQLite deployments stage under
+ * `<sqliteParent>/.miru-import-tmp` (typically the persistent `/data` PVC rather than Kubernetes's
+ * 512 MiB `/tmp` emptyDir), falling back to `<java.io.tmpdir>/miru-import-tmp` if unavailable or
+ * when running against PostgreSQL or an in-memory SQLite database.
+ */
+fun resolveTautulliImportStagingDir(config: AppConfig): Path {
+    val configured = config.tautulliImport.tmpDir?.trim()?.takeIf { it.isNotEmpty() }
+    if (configured != null) {
+        return Path.of(configured)
+    }
+
+    val fallback = Path.of(System.getProperty("java.io.tmpdir")).resolve("miru-import-tmp")
+    val sqliteDb = config.database as? DatabaseConfig.Sqlite ?: return fallback
+    val trimmedPath = sqliteDb.path.trim()
+    if (DatabaseFactory.isInMemorySqlite(trimmedPath) || trimmedPath.lowercase().startsWith("file:")) {
+        return fallback
+    }
+
+    val parent = Path.of(trimmedPath).toAbsolutePath().normalize().parent ?: return fallback
+    val candidate = parent.resolve(".miru-import-tmp")
+    return runCatching {
+        Files.createDirectories(candidate)
+        check(Files.isDirectory(candidate) && Files.isWritable(candidate)) {
+            "Staging directory is not writable: $candidate"
+        }
+        val probe = Files.createTempFile(candidate, ".write-probe-", ".tmp")
+        Files.deleteIfExists(probe)
+        candidate
+    }.getOrElse { ex ->
+        stagingDirLogger.warn(
+            "Unable to use SQLite staging directory '{}', falling back to '{}': {}",
+            candidate,
+            fallback,
+            ex.message ?: ex::class.simpleName,
+        )
+        fallback
+    }
+}
 
 data class DatabaseAndSessionConfig(
     val database: DatabaseConfig,
@@ -258,6 +318,7 @@ object AppConfigLoader {
             val tautulliCompat = parseTautulliCompatConfig(get, errors)
             val metrics = parseMetricsConfig(get, errors)
             val statsCache = parseStatsCacheConfig(get, errors)
+            val tautulliImport = parseTautulliImportConfig(get, errors)
 
             ensure(errors.isEmpty()) {
                 MiruError.ValidationError(
@@ -277,6 +338,7 @@ object AppConfigLoader {
                 metrics = metrics,
                 jellyfin = jellyfin,
                 statsCache = statsCache,
+                tautulliImport = tautulliImport,
             )
         }
 
@@ -562,6 +624,29 @@ object AppConfigLoader {
         return StatsCacheConfig(
             maxMegabytes = maxMegabytes ?: StatsCacheConfig.DEFAULT_MAX_MEGABYTES,
             ttlSeconds = ttlSeconds ?: StatsCacheConfig.DEFAULT_TTL_SECONDS,
+        )
+    }
+
+    private fun parseTautulliImportConfig(
+        get: (String, String, String?) -> String?,
+        errors: MutableMap<String, String>,
+    ): TautulliImportConfig {
+        val maxRaw =
+            get("TAUTULLI_MAX_IMPORT_BYTES", "miru.tautulliImport.maxUploadBytes", null)
+                ?: TautulliImportConfig.DEFAULT_MAX_UPLOAD_BYTES.toString()
+        val maxUploadBytes = maxRaw.toLongOrNull()
+        if (
+            maxUploadBytes == null ||
+            maxUploadBytes !in TautulliImportConfig.MIN_MAX_UPLOAD_BYTES..TautulliImportConfig.MAX_MAX_UPLOAD_BYTES
+        ) {
+            errors["TAUTULLI_MAX_IMPORT_BYTES"] =
+                "must be an integer between ${TautulliImportConfig.MIN_MAX_UPLOAD_BYTES} " +
+                "and ${TautulliImportConfig.MAX_MAX_UPLOAD_BYTES}"
+        }
+        val tmpDir = get("TAUTULLI_IMPORT_TMP_DIR", "miru.tautulliImport.tmpDir", null)
+        return TautulliImportConfig(
+            maxUploadBytes = maxUploadBytes ?: TautulliImportConfig.DEFAULT_MAX_UPLOAD_BYTES,
+            tmpDir = tmpDir,
         )
     }
 

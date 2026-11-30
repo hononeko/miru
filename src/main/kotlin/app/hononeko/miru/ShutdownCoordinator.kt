@@ -1,8 +1,12 @@
 package app.hononeko.miru
 
 import app.hononeko.miru.adapter.plex.RealtimeLifecycle
+import app.hononeko.miru.importer.TautulliImportJobManager
+import app.hononeko.miru.persistence.DatabaseHandle
 import io.ktor.server.application.Application
+import io.ktor.server.application.ApplicationStarted
 import io.ktor.server.application.ApplicationStopPreparing
+import io.ktor.server.application.ApplicationStopped
 import io.ktor.server.application.ApplicationStopping
 import io.ktor.util.AttributeKey
 import kotlinx.coroutines.CancellationException
@@ -10,9 +14,11 @@ import kotlinx.coroutines.CompletableJob
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import org.slf4j.LoggerFactory
 import java.util.Collections
@@ -151,6 +157,7 @@ internal fun buildBackgroundShutdownTasks(
     syncServices: SyncServices,
     realtimes: List<RealtimeLifecycle>,
     metricsRuntime: MetricsRuntime?,
+    tautulliImportJobManager: TautulliImportJobManager? = null,
 ): List<NamedShutdownTask> {
     val tasks = mutableListOf<NamedShutdownTask>()
     realtimes.forEachIndexed { index, realtime ->
@@ -182,6 +189,9 @@ internal fun buildBackgroundShutdownTasks(
     metricsRuntime?.service?.let { service ->
         tasks += NamedShutdownTask("metrics-service") { service.stop() }
     }
+    tautulliImportJobManager?.let { manager ->
+        tasks += NamedShutdownTask("tautulli-import-jobs") { manager.stop() }
+    }
     return tasks
 }
 
@@ -203,4 +213,200 @@ internal fun logShutdownSummary(
             summary.timedOut.joinToString(", "),
         )
     }
+}
+
+private const val METRICS_SERVER_STOP_GRACE_MS = 500L
+private const val METRICS_SERVER_STOP_TIMEOUT_MS = 2_000L
+
+internal fun Application.registerLifecycleHandlers(
+    syncServices: SyncServices,
+    databaseHandle: DatabaseHandle,
+    vararg clients: AutoCloseable?,
+) {
+    registerLifecycleHandlers(
+        syncServices = syncServices,
+        databaseHandle = databaseHandle,
+        metricsRuntime = null,
+        realtime = null,
+        clients = clients,
+    )
+}
+
+internal fun Application.registerLifecycleHandlers(
+    syncServices: SyncServices,
+    databaseHandle: DatabaseHandle,
+    metricsRuntime: MetricsRuntime?,
+    vararg clients: AutoCloseable?,
+) {
+    registerLifecycleHandlers(
+        syncServices = syncServices,
+        databaseHandle = databaseHandle,
+        metricsRuntime = metricsRuntime,
+        realtime = null,
+        clients = clients,
+    )
+}
+
+internal fun Application.registerLifecycleHandlers(
+    syncServices: SyncServices,
+    databaseHandle: DatabaseHandle,
+    metricsRuntime: MetricsRuntime?,
+    realtime: RealtimeLifecycle?,
+    vararg clients: AutoCloseable?,
+) {
+    registerLifecycleHandlers(
+        syncServices = syncServices,
+        databaseHandle = databaseHandle,
+        metricsRuntime = metricsRuntime,
+        realtime = realtime,
+        tautulliImportJobManager = null,
+        clients = clients,
+    )
+}
+
+@Suppress("LongParameterList")
+internal fun Application.registerLifecycleHandlers(
+    syncServices: SyncServices,
+    databaseHandle: DatabaseHandle,
+    metricsRuntime: MetricsRuntime?,
+    realtime: RealtimeLifecycle?,
+    tautulliImportJobManager: TautulliImportJobManager?,
+    vararg clients: AutoCloseable?,
+) {
+    ensureSseShutdownJob()
+    val shutdownState = lifecycleShutdownState()
+    shutdownState.hasUnifiedHandler.set(true)
+    if (realtime != null) {
+        shutdownState.registerRealtime(realtime)
+    }
+
+    val allCollectors = listOf(syncServices.libraryStatsCollector) + syncServices.additionalLibraryCollectors
+    val allUserSyncs = listOf(syncServices.plexUserSyncService) + syncServices.additionalUserSyncServices
+    monitor.subscribe(ApplicationStarted) {
+        logger.info("Starting real-time pipeline, library stats collectors, media user sync, webhooks, and session cleanup")
+        shutdownState.registeredRealtimes().forEach { activeRealtime ->
+            if (shutdownState.markStartedIfNew(activeRealtime)) {
+                activeRealtime.start()
+            }
+        }
+        allCollectors.forEach { collector -> collector.start() }
+        allUserSyncs.forEach { userSync -> userSync.start() }
+        syncServices.streamGuardrailRunner?.start()
+        syncServices.webhookDispatcher?.start()
+        syncServices.webhookRunner?.start()
+        syncServices.sessionCleanupService?.start()
+        metricsRuntime?.service?.start()
+    }
+    monitor.subscribe(ApplicationStopping) {
+        cancelSseStreams()
+        logger.info("Stopping real-time pipeline, library stats collectors, media user sync, webhooks, and session cleanup")
+        val tasks =
+            buildBackgroundShutdownTasks(
+                syncServices = syncServices,
+                realtimes = shutdownState.registeredRealtimes(),
+                metricsRuntime = metricsRuntime,
+                tautulliImportJobManager = tautulliImportJobManager,
+            )
+        val summary = runBlocking { stopAllWithBudget(OVERALL_SHUTDOWN_BUDGET, tasks) }
+        logShutdownSummary(summary, OVERALL_SHUTDOWN_BUDGET, phase = "shutdown")
+        syncServices.libraryCollectorScope.cancel()
+        syncServices.userSyncScope.cancel()
+        syncServices.guardrailScope?.cancel()
+        syncServices.webhookScope?.cancel()
+        syncServices.sessionCleanupScope?.cancel()
+        metricsRuntime?.scope?.cancel()
+        metricsRuntime?.dedicatedServer?.let { metricsServer ->
+            runCatching { metricsServer.stop(METRICS_SERVER_STOP_GRACE_MS, METRICS_SERVER_STOP_TIMEOUT_MS) }
+                .onFailure { err -> logger.warn("Failed to stop Prometheus metrics listener on shutdown: {}", err.message) }
+        }
+    }
+    monitor.subscribe(ApplicationStopped) {
+        logger.info("Closing external HTTP clients and database handle")
+        clients.forEach { client ->
+            if (client != null) {
+                runCatching { client.close() }
+                    .onFailure { err -> logger.warn("Failed to close HTTP client on shutdown: {}", err.message) }
+            }
+        }
+        metricsRuntime?.service?.let { service ->
+            runCatching { service.close() }
+                .onFailure { err -> logger.warn("Failed to close metrics registry on shutdown: {}", err.message) }
+        }
+        runCatching { databaseHandle.close() }
+            .onFailure { err -> logger.warn("Failed to close database handle on shutdown: {}", err.message) }
+    }
+}
+
+internal fun cleanupOnStartupFailure(
+    syncServices: SyncServices,
+    plexRuntimeManager: RealtimeLifecycle,
+    databaseHandle: DatabaseHandle,
+    vararg clients: AutoCloseable?,
+) {
+    cleanupOnStartupFailure(
+        syncServices = syncServices,
+        plexRuntimeManager = plexRuntimeManager,
+        databaseHandle = databaseHandle,
+        metricsRuntime = null,
+        clients = clients,
+    )
+}
+
+internal fun cleanupOnStartupFailure(
+    syncServices: SyncServices,
+    plexRuntimeManager: RealtimeLifecycle,
+    databaseHandle: DatabaseHandle,
+    metricsRuntime: MetricsRuntime?,
+    vararg clients: AutoCloseable?,
+) {
+    cleanupOnStartupFailure(
+        syncServices = syncServices,
+        plexRuntimeManager = plexRuntimeManager,
+        databaseHandle = databaseHandle,
+        metricsRuntime = metricsRuntime,
+        tautulliImportJobManager = null,
+        clients = clients,
+    )
+}
+
+@Suppress("LongParameterList")
+internal fun cleanupOnStartupFailure(
+    syncServices: SyncServices,
+    plexRuntimeManager: RealtimeLifecycle,
+    databaseHandle: DatabaseHandle,
+    metricsRuntime: MetricsRuntime?,
+    tautulliImportJobManager: TautulliImportJobManager?,
+    vararg clients: AutoCloseable?,
+) {
+    val tasks =
+        buildBackgroundShutdownTasks(
+            syncServices = syncServices,
+            realtimes = listOf(plexRuntimeManager),
+            metricsRuntime = metricsRuntime,
+            tautulliImportJobManager = tautulliImportJobManager,
+        )
+    val summary = runBlocking { stopAllWithBudget(OVERALL_SHUTDOWN_BUDGET, tasks) }
+    logShutdownSummary(summary, OVERALL_SHUTDOWN_BUDGET, phase = "startup failure cleanup")
+    syncServices.libraryCollectorScope.cancel()
+    syncServices.userSyncScope.cancel()
+    syncServices.guardrailScope?.cancel()
+    syncServices.webhookScope?.cancel()
+    syncServices.sessionCleanupScope?.cancel()
+    metricsRuntime?.scope?.cancel()
+    metricsRuntime?.dedicatedServer?.let { metricsServer ->
+        runCatching { metricsServer.stop(METRICS_SERVER_STOP_GRACE_MS, METRICS_SERVER_STOP_TIMEOUT_MS) }
+            .onFailure { err -> logger.warn("Failed to stop Prometheus metrics listener after failure: {}", err.message) }
+    }
+    metricsRuntime?.service?.let { service ->
+        runCatching { service.close() }
+            .onFailure { err -> logger.warn("Failed to close metrics registry after failure: {}", err.message) }
+    }
+    clients.forEach { client ->
+        if (client != null) {
+            runCatching { client.close() }
+                .onFailure { err -> logger.warn("Failed to close HTTP client after server failure: {}", err.message) }
+        }
+    }
+    runCatching { databaseHandle.close() }
+        .onFailure { err -> logger.warn("Failed to close database handle after server failure: {}", err.message) }
 }

@@ -23,6 +23,7 @@ import app.hononeko.miru.auth.oidc.OidcAuthService
 import app.hononeko.miru.auth.oidc.OidcClient
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AppConfigLoader
+import app.hononeko.miru.config.resolveTautulliImportStagingDir
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.health.NamedReadinessCheck
 import app.hononeko.miru.health.ReadinessService
@@ -53,6 +54,7 @@ import app.hononeko.miru.http.streamsAndUsersRoutes
 import app.hononeko.miru.http.tautulliCompatRoutes
 import app.hononeko.miru.http.webhookRoutes
 import app.hononeko.miru.importer.TautulliCli
+import app.hononeko.miru.importer.TautulliImportJobManager
 import app.hononeko.miru.importer.TautulliImporterService
 import app.hononeko.miru.library.LibraryStatsCollector
 import app.hononeko.miru.library.LibrarySyncMode
@@ -109,7 +111,6 @@ import io.ktor.http.HttpMethod
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.server.application.Application
 import io.ktor.server.application.ApplicationStarted
-import io.ktor.server.application.ApplicationStopped
 import io.ktor.server.application.ApplicationStopping
 import io.ktor.server.application.install
 import io.ktor.server.config.ApplicationConfig
@@ -155,8 +156,6 @@ private val DEFAULT_SSE_KEEPALIVE_INTERVAL = 15.seconds
 private const val COMPRESSION_MIN_SIZE_BYTES = 1024L
 internal const val NETTY_SHUTDOWN_GRACE_PERIOD_MS = 1_000L
 internal const val NETTY_SHUTDOWN_TIMEOUT_MS = 3_000L
-private const val METRICS_SERVER_STOP_GRACE_MS = 500L
-private const val METRICS_SERVER_STOP_TIMEOUT_MS = 2_000L
 private const val MILLIS_PER_SECOND = 1_000L
 
 /** Default request body size limit enforced on JSON and general API endpoints (64 KiB). */
@@ -217,6 +216,13 @@ private fun runServer() {
         createTautulliImporterService(mediaServerRepository, userRepository, playbackHistoryRepository, appConfig, accountRepository) {
             authService.invalidateAccount(it)
         }
+    val tautulliImportJobManager =
+        TautulliImportJobManager(
+            tautulliImporterService = tautulliImporterService,
+            stagingDir = resolveTautulliImportStagingDir(appConfig),
+            maxUncompressedBytes = appConfig.tautulliImport.maxUploadBytes,
+            watchedThresholdPercent = appConfig.session.watchedThresholdPercent,
+        )
     val wiring =
         createCoreServiceWiring(
             appConfig = appConfig,
@@ -273,6 +279,7 @@ private fun runServer() {
             historyAndStatsService = historyAndStatsService,
             metricsRuntime = metricsRuntime,
             mediaServerManagementService = mediaServerManagementService,
+            tautulliImportJobManager = tautulliImportJobManager,
         )
     try {
         metricsRuntime?.dedicatedServer?.let { dedicatedMetricsServer ->
@@ -282,10 +289,11 @@ private fun runServer() {
         server.start(wait = true)
     } catch (e: Throwable) {
         cleanupOnStartupFailure(
-            wiring.syncServices,
-            wiring.mediaServerRegistry,
-            databaseHandle,
-            metricsRuntime,
+            syncServices = wiring.syncServices,
+            plexRuntimeManager = wiring.mediaServerRegistry,
+            databaseHandle = databaseHandle,
+            metricsRuntime = metricsRuntime,
+            tautulliImportJobManager = tautulliImportJobManager,
             wiring.plexOAuthHttpClient,
             wiring.jellyfinQuickConnectHttpClient,
             wiring.webhookBundle.httpClient,
@@ -295,6 +303,7 @@ private fun runServer() {
     }
 }
 
+@Suppress("LongParameterList")
 internal fun buildMainServer(
     appConfig: AppConfig,
     appVersion: String,
@@ -307,6 +316,7 @@ internal fun buildMainServer(
     historyAndStatsService: HistoryAndStatsService,
     metricsRuntime: MetricsRuntime?,
     mediaServerManagementService: MediaServerManagementService,
+    tautulliImportJobManager: TautulliImportJobManager? = null,
 ): EmbeddedServer<NettyApplicationEngine, NettyApplicationEngine.Configuration> {
     val readinessChecks = listOf(NamedReadinessCheck("database", DatabaseReadinessCheck(databaseHandle)))
     return embeddedServer(
@@ -325,6 +335,7 @@ internal fun buildMainServer(
             databaseHandle = databaseHandle,
             metricsRuntime = metricsRuntime,
             realtime = wiring.mediaServerRegistry,
+            tautulliImportJobManager = tautulliImportJobManager,
             wiring.plexOAuthHttpClient,
             wiring.jellyfinQuickConnectHttpClient,
             wiring.webhookBundle.httpClient,
@@ -348,6 +359,7 @@ internal fun buildMainServer(
             librarySyncTrigger = wiring.syncServices.compositeLibrarySyncTrigger,
             mediaDetailsService = wiring.mediaDetailsService,
             tautulliImporterService = tautulliImporterService,
+            tautulliImportJobManager = tautulliImportJobManager,
             tautulliCompatService = wiring.tautulliCompatService,
             plexOAuthService = wiring.plexOAuthService,
             jellyfinQuickConnectService = wiring.jellyfinQuickConnectService,
@@ -996,159 +1008,6 @@ internal fun createCompositeLibrarySyncTrigger(
         }
     }
 
-internal fun Application.registerLifecycleHandlers(
-    syncServices: SyncServices,
-    databaseHandle: DatabaseHandle,
-    vararg clients: AutoCloseable?,
-) {
-    registerLifecycleHandlers(
-        syncServices = syncServices,
-        databaseHandle = databaseHandle,
-        metricsRuntime = null,
-        realtime = null,
-        clients = clients,
-    )
-}
-
-internal fun Application.registerLifecycleHandlers(
-    syncServices: SyncServices,
-    databaseHandle: DatabaseHandle,
-    metricsRuntime: MetricsRuntime?,
-    vararg clients: AutoCloseable?,
-) {
-    registerLifecycleHandlers(
-        syncServices = syncServices,
-        databaseHandle = databaseHandle,
-        metricsRuntime = metricsRuntime,
-        realtime = null,
-        clients = clients,
-    )
-}
-
-internal fun Application.registerLifecycleHandlers(
-    syncServices: SyncServices,
-    databaseHandle: DatabaseHandle,
-    metricsRuntime: MetricsRuntime?,
-    realtime: RealtimeLifecycle?,
-    vararg clients: AutoCloseable?,
-) {
-    ensureSseShutdownJob()
-    val shutdownState = lifecycleShutdownState()
-    shutdownState.hasUnifiedHandler.set(true)
-    if (realtime != null) {
-        shutdownState.registerRealtime(realtime)
-    }
-
-    val allCollectors = listOf(syncServices.libraryStatsCollector) + syncServices.additionalLibraryCollectors
-    val allUserSyncs = listOf(syncServices.plexUserSyncService) + syncServices.additionalUserSyncServices
-    monitor.subscribe(ApplicationStarted) {
-        logger.info("Starting real-time pipeline, library stats collectors, media user sync, webhooks, and session cleanup")
-        shutdownState.registeredRealtimes().forEach { activeRealtime ->
-            if (shutdownState.markStartedIfNew(activeRealtime)) {
-                activeRealtime.start()
-            }
-        }
-        allCollectors.forEach { collector -> collector.start() }
-        allUserSyncs.forEach { userSync -> userSync.start() }
-        syncServices.streamGuardrailRunner?.start()
-        syncServices.webhookDispatcher?.start()
-        syncServices.webhookRunner?.start()
-        syncServices.sessionCleanupService?.start()
-        metricsRuntime?.service?.start()
-    }
-    monitor.subscribe(ApplicationStopping) {
-        cancelSseStreams()
-        logger.info("Stopping real-time pipeline, library stats collectors, media user sync, webhooks, and session cleanup")
-        val tasks =
-            buildBackgroundShutdownTasks(
-                syncServices = syncServices,
-                realtimes = shutdownState.registeredRealtimes(),
-                metricsRuntime = metricsRuntime,
-            )
-        val summary = runBlocking { stopAllWithBudget(OVERALL_SHUTDOWN_BUDGET, tasks) }
-        logShutdownSummary(summary, OVERALL_SHUTDOWN_BUDGET, phase = "shutdown")
-        syncServices.libraryCollectorScope.cancel()
-        syncServices.userSyncScope.cancel()
-        syncServices.guardrailScope?.cancel()
-        syncServices.webhookScope?.cancel()
-        syncServices.sessionCleanupScope?.cancel()
-        metricsRuntime?.scope?.cancel()
-        metricsRuntime?.dedicatedServer?.let { metricsServer ->
-            runCatching { metricsServer.stop(METRICS_SERVER_STOP_GRACE_MS, METRICS_SERVER_STOP_TIMEOUT_MS) }
-                .onFailure { err -> logger.warn("Failed to stop Prometheus metrics listener on shutdown: {}", err.message) }
-        }
-    }
-    monitor.subscribe(ApplicationStopped) {
-        logger.info("Closing external HTTP clients and database handle")
-        clients.forEach { client ->
-            if (client != null) {
-                runCatching { client.close() }
-                    .onFailure { err -> logger.warn("Failed to close HTTP client on shutdown: {}", err.message) }
-            }
-        }
-        metricsRuntime?.service?.let { service ->
-            runCatching { service.close() }
-                .onFailure { err -> logger.warn("Failed to close metrics registry on shutdown: {}", err.message) }
-        }
-        runCatching { databaseHandle.close() }
-            .onFailure { err -> logger.warn("Failed to close database handle on shutdown: {}", err.message) }
-    }
-}
-
-internal fun cleanupOnStartupFailure(
-    syncServices: SyncServices,
-    plexRuntimeManager: RealtimeLifecycle,
-    databaseHandle: DatabaseHandle,
-    vararg clients: AutoCloseable?,
-) {
-    cleanupOnStartupFailure(
-        syncServices = syncServices,
-        plexRuntimeManager = plexRuntimeManager,
-        databaseHandle = databaseHandle,
-        metricsRuntime = null,
-        clients = clients,
-    )
-}
-
-internal fun cleanupOnStartupFailure(
-    syncServices: SyncServices,
-    plexRuntimeManager: RealtimeLifecycle,
-    databaseHandle: DatabaseHandle,
-    metricsRuntime: MetricsRuntime?,
-    vararg clients: AutoCloseable?,
-) {
-    val tasks =
-        buildBackgroundShutdownTasks(
-            syncServices = syncServices,
-            realtimes = listOf(plexRuntimeManager),
-            metricsRuntime = metricsRuntime,
-        )
-    val summary = runBlocking { stopAllWithBudget(OVERALL_SHUTDOWN_BUDGET, tasks) }
-    logShutdownSummary(summary, OVERALL_SHUTDOWN_BUDGET, phase = "startup failure cleanup")
-    syncServices.libraryCollectorScope.cancel()
-    syncServices.userSyncScope.cancel()
-    syncServices.guardrailScope?.cancel()
-    syncServices.webhookScope?.cancel()
-    syncServices.sessionCleanupScope?.cancel()
-    metricsRuntime?.scope?.cancel()
-    metricsRuntime?.dedicatedServer?.let { metricsServer ->
-        runCatching { metricsServer.stop(METRICS_SERVER_STOP_GRACE_MS, METRICS_SERVER_STOP_TIMEOUT_MS) }
-            .onFailure { err -> logger.warn("Failed to stop Prometheus metrics listener after failure: {}", err.message) }
-    }
-    metricsRuntime?.service?.let { service ->
-        runCatching { service.close() }
-            .onFailure { err -> logger.warn("Failed to close metrics registry after failure: {}", err.message) }
-    }
-    clients.forEach { client ->
-        if (client != null) {
-            runCatching { client.close() }
-                .onFailure { err -> logger.warn("Failed to close HTTP client after server failure: {}", err.message) }
-        }
-    }
-    runCatching { databaseHandle.close() }
-        .onFailure { err -> logger.warn("Failed to close database handle after server failure: {}", err.message) }
-}
-
 private fun loadStartupConfig(): AppConfig {
     val hoconConfig = ApplicationConfig("application.conf")
     val appConfig =
@@ -1272,6 +1131,7 @@ fun Application.miruModule(
     librarySyncTrigger: LibrarySyncTrigger? = null,
     mediaDetailsService: MediaDetailsService? = null,
     tautulliImporterService: TautulliImporterService? = null,
+    tautulliImportJobManager: TautulliImportJobManager? = null,
     tautulliCompatService: TautulliCompatService? = null,
     plexOAuthService: PlexOAuthService? = null,
     jellyfinQuickConnectService: JellyfinQuickConnectService? = null,
@@ -1283,6 +1143,23 @@ fun Application.miruModule(
     tautulliMaxUploadBytes: Long = MAX_TAUTULLI_UPLOAD_BYTES,
     jsonMaxBodyBytes: Long = DEFAULT_JSON_BODY_LIMIT_BYTES,
 ) {
+    val effectiveImportJobManager =
+        tautulliImportJobManager
+            ?: tautulliImporterService?.let { service ->
+                TautulliImportJobManager(
+                    tautulliImporterService = service,
+                    stagingDir = resolveTautulliImportStagingDir(config),
+                    maxUncompressedBytes = config.tautulliImport.maxUploadBytes,
+                    watchedThresholdPercent = config.session.watchedThresholdPercent,
+                )
+            }
+    if (tautulliImportJobManager == null && effectiveImportJobManager != null) {
+        monitor.subscribe(ApplicationStopping) {
+            runBlocking {
+                effectiveImportJobManager.stop()
+            }
+        }
+    }
     ensureSseShutdownJob()
     if (realtime != null) {
         val shutdownState = lifecycleShutdownState()
@@ -1346,6 +1223,7 @@ fun Application.miruModule(
                 librarySyncTrigger = librarySyncTrigger,
                 mediaDetailsService = mediaDetailsService,
                 tautulliImporterService = tautulliImporterService,
+                tautulliImportJobManager = effectiveImportJobManager,
                 tautulliCompatService = tautulliCompatService,
                 plexOAuthService = plexOAuthService,
                 jellyfinQuickConnectService = jellyfinQuickConnectService,
@@ -1380,6 +1258,7 @@ private fun io.ktor.server.routing.Routing.registerAuthenticatedRoutes(
     librarySyncTrigger: LibrarySyncTrigger?,
     mediaDetailsService: MediaDetailsService?,
     tautulliImporterService: TautulliImporterService?,
+    tautulliImportJobManager: TautulliImportJobManager?,
     tautulliCompatService: TautulliCompatService?,
     plexOAuthService: PlexOAuthService?,
     jellyfinQuickConnectService: JellyfinQuickConnectService?,
@@ -1479,6 +1358,7 @@ private fun io.ktor.server.routing.Routing.registerAuthenticatedRoutes(
             authMode = config.auth.mode,
             watchedThresholdPercent = config.session.watchedThresholdPercent,
             maxUploadBytes = tautulliMaxUploadBytes,
+            tautulliImportJobManager = tautulliImportJobManager,
         )
     }
     if (tautulliCompatService != null && config.tautulliCompat.enabled) {

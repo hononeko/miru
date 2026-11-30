@@ -12,27 +12,32 @@ import {
 const file = (size: number, type: string) => new File([new Uint8Array(size)], 'avatar', { type });
 
 /** A File reporting [size] bytes without allocating them. */
-const sizedFile = (size: number) => {
-	const f = new File([], 'tautulli.db');
+const sizedFile = (size: number, name = 'tautulli.db') => {
+	const f = new File([], name);
 	Object.defineProperty(f, 'size', { value: size });
 	return f;
 };
 
 describe('Tautulli import file validation', () => {
-	it('accepts databases up to 256 MiB and explains larger or empty ones', () => {
-		expect(TAUTULLI_IMPORT_MAX_BYTES).toBe(256 * 1024 * 1024);
-		expect(validateTautulliImportFile(sizedFile(1024))).toBeNull();
+	it('accepts .db, .sqlite, .sqlite3, and .gz databases up to 1 GiB and rejects invalid extensions, empty, or oversized files', () => {
+		expect(TAUTULLI_IMPORT_MAX_BYTES).toBe(1024 * 1024 * 1024);
+		expect(validateTautulliImportFile(sizedFile(1024, 'tautulli.db'))).toBeNull();
+		expect(validateTautulliImportFile(sizedFile(1024, 'tautulli.sqlite'))).toBeNull();
+		expect(validateTautulliImportFile(sizedFile(1024, 'tautulli.SQLITE3'))).toBeNull();
+		expect(validateTautulliImportFile(sizedFile(1024, 'tautulli.db.gz'))).toBeNull();
+		expect(validateTautulliImportFile(sizedFile(565 * 1000 * 1000, 'tautulli.db'))).toBeNull();
 		expect(validateTautulliImportFile(sizedFile(TAUTULLI_IMPORT_MAX_BYTES))).toBeNull();
 
 		const tooLarge = validateTautulliImportFile(sizedFile(TAUTULLI_IMPORT_MAX_BYTES + 1));
-		expect(tooLarge).toContain('256 MiB');
+		expect(tooLarge).toContain('1 GiB');
 		expect(tooLarge).toContain('VACUUM');
-		expect(validateTautulliImportFile(sizedFile(565 * 1000 * 1000))).toContain('538.8 MiB');
+		expect(validateTautulliImportFile(sizedFile(1200 * 1024 * 1024))).toContain('1200.0 MiB');
 		expect(validateTautulliImportFile(sizedFile(0))).toContain('empty');
+		expect(validateTautulliImportFile(sizedFile(1024, 'notes.txt'))).toContain('Unsupported file type');
 	});
 
 	it('explains the limit without a size when the size is unknown', () => {
-		expect(tautulliImportTooLargeMessage()).toMatch(/^This Tautulli database exceeds the maximum upload size of 256 MiB\./);
+		expect(tautulliImportTooLargeMessage()).toMatch(/^This Tautulli database exceeds the maximum upload size of 1 GiB\./);
 	});
 });
 

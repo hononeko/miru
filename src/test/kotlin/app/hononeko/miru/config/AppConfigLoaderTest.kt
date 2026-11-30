@@ -10,6 +10,8 @@ import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldNotContain
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.ktor.server.config.MapApplicationConfig
+import java.nio.file.Files
+import java.nio.file.Path
 
 class AppConfigLoaderTest :
     FunSpec({
@@ -84,6 +86,15 @@ class AppConfigLoaderTest :
                     Bound("GUARDRAIL_4K_TRANSCODE_MESSAGE", listOf(message), listOf(message + "m")),
                     Bound("GUARDRAIL_PAUSED_TIMEOUT_MESSAGE", listOf(message), listOf(message + "m")),
                     Bound("GUARDRAIL_CONCURRENT_STREAMS_MESSAGE", listOf(message), listOf(message + "m")),
+                    Bound(
+                        "TAUTULLI_MAX_IMPORT_BYTES",
+                        listOf("${TautulliImportConfig.MIN_MAX_UPLOAD_BYTES}", "${TautulliImportConfig.MAX_MAX_UPLOAD_BYTES}"),
+                        listOf(
+                            "${TautulliImportConfig.MIN_MAX_UPLOAD_BYTES - 1}",
+                            "${TautulliImportConfig.MAX_MAX_UPLOAD_BYTES + 1}",
+                            "not-a-number",
+                        ),
+                    ),
                 )
 
             for (bound in bounds) {
@@ -774,5 +785,99 @@ class AppConfigLoaderTest :
                     .load(env = baseSqliteEnv(mapOf("SQLITE_READ_POOL_SIZE" to "abc")))
                     .shouldBeLeft()
             nonNumericPool.fieldErrors shouldContainKey "SQLITE_READ_POOL_SIZE"
+        }
+
+        test("loads TautulliImportConfig from env and HOCON with defaults") {
+            val defaults = AppConfigLoader.load(env = baseSqliteEnv()).shouldBeRight()
+            defaults.tautulliImport shouldBe
+                TautulliImportConfig(
+                    maxUploadBytes = TautulliImportConfig.DEFAULT_MAX_UPLOAD_BYTES,
+                    tmpDir = null,
+                )
+
+            val fromEnv =
+                AppConfigLoader
+                    .load(
+                        env =
+                            baseSqliteEnv(
+                                mapOf(
+                                    "TAUTULLI_MAX_IMPORT_BYTES" to "2147483648",
+                                    "TAUTULLI_IMPORT_TMP_DIR" to "  /var/tmp/miru-imports  ",
+                                ),
+                            ),
+                    ).shouldBeRight()
+            fromEnv.tautulliImport shouldBe
+                TautulliImportConfig(
+                    maxUploadBytes = 2_147_483_648L,
+                    tmpDir = "/var/tmp/miru-imports",
+                )
+
+            val hocon =
+                MapApplicationConfig(
+                    "miru.tautulliImport.maxUploadBytes" to "536870912",
+                    "miru.tautulliImport.tmpDir" to "/data/custom-staging",
+                    "miru.auth.mode" to "none",
+                )
+            val fromHocon = AppConfigLoader.load(env = emptyMap(), hocon = hocon).shouldBeRight()
+            fromHocon.tautulliImport shouldBe
+                TautulliImportConfig(
+                    maxUploadBytes = 536_870_912L,
+                    tmpDir = "/data/custom-staging",
+                )
+        }
+
+        test("resolveTautulliImportStagingDir honors explicit tmpDir, SQLite parent dir, and fallbacks") {
+            val tmpFallback = Path.of(System.getProperty("java.io.tmpdir")).resolve("miru-import-tmp")
+            val tempRoot = Files.createTempDirectory("miru-staging-dir-test-")
+            try {
+                val baseConfig = AppConfigLoader.load(env = baseSqliteEnv()).shouldBeRight()
+
+                // Explicit tmpDir overrides everything
+                val explicit =
+                    baseConfig.copy(
+                        tautulliImport = TautulliImportConfig(tmpDir = tempRoot.resolve("explicit").toString()),
+                    )
+                resolveTautulliImportStagingDir(explicit) shouldBe tempRoot.resolve("explicit")
+
+                // File-backed SQLite resolves <sqliteParent>/.miru-import-tmp
+                val sqliteDir = tempRoot.resolve("sqlite-data")
+                Files.createDirectories(sqliteDir)
+                val sqliteConfig =
+                    baseConfig.copy(
+                        database = DatabaseConfig.Sqlite(path = sqliteDir.resolve("miru.db").toString()),
+                    )
+                resolveTautulliImportStagingDir(sqliteConfig) shouldBe sqliteDir.resolve(".miru-import-tmp")
+                Files.isDirectory(sqliteDir.resolve(".miru-import-tmp")) shouldBe true
+
+                // In-memory SQLite and file: URIs fall back to java.io.tmpdir/miru-import-tmp
+                resolveTautulliImportStagingDir(
+                    baseConfig.copy(database = DatabaseConfig.Sqlite(path = ":memory:")),
+                ) shouldBe tmpFallback
+                resolveTautulliImportStagingDir(
+                    baseConfig.copy(database = DatabaseConfig.Sqlite(path = "file:memdb1?mode=memory")),
+                ) shouldBe tmpFallback
+
+                // PostgreSQL falls back to java.io.tmpdir/miru-import-tmp
+                resolveTautulliImportStagingDir(
+                    baseConfig.copy(
+                        database =
+                            DatabaseConfig.Postgres(
+                                url = "jdbc:postgresql://localhost:5432/miru",
+                                user = "miru",
+                                password = "secret",
+                            ),
+                    ),
+                ) shouldBe tmpFallback
+
+                // Uncreatable/unwritable SQLite parent directory falls back gracefully to java.io.tmpdir
+                val blockerFile = Files.createFile(tempRoot.resolve("not-a-directory"))
+                val brokenSqliteConfig =
+                    baseConfig.copy(
+                        database = DatabaseConfig.Sqlite(path = blockerFile.resolve("miru.db").toString()),
+                    )
+                resolveTautulliImportStagingDir(brokenSqliteConfig) shouldBe tmpFallback
+            } finally {
+                tempRoot.toFile().deleteRecursively()
+            }
         }
     })

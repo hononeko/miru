@@ -4,6 +4,9 @@ import app.hononeko.miru.domain.error.MiruError
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import org.sqlite.SQLiteConfig
 import org.sqlite.SQLiteOpenMode
 import java.nio.file.Files
@@ -40,8 +43,9 @@ internal class TautulliSqliteSession(
     private val conn: Connection,
     private val tableColumns: Map<String, Set<String>>,
 ) : AutoCloseable {
-    fun readUsers(warnings: MutableList<String>): Either<MiruError.ValidationError, Pair<List<TautulliUserRow>, Int>> =
+    suspend fun readUsers(warnings: MutableList<String>): Either<MiruError.ValidationError, Pair<List<TautulliUserRow>, Int>> =
         runSqlite {
+            val job = currentCoroutineContext()[Job]
             val userCols = tableColumns.getValue("users")
             val selectColumns =
                 listOf("user_id", "username", "friendly_name", "email", "thumb", "is_admin")
@@ -56,6 +60,7 @@ internal class TautulliSqliteSession(
                 stmt.executeQuery(sql).use { rs ->
                     var rowNum = 0
                     while (rs.next()) {
+                        job?.ensureActive()
                         rowNum++
                         try {
                             users +=
@@ -77,8 +82,9 @@ internal class TautulliSqliteSession(
             users to malformed
         }
 
-    fun scanHistoryUsers(onRow: (TautulliHistoryUserHint) -> Unit): Either<MiruError.ValidationError, Unit> =
+    suspend fun scanHistoryUsers(onRow: (TautulliHistoryUserHint) -> Unit): Either<MiruError.ValidationError, Unit> =
         runSqlite {
+            val job = currentCoroutineContext()[Job]
             val shCols = tableColumns.getValue("session_history")
             val shmCols = tableColumns.getValue("session_history_metadata")
             val sh = "sh" to shCols
@@ -110,6 +116,7 @@ internal class TautulliSqliteSession(
             conn.createStatement().use { stmt ->
                 stmt.executeQuery(sql).use { rs ->
                     while (rs.next()) {
+                        job?.ensureActive()
                         val hint =
                             runCatching {
                                 TautulliHistoryUserHint(
@@ -137,9 +144,11 @@ internal class TautulliSqliteSession(
      */
     suspend fun streamHistoryGrouped(
         warnings: MutableList<String>,
+        onRowProgress: (rowsRead: Int, parseMalformedRows: Int) -> Unit = { _, _ -> },
         onRow: suspend (TautulliHistoryRow) -> Either<MiruError, Unit>,
     ): Either<MiruError, HistoryStreamSummary> =
         either {
+            val job = currentCoroutineContext()[Job]
             val shCols = tableColumns.getValue("session_history")
             val shmCols = tableColumns.getValue("session_history_metadata")
             val shmiCols = tableColumns.getValue("session_history_media_info")
@@ -187,6 +196,7 @@ internal class TautulliSqliteSession(
                 conn.createStatement().use { stmt ->
                     stmt.executeQuery(sql).use { rs ->
                         while (rs.next()) {
+                            job?.ensureActive()
                             totalRead++
                             val parsed =
                                 try {
@@ -199,6 +209,7 @@ internal class TautulliSqliteSession(
                                     )
                                     null
                                 }
+                            onRowProgress(totalRead, malformed)
                             if (parsed != null) {
                                 onRow(parsed).bind()
                             }
@@ -238,7 +249,7 @@ internal class TautulliSqliteSession(
 object TautulliSqliteReader {
     internal fun open(file: Path): Either<MiruError.ValidationError, TautulliSqliteSession> =
         either {
-            validateSqliteFile(file).bind()
+            validateSqliteHeader(file).bind()
 
             val config =
                 SQLiteConfig().apply {
@@ -264,7 +275,7 @@ object TautulliSqliteReader {
             }
         }
 
-    private fun validateSqliteFile(file: Path): Either<MiruError.ValidationError, Unit> =
+    internal fun validateSqliteHeader(file: Path): Either<MiruError.ValidationError, Unit> =
         either {
             ensure(Files.exists(file) && Files.isRegularFile(file) && Files.isReadable(file)) {
                 MiruError.ValidationError("Invalid SQLite database file")

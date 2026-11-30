@@ -22,6 +22,9 @@ import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.types.shouldBeInstanceOf
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import java.io.ByteArrayOutputStream
 import java.io.PrintStream
 import java.nio.charset.StandardCharsets
@@ -890,6 +893,77 @@ class TautulliImporterTest :
                 items.getValue("tautulli:20").watchedDurationSec shouldBe 600
                 items.getValue("tautulli:20").media.title shouldBe "Title 5"
                 items.getValue("tautulli:4").watchedDurationSec shouldBe 600
+            }
+        }
+
+        test("emits phase and batch progress updates and stops cleanly on coroutine cancellation") {
+            createImporterHarness().use { harness ->
+                val dbFile = harness.tempDir.resolve("progress-cancel.db")
+                DriverManager.getConnection("jdbc:sqlite:${dbFile.toAbsolutePath()}").use { conn ->
+                    conn.createStatement().use { stmt ->
+                        createRichTautulliSchema(stmt)
+                        stmt.executeUpdate("INSERT INTO users VALUES (101, 'alice', 'Alice', NULL, NULL, 1)")
+                        for (id in 1..6) {
+                            val started = 1_700_000_000L + id * 1_000L
+                            stmt.executeUpdate(
+                                "INSERT INTO session_history VALUES ($id, $id, $started, ${started + 300}, " +
+                                    "'rk-$id', 101, 'alice', '10.0.0.1', 0, 'TV', 'Plex', 'tvOS', 'm1', 'lan', 'movie', 600000, '1')",
+                            )
+                            stmt.executeUpdate(
+                                "INSERT INTO session_history_metadata VALUES ($id, 'rk-$id', 'Movie $id', 'Movie $id', " +
+                                    "NULL, NULL, NULL, NULL, 2024, NULL, 1000000)",
+                            )
+                            stmt.executeUpdate(
+                                "INSERT INTO session_history_media_info VALUES ($id, 'direct play', 'direct play', 'direct play', " +
+                                    "0, 0, 'h264', 'aac', '1080', NULL, NULL, NULL, 8000, 8000, 'mkv', 'mkv', NULL, NULL, NULL)",
+                            )
+                        }
+                    }
+                }
+
+                val phases = mutableListOf<TautulliImportProgress>()
+                val report =
+                    harness.service
+                        .import(
+                            file = dbFile,
+                            options = TautulliImportOptions(dryRun = true, batchSize = 2),
+                            onProgress = { phases += it },
+                        ).shouldBeRight()
+                report.historyImported shouldBe 6
+                phases.first().phase shouldBe TautulliImportPhase.OPENING
+                phases.any { it.phase == TautulliImportPhase.READING_USERS } shouldBe true
+                val importingEvents = phases.filter { it.phase == TautulliImportPhase.IMPORTING_HISTORY }
+                importingEvents.size shouldBe 4 // initial + 2 batch flushes + final flush
+                importingEvents.last().historyImported shouldBe 6
+                phases.last() shouldBe
+                    TautulliImportProgress(
+                        phase = TautulliImportPhase.DONE,
+                        rowsRead = 6,
+                        historyImported = 6,
+                        historySkippedDuplicate = 0,
+                        malformedRows = 0,
+                    )
+
+                // Cooperative cancellation during streaming stops before completing import
+                var cancelled = false
+                val cancelJob =
+                    kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
+                        try {
+                            harness.service.import(
+                                file = dbFile,
+                                options = TautulliImportOptions(dryRun = false, batchSize = 2),
+                                onProgress = { progress ->
+                                    if (progress.phase == TautulliImportPhase.IMPORTING_HISTORY && progress.historyImported >= 2) {
+                                        this.cancel()
+                                    }
+                                },
+                            )
+                        } catch (_: CancellationException) {
+                            cancelled = true
+                        }
+                    }
+                cancelJob.join()
+                cancelled shouldBe true
             }
         }
     })

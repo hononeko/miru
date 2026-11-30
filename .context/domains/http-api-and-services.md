@@ -21,7 +21,7 @@ mounted in `Application.kt` (`miruModule` / `registerAuthenticatedRoutes`). Addi
 | `MediaDetailsRoutes.kt` | `/api/v1/media/{ratingKey}` | Auth (section-scoped via `MediaSectionAccessChecker`) | `MediaDetailsService`, `MediaDetailsDtos.kt` |
 | `ArtworkRoutes.kt` | `/api/v1/media/{ratingKey}/{thumb,art}`, `/api/v1/users/{id}/avatar` | Auth (section/user-scoped) | `ArtworkProxyService` |
 | `WebhookRoutes.kt` | `/api/v1/admin/webhooks*` | `ADMIN` | `WebhookService`, `WebhookDtos.kt` |
-| `AdminImportRoutes.kt` | `/api/v1/admin/imports/tautulli` | `ADMIN` | `TautulliImporterService` (multipart SQLite upload up to 256 MiB + dry-run) |
+| `AdminImportRoutes.kt` | `/api/v1/admin/imports/tautulli*` (multipart `/tautulli`, chunked `/uploads*` & `/jobs/{jobId}`) | `ADMIN` | `TautulliImporterService`, `TautulliImportJobManager` (legacy 256 MiB multipart + 8 MiB chunked compressed staging up to 1 GiB + async polling) |
 | `TautulliCompatRoutes.kt` | `/api/v2` (opt-in `ENABLE_TAUTULLI_COMPAT_API`) | `ADMIN` API key (`apikey` query or `X-Api-Key`) | `TautulliCompatService`, `TautulliCompatJson.kt`; Kometa & Seerr compat envelope, see `docs/tautulli-api.md` |
 | `StaticWebRoutes.kt` | `/{path...}` (when `STATIC_WEB_DIR` has `index.html`) | Public (SPA shell fallback, reserves `api`/`healthz`/`readyz`) | Precompressed `.br`/`.gz` negotiation + immutable asset caching |
 
@@ -48,7 +48,7 @@ Exact path for route modules: `src/main/kotlin/app/hononeko/miru/http/<File>.kt`
 | Subsystem | Path | Key Files & Contracts |
 |---|---|---|
 | Outbound webhooks | `src/main/kotlin/app/hononeko/miru/webhook` | `WebhookModels.kt` (v1 payload), `WebhookEventEvaluator.kt` (cooldowns, buffering/concurrency/4K triggers), `WebhookRunner.kt` (subscribes to `sessionEvents`, `terminatedEvents`, `reconcileHealth`), `WebhookDispatcher.kt` (async delivery, HMAC-SHA256 `X-Miru-Signature-256`, retries), `WebhookUrlSafety.kt`. Payload schema contract in `docs/webhooks.md` is verified by `WebhookEventEvaluatorTest.kt` |
-| Tautulli importer | `src/main/kotlin/app/hononeko/miru/importer` | `TautulliCli.kt` (`miru import tautulli --file ...`), `TautulliSqliteReader.kt` (read-only streaming reader with SQLite magic-header check), `TautulliImporterService.kt` (bounded-memory batched idempotent import via `external_import_key`), `TautulliImportModels.kt` |
+| Tautulli importer | `src/main/kotlin/app/hononeko/miru/importer` | `TautulliCli.kt` (`miru import tautulli --file ...`), `TautulliSqliteReader.kt` (read-only streaming reader with SQLite magic-header check), `TautulliImporterService.kt` (bounded-memory batched idempotent import with progress & cooperative cancellation via `external_import_key`), `TautulliImportJobManager.kt` (staged chunked/gzip uploads, zip-bomb cap, async job lifecycle & TTL cleanup), `TautulliImportModels.kt` |
 
 ## Cross-Cutting HTTP Contracts
 

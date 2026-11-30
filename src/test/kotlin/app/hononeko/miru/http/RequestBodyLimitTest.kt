@@ -16,6 +16,8 @@ import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.config.PlexConfig
 import app.hononeko.miru.config.ServerConfig
 import app.hononeko.miru.config.SessionConfig
+import app.hononeko.miru.importer.CreateTautulliUploadResponse
+import app.hononeko.miru.importer.TautulliImportJobManager
 import app.hononeko.miru.importer.TautulliImportReport
 import app.hononeko.miru.importer.TautulliImporterService
 import app.hononeko.miru.miruModule
@@ -558,6 +560,82 @@ class RequestBodyLimitTest :
                                 declareLength = false,
                             )
                         }.shouldHaveStatus(HttpStatusCode.OK)
+                }
+            }
+        }
+
+        test("chunked Tautulli PUT chunks allow 8 MiB + 64 KiB while JSON import sub-endpoints stay capped at 64 KiB") {
+            createBodyLimitHarness().use { harness ->
+                val admin = harness.authService.setupInitialAdmin("admin", "Admin-password-1234").shouldBeRight()
+                val adminKey =
+                    harness.authService
+                        .createApiKey(accountId = admin.principal.accountId, name = "admin-key", role = MiruRole.ADMIN)
+                        .shouldBeRight()
+                        .rawKey
+
+                testApplication {
+                    setupApp(harness)
+
+                    val createJson = """{"fileName":"tautulli.db","contentEncoding":"identity"}"""
+                    val createResp =
+                        client.post("/api/v1/admin/imports/tautulli/uploads") {
+                            header("X-Api-Key", adminKey)
+                            jsonBytesBody(paddedJsonObject(createJson, DEFAULT_JSON_BODY_LIMIT_BYTES.toInt()), declareLength = true)
+                        }
+                    createResp.shouldHaveStatus(HttpStatusCode.Created)
+                    val upload = MiruJson.decodeFromString<CreateTautulliUploadResponse>(createResp.bodyAsText())
+
+                    // JSON sub-endpoints remain capped at 64 KiB
+                    val overJsonLimit = DEFAULT_JSON_BODY_LIMIT_BYTES.toInt() + 1
+                    client
+                        .post("/api/v1/admin/imports/tautulli/uploads") {
+                            header("X-Api-Key", adminKey)
+                            jsonBytesBody(paddedJsonObject(createJson, overJsonLimit), declareLength = true)
+                        }.assertPayloadTooLargeProblem("64 KiB")
+                    client
+                        .post("/api/v1/admin/imports/tautulli/uploads/${upload.uploadId}/finalize") {
+                            header("X-Api-Key", adminKey)
+                            jsonBytesBody(paddedJsonObject("""{}""", overJsonLimit), declareLength = true)
+                        }.assertPayloadTooLargeProblem("64 KiB")
+                    client
+                        .post("/api/v1/admin/imports/tautulli/uploads/${upload.uploadId}/run") {
+                            header("X-Api-Key", adminKey)
+                            jsonBytesBody(paddedJsonObject("""{"dryRun":true}""", overJsonLimit), declareLength = true)
+                        }.assertPayloadTooLargeProblem("64 KiB")
+
+                    // Non-matching PUT paths stay capped at 64 KiB
+                    client
+                        .put("/api/v1/admin/imports/tautulli/uploads/${upload.uploadId}/other/0") {
+                            header("X-Api-Key", adminKey)
+                            setBody(ByteArray(overJsonLimit) { 1 })
+                        }.assertPayloadTooLargeProblem("64 KiB")
+
+                    // Chunk > 64 KiB and <= 8 MiB succeeds
+                    val mediumChunk = ByteArray(128 * 1024) { 1 }
+                    client
+                        .put("/api/v1/admin/imports/tautulli/uploads/${upload.uploadId}/chunks/0") {
+                            header("X-Api-Key", adminKey)
+                            contentType(ContentType.Application.OctetStream)
+                            setBody(mediumChunk)
+                        }.shouldHaveStatus(HttpStatusCode.OK)
+
+                    // Chunk = 8 MiB + 1 passes RequestBodyLimit (8 MiB + 64 KiB) and hits manager's 8 MiB limit
+                    val overMaxChunk = ByteArray(TautulliImportJobManager.MAX_CHUNK_BYTES.toInt() + 1) { 2 }
+                    client
+                        .put("/api/v1/admin/imports/tautulli/uploads/${upload.uploadId}/chunks/1") {
+                            header("X-Api-Key", adminKey)
+                            contentType(ContentType.Application.OctetStream)
+                            setBody(overMaxChunk)
+                        }.shouldBeProblem(status = HttpStatusCode.PayloadTooLarge, field = "chunk")
+
+                    // Chunk > 8 MiB + 64 KiB is stopped immediately by RequestBodyLimit
+                    val overBodyLimit = ByteArray(TautulliImportJobManager.MAX_CHUNK_BYTES.toInt() + 64 * 1024 + 1) { 3 }
+                    client
+                        .put("/api/v1/admin/imports/tautulli/uploads/${upload.uploadId}/chunks/1") {
+                            header("X-Api-Key", adminKey)
+                            contentType(ContentType.Application.OctetStream)
+                            setBody(overBodyLimit)
+                        }.assertPayloadTooLargeProblem("KiB")
                 }
             }
         }

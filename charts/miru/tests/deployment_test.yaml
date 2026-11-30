@@ -184,3 +184,28 @@ tests:
             periodSeconds: 10
             timeoutSeconds: 3
             failureThreshold: 3
+
+  - it: renders tautulliImport ConfigMap settings when configured
+    set:
+      tautulliImport:
+        maxUploadBytes: 2147483648
+        tmpDir: /data/import-staging
+    asserts:
+      - template: templates/configmap.yaml
+        equal:
+          path: data.TAUTULLI_MAX_IMPORT_BYTES
+          value: "2147483648"
+      - template: templates/configmap.yaml
+        equal:
+          path: data.TAUTULLI_IMPORT_TMP_DIR
+          value: "/data/import-staging"
+
+  - it: omits TAUTULLI_IMPORT_TMP_DIR and keeps default 1 GiB TAUTULLI_MAX_IMPORT_BYTES by default
+    asserts:
+      - template: templates/configmap.yaml
+        equal:
+          path: data.TAUTULLI_MAX_IMPORT_BYTES
+          value: "1073741824"
+      - template: templates/configmap.yaml
+        isNull:
+          path: data.TAUTULLI_IMPORT_TMP_DIR

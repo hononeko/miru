@@ -6,6 +6,8 @@ import app.hononeko.miru.adapter.plex.RealtimeLifecycle
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.UserRepository
+import app.hononeko.miru.webhook.WebhookEmitter
+import app.hononeko.miru.webhook.WebhookEvent
 import arrow.core.Either
 import arrow.core.raise.either
 import kotlinx.coroutines.CancellationException
@@ -40,6 +42,7 @@ class PlexUserSyncService(
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
     /** Runs after each successful sync, while the sync lock is held (e.g. to relink accounts by email). */
     private val onUsersSynced: suspend () -> Unit = {},
+    private val webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
 ) : RealtimeLifecycle {
     init {
         require(syncInterval.isPositive()) { "syncInterval must be positive" }
@@ -87,10 +90,12 @@ class PlexUserSyncService(
                     .findByServer(serverId)
                     .bind()
                     .associateByTo(linkedMapOf()) { it.externalUserId }
+            val hadExistingUsers = existingByExternalId.isNotEmpty()
 
             val nowMs = clock()
             var syncedCount = 0
             val listedExternalIds = HashSet<String>()
+            val newlyAddedUsers = mutableListOf<UserRecord>()
             for (mediaUser in roster.users) {
                 val externalId = mediaUser.externalId.trim()
                 if (externalId.isEmpty()) continue
@@ -105,12 +110,27 @@ class PlexUserSyncService(
                         nowMs = nowMs,
                     )
                 val saved = userRepository.upsert(merged).bind()
+                if (existing == null && hadExistingUsers) {
+                    newlyAddedUsers += saved
+                }
                 existingByExternalId[externalId] = saved
                 listedExternalIds += externalId
                 syncedCount++
             }
+            for (added in newlyAddedUsers) {
+                webhookEmitter.emit(
+                    WebhookEvent.UserAdded(
+                        serverId = serverId,
+                        userId = added.id,
+                        externalUserId = added.externalUserId,
+                        username = added.username,
+                        isAdmin = added.isAdmin,
+                        timestampMs = nowMs,
+                    ),
+                )
+            }
             if (roster.complete) {
-                deactivateUsersWithoutAccess(existingByExternalId.values, listedExternalIds, nowMs).bind()
+                deactivateUsersWithoutAccess(serverId, existingByExternalId.values, listedExternalIds, nowMs).bind()
             }
             syncedCount
         }
@@ -120,6 +140,7 @@ class PlexUserSyncService(
      * history stays. Admins are never deactivated: the owner can show up under an older ID, such as the local id "1".
      */
     private suspend fun deactivateUsersWithoutAccess(
+        serverId: String,
         knownUsers: Collection<UserRecord>,
         listedExternalIds: Set<String>,
         nowMs: Long,
@@ -131,6 +152,15 @@ class PlexUserSyncService(
                 }
             for (user in lostAccess) {
                 userRepository.upsert(user.copy(deactivatedAtMs = nowMs, updatedAtMs = nowMs)).bind()
+                webhookEmitter.emit(
+                    WebhookEvent.UserAccessRevoked(
+                        serverId = serverId,
+                        userId = user.id,
+                        externalUserId = user.externalUserId,
+                        username = user.username,
+                        timestampMs = nowMs,
+                    ),
+                )
             }
             if (lostAccess.isNotEmpty()) {
                 logger.info(

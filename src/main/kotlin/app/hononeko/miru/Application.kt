@@ -107,6 +107,7 @@ import app.hononeko.miru.session.LiveActiveSessionRepository
 import app.hononeko.miru.service.invalidatingStats
 import app.hononeko.miru.session.SessionEvent
 import app.hononeko.miru.webhook.DefaultWebhookContextResolver
+import app.hononeko.miru.webhook.RealtimeConnectionWebhookSource
 import app.hononeko.miru.webhook.RepositoryWebhookTargetProvider
 import app.hononeko.miru.webhook.ServerHealthWebhookSource
 import app.hononeko.miru.webhook.SessionWebhookSource
@@ -302,18 +303,6 @@ internal fun createServerRuntime(
             emailLinker = emailLinker,
             principalCacheActive = isLeader,
         )
-    val (oidcClient, oidcAuthService) = initOidcServices(appConfig, authService, accountRepository, emailLinker)
-    val tautulliImporterService =
-        createTautulliImporterService(mediaServerRepository, userRepository, playbackHistoryRepository, appConfig, accountRepository) {
-            authService.invalidateAccount(it)
-        }
-    val tautulliImportJobManager =
-        TautulliImportJobManager(
-            tautulliImporterService = tautulliImporterService,
-            stagingDir = resolveTautulliImportStagingDir(appConfig),
-            maxUncompressedBytes = appConfig.tautulliImport.maxUploadBytes,
-            watchedThresholdPercent = appConfig.session.watchedThresholdPercent,
-        )
     val wiring =
         createCoreServiceWiring(
             appConfig = appConfig,
@@ -328,6 +317,20 @@ internal fun createServerRuntime(
             onExpiredSessionsCleaned = { nowMs -> authService.evictExpiredSessions(nowMs) },
             onAccountProfileChanged = authService::invalidateAccount,
             isCacheActive = isLeader,
+        )
+    val (oidcClient, oidcAuthService) =
+        initOidcServices(appConfig, authService, accountRepository, emailLinker, wiring.webhookBundle.rail)
+    val tautulliImporterService =
+        createTautulliImporterService(mediaServerRepository, userRepository, playbackHistoryRepository, appConfig, accountRepository) {
+            authService.invalidateAccount(it)
+        }
+    val tautulliImportJobManager =
+        TautulliImportJobManager(
+            tautulliImporterService = tautulliImporterService,
+            stagingDir = resolveTautulliImportStagingDir(appConfig),
+            maxUncompressedBytes = appConfig.tautulliImport.maxUploadBytes,
+            watchedThresholdPercent = appConfig.session.watchedThresholdPercent,
+            webhookEmitter = wiring.webhookBundle.rail,
         )
     val historyAndStatsService =
         createHistoryAndStatsService(
@@ -480,6 +483,7 @@ internal fun buildMainServer(
             mediaServerManagementService = mediaServerManagementService,
             syncServerUsers = { serverId -> wiring.syncServices.syncUsersOf(serverId) },
             leadershipState = leadershipState,
+            webhookEmitter = wiring.webhookBundle.rail,
         )
     }
 }
@@ -546,7 +550,7 @@ internal fun createCoreServiceWiring(
     val webhookBundle =
         createWebhookServices(
             databaseHandle, mediaServerRegistry, mediaServerRepository, userRepository,
-            appConfig, appVersion, accountRepository, isCacheActive,
+            playbackHistoryRepository, appConfig, appVersion, accountRepository, isCacheActive,
         )
     val streamControlService =
         createStreamControlService(
@@ -740,6 +744,7 @@ private fun createWebhookServices(
     mediaServerRegistry: MediaServerRegistry,
     mediaServerRepository: MediaServerRepository,
     userRepository: UserRepository,
+    playbackHistoryRepository: PlaybackHistoryRepository,
     appConfig: AppConfig,
     appVersion: String,
     authAccountRepository: AuthAccountRepository?,
@@ -782,8 +787,10 @@ private fun createWebhookServices(
         SessionWebhookSource(
             rail = rail,
             watchedThresholdPercent = appConfig.session.watchedThresholdPercent,
+            deviceSeenChecker = { uid, machineId -> playbackHistoryRepository.hasUserSeenDevice(uid, machineId).getOrNull() },
         )
     val healthSource = ServerHealthWebhookSource(emitter = rail)
+    val realtimeSource = RealtimeConnectionWebhookSource(emitter = rail, scope = scope)
     val sourceRunner =
         WebhookSourceRunner(
             sessionEvents = mediaServerRegistry.sessionEvents,
@@ -792,6 +799,8 @@ private fun createWebhookServices(
             sessionSource = sessionSource,
             healthSource = healthSource,
             scope = scope,
+            realtimeConnectionSignals = mediaServerRegistry.realtimeConnection,
+            realtimeConnectionSource = realtimeSource,
         )
     val service =
         WebhookService(
@@ -1007,17 +1016,17 @@ internal fun createSyncServices(
     onExpiredSessionsCleaned: (Long) -> Unit = {},
     afterUserSync: suspend () -> Unit = {},
 ): SyncServices {
-    val libraryCollectorScope =
-        CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("library-stats-collector"))
+    val webhookEmitter: WebhookEmitter = webhookRail ?: WebhookEmitter.Noop
+    val libraryCollectorScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("library-stats-collector"))
     val libraryStatsCollector =
         LibraryStatsCollector(
             adapter = plexRuntimeManager.adapter,
             serverIdProvider = plexRuntimeManager.serverIdProvider,
             libraryRepository = libraryRepository,
             scope = libraryCollectorScope,
+            webhookEmitter = webhookEmitter,
         )
-    val userSyncScope =
-        CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("media-user-sync"))
+    val userSyncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("media-user-sync"))
     val plexUserSyncService =
         PlexUserSyncService(
             adapter = plexRuntimeManager.adapter,
@@ -1025,6 +1034,7 @@ internal fun createSyncServices(
             userRepository = userRepository,
             scope = userSyncScope,
             onUsersSynced = afterUserSync,
+            webhookEmitter = webhookEmitter,
         )
 
     val extraCollectors = mutableListOf<Pair<ManagedMediaServerRuntime, LibraryStatsCollector>>()
@@ -1036,6 +1046,7 @@ internal fun createSyncServices(
                 serverIdProvider = runtime.serverIdProvider,
                 libraryRepository = libraryRepository,
                 scope = libraryCollectorScope,
+                webhookEmitter = webhookEmitter,
             )
         val userSync =
             PlexUserSyncService(
@@ -1044,6 +1055,7 @@ internal fun createSyncServices(
                 userRepository = userRepository,
                 scope = userSyncScope,
                 onUsersSynced = afterUserSync,
+                webhookEmitter = webhookEmitter,
             )
         runtime.setOnReloadLibrarySync {
             collector.syncInitial().onLeft { error ->
@@ -1319,6 +1331,7 @@ internal fun initOidcServices(
     authService: AuthService,
     accountRepository: AuthAccountRepository,
     emailLinker: EmailMediaUserLinker,
+    webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
 ): Pair<OidcClient?, OidcAuthService?> {
     if (!appConfig.auth.oidcEnabled) return null to null
     val oidcClient = OidcClient(config = appConfig.auth.oidc)
@@ -1330,6 +1343,7 @@ internal fun initOidcServices(
             emailLinker = emailLinker,
             authConfig = appConfig.auth,
             encryptionKey = appConfig.plex.encryptionKey,
+            webhookEmitter = webhookEmitter,
         )
     return oidcClient to oidcAuthService
 }
@@ -1365,6 +1379,7 @@ fun Application.miruModule(
     tautulliMaxUploadBytes: Long = MAX_TAUTULLI_UPLOAD_BYTES,
     jsonMaxBodyBytes: Long = DEFAULT_JSON_BODY_LIMIT_BYTES,
     leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
+    webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
 ) {
     val effectiveImportJobManager =
         tautulliImportJobManager
@@ -1456,6 +1471,7 @@ fun Application.miruModule(
                 syncServerUsers = syncServerUsers,
                 tautulliMaxUploadBytes = tautulliMaxUploadBytes,
                 leadershipState = leadershipState,
+                webhookEmitter = webhookEmitter,
             )
         }
         if (metricsService != null && config.metrics.enabled && config.metrics.port == config.server.port) {
@@ -1492,6 +1508,7 @@ private fun io.ktor.server.routing.Routing.registerAuthenticatedRoutes(
     syncServerUsers: (suspend (serverId: String) -> Unit)?,
     tautulliMaxUploadBytes: Long,
     leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
+    webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
 ) {
     authRoutes(
         authService = authService,
@@ -1501,6 +1518,7 @@ private fun io.ktor.server.routing.Routing.registerAuthenticatedRoutes(
         trustProxyHeaders = config.server.trustProxyHeaders,
         oidcAuthService = oidcAuthService,
         profileImport = ProfileImportSources(artworkProxyService = artworkProxyService, syncServerUsers = syncServerUsers ?: {}),
+        webhookEmitter = webhookEmitter,
     )
     if (plexOAuthService != null) {
         plexOAuthRoutes(

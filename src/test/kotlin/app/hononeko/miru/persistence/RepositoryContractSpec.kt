@@ -4729,6 +4729,65 @@ private fun FunSpecRootScope.webhookServerScopeTests(ctxProvider: () -> Contract
                 afterServerDelete.matchesServer("srv-b") shouldBe false
                 afterServerDelete.matchesServer(null) shouldBe false
             }
+
+            // V24 target fields: transcodeSwOnly, bandwidthThresholdMbps, bandwidthWanOnly
+            val withFilters =
+                singleScoped.copy(
+                    serverScope = WebhookServerScope.ALL,
+                    serverIds = emptyList(),
+                    transcodeSwOnly = true,
+                    bandwidthThresholdMbps = 125,
+                    bandwidthWanOnly = false,
+                    updatedAtMs = 4_000L,
+                )
+            ctx.webhookTargets.update(withFilters).shouldBeRight() shouldBe true
+            ctx.webhookTargets.findById("wh-scoped").shouldBeRight().shouldNotBeNull().let { reloaded ->
+                reloaded.transcodeSwOnly shouldBe true
+                reloaded.bandwidthThresholdMbps shouldBe 125
+                reloaded.bandwidthWanOnly shouldBe false
+            }
+        }
+
+        test("hasUserSeenDevice and findCachedRatingKeys report existing devices and cached library keys") {
+            val ctx = ctxProvider()
+            ctx.servers.upsert(sampleServer("srv-dev", "mach-dev")).shouldBeRight()
+            ctx.users
+                .upsert(UserRecord("u-dev", "srv-dev", "ext-dev", "alice", createdAtMs = 1_000L, updatedAtMs = 1_000L))
+                .shouldBeRight()
+            ctx.history.hasUserSeenDevice("u-dev", "dev-1").shouldBeRight() shouldBe false
+            ctx.history.hasUserSeenDevice("u-dev", "   ").shouldBeRight() shouldBe false
+            ctx.history
+                .insert(
+                    PlaybackHistoryRecord(
+                        id = "h-dev-1",
+                        serverId = "srv-dev",
+                        userId = "u-dev",
+                        media = MediaMetadataRecord(ratingKey = "rk-1", mediaType = "movie", title = "Dune", durationMs = 1_000_000L),
+                        streamTech = StreamTechRecord(streamDecision = "direct_play"),
+                        player = PlayerRecord(playerName = "Apple TV", playerMachineId = "dev-1", location = "lan"),
+                        startedAtMs = 1_000L,
+                        stoppedAtMs = 2_000L,
+                        viewOffsetMs = 900_000L,
+                        watchedDurationSec = 100,
+                        completionPercent = 90.0,
+                        isWatched = true,
+                    ),
+                ).shouldBeRight()
+            ctx.history.hasUserSeenDevice("u-dev", "dev-1").shouldBeRight() shouldBe true
+            ctx.history.hasUserSeenDevice("u-dev", "dev-2").shouldBeRight() shouldBe false
+
+            ctx.library.findCachedRatingKeys("srv-dev", "sec-1").shouldBeRight().shouldBeEmpty()
+            ctx.library
+                .upsertSection(LibrarySectionRecord("srv-dev", "sec-1", "Movies", "movie", 2, 0, 2, 0L, 0L, 1_000L, 1_000L))
+                .shouldBeRight()
+            ctx.library
+                .upsertMediaItems(
+                    listOf(
+                        MediaItemCacheRecord("srv-dev", "rk-1", "sec-1", "movie", "Dune", addedAtMs = 1_000L, updatedAtMs = 1_000L),
+                        MediaItemCacheRecord("srv-dev", "rk-2", "sec-1", "movie", "Arrival", addedAtMs = 1_000L, updatedAtMs = 1_000L),
+                    ),
+                ).shouldBeRight()
+            ctx.library.findCachedRatingKeys("srv-dev", "sec-1").shouldBeRight() shouldBe setOf("rk-1", "rk-2")
         }
     }
 }

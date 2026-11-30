@@ -59,6 +59,15 @@ data class ReconcileHealthSignal(
     val serverId: String? = null,
 )
 
+/** WebSocket / real-time connection state signal emitted by a media server runtime. */
+data class RealtimeConnectionSignal(
+    val connected: Boolean,
+    val stateLabel: String,
+    val timestampMs: Long,
+    val serverId: String? = null,
+    val reconnectAttempt: Int = 0,
+)
+
 data class StreamMedia(
     val ratingKey: String,
     val mediaType: MediaType,

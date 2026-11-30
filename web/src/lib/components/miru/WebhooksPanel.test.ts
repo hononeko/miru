@@ -27,6 +27,9 @@ function makeTargets(): WebhookTargetDto[] {
 			bufferingSpikeThreshold: 3,
 			bufferingWindowSeconds: 120,
 			transcode4kOnly: true,
+			transcodeSwOnly: false,
+			bandwidthThresholdMbps: 50,
+			bandwidthWanOnly: true,
 			serverScope: 'ALL',
 			serverIds: [],
 			createdAtMs: 1_700_000_000_000,
@@ -146,6 +149,9 @@ describe('WebhooksPanel', () => {
 				bufferingSpikeThreshold: 3,
 				bufferingWindowSeconds: 120,
 				transcode4kOnly: false,
+				transcodeSwOnly: false,
+				bandwidthThresholdMbps: 50,
+				bandwidthWanOnly: true,
 				serverScope: 'ALL',
 				serverIds: [],
 				createdAtMs: Date.now(),
@@ -508,6 +514,103 @@ describe('WebhooksPanel', () => {
 				body: expect.objectContaining({
 					serverScope: 'ALL',
 					serverIds: []
+				})
+			});
+		});
+	});
+
+	it('renders grouped webhook events and submits software-transcode and bandwidth filter settings', async () => {
+		const bwTarget: WebhookTargetDto = {
+			...makeTargets()[0],
+			id: 'wh-bw',
+			name: 'Ops Monitor',
+			subscribedEvents: ['transcode.started', 'bandwidth.threshold', 'library.item_added'],
+			transcodeSwOnly: true,
+			bandwidthThresholdMbps: 80,
+			bandwidthWanOnly: false
+		};
+
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/admin/webhooks') {
+				return {
+					data: { targets: [bwTarget], encryptionKeyConfigured: true },
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (url === '/api/v1/admin/webhooks/deliveries') {
+				return {
+					data: { items: [], totalCount: 0, limit: 20, offset: 0 },
+					response: new Response(null, { status: 200 })
+				};
+			}
+			return { data: {}, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		const postSpy = vi.spyOn(api, 'POST').mockResolvedValueOnce({
+			data: {
+				...bwTarget,
+				id: 'wh-new-ops',
+				name: 'HA Automations',
+				subscribedEvents: [
+					'transcode.started',
+					'stream.terminated',
+					'playback.started',
+					'playback.stopped',
+					'playback.paused',
+					'playback.resumed',
+					'playback.watched',
+					'bandwidth.threshold'
+				],
+				transcodeSwOnly: true,
+				bandwidthThresholdMbps: 120,
+				bandwidthWanOnly: true
+			},
+			response: new Response(null, { status: 201 })
+		} as never);
+
+		render(WebhooksPanel, { props: { servers: makeServers() } });
+
+		await waitFor(() => {
+			expect(screen.getByText('SW only')).toBeTruthy();
+			expect(screen.getByText('Total > 80 Mbps')).toBeTruthy();
+		});
+
+		await fireEvent.click(screen.getByRole('button', { name: /Add Webhook/i }));
+		await waitFor(() => expect(screen.getByText('Playback Lifecycle')).toBeTruthy());
+
+		await fireEvent.input(screen.getByLabelText('Target Name'), {
+			target: { value: 'HA Automations' }
+		});
+		await fireEvent.input(screen.getByLabelText('Destination URL'), {
+			target: { value: 'http://192.168.1.50:9000/ha' }
+		});
+
+		// Select all events in the first group (Playback Lifecycle)
+		const selectAllButtons = screen.getAllByRole('button', { name: 'Select all' });
+		await fireEvent.click(selectAllButtons[0]);
+		await fireEvent.click(screen.getByLabelText(/Bandwidth Threshold/i));
+		await fireEvent.click(screen.getByLabelText(/Software Transcodes Only/i));
+		await fireEvent.input(screen.getByLabelText('Bandwidth Limit (Mbps)'), {
+			target: { value: '120' }
+		});
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Create Webhook' }));
+
+		await waitFor(() => {
+			expect(postSpy).toHaveBeenCalledWith('/api/v1/admin/webhooks', {
+				body: expect.objectContaining({
+					name: 'HA Automations',
+					transcodeSwOnly: true,
+					bandwidthThresholdMbps: 120,
+					bandwidthWanOnly: true,
+					subscribedEvents: expect.arrayContaining([
+						'playback.started',
+						'playback.stopped',
+						'playback.paused',
+						'playback.resumed',
+						'playback.watched',
+						'bandwidth.threshold'
+					])
 				})
 			});
 		});

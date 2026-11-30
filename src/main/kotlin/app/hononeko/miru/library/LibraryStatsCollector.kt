@@ -15,6 +15,8 @@ import app.hononeko.miru.persistence.model.MediaItemTechRecord
 import app.hononeko.miru.persistence.model.UserLibraryAccessRecord
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.service.LibrarySyncTrigger
+import app.hononeko.miru.webhook.WebhookEmitter
+import app.hononeko.miru.webhook.WebhookEvent
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
@@ -59,6 +61,7 @@ class LibraryStatsCollector(
     private val timelineMaxWait: Duration = DEFAULT_TIMELINE_MAX_WAIT,
     private val clock: () -> Long = System::currentTimeMillis,
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
+    private val webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
 ) : RealtimeLifecycle,
     LibrarySyncTrigger {
     init {
@@ -212,9 +215,16 @@ class LibraryStatsCollector(
     private suspend fun syncFastCountsLocked(sectionKeyFilter: String?): Either<MiruError, LibrarySyncSummary> =
         either {
             val serverId = serverIdProvider().bind()
-            val targetSections = resolveTargetSections(sectionKeyFilter).bind()
-            val existingByKey = libraryRepository.findSectionsByServer(serverId).bind().associateBy { it.sectionKey }
             val nowMs = clock()
+            val targetSections =
+                resolveTargetSections(sectionKeyFilter).fold(
+                    ifLeft = { error ->
+                        emitSyncFailed(serverId, LibrarySyncMode.FAST, syncedSections = 0, failedSections = 1, error, nowMs)
+                        raise(error)
+                    },
+                    ifRight = { it },
+                )
+            val existingByKey = libraryRepository.findSectionsByServer(serverId).bind().associateBy { it.sectionKey }
 
             var syncedSections = 0
             var failedSections = 0
@@ -267,19 +277,28 @@ class LibraryStatsCollector(
                 if (syncedSections > 0) {
                     _syncEvents.tryEmit(summary)
                 }
+                emitSyncFailed(serverId, LibrarySyncMode.FAST, syncedSections, failedSections, firstError, nowMs)
                 raise(firstError)
             }
 
             syncLibraryAccessBestEffort(serverId)
             _syncEvents.tryEmit(summary)
+            emitSyncCompleted(serverId, summary)
             summary
         }
 
     private suspend fun syncDeepLocked(sectionKeyFilter: String?): Either<MiruError, LibrarySyncSummary> =
         either {
             val serverId = serverIdProvider().bind()
-            val targetSections = resolveTargetSections(sectionKeyFilter).bind()
             val nowMs = clock()
+            val targetSections =
+                resolveTargetSections(sectionKeyFilter).fold(
+                    ifLeft = { error ->
+                        emitSyncFailed(serverId, LibrarySyncMode.DEEP, syncedSections = 0, failedSections = 1, error, nowMs)
+                        raise(error)
+                    },
+                    ifRight = { it },
+                )
 
             var syncedSections = 0
             var failedSections = 0
@@ -322,11 +341,13 @@ class LibraryStatsCollector(
                 if (syncedSections > 0) {
                     _syncEvents.tryEmit(summary)
                 }
+                emitSyncFailed(serverId, LibrarySyncMode.DEEP, syncedSections, failedSections, firstError, nowMs)
                 raise(firstError)
             }
 
             syncLibraryAccessBestEffort(serverId)
             _syncEvents.tryEmit(summary)
+            emitSyncCompleted(serverId, summary)
             summary
         }
 
@@ -337,6 +358,9 @@ class LibraryStatsCollector(
         either {
             val counts = fetchSectionCounts(section).bind()
             val leafTypeCode = leafMediaTypeCode(section.type)
+            val existingCachedKeys = libraryRepository.findCachedRatingKeys(serverId, section.sectionKey).getOrNull().orEmpty()
+            val trackNewlyAdded = existingCachedKeys.isNotEmpty()
+            val newlyAddedItems = mutableListOf<LibraryItemInfo>()
 
             val seenKeys = linkedSetOf<String>()
             val byResolution = linkedMapOf<String, Int>()
@@ -365,6 +389,9 @@ class LibraryStatsCollector(
                 for (item in items) {
                     if (item.ratingKey.isBlank() || !seenKeys.add(item.ratingKey)) {
                         continue
+                    }
+                    if (trackNewlyAdded && item.ratingKey !in existingCachedKeys) {
+                        newlyAddedItems += item
                     }
                     totalSizeBytes += (item.fileSizeBytes ?: 0L).coerceAtLeast(0L)
                     totalDurationMs += (item.durationMs ?: 0L).coerceAtLeast(0L)
@@ -427,6 +454,8 @@ class LibraryStatsCollector(
                     aggregatesJson = MiruJson.encodeToString(aggregates),
                 )
             libraryRepository.insertSnapshot(snapshot).bind()
+
+            emitLibraryItemAddedEvents(serverId, section, newlyAddedItems, completedAtMs)
 
             DeepSectionOutcome(
                 itemsSynced = itemsSynced,
@@ -706,12 +735,91 @@ class LibraryStatsCollector(
         }
     }
 
+    private fun emitSyncCompleted(
+        serverId: String,
+        summary: LibrarySyncSummary,
+    ) {
+        webhookEmitter.emit(
+            WebhookEvent.LibrarySyncCompleted(
+                serverId = serverId,
+                mode = summary.mode.name,
+                syncedSections = summary.syncedSections,
+                totalItemsSynced = summary.totalItemsSynced,
+                snapshotsCreated = summary.snapshotsCreated,
+                prunedItems = summary.prunedItems,
+                timestampMs = summary.syncedAtMs,
+            ),
+        )
+    }
+
+    private fun emitSyncFailed(
+        serverId: String,
+        mode: LibrarySyncMode,
+        syncedSections: Int,
+        failedSections: Int,
+        error: MiruError,
+        timestampMs: Long,
+    ) {
+        if (error is MiruError.UpstreamUnavailable && error.message.contains("not configured", ignoreCase = true)) {
+            return
+        }
+        webhookEmitter.emit(
+            WebhookEvent.LibrarySyncFailed(
+                serverId = serverId,
+                mode = mode.name,
+                syncedSections = syncedSections,
+                failedSections = failedSections,
+                reason = error.message,
+                timestampMs = timestampMs,
+            ),
+        )
+    }
+
+    private fun emitLibraryItemAddedEvents(
+        serverId: String,
+        section: LibrarySectionInfo,
+        newlyAdded: List<LibraryItemInfo>,
+        timestampMs: Long,
+    ) {
+        if (newlyAdded.isEmpty()) return
+        val grouped =
+            newlyAdded.groupBy { item ->
+                val groupName = item.grandparentTitle?.trim()?.takeIf { it.isNotEmpty() } ?: item.ratingKey
+                item.mediaType to groupName
+            }
+        for ((_, items) in grouped) {
+            val first = items.first()
+            val distinctParents = items.mapNotNull { it.parentTitle?.trim()?.takeIf(String::isNotEmpty) }.distinct()
+            val uniformParent = distinctParents.singleOrNull()
+            val itemTitles = items.map { it.title }.filter { it.isNotBlank() }.take(MAX_ADDED_ITEM_TITLES)
+            webhookEmitter.emit(
+                WebhookEvent.LibraryItemAdded(
+                    serverId = serverId,
+                    sectionKey = section.sectionKey,
+                    sectionTitle = section.title,
+                    mediaType = first.mediaType.name.lowercase(),
+                    ratingKey = first.ratingKey,
+                    title = first.title,
+                    grandparentTitle = first.grandparentTitle,
+                    parentTitle = uniformParent,
+                    year = first.year,
+                    videoResolution = first.videoResolution,
+                    addedCount = items.size,
+                    itemTitles = itemTitles.ifEmpty { listOf(first.title) },
+                    timestampMs = timestampMs,
+                ),
+            )
+        }
+    }
+
     companion object {
         val DEFAULT_DEEP_SCAN_INTERVAL: Duration = 6.hours
         val DEFAULT_ACCESS_SYNC_INTERVAL: Duration = 15.minutes
         const val DEFAULT_PAGE_SIZE = 200
         val DEFAULT_TIMELINE_DEBOUNCE_WINDOW: Duration = 10.seconds
         val DEFAULT_TIMELINE_MAX_WAIT: Duration = 60.seconds
+
+        private const val MAX_ADDED_ITEM_TITLES = 25
 
         private const val SYNC_EVENT_BUFFER_CAPACITY = 16
         private const val MILLIS_PER_SECOND = 1_000L

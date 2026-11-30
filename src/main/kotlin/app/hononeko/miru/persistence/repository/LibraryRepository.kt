@@ -47,6 +47,7 @@ import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.upsert
 import java.sql.ResultSet
 
+@Suppress("TooManyFunctions")
 interface LibraryRepository {
     suspend fun upsertSection(section: LibrarySectionRecord): Either<MiruError.PersistenceError, Unit>
 
@@ -156,6 +157,12 @@ interface LibraryRepository {
     suspend fun findSectionKeysByRatingKey(
         ratingKey: String,
     ): Either<MiruError.PersistenceError, Set<Pair<String, String>>> = Either.Right(emptySet())
+
+    /** Cached rating keys already recorded for ([serverId], [sectionKey]), used to detect newly added items. */
+    suspend fun findCachedRatingKeys(
+        serverId: String,
+        sectionKey: String,
+    ): Either<MiruError.PersistenceError, Set<String>> = Either.Right(emptySet())
 }
 
 class ExposedLibraryRepository(
@@ -895,6 +902,18 @@ class ExposedLibraryRepository(
             result
         }
     }
+
+    override suspend fun findCachedRatingKeys(
+        serverId: String,
+        sectionKey: String,
+    ): Either<MiruError.PersistenceError, Set<String>> =
+        readDatabase.exposedReadQuery("library_find_cached_rating_keys") {
+            MediaItemsCacheTable
+                .select(MediaItemsCacheTable.ratingKey)
+                .where {
+                    (MediaItemsCacheTable.serverId eq serverId) and (MediaItemsCacheTable.sectionKey eq sectionKey)
+                }.mapTo(linkedSetOf()) { it[MediaItemsCacheTable.ratingKey] }
+        }
 
     private companion object {
         const val BATCH_SIZE = 500

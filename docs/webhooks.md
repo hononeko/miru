@@ -25,6 +25,9 @@ Admins add targets on the Admin page under **Outbound Webhooks & Delivery Log**,
 | Buffering count | `bufferingSpikeThreshold` | `3` | 2 to 20 |
 | Buffering window, in seconds | `bufferingWindowSeconds` | `120` | 10 to 3,600 |
 | Transcodes of 4K only | `transcode4kOnly` | `false` | |
+| Software transcodes only | `transcodeSwOnly` | `false` | |
+| Bandwidth threshold, in Mbps | `bandwidthThresholdMbps` | `50` | 1 to 10,000 |
+| WAN bandwidth only | `bandwidthWanOnly` | `true` | |
 | Servers | `serverScope`, `serverIds` | `ALL`, `[]` | `ALL` (with empty `serverIds`) or `SELECTED` with one or more existing server IDs |
 | Signing secret | `signingSecret` | | Up to 512 characters |
 | Authorization header | `authHeaderName`, `authHeaderValue` | | Name up to 128 characters, value up to 2,048 |
@@ -107,13 +110,33 @@ Up to four deliveries are sent at a time, including the ones that wait for a ret
 
 | Event | Sent when | `details` |
 | --- | --- | --- |
-| `transcode.started` | A stream starts transcoding video. | `hwTranscode`, `is4k`, `videoResolution`, `videoCodec`, `transcodeVideoCodec` |
+| `transcode.started` | A stream starts transcoding video (optionally filtered to 4K and/or software transcodes). | `hwTranscode`, `is4k`, `videoResolution`, `videoCodec`, `transcodeVideoCodec` |
+| `stream.decision_changed` | A live stream changes decision (e.g. Direct Play to Transcode, or audio-only transcode). | `previousStreamDecision`, `streamDecision`, `videoDecision`, `audioDecision`, `hwTranscode`, `videoResolution`, `videoCodec`, `transcodeVideoCodec` |
 | `stream.concurrent_limit` | A user has more streams than the target's threshold. | `activeStreamCount`, `threshold` |
 | `stream.buffering_spike` | A stream started buffering as often as the target's threshold within its window. | `bufferingCount`, `threshold`, `windowSeconds` |
+| `bandwidth.threshold` | Aggregate server bandwidth (WAN or total) exceeds the target's Mbps threshold. | `bandwidthKbps`, `bandwidthMbps`, `thresholdMbps`, `wanOnly`, `streamCount` |
 | `stream.terminated` | Miru stopped a stream, for an admin or a guardrail. | `reason`, `source`, `actorName`, `ruleType` |
+| `stream.terminate_failed` | An admin or guardrail termination failed against the upstream media server. | `reason`, `source`, `actorName`, `ruleType`, `errorMessage` |
+| `guardrail.warned` | A guardrail rule in `WARN` (dry-run) mode matched an active stream. | `ruleType`, `reason`, `actorName` |
 | `server.unreachable` | Three checks of the media server in a row failed. | `consecutiveFailures`, `reason` |
 | `server.recovered` | The media server answers again after `server.unreachable`. | `outageDurationSec` |
+| `server.realtime_degraded` | A media server's WebSocket dropped and stayed in polling fallback past the threshold. | `state`, `degradedAfterSec`, `reconnectAttempts` |
+| `server.realtime_restored` | A media server's WebSocket reconnected after `server.realtime_degraded`. | `degradedDurationSec` |
+| `playback.started` | A playback session starts on a media server. | `ratingKey`, `parentTitle`, `parentIndex`, `mediaIndex`, `year`, `librarySectionKey`, `durationMs`, `viewOffsetMs`, `location`, `playerMachineId` |
+| `playback.stopped` | A playback session stops (every stop, regardless of watched status). | `historyId`, `ratingKey`, `parentTitle`, `parentIndex`, `mediaIndex`, `year`, `librarySectionKey`, `durationMs`, `viewOffsetMs`, `watchedDurationSec`, `pausedDurationSec`, `completionPercent`, `watched`, `stopReason` |
+| `playback.paused` | A playback session transitions into `paused`. | `ratingKey`, `previousState`, `viewOffsetMs`, `durationMs`, `pausedDurationSec` |
+| `playback.resumed` | A paused playback session returns to `playing`. | `ratingKey`, `previousState`, `viewOffsetMs`, `durationMs`, `pausedDurationSec` |
 | `playback.watched` | A play finishes and becomes watched (`isWatched = true`) in history for the first time. | `historyId`, `ratingKey`, `parentTitle`, `parentIndex`, `mediaIndex`, `year`, `librarySectionKey`, `durationMs`, `viewOffsetMs`, `watchedDurationSec`, `pausedDurationSec`, `completionPercent`, `watchedThresholdPercent`, `startedAtMs`, `stoppedAtMs`, `stopReason` |
+| `library.item_added` | New media items are detected after a debounced library scan (grouped per show/artist). | `sectionKey`, `sectionTitle`, `mediaType`, `ratingKey`, `title`, `grandparentTitle`, `parentTitle`, `year`, `videoResolution`, `addedCount`, `itemTitles` |
+| `library.sync_completed` | A fast or deep library sync completes on a media server. | `mode`, `syncedSections`, `totalItemsSynced`, `snapshotsCreated`, `prunedItems` |
+| `library.sync_failed` | A library sync fails for one or more sections on a media server. | `mode`, `syncedSections`, `failedSections`, `reason` |
+| `user.new_device` | A user streams from a client/device machine ID not previously seen in history. | `playerMachineId`, `playerName`, `playerPlatform`, `playerProduct`, `location` |
+| `user.added` | User sync discovers a new user added to a media server roster. | `externalUserId`, `username`, `isAdmin` |
+| `user.access_revoked` | User sync deactivates a user who no longer has access to a media server. | `externalUserId`, `username` |
+| `auth.unlinked_user_login` | A non-admin OIDC/SSO user signs in with no linked media-server profile. | `accountId`, `username`, `authProvider`, `email`, `emailVerified` |
+| `auth.rate_limited` | Login or setup requests hit Miru's auth rate limiter. | `endpoint`, `limitType`, `clientIp`, `username`, `retryAfterSeconds` |
+| `import.completed` | An async Tautulli SQLite import job finishes. | `jobId`, `dryRun`, `usersUpserted`, `historyImported`, `historySkippedDuplicate`, `malformedRows`, `durationMs` |
+| `import.failed` | An async Tautulli SQLite import job fails. | `jobId`, `dryRun`, `reason`, `durationMs` |
 | `webhook.test` | An admin sends a test. It cannot be subscribed to. | `message` |
 
 ### Fields of `details`
@@ -125,32 +148,72 @@ Up to four deliveries are sent at a time, including the ones that wait for a ret
 | `videoResolution` | string | Resolution of the source, if known. |
 | `videoCodec` | string | Codec of the source, if known. |
 | `transcodeVideoCodec` | string | Codec it is transcoded to, if known. |
+| `previousStreamDecision` | string | Stream decision before the change. |
 | `activeStreamCount` | integer | Streams the user has now. |
 | `threshold` | integer | The target's threshold for this event. |
 | `bufferingCount` | integer | How often the stream started buffering within the window. |
 | `windowSeconds` | integer | The target's window. |
-| `reason` | string | Message shown to the viewer, or why the server could not be reached. |
+| `bandwidthMbps` | number | Aggregate active bandwidth in Mbps (rounded to 2 decimals). |
+| `thresholdMbps` | integer | The target's configured bandwidth threshold in Mbps. |
+| `wanOnly` | boolean | Whether the threshold measures WAN streams only (`true`) or all streams (`false`). |
+| `streamCount` | integer | Active streams included in the bandwidth measurement. |
+| `reason` | string | Message shown to the viewer, or why a check, sync, or import failed. |
 | `source` | string | `MANUAL` or `GUARDRAIL`. |
 | `actorName` | string | Username of the admin, or the name of the guardrail. |
 | `ruleType` | string | `TRANSCODE_4K`, `PAUSED_TIMEOUT` or `CONCURRENT_STREAMS`. Only for guardrails. |
+| `errorMessage` | string | Sanitized error message returned when stream termination failed. |
 | `consecutiveFailures` | integer | Failed checks so far. |
 | `outageDurationSec` | integer | How long the server was unreachable, in seconds. |
-| `historyId` | string | ID of the recorded playback history entry in Miru. |
-| `ratingKey` | string | Media server item key for the watched title. |
+| `degradedAfterSec` | integer | How long realtime stayed disconnected before alerting, in seconds. |
+| `reconnectAttempts` | integer | Reconnect attempts made while degraded. |
+| `degradedDurationSec` | integer | Total duration realtime was degraded before reconnecting, in seconds. |
+| `historyId` | string | ID of the recorded playback history entry in Miru, if persisted. |
+| `ratingKey` | string | Media server item key. |
 | `parentTitle` | string | Season or album title, if known. |
 | `parentIndex` | integer | Season or disc number, if known. |
 | `mediaIndex` | integer | Episode or track number, if known. |
 | `year` | integer | Release year, if known. |
 | `librarySectionKey` | string | Library section key on the media server, if known. |
-| `durationMs` | integer | Total runtime of the item, in milliseconds. |
-| `viewOffsetMs` | integer | Final playback position, in milliseconds. |
+| `durationMs` | integer | Total item runtime or import job duration, in milliseconds. |
+| `viewOffsetMs` | integer | Playback position, in milliseconds. |
 | `watchedDurationSec` | integer | Active watched duration excluding pauses, in seconds. |
 | `pausedDurationSec` | integer | Accumulated paused duration, in seconds. |
 | `completionPercent` | number | Completion percentage reached (`0` to `100`). |
+| `watched` | boolean | Whether the stopped play met the watched threshold. |
 | `watchedThresholdPercent` | integer | Miru's configured `WATCHED_THRESHOLD_PERCENT` threshold. |
 | `startedAtMs` | integer | Playback start timestamp, in Unix epoch milliseconds. |
 | `stoppedAtMs` | integer | Playback stop timestamp, in Unix epoch milliseconds. |
 | `stopReason` | string | `EXPLICIT_STOP`, `VANISHED` or `CRASH_RECOVERY`. |
+| `previousState` | string | Playback state prior to pausing or resuming. |
+| `location` | string | Network location of the stream (`lan` or `wan`). |
+| `playerMachineId` | string | Client/device machine identifier reported by the media server. |
+| `playerProduct` | string | Client application/product reported by the player, if known. |
+| `sectionKey` | string | Key of the library section where items were added. |
+| `sectionTitle` | string | Title of the library section. |
+| `addedCount` | integer | Number of newly added items in the grouped batch. |
+| `itemTitles` | array | Up to 25 titles of the newly added items in the batch. |
+| `mode` | string | Library sync mode (`FAST` or `DEEP`). |
+| `syncedSections` | integer | Number of library sections synced successfully. |
+| `failedSections` | integer | Number of library sections that failed to sync. |
+| `totalItemsSynced` | integer | Total library items scanned during the sync. |
+| `snapshotsCreated` | integer | Number of library growth snapshots recorded. |
+| `prunedItems` | integer | Number of removed items pruned from the local cache. |
+| `externalUserId` | string | User ID on the upstream media server. |
+| `isAdmin` | boolean | Whether the media server user has admin privileges. |
+| `accountId` | string | Miru auth account ID. |
+| `authProvider` | string | Authentication provider (`OIDC`). |
+| `email` | string | Email address on the account, if known. |
+| `emailVerified` | boolean | Whether the IdP reported the email as verified, if known. |
+| `endpoint` | string | Rate-limited auth endpoint (`login` or `setup`). |
+| `limitType` | string | Rate-limit bucket tripped (`ip` or `account`). |
+| `clientIp` | string | Client IP address that triggered rate limiting. |
+| `retryAfterSeconds` | integer | Seconds the client must wait before retrying. |
+| `jobId` | string | Async Tautulli import job ID. |
+| `dryRun` | boolean | Whether the import job ran in dry-run preview mode. |
+| `usersUpserted` | integer | Number of users discovered/upserted during the import. |
+| `historyImported` | integer | Number of new playback history rows imported. |
+| `historySkippedDuplicate` | integer | Number of duplicate history rows skipped. |
+| `malformedRows` | integer | Number of malformed source rows skipped. |
 | `message` | string | Text of the test. |
 
 ## Payload

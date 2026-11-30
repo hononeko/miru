@@ -1,5 +1,6 @@
 package app.hononeko.miru.webhook
 
+import app.hononeko.miru.adapter.RealtimeConnectionSignal
 import app.hononeko.miru.adapter.ReconcileHealthSignal
 import app.hononeko.miru.persistence.model.ActiveSessionRecord
 import app.hononeko.miru.persistence.model.MediaMetadataRecord
@@ -13,11 +14,17 @@ import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.maps.shouldNotContainKey
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.double
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
+import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * Helper that pairs a [SessionWebhookSource] with an in-memory [WebhookRail] and drains every
@@ -39,6 +46,7 @@ private class SynchronousSessionRailHarness(
                 ),
         ),
     watchedThresholdPercent: Int = 85,
+    deviceSeenChecker: (suspend (userId: String, playerMachineId: String) -> Boolean?)? = null,
 ) {
     private val pendingCommands = mutableListOf<suspend () -> List<OutboundWebhookMatch>>()
     val emitter = RecordingWebhookEmitter()
@@ -66,6 +74,13 @@ private class SynchronousSessionRailHarness(
                     emptyList()
                 }
             },
+            onBandwidthChanged = { serverId, wanKbps, totalKbps ->
+                pendingCommands += {
+                    rail.syncBandwidthNow(serverId = serverId, wanBandwidthKbps = wanKbps, totalBandwidthKbps = totalKbps)
+                    emptyList()
+                }
+            },
+            deviceSeenChecker = deviceSeenChecker,
         )
 
     suspend fun handle(
@@ -94,12 +109,12 @@ class WebhookSourcesTest :
             val disabledTarget = testWebhookTarget(id = "wh-off", enabled = false, events = listOf(WebhookEventType.TRANSCODE_STARTED))
             val harness = SynchronousSessionRailHarness(listOf(allTarget, only4kTarget, disabledTarget))
 
-            // 1080p direct play -> nothing emitted
+            // 1080p direct play -> no transcode.started emitted
             val directSession = testActiveSession(videoDecision = "direct_play", streamDecision = "direct_play", videoResolution = "1080p")
             harness
                 .handle(SessionEvent.SessionStarted("srv-1", directSession.key, 10_000L, directSession), listOf(directSession))
                 .shouldBeEmpty()
-            harness.emitter.events.shouldBeEmpty()
+            harness.emitter.eventsOf<WebhookEvent.TranscodeStarted>().shouldBeEmpty()
 
             // Transition into 1080p video transcode -> fires only wh-all
             val transcode1080 =
@@ -184,9 +199,9 @@ class WebhookSourcesTest :
             val s3 = testActiveSession(sessionKey = "3", ratingKey = "m3")
             val s4 = testActiveSession(sessionKey = "4", ratingKey = "m4")
 
-            // 2 active streams (equal to min threshold) -> nothing emitted
+            // 2 active streams (equal to min threshold) -> no concurrent_limit emitted
             harness.handle(SessionEvent.SessionStarted("srv-1", s2.key, 10_000L, s2), listOf(s1, s2)).shouldBeEmpty()
-            harness.emitter.events.shouldBeEmpty()
+            harness.emitter.eventsOf<WebhookEvent.StreamConcurrentLimit>().shouldBeEmpty()
 
             // 3 active streams -> fires only wh-2
             val fired = harness.handle(SessionEvent.SessionStarted("srv-1", s3.key, 20_000L, s3), listOf(s1, s2, s3))
@@ -546,5 +561,156 @@ class WebhookSourcesTest :
             healthSource.onHealthSignal(ReconcileHealthSignal(true, null, 260_000L, serverId = "srv-1"))
             healthSource.onHealthSignal(ReconcileHealthSignal(true, null, 260_000L, serverId = "srv-2"))
             emitter.events shouldHaveSize 4
+        }
+
+        test("SessionWebhookSource emits playback lifecycle, stream.decision_changed, bandwidth.threshold, and user.new_device") {
+            val target =
+                testWebhookTarget(
+                    events =
+                        listOf(
+                            WebhookEventType.PLAYBACK_STARTED,
+                            WebhookEventType.PLAYBACK_PAUSED,
+                            WebhookEventType.PLAYBACK_RESUMED,
+                            WebhookEventType.PLAYBACK_STOPPED,
+                            WebhookEventType.STREAM_DECISION_CHANGED,
+                            WebhookEventType.BANDWIDTH_THRESHOLD,
+                            WebhookEventType.USER_NEW_DEVICE,
+                        ),
+                    cooldownSeconds = 0,
+                    bandwidthThresholdMbps = 20,
+                    bandwidthWanOnly = true,
+                )
+            val seenDevices = mutableSetOf("u-1" to "known-device")
+            val harness =
+                SynchronousSessionRailHarness(
+                    targets = listOf(target),
+                    deviceSeenChecker = { uid, machineId -> (uid to machineId) in seenDevices },
+                )
+
+            val base = testActiveSession(streamDecision = "direct_play", videoDecision = "direct_play", videoResolution = "1080p")
+            val s1 =
+                base.copy(
+                    viewOffsetMs = 15_000L,
+                    player = base.player.copy(location = "wan", playerMachineId = "brand-new-tv", playerProduct = "Plex for Android TV"),
+                    streamTech = base.streamTech.copy(bandwidthKbps = 25_000),
+                )
+
+            // Start on unseen WAN 25 Mbps device -> playback.started + bandwidth.threshold + user.new_device
+            val startMatches = harness.handle(SessionEvent.SessionStarted("srv-1", s1.key, 10_000L, s1), listOf(s1))
+            startMatches.map { it.payload.event }.toSet() shouldBe
+                setOf("playback.started", "bandwidth.threshold", "user.new_device")
+            val newDevice = startMatches.first { it.payload.event == "user.new_device" }.payload
+            newDevice.details["playerMachineId"]?.jsonPrimitive?.content shouldBe "brand-new-tv"
+            newDevice.details["playerProduct"]?.jsonPrimitive?.content shouldBe "Plex for Android TV"
+            newDevice.details["location"]?.jsonPrimitive?.content shouldBe "wan"
+
+            // Second start on same brand-new device before history written -> deduplicated in memory!
+            val s1Second = s1.copy(sessionKey = "11", media = s1.media.copy(ratingKey = "rk-2"))
+            val secondStart = harness.handle(SessionEvent.SessionStarted("srv-1", s1Second.key, 12_000L, s1Second), listOf(s1, s1Second))
+            secondStart.map { it.payload.event } shouldBe listOf("playback.started")
+
+            // Pause + decision change -> playback.paused + stream.decision_changed
+            val pausedTranscode =
+                s1.copy(
+                    state = "paused",
+                    pausedDurationSec = 10,
+                    streamTech = s1.streamTech.copy(streamDecision = "transcode", videoDecision = "transcode"),
+                )
+            val pauseMatches =
+                harness.handle(
+                    SessionEvent.SessionUpdated("srv-1", pausedTranscode.key, 20_000L, pausedTranscode, "playing", "direct_play", true),
+                    listOf(pausedTranscode),
+                )
+            pauseMatches.map { it.payload.event }.toSet() shouldBe setOf("playback.paused", "stream.decision_changed")
+            pauseMatches.first { it.payload.event == "stream.decision_changed" }
+                .payload.details["previousStreamDecision"]?.jsonPrimitive?.content shouldBe "direct_play"
+
+            // Resume -> playback.resumed
+            val resumed = pausedTranscode.copy(state = "playing")
+            val resumeMatches =
+                harness.handle(
+                    SessionEvent.SessionUpdated("srv-1", resumed.key, 30_000L, resumed, "paused", "transcode", false),
+                    listOf(resumed),
+                )
+            resumeMatches.map { it.payload.event } shouldBe listOf("playback.resumed")
+
+            // Stop short/unwatched play (history == null) -> playback.stopped with watched=false & no historyId
+            val stopMatches =
+                harness.handle(
+                    SessionEvent.SessionStopped("srv-1", resumed.key, 40_000L, resumed, null, false, StopReason.EXPLICIT_STOP, false),
+                    emptyList(),
+                )
+            stopMatches.map { it.payload.event } shouldBe listOf("playback.stopped")
+            val stoppedDetails = stopMatches[0].payload.details
+            stoppedDetails shouldNotContainKey "historyId"
+            stoppedDetails["watched"]?.jsonPrimitive?.boolean shouldBe false
+            stoppedDetails["stopReason"]?.jsonPrimitive?.content shouldBe "EXPLICIT_STOP"
+        }
+
+        test("RealtimeConnectionWebhookSource suppresses brief drops, emits degraded/restored per server, and stops cleanly") {
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            try {
+                var nowMs = 10_000L
+                val emitter = RecordingWebhookEmitter()
+                val source =
+                    RealtimeConnectionWebhookSource(
+                        emitter = emitter,
+                        scope = scope,
+                        degradedThreshold = 60.milliseconds,
+                        clock = { nowMs },
+                    )
+
+                // Connect srv-1 and drop briefly (< 60ms) -> zero events
+                source.onSignal(
+                    RealtimeConnectionSignal(connected = true, stateLabel = "CONNECTED", timestampMs = 10_000L, serverId = "srv-1"),
+                )
+                source.onSignal(
+                    RealtimeConnectionSignal(
+                        connected = false,
+                        stateLabel = "BACKOFF",
+                        timestampMs = 11_000L,
+                        serverId = "srv-1",
+                        reconnectAttempt = 1,
+                    ),
+                )
+                delay(15.milliseconds)
+                source.onSignal(
+                    RealtimeConnectionSignal(connected = true, stateLabel = "CONNECTED", timestampMs = 12_000L, serverId = "srv-1"),
+                )
+                delay(80.milliseconds)
+                emitter.events.shouldBeEmpty()
+
+                // Sustained disconnect on srv-1 -> emits server.realtime_degraded
+                nowMs = 75_000L
+                source.onSignal(
+                    RealtimeConnectionSignal(
+                        connected = false,
+                        stateLabel = "BACKOFF",
+                        timestampMs = 15_000L,
+                        serverId = "srv-1",
+                        reconnectAttempt = 3,
+                    ),
+                )
+                delay(100.milliseconds)
+                emitter.events shouldHaveSize 1
+                val degraded = emitter.events[0] as WebhookEvent.ServerRealtimeDegraded
+                degraded.serverId shouldBe "srv-1"
+                degraded.state shouldBe "BACKOFF"
+                degraded.degradedAfterSec shouldBe 60L
+                degraded.reconnectAttempts shouldBe 3
+
+                // Reconnect -> emits server.realtime_restored with total degraded duration
+                source.onSignal(
+                    RealtimeConnectionSignal(connected = true, stateLabel = "CONNECTED", timestampMs = 135_000L, serverId = "srv-1"),
+                )
+                emitter.events shouldHaveSize 2
+                val restored = emitter.events[1] as WebhookEvent.ServerRealtimeRestored
+                restored.serverId shouldBe "srv-1"
+                restored.degradedDurationSec shouldBe 120L
+
+                source.stop()
+            } finally {
+                scope.cancel()
+            }
         }
     })

@@ -121,6 +121,47 @@ sealed interface ConnectionState {
     data object Stopped : ConnectionState
 }
 
+internal fun ConnectionState.toRealtimeConnectionSignal(
+    timestampMs: Long,
+    serverId: String?,
+): app.hononeko.miru.adapter.RealtimeConnectionSignal? =
+    when (this) {
+        ConnectionState.Connected ->
+            app.hononeko.miru.adapter.RealtimeConnectionSignal(
+                connected = true,
+                stateLabel = "CONNECTED",
+                timestampMs = timestampMs,
+                serverId = serverId,
+                reconnectAttempt = 0,
+            )
+
+        is ConnectionState.Backoff ->
+            app.hononeko.miru.adapter.RealtimeConnectionSignal(
+                connected = false,
+                stateLabel = "BACKOFF",
+                timestampMs = timestampMs,
+                serverId = serverId,
+                reconnectAttempt = attempt,
+            )
+
+        is ConnectionState.Connecting ->
+            if (attempt > 1) {
+                app.hononeko.miru.adapter.RealtimeConnectionSignal(
+                    connected = false,
+                    stateLabel = "CONNECTING",
+                    timestampMs = timestampMs,
+                    serverId = serverId,
+                    reconnectAttempt = attempt,
+                )
+            } else {
+                null
+            }
+
+        ConnectionState.Disconnected,
+        ConnectionState.Stopped,
+        -> null
+    }
+
 /**
  * Consumes Plex's real-time notification WebSocket, exposing parsed [MediaServerEvent]s as a hot flow and
  * reconnecting with exponential backoff + jitter whenever the socket drops.

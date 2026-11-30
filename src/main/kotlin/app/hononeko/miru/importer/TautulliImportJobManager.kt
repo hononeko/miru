@@ -6,6 +6,8 @@ import app.hononeko.miru.http.ProblemDetails
 import app.hononeko.miru.http.formatBinarySize
 import app.hononeko.miru.http.tautulliUploadTooLarge
 import app.hononeko.miru.http.toProblemDetails
+import app.hononeko.miru.webhook.WebhookEmitter
+import app.hononeko.miru.webhook.WebhookEvent
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
@@ -62,6 +64,7 @@ class TautulliImportJobManager(
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
     private var scope: CoroutineScope =
         CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("tautulli-import-jobs")),
+    private val webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
 ) {
     private val logger = LoggerFactory.getLogger(TautulliImportJobManager::class.java)
     private val stateLock = Any()
@@ -120,6 +123,7 @@ class TautulliImportJobManager(
         val jobId: String,
         val uploadId: String,
         val dryRun: Boolean,
+        val requestedServerId: String?,
         val startedAtMs: Long,
     ) {
         @Volatile
@@ -447,6 +451,7 @@ class TautulliImportJobManager(
                         jobId = jobId,
                         uploadId = uploadId,
                         dryRun = dryRun,
+                        requestedServerId = serverId?.trim()?.takeIf { it.isNotEmpty() },
                         startedAtMs = nowMs,
                     )
 
@@ -544,6 +549,7 @@ class TautulliImportJobManager(
                         jobEntry = jobEntry,
                         upload = upload,
                         problem = MiruError.Conflict("Tautulli import job was cancelled").toProblemDetails(),
+                        emitWebhook = false,
                     )
                 }
                 throw ex
@@ -586,6 +592,7 @@ class TautulliImportJobManager(
                             upload.expiresAtMs = clock() + uploadIdleTtlMs
                         }
                     }
+                    val finishedAtMs = clock()
                     jobEntry.progress =
                         TautulliImportProgress(
                             phase = TautulliImportPhase.DONE,
@@ -596,8 +603,21 @@ class TautulliImportJobManager(
                         )
                     jobEntry.report = report
                     jobEntry.status = TautulliImportJobStatus.COMPLETED
-                    jobEntry.finishedAtMs = clock()
+                    jobEntry.finishedAtMs = finishedAtMs
                     evictExcessFinishedJobs()
+                    webhookEmitter.emit(
+                        WebhookEvent.ImportCompleted(
+                            serverId = report.serverId.takeIf { it.isNotBlank() },
+                            jobId = jobEntry.jobId,
+                            dryRun = report.dryRun,
+                            usersUpserted = report.usersUpserted,
+                            historyImported = report.historyImported,
+                            historySkippedDuplicate = report.historySkippedDuplicate,
+                            malformedRows = report.malformedRows,
+                            durationMs = (finishedAtMs - jobEntry.startedAtMs).coerceAtLeast(0L),
+                            timestampMs = finishedAtMs,
+                        ),
+                    )
                 }
             },
         )
@@ -607,19 +627,33 @@ class TautulliImportJobManager(
         jobEntry: ImportJobEntry,
         upload: StagedUploadEntry,
         problem: ProblemDetails,
+        emitWebhook: Boolean = true,
     ) {
+        val finishedAtMs = clock()
         synchronized(stateLock) {
             if (upload.activeJobId == jobEntry.jobId) {
                 upload.activeJobId = null
                 if (!upload.deleted) {
-                    upload.expiresAtMs = clock() + uploadIdleTtlMs
+                    upload.expiresAtMs = finishedAtMs + uploadIdleTtlMs
                 }
             }
             jobEntry.error = problem
             jobEntry.status = TautulliImportJobStatus.FAILED
-            jobEntry.finishedAtMs = clock()
+            jobEntry.finishedAtMs = finishedAtMs
         }
         evictExcessFinishedJobs()
+        if (emitWebhook) {
+            webhookEmitter.emit(
+                WebhookEvent.ImportFailed(
+                    serverId = jobEntry.requestedServerId,
+                    jobId = jobEntry.jobId,
+                    dryRun = jobEntry.dryRun,
+                    reason = problem.detail,
+                    durationMs = (finishedAtMs - jobEntry.startedAtMs).coerceAtLeast(0L),
+                    timestampMs = finishedAtMs,
+                ),
+            )
+        }
     }
 
     private sealed interface ChunkWriteOutcome {

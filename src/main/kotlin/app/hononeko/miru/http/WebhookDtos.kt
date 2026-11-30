@@ -22,6 +22,9 @@ data class WebhookTargetDto(
     val bufferingSpikeThreshold: Int,
     val bufferingWindowSeconds: Int,
     val transcode4kOnly: Boolean,
+    val transcodeSwOnly: Boolean = false,
+    val bandwidthThresholdMbps: Int = WebhookTargetRecord.DEFAULT_BANDWIDTH_THRESHOLD_MBPS,
+    val bandwidthWanOnly: Boolean = true,
     val serverScope: WebhookServerScope = WebhookServerScope.ALL,
     val serverIds: List<String> = emptyList(),
     val createdAtMs: Long,
@@ -49,6 +52,9 @@ data class CreateWebhookTargetRequest(
     val bufferingSpikeThreshold: Int = WebhookTargetRecord.DEFAULT_BUFFERING_SPIKE_THRESHOLD,
     val bufferingWindowSeconds: Int = WebhookTargetRecord.DEFAULT_BUFFERING_WINDOW_SECONDS,
     val transcode4kOnly: Boolean = false,
+    val transcodeSwOnly: Boolean = false,
+    val bandwidthThresholdMbps: Int = WebhookTargetRecord.DEFAULT_BANDWIDTH_THRESHOLD_MBPS,
+    val bandwidthWanOnly: Boolean = true,
     val serverScope: WebhookServerScope = WebhookServerScope.ALL,
     val serverIds: List<String> = emptyList(),
 ) {
@@ -58,7 +64,9 @@ data class CreateWebhookTargetRequest(
             "authHeaderName=$authHeaderName, authHeaderValue=${if (authHeaderValue != null) "***" else "null"}, " +
             "cooldownSeconds=$cooldownSeconds, concurrentStreamThreshold=$concurrentStreamThreshold, " +
             "bufferingSpikeThreshold=$bufferingSpikeThreshold, bufferingWindowSeconds=$bufferingWindowSeconds, " +
-            "transcode4kOnly=$transcode4kOnly, serverScope=$serverScope, serverIds=$serverIds)"
+            "transcode4kOnly=$transcode4kOnly, transcodeSwOnly=$transcodeSwOnly, " +
+            "bandwidthThresholdMbps=$bandwidthThresholdMbps, bandwidthWanOnly=$bandwidthWanOnly, " +
+            "serverScope=$serverScope, serverIds=$serverIds)"
 }
 
 @Suppress("LongParameterList")
@@ -78,6 +86,9 @@ data class UpdateWebhookTargetRequest(
     val bufferingSpikeThreshold: Int? = null,
     val bufferingWindowSeconds: Int? = null,
     val transcode4kOnly: Boolean? = null,
+    val transcodeSwOnly: Boolean? = null,
+    val bandwidthThresholdMbps: Int? = null,
+    val bandwidthWanOnly: Boolean? = null,
     val serverScope: WebhookServerScope? = null,
     val serverIds: List<String>? = null,
 ) {
@@ -88,7 +99,9 @@ data class UpdateWebhookTargetRequest(
             "authHeaderValue=${if (authHeaderValue != null) "***" else "null"}, clearAuthHeader=$clearAuthHeader, " +
             "cooldownSeconds=$cooldownSeconds, concurrentStreamThreshold=$concurrentStreamThreshold, " +
             "bufferingSpikeThreshold=$bufferingSpikeThreshold, bufferingWindowSeconds=$bufferingWindowSeconds, " +
-            "transcode4kOnly=$transcode4kOnly, serverScope=$serverScope, serverIds=$serverIds)"
+            "transcode4kOnly=$transcode4kOnly, transcodeSwOnly=$transcodeSwOnly, " +
+            "bandwidthThresholdMbps=$bandwidthThresholdMbps, bandwidthWanOnly=$bandwidthWanOnly, " +
+            "serverScope=$serverScope, serverIds=$serverIds)"
 }
 
 @Serializable

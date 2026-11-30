@@ -309,6 +309,12 @@ interface PlaybackHistoryRepository {
         forEachClientStatsRow(serverId = serverId, userIds = userIds, fromMs = fromMs, toMs = toMs) { row ->
             onGroup(ClientStatsGroup(client = row, playCount = 1L, watchDurationSec = row.watchedDurationSec.toLong()))
         }
+
+    /** Whether [userId] has any recorded play in history from [playerMachineId]. */
+    suspend fun hasUserSeenDevice(
+        userId: String,
+        playerMachineId: String,
+    ): Either<MiruError.PersistenceError, Boolean> = Either.Right(false)
 }
 
 class ExposedPlaybackHistoryRepository(
@@ -325,6 +331,23 @@ class ExposedPlaybackHistoryRepository(
             PlaybackHistoryTable.insert { populateInsert(it, record) }
             record
         }
+
+    override suspend fun hasUserSeenDevice(
+        userId: String,
+        playerMachineId: String,
+    ): Either<MiruError.PersistenceError, Boolean> {
+        val trimmedMachineId = playerMachineId.trim()
+        if (trimmedMachineId.isEmpty()) return Either.Right(false)
+        return readDatabase.exposedReadQuery("playback_history_has_user_seen_device") {
+            PlaybackHistoryTable
+                .select(PlaybackHistoryTable.id)
+                .where {
+                    (PlaybackHistoryTable.userId eq userId) and
+                        (PlaybackHistoryTable.playerMachineId eq trimmedMachineId)
+                }.limit(1)
+                .any()
+        }
+    }
 
     override suspend fun insertIfAbsentByImportKey(record: PlaybackHistoryRecord): Either<MiruError.PersistenceError, Boolean> =
         database.exposedQuery("playback_history_insert_if_absent") {

@@ -12,6 +12,8 @@ import app.hononeko.miru.auth.requireMiruPrincipal
 import app.hononeko.miru.config.AuthMode
 import app.hononeko.miru.config.CookieSecureMode
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.webhook.WebhookEmitter
+import app.hononeko.miru.webhook.WebhookEvent
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
@@ -49,6 +51,7 @@ fun Route.authRoutes(
     trustProxyHeaders: Boolean = false,
     oidcAuthService: OidcAuthService? = null,
     profileImport: ProfileImportSources? = null,
+    webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
 ) {
     route("/api/v1/auth") {
         publicAuthRoutes(
@@ -58,6 +61,7 @@ fun Route.authRoutes(
             authRateLimiter = authRateLimiter,
             trustProxyHeaders = trustProxyHeaders,
             oidcAuthService = oidcAuthService,
+            webhookEmitter = webhookEmitter,
         )
         authenticated(authService = authService, authMode = authMode) {
             get("/me") {
@@ -164,6 +168,7 @@ private fun Route.publicAuthRoutes(
     authRateLimiter: AuthRateLimiter,
     trustProxyHeaders: Boolean,
     oidcAuthService: OidcAuthService?,
+    webhookEmitter: WebhookEmitter,
 ) {
     get("/providers") {
         val result = authService.getAuthProviders().map { it.toResponse() }
@@ -173,6 +178,15 @@ private fun Route.publicAuthRoutes(
     post("/setup") {
         val clientIp = AuthRateLimiter.resolveClientIp(call, trustProxyHeaders)
         authRateLimiter.checkAndConsumeSetupAttempt(clientIp).onLeft { err ->
+            webhookEmitter.emit(
+                WebhookEvent.AuthRateLimited(
+                    endpoint = "setup",
+                    limitType = "ip",
+                    clientIp = clientIp,
+                    retryAfterSeconds = err.retryAfterSeconds.toInt(),
+                    timestampMs = System.currentTimeMillis(),
+                ),
+            )
             call.respondError(err)
             return@post
         }
@@ -197,6 +211,15 @@ private fun Route.publicAuthRoutes(
     post("/login") {
         val clientIp = AuthRateLimiter.resolveClientIp(call, trustProxyHeaders)
         authRateLimiter.checkAndConsumeLoginIpAttempt(clientIp).onLeft { err ->
+            webhookEmitter.emit(
+                WebhookEvent.AuthRateLimited(
+                    endpoint = "login",
+                    limitType = "ip",
+                    clientIp = clientIp,
+                    retryAfterSeconds = err.retryAfterSeconds.toInt(),
+                    timestampMs = System.currentTimeMillis(),
+                ),
+            )
             call.respondError(err)
             return@post
         }
@@ -204,6 +227,16 @@ private fun Route.publicAuthRoutes(
         val request = call.receive<LoginRequest>()
         val normalizedUsername = request.username.trim().lowercase()
         authRateLimiter.checkLoginAccountAllowed(normalizedUsername).onLeft { err ->
+            webhookEmitter.emit(
+                WebhookEvent.AuthRateLimited(
+                    endpoint = "login",
+                    limitType = "account",
+                    clientIp = clientIp,
+                    username = normalizedUsername,
+                    retryAfterSeconds = err.retryAfterSeconds.toInt(),
+                    timestampMs = System.currentTimeMillis(),
+                ),
+            )
             call.respondError(err)
             return@post
         }

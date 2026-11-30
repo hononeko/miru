@@ -76,6 +76,7 @@ class WebhookService(
                 concurrentStreamThreshold = request.concurrentStreamThreshold,
                 bufferingSpikeThreshold = request.bufferingSpikeThreshold,
                 bufferingWindowSeconds = request.bufferingWindowSeconds,
+                bandwidthThresholdMbps = request.bandwidthThresholdMbps,
             ).bind()
 
             val (serverScope, serverIds) = resolveCreateServerScope(request.serverScope, request.serverIds).bind()
@@ -99,6 +100,9 @@ class WebhookService(
                     bufferingSpikeThreshold = request.bufferingSpikeThreshold,
                     bufferingWindowSeconds = request.bufferingWindowSeconds,
                     transcode4kOnly = request.transcode4kOnly,
+                    transcodeSwOnly = request.transcodeSwOnly,
+                    bandwidthThresholdMbps = request.bandwidthThresholdMbps,
+                    bandwidthWanOnly = request.bandwidthWanOnly,
                     serverScope = serverScope,
                     serverIds = serverIds,
                     createdAtMs = nowMs,
@@ -133,11 +137,13 @@ class WebhookService(
             val concurrentStreamThreshold = request.concurrentStreamThreshold ?: existing.concurrentStreamThreshold
             val bufferingSpikeThreshold = request.bufferingSpikeThreshold ?: existing.bufferingSpikeThreshold
             val bufferingWindowSeconds = request.bufferingWindowSeconds ?: existing.bufferingWindowSeconds
+            val bandwidthThresholdMbps = request.bandwidthThresholdMbps ?: existing.bandwidthThresholdMbps
             validateThresholds(
                 cooldownSeconds = cooldownSeconds,
                 concurrentStreamThreshold = concurrentStreamThreshold,
                 bufferingSpikeThreshold = bufferingSpikeThreshold,
                 bufferingWindowSeconds = bufferingWindowSeconds,
+                bandwidthThresholdMbps = bandwidthThresholdMbps,
             ).bind()
 
             val (serverScope, serverIds) = resolveUpdatedServerScope(existing, request).bind()
@@ -158,6 +164,9 @@ class WebhookService(
                     bufferingSpikeThreshold = bufferingSpikeThreshold,
                     bufferingWindowSeconds = bufferingWindowSeconds,
                     transcode4kOnly = request.transcode4kOnly ?: existing.transcode4kOnly,
+                    transcodeSwOnly = request.transcodeSwOnly ?: existing.transcodeSwOnly,
+                    bandwidthThresholdMbps = bandwidthThresholdMbps,
+                    bandwidthWanOnly = request.bandwidthWanOnly ?: existing.bandwidthWanOnly,
                     serverScope = serverScope,
                     serverIds = serverIds,
                     updatedAtMs = clock(),
@@ -298,6 +307,7 @@ class WebhookService(
         concurrentStreamThreshold: Int,
         bufferingSpikeThreshold: Int,
         bufferingWindowSeconds: Int,
+        bandwidthThresholdMbps: Int,
     ): Either<MiruError.ValidationError, Unit> =
         either {
             val fieldErrors = linkedMapOf<String, String>()
@@ -328,6 +338,14 @@ class WebhookService(
                 fieldErrors["bufferingWindowSeconds"] =
                     "must be between ${WebhookTargetRecord.MIN_BUFFERING_WINDOW_SECONDS} " +
                     "and ${WebhookTargetRecord.MAX_BUFFERING_WINDOW_SECONDS}"
+            }
+            if (
+                bandwidthThresholdMbps !in
+                WebhookTargetRecord.MIN_BANDWIDTH_THRESHOLD_MBPS..WebhookTargetRecord.MAX_BANDWIDTH_THRESHOLD_MBPS
+            ) {
+                fieldErrors["bandwidthThresholdMbps"] =
+                    "must be between ${WebhookTargetRecord.MIN_BANDWIDTH_THRESHOLD_MBPS} " +
+                    "and ${WebhookTargetRecord.MAX_BANDWIDTH_THRESHOLD_MBPS}"
             }
             ensure(fieldErrors.isEmpty()) {
                 MiruError.ValidationError(
@@ -594,6 +612,9 @@ class WebhookService(
             bufferingSpikeThreshold = bufferingSpikeThreshold,
             bufferingWindowSeconds = bufferingWindowSeconds,
             transcode4kOnly = transcode4kOnly,
+            transcodeSwOnly = transcodeSwOnly,
+            bandwidthThresholdMbps = bandwidthThresholdMbps,
+            bandwidthWanOnly = bandwidthWanOnly,
             serverScope = serverScope,
             serverIds = serverIds,
             createdAtMs = createdAtMs,

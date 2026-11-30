@@ -1,4 +1,5 @@
 import type { MediaServerSummaryDto } from '$api/types';
+import type { BadgeTone } from '$components/ui/badgeTones';
 
 export type ServerStatusKind = 'live' | 'polling' | 'reconnecting' | 'offline' | 'unknown';
 
@@ -12,6 +13,8 @@ export type ServerStatus = {
 	dotClass: string;
 	/** Tailwind class for the status label text */
 	textClass: string;
+	/** Semantic badge tone matching StatusBadge / badgeTones */
+	tone: BadgeTone;
 };
 
 const STATUSES: Record<ServerStatusKind, ServerStatus> = {
@@ -20,35 +23,40 @@ const STATUSES: Record<ServerStatusKind, ServerStatus> = {
 		label: 'Live',
 		description: 'Reachable, with real-time updates over WebSocket',
 		dotClass: 'bg-direct-play',
-		textClass: 'text-direct-play'
+		textClass: 'text-direct-play',
+		tone: 'direct-play'
 	},
 	polling: {
 		kind: 'polling',
 		label: 'Polling',
 		description: 'Reachable; Miru checks for changes on a timer because the WebSocket is off or not connected',
 		dotClass: 'bg-direct-stream',
-		textClass: 'text-direct-stream'
+		textClass: 'text-direct-stream',
+		tone: 'direct-stream'
 	},
 	reconnecting: {
 		kind: 'reconnecting',
 		label: 'Reconnecting',
 		description: 'Reachable; the WebSocket is reconnecting and Miru polls in the meantime',
 		dotClass: 'bg-warning',
-		textClass: 'text-warning'
+		textClass: 'text-warning',
+		tone: 'warning'
 	},
 	offline: {
 		kind: 'offline',
 		label: 'Offline',
 		description: 'Miru cannot reach this server',
 		dotClass: 'bg-danger',
-		textClass: 'text-danger'
+		textClass: 'text-danger',
+		tone: 'danger'
 	},
 	unknown: {
 		kind: 'unknown',
 		label: 'Unknown',
 		description: 'Miru could not refresh server status, so it may be out of date',
 		dotClass: 'bg-fg-muted',
-		textClass: 'text-fg-muted'
+		textClass: 'text-fg-muted',
+		tone: 'neutral'
 	}
 };
 

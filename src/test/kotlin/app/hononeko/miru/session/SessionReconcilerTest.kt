@@ -149,6 +149,7 @@ private class Harness(
     val adapter: FakeAdapter,
     val sink: RecordingSink,
     val reconnects: MutableSharedFlow<Unit>,
+    val disconnects: MutableSharedFlow<Unit>,
     val reconciler: SessionReconciler,
 )
 
@@ -156,11 +157,13 @@ private fun TestScope.harness(
     interval: Duration = 20.seconds,
     failSinkOnCall: Int? = null,
     eventFlow: Flow<MediaServerEvent>? = null,
+    disconnectFlow: Flow<Unit>? = null,
 ): Harness {
     val clock = { testScheduler.currentTime }
     val adapter = FakeAdapter(clock, eventFlow)
     val sink = RecordingSink(clock, failSinkOnCall)
     val reconnects = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val disconnects = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val reconciler =
         SessionReconciler(
             adapter = adapter,
@@ -168,8 +171,9 @@ private fun TestScope.harness(
             scope = backgroundScope,
             interval = interval,
             reconnectSignals = reconnects,
+            disconnectSignals = disconnectFlow ?: disconnects,
         )
-    return Harness(adapter, sink, reconnects, reconciler)
+    return Harness(adapter, sink, reconnects, disconnects, reconciler)
 }
 
 class SessionReconcilerTest :
@@ -434,6 +438,32 @@ class SessionReconcilerTest :
         test("a failing event stream does not stop the fallback reconciler") {
             runTest {
                 val h = harness(eventFlow = flow { error("socket exploded") })
+                h.reconciler.start()
+                advanceTimeBy(20_001)
+                runCurrent()
+                h.adapter.fetchStarts shouldContainExactly listOf(0L, 20_000L)
+            }
+        }
+
+        test("disconnect signal triggers an immediate DISCONNECT reconcile without waiting for the periodic interval") {
+            runTest {
+                val h = harness(interval = 20.seconds)
+                h.reconciler.start()
+                runCurrent()
+                h.sink.calls.map { it.trigger } shouldContainExactly listOf(ReconcileTrigger.PERIODIC)
+
+                advanceTimeBy(3_000)
+                h.disconnects.emit(Unit)
+                runCurrent()
+
+                h.adapter.fetchStarts shouldContainExactly listOf(0L, 3_000L)
+                h.sink.calls.map { it.trigger } shouldContainExactly listOf(ReconcileTrigger.PERIODIC, ReconcileTrigger.DISCONNECT)
+            }
+        }
+
+        test("a failing disconnect signal stream does not stop periodic reconciliation") {
+            runTest {
+                val h = harness(disconnectFlow = flow { error("disconnect flow failed") })
                 h.reconciler.start()
                 advanceTimeBy(20_001)
                 runCurrent()

@@ -1,6 +1,7 @@
 package app.hononeko.miru.http
 
 import app.hononeko.miru.MiruJson
+import app.hononeko.miru.adapter.MediaServerRegistry
 import app.hononeko.miru.auth.AuthService
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.auth.MiruRole
@@ -31,6 +32,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
@@ -52,8 +54,10 @@ fun Route.streamsAndUsersRoutes(
     sessionEvents: SharedFlow<SessionEvent>? = null,
     keepaliveInterval: Duration = DEFAULT_SSE_KEEPALIVE_INTERVAL,
     leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
+    mediaServerRegistry: MediaServerRegistry? = null,
 ) {
     val sessionEventFrames = sessionEvents?.let { SessionEventFrames(it, streamsAndUsersService, application) }
+    val serverStatusFrames = mediaServerRegistry?.let { ServerStatusFrames(it, application) }
     application.ensureSseShutdownJob()
     authenticated(authService = authService, authMode = authMode) {
         route("/api/v1/streams") {
@@ -90,6 +94,7 @@ fun Route.streamsAndUsersRoutes(
                         principal = principal,
                         streamsAndUsersService = streamsAndUsersService,
                         sessionEventFrames = sessionEventFrames,
+                        serverStatusFrames = serverStatusFrames,
                         keepaliveInterval = keepaliveInterval,
                         shutdownJob = sseShutdownJob,
                         serverId = serverId,
@@ -159,6 +164,7 @@ private suspend fun ServerSSESession.streamEventsSse(
     principal: MiruPrincipal,
     streamsAndUsersService: StreamsAndUsersService,
     sessionEventFrames: SessionEventFrames?,
+    serverStatusFrames: ServerStatusFrames? = null,
     keepaliveInterval: Duration,
     shutdownJob: Job,
     serverId: String? = null,
@@ -183,6 +189,12 @@ private suspend fun ServerSSESession.streamEventsSse(
     coroutineScope {
         lateinit var eventsJob: Job
         lateinit var pingJob: Job
+        var serverStatusJob: Job? = null
+        val cancelStream = {
+            eventsJob.cancel()
+            pingJob.cancel()
+            serverStatusJob?.cancel()
+        }
 
         eventsJob =
             launch {
@@ -192,8 +204,7 @@ private suspend fun ServerSSESession.streamEventsSse(
                     sessionEventFrames.frames.collect { frame ->
                         // Frames are shared by every client, so this check is what keeps each one to its own streams.
                         if (frame.isVisibleTo(principal, serverId) && !trySendEvent(frame.event)) {
-                            pingJob.cancel()
-                            eventsJob.cancel()
+                            cancelStream()
                         }
                     }
                 }
@@ -205,25 +216,51 @@ private suspend fun ServerSSESession.streamEventsSse(
                     delay(keepaliveInterval)
                     val heartbeat = HeartbeatEventDto(serverTimeMs = clock())
                     if (!trySendEvent(ServerSentEvent(data = MiruJson.encodeToString(heartbeat), event = "heartbeat"))) {
-                        eventsJob.cancel()
+                        cancelStream()
                         break
                     }
                 }
             }
 
+        val canObserveServers = principal.isAdmin() || principal.linkedMediaUserIds.isNotEmpty()
+        if (serverStatusFrames != null && canObserveServers) {
+            serverStatusJob =
+                launch {
+                    var lastSentServers: List<MediaServerSummaryDto>? = null
+                    serverStatusFrames.snapshots
+                        .onSubscription {
+                            val initial = serverStatusFrames.currentFor(principal, serverId)
+                            if (initial != null) {
+                                lastSentServers = initial
+                                if (!trySendEvent(serverStatusFrames.encodeEvent(initial))) {
+                                    cancelStream()
+                                }
+                            }
+                        }.collect { statusSnap ->
+                            val (scoped, event) =
+                                serverStatusFrames.resolveVisibleServers(statusSnap, principal, serverId)
+                                    ?: return@collect
+                            if (scoped != lastSentServers) {
+                                lastSentServers = scoped
+                                if (!trySendEvent(event)) {
+                                    cancelStream()
+                                }
+                            }
+                        }
+                }
+        }
+
         val shutdownWatcher =
             launch {
                 shutdownJob.join()
-                eventsJob.cancel()
-                pingJob.cancel()
+                cancelStream()
             }
 
         try {
             eventsJob.join()
         } finally {
             shutdownWatcher.cancel()
-            eventsJob.cancel()
-            pingJob.cancel()
+            cancelStream()
         }
     }
 }

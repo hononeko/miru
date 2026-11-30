@@ -37,8 +37,11 @@ enum class ReconcileTrigger {
     /** Fallback timer: no reconcile happened within the configured interval. */
     PERIODIC,
 
-    /** The notification socket was re-established and events may have been missed. */
+    /** The notification socket was established or re-established and events may have been missed. */
     RECONNECT,
+
+    /** The notification socket dropped; check reachability promptly rather than waiting for the periodic timer. */
+    DISCONNECT,
 }
 
 /** A playback that the media server has reported as stopped. */
@@ -92,6 +95,7 @@ class SessionReconciler(
     private val debounceWindow: Duration = DEFAULT_DEBOUNCE_WINDOW,
     private val maxWait: Duration = DEFAULT_MAX_WAIT,
     private val reconnectSignals: Flow<Unit> = emptyFlow(),
+    private val disconnectSignals: Flow<Unit> = emptyFlow(),
     private val onReconcileOutcome: (suspend (Either<MiruError, Unit>) -> Unit)? = null,
 ) {
     init {
@@ -137,6 +141,11 @@ class SessionReconciler(
                 reconnectSignals
                     .catch { e -> logger.warn("Reconnect signal stream failed: {}", e.message) }
                     .collect { triggers.send(ReconcileTrigger.RECONNECT) }
+            }
+            launch(CoroutineName("session-reconciler-disconnect")) {
+                disconnectSignals
+                    .catch { e -> logger.warn("Disconnect signal stream failed: {}", e.message) }
+                    .collect { triggers.send(ReconcileTrigger.DISCONNECT) }
             }
             launch(CoroutineName("session-reconciler-actor")) {
                 reconcile(ReconcileTrigger.PERIODIC)

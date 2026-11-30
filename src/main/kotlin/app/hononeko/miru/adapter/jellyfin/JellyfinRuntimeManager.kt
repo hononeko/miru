@@ -3,6 +3,7 @@ package app.hononeko.miru.adapter.jellyfin
 import app.hononeko.miru.adapter.ManagedMediaServerRuntime
 import app.hononeko.miru.adapter.RealtimeConnectionSignal
 import app.hononeko.miru.adapter.ReconcileHealthSignal
+import app.hononeko.miru.adapter.ServerIdentity
 import app.hononeko.miru.adapter.ServerSummary
 import app.hononeko.miru.adapter.plex.ConnectionState
 import app.hononeko.miru.adapter.plex.DelegatingMediaServerAdapter
@@ -48,6 +49,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -120,6 +122,13 @@ class JellyfinRuntimeManager(
         )
     override val realtimeConnection: SharedFlow<RealtimeConnectionSignal> = _realtimeConnection.asSharedFlow()
 
+    private val _statusChanges =
+        MutableSharedFlow<Unit>(
+            extraBufferCapacity = 1,
+            onBufferOverflow = BufferOverflow.DROP_OLDEST,
+        )
+    override val statusChanges: SharedFlow<Unit> = _statusChanges.asSharedFlow()
+
     private val lifecycleLock = Any()
     private val reloadMutex = Mutex()
     private val serverIdMutex = Mutex()
@@ -143,6 +152,7 @@ class JellyfinRuntimeManager(
     @Volatile
     private var onReloadLibrarySync: (suspend () -> Unit)? = null
 
+    @Volatile
     private var activePipeline: ActivePipeline? = null
     private var startupJob: Job? = null
     private var postReloadSyncJob: Job? = null
@@ -279,6 +289,7 @@ class JellyfinRuntimeManager(
                         0
                     }
                 clearActiveStateLocked()
+                _statusChanges.tryEmit(Unit)
                 jellyfinRuntimeLogger.info("Disconnected Jellyfin runtime {} closedSessions={}", targetServerId ?: "none", closedSessions)
                 closedSessions
             }
@@ -389,21 +400,12 @@ class JellyfinRuntimeManager(
                     secretToRedact = runtimeConfig.apiKey,
                 )
             }
+        val wsDisconnectSignals =
+            MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+        val wsConnectSignals =
+            MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
         val forwarderJob =
-            listener?.let { activeListener ->
-                pipelineScope.launch(CoroutineName("jellyfin-event-forwarder")) {
-                    launch(CoroutineName("jellyfin-ws-state-forwarder")) {
-                        activeListener.connectionState.collect { state ->
-                            state.toRealtimeConnectionSignal(clock(), cachedServerId ?: currentServerSummary()?.id)?.let {
-                                _realtimeConnection.tryEmit(it)
-                            }
-                        }
-                    }
-                    activeListener.events.collect { event ->
-                        adapter.emitEvent(event)
-                    }
-                }
-            }
+            listener?.let { startEventForwarder(it, pipelineScope, wsDisconnectSignals, wsConnectSignals) }
         val concreteAdapter =
             JellyfinMediaServerAdapter(
                 config = runtimeConfig,
@@ -412,37 +414,14 @@ class JellyfinRuntimeManager(
             )
         val sink: ActiveSessionsSink = sessionEngine
         val reconciler =
-            SessionReconciler(
-                adapter = concreteAdapter,
+            createReconciler(
+                concreteAdapter = concreteAdapter,
                 sink = sink,
-                scope = pipelineScope,
-                interval = runtimeConfig.pollIntervalSeconds.seconds,
-                reconnectSignals = listener?.reconnected ?: emptyFlow(),
-                onReconcileOutcome = { outcome ->
-                    val nowMs = clock()
-                    val resolvedServerId = cachedServerId ?: currentServerSummary()?.id
-                    val signal =
-                        outcome.fold(
-                            ifLeft = { err ->
-                                ReconcileHealthSignal(
-                                    reachable = false,
-                                    errorMessage = err.message,
-                                    timestampMs = nowMs,
-                                    serverId = resolvedServerId,
-                                )
-                            },
-                            ifRight = {
-                                ReconcileHealthSignal(
-                                    reachable = true,
-                                    errorMessage = null,
-                                    timestampMs = nowMs,
-                                    serverId = resolvedServerId,
-                                )
-                            },
-                        )
-                    latestReconcileHealth = signal
-                    _reconcileHealth.tryEmit(signal)
-                },
+                pipelineScope = pipelineScope,
+                runtimeConfig = runtimeConfig,
+                listener = listener,
+                wsDisconnectSignals = wsDisconnectSignals,
+                wsConnectSignals = wsConnectSignals,
             )
 
         activePipeline =
@@ -464,6 +443,7 @@ class JellyfinRuntimeManager(
 
         listener?.start()
         reconciler.start()
+        _statusChanges.tryEmit(Unit)
 
         jellyfinRuntimeLogger.info("Activated Jellyfin runtime for {} (source={})", normalizedBaseUrl, source)
 
@@ -485,6 +465,122 @@ class JellyfinRuntimeManager(
             }
         }
     }
+
+    override suspend fun recordHealthCheck(outcome: Either<MiruError, ServerIdentity>) {
+        if (!isConfigured()) return
+        val nowMs = clock()
+        val resolvedServerId = cachedServerId ?: currentServerSummary()?.id
+        val previousHealth = latestReconcileHealth
+        val signal =
+            outcome.fold(
+                ifLeft = { err ->
+                    ReconcileHealthSignal(
+                        reachable = false,
+                        errorMessage = err.message,
+                        timestampMs = nowMs,
+                        serverId = resolvedServerId,
+                    )
+                },
+                ifRight = {
+                    ReconcileHealthSignal(
+                        reachable = true,
+                        errorMessage = null,
+                        timestampMs = nowMs,
+                        serverId = resolvedServerId,
+                    )
+                },
+            )
+        latestReconcileHealth = signal
+        if (previousHealth?.reachable != signal.reachable) {
+            _statusChanges.tryEmit(Unit)
+        }
+        if (previousHealth?.reachable == false && signal.reachable) {
+            activePipeline?.listener?.wakeUp()
+        }
+    }
+
+    private fun startEventForwarder(
+        activeListener: JellyfinNotificationListener,
+        pipelineScope: CoroutineScope,
+        wsDisconnectSignals: MutableSharedFlow<Unit>,
+        wsConnectSignals: MutableSharedFlow<Unit>,
+    ): Job =
+        pipelineScope.launch(CoroutineName("jellyfin-event-forwarder")) {
+            launch(CoroutineName("jellyfin-ws-state-forwarder")) {
+                var previousState: ConnectionState? = null
+                activeListener.connectionState.collect { state ->
+                    val prev = previousState
+                    previousState = state
+                    state.toRealtimeConnectionSignal(clock(), cachedServerId ?: currentServerSummary()?.id)?.let {
+                        _realtimeConnection.tryEmit(it)
+                    }
+                    if (prev == ConnectionState.Connected && state is ConnectionState.Backoff) {
+                        wsDisconnectSignals.tryEmit(Unit)
+                    }
+                    if (state == ConnectionState.Connected && prev != ConnectionState.Connected &&
+                        latestReconcileHealth?.reachable == false
+                    ) {
+                        wsConnectSignals.tryEmit(Unit)
+                    }
+                    if (prev != null && state != prev) {
+                        _statusChanges.tryEmit(Unit)
+                    }
+                }
+            }
+            activeListener.events.collect { event ->
+                adapter.emitEvent(event)
+            }
+        }
+
+    private fun createReconciler(
+        concreteAdapter: JellyfinMediaServerAdapter,
+        sink: ActiveSessionsSink,
+        pipelineScope: CoroutineScope,
+        runtimeConfig: JellyfinConfig,
+        listener: JellyfinNotificationListener?,
+        wsDisconnectSignals: MutableSharedFlow<Unit>,
+        wsConnectSignals: MutableSharedFlow<Unit>,
+    ): SessionReconciler =
+        SessionReconciler(
+            adapter = concreteAdapter,
+            sink = sink,
+            scope = pipelineScope,
+            interval = runtimeConfig.pollIntervalSeconds.seconds,
+            reconnectSignals = listener?.let { merge(it.reconnected, wsConnectSignals) } ?: emptyFlow(),
+            disconnectSignals = if (listener != null) wsDisconnectSignals else emptyFlow(),
+            onReconcileOutcome = { outcome ->
+                val nowMs = clock()
+                val resolvedServerId = cachedServerId ?: currentServerSummary()?.id
+                val previousHealth = latestReconcileHealth
+                val signal =
+                    outcome.fold(
+                        ifLeft = { err ->
+                            ReconcileHealthSignal(
+                                reachable = false,
+                                errorMessage = err.message,
+                                timestampMs = nowMs,
+                                serverId = resolvedServerId,
+                            )
+                        },
+                        ifRight = {
+                            ReconcileHealthSignal(
+                                reachable = true,
+                                errorMessage = null,
+                                timestampMs = nowMs,
+                                serverId = resolvedServerId,
+                            )
+                        },
+                    )
+                latestReconcileHealth = signal
+                _reconcileHealth.tryEmit(signal)
+                if (previousHealth?.reachable != signal.reachable) {
+                    _statusChanges.tryEmit(Unit)
+                }
+                if (previousHealth?.reachable == false && signal.reachable) {
+                    listener?.wakeUp()
+                }
+            },
+        )
 
     private suspend fun stopActivePipelineLocked() {
         val current = activePipeline

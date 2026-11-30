@@ -78,6 +78,7 @@ class MediaServerManagementService(
                 }
 
             mediaServerRepository.clearCredentials(record.id, clock()).bind()
+            mediaServerRegistry.notifyServerStatusChanged()
             onServerDisconnected()
 
             val (credentialRevoked, revocationNotice) =
@@ -132,6 +133,7 @@ class MediaServerManagementService(
                 MiruError.NotFound(resource = "Media server", id = trimmedId)
             }
 
+            mediaServerRegistry.notifyServerStatusChanged()
             onServerRemoved(record.id)
 
             logger.info(
@@ -171,6 +173,7 @@ class MediaServerManagementService(
             val updated =
                 mediaServerRepository.updateExternalUrl(trimmedId, normalizedExternalUrl, clock()).bind()
                     ?: raise(MiruError.NotFound(resource = "Media server", id = trimmedId))
+            mediaServerRegistry.notifyServerStatusChanged()
 
             logger.info(
                 "Admin action=update_external_url admin={} serverId={} serverName={} serverType={} externalUrl={}",

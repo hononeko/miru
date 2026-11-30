@@ -42,8 +42,8 @@ Defined in `web/vite.config.ts` (`tsconfig` in `web/tsconfig.json`):
 | Store File | Responsibility |
 |---|---|
 | `web/src/lib/stores/auth.svelte.ts` | Auth provider discovery, current `principal`, login/setup/logout state |
-| `web/src/lib/stores/streams.svelte.ts` | `EventSource` client for `/api/v1/streams/events` with stall detection, backoff & live `streams` state |
-| `web/src/lib/stores/servers.svelte.ts` | Polls `/api/v1/servers` (30s visibility-aware), tracks `configuredServers` & `hasMultipleServers` |
+| `web/src/lib/stores/streams.svelte.ts` | `EventSource` client for `/api/v1/streams/events` with stall detection, backoff, live `streams` state & `server_status` listener dispatch |
+| `web/src/lib/stores/servers.svelte.ts` | Live SSE `server_status` updates (`applyServers`) + 30s visibility-aware `/api/v1/servers` fallback poll; tracks `configuredServers` & `hasMultipleServers` |
 | `web/src/lib/stores/preferences.svelte.ts` | Syncs user preferences (`/api/v1/auth/me/preferences`) with `localStorage` cache and drives `themeStore` |
 | `web/src/lib/stores/theme.svelte.ts` | `system`/`dark`/`light` resolution synced to DOM + `web/static/theme-init.js` (anti-FOUC) |
 | `web/src/lib/stores/mediaDetails.svelte.ts` | Global modal controller fetching `/api/v1/media/{ratingKey}` for `MediaDetailsModal` |

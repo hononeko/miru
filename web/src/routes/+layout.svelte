@@ -30,8 +30,14 @@
 	});
 
 	onMount(() => {
+		const stopServerStatus = streamsStore.onServerStatus((payload) => {
+			if (!authStore.isUnlinkedUser) {
+				serversStore.applyServers(payload.servers);
+			}
+		});
 		void authStore.init();
 		return () => {
+			stopServerStatus();
 			streamsStore.disconnect();
 			serversStore.stopPolling();
 		};

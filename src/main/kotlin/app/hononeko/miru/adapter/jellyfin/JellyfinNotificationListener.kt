@@ -21,8 +21,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -33,6 +33,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.encodeToString
 import org.slf4j.LoggerFactory
 import java.net.URI
@@ -164,6 +165,15 @@ class JellyfinNotificationListener(
     private val _state = MutableStateFlow<ConnectionState>(ConnectionState.Disconnected)
     val connectionState: StateFlow<ConnectionState> = _state.asStateFlow()
 
+    private val wakeupChannel = Channel<Unit>(Channel.CONFLATED)
+
+    /** Interrupts an active backoff sleep so the listener retries immediately when HTTP health recovers. */
+    fun wakeUp() {
+        if (_state.value is ConnectionState.Backoff) {
+            wakeupChannel.trySend(Unit)
+        }
+    }
+
     fun start(): Job =
         synchronized(lock) {
             job?.takeIf { it.isActive }
@@ -239,8 +249,15 @@ class JellyfinNotificationListener(
                     kv("reason", reason),
                 )
             }
+            // Discard any stale wakeups that raced with the previous connection attempt.
+            while (wakeupChannel.tryReceive().isSuccess) {
+                // drain
+            }
             transition(ConnectionState.Backoff(failures, delay), reason = reason)
-            delay(delay)
+            val woken = withTimeoutOrNull(delay) { wakeupChannel.receive() } != null
+            if (woken) {
+                failures = 0
+            }
         }
     }
 

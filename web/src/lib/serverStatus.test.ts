@@ -44,6 +44,13 @@ describe('getServerStatus', () => {
 		];
 		const labels = servers.map((server) => getServerStatus(server).label);
 		expect(labels).toEqual(['Live', 'Polling', 'Reconnecting', 'Offline']);
+		expect(servers.map((server) => getServerStatus(server).tone)).toEqual([
+			'direct-play',
+			'direct-stream',
+			'warning',
+			'danger'
+		]);
+		expect(getServerStatus(servers[0], { stale: true }).tone).toBe('neutral');
 		for (const server of servers) {
 			const status = getServerStatus(server);
 			expect(status.description.length).toBeGreaterThan(0);

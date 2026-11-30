@@ -985,7 +985,7 @@ export interface paths {
         };
         /**
          * Subscribe to real-time active stream Server-Sent Events (SSE)
-         * @description Streams an initial `snapshot` event followed by `session_started`, `session_updated`, and `session_stopped` events scoped to the authenticated principal. A `heartbeat` event (`HeartbeatEventDto`) follows every 15 seconds, whether or not anything changed, so a client can tell a quiet stream from one that has stopped arriving.
+         * @description Streams an initial `snapshot` event followed by `session_started`, `session_updated`, and `session_stopped` events scoped to the authenticated principal. For admins and linked viewers, `server_status` (`MediaServersResponse`) events follow on connect and whenever an accessible media server's status or configuration changes. A `heartbeat` event (`HeartbeatEventDto`) follows every 15 seconds, whether or not anything changed, so a client can tell a quiet stream from one that has stopped arriving.
          */
         get: operations["streamEvents"];
         put?: never;
@@ -5579,6 +5579,8 @@ export interface operations {
             /** @description Configured media servers summary */
             200: {
                 headers: {
+                    /** @description Always `no-store` so reverse proxies and browsers do not cache live server status. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -5608,6 +5610,8 @@ export interface operations {
             /** @description Detailed media server connection statuses */
             200: {
                 headers: {
+                    /** @description Always `no-store` so reverse proxies and browsers do not cache live server status. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {

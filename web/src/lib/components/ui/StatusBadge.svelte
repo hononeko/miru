@@ -11,15 +11,17 @@
 		tone?: BadgeTone;
 		pulse?: boolean;
 		mono?: boolean;
+		title?: string;
 		class?: string;
 		children?: Snippet;
 	};
 
-	let { tone = 'neutral', pulse = false, mono = false, class: className = '', children }: Props = $props();
+	let { tone = 'neutral', pulse = false, mono = false, title, class: className = '', children }: Props = $props();
 </script>
 
 <span
 	data-badge="status"
+	{title}
 	class={cn(
 		'inline-flex items-center gap-1.5 rounded-full px-2.5 py-1',
 		BADGE_TEXT,

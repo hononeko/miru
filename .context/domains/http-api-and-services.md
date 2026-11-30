@@ -14,7 +14,7 @@ mounted in `Application.kt` (`miruModule` / `registerAuthenticatedRoutes`). Addi
 | `ServerRoutes.kt` | `/api/v1/servers`, `/api/v1/admin/servers/*` | Auth (list), `ADMIN` (status/edit/disconnect/delete) | `MediaServerRegistry`, `MediaServerManagementService`, `ServerDtos.kt` |
 | `PlexOAuthRoutes.kt` | `/api/v1/admin/plex/*` | `ADMIN` | `PlexOAuthService`, `PlexOAuthDtos.kt` |
 | `JellyfinQuickConnectRoutes.kt` | `/api/v1/admin/jellyfin/*` | `ADMIN` | `JellyfinQuickConnectService`, `JellyfinQuickConnectDtos.kt` |
-| `StreamsAndUsersRoutes.kt` | `/api/v1/streams`, `/api/v1/streams/events` (SSE), `/api/v1/users`, `/api/v1/users/{id}` (`GET`/`PATCH`) | Auth (`USER` scoped to linked IDs), `ADMIN` (`GET /users`, `PATCH /users/{id}`) | `StreamsAndUsersService`, `SessionEventFrames.kt` (encode-once fan-out), `StreamsAndUsersDtos.kt` |
+| `StreamsAndUsersRoutes.kt` | `/api/v1/streams`, `/api/v1/streams/events` (SSE), `/api/v1/users`, `/api/v1/users/{id}` (`GET`/`PATCH`) | Auth (`USER` scoped to linked IDs), `ADMIN` (`GET /users`, `PATCH /users/{id}`) | `StreamsAndUsersService`, `SessionEventFrames.kt` (encode-once fan-out), `ServerStatusFrames.kt` (`server_status` push), `StreamsAndUsersDtos.kt` |
 | `StreamControlRoutes.kt` | `/api/v1/streams/{sessionId}/terminate`, `/api/v1/admin/guardrails/*` | `ADMIN` | `StreamControlService`, `StreamControlDtos.kt` |
 | `HistoryStatsRoutes.kt` | `/api/v1/history*`, `/api/v1/stats/{overview,heatmap,clients,wrapped/{year}}`, `/api/v1/users/{id}/stats` | Auth (`USER` scoped to linked IDs) | `HistoryAndStatsService`, `HistoryStatsDtos.kt` |
 | `LibraryRoutes.kt` | `/api/v1/libraries*`, `/api/v1/libraries/sync` | Auth (section-scoped), `ADMIN` (`POST /sync`, `GET /{id}/stale`) | `LibraryQueryService`, `LibrarySyncTrigger`, `LibraryDtos.kt` |
@@ -55,6 +55,6 @@ Exact path for route modules: `src/main/kotlin/app/hononeko/miru/http/<File>.kt`
 - **OpenAPI & compatibility:** `src/main/resources/openapi/openapi.yaml` is the source of truth for
   `/api/v1` (see `docs/compatibility.md`). Frontend types are generated from it (`cd web && bun run api:gen`).
 - **SSE & compression:** `/api/v1/streams/events` sends initial `snapshot`, then shared pre-encoded
-  `SessionEventFrames` (`session_started` / `session_updated` / `session_stopped`) + keepalive pings.
-  Excluded from Ktor gzip/deflate in `Application.kt`.
+  `SessionEventFrames` (`session_started` / `session_updated` / `session_stopped`), scoped `ServerStatusFrames`
+  (`server_status`), and keepalive `heartbeat` events. Excluded from Ktor gzip/deflate in `Application.kt`.
 - **Follower guard:** `LeaderOnlyPlugin.kt` (`Route.leaderOnly`) returns `503 Service Unavailable` + `Retry-After` on SSE and leader-only mutating routes while standing by as a follower.

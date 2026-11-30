@@ -45,6 +45,7 @@ export interface MockJellyfinOptions {
 	serverName?: string;
 	machineId?: string;
 	quickConnectEnabled?: boolean;
+	port?: number;
 }
 
 export interface TerminatedJellyfinSession {
@@ -757,7 +758,7 @@ export async function startMockJellyfinServer(options: MockJellyfinOptions = {})
 
 	await new Promise<void>((resolve, reject) => {
 		server.once('error', reject);
-		server.listen(0, '127.0.0.1', () => {
+		server.listen(options.port ?? 0, '127.0.0.1', () => {
 			const addr = server.address() as AddressInfo;
 			port = addr.port;
 			baseUrl = `http://127.0.0.1:${port}`;

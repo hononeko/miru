@@ -28,6 +28,7 @@
 	import { themeStore } from '$stores/theme.svelte';
 	import { cn } from '$lib/utils';
 	import { describeLiveConnection } from '$lib/liveConnection';
+	import { getServerStatus } from '$lib/serverStatus';
 
 	type Props = {
 		children?: Snippet;
@@ -79,8 +80,74 @@
 	const connectionShortLabel = $derived(
 		connection.live && streamsStore.totalCount > 0 ? `${connection.label} · ${streamsStore.totalCount}` : connection.label
 	);
+	const liveUpdatesDisplay = $derived.by(() => {
+		if (connection.live && serversStore.allOffline) {
+			return {
+				label: 'Offline',
+				shortLabel: 'Offline',
+				tone: 'danger' as const,
+				dotClass: 'bg-danger',
+				textClass: 'text-danger',
+				pulse: false,
+				title: 'Connected to Miru, but all configured media servers are offline'
+			};
+		}
+		return {
+			label: connection.label,
+			shortLabel: connectionShortLabel,
+			tone: connection.tone,
+			dotClass: connection.dotClass,
+			textClass: 'text-fg-secondary',
+			pulse: connection.live,
+			title: "Miru's live connection to this browser"
+		};
+	});
 
 	const telemetryTargetLabel = $derived(streamsStore.serverName ?? 'Live updates');
+	const singleServer = $derived(
+		serversStore.configuredServers.length === 1 ? serversStore.configuredServers[0] : null
+	);
+	const singleServerStatus = $derived(
+		singleServer ? getServerStatus(singleServer, { stale: serversStore.stale }) : null
+	);
+	const singleServerDisplay = $derived.by(() => {
+		if (singleServer && singleServerStatus && connection.live) {
+			const isReachableActive =
+				singleServerStatus.kind === 'live' || singleServerStatus.kind === 'polling';
+			const mobileLabel =
+				isReachableActive && streamsStore.totalCount > 0
+					? `${singleServerStatus.label} · ${streamsStore.totalCount}`
+					: singleServerStatus.label;
+			return {
+				name: singleServer.name || telemetryTargetLabel,
+				label: singleServerStatus.label,
+				dotClass: cn(
+					singleServerStatus.dotClass,
+					singleServerStatus.kind === 'reconnecting' && 'animate-pulse motion-reduce:animate-none'
+				),
+				textClass: singleServerStatus.textClass,
+				title: `${singleServer.name}: ${singleServerStatus.description}`,
+				srDescription: singleServerStatus.description,
+				tone: singleServerStatus.tone,
+				pulse: singleServerStatus.kind === 'live',
+				mobileLabel
+			};
+		}
+		const name = singleServer?.name || telemetryTargetLabel;
+		return {
+			name,
+			label: connection.label,
+			dotClass: connection.dotClass,
+			textClass: 'text-fg-secondary',
+			title: singleServer
+				? `${singleServer.name}: Miru live updates (${connection.label})`
+				: "Miru's live connection to this browser",
+			srDescription: null,
+			tone: connection.tone,
+			pulse: connection.live,
+			mobileLabel: connectionShortLabel
+		};
+	});
 	const principalLabel = $derived(authStore.principal?.displayName || authStore.principal?.username || 'Guest');
 
 	function handleSignOutOpenChange(open: boolean) {
@@ -157,33 +224,39 @@
 					</div>
 					<div
 						class="flex items-center justify-between gap-2 border-t border-border px-3 py-2"
-						title="Miru's live connection to this browser"
+						title={liveUpdatesDisplay.title}
 						data-testid="live-connection-status"
 						data-status={streamsStore.status}
 					>
 						<span class="flex min-w-0 items-center gap-2 font-heading text-xs font-semibold text-fg-primary">
-							<span class={cn('h-2 w-2 shrink-0 rounded-full', connection.dotClass)}></span>
+							<span class={cn('h-2 w-2 shrink-0 rounded-full', liveUpdatesDisplay.dotClass)}></span>
 							<span class="truncate">Live updates</span>
 						</span>
-						<span class="shrink-0 font-heading text-xs font-semibold text-fg-secondary">
-							{connection.label}
+						<span class={cn('shrink-0 font-heading text-xs font-semibold', liveUpdatesDisplay.textClass)}>
+							{liveUpdatesDisplay.label}
 						</span>
 					</div>
 				</div>
 			{:else}
 				<div
 					class="flex items-center justify-between gap-2 rounded-lg border border-border bg-canvas px-3 py-2"
+					title={singleServerDisplay.title}
 					data-testid="live-connection-status"
 					data-status={streamsStore.status}
+					data-server-id={singleServer?.id}
+					data-server-status={singleServerStatus?.kind}
 				>
 					<span class="flex min-w-0 items-center gap-2 font-heading text-xs font-semibold text-fg-primary">
-						<span class={cn('h-2 w-2 shrink-0 rounded-full', connection.dotClass)}></span>
-						<span class="truncate" title={telemetryTargetLabel}>
-							{telemetryTargetLabel}
+						<span aria-hidden="true" class={cn('h-2 w-2 shrink-0 rounded-full', singleServerDisplay.dotClass)}></span>
+						<span class="truncate">
+							{singleServerDisplay.name}
 						</span>
 					</span>
-					<span class="shrink-0 font-heading text-xs font-semibold text-fg-secondary">
-						{connection.label}
+					<span class={cn('shrink-0 font-heading text-xs font-semibold', singleServerDisplay.textClass)}>
+						{singleServerDisplay.label}
+						{#if singleServerDisplay.srDescription}
+							<span class="sr-only">: {singleServerDisplay.srDescription}</span>
+						{/if}
 					</span>
 				</div>
 			{/if}
@@ -350,10 +423,24 @@
 			<div class="flex min-w-0 items-center gap-1.5 sm:gap-2">
 				{#if serversStore.hasMultipleServers}
 					<ServerStatusPopover servers={serversStore.configuredServers} stale={serversStore.stale} />
+					<StatusBadge
+						tone={liveUpdatesDisplay.tone}
+						pulse={liveUpdatesDisplay.pulse}
+						title={liveUpdatesDisplay.title}
+						class="shrink-0"
+					>
+						{liveUpdatesDisplay.shortLabel}
+					</StatusBadge>
+				{:else}
+					<StatusBadge
+						tone={singleServerDisplay.tone}
+						pulse={singleServerDisplay.pulse}
+						title={singleServerDisplay.title}
+						class="shrink-0"
+					>
+						{singleServerDisplay.mobileLabel}
+					</StatusBadge>
 				{/if}
-				<StatusBadge tone={connection.tone} pulse={connection.live} class="shrink-0">
-					{connectionShortLabel}
-				</StatusBadge>
 				<button
 					type="button"
 					onclick={() => preferencesStore.openModal()}

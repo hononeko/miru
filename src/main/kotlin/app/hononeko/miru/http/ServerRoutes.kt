@@ -11,7 +11,9 @@ import app.hononeko.miru.leadership.LeadershipState
 import app.hononeko.miru.service.MediaServerManagementService
 import arrow.core.Either
 import arrow.core.raise.either
+import io.ktor.http.HttpHeaders
 import io.ktor.server.request.receive
+import io.ktor.server.response.header
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.delete
 import io.ktor.server.routing.get
@@ -27,6 +29,7 @@ fun Route.serverRoutes(
 ) {
     authenticated(authService = authService, authMode = authMode) {
         get("/api/v1/servers") {
+            call.response.header(HttpHeaders.CacheControl, "no-store")
             val result =
                 either {
                     val principal = call.requireMiruPrincipal().bind()
@@ -38,6 +41,7 @@ fun Route.serverRoutes(
 
     authenticated(authService = authService, authMode = authMode, requiredRole = MiruRole.ADMIN) {
         get("/api/v1/admin/servers") {
+            call.response.header(HttpHeaders.CacheControl, "no-store")
             call.respondEither(Either.Right(mediaServerRegistry.listAdminServers()))
         }
 

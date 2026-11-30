@@ -26,6 +26,7 @@ jobs:
       run_lint: ${{ steps.scope.outputs.run_lint }}
       run_docker_lint: ${{ steps.scope.outputs.run_docker_lint }}
       run_helm: ${{ steps.scope.outputs.run_helm }}
+      run_docs_check: ${{ steps.scope.outputs.run_docs_check }}
       run_backend: ${{ steps.scope.outputs.run_backend }}
       run_frontend: ${{ steps.scope.outputs.run_frontend }}
       run_e2e: ${{ steps.scope.outputs.run_e2e }}
@@ -88,6 +89,7 @@ jobs:
           run_lint=false
           run_docker_lint=false
           run_helm=false
+          run_docs_check=false
           run_backend=false
           run_frontend=false
           run_e2e=false
@@ -97,6 +99,7 @@ jobs:
             run_lint=true
             run_docker_lint=true
             run_helm=true
+            run_docs_check=true
             run_backend=true
             run_frontend=true
             run_e2e=true
@@ -107,6 +110,7 @@ jobs:
             run_lint=true
             run_docker_lint=true
             run_helm=true
+            run_docs_check=true
             run_backend=true
             run_frontend=true
             run_e2e=true
@@ -116,34 +120,46 @@ jobs:
             while IFS= read -r file; do
               [ -z "$file" ] && continue
               case "$file" in
+                .github/workflows/*|.github/actions/*)
+                  run_lint=true
+                  run_docs_check=true
+                  ;;
                 .github/*)
                   run_lint=true
+                  ;;
+                .context/*|AGENTS.md|docs/docker-compose.yml)
+                  run_docs_check=true
                   ;;
                 Dockerfile|.dockerignore)
                   run_docker_lint=true
                   ;;
                 charts/miru/files/*)
                   run_helm=true
+                  run_docs_check=true
                   run_backend=true
                   ;;
                 charts/miru/*)
                   run_helm=true
+                  run_docs_check=true
                   ;;
                 src/main/resources/openapi/*)
+                  run_docs_check=true
                   run_backend=true
                   run_frontend=true
                   run_e2e=true
                   build_artifacts=true
                   ;;
-                src/test/*|config/detekt/*|docs/webhooks.md|docs/grafana/*)
+                src/test/*|config/detekt/*|docs/webhooks.md|docs/grafana/*|docs/environment-variables.md|.env.example)
                   run_backend=true
                   ;;
                 src/*|build.gradle.kts|settings.gradle.kts|gradle.properties|.java-version|gradle/*)
+                  run_docs_check=true
                   run_backend=true
                   run_e2e=true
                   build_artifacts=true
                   ;;
                 web/*)
+                  run_docs_check=true
                   run_frontend=true
                   run_e2e=true
                   build_artifacts=true
@@ -154,8 +170,8 @@ jobs:
 
           run_validate=false
           if [ "$run_lint" = "true" ] || [ "$run_docker_lint" = "true" ] || [ "$run_helm" = "true" ] \
-            || [ "$run_backend" = "true" ] || [ "$run_frontend" = "true" ] || [ "$run_e2e" = "true" ] \
-            || [ "$build_artifacts" = "true" ]; then
+            || [ "$run_docs_check" = "true" ] || [ "$run_backend" = "true" ] || [ "$run_frontend" = "true" ] \
+            || [ "$run_e2e" = "true" ] || [ "$build_artifacts" = "true" ]; then
             run_validate=true
           fi
 
@@ -164,6 +180,7 @@ jobs:
             echo "run_lint=$run_lint"
             echo "run_docker_lint=$run_docker_lint"
             echo "run_helm=$run_helm"
+            echo "run_docs_check=$run_docs_check"
             echo "run_backend=$run_backend"
             echo "run_frontend=$run_frontend"
             echo "run_e2e=$run_e2e"
@@ -181,6 +198,7 @@ jobs:
       run-lint: ${{ needs.plan.outputs.run_lint == 'true' }}
       run-docker-lint: ${{ needs.plan.outputs.run_docker_lint == 'true' }}
       run-helm: ${{ needs.plan.outputs.run_helm == 'true' }}
+      run-docs-check: ${{ needs.plan.outputs.run_docs_check == 'true' }}
       run-backend: ${{ needs.plan.outputs.run_backend == 'true' }}
       run-frontend: ${{ needs.plan.outputs.run_frontend == 'true' }}
       run-e2e: ${{ needs.plan.outputs.run_e2e == 'true' }}

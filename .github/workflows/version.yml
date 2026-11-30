@@ -9,7 +9,14 @@ on:
         description: Pull request number to compute snapshot_tag / snapshot_version for; empty on main
         type: string
         default: ""
+      ref:
+        description: Optional commit SHA to compute version for; empty defaults to HEAD (or PR head when pr-number is set)
+        type: string
+        default: ""
     outputs:
+      commit_sha:
+        description: Full 40-character SHA of the checked-out commit
+        value: ${{ jobs.version.outputs.commit_sha }}
       version:
         description: Next stable version, e.g. 0.1.0
         value: ${{ jobs.version.outputs.version }}
@@ -42,6 +49,7 @@ jobs:
     permissions:
       contents: read
     outputs:
+      commit_sha: ${{ steps.commit.outputs.sha }}
       version: ${{ steps.version.outputs.version }}
       version_tag: ${{ steps.version.outputs.version-tag }}
       version_type: ${{ steps.version.outputs.version-type }}
@@ -52,12 +60,29 @@ jobs:
       snapshot_version: ${{ steps.version.outputs.snapshot-version }}
 
     steps:
+      - name: Validate target ref
+        if: inputs.ref != ''
+        env:
+          INPUT_REF: ${{ inputs.ref }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$INPUT_REF" =~ ^[0-9a-fA-F]{7,40}$ ]]; then
+            echo "::error::Invalid ref '$INPUT_REF'; expected a 7-40 character hexadecimal commit SHA."
+            exit 1
+          fi
+
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
           fetch-depth: 0
-          ref: ${{ inputs.pr-number != '' && github.event.pull_request.head.sha || '' }}
+          ref: ${{ inputs.ref != '' && inputs.ref || (inputs.pr-number != '' && github.event.pull_request.head.sha || '') }}
+
+      - name: Resolve checked-out commit SHA
+        id: commit
+        run: |
+          set -euo pipefail
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Version
         id: version

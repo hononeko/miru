@@ -123,4 +123,70 @@ describe('Root layout auth redirect preservation', () => {
 		});
 		expect(consumePendingAuthRedirect()).toBeNull();
 	});
+
+	it('applies SSE server_status updates to serversStore for admins/linked users and skips unlinked users', async () => {
+		let capturedHandler: ((payload: { servers: Array<Record<string, unknown>> }) => void) | null = null;
+		vi.spyOn(streamsStore, 'onServerStatus').mockImplementation((listener) => {
+			capturedHandler = listener as never;
+			return () => {
+				capturedHandler = null;
+			};
+		});
+
+		authStore.principal = {
+			accountId: 'acc-1',
+			username: 'admin',
+			email: null,
+			role: 'ADMIN',
+			linkedMediaUserIds: [],
+			authSource: 'SESSION_COOKIE',
+			authProvider: 'LOCAL',
+			avatarUrl: null
+		};
+		pageState.url = new URL('http://localhost/');
+		render(RootLayout);
+
+		await waitFor(() => expect(capturedHandler).not.toBeNull());
+		capturedHandler!({
+			servers: [
+				{
+					id: 'srv-jf',
+					name: 'Studio Jellyfin',
+					serverType: 'jellyfin',
+					configured: true,
+					reachable: false,
+					websocketEnabled: true,
+					websocketState: 'BACKOFF'
+				}
+			]
+		});
+		expect(serversStore.byId('srv-jf')?.reachable).toBe(false);
+
+		// Unlinked USER should not apply server_status updates
+		serversStore.reset();
+		authStore.principal = {
+			accountId: 'acc-2',
+			username: 'viewer',
+			email: null,
+			role: 'USER',
+			linkedMediaUserIds: [],
+			authSource: 'SESSION_COOKIE',
+			authProvider: 'LOCAL',
+			avatarUrl: null
+		};
+		capturedHandler!({
+			servers: [
+				{
+					id: 'srv-jf',
+					name: 'Studio Jellyfin',
+					serverType: 'jellyfin',
+					configured: true,
+					reachable: true,
+					websocketEnabled: true,
+					websocketState: 'CONNECTED'
+				}
+			]
+		});
+		expect(serversStore.servers).toHaveLength(0);
+	});
 });

@@ -1567,6 +1567,7 @@ private fun io.ktor.server.routing.Routing.registerAuthenticatedRoutes(
             sessionEvents = sessionEvents,
             keepaliveInterval = sseKeepaliveInterval,
             leadershipState = leadershipState,
+            mediaServerRegistry = mediaServerRegistry,
         )
     }
     if (streamControlService != null) {

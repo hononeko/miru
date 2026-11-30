@@ -13,10 +13,17 @@ export class ServersStore {
 
 	readonly configuredServers = $derived(this.servers.filter((server) => server.configured));
 	readonly hasMultipleServers = $derived(this.configuredServers.length > 1);
+	readonly allOffline = $derived(
+		!this.stale &&
+			this.configuredServers.length > 0 &&
+			this.configuredServers.every((server) => !server.reachable)
+	);
 
 	private inflight: Promise<void> | null = null;
 	/** Bumped by reset() so a request that finishes after a reset is ignored */
 	private generation = 0;
+	/** Monotonic write counter so an older in-flight GET cannot overwrite a newer SSE push */
+	private version = 0;
 	private pollTimer: ReturnType<typeof setInterval> | null = null;
 	private visibilityHandler: (() => void) | null = null;
 
@@ -31,16 +38,25 @@ export class ServersStore {
 		return srv !== null && !srv.configured;
 	}
 
+	/** Applies an authoritative server status snapshot pushed over SSE, superseding older in-flight polls. */
+	applyServers(servers: MediaServerSummaryDto[]): void {
+		this.version += 1;
+		this.servers = servers;
+		this.loaded = true;
+		this.stale = false;
+	}
+
 	async refresh(force = false): Promise<void> {
 		if (!force && this.loaded) return;
 		if (this.inflight) return this.inflight;
 
 		const generation = this.generation;
+		const requestVersion = ++this.version;
 		this.loading = true;
 		this.inflight = (async () => {
 			try {
 				const res = await api.GET('/api/v1/servers');
-				if (generation !== this.generation) return;
+				if (generation !== this.generation || requestVersion !== this.version) return;
 				if (res.data && Array.isArray(res.data.servers)) {
 					this.servers = res.data.servers;
 					this.loaded = true;
@@ -50,7 +66,9 @@ export class ServersStore {
 				}
 			} catch {
 				// Best-effort metadata fetch; keep existing state but flag it as possibly outdated
-				if (generation === this.generation && this.loaded) this.stale = true;
+				if (generation === this.generation && requestVersion === this.version && this.loaded) {
+					this.stale = true;
+				}
 			} finally {
 				if (generation === this.generation) {
 					this.loading = false;
@@ -101,6 +119,7 @@ export class ServersStore {
 	reset(): void {
 		this.stopPolling();
 		this.generation += 1;
+		this.version += 1;
 		this.servers = [];
 		this.loading = false;
 		this.loaded = false;

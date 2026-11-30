@@ -35,9 +35,11 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -53,6 +55,8 @@ interface ManagedMediaServerRuntime : RealtimeLifecycle {
     val reconcileHealth: SharedFlow<ReconcileHealthSignal>
     val realtimeConnection: SharedFlow<RealtimeConnectionSignal>?
         get() = null
+    val statusChanges: Flow<Unit>
+        get() = emptyFlow()
 
     fun isConfigured(): Boolean
 
@@ -75,6 +79,12 @@ interface ManagedMediaServerRuntime : RealtimeLifecycle {
     fun setOnReloadLibrarySync(callback: (suspend () -> Unit)?)
 
     suspend fun disconnect(serverId: String? = null): Either<MiruError, Int> = Either.Right(0)
+
+    /**
+     * Records a live health probe result into the runtime's latest reachability snapshot without
+     * emitting onto [reconcileHealth] (which feeds consecutive-failure webhooks).
+     */
+    suspend fun recordHealthCheck(outcome: Either<MiruError, ServerIdentity>) = Unit
 }
 
 /**
@@ -112,6 +122,17 @@ class MediaServerRegistry(
         )
     val realtimeConnection: SharedFlow<RealtimeConnectionSignal> = _realtimeConnection.asSharedFlow()
 
+    private val _serverStatusChanges =
+        MutableSharedFlow<Unit>(
+            extraBufferCapacity = MERGED_HEALTH_BUFFER_CAPACITY,
+            onBufferOverflow = BufferOverflow.DROP_OLDEST,
+        )
+    val serverStatusChanges: SharedFlow<Unit> = _serverStatusChanges.asSharedFlow()
+
+    fun notifyServerStatusChanged() {
+        _serverStatusChanges.tryEmit(Unit)
+    }
+
     override fun start() {
         synchronized(lock) {
             if (!scope.isActive) {
@@ -139,6 +160,12 @@ class MediaServerRegistry(
                                 }
                             }
                     }
+                    collectorJobs +=
+                        scope.launch(CoroutineName("registry-status-${runtime.serverType}")) {
+                            runtime.statusChanges.collect {
+                                _serverStatusChanges.emit(Unit)
+                            }
+                        }
                 }
             }
         }
@@ -413,6 +440,9 @@ class MediaServerRegistry(
         val baseUrl = runtime.currentBaseUrl() ?: matchedRecord?.baseUrl
         val machineId = runtime.currentMachineId() ?: matchedRecord?.machineId
         val healthResult = if (configured) runtime.adapter.checkHealth() else null
+        if (healthResult != null) {
+            runtime.recordHealthCheck(healthResult)
+        }
         val lastHealth = runtime.lastReconcileHealth()
 
         val reachable = healthResult?.isRight() ?: false

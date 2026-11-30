@@ -210,4 +210,63 @@ describe('ServersStore', () => {
 		expect(store.servers).toHaveLength(0);
 		expect(store.loading).toBe(false);
 	});
+
+	it('applyServers updates status immediately, clears stale, and supersedes an older in-flight refresh', async () => {
+		let answer!: (value: unknown) => void;
+		vi.spyOn(api, 'GET').mockReturnValueOnce(new Promise((resolve) => (answer = resolve)) as never);
+
+		store.applyServers([server({ id: 'plex' }), server({ id: 'jf', serverType: 'jellyfin' })]);
+		store.stale = true;
+
+		const pending = store.refresh(true);
+		// Newer SSE push arrives while the HTTP GET is still in flight
+		store.applyServers([
+			server({ id: 'plex' }),
+			server({ id: 'jf', serverType: 'jellyfin', reachable: false, websocketState: 'BACKOFF' })
+		]);
+		expect(store.stale).toBe(false);
+		expect(store.byId('jf')?.reachable).toBe(false);
+
+		// Older HTTP GET finishes with outdated reachable=true -> must NOT overwrite SSE state, and must clear loading/inflight
+		answer(serversResponse([server({ id: 'plex' }), server({ id: 'jf', serverType: 'jellyfin', reachable: true })]));
+		await pending;
+
+		expect(store.loading).toBe(false);
+		expect(store.stale).toBe(false);
+		expect(store.byId('jf')?.reachable).toBe(false);
+
+		// Subsequent refresh works normally (inflight was cleared)
+		vi.spyOn(api, 'GET').mockResolvedValueOnce(
+			serversResponse([server({ id: 'plex' }), server({ id: 'jf', serverType: 'jellyfin', reachable: true })])
+		);
+		await store.refresh(true);
+		expect(store.byId('jf')?.reachable).toBe(true);
+	});
+
+	it('computes allOffline only when every configured server is unreachable and state is not stale', () => {
+		expect(store.allOffline).toBe(false);
+
+		// Unconfigured servers alone do not count as allOffline
+		store.applyServers([server({ id: 'old', configured: false, reachable: false })]);
+		expect(store.allOffline).toBe(false);
+
+		// Mixed up and down -> false
+		store.applyServers([
+			server({ id: 'plex', reachable: true }),
+			server({ id: 'jf', serverType: 'jellyfin', reachable: false })
+		]);
+		expect(store.allOffline).toBe(false);
+
+		// All configured servers offline -> true (ignoring unconfigured records)
+		store.applyServers([
+			server({ id: 'plex', reachable: false }),
+			server({ id: 'jf', serverType: 'jellyfin', reachable: false }),
+			server({ id: 'old', configured: false, reachable: false })
+		]);
+		expect(store.allOffline).toBe(true);
+
+		// Stale refresh masks allOffline (status is unknown)
+		store.stale = true;
+		expect(store.allOffline).toBe(false);
+	});
 });

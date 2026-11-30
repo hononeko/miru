@@ -312,4 +312,48 @@ class JellyfinNotificationListenerTest :
             (receivedStart.get() >= 1) shouldBe true
             (receivedKeepAlive.get() >= 1) shouldBe true
         }
+
+        test("wakeUp interrupts active backoff sleep immediately, resets failures, and is a no-op outside Backoff") {
+            runTest {
+                val connector =
+                    ScriptedJellyfinConnector { attempt, onConnected, _ ->
+                        if (attempt == 1) {
+                            throw IllegalStateException("Handshake failed expected 101 but was 401")
+                        } else {
+                            onConnected {}
+                            awaitCancellation()
+                        }
+                    }
+                val listener =
+                    JellyfinNotificationListener(
+                        connector = connector,
+                        scope = backgroundScope,
+                        backoff = BackoffPolicy(initial = 1.seconds, max = 60.seconds),
+                        random = Random(7),
+                        timeSource = testScheduler.timeSource,
+                        secretToRedact = SECRET_KEY,
+                    )
+                // Calling wakeUp before start (Disconnected) is a safe no-op
+                listener.wakeUp()
+                listener.start()
+                runCurrent()
+                listener.connectionState.value shouldBe ConnectionState.Backoff(1, 60.seconds)
+
+                // Wake up after only 1s instead of waiting 60s
+                advanceTimeBy(1.seconds)
+                runCurrent()
+                listener.connectionState.value shouldBe ConnectionState.Backoff(1, 60.seconds)
+
+                listener.wakeUp()
+                runCurrent()
+                connector.attempts.get() shouldBe 2
+                listener.connectionState.value shouldBe ConnectionState.Connected
+
+                // Calling wakeUp while Connected or Stopped is a safe no-op
+                listener.wakeUp()
+                listener.stop()
+                listener.wakeUp()
+                listener.connectionState.value shouldBe ConnectionState.Stopped
+            }
+        }
     })

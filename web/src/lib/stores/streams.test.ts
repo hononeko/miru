@@ -287,4 +287,45 @@ describe('StreamsStore live connection watchdog', () => {
 		expect(store.status).toBe('offline');
 		expect(FakeEventSource.instances).toHaveLength(1);
 	});
+
+	it('dispatches server_status SSE events to listeners, updates lastEventAtMs, ignores malformed frames, and unsubscribes', () => {
+		const store = new StreamsStore();
+		const received: unknown[] = [];
+		const unsub = store.onServerStatus((payload) => received.push(payload));
+
+		store.connect();
+		const es = FakeEventSource.latest();
+		es.emit('snapshot', snapshot);
+
+		vi.advanceTimersByTime(5_000);
+		const expectedTime = Date.now();
+		const serversPayload = {
+			servers: [
+				{
+					id: 'srv-jf',
+					name: 'Studio Jellyfin',
+					serverType: 'jellyfin',
+					configured: true,
+					reachable: false,
+					websocketEnabled: true,
+					websocketState: 'BACKOFF'
+				}
+			]
+		};
+		es.emit('server_status', serversPayload);
+		expect(received).toEqual([serversPayload]);
+		expect(store.lastEventAtMs).toBe(expectedTime);
+
+		// Malformed or non-array payloads are ignored cleanly
+		for (const listener of es.listeners.get('server_status') ?? []) {
+			listener({ data: 'not-json' } as MessageEvent);
+			listener({ data: JSON.stringify({ wrong: true }) } as MessageEvent);
+		}
+		expect(received).toHaveLength(1);
+
+		unsub();
+		es.emit('server_status', serversPayload);
+		expect(received).toHaveLength(1);
+		store.disconnect();
+	});
 });

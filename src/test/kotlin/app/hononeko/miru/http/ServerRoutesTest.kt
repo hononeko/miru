@@ -431,12 +431,20 @@ class ServerRoutesTest :
                             header("X-Api-Key", viewerKey)
                         }
                     viewerServersResp.status shouldBe HttpStatusCode.OK
+                    viewerServersResp.headers[HttpHeaders.CacheControl] shouldBe "no-store"
                     val viewerBody = viewerServersResp.bodyAsText()
                     viewerBody shouldNotContain ENV_JF_URL
                     val viewerServers = MiruJson.decodeFromString<MediaServersResponse>(viewerBody)
                     viewerServers.servers shouldHaveSize 1
                     viewerServers.servers.single().id shouldBe jfId
                     viewerServers.servers.single().externalUrl shouldBe "https://jf.example.com"
+
+                    val adminServersResp =
+                        client.get("/api/v1/admin/servers") {
+                            header("X-Api-Key", adminKey)
+                        }
+                    adminServersResp.status shouldBe HttpStatusCode.OK
+                    adminServersResp.headers[HttpHeaders.CacheControl] shouldBe "no-store"
                 }
             }
         }

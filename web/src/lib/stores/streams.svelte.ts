@@ -3,6 +3,7 @@ import { api } from '$api/client';
 import type {
 	ActiveStreamDto,
 	ActiveStreamsResponse,
+	MediaServersResponse,
 	SessionStartedEventDto,
 	SessionStoppedEventDto,
 	SessionUpdatedEventDto
@@ -37,6 +38,15 @@ export class StreamsStore {
 	private openedAtMs = 0;
 	private attempt = 0;
 	private active = false;
+	private serverStatusListeners = new Set<(payload: MediaServersResponse) => void>();
+
+	/** Subscribes to `server_status` events pushed over the SSE stream; returns an unsubscribe function. */
+	onServerStatus(listener: (payload: MediaServersResponse) => void): () => void {
+		this.serverStatusListeners.add(listener);
+		return () => {
+			this.serverStatusListeners.delete(listener);
+		};
+	}
 
 	get isLive(): boolean {
 		return this.status === 'connected';
@@ -210,6 +220,21 @@ export class StreamsStore {
 				const parsed = JSON.parse((ev as MessageEvent).data) as SessionStoppedEventDto;
 				this.applyStopped(parsed);
 				if (this.status === 'connected') this.markEvent();
+			} catch {
+				// Ignore malformed frame
+			}
+		});
+
+		es.addEventListener('server_status', (ev) => {
+			if (this.es !== es) return;
+			try {
+				const parsed = JSON.parse((ev as MessageEvent).data) as MediaServersResponse;
+				if (parsed && Array.isArray(parsed.servers)) {
+					for (const listener of this.serverStatusListeners) {
+						listener(parsed);
+					}
+					if (this.status === 'connected') this.markEvent();
+				}
 			} catch {
 				// Ignore malformed frame
 			}

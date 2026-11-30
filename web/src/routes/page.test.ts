@@ -9,6 +9,7 @@ import type {
 } from '$api/types';
 import { authStore } from '$stores/auth.svelte';
 import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
+import { serversStore } from '$stores/servers.svelte';
 import { streamsStore } from '$stores/streams.svelte';
 import LiveActivityPage from './+page.svelte';
 
@@ -622,5 +623,41 @@ describe('Live Activity page fixes', () => {
 		const zeroDayButton = screen.getByRole('button', { name: /2024-05-17: 0 plays/ });
 		await fireEvent.click(zeroDayButton);
 		await waitFor(() => expect(screen.getByText('No plays recorded')).toBeTruthy());
+	});
+
+	it('shows Offline on the Live Activity header badge when all configured servers are down without triggering SSE stall notice', async () => {
+		try {
+			streamsStore.status = 'connected';
+			streamsStore.lastEventAtMs = Date.now();
+			serversStore.applyServers([
+				{
+					id: 'srv-plex',
+					name: 'Home Plex',
+					serverType: 'plex',
+					configured: true,
+					reachable: false,
+					websocketEnabled: true,
+					websocketState: 'BACKOFF'
+				},
+				{
+					id: 'srv-jf',
+					name: 'Studio Jellyfin',
+					serverType: 'jellyfin',
+					configured: true,
+					reachable: false,
+					websocketEnabled: true,
+					websocketState: 'BACKOFF'
+				}
+			]);
+
+			render(LiveActivityPage);
+
+			const badge = screen.getByTestId('live-page-connection');
+			expect(badge.textContent?.trim()).toBe('Offline');
+			expect(badge.querySelector('[data-badge="status"]')?.className).toContain('text-danger');
+			expect(screen.queryByTestId('live-stale-notice')).toBeNull();
+		} finally {
+			serversStore.reset();
+		}
 	});
 });

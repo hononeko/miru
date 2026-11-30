@@ -502,6 +502,37 @@ class PlexNotificationListenerTest :
                 server.stop(0, 1_000)
             }
         }
+
+        test("wakeUp interrupts active backoff sleep immediately, resets failures, and is a no-op outside Backoff") {
+            runTest {
+                val connector =
+                    ScriptedConnector(clock = { testScheduler.currentTime }) { attempt, onConnected, _ ->
+                        if (attempt == 1) {
+                            throw IllegalStateException("Handshake exception, expected status code 101 but was 401")
+                        } else {
+                            onConnected()
+                            awaitCancellation()
+                        }
+                    }
+                val listener = listenerFor(connector, BackoffPolicy(initial = 1.seconds, max = 60.seconds))
+                listener.wakeUp()
+                listener.start()
+                runCurrent()
+                listener.connectionState.value shouldBe ConnectionState.Backoff(1, 60.seconds)
+
+                advanceTimeBy(1.seconds)
+                runCurrent()
+                listener.wakeUp()
+                runCurrent()
+
+                connector.attempts.get() shouldBe 2
+                listener.connectionState.value shouldBe ConnectionState.Connected
+                listener.wakeUp()
+                listener.stop()
+                listener.wakeUp()
+                listener.connectionState.value shouldBe ConnectionState.Stopped
+            }
+        }
     })
 
 private suspend fun awaitZero(

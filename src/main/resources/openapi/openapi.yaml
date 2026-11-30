@@ -2362,6 +2362,11 @@ paths:
       responses:
         '200':
           description: Configured media servers summary
+          headers:
+            Cache-Control:
+              description: Always `no-store` so reverse proxies and browsers do not cache live server status.
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -2385,6 +2390,11 @@ paths:
       responses:
         '200':
           description: Detailed media server connection statuses
+          headers:
+            Cache-Control:
+              description: Always `no-store` so reverse proxies and browsers do not cache live server status.
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -2936,7 +2946,9 @@ paths:
       summary: Subscribe to real-time active stream Server-Sent Events (SSE)
       description: >-
         Streams an initial `snapshot` event followed by `session_started`, `session_updated`,
-        and `session_stopped` events scoped to the authenticated principal. A `heartbeat` event
+        and `session_stopped` events scoped to the authenticated principal. For admins and linked
+        viewers, `server_status` (`MediaServersResponse`) events follow on connect and whenever
+        an accessible media server's status or configuration changes. A `heartbeat` event
         (`HeartbeatEventDto`) follows every 15 seconds, whether or not anything changed, so a client
         can tell a quiet stream from one that has stopped arriving.
       security:

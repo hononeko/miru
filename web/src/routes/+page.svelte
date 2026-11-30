@@ -225,6 +225,21 @@
 	);
 
 	const connection = $derived(describeLiveConnection(streamsStore.status));
+	const pageConnectionBadge = $derived(
+		connection.live && serversStore.allOffline
+			? {
+					tone: 'danger' as const,
+					pulse: false,
+					label: 'Offline',
+					title: 'Connected to Miru, but all configured media servers are offline'
+				}
+			: {
+					tone: connection.tone,
+					pulse: connection.live,
+					label: connection.label,
+					title: undefined
+				}
+	);
 	let nowMs = $state(Date.now());
 
 	// Ticks only while the page is not live, to say how old what it shows is
@@ -427,7 +442,13 @@
 				data-testid="live-page-connection"
 				data-status={streamsStore.status}
 			>
-				<StatusBadge tone={connection.tone} pulse={connection.live}>{connection.label}</StatusBadge>
+				<StatusBadge
+					tone={pageConnectionBadge.tone}
+					pulse={pageConnectionBadge.pulse}
+					title={pageConnectionBadge.title}
+				>
+					{pageConnectionBadge.label}
+				</StatusBadge>
 				{#if !connection.live && lastUpdateLabel}
 					<span class="text-xs text-fg-secondary">Last update {lastUpdateLabel}</span>
 				{/if}

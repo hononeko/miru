@@ -7,6 +7,7 @@ import type { MediaServerSummaryDto } from '$api/types';
 import { authStore } from '$stores/auth.svelte';
 import { preferencesStore } from '$stores/preferences.svelte';
 import { serversStore } from '$stores/servers.svelte';
+import { streamsStore } from '$stores/streams.svelte';
 import AppShell from './AppShell.svelte';
 
 vi.mock('$app/state', () => ({
@@ -223,6 +224,9 @@ describe('AppShell media server status', () => {
 		vi.restoreAllMocks();
 		cleanup();
 		serversStore.reset();
+		streamsStore.status = 'offline';
+		streamsStore.streams = [];
+		streamsStore.serverName = null;
 		authStore.principal = null;
 	});
 
@@ -276,15 +280,105 @@ describe('AppShell media server status', () => {
 		expect(rows.map((row) => row.getAttribute('data-status'))).toEqual(['unknown', 'unknown']);
 	});
 
-	it('keeps the single-server layout when only one server is configured', () => {
+	it('marks Live updates and the mobile badge Offline when all configured servers are down', async () => {
+		streamsStore.status = 'connected';
+		setServers([
+			{ ...plex, reachable: false, websocketState: 'BACKOFF' },
+			{ ...jellyfin, reachable: false, websocketState: 'BACKOFF' }
+		]);
+
+		render(AppShell);
+
+		const sidebar = sidebarStatus()!;
+		const liveRow = sidebar.querySelector('[data-testid="live-connection-status"]')!;
+		const mobileBadge = document.querySelector('header [data-badge="status"]')!;
+		expect(liveRow.getAttribute('data-status')).toBe('connected');
+		expect(liveRow.textContent).toContain('Live updates');
+		expect(liveRow.textContent).toContain('Offline');
+		expect(liveRow.querySelector('.bg-danger')).toBeTruthy();
+		expect(liveRow.querySelector('.bg-direct-play')).toBeNull();
+		expect(mobileBadge.textContent?.trim()).toBe('Offline');
+		expect(mobileBadge.className).toContain('text-danger');
+
+		// Recovering one server restores Live updates to green Live
+		serversStore.servers = [plex, { ...jellyfin, reachable: false, websocketState: 'BACKOFF' }];
+		await tick();
+		expect(liveRow.textContent).toContain('Live');
+		expect(liveRow.textContent).not.toContain('Offline');
+		expect(liveRow.querySelector('.bg-direct-play')).toBeTruthy();
+		expect(mobileBadge.textContent?.trim()).toBe('Live');
+	});
+
+	it('keeps the compact single-server row and reflects the media server status when SSE is live', async () => {
+		streamsStore.status = 'connected';
 		setServers([plex, unconfiguredPlex]);
 
 		render(AppShell);
 
 		expect(sidebarStatus()).toBeNull();
 		expect(mobileTrigger()).toBeNull();
-		expect(screen.getByText('Live updates')).toBeTruthy();
 		expect(screen.queryByText('Telemetry')).toBeNull();
+
+		const row = screen.getByTestId('live-connection-status');
+		const mobileBadge = document.querySelector('header [data-badge="status"]')!;
+		expect(row.getAttribute('data-status')).toBe('connected');
+		expect(row.getAttribute('data-server-id')).toBe('srv-plex');
+		expect(row.getAttribute('data-server-status')).toBe('live');
+		expect(row.textContent).toContain('Home Plex');
+		expect(row.textContent).toContain('Live');
+		expect(mobileBadge.textContent?.trim()).toBe('Live');
+
+		// Media server goes offline while Miru SSE stays connected -> sidebar & mobile badge reflect Offline
+		serversStore.servers = [{ ...plex, reachable: false, websocketState: 'BACKOFF' }, unconfiguredPlex];
+		await tick();
+		expect(row.getAttribute('data-status')).toBe('connected');
+		expect(row.getAttribute('data-server-status')).toBe('offline');
+		expect(row.textContent).toContain('Offline');
+		expect(mobileBadge.textContent?.trim()).toBe('Offline');
+
+		// Media server recovers HTTP while WS reconnects -> Reconnecting
+		serversStore.servers = [{ ...plex, reachable: true, websocketState: 'BACKOFF' }, unconfiguredPlex];
+		await tick();
+		expect(row.getAttribute('data-server-status')).toBe('reconnecting');
+		expect(row.textContent).toContain('Reconnecting');
+		expect(mobileBadge.textContent?.trim()).toBe('Reconnecting');
+
+		// Polling-only server -> Polling
+		serversStore.servers = [{ ...plex, reachable: true, websocketEnabled: false, websocketState: 'DISCONNECTED' }];
+		await tick();
+		expect(row.getAttribute('data-server-status')).toBe('polling');
+		expect(row.textContent).toContain('Polling');
+		expect(mobileBadge.textContent?.trim()).toBe('Polling');
+
+		// Stale refresh -> Unknown
+		serversStore.stale = true;
+		await tick();
+		expect(row.getAttribute('data-server-status')).toBe('unknown');
+		expect(row.textContent).toContain('Unknown');
+		expect(mobileBadge.textContent?.trim()).toBe('Unknown');
+
+		// Browser loses SSE to Miru -> falls back to Miru's own SSE state
+		serversStore.stale = false;
+		serversStore.servers = [plex];
+		streamsStore.status = 'reconnecting';
+		await tick();
+		expect(row.getAttribute('data-status')).toBe('reconnecting');
+		expect(row.textContent).toContain('Home Plex');
+		expect(row.textContent).toContain('Reconnecting');
+		expect(mobileBadge.textContent?.trim()).toBe('Reconnecting');
+	});
+
+	it('shows plain Live updates when zero servers are configured', () => {
+		streamsStore.status = 'connected';
+		setServers([unconfiguredPlex]);
+
+		render(AppShell);
+
+		expect(sidebarStatus()).toBeNull();
+		const row = screen.getByTestId('live-connection-status');
+		expect(row.getAttribute('data-server-id')).toBeNull();
+		expect(row.textContent).toContain('Live updates');
+		expect(row.textContent).toContain('Live');
 	});
 
 	it('switches to the per-server layout when a second server appears, and back when it goes', async () => {

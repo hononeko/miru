@@ -342,21 +342,13 @@ test.describe.serial('Multi-server Plex + Jellyfin E2E (live SSE, artwork proxy,
 		await expect(sidebar).toContainText('Live updates');
 		await expect(page.getByText(/\d+\/\d+ Servers/)).toHaveCount(0);
 
+		const jellyfinPort = mockJellyfin.port;
+		const jellyfinApiKey = mockJellyfin.apiKey;
+		const jellyfinMachineId = mockJellyfin.machineId;
 		await mockJellyfin.stop();
 
-		// Wait for Miru's Jellyfin poller to detect the outage, then trigger ServersStore's
-		// visibilitychange refresh instead of waiting out the full 30 s polling interval.
-		await expect
-			.poll(
-				async () => {
-					const servers = await miru.apiGetServers(adminCookie);
-					return servers.find((s) => s.name === 'Studio Jellyfin')?.reachable ?? true;
-				},
-				{ timeout: 20_000, intervals: [250] }
-			)
-			.toBe(false);
-		await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
-
+		// Disconnect-triggered reconcile + SSE server_status push should flip Jellyfin to Offline
+		// automatically without refreshing the page or dispatching visibilitychange.
 		await expect(jfRow).toHaveAttribute('data-status', 'offline', { timeout: 15_000 });
 		await expect(jfRow).toContainText('Offline');
 		await expect(plexRow).toHaveAttribute('data-status', 'live');
@@ -372,5 +364,18 @@ test.describe.serial('Multi-server Plex + Jellyfin E2E (live SSE, artwork proxy,
 		const popoverList = page.getByRole('dialog').getByRole('list', { name: 'Media server status' });
 		await expect(popoverList.locator('li[data-status="offline"]')).toContainText('Studio Jellyfin');
 		await expect(popoverList.locator('li[data-status="live"]')).toContainText('Miru Lab Plex');
+
+		// Restart Jellyfin on the same port and verify the sidebar recovers to Live automatically via SSE
+		await page.keyboard.press('Escape');
+		await page.setViewportSize({ width: 1280, height: 800 });
+		mockJellyfin = await startMockJellyfinServer({
+			port: jellyfinPort,
+			apiKey: jellyfinApiKey,
+			serverName: 'Studio Jellyfin',
+			machineId: jellyfinMachineId
+		});
+		await expect(jfRow).toHaveAttribute('data-status', 'live', { timeout: 25_000 });
+		await expect(jfRow).toContainText('Live');
+		await expect(plexRow).toHaveAttribute('data-status', 'live');
 	});
 });

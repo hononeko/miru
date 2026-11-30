@@ -33,7 +33,7 @@ publishing RCs (`main.yml`) or releases (`cd.yml`) to `oci://ghcr.io/hononeko/ch
 |---|---|
 | `charts/miru/values.yaml`, `charts/miru/values.schema.json`, `charts/miru/.helmignore` | Chart configuration defaults, strict JSON schema validation, and package ignore rules |
 | `charts/miru/templates/_helpers.tpl`, `charts/miru/templates/NOTES.txt` | Name/label helpers (63-char safe), config validation `fail` guards, post-install notes |
-| `charts/miru/templates/deployment.yaml`, `charts/miru/templates/statefulset.yaml`, `charts/miru/templates/serviceaccount.yaml` | `restricted` Pod Security Standard workload (`Deployment` default or `StatefulSet` with `volumeClaimTemplates` / `dataSourceRef`) |
+| `charts/miru/templates/deployment.yaml`, `charts/miru/templates/statefulset.yaml`, `charts/miru/templates/serviceaccount.yaml` | `restricted` Pod Security Standard workload (`Deployment` default with `RollingUpdate` + `preStop` delay allowed on PostgreSQL when `leaderElection.enabled: true`, or `StatefulSet` with `volumeClaimTemplates` / `dataSourceRef`) |
 | `charts/miru/templates/service.yaml`, `charts/miru/templates/service-headless.yaml`, `charts/miru/templates/service-metrics.yaml` | Main HTTP service, StatefulSet headless service, and optional dedicated Prometheus metrics service |
 | `charts/miru/templates/configmap.yaml`, `charts/miru/templates/secret.yaml` | Non-secret env vars vs chart-managed secret (skipped when `existingSecret` is set) |
 | `charts/miru/templates/pvc.yaml` | Persistent volume for SQLite `/data` under `Deployment` (supports `dataSourceRef`; omitted on PostgreSQL or `StatefulSet`) |

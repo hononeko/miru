@@ -316,7 +316,7 @@ Two distinct primitives so state never reads as static metadata:
 
 ### Segmented controls
 - **Container:** an inline group in a bordered 8px container with 2px padding; scrolls horizontally rather than wrapping when crowded (`SegmentedControl`).
-- **Segments:** 6px radius; active segment uses Pine Wash with **Pine Ink** text and a pine border; inactive segments are text only.
+- **Segments:** 6px radius; the active Pine Wash + pine-bordered indicator pill slides smoothly between segments (`220ms ease-out-quart`, instant under reduced motion), with **Pine Ink** active text and transparent inactive segments.
 - **Semantics:** defaults to `role="radiogroup"` (`aria-checked`) for filters and time ranges (`7d / 30d / 90d` on Live Activity and user defaults; `all` remains available on user profiles), and supports `role="tablist"` (`aria-selected`) when switching panels, with Arrow / Home / End keyboard navigation.
 
 ### Navigation
@@ -334,12 +334,12 @@ Drawn by `EmptyState` (dashed bordered panel for a page or section; compact inli
 Drawn by `Timestamp` in monospace tabular figures: relative within the last 24 hours on a shared minute clock when relative timestamps are enabled, absolute date and time otherwise (or always with `absolute` on detail views), with the full date and time in the tooltip.
 
 ### Sheets and popovers
-- **Sheets:** slide in from the right on wider screens and up from the bottom on phones, holding forms and confirmations with consequences.
-- **Popovers:** anchor to their trigger for quick details and short confirmations.
+- **Sheets:** slide in from the right on wider screens and up from the bottom on phones (and glide back out on close), holding forms and confirmations with consequences.
+- **Popovers:** anchor to their trigger for quick details and short confirmations, expanding away from the clicked/tapped side (`data-side`) and tucking back on close (`.miru-popover`; opacity-only under reduced motion).
 - **Shared treatment:** both use the overlay shadow and a strong border, and close with Escape or Cancel.
 
 ### Stream card (signature)
-The heart of Live: poster, title, who is watching on what, LAN or WAN with bitrate, the stream's decision and its source → target codec chain, and a progress bar with time left.
+The heart of Live: poster, title, who is watching on what, LAN or WAN with bitrate, the stream's decision and its source → target codec chain, and a progress bar with time left. The card container itself stays flat at rest (no hover lift) so only its genuinely interactive controls (poster, title/subtitle, viewer link, Terminate) carry hover affordances.
 - **Live:** a tabby border glow breathes while the stream is playing and its data is live.
 - **Paused:** paused streams rest without the glow.
 - **Stale:** when live updates stop (`data-stale="true"`), the card drops its glow and shimmer, switches to a dashed strong border on the canvas background, dims only the poster image, and labels its state `"Last seen playing / paused / buffering"` so all text keeps 4.5:1 contrast.

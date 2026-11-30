@@ -61,7 +61,9 @@ test.describe('Responsive mobile viewport: bottom navigation, compact cards & us
 		// The cards have no column headers, so sorting stays available as a menu
 		await page.getByLabel('Sort by').selectOption('title');
 		await expect(page.getByRole('button', { name: 'Sorted ascending, switch to descending' })).toBeVisible();
-		await expect(page.locator('main').getByRole('button', { name: 'Akira' }).filter({ visible: true }).first()).toBeVisible();
+		await expect(
+			page.locator('#playback-log').getByRole('button', { name: 'Akira' }).filter({ visible: true }).first()
+		).toBeVisible();
 
 		await page.getByRole('button', { name: 'Details', exact: true }).first().click();
 		const sheetDialog = page.getByRole('dialog');

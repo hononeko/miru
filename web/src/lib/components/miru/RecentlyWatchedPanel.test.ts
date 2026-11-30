@@ -1,0 +1,82 @@
+import { cleanup, render, screen } from '@testing-library/svelte';
+import { afterEach, describe, expect, it } from 'vitest';
+import type { HistoryItemDto } from '$api/types';
+import RecentlyWatchedPanel from './RecentlyWatchedPanel.svelte';
+
+function makePlay(id: string, title: string): HistoryItemDto {
+	return {
+		id,
+		serverId: 'srv-1',
+		serverName: 'Home Plex',
+		serverType: 'plex',
+		userId: 'u-1',
+		username: 'alice',
+		displayName: 'Alice',
+		userDeactivated: false,
+		ratingKey: `rk-${id}`,
+		mediaType: 'movie',
+		title,
+		thumbUrl: `/api/v1/media/rk-${id}/thumb`,
+		durationMs: 7_200_000,
+		viewOffsetMs: 7_200_000,
+		watchedDurationSec: 5_400,
+		pausedDurationSec: 0,
+		completionPercent: 100,
+		isWatched: true,
+		streamDecision: 'direct_play',
+		hwTranscode: false,
+		startedAtMs: 1_700_000_000_000,
+		stoppedAtMs: 1_700_005_400_000
+	};
+}
+
+describe('RecentlyWatchedPanel', () => {
+	afterEach(() => {
+		cleanup();
+	});
+
+	it('renders loading, empty, and error states cleanly', () => {
+		const { rerender } = render(RecentlyWatchedPanel, {
+			props: { items: [], loading: true, analyticsHref: '/history' }
+		});
+		expect(screen.getByRole('heading', { name: 'Recently Watched' })).toBeTruthy();
+		expect(screen.getByText('Loading recent plays…')).toBeTruthy();
+		expect(screen.getByRole('link', { name: 'Analytics & History →' }).getAttribute('href')).toBe('/history');
+
+		rerender({ items: [], loading: false, analyticsHref: '/history' });
+		expect(screen.getByText('No plays recorded yet')).toBeTruthy();
+
+		rerender({ items: [], loading: false, error: 'Database unavailable', analyticsHref: '/history?serverId=srv-jf' });
+		expect(screen.getByText('Database unavailable')).toBeTruthy();
+		expect(screen.getByRole('link', { name: 'Analytics & History →' }).getAttribute('href')).toBe(
+			'/history?serverId=srv-jf'
+		);
+	});
+
+	it('renders standalone PlayRow poster cards in a 2-column grid and hides viewer names when showUser is false', () => {
+		const { container, rerender } = render(RecentlyWatchedPanel, {
+			props: {
+				items: [makePlay('h-1', 'Spirited Away'), makePlay('h-2', 'Akira')],
+				showUser: true,
+				analyticsHref: '/history'
+			}
+		});
+
+		expect(screen.getByText('Spirited Away')).toBeTruthy();
+		expect(screen.getByText('Akira')).toBeTruthy();
+		expect(container.querySelector('.xl\\:grid-cols-2')).toBeTruthy();
+		const firstRow = screen.getAllByTestId('play-row')[0];
+		expect(firstRow.className).toContain('border-border');
+		expect(firstRow.className).toContain('bg-surface');
+		expect(container.querySelector('img[src="/api/v1/media/rk-h-1/thumb?serverId=srv-1"]')).toBeTruthy();
+		expect(screen.getAllByText(/Alice/).length).toBe(2);
+
+		rerender({
+			items: [{ ...makePlay('h-1', 'Spirited Away'), thumbUrl: null }],
+			showUser: false,
+			analyticsHref: '/history'
+		});
+		expect(screen.queryByText(/Alice/)).toBeNull();
+		expect(container.querySelector('img')).toBeNull();
+	});
+});

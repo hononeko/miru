@@ -350,6 +350,65 @@ describe('Multi-server Admin & Users views', () => {
 		cleanup();
 		vi.restoreAllMocks();
 		const historyGetSpy = vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/stats/overview') {
+				return {
+					data: {
+						range: '30d',
+						fromMs: 1_700_000_000_000,
+						totalPlays: 0,
+						totalWatchDurationSec: 0,
+						activeUsers: 0,
+						playsPerDay: [],
+						topMovies: [],
+						topShows: [],
+						decisionBreakdown: {
+							directPlay: 0,
+							directStream: 0,
+							transcode: 0,
+							hwTranscode: 0,
+							total: 0,
+							directPlayPercent: 0,
+							directStreamPercent: 0,
+							transcodePercent: 0,
+							hwTranscodePercent: 0
+						}
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (url === '/api/v1/stats/clients') {
+				return {
+					data: {
+						range: '30d',
+						fromMs: 1_700_000_000_000,
+						totalPlays: 0,
+						totalWatchDurationSec: 0,
+						transcodeOrRemuxPlays: 0,
+						players: [],
+						platforms: [],
+						videoCodecs: [],
+						audioCodecs: [],
+						transcodeReasons: []
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (url === '/api/v1/stats/heatmap') {
+				return {
+					data: {
+						range: '7d',
+						fromMs: 1_700_000_000_000,
+						totalPlays: 0,
+						totalWatchDurationSec: 0,
+						maxCellPlays: 0,
+						maxCellWatchDurationSec: 0,
+						peakDayName: null,
+						peakHour: null,
+						cells: []
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
 			if (url === '/api/v1/users') {
 				return { data: { users: [mergedElena] }, response: new Response(null, { status: 200 }) };
 			}

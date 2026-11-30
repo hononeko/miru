@@ -33,9 +33,18 @@
 		loading?: boolean;
 		serverId?: string | null;
 		onchangeRange: (range: HeatmapRange) => void;
+		onInspectHour?: (window: { from: string; to: string }) => void;
 	};
 
-	let { heatmap, range, metric = 'plays', loading = false, serverId = null, onchangeRange }: Props = $props();
+	let {
+		heatmap,
+		range,
+		metric = 'plays',
+		loading = false,
+		serverId = null,
+		onchangeRange,
+		onInspectHour
+	}: Props = $props();
 
 	type CellPlays =
 		| { status: 'loading' }
@@ -363,8 +372,19 @@
 						{/if}
 
 						{#if cell.playCount > 0}
-							<a href={heatmapHistoryHref(cell, serverId)} class="text-xs font-medium text-cyan-hi hover:underline">
-								View all in History →
+							<a
+								href={heatmapHistoryHref(cell, serverId)}
+								onclick={(e) => {
+									if (!onInspectHour) return;
+									if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+									e.preventDefault();
+									const window = heatmapHourWindow(cell);
+									closeCellPopover();
+									onInspectHour(window);
+								}}
+								class="text-xs font-medium text-cyan-hi hover:underline"
+							>
+								{onInspectHour ? 'Filter in Playback Log ↓' : 'View all in History →'}
 							</a>
 						{/if}
 					</div>

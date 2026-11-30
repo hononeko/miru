@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 import PlayRow, { type PlayRowPlay } from './PlayRow.svelte';
 
 const play: PlayRowPlay = {
@@ -56,5 +57,32 @@ describe('PlayRow', () => {
 
 		await fireEvent.click(screen.getByRole('button', { name: 'Details' }));
 		expect(onopen).toHaveBeenCalledOnce();
+	});
+
+	it('renders a clickable poster when showPoster is true and omits it by default', async () => {
+		const openSpy = vi.spyOn(mediaDetailsModal, 'open').mockResolvedValue(undefined);
+		const { container, rerender } = render(PlayRow, {
+			props: { play: { ...play, thumbUrl: '/api/v1/media/201/thumb' } }
+		});
+		expect(screen.queryByRole('button', { name: 'View media details for Severance' })).toBeNull();
+		expect(container.querySelector('img')).toBeNull();
+
+		rerender({
+			play: { ...play, thumbUrl: '/api/v1/media/201/thumb' },
+			showPoster: true
+		});
+		const img = container.querySelector('img');
+		expect(img?.getAttribute('src')).toBe('/api/v1/media/201/thumb?serverId=srv-1');
+		await fireEvent.click(screen.getByRole('button', { name: 'View media details for Severance' }));
+		expect(openSpy).toHaveBeenCalledWith('201', { serverId: 'srv-1' });
+
+		// Fallback poster when thumbUrl is absent
+		rerender({
+			play: { ...play, thumbUrl: null },
+			showPoster: true
+		});
+		expect(container.querySelector('img')).toBeNull();
+		expect(screen.getByLabelText('Severance')).toBeTruthy();
+		vi.restoreAllMocks();
 	});
 });

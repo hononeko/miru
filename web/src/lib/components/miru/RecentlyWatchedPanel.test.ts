@@ -53,7 +53,7 @@ describe('RecentlyWatchedPanel', () => {
 		);
 	});
 
-	it('renders PlayRows with posters and hides viewer names when showUser is false', () => {
+	it('renders standalone PlayRow poster cards in a 2-column grid and hides viewer names when showUser is false', () => {
 		const { container, rerender } = render(RecentlyWatchedPanel, {
 			props: {
 				items: [makePlay('h-1', 'Spirited Away'), makePlay('h-2', 'Akira')],
@@ -64,6 +64,10 @@ describe('RecentlyWatchedPanel', () => {
 
 		expect(screen.getByText('Spirited Away')).toBeTruthy();
 		expect(screen.getByText('Akira')).toBeTruthy();
+		expect(container.querySelector('.xl\\:grid-cols-2')).toBeTruthy();
+		const firstRow = screen.getAllByTestId('play-row')[0];
+		expect(firstRow.className).toContain('border-border');
+		expect(firstRow.className).toContain('bg-surface');
 		expect(container.querySelector('img[src="/api/v1/media/rk-h-1/thumb?serverId=srv-1"]')).toBeTruthy();
 		expect(screen.getAllByText(/Alice/).length).toBe(2);
 

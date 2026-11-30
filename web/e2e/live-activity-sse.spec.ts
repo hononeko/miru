@@ -121,9 +121,9 @@ test.describe('Live Activity SSE, stream lifecycle, KPI strip & Top Watched rang
 		await expect(liveMetrics).toContainText('0 playing');
 		await expect(liveMetrics).toContainText('0 paused');
 
-		// 5. Recently Watched & compact Top Watched on Live Activity (without full historical charts)
+		// 5. Recently Watched on Live Activity (all historical analytics live in /history)
 		await expect(page.getByRole('heading', { name: 'Recently Watched' })).toBeVisible();
-		await expect(page.getByRole('heading', { name: 'Top Watched (30d)' })).toBeVisible();
+		await expect(page.getByRole('heading', { name: /Top Watched/ })).toHaveCount(0);
 		await expect(page.getByRole('heading', { name: 'Activity Overview' })).toHaveCount(0);
 		await expect(page.getByRole('heading', { name: /Viewing Heatmap/ })).toHaveCount(0);
 

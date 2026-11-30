@@ -10,7 +10,6 @@
 		range: StatsRange;
 		metric: AnalyticsMetricPreference;
 		loading?: boolean;
-		headingTag?: 'h2' | 'h3';
 		onselect: (item: TopWatchedItem) => void;
 		class?: string;
 	};
@@ -20,7 +19,6 @@
 		range,
 		metric,
 		loading = false,
-		headingTag = 'h3',
 		onselect,
 		class: className = ''
 	}: Props = $props();
@@ -40,11 +38,7 @@
 	)}
 >
 	<div class="flex items-baseline justify-between gap-2">
-		{#if headingTag === 'h2'}
-			<h2 class="font-heading text-sm font-semibold text-fg-primary">Top Watched ({range})</h2>
-		{:else}
-			<h3 class="font-heading text-sm font-semibold text-fg-primary">Top Watched ({range})</h3>
-		{/if}
+		<h3 class="font-heading text-sm font-semibold text-fg-primary">Top Watched ({range})</h3>
 		<span class="text-xs text-fg-muted">
 			{metric === 'duration' ? 'By watch time' : 'By plays'}
 		</span>

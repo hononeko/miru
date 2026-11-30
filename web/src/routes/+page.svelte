@@ -3,11 +3,8 @@
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type {
 		ActiveStreamDto,
-		AnalyticsMetricPreference,
 		HistoryItemDto,
-		OverviewStatsResponse,
 		PlexConnectionStatus,
-		StatsRange,
 		TerminateStreamResponse
 	} from '$api/types';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
@@ -19,11 +16,9 @@
 	import TerminateStreamSheet from '$components/miru/TerminateStreamSheet.svelte';
 	import UnlinkedUserEmptyState from '$components/miru/UnlinkedUserEmptyState.svelte';
 	import RecentlyWatchedPanel from '$components/miru/RecentlyWatchedPanel.svelte';
-	import TopWatchedPanel from '$components/miru/TopWatchedPanel.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import { latestRequest } from '$lib/latestRequest';
 	import { authStore } from '$stores/auth.svelte';
-	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { serversStore } from '$stores/servers.svelte';
 	import { streamsStore } from '$stores/streams.svelte';
@@ -42,17 +37,11 @@
 	import X from '@lucide/svelte/icons/x';
 	import { describeLiveConnection } from '$lib/liveConnection';
 
-	const RECENT_PLAYS_LIMIT = 5;
-
-	function normalizeLiveRange(r: StatsRange): StatsRange {
-		return r === 'all' ? '30d' : r;
-	}
+	const RECENT_PLAYS_LIMIT = 6;
 
 	let recentPlays = $state<HistoryItemDto[]>([]);
 	let loadingRecent = $state(true);
 	let recentError = $state<string | null>(null);
-	let overview = $state<OverviewStatsResponse | null>(null);
-	let loadingTopWatched = $state(true);
 	let plexStatus = $state<PlexConnectionStatus | null>(null);
 	let selectedServerId = $state<string | null>(null);
 	let terminateTarget = $state<ActiveStreamDto | null>(null);
@@ -78,16 +67,11 @@
 		}
 	});
 
-	const topWatchedRange = $derived(normalizeLiveRange(preferencesStore.prefs.defaultStatsRange));
-	const analyticsMetric = $derived<AnalyticsMetricPreference>(
-		preferencesStore.prefs.analyticsMetric
-	);
 	const analyticsHref = $derived(
 		selectedServerId ? `/history?serverId=${encodeURIComponent(selectedServerId)}` : '/history'
 	);
 
 	const startRecentRequest = latestRequest();
-	const startTopWatchedRequest = latestRequest();
 
 	async function loadRecentPlays(serverId: string | null) {
 		const isLatest = startRecentRequest();
@@ -123,38 +107,6 @@
 		}
 	}
 
-	async function loadTopWatched(
-		selectedRange: StatsRange,
-		selectedMetric: AnalyticsMetricPreference,
-		serverId: string | null
-	) {
-		const isLatest = startTopWatchedRequest();
-		if (authStore.isUnlinkedUser) {
-			overview = null;
-			loadingTopWatched = false;
-			return;
-		}
-		loadingTopWatched = true;
-		try {
-			const res = unwrap(
-				await api.GET('/api/v1/stats/overview', {
-					params: {
-						query: {
-							range: selectedRange,
-							metric: selectedMetric,
-							...(serverId ? { serverId } : {})
-						}
-					}
-				})
-			);
-			if (isLatest()) overview = res;
-		} catch {
-			// Keep previous Top Watched items when a background refresh fails
-		} finally {
-			if (isLatest()) loadingTopWatched = false;
-		}
-	}
-
 	let prevStreamKeys = new Set<string>();
 	$effect(() => {
 		const keys = new Set(streamsStore.streams.map((s) => streamKey(s)));
@@ -166,7 +118,6 @@
 			untrack(() => {
 				if (authStore.isUnlinkedUser) return;
 				void loadRecentPlays(selectedServerId);
-				void loadTopWatched(topWatchedRange, analyticsMetric, selectedServerId);
 			});
 		}
 	});
@@ -180,11 +131,6 @@
 	$effect(() => {
 		void authStore.isUnlinkedUser;
 		void loadRecentPlays(selectedServerId);
-	});
-
-	$effect(() => {
-		void authStore.isUnlinkedUser;
-		void loadTopWatched(topWatchedRange, analyticsMetric, selectedServerId);
 	});
 
 	const visibleStreams = $derived(
@@ -245,21 +191,6 @@
 			? null
 			: formatRelativeTime(streamsStore.lastEventAtMs, nowMs, preferencesStore.prefs)
 	);
-
-	const topWatched = $derived.by(() => {
-		if (!overview) return [];
-		const combined = [
-			...(overview.topShows ?? []).map((s) => ({ ...s, kind: 'TV Show' as const })),
-			...(overview.topMovies ?? []).map((m) => ({ ...m, kind: 'Movie' as const }))
-		];
-		return combined
-			.sort((a, b) =>
-				analyticsMetric === 'duration'
-					? b.watchDurationSec - a.watchDurationSec || b.playCount - a.playCount
-					: b.playCount - a.playCount || b.watchDurationSec - a.watchDurationSec
-			)
-			.slice(0, 5);
-	});
 </script>
 
 <svelte:head>
@@ -436,34 +367,14 @@
 			{/if}
 		</section>
 
-		<!-- Recently Watched & Compact Top Watched -->
-		<section
-			aria-label="Recent activity and highlights"
-			class="mt-3 grid grid-cols-1 gap-4 border-t border-border pt-6 sm:mt-4 sm:pt-7 lg:grid-cols-3"
-		>
-			<RecentlyWatchedPanel
-				items={recentPlays}
-				loading={loadingRecent}
-				error={recentError}
-				{analyticsHref}
-				showUser={authStore.isAdmin}
-				class="lg:col-span-2"
-			/>
-
-			<TopWatchedPanel
-				items={topWatched}
-				range={topWatchedRange}
-				metric={analyticsMetric}
-				loading={loadingTopWatched}
-				headingTag="h2"
-				class={cn('transition-opacity duration-150', loadingTopWatched && overview && 'opacity-65')}
-				onselect={(item) =>
-					void mediaDetailsModal.open(item.ratingKey, {
-						preferSeries: item.kind === 'TV Show',
-						...(selectedServerId ? { serverId: selectedServerId } : {})
-					})}
-			/>
-		</section>
+		<RecentlyWatchedPanel
+			items={recentPlays}
+			loading={loadingRecent}
+			error={recentError}
+			{analyticsHref}
+			showUser={authStore.isAdmin}
+			class="mt-3 border-t border-border pt-6 sm:mt-4 sm:pt-7"
+		/>
 	{/if}
 </div>
 

@@ -254,7 +254,6 @@
 				{range}
 				metric={analyticsMetric}
 				loading={loadingStats}
-				headingTag="h3"
 				onselect={(item) =>
 					void mediaDetailsModal.open(item.ratingKey, {
 						preferSeries: item.kind === 'TV Show',

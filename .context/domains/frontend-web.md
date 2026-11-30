@@ -25,7 +25,7 @@ Defined in `web/vite.config.ts` (`tsconfig` in `web/tsconfig.json`):
 | Route | File | Access | Purpose & Key Stores/Components |
 |---|---|---|---|
 | Shell | `web/src/routes/+layout.svelte` | All | Bootstraps `authStore`, `preferencesStore`, `serversStore`, `streamsStore`; auth redirect guard; mounts `AppShell` |
-| Dashboard | `web/src/routes/+page.svelte` | Auth | Live streams (`streamsStore` SSE), `LiveSummaryCard`, `RecentlyWatchedPanel` (last 5 plays), compact `TopWatchedPanel` (5 entries), `TerminateStreamSheet`, `ServerFilterBar` |
+| Dashboard | `web/src/routes/+page.svelte` | Auth | Live streams (`streamsStore` SSE), `LiveSummaryCard`, `RecentlyWatchedPanel` (last 6 plays with posters), `TerminateStreamSheet`, `ServerFilterBar` |
 | History | `web/src/routes/history/+page.svelte` | Auth | `HistoryAnalyticsSection` (`Overview metrics`, `DailyActivityPanel`, `TopWatchedPanel`, `ClientsCodecsPanel`, `ViewingHeatmap`) followed by `#playback-log` searchable/filterable/sortable paginated playback log (incl. heatmap hour & `?media=` deep-links), `PlayRow`, `PlayDetailContent` drawer |
 | Media link | `web/src/routes/info/+page.svelte` | Auth | Validates Seerr/Tautulli `?rating_key=` deep-link and redirects to `/history?media=...` |
 | Libraries | `web/src/routes/libraries/+page.svelte` | Auth | Library sections list, manual sync trigger (`ADMIN`), `LibrarySectionDetail` |

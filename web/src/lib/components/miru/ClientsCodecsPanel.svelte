@@ -8,6 +8,7 @@
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import SegmentedBar, { type ShareSegment } from './SegmentedBar.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
+	import { createPointerAxisAnchor, type PopoverAnchorTarget } from '$lib/popoverAnchor';
 	import { MOBILE_VIEWPORT_QUERY, useMediaQuery } from '$lib/viewport';
 	import { cn, formatCount, formatDurationSec, formatStatPercent, statBarWidth } from '$lib/utils';
 
@@ -47,23 +48,32 @@
 	const isMobile = useMediaQuery(MOBILE_VIEWPORT_QUERY);
 	let activeTab = $state<BreakdownTab>('players');
 	let openRow = $state<{ groupId: BreakdownTab; item: ClientBreakdownItemDto } | null>(null);
-	let rowAnchor = $state<HTMLElement | null>(null);
+	let rowAnchor = $state<PopoverAnchorTarget | null>(null);
+	let rowTriggerEl: HTMLElement | null = null;
 
 	$effect(() => {
 		void clientStats;
 		void activeTab;
 		openRow = null;
 		rowAnchor = null;
+		rowTriggerEl = null;
 	});
 
-	function toggleRowPopover(groupId: BreakdownTab, item: ClientBreakdownItemDto, anchor: HTMLElement) {
+	function toggleRowPopover(
+		groupId: BreakdownTab,
+		item: ClientBreakdownItemDto,
+		anchorEl: HTMLElement,
+		event: MouseEvent
+	) {
 		if (openRow?.groupId === groupId && openRow.item.name === item.name) {
 			openRow = null;
 			rowAnchor = null;
+			rowTriggerEl = null;
 			return;
 		}
 		openRow = { groupId, item };
-		rowAnchor = anchor;
+		rowAnchor = createPointerAxisAnchor(anchorEl, event);
+		rowTriggerEl = anchorEl;
 	}
 
 	function singleList(items: ClientBreakdownItemDto[]): Pick<SectionGroup, 'lists' | 'total'> {
@@ -189,7 +199,7 @@
 									type="button"
 									aria-expanded={isOpen}
 									aria-haspopup="dialog"
-									onclick={(e) => toggleRowPopover(group.id, item, e.currentTarget)}
+									onclick={(e) => toggleRowPopover(group.id, item, e.currentTarget, e)}
 									class={cn(
 										'group -mx-2 flex w-[calc(100%+1rem)] cursor-pointer flex-col gap-1 rounded-lg px-2 py-1.5 text-left transition-[background-color,transform] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.99] motion-reduce:active:scale-100',
 										isOpen ? 'bg-elevated' : 'hover:bg-elevated/65'
@@ -289,6 +299,7 @@
 		if (!next) {
 			openRow = null;
 			rowAnchor = null;
+			rowTriggerEl = null;
 		}
 	}}
 >
@@ -299,7 +310,7 @@
 			sideOffset={6}
 			collisionPadding={12}
 			onInteractOutside={(e) => {
-				if (rowAnchor && e.target instanceof Node && rowAnchor.contains(e.target)) {
+				if (rowTriggerEl && e.target instanceof Node && rowTriggerEl.contains(e.target)) {
 					e.preventDefault();
 				}
 			}}

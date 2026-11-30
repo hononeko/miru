@@ -11,6 +11,7 @@
 
 <script lang="ts">
 	import { Popover } from 'bits-ui';
+	import { createPointerAxisAnchor, type PopoverAnchorTarget } from '$lib/popoverAnchor';
 	import { cn, formatStatPercent, statBarWidth } from '$lib/utils';
 
 	type Props = {
@@ -21,7 +22,8 @@
 
 	let hoveredName = $state<string | null>(null);
 	let openSegment = $state<ShareSegment | null>(null);
-	let popoverAnchor = $state<HTMLElement | null>(null);
+	let popoverAnchor = $state<PopoverAnchorTarget | null>(null);
+	let popoverTriggerEl: HTMLElement | null = null;
 
 	const focusedName = $derived(openSegment?.name ?? hoveredName);
 
@@ -29,17 +31,20 @@
 		void segments;
 		openSegment = null;
 		popoverAnchor = null;
+		popoverTriggerEl = null;
 		hoveredName = null;
 	});
 
-	function toggleSegment(segment: ShareSegment, anchor: HTMLElement) {
+	function toggleSegment(segment: ShareSegment, anchor: HTMLElement, event: MouseEvent) {
 		if (openSegment?.name === segment.name) {
 			openSegment = null;
 			popoverAnchor = null;
+			popoverTriggerEl = null;
 			return;
 		}
 		openSegment = segment;
-		popoverAnchor = anchor;
+		popoverTriggerEl = anchor;
+		popoverAnchor = createPointerAxisAnchor(anchor, event);
 	}
 </script>
 
@@ -77,7 +82,7 @@
 			onmouseleave={() => {
 				if (hoveredName === segment.name) hoveredName = null;
 			}}
-			onclick={(e) => toggleSegment(segment, e.currentTarget)}
+			onclick={(e) => toggleSegment(segment, e.currentTarget, e)}
 			class={cn(
 				'inline-flex min-h-6 cursor-pointer items-center gap-1.5 rounded-md border px-1.5 py-0.5 font-mono text-xs tabular-nums transition-[background-color,border-color,color,opacity,transform] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.97] motion-reduce:active:scale-100',
 				isOpen
@@ -98,6 +103,7 @@
 		if (!next) {
 			openSegment = null;
 			popoverAnchor = null;
+			popoverTriggerEl = null;
 		}
 	}}
 >
@@ -108,7 +114,7 @@
 			sideOffset={8}
 			collisionPadding={12}
 			onInteractOutside={(e) => {
-				if (popoverAnchor && e.target instanceof Node && popoverAnchor.contains(e.target)) {
+				if (popoverTriggerEl && e.target instanceof Node && popoverTriggerEl.contains(e.target)) {
 					e.preventDefault();
 				}
 			}}

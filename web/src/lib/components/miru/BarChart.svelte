@@ -2,6 +2,7 @@
 	import type { Snippet } from 'svelte';
 	import { Popover } from 'bits-ui';
 	import { prefersReducedMotion } from '$lib/motion';
+	import { createPointerAxisAnchor, type PopoverAnchorTarget } from '$lib/popoverAnchor';
 	import { cn } from '$lib/utils';
 
 	export interface BarSegment {
@@ -51,6 +52,8 @@
 	}: Props = $props();
 
 	let openKey = $state<string | null>(null);
+	let openAnchor = $state<PopoverAnchorTarget | null>(null);
+	let openAnchorKey = $state<string | null>(null);
 	let activeIdx = $state(0);
 	let scrollEl: HTMLDivElement | undefined = $state();
 	let canScrollLeft = $state(false);
@@ -152,6 +155,8 @@
 		if (idx < 0) return;
 		const key = pointKey(points[idx], idx);
 		activeIdx = idx;
+		openAnchor = null;
+		openAnchorKey = null;
 		openKey = key;
 		const btn = scrollEl?.querySelector<HTMLButtonElement>(`[data-bar-idx="${idx}"]`);
 		btn?.scrollIntoView?.({
@@ -163,6 +168,11 @@
 	}
 
 	function handleBarKeydown(e: KeyboardEvent, idx: number) {
+		if (e.key === 'Enter' || e.key === ' ') {
+			openAnchor = null;
+			openAnchorKey = null;
+			return;
+		}
 		if (points.length === 0) return;
 		let nextIdx: number | null = null;
 		if (e.key === 'ArrowRight') {
@@ -178,6 +188,8 @@
 		e.preventDefault();
 		if (nextIdx !== idx) {
 			openKey = null;
+			openAnchor = null;
+			openAnchorKey = null;
 			activeIdx = nextIdx;
 			scrollEl?.querySelector<HTMLButtonElement>(`[data-bar-idx="${nextIdx}"]`)?.focus();
 		}
@@ -197,6 +209,8 @@
 	$effect(() => {
 		void points;
 		openKey = null;
+		openAnchor = null;
+		openAnchorKey = null;
 		activeIdx = 0;
 		if (scrollEl) {
 			scrollEl.scrollLeft = 0;
@@ -300,8 +314,14 @@
 								if (next) {
 									openKey = key;
 									activeIdx = idx;
-								} else if (openKey === key) {
-									openKey = null;
+								} else {
+									if (openKey === key) {
+										openKey = null;
+									}
+									if (openAnchorKey === key) {
+										openAnchor = null;
+										openAnchorKey = null;
+									}
 								}
 							}}
 						>
@@ -310,7 +330,17 @@
 								data-bar-idx={idx}
 								tabindex={isTabStop ? 0 : -1}
 								aria-label={accessibleName(point, idx)}
-								onclick={() => (activeIdx = idx)}
+								onpointerdown={(e) => {
+									openAnchorKey = key;
+									openAnchor = createPointerAxisAnchor(e.currentTarget, e);
+								}}
+								onclick={(e) => {
+									activeIdx = idx;
+									if (openKey !== key && (e.clientX !== 0 || e.clientY !== 0) && openAnchorKey !== key) {
+										openAnchorKey = key;
+										openAnchor = createPointerAxisAnchor(e.currentTarget, e);
+									}
+								}}
 								onfocus={() => (activeIdx = idx)}
 								onkeydown={(e) => handleBarKeydown(e, idx)}
 								class={cn(
@@ -416,6 +446,7 @@
 
 							<Popover.Portal>
 								<Popover.Content
+									customAnchor={isOpen && openAnchorKey === key ? openAnchor : null}
 									side="top"
 									sideOffset={8}
 									collisionPadding={12}
@@ -423,7 +454,13 @@
 								>
 									<Popover.Arrow class="text-border-strong" width={10} height={5} />
 									{#if detail}
-										{@render detail(point, idx, () => (openKey = null))}
+										{@render detail(point, idx, () => {
+											openKey = null;
+											if (openAnchorKey === key) {
+												openAnchor = null;
+												openAnchorKey = null;
+											}
+										})}
 									{:else}
 										<div class="flex flex-col gap-1">
 											<span class="font-mono text-xs font-semibold text-cyan-hi">

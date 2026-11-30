@@ -106,6 +106,81 @@ describe('UserPreferencesModal password change', () => {
 		});
 	});
 
+	it('submits password change on Enter inside any password input without saving preferences or closing', async () => {
+		const postSpy = vi.spyOn(api, 'POST').mockResolvedValue({
+			response: new Response(null, { status: 204 })
+		} as never);
+		const putSpy = vi.spyOn(api, 'PUT').mockResolvedValue({
+			data: { ...preferencesStore.prefs, updatedAtMs: Date.now() },
+			response: new Response(null, { status: 200 })
+		} as never);
+		const patchSpy = vi.spyOn(api, 'PATCH');
+
+		render(UserPreferencesModal);
+
+		const currentInput = screen.getByLabelText('Current Password') as HTMLInputElement;
+		const newInput = screen.getByLabelText('New Password') as HTMLInputElement;
+		const confirmInput = screen.getByLabelText('Confirm New Password') as HTMLInputElement;
+		const fixtureCurrent = ['Test', 'Current', '0001'].join('');
+		const fixtureNext = ['Test', 'Updated', '0002'].join('');
+
+		// Non-Enter keys are left alone
+		const typingEvent = new KeyboardEvent('keydown', { key: 'a', bubbles: true, cancelable: true });
+		await fireEvent(currentInput, typingEvent);
+		expect(typingEvent.defaultPrevented).toBe(false);
+		expect(postSpy).not.toHaveBeenCalled();
+
+		for (const targetInput of [currentInput, newInput, confirmInput]) {
+			postSpy.mockClear();
+			await fireEvent.input(currentInput, { target: { value: fixtureCurrent } });
+			await fireEvent.input(newInput, { target: { value: fixtureNext } });
+			await fireEvent.input(confirmInput, { target: { value: fixtureNext } });
+
+			const enterEvent = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+			await fireEvent(targetInput, enterEvent);
+
+			expect(enterEvent.defaultPrevented).toBe(true);
+			await waitFor(() => {
+				expect(postSpy).toHaveBeenCalledTimes(1);
+				expect(postSpy).toHaveBeenCalledWith('/api/v1/auth/me/password', {
+					body: {
+						currentPassword: fixtureCurrent,
+						newPassword: fixtureNext
+					}
+				});
+				expect(screen.getByRole('status').textContent).toContain('Password updated');
+			});
+			expect(putSpy).not.toHaveBeenCalled();
+			expect(patchSpy).not.toHaveBeenCalled();
+			expect(preferencesStore.modalOpen).toBe(true);
+			expect(document.querySelector('dialog')?.open).toBe(true);
+		}
+
+		// Pressing Enter again while password submission is already in flight still prevents outer form submission
+		postSpy.mockClear();
+		let resolvePending!: (value: unknown) => void;
+		postSpy.mockReturnValueOnce(new Promise((resolve) => (resolvePending = resolve)) as never);
+
+		await fireEvent.input(currentInput, { target: { value: fixtureCurrent } });
+		await fireEvent.input(newInput, { target: { value: fixtureNext } });
+		await fireEvent.input(confirmInput, { target: { value: fixtureNext } });
+
+		const firstEnter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+		await fireEvent(confirmInput, firstEnter);
+		expect(firstEnter.defaultPrevented).toBe(true);
+		expect(postSpy).toHaveBeenCalledTimes(1);
+
+		const secondEnter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+		await fireEvent(confirmInput, secondEnter);
+		expect(secondEnter.defaultPrevented).toBe(true);
+		expect(postSpy).toHaveBeenCalledTimes(1);
+		expect(putSpy).not.toHaveBeenCalled();
+		expect(preferencesStore.modalOpen).toBe(true);
+
+		resolvePending({ response: new Response(null, { status: 204 }) });
+		await waitFor(() => expect(screen.getByRole('status').textContent).toContain('Password updated'));
+	});
+
 	it('hides Change Password for OIDC accounts and AUTH_MODE=none', () => {
 		authStore.principal = {
 			accountId: 'acc-oidc-1',
@@ -372,6 +447,103 @@ describe('UserPreferencesModal profile', () => {
 			expect(patchSpy).toHaveBeenLastCalledWith('/api/v1/auth/me/profile', { body: { clearDisplayName: true } });
 		});
 		expect(authStore.principal?.hasCustomDisplayName).toBe(false);
+	});
+
+	it('saves display name via PATCH before saving preferences and closing when submitted from #profile-display-name', async () => {
+		let resolvePatch!: (value: unknown) => void;
+		const patchSpy = vi
+			.spyOn(api, 'PATCH')
+			.mockReturnValueOnce(new Promise((resolve) => (resolvePatch = resolve)) as never);
+		const putSpy = vi.spyOn(api, 'PUT').mockResolvedValue(ok({ ...preferencesStore.prefs, updatedAtMs: Date.now() }));
+		render(UserPreferencesModal);
+
+		const input = within(profile()).getByLabelText('Display Name') as HTMLInputElement;
+		expect(input.id).toBe('profile-display-name');
+		const form = input.form!;
+		expect(form).toBeTruthy();
+		const submitBtn = within(form).getByRole('button', { name: 'Save Preferences' }) as HTMLButtonElement;
+		expect(submitBtn.type).toBe('submit');
+		expect(submitBtn.disabled).toBe(false);
+
+		await fireEvent.input(input, { target: { value: '  Elena K  ' } });
+
+		// Pressing Enter in #profile-display-name is not prevented so the browser submits the outer preferences form
+		const enterEvent = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+		await fireEvent(input, enterEvent);
+		expect(enterEvent.defaultPrevented).toBe(false);
+
+		await fireEvent.submit(form);
+
+		// Profile PATCH runs before preferences PUT and before closing the modal
+		await waitFor(() => {
+			expect(patchSpy).toHaveBeenCalledWith('/api/v1/auth/me/profile', { body: { displayName: 'Elena K' } });
+		});
+		expect(putSpy).not.toHaveBeenCalled();
+		expect(preferencesStore.modalOpen).toBe(true);
+
+		resolvePatch(ok({ ...linkedPrincipal, displayName: 'Elena K', hasCustomDisplayName: true }));
+
+		await waitFor(() => {
+			expect(putSpy).toHaveBeenCalledWith('/api/v1/auth/me/preferences', expect.anything());
+			expect(preferencesStore.modalOpen).toBe(false);
+		});
+		expect(authStore.principal?.displayName).toBe('Elena K');
+		expect(authStore.principal?.hasCustomDisplayName).toBe(true);
+	});
+
+	it('clears a custom display name on form submit when #profile-display-name is emptied', async () => {
+		authStore.principal = { ...linkedPrincipal, displayName: 'Elena K', hasCustomDisplayName: true };
+		const patchSpy = vi.spyOn(api, 'PATCH').mockResolvedValueOnce(ok({ ...linkedPrincipal }));
+		const putSpy = vi.spyOn(api, 'PUT').mockResolvedValue(ok({ ...preferencesStore.prefs, updatedAtMs: Date.now() }));
+		render(UserPreferencesModal);
+
+		const input = within(profile()).getByLabelText('Display Name') as HTMLInputElement;
+		expect(input.value).toBe('Elena K');
+
+		await fireEvent.input(input, { target: { value: '' } });
+		const enterEvent = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+		await fireEvent(input, enterEvent);
+		expect(enterEvent.defaultPrevented).toBe(false);
+
+		await fireEvent.submit(input.form!);
+
+		await waitFor(() => {
+			expect(patchSpy).toHaveBeenCalledWith('/api/v1/auth/me/profile', { body: { clearDisplayName: true } });
+			expect(putSpy).toHaveBeenCalledWith('/api/v1/auth/me/preferences', expect.anything());
+			expect(preferencesStore.modalOpen).toBe(false);
+		});
+		expect(authStore.principal?.hasCustomDisplayName).toBe(false);
+		expect(authStore.principal?.displayName).toBe('Elena P');
+	});
+
+	it('ignores form submission while sign-out confirmation is open and resumes after cancelling', async () => {
+		const patchSpy = vi
+			.spyOn(api, 'PATCH')
+			.mockResolvedValueOnce(ok({ ...linkedPrincipal, displayName: 'Elena K', hasCustomDisplayName: true }));
+		const putSpy = vi.spyOn(api, 'PUT').mockResolvedValue(ok({ ...preferencesStore.prefs, updatedAtMs: Date.now() }));
+		render(UserPreferencesModal);
+
+		const input = within(profile()).getByLabelText('Display Name') as HTMLInputElement;
+		await fireEvent.input(input, { target: { value: 'Elena K' } });
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Sign Out' }));
+		await waitFor(() => expect(screen.getByRole('group', { name: 'Sign out of Miru?' })).toBeTruthy());
+		expect(screen.queryByRole('button', { name: 'Save Preferences' })).toBeNull();
+
+		await fireEvent.submit(input.form!);
+		expect(patchSpy).not.toHaveBeenCalled();
+		expect(putSpy).not.toHaveBeenCalled();
+		expect(preferencesStore.modalOpen).toBe(true);
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+		await waitFor(() => expect(screen.queryByRole('group', { name: 'Sign out of Miru?' })).toBeNull());
+
+		await fireEvent.submit(input.form!);
+		await waitFor(() => {
+			expect(patchSpy).toHaveBeenCalledWith('/api/v1/auth/me/profile', { body: { displayName: 'Elena K' } });
+			expect(putSpy).toHaveBeenCalledWith('/api/v1/auth/me/preferences', expect.anything());
+			expect(preferencesStore.modalOpen).toBe(false);
+		});
 	});
 
 	it('leaves importing from a linked server to admins', () => {

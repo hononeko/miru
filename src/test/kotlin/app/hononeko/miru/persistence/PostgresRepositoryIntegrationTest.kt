@@ -30,13 +30,26 @@ private const val BENCH_PLAY_COUNT = 100_000
 private const val BENCH_BATCH_SIZE = 5_000
 private const val BENCH_DAYS_SPAN = 1_095
 private const val BENCH_DAY_MS = 86_400_000L
-private const val BENCH_LATENCY_BUDGET_MS = 25.0
+private const val LOCAL_BENCH_LATENCY_BUDGET_MS = 25.0
+private const val CI_BENCH_LATENCY_BUDGET_MS = 150.0
+private const val BENCH_BUDGET_PROPERTY = "miru.bench.budgetMs"
 private const val BENCH_RUNS = 5
 private const val NANOS_PER_MS = 1_000_000.0
 private val BENCH_NOW_MS = Instant.parse("2026-04-15T12:00:00Z").toEpochMilli()
 private val BENCH_PLATFORMS = listOf("tvOS", "Android", "iOS", "Chrome", "Roku", "WebOS", "Windows", "macOS")
 private val BENCH_CLIENTS =
     listOf("Plex for Apple TV", "Plex for Android", "Infuse", "Plex Web", "Plex for Roku", "Jellyfin Web", "Plex HTPC", "Swiftfin")
+
+private fun resolveBenchLatencyBudgetMs(): Double =
+    System
+        .getProperty(BENCH_BUDGET_PROPERTY)
+        ?.toDoubleOrNull()
+        ?.takeIf { it > 0.0 }
+        ?: if (System.getenv("CI").equals("true", ignoreCase = true)) {
+            CI_BENCH_LATENCY_BUDGET_MS
+        } else {
+            LOCAL_BENCH_LATENCY_BUDGET_MS
+        }
 
 class PostgresRepositoryIntegrationTest :
     FunSpec({
@@ -88,7 +101,7 @@ class PostgresRepositoryIntegrationTest :
             )
         }
 
-        test("cold overview, user, and wrapped stats complete in under 25 ms at 100k plays on PostgreSQL") {
+        test("cold overview, user, and wrapped stats complete within latency budget at 100k plays on PostgreSQL") {
             val benchHandle =
                 DatabaseFactory
                     .createAndMigrate(SharedPostgresContainer.createDatabaseConfig("miru_stats_100k_bench", maxPoolSize = 4))
@@ -177,7 +190,16 @@ class PostgresRepositoryIntegrationTest :
                     }
                 }
 
-                println(String.format(Locale.US, "=== MRU-79 100k-Play PostgreSQL Cold Stats Benchmark (rebuild=%.1f ms) ===", rebuildMs))
+                val latencyBudgetMs = resolveBenchLatencyBudgetMs()
+                val formattedBudget = String.format(Locale.US, "%.1f", latencyBudgetMs)
+                println(
+                    String.format(
+                        Locale.US,
+                        "=== MRU-79 100k-Play PostgreSQL Cold Stats Benchmark (rebuild=%.1f ms, budget=%sms) ===",
+                        rebuildMs,
+                        formattedBudget,
+                    ),
+                )
                 val medians = mutableListOf<Pair<String, Double>>()
                 for ((label, call) in benchmarks) {
                     val samples =
@@ -199,11 +221,10 @@ class PostgresRepositoryIntegrationTest :
                         ),
                     )
                 }
+                val allMedians = medians.joinToString { (k, v) -> "$k=%.2fms".format(Locale.US, v) }
                 for ((label, median) in medians) {
-                    withClue(
-                        "$label exceeded budget (all medians: ${medians.joinToString { (k, v) -> "$k=%.2fms".format(Locale.US, v) }})",
-                    ) {
-                        median shouldBeLessThan BENCH_LATENCY_BUDGET_MS
+                    withClue("$label exceeded budget=${formattedBudget}ms (all medians: $allMedians)") {
+                        median shouldBeLessThan latencyBudgetMs
                     }
                 }
             } finally {

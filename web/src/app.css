@@ -860,6 +860,25 @@
 	animation: miru-log-update 700ms var(--ease-out-quart) both;
 }
 
+/* Subtle seasonal twinkle for the Dec 1–Jan 7 Year in Review Sparkles icon (never uses live glow) */
+@keyframes miru-seasonal-sparkle {
+	0%,
+	100% {
+		opacity: 1;
+		transform: scale(1) rotate(0deg);
+	}
+	50% {
+		opacity: 0.72;
+		transform: scale(1.08) rotate(8deg);
+	}
+}
+
+.miru-seasonal-sparkle {
+	transform-box: fill-box;
+	transform-origin: center;
+	animation: miru-seasonal-sparkle 4.2s ease-in-out infinite;
+}
+
 /* Explicit in-app Reduced Motion preference (overrides OS full motion) */
 :root[data-motion='reduced'] [class*='animate-fade-'],
 :root[data-motion='reduced'] [class*='animate-dialog-'],
@@ -912,7 +931,8 @@
 
 :root[data-motion='reduced'] .miru-recent-arrived,
 :root[data-motion='reduced'] .miru-log-arrived,
-:root[data-motion='reduced'] .miru-log-updated {
+:root[data-motion='reduced'] .miru-log-updated,
+:root[data-motion='reduced'] .miru-seasonal-sparkle {
 	animation: none !important;
 }
 
@@ -987,7 +1007,8 @@
 
 	:root:not([data-motion='full']) .miru-recent-arrived,
 	:root:not([data-motion='full']) .miru-log-arrived,
-	:root:not([data-motion='full']) .miru-log-updated {
+	:root:not([data-motion='full']) .miru-log-updated,
+	:root:not([data-motion='full']) .miru-seasonal-sparkle {
 		animation: none !important;
 	}
 

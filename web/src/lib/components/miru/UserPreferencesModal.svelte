@@ -85,6 +85,7 @@
 			savedOnClose = false;
 			if (!dialogEl.open) {
 				dialogEl.showModal();
+				dialogEl.focus({ preventScroll: true });
 			}
 		} else if (dialogEl.open) {
 			dialogEl.close();
@@ -153,11 +154,12 @@
 
 <dialog
 	bind:this={dialogEl}
+	tabindex="-1"
 	aria-labelledby="user-preferences-title"
 	onclose={handleDialogClose}
 	use:modalDialog
 	use:sheetDrag={{ onDismiss: handleCancel }}
-	class="m-0 mt-auto w-full max-w-none rounded-t-2xl border-t border-border-strong bg-surface p-0 text-fg-primary shadow-2xl open:flex open:flex-col max-h-[90dvh] md:m-auto md:w-full md:max-w-lg md:rounded-2xl md:border"
+	class="m-0 mt-auto w-full max-w-none rounded-t-2xl border-t border-border-strong bg-surface p-0 text-fg-primary shadow-2xl focus:outline-none open:flex open:flex-col max-h-[90dvh] md:m-auto md:w-full md:max-w-lg md:rounded-2xl md:border"
 >
 	{#if preferencesStore.modalOpen}
 		<div

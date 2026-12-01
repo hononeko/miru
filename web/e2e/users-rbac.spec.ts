@@ -65,7 +65,13 @@ test.describe('Users & RBAC isolation (ADMIN vs scoped USER vs unlinked USER)', 
 		await loginViaUi(page, miru.baseUrl, E2E_ADMIN_USERNAME, E2E_ADMIN_PASSWORD);
 		const nav = page.getByRole('navigation', { name: 'Primary navigation' });
 		await expect(nav.getByRole('link', { name: 'Admin' })).toBeVisible();
-		await expect(nav.getByRole('link', { name: 'Year in Review' })).toBeVisible();
+		const now = new Date();
+		const inWrappedSeason = now.getMonth() === 11 || (now.getMonth() === 0 && now.getDate() <= 7);
+		if (inWrappedSeason) {
+			await expect(nav.getByRole('link', { name: /Year in Review/ })).toBeVisible();
+		} else {
+			await expect(nav.getByRole('link', { name: /Year in Review/ })).toHaveCount(0);
+		}
 
 		await nav.getByRole('link', { name: 'Users' }).click();
 		await expect(page).toHaveURL(`${miru.baseUrl}/users`);

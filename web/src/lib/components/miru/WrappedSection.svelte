@@ -156,11 +156,11 @@
 		<EmptyState
 			compact
 			title={`No plays recorded in ${wrapped.year}`}
-			description="Your annual watch highlights appear here once playback is recorded for this year."
-			class={cn('py-6 transition-opacity duration-150', refreshing && 'opacity-65')}
+			description={`${subjectName}'s annual watch highlights appear here once playback is recorded for this year.`}
+			class={cn('py-6 transition-opacity duration-150 motion-reduce:transition-none', refreshing && 'opacity-65')}
 		/>
 	{:else if wrapped}
-		<div class={cn('grid grid-cols-2 gap-3 transition-opacity duration-150 sm:grid-cols-4', refreshing && 'opacity-65')}>
+		<div class={cn('grid grid-cols-2 gap-3 transition-opacity duration-150 motion-reduce:transition-none sm:grid-cols-4', refreshing && 'opacity-65')}>
 			<div class="rounded-lg bg-elevated px-3 py-2.5">
 				<span class="font-heading text-xs font-semibold text-fg-muted">
 					{wrapped.year} Watch Time
@@ -270,14 +270,14 @@
 						<button
 							type="button"
 							onclick={() => void openMediaFromSheet(movie)}
-							class="group flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg bg-elevated px-3 py-2 text-left text-xs transition-[background-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.99] motion-reduce:active:scale-100"
+							class="group flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg bg-elevated px-3 py-2 text-left text-xs transition-[background-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100"
 						>
 							<span class="truncate font-medium text-fg-primary group-hover:text-cyan-hi">
 								{idx + 1}. {movie.title}
 							</span>
 							<span class="flex shrink-0 items-center gap-1.5 font-mono text-xs text-fg-secondary tabular-nums">
 								{formatCount(movie.playCount, 'play', 'plays')} · {formatDurationSec(movie.watchDurationSec)}
-								<ChevronRight class="h-3.5 w-3.5 text-fg-muted transition-[color,transform] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:group-hover:translate-x-0" aria-hidden="true" />
+								<ChevronRight class="h-3.5 w-3.5 text-fg-muted transition-[color,transform] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0" aria-hidden="true" />
 							</span>
 						</button>
 					{/each}
@@ -291,14 +291,14 @@
 						<button
 							type="button"
 							onclick={() => void openMediaFromSheet(show, true)}
-							class="group flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg bg-elevated px-3 py-2 text-left text-xs transition-[background-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.99] motion-reduce:active:scale-100"
+							class="group flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg bg-elevated px-3 py-2 text-left text-xs transition-[background-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100"
 						>
 							<span class="truncate font-medium text-fg-primary group-hover:text-cyan-hi">
 								{idx + 1}. {show.title}
 							</span>
 							<span class="flex shrink-0 items-center gap-1.5 font-mono text-xs text-fg-secondary tabular-nums">
 								{formatCount(show.playCount, 'play', 'plays')} · {formatDurationSec(show.watchDurationSec)}
-								<ChevronRight class="h-3.5 w-3.5 text-fg-muted transition-[color,transform] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:group-hover:translate-x-0" aria-hidden="true" />
+								<ChevronRight class="h-3.5 w-3.5 text-fg-muted transition-[color,transform] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0" aria-hidden="true" />
 							</span>
 						</button>
 					{/each}
@@ -314,14 +314,14 @@
 						<button
 							type="button"
 							onclick={() => void openMediaFromSheet(item, item.mediaType === 'show')}
-							class="group flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg bg-elevated px-3 py-2 text-left text-xs transition-[background-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.99] motion-reduce:active:scale-100"
+							class="group flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg bg-elevated px-3 py-2 text-left text-xs transition-[background-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100"
 						>
 							<span class="truncate font-medium text-fg-primary group-hover:text-cyan-hi">
 								{item.grandparentTitle ? `${item.grandparentTitle} · ${item.title}` : item.title}
 							</span>
 							<span class="flex shrink-0 items-center gap-1.5">
 								<Tag tone="neutral" mono>{item.playCount}x</Tag>
-								<ChevronRight class="h-3.5 w-3.5 text-fg-muted transition-[color,transform] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:group-hover:translate-x-0" aria-hidden="true" />
+								<ChevronRight class="h-3.5 w-3.5 text-fg-muted transition-[color,transform] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0" aria-hidden="true" />
 							</span>
 						</button>
 					{/each}

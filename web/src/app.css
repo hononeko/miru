@@ -328,9 +328,17 @@
 	padding-bottom: max(0.625rem, env(safe-area-inset-bottom));
 }
 
+/* Honor theme-init.js's pre-hydration desktop sidebar state to prevent width flash on load */
+@media (min-width: 1024px) {
+	:root[data-sidebar-collapsed='true'] [data-testid='app-sidebar'] {
+		width: 68px;
+	}
+}
+
 /* ==========================================================================
    Subtle Motion Primitives
-   All decorative motion is disabled under prefers-reduced-motion: reduce.
+   All decorative motion is disabled under OS prefers-reduced-motion: reduce
+   or Miru's in-app data-motion="reduced" override.
    ========================================================================== */
 
 @keyframes miru-fade-in {
@@ -825,16 +833,13 @@
 /* One-shot pine-wash arrival & in-place update highlights for Admin event logs */
 @keyframes miru-log-arrive {
 	0% {
-		background-color: color-mix(in srgb, var(--accent-cyan-soft) 90%, transparent);
-		box-shadow: inset 3px 0 0 0 color-mix(in srgb, var(--accent-cyan) 78%, transparent);
+		background-color: color-mix(in srgb, var(--accent-cyan-soft) 95%, transparent);
 	}
 	35% {
 		background-color: color-mix(in srgb, var(--accent-cyan-soft) 55%, transparent);
-		box-shadow: inset 3px 0 0 0 color-mix(in srgb, var(--accent-cyan) 50%, transparent);
 	}
 	100% {
 		background-color: transparent;
-		box-shadow: inset 3px 0 0 0 transparent;
 	}
 }
 
@@ -869,7 +874,8 @@
 :root[data-motion='reduced'] [class*='animate-logo-breathe'],
 :root[data-motion='reduced'] [class*='animate-icon-pop'],
 :root[data-motion='reduced'] [class*='animate-indeterminate'],
-:root[data-motion='reduced'] .animate-pulse {
+:root[data-motion='reduced'] .animate-pulse,
+:root[data-motion='reduced'] .animate-spin {
 	animation: none !important;
 }
 
@@ -943,7 +949,8 @@
 	:root:not([data-motion='full']) [class*='animate-logo-breathe'],
 	:root:not([data-motion='full']) [class*='animate-icon-pop'],
 	:root:not([data-motion='full']) [class*='animate-indeterminate'],
-	:root:not([data-motion='full']) .animate-pulse {
+	:root:not([data-motion='full']) .animate-pulse,
+	:root:not([data-motion='full']) .animate-spin {
 		animation: none !important;
 	}
 

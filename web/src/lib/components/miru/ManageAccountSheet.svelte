@@ -72,7 +72,6 @@
 	let profileSavedInSession = $state(false);
 	let profileNotice = $state<string | null>(null);
 	let formError = $state<string | null>(null);
-	let avatarInputEl: HTMLInputElement | undefined = $state();
 	let deleteConfirmOpen = $state(false);
 	let deleteTriggerEl: HTMLButtonElement | null = $state(null);
 	let initializedForKey: string | null = null;
@@ -459,7 +458,7 @@
 
 			<!-- 1. Profile -->
 			<div class="flex flex-col gap-2.5 rounded-xl bg-elevated p-3.5">
-				<span class="font-heading text-xs font-semibold uppercase tracking-wider text-fg-secondary">
+				<span class="font-heading text-xs font-semibold text-fg-primary">
 					Profile
 				</span>
 
@@ -502,25 +501,25 @@
 							variant="avatar"
 							class="h-10 w-10 text-sm"
 						/>
-						<input
-							bind:this={avatarInputEl}
-							type="file"
-							accept="image/png,image/jpeg,image/webp"
-							aria-label="Upload Account Avatar"
-							onchange={handleAvatarFileSelected}
-							class="sr-only"
-						/>
 						<div class="flex flex-wrap items-center gap-2">
-							<Button
-								type="button"
-								variant="outline"
-								size="sm"
-								disabled={avatarBusy}
-								onclick={() => avatarInputEl?.click()}
+							<label
+								class={cn(
+									buttonVariants({ variant: 'outline', size: 'sm' }),
+									'focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-focus-ring',
+									avatarBusy && 'pointer-events-none opacity-50'
+								)}
 							>
-								<Upload class="h-3.5 w-3.5" />
+								<input
+									type="file"
+									accept="image/png,image/jpeg,image/webp"
+									aria-label="Upload Account Avatar"
+									disabled={avatarBusy}
+									onchange={handleAvatarFileSelected}
+									class="sr-only"
+								/>
+								<Upload class="h-3.5 w-3.5" aria-hidden="true" />
 								Upload Avatar
-							</Button>
+							</label>
 							{#if target.hasCustomAvatar}
 								<Button
 									type="button"
@@ -611,7 +610,7 @@
 			<!-- 3. Linked Media Server Profiles (folded directly into Manage Account) -->
 			<div use:smoothResize={{ duration: 220 }} class="flex flex-col gap-2.5 rounded-xl bg-elevated p-3.5">
 				<div class="flex items-center justify-between gap-2">
-					<span class="inline-flex items-center gap-1.5 font-heading text-xs font-semibold uppercase tracking-wider text-fg-secondary">
+					<span class="inline-flex items-center gap-1.5 font-heading text-xs font-semibold text-fg-primary">
 						<Link2 class="h-3.5 w-3.5" />
 						Linked Media Users
 					</span>
@@ -699,7 +698,7 @@
 						{#each filteredMediaUsers as mu (mu.id)}
 							{@const checked = selectedMediaUserIds.includes(mu.id)}
 							{@const otherOwner = mediaUserOwnerById.get(mu.id)}
-							<label class="flex cursor-pointer items-center justify-between gap-2 rounded-lg bg-surface px-3 py-2 text-xs transition-colors hover:bg-subtle/60">
+							<label class="flex cursor-pointer items-center justify-between gap-2 rounded-lg bg-surface px-3 py-2 text-xs transition-colors motion-reduce:transition-none hover:bg-subtle/60">
 								<span class="flex min-w-0 flex-wrap items-center gap-1.5 font-heading font-semibold text-fg-primary">
 									<span class="truncate">{mu.displayName || mu.username}</span>
 									<span class="font-mono font-normal text-fg-muted">(#{mu.externalUserId})</span>
@@ -747,13 +746,13 @@
 					aria-labelledby="manage-account-disabled-label"
 					disabled={disableGuard !== null && !manageDisabled}
 					onclick={() => (manageDisabled = !manageDisabled)}
-					class={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-50 ${
+					class={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-50 ${
 						manageDisabled ? 'border-danger bg-danger' : 'border-border-strong bg-subtle'
 					}`}
 				>
 					<span
-						class={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none ${
-							manageDisabled ? 'translate-x-5.5' : 'translate-x-1'
+						class={`inline-block h-4 w-4 rounded-full shadow transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none ${
+							manageDisabled ? 'translate-x-5.5 bg-danger-fg' : 'translate-x-1 bg-white'
 						}`}
 					></span>
 				</button>

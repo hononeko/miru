@@ -23,7 +23,7 @@ export function prefersReducedMotion(): boolean {
 	);
 }
 
-/** Returns 0 under prefers-reduced-motion: reduce, otherwise the requested duration in ms. */
+/** Returns 0 when reduced motion is active (in-app data-motion="reduced" or OS prefers-reduced-motion), otherwise the requested duration in ms. */
 export function motionDuration(ms: number): number {
 	return prefersReducedMotion() ? 0 : ms;
 }
@@ -179,7 +179,8 @@ export interface QuickScrollOptions {
 
 /**
  * Animates a crisp, quick ease-out-quart scroll to an element while honoring its CSS `scroll-margin-top`,
- * yielding immediately on manual user scroll input, and snapping instantly under `prefers-reduced-motion`.
+ * yielding immediately on manual user scroll input, and snapping instantly when reduced motion is active
+ * (Miru's in-app `data-motion` override or OS `prefers-reduced-motion`).
  */
 export function quickScrollToElement(
 	el: HTMLElement | null | undefined,

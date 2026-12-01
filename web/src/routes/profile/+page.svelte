@@ -19,7 +19,7 @@
 		TimeFormatPreference,
 		UpdateUserPreferencesRequest
 	} from '$api/types';
-	import Button from '$components/ui/Button.svelte';
+	import Button, { buttonVariants } from '$components/ui/Button.svelte';
 	import PageHeader from '$components/ui/PageHeader.svelte';
 	import SegmentedControl from '$components/ui/SegmentedControl.svelte';
 	import Tag from '$components/ui/Tag.svelte';
@@ -92,7 +92,6 @@
 	let displayNameError = $state<string | null>(null);
 	let displayNameSuccess = $state<string | null>(null);
 
-	let avatarInputEl: HTMLInputElement | undefined = $state();
 	let avatarDragOver = $state(false);
 	let avatarBusy = $state(false);
 	let avatarError = $state<string | null>(null);
@@ -490,7 +489,7 @@
 </script>
 
 <svelte:head>
-	<title>Profile — Miru</title>
+	<title>Profile · Miru</title>
 </svelte:head>
 
 <div class="flex flex-col gap-5">
@@ -544,7 +543,7 @@
 					ondragleave={handleAvatarDragLeave}
 					ondrop={handleAvatarDrop}
 					class={cn(
-						'flex flex-col gap-4 rounded-lg p-3.5 transition-colors sm:flex-row sm:items-center sm:justify-between',
+						'flex flex-col gap-4 rounded-lg p-3.5 transition-colors motion-reduce:transition-none sm:flex-row sm:items-center sm:justify-between',
 						avatarDragOver ? 'bg-cyan-soft/60 ring-1 ring-cyan/60' : 'bg-elevated'
 					)}
 				>
@@ -576,24 +575,24 @@
 					</div>
 
 					<div class="flex shrink-0 flex-wrap items-center gap-2">
-						<input
-							bind:this={avatarInputEl}
-							type="file"
-							accept="image/png,image/jpeg,image/webp"
-							aria-label="Upload Avatar"
-							onchange={handleAvatarFileSelected}
-							class="sr-only"
-						/>
-						<Button
-							type="button"
-							variant="outline"
-							size="sm"
-							disabled={avatarBusy}
-							onclick={() => avatarInputEl?.click()}
+						<label
+							class={cn(
+								buttonVariants({ variant: 'outline', size: 'sm' }),
+								'focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-focus-ring',
+								avatarBusy && 'pointer-events-none opacity-50'
+							)}
 						>
-							<Upload class="h-3.5 w-3.5" />
+							<input
+								type="file"
+								accept="image/png,image/jpeg,image/webp"
+								aria-label="Upload Avatar"
+								disabled={avatarBusy}
+								onchange={handleAvatarFileSelected}
+								class="sr-only"
+							/>
+							<Upload class="h-3.5 w-3.5" aria-hidden="true" />
 							{avatarBusy ? 'Uploading…' : 'Upload Avatar'}
-						</Button>
+						</label>
 						{#if authStore.principal.hasCustomAvatar}
 							<Button
 								type="button"
@@ -791,7 +790,7 @@
 								markPrefsDirty();
 							}}
 							class={cn(
-								'relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
+								'relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
 								draft.relativeTimestamps
 									? 'border-switch-on bg-switch-on'
 									: 'border-border-strong bg-subtle'
@@ -897,7 +896,7 @@
 								markPrefsDirty();
 							}}
 							class={cn(
-								'relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
+								'relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
 								draft.smoothLiveProgress
 									? 'border-switch-on bg-switch-on'
 									: 'border-border-strong bg-subtle'
@@ -974,7 +973,7 @@
 									type="password"
 									autocomplete="current-password"
 									bind:value={currentPassword}
-									class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-xs text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+									class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 								/>
 							</label>
 							<div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
@@ -984,7 +983,7 @@
 										type="password"
 										autocomplete="new-password"
 										bind:value={newPassword}
-										class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-xs text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+										class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 									/>
 								</label>
 								<label class="flex flex-col gap-1">
@@ -993,13 +992,13 @@
 										type="password"
 										autocomplete="new-password"
 										bind:value={confirmNewPassword}
-										class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-xs text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+										class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 									/>
 								</label>
 							</div>
 							<div class="flex flex-wrap items-center justify-between gap-2 pt-0.5">
 								<span class="text-xs text-fg-muted">
-									Min 12 chars with lowercase, uppercase, and digit
+									At least 12 characters with 1 lowercase, 1 uppercase, and 1 digit.
 								</span>
 								<Button type="submit" variant="outline" size="sm" disabled={passwordSubmitting}>
 									{passwordSubmitting ? 'Updating…' : 'Update Password'}

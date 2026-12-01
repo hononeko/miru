@@ -674,7 +674,7 @@
 					type="button"
 					onclick={() => (actionNotice = null)}
 					aria-label="Dismiss notice"
-					class="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-success/80 transition-colors hover:bg-success/15 hover:text-success focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
+					class="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-success/80 transition-colors motion-reduce:transition-none hover:bg-success/15 hover:text-success focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
 				>
 					<X class="h-3.5 w-3.5" />
 				</button>
@@ -688,7 +688,7 @@
 			}}
 		/>
 
-		<div class={cn('flex flex-col gap-5 transition-opacity duration-150', refreshing && 'opacity-65')}>
+		<div class={cn('flex flex-col gap-5 transition-opacity duration-150 motion-reduce:transition-none', refreshing && 'opacity-65')}>
 			<!-- KPIs (Plays, Watch Time, Avg Completion, Longest Binge Streak, Direct Play, Transcodes) -->
 			<section class="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:gap-4">
 				<KpiCard
@@ -759,14 +759,14 @@
 												anchorEl: e.currentTarget
 											});
 										}}
-										class="group flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg bg-elevated px-3 py-2 text-left transition-[background-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:active:scale-100"
+										class="group flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg bg-elevated px-3 py-2 text-left transition-[background-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
 									>
 										<div class="flex min-w-0 items-center gap-2.5">
 											<span class="font-mono text-xs font-bold text-fg-secondary tabular-nums">
 												{String(idx + 1).padStart(2, '0')}
 											</span>
 											<div class="min-w-0">
-												<p class="truncate font-heading text-xs font-semibold text-fg-primary transition-colors group-hover:text-cyan-hi">
+												<p class="truncate font-heading text-xs font-semibold text-fg-primary transition-colors motion-reduce:transition-none group-hover:text-cyan-hi">
 													{item.grandparentTitle ? `${item.grandparentTitle} · ${item.title}` : item.title}
 												</p>
 												<p class="text-xs text-fg-muted">
@@ -777,7 +777,7 @@
 										<div class="flex shrink-0 items-center gap-1.5">
 											<Tag tone="neutral" mono>{item.playCount}x</Tag>
 											<ChevronRight
-												class="h-4 w-4 shrink-0 text-fg-muted transition-[color,transform] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:group-hover:translate-x-0"
+												class="h-4 w-4 shrink-0 text-fg-muted transition-[color,transform] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0"
 												aria-hidden="true"
 											/>
 										</div>

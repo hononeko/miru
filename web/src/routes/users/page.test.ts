@@ -110,8 +110,8 @@ describe('Users page', () => {
 			const card = screen.getByRole('heading', { name: username }).closest('article')!;
 			return Array.from(card.querySelectorAll('[data-badge]'), (b) => b.textContent?.trim());
 		};
-		expect(badges('live-admin')).toEqual(['Admin', 'Live · 2']);
-		expect(badges('live-user')).toEqual(['User', 'Live · 1']);
+		expect(badges('live-admin')).toEqual(['Live · 2', 'Admin']);
+		expect(badges('live-user')).toEqual(['Live · 1', 'User']);
 		// Plex/Jellyfin isAdmin=true without a linked Miru account does NOT render a Miru Admin badge
 		expect(badges('plex-only-admin')).toEqual([]);
 		expect(badges('disabled-member')).toEqual(['Disabled']);

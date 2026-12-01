@@ -343,7 +343,7 @@ describe('AppShell media server status', () => {
 		expect(liveRow.textContent).toContain('Live updates');
 		expect(liveRow.textContent).toContain('Offline');
 		expect(liveRow.querySelector('.bg-danger')).toBeTruthy();
-		expect(liveRow.querySelector('.bg-direct-play')).toBeNull();
+		expect(liveRow.querySelector('.bg-success')).toBeNull();
 		expect(mobileBadge.textContent?.trim()).toBe('Offline');
 		expect(mobileBadge.className).toContain('text-danger');
 
@@ -352,7 +352,7 @@ describe('AppShell media server status', () => {
 		await tick();
 		expect(liveRow.textContent).toContain('Live');
 		expect(liveRow.textContent).not.toContain('Offline');
-		expect(liveRow.querySelector('.bg-direct-play')).toBeTruthy();
+		expect(liveRow.querySelector('.bg-success')).toBeTruthy();
 		expect(mobileBadge.textContent?.trim()).toBe('Live');
 	});
 

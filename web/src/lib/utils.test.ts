@@ -119,7 +119,7 @@ describe('Miru telemetry formatters', () => {
 		});
 		expect(formatActiveStreamBadge({ state: 'playing', serverName: 'Home Plex', media: episode }, true)).toEqual({
 			label: 'Playing · The Bear S03E01 · Home Plex',
-			tone: 'direct-play',
+			tone: 'success',
 			pulse: true
 		});
 		expect(formatActiveStreamBadge({ state: 'buffering', serverName: null, media: { ...episode, mediaType: 'movie', title: 'Dune' } }, false)).toEqual({

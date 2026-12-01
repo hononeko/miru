@@ -389,7 +389,7 @@
 					type="button"
 					onclick={() => (actionNotice = null)}
 					aria-label="Dismiss notice"
-					class="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-success/80 transition-colors hover:bg-success/15 hover:text-success focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
+					class="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-success/80 transition-colors motion-reduce:transition-none hover:bg-success/15 hover:text-success focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
 				>
 					<X class="h-3.5 w-3.5" />
 				</button>
@@ -427,7 +427,7 @@
 						onclick={() => (query = '')}
 						aria-label="Clear search"
 						title="Clear search"
-						class="absolute right-1 top-1/2 inline-flex h-7 w-7 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
+						class="absolute right-1 top-1/2 inline-flex h-7 w-7 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors motion-reduce:transition-none hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
 					>
 						<X class="h-3.5 w-3.5" />
 					</button>
@@ -541,16 +541,10 @@
 									</div>
 								</div>
 
-								{#if (accountsEnabled && account) || user.isStreaming}
+								{#if (accountsEnabled && account?.disabled) || user.isStreaming}
 									<div class="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
-										{#if accountsEnabled && account}
-											{#if account.disabled}
-												<StatusBadge tone="danger">Disabled</StatusBadge>
-											{:else if account.role === 'ADMIN'}
-												<Tag tone="primary">Admin</Tag>
-											{:else}
-												<Tag tone="neutral">{account.authProvider === 'OIDC' ? 'SSO User' : 'User'}</Tag>
-											{/if}
+										{#if accountsEnabled && account?.disabled}
+											<StatusBadge tone="danger">Disabled</StatusBadge>
 										{/if}
 										{#if user.isStreaming}
 											<StatusBadge tone="success" pulse>Live · {user.activeStreamCount}</StatusBadge>
@@ -559,15 +553,24 @@
 								{/if}
 							</div>
 
-							{#if showServerBadges}
+							{#if (accountsEnabled && account && !account.disabled) || showServerBadges}
 								<div class="flex flex-wrap items-center gap-1.5">
-									{#each profiles as profile (profile.userId)}
-										<ServerBadge
-											serverId={profile.serverId}
-											serverType={profile.serverType}
-											serverName={profile.serverName}
-										/>
-									{/each}
+									{#if accountsEnabled && account && !account.disabled}
+										{#if account.role === 'ADMIN'}
+											<Tag tone="primary">Admin</Tag>
+										{:else}
+											<Tag tone="neutral">{account.authProvider === 'OIDC' ? 'SSO User' : 'User'}</Tag>
+										{/if}
+									{/if}
+									{#if showServerBadges}
+										{#each profiles as profile (profile.userId)}
+											<ServerBadge
+												serverId={profile.serverId}
+												serverType={profile.serverType}
+												serverName={profile.serverName}
+											/>
+										{/each}
+									{/if}
 								</div>
 							{/if}
 
@@ -617,7 +620,7 @@
 											View
 											<span
 												aria-hidden="true"
-												class="inline-block transition-transform duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 motion-reduce:group-hover:translate-x-0"
+												class="inline-block transition-transform duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 motion-reduce:transition-none motion-reduce:group-hover:translate-x-0"
 											>
 												→
 											</span>

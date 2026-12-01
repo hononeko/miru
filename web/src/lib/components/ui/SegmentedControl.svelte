@@ -54,12 +54,14 @@
 	let animateIndicator = $state(false);
 	let hasMeasured = false;
 	let lastRect: { x: number; y: number; width: number; height: number } | null = null;
-	const selectedIndex = $derived(options.findIndex((option) => option.value === value && !option.disabled));
+	const selectedIndex = $derived(options.findIndex((option) => option.value === value));
+	const selectedIsDisabled = $derived(selectedIndex >= 0 && Boolean(options[selectedIndex]?.disabled));
 	const firstEnabledIndex = $derived(options.findIndex((option) => !option.disabled));
+	const focusableIndex = $derived(selectedIndex >= 0 && !selectedIsDisabled ? selectedIndex : firstEnabledIndex);
 	const isTabs = $derived(role === 'tablist');
 
 	function measureIndicator(allowAnimate: boolean) {
-		const btn = selectedIndex >= 0 ? buttons[selectedIndex] : null;
+		const btn = selectedIndex >= 0 && !selectedIsDisabled ? buttons[selectedIndex] : null;
 		if (!btn || btn.offsetWidth === 0 || btn.offsetHeight === 0) {
 			if (lastRect !== null) {
 				lastRect = null;
@@ -190,22 +192,24 @@
 			aria-selected={isTabs ? active : undefined}
 			aria-controls={isTabs && idPrefix ? `${idPrefix}-panel-${option.value}` : undefined}
 			disabled={option.disabled}
-			tabindex={option.disabled ? -1 : active || (selectedIndex < 0 && index === firstEnabledIndex) ? 0 : -1}
+			tabindex={option.disabled ? -1 : index === focusableIndex ? 0 : -1}
 			title={option.title}
 			onclick={() => !option.disabled && onchange(option.value)}
 			onkeydown={(event) => handleKeydown(event, index)}
 			class={cn(
-				'relative z-[1] inline-flex min-h-8 sm:min-h-7 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-md border px-2.5 py-1 text-xs duration-150 ease-[var(--ease-out-quart)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring active:scale-[0.97] disabled:pointer-events-none disabled:opacity-50 motion-reduce:transition-none motion-reduce:active:scale-100',
+				'relative z-[1] inline-flex min-h-8 sm:min-h-7 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-md border px-2.5 py-1 text-xs duration-150 ease-[var(--ease-out-quart)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring active:scale-[0.97] disabled:pointer-events-none motion-reduce:transition-none motion-reduce:active:scale-100',
 				indicator
 					? 'transition-[color,transform]'
 					: 'transition-[background-color,border-color,color,transform]',
 				fullWidth ? 'whitespace-normal text-center leading-tight' : 'whitespace-nowrap',
 				mono ? 'font-mono tabular-nums' : 'font-heading',
 				active
-					? indicator
-						? 'border-transparent font-semibold text-cyan-hi'
-						: 'border-cyan/60 bg-cyan-soft font-semibold text-cyan-hi'
-					: 'border-transparent font-medium text-fg-secondary hover:text-fg-primary'
+					? option.disabled
+						? 'border-cyan/35 bg-cyan-soft/75 font-semibold text-cyan-hi disabled:opacity-75'
+						: indicator
+							? 'border-transparent font-semibold text-cyan-hi'
+							: 'border-cyan/60 bg-cyan-soft font-semibold text-cyan-hi'
+					: 'border-transparent font-medium text-fg-secondary hover:text-fg-primary disabled:opacity-45'
 			)}
 		>
 			{#if Icon}

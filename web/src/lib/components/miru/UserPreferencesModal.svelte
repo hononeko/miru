@@ -176,7 +176,7 @@
 				<a
 					href="/profile"
 					onclick={handleOpenProfileClick}
-					class="mt-1 inline-flex items-center gap-1 text-xs font-medium text-cyan-hi transition-colors hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+					class="mt-0.5 inline-flex min-h-7 items-center gap-1 py-1 text-xs font-medium text-cyan-hi transition-colors motion-reduce:transition-none hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 				>
 					Open full Profile & account settings →
 				</a>
@@ -185,7 +185,7 @@
 				type="button"
 				aria-label="Close"
 				onclick={handleCancel}
-				class="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+				class="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-fg-muted transition-colors motion-reduce:transition-none hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 			>
 				<X class="h-4 w-4" />
 			</button>
@@ -204,7 +204,7 @@
 				<!-- Appearance -->
 				<section aria-label="Appearance" class="flex flex-col gap-2">
 					<div class="flex items-center justify-between gap-2">
-						<span class="font-heading text-xs font-semibold uppercase tracking-wider text-fg-secondary">
+						<span class="font-heading text-xs font-semibold text-fg-primary">
 							Appearance
 						</span>
 						{#if draft.theme === 'system'}
@@ -224,7 +224,7 @@
 
 				<!-- Time & Timestamps -->
 				<section aria-label="Time & Timestamps" class="flex flex-col gap-3 border-t border-border pt-4">
-					<span class="font-heading text-xs font-semibold uppercase tracking-wider text-fg-secondary">
+					<span class="font-heading text-xs font-semibold text-fg-primary">
 						Time & Timestamps
 					</span>
 
@@ -245,7 +245,7 @@
 								Relative Timestamps
 							</p>
 							<p class="text-xs text-fg-muted">
-								Show "5m ago" alongside or instead of absolute timestamps
+								Show "5m ago" alongside or instead of absolute timestamps.
 							</p>
 						</div>
 						<button
@@ -255,7 +255,7 @@
 							aria-labelledby="quick-relative-ts-label"
 							onclick={() => (draft.relativeTimestamps = !draft.relativeTimestamps)}
 							class={cn(
-								'relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
+								'relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
 								draft.relativeTimestamps
 									? 'border-switch-on bg-switch-on'
 									: 'border-border-strong bg-subtle'
@@ -280,7 +280,7 @@
 
 				<!-- Motion -->
 				<section aria-label="Motion" class="flex flex-col gap-3 border-t border-border pt-4">
-					<span class="font-heading text-xs font-semibold uppercase tracking-wider text-fg-secondary">
+					<span class="font-heading text-xs font-semibold text-fg-primary">
 						Motion
 					</span>
 
@@ -314,7 +314,7 @@
 							aria-labelledby="quick-smooth-live-progress-label"
 							onclick={() => (draft.smoothLiveProgress = !draft.smoothLiveProgress)}
 							class={cn(
-								'relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
+								'relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
 								draft.smoothLiveProgress
 									? 'border-switch-on bg-switch-on'
 									: 'border-border-strong bg-subtle'

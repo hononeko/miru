@@ -243,7 +243,7 @@
 					{:else if isBuffering}
 						<StatusBadge tone="warning" pulse>Buffering</StatusBadge>
 					{:else}
-						<StatusBadge tone="direct-play" pulse>Playing</StatusBadge>
+						<StatusBadge tone="success" pulse>Playing</StatusBadge>
 					{/if}
 				</div>
 			</div>

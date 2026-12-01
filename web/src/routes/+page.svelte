@@ -437,7 +437,7 @@
 						type="button"
 						onclick={() => terminations.dismiss(notice.key)}
 						aria-label="Dismiss termination notice"
-						class="cursor-pointer rounded-md p-1 text-fg-muted hover:bg-surface hover:text-fg-primary"
+						class="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors motion-reduce:transition-none hover:bg-surface hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
 					>
 						<X class="h-3.5 w-3.5" />
 					</button>

@@ -54,6 +54,8 @@ describe('MediaUnavailablePopover', () => {
 
 		const popover = screen.getByTestId('media-unavailable-popover');
 		expect(popover.getAttribute('data-placement')).toBe('anchored');
+		expect(popover.getAttribute('data-state')).toBe('open');
+		expect(popover.getAttribute('data-side')).toBe('bottom');
 		expect(screen.getByRole('heading', { name: 'Removed from server' })).toBeTruthy();
 		expect(popover.textContent).toMatch(/Spirited Away is no longer in\s+Main Plex's library/);
 		expect(screen.queryByRole('button', { name: /Retry/i })).toBeNull();
@@ -90,6 +92,10 @@ describe('MediaUnavailablePopover', () => {
 
 		const popover = screen.getByTestId('media-unavailable-popover');
 		expect(popover.getAttribute('data-placement')).toBe('floating');
+		expect(popover.getAttribute('data-state')).toBe('open');
+		expect(popover.getAttribute('data-side')).toBe('top');
+		expect(popover.className).not.toContain('-translate-x-1/2');
+		expect(popover.className).toContain('mx-auto');
 		expect(popover.textContent).toContain('This media item is no longer available on the server');
 		expect(screen.queryByRole('button', { name: /View recorded stats/i })).toBeNull();
 		expect(screen.queryByRole('link', { name: /Filter in History/i })).toBeNull();

@@ -22,9 +22,9 @@ const STATUSES: Record<ServerStatusKind, ServerStatus> = {
 		kind: 'live',
 		label: 'Live',
 		description: 'Reachable, with real-time updates over WebSocket',
-		dotClass: 'bg-direct-play',
-		textClass: 'text-direct-play',
-		tone: 'direct-play'
+		dotClass: 'bg-success',
+		textClass: 'text-success',
+		tone: 'success'
 	},
 	polling: {
 		kind: 'polling',

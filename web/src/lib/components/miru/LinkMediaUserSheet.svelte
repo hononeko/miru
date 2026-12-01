@@ -41,7 +41,7 @@
 >
 	{#if mediaUser}
 		<div class="flex flex-col gap-4">
-			<div class="flex items-center justify-between gap-3 rounded-xl border border-border bg-elevated px-3.5 py-3">
+			<div class="flex items-center justify-between gap-3 rounded-lg bg-elevated px-3.5 py-3">
 				<div class="flex min-w-0 items-center gap-3">
 					<ProxiedImage
 						src={mediaUser.avatarUrl}
@@ -65,7 +65,7 @@
 			</div>
 
 			{#if authStore.localEnabled}
-				<div class="flex flex-col gap-2 rounded-xl border border-border bg-surface p-3.5">
+				<div class="flex flex-col gap-2 rounded-lg bg-elevated p-3.5">
 					<div class="min-w-0">
 						<p class="font-heading text-xs font-semibold text-fg-primary">Create a new Miru login</p>
 						<p class="mt-0.5 text-xs text-fg-muted">
@@ -89,11 +89,11 @@
 			{/if}
 
 			<div class="flex flex-col gap-2">
-				<span class="font-heading text-xs font-semibold uppercase tracking-wider text-fg-secondary">
+				<span class="font-heading text-xs font-semibold text-fg-primary">
 					Link to an existing account
 				</span>
 				{#if accounts.length === 0}
-					<p class="rounded-xl bg-elevated px-3.5 py-3 text-xs text-fg-muted">
+					<p class="rounded-lg bg-elevated px-3.5 py-3 text-xs text-fg-muted">
 						No Miru accounts exist yet.
 					</p>
 				{:else}
@@ -105,7 +105,7 @@
 									open = false;
 									onselectaccount(acc, mediaUser);
 								}}
-								class="group flex w-full cursor-pointer items-center justify-between gap-3 rounded-xl border border-border bg-elevated/70 px-3.5 py-2.5 text-left transition-[background-color,border-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:border-cyan/60 hover:bg-subtle/60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.99] motion-reduce:active:scale-100"
+								class="group flex w-full cursor-pointer items-center justify-between gap-3 rounded-lg bg-elevated px-3.5 py-2.5 text-left transition-[background-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100"
 							>
 								<div class="flex min-w-0 items-center gap-2.5">
 									<ProxiedImage
@@ -116,7 +116,7 @@
 										class="h-8 w-8 shrink-0 text-xs"
 									/>
 									<div class="min-w-0">
-										<p class="truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-cyan-hi">
+										<p class="truncate font-heading text-xs font-semibold text-fg-primary transition-colors motion-reduce:transition-none group-hover:text-cyan-hi">
 											{acc.displayName || acc.username}
 										</p>
 										<p class="truncate text-xs text-fg-muted">
@@ -131,7 +131,7 @@
 									<Tag tone={acc.role === 'ADMIN' ? 'primary' : 'neutral'}>
 										{acc.role === 'ADMIN' ? 'Admin' : 'User'}
 									</Tag>
-									<Link2 aria-hidden="true" class="h-3.5 w-3.5 text-fg-muted transition-colors group-hover:text-cyan-hi" />
+									<Link2 aria-hidden="true" class="h-3.5 w-3.5 text-fg-muted transition-colors motion-reduce:transition-none group-hover:text-cyan-hi" />
 								</div>
 							</button>
 						{/each}

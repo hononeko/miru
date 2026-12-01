@@ -239,13 +239,13 @@
 		{
 			href: '/users',
 			label: 'Users',
-			description: 'Media rosters, aliases & watch stats',
+			description: 'People, Miru accounts, roles & watch stats',
 			icon: Users
 		},
 		{
 			href: '/admin',
 			label: 'Admin',
-			description: 'Servers, accounts & system settings',
+			description: 'Servers, API keys, guardrails & webhooks',
 			icon: ShieldCheck
 		}
 	] as const;
@@ -820,14 +820,14 @@
 					</div>
 				{/if}
 
-				<div class="flex items-center justify-between gap-1 rounded-lg border border-border bg-elevated px-1.5 py-1.5">
+				<div class="rounded-lg border border-border bg-elevated">
 					<a
 						href="/profile"
 						onclick={handleNavLinkClick}
 						aria-current={profileRouteActive ? 'page' : undefined}
 						title={authStore.principal ? `${principalLabel} — Profile` : 'Profile'}
 						class={cn(
-							'flex min-w-0 flex-1 items-center gap-2 rounded-md px-1 py-0.5 text-left transition-colors',
+							'flex min-w-0 items-center gap-2.5 rounded-t-[7px] px-2.5 py-2 text-left transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
 							profileRouteActive
 								? 'bg-primary-soft text-fg-primary'
 								: 'hover:bg-surface'
@@ -839,9 +839,9 @@
 							alt=""
 							fallbackLabel={principalLabel}
 							variant="avatar"
-							class={cn('h-7 w-7 text-xs', profileRouteActive && 'ring-1 ring-primary')}
+							class={cn('h-7 w-7 shrink-0 text-xs', profileRouteActive && 'ring-1 ring-primary')}
 						/>
-						<div class="min-w-0">
+						<div class="min-w-0 flex-1">
 							<p class="truncate font-heading text-xs font-semibold text-fg-primary">
 								{principalLabel}
 							</p>
@@ -851,13 +851,13 @@
 						</div>
 						<span class="sr-only">Profile</span>
 					</a>
-					<div class="flex shrink-0 items-center gap-0.5">
+					<div class="flex items-center justify-between gap-1 border-t border-border px-1.5 py-1">
 						<button
 							type="button"
 							onclick={handleQuickPreferencesClick}
 							aria-label="Quick preferences"
 							title="Quick preferences"
-							class="inline-flex h-7 w-7 items-center justify-center rounded-md text-fg-secondary transition-[background-color,color,transform] duration-150 hover:bg-surface hover:text-fg-primary active:scale-90 motion-reduce:active:scale-100 cursor-pointer"
+							class="inline-flex h-8 flex-1 cursor-pointer items-center justify-center rounded-md text-fg-secondary transition-[background-color,color,transform] duration-150 hover:bg-surface hover:text-fg-primary active:scale-95 motion-reduce:transition-none motion-reduce:active:scale-100"
 						>
 							<SlidersHorizontal class="h-3.5 w-3.5" />
 						</button>
@@ -865,7 +865,8 @@
 							type="button"
 							onclick={() => void preferencesStore.toggleTheme()}
 							aria-label="Toggle color theme"
-							class="inline-flex h-7 w-7 items-center justify-center rounded-md text-fg-secondary transition-[background-color,color,transform] duration-150 hover:bg-surface hover:text-fg-primary active:scale-90 motion-reduce:active:scale-100 cursor-pointer"
+							title={themeStore.resolved === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+							class="inline-flex h-8 flex-1 cursor-pointer items-center justify-center rounded-md text-fg-secondary transition-[background-color,color,transform] duration-150 hover:bg-surface hover:text-fg-primary active:scale-95 motion-reduce:transition-none motion-reduce:active:scale-100"
 						>
 							{#key themeStore.resolved}
 								{#if themeStore.resolved === 'dark'}
@@ -880,7 +881,8 @@
 								<Popover.Trigger
 									type="button"
 									aria-label="Sign out"
-									class="inline-flex h-7 w-7 items-center justify-center rounded-md text-fg-secondary transition-[background-color,color,transform] duration-150 hover:bg-danger-soft hover:text-danger active:scale-90 motion-reduce:active:scale-100 cursor-pointer data-[state=open]:bg-danger-soft data-[state=open]:text-danger"
+									title="Sign out"
+									class="inline-flex h-8 flex-1 cursor-pointer items-center justify-center rounded-md text-fg-secondary transition-[background-color,color,transform] duration-150 hover:bg-danger-soft hover:text-danger active:scale-95 motion-reduce:transition-none motion-reduce:active:scale-100 data-[state=open]:bg-danger-soft data-[state=open]:text-danger"
 								>
 									<LogOut class="h-3.5 w-3.5" />
 								</Popover.Trigger>

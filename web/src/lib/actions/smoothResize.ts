@@ -19,7 +19,8 @@ export interface SmoothResizeOptions {
  * Uses `fill: 'both'` and `currentTime = 0` so keyframe 0 applies synchronously
  * before paint (preventing 1-frame downsize flashes), ignores self-inflicted
  * ResizeObserver frames during and immediately after animation (preventing
- * double-collapses), and is a no-op under prefers-reduced-motion: reduce.
+ * double-collapses), and is a no-op when reduced motion is active (Miru's in-app
+ * `data-motion` override or OS `prefers-reduced-motion`).
  */
 export const smoothResize: Action<HTMLElement, SmoothResizeOptions | undefined> = (node, initialOptions) => {
 	let options = initialOptions ?? {};

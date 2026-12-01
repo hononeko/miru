@@ -12,14 +12,14 @@
 
 	const VIEWPORT_PADDING = 12;
 	const ANCHOR_OFFSET = 8;
-	const DEFAULT_WIDTH = 320;
+	const DEFAULT_WIDTH = 336;
 	const DEFAULT_HEIGHT = 152;
 
 	const titleId = 'media-unavailable-popover-title';
 	const descriptionId = 'media-unavailable-popover-description';
 
 	let popoverEl: HTMLDivElement | undefined = $state();
-	let coords = $state<{ left: number; top: number } | null>(null);
+	let coords = $state<{ left: number; top: number; side: 'top' | 'bottom' } | null>(null);
 
 	const unavailable = $derived(mediaDetailsModal.unavailable);
 
@@ -43,7 +43,7 @@
 		return `/history?${params.toString()}`;
 	});
 
-	function computeAnchorCoords(): { left: number; top: number } | null {
+	function computeAnchorCoords(): { left: number; top: number; side: 'top' | 'bottom' } | null {
 		if (typeof window === 'undefined') return null;
 		const anchor = unavailable?.anchorEl;
 		if (!anchor || !anchor.isConnected) return null;
@@ -68,15 +68,19 @@
 		const maxTop = Math.max(VIEWPORT_PADDING, window.innerHeight - height - VIEWPORT_PADDING);
 
 		let top: number;
+		let side: 'top' | 'bottom';
 		if (belowTop + height <= window.innerHeight - VIEWPORT_PADDING) {
 			top = belowTop;
+			side = 'bottom';
 		} else if (aboveTop >= VIEWPORT_PADDING) {
 			top = aboveTop;
+			side = 'top';
 		} else {
 			top = Math.min(Math.max(VIEWPORT_PADDING, belowTop), maxTop);
+			side = 'bottom';
 		}
 
-		return { left: Math.round(left), top: Math.round(top) };
+		return { left: Math.round(left), top: Math.round(top), side };
 	}
 
 	function dismiss(restoreFocus = false) {
@@ -169,11 +173,13 @@
 		tabindex="-1"
 		data-testid="media-unavailable-popover"
 		data-placement={coords ? 'anchored' : 'floating'}
+		data-state="open"
+		data-side={coords?.side ?? 'top'}
 		style:left={coords ? `${coords.left}px` : undefined}
 		style:top={coords ? `${coords.top}px` : undefined}
 		class={cn(
-			'miru-popover fixed z-50 w-80 max-w-[calc(100vw-1.5rem)] rounded-xl border border-border-strong bg-surface p-3.5 text-fg-primary shadow-xl outline-none',
-			!coords && 'bottom-20 left-1/2 -translate-x-1/2 md:bottom-6'
+			'miru-popover fixed z-50 w-[21rem] max-w-[calc(100vw-1.5rem)] rounded-xl border border-border-strong bg-surface p-3.5 text-fg-primary shadow-xl outline-none',
+			!coords && 'inset-x-0 bottom-20 mx-auto md:bottom-6'
 		)}
 	>
 		<div class="flex items-start justify-between gap-2.5">
@@ -207,25 +213,25 @@
 				type="button"
 				onclick={() => dismiss(true)}
 				aria-label="Dismiss removed media notice"
-				class="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg text-fg-muted transition-[background-color,color,transform] duration-150 hover:bg-elevated hover:text-fg-primary active:scale-90 motion-reduce:active:scale-100"
+				class="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-fg-muted transition-[background-color,color,transform] duration-150 hover:bg-elevated hover:text-fg-primary active:scale-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
 			>
 				<X class="h-3.5 w-3.5" aria-hidden="true" />
 			</button>
 		</div>
 
 		{#if unavailable.canViewRecordedStats || historyHref}
-			<div class="mt-3 flex flex-wrap items-center gap-1.5 border-t border-border pt-2.5">
+			<div class="mt-3 flex flex-wrap items-center gap-2 border-t border-border pt-2.5">
 				{#if unavailable.canViewRecordedStats}
-					<Button variant="secondary" size="sm" onclick={viewRecordedStats}>
+					<Button variant="secondary" size="sm" onclick={viewRecordedStats} class="px-2.5">
 						<BarChart3 class="h-3.5 w-3.5 text-cyan-hi" aria-hidden="true" />
-						View recorded stats
+						View Recorded Stats
 					</Button>
 				{/if}
 				{#if historyHref}
 					<a
 						href={historyHref}
 						onclick={() => mediaDetailsModal.dismissUnavailable()}
-						class={buttonVariants({ variant: 'ghost', size: 'sm' })}
+						class={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), 'px-2.5')}
 					>
 						<History class="h-3.5 w-3.5 text-cyan-hi" aria-hidden="true" />
 						Filter in History

@@ -480,7 +480,7 @@
 					<div
 						role="status"
 						data-testid="media-details-archived-banner"
-						class="flex items-start gap-3 rounded-xl border border-border-strong bg-elevated px-4 py-3 text-xs text-fg-secondary"
+						class="flex items-start gap-3 rounded-xl bg-elevated px-4 py-3 text-xs text-fg-secondary"
 					>
 						<Archive class="mt-0.5 h-4 w-4 shrink-0 text-fg-muted" aria-hidden="true" />
 						<div class="min-w-0">

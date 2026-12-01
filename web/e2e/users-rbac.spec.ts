@@ -109,7 +109,7 @@ test.describe('Users & RBAC isolation (ADMIN vs scoped USER vs unlinked USER)', 
 		// Visit /admin as admin
 		await nav.getByRole('link', { name: 'Admin' }).click();
 		await expect(page).toHaveURL(`${miru.baseUrl}/admin`);
-		await expect(page.getByRole('heading', { name: 'Admin & Access Control' })).toBeVisible();
+		await expect(page.getByRole('heading', { name: 'Admin', exact: true })).toBeVisible();
 	});
 
 	test('scoped USER has hidden /users nav, blocked routes and /api/v1/users, and scoped history', async ({ page }) => {

@@ -283,7 +283,7 @@ object PeakSeasonDetector : WrappedPatternDetector {
         MeteorologicalQuarter.entries.forEach { quarterSec[it] = 0L }
         var totalSec = 0L
         for (play in ctx.orderedPlays) {
-            val sec = play.watchedDurationSec.coerceAtLeast(0).toLong()
+            val sec = sanitizedWatchedDurationSec(play.watchedDurationSec, play.durationMs)
             if (sec <= 0L) continue
             val month = Instant.ofEpochMilli(play.stoppedAtMs).atZone(zone).month
             val quarter = quarterOf(month)
@@ -362,7 +362,7 @@ object SeasonalFormatShiftDetector : WrappedPatternDetector {
         var totalMovieSec = 0L
         var totalShowSec = 0L
         for (play in ctx.orderedPlays) {
-            val sec = play.watchedDurationSec.coerceAtLeast(0).toLong()
+            val sec = sanitizedWatchedDurationSec(play.watchedDurationSec, play.durationMs)
             if (sec <= 0L) continue
             val quarter = quarterOf(Instant.ofEpochMilli(play.stoppedAtMs).atZone(zone).month)
             if (play.mediaType.equals("movie", ignoreCase = true)) {
@@ -427,7 +427,7 @@ object OccasionSpikeDetector : WrappedPatternDetector {
         val zone = ctx.timeZone ?: return emptyList()
         if (ctx.orderedPlays.isEmpty()) return emptyList()
 
-        val totalSec = ctx.orderedPlays.sumOf { it.watchedDurationSec.coerceAtLeast(0).toLong() }
+        val totalSec = ctx.orderedPlays.sumOf { sanitizedWatchedDurationSec(it.watchedDurationSec, it.durationMs) }
         val weeklyAvgSec = totalSec.toDouble() / WEEKS_PER_YEAR
 
         val results = ArrayList<WrappedPatternCandidate>()
@@ -449,7 +449,7 @@ object OccasionSpikeDetector : WrappedPatternDetector {
                 val inWindow =
                     (d.month == Month.DECEMBER && d.dayOfMonth >= HOLIDAY_COZY_DEC_START) ||
                         (d.month == Month.JANUARY && d.dayOfMonth == 1)
-                if (inWindow) play.watchedDurationSec.coerceAtLeast(0).toLong() else 0L
+                if (inWindow) sanitizedWatchedDurationSec(play.watchedDurationSec, play.durationMs) else 0L
             }
         val cozyHours = cozySec / SECONDS_PER_HOUR
         if (cozyHours < HOLIDAY_COZY_MIN_HOURS) return null
@@ -483,7 +483,7 @@ object OccasionSpikeDetector : WrappedPatternDetector {
                 (d.month == Month.OCTOBER && d.dayOfMonth >= HALLOWEEN_WEEK_START_DAY) ||
                     (d.month == Month.NOVEMBER && d.dayOfMonth == 1)
             if (!inWindow) continue
-            weekSec += play.watchedDurationSec.coerceAtLeast(0).toLong()
+            weekSec += sanitizedWatchedDurationSec(play.watchedDurationSec, play.durationMs)
             if (play.mediaType.equals("movie", ignoreCase = true) && play.isWatched) {
                 completedMovieKeys += normalizeMovieKey(play.title, play.year)
                 representative = play

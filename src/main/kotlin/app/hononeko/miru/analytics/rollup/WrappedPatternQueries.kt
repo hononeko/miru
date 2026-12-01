@@ -31,6 +31,7 @@ private const val PAT_COL_VIDEO_RESOLUTION = 23
 private const val PAT_COL_PLAYER_PLATFORM = 24
 private const val PAT_COL_PLAYER_NAME = 25
 private const val PAT_COL_LOCATION = 26
+private const val PAT_COL_PLAYER_PRODUCT = 27
 
 private const val PRIOR_COL_MEDIA_TYPE = 1
 private const val PRIOR_COL_TITLE = 2
@@ -94,7 +95,8 @@ internal fun queryPersonalPlaysForPatterns(
                ph.video_resolution,
                ph.player_platform,
                ph.player_name,
-               ph.location
+               ph.location,
+               ph.player_product
         FROM playback_history ph
         LEFT JOIN media_items_cache mic
                ON mic.server_id = ph.server_id
@@ -135,6 +137,7 @@ internal fun queryPersonalPlaysForPatterns(
                         playerPlatform = rs.getString(PAT_COL_PLAYER_PLATFORM),
                         playerName = rs.getString(PAT_COL_PLAYER_NAME),
                         location = rs.getString(PAT_COL_LOCATION),
+                        playerProduct = rs.getString(PAT_COL_PLAYER_PRODUCT),
                     )
             }
         }

@@ -31,9 +31,12 @@ private fun mdPlay(
     videoResolution: String? = null,
     playerPlatform: String? = null,
     playerName: String? = null,
+    playerProduct: String? = null,
     location: String? = null,
+    startedAtIso: String? = null,
 ): PersonalPatternPlayRow {
     val stoppedMs = Instant.parse(stoppedAtIso).toEpochMilli()
+    val startedMs = startedAtIso?.let { Instant.parse(it).toEpochMilli() } ?: (stoppedMs - watchedSec * 1_000L)
     return PersonalPatternPlayRow(
         serverId = "srv-1",
         ratingKey = ratingKey,
@@ -51,13 +54,14 @@ private fun mdPlay(
         completionPercent = if (isWatched) 98.0 else 30.0,
         isWatched = isWatched,
         bandwidthKbps = 20_000,
-        startedAtMs = stoppedMs - watchedSec * 1_000L,
+        startedAtMs = startedMs,
         stoppedAtMs = stoppedMs,
         grandparentRatingKey = grandparentRatingKey,
         videoResolution = videoResolution,
         playerPlatform = playerPlatform,
         playerName = playerName,
         location = location,
+        playerProduct = playerProduct,
     )
 }
 
@@ -363,5 +367,134 @@ class MilestoneAndMoodDetectorsTest :
                 (1..4).associate { i -> MediaItemKey("srv-1", "gd-$i") to EnrichedMediaMetadata(genres = listOf("Drama")) } +
                     (1..4).associate { i -> MediaItemKey("srv-1", "gs-$i") to EnrichedMediaMetadata(genres = listOf("Drama")) }
             detectRecentGenreShift(priorDrama + recentSciFi, today, utc, sameMeta, 85).shouldBeNull()
+        }
+
+        test("sanitizedWatchedDurationSec caps stuck sessions and legacy zero-duration rows") {
+            // Non-positive durations -> 0
+            sanitizedWatchedDurationSec(0, 1_440_000L) shouldBe 0L
+            sanitizedWatchedDurationSec(-120, 1_440_000L) shouldBe 0L
+
+            // Stuck 24m anime episode with 70,000s (~19.4h) -> capped to 1.25x runtime (30m = 1,800s)
+            sanitizedWatchedDurationSec(70_000, 1_440_000L) shouldBe 1_800L
+
+            // Normal watch with brief rewind within 1.25x is preserved
+            sanitizedWatchedDurationSec(1_600, 1_440_000L) shouldBe 1_600L
+
+            // Legacy row missing durationMs (0L) -> capped at 4h (14,400s), shorter plays preserved
+            sanitizedWatchedDurationSec(70_000, 0L) shouldBe 14_400L
+            sanitizedWatchedDurationSec(3_600, 0L) shouldBe 3_600L
+        }
+
+        test("mergedLocalDayWatchSec and BusiestSingleDayDetector neutralize stuck sessions, concurrent streams, and midnight spillover") {
+            val day = LocalDate.of(2025, 3, 15)
+            mergedLocalDayWatchSec(emptyList(), day, utc) shouldBe 0L
+
+            // 1. Stuck 24m anime episode (70,000s) + two normal 24m episodes cannot produce a 23.5h Busiest Day
+            val stuckAnimeDay =
+                listOf(
+                    mdPlay(
+                        ratingKey = "ep-stuck",
+                        title = "Episode 1",
+                        stoppedAtIso = "2025-03-15T20:00:00Z",
+                        startedAtIso = "2025-03-15T00:33:20Z",
+                        mediaType = "episode",
+                        grandparentTitle = "Stuck Anime",
+                        watchedSec = 70_000,
+                        durationMs = 1_440_000L,
+                    ),
+                    mdPlay(
+                        ratingKey = "ep-2",
+                        title = "Episode 2",
+                        stoppedAtIso = "2025-03-15T21:00:00Z",
+                        mediaType = "episode",
+                        grandparentTitle = "Stuck Anime",
+                        watchedSec = 1_440,
+                        durationMs = 1_440_000L,
+                    ),
+                    mdPlay(
+                        ratingKey = "ep-3",
+                        title = "Episode 3",
+                        stoppedAtIso = "2025-03-15T22:00:00Z",
+                        mediaType = "episode",
+                        grandparentTitle = "Stuck Anime",
+                        watchedSec = 1_440,
+                        durationMs = 1_440_000L,
+                    ),
+                )
+            // Capped to 1,800 + 1,440 + 1,440 = 4,680s (1.3h), well below the 5h Busiest Day threshold
+            mergedLocalDayWatchSec(stuckAnimeDay, day, utc) shouldBe 4_680L
+            BusiestSingleDayDetector.detect(WrappedPatternContext(2025, utc, plays = stuckAnimeDay)).shouldBeEmpty()
+
+            // When paired with real movies totaling 6h, BusiestSingleDayDetector picks a real movie as rep (not the stuck episode)
+            val mixedDay =
+                listOf(
+                    stuckAnimeDay.first(),
+                    mdPlay("m-1", "Real Epic 1", "2025-03-15T12:00:00Z", watchedSec = 10_800, durationMs = 10_800_000L),
+                    mdPlay("m-2", "Real Epic 2", "2025-03-15T16:00:00Z", watchedSec = 10_800, durationMs = 10_800_000L),
+                )
+            val mixedCard = BusiestSingleDayDetector.detect(WrappedPatternContext(2025, utc, plays = mixedDay)).single()
+            mixedCard.metricLabel shouldBe "6.5h • 3 plays"
+            mixedCard.mediaRef.shouldNotBeNull().title shouldBe "Real Epic 1"
+
+            // 2. Concurrent overlapping streams on the same day are merged and not double-counted
+            val concurrentPlays =
+                listOf(
+                    mdPlay("ov-1", "Movie A", "2025-03-15T14:00:00Z", startedAtIso = "2025-03-15T12:00:00Z", watchedSec = 7_200),
+                    mdPlay("ov-2", "Movie B", "2025-03-15T14:30:00Z", startedAtIso = "2025-03-15T12:30:00Z", watchedSec = 7_200),
+                    mdPlay("ov-3", "Movie C", "2025-03-15T13:30:00Z", startedAtIso = "2025-03-15T12:45:00Z", watchedSec = 2_700),
+                )
+            // Union of [12:00, 14:00], [12:30, 14:30], [12:45, 13:30] is [12:00, 14:30] = 9,000s (2.5h)
+            mergedLocalDayWatchSec(concurrentPlays, day, utc) shouldBe 9_000L
+
+            // 3. Cross-midnight session is clamped cleanly to the local calendar day
+            val crossMidnight =
+                listOf(
+                    mdPlay(
+                        ratingKey = "cm-1",
+                        title = "Late Night Movie",
+                        stoppedAtIso = "2025-03-15T00:30:00Z",
+                        startedAtIso = "2025-03-14T22:30:00Z",
+                        watchedSec = 7_200,
+                        durationMs = 7_200_000L,
+                    ),
+                )
+            // Only 00:00..00:30 belongs to 2025-03-15 -> 1,800s (30m)
+            mergedLocalDayWatchSec(crossMidnight, day, utc) shouldBe 1_800L
+        }
+
+        test("DeviceLoyaltyDetector resolves Flutter clients via playerProduct and playerName instead of surfacing Flutter") {
+            // Plezy on Linux: platform = "Flutter", product = "Plezy", playerName = "Plezy Linux" -> "Linux"
+            val plezyLinuxPlays =
+                (1..25).map { i ->
+                    mdPlay(
+                        ratingKey = "pl-$i",
+                        title = "Film $i",
+                        stoppedAtIso = "2025-07-01T20:00:00Z",
+                        playerPlatform = "Flutter",
+                        playerProduct = "Plezy",
+                        playerName = "Plezy Linux",
+                    )
+                }
+            val plezyCard = DeviceLoyaltyDetector.detect(WrappedPatternContext(2025, utc, plays = plezyLinuxPlays)).single()
+            plezyCard.kind shouldBe "device_loyalty"
+            plezyCard.headline shouldBe "Linux Loyal"
+            plezyCard.metricLabel shouldBe "100% on Linux"
+
+            // Generic Flutter platform with OS hint only in playerProduct -> resolves cleanly via playerProduct
+            val productResolvedPlays =
+                (1..25).map { i ->
+                    mdPlay(
+                        ratingKey = "atv-$i",
+                        title = "Film $i",
+                        stoppedAtIso = "2025-07-02T20:00:00Z",
+                        playerPlatform = "Flutter",
+                        playerProduct = "Plex for Android (TV)",
+                        playerName = "Living Room",
+                    )
+                }
+            val productCard = DeviceLoyaltyDetector.detect(WrappedPatternContext(2025, utc, plays = productResolvedPlays)).single()
+            productCard.kind shouldBe "device_loyalty"
+            productCard.headline shouldBe "Living Room Loyal"
+            productCard.metricLabel shouldBe "100% on Android TV"
         }
     })

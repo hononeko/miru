@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { tick } from 'svelte';
+	import { tick, untrack } from 'svelte';
 	import Camera from '@lucide/svelte/icons/camera';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 	import LogOut from '@lucide/svelte/icons/log-out';
@@ -14,7 +14,9 @@
 		PrincipalResponse,
 		StatsRange,
 		TimeFormatPreference,
-		UpdateUserPreferencesRequest
+		UpdateUserPreferencesRequest,
+		WrappedPatternDto,
+		WrappedStatsResponse
 	} from '$api/types';
 	import Button, { buttonVariants } from '$components/ui/Button.svelte';
 	import PageHeader from '$components/ui/PageHeader.svelte';
@@ -22,12 +24,23 @@
 	import Tag from '$components/ui/Tag.svelte';
 	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
 	import SignOutConfirmation from '$components/miru/SignOutConfirmation.svelte';
+	import WrappedPatternIcon from '$components/miru/WrappedPatternIcon.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
+	import { latestRequest } from '$lib/latestRequest';
+	import { readRouteCache, writeRouteCache } from '$lib/routeCache';
 	import { cn, formatPreferencePreview, validatePassword } from '$lib/utils';
-	import { getSupportedTimeZones, resolveBrowserTimeZone } from '$lib/wrappedHighlights';
+	import {
+		buildWrappedCacheKey,
+		getPatternThemeAccent,
+		getSupportedTimeZones,
+		resolveBrowserTimeZone,
+		resolveEffectiveTimeZone
+	} from '$lib/wrappedHighlights';
 	import { getWrappedSeasonYear, isWrappedSeason } from '$lib/wrappedSeason';
 	import { authStore } from '$stores/auth.svelte';
+	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
+	import { serversStore } from '$stores/servers.svelte';
 	import { themeStore } from '$stores/theme.svelte';
 
 	type DisplayPreferencesDraft = Pick<
@@ -90,6 +103,87 @@
 
 	const wrappedSeason = isWrappedSeason();
 	const wrappedSeasonYear = getWrappedSeasonYear();
+	const startPeekRequest = latestRequest();
+
+	function resolvePersonalWrappedScope(): {
+		targetUserId: string | null;
+		scopeKey: string;
+	} | null {
+		if (authStore.authMode === 'none' || !authStore.authenticated || authStore.isUnlinkedUser) {
+			return null;
+		}
+		const linkedIds = authStore.principal?.linkedMediaUserIds ?? [];
+		if (linkedIds.length === 0) return null;
+		if (authStore.isAdmin) {
+			const targetUserId = authStore.principal?.accountId ?? linkedIds[0] ?? null;
+			if (!targetUserId) return null;
+			return { targetUserId, scopeKey: `self:${targetUserId}` };
+		}
+		return { targetUserId: null, scopeKey: 'self' };
+	}
+
+	function readInitialPeekPatterns(): WrappedPatternDto[] {
+		const scope = resolvePersonalWrappedScope();
+		if (!scope) return [];
+		const year = new Date().getUTCFullYear();
+		const metric: AnalyticsMetricPreference =
+			preferencesStore.prefs.analyticsMetric === 'duration' ? 'duration' : 'plays';
+		const tz = resolveEffectiveTimeZone(preferencesStore.prefs.timeZone);
+		const cached = readRouteCache<WrappedStatsResponse>(
+			buildWrappedCacheKey(year, metric, scope.scopeKey, tz)
+		);
+		return (cached?.patterns ?? []).slice(0, 2);
+	}
+
+	let peekPatterns = $state<WrappedPatternDto[]>(readInitialPeekPatterns());
+
+	async function loadPersonalFunFacts(
+		year: number,
+		metric: AnalyticsMetricPreference,
+		targetUserId: string | null,
+		cacheKey: string,
+		tz: string | null
+	) {
+		const isLatest = startPeekRequest();
+		try {
+			const res = unwrap(
+				await api.GET('/api/v1/stats/wrapped/{year}', {
+					params: {
+						path: { year },
+						query: {
+							metric,
+							...(targetUserId ? { userId: targetUserId } : {}),
+							...(tz ? { tz } : {})
+						}
+					}
+				})
+			);
+			if (isLatest()) {
+				writeRouteCache(cacheKey, res);
+				peekPatterns = (res.patterns ?? []).slice(0, 2);
+			}
+		} catch {
+			// Non-blocking: silently fall back to the compact Year in Review link card.
+			if (isLatest()) {
+				peekPatterns = [];
+			}
+		}
+	}
+
+	function openPatternMedia(
+		mediaRef: NonNullable<WrappedPatternDto['mediaRef']>,
+		anchorEl?: HTMLElement | null
+	) {
+		const sid = mediaRef.serverId?.trim() || null;
+		void mediaDetailsModal.open(mediaRef.ratingKey, {
+			...(mediaRef.mediaType === 'show' ? { preferSeries: true } : {}),
+			...(sid ? { serverId: sid } : {}),
+			mediaAvailable: mediaRef.mediaAvailable,
+			title: mediaRef.title,
+			serverName: sid ? serversStore.byId(sid)?.name : null,
+			anchorEl: anchorEl ?? null
+		});
+	}
 
 	let avatarPanelOpen = $state(false);
 	let avatarDragOver = $state(false);
@@ -198,6 +292,29 @@
 			? 'Display preferences and server-wide Year in Review.'
 			: 'Manage your identity, display preferences, and account security.'
 	);
+
+	// Fetch or reuse cached current-year Personal Wrapped patterns for the Year in Review peek card.
+	$effect(() => {
+		if (authStore.loading) return;
+		const scope = resolvePersonalWrappedScope();
+		if (!scope) {
+			peekPatterns = [];
+			return;
+		}
+		const year = new Date().getUTCFullYear();
+		const metric: AnalyticsMetricPreference =
+			preferencesStore.prefs.analyticsMetric === 'duration' ? 'duration' : 'plays';
+		const tz = resolveEffectiveTimeZone(preferencesStore.prefs.timeZone);
+		const cacheKey = buildWrappedCacheKey(year, metric, scope.scopeKey, tz);
+		const cached = readRouteCache<WrappedStatsResponse>(cacheKey);
+		if (cached) {
+			peekPatterns = (cached.patterns ?? []).slice(0, 2);
+			return;
+		}
+		untrack(() => {
+			void loadPersonalFunFacts(year, metric, scope.targetUserId, cacheKey, tz);
+		});
+	});
 
 	// Sync display name if principal loads or changes externally while user hasn't edited it.
 	let lastPrincipalKey = '';
@@ -501,39 +618,172 @@
 	<PageHeader title="Profile" subtitle={pageSubtitle} />
 
 	{#if showYearInReview}
-		<a
-			href="/wrapped"
-			class="group flex min-h-[60px] items-center justify-between gap-3 rounded-xl border border-border bg-surface p-4 text-left shadow-xs transition-[background-color,border-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:-translate-y-px hover:border-border-strong active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:hover:translate-y-0 motion-reduce:active:scale-100 dark:shadow-none [-webkit-tap-highlight-color:transparent]"
-		>
-			<span class="flex min-w-0 items-center gap-3.5">
-				<span
+		{#if peekPatterns.length > 0}
+			<section
+				aria-labelledby="profile-year-in-review-heading"
+				use:smoothResize
+				class="flex min-w-0 flex-col gap-3.5 rounded-xl border border-border bg-surface p-4 shadow-xs sm:p-5 dark:shadow-none"
+			>
+				<div class="flex flex-wrap items-center justify-between gap-3">
+					<div class="flex min-w-0 items-center gap-3.5">
+						<span
+							class={cn(
+								'flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-cyan-soft text-cyan-hi',
+								wrappedSeason && 'miru-seasonal-shimmer border border-cyan/25'
+							)}
+						>
+							<Sparkles
+								aria-hidden="true"
+								class={cn('h-4.5 w-4.5', wrappedSeason && 'miru-seasonal-sparkle')}
+							/>
+						</span>
+						<div class="flex min-w-0 flex-col gap-0.5">
+							<h2
+								id="profile-year-in-review-heading"
+								class="flex flex-wrap items-center gap-2 font-heading text-sm font-semibold text-fg-primary"
+							>
+								<span>Year in Review</span>
+								{#if wrappedSeason}
+									<Tag tone="cyan" mono>{wrappedSeasonYear}</Tag>
+								{/if}
+							</h2>
+							<p class="text-xs text-fg-secondary">
+								{yearInReviewSubtitle}
+							</p>
+						</div>
+					</div>
+					<a
+						href="/wrapped"
+						class="inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-lg px-2.5 py-1.5 font-heading text-xs font-semibold text-cyan-hi transition-colors duration-150 ease-[var(--ease-out-quart)] hover:bg-cyan-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none [-webkit-tap-highlight-color:transparent]"
+					>
+						<span>See all in Year in Review</span>
+						<span aria-hidden="true">→</span>
+					</a>
+				</div>
+
+				<div
 					class={cn(
-						'flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-cyan-soft text-cyan-hi',
-						wrappedSeason && 'miru-seasonal-shimmer border border-cyan/25'
+						'grid gap-2.5',
+						peekPatterns.length > 1 ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1'
 					)}
 				>
-					<Sparkles
-						aria-hidden="true"
-						class={cn('h-4.5 w-4.5', wrappedSeason && 'miru-seasonal-sparkle')}
-					/>
-				</span>
-				<span class="flex min-w-0 flex-col gap-0.5">
-					<span class="flex flex-wrap items-center gap-2 font-heading text-sm font-semibold text-fg-primary">
-						<span>Year in Review</span>
-						{#if wrappedSeason}
-							<Tag tone="cyan" mono>{wrappedSeasonYear}</Tag>
+					{#each peekPatterns as pattern (pattern.id)}
+						{@const accent = getPatternThemeAccent(pattern.theme)}
+						{#if pattern.mediaRef}
+							<button
+								type="button"
+								data-pattern-theme={pattern.theme ?? 'neutral'}
+								onclick={(e) => openPatternMedia(pattern.mediaRef!, e.currentTarget)}
+								class="group flex min-w-0 w-full cursor-pointer flex-col justify-between gap-2 rounded-lg bg-elevated px-3.5 py-3 text-left transition-[background-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent]"
+							>
+								<div class="flex items-center justify-between gap-2">
+									<div class="flex min-w-0 items-center gap-2">
+										{#if pattern.theme}
+											<span
+												class={cn(
+													'flex h-6 w-6 shrink-0 items-center justify-center rounded-md',
+													accent.iconWrapClass
+												)}
+											>
+												<WrappedPatternIcon theme={pattern.theme} class="h-3.5 w-3.5" />
+											</span>
+										{/if}
+										<span
+											class={cn(
+												'truncate font-mono text-xs font-medium tabular-nums',
+												accent.metricClass
+											)}
+										>
+											{pattern.metricLabel}
+										</span>
+									</div>
+									<ChevronRight
+										aria-hidden="true"
+										class="h-4 w-4 shrink-0 text-fg-muted transition-[color,transform] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0"
+									/>
+								</div>
+								<div class="min-w-0">
+									<p class="font-heading text-sm font-semibold leading-snug text-fg-primary group-hover:text-cyan-hi">
+										{pattern.headline}
+									</p>
+									<p class="mt-0.5 text-xs leading-relaxed text-fg-secondary">
+										{pattern.subtitle}
+									</p>
+								</div>
+							</button>
+						{:else}
+							<div
+								data-pattern-theme={pattern.theme ?? 'neutral'}
+								class="flex min-w-0 flex-col justify-between gap-2 rounded-lg bg-elevated px-3.5 py-3"
+							>
+								<div class="flex min-w-0 items-center gap-2">
+									{#if pattern.theme}
+										<span
+											class={cn(
+												'flex h-6 w-6 shrink-0 items-center justify-center rounded-md',
+												accent.iconWrapClass
+											)}
+										>
+											<WrappedPatternIcon theme={pattern.theme} class="h-3.5 w-3.5" />
+										</span>
+									{/if}
+									<span
+										class={cn(
+											'truncate font-mono text-xs font-medium tabular-nums',
+											accent.metricClass
+										)}
+									>
+										{pattern.metricLabel}
+									</span>
+								</div>
+								<div class="min-w-0">
+									<p class="font-heading text-sm font-semibold leading-snug text-fg-primary">
+										{pattern.headline}
+									</p>
+									<p class="mt-0.5 text-xs leading-relaxed text-fg-secondary">
+										{pattern.subtitle}
+									</p>
+								</div>
+							</div>
 						{/if}
+					{/each}
+				</div>
+			</section>
+		{:else}
+			<a
+				href="/wrapped"
+				class="group flex min-h-[60px] items-center justify-between gap-3 rounded-xl border border-border bg-surface p-4 text-left shadow-xs transition-[background-color,border-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:-translate-y-px hover:border-border-strong active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:hover:translate-y-0 motion-reduce:active:scale-100 dark:shadow-none [-webkit-tap-highlight-color:transparent]"
+			>
+				<span class="flex min-w-0 items-center gap-3.5">
+					<span
+						class={cn(
+							'flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-cyan-soft text-cyan-hi',
+							wrappedSeason && 'miru-seasonal-shimmer border border-cyan/25'
+						)}
+					>
+						<Sparkles
+							aria-hidden="true"
+							class={cn('h-4.5 w-4.5', wrappedSeason && 'miru-seasonal-sparkle')}
+						/>
 					</span>
-					<span class="text-xs text-fg-secondary">
-						{yearInReviewSubtitle}
+					<span class="flex min-w-0 flex-col gap-0.5">
+						<span class="flex flex-wrap items-center gap-2 font-heading text-sm font-semibold text-fg-primary">
+							<span>Year in Review</span>
+							{#if wrappedSeason}
+								<Tag tone="cyan" mono>{wrappedSeasonYear}</Tag>
+							{/if}
+						</span>
+						<span class="text-xs text-fg-secondary">
+							{yearInReviewSubtitle}
+						</span>
 					</span>
 				</span>
-			</span>
-			<ChevronRight
-				aria-hidden="true"
-				class="h-4 w-4 shrink-0 text-fg-muted transition-[color,transform] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-fg-primary motion-reduce:transition-none motion-reduce:group-hover:translate-x-0"
-			/>
-		</a>
+				<ChevronRight
+					aria-hidden="true"
+					class="h-4 w-4 shrink-0 text-fg-muted transition-[color,transform] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-fg-primary motion-reduce:transition-none motion-reduce:group-hover:translate-x-0"
+				/>
+			</a>
+		{/if}
 	{/if}
 
 	{#snippet displayAndAnalyticsSection()}

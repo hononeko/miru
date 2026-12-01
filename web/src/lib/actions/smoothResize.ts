@@ -10,6 +10,8 @@ export interface SmoothResizeOptions {
 	threshold?: number;
 	/** When false, height changes are tracked silently without animating (default true). */
 	enabled?: boolean;
+	/** When true, still animates vertical height changes even when container width changes simultaneously (default false). */
+	animateOnWidthChange?: boolean;
 }
 
 /**
@@ -109,9 +111,9 @@ export const smoothResize: Action<HTMLElement, SmoothResizeOptions | undefined> 
 			if (settledWidth !== null) lastWidth = settledWidth;
 			const threshold = options.threshold ?? 2;
 
-			// If content changed while the animation was in flight (and width didn't), catch up smoothly once.
+			// If content changed while the animation was in flight (and width didn't, unless allowed), catch up smoothly once.
 			if (
-				!widthChanged &&
+				(!widthChanged || options.animateOnWidthChange) &&
 				!isCatchup &&
 				options.enabled !== false &&
 				Math.abs(settledHeight - toHeight) >= threshold &&
@@ -132,7 +134,7 @@ export const smoothResize: Action<HTMLElement, SmoothResizeOptions | undefined> 
 					const rafWidthChanged = didWidthChange(finalWidth);
 					if (finalWidth !== null) lastWidth = finalWidth;
 					if (
-						!rafWidthChanged &&
+						(!rafWidthChanged || options.animateOnWidthChange) &&
 						options.enabled !== false &&
 						lastHeight !== null &&
 						Math.abs(finalHeight - lastHeight) >= threshold &&
@@ -172,7 +174,7 @@ export const smoothResize: Action<HTMLElement, SmoothResizeOptions | undefined> 
 		if (nextWidth !== null) lastWidth = nextWidth;
 		const threshold = options.threshold ?? 2;
 		if (
-			widthChanged ||
+			(widthChanged && !options.animateOnWidthChange) ||
 			options.enabled === false ||
 			Math.abs(nextHeight - lastHeight) < threshold ||
 			prefersReducedMotion()

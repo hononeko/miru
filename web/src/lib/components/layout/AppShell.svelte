@@ -35,6 +35,7 @@
 	import { themeStore } from '$stores/theme.svelte';
 	import { cn } from '$lib/utils';
 	import { hasOpenDialog, isEditableElement } from '$lib/actions/searchShortcut';
+	import { smoothResize } from '$lib/actions/smoothResize';
 	import { describeLiveConnection } from '$lib/liveConnection';
 	import { lockPageScroll } from '$lib/scrollLock';
 	import { getServerStatus } from '$lib/serverStatus';
@@ -687,8 +688,13 @@
 			</nav>
 		</div>
 
-		{#if isCollapsed}
-			<div class="animate-fade-in flex flex-col items-center gap-2 px-2 motion-reduce:animate-none">
+		<div
+			data-testid="sidebar-footer"
+			use:smoothResize={{ duration: 220, enabled: !isTabletOverlay, animateOnWidthChange: true }}
+			class="flex w-full flex-col justify-end"
+		>
+			{#if isCollapsed}
+				<div class="animate-panel-in flex flex-col items-center gap-2 px-2 motion-reduce:animate-none">
 				<Popover.Root bind:open={collapsedStatusOpen}>
 					<Popover.Trigger
 						type="button"
@@ -963,7 +969,8 @@
 					</p>
 				{/if}
 			</div>
-		{/if}
+			{/if}
+		</div>
 	</aside>
 
 	<!-- MAIN CONTENT COLUMN (Mobile Top Bar + Page Body + Mobile M3 Bottom Nav) -->

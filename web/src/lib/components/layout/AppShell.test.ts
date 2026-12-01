@@ -1102,6 +1102,7 @@ describe('AppShell collapsible sidebar (desktop & tablet)', () => {
 
 		const toggleBtn = screen.getByTestId('sidebar-toggle');
 		const spacer = screen.getByTestId('sidebar-toggle-spacer');
+		const footer = screen.getByTestId('sidebar-footer');
 		const nav = screen.getByRole('navigation', { name: 'Primary navigation' });
 		const liveLink = within(nav).getByRole('link', { name: 'Live' });
 
@@ -1111,6 +1112,7 @@ describe('AppShell collapsible sidebar (desktop & tablet)', () => {
 
 		await fireEvent.click(toggleBtn);
 		expect(screen.getByTestId('sidebar-toggle')).toBe(toggleBtn);
+		expect(screen.getByTestId('sidebar-footer')).toBe(footer);
 		expect(screen.getByRole('navigation', { name: 'Primary navigation' })).toBe(nav);
 		expect(within(nav).getByRole('link', { name: 'Live' })).toBe(liveLink);
 		expect(spacer.className).toContain('grid-rows-[1fr]');
@@ -1118,6 +1120,7 @@ describe('AppShell collapsible sidebar (desktop & tablet)', () => {
 
 		await fireEvent.click(toggleBtn);
 		expect(screen.getByTestId('sidebar-toggle')).toBe(toggleBtn);
+		expect(screen.getByTestId('sidebar-footer')).toBe(footer);
 		expect(within(nav).getByRole('link', { name: 'Live' })).toBe(liveLink);
 		expect(spacer.className).toContain('grid-rows-[0fr]');
 		expect(toggleBtn.className).toContain('translate-y-0');

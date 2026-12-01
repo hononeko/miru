@@ -250,6 +250,53 @@ describe('smoothResize action', () => {
 		handle?.destroy?.();
 	});
 
+	it('animates height when width also changes if animateOnWidthChange is true', () => {
+		const hooks: { ro: ResizeObserverCallback | null } = { ro: null };
+		vi.stubGlobal(
+			'ResizeObserver',
+			class {
+				constructor(cb: ResizeObserverCallback) {
+					hooks.ro = cb;
+				}
+				observe = vi.fn();
+				disconnect = vi.fn();
+				unobserve = vi.fn();
+			}
+		);
+
+		let currentHeight = 170;
+		let currentWidth = 67;
+		const el = document.createElement('div');
+		vi.spyOn(el, 'getBoundingClientRect').mockImplementation(
+			() => ({ height: currentHeight, width: currentWidth }) as DOMRect
+		);
+		const animateMock = vi.fn(
+			() =>
+				({
+					cancel: vi.fn(),
+					finished: Promise.resolve(),
+					currentTime: 0,
+					onfinish: null,
+					oncancel: null
+				}) as unknown as Animation
+		);
+		el.animate = animateMock;
+
+		const handle = smoothResize(el, { duration: 220, animateOnWidthChange: true });
+		hooks.ro?.([], {} as ResizeObserver);
+
+		// Expanding sidebar changes both width (67 -> 239) and height (170 -> 310)
+		currentWidth = 239;
+		currentHeight = 310;
+		hooks.ro?.([], {} as ResizeObserver);
+		expect(animateMock).toHaveBeenCalledTimes(1);
+		expect(animateMock).toHaveBeenCalledWith(
+			[{ height: '170px' }, { height: '310px' }],
+			expect.objectContaining({ duration: 220, fill: 'both' })
+		);
+		handle?.destroy?.();
+	});
+
 	it('catches up smoothly once if content height changes mid-animation', () => {
 		const hooks: { ro: ResizeObserverCallback | null; finish: (() => void) | null } = {
 			ro: null,

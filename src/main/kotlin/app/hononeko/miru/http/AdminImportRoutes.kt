@@ -50,7 +50,7 @@ internal const val MULTIPART_OVERHEAD_BYTES: Long = 16L * 1024L * 1024L
 private const val STREAM_BUFFER_SIZE = 16 * 1024
 private const val BYTES_PER_MIB = 1024.0 * 1024.0
 
-@Suppress("LongMethod")
+@Suppress("LongMethod", "LongParameterList")
 fun Route.adminImportRoutes(
     tautulliImporterService: TautulliImporterService,
     authService: AuthService,
@@ -59,6 +59,7 @@ fun Route.adminImportRoutes(
     maxUploadBytes: Long = MAX_TAUTULLI_UPLOAD_BYTES,
     tautulliImportJobManager: TautulliImportJobManager? = null,
     leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
+    tempDir: Path? = null,
 ) {
     authenticated(authService = authService, authMode = authMode, requiredRole = MiruRole.ADMIN) {
         route("/api/v1/admin/imports") {
@@ -96,7 +97,14 @@ fun Route.adminImportRoutes(
                             multipart = call.receiveMultipart(formFieldLimit = requestLimit),
                             maxUploadBytes = maxUploadBytes,
                         ) {
-                            Files.createTempFile("miru-tautulli-", ".db").also { tempFile = it }
+                            val created =
+                                if (tempDir != null) {
+                                    Files.createDirectories(tempDir)
+                                    Files.createTempFile(tempDir, "miru-tautulli-", ".db")
+                                } else {
+                                    Files.createTempFile("miru-tautulli-", ".db")
+                                }
+                            created.also { tempFile = it }
                         }
                     val result =
                         either {

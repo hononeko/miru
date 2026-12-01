@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onDestroy, untrack } from 'svelte';
+	import { flip } from 'svelte/animate';
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type {
 		ActiveStreamDto,
@@ -17,6 +18,7 @@
 	import UnlinkedUserEmptyState from '$components/miru/UnlinkedUserEmptyState.svelte';
 	import RecentlyWatchedPanel from '$components/miru/RecentlyWatchedPanel.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
+	import { easeOutQuart, motionDuration, streamCardIn, streamCardOut } from '$lib/motion';
 	import { latestRequest } from '$lib/latestRequest';
 	import { readRouteCache, writeRouteCache } from '$lib/routeCache';
 	import { authStore } from '$stores/auth.svelte';
@@ -375,40 +377,57 @@
 				</div>
 			{/each}
 
-			{#if visibleStreams.length === 0}
-				{#if connection.live}
-					<EmptyState
-						icon={Tv}
-						title="No active streams right now"
-						description="New playback sessions appear here as they start, without refreshing."
-					/>
-				{:else if streamsStore.lastEventAtMs !== null}
-					<EmptyState
-						icon={Tv}
-						title="Live updates paused"
-						description={streamsStore.status === 'offline'
-							? 'No streams were playing at the last update. Live updates are currently offline.'
-							: 'No streams were playing at the last update. Streams will update here once Miru reconnects.'}
-					/>
+			<div class="grid">
+				{#if visibleStreams.length === 0}
+					<div
+						class="col-start-1 row-start-1"
+						in:streamCardIn={{ duration: 200, delay: 40 }}
+						out:streamCardOut={{ duration: 130 }}
+					>
+						{#if connection.live}
+							<EmptyState
+								icon={Tv}
+								title="No active streams right now"
+								description="New playback sessions appear here as they start, without refreshing."
+							/>
+						{:else if streamsStore.lastEventAtMs !== null}
+							<EmptyState
+								icon={Tv}
+								title="Live updates paused"
+								description={streamsStore.status === 'offline'
+									? 'No streams were playing at the last update. Live updates are currently offline.'
+									: 'No streams were playing at the last update. Streams will update here once Miru reconnects.'}
+							/>
+						{:else}
+							<EmptyState
+								icon={Tv}
+								title="No live updates yet"
+								description={`Miru is ${connection.label.toLowerCase()}. Streams will appear here once it hears from the server.`}
+							/>
+						{/if}
+					</div>
 				{:else}
-					<EmptyState
-						icon={Tv}
-						title="No live updates yet"
-						description={`Miru is ${connection.label.toLowerCase()}. Streams will appear here once it hears from the server.`}
-					/>
+					<div
+						class="col-start-1 row-start-1 grid grid-cols-1 gap-4 xl:grid-cols-2"
+						out:streamCardOut={{ duration: 150 }}
+					>
+						{#each visibleStreams as stream (`${stream.serverId}:${stream.sessionKey}:${stream.media.ratingKey}`)}
+							<div
+								in:streamCardIn
+								out:streamCardOut
+								animate:flip={{ duration: motionDuration(220), easing: easeOutQuart }}
+							>
+								<StreamCard
+									{stream}
+									stale={!connection.live}
+									onTerminate={authStore.isAdmin ? openTerminateSheet : undefined}
+									terminating={terminations.isTerminating(streamKey(stream))}
+								/>
+							</div>
+						{/each}
+					</div>
 				{/if}
-			{:else}
-				<div class="grid grid-cols-1 gap-4 xl:grid-cols-2">
-					{#each visibleStreams as stream (`${stream.serverId}:${stream.sessionKey}:${stream.media.ratingKey}`)}
-						<StreamCard
-							{stream}
-							stale={!connection.live}
-							onTerminate={authStore.isAdmin ? openTerminateSheet : undefined}
-							terminating={terminations.isTerminating(streamKey(stream))}
-						/>
-					{/each}
-				</div>
-			{/if}
+			</div>
 		</section>
 
 		<RecentlyWatchedPanel

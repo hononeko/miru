@@ -184,6 +184,8 @@ describe('Multi-server Admin & Users views', () => {
 			expect(screen.getByText('WS connected')).toBeTruthy();
 			expect(screen.getByText('WS reconnecting')).toBeTruthy();
 		});
+		expect(document.querySelector('[data-server-glyph="plex"]')).toBeTruthy();
+		expect(document.querySelector('[data-server-glyph="jellyfin"]')).toBeTruthy();
 
 		await fireEvent.click(screen.getByRole('tab', { name: 'Accounts' }));
 		await waitFor(() => expect(screen.getByText('Alice (Studio Jellyfin)')).toBeTruthy());

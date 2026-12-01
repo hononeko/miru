@@ -1,0 +1,290 @@
+package app.hononeko.miru.scheduler
+
+import app.hononeko.miru.config.DatabaseConfig
+import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.persistence.DatabaseFactory
+import app.hononeko.miru.persistence.model.ScheduledJobRunStatus
+import app.hononeko.miru.persistence.model.ScheduledJobTriggerType
+import app.hononeko.miru.persistence.repository.ExposedScheduledJobRepository
+import arrow.core.Either
+import arrow.core.left
+import arrow.core.right
+import io.kotest.assertions.arrow.core.shouldBeLeft
+import io.kotest.assertions.arrow.core.shouldBeRight
+import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.collections.shouldHaveSize
+import io.kotest.matchers.nulls.shouldBeNull
+import io.kotest.matchers.nulls.shouldNotBeNull
+import io.kotest.matchers.shouldBe
+import io.kotest.matchers.types.shouldBeInstanceOf
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeout
+import java.nio.file.Files
+import java.time.Instant
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+
+class ScheduledJobServiceTest :
+    FunSpec({
+        fun createTempRepo(): Pair<ExposedScheduledJobRepository, () -> Unit> {
+            val dir = Files.createTempDirectory("miru-scheduler-test-")
+            val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dir.resolve("miru.db").toString())).shouldBeRight()
+            return ExposedScheduledJobRepository(handle) to {
+                handle.close()
+                dir.toFile().deleteRecursively()
+            }
+        }
+
+        test("executes manual runs, records success/failure, prevents overlap with Conflict, and prunes history") {
+            val (repo, cleanup) = createTempRepo()
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val nowMs = AtomicLong(Instant.parse("2026-04-15T10:00:00Z").toEpochMilli())
+            val started = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            var failNext = false
+
+            try {
+                val service =
+                    ScheduledJobService(
+                        repository = repo,
+                        definitions =
+                            listOf(
+                                ScheduledJobDefinition(
+                                    id = "job_a",
+                                    name = "Job A",
+                                    description = "Test job A",
+                                    category = "maintenance",
+                                    defaultCron = "0 * * * *",
+                                    action = {
+                                        if (!started.isCompleted) {
+                                            started.complete(Unit)
+                                            release.await()
+                                        }
+                                        nowMs.addAndGet(250L)
+                                        if (failNext) {
+                                            MiruError.UpstreamUnavailable(provider = "plex", message = "Server offline").left()
+                                        } else {
+                                            "Cleaned 4 items".right()
+                                        }
+                                    },
+                                ),
+                                ScheduledJobDefinition(
+                                    id = "job_no_manual",
+                                    name = "Cron Only",
+                                    description = "Cannot run manually",
+                                    category = "sync",
+                                    defaultCron = "0 4 * * *",
+                                    supportsManualRun = false,
+                                    action = { "ok".right() },
+                                ),
+                            ),
+                        scope = scope,
+                        clock = { nowMs.get() },
+                        runRetentionCount = 3,
+                    )
+
+                // Unknown job returns NotFound
+                service.triggerManualRun("unknown").shouldBeLeft().shouldBeInstanceOf<MiruError.NotFound>()
+                service.listRuns("unknown").shouldBeLeft().shouldBeInstanceOf<MiruError.NotFound>()
+                service.updateJob("unknown", enabled = false).shouldBeLeft().shouldBeInstanceOf<MiruError.NotFound>()
+
+                // Manual run rejected when unsupported
+                service.triggerManualRun("job_no_manual").shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
+
+                // Overlap prevention: start run 1, verify isRunning and 409 Conflict for concurrent run
+                val firstRunDeferred = async { service.triggerManualRun("job_a") }
+                withTimeout(5_000L) { started.await() }
+
+                val runningView = service.listJobs().shouldBeRight().first { it.id == "job_a" }
+                runningView.isRunning shouldBe true
+
+                service.triggerManualRun("job_a").shouldBeLeft().shouldBeInstanceOf<MiruError.Conflict>()
+
+                release.complete(Unit)
+                val firstRun = firstRunDeferred.await().shouldBeRight()
+                firstRun.triggerType shouldBe ScheduledJobTriggerType.MANUAL
+                firstRun.status shouldBe ScheduledJobRunStatus.SUCCEEDED
+                firstRun.durationMs shouldBe 250L
+                firstRun.summary shouldBe "Cleaned 4 items"
+                firstRun.errorDetail.shouldBeNull()
+
+                // Failure recording
+                failNext = true
+                nowMs.addAndGet(1_000L)
+                val failedRun = service.triggerManualRun("job_a").shouldBeRight()
+                failedRun.status shouldBe ScheduledJobRunStatus.FAILED
+                failedRun.errorDetail shouldBe "Server offline"
+                failedRun.summary.shouldBeNull()
+
+                // Trigger 3 more runs to exercise pruning (keepLatest = 3)
+                failNext = false
+                repeat(3) {
+                    nowMs.addAndGet(1_000L)
+                    service.triggerManualRun("job_a").shouldBeRight()
+                }
+                val runs = service.listRuns("job_a", limit = 20).shouldBeRight()
+                runs shouldHaveSize 3
+
+                val finalView = service.listJobs().shouldBeRight().first { it.id == "job_a" }
+                finalView.isRunning shouldBe false
+                finalView.lastStatus shouldBe ScheduledJobRunStatus.SUCCEEDED
+                finalView.lastSummary shouldBe "Cleaned 4 items"
+                finalView.lastError.shouldBeNull()
+            } finally {
+                scope.cancel()
+                cleanup()
+            }
+        }
+
+        test("updates enabled state, cron override, resets to default, and rejects invalid cron") {
+            val (repo, cleanup) = createTempRepo()
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val nowMs = Instant.parse("2026-04-15T10:00:00Z").toEpochMilli()
+
+            try {
+                val service =
+                    ScheduledJobService(
+                        repository = repo,
+                        definitions =
+                            listOf(
+                                ScheduledJobDefinition(
+                                    id = "user_sync",
+                                    name = "User Sync",
+                                    description = "Sync users",
+                                    category = "sync",
+                                    defaultCron = "15 * * * *",
+                                    action = { "Synced 2 users".right() },
+                                ),
+                            ),
+                        scope = scope,
+                        clock = { nowMs },
+                    )
+
+                // Invalid cron rejected
+                service.updateJob("user_sync", cronExpression = "invalid").shouldBeLeft()
+                    .shouldBeInstanceOf<MiruError.ValidationError>()
+
+                // Disable clears nextRunAtMs
+                val disabled = service.updateJob("user_sync", enabled = false).shouldBeRight()
+                disabled.enabled shouldBe false
+                disabled.nextRunAtMs.shouldBeNull()
+
+                // Re-enable + custom cron
+                val custom = service.updateJob("user_sync", enabled = true, cronExpression = "*/10 * * * *").shouldBeRight()
+                custom.enabled shouldBe true
+                custom.cronExpression shouldBe "*/10 * * * *"
+                custom.defaultCronExpression shouldBe "15 * * * *"
+                custom.nextRunAtMs shouldBe Instant.parse("2026-04-15T10:10:00Z").toEpochMilli()
+
+                // Empty cron resets to default
+                val reset = service.updateJob("user_sync", cronExpression = "").shouldBeRight()
+                reset.cronExpression shouldBe "15 * * * *"
+                reset.nextRunAtMs shouldBe Instant.parse("2026-04-15T10:15:00Z").toEpochMilli()
+            } finally {
+                scope.cancel()
+                cleanup()
+            }
+        }
+
+        test("scheduler loop executes due cron jobs and cancels cleanly on stop (leader step-down)") {
+            val (repo, cleanup) = createTempRepo()
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val nowMs = AtomicLong(Instant.parse("2026-04-15T10:00:59.950Z").toEpochMilli())
+            val cronFired = CompletableDeferred<Unit>()
+            val runCount = AtomicInteger(0)
+
+            try {
+                val service =
+                    ScheduledJobService(
+                        repository = repo,
+                        definitions =
+                            listOf(
+                                ScheduledJobDefinition(
+                                    id = "fast_cron",
+                                    name = "Fast Cron",
+                                    description = "Every minute",
+                                    category = "maintenance",
+                                    defaultCron = "* * * * *",
+                                    action = {
+                                        runCount.incrementAndGet()
+                                        cronFired.complete(Unit)
+                                        "Ran cron".right()
+                                    },
+                                ),
+                            ),
+                        scope = scope,
+                        clock = { nowMs.get() },
+                    )
+
+                service.start()
+                // Advance clock past 10:01:00Z so the scheduler loop fires
+                delay(80L)
+                nowMs.set(Instant.parse("2026-04-15T10:01:01Z").toEpochMilli())
+                withTimeout(5_000L) { cronFired.await() }
+
+                // Give persistCompletion a moment
+                delay(100L)
+                runCount.get() shouldBe 1
+                val runs = service.listRuns("fast_cron").shouldBeRight()
+                runs.firstOrNull().shouldNotBeNull().triggerType shouldBe ScheduledJobTriggerType.CRON
+                runs.first().status shouldBe ScheduledJobRunStatus.SUCCEEDED
+
+                // Stop cancels cleanly (leader step-down)
+                service.stop()
+            } finally {
+                scope.cancel()
+                cleanup()
+            }
+        }
+
+        test("marks in-flight cron run as CANCELLED when stopped mid-execution") {
+            val (repo, cleanup) = createTempRepo()
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val nowMs = AtomicLong(Instant.parse("2026-04-15T10:00:59.950Z").toEpochMilli())
+            val jobEntered = CompletableDeferred<Unit>()
+
+            try {
+                val service =
+                    ScheduledJobService(
+                        repository = repo,
+                        definitions =
+                            listOf(
+                                ScheduledJobDefinition(
+                                    id = "slow_cron",
+                                    name = "Slow Cron",
+                                    description = "Blocks until cancelled",
+                                    category = "maintenance",
+                                    defaultCron = "* * * * *",
+                                    action = {
+                                        jobEntered.complete(Unit)
+                                        delay(30_000L)
+                                        Either.Right("Should not finish")
+                                    },
+                                ),
+                            ),
+                        scope = scope,
+                        clock = { nowMs.get() },
+                    )
+
+                service.start()
+                delay(80L)
+                nowMs.set(Instant.parse("2026-04-15T10:01:01Z").toEpochMilli())
+                withTimeout(5_000L) { jobEntered.await() }
+
+                service.stop()
+
+                val runs = service.listRuns("slow_cron").shouldBeRight()
+                runs shouldHaveSize 1
+                runs.single().status shouldBe ScheduledJobRunStatus.CANCELLED
+            } finally {
+                scope.cancel()
+                cleanup()
+            }
+        }
+    })

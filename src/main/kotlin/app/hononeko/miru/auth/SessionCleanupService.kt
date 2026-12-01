@@ -27,6 +27,7 @@ class SessionCleanupService(
     private val cleanupInterval: Duration = DEFAULT_CLEANUP_INTERVAL,
     private val clock: () -> Long = System::currentTimeMillis,
     private val onExpiredCleaned: (Long) -> Unit = {},
+    private val enablePeriodicLoop: Boolean = true,
 ) : RealtimeLifecycle {
     init {
         require(cleanupInterval.isPositive()) { "cleanupInterval must be positive" }
@@ -60,6 +61,7 @@ class SessionCleanupService(
 
     private suspend fun runLoop() {
         runSafeCleanup("startup session cleanup")
+        if (!enablePeriodicLoop) return
         while (true) {
             delay(cleanupInterval)
             runSafeCleanup("periodic session cleanup")

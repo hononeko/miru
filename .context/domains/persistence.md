@@ -45,11 +45,14 @@ PostgreSQL, and dual-DB repository tests. Adding a schema change: `flows/add-db-
 | `webhook_targets` | `WebhookTargetsTable` (`WebhookTables.kt`) | `WebhookRepository.kt` (+ `CachingWebhookTargetRepository.kt` with `invalidateCache()`) | Subscribed events, `server_scope` (`ALL`/`SELECTED`), thresholds/cooldowns, encrypted signing secret & auth header |
 | `webhook_target_servers` | `WebhookTargetServersTable` (`WebhookTables.kt`) | `WebhookRepository.kt` (`WebhookTargetRepository`) | Composite PK `(target_id, server_id)` with `ON DELETE CASCADE` to both `webhook_targets` and `media_servers` (fail-closed on server delete) |
 | `webhook_deliveries` | `WebhookDeliveriesTable` (`WebhookTables.kt`) | `WebhookRepository.kt` (`WebhookDeliveryRepository`) | Delivery log (status, attempts, HTTP status, duration, redacted error) |
+| `scheduled_jobs` | `ScheduledJobsTable` (`ScheduledJobTables.kt`) | `ScheduledJobRepository.kt` | PK `job_id`, enabled flag, optional UTC cron override, last run status/duration/summary/error, `next_run_at_ms` |
+| `scheduled_job_runs` | `ScheduledJobRunsTable` (`ScheduledJobTables.kt`) | `ScheduledJobRepository.kt` | PK `id`, FK `job_id` (`ON DELETE CASCADE`), trigger type (`CRON`/`MANUAL`/`STARTUP`), status, duration, summary/error, indexed `(job_id, started_at_ms DESC)` |
 
 Exact paths for table files:
 - `src/main/kotlin/app/hononeko/miru/persistence/table/Tables.kt`
 - `src/main/kotlin/app/hononeko/miru/persistence/table/AuthTables.kt`
 - `src/main/kotlin/app/hononeko/miru/persistence/table/WebhookTables.kt`
+- `src/main/kotlin/app/hononeko/miru/persistence/table/ScheduledJobTables.kt`
 
 ## Migrations & Dual-DB Test Contract
 

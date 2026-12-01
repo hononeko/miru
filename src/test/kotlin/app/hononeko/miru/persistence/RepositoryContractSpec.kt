@@ -161,6 +161,8 @@ fun repositoryContractSpec(handleProvider: () -> DatabaseHandle): TestFactory =
                     stmt.executeUpdate("DELETE FROM webhook_target_servers")
                     stmt.executeUpdate("DELETE FROM webhook_deliveries")
                     stmt.executeUpdate("DELETE FROM webhook_targets")
+                    stmt.executeUpdate("DELETE FROM scheduled_job_runs")
+                    stmt.executeUpdate("DELETE FROM scheduled_jobs")
                 }
             }
             ctx = ContractContext(handle)
@@ -213,6 +215,7 @@ fun repositoryContractSpec(handleProvider: () -> DatabaseHandle): TestFactory =
         tinyPositivePercentTests { ctx }
         tautulliBatchAndImporterTests { ctx }
         userLibraryAccessTests { ctx }
+        scheduledJobRepositoryTests { ctx.handle }
         guardrailAndAuditTests { ctx }
         guardrailAuditIdempotencyTests { ctx }
         webhookTests { ctx }

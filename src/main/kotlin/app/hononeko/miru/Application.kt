@@ -56,6 +56,7 @@ import app.hononeko.miru.http.payloadTooLargeErrorForCall
 import app.hononeko.miru.http.plexOAuthRoutes
 import app.hononeko.miru.http.resolveWebContentSecurityPolicy
 import app.hononeko.miru.http.respondError
+import app.hononeko.miru.http.scheduledJobRoutes
 import app.hononeko.miru.http.serverRoutes
 import app.hononeko.miru.http.staticWebRoutes
 import app.hononeko.miru.http.streamControlRoutes
@@ -88,6 +89,7 @@ import app.hononeko.miru.persistence.repository.ExposedGuardrailRuleRepository
 import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
 import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
+import app.hononeko.miru.persistence.repository.ExposedScheduledJobRepository
 import app.hononeko.miru.persistence.repository.ExposedStreamTerminationAuditRepository
 import app.hononeko.miru.persistence.repository.ExposedUserPreferencesRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
@@ -95,7 +97,13 @@ import app.hononeko.miru.persistence.repository.ExposedWebhookDeliveryRepository
 import app.hononeko.miru.persistence.repository.ExposedWebhookTargetRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
+import app.hononeko.miru.persistence.repository.ScheduledJobRepository
 import app.hononeko.miru.persistence.repository.UserRepository
+import app.hononeko.miru.scheduler.ScheduledJobService
+import app.hononeko.miru.scheduler.createBuiltInScheduledJobDefinitions
+import app.hononeko.miru.scheduler.runDeepLibraryScanAcrossServers
+import app.hononeko.miru.scheduler.runLibraryAccessSyncAcrossServers
+import app.hononeko.miru.scheduler.runUserSyncAcrossServers
 import app.hononeko.miru.service.LibraryQueryService
 import app.hononeko.miru.service.LibrarySyncTrigger
 import app.hononeko.miru.service.MediaDetailsService
@@ -524,6 +532,7 @@ internal fun buildMainServer(
             leadershipState = leadershipState,
             webhookEmitter = wiring.webhookBundle.rail,
             releaseCheckService = wiring.releaseCheckService,
+            scheduledJobService = wiring.syncServices.scheduledJobService,
         )
     }
 }
@@ -641,6 +650,7 @@ internal fun createCoreServiceWiring(
             mediaServerRegistry = mediaServerRegistry,
             additionalRuntimes = listOf(jellyfinRuntimeManager),
             onExpiredSessionsCleaned = onExpiredSessionsCleaned,
+            scheduledJobRepository = ExposedScheduledJobRepository(databaseHandle),
         ) {
             emailLinker.relinkAll().onLeft { error ->
                 logger.warn("Linking SSO accounts by email after the user sync failed: {}", error.message)
@@ -1056,6 +1066,8 @@ internal data class SyncServices(
     val webhookSourceRunner: WebhookSourceRunner? = null,
     val sessionCleanupScope: CoroutineScope? = null,
     val sessionCleanupService: SessionCleanupService? = null,
+    val scheduledJobScope: CoroutineScope? = null,
+    val scheduledJobService: ScheduledJobService? = null,
     val compositeLibrarySyncTrigger: LibrarySyncTrigger = libraryStatsCollector,
 ) {
     /** Re-syncs the users of the media server [serverId] now, logging (not failing on) upstream errors. */
@@ -1074,7 +1086,7 @@ internal data class SyncServices(
     }
 }
 
-@Suppress("LongParameterList")
+@Suppress("LongParameterList", "LongMethod")
 internal fun createSyncServices(
     plexRuntimeManager: PlexRuntimeManager,
     libraryRepository: app.hononeko.miru.persistence.repository.LibraryRepository,
@@ -1088,9 +1100,11 @@ internal fun createSyncServices(
     mediaServerRegistry: MediaServerRegistry? = null,
     additionalRuntimes: List<ManagedMediaServerRuntime> = emptyList(),
     onExpiredSessionsCleaned: (Long) -> Unit = {},
+    scheduledJobRepository: ScheduledJobRepository? = null,
     afterUserSync: suspend () -> Unit = {},
 ): SyncServices {
     val webhookEmitter: WebhookEmitter = webhookRail ?: WebhookEmitter.Noop
+    val enablePeriodicLoops = scheduledJobRepository == null
     val libraryCollectorScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("library-stats-collector"))
     val libraryStatsCollector =
         LibraryStatsCollector(
@@ -1099,6 +1113,7 @@ internal fun createSyncServices(
             libraryRepository = libraryRepository,
             scope = libraryCollectorScope,
             webhookEmitter = webhookEmitter,
+            enablePeriodicLoop = enablePeriodicLoops,
         )
     val userSyncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("media-user-sync"))
     val plexUserSyncService =
@@ -1109,10 +1124,11 @@ internal fun createSyncServices(
             scope = userSyncScope,
             onUsersSynced = afterUserSync,
             webhookEmitter = webhookEmitter,
+            enablePeriodicLoop = enablePeriodicLoops,
         )
 
     val extraCollectors = mutableListOf<Pair<ManagedMediaServerRuntime, LibraryStatsCollector>>()
-    val extraUserSyncs = mutableListOf<PlexUserSyncService>()
+    val extraUserSyncs = mutableListOf<Pair<ManagedMediaServerRuntime, PlexUserSyncService>>()
     for (runtime in additionalRuntimes) {
         val collector =
             LibraryStatsCollector(
@@ -1121,6 +1137,7 @@ internal fun createSyncServices(
                 libraryRepository = libraryRepository,
                 scope = libraryCollectorScope,
                 webhookEmitter = webhookEmitter,
+                enablePeriodicLoop = enablePeriodicLoops,
             )
         val userSync =
             PlexUserSyncService(
@@ -1130,6 +1147,7 @@ internal fun createSyncServices(
                 scope = userSyncScope,
                 onUsersSynced = afterUserSync,
                 webhookEmitter = webhookEmitter,
+                enablePeriodicLoop = enablePeriodicLoops,
             )
         runtime.setOnReloadLibrarySync {
             collector.syncInitial().onLeft { error ->
@@ -1140,7 +1158,7 @@ internal fun createSyncServices(
             }
         }
         extraCollectors += runtime to collector
-        extraUserSyncs += userSync
+        extraUserSyncs += runtime to userSync
     }
 
     val guardrailScope =
@@ -1176,6 +1194,7 @@ internal fun createSyncServices(
                 sessionRepository = sessionRepository,
                 scope = sessionCleanupScope,
                 onExpiredCleaned = onExpiredSessionsCleaned,
+                enablePeriodicLoop = enablePeriodicLoops,
             )
         } else {
             null
@@ -1191,6 +1210,31 @@ internal fun createSyncServices(
 
     val runtimeCollectorPairs: List<Pair<ManagedMediaServerRuntime, LibraryStatsCollector>> =
         listOf(plexRuntimeManager to libraryStatsCollector) + extraCollectors
+    val runtimeUserSyncPairs: List<Pair<ManagedMediaServerRuntime, PlexUserSyncService>> =
+        listOf(plexRuntimeManager to plexUserSyncService) + extraUserSyncs
+    mediaServerRegistry?.bindScheduledSyncActions(
+        deepLibraryScanAll = { runDeepLibraryScanAcrossServers(runtimeCollectorPairs) },
+        libraryAccessSyncAll = { runLibraryAccessSyncAcrossServers(runtimeCollectorPairs) },
+        userSyncAll = { runUserSyncAcrossServers(runtimeUserSyncPairs) },
+    )
+    val scheduledJobScope =
+        scheduledJobRepository?.let {
+            CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("scheduled-jobs"))
+        }
+    val scheduledJobService =
+        if (scheduledJobRepository != null && scheduledJobScope != null) {
+            ScheduledJobService(
+                repository = scheduledJobRepository,
+                definitions =
+                    createBuiltInScheduledJobDefinitions(
+                        sessionCleanupService = sessionCleanupService,
+                        mediaServerRegistry = mediaServerRegistry,
+                    ),
+                scope = scheduledJobScope,
+            )
+        } else {
+            null
+        }
     val compositeLibrarySyncTrigger =
         createCompositeLibrarySyncTrigger(runtimeCollectorPairs)
 
@@ -1200,7 +1244,7 @@ internal fun createSyncServices(
         additionalLibraryCollectors = extraCollectors.map { it.second },
         userSyncScope = userSyncScope,
         plexUserSyncService = plexUserSyncService,
-        additionalUserSyncServices = extraUserSyncs,
+        additionalUserSyncServices = extraUserSyncs.map { it.second },
         guardrailScope = guardrailScope,
         streamGuardrailRunner = streamGuardrailRunner,
         webhookScope = webhookScope,
@@ -1209,6 +1253,8 @@ internal fun createSyncServices(
         webhookSourceRunner = webhookSourceRunner,
         sessionCleanupScope = sessionCleanupScope,
         sessionCleanupService = sessionCleanupService,
+        scheduledJobScope = scheduledJobScope,
+        scheduledJobService = scheduledJobService,
         compositeLibrarySyncTrigger = compositeLibrarySyncTrigger,
     )
 }
@@ -1460,6 +1506,7 @@ fun Application.miruModule(
     leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
     webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
     releaseCheckService: ReleaseCheckService? = null,
+    scheduledJobService: ScheduledJobService? = null,
 ) {
     val effectiveImportJobManager =
         tautulliImportJobManager
@@ -1554,6 +1601,7 @@ fun Application.miruModule(
                 leadershipState = leadershipState,
                 webhookEmitter = webhookEmitter,
                 releaseCheckService = releaseCheckService,
+                scheduledJobService = scheduledJobService,
             )
         }
         if (metricsService != null && config.metrics.enabled && config.metrics.port == config.server.port) {
@@ -1593,6 +1641,7 @@ private fun io.ktor.server.routing.Routing.registerAuthenticatedRoutes(
     leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
     webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
     releaseCheckService: ReleaseCheckService? = null,
+    scheduledJobService: ScheduledJobService? = null,
 ) {
     authRoutes(
         authService = authService,
@@ -1711,6 +1760,14 @@ private fun io.ktor.server.routing.Routing.registerAuthenticatedRoutes(
             releaseCheckService = releaseCheckService,
             authService = authService,
             authMode = config.auth.mode,
+        )
+    }
+    if (scheduledJobService != null) {
+        scheduledJobRoutes(
+            scheduledJobService = scheduledJobService,
+            authService = authService,
+            authMode = config.auth.mode,
+            leadershipState = leadershipState,
         )
     }
 }

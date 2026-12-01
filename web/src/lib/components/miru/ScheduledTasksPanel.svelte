@@ -1,0 +1,647 @@
+<script lang="ts">
+	import { onMount } from 'svelte';
+	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
+	import CalendarClock from '@lucide/svelte/icons/calendar-clock';
+	import CheckCircle2 from '@lucide/svelte/icons/check-circle-2';
+	import Clock from '@lucide/svelte/icons/clock';
+	import History from '@lucide/svelte/icons/history';
+	import Loader2 from '@lucide/svelte/icons/loader-2';
+	import Play from '@lucide/svelte/icons/play';
+	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
+	import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
+	import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
+	import { api, MiruApiError, unwrap } from '$api/client';
+	import type { ScheduledJobDto, ScheduledJobRunDto, ScheduledJobRunStatus } from '$api/types';
+	import Button from '$components/ui/Button.svelte';
+	import EmptyState from '$components/ui/EmptyState.svelte';
+	import Sheet from '$components/ui/Sheet.svelte';
+	import StatusBadge from '$components/ui/StatusBadge.svelte';
+	import Tag from '$components/ui/Tag.svelte';
+	import Timestamp from '$components/ui/Timestamp.svelte';
+	import type { BadgeTone } from '$components/ui/badgeTones';
+	import { latestRequest } from '$lib/latestRequest';
+	import { cn } from '$lib/utils';
+
+	let jobs = $state<ScheduledJobDto[]>([]);
+	let loading = $state(true);
+	let refreshing = $state(false);
+	let error = $state<string | null>(null);
+	let notice = $state<string | null>(null);
+	let runningIds = $state<Record<string, boolean>>({});
+	let togglingIds = $state<Record<string, boolean>>({});
+
+	// Schedule editor sheet state
+	let scheduleTarget = $state<ScheduledJobDto | null>(null);
+	let scheduleOpen = $state(false);
+	let scheduleCronInput = $state('');
+	let scheduleSubmitting = $state(false);
+	let scheduleError = $state<string | null>(null);
+
+	// Run history sheet state
+	let historyTarget = $state<ScheduledJobDto | null>(null);
+	let historyOpen = $state(false);
+	let historyRuns = $state<ScheduledJobRunDto[]>([]);
+	let historyLoading = $state(false);
+	let historyError = $state<string | null>(null);
+
+	const jobsRequestGuard = latestRequest();
+	const historyRequestGuard = latestRequest();
+
+	function describeCron(cron: string): string {
+		const parts = cron.trim().split(/\s+/);
+		if (parts.length !== 5) return 'Custom schedule (UTC)';
+		const [min, hour, dom, month, dow] = parts;
+		if (dom === '*' && month === '*' && dow === '*') {
+			if (min === '*' && hour === '*') return 'Every minute (UTC)';
+			if (min.startsWith('*/') && hour === '*') {
+				const step = Number(min.slice(2));
+				if (Number.isInteger(step) && step > 0) {
+					return step === 1 ? 'Every minute (UTC)' : `Every ${step} minutes (UTC)`;
+				}
+			}
+			if (/^\d+$/.test(min) && hour === '*') {
+				const m = Number(min);
+				return m === 0 ? 'Every hour (UTC)' : `Hourly at :${String(m).padStart(2, '0')} UTC`;
+			}
+			if (/^\d+$/.test(min) && hour.startsWith('*/')) {
+				const step = Number(hour.slice(2));
+				const m = Number(min);
+				if (Number.isInteger(step) && step > 0) {
+					const suffix = m === 0 ? '' : ` at :${String(m).padStart(2, '0')}`;
+					return step === 1 ? `Every hour${suffix} (UTC)` : `Every ${step} hours${suffix} (UTC)`;
+				}
+			}
+			if (/^\d+$/.test(min) && /^\d+$/.test(hour)) {
+				return `Daily at ${String(Number(hour)).padStart(2, '0')}:${String(Number(min)).padStart(2, '0')} UTC`;
+			}
+		}
+		return 'Custom schedule (UTC)';
+	}
+
+	function formatDurationMs(ms: number | null | undefined): string {
+		if (ms == null || ms < 0) return '—';
+		if (ms < 1000) return `${Math.round(ms)}ms`;
+		const totalSeconds = ms / 1000;
+		if (totalSeconds < 60) return `${totalSeconds.toFixed(1)}s`;
+		const minutes = Math.floor(totalSeconds / 60);
+		const seconds = Math.round(totalSeconds % 60);
+		return seconds > 0 ? `${minutes}m ${seconds}s` : `${minutes}m`;
+	}
+
+	function formatCategory(category: string): string {
+		if (!category) return 'System';
+		return category.charAt(0).toUpperCase() + category.slice(1).toLowerCase();
+	}
+
+	function jobStatusBadge(job: ScheduledJobDto): { label: string; tone: BadgeTone; pulse: boolean } {
+		if (job.isRunning || runningIds[job.id]) {
+			return { label: 'Running', tone: 'primary', pulse: true };
+		}
+		if (!job.enabled) {
+			return { label: 'Disabled', tone: 'neutral', pulse: false };
+		}
+		switch (job.lastStatus) {
+			case 'SUCCEEDED':
+				return { label: 'Succeeded', tone: 'success', pulse: false };
+			case 'FAILED':
+				return { label: 'Failed', tone: 'danger', pulse: false };
+			case 'CANCELLED':
+				return { label: 'Cancelled', tone: 'warning', pulse: false };
+			case 'RUNNING':
+				return { label: 'Running', tone: 'primary', pulse: true };
+			default:
+				return { label: 'Idle', tone: 'neutral', pulse: false };
+		}
+	}
+
+	function runStatusBadge(status: ScheduledJobRunStatus): { label: string; tone: BadgeTone; pulse: boolean } {
+		switch (status) {
+			case 'SUCCEEDED':
+				return { label: 'Succeeded', tone: 'success', pulse: false };
+			case 'FAILED':
+				return { label: 'Failed', tone: 'danger', pulse: false };
+			case 'CANCELLED':
+				return { label: 'Cancelled', tone: 'warning', pulse: false };
+			case 'RUNNING':
+				return { label: 'Running', tone: 'primary', pulse: true };
+		}
+	}
+
+	function triggerLabel(triggerType: ScheduledJobRunDto['triggerType']): string {
+		switch (triggerType) {
+			case 'MANUAL':
+				return 'Manual';
+			case 'STARTUP':
+				return 'Startup';
+			default:
+				return 'Scheduled';
+		}
+	}
+
+	async function loadJobs(silent = false) {
+		const isLatest = jobsRequestGuard();
+		if (silent) {
+			refreshing = true;
+		} else {
+			loading = true;
+		}
+		error = null;
+		try {
+			const res = unwrap(await api.GET('/api/v1/admin/jobs'));
+			if (!isLatest()) return;
+			jobs = res.jobs;
+		} catch (err) {
+			if (!isLatest()) return;
+			error = err instanceof MiruApiError ? err.detail : 'Failed to load scheduled tasks.';
+		} finally {
+			if (isLatest()) {
+				loading = false;
+				refreshing = false;
+			}
+		}
+	}
+
+	async function toggleJob(job: ScheduledJobDto) {
+		if (togglingIds[job.id]) return;
+		togglingIds = { ...togglingIds, [job.id]: true };
+		error = null;
+		notice = null;
+		try {
+			const updated = unwrap(
+				await api.PATCH('/api/v1/admin/jobs/{id}', {
+					params: { path: { id: job.id } },
+					body: { enabled: !job.enabled }
+				})
+			);
+			jobs = jobs.map((item) => (item.id === updated.id ? updated : item));
+			notice = `${updated.name} ${updated.enabled ? 'enabled' : 'disabled'}.`;
+		} catch (err) {
+			error = err instanceof MiruApiError ? err.detail : `Failed to update ${job.name}.`;
+		} finally {
+			const next = { ...togglingIds };
+			delete next[job.id];
+			togglingIds = next;
+		}
+	}
+
+	async function triggerRun(job: ScheduledJobDto) {
+		if (runningIds[job.id] || job.isRunning || !job.supportsManualRun) return;
+		runningIds = { ...runningIds, [job.id]: true };
+		error = null;
+		notice = null;
+		try {
+			const run = unwrap(
+				await api.POST('/api/v1/admin/jobs/{id}/run', {
+					params: { path: { id: job.id } }
+				})
+			);
+			if (run.status === 'FAILED') {
+				error = `${job.name} failed: ${run.errorDetail ?? 'Unknown error'}`;
+			} else {
+				notice = run.summary ? `${job.name}: ${run.summary}` : `${job.name} completed.`;
+			}
+			await loadJobs(true);
+			if (historyOpen && historyTarget?.id === job.id) {
+				await loadRunHistory(job);
+			}
+		} catch (err) {
+			error = err instanceof MiruApiError ? err.detail : `Failed to run ${job.name}.`;
+		} finally {
+			const next = { ...runningIds };
+			delete next[job.id];
+			runningIds = next;
+		}
+	}
+
+	function openScheduleEditor(job: ScheduledJobDto) {
+		scheduleTarget = job;
+		scheduleCronInput = job.cronExpression;
+		scheduleError = null;
+		scheduleOpen = true;
+	}
+
+	async function saveSchedule(event: SubmitEvent) {
+		event.preventDefault();
+		if (!scheduleTarget || scheduleSubmitting) return;
+		const trimmed = scheduleCronInput.trim();
+		if (!trimmed) {
+			scheduleError = 'Enter a 5-field UTC cron expression or reset to default.';
+			return;
+		}
+		scheduleSubmitting = true;
+		scheduleError = null;
+		notice = null;
+		try {
+			const updated = unwrap(
+				await api.PATCH('/api/v1/admin/jobs/{id}', {
+					params: { path: { id: scheduleTarget.id } },
+					body: { cronExpression: trimmed }
+				})
+			);
+			jobs = jobs.map((item) => (item.id === updated.id ? updated : item));
+			notice = `Updated schedule for ${updated.name}.`;
+			scheduleOpen = false;
+			scheduleTarget = null;
+		} catch (err) {
+			scheduleError = err instanceof MiruApiError ? err.detail : 'Invalid cron expression.';
+		} finally {
+			scheduleSubmitting = false;
+		}
+	}
+
+	async function resetScheduleToDefault() {
+		if (!scheduleTarget || scheduleSubmitting) return;
+		scheduleSubmitting = true;
+		scheduleError = null;
+		notice = null;
+		try {
+			const updated = unwrap(
+				await api.PATCH('/api/v1/admin/jobs/{id}', {
+					params: { path: { id: scheduleTarget.id } },
+					body: { cronExpression: '' }
+				})
+			);
+			jobs = jobs.map((item) => (item.id === updated.id ? updated : item));
+			notice = `Reset ${updated.name} schedule to default (${updated.defaultCronExpression}).`;
+			scheduleOpen = false;
+			scheduleTarget = null;
+		} catch (err) {
+			scheduleError = err instanceof MiruApiError ? err.detail : 'Failed to reset schedule.';
+		} finally {
+			scheduleSubmitting = false;
+		}
+	}
+
+	async function loadRunHistory(job: ScheduledJobDto) {
+		const isLatest = historyRequestGuard();
+		historyLoading = true;
+		historyError = null;
+		try {
+			const res = unwrap(
+				await api.GET('/api/v1/admin/jobs/{id}/runs', {
+					params: { path: { id: job.id }, query: { limit: 30 } }
+				})
+			);
+			if (!isLatest()) return;
+			historyRuns = res.runs;
+		} catch (err) {
+			if (!isLatest()) return;
+			historyError = err instanceof MiruApiError ? err.detail : 'Failed to load run history.';
+		} finally {
+			if (isLatest()) {
+				historyLoading = false;
+			}
+		}
+	}
+
+	function openRunHistory(job: ScheduledJobDto) {
+		historyTarget = job;
+		historyRuns = [];
+		historyError = null;
+		historyOpen = true;
+		void loadRunHistory(job);
+	}
+
+	onMount(() => {
+		void loadJobs();
+	});
+</script>
+
+<section aria-labelledby="scheduled-tasks-heading" class="rounded-xl border border-border bg-surface">
+	<div class="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-3.5 sm:px-5">
+		<div class="min-w-0">
+			<h2 id="scheduled-tasks-heading" class="font-heading text-base font-semibold text-fg-primary">
+				Scheduled Tasks
+			</h2>
+			<p class="mt-0.5 text-xs text-fg-secondary">
+				Leader-managed background jobs running on UTC cron schedules. Trigger a manual run or adjust cadence at any time.
+			</p>
+		</div>
+		<Button
+			variant="outline"
+			size="sm"
+			disabled={loading || refreshing}
+			onclick={() => loadJobs(true)}
+		>
+			<RefreshCw class={cn('h-3.5 w-3.5', refreshing && 'animate-spin motion-reduce:animate-none')} />
+			Refresh
+		</Button>
+	</div>
+
+	{#if notice}
+		<div
+			role="status"
+			class="mx-4 mt-4 flex items-center gap-2 rounded-lg border border-success/40 bg-success-soft px-3.5 py-2.5 text-xs text-success sm:mx-5"
+		>
+			<CheckCircle2 class="h-4 w-4 shrink-0" />
+			<span class="min-w-0 break-words">{notice}</span>
+		</div>
+	{/if}
+
+	{#if error}
+		<div
+			role="alert"
+			class="mx-4 mt-4 flex items-center gap-2 rounded-lg border border-danger/40 bg-danger-soft px-3.5 py-2.5 text-xs text-danger sm:mx-5"
+		>
+			<AlertTriangle class="h-4 w-4 shrink-0" />
+			<span class="min-w-0 break-words">{error}</span>
+		</div>
+	{/if}
+
+	{#if loading && jobs.length === 0}
+		<div class="flex items-center justify-center gap-2 px-5 py-12 text-sm text-fg-secondary">
+			<Loader2 class="h-4 w-4 animate-spin motion-reduce:animate-none" />
+			<span>Loading scheduled tasks…</span>
+		</div>
+	{:else if jobs.length === 0}
+		<div class="p-5">
+			<EmptyState
+				icon={CalendarClock}
+				title="No scheduled tasks registered"
+				description="Background maintenance and sync jobs will appear here once the scheduler is active."
+			/>
+		</div>
+	{:else}
+		<ul class="divide-y divide-border" aria-label="Scheduled tasks list">
+			{#each jobs as job (job.id)}
+				{@const badge = jobStatusBadge(job)}
+				{@const isBusy = job.isRunning || Boolean(runningIds[job.id])}
+				{@const isCustomCron = job.cronExpression !== job.defaultCronExpression}
+				<li class="px-4 py-4 sm:px-5">
+					<div class="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
+						<div class="min-w-0 flex-1 space-y-2">
+							<div class="flex flex-wrap items-center gap-2">
+								<h3 class="font-heading text-sm font-semibold text-fg-primary">
+									{job.name}
+								</h3>
+								<StatusBadge tone={badge.tone} pulse={badge.pulse}>{badge.label}</StatusBadge>
+								<Tag tone="neutral">{formatCategory(job.category)}</Tag>
+								{#if isCustomCron}
+									<Tag tone="primary">Custom schedule</Tag>
+								{/if}
+							</div>
+
+							<p class="text-xs leading-relaxed text-fg-secondary">
+								{job.description}
+							</p>
+
+							<dl class="grid grid-cols-1 gap-2 pt-1 text-xs sm:grid-cols-3">
+								<div class="rounded-lg bg-elevated px-3 py-2">
+									<dt class="font-heading font-semibold text-fg-muted">Schedule</dt>
+									<dd class="mt-1 flex flex-wrap items-center gap-1.5 text-fg-primary">
+										<span>{describeCron(job.cronExpression)}</span>
+										<code class="rounded bg-surface px-1.5 py-0.5 font-mono text-xs font-medium tabular-nums text-fg-secondary">
+											{job.cronExpression}
+										</code>
+									</dd>
+								</div>
+
+								<div class="rounded-lg bg-elevated px-3 py-2">
+									<dt class="font-heading font-semibold text-fg-muted">Last run</dt>
+									<dd class="mt-1 flex flex-wrap items-center gap-1.5 text-fg-primary">
+										{#if job.lastRunAtMs != null}
+											<Timestamp at={job.lastRunAtMs} class="text-xs text-fg-primary" />
+											{#if job.lastDurationMs != null}
+												<span class="font-mono text-xs tabular-nums text-fg-secondary">
+													· {formatDurationMs(job.lastDurationMs)}
+												</span>
+											{/if}
+										{:else}
+											<span class="text-fg-secondary">Never run</span>
+										{/if}
+									</dd>
+								</div>
+
+								<div class="rounded-lg bg-elevated px-3 py-2">
+									<dt class="font-heading font-semibold text-fg-muted">Next run</dt>
+									<dd class="mt-1 flex items-center gap-1.5 text-fg-primary">
+										{#if !job.enabled}
+											<span class="text-fg-secondary">Paused</span>
+										{:else if job.nextRunAtMs != null}
+											<Clock class="h-3.5 w-3.5 shrink-0 text-fg-muted" />
+											<Timestamp at={job.nextRunAtMs} class="text-xs text-fg-primary" />
+										{:else}
+											<span class="text-fg-secondary">Pending</span>
+										{/if}
+									</dd>
+								</div>
+							</dl>
+
+							{#if job.lastError}
+								<p class="flex items-start gap-1.5 text-xs text-danger">
+									<AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" />
+									<span class="min-w-0 break-words">{job.lastError}</span>
+								</p>
+							{:else if job.lastSummary}
+								<p class="text-xs text-fg-secondary break-words">
+									{job.lastSummary}
+								</p>
+							{/if}
+						</div>
+
+						<div class="flex flex-wrap items-center gap-2 lg:shrink-0 lg:justify-end">
+							<button
+								type="button"
+								role="switch"
+								aria-checked={job.enabled}
+								aria-label={`Enable ${job.name}`}
+								disabled={Boolean(togglingIds[job.id])}
+								onclick={() => toggleJob(job)}
+								class={cn(
+									'inline-flex h-9 items-center gap-2 rounded-lg border px-2.5 text-xs font-heading font-semibold transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50',
+									job.enabled
+										? 'border-success/40 bg-success-soft text-success hover:bg-success-soft/80'
+										: 'border-border bg-elevated text-fg-secondary hover:text-fg-primary'
+								)}
+							>
+								<span
+									aria-hidden="true"
+									class={cn(
+										'relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors',
+										job.enabled ? 'bg-success' : 'bg-border-strong'
+									)}
+								>
+									<span
+										class={cn(
+											'inline-block h-3 w-3 rounded-full bg-surface transition-transform',
+											job.enabled ? 'translate-x-3.5' : 'translate-x-0.5'
+										)}
+									></span>
+								</span>
+								<span>{job.enabled ? 'Enabled' : 'Disabled'}</span>
+							</button>
+
+							<Button
+								variant="secondary"
+								size="sm"
+								disabled={isBusy || !job.supportsManualRun}
+								onclick={() => triggerRun(job)}
+							>
+								{#if isBusy}
+									<Loader2 class="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />
+									Running…
+								{:else}
+									<Play class="h-3.5 w-3.5" />
+									Run Now
+								{/if}
+							</Button>
+
+							<Button
+								variant="outline"
+								size="sm"
+								aria-label={`Edit schedule for ${job.name}`}
+								onclick={() => openScheduleEditor(job)}
+							>
+								<SlidersHorizontal class="h-3.5 w-3.5" />
+								Schedule
+							</Button>
+
+							<Button
+								variant="ghost"
+								size="sm"
+								aria-label={`View run history for ${job.name}`}
+								onclick={() => openRunHistory(job)}
+							>
+								<History class="h-3.5 w-3.5" />
+								History
+							</Button>
+						</div>
+					</div>
+				</li>
+			{/each}
+		</ul>
+	{/if}
+</section>
+
+<!-- Schedule Editor Sheet -->
+<Sheet
+	bind:open={scheduleOpen}
+	onOpenChange={(open) => {
+		scheduleOpen = open;
+		if (!open) {
+			scheduleTarget = null;
+			scheduleError = null;
+		}
+	}}
+	title={scheduleTarget ? `Schedule · ${scheduleTarget.name}` : 'Edit Schedule'}
+	description="5-field UTC cron expression (minute hour day-of-month month day-of-week)"
+>
+	{#if scheduleTarget}
+		<form class="flex flex-col gap-4" onsubmit={saveSchedule}>
+			{#if scheduleError}
+				<div role="alert" class="rounded-lg border border-danger/40 bg-danger-soft px-3 py-2 text-xs text-danger">
+					{scheduleError}
+				</div>
+			{/if}
+
+			<div class="space-y-1.5">
+				<label for="cron-expression-input" class="block font-heading text-xs font-semibold text-fg-primary">
+					Cron expression (UTC)
+				</label>
+				<input
+					id="cron-expression-input"
+					type="text"
+					bind:value={scheduleCronInput}
+					placeholder={scheduleTarget.defaultCronExpression}
+					autocomplete="off"
+					spellcheck="false"
+					class="w-full rounded-lg border border-border-strong bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-primary focus:outline-none"
+				/>
+				<p class="text-xs text-fg-secondary">
+					Preview: <span class="font-medium text-fg-primary">{describeCron(scheduleCronInput)}</span>
+				</p>
+				<p class="text-xs text-fg-muted">
+					Default: <code class="font-mono text-xs">{scheduleTarget.defaultCronExpression}</code>
+				</p>
+			</div>
+
+			<div class="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
+				<Button
+					type="button"
+					variant="ghost"
+					size="sm"
+					disabled={scheduleSubmitting || scheduleTarget.cronExpression === scheduleTarget.defaultCronExpression}
+					onclick={resetScheduleToDefault}
+				>
+					<RotateCcw class="h-3.5 w-3.5" />
+					Reset to default
+				</Button>
+				<div class="flex items-center gap-2">
+					<Button
+						type="button"
+						variant="outline"
+						size="sm"
+						disabled={scheduleSubmitting}
+						onclick={() => (scheduleOpen = false)}
+					>
+						Cancel
+					</Button>
+					<Button type="submit" variant="primary" size="sm" disabled={scheduleSubmitting}>
+						{#if scheduleSubmitting}
+							<Loader2 class="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />
+							Saving…
+						{:else}
+							Save schedule
+						{/if}
+					</Button>
+				</div>
+			</div>
+		</form>
+	{/if}
+</Sheet>
+
+<!-- Run History Sheet -->
+<Sheet
+	bind:open={historyOpen}
+	onOpenChange={(open) => {
+		historyOpen = open;
+		if (!open) {
+			historyTarget = null;
+			historyError = null;
+		}
+	}}
+	title={historyTarget ? `Run History · ${historyTarget.name}` : 'Run History'}
+	description="Recent scheduled and manual executions (newest first)"
+>
+	{#if historyError}
+		<div role="alert" class="rounded-lg border border-danger/40 bg-danger-soft px-3 py-2 text-xs text-danger">
+			{historyError}
+		</div>
+	{:else if historyLoading}
+		<div class="flex items-center justify-center gap-2 py-10 text-sm text-fg-secondary">
+			<Loader2 class="h-4 w-4 animate-spin motion-reduce:animate-none" />
+			<span>Loading run history…</span>
+		</div>
+	{:else if historyRuns.length === 0}
+		<EmptyState
+			icon={History}
+			title="No runs recorded yet"
+			description="Execution logs will appear here after the task runs on schedule or manually."
+		/>
+	{:else}
+		<ul class="divide-y divide-border" aria-label="Task run history">
+			{#each historyRuns as run (run.id)}
+				{@const badge = runStatusBadge(run.status)}
+				<li class="py-3 first:pt-0 last:pb-0">
+					<div class="flex flex-wrap items-center justify-between gap-2">
+						<div class="flex flex-wrap items-center gap-1.5">
+							<StatusBadge tone={badge.tone} pulse={badge.pulse}>{badge.label}</StatusBadge>
+							<Tag tone="neutral">{triggerLabel(run.triggerType)}</Tag>
+						</div>
+						<span class="font-mono text-xs tabular-nums text-fg-secondary">
+							{formatDurationMs(run.durationMs)}
+						</span>
+					</div>
+					<div class="mt-1.5 text-xs text-fg-muted">
+						<Timestamp at={run.startedAtMs} class="text-xs text-fg-secondary" />
+					</div>
+					{#if run.errorDetail}
+						<p class="mt-1 text-xs text-danger break-words">{run.errorDetail}</p>
+					{:else if run.summary}
+						<p class="mt-1 text-xs text-fg-secondary break-words">{run.summary}</p>
+					{/if}
+				</li>
+			{/each}
+		</ul>
+	{/if}
+</Sheet>

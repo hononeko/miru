@@ -53,6 +53,14 @@ export type UpdateWebhookTargetRequest = Schemas['UpdateWebhookTargetRequest'];
 export type WebhookDeliveryDto = Schemas['WebhookDeliveryDto'];
 export type WebhookDeliveriesResponse = Schemas['WebhookDeliveriesResponse'];
 
+export type ScheduledJobRunStatus = Schemas['ScheduledJobRunStatus'];
+export type ScheduledJobTriggerType = Schemas['ScheduledJobTriggerType'];
+export type ScheduledJobDto = Schemas['ScheduledJobDto'];
+export type ScheduledJobsResponse = Schemas['ScheduledJobsResponse'];
+export type ScheduledJobRunDto = Schemas['ScheduledJobRunDto'];
+export type ScheduledJobRunsResponse = Schemas['ScheduledJobRunsResponse'];
+export type UpdateScheduledJobRequest = Schemas['UpdateScheduledJobRequest'];
+
 export type UsersListResponse = Schemas['UsersListResponse'];
 export type LinkedUserProfileDto = Schemas['LinkedUserProfileDto'];
 export type UserSummaryDto = Schemas['UserSummaryDto'];

@@ -456,6 +456,7 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 			'API Keys',
 			'Guardrails',
 			'Webhooks',
+			'Tasks',
 			'Import'
 		]);
 

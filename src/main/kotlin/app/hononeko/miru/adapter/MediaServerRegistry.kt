@@ -129,6 +129,34 @@ class MediaServerRegistry(
         )
     val serverStatusChanges: SharedFlow<Unit> = _serverStatusChanges.asSharedFlow()
 
+    @Volatile
+    private var deepLibraryScanAllAction: (suspend () -> Either<MiruError, String>)? = null
+
+    @Volatile
+    private var libraryAccessSyncAllAction: (suspend () -> Either<MiruError, String>)? = null
+
+    @Volatile
+    private var userSyncAllAction: (suspend () -> Either<MiruError, String>)? = null
+
+    internal fun bindScheduledSyncActions(
+        deepLibraryScanAll: suspend () -> Either<MiruError, String>,
+        libraryAccessSyncAll: suspend () -> Either<MiruError, String>,
+        userSyncAll: suspend () -> Either<MiruError, String>,
+    ) {
+        deepLibraryScanAllAction = deepLibraryScanAll
+        libraryAccessSyncAllAction = libraryAccessSyncAll
+        userSyncAllAction = userSyncAll
+    }
+
+    suspend fun runDeepLibraryScanAll(): Either<MiruError, String> =
+        deepLibraryScanAllAction?.invoke() ?: Either.Right("No configured media servers")
+
+    suspend fun runLibraryAccessSyncAll(): Either<MiruError, String> =
+        libraryAccessSyncAllAction?.invoke() ?: Either.Right("No configured media servers")
+
+    suspend fun runUserSyncAll(): Either<MiruError, String> =
+        userSyncAllAction?.invoke() ?: Either.Right("No configured media servers")
+
     fun notifyServerStatusChanged() {
         _serverStatusChanges.tryEmit(Unit)
     }

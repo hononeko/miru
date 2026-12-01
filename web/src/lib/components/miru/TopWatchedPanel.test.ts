@@ -274,4 +274,45 @@ describe('TopWatchedPanel', () => {
 		await fireEvent.click(movieButton);
 		expect(onselect).toHaveBeenCalledWith({ ...sampleMovies[1], kind: 'Movie' }, movieButton);
 	});
+
+	it('updates ranked cards in place without remounting or fading the panel when switching Shows and Movies', async () => {
+		const { container } = render(TopWatchedPanel, {
+			props: {
+				shows: sampleShows,
+				movies: sampleMovies,
+				range: '30d',
+				metric: 'duration',
+				onselect: vi.fn()
+			}
+		});
+
+		const initialPanel = screen.getByRole('tabpanel');
+		const initialItems = Array.from(container.querySelectorAll('ol > li'));
+		const initialButtons = Array.from(container.querySelectorAll('ol > li > button'));
+		const initialBars = Array.from(container.querySelectorAll<HTMLElement>('[data-share-bar]'));
+		expect(initialPanel.className).not.toContain('animate-panel-in');
+		expect(initialItems).toHaveLength(2);
+
+		await fireEvent.click(screen.getByRole('tab', { name: 'Movies' }));
+
+		const moviesPanel = screen.getByRole('tabpanel');
+		expect(moviesPanel).toBe(initialPanel);
+		expect(moviesPanel.id).toBe('top-watched-panel-movies');
+		expect(moviesPanel.getAttribute('aria-labelledby')).toBe('top-watched-tab-movies');
+		expect(moviesPanel.className).not.toContain('animate-panel-in');
+		expect(Array.from(container.querySelectorAll('ol > li'))).toEqual(initialItems);
+		expect(Array.from(container.querySelectorAll('ol > li > button'))).toEqual(initialButtons);
+		expect(Array.from(container.querySelectorAll<HTMLElement>('[data-share-bar]'))).toEqual(initialBars);
+		expect(screen.getByText('Spirited Away')).toBeTruthy();
+		expect(initialBars.map((b) => b.style.transform)).toEqual(['scaleX(1)', 'scaleX(0.5)']);
+
+		await fireEvent.click(screen.getByRole('tab', { name: 'Shows' }));
+
+		expect(screen.getByRole('tabpanel')).toBe(initialPanel);
+		expect(Array.from(container.querySelectorAll('ol > li'))).toEqual(initialItems);
+		expect(Array.from(container.querySelectorAll('ol > li > button'))).toEqual(initialButtons);
+		expect(Array.from(container.querySelectorAll<HTMLElement>('[data-share-bar]'))).toEqual(initialBars);
+		expect(screen.getByText('Severance')).toBeTruthy();
+		expect(initialBars.map((b) => b.style.transform)).toEqual(['scaleX(1)', 'scaleX(0.25)']);
+	});
 });

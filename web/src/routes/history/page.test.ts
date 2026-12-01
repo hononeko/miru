@@ -578,6 +578,61 @@ describe('History search shortcut, direct pagination, and jump to date', () => {
 		expect(screen.queryByTestId('history-jump-status')).toBeNull();
 		expect(screen.queryByRole('button', { name: /Clear filters/ })).toBeNull();
 	});
+
+	it('caps #history-jump-date at local today, rejects future dates without probing, and allows jumping to today', async () => {
+		const formatLocalIso = (d: Date) =>
+			`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+		const now = new Date();
+		const todayIso = formatLocalIso(now);
+		const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+		const tomorrowIso = formatLocalIso(tomorrow);
+
+		const spy = vi.spyOn(api, 'GET').mockImplementation((async (
+			url: string,
+			init?: { params?: { query?: Record<string, unknown> } }
+		) => {
+			const stats = analyticsMockResponse(url);
+			if (stats) return stats;
+			if (url === '/api/v1/users') {
+				return { data: { users: [] }, response: new Response(null, { status: 200 }) };
+			}
+			const query = init?.params?.query ?? {};
+			if (query.pageSize === 1 && (query.from || query.to)) {
+				return {
+					data: { items: [], page: 1, pageSize: 1, totalCount: 0, totalPages: 0 },
+					response: new Response(null, { status: 200 })
+				};
+			}
+			const reqPage = Number(query.page ?? 1);
+			return {
+				data: { items: [], page: reqPage, pageSize: 25, totalCount: 50, totalPages: 2 },
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
+
+		render(HistoryPage);
+		await screen.findByText('Page 1 of 2 · 50 total');
+
+		const dateInput = screen.getByLabelText('Jump to date') as HTMLInputElement;
+		expect(dateInput.max).toBe(todayIso);
+
+		const probeCalls = () =>
+			(spy.mock.calls as unknown as Array<[string, { params?: { query?: Record<string, unknown> } }]>).filter(
+				([url, init]) => url === '/api/v1/history' && init?.params?.query?.pageSize === 1
+			);
+
+		// Attempting to enter tomorrow does not probe the API and resets the input value
+		await fireEvent.change(dateInput, { target: { value: tomorrowIso } });
+		expect(probeCalls()).toHaveLength(0);
+		expect(dateInput.value).toBe('');
+		expect(screen.getByTestId('history-jump-status').textContent).toBe('Select today or an earlier date');
+
+		// Selecting today succeeds and triggers the jump probe
+		await fireEvent.change(dateInput, { target: { value: todayIso } });
+		await waitFor(() => expect(probeCalls()).toHaveLength(1));
+		expect(dateInput.value).toBe(todayIso);
+		expect(screen.getByTestId('history-jump-status').textContent).toContain('Jumped to page 1');
+	});
 });
 
 describe('History ?media= deep-link modal opening', () => {
@@ -1283,5 +1338,60 @@ describe('History Activity Overview & Playback Log layout', () => {
 		const movieBtn = screen.getByRole('button', { name: /Dune/ });
 		await fireEvent.click(movieBtn);
 		expect(openSpy).toHaveBeenCalledWith('rk-dune', expect.objectContaining({ preferSeries: false }));
+	});
+
+	it('renders only non-zero segments in the Direct Play bar so 100% Direct Play fills the track without phantom gaps', async () => {
+		let currentOverview: OverviewStatsResponse = makeRichOverview();
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/stats/overview') {
+				return { data: currentOverview, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/stats/clients') {
+				return { data: EMPTY_CLIENTS, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/stats/heatmap') {
+				return { data: EMPTY_HEATMAP, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/users') {
+				return { data: { users: [] }, response: new Response(null, { status: 200 }) };
+			}
+			return {
+				data: { items: [], page: 1, pageSize: 25, totalCount: 0, totalPages: 0 },
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
+
+		const { unmount } = render(HistoryPage);
+
+		const fullBar = await screen.findByTestId('decision-breakdown-bar');
+		const fullSegments = Array.from(fullBar.querySelectorAll<HTMLElement>('[data-decision-segment]'));
+		expect(fullSegments.map((el) => el.dataset.decisionSegment)).toEqual(['direct-play']);
+		expect(fullSegments[0].style.width).toBe('100%');
+		unmount();
+
+		// 99.4% Direct Play + 0.6% Transcode (0% Direct Stream) renders only the 2 active segments
+		currentOverview = {
+			...makeRichOverview(),
+			totalPlays: 500,
+			decisionBreakdown: {
+				directPlay: 497,
+				directStream: 0,
+				transcode: 3,
+				hwTranscode: 3,
+				total: 500,
+				directPlayPercent: 99.4,
+				directStreamPercent: 0,
+				transcodePercent: 0.6,
+				hwTranscodePercent: 0.6
+			}
+		};
+		render(HistoryPage);
+
+		await waitFor(() => {
+			const mixedBar = screen.getByTestId('decision-breakdown-bar');
+			const mixedSegments = Array.from(mixedBar.querySelectorAll<HTMLElement>('[data-decision-segment]'));
+			expect(mixedSegments.map((el) => el.dataset.decisionSegment)).toEqual(['direct-play', 'transcode']);
+			expect(mixedSegments.map((el) => el.style.width)).toEqual(['99.4%', '0.6%']);
+		});
 	});
 });

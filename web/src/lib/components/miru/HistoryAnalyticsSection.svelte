@@ -94,6 +94,16 @@
 		preferencesStore.prefs.analyticsMetric
 	);
 
+	const decisionSegments = $derived.by(() => {
+		const breakdown = overview?.decisionBreakdown;
+		if (!breakdown || !overview || overview.totalPlays <= 0) return [];
+		return [
+			{ key: 'direct-play', colorClass: 'bg-direct-play', percent: breakdown.directPlayPercent },
+			{ key: 'direct-stream', colorClass: 'bg-direct-stream', percent: breakdown.directStreamPercent },
+			{ key: 'transcode', colorClass: 'bg-hw-transcode', percent: breakdown.transcodePercent }
+		].filter((segment) => segment.percent > 0);
+	});
+
 	const startOverviewRequest = latestRequest();
 	const startHeatmapRequest = latestRequest();
 
@@ -250,19 +260,20 @@
 					</span>
 				</div>
 				{#if overview?.decisionBreakdown && overview.totalPlays > 0}
-					<div class="animate-panel-in flex h-1.5 w-full gap-0.5 overflow-hidden rounded-full bg-subtle">
-						<div
-							class={`h-full rounded-full bg-direct-play transition-[width] duration-500 ease-[var(--ease-out-quart)] motion-reduce:transition-none ${overview.decisionBreakdown.directPlay > 0 ? 'min-w-0.5' : ''}`}
-							style:width={statBarWidth(overview.decisionBreakdown.directPlayPercent)}
-						></div>
-						<div
-							class={`h-full rounded-full bg-direct-stream transition-[width] duration-500 ease-[var(--ease-out-quart)] motion-reduce:transition-none ${overview.decisionBreakdown.directStream > 0 ? 'min-w-0.5' : ''}`}
-							style:width={statBarWidth(overview.decisionBreakdown.directStreamPercent)}
-						></div>
-						<div
-							class={`h-full rounded-full bg-hw-transcode transition-[width] duration-500 ease-[var(--ease-out-quart)] motion-reduce:transition-none ${overview.decisionBreakdown.transcode > 0 ? 'min-w-0.5' : ''}`}
-							style:width={statBarWidth(overview.decisionBreakdown.transcodePercent)}
-						></div>
+					<div
+						data-testid="decision-breakdown-bar"
+						class="animate-panel-in flex h-1.5 w-full gap-0.5 overflow-hidden rounded-full bg-subtle"
+					>
+						{#each decisionSegments as segment (segment.key)}
+							<div
+								data-decision-segment={segment.key}
+								class={cn(
+									'h-full min-w-0.5 rounded-full transition-[width] duration-500 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
+									segment.colorClass
+								)}
+								style:width={statBarWidth(segment.percent)}
+							></div>
+						{/each}
 					</div>
 				{/if}
 				<p class="text-xs text-pretty text-fg-muted">

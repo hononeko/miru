@@ -268,6 +268,7 @@ object AnnualRitualDetector : WrappedPatternDetector {
  */
 object PeakSeasonDetector : WrappedPatternDetector {
     override fun detect(ctx: WrappedPatternContext): List<WrappedPatternCandidate> {
+        if (!ctx.isFullYearForSeasonalStats) return emptyList()
         val zone = ctx.effectiveZone
         val quarterSec = HashMap<MeteorologicalQuarter, Long>()
         MeteorologicalQuarter.entries.forEach { quarterSec[it] = 0L }
@@ -332,6 +333,7 @@ object PeakSeasonDetector : WrappedPatternDetector {
  */
 object SeasonalFormatShiftDetector : WrappedPatternDetector {
     override fun detect(ctx: WrappedPatternContext): List<WrappedPatternCandidate> {
+        if (!ctx.isFullYearForSeasonalStats) return emptyList()
         val zone = ctx.effectiveZone
         val movieByQ = HashMap<MeteorologicalQuarter, Long>()
         val showByQ = HashMap<MeteorologicalQuarter, Long>()

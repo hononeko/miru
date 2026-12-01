@@ -9,11 +9,13 @@ import app.hononeko.miru.persistence.model.DailyUserRollupBucket
 import app.hononeko.miru.persistence.model.MovieImportDayBucket
 import app.hononeko.miru.persistence.model.PersonalPatternPlayRow
 import app.hononeko.miru.persistence.model.PriorMediaPlayRow
+import java.time.LocalDate
+import java.time.Month
 import java.time.ZoneId
 import java.time.ZoneOffset
 
 /** Increment whenever detector logic or payload semantics change to auto-invalidate persisted snapshots. */
-const val CURRENT_DETECTOR_VERSION = 2
+const val CURRENT_DETECTOR_VERSION = 3
 
 enum class PatternFamily(
     val code: String,
@@ -115,9 +117,13 @@ data class WrappedPatternContext(
     val bulkImportedDays: Set<MovieImportDayBucket> = emptySet(),
     val watchedThresholdPercent: Int = DEFAULT_WATCHED_THRESHOLD_PERCENT,
     val enrichedMetadata: Map<MediaItemKey, EnrichedMediaMetadata> = emptyMap(),
+    val referenceDate: LocalDate = LocalDate.of(year, Month.DECEMBER, 31),
 ) {
     val effectiveZone: ZoneId
         get() = timeZone ?: ZoneOffset.UTC
+
+    internal val isFullYearForSeasonalStats: Boolean
+        get() = year < referenceDate.year || (year == referenceDate.year && referenceDate.month == Month.DECEMBER)
 
     internal val orderedPlays: List<PersonalPatternPlayRow> by lazy {
         plays.sortedWith(compareBy<PersonalPatternPlayRow> { it.stoppedAtMs }.thenBy { it.startedAtMs })
@@ -228,7 +234,7 @@ fun inferHemisphere(timeZone: ZoneId?): Hemisphere {
     return if ('/' in id) Hemisphere.NORTHERN else Hemisphere.UNKNOWN
 }
 
-private fun aggregateCompletedTitles(
+internal fun aggregateCompletedTitles(
     orderedPlays: List<PersonalPatternPlayRow>,
     isMovie: Boolean,
     watchedThresholdPercent: Int,

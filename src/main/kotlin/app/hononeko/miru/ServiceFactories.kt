@@ -3,10 +3,12 @@ package app.hononeko.miru
 import app.hononeko.miru.adapter.plex.PlexRuntimeManager
 import app.hononeko.miru.analytics.cache.StatsResultCache
 import app.hononeko.miru.analytics.persistence.AnalyticsQueryRepository
+import app.hononeko.miru.analytics.persistence.PersonalHighlightsSnapshotRepository
 import app.hononeko.miru.analytics.persistence.WrappedSnapshotRepository
 import app.hononeko.miru.analytics.rollup.DEFAULT_WATCHED_THRESHOLD_PERCENT
 import app.hononeko.miru.analytics.service.AnalyticsServices
 import app.hononeko.miru.analytics.service.HistoryQueryService
+import app.hononeko.miru.analytics.service.PersonalHighlightsService
 import app.hononeko.miru.analytics.service.StatsOverviewService
 import app.hononeko.miru.analytics.service.WrappedPatternsService
 import app.hononeko.miru.analytics.service.WrappedStatsService
@@ -56,6 +58,8 @@ internal fun createAnalyticsServices(
     analyticsQueryRepository: AnalyticsQueryRepository = playbackHistoryRepository,
     wrappedSnapshotRepository: WrappedSnapshotRepository? = null,
     wrappedPatternsService: WrappedPatternsService? = null,
+    personalHighlightsSnapshotRepository: PersonalHighlightsSnapshotRepository? = null,
+    personalHighlightsService: PersonalHighlightsService? = null,
     clock: () -> Long = System::currentTimeMillis,
 ): AnalyticsServices =
     AnalyticsServices(
@@ -95,9 +99,20 @@ internal fun createAnalyticsServices(
                         wrappedSnapshotRepository = wrappedSnapshotRepository,
                         authAccountRepository = accountRepository,
                         userPreferencesRepository = userPreferencesRepository,
+                        libraryRepository = libraryRepository,
                         clock = clock,
                         watchedThresholdPercent = watchedThresholdPercent,
                     ),
+            ),
+        personalHighlights =
+            personalHighlightsService ?: PersonalHighlightsService(
+                analyticsQueryRepository = analyticsQueryRepository,
+                snapshotRepository = personalHighlightsSnapshotRepository,
+                authAccountRepository = accountRepository,
+                userPreferencesRepository = userPreferencesRepository,
+                libraryRepository = libraryRepository,
+                clock = clock,
+                watchedThresholdPercent = watchedThresholdPercent,
             ),
     )
 
@@ -109,6 +124,7 @@ internal fun createTautulliImporterService(
     appConfig: AppConfig,
     authAccountRepository: AuthAccountRepository,
     wrappedSnapshotRepository: WrappedSnapshotRepository? = null,
+    personalHighlightsSnapshotRepository: PersonalHighlightsSnapshotRepository? = null,
     onAccountProfileChanged: (String) -> Unit,
 ): TautulliImporterService =
     TautulliImporterService(
@@ -119,5 +135,8 @@ internal fun createTautulliImporterService(
         defaultWatchedThresholdPercent = appConfig.session.watchedThresholdPercent,
         authAccountRepository = authAccountRepository,
         onAccountProfileChanged = onAccountProfileChanged,
-        onHistoryImported = { wrappedSnapshotRepository?.deleteAll() },
+        onHistoryImported = {
+            wrappedSnapshotRepository?.deleteAll()
+            personalHighlightsSnapshotRepository?.deleteAll()
+        },
     )

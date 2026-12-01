@@ -163,6 +163,8 @@ class WrappedPatternsService(
 
             val enrichedMetadata = loadEnrichedMetadata(plays, priorPlays).bind()
 
+            val effectiveZone = timeZone ?: ZoneOffset.UTC
+            val referenceDate = Instant.ofEpochMilli(nowMs).atZone(effectiveZone).toLocalDate()
             val evaluated =
                 patternEngine.evaluate(
                     WrappedPatternContext(
@@ -174,6 +176,7 @@ class WrappedPatternsService(
                         bulkImportedDays = bulkDays,
                         watchedThresholdPercent = watchedThresholdPercent,
                         enrichedMetadata = enrichedMetadata,
+                        referenceDate = referenceDate,
                     ),
                 )
             val stored = evaluated.map { it.toStored() }
@@ -305,7 +308,7 @@ class WrappedPatternsService(
     }
 }
 
-private fun WrappedPatternCandidate.toStored(): StoredWrappedPattern =
+internal fun WrappedPatternCandidate.toStored(): StoredWrappedPattern =
     StoredWrappedPattern(
         id = id,
         kind = kind,

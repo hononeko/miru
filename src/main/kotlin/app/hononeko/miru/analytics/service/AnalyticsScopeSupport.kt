@@ -40,6 +40,7 @@ data class AnalyticsServices(
     val history: HistoryQueryService,
     val statsOverview: StatsOverviewService,
     val wrapped: WrappedStatsService,
+    val personalHighlights: PersonalHighlightsService,
 )
 
 internal fun normalizeOptionalId(value: String?): String? = value?.trim()?.takeIf { it.isNotEmpty() }

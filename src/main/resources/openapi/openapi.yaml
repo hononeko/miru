@@ -3791,6 +3791,43 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
 
+  /api/v1/stats/highlights/current:
+    get:
+      tags: [Stats]
+      operationId: getCurrentPersonalHighlights
+      summary: Retrieve calendar-gated Timely Personal Highlights for the authenticated viewer
+      description: Returns up to 3 timely holiday, astronomical season-start, or evergreen rolling personal highlight cards aggregated across all linked media servers, along with Year in Review spotlight season flags. Strictly personal — returns empty `patterns` for unlinked accounts or when `AUTH_MODE=NONE`.
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: tz
+          in: query
+          required: false
+          description: Optional IANA time zone identifier (e.g. `America/New_York`, `UTC`) overriding `user_preferences.timeZone` for calendar window and hemisphere resolution.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Current calendar-gated Timely Personal Highlights
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PersonalHighlightsResponse'
+        '400':
+          description: Invalid tz parameter
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
   /api/v1/stats/wrapped/{year}:
     get:
       tags: [Stats]
@@ -6944,6 +6981,37 @@ components:
           allOf:
             - $ref: '#/components/schemas/WrappedPatternMediaRefDto'
           nullable: true
+
+    PersonalHighlightsResponse:
+      type: object
+      required:
+        - window
+        - title
+        - isYearInReviewSeason
+        - yearInReviewYear
+        - patterns
+        - computedAtMs
+      properties:
+        window:
+          type: string
+          enum: [halloween, festive, new_year, valentines, spring, summer, autumn, winter, evergreen]
+        title:
+          type: string
+        theme:
+          type: string
+          enum: [festive, halloween, valentines, new_year, spring, summer, autumn, winter]
+          nullable: true
+        isYearInReviewSeason:
+          type: boolean
+        yearInReviewYear:
+          type: integer
+        patterns:
+          type: array
+          items:
+            $ref: '#/components/schemas/WrappedPatternDto'
+        computedAtMs:
+          type: integer
+          format: int64
 
     UserStatsResponse:
       type: object

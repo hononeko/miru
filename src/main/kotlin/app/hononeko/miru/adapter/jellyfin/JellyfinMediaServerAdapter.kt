@@ -724,7 +724,7 @@ class JellyfinMediaServerAdapter(
         private const val DEFAULT_DEVICE_ID = "miru"
         private const val ARTWORK_ACCEPT_HEADER = "image/*, */*;q=0.8"
         private const val DEFAULT_ARTWORK_CONTENT_TYPE = "application/octet-stream"
-        private const val ITEM_QUERY_FIELDS = "MediaSources,MediaStreams,DateCreated,Overview,Genres,Studios,ParentId"
+        private const val ITEM_QUERY_FIELDS = "MediaSources,MediaStreams,DateCreated,Overview,Genres,Studios,People,ParentId"
         private const val DETAILS_QUERY_FIELDS =
             "Overview,Genres,Studios,People,MediaSources,MediaStreams,DateCreated,ChildCount,RecursiveItemCount,ParentId"
         private const val ASCII_SPACE = 0x20

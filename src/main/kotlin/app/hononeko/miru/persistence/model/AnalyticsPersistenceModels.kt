@@ -185,6 +185,7 @@ data class PersonalPatternPlayRow(
     val addedAtMs: Long? = null,
     val cachedSectionKey: String? = null,
     val fileSizeBytes: Long? = null,
+    val grandparentRatingKey: String? = null,
 )
 
 /** Lightweight prior-year play projection for multi-year pattern detectors (rituals, rewatches, slow burn, discovery). */
@@ -199,4 +200,7 @@ data class PriorMediaPlayRow(
     val watchedDurationSec: Int,
     val isWatched: Boolean,
     val stoppedAtMs: Long,
+    val serverId: String? = null,
+    val ratingKey: String? = null,
+    val grandparentRatingKey: String? = null,
 )

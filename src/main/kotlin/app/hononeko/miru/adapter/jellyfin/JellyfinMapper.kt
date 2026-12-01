@@ -219,6 +219,10 @@ object JellyfinMapper {
             audioCodec = audioStream?.codec?.trim()?.takeIf { it.isNotEmpty() },
             addedAtEpochSeconds = parseEpochSeconds(item.dateCreated),
             grandparentRatingKey = grandparentRatingKey,
+            genres = item.genres.orEmpty().map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
+            directors = extractDirectors(item),
+            cast = extractCast(item),
+            studio = firstNonBlankStudio(item),
         )
     }
 
@@ -381,12 +385,22 @@ private fun firstNonBlankStudio(item: JellyfinBaseItemDto): String? =
         ?.name
         ?.trim()
 
+private const val MAX_LIBRARY_CAST_MEMBERS = 10
+
 private fun extractDirectors(item: JellyfinBaseItemDto): List<String> =
     item.people
         .orEmpty()
         .filter { it.type.equals("Director", ignoreCase = true) }
         .mapNotNull { it.name?.trim()?.takeIf { n -> n.isNotEmpty() } }
         .distinct()
+
+private fun extractCast(item: JellyfinBaseItemDto): List<String> =
+    item.people
+        .orEmpty()
+        .filter { it.type.equals("Actor", ignoreCase = true) }
+        .mapNotNull { it.name?.trim()?.takeIf { n -> n.isNotEmpty() } }
+        .distinct()
+        .take(MAX_LIBRARY_CAST_MEMBERS)
 
 private fun resolveDetailsParentTitle(
     mediaType: MediaType,

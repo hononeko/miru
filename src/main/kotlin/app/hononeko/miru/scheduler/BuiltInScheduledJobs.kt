@@ -11,6 +11,7 @@ import arrow.core.Either
 object BuiltInScheduledJobs {
     const val SESSION_CLEANUP = "session_cleanup"
     const val LIBRARY_DEEP_SCAN = "library_deep_scan"
+    const val LIBRARY_METADATA_ENRICH = "library_metadata_enrich"
     const val LIBRARY_ACCESS_SYNC = "library_access_sync"
     const val USER_SYNC = "user_sync"
     const val WRAPPED_PATTERNS_REFRESH = "wrapped_patterns_refresh"
@@ -55,6 +56,19 @@ internal fun createBuiltInScheduledJobDefinitions(
                     defaultCron = "0 4 * * *",
                     supportsManualRun = true,
                     action = { mediaServerRegistry.runDeepLibraryScanAll() },
+                ),
+            )
+            add(
+                ScheduledJobDefinition(
+                    id = BuiltInScheduledJobs.LIBRARY_METADATA_ENRICH,
+                    name = "Library Metadata Enrichment",
+                    description =
+                        "Backfills genres, directors, top cast, and studios for cached media items " +
+                            "missing enriched metadata across configured media servers.",
+                    category = "library",
+                    defaultCron = "30 4 * * *",
+                    supportsManualRun = true,
+                    action = { mediaServerRegistry.runLibraryMetadataEnrichAll() },
                 ),
             )
             add(
@@ -130,6 +144,48 @@ internal suspend fun runDeepLibraryScanAcrossServers(
         "Scanned $succeededServers ${plural(succeededServers, "server", "servers")} " +
             "($totalLibraries ${plural(totalLibraries, "library", "libraries")}, " +
             "$totalItems ${plural(totalItems, "item", "items")})"
+    return Either.Right(if (failedServers > 0) "$base; $failedServers failed" else base)
+}
+
+internal suspend fun runLibraryMetadataEnrichAcrossServers(
+    collectors: List<Pair<ManagedMediaServerRuntime, LibraryStatsCollector>>,
+): Either<MiruError, String> {
+    val active = collectors.filter { (runtime, _) -> runtime.isConfigured() }
+    if (active.isEmpty()) return Either.Right("No configured media servers")
+
+    var enrichedServers = 0
+    var alreadyEnrichedServers = 0
+    var failedServers = 0
+    var totalItems = 0
+    var firstError: MiruError? = null
+
+    for ((_, collector) in active) {
+        collector.enrichMetadataIfNeeded().fold(
+            ifLeft = { error ->
+                failedServers++
+                if (firstError == null) firstError = error
+            },
+            ifRight = { summary ->
+                if (summary != null) {
+                    enrichedServers++
+                    totalItems += summary.totalItemsSynced
+                } else {
+                    alreadyEnrichedServers++
+                }
+            },
+        )
+    }
+
+    if (enrichedServers == 0 && alreadyEnrichedServers == 0 && firstError != null) {
+        return Either.Left(firstError)
+    }
+    if (enrichedServers == 0) {
+        val base = "Metadata already enriched"
+        return Either.Right(if (failedServers > 0) "$base; $failedServers failed" else base)
+    }
+    val base =
+        "Enriched metadata across $enrichedServers ${plural(enrichedServers, "server", "servers")} " +
+            "($totalItems ${plural(totalItems, "item", "items")})"
     return Either.Right(if (failedServers > 0) "$base; $failedServers failed" else base)
 }
 

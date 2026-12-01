@@ -322,4 +322,84 @@ class WrappedPatternsServiceTest :
             serverWide.totalPlays shouldBe 2L
             serverWide.patterns.shouldBeNull()
         }
+
+        test("WrappedPatternsService loads enriched metadata from media_items_cache and emits metadata patterns") {
+            val h = db()
+            seedBasicTopology(h)
+            val history = ExposedPlaybackHistoryRepository(h)
+            val snapshots = ExposedWrappedSnapshotRepository(h)
+            val library = ExposedLibraryRepository(h)
+
+            library
+                .upsertMediaItems(
+                    listOf(
+                        app.hononeko.miru.persistence.model.MediaItemCacheRecord(
+                            serverId = "srv-1",
+                            ratingKey = "rk-m1",
+                            sectionKey = "sec-1",
+                            mediaType = "movie",
+                            title = "Dune",
+                            year = 2021,
+                            addedAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                            genres = listOf("Sci-Fi"),
+                            directors = listOf("Denis Villeneuve"),
+                            studio = "Warner Bros.",
+                            metadataSyncedAtMs = 2_000L,
+                        ),
+                        app.hononeko.miru.persistence.model.MediaItemCacheRecord(
+                            serverId = "srv-1",
+                            ratingKey = "rk-m2",
+                            sectionKey = "sec-1",
+                            mediaType = "movie",
+                            title = "Arrival",
+                            year = 2016,
+                            addedAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                            genres = listOf("Sci-Fi"),
+                            directors = listOf("Denis Villeneuve"),
+                            studio = "Paramount",
+                            metadataSyncedAtMs = 2_000L,
+                        ),
+                        app.hononeko.miru.persistence.model.MediaItemCacheRecord(
+                            serverId = "srv-2",
+                            ratingKey = "rk-m3",
+                            sectionKey = "sec-1",
+                            mediaType = "movie",
+                            title = "Sicario",
+                            year = 2015,
+                            addedAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                            genres = listOf("Thriller"),
+                            directors = listOf("Denis Villeneuve"),
+                            studio = "Lionsgate",
+                            metadataSyncedAtMs = 2_000L,
+                        ),
+                    ),
+                ).shouldBeRight()
+
+            history.insert(insertPlay("m1", "srv-1", "u-1", "Dune", "2025-02-01T20:00:00Z", year = 2021)).shouldBeRight()
+            history.insert(insertPlay("m2", "srv-1", "u-1", "Arrival", "2025-03-01T20:00:00Z", year = 2016)).shouldBeRight()
+            history.insert(insertPlay("m3", "srv-2", "u-2", "Sicario", "2025-04-01T20:00:00Z", year = 2015)).shouldBeRight()
+
+            val service =
+                WrappedPatternsService(
+                    analyticsQueryRepository = history,
+                    wrappedSnapshotRepository = snapshots,
+                    libraryRepository = library,
+                    clock = { Instant.parse("2025-06-01T12:00:00Z").toEpochMilli() },
+                )
+
+            val patterns =
+                service
+                    .getOrComputePatterns(
+                        viewerScopeKey = accountViewerScopeKey("acc-alice"),
+                        userIds = setOf("u-1", "u-2"),
+                        year = 2025,
+                        timeZone = ZoneId.of("America/New_York"),
+                    ).shouldBeRight()
+            val directorCard = patterns.firstOrNull { it.kind == "director_obsession" }.shouldNotBeNull()
+            directorCard.headline shouldBe "Director Spotlight: Denis Villeneuve"
+            directorCard.metricLabel shouldBe "3 films"
+        }
     })

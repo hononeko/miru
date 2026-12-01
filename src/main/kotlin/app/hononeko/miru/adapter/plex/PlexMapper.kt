@@ -224,6 +224,10 @@ object PlexMapper {
             audioCodec = primaryMedia?.audioCodec?.takeIf { it.isNotBlank() } ?: audioStream?.codec?.takeIf { it.isNotBlank() },
             addedAtEpochSeconds = metadata.addedAt,
             grandparentRatingKey = metadata.grandparentRatingKey?.takeIf { it.isNotBlank() },
+            genres = extractTags(metadata.genre),
+            directors = extractTags(metadata.director),
+            cast = extractTags(metadata.role).take(MAX_LIBRARY_CAST_MEMBERS),
+            studio = metadata.studio?.trim()?.takeIf { it.isNotEmpty() },
         )
     }
 
@@ -395,6 +399,8 @@ private fun mapTechnicalSpecs(
         subtitleLanguages = subtitleLanguages,
     )
 }
+
+private const val MAX_LIBRARY_CAST_MEMBERS = 10
 
 private fun extractTags(tags: List<PlexTagDto>?): List<String> =
     tags

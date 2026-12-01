@@ -502,6 +502,14 @@ data class MediaItemTechRecord(
     val audioCodec: String? = null,
 )
 
+data class MediaItemEnrichedMetadataRecord(
+    val genres: List<String> = emptyList(),
+    val directors: List<String> = emptyList(),
+    val cast: List<String> = emptyList(),
+    val studio: String? = null,
+    val metadataSyncedAtMs: Long? = null,
+)
+
 data class MediaItemCacheRecord(
     val serverId: String,
     val ratingKey: String,
@@ -518,6 +526,11 @@ data class MediaItemCacheRecord(
     val updatedAtMs: Long,
     /** The show of an episode, or the artist of a track. Null until a deep scan has seen the item. */
     val grandparentRatingKey: String? = null,
+    val genres: List<String> = emptyList(),
+    val directors: List<String> = emptyList(),
+    val cast: List<String> = emptyList(),
+    val studio: String? = null,
+    val metadataSyncedAtMs: Long? = null,
 )
 
 /** A show or artist that has items in the library cache. */

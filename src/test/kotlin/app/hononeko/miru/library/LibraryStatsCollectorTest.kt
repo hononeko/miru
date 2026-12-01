@@ -1281,4 +1281,76 @@ class LibraryStatsCollectorTest :
                 }
             }
         }
+
+        test("syncDeep persists enriched metadata and enrichMetadataIfNeeded backfills only when metadata_synced_at_ms is null") {
+            createCollectorHarness().use { harness ->
+                runTest {
+                    val movie =
+                        LibraryItemInfo(
+                            ratingKey = "meta-1",
+                            sectionKey = "1",
+                            mediaType = MediaType.MOVIE,
+                            title = "Dune",
+                            year = 2021,
+                            durationMs = 9_300_000L,
+                            fileSizeBytes = 10_000_000_000L,
+                            addedAtEpochSeconds = 1_700_000_000L,
+                            genres = listOf("Sci-Fi", "Adventure"),
+                            directors = listOf("Denis Villeneuve"),
+                            cast = listOf("Timothée Chalamet", "Rebecca Ferguson"),
+                            studio = "Warner Bros.",
+                        )
+                    val adapter =
+                        FakeMediaServerAdapter(
+                            sectionsResult = listOf(LibrarySectionInfo("1", "Movies", LibrarySectionType.MOVIE)).right(),
+                            countHandler = { _, _ -> 1.right() },
+                            itemsHandler = { _, start, _, _ ->
+                                LibraryItemsPage(totalSize = 1, offset = start, items = listOf(movie)).right()
+                            },
+                        )
+                    val collector =
+                        LibraryStatsCollector(
+                            adapter = adapter,
+                            serverIdProvider = { harness.serverId.right() },
+                            libraryRepository = harness.libraryRepository,
+                            scope = this,
+                            clock = { harness.clockMs.get() },
+                        )
+
+                    // Seed a pre-V33 unenriched item (metadataSyncedAtMs = null)
+                    harness.libraryRepository
+                        .upsertMediaItems(
+                            listOf(
+                                MediaItemCacheRecord(
+                                    serverId = harness.serverId,
+                                    ratingKey = "meta-1",
+                                    sectionKey = "1",
+                                    mediaType = "movie",
+                                    title = "Dune",
+                                    year = 2021,
+                                    addedAtMs = 1_700_000_000_000L,
+                                    updatedAtMs = 1_700_000_000_000L,
+                                ),
+                            ),
+                        ).shouldBeRight()
+
+                    // enrichMetadataIfNeeded detects pending items and runs deep sync
+                    val enrichedSummary = collector.enrichMetadataIfNeeded().shouldBeRight().shouldNotBeNull()
+                    enrichedSummary.totalItemsSynced shouldBe 1
+                    adapter.itemsCalls shouldHaveSize 1
+
+                    val cached = harness.libraryRepository.findRecentlyAdded(harness.serverId, "1", limit = 10).shouldBeRight().single()
+                    cached.genres shouldContainExactly listOf("Sci-Fi", "Adventure")
+                    cached.directors shouldContainExactly listOf("Denis Villeneuve")
+                    cached.cast shouldContainExactly listOf("Timothée Chalamet", "Rebecca Ferguson")
+                    cached.studio shouldBe "Warner Bros."
+                    cached.metadataSyncedAtMs.shouldNotBeNull()
+
+                    // Second enrichMetadataIfNeeded is a no-op (returns null, zero upstream calls)
+                    adapter.itemsCalls.clear()
+                    collector.enrichMetadataIfNeeded().shouldBeRight() shouldBe null
+                    adapter.itemsCalls.shouldBeEmpty()
+                }
+            }
+        }
     })

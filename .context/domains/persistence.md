@@ -34,7 +34,7 @@ PostgreSQL, and dual-DB repository tests. Adding a schema change: `flows/add-db-
 | `wrapped_insights_snapshots` | `WrappedInsightsSnapshotsTable` (`Tables.kt`) | `analytics/persistence/WrappedSnapshotRepository.kt` | Persistent Personal Wrapped pattern snapshots PK `(viewer_scope_key, utc_year, time_zone_id)` with `detector_version`, frozen past years, and 24h TTL on current year |
 | `library_sections` | `LibrarySectionsTable` (`Tables.kt`) | `LibraryRepository.kt` | Composite PK `(server_id, section_key)` |
 | `library_snapshots` | `LibrarySnapshotsTable` (`Tables.kt`) | `LibraryRepository.kt` | FK `(server_id, section_key)` -> `library_sections`, stores `aggregates_json` |
-| `media_items_cache` | `MediaItemsCacheTable` (`Tables.kt`) | `LibraryRepository.kt` | Composite PK `(server_id, rating_key)`, `grandparent_rating_key`, single-query stale media join |
+| `media_items_cache` | `MediaItemsCacheTable` (`Tables.kt`) | `LibraryRepository.kt` | Composite PK `(server_id, rating_key)`, `grandparent_rating_key`, enriched metadata (`genres_json`, `directors_json`, `cast_json`, `studio`, `metadata_synced_at_ms`), single-query stale media join |
 | `user_library_access` | `UserLibraryAccessTable` (`Tables.kt`) | `LibraryRepository.kt` | Composite PK `(server_id, external_user_id)`, `all_libraries` + `section_keys_json` |
 | `guardrail_rules` | `GuardrailRulesTable` (`Tables.kt`) | `GuardrailRepository.kt` | PK `rule_type` (`TRANSCODE_4K`, `PAUSED_TIMEOUT`, `CONCURRENT_STREAMS`) |
 | `stream_termination_audit` | `StreamTerminationAuditTable` (`Tables.kt`) | `GuardrailRepository.kt` | Append-only manual & guardrail termination/warning audit log with partial unique `idempotency_key` for deduplicated guardrail audits |

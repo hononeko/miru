@@ -6,6 +6,7 @@ import app.hononeko.miru.persistence.model.ClientStatsRow
 import app.hononeko.miru.persistence.model.LibrarySectionRecord
 import app.hononeko.miru.persistence.model.LibrarySnapshotRecord
 import app.hononeko.miru.persistence.model.MediaItemCacheRecord
+import app.hononeko.miru.persistence.model.MediaItemEnrichedMetadataRecord
 import app.hononeko.miru.persistence.model.MediaItemTechRecord
 import app.hononeko.miru.persistence.model.MediaMetadataRecord
 import app.hononeko.miru.persistence.model.MediaPlayRow
@@ -307,7 +308,38 @@ internal fun ResultRow.toMediaItemCacheRecord(): MediaItemCacheRecord =
         addedAtMs = this[MediaItemsCacheTable.addedAtMs],
         updatedAtMs = this[MediaItemsCacheTable.updatedAtMs],
         grandparentRatingKey = this[MediaItemsCacheTable.grandparentRatingKey],
+        genres = decodeStringListJson(this[MediaItemsCacheTable.genresJson]),
+        directors = decodeStringListJson(this[MediaItemsCacheTable.directorsJson]),
+        cast = decodeStringListJson(this[MediaItemsCacheTable.castJson]),
+        studio = this[MediaItemsCacheTable.studio]?.trim()?.takeIf { it.isNotEmpty() },
+        metadataSyncedAtMs = this[MediaItemsCacheTable.metadataSyncedAtMs],
     )
+
+internal fun ResultRow.toMediaItemEnrichedMetadataRecord(): MediaItemEnrichedMetadataRecord =
+    MediaItemEnrichedMetadataRecord(
+        genres = decodeStringListJson(this[MediaItemsCacheTable.genresJson]),
+        directors = decodeStringListJson(this[MediaItemsCacheTable.directorsJson]),
+        cast = decodeStringListJson(this[MediaItemsCacheTable.castJson]),
+        studio = this[MediaItemsCacheTable.studio]?.trim()?.takeIf { it.isNotEmpty() },
+        metadataSyncedAtMs = this[MediaItemsCacheTable.metadataSyncedAtMs],
+    )
+
+internal fun decodeStringListJson(rawJson: String?): List<String> {
+    if (rawJson.isNullOrBlank()) return emptyList()
+    return try {
+        MiruJson
+            .decodeFromString<List<String>>(rawJson)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+    } catch (e: SerializationException) {
+        rowMapperLogger.warn("Malformed string list JSON in media_items_cache: {}", e.message)
+        emptyList()
+    } catch (e: IllegalArgumentException) {
+        rowMapperLogger.warn("Invalid string list JSON in media_items_cache: {}", e.message)
+        emptyList()
+    }
+}
 
 internal fun ResultRow.toUserLibraryAccessRecord(): UserLibraryAccessRecord {
     val serverId = this[UserLibraryAccessTable.serverId]

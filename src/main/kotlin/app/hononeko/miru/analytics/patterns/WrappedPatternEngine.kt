@@ -75,6 +75,10 @@ class WrappedPatternEngine(
                 DustCollectorDetector,
                 FavoriteDecadeDetector,
                 WidestTimeJumpDetector,
+                DirectorObsessionDetector,
+                SignatureGenreDetector,
+                FrequentFaceDetector,
+                StudioAffinityDetector,
                 DataStreamedDetector,
                 YearBookendsDetector,
             )

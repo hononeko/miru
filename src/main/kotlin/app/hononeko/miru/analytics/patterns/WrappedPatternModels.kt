@@ -13,7 +13,7 @@ import java.time.ZoneId
 import java.time.ZoneOffset
 
 /** Increment whenever detector logic or payload semantics change to auto-invalidate persisted snapshots. */
-const val CURRENT_DETECTOR_VERSION = 1
+const val CURRENT_DETECTOR_VERSION = 2
 
 enum class PatternFamily(
     val code: String,
@@ -50,7 +50,7 @@ data class MediaItemKey(
     val ratingKey: String,
 )
 
-/** Optional metadata enrichment hook (populated by future metadata sync expansion; empty in v1). */
+/** Enriched library metadata loaded from `media_items_cache` for metadata-driven pattern detectors. */
 data class EnrichedMediaMetadata(
     val genres: List<String> = emptyList(),
     val directors: List<String> = emptyList(),

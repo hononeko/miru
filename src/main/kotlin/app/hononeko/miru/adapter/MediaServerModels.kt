@@ -184,6 +184,10 @@ data class LibraryItemInfo(
     val addedAtEpochSeconds: Long? = null,
     /** The show of an episode, or the artist of a track. */
     val grandparentRatingKey: String? = null,
+    val genres: List<String> = emptyList(),
+    val directors: List<String> = emptyList(),
+    val cast: List<String> = emptyList(),
+    val studio: String? = null,
 )
 
 data class LibraryItemsPage(

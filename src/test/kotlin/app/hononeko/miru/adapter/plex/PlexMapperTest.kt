@@ -613,4 +613,30 @@ class PlexMapperTest :
                 """{"machineIdentifier":"m5","product":"Plezy","platform":"Generic","title":"Living Room"}""",
             ).shouldBeNull()
         }
+
+        test("mapLibraryItem parses genres, directors, top-10 cast, and studio from Plex metadata") {
+            val rolesJson =
+                (1..12).joinToString(",") { idx -> """{"tag":"Actor $idx"}""" } +
+                    """,{"tag":"Actor 1"},{"tag":"   "}"""
+            val metadata =
+                MiruJson.decodeFromString<PlexMetadataDto>(
+                    """
+                    {
+                      "ratingKey": "555",
+                      "type": "movie",
+                      "title": "Dune",
+                      "year": 2021,
+                      "studio": " Warner Bros. ",
+                      "Genre": [{"tag": "Sci-Fi"}, {"tag": "Adventure"}, {"tag": "Sci-Fi"}, {"tag": ""}],
+                      "Director": [{"tag": "Denis Villeneuve"}, {"tag": "  "}],
+                      "Role": [$rolesJson]
+                    }
+                    """.trimIndent(),
+                )
+            val item = PlexMapper.mapLibraryItem(sectionKey = "1", metadata = metadata)
+            item.genres shouldBe listOf("Sci-Fi", "Adventure")
+            item.directors shouldBe listOf("Denis Villeneuve")
+            item.cast shouldBe (1..10).map { "Actor $it" }
+            item.studio shouldBe "Warner Bros."
+        }
     })

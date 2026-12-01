@@ -58,6 +58,7 @@ class WrappedStatsService(
             wrappedSnapshotRepository = wrappedSnapshotRepository,
             authAccountRepository = authAccountRepository,
             userPreferencesRepository = userPreferencesRepository,
+            libraryRepository = libraryRepository,
             clock = clock,
             watchedThresholdPercent = watchedThresholdPercent,
         ),

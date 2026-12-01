@@ -26,6 +26,7 @@ private const val PAT_COL_STOPPED_AT_MS = 18
 private const val PAT_COL_ADDED_AT_MS = 19
 private const val PAT_COL_CACHED_SECTION_KEY = 20
 private const val PAT_COL_FILE_SIZE_BYTES = 21
+private const val PAT_COL_GRANDPARENT_RATING_KEY = 22
 
 private const val PRIOR_COL_MEDIA_TYPE = 1
 private const val PRIOR_COL_TITLE = 2
@@ -37,6 +38,9 @@ private const val PRIOR_COL_DURATION_MS = 7
 private const val PRIOR_COL_WATCHED_DURATION_SEC = 8
 private const val PRIOR_COL_IS_WATCHED = 9
 private const val PRIOR_COL_STOPPED_AT_MS = 10
+private const val PRIOR_COL_SERVER_ID = 11
+private const val PRIOR_COL_RATING_KEY = 12
+private const val PRIOR_COL_GRANDPARENT_RATING_KEY = 13
 
 /**
  * Fetches all personal plays (movies, episodes, etc.) across all linked servers for a wrapped year,
@@ -81,7 +85,8 @@ internal fun queryPersonalPlaysForPatterns(
                ph.stopped_at_ms,
                mic.added_at_ms,
                mic.section_key,
-               mic.file_size_bytes
+               mic.file_size_bytes,
+               mic.grandparent_rating_key
         FROM playback_history ph
         LEFT JOIN media_items_cache mic
                ON mic.server_id = ph.server_id
@@ -117,6 +122,7 @@ internal fun queryPersonalPlaysForPatterns(
                         addedAtMs = rs.getObject(PAT_COL_ADDED_AT_MS)?.let { (it as Number).toLong() },
                         cachedSectionKey = rs.getString(PAT_COL_CACHED_SECTION_KEY),
                         fileSizeBytes = rs.getObject(PAT_COL_FILE_SIZE_BYTES)?.let { (it as Number).toLong() },
+                        grandparentRatingKey = rs.getString(PAT_COL_GRANDPARENT_RATING_KEY),
                     )
             }
         }
@@ -156,8 +162,14 @@ internal fun queryPersonalPriorHistoryForPatterns(
                ph.duration_ms,
                ph.watched_duration_sec,
                ph.is_watched,
-               ph.stopped_at_ms
+               ph.stopped_at_ms,
+               ph.server_id,
+               ph.rating_key,
+               mic.grandparent_rating_key
         FROM playback_history ph
+        LEFT JOIN media_items_cache mic
+               ON mic.server_id = ph.server_id
+              AND mic.rating_key = ph.rating_key
         $whereSql
         ORDER BY ph.stopped_at_ms ASC, ph.id ASC
         """.trimIndent()
@@ -178,6 +190,9 @@ internal fun queryPersonalPriorHistoryForPatterns(
                         watchedDurationSec = rs.getInt(PRIOR_COL_WATCHED_DURATION_SEC),
                         isWatched = rs.getBoolean(PRIOR_COL_IS_WATCHED),
                         stoppedAtMs = rs.getLong(PRIOR_COL_STOPPED_AT_MS),
+                        serverId = rs.getString(PRIOR_COL_SERVER_ID),
+                        ratingKey = rs.getString(PRIOR_COL_RATING_KEY),
+                        grandparentRatingKey = rs.getString(PRIOR_COL_GRANDPARENT_RATING_KEY),
                     )
             }
         }

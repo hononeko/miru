@@ -508,4 +508,36 @@ class JellyfinMapperTest :
             mappedPlatform(client = "Infuse", deviceName = "Living Room") shouldBe "Infuse"
             mappedPlatform(client = "   ", deviceName = "   ").shouldBeNull()
         }
+
+        test("mapLibraryItem parses genres, directors, top-10 actors, and studio from Jellyfin item") {
+            val people =
+                buildList {
+                    add(JellyfinPersonDto(name = "Denis Villeneuve", type = "Director"))
+                    add(JellyfinPersonDto(name = "Denis Villeneuve", type = "director"))
+                    add(JellyfinPersonDto(name = "Hans Zimmer", type = "Composer"))
+                    (1..12).forEach { idx ->
+                        add(JellyfinPersonDto(name = "Actor $idx", type = "Actor"))
+                    }
+                    add(JellyfinPersonDto(name = "Actor 1", type = "Actor"))
+                    add(JellyfinPersonDto(name = "   ", type = "Actor"))
+                }
+            val item =
+                JellyfinMapper.mapLibraryItem(
+                    sectionKey = "lib-movies",
+                    item =
+                        JellyfinBaseItemDto(
+                            id = "jf-555",
+                            name = "Dune",
+                            type = "Movie",
+                            productionYear = 2021,
+                            genres = listOf("Sci-Fi", " Sci-Fi ", "Drama", ""),
+                            studios = listOf(JellyfinNameIdPairDto(name = "  "), JellyfinNameIdPairDto(name = "Legendary Pictures")),
+                            people = people,
+                        ),
+                )
+            item.genres shouldContainExactly listOf("Sci-Fi", "Drama")
+            item.directors shouldContainExactly listOf("Denis Villeneuve")
+            item.cast shouldContainExactly (1..10).map { "Actor $it" }
+            item.studio shouldBe "Legendary Pictures"
+        }
     })

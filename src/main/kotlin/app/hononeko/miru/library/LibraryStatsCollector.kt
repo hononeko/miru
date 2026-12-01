@@ -144,6 +144,23 @@ class LibraryStatsCollector(
             syncDeepLocked(sectionKeyFilter)
         }
 
+    /**
+     * Checks whether this server has cached media items with unsynced metadata (`metadata_synced_at_ms IS NULL`)
+     * and runs a deep sync if needed. Returns `null` when all cached items are already enriched.
+     */
+    suspend fun enrichMetadataIfNeeded(): Either<MiruError, LibrarySyncSummary?> =
+        syncMutex.withLock {
+            either {
+                val serverId = serverIdProvider().bind()
+                val pendingCount = libraryRepository.countItemsNeedingMetadataEnrichment(serverId).bind()
+                if (pendingCount <= 0L) {
+                    null
+                } else {
+                    syncDeepLocked(sectionKeyFilter = null).bind()
+                }
+            }
+        }
+
     suspend fun syncTimelineIncremental(sectionKeyFilter: String): Either<MiruError, LibrarySyncSummary> =
         syncMutex.withLock {
             syncTimelineIncrementalLocked(sectionKeyFilter)
@@ -509,7 +526,13 @@ class LibraryStatsCollector(
                     if (item.ratingKey.isBlank() || !seenKeys.add(item.ratingKey)) {
                         continue
                     }
-                    val cacheRecord = item.toCacheRecord(serverId = serverId, sectionKey = section.sectionKey, nowMs = itemTimestampMs)
+                    val cacheRecord =
+                        item.toCacheRecord(
+                            serverId = serverId,
+                            sectionKey = section.sectionKey,
+                            nowMs = itemTimestampMs,
+                            markMetadataSynced = item.hasEnrichedMetadata(),
+                        )
                     uniquePageItems += item to cacheRecord
                 }
 
@@ -676,7 +699,13 @@ class LibraryStatsCollector(
                         byVideoCodec = byVideoCodec,
                         byAudioCodec = byAudioCodec,
                     )
-                    pageItems += item.toCacheRecord(serverId = serverId, sectionKey = section.sectionKey, nowMs = itemTimestampMs)
+                    pageItems +=
+                        item.toCacheRecord(
+                            serverId = serverId,
+                            sectionKey = section.sectionKey,
+                            nowMs = itemTimestampMs,
+                            markMetadataSynced = true,
+                        )
                 }
 
                 if (pageItems.isNotEmpty()) {
@@ -828,10 +857,14 @@ class LibraryStatsCollector(
         }
     }
 
+    private fun LibraryItemInfo.hasEnrichedMetadata(): Boolean =
+        genres.isNotEmpty() || directors.isNotEmpty() || cast.isNotEmpty() || !studio.isNullOrBlank()
+
     private fun LibraryItemInfo.toCacheRecord(
         serverId: String,
         sectionKey: String,
         nowMs: Long,
+        markMetadataSynced: Boolean,
     ): MediaItemCacheRecord =
         MediaItemCacheRecord(
             serverId = serverId,
@@ -854,6 +887,11 @@ class LibraryStatsCollector(
             addedAtMs = addedAtEpochSeconds?.let { it * MILLIS_PER_SECOND } ?: nowMs,
             updatedAtMs = nowMs,
             grandparentRatingKey = grandparentRatingKey,
+            genres = genres,
+            directors = directors,
+            cast = cast,
+            studio = studio,
+            metadataSyncedAtMs = if (markMetadataSynced) nowMs else null,
         )
 
     private suspend fun run() {

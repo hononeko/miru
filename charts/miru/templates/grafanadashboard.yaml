@@ -1,0 +1,48 @@
+{{- if and .Values.metrics.enabled .Values.metrics.grafanaOperator.enabled -}}
+apiVersion: grafana.integreatly.org/v1beta1
+kind: GrafanaDashboard
+metadata:
+  name: {{ include "miru.fullname" . }}
+  {{- with .Values.metrics.grafanaOperator.namespace }}
+  namespace: {{ . }}
+  {{- end }}
+  labels:
+    {{- include "miru.labels" . | nindent 4 }}
+    {{- with .Values.metrics.grafanaOperator.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- with .Values.metrics.grafanaOperator.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  instanceSelector:
+    {{- toYaml .Values.metrics.grafanaOperator.instanceSelector | nindent 4 }}
+  {{- if .Values.metrics.grafanaOperator.allowCrossNamespaceImport }}
+  allowCrossNamespaceImport: true
+  {{- end }}
+  {{- with .Values.metrics.grafanaOperator.folder }}
+  folder: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.metrics.grafanaOperator.folderRef }}
+  folderRef: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.metrics.grafanaOperator.folderUID }}
+  folderUID: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.metrics.grafanaOperator.resyncPeriod }}
+  resyncPeriod: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.metrics.grafanaOperator.uid }}
+  uid: {{ . | quote }}
+  {{- end }}
+  {{- if .Values.metrics.grafanaOperator.suspend }}
+  suspend: true
+  {{- end }}
+  {{- with .Values.metrics.grafanaOperator.variables }}
+  variables:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  json: |-
+    {{- .Files.Get "files/miru-dashboard.json" | nindent 4 }}
+{{- end }}

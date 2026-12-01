@@ -536,6 +536,70 @@
             "labels": { "type": "object" },
             "annotations": { "type": "object" }
           }
+        },
+        "grafanaOperator": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "namespace": { "type": "string" },
+            "labels": { "type": "object" },
+            "annotations": { "type": "object" },
+            "instanceSelector": {
+              "type": "object",
+              "properties": {
+                "matchLabels": {
+                  "type": "object",
+                  "additionalProperties": { "type": "string" }
+                },
+                "matchExpressions": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "key": { "type": "string", "minLength": 1 },
+                      "operator": {
+                        "type": "string",
+                        "enum": ["In", "NotIn", "Exists", "DoesNotExist"]
+                      },
+                      "values": {
+                        "type": "array",
+                        "items": { "type": "string" }
+                      }
+                    },
+                    "required": ["key", "operator"],
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "additionalProperties": false
+            },
+            "allowCrossNamespaceImport": { "type": "boolean" },
+            "folder": { "type": "string" },
+            "folderRef": { "type": "string" },
+            "folderUID": { "type": "string" },
+            "resyncPeriod": {
+              "type": "string",
+              "pattern": "^$|^([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$"
+            },
+            "uid": {
+              "type": "string",
+              "maxLength": 40,
+              "pattern": "^$|^[a-zA-Z0-9_-]+$"
+            },
+            "suspend": { "type": "boolean" },
+            "variables": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": { "type": "string", "minLength": 1 },
+                  "value": { "type": "string" }
+                },
+                "required": ["name", "value"],
+                "additionalProperties": false
+              }
+            }
+          }
         }
       }
     },

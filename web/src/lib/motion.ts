@@ -61,3 +61,92 @@ export function streamCardOut(
 				: `opacity: ${t}; pointer-events: none; transform: translateY(${(-u * 4).toFixed(2)}px) scale(${(0.97 + 0.03 * t).toFixed(4)});`
 	};
 }
+
+let cancelActiveScroll: (() => void) | null = null;
+
+const SCROLL_CANCEL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ']);
+
+export interface QuickScrollOptions {
+	/** Scroll animation duration in milliseconds (default 320). */
+	duration?: number;
+}
+
+/**
+ * Animates a crisp, quick ease-out-quart scroll to an element while honoring its CSS `scroll-margin-top`,
+ * yielding immediately on manual user scroll input, and snapping instantly under `prefers-reduced-motion`.
+ */
+export function quickScrollToElement(
+	el: HTMLElement | null | undefined,
+	options: QuickScrollOptions = {}
+): () => void {
+	cancelActiveScroll?.();
+	cancelActiveScroll = null;
+
+	if (!el || typeof window === 'undefined') return () => {};
+
+	const scrollMarginTop =
+		typeof getComputedStyle === 'function'
+			? Number.parseFloat(getComputedStyle(el).scrollMarginTop) || 0
+			: 0;
+	const docEl = document.documentElement;
+	const maxScroll = Math.max(0, (docEl?.scrollHeight ?? 0) - window.innerHeight);
+	const rawTarget = el.getBoundingClientRect().top + window.scrollY - scrollMarginTop;
+	const targetY = Math.min(Math.max(0, rawTarget), maxScroll);
+	const startY = window.scrollY;
+	const delta = targetY - startY;
+
+	if (
+		prefersReducedMotion() ||
+		Math.abs(delta) < 1 ||
+		typeof requestAnimationFrame !== 'function' ||
+		typeof window.scrollTo !== 'function'
+	) {
+		if (typeof window.scrollTo === 'function' && Math.abs(delta) >= 1) {
+			window.scrollTo(0, targetY);
+		} else if (typeof el.scrollIntoView === 'function') {
+			el.scrollIntoView({ behavior: 'auto', block: 'start' });
+		}
+		return () => {};
+	}
+
+	const duration = Math.max(1, options.duration ?? 320);
+	const startTime = performance.now();
+	let rafId: number | null = null;
+	let stopped = false;
+
+	const stop = () => {
+		if (stopped) return;
+		stopped = true;
+		if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+			cancelAnimationFrame(rafId);
+			rafId = null;
+		}
+		window.removeEventListener('wheel', stop);
+		window.removeEventListener('touchstart', stop);
+		window.removeEventListener('keydown', onKeyDown);
+		if (cancelActiveScroll === stop) cancelActiveScroll = null;
+	};
+
+	const onKeyDown = (e: KeyboardEvent) => {
+		if (SCROLL_CANCEL_KEYS.has(e.key)) stop();
+	};
+
+	window.addEventListener('wheel', stop, { passive: true });
+	window.addEventListener('touchstart', stop, { passive: true });
+	window.addEventListener('keydown', onKeyDown, { passive: true });
+	cancelActiveScroll = stop;
+
+	const step = (now: number) => {
+		if (stopped) return;
+		const progress = Math.min(1, Math.max(0, (now - startTime) / duration));
+		window.scrollTo(0, startY + delta * easeOutQuart(progress));
+		if (progress < 1) {
+			rafId = requestAnimationFrame(step);
+		} else {
+			stop();
+		}
+	};
+
+	rafId = requestAnimationFrame(step);
+	return stop;
+}

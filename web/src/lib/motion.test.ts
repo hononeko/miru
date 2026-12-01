@@ -1,5 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { easeInQuad, easeOutQuart, motionDuration, streamCardIn, streamCardOut } from './motion';
+import {
+	easeInQuad,
+	easeOutQuart,
+	motionDuration,
+	quickScrollToElement,
+	streamCardIn,
+	streamCardOut
+} from './motion';
 
 describe('motion helpers', () => {
 	afterEach(() => {
@@ -35,5 +42,50 @@ describe('motion helpers', () => {
 		expect(reducedExit.duration).toBe(80);
 		expect(reducedExit.css?.(0.5, 0.5)).toBe('opacity: 0.5; pointer-events: none;');
 		expect(motionDuration(220)).toBe(0);
+	});
+
+	it('quickScrollToElement animates with easeOutQuart honoring scroll-margin-top, yields on wheel, and snaps under reduced motion', () => {
+		const target = document.createElement('section');
+		document.body.appendChild(target);
+		vi.spyOn(target, 'getBoundingClientRect').mockReturnValue({ top: 640 } as DOMRect);
+		vi.spyOn(window, 'getComputedStyle').mockReturnValue({ scrollMarginTop: '40px' } as CSSStyleDeclaration);
+		Object.defineProperty(document.documentElement, 'scrollHeight', { configurable: true, value: 2000 });
+		Object.defineProperty(window, 'innerHeight', { configurable: true, value: 800 });
+		Object.defineProperty(window, 'scrollY', { configurable: true, value: 0 });
+		const scrollToSpy = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+
+		// Normal motion: animates via rAF and cancels cleanly on user wheel input
+		vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: false } as MediaQueryList);
+		let rafCb: FrameRequestCallback | null = null;
+		vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+			rafCb = cb;
+			return 42;
+		});
+		const cancelRaf = vi.fn();
+		vi.stubGlobal('cancelAnimationFrame', cancelRaf);
+		const startNow = 1000;
+		vi.spyOn(performance, 'now').mockReturnValue(startNow);
+
+		const stop = quickScrollToElement(target, { duration: 300 });
+		expect(rafCb).toBeTruthy();
+
+		// Halfway (150ms): targetY is 640 - 40 = 600; easeOutQuart(0.5) = 0.9375 -> 562.5
+		rafCb!(startNow + 150);
+		expect(scrollToSpy).toHaveBeenLastCalledWith(0, 600 * easeOutQuart(0.5));
+
+		// Manual wheel input immediately yields control
+		window.dispatchEvent(new Event('wheel'));
+		expect(cancelRaf).toHaveBeenCalledWith(42);
+		stop();
+
+		// Reduced motion: jumps straight to targetY without scheduling rAF
+		scrollToSpy.mockClear();
+		rafCb = null;
+		vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: true } as MediaQueryList);
+		quickScrollToElement(target, { duration: 300 });
+		expect(scrollToSpy).toHaveBeenCalledWith(0, 600);
+		expect(rafCb).toBeNull();
+
+		target.remove();
 	});
 });

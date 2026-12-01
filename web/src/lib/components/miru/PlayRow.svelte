@@ -51,6 +51,8 @@
 		/** A row inside a card (raised, no border) rather than a card of its own */
 		inset?: boolean;
 		showPoster?: boolean;
+		/** Makes the entire card a single clickable button opening media details (ignored when `onopen` is set). */
+		clickableCard?: boolean;
 		selected?: boolean;
 		/** Opens the play's details; without it there is no Details button */
 		onopen?: () => void;
@@ -62,6 +64,7 @@
 		showServer = false,
 		inset = false,
 		showPoster = false,
+		clickableCard = false,
 		selected = false,
 		onopen
 	}: Props = $props();
@@ -73,6 +76,7 @@
 	);
 	const player = $derived(play.playerName || play.playerProduct || play.playerPlatform || null);
 	const meta = $derived([titles.secondary, who, player].filter(Boolean).join(' · '));
+	const isWholeCardClickable = $derived(clickableCard && !onopen);
 
 	function openMedia() {
 		const sid = play.serverId?.trim();
@@ -80,76 +84,134 @@
 	}
 </script>
 
-<div
-	data-testid="play-row"
-	class={cn(
-		'flex w-full text-left transition-colors',
-		showPoster ? 'flex-row items-center gap-3' : 'flex-col gap-2',
-		inset ? 'rounded-lg bg-elevated px-3 py-2.5' : 'rounded-xl border p-3 shadow-xs dark:shadow-none',
-		!inset && (selected ? 'border-primary bg-primary-soft/60' : 'border-border bg-surface')
-	)}
->
-	{#if showPoster}
-		<button
-			type="button"
-			onclick={openMedia}
-			aria-label={`View media details for ${titles.primary}`}
-			class="group shrink-0 cursor-pointer overflow-hidden rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-		>
-			<ProxiedImage
-				src={play.thumbUrl}
-				serverId={play.serverId}
-				alt={titles.primary}
-				fallbackLabel={titles.primary}
-				variant="poster"
-				class="h-[78px] w-[52px] transition-transform duration-200 ease-[var(--ease-out-quart)] group-hover:scale-[1.03] motion-reduce:transition-none motion-reduce:group-hover:scale-100 sm:h-[84px] sm:w-14"
-			/>
-		</button>
-	{/if}
-	<div class={showPoster ? 'flex min-w-0 flex-1 flex-col gap-2' : 'contents'}>
-		<div class="flex items-start justify-between gap-2">
-			<div class="min-w-0">
+{#snippet posterImage(decorative: boolean)}
+	<ProxiedImage
+		src={play.thumbUrl}
+		serverId={play.serverId}
+		alt={decorative ? '' : titles.primary}
+		fallbackLabel={titles.primary}
+		variant="poster"
+		class="h-[78px] w-[52px] transition-transform duration-200 ease-[var(--ease-out-quart)] group-hover:scale-[1.03] motion-reduce:transition-none motion-reduce:group-hover:scale-100 sm:h-[84px] sm:w-14"
+	/>
+{/snippet}
+
+{#snippet rowMetaAndFooter()}
+	<div class="flex flex-wrap items-center justify-between gap-2">
+		<StatusBadge tone={decision.tone}>{decision.label}</StatusBadge>
+		<div class="flex items-center gap-2.5">
+			<span class="font-mono text-xs text-fg-muted tabular-nums">
+				{formatDurationSec(play.watchedDurationSec)} · <Timestamp at={play.stoppedAtMs} />
+			</span>
+			{#if onopen}
 				<button
 					type="button"
-					onclick={openMedia}
-					class="inline-flex min-h-6 max-w-full cursor-pointer items-center text-left text-fg-primary hover:text-cyan-hi hover:underline"
+					onclick={onopen}
+					class="inline-flex min-h-6 cursor-pointer items-center rounded-sm font-heading text-xs font-semibold text-cyan-hi hover:underline"
 				>
-					<span class="block truncate font-heading text-sm font-semibold">{titles.primary}</span>
+					Details
 				</button>
-				{#if meta}
-					<p class="truncate text-xs text-fg-secondary">{meta}</p>
-				{/if}
-				{#if showServer}
-					<div class="mt-1">
-						<ServerBadge serverId={play.serverId} serverType={play.serverType} serverName={play.serverName} />
-					</div>
-				{/if}
-			</div>
-			<span
-				class={cn(
-					'shrink-0 font-mono text-xs font-bold tabular-nums',
-					play.isWatched ? 'text-cyan-hi' : 'text-fg-muted'
-				)}
-			>
-				{Math.round(play.completionPercent)}%
-			</span>
-		</div>
-		<div class="flex flex-wrap items-center justify-between gap-2">
-			<StatusBadge tone={decision.tone}>{decision.label}</StatusBadge>
-			<div class="flex items-center gap-2.5">
-				<span class="font-mono text-xs text-fg-muted tabular-nums">
-					{formatDurationSec(play.watchedDurationSec)} · <Timestamp at={play.stoppedAtMs} />
-				</span>
-				{#if onopen}
-					<button
-						type="button"
-						onclick={onopen}
-						class="inline-flex min-h-6 cursor-pointer items-center rounded-sm font-heading text-xs font-semibold text-cyan-hi hover:underline"
-					>
-						Details
-					</button>
-				{/if}
-			</div>
+			{/if}
 		</div>
 	</div>
-</div>
+{/snippet}
+
+{#if isWholeCardClickable}
+	<button
+		type="button"
+		data-testid="play-row"
+		onclick={openMedia}
+		class={cn(
+			'group miru-card-hover flex w-full cursor-pointer text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.99] motion-reduce:active:scale-100',
+			showPoster ? 'flex-row items-center gap-3' : 'flex-col gap-2',
+			inset
+				? 'rounded-lg bg-elevated px-3 py-2.5 hover:bg-subtle/70'
+				: 'rounded-xl border p-3 shadow-xs hover:border-cyan hover:shadow-sm dark:shadow-none dark:hover:shadow-none',
+			!inset && (selected ? 'border-primary bg-primary-soft/60' : 'border-border bg-surface')
+		)}
+	>
+		{#if showPoster}
+			<div class="shrink-0 overflow-hidden rounded-lg">
+				{@render posterImage(true)}
+			</div>
+		{/if}
+		<div class={showPoster ? 'flex min-w-0 flex-1 flex-col gap-2' : 'contents'}>
+			<div class="flex items-start justify-between gap-2">
+				<div class="min-w-0">
+					<span
+						class="block truncate font-heading text-sm font-semibold text-fg-primary transition-colors group-hover:text-cyan-hi group-hover:underline"
+					>
+						{titles.primary}
+					</span>
+					{#if meta}
+						<p class="truncate text-xs text-fg-secondary">{meta}</p>
+					{/if}
+					{#if showServer}
+						<div class="mt-1">
+							<ServerBadge serverId={play.serverId} serverType={play.serverType} serverName={play.serverName} />
+						</div>
+					{/if}
+				</div>
+				<span
+					class={cn(
+						'shrink-0 font-mono text-xs font-bold tabular-nums',
+						play.isWatched ? 'text-cyan-hi' : 'text-fg-muted'
+					)}
+				>
+					{Math.round(play.completionPercent)}%
+				</span>
+			</div>
+			{@render rowMetaAndFooter()}
+		</div>
+	</button>
+{:else}
+	<div
+		data-testid="play-row"
+		class={cn(
+			'flex w-full text-left transition-colors',
+			showPoster ? 'flex-row items-center gap-3' : 'flex-col gap-2',
+			inset ? 'rounded-lg bg-elevated px-3 py-2.5' : 'rounded-xl border p-3 shadow-xs dark:shadow-none',
+			!inset && (selected ? 'border-primary bg-primary-soft/60' : 'border-border bg-surface')
+		)}
+	>
+		{#if showPoster}
+			<button
+				type="button"
+				onclick={openMedia}
+				aria-label={`View media details for ${titles.primary}`}
+				class="group shrink-0 cursor-pointer overflow-hidden rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+			>
+				{@render posterImage(false)}
+			</button>
+		{/if}
+		<div class={showPoster ? 'flex min-w-0 flex-1 flex-col gap-2' : 'contents'}>
+			<div class="flex items-start justify-between gap-2">
+				<div class="min-w-0">
+					<button
+						type="button"
+						onclick={openMedia}
+						class="inline-flex min-h-6 max-w-full cursor-pointer items-center text-left text-fg-primary hover:text-cyan-hi hover:underline"
+					>
+						<span class="block truncate font-heading text-sm font-semibold">{titles.primary}</span>
+					</button>
+					{#if meta}
+						<p class="truncate text-xs text-fg-secondary">{meta}</p>
+					{/if}
+					{#if showServer}
+						<div class="mt-1">
+							<ServerBadge serverId={play.serverId} serverType={play.serverType} serverName={play.serverName} />
+						</div>
+					{/if}
+				</div>
+				<span
+					class={cn(
+						'shrink-0 font-mono text-xs font-bold tabular-nums',
+						play.isWatched ? 'text-cyan-hi' : 'text-fg-muted'
+					)}
+				>
+					{Math.round(play.completionPercent)}%
+				</span>
+			</div>
+			{@render rowMetaAndFooter()}
+		</div>
+	</div>
+{/if}

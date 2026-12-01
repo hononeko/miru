@@ -33,9 +33,11 @@
 	import { cn, formatPreferencePreview, validatePassword } from '$lib/utils';
 	import {
 		buildPersonalHighlightsCacheKey,
+		clearDismissedHighlightsWindowKey,
 		formatPatternEyebrow,
 		getPatternThemeAccent,
 		getSupportedTimeZones,
+		readDismissedHighlightsWindowKey,
 		resolveBrowserTimeZone,
 		resolveEffectiveTimeZone,
 		resolvePersonalHighlightsScopeKey
@@ -49,7 +51,12 @@
 
 	type DisplayPreferencesDraft = Pick<
 		UpdateUserPreferencesRequest,
-		'timeFormat' | 'dateFormat' | 'defaultStatsRange' | 'relativeTimestamps' | 'analyticsMetric'
+		| 'timeFormat'
+		| 'dateFormat'
+		| 'defaultStatsRange'
+		| 'relativeTimestamps'
+		| 'analyticsMetric'
+		| 'showDashboardHighlights'
 	> & {
 		timeZone: string;
 	};
@@ -89,6 +96,7 @@
 			defaultStatsRange: preferencesStore.prefs.defaultStatsRange,
 			relativeTimestamps: preferencesStore.prefs.relativeTimestamps,
 			analyticsMetric: preferencesStore.prefs.analyticsMetric,
+			showDashboardHighlights: preferencesStore.prefs.showDashboardHighlights,
 			timeZone: preferencesStore.prefs.timeZone ?? ''
 		};
 	}
@@ -119,6 +127,7 @@
 	}
 
 	let highlights = $state<PersonalHighlightsResponse | null>(readInitialHighlights());
+	let dismissedWindowKey = $state<string | null>(readDismissedHighlightsWindowKey());
 
 	async function loadPersonalHighlights(cacheKey: string, tz: string | null) {
 		const isLatest = startHighlightsRequest();
@@ -249,6 +258,21 @@
 			: 'Personal playback highlights across your servers'
 	);
 
+	const effectiveHighlightsWindowKey = $derived(
+		highlights ? highlights.windowKey?.trim() || highlights.window : null
+	);
+
+	const canRestoreDashboardHighlights = $derived(
+		preferencesStore.prefs.showDashboardHighlights &&
+			effectiveHighlightsWindowKey !== null &&
+			dismissedWindowKey === effectiveHighlightsWindowKey
+	);
+
+	function handleRestoreDashboardHighlights() {
+		clearDismissedHighlightsWindowKey();
+		dismissedWindowKey = null;
+	}
+
 	const principalDisplayLabel = $derived(
 		authStore.principal?.displayName || authStore.principal?.username || 'Guest'
 	);
@@ -263,6 +287,7 @@
 			draft.defaultStatsRange !== preferencesStore.prefs.defaultStatsRange ||
 			draft.relativeTimestamps !== preferencesStore.prefs.relativeTimestamps ||
 			draft.analyticsMetric !== preferencesStore.prefs.analyticsMetric ||
+			draft.showDashboardHighlights !== preferencesStore.prefs.showDashboardHighlights ||
 			draft.timeZone !== (preferencesStore.prefs.timeZone ?? '')
 	);
 
@@ -344,6 +369,7 @@
 			p.defaultStatsRange,
 			p.relativeTimestamps,
 			p.analyticsMetric,
+			p.showDashboardHighlights,
 			p.timeZone ?? ''
 		]);
 		if (key !== lastPrefsKey) {
@@ -373,11 +399,16 @@
 		preferencesError = null;
 		preferencesSuccess = null;
 		savingPreferences = true;
+		const wasDashboardHighlightsDisabled = !preferencesStore.prefs.showDashboardHighlights;
 		try {
-			await preferencesStore.save({
+			const saved = await preferencesStore.save({
 				...preferencesStore.prefs,
 				...draft
 			});
+			if (wasDashboardHighlightsDisabled && saved.showDashboardHighlights) {
+				clearDismissedHighlightsWindowKey();
+				dismissedWindowKey = null;
+			}
 			dirtyPrefs = false;
 			preferencesSuccess = 'Preferences saved.';
 		} catch (err) {
@@ -669,18 +700,29 @@
 							</p>
 						</div>
 					</div>
-					<a
-						href={yearInReviewHref}
-						class={cn(
-							'inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-lg px-2.5 py-1.5 font-heading text-xs font-semibold transition-colors duration-150 ease-[var(--ease-out-quart)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none [-webkit-tap-highlight-color:transparent]',
-							effectiveYearInReviewSeason
-								? 'text-cyan-hi hover:bg-cyan-soft'
-								: 'text-fg-secondary hover:bg-elevated hover:text-fg-primary'
-						)}
-					>
-						<span>{effectiveYearInReviewSeason ? 'See all in Year in Review' : 'Past Years in Review'}</span>
-						<span aria-hidden="true">→</span>
-					</a>
+					<div class="flex flex-wrap shrink-0 items-center gap-1.5">
+						{#if canRestoreDashboardHighlights}
+							<button
+								type="button"
+								onclick={handleRestoreDashboardHighlights}
+								class="inline-flex min-h-[36px] shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-elevated px-2.5 py-1.5 font-heading text-xs font-semibold text-fg-secondary transition-colors duration-150 ease-[var(--ease-out-quart)] hover:border-border-strong hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none [-webkit-tap-highlight-color:transparent]"
+							>
+								<span>Show on Live Activity</span>
+							</button>
+						{/if}
+						<a
+							href={yearInReviewHref}
+							class={cn(
+								'inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-lg px-2.5 py-1.5 font-heading text-xs font-semibold transition-colors duration-150 ease-[var(--ease-out-quart)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none [-webkit-tap-highlight-color:transparent]',
+								effectiveYearInReviewSeason
+									? 'text-cyan-hi hover:bg-cyan-soft'
+									: 'text-fg-secondary hover:bg-elevated hover:text-fg-primary'
+							)}
+						>
+							<span>{effectiveYearInReviewSeason ? 'See all in Year in Review' : 'Past Years in Review'}</span>
+							<span aria-hidden="true">→</span>
+						</a>
+					</div>
 				</div>
 
 				<div
@@ -942,6 +984,42 @@
 								Orders Top Watched, heatmaps, breakdowns, and highlights.
 							</p>
 						</div>
+					</div>
+
+					<div class="flex items-center justify-between gap-3 py-0.5">
+						<div class="min-w-0">
+							<p id="profile-dashboard-highlights-label" class="text-xs font-semibold text-fg-primary">
+								Show highlights on Live Activity
+							</p>
+							<p class="text-xs text-fg-muted">
+								Display timely personal highlights below Recently Watched on the dashboard.
+							</p>
+						</div>
+						<button
+							type="button"
+							role="switch"
+							aria-checked={draft.showDashboardHighlights}
+							aria-labelledby="profile-dashboard-highlights-label"
+							onclick={() => {
+								draft.showDashboardHighlights = !draft.showDashboardHighlights;
+								markPrefsDirty();
+							}}
+							class={cn(
+								'relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
+								draft.showDashboardHighlights
+									? 'border-switch-on bg-switch-on'
+									: 'border-border-strong bg-subtle'
+							)}
+						>
+							<span
+								class={cn(
+									'inline-block h-4 w-4 rounded-full shadow transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
+									draft.showDashboardHighlights
+										? 'translate-x-5.5 bg-switch-knob-on'
+										: 'translate-x-1 bg-white'
+								)}
+							></span>
+						</button>
 					</div>
 				</div>
 

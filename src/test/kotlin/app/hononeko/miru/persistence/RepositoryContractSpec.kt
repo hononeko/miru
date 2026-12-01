@@ -4132,6 +4132,7 @@ private fun FunSpecRootScope.userPreferencesTests(ctxProvider: () -> ContractCon
                     analyticsMetric = "duration",
                     motionPreference = "reduced",
                     smoothLiveProgress = true,
+                    showDashboardHighlights = false,
                     timeZone = "America/New_York",
                     updatedAtMs = 2_000L,
                 )
@@ -4148,6 +4149,7 @@ private fun FunSpecRootScope.userPreferencesTests(ctxProvider: () -> ContractCon
                     analyticsMetric = "plays",
                     motionPreference = "full",
                     smoothLiveProgress = false,
+                    showDashboardHighlights = true,
                     timeZone = null,
                     updatedAtMs = 5_000L,
                 )

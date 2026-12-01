@@ -74,7 +74,7 @@
 	$effect(() => {
 		if (authStore.loading) return;
 		const scopeKey = resolvePersonalHighlightsScopeKey(authStore);
-		if (!scopeKey || selectedServerId !== null) {
+		if (!scopeKey || selectedServerId !== null || !preferencesStore.prefs.showDashboardHighlights) {
 			if (!scopeKey) highlights = null;
 			return;
 		}
@@ -98,7 +98,8 @@
 		effectiveWindowKey !== null && dismissedWindowKey === effectiveWindowKey
 	);
 	const isVisible = $derived(
-		selectedServerId === null &&
+		preferencesStore.prefs.showDashboardHighlights &&
+			selectedServerId === null &&
 			resolvePersonalHighlightsScopeKey(authStore) !== null &&
 			highlights !== null &&
 			displayedPatterns.length > 0 &&

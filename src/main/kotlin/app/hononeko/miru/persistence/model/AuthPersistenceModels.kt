@@ -209,6 +209,7 @@ data class UserPreferencesRecord(
     val analyticsMetric: String = "plays",
     val motionPreference: String = "system",
     val smoothLiveProgress: Boolean = false,
+    val showDashboardHighlights: Boolean = true,
     val timeZone: String? = null,
     val updatedAtMs: Long,
 )

@@ -191,6 +191,7 @@ data class UserPreferencesResponse(
     val analyticsMetric: String = "plays",
     val motionPreference: String = "system",
     val smoothLiveProgress: Boolean = false,
+    val showDashboardHighlights: Boolean = true,
     val timeZone: String? = null,
     val updatedAtMs: Long? = null,
 )
@@ -206,6 +207,7 @@ data class UpdateUserPreferencesRequest(
     val analyticsMetric: String? = null,
     val motionPreference: String? = null,
     val smoothLiveProgress: Boolean? = null,
+    val showDashboardHighlights: Boolean? = null,
     val timeZone: String? = null,
 )
 
@@ -282,6 +284,7 @@ internal fun UserPreferencesRecord.toResponse(): UserPreferencesResponse =
         analyticsMetric = analyticsMetric,
         motionPreference = motionPreference,
         smoothLiveProgress = smoothLiveProgress,
+        showDashboardHighlights = showDashboardHighlights,
         timeZone = timeZone,
         updatedAtMs = updatedAtMs,
     )

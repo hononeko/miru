@@ -5028,7 +5028,7 @@ components:
 
     UserPreferencesResponse:
       type: object
-      required: [theme, timeFormat, dateFormat, defaultStatsRange, relativeTimestamps, analyticsMetric, motionPreference, smoothLiveProgress]
+      required: [theme, timeFormat, dateFormat, defaultStatsRange, relativeTimestamps, analyticsMetric, motionPreference, smoothLiveProgress, showDashboardHighlights]
       properties:
         theme:
           type: string
@@ -5055,6 +5055,10 @@ components:
         smoothLiveProgress:
           type: boolean
           default: false
+        showDashboardHighlights:
+          type: boolean
+          default: true
+          description: Whether to display the personal highlights strip on the Live Activity dashboard.
         timeZone:
           type: string
           nullable: true
@@ -5089,6 +5093,9 @@ components:
           enum: [system, full, reduced]
         smoothLiveProgress:
           type: boolean
+        showDashboardHighlights:
+          type: boolean
+          description: Whether to display the personal highlights strip on the Live Activity dashboard. Omit to keep the existing value.
         timeZone:
           type: string
           nullable: true

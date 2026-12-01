@@ -4,6 +4,7 @@ import { goto } from '$app/navigation';
 import { api } from '$api/client';
 import type { PersonalHighlightsResponse, PrincipalResponse, WrappedPatternDto } from '$api/types';
 import { clearRouteCache } from '$lib/routeCache';
+import { HIGHLIGHTS_DISMISSED_STORAGE_KEY } from '$lib/wrappedHighlights';
 import { authStore } from '$stores/auth.svelte';
 import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 import { DEFAULT_USER_PREFERENCES, preferencesStore } from '$stores/preferences.svelte';
@@ -416,6 +417,7 @@ describe('Profile page (/profile)', () => {
 					analyticsMetric: 'duration',
 					motionPreference: 'full',
 					smoothLiveProgress: true,
+					showDashboardHighlights: true,
 					timeZone: 'America/New_York'
 				}
 			});
@@ -750,5 +752,86 @@ describe('Profile page (/profile)', () => {
 		render(ProfilePage);
 		expect(getSpy).not.toHaveBeenCalled();
 		expect(screen.getByRole('link', { name: /Year in Review/ }).getAttribute('href')).toBe('/wrapped');
+	});
+
+	it('renders per-window Show on Live Activity restore button when dismissed and clears dismissal when re-enabling showDashboardHighlights', async () => {
+		localStorage.setItem(HIGHLIGHTS_DISMISSED_STORAGE_KEY, '2026-10:halloween');
+		vi.spyOn(api, 'GET').mockResolvedValue(
+			ok(
+				makeHighlightsResponse({
+					window: 'halloween',
+					windowKey: '2026-10:halloween',
+					title: 'Spooky Season',
+					theme: 'halloween',
+					isYearInReviewSeason: false,
+					yearInReviewYear: 2025,
+					patterns: samplePatterns
+				})
+			)
+		);
+		const putSpy = vi.spyOn(api, 'PUT').mockImplementation((async (_url: string, init: { body: Record<string, unknown> }) =>
+			ok({
+				...DEFAULT_USER_PREFERENCES,
+				...init.body,
+				timeZone:
+					typeof init.body.timeZone === 'string' && init.body.timeZone.trim()
+						? init.body.timeZone.trim()
+						: null,
+				updatedAtMs: Date.now()
+			})) as never);
+
+		render(ProfilePage);
+
+		const highlightsRegion = await screen.findByRole('region', { name: /Spooky Season/ });
+		const restoreBtn = within(highlightsRegion).getByRole('button', { name: 'Show on Live Activity' });
+		await fireEvent.click(restoreBtn);
+
+		expect(localStorage.getItem(HIGHLIGHTS_DISMISSED_STORAGE_KEY)).toBeNull();
+		await waitFor(() => {
+			expect(within(highlightsRegion).queryByRole('button', { name: 'Show on Live Activity' })).toBeNull();
+		});
+
+		// Toggle Show highlights on Live Activity off and save
+		const prefsRegion = screen.getByRole('region', { name: 'Display & Analytics' });
+		const highlightsSwitch = within(prefsRegion).getByRole('switch', {
+			name: 'Show highlights on Live Activity'
+		});
+		expect(highlightsSwitch.getAttribute('aria-checked')).toBe('true');
+
+		await fireEvent.click(highlightsSwitch);
+		expect(highlightsSwitch.getAttribute('aria-checked')).toBe('false');
+		await fireEvent.click(within(prefsRegion).getByRole('button', { name: 'Save Preferences' }));
+
+		await waitFor(() => {
+			expect(putSpy).toHaveBeenCalledWith('/api/v1/auth/me/preferences', {
+				body: expect.objectContaining({ showDashboardHighlights: false })
+			});
+		});
+		expect(preferencesStore.prefs.showDashboardHighlights).toBe(false);
+
+		// Even if a window key is in localStorage while preference is false, restore button stays hidden
+		cleanup();
+		localStorage.setItem(HIGHLIGHTS_DISMISSED_STORAGE_KEY, '2026-10:halloween');
+		render(ProfilePage);
+		const regionWhileOff = await screen.findByRole('region', { name: /Spooky Season/ });
+		expect(within(regionWhileOff).queryByRole('button', { name: 'Show on Live Activity' })).toBeNull();
+
+		// Re-enabling Show highlights on Live Activity and saving clears any dismissed window key
+		const prefsWhileOff = screen.getByRole('region', { name: 'Display & Analytics' });
+		const switchWhileOff = within(prefsWhileOff).getByRole('switch', {
+			name: 'Show highlights on Live Activity'
+		});
+		expect(switchWhileOff.getAttribute('aria-checked')).toBe('false');
+		await fireEvent.click(switchWhileOff);
+		await fireEvent.click(within(prefsWhileOff).getByRole('button', { name: 'Save Preferences' }));
+
+		await waitFor(() => {
+			expect(putSpy).toHaveBeenLastCalledWith('/api/v1/auth/me/preferences', {
+				body: expect.objectContaining({ showDashboardHighlights: true })
+			});
+		});
+		expect(preferencesStore.prefs.showDashboardHighlights).toBe(true);
+		expect(localStorage.getItem(HIGHLIGHTS_DISMISSED_STORAGE_KEY)).toBeNull();
+		expect(within(regionWhileOff).queryByRole('button', { name: 'Show on Live Activity' })).toBeNull();
 	});
 });

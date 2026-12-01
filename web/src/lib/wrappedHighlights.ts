@@ -129,6 +129,18 @@ export function writeDismissedHighlightsWindowKey(windowKey: string): void {
 	}
 }
 
+/**
+ * Clears the dismissed Timely Highlights `windowKey` from `localStorage` so the Dashboard
+ * peek becomes visible again for the current calendar window.
+ */
+export function clearDismissedHighlightsWindowKey(): void {
+	try {
+		localStorage.removeItem(HIGHLIGHTS_DISMISSED_STORAGE_KEY);
+	} catch {
+		// Ignore storage errors (private browsing / restricted storage).
+	}
+}
+
 const KIND_EYEBROW_FALLBACKS: Readonly<Record<string, string>> = {
 	all_time_milestone: 'Milestone',
 	record_year: 'Record Year',

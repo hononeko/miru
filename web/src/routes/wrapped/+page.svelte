@@ -36,6 +36,7 @@
 	} from '$lib/wrappedRanking';
 	import {
 		buildHighlightsAndPatternsDeck,
+		buildWrappedCacheKey,
 		formatStandoutReason,
 		getPatternThemeAccent,
 		resolveEffectiveTimeZone
@@ -57,12 +58,7 @@
 	}
 
 	const currentUtcYear = new Date().getUTCFullYear();
-	const wrappedCacheKey = (
-		year: number,
-		metric: AnalyticsMetricPreference,
-		scopeKey: string,
-		tz: string | null
-	) => `wrapped:${year}:${metric}:${scopeKey}:${tz ?? 'utc'}`;
+	const wrappedCacheKey = buildWrappedCacheKey;
 
 	const initialMetric: AnalyticsMetricPreference =
 		preferencesStore.prefs.analyticsMetric === 'duration' ? 'duration' : 'plays';

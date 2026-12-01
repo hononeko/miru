@@ -1,4 +1,5 @@
 import type {
+	AnalyticsMetricPreference,
 	TimeFormatPreference,
 	WrappedHighlightsDto,
 	WrappedPatternDto,
@@ -54,6 +55,19 @@ export function resolveEffectiveTimeZone(preferredTimeZone?: string | null): str
 	const preferred = typeof preferredTimeZone === 'string' ? preferredTimeZone.trim() : '';
 	if (preferred.length > 0) return preferred;
 	return resolveBrowserTimeZone();
+}
+
+/**
+ * Shared routeCache key for Year in Review payloads so `/wrapped` and `/profile`
+ * reuse the same cached snapshot with zero redundant backend requests.
+ */
+export function buildWrappedCacheKey(
+	year: number,
+	metric: AnalyticsMetricPreference,
+	scopeKey: string,
+	tz: string | null
+): string {
+	return `wrapped:${year}:${metric}:${scopeKey}:${tz ?? 'utc'}`;
 }
 
 const FALLBACK_IANA_TIME_ZONES: ReadonlyArray<string> = [

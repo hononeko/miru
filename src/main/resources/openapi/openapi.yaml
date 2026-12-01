@@ -6942,6 +6942,9 @@ components:
         thumbUrl:
           type: string
           nullable: true
+        thumbPath:
+          type: string
+          nullable: true
         mediaAvailable:
           type: boolean
           nullable: true
@@ -6967,6 +6970,9 @@ components:
         theme:
           type: string
           enum: [festive, halloween, valentines, new_year, spring, summer, autumn, winter]
+          nullable: true
+        eyebrow:
+          type: string
           nullable: true
         surpriseScore:
           type: number
@@ -6995,6 +7001,9 @@ components:
         window:
           type: string
           enum: [halloween, festive, new_year, valentines, spring, summer, autumn, winter, evergreen]
+        windowKey:
+          type: string
+          nullable: true
         title:
           type: string
         theme:

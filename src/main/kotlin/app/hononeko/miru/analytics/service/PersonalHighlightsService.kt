@@ -35,7 +35,6 @@ import java.time.ZoneId
 import java.time.ZoneOffset
 
 private const val HIGHLIGHTS_SNAPSHOT_TTL_MS = 24L * 60L * 60L * 1_000L
-private const val RECENT_BULK_CHECK_DAYS = 90L
 
 @Serializable
 internal data class PersonalHighlightsSnapshotPayload(
@@ -76,6 +75,7 @@ class PersonalHighlightsService(
             if (principal.authSource == AuthSource.DEV_BYPASS || principal.linkedMediaUserIds.isEmpty()) {
                 return@either PersonalHighlightsResponse(
                     window = CalendarHighlightWindow.EVERGREEN.key,
+                    windowKey = snapshotWindowKey(today, CalendarHighlightWindow.EVERGREEN),
                     title = CalendarHighlightWindow.EVERGREEN.title,
                     theme = null,
                     isYearInReviewSeason = isYirSeason,
@@ -85,6 +85,9 @@ class PersonalHighlightsService(
                 )
             }
 
+            val hemisphere = inferHemisphere(timeZone)
+            val activeWindow = resolveCalendarHighlightWindow(today, hemisphere)
+            val activeWindowKey = snapshotWindowKey(today, activeWindow)
             val scopeKey = resolveViewerScopeKey(principal.accountId, principal.linkedMediaUserIds)
             val (payload, computedAtMs) =
                 getOrComputePayload(
@@ -111,6 +114,7 @@ class PersonalHighlightsService(
 
             PersonalHighlightsResponse(
                 window = payload.window,
+                windowKey = activeWindowKey,
                 title = payload.title,
                 theme = payload.theme,
                 isYearInReviewSeason = isYirSeason,
@@ -202,10 +206,7 @@ class PersonalHighlightsService(
             }
 
             val allPlays = analyticsQueryRepository.listPersonalPlaysForPatterns(userIds, 0L, nowMs).bind()
-            val effectiveZone = timeZone ?: ZoneOffset.UTC
-            val recent90dStartMs = today.minusDays(RECENT_BULK_CHECK_DAYS - 1L).atStartOfDay(effectiveZone).toInstant().toEpochMilli()
-            val recentPlays = allPlays.filter { it.stoppedAtMs >= recent90dStartMs }
-            val candidateBuckets = WrappedPatternEngine.candidateBulkImportDayBuckets(recentPlays)
+            val candidateBuckets = WrappedPatternEngine.candidateBulkImportDayBuckets(allPlays)
             val bulkDays =
                 if (candidateBuckets.isNotEmpty()) {
                     analyticsQueryRepository.findBulkImportedMovieDays(candidateBuckets).bind()

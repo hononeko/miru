@@ -186,6 +186,10 @@ data class PersonalPatternPlayRow(
     val cachedSectionKey: String? = null,
     val fileSizeBytes: Long? = null,
     val grandparentRatingKey: String? = null,
+    val videoResolution: String? = null,
+    val playerPlatform: String? = null,
+    val playerName: String? = null,
+    val location: String? = null,
 )
 
 /** Lightweight prior-year play projection for multi-year pattern detectors (rituals, rewatches, slow burn, discovery). */

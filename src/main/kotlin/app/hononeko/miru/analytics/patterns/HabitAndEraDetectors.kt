@@ -135,21 +135,23 @@ object InstantWatchDetector : WrappedPatternDetector {
         val winner = bestMovie ?: return emptyList()
         val deltaHours = bestDeltaMs / MILLIS_PER_HOUR
         val deltaMin = (bestDeltaMs / (MILLIS_PER_SECOND * SECONDS_PER_MINUTE)).coerceAtLeast(1L)
-        val deltaLabel =
+        val deltaShort =
             when {
-                deltaHours < 1L -> "${deltaMin}m after arrival"
-                deltaHours < HOURS_PER_DAY -> "${deltaHours}h after arrival"
-                else -> "${deltaHours / HOURS_PER_DAY}d after arrival"
+                deltaHours < 1L -> "${deltaMin}m"
+                deltaHours < HOURS_PER_DAY -> "${deltaHours}h"
+                else -> "${deltaHours / HOURS_PER_DAY}d"
             }
+        val deltaLabel = "$deltaShort after arrival"
         val score = if (deltaHours <= INSTANT_WATCH_FAST_HOURS) INSTANT_WATCH_FAST_SCORE else INSTANT_WATCH_STD_SCORE
         return listOf(
             WrappedPatternCandidate(
                 id = "instant_watch:${winner.mediaKey}",
                 kind = "instant_watch",
                 family = PatternFamily.HABITS,
+                eyebrow = "Instant Watch",
                 surpriseScore = score,
                 headline = "Instant Watch: ${winner.title}",
-                subtitle = "Started ${winner.title} just $deltaLabel in your library",
+                subtitle = "Started ${winner.title} $deltaShort after arrival",
                 metricLabel = deltaLabel,
                 mediaRef = winner.toMediaRef(),
                 dedupeKey = "movie:${winner.mediaKey}",
@@ -198,6 +200,7 @@ object MovieMarathonDetector : WrappedPatternDetector {
                 id = "movie_marathon:$bestCount",
                 kind = "movie_marathon",
                 family = PatternFamily.HABITS,
+                eyebrow = "Marathon",
                 surpriseScore = score,
                 headline = "$bestCount-Movie Marathon",
                 subtitle = "Watched ${bestTitles.take(3).joinToString(", ")} within 24 hours",
@@ -275,6 +278,7 @@ object SeasonSpeedrunDetector : WrappedPatternDetector {
                 id = "season_speedrun:${winner.showKey}:s${winner.seasonNumber}",
                 kind = "season_speedrun",
                 family = PatternFamily.HABITS,
+                eyebrow = "Speedrun",
                 surpriseScore = score,
                 headline = "Season Speedrun: ${winner.showTitle}",
                 subtitle = "Tore through ${winner.episodeCount} episodes of Season ${winner.seasonNumber} in ${winner.spanHours}h",
@@ -317,6 +321,7 @@ object LongestUnbrokenDetector : WrappedPatternDetector {
                 id = "longest_unbroken:${best.mediaKey}",
                 kind = "longest_unbroken",
                 family = PatternFamily.HABITS,
+                eyebrow = "Unbroken Watch",
                 surpriseScore = score,
                 headline = "Longest Unbroken Watch",
                 subtitle = "Sat through ${best.title} in one continuous sitting without pausing",
@@ -358,6 +363,7 @@ object MultiSittingEpicDetector : WrappedPatternDetector {
                 id = "multi_sitting_epic:${movie.mediaKey}",
                 kind = "multi_sitting_epic",
                 family = PatternFamily.HABITS,
+                eyebrow = "Multi-Sitting",
                 surpriseScore = score,
                 headline = "Multi-Sitting Epic: ${movie.title}",
                 subtitle = "Finished ${movie.title} across $nights separate sittings",
@@ -414,6 +420,7 @@ object StreakAndDrySpellDetector : WrappedPatternDetector {
             id = "dry_spell_comeback:$bestGapDays",
             kind = "dry_spell_comeback",
             family = PatternFamily.HABITS,
+            eyebrow = "Comeback",
             surpriseScore = score,
             headline = "Dry Spell Comeback",
             subtitle = "Broke a $bestGapDays-day watch break with $displayTitle",
@@ -446,6 +453,7 @@ object StreakAndDrySpellDetector : WrappedPatternDetector {
             id = "longest_streak:$longest",
             kind = "longest_streak",
             family = PatternFamily.HABITS,
+            eyebrow = "Watch Streak",
             surpriseScore = score,
             headline = "$longest-Day Watch Streak",
             subtitle = "Watched every day from ${streakStart.format(SHORT_DATE_FORMATTER)} to ${streakEnd.format(SHORT_DATE_FORMATTER)}",
@@ -490,6 +498,7 @@ object NightOwlDetector : WrappedPatternDetector {
                 id = "night_owl:${winner.ratingKey}",
                 kind = "night_owl",
                 family = PatternFamily.HABITS,
+                eyebrow = "Night Owl",
                 surpriseScore = score,
                 headline = "Night Owl: $bestFormattedTime",
                 subtitle = "Finished $displayTitle at $bestFormattedTime local time",
@@ -536,6 +545,7 @@ object ClockworkSlotDetector : WrappedPatternDetector {
                 id = "clockwork_slot:${dayOfWeek.name.lowercase()}_$startHour",
                 kind = "clockwork_slot",
                 family = PatternFamily.HABITS,
+                eyebrow = "Viewing Ritual",
                 surpriseScore = score,
                 headline = "Like Clockwork",
                 subtitle = "$slotLabel was your prime ritual slot (${top.value} starts, ${"%.1f".format(Locale.US, multiplier)}× average)",
@@ -575,6 +585,7 @@ object DustCollectorDetector : WrappedPatternDetector {
                 id = "dust_collector:${winner.mediaKey}",
                 kind = "dust_collector",
                 family = PatternFamily.LIBRARY_ERA,
+                eyebrow = "Backlog Cleared",
                 surpriseScore = score,
                 headline = "Finally Off the Shelf: ${winner.title}",
                 subtitle = "Waited $label before you pressed play",
@@ -592,23 +603,33 @@ object FavoriteDecadeDetector : WrappedPatternDetector {
         val maxValidYear = ctx.year + 1
         val dated = ctx.completedMovies.filter { it.year != null && it.year in MIN_VALID_RELEASE_YEAR..maxValidYear }
         if (dated.size < FAVORITE_DECADE_MIN_MOVIES) return emptyList()
-        val byDecade = dated.groupBy { (checkNotNull(it.year) / DECADE_SIZE) * DECADE_SIZE }
-        val winner =
-            byDecade.entries.maxWithOrNull(
-                compareBy<Map.Entry<Int, List<CompletedTitleAggregate>>> { it.value.size }
-                    .thenBy { entry -> entry.value.sumOf { it.totalWatchDurationSec } }
-                    .thenBy { it.key },
-            ) ?: return emptyList()
+        val sortedDecades =
+            dated
+                .groupBy { (checkNotNull(it.year) / DECADE_SIZE) * DECADE_SIZE }
+                .entries
+                .sortedWith(
+                    compareByDescending<Map.Entry<Int, List<CompletedTitleAggregate>>> { it.value.size }
+                        .thenByDescending { entry -> entry.value.sumOf { it.totalWatchDurationSec } }
+                        .thenByDescending { it.key },
+                )
+        val winner = sortedDecades.firstOrNull() ?: return emptyList()
+        val winnerCount = winner.value.size
+        if (winnerCount < FAVORITE_DECADE_MIN_MOVIES) return emptyList()
+        val secondCount = sortedDecades.getOrNull(1)?.value?.size
+        if (secondCount != null && winnerCount <= secondCount) return emptyList()
+
         val decadeLabel = "${winner.key}s"
+        val movieNoun = if (winnerCount == 1) "movie" else "movies"
         return listOf(
             WrappedPatternCandidate(
                 id = "favorite_decade:${winner.key}",
                 kind = "favorite_decade",
                 family = PatternFamily.LIBRARY_ERA,
+                eyebrow = "Cinema Era",
                 surpriseScore = FAVORITE_DECADE_SCORE,
                 headline = "$decadeLabel Cinema Fan",
-                subtitle = "${winner.value.size} of your ${dated.size} dated movies came from the $decadeLabel",
-                metricLabel = "$decadeLabel • ${winner.value.size} movies",
+                subtitle = "$winnerCount of your ${dated.size} dated movies came from the $decadeLabel",
+                metricLabel = "$decadeLabel • $winnerCount $movieNoun",
             ),
         )
     }
@@ -639,6 +660,7 @@ object WidestTimeJumpDetector : WrappedPatternDetector {
                 id = "widest_time_jump:${oldest.year}_${newest.year}",
                 kind = "widest_time_jump",
                 family = PatternFamily.LIBRARY_ERA,
+                eyebrow = "Time Jump",
                 surpriseScore = score,
                 headline = "$span-Year Time Jump",
                 subtitle = "Spanned from ${oldest.title} (${oldest.year}) to ${newest.title} (${newest.year})",
@@ -689,6 +711,7 @@ object DataStreamedDetector : WrappedPatternDetector {
                 id = "data_streamed",
                 kind = "data_streamed",
                 family = PatternFamily.TELEMETRY,
+                eyebrow = "Data Streamed",
                 surpriseScore = score,
                 headline = "$formatted Streamed",
                 subtitle = "Estimated total media data streamed across your ${ctx.year} sessions",
@@ -717,6 +740,7 @@ object YearBookendsDetector : WrappedPatternDetector {
                 id = "year_bookends:${ctx.year}",
                 kind = "year_bookends",
                 family = PatternFamily.FALLBACK,
+                eyebrow = "Year Bookends",
                 surpriseScore = YEAR_BOOKENDS_SCORE,
                 headline = "Year Bookends",
                 subtitle = "Opened with $firstTitle ($firstDate) and closed with $lastTitle ($lastDate)",

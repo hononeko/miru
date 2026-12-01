@@ -259,8 +259,8 @@ class MetadataDetectorsTest :
             card.metricLabel shouldBe "4 titles"
         }
 
-        test("WrappedPatternEngine includes registered metadata detectors and CURRENT_DETECTOR_VERSION is >= 3") {
-            CURRENT_DETECTOR_VERSION shouldBe 3
+        test("WrappedPatternEngine includes registered metadata detectors and CURRENT_DETECTOR_VERSION is >= 4") {
+            CURRENT_DETECTOR_VERSION shouldBe 4
             val plays =
                 (1..4).map { idx ->
                     moviePlay("e$idx", "Villeneuve Film $idx", 2015 + idx, "2025-07-0${idx}T20:00:00Z")

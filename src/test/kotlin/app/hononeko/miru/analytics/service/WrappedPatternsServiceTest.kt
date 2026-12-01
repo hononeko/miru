@@ -401,5 +401,52 @@ class WrappedPatternsServiceTest :
             val directorCard = patterns.firstOrNull { it.kind == "director_obsession" }.shouldNotBeNull()
             directorCard.headline shouldBe "Director Spotlight: Denis Villeneuve"
             directorCard.metricLabel shouldBe "3 films"
+            directorCard.eyebrow shouldBe "Director"
+        }
+
+        test("WrappedStatsService KPI longestBingeStreakDays matches Watch Streak pattern in local timezone across UTC midnight") {
+            val h = db()
+            seedBasicTopology(h)
+            val history = ExposedPlaybackHistoryRepository(h)
+            val snapshots = ExposedWrappedSnapshotRepository(h)
+            val users = ExposedUserRepository(h)
+            val accounts = ExposedAuthAccountRepository(h)
+            val prefs = ExposedUserPreferencesRepository(h)
+            val library = ExposedLibraryRepository(h)
+
+            // Europe/Bucharest is UTC+3 in July.
+            // Plays on Jul 1..10 at 18:00Z (21:00 local), EXCEPT Jul 10 is watched at 22:30Z on Jul 9 ->
+            // In UTC: Jul 9 has TWO plays (Jul 9 18:00Z and Jul 9 22:30Z) and Jul 10 has ZERO plays -> UTC streak = 9 days!
+            // In Europe/Bucharest: Jul 9 22:30Z is Jul 10 01:30 local -> local streak = 10 days!
+            for (day in 1..9) {
+                val d = day.toString().padStart(2, '0')
+                history.insert(insertPlay("st-$day", "srv-1", "u-1", "Film $day", "2025-07-${d}T18:00:00Z", year = 2020)).shouldBeRight()
+            }
+            // 22:30Z on Jul 9 = 01:30 on Jul 10 in Europe/Bucharest (UTC+3)
+            history.insert(insertPlay("st-10", "srv-1", "u-1", "Film 10", "2025-07-09T22:30:00Z", year = 2020)).shouldBeRight()
+
+            val wrappedService =
+                WrappedStatsService(
+                    analyticsQueryRepository = history,
+                    userRepository = users,
+                    clock = { Instant.parse("2025-08-01T12:00:00Z").toEpochMilli() },
+                    authAccountRepository = accounts,
+                    libraryRepository = library,
+                    userPreferencesRepository = prefs,
+                    wrappedSnapshotRepository = snapshots,
+                )
+            val alice =
+                MiruPrincipal(
+                    accountId = "acc-alice",
+                    username = "alice",
+                    role = MiruRole.USER,
+                    linkedMediaUserIds = setOf("u-1", "u-2"),
+                )
+
+            val response = wrappedService.getWrappedStats(alice, "2025", tzRaw = "Europe/Bucharest").shouldBeRight()
+            val streakCard = response.patterns.shouldNotBeNull().firstOrNull { it.kind == "longest_streak" }.shouldNotBeNull()
+            streakCard.headline shouldBe "10-Day Watch Streak"
+            streakCard.eyebrow shouldBe "Watch Streak"
+            response.longestBingeStreakDays shouldBe 10
         }
     })

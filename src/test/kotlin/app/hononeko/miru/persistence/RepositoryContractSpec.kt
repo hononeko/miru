@@ -5814,8 +5814,8 @@ private fun FunSpecRootScope.wrappedPatternsPersistenceTests(ctxProvider: () -> 
                         watchedDurationSec = 7_000,
                         completionPercent = 97.0,
                         isWatched = true,
-                        streamTech = StreamTechRecord("direct_play", bandwidthKbps = 20_000),
-                        player = PlayerRecord(playerName = "Web"),
+                        streamTech = StreamTechRecord("direct_play", videoResolution = "4k", bandwidthKbps = 20_000),
+                        player = PlayerRecord(playerName = "Living Room Apple TV", playerPlatform = "tvOS", location = "lan"),
                         startedAtMs = 10_000L,
                         stoppedAtMs = 20_000L,
                     ),
@@ -5826,6 +5826,10 @@ private fun FunSpecRootScope.wrappedPatternsPersistenceTests(ctxProvider: () -> 
             currentPlays.single().addedAtMs shouldBe 5_000L
             currentPlays.single().fileSizeBytes shouldBe 8_000_000_000L
             currentPlays.single().bandwidthKbps shouldBe 20_000
+            currentPlays.single().videoResolution shouldBe "4k"
+            currentPlays.single().playerPlatform shouldBe "tvOS"
+            currentPlays.single().playerName shouldBe "Living Room Apple TV"
+            currentPlays.single().location shouldBe "lan"
 
             val priorPlays = ctx.history.listPersonalPriorHistoryForPatterns(setOf("u-pat"), beforeMs = 5_000L).shouldBeRight()
             priorPlays shouldHaveSize 1

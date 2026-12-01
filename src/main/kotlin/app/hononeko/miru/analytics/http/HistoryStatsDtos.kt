@@ -376,6 +376,7 @@ data class WrappedPatternMediaRefDto(
     val title: String,
     val year: Int? = null,
     val thumbUrl: String? = null,
+    val thumbPath: String? = null,
     /** Whether the media item is currently present in the synced server library (`null` when unknown). */
     val mediaAvailable: Boolean? = null,
 )
@@ -386,6 +387,7 @@ data class WrappedPatternDto(
     val kind: String,
     val family: String,
     val theme: String? = null,
+    val eyebrow: String? = null,
     val surpriseScore: Double,
     val headline: String,
     val subtitle: String,
@@ -396,6 +398,7 @@ data class WrappedPatternDto(
 @Serializable
 data class PersonalHighlightsResponse(
     val window: String,
+    val windowKey: String? = null,
     val title: String,
     val theme: String? = null,
     val isYearInReviewSeason: Boolean,

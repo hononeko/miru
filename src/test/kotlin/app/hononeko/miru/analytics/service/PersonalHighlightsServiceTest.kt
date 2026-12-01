@@ -295,6 +295,22 @@ class PersonalHighlightsServiceTest :
 
                 val saved = snapshots.find("account:acc-alice", "2026:halloween", "America/New_York").shouldBeRight().shouldNotBeNull()
                 saved.computedAtMs shouldBe fixedNow
+                saved.detectorVersion shouldBe CURRENT_HIGHLIGHTS_DETECTOR_VERSION
+                CURRENT_HIGHLIGHTS_DETECTOR_VERSION shouldBe 2
+
+                val alice =
+                    MiruPrincipal(
+                        accountId = "acc-alice",
+                        username = "alice",
+                        role = MiruRole.USER,
+                        linkedMediaUserIds = setOf("u-1"),
+                    )
+                val current = service.getCurrentHighlights(alice).shouldBeRight()
+                current.window shouldBe "halloween"
+                current.windowKey shouldBe "2026:halloween"
+                current.patterns.shouldNotBeEmpty()
+                current.patterns.all { !it.eyebrow.isNullOrBlank() } shouldBe true
+                current.patterns.first().mediaRef.shouldNotBeNull().thumbPath shouldBe "/thumb/rk-h1"
             } finally {
                 scope.cancel()
             }

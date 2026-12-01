@@ -15,7 +15,7 @@ import java.time.ZoneId
 import java.time.ZoneOffset
 
 /** Increment whenever detector logic or payload semantics change to auto-invalidate persisted snapshots. */
-const val CURRENT_DETECTOR_VERSION = 3
+const val CURRENT_DETECTOR_VERSION = 4
 
 enum class PatternFamily(
     val code: String,
@@ -81,6 +81,7 @@ data class WrappedPatternCandidate(
     val mediaRef: WrappedPatternMediaRef? = null,
     /** Optional explicit deduplication key; falls back to normalized `(mediaType, title)` of [mediaRef]. */
     val dedupeKey: String? = null,
+    val eyebrow: String? = null,
 ) {
     fun resolvedDedupeKey(): String? =
         dedupeKey

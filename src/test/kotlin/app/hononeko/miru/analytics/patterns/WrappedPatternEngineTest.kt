@@ -405,7 +405,8 @@ class WrappedPatternEngineTest :
 
             val explorer = DiscoveryRateDetector.detect(ctx).single()
             explorer.kind shouldBe "discovery_rate"
-            explorer.headline shouldBe "New Release Explorer"
+            explorer.headline shouldBe "First-Time Explorer"
+            explorer.eyebrow shouldBe "Discovery"
 
             // Comfort Rewatcher branch (>= 35% rewatches)
             val comfortPrior = (0 until 7).map { i -> priorMovie("New Film $i", epochMs("2024-05-01T20:00:00"), year = 2024) }
@@ -437,7 +438,7 @@ class WrappedPatternEngineTest :
                     )
                     // Dust collector (waited > 2 years) + Widest Time Jump (1957 -> 2025 = 68y)
                     add(moviePlay("12 Angry Men", dustStopMs, year = 1957, addedAtMs = dustAddedMs, startedAtMs = dustStartMs))
-                    // Movie Marathon (3 movies in 12h) + Favorite Decade (1990s)
+                    // Movie Marathon (3 movies in 12h) + Favorite Decade (1990s: 4 movies vs 3 in 2020s)
                     add(moviePlay("Matrix", epochMs("2025-02-10T14:00:00", tz), year = 1999))
                     add(
                         moviePlay(
@@ -449,6 +450,7 @@ class WrappedPatternEngineTest :
                         ),
                     )
                     add(moviePlay("Se7en", epochMs("2025-02-10T22:00:00", tz), year = 1995))
+                    add(moviePlay("Pulp Fiction", epochMs("2025-07-05T20:00:00", tz), year = 1994))
                     // Multi-sitting epic (1 effective completion across 3 nights)
                     for (day in 1..3) {
                         add(
@@ -485,7 +487,11 @@ class WrappedPatternEngineTest :
 
             val ctx = WrappedPatternContext(2025, tz, plays = plays, bulkImportedDays = setOf(bulkDay))
 
-            InstantWatchDetector.detect(ctx).single().headline shouldContain "Fresh Release"
+            val instant = InstantWatchDetector.detect(ctx).single()
+            instant.headline shouldContain "Fresh Release"
+            instant.subtitle shouldBe "Started Fresh Release 2h after arrival"
+            instant.eyebrow shouldBe "Instant Watch"
+            instant.mediaRef.shouldNotBeNull().thumbPath shouldBe "/thumb/rk-fresh-release"
             MovieMarathonDetector.detect(ctx).single().headline shouldBe "3-Movie Marathon"
             SeasonSpeedrunDetector.detect(ctx).single().headline shouldContain "Andor"
             LongestUnbrokenDetector.detect(ctx).single().mediaRef.shouldNotBeNull().title shouldBe "Heat"
@@ -510,9 +516,42 @@ class WrappedPatternEngineTest :
             bookends.family shouldBe PatternFamily.FALLBACK
             bookends.headline shouldBe "Year Bookends"
 
-            // Full default engine returns up to 6 diverse cards
+            // Full default engine returns up to 6 diverse cards, all with non-blank eyebrows
             val full = WrappedPatternEngine().evaluate(ctx)
             full.shouldNotBeEmpty()
             full.size shouldBe 6
+            full.all { !it.eyebrow.isNullOrBlank() } shouldBe true
+        }
+
+        test("FavoriteDecadeDetector requires >= 3 movies in winning decade and strict plurality over runner-up") {
+            val tz = ZoneId.of("UTC")
+            // 3 movies in 3 distinct decades (1-1-1 tie) must NOT fire
+            val flatTie =
+                listOf(
+                    moviePlay("Film 80s", epochMs("2026-01-01T20:00:00", tz), year = 1984),
+                    moviePlay("Film 90s", epochMs("2026-01-02T20:00:00", tz), year = 1994),
+                    moviePlay("Film 00s", epochMs("2026-01-03T20:00:00", tz), year = 2004),
+                )
+            FavoriteDecadeDetector.detect(WrappedPatternContext(2026, tz, plays = flatTie)).shouldBeEmpty()
+
+            // 3-3 tie between two decades must NOT fire
+            val threeThreeTie =
+                listOf(
+                    moviePlay("M1", epochMs("2026-01-01T20:00:00", tz), year = 1991),
+                    moviePlay("M2", epochMs("2026-01-02T20:00:00", tz), year = 1992),
+                    moviePlay("M3", epochMs("2026-01-03T20:00:00", tz), year = 1993),
+                    moviePlay("M4", epochMs("2026-01-04T20:00:00", tz), year = 2021),
+                    moviePlay("M5", epochMs("2026-01-05T20:00:00", tz), year = 2022),
+                    moviePlay("M6", epochMs("2026-01-06T20:00:00", tz), year = 2023),
+                )
+            FavoriteDecadeDetector.detect(WrappedPatternContext(2026, tz, plays = threeThreeTie)).shouldBeEmpty()
+
+            // Clear winner with >= 3 movies fires cleanly
+            val clearWinner =
+                threeThreeTie + moviePlay("M7", epochMs("2026-01-07T20:00:00", tz), year = 1995)
+            val card = FavoriteDecadeDetector.detect(WrappedPatternContext(2026, tz, plays = clearWinner)).single()
+            card.headline shouldBe "1990s Cinema Fan"
+            card.metricLabel shouldBe "1990s • 4 movies"
+            card.eyebrow shouldBe "Cinema Era"
         }
     })

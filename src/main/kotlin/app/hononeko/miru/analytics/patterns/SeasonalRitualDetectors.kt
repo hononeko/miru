@@ -168,12 +168,21 @@ object AnnualRitualDetector : WrappedPatternDetector {
                 SeasonTheme.NEW_YEAR -> "New Year's Tradition"
                 else -> "Annual Ritual"
             }
+        val eyebrow =
+            when (bestMatch.theme) {
+                SeasonTheme.FESTIVE -> "Festive Season"
+                SeasonTheme.HALLOWEEN -> "Spooky Season"
+                SeasonTheme.VALENTINES -> "Valentine's"
+                SeasonTheme.NEW_YEAR -> "New Year's"
+                else -> "Annual Ritual"
+            }
         return listOf(
             WrappedPatternCandidate(
                 id = "annual_ritual:${bestMatch.title.mediaKey}",
                 kind = "annual_ritual",
                 family = PatternFamily.MULTI_YEAR,
                 theme = bestMatch.theme,
+                eyebrow = eyebrow,
                 surpriseScore = bestMatch.score,
                 headline = "$ritualLabel: ${bestMatch.title.title}",
                 subtitle = "Watched around $formattedDate in $yearsCount years (${bestMatch.matchedYears.joinToString(", ")})",
@@ -313,12 +322,21 @@ object PeakSeasonDetector : WrappedPatternDetector {
             } else {
                 "${descriptor.label} Peak"
             }
+        val eyebrow =
+            when (descriptor.theme) {
+                SeasonTheme.SPRING -> "Hello Spring"
+                SeasonTheme.SUMMER -> "Summer Mode"
+                SeasonTheme.AUTUMN -> "Autumn Return"
+                SeasonTheme.WINTER -> "Winter Mode"
+                else -> "Peak Season"
+            }
         return listOf(
             WrappedPatternCandidate(
                 id = "peak_season:${peak.key.name.lowercase()}",
                 kind = "peak_season",
                 family = PatternFamily.SEASONAL,
                 theme = descriptor.theme,
+                eyebrow = eyebrow,
                 surpriseScore = score,
                 headline = headline,
                 subtitle = "$peakPct% of your ${ctx.year} watch time ($peakHours hrs) landed in ${descriptor.label}",
@@ -387,6 +405,7 @@ object SeasonalFormatShiftDetector : WrappedPatternDetector {
                 kind = "seasonal_format_shift",
                 family = PatternFamily.SEASONAL,
                 theme = movieSeason.theme,
+                eyebrow = "Seasonal Shift",
                 surpriseScore = score,
                 headline = "${movieSeason.label} Movies, ${showSeason.label} Series",
                 subtitle = "Your movie watching peaked in ${movieSeason.label} while TV shows surged in ${showSeason.label}",
@@ -442,6 +461,7 @@ object OccasionSpikeDetector : WrappedPatternDetector {
             kind = "occasion_holiday_cozy_week",
             family = PatternFamily.SEASONAL,
             theme = SeasonTheme.FESTIVE,
+            eyebrow = "Festive Season",
             surpriseScore = SCORE_HOLIDAY_COZY,
             headline = "Holiday Cozy Week",
             subtitle = "You logged $roundedHours hours between Dec 23 and Jan 1",
@@ -493,6 +513,7 @@ object OccasionSpikeDetector : WrappedPatternDetector {
             kind = "occasion_halloween_week",
             family = PatternFamily.SEASONAL,
             theme = SeasonTheme.HALLOWEEN,
+            eyebrow = "Spooky Season",
             surpriseScore = SCORE_HALLOWEEN_WEEK,
             headline = "Halloween Week Binge",
             subtitle = subtitle,
@@ -522,6 +543,7 @@ object OccasionSpikeDetector : WrappedPatternDetector {
             kind = "occasion_valentines_double_feature",
             family = PatternFamily.SEASONAL,
             theme = SeasonTheme.VALENTINES,
+            eyebrow = "Valentine's",
             surpriseScore = SCORE_VALENTINES_DOUBLE,
             headline = label,
             subtitle = "Watched ${titles.take(3).joinToString(", ")} on Valentine's Day",
@@ -551,6 +573,7 @@ object OccasionSpikeDetector : WrappedPatternDetector {
             kind = "occasion_nye_midnight",
             family = PatternFamily.SEASONAL,
             theme = SeasonTheme.NEW_YEAR,
+            eyebrow = "New Year's",
             surpriseScore = SCORE_NYE_MIDNIGHT,
             headline = "New Year's Midnight Watch",
             subtitle = "Rang in the new year watching $displayTitle",
@@ -567,7 +590,7 @@ internal fun CompletedTitleAggregate.toMediaRef(): WrappedPatternMediaRef =
         mediaType = mediaType,
         title = title,
         year = year,
-        thumbPath = thumbPath,
+        thumbPath = thumbPath?.trim()?.takeIf { it.isNotEmpty() },
     )
 
 internal fun PersonalPatternPlayRow.toMediaRef(): WrappedPatternMediaRef {
@@ -578,6 +601,6 @@ internal fun PersonalPatternPlayRow.toMediaRef(): WrappedPatternMediaRef {
         mediaType = if (isEpisode) "show" else mediaType.lowercase(),
         title = if (isEpisode) normalizeShowTitle(grandparentTitle, title) else title,
         year = if (isEpisode) null else year,
-        thumbPath = thumbPath,
+        thumbPath = thumbPath?.trim()?.takeIf { it.isNotEmpty() },
     )
 }

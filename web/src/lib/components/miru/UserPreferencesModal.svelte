@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
+	import { page } from '$app/state';
 	import Monitor from '@lucide/svelte/icons/monitor';
 	import Moon from '@lucide/svelte/icons/moon';
 	import Sun from '@lucide/svelte/icons/sun';
@@ -12,26 +13,20 @@
 	import { modalDialog } from '$lib/actions/modalDialog';
 	import { sheetDrag } from '$lib/actions/sheetDrag';
 	import { applyMotionPreference } from '$lib/motion';
-	import type {
-		MotionPreference,
-		ThemePreference,
-		TimeFormatPreference,
-		UpdateUserPreferencesRequest
-	} from '$api/types';
-	import { cn, formatPreferencePreview } from '$lib/utils';
+	import type { MotionPreference, ThemePreference, UpdateUserPreferencesRequest } from '$api/types';
+	import { cn } from '$lib/utils';
+
+	type QuickPreferencesDraft = Pick<
+		UpdateUserPreferencesRequest,
+		'theme' | 'motionPreference' | 'smoothLiveProgress'
+	>;
 
 	let dialogEl: HTMLDialogElement | undefined = $state();
-	let draft = $state<UpdateUserPreferencesRequest>({
+	let draft = $state<QuickPreferencesDraft>({
 		theme: preferencesStore.prefs.theme,
-		timeFormat: preferencesStore.prefs.timeFormat,
-		dateFormat: preferencesStore.prefs.dateFormat,
-		defaultStatsRange: preferencesStore.prefs.defaultStatsRange,
-		relativeTimestamps: preferencesStore.prefs.relativeTimestamps,
-		analyticsMetric: preferencesStore.prefs.analyticsMetric,
 		motionPreference: preferencesStore.prefs.motionPreference,
 		smoothLiveProgress: preferencesStore.prefs.smoothLiveProgress
 	});
-	let previewSampleMs = $state(Date.now());
 	let saveError = $state<string | null>(null);
 	let saving = $state(false);
 	let savedOnClose = false;
@@ -42,39 +37,26 @@
 		{ value: 'light', label: 'Light', icon: Sun }
 	];
 
-	const TIME_OPTIONS: { value: TimeFormatPreference; label: string }[] = [
-		{ value: '24h', label: '24-hour' },
-		{ value: '12h', label: '12-hour' }
-	];
-
 	const MOTION_OPTIONS: { value: MotionPreference; label: string }[] = [
 		{ value: 'system', label: 'System' },
 		{ value: 'full', label: 'Full' },
 		{ value: 'reduced', label: 'Reduced' }
 	];
 
+	const onProfilePage = $derived(page.url.pathname === '/profile');
+
 	const hasUnsavedChanges = $derived(
 		draft.theme !== preferencesStore.prefs.theme ||
-			draft.timeFormat !== preferencesStore.prefs.timeFormat ||
-			draft.relativeTimestamps !== preferencesStore.prefs.relativeTimestamps ||
 			draft.motionPreference !== preferencesStore.prefs.motionPreference ||
 			draft.smoothLiveProgress !== preferencesStore.prefs.smoothLiveProgress
 	);
 
-	const previewText = $derived(formatPreferencePreview(draft, previewSampleMs));
-
 	function syncDraftFromStore() {
 		draft = {
 			theme: preferencesStore.prefs.theme,
-			timeFormat: preferencesStore.prefs.timeFormat,
-			dateFormat: preferencesStore.prefs.dateFormat,
-			defaultStatsRange: preferencesStore.prefs.defaultStatsRange,
-			relativeTimestamps: preferencesStore.prefs.relativeTimestamps,
-			analyticsMetric: preferencesStore.prefs.analyticsMetric,
 			motionPreference: preferencesStore.prefs.motionPreference,
 			smoothLiveProgress: preferencesStore.prefs.smoothLiveProgress
 		};
-		previewSampleMs = Date.now();
 		saveError = null;
 	}
 
@@ -136,7 +118,12 @@
 		saveError = null;
 		saving = true;
 		try {
-			await preferencesStore.save(draft);
+			await preferencesStore.save({
+				...preferencesStore.prefs,
+				theme: draft.theme,
+				motionPreference: draft.motionPreference,
+				smoothLiveProgress: draft.smoothLiveProgress
+			});
 			savedOnClose = true;
 			preferencesStore.closeModal();
 		} catch (err) {
@@ -170,18 +157,25 @@
 		</div>
 
 		<!-- Header -->
-		<div class="flex items-start justify-between gap-3 border-b border-border px-5 py-4">
+		<div
+			class={cn(
+				'flex justify-between gap-3 border-b border-border px-5 py-4',
+				onProfilePage ? 'items-center' : 'items-start'
+			)}
+		>
 			<div class="min-w-0">
 				<h2 id="user-preferences-title" class="font-heading text-base font-semibold text-fg-primary">
 					Quick Preferences
 				</h2>
-				<a
-					href="/profile"
-					onclick={handleOpenProfileClick}
-					class="mt-0.5 inline-flex min-h-7 items-center gap-1 py-1 text-xs font-medium text-cyan-hi transition-colors motion-reduce:transition-none hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-				>
-					Open full Profile & account settings →
-				</a>
+				{#if !onProfilePage}
+					<a
+						href="/profile"
+						onclick={handleOpenProfileClick}
+						class="mt-0.5 inline-flex min-h-7 items-center gap-1 py-1 text-xs font-medium text-cyan-hi transition-colors motion-reduce:transition-none hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+					>
+						Open full Profile & account settings →
+					</a>
+				{/if}
 			</div>
 			<button
 				type="button"
@@ -222,62 +216,6 @@
 						label="Color theme"
 						fullWidth
 					/>
-				</section>
-
-				<!-- Time & Timestamps -->
-				<section aria-label="Time & Timestamps" class="flex flex-col gap-3 border-t border-border pt-4">
-					<span class="font-heading text-xs font-semibold text-fg-primary">
-						Time & Timestamps
-					</span>
-
-					<div class="flex flex-col gap-1.5">
-						<span class="text-xs font-medium text-fg-secondary">Time Format</span>
-						<SegmentedControl
-							options={TIME_OPTIONS}
-							value={draft.timeFormat}
-							onchange={(next) => (draft.timeFormat = next)}
-							label="Time format"
-							fullWidth
-						/>
-					</div>
-
-					<div class="flex items-center justify-between gap-3 py-0.5">
-						<div class="min-w-0">
-							<p id="quick-relative-ts-label" class="text-xs font-semibold text-fg-primary">
-								Relative Timestamps
-							</p>
-							<p class="text-xs text-fg-muted">
-								Show "5m ago" alongside or instead of absolute timestamps.
-							</p>
-						</div>
-						<button
-							type="button"
-							role="switch"
-							aria-checked={draft.relativeTimestamps}
-							aria-labelledby="quick-relative-ts-label"
-							onclick={() => (draft.relativeTimestamps = !draft.relativeTimestamps)}
-							class={cn(
-								'relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
-								draft.relativeTimestamps
-									? 'border-switch-on bg-switch-on'
-									: 'border-border-strong bg-subtle'
-							)}
-						>
-							<span
-								class={cn(
-									'inline-block h-4 w-4 rounded-full shadow transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
-									draft.relativeTimestamps ? 'translate-x-5.5 bg-switch-knob-on' : 'translate-x-1 bg-white'
-								)}
-							></span>
-						</button>
-					</div>
-
-					<div class="flex items-center justify-between gap-2 rounded-lg bg-elevated px-3.5 py-2.5">
-						<span class="text-xs font-medium text-fg-muted">Preview</span>
-						<span class="font-mono text-xs font-semibold text-cyan-hi tabular-nums">
-							{previewText}
-						</span>
-					</div>
 				</section>
 
 				<!-- Motion -->

@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { goto } from '$app/navigation';
+import { page } from '$app/state';
 import { api } from '$api/client';
 import { authStore } from '$stores/auth.svelte';
 import { DEFAULT_USER_PREFERENCES, preferencesStore } from '$stores/preferences.svelte';
@@ -11,11 +12,18 @@ vi.mock('$app/navigation', () => ({
 	goto: vi.fn()
 }));
 
+vi.mock('$app/state', () => ({
+	page: {
+		url: new URL('http://localhost/')
+	}
+}));
+
 const ok = <T>(data: T) => ({ data, response: new Response(null, { status: 200 }) }) as never;
 
 describe('UserPreferencesModal (Quick Preferences)', () => {
 	beforeEach(() => {
 		vi.mocked(goto).mockClear();
+		(page as unknown as { url: URL }).url = new URL('http://localhost/');
 		HTMLDialogElement.prototype.showModal = vi.fn(function (this: HTMLDialogElement) {
 			this.setAttribute('open', '');
 		});
@@ -50,9 +58,10 @@ describe('UserPreferencesModal (Quick Preferences)', () => {
 		preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES };
 		themeStore.set(DEFAULT_USER_PREFERENCES.theme);
 		delete document.documentElement.dataset.motion;
+		(page as unknown as { url: URL }).url = new URL('http://localhost/');
 	});
 
-	it('renders the slim Quick Preferences dialog without account identity, password, sign-out, or Year in Review duplication', () => {
+	it('renders Quick Preferences exclusively for Appearance & Motion with zero overlap with /profile', () => {
 		const { container } = render(UserPreferencesModal);
 
 		expect(screen.getByRole('heading', { name: 'Quick Preferences' })).toBeTruthy();
@@ -64,20 +73,25 @@ describe('UserPreferencesModal (Quick Preferences)', () => {
 		expect(document.activeElement).toBe(dialog);
 		expect(document.activeElement).not.toBe(profileLink);
 
-		// Only the 3 high-frequency segmented controls exist in Quick Preferences
-		const groups = ['Color theme', 'Time format', 'Animation preference'];
+		// Only the 2 Appearance & Motion segmented controls + Smooth Live Progress switch exist in Quick Preferences
+		const groups = ['Color theme', 'Animation preference'];
 		const radios = (checked: string) =>
 			groups.flatMap((name) =>
 				Array.from(screen.getByRole('radiogroup', { name }).querySelectorAll(`[role="radio"][aria-checked="${checked}"]`))
 			);
-		expect(radios('true')).toHaveLength(3);
+		expect(radios('true')).toHaveLength(2);
 		for (const radio of radios('true')) expect(radio.className).toContain('bg-cyan-soft');
 		for (const radio of radios('false')) {
 			expect(radio.className).toContain('border-transparent');
 			expect(radio.className).not.toContain('bg-cyan-soft');
 		}
+		expect(screen.getByRole('switch', { name: 'Smooth Live Progress' })).toBeTruthy();
 
-		// Account & analytics settings live on /profile, not in Quick Preferences
+		// Timestamps, analytics, and account settings live exclusively on /profile, not in Quick Preferences
+		expect(screen.queryByRole('region', { name: 'Time & Timestamps' })).toBeNull();
+		expect(screen.queryByRole('radiogroup', { name: 'Time format' })).toBeNull();
+		expect(screen.queryByRole('switch', { name: 'Relative Timestamps' })).toBeNull();
+		expect(screen.queryByText('Preview')).toBeNull();
 		expect(screen.queryByRole('region', { name: 'Profile' })).toBeNull();
 		expect(screen.queryByRole('region', { name: 'Change Password' })).toBeNull();
 		expect(screen.queryByLabelText('Display Name')).toBeNull();
@@ -87,7 +101,15 @@ describe('UserPreferencesModal (Quick Preferences)', () => {
 		expect(screen.queryByRole('link', { name: /Year in Review/ })).toBeNull();
 		expect(screen.queryByLabelText('Date layout')).toBeNull();
 		expect(screen.queryByRole('radiogroup', { name: 'Default stats range' })).toBeNull();
-		expect(screen.queryByRole('radiogroup', { name: 'Rank stats by' })).toBeNull();
+		expect(screen.queryByRole('radiogroup', { name: 'Primary analytics metric' })).toBeNull();
+	});
+
+	it('hides the full Profile self-link when already on /profile', () => {
+		(page as unknown as { url: URL }).url = new URL('http://localhost/profile');
+		render(UserPreferencesModal);
+
+		expect(screen.getByRole('heading', { name: 'Quick Preferences' })).toBeTruthy();
+		expect(screen.queryByRole('link', { name: /Open full Profile & account settings/ })).toBeNull();
 	});
 
 	it('navigates to /profile via the full Profile link, closing the modal and reverting unsaved previews', async () => {
@@ -109,33 +131,29 @@ describe('UserPreferencesModal (Quick Preferences)', () => {
 		expect(goto).toHaveBeenCalledWith('/profile');
 	});
 
-	it('updates live Preview for Time Format and Relative Timestamps and tracks Unsaved changes', async () => {
+	it('tracks Unsaved changes for Appearance & Motion controls', async () => {
 		render(UserPreferencesModal);
 
-		const timeSection = screen.getByRole('region', { name: 'Time & Timestamps' });
-		const relSwitch = within(timeSection).getByRole('switch', { name: 'Relative Timestamps' });
-		const previewRow = within(timeSection).getByText('Preview').parentElement!;
-
+		const smoothSwitch = screen.getByRole('switch', { name: 'Smooth Live Progress' });
 		expect(screen.queryByText('Unsaved changes')).toBeNull();
-		expect(relSwitch.getAttribute('aria-checked')).toBe('true');
-		expect(previewRow.textContent).toContain('ago');
+		expect(smoothSwitch.getAttribute('aria-checked')).toBe('false');
 
-		await fireEvent.click(relSwitch);
-		expect(relSwitch.getAttribute('aria-checked')).toBe('false');
-		expect(previewRow.textContent).not.toContain('ago');
+		await fireEvent.click(smoothSwitch);
+		expect(smoothSwitch.getAttribute('aria-checked')).toBe('true');
 		expect(screen.getByText('Unsaved changes')).toBeTruthy();
 
-		await fireEvent.click(relSwitch);
-		expect(relSwitch.getAttribute('aria-checked')).toBe('true');
-		expect(previewRow.textContent).toContain('ago');
+		await fireEvent.click(smoothSwitch);
+		expect(smoothSwitch.getAttribute('aria-checked')).toBe('false');
 		expect(screen.queryByText('Unsaved changes')).toBeNull();
 	});
 
-	it('saves Quick Preferences while preserving dateFormat, defaultStatsRange, and analyticsMetric, and reverts on Cancel', async () => {
+	it('merges Appearance & Motion with latest store preferences on save without clobbering /profile preferences, and reverts on Cancel', async () => {
 		preferencesStore.prefs = {
 			...DEFAULT_USER_PREFERENCES,
+			timeFormat: '12h',
 			dateFormat: 'dmy',
 			defaultStatsRange: '90d',
+			relativeTimestamps: false,
 			analyticsMetric: 'duration'
 		};
 
@@ -158,15 +176,19 @@ describe('UserPreferencesModal (Quick Preferences)', () => {
 		expect(document.documentElement.dataset.motion).toBeUndefined();
 		expect(putSpy).not.toHaveBeenCalled();
 
-		// Re-open, update quick preferences, and save
+		// Re-open, update quick preferences, and verify store changes made elsewhere before save are preserved
 		preferencesStore.openModal();
 		await waitFor(() => expect(screen.getByRole('heading', { name: 'Quick Preferences' })).toBeTruthy());
 
 		await fireEvent.click(screen.getByRole('radio', { name: 'Dark' }));
-		await fireEvent.click(screen.getByRole('radio', { name: '12-hour' }));
-		await fireEvent.click(screen.getByRole('switch', { name: 'Relative Timestamps' }));
 		await fireEvent.click(screen.getByRole('radio', { name: 'Full' }));
 		await fireEvent.click(screen.getByRole('switch', { name: 'Smooth Live Progress' }));
+		// Simulate an external update to /profile fields while Quick Preferences is open
+		preferencesStore.prefs = {
+			...preferencesStore.prefs,
+			dateFormat: 'mdy',
+			defaultStatsRange: '7d'
+		};
 		await fireEvent.click(screen.getByRole('button', { name: 'Save Preferences' }));
 
 		await waitFor(() => {
@@ -174,8 +196,8 @@ describe('UserPreferencesModal (Quick Preferences)', () => {
 				body: {
 					theme: 'dark',
 					timeFormat: '12h',
-					dateFormat: 'dmy',
-					defaultStatsRange: '90d',
+					dateFormat: 'mdy',
+					defaultStatsRange: '7d',
 					relativeTimestamps: false,
 					analyticsMetric: 'duration',
 					motionPreference: 'full',

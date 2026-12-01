@@ -148,27 +148,37 @@ test.describe('Responsive mobile viewport: bottom navigation, compact cards & us
 		);
 		expect(wrappedHasOverflow).toBe(false);
 
-		// Return to Profile page to test preferences persistence and sign-out
+		// Return to Profile page to test Appearance & Motion launcher, Display & Analytics persistence, and sign-out
 		await profileLink.click();
 		await expect(page).toHaveURL(`${miru.baseUrl}/profile`);
-		const prefsSection = page.getByRole('region', { name: 'Display, Analytics & Motion' });
+		const prefsSection = page.getByRole('region', { name: 'Display & Analytics' });
 
-		// Update Theme to Light & Time Format to 12-hour, save, and verify persistence across reload
-		await prefsSection.getByRole('radiogroup', { name: 'Color theme' }).getByRole('radio', { name: 'Light' }).click();
-		await prefsSection.getByRole('radiogroup', { name: 'Time format' }).getByRole('radio', { name: '12-hour' }).click();
-		await prefsSection.getByRole('button', { name: 'Save Preferences' }).click();
-		await expect(prefsSection.getByRole('status')).toContainText('Preferences saved');
+		// Launch Quick Preferences via the 1-tap Appearance & Motion row, change Theme to Light, and save
+		await prefsSection.getByRole('button', { name: /Appearance & Motion/ }).click();
+		const quickPrefsDialog = page.locator('dialog[aria-labelledby="user-preferences-title"]');
+		await expect(quickPrefsDialog).toBeVisible();
+		await expect(quickPrefsDialog.getByRole('link', { name: /Open full Profile & account settings/ })).toHaveCount(0);
+		await quickPrefsDialog.getByRole('radiogroup', { name: 'Color theme' }).getByRole('radio', { name: 'Light' }).click();
+		await quickPrefsDialog.getByRole('button', { name: 'Save Preferences' }).click();
+		await expect(quickPrefsDialog).toBeHidden();
 
 		await expect
 			.poll(() => page.evaluate(() => document.documentElement.classList.contains('dark')))
 			.toBe(false);
+		await expect(prefsSection.getByRole('button', { name: /Appearance & Motion/ })).toContainText('Light');
+
+		// Update Time Format to 12-hour on /profile, save, and verify both preferences persist across reload without clobbering
+		await prefsSection.getByRole('radiogroup', { name: 'Time format' }).getByRole('radio', { name: '12-hour' }).click();
+		await prefsSection.getByRole('button', { name: 'Save Preferences' }).click();
+		await expect(prefsSection.getByRole('status')).toContainText('Preferences saved');
 
 		await page.reload();
 		await expect(page.getByRole('heading', { name: 'Profile', exact: true })).toBeVisible();
-		const reloadedPrefs = page.getByRole('region', { name: 'Display, Analytics & Motion' });
-		await expect(
-			reloadedPrefs.getByRole('radiogroup', { name: 'Color theme' }).getByRole('radio', { name: 'Light' })
-		).toHaveAttribute('aria-checked', 'true');
+		await expect
+			.poll(() => page.evaluate(() => document.documentElement.classList.contains('dark')))
+			.toBe(false);
+		const reloadedPrefs = page.getByRole('region', { name: 'Display & Analytics' });
+		await expect(reloadedPrefs.getByRole('button', { name: /Appearance & Motion/ })).toContainText('Light');
 		await expect(
 			reloadedPrefs.getByRole('radiogroup', { name: 'Time format' }).getByRole('radio', { name: '12-hour' })
 		).toHaveAttribute('aria-checked', 'true');

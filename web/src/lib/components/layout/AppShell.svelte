@@ -575,7 +575,7 @@
 								active
 									? 'bg-primary-soft text-primary-text'
 									: item.seasonalYear
-										? 'text-primary-text hover:bg-primary-soft/70'
+										? 'miru-seasonal-shimmer border border-cyan/25 bg-cyan-soft/55 text-cyan-hi hover:bg-cyan-soft'
 										: 'text-fg-muted hover:bg-elevated hover:text-fg-primary'
 							)}
 						>
@@ -691,6 +691,16 @@
 
 				<button
 					type="button"
+					onclick={handleQuickPreferencesClick}
+					aria-label="Quick preferences"
+					title="Quick preferences"
+					class="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg text-fg-secondary transition-[background-color,color,transform] duration-150 hover:bg-elevated hover:text-fg-primary active:scale-90 motion-reduce:transition-none motion-reduce:active:scale-100"
+				>
+					<SlidersHorizontal aria-hidden="true" class="h-4 w-4" />
+				</button>
+
+				<button
+					type="button"
 					onclick={() => void preferencesStore.toggleTheme()}
 					aria-label="Toggle color theme"
 					title={themeStore.resolved === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
@@ -773,9 +783,11 @@
 									class={cn(
 										'h-4 w-4 shrink-0 transition-colors duration-150 motion-reduce:transition-none',
 										item.seasonalYear && 'miru-seasonal-sparkle',
-										active || item.seasonalYear
+										active
 											? 'text-primary-text'
-											: 'text-fg-muted group-hover:text-fg-primary'
+											: item.seasonalYear
+												? 'text-cyan-hi'
+												: 'text-fg-muted group-hover:text-fg-primary'
 									)}
 								/>
 								<span class="truncate">{item.label}</span>
@@ -787,7 +799,12 @@
 							{:else if item.seasonalYear}
 								<span
 									data-testid="seasonal-wrapped-year"
-									class="shrink-0 rounded-full bg-primary-soft px-2 py-0.5 font-mono text-xs font-semibold text-primary-text tabular-nums"
+									class={cn(
+										'inline-flex shrink-0 items-center rounded-full px-2 py-0.5 font-mono text-xs font-semibold tabular-nums',
+										active
+											? 'bg-primary-soft text-primary-text'
+											: 'miru-seasonal-shimmer bg-cyan-soft text-cyan-hi'
+									)}
 								>
 									{item.seasonalYear}
 								</span>

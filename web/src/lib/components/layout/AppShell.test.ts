@@ -643,16 +643,27 @@ describe('AppShell mobile Manage sheet', () => {
 		const desktopWrapped = within(desktopNav).getByRole('link', { name: /Year in Review/ });
 		const desktopAdmin = within(desktopNav).getByRole('link', { name: 'Admin' });
 		expect(desktopWrapped.getAttribute('href')).toBe('/wrapped');
-		expect(within(desktopWrapped).getByTestId('seasonal-wrapped-year').textContent?.trim()).toBe('2026');
+		const desktopWrappedPill = within(desktopWrapped).getByTestId('seasonal-wrapped-year');
+		expect(desktopWrappedPill.textContent?.trim()).toBe('2026');
+		expect(desktopWrappedPill.className).toContain('bg-cyan-soft');
+		expect(desktopWrappedPill.className).toContain('text-cyan-hi');
+		expect(desktopWrappedPill.className).toContain('miru-seasonal-shimmer');
+		expect(desktopWrapped.querySelector('.miru-seasonal-sparkle')?.getAttribute('class')).toContain('text-cyan-hi');
+		expect(desktopWrapped.querySelector('.miru-seasonal-sparkle')?.getAttribute('class')).not.toContain('text-primary-text');
 		// Divider separates Year in Review from Admin in desktop sidebar
 		expect(desktopAdmin.previousElementSibling?.tagName).toBe('DIV');
 		expect(desktopWrapped.nextElementSibling).toBe(desktopAdmin.previousElementSibling);
 
-		// Collapsed icon rail shows warm tabby seasonal tooltip & sparkle icon during season
+		// Collapsed icon rail distinguishes inactive Year in Review with pine chip + shimmer (not active Tabby Orange)
 		await fireEvent.click(screen.getByRole('button', { name: 'Collapse sidebar' }));
 		const collapsedNav = screen.getByRole('navigation', { name: 'Primary navigation' });
 		const collapsedWrapped = within(collapsedNav).getByRole('link', { name: 'Year in Review (2026)' });
 		expect(collapsedWrapped.getAttribute('title')).toBe('Year in Review (2026)');
+		expect(collapsedWrapped.className).toContain('miru-seasonal-shimmer');
+		expect(collapsedWrapped.className).toContain('bg-cyan-soft/55');
+		expect(collapsedWrapped.className).toContain('border-cyan/25');
+		expect(collapsedWrapped.className).toContain('text-cyan-hi');
+		expect(collapsedWrapped.className).not.toContain('text-primary-text');
 		expect(collapsedWrapped.querySelector('.miru-seasonal-sparkle')).toBeTruthy();
 		await fireEvent.click(screen.getByRole('button', { name: 'Expand sidebar' }));
 		window.localStorage.removeItem('miru-sidebar-collapsed');
@@ -796,7 +807,12 @@ describe('AppShell mobile Manage sheet', () => {
 		render(AppShell);
 
 		const desktopNav = screen.getByRole('navigation', { name: 'Primary navigation' });
-		expect(within(desktopNav).getByRole('link', { name: /Year in Review/ }).getAttribute('aria-current')).toBe('page');
+		const activeWrappedLink = within(desktopNav).getByRole('link', { name: /Year in Review/ });
+		expect(activeWrappedLink.getAttribute('aria-current')).toBe('page');
+		expect(activeWrappedLink.className).toContain('bg-primary-soft');
+		expect(activeWrappedLink.querySelector('.miru-seasonal-sparkle')?.getAttribute('class')).toContain('text-primary-text');
+		expect(within(activeWrappedLink).getByTestId('seasonal-wrapped-year').className).toContain('bg-primary-soft');
+		expect(within(activeWrappedLink).getByTestId('seasonal-wrapped-year').className).not.toContain('miru-seasonal-shimmer');
 		const sidebarProfileOnWrapped = within(screen.getByTestId('app-sidebar')).getByRole('link', {
 			name: /^viewer User Profile$/
 		});
@@ -1279,7 +1295,7 @@ describe('AppShell collapsible sidebar (desktop & tablet)', () => {
 		expect(window.localStorage.getItem('miru-sidebar-collapsed')).toBe('false');
 	});
 
-	it('links the collapsed rail avatar to /profile with active styling and opens Quick Preferences from the expanded footer button', async () => {
+	it('links the collapsed rail avatar to /profile with active styling and opens Quick Preferences from both expanded and collapsed sidebar states', async () => {
 		createViewportController(1280);
 		render(AppShell);
 
@@ -1290,13 +1306,21 @@ describe('AppShell collapsible sidebar (desktop & tablet)', () => {
 		expect(preferencesStore.modalOpen).toBe(true);
 		preferencesStore.closeModal();
 
-		// Collapsed icon rail links directly to /profile
+		// Collapsed icon rail exposes Quick Preferences directly above the Theme toggle and links avatar to /profile
 		cleanup();
 		window.localStorage.setItem('miru-sidebar-collapsed', 'true');
 		(page as unknown as { url: URL }).url = new URL('http://localhost/profile');
 		render(AppShell);
 
 		const collapsedSidebar = screen.getByTestId('app-sidebar');
+		const collapsedQuickPrefs = within(collapsedSidebar).getByRole('button', { name: 'Quick preferences' });
+		const collapsedThemeToggle = within(collapsedSidebar).getByRole('button', { name: 'Toggle color theme' });
+		expect(collapsedQuickPrefs.getAttribute('title')).toBe('Quick preferences');
+		expect(collapsedQuickPrefs.nextElementSibling).toBe(collapsedThemeToggle);
+		await fireEvent.click(collapsedQuickPrefs);
+		expect(preferencesStore.modalOpen).toBe(true);
+		preferencesStore.closeModal();
+
 		const avatarLink = within(collapsedSidebar).getByRole('link', { name: 'Profile' });
 		expect(avatarLink.getAttribute('href')).toBe('/profile');
 		expect(avatarLink.getAttribute('title')).toBe('Sergiu — Profile');

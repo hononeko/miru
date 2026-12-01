@@ -33,8 +33,10 @@ describe('Profile page (/profile)', () => {
 		vi.mocked(goto).mockClear();
 		authStore.authMode = 'local';
 		authStore.oidcEnabled = false;
+		authStore.oidcDisplayName = 'SSO';
 		authStore.oidcLogoutUrl = null;
 		authStore.principal = { ...linkedUserPrincipal };
+		preferencesStore.closeModal();
 		preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES };
 		themeStore.set(DEFAULT_USER_PREFERENCES.theme);
 		delete document.documentElement.dataset.motion;
@@ -45,9 +47,11 @@ describe('Profile page (/profile)', () => {
 		vi.restoreAllMocks();
 		vi.unstubAllGlobals();
 		cleanup();
+		preferencesStore.closeModal();
 		authStore.principal = null;
 		authStore.authMode = 'local';
 		authStore.oidcEnabled = false;
+		authStore.oidcDisplayName = 'SSO';
 		authStore.oidcLogoutUrl = null;
 		preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES };
 		themeStore.set(DEFAULT_USER_PREFERENCES.theme);
@@ -63,9 +67,10 @@ describe('Profile page (/profile)', () => {
 		expect(userLink.getAttribute('href')).toBe('/wrapped');
 		expect(userLink.textContent).toContain('View your annual playback highlights');
 		expect(userLink.querySelector('.miru-seasonal-sparkle')).toBeNull();
+		expect(userLink.querySelector('.miru-seasonal-shimmer')).toBeNull();
 		expect(userLink.querySelector('[data-badge="tag"]')).toBeNull();
 
-		// In-season (Dec 15): applies subtle seasonal accent + year tag
+		// In-season (Dec 15): applies calm pine seasonal accent, soft shimmer badge, and year tag
 		cleanup();
 		vi.setSystemTime(new Date(2026, 11, 15));
 		authStore.principal = { ...linkedUserPrincipal, role: 'ADMIN', linkedMediaUserIds: ['u-plex'] };
@@ -74,6 +79,8 @@ describe('Profile page (/profile)', () => {
 		expect(seasonalLink.textContent).toContain('View your annual playback highlights');
 		expect(seasonalLink.textContent).toContain('2026');
 		expect(seasonalLink.querySelector('.miru-seasonal-sparkle')).toBeTruthy();
+		expect(seasonalLink.querySelector('.miru-seasonal-shimmer')).toBeTruthy();
+		expect(seasonalLink.querySelector('[data-badge="tag"]')?.className).toContain('text-cyan-hi');
 
 		// Unlinked ADMIN sees server-wide subtitle
 		cleanup();
@@ -89,7 +96,7 @@ describe('Profile page (/profile)', () => {
 		render(ProfilePage);
 		expect(screen.queryByRole('link', { name: /Year in Review/ })).toBeNull();
 
-		// AUTH_MODE=none sees server-wide subtitle and hides Identity & Security sections
+		// AUTH_MODE=none sees server-wide subtitle, hides Identity & Security sections, and renders full-width single-column Display & Analytics
 		cleanup();
 		authStore.authMode = 'none';
 		authStore.principal = {
@@ -99,14 +106,17 @@ describe('Profile page (/profile)', () => {
 			authSource: 'DEV_BYPASS',
 			authProvider: 'NONE'
 		};
-		render(ProfilePage);
+		const { container: noneContainer } = render(ProfilePage);
 		expect(screen.getByRole('link', { name: /Year in Review/ }).textContent).toContain(
 			'View server-wide annual playback highlights'
 		);
 		expect(screen.queryByRole('heading', { name: 'Identity & Account' })).toBeNull();
 		expect(screen.queryByRole('heading', { name: 'Security & Session' })).toBeNull();
 		expect(screen.queryByRole('button', { name: 'Sign Out' })).toBeNull();
-		expect(screen.getByRole('heading', { name: 'Display, Analytics & Motion' })).toBeTruthy();
+		expect(screen.getByRole('heading', { name: 'Display & Analytics' })).toBeTruthy();
+		expect(noneContainer.querySelector('.max-w-3xl')).toBeNull();
+		expect(noneContainer.querySelector('.xl\\:grid-cols-2')).toBeNull();
+		expect(screen.getByRole('button', { name: /Appearance & Motion/ })).toBeTruthy();
 	});
 
 	it('renders calm resting identity row and updates or resets Display name while preserving linked placeholder semantics', async () => {
@@ -243,49 +253,81 @@ describe('Profile page (/profile)', () => {
 		});
 	});
 
-	it('previews theme & motion live, reverts unsaved previews on unmount, and persists all preferences on save', async () => {
+	it('uses a full-width responsive xl:grid-cols-2 layout without max-w-3xl, launches Quick Preferences for Appearance & Motion, and persists Display & Analytics without clobbering Quick Preferences', async () => {
 		const putSpy = vi.spyOn(api, 'PUT').mockImplementation((async (_url: string, init: { body: Record<string, unknown> }) => ({
 			data: { ...preferencesStore.prefs, ...init.body, updatedAtMs: Date.now() },
 			response: new Response(null, { status: 200 })
 		})) as never);
 
-		const { unmount } = render(ProfilePage);
+		const { container } = render(ProfilePage);
 
-		const prefsSection = screen.getByRole('region', { name: 'Display, Analytics & Motion' });
-		// Preview Light + Reduced motion without saving
-		await fireEvent.click(within(prefsSection).getByRole('radio', { name: 'Light' }));
-		await fireEvent.click(within(prefsSection).getByRole('radio', { name: 'Reduced' }));
-		expect(themeStore.mode).toBe('light');
-		expect(document.documentElement.dataset.motion).toBe('reduced');
-		expect(within(prefsSection).getByText('Unsaved changes')).toBeTruthy();
+		// No narrow max-w-3xl cap; wide desktop uses 2-column grid with Identity+Security in col 1 and Display & Analytics in col 2
+		expect(container.querySelector('.max-w-3xl')).toBeNull();
+		const grid = container.querySelector('.xl\\:grid-cols-2')!;
+		expect(grid).toBeTruthy();
+		expect(grid.children).toHaveLength(2);
+		expect(within(grid.children[0] as HTMLElement).getByRole('heading', { name: 'Identity & Account' })).toBeTruthy();
+		expect(within(grid.children[0] as HTMLElement).getByRole('heading', { name: 'Security & Session' })).toBeTruthy();
+		expect(within(grid.children[1] as HTMLElement).getByRole('heading', { name: 'Display & Analytics' })).toBeTruthy();
 
-		// Unmounting without saving reverts theme & motion to saved preferences
-		unmount();
-		expect(themeStore.mode).toBe('system');
-		expect(document.documentElement.dataset.motion).toBeUndefined();
+		const section = screen.getByRole('region', { name: 'Display & Analytics' });
 
-		// Re-render, change every preference, verify live preview updates, and save
-		render(ProfilePage);
-		const section = screen.getByRole('region', { name: 'Display, Analytics & Motion' });
+		// Theme & Motion controls live exclusively in Quick Preferences, not duplicated on /profile
+		expect(within(section).queryByRole('radiogroup', { name: 'Color theme' })).toBeNull();
+		expect(within(section).queryByRole('radiogroup', { name: 'Animation preference' })).toBeNull();
+		expect(within(section).queryByRole('switch', { name: 'Smooth Live Progress' })).toBeNull();
+
+		// 1-tap Appearance & Motion launcher sits outside the form, displays live active summary, and opens Quick Preferences
+		const launcher = within(section).getByRole('button', { name: /Appearance & Motion/ });
+		expect(launcher.closest('form')).toBeNull();
+		expect(launcher.textContent).toContain(`System (${themeStore.systemTheme}) · System motion`);
+		await fireEvent.click(launcher);
+		expect(preferencesStore.modalOpen).toBe(true);
+		expect(putSpy).not.toHaveBeenCalled();
+		preferencesStore.closeModal();
+
+		// Summary reacts live to Quick Preferences updates (theme, motion, smooth progress)
+		preferencesStore.prefs = {
+			...preferencesStore.prefs,
+			theme: 'dark',
+			motionPreference: 'reduced',
+			smoothLiveProgress: false
+		};
+		await waitFor(() => {
+			expect(launcher.textContent).toContain('Dark · Reduced motion');
+			expect(launcher.textContent).not.toContain('Smooth progress');
+		});
+
 		const previewRow = within(section).getByText('Preview').parentElement!;
 		expect(previewRow.textContent).toContain('ago');
 
-		await fireEvent.click(within(section).getByRole('radio', { name: 'Dark' }));
+		// Edit all 5 Display & Analytics fields on /profile
 		await fireEvent.click(within(section).getByRole('radio', { name: '12-hour' }));
 		await fireEvent.change(within(section).getByLabelText('Date layout'), { target: { value: 'mdy' } });
 		await fireEvent.click(within(section).getByRole('switch', { name: 'Relative Timestamps' }));
 		expect(previewRow.textContent).not.toContain('ago');
 		await fireEvent.click(within(section).getByRole('radio', { name: '90d' }));
 		await fireEvent.click(within(section).getByRole('radio', { name: 'Watch time' }));
-		await fireEvent.click(within(section).getByRole('radio', { name: 'Full' }));
-		await fireEvent.click(within(section).getByRole('switch', { name: 'Smooth Live Progress' }));
+		expect(within(section).getByText('Unsaved changes')).toBeTruthy();
 
+		// Simulate Quick Preferences saving Light + Full + Smooth Progress while /profile has unsaved display changes
+		preferencesStore.prefs = {
+			...preferencesStore.prefs,
+			theme: 'light',
+			motionPreference: 'full',
+			smoothLiveProgress: true
+		};
+		await waitFor(() => {
+			expect(launcher.textContent).toContain('Light · Full motion · Smooth progress');
+		});
+
+		// Saving /profile merges with latest preferencesStore.prefs so Quick Preferences fields are never clobbered
 		await fireEvent.click(within(section).getByRole('button', { name: 'Save Preferences' }));
 
 		await waitFor(() => {
 			expect(putSpy).toHaveBeenCalledWith('/api/v1/auth/me/preferences', {
 				body: {
-					theme: 'dark',
+					theme: 'light',
 					timeFormat: '12h',
 					dateFormat: 'mdy',
 					defaultStatsRange: '90d',
@@ -297,12 +339,13 @@ describe('Profile page (/profile)', () => {
 			});
 			expect(within(section).getByRole('status').textContent).toContain('Preferences saved');
 		});
-		expect(preferencesStore.prefs.theme).toBe('dark');
-		expect(themeStore.mode).toBe('dark');
-		expect(document.documentElement.dataset.motion).toBe('full');
+		expect(preferencesStore.prefs.timeFormat).toBe('12h');
+		expect(preferencesStore.prefs.theme).toBe('light');
+		expect(preferencesStore.prefs.motionPreference).toBe('full');
+		expect(preferencesStore.prefs.smoothLiveProgress).toBe(true);
 	});
 
-	it('validates and submits Change Password for LOCAL accounts and hides it for OIDC accounts', async () => {
+	it('validates and submits Change Password for LOCAL accounts and shows calm SSO password notice for OIDC accounts', async () => {
 		const postSpy = vi.spyOn(api, 'POST').mockResolvedValueOnce({
 			response: new Response(null, { status: 204 })
 		} as never);
@@ -349,17 +392,35 @@ describe('Profile page (/profile)', () => {
 			expect(within(security).getByRole('status').textContent).toContain('Password updated');
 		});
 
-		// OIDC account hides Change Password but still shows SSO metadata and Sign Out
+		// OIDC account with default display name ('SSO') shows calm SSO password notice + top divider above Sign Out
 		cleanup();
 		authStore.authMode = 'oidc';
+		authStore.oidcDisplayName = 'SSO';
 		authStore.principal = {
 			...linkedUserPrincipal,
 			authProvider: 'OIDC'
 		};
 		render(ProfilePage);
 		expect(screen.getByRole('region', { name: 'Identity & Account' }).textContent).toContain('@elena · SSO');
-		expect(screen.queryByRole('form', { name: 'Change Password' })).toBeNull();
-		expect(screen.getByRole('button', { name: 'Sign Out' })).toBeTruthy();
+		const ssoSecurity = screen.getByRole('region', { name: 'Security & Session' });
+		expect(within(ssoSecurity).queryByRole('form', { name: 'Change Password' })).toBeNull();
+		expect(ssoSecurity.textContent).toContain('Change Password');
+		expect(ssoSecurity.textContent).toContain('SSO account');
+		expect(ssoSecurity.textContent).toContain(
+			'Password changes are unavailable for SSO accounts; credentials are managed by your SSO provider.'
+		);
+		const signOutBtn = within(ssoSecurity).getByRole('button', { name: 'Sign Out' });
+		expect(signOutBtn.closest('div.border-t')).toBeTruthy();
+
+		// OIDC account with custom provider display name (e.g. 'Authentik') uses provider name in heading & body
+		cleanup();
+		authStore.oidcDisplayName = 'Authentik';
+		render(ProfilePage);
+		const customSsoSecurity = screen.getByRole('region', { name: 'Security & Session' });
+		expect(customSsoSecurity.textContent).toContain('Authentik account');
+		expect(customSsoSecurity.textContent).toContain(
+			'Password changes are unavailable for Authentik accounts; credentials are managed by Authentik.'
+		);
 	});
 
 	it('confirms before signing out, warns about unsaved changes, and supports Cancel, Escape, and confirmed logout', async () => {
@@ -370,11 +431,10 @@ describe('Profile page (/profile)', () => {
 		render(ProfilePage);
 
 		const security = screen.getByRole('region', { name: 'Security & Session' });
-		const prefs = screen.getByRole('region', { name: 'Display, Analytics & Motion' });
+		const prefs = screen.getByRole('region', { name: 'Display & Analytics' });
 
 		// Make an unsaved preference change first
-		await fireEvent.click(within(prefs).getByRole('radio', { name: 'Light' }));
-		expect(themeStore.mode).toBe('light');
+		await fireEvent.click(within(prefs).getByRole('radio', { name: '12-hour' }));
 
 		// Open inline sign-out confirmation
 		await fireEvent.click(within(security).getByRole('button', { name: 'Sign Out' }));
@@ -392,7 +452,7 @@ describe('Profile page (/profile)', () => {
 		await fireEvent.keyDown(confirmAgain, { key: 'Escape' });
 		await waitFor(() => expect(within(security).queryByRole('group', { name: 'Sign out of Miru?' })).toBeNull());
 
-		// Confirm sign out logs out, reverts unsaved theme preview, and navigates to /login
+		// Confirm sign out logs out and navigates to /login
 		await fireEvent.click(within(security).getByRole('button', { name: 'Sign Out' }));
 		const confirmFinal = within(security).getByRole('group', { name: 'Sign out of Miru?' });
 		await fireEvent.click(within(confirmFinal).getByRole('button', { name: 'Sign Out' }));
@@ -402,6 +462,5 @@ describe('Profile page (/profile)', () => {
 			expect(goto).toHaveBeenCalledWith('/login');
 		});
 		expect(authStore.authenticated).toBe(false);
-		expect(themeStore.mode).toBe('system');
 	});
 });

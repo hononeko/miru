@@ -879,6 +879,38 @@
 	animation: miru-seasonal-sparkle 4.2s ease-in-out infinite;
 }
 
+/* Calm, GPU-composited diagonal light sheen for the seasonal Year in Review accent (~75% still/resting) */
+@keyframes miru-seasonal-shimmer {
+	0%,
+	75% {
+		transform: translateX(-140%);
+	}
+	100% {
+		transform: translateX(140%);
+	}
+}
+
+.miru-seasonal-shimmer {
+	position: relative;
+	overflow: hidden;
+}
+
+.miru-seasonal-shimmer::after {
+	content: '';
+	position: absolute;
+	inset: 0;
+	pointer-events: none;
+	background: linear-gradient(
+		110deg,
+		transparent 30%,
+		color-mix(in srgb, var(--accent-cyan-hi) 22%, transparent) 50%,
+		transparent 70%
+	);
+	transform: translateX(-140%);
+	animation: miru-seasonal-shimmer 5.5s ease-in-out infinite;
+	will-change: transform;
+}
+
 /* Explicit in-app Reduced Motion preference (overrides OS full motion) */
 :root[data-motion='reduced'] [class*='animate-fade-'],
 :root[data-motion='reduced'] [class*='animate-dialog-'],
@@ -924,7 +956,8 @@
 :root[data-motion='reduced'] [class*='animate-ping-ring'],
 :root[data-motion='reduced'] .btn-sheen::after,
 :root[data-motion='reduced'] .stream-progress-live::after,
-:root[data-motion='reduced'] .miru-recent-arrived::after {
+:root[data-motion='reduced'] .miru-recent-arrived::after,
+:root[data-motion='reduced'] .miru-seasonal-shimmer::after {
 	animation: none !important;
 	display: none !important;
 }
@@ -1000,7 +1033,8 @@
 	:root:not([data-motion='full']) [class*='animate-ping-ring'],
 	:root:not([data-motion='full']) .btn-sheen::after,
 	:root:not([data-motion='full']) .stream-progress-live::after,
-	:root:not([data-motion='full']) .miru-recent-arrived::after {
+	:root:not([data-motion='full']) .miru-recent-arrived::after,
+	:root:not([data-motion='full']) .miru-seasonal-shimmer::after {
 		animation: none !important;
 		display: none !important;
 	}

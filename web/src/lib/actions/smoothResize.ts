@@ -30,6 +30,7 @@ export const smoothResize: Action<HTMLElement, SmoothResizeOptions | undefined> 
 	let settling = false;
 	let settleRaf: number | null = null;
 	let savedOverflow = '';
+	let savedContain = '';
 
 	function readSize(entry?: ResizeObserverEntry): { height: number; width: number | null } {
 		const box = entry?.borderBoxSize?.[0];
@@ -64,6 +65,7 @@ export const smoothResize: Action<HTMLElement, SmoothResizeOptions | undefined> 
 			activeAnim = null;
 			anim.cancel();
 			node.style.overflow = savedOverflow;
+			node.style.contain = savedContain;
 			animating = false;
 		}
 		settling = false;
@@ -71,7 +73,9 @@ export const smoothResize: Action<HTMLElement, SmoothResizeOptions | undefined> 
 
 	function runResize(fromHeight: number, toHeight: number, isCatchup = false) {
 		savedOverflow = node.style.overflow;
+		savedContain = node.style.contain;
 		node.style.overflow = 'hidden';
+		node.style.contain = 'layout style';
 		animating = true;
 		lastHeight = toHeight;
 
@@ -97,6 +101,7 @@ export const smoothResize: Action<HTMLElement, SmoothResizeOptions | undefined> 
 			activeAnim = null;
 			anim.cancel();
 			node.style.overflow = savedOverflow;
+			node.style.contain = savedContain;
 			animating = false;
 			const { height: settledHeight, width: settledWidth } = readSize();
 			const widthChanged = didWidthChange(settledWidth);

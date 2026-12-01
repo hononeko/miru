@@ -46,12 +46,12 @@ describe('UserPreferencesModal password change', () => {
 		render(UserPreferencesModal);
 
 		// One segmented control draws every group; ranges only switch to monospace for their numbers
-		const groups = ['Color theme', 'Time format', 'Default stats range', 'Rank stats by'];
+		const groups = ['Color theme', 'Time format', 'Default stats range', 'Rank stats by', 'Animation preference'];
 		const radios = (checked: string) =>
 			groups.flatMap((name) =>
 				Array.from(screen.getByRole('radiogroup', { name }).querySelectorAll(`[role="radio"][aria-checked="${checked}"]`))
 			);
-		expect(radios('true')).toHaveLength(4);
+		expect(radios('true')).toHaveLength(5);
 		for (const radio of radios('true')) expect(radio.className).toContain('bg-cyan-soft');
 		for (const radio of radios('false')) {
 			expect(radio.className).toContain('border-transparent');

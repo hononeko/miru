@@ -1,6 +1,21 @@
 import type { TransitionConfig } from 'svelte/transition';
+import type { MotionPreference } from '$api/types';
+
+export function applyMotionPreference(mode: MotionPreference): void {
+	if (typeof document === 'undefined') return;
+	if (mode === 'system') {
+		delete document.documentElement.dataset.motion;
+	} else {
+		document.documentElement.dataset.motion = mode;
+	}
+}
 
 export function prefersReducedMotion(): boolean {
+	if (typeof document !== 'undefined') {
+		const override = document.documentElement.dataset.motion;
+		if (override === 'reduced') return true;
+		if (override === 'full') return false;
+	}
 	return (
 		typeof window !== 'undefined' &&
 		typeof window.matchMedia === 'function' &&
@@ -59,6 +74,43 @@ export function streamCardOut(
 			reduced
 				? `opacity: ${t}; pointer-events: none;`
 				: `opacity: ${t}; pointer-events: none; transform: translateY(${(-u * 4).toFixed(2)}px) scale(${(0.97 + 0.03 * t).toFixed(4)});`
+	};
+}
+
+/**
+ * Directional downward entrance for a finished stream sweeping into Recently Watched;
+ * opacity-only under reduced motion.
+ */
+export function sweepIn(
+	_node: Element,
+	options: StreamCardTransitionOptions = {}
+): TransitionConfig {
+	const reduced = prefersReducedMotion();
+	return {
+		delay: reduced ? 0 : (options.delay ?? 0),
+		duration: reduced ? 100 : (options.duration ?? 260),
+		easing: easeOutQuart,
+		css: (t, u) =>
+			reduced
+				? `opacity: ${t};`
+				: `opacity: ${t}; transform: translateY(${(-u * 10).toFixed(2)}px) scale(${(0.985 + 0.015 * t).toFixed(4)});`
+	};
+}
+
+/** Clean exit when an older card is evicted from the bottom of Recently Watched. */
+export function sweepOut(
+	_node: Element,
+	options: StreamCardTransitionOptions = {}
+): TransitionConfig {
+	const reduced = prefersReducedMotion();
+	return {
+		delay: 0,
+		duration: reduced ? 80 : (options.duration ?? 150),
+		easing: easeInQuad,
+		css: (t, u) =>
+			reduced
+				? `opacity: ${t}; pointer-events: none;`
+				: `opacity: ${t}; pointer-events: none; transform: translateY(${(u * 4).toFixed(2)}px) scale(${(0.975 + 0.025 * t).toFixed(4)});`
 	};
 }
 

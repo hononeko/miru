@@ -39,6 +39,7 @@ describe('PreferencesStore', () => {
 	});
 
 	afterEach(() => {
+		delete document.documentElement.dataset.motion;
 		vi.restoreAllMocks();
 	});
 
@@ -49,7 +50,9 @@ describe('PreferencesStore', () => {
 			dateFormat: 'ymd' as never,
 			defaultStatsRange: '1y' as never,
 			relativeTimestamps: 'yes' as never,
-			analyticsMetric: 'bandwidth' as never
+			analyticsMetric: 'bandwidth' as never,
+			motionPreference: 'warp' as never,
+			smoothLiveProgress: 'yes' as never
 		});
 		expect(normalized).toEqual(DEFAULT_USER_PREFERENCES);
 
@@ -59,7 +62,7 @@ describe('PreferencesStore', () => {
 		expect(legacyAll.defaultStatsRange).toBe('30d');
 	});
 
-	it('hydrates cached preferences from localStorage immediately and syncs theme', () => {
+	it('hydrates cached preferences from localStorage immediately and syncs theme and motion', () => {
 		const cached: UserPreferencesResponse = {
 			theme: 'light',
 			timeFormat: '12h',
@@ -67,6 +70,8 @@ describe('PreferencesStore', () => {
 			defaultStatsRange: '7d',
 			relativeTimestamps: false,
 			analyticsMetric: 'duration',
+			motionPreference: 'reduced',
+			smoothLiveProgress: true,
 			updatedAtMs: 1234
 		};
 		localStorage.setItem('miru-user-preferences', JSON.stringify(cached));
@@ -75,9 +80,10 @@ describe('PreferencesStore', () => {
 		const store = new PreferencesStore(themeSpy);
 		expect(store.prefs).toEqual(cached);
 		expect(themeSpy.set).toHaveBeenCalledWith('light');
+		expect(document.documentElement.dataset.motion).toBe('reduced');
 	});
 
-	it('loads server preferences, updates cache & theme, and saves updates via PUT', async () => {
+	it('loads server preferences, updates cache, theme & motion, and saves updates via PUT', async () => {
 		const themeSpy = { set: vi.fn() };
 		const store = new PreferencesStore(themeSpy);
 		expect(store.prefs).toEqual(DEFAULT_USER_PREFERENCES);
@@ -89,6 +95,8 @@ describe('PreferencesStore', () => {
 			defaultStatsRange: '90d',
 			relativeTimestamps: false,
 			analyticsMetric: 'duration',
+			motionPreference: 'full',
+			smoothLiveProgress: true,
 			updatedAtMs: 5_000
 		};
 		const getSpy = vi.spyOn(api, 'GET').mockResolvedValueOnce({
@@ -101,6 +109,7 @@ describe('PreferencesStore', () => {
 		expect(store.loadedAccountId).toBe('acc-1');
 		expect(store.prefs).toEqual(serverPrefs);
 		expect(themeSpy.set).toHaveBeenCalledWith('dark');
+		expect(document.documentElement.dataset.motion).toBe('full');
 		expect(JSON.parse(localStorage.getItem('miru-user-preferences') || '{}')).toEqual(serverPrefs);
 
 		const savedPrefs: UserPreferencesResponse = {
@@ -110,6 +119,8 @@ describe('PreferencesStore', () => {
 			defaultStatsRange: '7d',
 			relativeTimestamps: true,
 			analyticsMetric: 'plays',
+			motionPreference: 'system',
+			smoothLiveProgress: false,
 			updatedAtMs: 9_000
 		};
 		const putSpy = vi.spyOn(api, 'PUT').mockResolvedValueOnce({
@@ -123,7 +134,9 @@ describe('PreferencesStore', () => {
 			dateFormat: 'iso',
 			defaultStatsRange: '7d',
 			relativeTimestamps: true,
-			analyticsMetric: 'plays'
+			analyticsMetric: 'plays',
+			motionPreference: 'system',
+			smoothLiveProgress: false
 		});
 		expect(putSpy).toHaveBeenCalledWith('/api/v1/auth/me/preferences', {
 			body: {
@@ -132,12 +145,15 @@ describe('PreferencesStore', () => {
 				dateFormat: 'iso',
 				defaultStatsRange: '7d',
 				relativeTimestamps: true,
-				analyticsMetric: 'plays'
+				analyticsMetric: 'plays',
+				motionPreference: 'system',
+				smoothLiveProgress: false
 			}
 		});
 		expect(result).toEqual(savedPrefs);
 		expect(store.prefs).toEqual(savedPrefs);
 		expect(themeSpy.set).toHaveBeenCalledWith('light');
+		expect(document.documentElement.dataset.motion).toBeUndefined();
 		expect(store.saving).toBe(false);
 	});
 

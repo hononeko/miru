@@ -2657,8 +2657,8 @@
 						>
 							{#if uploadProgress?.percent !== null && uploadProgress?.percent !== undefined}
 								<div
-									class="h-full rounded-full bg-cyan transition-[width] duration-300"
-									style:width={`${uploadProgress.percent}%`}
+									class="h-full w-full origin-left rounded-full bg-cyan transition-transform duration-300 ease-[var(--ease-out-quart)] motion-reduce:transition-none"
+									style:transform={`scaleX(${Math.min(1, Math.max(0, uploadProgress.percent / 100)).toFixed(4)})`}
 								></div>
 							{:else}
 								<div class="h-full w-2/5 rounded-full bg-cyan animate-indeterminate motion-reduce:w-full motion-reduce:opacity-65"></div>

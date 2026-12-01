@@ -39,7 +39,7 @@
 		formatCount,
 		formatDurationSec,
 		formatStatPercent,
-		statBarWidth
+		statBarScale
 	} from '$lib/utils';
 
 	interface UserProfileSnapshot {
@@ -549,8 +549,8 @@
 									</div>
 									<div class="h-1.5 w-full overflow-hidden rounded-full bg-subtle">
 										<div
-											class={`h-full rounded-full transition-[width] duration-500 ease-[var(--ease-out-quart)] ${idx === 0 ? 'bg-chart-1' : 'bg-chart-2'} ${plat.percent > 0 ? 'min-w-0.5' : ''}`}
-											style:width={statBarWidth(plat.percent)}
+											class={`h-full w-full origin-left rounded-full transition-transform duration-500 ease-[var(--ease-out-quart)] motion-reduce:transition-none ${idx === 0 ? 'bg-chart-1' : 'bg-chart-2'}`}
+											style:transform={statBarScale(plat.percent)}
 										></div>
 									</div>
 								</div>

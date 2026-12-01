@@ -143,3 +143,4 @@ export type ThemePreference = UserPreferencesResponse['theme'];
 export type TimeFormatPreference = UserPreferencesResponse['timeFormat'];
 export type DateFormatPreference = UserPreferencesResponse['dateFormat'];
 export type AnalyticsMetricPreference = UserPreferencesResponse['analyticsMetric'];
+export type MotionPreference = UserPreferencesResponse['motionPreference'];

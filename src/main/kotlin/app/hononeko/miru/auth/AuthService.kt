@@ -1255,6 +1255,8 @@ class AuthService(
                             defaultStatsRange = validated.defaultStatsRange,
                             relativeTimestamps = validated.relativeTimestamps,
                             analyticsMetric = validated.analyticsMetric,
+                            motionPreference = validated.motionPreference,
+                            smoothLiveProgress = validated.smoothLiveProgress,
                             updatedAtMs = now,
                         )
                     return@either preferencesRepository.upsert(record).bind().toResponse()
@@ -1596,6 +1598,7 @@ class AuthService(
             val dateFormat = request.dateFormat?.trim() ?: current.dateFormat
             val defaultStatsRange = request.defaultStatsRange?.trim() ?: current.defaultStatsRange
             val analyticsMetric = request.analyticsMetric?.trim() ?: current.analyticsMetric
+            val motionPreference = request.motionPreference?.trim() ?: current.motionPreference
             val errors = linkedMapOf<String, String>()
 
             if (theme !in ALLOWED_THEMES) {
@@ -1613,6 +1616,9 @@ class AuthService(
             if (analyticsMetric !in ALLOWED_ANALYTICS_METRICS) {
                 errors["analyticsMetric"] = "must be one of: ${ALLOWED_ANALYTICS_METRICS.joinToString(", ")}"
             }
+            if (motionPreference !in ALLOWED_MOTION_PREFERENCES) {
+                errors["motionPreference"] = "must be one of: ${ALLOWED_MOTION_PREFERENCES.joinToString(", ")}"
+            }
 
             ensure(errors.isEmpty()) {
                 MiruError.ValidationError(
@@ -1628,6 +1634,8 @@ class AuthService(
                 defaultStatsRange = defaultStatsRange,
                 relativeTimestamps = request.relativeTimestamps ?: current.relativeTimestamps,
                 analyticsMetric = analyticsMetric,
+                motionPreference = motionPreference,
+                smoothLiveProgress = request.smoothLiveProgress ?: current.smoothLiveProgress,
             )
         }
 
@@ -1639,6 +1647,8 @@ class AuthService(
             defaultStatsRange = DEFAULT_STATS_RANGE,
             relativeTimestamps = DEFAULT_RELATIVE_TIMESTAMPS,
             analyticsMetric = DEFAULT_ANALYTICS_METRIC,
+            motionPreference = DEFAULT_MOTION_PREFERENCE,
+            smoothLiveProgress = DEFAULT_SMOOTH_LIVE_PROGRESS,
             updatedAtMs = null,
         )
 
@@ -1706,11 +1716,14 @@ class AuthService(
         const val DEFAULT_STATS_RANGE = "30d"
         const val DEFAULT_RELATIVE_TIMESTAMPS = true
         const val DEFAULT_ANALYTICS_METRIC = "plays"
+        const val DEFAULT_MOTION_PREFERENCE = "system"
+        const val DEFAULT_SMOOTH_LIVE_PROGRESS = false
         val ALLOWED_THEMES = listOf("system", "dark", "light")
         val ALLOWED_TIME_FORMATS = listOf("24h", "12h")
         val ALLOWED_DATE_FORMATS = listOf("iso", "mdy", "dmy")
         val ALLOWED_STATS_RANGES = listOf("7d", "30d", "90d", "all")
         val ALLOWED_ANALYTICS_METRICS = listOf("plays", "duration")
+        val ALLOWED_MOTION_PREFERENCES = listOf("system", "full", "reduced")
         private val USERNAME_REGEX = Regex("^[A-Za-z0-9._-]+$")
         private const val POSTGRES_UNIQUE_VIOLATION_SQLSTATE = "23505"
         private const val SQLITE_CONSTRAINT_SQLSTATE = "23000"

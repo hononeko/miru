@@ -46,7 +46,7 @@
 		formatCount,
 		formatStatPercent,
 		pluralize,
-		statBarWidth
+		statBarScale
 	} from '$lib/utils';
 
 	type LibrarySortMode = 'size' | 'items' | 'name';
@@ -595,8 +595,8 @@
 
 			<div aria-hidden="true" class="h-1 w-full overflow-hidden rounded-full bg-subtle">
 				<div
-					class={cn('h-full rounded-full transition-[width] duration-300 ease-[var(--ease-out-quart)]', barColor)}
-					style:width={statBarWidth(sharePct)}
+					class={cn('h-full w-full origin-left rounded-full transition-transform duration-300 ease-[var(--ease-out-quart)] motion-reduce:transition-none', barColor)}
+					style:transform={statBarScale(sharePct)}
 				></div>
 			</div>
 		</div>

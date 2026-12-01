@@ -56,6 +56,7 @@
 		selected?: boolean;
 		/** Opens the play's details; without it there is no Details button */
 		onopen?: () => void;
+		class?: string;
 	};
 
 	let {
@@ -66,7 +67,8 @@
 		showPoster = false,
 		clickableCard = false,
 		selected = false,
-		onopen
+		onopen,
+		class: className = ''
 	}: Props = $props();
 
 	const titles = $derived(formatMediaTitle(play));
@@ -126,7 +128,8 @@
 			inset
 				? 'rounded-lg bg-elevated px-3 py-2.5 hover:bg-subtle/70'
 				: 'rounded-xl border p-3 shadow-xs hover:border-cyan hover:shadow-sm dark:shadow-none dark:hover:shadow-none',
-			!inset && (selected ? 'border-primary bg-primary-soft/60' : 'border-border bg-surface')
+			!inset && (selected ? 'border-primary bg-primary-soft/60' : 'border-border bg-surface'),
+			className
 		)}
 	>
 		{#if showPoster}
@@ -170,7 +173,8 @@
 			'flex w-full text-left transition-colors',
 			showPoster ? 'flex-row items-center gap-3' : 'flex-col gap-2',
 			inset ? 'rounded-lg bg-elevated px-3 py-2.5' : 'rounded-xl border p-3 shadow-xs dark:shadow-none',
-			!inset && (selected ? 'border-primary bg-primary-soft/60' : 'border-border bg-surface')
+			!inset && (selected ? 'border-primary bg-primary-soft/60' : 'border-border bg-surface'),
+			className
 		)}
 	>
 		{#if showPoster}

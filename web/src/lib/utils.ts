@@ -182,6 +182,14 @@ export function statBarWidth(value: number | null | undefined): string {
 	return `${Math.min(value, 100)}%`;
 }
 
+/** GPU-composited scaleX transform value for single-track linear bars inside an overflow-hidden track. */
+export function statBarScale(value: number | null | undefined): string {
+	if (value == null || !Number.isFinite(value) || value <= 0) return 'scaleX(0)';
+	const ratio = Math.min(value, 100) / 100;
+	const clamped = Number(Math.max(0.012, ratio).toFixed(4));
+	return `scaleX(${clamped})`;
+}
+
 export function formatBandwidthKbps(kbps: number | null | undefined): string {
 	if (!kbps || kbps <= 0) return '0 Mbps';
 	if (kbps >= 1000) return `${(kbps / 1000).toFixed(1)} Mbps`;

@@ -80,7 +80,7 @@ describe('TopWatchedPanel', () => {
 
 		// Share bars: 36000/36000 = 100%, 9000/36000 = 25%
 		const bars = Array.from(container.querySelectorAll<HTMLElement>('[data-share-bar]'));
-		expect(bars.map((b) => b.style.width)).toEqual(['100%', '25%']);
+		expect(bars.map((b) => b.style.transform)).toEqual(['scaleX(1)', 'scaleX(0.25)']);
 		expect(bars[0].className).toContain('bg-cyan');
 		expect(bars[0].className).not.toContain('bg-cyan/55');
 		expect(bars[1].className).toContain('bg-cyan/55');
@@ -103,7 +103,7 @@ describe('TopWatchedPanel', () => {
 		expect(screen.getByText('5 plays')).toBeTruthy();
 
 		const bars = Array.from(container.querySelectorAll<HTMLElement>('[data-share-bar]'));
-		expect(bars.map((b) => b.style.width)).toEqual(['100%', '50%']);
+		expect(bars.map((b) => b.style.transform)).toEqual(['scaleX(1)', 'scaleX(0.5)']);
 	});
 
 	it('calls onselect with the clicked item and exposes clear click affordances', async () => {

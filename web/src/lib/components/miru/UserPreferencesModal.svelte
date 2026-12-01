@@ -20,9 +20,11 @@
 	import { modalDialog } from '$lib/actions/modalDialog';
 	import { sheetDrag } from '$lib/actions/sheetDrag';
 	import { smoothResize } from '$lib/actions/smoothResize';
+	import { applyMotionPreference } from '$lib/motion';
 	import type {
 		AnalyticsMetricPreference,
 		DateFormatPreference,
+		MotionPreference,
 		PrincipalResponse,
 		StatsRange,
 		ThemePreference,
@@ -41,7 +43,9 @@
 		dateFormat: preferencesStore.prefs.dateFormat,
 		defaultStatsRange: preferencesStore.prefs.defaultStatsRange,
 		relativeTimestamps: preferencesStore.prefs.relativeTimestamps,
-		analyticsMetric: preferencesStore.prefs.analyticsMetric
+		analyticsMetric: preferencesStore.prefs.analyticsMetric,
+		motionPreference: preferencesStore.prefs.motionPreference,
+		smoothLiveProgress: preferencesStore.prefs.smoothLiveProgress
 	});
 	let previewSampleMs = $state(Date.now());
 	let saveError = $state<string | null>(null);
@@ -103,6 +107,12 @@
 		{ value: 'duration', label: 'Watch time' }
 	];
 
+	const MOTION_OPTIONS: { value: MotionPreference; label: string }[] = [
+		{ value: 'system', label: 'System' },
+		{ value: 'full', label: 'Full' },
+		{ value: 'reduced', label: 'Reduced' }
+	];
+
 	/** The account's own display name, which the field edits; a name taken from a linked server is only its placeholder. */
 	function ownDisplayName(principal: PrincipalResponse | null | undefined): string {
 		return principal?.hasCustomDisplayName ? (principal.displayName ?? '') : '';
@@ -134,6 +144,8 @@
 			draft.defaultStatsRange !== preferencesStore.prefs.defaultStatsRange ||
 			draft.relativeTimestamps !== preferencesStore.prefs.relativeTimestamps ||
 			draft.analyticsMetric !== preferencesStore.prefs.analyticsMetric ||
+			draft.motionPreference !== preferencesStore.prefs.motionPreference ||
+			draft.smoothLiveProgress !== preferencesStore.prefs.smoothLiveProgress ||
 			hasProfileChanges ||
 			Boolean(currentPassword || newPassword || confirmNewPassword)
 	);
@@ -166,7 +178,9 @@
 			dateFormat: preferencesStore.prefs.dateFormat,
 			defaultStatsRange: preferencesStore.prefs.defaultStatsRange,
 			relativeTimestamps: preferencesStore.prefs.relativeTimestamps,
-			analyticsMetric: preferencesStore.prefs.analyticsMetric
+			analyticsMetric: preferencesStore.prefs.analyticsMetric,
+			motionPreference: preferencesStore.prefs.motionPreference,
+			smoothLiveProgress: preferencesStore.prefs.smoothLiveProgress
 		};
 		previewSampleMs = Date.now();
 		saveError = null;
@@ -198,12 +212,18 @@
 		themeStore.set(nextTheme);
 	}
 
+	function selectMotion(nextMotion: MotionPreference) {
+		draft.motionPreference = nextMotion;
+		applyMotionPreference(nextMotion);
+	}
+
 	function handleDialogClose() {
 		if (dialogEl) {
 			dialogEl.returnValue = '';
 		}
 		if (!savedOnClose) {
 			themeStore.set(preferencesStore.prefs.theme);
+			applyMotionPreference(preferencesStore.prefs.motionPreference);
 		}
 		saveError = null;
 		currentPassword = '';
@@ -303,6 +323,7 @@
 	function handleCancel() {
 		savedOnClose = false;
 		themeStore.set(preferencesStore.prefs.theme);
+		applyMotionPreference(preferencesStore.prefs.motionPreference);
 		resetStagedProfile();
 		preferencesStore.closeModal();
 	}
@@ -874,6 +895,58 @@
 					<p class="text-xs text-fg-muted">
 						Orders Top Watched, heatmaps, breakdowns, and Year in Review highlights.
 					</p>
+				</div>
+			</section>
+
+			<!-- Motion -->
+			<section aria-label="Motion" class="flex flex-col gap-3 border-t border-border pt-4">
+				<span class="font-heading text-xs font-semibold uppercase tracking-wider text-fg-secondary">
+					Motion
+				</span>
+
+				<div class="flex flex-col gap-1.5">
+					<span class="text-xs font-medium text-fg-secondary">Animations</span>
+					<SegmentedControl
+						options={MOTION_OPTIONS}
+						value={draft.motionPreference}
+						onchange={selectMotion}
+						label="Animation preference"
+						fullWidth
+					/>
+					<p class="text-xs text-fg-muted">
+						Follow your system setting, keep full transitions, or switch to calm reduced motion.
+					</p>
+				</div>
+
+				<div class="flex items-center justify-between gap-3 py-0.5">
+					<div class="min-w-0">
+						<p id="smooth-live-progress-label" class="text-xs font-semibold text-fg-primary">
+							Smooth Live Progress
+						</p>
+						<p class="text-xs text-fg-muted">
+							Continuously advance active stream progress bars between server ticks (pauses in reduced motion or background tabs).
+						</p>
+					</div>
+					<button
+						type="button"
+						role="switch"
+						aria-checked={draft.smoothLiveProgress}
+						aria-labelledby="smooth-live-progress-label"
+						onclick={() => (draft.smoothLiveProgress = !draft.smoothLiveProgress)}
+						class={cn(
+							'relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
+							draft.smoothLiveProgress
+								? 'border-switch-on bg-switch-on'
+								: 'border-border-strong bg-subtle'
+						)}
+					>
+						<span
+							class={cn(
+								'inline-block h-4 w-4 rounded-full shadow transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
+								draft.smoothLiveProgress ? 'translate-x-5.5 bg-switch-knob-on' : 'translate-x-1 bg-white'
+							)}
+						></span>
+					</button>
 				</div>
 			</section>
 

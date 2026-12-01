@@ -151,7 +151,7 @@ describe('User profile Most Rewatched card', () => {
 		expect(heading.parentElement?.querySelector('svg')).toBeNull();
 	});
 
-	it('renders Most Rewatched items with interactive affordances and opens MediaDetailsModal on click', async () => {
+	it('renders Most Rewatched items with qualifying completedPlayCount, interactive affordances, and opens MediaDetailsModal on click', async () => {
 		const openSpy = vi.spyOn(mediaDetailsModal, 'open').mockResolvedValue(undefined);
 		const rewatchedStats: UserStatsResponse = {
 			...sampleStats,
@@ -161,7 +161,9 @@ describe('User profile Most Rewatched card', () => {
 					mediaType: 'episode',
 					title: 'Pilot',
 					grandparentTitle: 'Severance',
-					playCount: 4,
+					playCount: 6,
+					completedPlayCount: 4,
+					rewatchCount: 3,
 					watchDurationSec: 14_400
 				}
 			]
@@ -182,6 +184,9 @@ describe('User profile Most Rewatched card', () => {
 		expect(btn.className).toContain('bg-elevated');
 		expect(btn.className).not.toContain('border-border/70');
 		expect(btn.querySelector('svg')).toBeTruthy();
+		expect(screen.getByText('4x')).toBeTruthy();
+		expect(screen.queryByText('6x')).toBeNull();
+		expect(screen.getByText('4 watches · 4h 0m')).toBeTruthy();
 
 		await fireEvent.click(btn);
 		expect(openSpy).toHaveBeenCalledWith(

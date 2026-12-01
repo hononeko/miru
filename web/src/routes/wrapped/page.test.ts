@@ -303,4 +303,42 @@ describe('Year in Review (/wrapped)', () => {
 		await waitFor(() => expect(screen.getByText(`No plays recorded in ${currentYear}`)).toBeTruthy());
 		expect(screen.queryByRole('heading', { name: `Monthly Activity (${currentYear})` })).toBeNull();
 	});
+
+	it('shows "By plays" caption and Top movie subtitle when movies were rewatched, and "Watched once" with Top show subtitle when every movie has 1 play', async () => {
+		vi.spyOn(api, 'GET').mockResolvedValue({
+			data: makeWrapped(currentYear, 12, {
+				topMovies: [{ ratingKey: 'm-1', title: 'Spirited Away', playCount: 3, watchDurationSec: 21_600 }],
+				topShows: [{ ratingKey: 's-1', title: 'Severance', playCount: 9, watchDurationSec: 32_400 }]
+			}),
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		render(WrappedPage);
+		await waitFor(() => expect(screen.getByText('By plays')).toBeTruthy());
+		expect(screen.getByText('Top movie: Spirited Away')).toBeTruthy();
+
+		cleanup();
+		clearRouteCache();
+
+		vi.spyOn(api, 'GET').mockResolvedValue({
+			data: makeWrapped(currentYear, 12, {
+				uniqueMoviesCount: 4,
+				topMovies: [
+					{ ratingKey: 'm-epic', title: 'Three Hour Epic', playCount: 1, watchDurationSec: 10_800 },
+					{ ratingKey: 'm-indie', title: 'Indie Film', playCount: 1, watchDurationSec: 5_400 }
+				],
+				topShows: [{ ratingKey: 's-1', title: 'Severance', playCount: 8, watchDurationSec: 28_800 }],
+				mostRewatched: []
+			}),
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		render(WrappedPage);
+		await waitFor(() => expect(screen.getByText('Watched once')).toBeTruthy());
+		expect(screen.getByText('Top show: Severance')).toBeTruthy();
+		expect(screen.queryByText('Top movie: Three Hour Epic')).toBeNull();
+		// Top Movies list itself remains visible
+		expect(screen.getByText('Three Hour Epic')).toBeTruthy();
+		expect(screen.getByText('Indie Film')).toBeTruthy();
+	});
 });

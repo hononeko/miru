@@ -11,6 +11,7 @@ import app.hononeko.miru.adapter.MediaType
 import app.hononeko.miru.adapter.MediaUser
 import app.hononeko.miru.adapter.MediaUserLibraryAccess
 import app.hononeko.miru.adapter.PlaybackState
+import app.hononeko.miru.adapter.PlayerPlatformNormalizer
 import app.hononeko.miru.adapter.SeasonDetailsInfo
 import app.hononeko.miru.adapter.SeriesOverviewInfo
 import app.hononeko.miru.adapter.ServerIdentity
@@ -602,7 +603,12 @@ private fun mapStreamPlayer(
             ?: session.id?.trim()?.takeIf { it.isNotEmpty() }
             ?: "unknown",
         product = session.client?.trim()?.takeIf { it.isNotEmpty() } ?: "Unknown",
-        platform = session.client?.trim()?.takeIf { it.isNotEmpty() },
+        platform =
+            PlayerPlatformNormalizer.resolvePlatform(
+                platform = null,
+                product = session.client,
+                title = session.deviceName,
+            ) ?: session.client?.trim()?.takeIf { it.isNotEmpty() },
         device = session.deviceName?.trim()?.takeIf { it.isNotEmpty() },
         title = session.deviceName?.trim()?.takeIf { it.isNotEmpty() }
             ?: session.client?.trim()?.takeIf { it.isNotEmpty() },

@@ -1179,6 +1179,8 @@ private fun FunSpecRootScope.playbackHistorySummaryTests(ctxProvider: () -> Cont
                         librarySectionKey = "sec-1",
                         playCount = 3L,
                         watchDurationSec = 550L,
+                        playerProduct = null,
+                        playerName = "Web",
                     ),
                 )
             ctx.history.summarizeUserPlaybackBreakdown(setOf("u-1"), serverId = "srv-other").shouldBeRight().shouldBeEmpty()

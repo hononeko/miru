@@ -319,6 +319,8 @@ data class UserPlaybackBreakdownRow(
     val librarySectionKey: String?,
     val playCount: Long,
     val watchDurationSec: Long,
+    val playerProduct: String? = null,
+    val playerName: String? = null,
 )
 
 data class MediaPlaySummary(

@@ -2132,4 +2132,199 @@ class HistoryStatsRoutesTest :
                 }
             }
         }
+
+        test("decouples Wrapped Top Movies and Most Rewatched from duration metric and unifies Plezy OS platforms") {
+            createHistoryHarness().use { harness ->
+                val adminLogin = harness.authService.setupInitialAdmin("admin", "Admin-strong-password-123").shouldBeRight()
+                harness.serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-1",
+                            name = "Plex",
+                            serverType = "PLEX",
+                            machineId = "mach-1",
+                            baseUrl = "http://plex.local:32400",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                harness.userRepo
+                    .upsert(
+                        UserRecord(
+                            id = "u-1",
+                            serverId = "srv-1",
+                            externalUserId = "101",
+                            username = "alice",
+                            displayName = "Alice",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+
+                // Short rewatched movie: 3 plays * 1,800s = 5,400s total (wins by PLAYS)
+                for (i in 1..3) {
+                    harness.historyRepo
+                        .insert(
+                            historyMovieRecord(
+                                id = "h-short-$i",
+                                userId = "u-1",
+                                ratingKey = "mov-short",
+                                title = "Short Classic",
+                                year = 2001,
+                                thumbPath = "/library/metadata/mov-short/thumb",
+                                watchedDurationSec = 1_800,
+                                pausedDurationSec = 0,
+                                completionPercent = 95.0,
+                                streamTech = StreamTechRecord(streamDecision = "direct_play", hwTranscode = false),
+                                player = PlayerRecord(playerName = "Alice's iPhone", playerPlatform = "Flutter", playerProduct = "Plezy"),
+                                startedAt = "2026-04-0${i}T18:00:00Z",
+                                stoppedAt = "2026-04-0${i}T18:30:00Z",
+                            ),
+                        ).shouldBeRight()
+                }
+                // Long 1-play epic: 1 play * 12,000s (wins by DURATION, loses by PLAYS)
+                harness.historyRepo
+                    .insert(
+                        historyMovieRecord(
+                            id = "h-epic-1",
+                            userId = "u-1",
+                            ratingKey = "mov-epic",
+                            title = "Three Hour Epic",
+                            year = 2023,
+                            thumbPath = "/library/metadata/mov-epic/thumb",
+                            watchedDurationSec = 12_000,
+                            pausedDurationSec = 0,
+                            completionPercent = 98.0,
+                            streamTech = StreamTechRecord(streamDecision = "direct_play", hwTranscode = false),
+                            player = PlayerRecord(playerName = "Alice's iPhone", playerPlatform = "iOS", playerProduct = "Plex for iOS"),
+                            startedAt = "2026-04-05T18:00:00Z",
+                            stoppedAt = "2026-04-05T21:20:00Z",
+                        ),
+                    ).shouldBeRight()
+                // Long rewatched movie: 2 plays * 7,000s = 14,000s total (fewer plays than mov-short, longer total duration)
+                for (i in 1..2) {
+                    harness.historyRepo
+                        .insert(
+                            historyMovieRecord(
+                                id = "h-rewatch-$i",
+                                userId = "u-1",
+                                ratingKey = "mov-rewatch",
+                                title = "Long Rewatch",
+                                year = 2022,
+                                thumbPath = "/library/metadata/mov-rewatch/thumb",
+                                watchedDurationSec = 7_000,
+                                pausedDurationSec = 0,
+                                completionPercent = 96.0,
+                                streamTech = StreamTechRecord(streamDecision = "direct_play", hwTranscode = false),
+                                player = PlayerRecord(playerName = "MacBook Pro", playerPlatform = "Flutter", playerProduct = "Plezy"),
+                                startedAt = "2026-04-0${5 + i}T18:00:00Z",
+                                stoppedAt = "2026-04-0${5 + i}T19:56:40Z",
+                            ),
+                        ).shouldBeRight()
+                }
+                // Show A: 3 short episodes (3 plays * 600s = 1,800s) -> wins by PLAYS
+                for (i in 1..3) {
+                    harness.historyRepo
+                        .insert(
+                            historyEpisodeRecord(
+                                id = "h-show-a-$i",
+                                userId = "u-1",
+                                ratingKey = "ep-a-$i",
+                                title = "Short Ep $i",
+                                grandparentTitle = "Sitcom",
+                                year = 2024,
+                                thumbPath = "/library/metadata/ep-a-$i/thumb",
+                                librarySectionKey = "sec-tv",
+                                durationMs = 600_000L,
+                                viewOffsetMs = 600_000L,
+                                watchedDurationSec = 600,
+                                pausedDurationSec = 0,
+                                completionPercent = 100.0,
+                                streamTech = StreamTechRecord(streamDecision = "direct_play", hwTranscode = false),
+                                player = PlayerRecord(playerName = "MacBook Pro", playerPlatform = "macOS", playerProduct = "Plex for Mac"),
+                                startedAt = "2026-04-08T1${i}:00:00Z",
+                                stoppedAt = "2026-04-08T1${i}:10:00Z",
+                            ),
+                        ).shouldBeRight()
+                }
+                // Show B: 2 long episodes (2 plays * 3,600s = 7,200s) -> wins by DURATION
+                for (i in 1..2) {
+                    harness.historyRepo
+                        .insert(
+                            historyEpisodeRecord(
+                                id = "h-show-b-$i",
+                                userId = "u-1",
+                                ratingKey = "ep-b-$i",
+                                title = "Drama Ep $i",
+                                grandparentTitle = "Prestige Drama",
+                                year = 2025,
+                                thumbPath = "/library/metadata/ep-b-$i/thumb",
+                                librarySectionKey = "sec-tv",
+                                durationMs = 3_600_000L,
+                                viewOffsetMs = 3_600_000L,
+                                watchedDurationSec = 3_600,
+                                pausedDurationSec = 0,
+                                completionPercent = 100.0,
+                                streamTech = StreamTechRecord(streamDecision = "direct_play", hwTranscode = false),
+                                player = PlayerRecord(playerName = "MacBook Pro", playerPlatform = "macOS", playerProduct = "Plex for Mac"),
+                                startedAt = "2026-04-09T1${i}:00:00Z",
+                                stoppedAt = "2026-04-09T1${i}:59:00Z",
+                            ),
+                        ).shouldBeRight()
+                }
+
+                testApplication {
+                    setupApp(harness)
+
+                    // Wrapped with metric=duration: Top Movies & Most Rewatched stay ranked by PLAYS; Top Shows ranks by DURATION!
+                    val wrappedDuration =
+                        MiruJson.decodeFromString<WrappedStatsResponse>(
+                            client.get("/api/v1/stats/wrapped/2026?metric=duration") {
+                                cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    wrappedDuration.topMovies.map { it.ratingKey } shouldContainExactly listOf("mov-short", "mov-rewatch", "mov-epic")
+                    wrappedDuration.mostRewatched.map { it.ratingKey } shouldContainExactly listOf("mov-short", "mov-rewatch")
+                    wrappedDuration.topShows.map { it.title } shouldContainExactly listOf("Prestige Drama", "Sitcom")
+                    wrappedDuration.topPlatforms.map { it.platform }.toSet() shouldBe setOf("iOS", "macOS")
+
+                    // Wrapped with metric=plays: Top Shows also ranks by PLAYS
+                    val wrappedPlays =
+                        MiruJson.decodeFromString<WrappedStatsResponse>(
+                            client.get("/api/v1/stats/wrapped/2026?metric=plays") {
+                                cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    wrappedPlays.topShows.map { it.title } shouldContainExactly listOf("Sitcom", "Prestige Drama")
+                    wrappedPlays.topMovies.map { it.ratingKey } shouldContainExactly listOf("mov-short", "mov-rewatch", "mov-epic")
+
+                    // Overview & UserStats with metric=duration keep ranking topMovies by DURATION
+                    val overviewDuration =
+                        MiruJson.decodeFromString<OverviewStatsResponse>(
+                            client.get("/api/v1/stats/overview?range=all&metric=duration") {
+                                cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    overviewDuration.topMovies.map { it.ratingKey } shouldContainExactly listOf("mov-rewatch", "mov-epic", "mov-short")
+
+                    val userStatsDuration =
+                        MiruJson.decodeFromString<UserStatsResponse>(
+                            client.get("/api/v1/users/u-1/stats?range=all&metric=duration") {
+                                cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    userStatsDuration.topMovies.map { it.ratingKey } shouldContainExactly listOf("mov-rewatch", "mov-epic", "mov-short")
+
+                    // Clients endpoint unifies Flutter + OS-hinting playerName onto real OS platforms
+                    val clientStats =
+                        MiruJson.decodeFromString<ClientStatsResponse>(
+                            client.get("/api/v1/stats/clients?range=all") {
+                                cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    clientStats.platforms.map { it.name to it.playCount } shouldContainExactly
+                        listOf("macOS" to 7L, "iOS" to 4L)
+                }
+            }
+        }
     })

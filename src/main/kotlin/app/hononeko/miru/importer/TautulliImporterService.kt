@@ -1,5 +1,6 @@
 package app.hononeko.miru.importer
 
+import app.hononeko.miru.adapter.PlayerPlatformNormalizer
 import app.hononeko.miru.auth.AuthService
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.MediaMetadataRecord
@@ -581,7 +582,13 @@ class TautulliImporterService(
             player =
                 PlayerRecord(
                     playerName = raw.player,
-                    playerPlatform = raw.platform,
+                    playerPlatform =
+                        PlayerPlatformNormalizer.resolvePlatform(
+                            platform = raw.platform,
+                            platformVersion = raw.platformVersion,
+                            product = raw.product,
+                            title = raw.player,
+                        ),
                     playerProduct = raw.product,
                     playerMachineId = raw.machineId,
                     ipAddress = raw.ipAddress,

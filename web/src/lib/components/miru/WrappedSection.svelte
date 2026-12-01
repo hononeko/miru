@@ -71,6 +71,47 @@
 		return parts.length > 0 ? parts.join(' · ') : 'No plays';
 	});
 
+	const hasRewatchedMovie = $derived(
+		(wrapped?.topMovies ?? []).some((movie) => movie.playCount > 1)
+	);
+
+	const topMediaTile = $derived.by(() => {
+		if (!wrapped) {
+			return { label: 'Top Movie & Show', primary: 'No movies', secondary: 'Show: No shows' };
+		}
+		const topMovie = wrapped.topMovies[0];
+		const topShow = wrapped.topShows[0];
+		if (topMovie?.title && topMovie.playCount > 1) {
+			return {
+				label: 'Top Movie & Show',
+				primary: topMovie.title,
+				secondary: `Show: ${topShow?.title ?? 'No shows'}`
+			};
+		}
+		if (topShow?.title) {
+			return {
+				label: topMovie?.title ? 'Top Show & Movies' : 'Top Show',
+				primary: topShow.title,
+				secondary:
+					wrapped.uniqueMoviesCount > 0
+						? `${formatCount(wrapped.uniqueMoviesCount, 'movie', 'movies')} watched`
+						: 'No movies'
+			};
+		}
+		if (wrapped.uniqueMoviesCount > 0) {
+			return {
+				label: 'Movies Watched',
+				primary: `${formatCount(wrapped.uniqueMoviesCount, 'movie', 'movies')} watched`,
+				secondary: 'No shows'
+			};
+		}
+		return {
+			label: 'Top Movie & Show',
+			primary: 'No movies',
+			secondary: 'Show: No shows'
+		};
+	});
+
 	const wrappedMonthBars = $derived.by<BarPoint[]>(() =>
 		(wrapped?.playsByMonth ?? []).map((m) => ({
 			id: String(m.month),
@@ -187,13 +228,13 @@
 
 			<div class="rounded-lg bg-elevated px-3 py-2.5">
 				<span class="font-heading text-xs font-semibold text-fg-muted">
-					Top Movie & Show
+					{topMediaTile.label}
 				</span>
 				<p class="mt-1 truncate font-heading text-xs font-semibold text-fg-primary">
-					{wrapped.topMovies[0]?.title ?? 'No movies'}
+					{topMediaTile.primary}
 				</p>
 				<p class="truncate text-xs text-fg-secondary">
-					Show: {wrapped.topShows[0]?.title ?? 'No shows'}
+					{topMediaTile.secondary}
 				</p>
 			</div>
 
@@ -265,7 +306,10 @@
 
 			{#if wrapped.topMovies.length > 0}
 				<div class="flex flex-col gap-1.5">
-					<h3 class="font-heading text-xs font-semibold text-fg-primary">Top Movies ({wrapped.year})</h3>
+					<div class="flex items-baseline justify-between gap-2">
+						<h3 class="font-heading text-xs font-semibold text-fg-primary">Top Movies ({wrapped.year})</h3>
+						<span class="text-xs text-fg-muted">{hasRewatchedMovie ? 'By plays' : 'Watched once'}</span>
+					</div>
 					{#each wrapped.topMovies.slice(0, 3) as movie, idx (movie.ratingKey)}
 						<button
 							type="button"

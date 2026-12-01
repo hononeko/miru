@@ -182,6 +182,26 @@
 		return parts.length > 0 ? parts.join(' · ') : '—';
 	});
 
+	const hasRewatchedMovie = $derived(
+		(wrapped?.topMovies ?? []).some((movie) => movie.playCount > 1)
+	);
+
+	const peakActivitySubtitle = $derived.by(() => {
+		if (!wrapped) return '';
+		const topMovie = wrapped.topMovies[0];
+		const topShow = wrapped.topShows[0];
+		if (topMovie?.title && topMovie.playCount > 1) {
+			return `Top movie: ${topMovie.title}`;
+		}
+		if (topShow?.title) {
+			return `Top show: ${topShow.title}`;
+		}
+		if (wrapped.uniqueMoviesCount > 0) {
+			return `${formatCount(wrapped.uniqueMoviesCount, 'movie', 'movies')} watched`;
+		}
+		return `${wrapped.year} peak cadence`;
+	});
+
 	const monthBars = $derived.by<BarPoint[]>(() =>
 		(wrapped?.playsByMonth ?? []).map((m) => ({
 			id: String(m.month),
@@ -389,11 +409,7 @@
 					label="Peak Activity"
 					value={peakActivityLabel}
 					mono={false}
-					subtitle={wrapped.topMovies[0]?.title
-						? `Top movie: ${wrapped.topMovies[0].title}`
-						: wrapped.topShows[0]?.title
-							? `Top show: ${wrapped.topShows[0].title}`
-							: `${wrapped.year} peak cadence`}
+					subtitle={peakActivitySubtitle}
 				/>
 			</section>
 
@@ -456,9 +472,16 @@
 			{#if wrapped.topMovies.length > 0 || wrapped.topShows.length > 0 || wrapped.mostRewatched.length > 0}
 				<section class="grid grid-cols-1 gap-4 lg:grid-cols-3">
 					<div use:smoothResize class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none">
-						<h2 class="font-heading text-sm font-semibold text-fg-primary">
-							Top Movies ({wrapped.year})
-						</h2>
+						<div class="flex items-baseline justify-between gap-2">
+							<h2 class="font-heading text-sm font-semibold text-fg-primary">
+								Top Movies ({wrapped.year})
+							</h2>
+							{#if wrapped.topMovies.length > 0}
+								<span class="text-xs text-fg-muted">
+									{hasRewatchedMovie ? 'By plays' : 'Watched once'}
+								</span>
+							{/if}
+						</div>
 						{#if wrapped.topMovies.length === 0}
 							<EmptyState compact title="No movies watched this year" />
 						{:else}

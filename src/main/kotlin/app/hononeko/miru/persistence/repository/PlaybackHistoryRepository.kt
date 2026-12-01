@@ -395,7 +395,7 @@ interface PlaybackHistoryRepository {
         val libraries = HashMap<Pair<String, String?>, LongArray>()
         return forEachStatsRow(serverId = serverId, userIds = userIds, fromMs = fromMs, toMs = toMs) { row ->
             val watchSec = row.watchedDurationSec.toLong()
-            val pArr = platforms.getOrPut(normalizePlatformKey(row.playerPlatform, row.playerProduct)) { LongArray(2) }
+            val pArr = platforms.getOrPut(normalizePlatformKey(row.playerPlatform, row.playerProduct, row.playerName)) { LongArray(2) }
             pArr[0] += 1L
             pArr[1] += watchSec
             if (includeClients) {
@@ -426,6 +426,8 @@ interface PlaybackHistoryRepository {
         toMs: Long? = null,
         metric: TopMediaSortMetric = TopMediaSortMetric.PLAYS,
         limit: Int = 10,
+        movieMetric: TopMediaSortMetric = metric,
+        showMetric: TopMediaSortMetric = metric,
     ): Either<MiruError.PersistenceError, TopMediaStatsRollup> {
         val movies = HashMap<String, RawMovieRollupBucket>()
         val shows = HashMap<String, RawShowRollupBucket>()
@@ -456,7 +458,8 @@ interface PlaybackHistoryRepository {
                 }
             }
         }.map {
-            val comp = topCandidateComparator(metric)
+            val movieComp = topCandidateComparator(movieMetric)
+            val showComp = topCandidateComparator(showMetric)
             TopMediaStatsRollup(
                 uniqueMoviesCount = movies.size,
                 uniqueShowsCount = shows.size,
@@ -471,7 +474,7 @@ interface PlaybackHistoryRepository {
                                 thumbPath = bucket.thumbPath,
                                 serverId = bucket.serverId,
                             )
-                        }.sortedWith(comp)
+                        }.sortedWith(movieComp)
                         .take(limit.coerceAtLeast(0)),
                 topShows =
                     shows.values
@@ -491,7 +494,7 @@ interface PlaybackHistoryRepository {
                                 thumbPath = bucket.latestThumbPath,
                                 serverId = sid,
                             )
-                        }.sortedWith(comp)
+                        }.sortedWith(showComp)
                         .take(limit.coerceAtLeast(0)),
             )
         }
@@ -1260,6 +1263,8 @@ class ExposedPlaybackHistoryRepository(
         toMs: Long?,
         metric: TopMediaSortMetric,
         limit: Int,
+        movieMetric: TopMediaSortMetric,
+        showMetric: TopMediaSortMetric,
     ): Either<MiruError.PersistenceError, TopMediaStatsRollup> {
         if (userIds != null && userIds.isEmpty()) {
             return Either.Right(TopMediaStatsRollup.EMPTY)
@@ -1268,7 +1273,8 @@ class ExposedPlaybackHistoryRepository(
             queryTopMediaRollup(
                 tx = this,
                 scope = StatsQueryScope(serverId = serverId, userIds = userIds, fromMs = fromMs, toMs = toMs),
-                metric = metric,
+                movieMetric = movieMetric,
+                showMetric = showMetric,
                 limit = limit,
             )
         }
@@ -1680,15 +1686,15 @@ class ExposedPlaybackHistoryRepository(
     ): Either<MiruError.PersistenceError, List<UserPlaybackBreakdownRow>> {
         if (userIds.isEmpty()) return Either.Right(emptyList())
         return readDatabase.exposedReadQuery("playback_history_summarize_user_breakdown") {
-            val clientNameExpr = Coalesce(PlaybackHistoryTable.playerProduct, PlaybackHistoryTable.playerName)
             val playCountExpr = PlaybackHistoryTable.id.count()
             val watchDurationExpr = PlaybackHistoryTable.watchedDurationSec.castTo(LongColumnType()).sum()
             val condition = (PlaybackHistoryTable.userId inList userIds).onServer(serverId)
-            // Grouped by the stored values only: the caller folds blanks, Unknown, and decision casing, because SQL's
-            // LOWER() and TRIM() do not match Kotlin's lowercase() and isBlank() on every engine
+            // Grouped by the stored values only: the caller folds blanks, Unknown, platform aliases, and decision
+            // casing, because SQL's LOWER() and TRIM() do not match Kotlin's lowercase() and isBlank() on every engine
             PlaybackHistoryTable
                 .select(
-                    clientNameExpr,
+                    PlaybackHistoryTable.playerProduct,
+                    PlaybackHistoryTable.playerName,
                     PlaybackHistoryTable.playerPlatform,
                     PlaybackHistoryTable.streamDecision,
                     PlaybackHistoryTable.hwTranscode,
@@ -1697,20 +1703,25 @@ class ExposedPlaybackHistoryRepository(
                     watchDurationExpr,
                 ).where { condition }
                 .groupBy(
-                    clientNameExpr,
+                    PlaybackHistoryTable.playerProduct,
+                    PlaybackHistoryTable.playerName,
                     PlaybackHistoryTable.playerPlatform,
                     PlaybackHistoryTable.streamDecision,
                     PlaybackHistoryTable.hwTranscode,
                     PlaybackHistoryTable.librarySectionKey,
                 ).map { row ->
+                    val product = row[PlaybackHistoryTable.playerProduct]
+                    val playerName = row[PlaybackHistoryTable.playerName]
                     UserPlaybackBreakdownRow(
-                        clientName = row[clientNameExpr],
+                        clientName = product ?: playerName,
                         playerPlatform = row[PlaybackHistoryTable.playerPlatform],
                         streamDecision = row[PlaybackHistoryTable.streamDecision],
                         hwTranscode = row[PlaybackHistoryTable.hwTranscode],
                         librarySectionKey = row[PlaybackHistoryTable.librarySectionKey],
                         playCount = row[playCountExpr],
                         watchDurationSec = row[watchDurationExpr] ?: 0L,
+                        playerProduct = product,
+                        playerName = playerName,
                     )
                 }
         }

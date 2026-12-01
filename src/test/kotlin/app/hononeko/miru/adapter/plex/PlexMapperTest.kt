@@ -584,4 +584,33 @@ class PlexMapperTest :
             show.season.shouldBeNull()
             show.technical.shouldBeNull()
         }
+
+        test("resolves generic framework player platforms like Plezy Flutter to concrete OS from PlexPlayerDto metadata") {
+            fun mappedPlatform(playerJson: String): String? =
+                PlexMapper
+                    .mapSession(
+                        MiruJson.decodeFromString<PlexMetadataDto>(
+                            """{"ratingKey":"99","sessionKey":"1","type":"movie","title":"Dune","Player":$playerJson}""",
+                        ),
+                    ).player
+                    .platform
+
+            mappedPlatform(
+                """{"machineIdentifier":"m1","product":"Plezy","platform":"Flutter",""" +
+                    """"platformVersion":"macOS 15.2","device":"MacBook Pro","title":"Desk"}""",
+            ) shouldBe "macOS"
+            mappedPlatform(
+                """{"machineIdentifier":"m2","product":"Plezy","platform":"Flutter",""" +
+                    """"model":"AppleTV14,1","vendor":"Apple","title":"Living Room"}""",
+            ) shouldBe "tvOS"
+            mappedPlatform(
+                """{"machineIdentifier":"m3","product":"Plezy","platform":"Flutter","title":"John's iPhone"}""",
+            ) shouldBe "iOS"
+            mappedPlatform(
+                """{"machineIdentifier":"m4","product":"Plezy","platform":"Flutter","title":"Living Room"}""",
+            ) shouldBe "Flutter"
+            mappedPlatform(
+                """{"machineIdentifier":"m5","product":"Plezy","platform":"Generic","title":"Living Room"}""",
+            ).shouldBeNull()
+        }
     })

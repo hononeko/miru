@@ -45,6 +45,13 @@ class StatsRollupSupportTest :
             normalizePlatformKey("  tvOS ", "Plex") shouldBe "tvOS"
             normalizePlatformKey("   ", " Infuse ") shouldBe "Infuse"
             normalizePlatformKey(null, "  ") shouldBe "Unknown"
+            normalizePlatformKey("Flutter", "Plezy", "John's iPhone") shouldBe "iOS"
+            normalizePlatformKey("Flutter", "Plezy", "Alex's MacBook Pro") shouldBe "macOS"
+            normalizePlatformKey("Flutter", "Plezy", "Living Room") shouldBe "Flutter"
+            normalizePlatformKey("Generic", "Plezy", "Living Room") shouldBe "Plezy"
+            normalizePlatformKey("Generic", "Plezy", "Living Room Apple TV") shouldBe "tvOS"
+            normalizePlatformKey("Unknown", "Plex Web", "Chrome") shouldBe "Web"
+            normalizePlatformKey("Unknown", null, null) shouldBe "Unknown"
 
             normalizeClientKey("  Plex Web ", "Chrome") shouldBe "Plex Web"
             normalizeClientKey("  ", " Living Room ") shouldBe "Living Room"
@@ -340,5 +347,53 @@ class StatsRollupSupportTest :
             sparse.map { it.playCount } shouldBe listOf(2L, 3L)
             sparse.first().users.single().userId shouldBe "u-1"
             sparse.last().users.single().userId shouldBe "u-2"
+        }
+
+        test("rollup version bump rebuilds persisted v1 rollups retroactively resolving Flutter playerName hints") {
+            val dir = Files.createTempDirectory("miru-rollup-v2-upgrade-")
+            val dbPath = dir.resolve("v2.db").toString()
+            val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dbPath)).shouldBeRight()
+            try {
+                val repo = ExposedPlaybackHistoryRepository(handle)
+                handle.dataSource.connection.use { conn ->
+                    conn.createStatement().use { stmt ->
+                        stmt.executeUpdate(
+                            "INSERT INTO media_servers (id, name, server_type, machine_id, base_url, created_at_ms, updated_at_ms) " +
+                                "VALUES ('srv-v2', 'Plex', 'PLEX', 'mach-v2', 'http://plex.local', 1000, 1000)",
+                        )
+                        stmt.executeUpdate(
+                            "INSERT INTO users (id, server_id, external_user_id, username, created_at_ms, updated_at_ms) " +
+                                "VALUES ('u-v2', 'srv-v2', '1', 'alice', 1000, 1000)",
+                        )
+                        stmt.executeUpdate(
+                            "INSERT INTO playback_history (" +
+                                "id, server_id, user_id, rating_key, media_type, title, duration_ms, view_offset_ms, " +
+                                "watched_duration_sec, completion_percent, is_watched, stream_decision, hw_transcode, " +
+                                "player_name, player_platform, player_product, started_at_ms, stopped_at_ms) VALUES (" +
+                                "'h-v2-1', 'srv-v2', 'u-v2', 'mov-v2', 'movie', 'Dune', 6000000, 6000000, " +
+                                "5500, 100.0, 1, 'direct_play', 0, 'John''s iPhone', 'Flutter', 'Plezy', " +
+                                "1736899200000, 1736904700000)",
+                        )
+                        // Simulate v1 rollup state with stale 'Flutter' dimension key
+                        stmt.executeUpdate(
+                            "INSERT OR REPLACE INTO stats_rollup_state (" +
+                                "id, rollup_version, history_row_count, history_max_stopped_at_ms, " +
+                                "history_sum_watched_sec, history_sum_completion_bp, reconciled_at_ms) VALUES (" +
+                                "1, 1, 1, 1736904700000, 5500, 10000, 1736904700000)",
+                        )
+                    }
+                }
+
+                // Version mismatch (1 -> 2) triggers rebuild and resolves 'Flutter' + "John's iPhone" -> 'iOS'
+                repo.reconcileStatsRollupsIfNeeded(1_736_910_000_000L).shouldBeRight() shouldBe true
+                repo.reconcileStatsRollupsIfNeeded(1_736_920_000_000L).shouldBeRight() shouldBe false
+
+                val dims = repo.aggregateDailyDimensionStats(includeClients = true).shouldBeRight()
+                dims.platforms.keys shouldBe setOf("iOS")
+                dims.clients.keys shouldBe setOf("Plezy")
+            } finally {
+                handle.close()
+                dir.toFile().deleteRecursively()
+            }
         }
     })

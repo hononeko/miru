@@ -966,4 +966,46 @@ class TautulliImporterTest :
                 cancelled shouldBe true
             }
         }
+
+        test("resolves generic Flutter platform from Tautulli platform_version when present and from player name when absent") {
+            createImporterHarness().use { harness ->
+                val dbWithVersion = harness.tempDir.resolve("tautulli-plezy-with-version.db")
+                DriverManager.getConnection("jdbc:sqlite:${dbWithVersion.toAbsolutePath()}").use { conn ->
+                    conn.createStatement().use { stmt ->
+                        createRichTautulliSchema(stmt)
+                        stmt.executeUpdate("ALTER TABLE session_history ADD COLUMN platform_version TEXT")
+                        stmt.executeUpdate("INSERT INTO users VALUES (101, 'alice', 'Alice', NULL, NULL, 1)")
+                        stmt.executeUpdate(
+                            "INSERT INTO session_history (id, reference_id, started, stopped, rating_key, user_id, " +
+                                "user, paused_counter, player, product, platform, platform_version, location, " +
+                                "media_type, view_offset, section_id) VALUES (1, 1, 1700000000, 1700001800, 'rk-p1', " +
+                                "101, 'alice', 0, 'Desk', 'Plezy', 'Flutter', 'macOS 15.2', 'lan', 'movie', 1800000, '1')",
+                        )
+                        stmt.executeUpdate(
+                            "INSERT INTO session_history (id, reference_id, started, stopped, rating_key, user_id, " +
+                                "user, paused_counter, player, product, platform, platform_version, location, " +
+                                "media_type, view_offset, section_id) VALUES (2, 2, 1700002000, 1700003800, 'rk-p2', " +
+                                "101, 'alice', 0, 'Living Room Apple TV', 'Plezy', 'Flutter', NULL, 'lan', 'movie', 1800000, '1')",
+                        )
+                        stmt.executeUpdate(
+                            "INSERT INTO session_history_metadata VALUES " +
+                                "(1, 'rk-p1', 'Arrival', 'Arrival', NULL, NULL, NULL, NULL, 2016, NULL, 1800000)",
+                        )
+                        stmt.executeUpdate(
+                            "INSERT INTO session_history_metadata VALUES " +
+                                "(2, 'rk-p2', 'Dune', 'Dune', NULL, NULL, NULL, NULL, 2021, NULL, 1800000)",
+                        )
+                        stmt.executeUpdate("INSERT INTO session_history_media_info (id, transcode_decision) VALUES (1, 'direct play')")
+                        stmt.executeUpdate("INSERT INTO session_history_media_info (id, transcode_decision) VALUES (2, 'direct play')")
+                    }
+                }
+
+                val report = harness.service.import(dbWithVersion).shouldBeRight()
+                report.historyImported shouldBe 2
+
+                val imported = harness.historyRepo.query(HistoryFilter(limit = 10)).shouldBeRight().items.associateBy { it.media.ratingKey }
+                imported.getValue("rk-p1").player.playerPlatform shouldBe "macOS"
+                imported.getValue("rk-p2").player.playerPlatform shouldBe "tvOS"
+            }
+        }
     })

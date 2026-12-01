@@ -30,6 +30,7 @@ import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
 import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
+import app.hononeko.miru.persistence.repository.STATS_ROLLUP_VERSION
 import app.hononeko.miru.service.HistoryAndStatsService
 import app.hononeko.miru.service.utcEpochDay
 import app.hononeko.miru.service.utcHourOfDay
@@ -103,8 +104,19 @@ private class RawRowReference(
         toMs: Long?,
         metric: TopMediaSortMetric,
         limit: Int,
+        movieMetric: TopMediaSortMetric,
+        showMetric: TopMediaSortMetric,
     ): Either<MiruError.PersistenceError, TopMediaStatsRollup> =
-        super<PlaybackHistoryRepository>.aggregateTopMediaStats(serverId, userIds, fromMs, toMs, metric, limit)
+        super<PlaybackHistoryRepository>.aggregateTopMediaStats(
+            serverId = serverId,
+            userIds = userIds,
+            fromMs = fromMs,
+            toMs = toMs,
+            metric = metric,
+            limit = limit,
+            movieMetric = movieMetric,
+            showMetric = showMetric,
+        )
 
     override suspend fun aggregateMostRewatched(
         serverId: String?,
@@ -139,7 +151,7 @@ fun analyticsPushdownParitySpec(handleProvider: () -> DatabaseHandle): TestFacto
                         "INSERT INTO stats_rollup_state " +
                             "(id, rollup_version, history_row_count, history_max_stopped_at_ms, " +
                             "history_sum_watched_sec, history_sum_completion_bp, reconciled_at_ms) " +
-                            "VALUES (1, 1, 0, NULL, 0, 0, 0)",
+                            "VALUES (1, $STATS_ROLLUP_VERSION, 0, NULL, 0, 0, 0)",
                     )
                 }
             }
@@ -248,9 +260,36 @@ private suspend fun assertDirectRollupBoundaryParity(
                     history.aggregateDailyDimensionStats(serverId, userIds, fromMs, toMs, incLib, incCli).shouldBeRight() shouldBe
                         raw.aggregateDailyDimensionStats(serverId, userIds, fromMs, toMs, incLib, incCli).shouldBeRight()
                 }
-                for (metric in listOf(TopMediaSortMetric.PLAYS, TopMediaSortMetric.DURATION)) {
-                    history.aggregateTopMediaStats(serverId, userIds, fromMs, toMs, metric, limit = 10).shouldBeRight() shouldBe
-                        raw.aggregateTopMediaStats(serverId, userIds, fromMs, toMs, metric, limit = 10).shouldBeRight()
+                val metricPairs =
+                    listOf(
+                        TopMediaSortMetric.PLAYS to TopMediaSortMetric.PLAYS,
+                        TopMediaSortMetric.PLAYS to TopMediaSortMetric.DURATION,
+                        TopMediaSortMetric.DURATION to TopMediaSortMetric.PLAYS,
+                        TopMediaSortMetric.DURATION to TopMediaSortMetric.DURATION,
+                    )
+                for ((movieMetric, showMetric) in metricPairs) {
+                    history
+                        .aggregateTopMediaStats(
+                            serverId = serverId,
+                            userIds = userIds,
+                            fromMs = fromMs,
+                            toMs = toMs,
+                            metric = showMetric,
+                            limit = 10,
+                            movieMetric = movieMetric,
+                            showMetric = showMetric,
+                        ).shouldBeRight() shouldBe
+                        raw
+                            .aggregateTopMediaStats(
+                                serverId = serverId,
+                                userIds = userIds,
+                                fromMs = fromMs,
+                                toMs = toMs,
+                                metric = showMetric,
+                                limit = 10,
+                                movieMetric = movieMetric,
+                                showMetric = showMetric,
+                            ).shouldBeRight()
                 }
             }
         }
@@ -735,9 +774,9 @@ private val SUBTITLES = listOf("burn", "transcode", "copy", null)
 private val VIDEO_CODECS = listOf("hevc", "h264", "HEVC", "*", "av1", null)
 private val AUDIO_CODECS = listOf("truehd", "aac", "eac3", "AAC", null)
 private val CONTAINERS = listOf("mkv", "mp4", " ", null)
-private val PRODUCTS = listOf("Plex Web", "Plex for Android (TV)", "Infuse", "Jellyfin Web", "", "  ", null)
-private val PLAYER_NAMES = listOf("Chrome", "Living Room", "Roku", "", null)
-private val PLATFORMS = listOf("Chrome", "Android", "tvOS", "Roku", "", " ", null)
+private val PRODUCTS = listOf("Plex Web", "Plex for Android (TV)", "Infuse", "Jellyfin Web", "Plezy", "", "  ", null)
+private val PLAYER_NAMES = listOf("Chrome", "Living Room", "John's iPhone", "Roku", "", null)
+private val PLATFORMS = listOf("Chrome", "Android", "tvOS", "Roku", "Flutter", "Generic", "", " ", null)
 private val MEDIA_TYPES = listOf("movie", "episode", "episode", "track", "Movie")
 private val SHOW_NAMES = listOf("Frieren", "  Severance  ", "SEVERANCE", "Arcane", "Andor", "  ", null)
 

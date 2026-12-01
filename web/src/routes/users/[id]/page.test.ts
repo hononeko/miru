@@ -668,6 +668,40 @@ describe('User profile name', () => {
 		const ownFullPageLink = await screen.findByRole('link', { name: /Full Page/ });
 		expect(ownFullPageLink.getAttribute('href')).toBe(`/wrapped?year=${year}`);
 	});
+
+	it('avoids crowning a 1-play movie in the WrappedSection summary tile when a top show exists', async () => {
+		authStore.principal = {
+			accountId: 'acc-1',
+			username: 'admin',
+			email: null,
+			role: 'ADMIN',
+			linkedMediaUserIds: [],
+			authSource: 'SESSION_COOKIE',
+			avatarUrl: null
+		};
+		const onePlayMovieWrapped: WrappedStatsResponse = {
+			...sampleWrapped,
+			uniqueMoviesCount: 3,
+			topMovies: [{ ratingKey: 'm-1', title: 'Three Hour Epic', playCount: 1, watchDurationSec: 10_800 }],
+			topShows: [{ ratingKey: 's-1', title: 'Severance', playCount: 12, watchDurationSec: 43_200 }]
+		};
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/users/{id}') {
+				return { data: sampleDetail, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/users/{id}/stats') {
+				return { data: sampleStats, response: new Response(null, { status: 200 }) };
+			}
+			return { data: onePlayMovieWrapped, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		render(UserProfilePage);
+
+		await waitFor(() => expect(screen.getByText('Top Show & Movies')).toBeTruthy());
+		expect(screen.getByText('Severance')).toBeTruthy();
+		expect(screen.getByText('3 movies watched')).toBeTruthy();
+		expect(screen.queryByText('Three Hour Epic')).toBeNull();
+	});
 });
 
 interface Deferred<T> {

@@ -261,6 +261,11 @@ data class PlexPlayerDto(
     val address: String? = null,
     val local: FlexibleBoolean? = null,
     val state: String? = null,
+    val model: String? = null,
+    val vendor: String? = null,
+    val platformVersion: String? = null,
+    val version: String? = null,
+    val profile: String? = null,
 )
 
 @Serializable

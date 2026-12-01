@@ -25,6 +25,7 @@
 	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
 	import SegmentedBar, { type ShareSegment } from '$components/miru/SegmentedBar.svelte';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
+	import { smoothResize } from '$lib/actions/smoothResize';
 	import { latestRequest } from '$lib/latestRequest';
 	import { groupRecentMediaItems } from '$lib/recentMedia';
 	import {
@@ -64,6 +65,7 @@
 
 	type StaleViewMode = 'table' | 'cards';
 	let activeTab = $state<SectionTab>('overview');
+	let animateTabPanel = $state(false);
 	let appliedInitialTab: SectionTab | null = null;
 	$effect.pre(() => {
 		if (initialTab !== appliedInitialTab) {
@@ -438,7 +440,10 @@
 		<SegmentedControl
 			options={VIEW_OPTIONS}
 			value={activeTab}
-			onchange={(next) => (activeTab = next)}
+			onchange={(next) => {
+				animateTabPanel = true;
+				activeTab = next;
+			}}
 			label="Library view"
 			role="tablist"
 			idPrefix="library-section"
@@ -452,10 +457,10 @@
 		role={authStore.isAdmin ? 'tabpanel' : undefined}
 		id={authStore.isAdmin ? 'library-section-panel-overview' : undefined}
 		aria-labelledby={authStore.isAdmin ? 'library-section-tab-overview' : undefined}
-		class="flex flex-col gap-5"
+		class={cn('flex flex-col gap-5', animateTabPanel && 'animate-panel-in')}
 	>
 	<section class="grid grid-cols-1 gap-4 lg:grid-cols-12">
-		<div class="flex flex-col gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs lg:col-span-7 dark:shadow-none">
+		<div use:smoothResize class="flex flex-col gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs lg:col-span-7 dark:shadow-none">
 			<div class="flex items-center justify-between gap-2">
 				<h2 class="font-heading text-sm font-semibold text-fg-primary">
 					{stats.section.title} · Technical Breakdown
@@ -480,7 +485,7 @@
 			{/each}
 		</div>
 
-		<div class="flex flex-col justify-between gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs lg:col-span-5 dark:shadow-none">
+		<div use:smoothResize class="flex flex-col justify-between gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs lg:col-span-5 dark:shadow-none">
 			<div class="flex items-start justify-between gap-2">
 				<div>
 					<h2 class="font-heading text-sm font-semibold text-fg-primary">Growth History</h2>
@@ -610,7 +615,7 @@
 		role="tabpanel"
 		id="library-section-panel-hygiene"
 		aria-labelledby="library-section-tab-hygiene"
-		class="flex flex-col gap-4"
+		class={cn('flex flex-col gap-4', animateTabPanel && 'animate-panel-in')}
 	>
 		<!-- Reclaimable Storage KPI Strip -->
 		<div class={cn('grid grid-cols-1 gap-3 transition-opacity duration-150 sm:grid-cols-3', loadingStale && staleReport && 'opacity-65')}>

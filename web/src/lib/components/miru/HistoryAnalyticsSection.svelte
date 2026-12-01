@@ -10,6 +10,7 @@
 		StatsRange
 	} from '$api/types';
 	import RangeTabs from '$components/ui/RangeTabs.svelte';
+	import { smoothResize } from '$lib/actions/smoothResize';
 	import { latestRequest } from '$lib/latestRequest';
 	import { readRouteCache, writeRouteCache } from '$lib/routeCache';
 	import { authStore } from '$stores/auth.svelte';
@@ -242,9 +243,10 @@
 		</div>
 	{:else}
 		<section
+			use:smoothResize
 			aria-label="Overview metrics"
 			class={cn(
-				'grid grid-cols-1 divide-y divide-border rounded-xl border border-border bg-surface shadow-xs transition-opacity duration-150 sm:grid-cols-2 sm:divide-x sm:divide-y-0 dark:shadow-none',
+				'grid grid-cols-1 divide-y divide-border overflow-hidden rounded-xl border border-border bg-surface shadow-xs transition-opacity duration-150 sm:grid-cols-2 sm:divide-x sm:divide-y-0 dark:shadow-none',
 				refreshingStats && overview && 'opacity-65'
 			)}
 		>
@@ -262,7 +264,7 @@
 					</span>
 				</div>
 				{#if overview?.decisionBreakdown && overview.totalPlays > 0}
-					<div class="flex h-1.5 w-full gap-0.5 overflow-hidden rounded-full bg-subtle">
+					<div class="animate-panel-in flex h-1.5 w-full gap-0.5 overflow-hidden rounded-full bg-subtle">
 						<div
 							class={`h-full rounded-full bg-direct-play transition-[width] duration-500 ease-[var(--ease-out-quart)] ${overview.decisionBreakdown.directPlay > 0 ? 'min-w-0.5' : ''}`}
 							style:width={statBarWidth(overview.decisionBreakdown.directPlayPercent)}

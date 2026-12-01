@@ -32,6 +32,7 @@
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import ServerFilterBar from '$components/miru/ServerFilterBar.svelte';
 	import UnlinkedUserEmptyState from '$components/miru/UnlinkedUserEmptyState.svelte';
+	import { smoothResize } from '$lib/actions/smoothResize';
 	import { latestRequest } from '$lib/latestRequest';
 	import { groupRecentMediaItems } from '$lib/recentMedia';
 	import { readRouteCache, writeRouteCache } from '$lib/routeCache';
@@ -77,6 +78,7 @@
 	let loadedServerId = $state<string | null>(null);
 	let sortBy = $state<LibrarySortMode>('size');
 	let groupByServer = $state(false);
+	let animateGrouping = $state(false);
 	let showAllRecent = $state(false);
 	let loadingList = $state(initialLibraries === null);
 	let loadingHygiene = $state(authStore.isAdmin && initialHygiene === null);
@@ -759,6 +761,7 @@
 		<div class={cn('flex flex-col gap-5 transition-opacity duration-150', refreshing && 'opacity-65')}>
 			<!-- Library Overview Hero Card -->
 			<section
+				use:smoothResize
 				aria-label="Library overview"
 				class="overflow-hidden rounded-xl border border-border bg-surface shadow-xs dark:shadow-none"
 			>
@@ -883,7 +886,7 @@
 				</div>
 
 				{#if storageFootprint.segments.length > 0}
-					<div class="flex flex-col gap-2 border-t border-border px-3.5 py-3 sm:px-4">
+					<div class="animate-panel-in flex flex-col gap-2 border-t border-border px-3.5 py-3 sm:px-4">
 						<div class="flex items-center justify-between gap-2">
 							<span class="font-heading text-xs font-semibold text-fg-secondary">
 								Storage Footprint
@@ -898,7 +901,7 @@
 			</section>
 
 			<!-- Section Cards Header + Sort / Grouping Controls -->
-			<div class="flex flex-col gap-3">
+			<div use:smoothResize class="flex flex-col gap-3">
 				<div class={cn('flex flex-wrap items-center justify-between gap-2', libraries.length <= 1 && !canGroupByServer && 'sr-only')}>
 					<h2 class="font-heading text-sm font-semibold text-fg-primary">
 						Sections
@@ -909,7 +912,10 @@
 								<button
 									type="button"
 									aria-pressed={groupByServer}
-									onclick={() => (groupByServer = !groupByServer)}
+									onclick={() => {
+										animateGrouping = true;
+										groupByServer = !groupByServer;
+									}}
 									class={cn(
 										'inline-flex min-h-[38px] sm:min-h-[34px] cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 font-heading text-xs font-medium transition-colors',
 										groupByServer
@@ -934,7 +940,7 @@
 				</div>
 
 				{#if effectiveGroupByServer}
-					<div class="flex flex-col gap-5">
+					<div class={cn('flex flex-col gap-5', animateGrouping && 'animate-panel-in')}>
 						{#each groupedByServer as group (group.serverId)}
 							<section aria-label={group.serverName ?? group.serverId} class="flex flex-col gap-2.5">
 								<div class="flex flex-wrap items-center justify-between gap-2">
@@ -960,7 +966,7 @@
 				{:else}
 					<section
 						aria-label="Library sections"
-						class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 lg:gap-4"
+						class={cn('grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 lg:gap-4', animateGrouping && 'animate-panel-in')}
 					>
 						{#each sortedLibraries as lib (libraryKey(lib))}
 							{@render sectionCard(lib, false)}
@@ -972,6 +978,7 @@
 			<!-- Cross-Library Recently Added Poster Strip -->
 			{#if recentDisplayCards.length > 0}
 				<section
+					use:smoothResize
 					aria-label="Recently added across libraries"
 					class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none"
 				>

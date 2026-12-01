@@ -1,5 +1,6 @@
 <script lang="ts">
 	import type { AnalyticsMetricPreference, StatsRange, TopMediaStatDto } from '$api/types';
+	import { smoothResize } from '$lib/actions/smoothResize';
 	import { cn, formatCount, formatDurationSec, statBarWidth } from '$lib/utils';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 
@@ -32,6 +33,7 @@
 </script>
 
 <div
+	use:smoothResize
 	class={cn(
 		'flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none',
 		className

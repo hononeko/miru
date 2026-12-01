@@ -216,6 +216,7 @@
 </script>
 
 <div
+	use:smoothResize={{ enabled: isMobile.current }}
 	class={cn(
 		'flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none',
 		className

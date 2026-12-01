@@ -279,6 +279,7 @@
 	<div class="grid grid-cols-1 gap-4 md:grid-cols-2">
 		{#each groups as group (group.id)}
 			<div
+				use:smoothResize
 				class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none"
 			>
 				<div class="flex items-start justify-between gap-2">

@@ -8,6 +8,8 @@ export interface SmoothResizeOptions {
 	easing?: string;
 	/** Minimum pixel height delta required to animate (default 2). */
 	threshold?: number;
+	/** When false, height changes are tracked silently without animating (default true). */
+	enabled?: boolean;
 }
 
 /**
@@ -125,7 +127,11 @@ export const smoothResize: Action<HTMLElement, SmoothResizeOptions | undefined> 
 			return;
 		}
 		const threshold = options.threshold ?? 2;
-		if (Math.abs(nextHeight - lastHeight) < threshold || prefersReducedMotion()) {
+		if (
+			options.enabled === false ||
+			Math.abs(nextHeight - lastHeight) < threshold ||
+			prefersReducedMotion()
+		) {
 			lastHeight = nextHeight;
 			return;
 		}
@@ -137,6 +143,10 @@ export const smoothResize: Action<HTMLElement, SmoothResizeOptions | undefined> 
 	return {
 		update(next) {
 			options = next ?? {};
+			if (options.enabled === false) {
+				cancelActive();
+				lastHeight = node.getBoundingClientRect().height;
+			}
 		},
 		destroy() {
 			observer.disconnect();

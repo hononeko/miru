@@ -178,6 +178,9 @@ class PlexMetadataDto {
     @SerialName("Director")
     var director: List<PlexTagDto>? = null
 
+    @SerialName("Role")
+    var role: List<PlexTagDto>? = null
+
     @SerialName("Media")
     var media: List<PlexMediaDto>? = null
 

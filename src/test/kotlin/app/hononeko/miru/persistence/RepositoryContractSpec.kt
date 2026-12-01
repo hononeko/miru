@@ -206,6 +206,7 @@ fun repositoryContractSpec(handleProvider: () -> DatabaseHandle): TestFactory =
         authAccountProfileTests { ctx }
         unifiedViewerProfileTests { ctx }
         wrappedPatternsPersistenceTests { ctx }
+        enrichedMetadataPersistenceTests { ctx }
         userDetailParityTests { ctx.handle }
         authSessionTests { ctx }
         authSessionContextTests { ctx }
@@ -5829,6 +5830,130 @@ private fun FunSpecRootScope.wrappedPatternsPersistenceTests(ctxProvider: () -> 
 
             val activeUsers = ctx.history.findActiveUserIdsInWindow(fromMs = 5_000L, toMs = 30_000L).shouldBeRight()
             activeUsers shouldContainExactly setOf("u-pat")
+        }
+    }
+}
+
+private fun FunSpecRootScope.enrichedMetadataPersistenceTests(ctxProvider: () -> ContractContext) {
+    context("Enriched media item metadata") {
+        test("persists enriched media item metadata, preserves it on unenriched upserts, and tracks backfill queue") {
+            val ctx = ctxProvider()
+            ctx.servers
+                .upsert(
+                    MediaServerRecord(
+                        id = "srv-meta",
+                        name = "Meta Plex",
+                        serverType = "plex",
+                        machineId = "mach-meta",
+                        baseUrl = "http://plex:32400",
+                        createdAtMs = 1_000L,
+                        updatedAtMs = 1_000L,
+                    ),
+                ).shouldBeRight()
+
+            // Insert one enriched item and one unenriched item
+            ctx.library
+                .upsertMediaItems(
+                    listOf(
+                        MediaItemCacheRecord(
+                            serverId = "srv-meta",
+                            ratingKey = "m-enriched",
+                            sectionKey = "sec-1",
+                            mediaType = "movie",
+                            title = "Dune",
+                            year = 2021,
+                            addedAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                            genres = listOf("Sci-Fi", "Adventure", "Sci-Fi"),
+                            directors = listOf("Denis Villeneuve"),
+                            cast = listOf("Timothée Chalamet", "Rebecca Ferguson"),
+                            studio = "Warner Bros.",
+                            metadataSyncedAtMs = 2_000L,
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = "srv-meta",
+                            ratingKey = "m-pending",
+                            sectionKey = "sec-1",
+                            mediaType = "movie",
+                            title = "Arrival",
+                            year = 2016,
+                            addedAtMs = 1_500L,
+                            updatedAtMs = 1_500L,
+                        ),
+                    ),
+                ).shouldBeRight() shouldBe 2
+
+            ctx.library.countItemsNeedingMetadataEnrichment("srv-meta").shouldBeRight() shouldBe 1L
+            ctx.library.countItemsNeedingMetadataEnrichment().shouldBeRight() shouldBe 1L
+            ctx.library.findServerIdsNeedingMetadataEnrichment().shouldBeRight() shouldContainExactly setOf("srv-meta")
+
+            val loaded =
+                ctx.library
+                    .findEnrichedMetadata(
+                        setOf(
+                            "srv-meta" to "m-enriched",
+                            "srv-meta" to "m-pending",
+                            "srv-meta" to "missing",
+                        ),
+                    ).shouldBeRight()
+            loaded.keys shouldBe setOf("srv-meta" to "m-enriched")
+            val duneMeta = loaded.getValue("srv-meta" to "m-enriched")
+            duneMeta.genres shouldBe listOf("Sci-Fi", "Adventure")
+            duneMeta.directors shouldBe listOf("Denis Villeneuve")
+            duneMeta.cast shouldBe listOf("Timothée Chalamet", "Rebecca Ferguson")
+            duneMeta.studio shouldBe "Warner Bros."
+            duneMeta.metadataSyncedAtMs shouldBe 2_000L
+
+            // Unenriched upsert (metadataSyncedAtMs == null) must preserve existing enriched metadata
+            ctx.library
+                .upsertMediaItems(
+                    listOf(
+                        MediaItemCacheRecord(
+                            serverId = "srv-meta",
+                            ratingKey = "m-enriched",
+                            sectionKey = "sec-1",
+                            mediaType = "movie",
+                            title = "Dune (Updated)",
+                            year = 2021,
+                            addedAtMs = 1_000L,
+                            updatedAtMs = 3_000L,
+                            metadataSyncedAtMs = null,
+                        ),
+                    ),
+                ).shouldBeRight()
+
+            val afterUnenrichedUpsert = ctx.library.findRecentlyAdded("srv-meta", limit = 10).shouldBeRight()
+            val duneRow = afterUnenrichedUpsert.first { it.ratingKey == "m-enriched" }
+            duneRow.title shouldBe "Dune (Updated)"
+            duneRow.genres shouldBe listOf("Sci-Fi", "Adventure")
+            duneRow.directors shouldBe listOf("Denis Villeneuve")
+            duneRow.studio shouldBe "Warner Bros."
+            duneRow.metadataSyncedAtMs shouldBe 2_000L
+
+            // Backfilling the pending item clears the backfill queue
+            ctx.library
+                .upsertMediaItems(
+                    listOf(
+                        MediaItemCacheRecord(
+                            serverId = "srv-meta",
+                            ratingKey = "m-pending",
+                            sectionKey = "sec-1",
+                            mediaType = "movie",
+                            title = "Arrival",
+                            year = 2016,
+                            addedAtMs = 1_500L,
+                            updatedAtMs = 4_000L,
+                            genres = listOf("Sci-Fi"),
+                            directors = listOf("Denis Villeneuve"),
+                            studio = "Paramount",
+                            metadataSyncedAtMs = 4_000L,
+                        ),
+                    ),
+                ).shouldBeRight()
+
+            ctx.library.countItemsNeedingMetadataEnrichment("srv-meta").shouldBeRight() shouldBe 0L
+            ctx.library.findServerIdsNeedingMetadataEnrichment().shouldBeRight() shouldBe emptySet()
+            ctx.library.findEnrichedMetadata(emptySet()).shouldBeRight() shouldBe emptyMap()
         }
     }
 }

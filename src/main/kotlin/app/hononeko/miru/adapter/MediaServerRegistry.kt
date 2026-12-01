@@ -138,14 +138,19 @@ class MediaServerRegistry(
     @Volatile
     private var userSyncAllAction: (suspend () -> Either<MiruError, String>)? = null
 
+    @Volatile
+    private var libraryMetadataEnrichAllAction: (suspend () -> Either<MiruError, String>)? = null
+
     internal fun bindScheduledSyncActions(
         deepLibraryScanAll: suspend () -> Either<MiruError, String>,
         libraryAccessSyncAll: suspend () -> Either<MiruError, String>,
         userSyncAll: suspend () -> Either<MiruError, String>,
+        libraryMetadataEnrichAll: (suspend () -> Either<MiruError, String>)? = null,
     ) {
         deepLibraryScanAllAction = deepLibraryScanAll
         libraryAccessSyncAllAction = libraryAccessSyncAll
         userSyncAllAction = userSyncAll
+        libraryMetadataEnrichAllAction = libraryMetadataEnrichAll
     }
 
     suspend fun runDeepLibraryScanAll(): Either<MiruError, String> =
@@ -156,6 +161,9 @@ class MediaServerRegistry(
 
     suspend fun runUserSyncAll(): Either<MiruError, String> =
         userSyncAllAction?.invoke() ?: Either.Right("No configured media servers")
+
+    suspend fun runLibraryMetadataEnrichAll(): Either<MiruError, String> =
+        libraryMetadataEnrichAllAction?.invoke() ?: Either.Right("No configured media servers")
 
     fun notifyServerStatusChanged() {
         _serverStatusChanges.tryEmit(Unit)

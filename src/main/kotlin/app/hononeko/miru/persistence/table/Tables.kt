@@ -190,6 +190,11 @@ object MediaItemsCacheTable : Table("media_items_cache") {
     val addedAtMs = long("added_at_ms")
     val updatedAtMs = long("updated_at_ms")
     val grandparentRatingKey = text("grandparent_rating_key").nullable()
+    val genresJson = text("genres_json").nullable()
+    val directorsJson = text("directors_json").nullable()
+    val castJson = text("cast_json").nullable()
+    val studio = text("studio").nullable()
+    val metadataSyncedAtMs = long("metadata_synced_at_ms").nullable()
 
     override val primaryKey = PrimaryKey(serverId, ratingKey)
 }

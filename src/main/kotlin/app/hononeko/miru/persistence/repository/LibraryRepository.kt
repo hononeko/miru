@@ -10,6 +10,7 @@ import app.hononeko.miru.persistence.model.LibraryGrowthDayRecord
 import app.hononeko.miru.persistence.model.LibrarySectionRecord
 import app.hononeko.miru.persistence.model.LibrarySnapshotRecord
 import app.hononeko.miru.persistence.model.MediaItemCacheRecord
+import app.hononeko.miru.persistence.model.MediaItemEnrichedMetadataRecord
 import app.hononeko.miru.persistence.model.MediaItemTechRecord
 import app.hononeko.miru.persistence.model.ResolvedLibraryAccess
 import app.hononeko.miru.persistence.model.SectionStaleSummaryRecord
@@ -37,6 +38,7 @@ import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.greaterEq
 import org.jetbrains.exposed.v1.core.inList
 import org.jetbrains.exposed.v1.core.isNotNull
+import org.jetbrains.exposed.v1.core.isNull
 import org.jetbrains.exposed.v1.core.lessEq
 import org.jetbrains.exposed.v1.core.or
 import org.jetbrains.exposed.v1.core.statements.StatementType
@@ -213,8 +215,29 @@ interface LibraryRepository {
      * `(server_id, section_key, utc_day)`, returning the number of deleted rows.
      */
     suspend fun compactSnapshots(olderThanMs: Long): Either<MiruError.PersistenceError, Int> = Either.Right(0)
+
+    /**
+     * Loads enriched metadata (`genres`, `directors`, `cast`, `studio`) from `media_items_cache`
+     * for the requested `(serverId, ratingKey)` pairs.
+     */
+    suspend fun findEnrichedMetadata(
+        keys: Set<Pair<String, String>>,
+    ): Either<MiruError.PersistenceError, Map<Pair<String, String>, MediaItemEnrichedMetadataRecord>> = Either.Right(emptyMap())
+
+    /**
+     * Counts cached media items whose enriched metadata has not yet been synced (`metadata_synced_at_ms IS NULL`),
+     * optionally scoped to a single [serverId].
+     */
+    suspend fun countItemsNeedingMetadataEnrichment(serverId: String? = null): Either<MiruError.PersistenceError, Long> =
+        Either.Right(0L)
+
+    /**
+     * Returns distinct `server_id` values that have at least one cached media item with `metadata_synced_at_ms IS NULL`.
+     */
+    suspend fun findServerIdsNeedingMetadataEnrichment(): Either<MiruError.PersistenceError, Set<String>> = Either.Right(emptySet())
 }
 
+@Suppress("TooManyFunctions")
 class ExposedLibraryRepository(
     private val database: Database,
     private val readDatabase: Database = database,
@@ -411,34 +434,133 @@ class ExposedLibraryRepository(
     override suspend fun upsertMediaItems(items: List<MediaItemCacheRecord>): Either<MiruError.PersistenceError, Int> {
         if (items.isEmpty()) return Either.Right(0)
         return database.exposedQuery("library_upsert_media_items") {
-            items.chunked(BATCH_SIZE).forEach { chunk ->
-                MediaItemsCacheTable.batchUpsert(
-                    data = chunk,
-                    MediaItemsCacheTable.serverId,
-                    MediaItemsCacheTable.ratingKey,
-                    shouldReturnGeneratedValues = false,
-                ) { item ->
-                    this[MediaItemsCacheTable.serverId] = item.serverId
-                    this[MediaItemsCacheTable.ratingKey] = item.ratingKey
-                    this[MediaItemsCacheTable.sectionKey] = item.sectionKey
-                    this[MediaItemsCacheTable.mediaType] = item.mediaType
-                    this[MediaItemsCacheTable.title] = item.title
-                    this[MediaItemsCacheTable.parentTitle] = item.parentTitle
-                    this[MediaItemsCacheTable.grandparentTitle] = item.grandparentTitle
-                    this[MediaItemsCacheTable.year] = item.year
-                    this[MediaItemsCacheTable.thumbPath] = item.thumbPath
-                    this[MediaItemsCacheTable.durationMs] = item.durationMs
-                    this[MediaItemsCacheTable.fileSizeBytes] = item.tech.fileSizeBytes
-                    this[MediaItemsCacheTable.videoResolution] = item.tech.videoResolution
-                    this[MediaItemsCacheTable.videoCodec] = item.tech.videoCodec
-                    this[MediaItemsCacheTable.audioCodec] = item.tech.audioCodec
-                    this[MediaItemsCacheTable.addedAtMs] = item.addedAtMs
-                    this[MediaItemsCacheTable.updatedAtMs] = item.updatedAtMs
-                    this[MediaItemsCacheTable.grandparentRatingKey] = item.grandparentRatingKey
-                }
-            }
+            val (enriched, unenriched) = items.partition { it.metadataSyncedAtMs != null }
+            upsertMediaItemBatch(enriched, preserveExistingMetadataOnConflict = false)
+            upsertMediaItemBatch(unenriched, preserveExistingMetadataOnConflict = true)
             items.size
         }
+    }
+
+    private fun upsertMediaItemBatch(
+        items: List<MediaItemCacheRecord>,
+        preserveExistingMetadataOnConflict: Boolean,
+    ) {
+        if (items.isEmpty()) return
+        val excludedColumns =
+            if (preserveExistingMetadataOnConflict) {
+                listOf(
+                    MediaItemsCacheTable.genresJson,
+                    MediaItemsCacheTable.directorsJson,
+                    MediaItemsCacheTable.castJson,
+                    MediaItemsCacheTable.studio,
+                    MediaItemsCacheTable.metadataSyncedAtMs,
+                )
+            } else {
+                null
+            }
+        items.chunked(BATCH_SIZE).forEach { chunk ->
+            MediaItemsCacheTable.batchUpsert(
+                data = chunk,
+                MediaItemsCacheTable.serverId,
+                MediaItemsCacheTable.ratingKey,
+                onUpdateExclude = excludedColumns,
+                shouldReturnGeneratedValues = false,
+            ) { item ->
+                this[MediaItemsCacheTable.serverId] = item.serverId
+                this[MediaItemsCacheTable.ratingKey] = item.ratingKey
+                this[MediaItemsCacheTable.sectionKey] = item.sectionKey
+                this[MediaItemsCacheTable.mediaType] = item.mediaType
+                this[MediaItemsCacheTable.title] = item.title
+                this[MediaItemsCacheTable.parentTitle] = item.parentTitle
+                this[MediaItemsCacheTable.grandparentTitle] = item.grandparentTitle
+                this[MediaItemsCacheTable.year] = item.year
+                this[MediaItemsCacheTable.thumbPath] = item.thumbPath
+                this[MediaItemsCacheTable.durationMs] = item.durationMs
+                this[MediaItemsCacheTable.fileSizeBytes] = item.tech.fileSizeBytes
+                this[MediaItemsCacheTable.videoResolution] = item.tech.videoResolution
+                this[MediaItemsCacheTable.videoCodec] = item.tech.videoCodec
+                this[MediaItemsCacheTable.audioCodec] = item.tech.audioCodec
+                this[MediaItemsCacheTable.addedAtMs] = item.addedAtMs
+                this[MediaItemsCacheTable.updatedAtMs] = item.updatedAtMs
+                this[MediaItemsCacheTable.grandparentRatingKey] = item.grandparentRatingKey
+                this[MediaItemsCacheTable.genresJson] = encodeNullableStringList(item.genres)
+                this[MediaItemsCacheTable.directorsJson] = encodeNullableStringList(item.directors)
+                this[MediaItemsCacheTable.castJson] = encodeNullableStringList(item.cast)
+                this[MediaItemsCacheTable.studio] = item.studio?.trim()?.takeIf { it.isNotEmpty() }
+                this[MediaItemsCacheTable.metadataSyncedAtMs] = item.metadataSyncedAtMs
+            }
+        }
+    }
+
+    override suspend fun findEnrichedMetadata(
+        keys: Set<Pair<String, String>>,
+    ): Either<MiruError.PersistenceError, Map<Pair<String, String>, MediaItemEnrichedMetadataRecord>> {
+        if (keys.isEmpty()) return Either.Right(emptyMap())
+        return readDatabase.exposedReadQuery("library_find_enriched_metadata") {
+            val result = LinkedHashMap<Pair<String, String>, MediaItemEnrichedMetadataRecord>()
+            val byServer = keys.groupBy({ it.first }, { it.second })
+            for ((serverId, ratingKeys) in byServer) {
+                ratingKeys.distinct().chunked(BATCH_SIZE).forEach { chunk ->
+                    MediaItemsCacheTable
+                        .select(
+                            MediaItemsCacheTable.ratingKey,
+                            MediaItemsCacheTable.genresJson,
+                            MediaItemsCacheTable.directorsJson,
+                            MediaItemsCacheTable.castJson,
+                            MediaItemsCacheTable.studio,
+                            MediaItemsCacheTable.metadataSyncedAtMs,
+                        ).where {
+                            (MediaItemsCacheTable.serverId eq serverId) and
+                                (MediaItemsCacheTable.ratingKey inList chunk) and
+                                (
+                                    MediaItemsCacheTable.metadataSyncedAtMs.isNotNull() or
+                                        MediaItemsCacheTable.genresJson.isNotNull() or
+                                        MediaItemsCacheTable.directorsJson.isNotNull() or
+                                        MediaItemsCacheTable.castJson.isNotNull() or
+                                        MediaItemsCacheTable.studio.isNotNull()
+                                )
+                        }.forEach { row ->
+                            val ratingKey = row[MediaItemsCacheTable.ratingKey]
+                            val record = row.toMediaItemEnrichedMetadataRecord()
+                            if (record.hasAnyEnrichedFields()) {
+                                result[serverId to ratingKey] = record
+                            }
+                        }
+                }
+            }
+            result
+        }
+    }
+
+    override suspend fun countItemsNeedingMetadataEnrichment(
+        serverId: String?,
+    ): Either<MiruError.PersistenceError, Long> =
+        readDatabase.exposedReadQuery("library_count_items_needing_metadata_enrichment") {
+            val normalizedServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
+            val condition =
+                if (normalizedServerId != null) {
+                    (MediaItemsCacheTable.serverId eq normalizedServerId) and MediaItemsCacheTable.metadataSyncedAtMs.isNull()
+                } else {
+                    MediaItemsCacheTable.metadataSyncedAtMs.isNull()
+                }
+            MediaItemsCacheTable.selectAll().where { condition }.count()
+        }
+
+    override suspend fun findServerIdsNeedingMetadataEnrichment(): Either<MiruError.PersistenceError, Set<String>> =
+        readDatabase.exposedReadQuery("library_find_servers_needing_metadata_enrichment") {
+            MediaItemsCacheTable
+                .select(MediaItemsCacheTable.serverId)
+                .withDistinct()
+                .where { MediaItemsCacheTable.metadataSyncedAtMs.isNull() }
+                .mapTo(LinkedHashSet()) { it[MediaItemsCacheTable.serverId] }
+        }
+
+    private fun MediaItemEnrichedMetadataRecord.hasAnyEnrichedFields(): Boolean =
+        listOf(genres, directors, cast).any { it.isNotEmpty() } || !studio.isNullOrBlank()
+
+    private fun encodeNullableStringList(values: List<String>): String? {
+        val cleaned = values.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        return if (cleaned.isEmpty()) null else MiruJson.encodeToString(cleaned)
     }
 
     override suspend fun findGrandparentKeys(

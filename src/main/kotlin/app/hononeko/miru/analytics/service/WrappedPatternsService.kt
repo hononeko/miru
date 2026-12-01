@@ -4,6 +4,8 @@ import app.hononeko.miru.MiruJson
 import app.hononeko.miru.analytics.http.WrappedPatternDto
 import app.hononeko.miru.analytics.http.WrappedPatternMediaRefDto
 import app.hononeko.miru.analytics.patterns.CURRENT_DETECTOR_VERSION
+import app.hononeko.miru.analytics.patterns.EnrichedMediaMetadata
+import app.hononeko.miru.analytics.patterns.MediaItemKey
 import app.hononeko.miru.analytics.patterns.WrappedPatternCandidate
 import app.hononeko.miru.analytics.patterns.WrappedPatternContext
 import app.hononeko.miru.analytics.patterns.WrappedPatternEngine
@@ -14,7 +16,10 @@ import app.hononeko.miru.analytics.rollup.DEFAULT_WATCHED_THRESHOLD_PERCENT
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.http.buildThumbUrl
 import app.hononeko.miru.persistence.model.DailyUserRollupBucket
+import app.hononeko.miru.persistence.model.PersonalPatternPlayRow
+import app.hononeko.miru.persistence.model.PriorMediaPlayRow
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
+import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.UserPreferencesRepository
 import arrow.core.Either
 import arrow.core.raise.either
@@ -100,11 +105,13 @@ internal data class WrappedPatternsSnapshotPayload(
  * - Current year (`year == currentYear`) serves from snapshot while `nowMs - computedAtMs < 24h`,
  *   otherwise recomputes and upserts (lazy-materialize on first visit, plus nightly cron refresh).
  */
+@Suppress("LongParameterList")
 class WrappedPatternsService(
     private val analyticsQueryRepository: AnalyticsQueryRepository,
     private val wrappedSnapshotRepository: WrappedSnapshotRepository? = null,
     private val authAccountRepository: AuthAccountRepository? = null,
     private val userPreferencesRepository: UserPreferencesRepository? = null,
+    private val libraryRepository: LibraryRepository? = null,
     private val patternEngine: WrappedPatternEngine = WrappedPatternEngine(),
     private val clock: () -> Long = System::currentTimeMillis,
     private val watchedThresholdPercent: Int = DEFAULT_WATCHED_THRESHOLD_PERCENT,
@@ -154,6 +161,8 @@ class WrappedPatternsService(
                     emptySet()
                 }
 
+            val enrichedMetadata = loadEnrichedMetadata(plays, priorPlays).bind()
+
             val evaluated =
                 patternEngine.evaluate(
                     WrappedPatternContext(
@@ -164,6 +173,7 @@ class WrappedPatternsService(
                         dailyBuckets = dailyBuckets,
                         bulkImportedDays = bulkDays,
                         watchedThresholdPercent = watchedThresholdPercent,
+                        enrichedMetadata = enrichedMetadata,
                     ),
                 )
             val stored = evaluated.map { it.toStored() }
@@ -241,6 +251,47 @@ class WrappedPatternsService(
             val noun = if (refreshed == 1) "snapshot" else "snapshots"
             "Refreshed $refreshed personal wrapped $noun"
         }
+
+    private suspend fun loadEnrichedMetadata(
+        plays: List<PersonalPatternPlayRow>,
+        priorPlays: List<PriorMediaPlayRow>,
+    ): Either<MiruError.PersistenceError, Map<MediaItemKey, EnrichedMediaMetadata>> {
+        val repo = libraryRepository ?: return Either.Right(emptyMap())
+        if (plays.isEmpty()) return Either.Right(emptyMap())
+        val keys = LinkedHashSet<Pair<String, String>>()
+        for (play in plays) {
+            if (play.serverId.isNotBlank() && play.ratingKey.isNotBlank()) {
+                keys += play.serverId to play.ratingKey
+            }
+            val gpKey = play.grandparentRatingKey?.trim()?.takeIf { it.isNotEmpty() }
+            if (play.serverId.isNotBlank() && gpKey != null) {
+                keys += play.serverId to gpKey
+            }
+        }
+        for (prior in priorPlays) {
+            val serverId = prior.serverId?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+            val ratingKey = prior.ratingKey?.trim()?.takeIf { it.isNotEmpty() }
+            if (ratingKey != null) {
+                keys += serverId to ratingKey
+            }
+            val gpKey = prior.grandparentRatingKey?.trim()?.takeIf { it.isNotEmpty() }
+            if (gpKey != null) {
+                keys += serverId to gpKey
+            }
+        }
+        if (keys.isEmpty()) return Either.Right(emptyMap())
+        return repo.findEnrichedMetadata(keys).map { raw ->
+            raw.entries.associate { (key, value) ->
+                MediaItemKey(serverId = key.first, ratingKey = key.second) to
+                    EnrichedMediaMetadata(
+                        genres = value.genres,
+                        directors = value.directors,
+                        cast = value.cast,
+                        studio = value.studio,
+                    )
+            }
+        }
+    }
 
     private fun isSnapshotUsable(
         snapshot: WrappedSnapshotRecord,

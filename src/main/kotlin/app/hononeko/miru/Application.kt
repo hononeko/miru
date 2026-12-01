@@ -107,6 +107,7 @@ import app.hononeko.miru.scheduler.ScheduledJobService
 import app.hononeko.miru.scheduler.createBuiltInScheduledJobDefinitions
 import app.hononeko.miru.scheduler.runDeepLibraryScanAcrossServers
 import app.hononeko.miru.scheduler.runLibraryAccessSyncAcrossServers
+import app.hononeko.miru.scheduler.runLibraryMetadataEnrichAcrossServers
 import app.hononeko.miru.scheduler.runUserSyncAcrossServers
 import app.hononeko.miru.service.LibraryQueryService
 import app.hononeko.miru.service.LibrarySyncTrigger
@@ -347,6 +348,7 @@ internal fun createServerRuntime(
             wrappedSnapshotRepository = wrappedSnapshotRepository,
             authAccountRepository = accountRepository,
             userPreferencesRepository = userPreferencesRepository,
+            libraryRepository = ExposedLibraryRepository(databaseHandle),
             watchedThresholdPercent = appConfig.session.watchedThresholdPercent,
         )
     val emailLinker = EmailMediaUserLinker(accountRepository, userRepository, appConfig.auth)
@@ -1252,6 +1254,7 @@ internal fun createSyncServices(
         deepLibraryScanAll = { runDeepLibraryScanAcrossServers(runtimeCollectorPairs) },
         libraryAccessSyncAll = { runLibraryAccessSyncAcrossServers(runtimeCollectorPairs) },
         userSyncAll = { runUserSyncAcrossServers(runtimeUserSyncPairs) },
+        libraryMetadataEnrichAll = { runLibraryMetadataEnrichAcrossServers(runtimeCollectorPairs) },
     )
     val scheduledJobScope =
         scheduledJobRepository?.let {

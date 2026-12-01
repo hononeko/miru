@@ -345,6 +345,120 @@ test.describe.serial('Multi-server Plex + Jellyfin E2E (live SSE, artwork proxy,
 		}
 	});
 
+	test('keeps merged multi-server user profile mounted without loading flashes across server and range switches', async ({
+		page
+	}) => {
+		await loginViaUi(page, miru.baseUrl, E2E_ADMIN_USERNAME, E2E_ADMIN_PASSWORD);
+
+		const usersResp = await page.request.get(`${miru.baseUrl}/api/v1/users?merged=false`);
+		expect(usersResp.status()).toBe(200);
+		const unmerged = ((await usersResp.json()) as {
+			users: Array<{ id: string; username: string; serverType?: string | null }>;
+		}).users;
+		const jfAlice = unmerged.find((u) => u.username === 'alice' && u.serverType === 'jellyfin');
+		const plexAlice = unmerged.find((u) => u.username === 'alice' && u.serverType === 'plex');
+		expect(jfAlice).toBeTruthy();
+		expect(plexAlice).toBeTruthy();
+
+		const accountsResp = await page.request.get(`${miru.baseUrl}/api/v1/admin/accounts`);
+		expect(accountsResp.status()).toBe(200);
+		const accounts = ((await accountsResp.json()) as {
+			accounts: Array<{ id: string; username: string }>;
+		}).accounts;
+		const aliceAccount = accounts.find((a) => a.username === 'jf_only_alice');
+		expect(aliceAccount).toBeTruthy();
+
+		const linkResp = await page.request.put(`${miru.baseUrl}/api/v1/admin/accounts/${aliceAccount!.id}/media-users`, {
+			data: { linkedMediaUserIds: [jfAlice!.id, plexAlice!.id] }
+		});
+		expect(linkResp.status()).toBe(200);
+
+		await page.goto(`${miru.baseUrl}/users/${aliceAccount!.id}`);
+		await expect(page.getByText(/Linked across 2 servers/)).toBeVisible();
+		await expect(page.getByRole('heading', { name: 'Plays Per Day (30d)' })).toBeVisible();
+		await expect(page.getByRole('heading', { name: 'Year in Review' })).toBeVisible();
+		await expect(page.getByText(/Loading .* Year in Review/)).toHaveCount(0);
+
+		// Add a realistic 60ms delay to profile/stats/wrapped fetches so any intermediate loading flash would render
+		await page.route('**/api/v1/users/**', async (route) => {
+			await new Promise((r) => setTimeout(r, 60));
+			await route.continue();
+		});
+		await page.route('**/api/v1/stats/wrapped/**', async (route) => {
+			await new Promise((r) => setTimeout(r, 60));
+			await route.continue();
+		});
+
+		// Observe main for any loading-placeholder flash or heading unmount/remount
+		await page.evaluate(() => {
+			const main = document.querySelector('main')!;
+			const w = window as unknown as {
+				__initialProfileHeading?: Element | null;
+				__profileLoadingFlashes?: string[];
+				__profileObserver?: MutationObserver;
+			};
+			w.__initialProfileHeading = main.querySelector('h1');
+			w.__profileLoadingFlashes = [];
+			const observer = new MutationObserver(() => {
+				const text = main.textContent ?? '';
+				if (/Loading user profile|Loading .* Year in Review/.test(text)) {
+					w.__profileLoadingFlashes!.push(text.slice(0, 120));
+				}
+			});
+			observer.observe(main, { childList: true, subtree: true, characterData: true });
+			w.__profileObserver = observer;
+		});
+
+		const serverFilter = page.getByRole('group', { name: 'Filter by media server' });
+		const rangeGroup = page.getByRole('radiogroup', { name: 'Time range' });
+		const recentPlaysSection = page.locator('section').filter({
+			has: page.getByRole('heading', { name: 'Recent Plays' })
+		});
+
+		// Switch servers on a merged account (server-scoped detail.user.id differs from route accountId)
+		await serverFilter.getByRole('button', { name: /Studio Jellyfin/i }).click();
+		await expect(recentPlaysSection).toContainText('Arrival');
+		await expect(recentPlaysSection).not.toContainText('Spirited Away');
+
+		await serverFilter.getByRole('button', { name: /Miru Lab Plex/i }).click();
+		await expect(recentPlaysSection).toContainText('Spirited Away');
+		await expect(recentPlaysSection).not.toContainText('Arrival');
+
+		await serverFilter.getByRole('button', { name: 'All Servers' }).click();
+		await expect(recentPlaysSection).toContainText('Spirited Away');
+		await expect(recentPlaysSection).toContainText('Arrival');
+
+		// Switch ranges across 7d, 90d, all, 30d
+		await rangeGroup.getByRole('radio', { name: '90d' }).click();
+		await expect(page.getByRole('heading', { name: 'Plays Per Day (90d)' })).toBeVisible();
+
+		await rangeGroup.getByRole('radio', { name: 'all' }).click();
+		await expect(page.getByRole('heading', { name: 'Plays Per Day (all)' })).toBeVisible();
+
+		await rangeGroup.getByRole('radio', { name: '7d' }).click();
+		await expect(page.getByRole('heading', { name: 'Plays Per Day (7d)' })).toBeVisible();
+
+		await rangeGroup.getByRole('radio', { name: '30d' }).click();
+		await expect(page.getByRole('heading', { name: 'Plays Per Day (30d)' })).toBeVisible();
+
+		const result = await page.evaluate(() => {
+			const w = window as unknown as {
+				__initialProfileHeading?: Element | null;
+				__profileLoadingFlashes?: string[];
+				__profileObserver?: MutationObserver;
+			};
+			w.__profileObserver?.disconnect();
+			const currentHeading = document.querySelector('main h1');
+			return {
+				loadingFlashes: w.__profileLoadingFlashes ?? [],
+				headingPreserved: Boolean(w.__initialProfileHeading) && currentHeading === w.__initialProfileHeading
+			};
+		});
+
+		expect(result.loadingFlashes).toEqual([]);
+		expect(result.headingPreserved).toBe(true);
+	});
+
 	// Runs last: it stops the mock Jellyfin server to simulate an outage
 	test('shows per-server status in the sidebar and mobile header, and marks only the server that goes down as Offline', async ({
 		page

@@ -83,7 +83,12 @@
 	let wrappedYear = $state<number>(currentUtcYear);
 	let wrapped = $state<WrappedStatsResponse | null>(null);
 	let loadingWrapped = $state(false);
+	let refreshingWrapped = $state(false);
 	let wrappedError = $state<string | null>(null);
+
+	let loadedRouteUserId: string | null = null;
+	let loadedServerId: string | null = null;
+	let loadedWrappedUserId: string | null = null;
 
 	let accounts = $state<AccountResponse[]>([]);
 	let emailLinkingEnabled = $state(false);
@@ -101,6 +106,7 @@
 	const startWrappedRequest = latestRequest();
 	const startAccountsRequest = latestRequest();
 	let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+	let wrappedRefreshTimer: ReturnType<typeof setTimeout> | null = null;
 
 	function clearRefreshTimer() {
 		if (refreshTimer !== null) {
@@ -109,7 +115,17 @@
 		}
 	}
 
-	onDestroy(clearRefreshTimer);
+	function clearWrappedRefreshTimer() {
+		if (wrappedRefreshTimer !== null) {
+			clearTimeout(wrappedRefreshTimer);
+			wrappedRefreshTimer = null;
+		}
+	}
+
+	onDestroy(() => {
+		clearRefreshTimer();
+		clearWrappedRefreshTimer();
+	});
 
 	$effect(() => {
 		const nextDefault = preferencesStore.prefs.defaultStatsRange;
@@ -150,6 +166,11 @@
 	);
 	const analyticsMetric = $derived<AnalyticsMetricPreference>(
 		preferencesStore.prefs.analyticsMetric
+	);
+	const displayedRange = $derived<StatsRange>(
+		stats?.range === '7d' || stats?.range === '30d' || stats?.range === '90d' || stats?.range === 'all'
+			? stats.range
+			: range
 	);
 
 	const userHistoryHref = $derived.by(() => {
@@ -234,7 +255,7 @@
 
 	async function refreshProfileAndAccounts() {
 		await Promise.all([
-			loadProfile(userId, range, analyticsMetric, selectedServerId),
+			loadProfile(userId, range, analyticsMetric, selectedServerId, { forceDetail: true }),
 			loadAccountsMeta()
 		]);
 	}
@@ -262,7 +283,8 @@
 		id: string,
 		selectedRange: StatsRange,
 		selectedMetric: AnalyticsMetricPreference,
-		serverId: string | null
+		serverId: string | null,
+		options: { forceDetail?: boolean } = {}
 	) {
 		if (!id) return;
 		const isLatest = startProfileRequest();
@@ -274,31 +296,38 @@
 		}
 
 		const cacheKey = profileCacheKey(id, selectedRange, selectedMetric, serverId);
-		const cached = readRouteCache<UserProfileSnapshot>(cacheKey);
+		const cached = options.forceDetail ? null : readRouteCache<UserProfileSnapshot>(cacheKey);
+		const sameProfileAndServer =
+			!options.forceDetail &&
+			loadedRouteUserId === id &&
+			loadedServerId === serverId &&
+			detail !== null;
+
 		if (cached) {
-			detail = cached.detail;
+			if (!sameProfileAndServer) {
+				detail = cached.detail;
+			}
 			stats = cached.stats;
+			loadedRouteUserId = id;
+			loadedServerId = serverId;
 			loading = false;
-		} else if (!detail || detail.user.id !== id) {
+		} else if (!detail || loadedRouteUserId !== id) {
 			detail = null;
 			stats = null;
+			loadedRouteUserId = null;
+			loadedServerId = null;
 			loading = true;
 		}
-		if (detail !== null) {
+
+		if (detail !== null && cached === null) {
 			refreshTimer = setTimeout(() => {
 				if (isLatest()) refreshing = true;
 			}, 150);
 		}
 		error = null;
 		try {
-			const [dRes, sRes] = await Promise.all([
-				api.GET('/api/v1/users/{id}', {
-					params: {
-						path: { id },
-						...(serverId ? { query: { serverId } } : {})
-					}
-				}),
-				api.GET('/api/v1/users/{id}/stats', {
+			if (sameProfileAndServer && detail !== null) {
+				const sRes = await api.GET('/api/v1/users/{id}/stats', {
 					params: {
 						path: { id },
 						query: {
@@ -307,17 +336,45 @@
 							...(serverId ? { serverId } : {})
 						}
 					}
-				})
-			]);
-			if (!isLatest()) return;
-			const nextDetail = unwrap(dRes);
-			const nextStats = unwrap(sRes);
-			detail = nextDetail;
-			stats = nextStats;
-			writeRouteCache<UserProfileSnapshot>(cacheKey, {
-				detail: nextDetail,
-				stats: nextStats
-			});
+				});
+				if (!isLatest()) return;
+				const nextStats = unwrap(sRes);
+				stats = nextStats;
+				writeRouteCache<UserProfileSnapshot>(cacheKey, {
+					detail,
+					stats: nextStats
+				});
+			} else {
+				const [dRes, sRes] = await Promise.all([
+					api.GET('/api/v1/users/{id}', {
+						params: {
+							path: { id },
+							...(serverId ? { query: { serverId } } : {})
+						}
+					}),
+					api.GET('/api/v1/users/{id}/stats', {
+						params: {
+							path: { id },
+							query: {
+								range: selectedRange,
+								metric: selectedMetric,
+								...(serverId ? { serverId } : {})
+							}
+						}
+					})
+				]);
+				if (!isLatest()) return;
+				const nextDetail = unwrap(dRes);
+				const nextStats = unwrap(sRes);
+				detail = nextDetail;
+				stats = nextStats;
+				loadedRouteUserId = id;
+				loadedServerId = serverId;
+				writeRouteCache<UserProfileSnapshot>(cacheKey, {
+					detail: nextDetail,
+					stats: nextStats
+				});
+			}
 		} catch (e) {
 			if (!isLatest()) return;
 			error = e instanceof MiruApiError ? e.detail : 'Failed to load user profile';
@@ -343,7 +400,15 @@
 					}
 				})
 			);
-			if (id === userId && serverId === selectedServerId) detail = refreshed;
+			if (id === userId && serverId === selectedServerId) {
+				detail = refreshed;
+				if (stats) {
+					writeRouteCache<UserProfileSnapshot>(
+						profileCacheKey(id, displayedRange, analyticsMetric, serverId),
+						{ detail: refreshed, stats }
+					);
+				}
+			}
 		} catch {
 			// The editor already said whether the name was saved; the profile shown is just a moment older.
 		}
@@ -355,6 +420,12 @@
 			void refreshDetail();
 		} else {
 			detail = saved;
+			if (stats) {
+				writeRouteCache<UserProfileSnapshot>(
+					profileCacheKey(userId, displayedRange, analyticsMetric, selectedServerId),
+					{ detail: saved, stats }
+				);
+			}
 		}
 		if (authStore.principal?.accountId && saved.user.accountId === authStore.principal.accountId) {
 			void authStore.refreshPrincipal();
@@ -369,12 +440,25 @@
 	) {
 		if (!id || !authStore.isAdmin) return;
 		const isLatest = startWrappedRequest();
+		clearWrappedRefreshTimer();
 		const cacheKey = wrappedCacheKey(id, year, selectedMetric, serverId);
 		const cached = readRouteCache<WrappedStatsResponse>(cacheKey);
 		if (cached) {
 			wrapped = cached;
+			loadedWrappedUserId = id;
+			loadingWrapped = false;
+		} else if (!wrapped || loadedWrappedUserId !== id) {
+			wrapped = null;
+			loadedWrappedUserId = null;
+			loadingWrapped = true;
+		} else {
+			loadingWrapped = false;
 		}
-		loadingWrapped = cached === null;
+		if (wrapped !== null && cached === null) {
+			wrappedRefreshTimer = setTimeout(() => {
+				if (isLatest()) refreshingWrapped = true;
+			}, 150);
+		}
 		wrappedError = null;
 		try {
 			const res = unwrap(
@@ -391,14 +475,18 @@
 			);
 			if (!isLatest()) return;
 			wrapped = res;
+			loadedWrappedUserId = id;
 			writeRouteCache(cacheKey, res);
 		} catch (e) {
 			if (!isLatest()) return;
 			wrapped = null;
+			loadedWrappedUserId = null;
 			wrappedError = e instanceof MiruApiError ? e.detail : 'Failed to load Year in Review';
 		} finally {
 			if (isLatest()) {
+				clearWrappedRefreshTimer();
 				loadingWrapped = false;
+				refreshingWrapped = false;
 			}
 		}
 	}
@@ -499,7 +587,7 @@
 				/>
 			{/snippet}
 			{#snippet heading()}
-				{#key detail!.user.id}
+				{#key userId}
 					<UserNameEditor
 						user={detail!.user}
 						profiles={linkedProfiles}
@@ -604,12 +692,12 @@
 			<!-- KPIs (Plays, Watch Time, Avg Completion, Longest Binge Streak, Direct Play, Transcodes) -->
 			<section class="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:gap-4">
 				<KpiCard
-					label={`Plays (${range})`}
+					label={`Plays (${displayedRange})`}
 					value={stats.totalPlays.toLocaleString()}
 					subtitle={detail.totalPlays > 0 ? `${formatCount(detail.totalPlays, 'lifetime play', 'lifetime plays')}` : 'No plays yet'}
 				/>
 				<KpiCard
-					label={`Watch Time (${range})`}
+					label={`Watch Time (${displayedRange})`}
 					value={stats.totalPlays > 0 ? formatDurationSec(stats.totalWatchDurationSec) : '—'}
 					subtitle={detail.totalPlays > 0 ? `${formatDurationSec(detail.totalWatchDurationSec)} lifetime` : 'No plays yet'}
 				/>
@@ -641,11 +729,12 @@
 			<section class="grid grid-cols-1 gap-4 lg:grid-cols-2">
 				<DailyActivityPanel
 					playsPerDay={stats.playsPerDay}
-					{range}
+					range={displayedRange}
 					metric={analyticsMetric}
 					selectedServerId={userServerId}
 					{userId}
 					{loading}
+					smoothHeight
 					class="lg:col-span-2"
 				/>
 
@@ -740,6 +829,7 @@
 			<WrappedSection
 				{wrapped}
 				loading={loadingWrapped}
+				refreshing={refreshingWrapped && !refreshing}
 				error={wrappedError}
 				year={wrappedYear}
 				years={availableYears}

@@ -128,7 +128,16 @@ describe('smoothResize action', () => {
 		vi.spyOn(el, 'getBoundingClientRect').mockImplementation(
 			() => ({ height: currentHeight }) as DOMRect
 		);
-		const animateMock = vi.fn();
+		const animateMock = vi.fn(
+			() =>
+				({
+					cancel: vi.fn(),
+					finished: Promise.resolve(),
+					currentTime: 0,
+					onfinish: null,
+					oncancel: null
+				}) as unknown as Animation
+		);
 		el.animate = animateMock;
 
 		const handle = smoothResize(el);
@@ -136,6 +145,54 @@ describe('smoothResize action', () => {
 		currentHeight = 240;
 		hooks.ro?.([], {} as ResizeObserver);
 		expect(animateMock).not.toHaveBeenCalled();
+		handle?.destroy?.();
+	});
+
+	it('tracks height silently without animating when enabled is false', () => {
+		const hooks: { ro: ResizeObserverCallback | null } = { ro: null };
+		vi.stubGlobal(
+			'ResizeObserver',
+			class {
+				constructor(cb: ResizeObserverCallback) {
+					hooks.ro = cb;
+				}
+				observe = vi.fn();
+				disconnect = vi.fn();
+				unobserve = vi.fn();
+			}
+		);
+
+		let currentHeight = 100;
+		const el = document.createElement('div');
+		vi.spyOn(el, 'getBoundingClientRect').mockImplementation(
+			() => ({ height: currentHeight }) as DOMRect
+		);
+		const animateMock = vi.fn(
+			() =>
+				({
+					cancel: vi.fn(),
+					finished: Promise.resolve(),
+					currentTime: 0,
+					onfinish: null,
+					oncancel: null
+				}) as unknown as Animation
+		);
+		el.animate = animateMock;
+
+		const handle = smoothResize(el, { enabled: false });
+		hooks.ro?.([], {} as ResizeObserver);
+		currentHeight = 260;
+		hooks.ro?.([], {} as ResizeObserver);
+		expect(animateMock).not.toHaveBeenCalled();
+
+		// Re-enabling animates from the silently tracked height (260), not the stale initial height (100)
+		handle?.update?.({ enabled: true });
+		currentHeight = 180;
+		hooks.ro?.([], {} as ResizeObserver);
+		expect(animateMock).toHaveBeenCalledWith(
+			[{ height: '260px' }, { height: '180px' }],
+			expect.objectContaining({ fill: 'both' })
+		);
 		handle?.destroy?.();
 	});
 });

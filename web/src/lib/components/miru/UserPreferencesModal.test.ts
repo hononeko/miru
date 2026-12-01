@@ -579,10 +579,13 @@ describe('UserPreferencesModal profile', () => {
 
 		// Avatar panel is closed at rest; clicking the header avatar expands it with constraints upfront
 		expect(screen.queryByRole('group', { name: 'Profile Avatar' })).toBeNull();
+		const avatarCollapse = document.getElementById('preferences-avatar-panel')!;
+		expect(avatarCollapse.getAttribute('data-open')).toBe('false');
 		const avatarTrigger = screen.getByRole('button', { name: 'Change avatar' });
 		expect(avatarTrigger.className).toContain('h-11');
 		expect(avatarTrigger.className).toContain('w-11');
 		await fireEvent.click(avatarTrigger);
+		expect(avatarCollapse.getAttribute('data-open')).toBe('true');
 
 		const avatarPanel = screen.getByRole('group', { name: 'Profile Avatar' });
 		expect(avatarPanel.textContent).toContain('PNG, JPEG, or WebP · max 512 KiB');
@@ -601,6 +604,7 @@ describe('UserPreferencesModal profile', () => {
 
 		// Closing the panel keeps a compact staged notice with an Edit trigger
 		await fireEvent.click(within(avatarPanel).getByRole('button', { name: 'Close avatar options' }));
+		expect(avatarCollapse.getAttribute('data-open')).toBe('false');
 		expect(screen.queryByRole('group', { name: 'Profile Avatar' })).toBeNull();
 		expect(screen.getByText(/New avatar staged/i)).toBeTruthy();
 

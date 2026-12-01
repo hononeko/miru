@@ -410,6 +410,7 @@
 	let importError = $state<string | null>(null);
 	let importReport = $state<TautulliImportResponse | null>(null);
 	let warningsOpen = $state(false);
+	let largeDbTipsOpen = $state(false);
 	let importFileInvalid = $state(false);
 	let stagedUploadId = $state<string | null>(null);
 	let stagedUploadFile = $state<File | null>(null);
@@ -2739,48 +2740,70 @@
 					</div>
 				{/if}
 
-				<details class="border-t border-border px-4 py-3">
-					<summary class="cursor-pointer select-none font-heading text-xs font-semibold text-fg-secondary hover:text-fg-primary">
-						Large database tips
-					</summary>
-					<div class="mt-3 flex flex-col gap-3 text-xs text-fg-muted">
-						<div class="flex flex-col gap-1.5">
-							<div class="flex flex-wrap items-center justify-between gap-2">
-								<p class="text-fg-secondary">
-									Strip unused tables and metadata columns into a compact <span class="font-mono">tautulli-slim.db</span> before uploading (keeps <span class="font-mono">users</span>, <span class="font-mono">session_history</span>, needed <span class="font-mono">session_history_metadata</span> columns, and <span class="font-mono">session_history_media_info</span>):
-								</p>
-								<Button variant="outline" size="sm" onclick={copySlimDbCommand}>
-									{#if slimCmdCopied}
-										<Check class="h-3.5 w-3.5 text-success" />
-										Copied
-									{:else}
-										<Copy class="h-3.5 w-3.5" />
-										Copy SQLite command
-									{/if}
-								</Button>
-							</div>
-							<pre class="overflow-x-auto rounded-lg border border-border bg-canvas px-3 py-2 font-mono text-xs text-fg-primary"><code>{TAUTULLI_SLIM_DB_COMMAND}</code></pre>
-						</div>
+				<div class="border-t border-border px-4 py-3">
+					<button
+						type="button"
+						aria-expanded={largeDbTipsOpen}
+						aria-controls="import-large-db-tips"
+						onclick={() => (largeDbTipsOpen = !largeDbTipsOpen)}
+						class="flex w-full cursor-pointer items-center justify-between gap-2 py-0.5 text-left font-heading text-xs font-semibold text-fg-secondary transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+					>
+						<span>Large database tips</span>
+						<ChevronDown
+							aria-hidden="true"
+							class={largeDbTipsOpen
+								? 'h-4 w-4 shrink-0 rotate-180 text-fg-muted transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none'
+								: 'h-4 w-4 shrink-0 text-fg-muted transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none'}
+						/>
+					</button>
+					<div
+						id="import-large-db-tips"
+						class="miru-collapse"
+						data-open={largeDbTipsOpen ? 'true' : 'false'}
+						aria-hidden={!largeDbTipsOpen}
+						inert={!largeDbTipsOpen}
+					>
+						<div class="miru-collapse-inner">
+							<div class="flex flex-col gap-3 pt-3 text-xs text-fg-muted">
+								<div class="flex flex-col gap-1.5">
+									<div class="flex flex-wrap items-center justify-between gap-2">
+										<p class="text-fg-secondary">
+											Strip unused tables and metadata columns into a compact <span class="font-mono">tautulli-slim.db</span> before uploading (keeps <span class="font-mono">users</span>, <span class="font-mono">session_history</span>, needed <span class="font-mono">session_history_metadata</span> columns, and <span class="font-mono">session_history_media_info</span>):
+										</p>
+										<Button variant="outline" size="sm" onclick={copySlimDbCommand}>
+											{#if slimCmdCopied}
+												<Check class="h-3.5 w-3.5 text-success" />
+												Copied
+											{:else}
+												<Copy class="h-3.5 w-3.5" />
+												Copy SQLite command
+											{/if}
+										</Button>
+									</div>
+									<pre class="overflow-x-auto rounded-lg border border-border bg-canvas px-3 py-2 font-mono text-xs text-fg-primary"><code>{TAUTULLI_SLIM_DB_COMMAND}</code></pre>
+								</div>
 
-						<div class="flex flex-col gap-1.5">
-							<div class="flex flex-wrap items-center justify-between gap-2">
-								<p class="text-fg-secondary">
-									Or import directly on the Miru host with the headless CLI (bypasses HTTP limits):
-								</p>
-								<Button variant="outline" size="sm" onclick={copyCliImportCommand}>
-									{#if cliCmdCopied}
-										<Check class="h-3.5 w-3.5 text-success" />
-										Copied
-									{:else}
-										<Copy class="h-3.5 w-3.5" />
-										Copy CLI command
-									{/if}
-								</Button>
+								<div class="flex flex-col gap-1.5">
+									<div class="flex flex-wrap items-center justify-between gap-2">
+										<p class="text-fg-secondary">
+											Or import directly on the Miru host with the headless CLI (bypasses HTTP limits):
+										</p>
+										<Button variant="outline" size="sm" onclick={copyCliImportCommand}>
+											{#if cliCmdCopied}
+												<Check class="h-3.5 w-3.5 text-success" />
+												Copied
+											{:else}
+												<Copy class="h-3.5 w-3.5" />
+												Copy CLI command
+											{/if}
+										</Button>
+									</div>
+									<pre class="overflow-x-auto rounded-lg border border-border bg-canvas px-3 py-2 font-mono text-xs text-fg-primary"><code>{TAUTULLI_CLI_IMPORT_COMMAND}</code></pre>
+								</div>
 							</div>
-							<pre class="overflow-x-auto rounded-lg border border-border bg-canvas px-3 py-2 font-mono text-xs text-fg-primary"><code>{TAUTULLI_CLI_IMPORT_COMMAND}</code></pre>
 						</div>
 					</div>
-				</details>
+				</div>
 			</section>
 		{/if}
 	</div>

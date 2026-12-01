@@ -1042,8 +1042,13 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 			await waitFor(() => expect(screen.getByRole('heading', { name: 'Data Import (Tautulli)' })).toBeTruthy());
 
 			// Large database tips collapsible helper + copy buttons
-			const tipsSummary = within(importSection()).getByText('Large database tips');
-			expect(tipsSummary).toBeTruthy();
+			const tipsToggle = within(importSection()).getByRole('button', { name: 'Large database tips' });
+			const tipsPanel = document.getElementById('import-large-db-tips')!;
+			expect(tipsToggle.getAttribute('aria-expanded')).toBe('false');
+			expect(tipsPanel.getAttribute('data-open')).toBe('false');
+			await fireEvent.click(tipsToggle);
+			expect(tipsToggle.getAttribute('aria-expanded')).toBe('true');
+			expect(tipsPanel.getAttribute('data-open')).toBe('true');
 			expect(importSection().textContent).toContain('tautulli-slim.db');
 			expect(importSection().textContent).toContain('miru import tautulli --file /path/to/tautulli.db');
 
@@ -1053,6 +1058,9 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 			expect(writeText).toHaveBeenCalledWith(expect.stringContaining('session_history_metadata'));
 			await fireEvent.click(within(importSection()).getByRole('button', { name: /Copy CLI command/ }));
 			expect(writeText).toHaveBeenCalledWith('miru import tautulli --file /path/to/tautulli.db');
+			await fireEvent.click(tipsToggle);
+			expect(tipsToggle.getAttribute('aria-expanded')).toBe('false');
+			expect(tipsPanel.getAttribute('data-open')).toBe('false');
 
 			await chooseFile(sizedFile(1024));
 			await fireEvent.click(importButtons()[0]);

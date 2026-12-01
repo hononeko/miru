@@ -485,6 +485,7 @@
 					title="Change avatar"
 					aria-label="Change avatar"
 					aria-expanded={avatarPanelOpen}
+					aria-controls="preferences-avatar-panel"
 					disabled={savingAll || confirmingSignOut}
 					class={cn(
 						'group relative flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-60',
@@ -590,98 +591,123 @@
 				onsignedout={handleCancel}
 			/>
 		</div>
-	{:else if canEditProfile && avatarPanelOpen}
+	{/if}
+
+	{#if canEditProfile}
+		{@const avatarPanelExpanded = !confirmingSignOut && avatarPanelOpen}
+		{@const compactStagedVisible = !confirmingSignOut && !avatarPanelOpen && Boolean(pendingAvatarFile || pendingRemoveAvatar)}
 		<div
-			bind:this={avatarPanelEl}
-			role="group"
-			aria-labelledby={avatarPanelTitleId}
-			ondragover={handleAvatarDragOver}
-			ondragleave={handleAvatarDragLeave}
-			ondrop={handleAvatarDrop}
-			class={cn(
-				'animate-fade-in flex shrink-0 flex-col gap-2.5 border-b px-5 py-3.5 transition-colors',
-				avatarDragOver ? 'border-cyan/60 bg-cyan-soft/50' : 'border-border bg-elevated/70'
-			)}
+			id="preferences-avatar-panel"
+			class="miru-collapse shrink-0"
+			data-open={avatarPanelExpanded ? 'true' : 'false'}
+			aria-hidden={!avatarPanelExpanded}
+			inert={!avatarPanelExpanded}
 		>
-			<div class="flex items-start justify-between gap-3">
-				<div class="min-w-0">
-					<p id={avatarPanelTitleId} class="font-heading text-xs font-semibold text-fg-primary">
-						Profile Avatar
-					</p>
-					<p
-						class={cn(
-							'mt-0.5 text-xs',
-							pendingAvatarFile ? 'font-medium text-cyan-hi' : 'text-fg-secondary'
-						)}
-					>
-						{#if avatarDragOver}
-							Drop image to stage as your new avatar.
-						{:else if pendingAvatarFile}
-							New avatar staged — click Save Preferences to apply.
-						{:else if pendingRemoveAvatar}
-							Custom avatar will be removed when you save.
-						{:else if authStore.principal?.hasCustomAvatar}
-							Custom avatar · PNG, JPEG, or WebP · max 512 KiB.
-						{:else}
-							PNG, JPEG, or WebP · max 512 KiB.
+			<div class="miru-collapse-inner">
+				<div
+					bind:this={avatarPanelEl}
+					role={avatarPanelExpanded ? 'group' : undefined}
+					aria-labelledby={avatarPanelExpanded ? avatarPanelTitleId : undefined}
+					ondragover={handleAvatarDragOver}
+					ondragleave={handleAvatarDragLeave}
+					ondrop={handleAvatarDrop}
+					class={cn(
+						'flex flex-col gap-2.5 border-b px-5 py-3.5 transition-colors',
+						avatarDragOver ? 'border-cyan/60 bg-cyan-soft/50' : 'border-border bg-elevated/70'
+					)}
+				>
+					<div class="flex items-start justify-between gap-3">
+						<div class="min-w-0">
+							<p id={avatarPanelTitleId} class="font-heading text-xs font-semibold text-fg-primary">
+								Profile Avatar
+							</p>
+							<p
+								class={cn(
+									'mt-0.5 text-xs',
+									avatarPanelExpanded && pendingAvatarFile ? 'font-medium text-cyan-hi' : 'text-fg-secondary'
+								)}
+							>
+								{#if avatarDragOver}
+									Drop image to stage as your new avatar.
+								{:else if avatarPanelExpanded && pendingAvatarFile}
+									New avatar staged — click Save Preferences to apply.
+								{:else if avatarPanelExpanded && pendingRemoveAvatar}
+									Custom avatar will be removed when you save.
+								{:else if authStore.principal?.hasCustomAvatar}
+									Custom avatar · PNG, JPEG, or WebP · max 512 KiB.
+								{:else}
+									PNG, JPEG, or WebP · max 512 KiB.
+								{/if}
+							</p>
+						</div>
+						<button
+							type="button"
+							aria-label="Close avatar options"
+							onclick={() => void closeAvatarPanel(true)}
+							class="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg text-fg-muted transition-colors hover:bg-surface hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+						>
+							<X class="h-3.5 w-3.5" />
+						</button>
+					</div>
+
+					{#if profileError}
+						<div role="alert" class="rounded-lg border border-danger/50 bg-danger-soft px-3 py-2 text-xs text-danger">
+							{profileError}
+						</div>
+					{/if}
+
+					<div class="flex flex-wrap items-center gap-2">
+						<Button
+							type="button"
+							variant="outline"
+							size="sm"
+							data-avatar-choose
+							disabled={savingAll}
+							onclick={() => avatarInputEl?.click()}
+						>
+							<Upload class="h-3.5 w-3.5" />
+							Choose Image
+						</Button>
+						{#if showRemoveAvatar}
+							<Button
+								type="button"
+								variant="ghost"
+								size="sm"
+								disabled={savingAll}
+								onclick={handleRemoveAvatar}
+							>
+								<Trash2 class="h-3.5 w-3.5" />
+								Remove Avatar
+							</Button>
 						{/if}
-					</p>
+						<span class="ml-auto hidden text-xs text-fg-muted sm:inline">or drop an image here</span>
+					</div>
 				</div>
-				<button
-					type="button"
-					aria-label="Close avatar options"
-					onclick={() => void closeAvatarPanel(true)}
-					class="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg text-fg-muted transition-colors hover:bg-surface hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-				>
-					<X class="h-3.5 w-3.5" />
-				</button>
-			</div>
-
-			{#if profileError}
-				<div role="alert" class="rounded-lg border border-danger/50 bg-danger-soft px-3 py-2 text-xs text-danger">
-					{profileError}
-				</div>
-			{/if}
-
-			<div class="flex flex-wrap items-center gap-2">
-				<Button
-					type="button"
-					variant="outline"
-					size="sm"
-					data-avatar-choose
-					disabled={savingAll}
-					onclick={() => avatarInputEl?.click()}
-				>
-					<Upload class="h-3.5 w-3.5" />
-					Choose Image
-				</Button>
-				{#if showRemoveAvatar}
-					<Button
-						type="button"
-						variant="ghost"
-						size="sm"
-						disabled={savingAll}
-						onclick={handleRemoveAvatar}
-					>
-						<Trash2 class="h-3.5 w-3.5" />
-						Remove Avatar
-					</Button>
-				{/if}
-				<span class="ml-auto hidden text-xs text-fg-muted sm:inline">or drop an image here</span>
 			</div>
 		</div>
-	{:else if canEditProfile && (pendingAvatarFile || pendingRemoveAvatar)}
-		<div class="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-elevated/50 px-5 py-2">
-			<p class={cn('text-xs', pendingAvatarFile ? 'font-medium text-cyan-hi' : 'text-fg-secondary')}>
-				{#if pendingAvatarFile}
-					New avatar staged — click Save Preferences to apply.
-				{:else}
-					Custom avatar will be removed when you save.
+
+		<div
+			class="miru-collapse shrink-0"
+			data-open={compactStagedVisible ? 'true' : 'false'}
+			aria-hidden={!compactStagedVisible}
+			inert={!compactStagedVisible}
+		>
+			<div class="miru-collapse-inner">
+				{#if pendingAvatarFile || pendingRemoveAvatar}
+					<div class="flex items-center justify-between gap-2 border-b border-border bg-elevated/50 px-5 py-2">
+						<p class={cn('text-xs', pendingAvatarFile ? 'font-medium text-cyan-hi' : 'text-fg-secondary')}>
+							{#if pendingAvatarFile}
+								New avatar staged — click Save Preferences to apply.
+							{:else}
+								Custom avatar will be removed when you save.
+							{/if}
+						</p>
+						<Button type="button" variant="ghost" size="sm" onclick={() => void openAvatarPanel()}>
+							Edit
+						</Button>
+					</div>
 				{/if}
-			</p>
-			<Button type="button" variant="ghost" size="sm" onclick={() => void openAvatarPanel()}>
-				Edit
-			</Button>
+			</div>
 		</div>
 	{/if}
 

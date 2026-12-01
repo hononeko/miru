@@ -3,7 +3,6 @@
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 	import type { AnalyticsMetricPreference, DailyPlayStatDto, StatsRange } from '$api/types';
 	import Tag from '$components/ui/Tag.svelte';
-	import { smoothResize } from '$lib/actions/smoothResize';
 	import { authStore } from '$stores/auth.svelte';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
@@ -256,35 +255,33 @@
 		{/if}
 	</div>
 
-	<div use:smoothResize={{ duration: 220 }} class="-mb-3">
-		{#if byViewer && legend.length > 1}
-			<div
-				class="animate-panel-in flex flex-wrap items-center gap-1.5 pb-3"
-				role="group"
-				aria-label="Highlight viewer"
-			>
-				{#each legend as entry (entry.id)}
-					{@const active = highlightedViewer === entry.label}
-					<button
-						type="button"
-						aria-pressed={active}
-						onclick={() => onToggleHighlightViewer(entry.label)}
-						class={cn(
-							'inline-flex min-h-7 cursor-pointer items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs transition-[background-color,border-color,color,opacity,transform] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.97] motion-reduce:active:scale-100',
-							active
-								? 'border-cyan/60 bg-cyan-soft font-semibold text-cyan-hi'
-								: highlightedViewer !== null
-									? 'border-border bg-surface text-fg-muted opacity-65'
-									: 'border-border bg-surface text-fg-primary'
-						)}
-					>
-						<span class={cn('h-2 w-2 rounded-full', entry.colorClass)}></span>
-						<span>{entry.label}</span>
-					</button>
-				{/each}
-			</div>
-		{/if}
-	</div>
+	{#if byViewer && legend.length > 1}
+		<div
+			class="animate-panel-in flex flex-wrap items-center gap-1.5"
+			role="group"
+			aria-label="Highlight viewer"
+		>
+			{#each legend as entry (entry.id)}
+				{@const active = highlightedViewer === entry.label}
+				<button
+					type="button"
+					aria-pressed={active}
+					onclick={() => onToggleHighlightViewer(entry.label)}
+					class={cn(
+						'inline-flex min-h-7 cursor-pointer items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs transition-[background-color,border-color,color,opacity,transform] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.97] motion-reduce:active:scale-100',
+						active
+							? 'border-cyan/60 bg-cyan-soft font-semibold text-cyan-hi'
+							: highlightedViewer !== null
+								? 'border-border bg-surface text-fg-muted opacity-65'
+								: 'border-border bg-surface text-fg-primary'
+					)}
+				>
+					<span class={cn('h-2 w-2 rounded-full', entry.colorClass)}></span>
+					<span>{entry.label}</span>
+				</button>
+			{/each}
+		</div>
+	{/if}
 
 	{#if dailyDays.length === 0 || maxValue === 0}
 		<div class="flex h-36 items-center justify-center rounded-lg bg-elevated/50 text-xs text-fg-muted">
@@ -440,8 +437,7 @@
 		<!-- Inline selected-day breakdown (replaces cramped floating popover on touch) -->
 		{#if selectedDay}
 			<div
-				use:smoothResize
-				class="flex flex-col gap-2.5 rounded-lg bg-elevated p-3 text-xs"
+				class="animate-panel-in flex flex-col gap-2.5 rounded-lg bg-elevated p-3 text-xs"
 				data-testid="daily-mobile-detail"
 			>
 				<div class="flex items-center justify-between gap-2">

@@ -62,8 +62,8 @@ test.describe('Admin console: Plex PIN OAuth, Tautulli import, local accounts & 
 
 		// --- 1. Plex PIN OAuth Wizard ---
 		const serversSection = page.locator('section').filter({ hasText: 'Media Servers & Readiness' });
-		const plexSection = serversSection.locator('> div > div').filter({ hasText: 'PLEX' });
-		await expect(plexSection).toContainText('NOT CONFIGURED');
+		const plexSection = serversSection.locator('> div > div').filter({ hasText: 'Plex' });
+		await expect(plexSection).toContainText('Not configured');
 		await plexSection.getByRole('button', { name: 'Connect with Plex' }).click();
 
 		const dialog = page.getByRole('dialog');
@@ -87,8 +87,8 @@ test.describe('Admin console: Plex PIN OAuth, Tautulli import, local accounts & 
 		await dialog.getByRole('button', { name: 'Done' }).click();
 		await expect(dialog).not.toBeVisible();
 
-		await expect(plexSection).toContainText('CONNECTED');
-		await expect(plexSection).toContainText('STORED · ENCRYPTED');
+		await expect(plexSection).toContainText('Connected');
+		await expect(plexSection).toContainText('Stored · encrypted');
 		await expect(plexSection).toContainText('Miru Lab Plex');
 
 		// --- 2. Tautulli Dry-Run & Import Flow ---
@@ -100,13 +100,13 @@ test.describe('Admin console: Plex PIN OAuth, Tautulli import, local accounts & 
 
 		// Dry Run Preview
 		await importSection.getByRole('button', { name: 'Dry Run Preview' }).click();
-		await expect(importSection).toContainText('DRY RUN PREVIEW');
+		await expect(importSection).toContainText('Dry-run preview');
 		await expect(importSection.locator('div').filter({ hasText: /^Would Import\s*30$/ }).first()).toBeVisible();
 		await expect(importSection.locator('div').filter({ hasText: /^Skipped Duplicates\s*0$/ }).first()).toBeVisible();
 
 		// Real Import
 		await importSection.getByRole('button', { name: 'Run Import' }).click();
-		await expect(importSection).toContainText('IMPORT COMPLETE');
+		await expect(importSection).toContainText('Import complete');
 		await expect(importSection.locator('div').filter({ hasText: /^Imported\s*30$/ }).first()).toBeVisible();
 		await expect(importSection.locator('div').filter({ hasText: /^Skipped Duplicates\s*0$/ }).first()).toBeVisible();
 
@@ -131,7 +131,7 @@ test.describe('Admin console: Plex PIN OAuth, Tautulli import, local accounts & 
 
 		// Valid password creates the account
 		await createSheet.getByLabel('Password').fill('MemberPass1234!');
-		await createSheet.getByLabel('Role').selectOption('USER');
+		await createSheet.getByRole('radiogroup', { name: 'Account role' }).getByRole('radio', { name: 'User' }).click();
 		await createSheet.getByRole('button', { name: 'Create Account' }).click();
 		await expect(createSheet).not.toBeVisible();
 
@@ -173,7 +173,7 @@ test.describe('Admin console: Plex PIN OAuth, Tautulli import, local accounts & 
 		const keySheet = page.getByRole('dialog');
 		await expect(keySheet.getByText('Create API Key')).toBeVisible();
 		await keySheet.getByLabel('Key Name').fill('E2E Automation Key');
-		await keySheet.getByLabel('Role').selectOption('ADMIN');
+		await keySheet.getByRole('radiogroup', { name: 'API key role' }).getByRole('radio', { name: 'Admin' }).click();
 		await keySheet.getByLabel('Expiration').selectOption('30d');
 		await keySheet.getByRole('button', { name: 'Generate API Key' }).click();
 		await expect(keySheet).not.toBeVisible();
@@ -191,7 +191,7 @@ test.describe('Admin console: Plex PIN OAuth, Tautulli import, local accounts & 
 
 		// Verify expiration countdown and revoke API key
 		const keyRow = keysSection.locator('> div > div').filter({ hasText: 'E2E Automation Key' });
-		await expect(keyRow).toContainText('ACTIVE');
+		await expect(keyRow).toContainText('Active');
 		await expect(keyRow).toContainText('(in 30d)');
 		// Revoking asks first: cancelling keeps the key, confirming revokes it
 		const revokeConfirmation = page.getByRole('dialog', { name: "Revoke API key 'E2E Automation Key'?" });
@@ -199,10 +199,10 @@ test.describe('Admin console: Plex PIN OAuth, Tautulli import, local accounts & 
 		await expect(revokeConfirmation).toContainText('stops working at once');
 		await revokeConfirmation.getByRole('button', { name: 'Cancel' }).click();
 		await expect(revokeConfirmation).toBeHidden();
-		await expect(keyRow).toContainText('ACTIVE');
+		await expect(keyRow).toContainText('Active');
 		await keyRow.getByRole('button', { name: 'Revoke API key E2E Automation Key' }).click();
 		await revokeConfirmation.getByRole('button', { name: 'Revoke', exact: true }).click();
-		await expect(keyRow).toContainText('REVOKED');
+		await expect(keyRow).toContainText('Revoked');
 
 		// Revoked API key is immediately rejected
 		const authRevoked = await request.get(`${miru.baseUrl}/api/v1/users`, {
@@ -218,23 +218,23 @@ test.describe('Admin console: Plex PIN OAuth, Tautulli import, local accounts & 
 		await expect(guardrailsSection).toContainText('4K Video Transcode');
 		await expect(guardrailsSection).toContainText('Paused Stream Timeout');
 		await expect(guardrailsSection).toContainText('Per-User Concurrent Stream Cap');
-		await expect(guardrailsSection).toContainText('DISABLED');
+		await expect(guardrailsSection).toContainText('Disabled');
 
 		await guardrailsSection.getByRole('button', { name: 'Configure' }).first().click();
 		const guardrailDialog = page.getByRole('dialog');
 		await expect(guardrailDialog.getByText('Configure 4K Video Transcode')).toBeVisible();
-		await guardrailDialog.getByLabel('Rule Mode').selectOption('WARN');
+		await guardrailDialog.getByRole('radiogroup', { name: 'Rule Mode' }).getByRole('radio', { name: 'Dry-run warn' }).click();
 		await guardrailDialog.getByLabel(/Viewer Message/i).fill('Dry-run 4K notice');
 		await guardrailDialog.getByRole('button', { name: 'Save Guardrail Rule' }).click();
 		await expect(guardrailDialog).not.toBeVisible();
 
-		await expect(guardrailsSection).toContainText('DRY-RUN WARN');
+		await expect(guardrailsSection).toContainText('Dry-run warn');
 		await expect(guardrailsSection).toContainText('Dry-run 4K notice');
 
 		// Reload preserves active #guardrails section
 		await page.reload();
 		await expect(page.getByRole('tab', { name: 'Guardrails' })).toHaveAttribute('aria-selected', 'true');
-		await expect(guardrailsSection).toContainText('DRY-RUN WARN');
+		await expect(guardrailsSection).toContainText('Dry-run warn');
 		await expect(guardrailsSection).toContainText('Dry-run 4K notice');
 	});
 });

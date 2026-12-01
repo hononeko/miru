@@ -68,14 +68,15 @@ describe('Users page', () => {
 			const card = screen.getByRole('heading', { name: username }).closest('a')!;
 			return Array.from(card.querySelectorAll('[data-badge]'), (b) => b.textContent?.trim());
 		};
-		expect(badges('live-admin')).toEqual(['Admin', 'LIVE · 2']);
-		expect(badges('live-user')).toEqual(['LIVE · 1']);
+		expect(badges('live-admin')).toEqual(['Admin', 'Live · 2']);
+		expect(badges('live-user')).toEqual(['Live · 1']);
 		expect(badges('idle-admin')).toEqual(['Admin']);
 		expect(badges('idle-user')).toEqual([]);
 		// Admin is a neutral label tag, streaming is a status pill: they look different
 		const adminCard = screen.getByRole('heading', { name: 'live-admin' }).closest('a')!;
 		expect(adminCard.querySelector('[data-badge="tag"]')?.textContent?.trim()).toBe('Admin');
-		expect(adminCard.querySelector('[data-badge="status"]')?.textContent?.trim()).toBe('LIVE · 2');
+		expect(adminCard.querySelector('[data-badge="status"]')?.textContent?.trim()).toBe('Live · 2');
+		expect(adminCard.querySelector('[data-badge="status"]')?.className).toContain('bg-success-soft');
 	});
 
 	it('focuses the user filter when `/` is pressed outside inputs and ignores `/` inside inputs', async () => {

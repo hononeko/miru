@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { tick } from 'svelte';
+	import { onDestroy, tick } from 'svelte';
 	import Pencil from '@lucide/svelte/icons/pencil';
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type { LinkedUserProfileDto, UserDetailResponse, UserSummaryDto } from '$api/types';
@@ -28,10 +28,21 @@
 	let message = $state<string | null>(null);
 	let inputEl = $state<HTMLInputElement | null>(null);
 	let lastUserId: string | null = null;
+	let messageTimer: ReturnType<typeof setTimeout> | null = null;
+
+	function clearMessageTimer() {
+		if (messageTimer !== null) {
+			clearTimeout(messageTimer);
+			messageTimer = null;
+		}
+	}
+
+	onDestroy(clearMessageTimer);
 
 	$effect(() => {
 		const id = user.id;
 		if (lastUserId !== null && lastUserId !== id) {
+			clearMessageTimer();
 			editing = false;
 			draft = '';
 			error = null;
@@ -53,6 +64,7 @@
 	);
 
 	async function startEditing() {
+		clearMessageTimer();
 		draft = user.hasCustomDisplayName ? (user.displayName ?? '') : '';
 		error = null;
 		message = null;
@@ -63,6 +75,7 @@
 	}
 
 	async function save(displayName: string | null, successMessage: string) {
+		clearMessageTimer();
 		saving = true;
 		error = null;
 		try {
@@ -74,6 +87,10 @@
 			);
 			editing = false;
 			message = successMessage;
+			messageTimer = setTimeout(() => {
+				message = null;
+				messageTimer = null;
+			}, 4000);
 			onsaved?.(saved);
 		} catch (e) {
 			const fieldError = e instanceof MiruApiError ? e.fieldErrors?.displayName : undefined;
@@ -149,12 +166,12 @@
 			aria-label="Edit name"
 			title="Edit name"
 			onclick={() => void startEditing()}
-			class="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary"
+			class="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary"
 		>
 			<Pencil class="h-3.5 w-3.5" />
 		</button>
 	{/if}
 	{#if message}
-		<p role="status" class="basis-full text-xs text-direct-play">{message}</p>
+		<p role="status" class="basis-full text-xs text-success">{message}</p>
 	{/if}
 {/if}

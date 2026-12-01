@@ -164,8 +164,8 @@ describe('History time window from the URL', () => {
 		);
 		expect((await screen.findByTestId('history-time-window')).textContent).toMatch(/since .*08:15 UTC/);
 
-		// Reset clears the time window along with the other filters
-		await fireEvent.click(screen.getByRole('button', { name: /Reset/ }));
+		// Clear filters clears the time window along with the other filters
+		await fireEvent.click(screen.getByRole('button', { name: /Clear filters/ }));
 		await waitFor(() => expect(screen.queryByTestId('history-time-window')).toBeNull());
 	});
 });

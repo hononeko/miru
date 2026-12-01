@@ -9,7 +9,7 @@
 	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import { serversStore } from '$stores/servers.svelte';
-	import { formatMediaTitle, getDecisionMeta } from '$lib/utils';
+	import { cn, formatMediaTitle, getDecisionMeta } from '$lib/utils';
 
 	type Props = {
 		stream: ActiveStreamDto | null;
@@ -72,11 +72,11 @@
 					.join(' · ')
 			: ''
 	);
-	const stateLabel = $derived.by(() => {
+	const stateMeta = $derived.by(() => {
 		const raw = (stream?.state || 'playing').toLowerCase();
-		if (raw === 'paused') return 'Paused';
-		if (raw === 'buffering') return 'Buffering';
-		return 'Playing';
+		if (raw === 'paused') return { label: 'Paused', tone: 'neutral' as const };
+		if (raw === 'buffering') return { label: 'Buffering', tone: 'warning' as const };
+		return { label: 'Playing', tone: 'success' as const };
 	});
 
 	async function handleSubmit(e: SubmitEvent) {
@@ -128,7 +128,7 @@
 				</div>
 			{/if}
 
-			<div class="flex flex-col gap-2.5 rounded-xl border border-border bg-elevated p-3.5">
+			<div class="flex flex-col gap-2.5 rounded-xl bg-elevated p-3.5">
 				<div class="flex items-start justify-between gap-2">
 					<div class="min-w-0">
 						<p class="truncate font-heading text-sm font-semibold text-fg-primary">
@@ -138,8 +138,8 @@
 							<p class="truncate text-xs text-fg-secondary">{titles.secondary}</p>
 						{/if}
 					</div>
-					<StatusBadge tone={stream.state.toLowerCase() === 'paused' ? 'neutral' : 'direct-play'}>
-						{stateLabel}
+					<StatusBadge tone={stateMeta.tone}>
+						{stateMeta.label}
 					</StatusBadge>
 				</div>
 
@@ -173,7 +173,7 @@
 					{#if stream.technical.videoResolution}
 						<Tag tone="neutral" mono>{stream.technical.videoResolution.toUpperCase()}</Tag>
 					{/if}
-					<Tag tone={stream.player.location?.toLowerCase() === 'wan' ? 'cyan' : 'neutral'} mono>
+					<Tag tone={stream.player.location?.toLowerCase() === 'wan' ? 'primary' : 'neutral'} mono>
 						{(stream.player.location ?? 'lan').toUpperCase()}
 					</Tag>
 				</div>
@@ -187,10 +187,17 @@
 				<span class="font-heading text-xs font-semibold text-fg-primary">Quick-fill Presets</span>
 				<div class="flex flex-wrap gap-1.5">
 					{#each REASON_PRESETS as preset}
+						{@const activePreset = reason === preset.text}
 						<button
 							type="button"
+							aria-pressed={activePreset}
 							onclick={() => (reason = preset.text)}
-							class="cursor-pointer rounded-lg border border-border-strong bg-elevated px-2.5 py-1.5 font-heading text-xs font-medium text-fg-secondary transition-colors hover:border-cyan hover:text-fg-primary"
+							class={cn(
+								'cursor-pointer rounded-lg border px-2.5 py-1.5 font-heading text-xs transition-colors',
+								activePreset
+									? 'border-cyan/60 bg-cyan-soft font-semibold text-cyan-hi'
+									: 'border-border-strong bg-elevated font-medium text-fg-secondary hover:border-cyan hover:text-fg-primary'
+							)}
 						>
 							{preset.label}
 						</button>
@@ -202,7 +209,7 @@
 				<div class="flex items-center justify-between gap-2">
 					<span class="font-heading text-xs font-semibold text-fg-primary">Message to viewer</span>
 					<span class="font-mono text-xs text-fg-muted tabular-nums">
-						{reason.trim().length}/500
+						{reason.length}/500
 					</span>
 				</div>
 				<textarea

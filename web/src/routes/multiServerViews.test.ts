@@ -181,8 +181,8 @@ describe('Multi-server Admin & Users views', () => {
 		await waitFor(() => {
 			expect(screen.getByText('Home Plex')).toBeTruthy();
 			expect(screen.getByText('Studio Jellyfin')).toBeTruthy();
-			expect(screen.getByText('WS CONNECTED')).toBeTruthy();
-			expect(screen.getByText('WS RECONNECTING')).toBeTruthy();
+			expect(screen.getByText('WS connected')).toBeTruthy();
+			expect(screen.getByText('WS reconnecting')).toBeTruthy();
 		});
 
 		await fireEvent.click(screen.getByRole('tab', { name: 'Accounts' }));
@@ -335,7 +335,7 @@ describe('Multi-server Admin & Users views', () => {
 			expect(screen.getByRole('heading', { name: 'Elena' })).toBeTruthy();
 			expect(screen.getByText('PLEX · Home Plex')).toBeTruthy();
 			expect(screen.getByText('JELLYFIN · Studio Jellyfin · Disconnected')).toBeTruthy();
-			expect(screen.getByText('LIVE · 1')).toBeTruthy();
+			expect(screen.getByText('Live · 1')).toBeTruthy();
 		});
 		expect(screen.getByRole('link', { name: /Elena/ }).getAttribute('href')).toBe('/users/acc-elena');
 

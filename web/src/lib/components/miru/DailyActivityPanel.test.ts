@@ -67,6 +67,7 @@ function mockMobileViewport(matches: boolean) {
 
 describe('DailyActivityPanel', () => {
 	afterEach(() => {
+		vi.useRealTimers();
 		vi.restoreAllMocks();
 		cleanup();
 	});
@@ -106,6 +107,8 @@ describe('DailyActivityPanel', () => {
 	});
 
 	it('renders a paged 7-day window starting on the latest days with inline details and peak jump on mobile', async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(Date.UTC(2026, 10, 30, 12, 0, 0));
 		mockMobileViewport(true);
 		const openSpy = vi.spyOn(mediaDetailsModal, 'open').mockResolvedValue(undefined);
 
@@ -147,5 +150,31 @@ describe('DailyActivityPanel', () => {
 		// Paging back works smoothly
 		await fireEvent.click(prevBtn);
 		expect(nextBtn.disabled).toBe(false);
+	});
+
+	it('shows a "View plays in log →" link when a day has plays but empty media breakdown (365d/all)', async () => {
+		render(DailyActivityPanel, {
+			props: {
+				playsPerDay: [
+					{
+						date: '2026-11-28',
+						playCount: 3,
+						watchDurationSec: 5_400,
+						media: [],
+						users: []
+					}
+				],
+				range: 'all',
+				metric: 'plays',
+				selectedServerId: 'srv-plex',
+				userId: 'u-1'
+			}
+		});
+
+		await fireEvent.click(screen.getByRole('button', { name: /Peak: 3 plays/ }));
+		const link = await screen.findByRole('link', { name: 'View plays in log →' });
+		expect(link.getAttribute('href')).toBe(
+			'/history?from=2026-11-28T00%3A00%3A00.000Z&to=2026-11-28T23%3A59%3A59.999Z&serverId=srv-plex&userId=u-1'
+		);
 	});
 });

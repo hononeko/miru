@@ -56,6 +56,8 @@
 	--status-hw-transcode-soft: #f8f4ff;
 	--status-sw-transcode: #9e1071;
 	--status-sw-transcode-soft: #fff2fa;
+	--success: #166534;
+	--success-soft: #f0fdf4;
 	--warning: #694e00;
 	--warning-soft: #fdf6e8;
 	--destructive: #d4174a;
@@ -126,6 +128,8 @@
 	--status-hw-transcode-soft: #211734;
 	--status-sw-transcode: #ff8acd;
 	--status-sw-transcode-soft: #301223;
+	--success: #4ade80;
+	--success-soft: #0c2617;
 	--warning: #eccd8c;
 	--warning-soft: #2a1b00;
 	--destructive: #f43f5e;
@@ -198,6 +202,8 @@
 	--color-hw-transcode-soft: var(--status-hw-transcode-soft);
 	--color-sw-transcode: var(--status-sw-transcode);
 	--color-sw-transcode-soft: var(--status-sw-transcode-soft);
+	--color-success: var(--success);
+	--color-success-soft: var(--success-soft);
 	--color-warning: var(--warning);
 	--color-warning-soft: var(--warning-soft);
 	--color-danger: var(--destructive);
@@ -231,6 +237,7 @@
 	--animate-ping-ring: miru-ping-ring 2s cubic-bezier(0, 0, 0.2, 1) infinite;
 	--animate-logo-breathe: miru-logo-breathe 2.2s ease-in-out infinite;
 	--animate-icon-pop: miru-icon-pop 240ms var(--ease-spring) backwards;
+	--animate-indeterminate: miru-indeterminate 1.4s ease-in-out infinite;
 }
 
 @layer base {
@@ -557,6 +564,15 @@
 	}
 }
 
+@keyframes miru-indeterminate {
+	0% {
+		transform: translateX(-100%);
+	}
+	100% {
+		transform: translateX(260%);
+	}
+}
+
 /* Primary / CTA button diagonal warm sheen sweep on hover */
 .btn-sheen {
 	position: relative;
@@ -706,7 +722,8 @@
 	[class*='animate-shake'],
 	[class*='animate-ping-ring'],
 	[class*='animate-logo-breathe'],
-	[class*='animate-icon-pop'] {
+	[class*='animate-icon-pop'],
+	[class*='animate-indeterminate'] {
 		animation: none !important;
 	}
 

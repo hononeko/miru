@@ -84,7 +84,7 @@ test.describe('Playback History filtering, search, pagination, sorting & detail 
 		await expect(searchInput).toBeFocused();
 		await page.keyboard.type('/');
 		await expect(searchInput).toHaveValue('/');
-		await page.getByRole('button', { name: 'Reset' }).click();
+		await page.getByRole('button', { name: 'Clear search' }).click();
 		await expect(searchInput).toHaveValue('');
 
 		// Search filter
@@ -93,23 +93,23 @@ test.describe('Playback History filtering, search, pagination, sorting & detail 
 		await expect(desktopRows).toHaveCount(6);
 		await expect(desktopRows.first()).toContainText('Spirited Away');
 
-		// Reset sits inside the search bar, on its right side, and clears the search
+		// Clear search button sits inside the search bar, on its right side, and clears the search
 		const searchBox = (await page.getByLabel('Search playback history').boundingBox())!;
-		const resetBox = (await page.getByRole('button', { name: 'Reset' }).boundingBox())!;
-		expect(resetBox.x).toBeGreaterThan(searchBox.x + searchBox.width / 2);
-		expect(resetBox.x + resetBox.width).toBeLessThanOrEqual(searchBox.x + searchBox.width);
-		expect(resetBox.y).toBeGreaterThanOrEqual(searchBox.y);
-		expect(resetBox.y + resetBox.height).toBeLessThanOrEqual(searchBox.y + searchBox.height);
-		await page.getByRole('button', { name: 'Reset' }).click();
+		const clearSearchBox = (await page.getByRole('button', { name: 'Clear search' }).boundingBox())!;
+		expect(clearSearchBox.x).toBeGreaterThan(searchBox.x + searchBox.width / 2);
+		expect(clearSearchBox.x + clearSearchBox.width).toBeLessThanOrEqual(searchBox.x + searchBox.width);
+		expect(clearSearchBox.y).toBeGreaterThanOrEqual(searchBox.y);
+		expect(clearSearchBox.y + clearSearchBox.height).toBeLessThanOrEqual(searchBox.y + searchBox.height);
+		await page.getByRole('button', { name: 'Clear search' }).click();
 		await expect(page.getByLabel('Search playback history')).toHaveValue('');
 		await expect(page.getByTestId('page-header')).toContainText('30 plays');
-		await expect(page.getByRole('button', { name: 'Reset' })).toHaveCount(0);
+		await expect(page.getByRole('button', { name: 'Clear search' })).toHaveCount(0);
 
-		// Reset is there as soon as anything is typed, even a search that matches everything
+		// Clear search appears as soon as anything is typed, even a search that matches everything
 		await page.getByLabel('Search playback history').fill('   ');
-		await page.getByRole('button', { name: 'Reset' }).click();
+		await page.getByRole('button', { name: 'Clear search' }).click();
 		await expect(page.getByLabel('Search playback history')).toHaveValue('');
-		await expect(page.getByRole('button', { name: 'Reset' })).toHaveCount(0);
+		await expect(page.getByRole('button', { name: 'Clear search' })).toHaveCount(0);
 
 		// Filter by User (Bob Viewer has 13 plays)
 		const userSelect = page.getByLabel('Filter by user');
@@ -131,8 +131,8 @@ test.describe('Playback History filtering, search, pagination, sorting & detail 
 		await page.getByLabel('Filter by stream decision').selectOption('transcode');
 		await expect(page.getByTestId('page-header')).toContainText('4 plays');
 
-		// Reset all filters
-		await page.getByRole('button', { name: 'Reset' }).click();
+		// Clear all filters
+		await page.getByRole('button', { name: 'Clear filters' }).click();
 		await expect(page.getByTestId('page-header')).toContainText('30 plays');
 
 		// Column headers sort by one column at a time; clicking the active one flips its direction
@@ -161,9 +161,9 @@ test.describe('Playback History filtering, search, pagination, sorting & detail 
 		await expect(header('Media')).toHaveAttribute('aria-sort', 'ascending');
 		await expect(desktopRows.first()).toContainText('Akira');
 
-		// Reset clears the filters and leaves the sorted column alone
+		// Clear filters resets the filters and leaves the sorted column alone
 		await page.getByLabel('Filter by media type').selectOption('movie');
-		await page.getByRole('button', { name: 'Reset' }).click();
+		await page.getByRole('button', { name: 'Clear filters' }).click();
 		await expect(page.getByTestId('page-header')).toContainText('30 plays');
 		await expect(header('Media')).toHaveAttribute('aria-sort', 'ascending');
 

@@ -2,6 +2,7 @@
 	import { onDestroy, onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import Search from '@lucide/svelte/icons/search';
+	import X from '@lucide/svelte/icons/x';
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type { LinkedUserProfileDto, UserSummaryDto } from '$api/types';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
@@ -15,7 +16,6 @@
 	import { latestRequest } from '$lib/latestRequest';
 	import { readRouteCache, writeRouteCache } from '$lib/routeCache';
 	import { authStore } from '$stores/auth.svelte';
-	import { preferencesStore } from '$stores/preferences.svelte';
 	import { serversStore } from '$stores/servers.svelte';
 	import { searchShortcut } from '$lib/actions/searchShortcut';
 	import { cn, formatCount, formatDurationSec } from '$lib/utils';
@@ -180,11 +180,21 @@
 			aria-keyshortcuts="/"
 			title="Press / to focus search"
 			class={cn(
-				'w-full rounded-lg border border-input-border bg-surface py-2 pl-9 text-xs text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring [&::-webkit-search-cancel-button]:hidden',
-				query ? 'pr-3' : 'pr-3 sm:pr-10'
+				'h-9 w-full rounded-lg border border-input-border bg-surface pl-9 text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring [&::-webkit-search-cancel-button]:hidden',
+				query ? 'pr-9' : 'pr-3 sm:pr-10'
 			)}
 		/>
-		{#if !query}
+		{#if query}
+			<button
+				type="button"
+				onclick={() => (query = '')}
+				aria-label="Clear search"
+				title="Clear search"
+				class="absolute right-1 top-1/2 inline-flex h-7 w-7 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
+			>
+				<X class="h-3.5 w-3.5" />
+			</button>
+		{:else}
 			<kbd
 				aria-hidden="true"
 				class="pointer-events-none absolute right-2.5 top-1/2 hidden -translate-y-1/2 items-center justify-center rounded border border-border-strong bg-elevated px-1.5 py-0.5 font-mono text-xs leading-none text-fg-muted sm:inline-flex"
@@ -195,11 +205,11 @@
 	</div>
 
 	{#if error}
-		<div class="rounded-xl border border-danger/50 bg-danger-soft px-4 py-3 text-xs text-danger">
+		<div role="alert" class="rounded-xl border border-danger/50 bg-danger-soft px-4 py-3 text-xs text-danger">
 			{error}
 		</div>
 	{:else if loading && !hasLoaded}
-		<div class="rounded-xl border border-border bg-surface p-10 text-center text-xs text-fg-muted">
+		<div class="rounded-xl border border-border bg-surface p-10 text-center text-xs text-fg-muted shadow-xs dark:shadow-none">
 			Loading media users…
 		</div>
 	{:else if filteredUsers.length === 0}
@@ -242,7 +252,7 @@
 				<a
 					href={`/users/${encodeURIComponent(user.id)}`}
 					class={cn(
-						'group miru-card-hover flex flex-col gap-3 rounded-xl border bg-surface p-4 hover:border-cyan hover:shadow-sm dark:hover:shadow-none',
+						'group miru-card-hover flex flex-col gap-3 rounded-xl border bg-surface p-4 shadow-xs hover:border-cyan hover:shadow-sm dark:shadow-none dark:hover:shadow-none',
 						user.isStreaming ? 'border-border-strong' : 'border-border'
 					)}
 				>
@@ -271,7 +281,7 @@
 									<Tag tone="neutral">Admin</Tag>
 								{/if}
 								{#if user.isStreaming}
-									<StatusBadge tone="direct-play" pulse>LIVE · {user.activeStreamCount}</StatusBadge>
+									<StatusBadge tone="success" pulse>Live · {user.activeStreamCount}</StatusBadge>
 								{/if}
 							</div>
 						{/if}

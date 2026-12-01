@@ -94,6 +94,7 @@
 	import { streamsStore } from '$stores/streams.svelte';
 	import {
 		API_KEY_EXPIRY_PRESETS,
+		cn,
 		formatApiKeyExpiry,
 		formatBytes,
 		formatStreamDecision,
@@ -224,17 +225,31 @@
 	let loadedAuditSourceFilter = $state<'ALL' | TerminationAuditSource>(
 		cachedAdmin?.loadedAuditSourceFilter ?? 'ALL'
 	);
+	const AUDIT_PAGE_SIZE = 20;
 	const AUDIT_SOURCE_OPTIONS: ReadonlyArray<SegmentOption<'ALL' | TerminationAuditSource>> = [
 		{ value: 'ALL', label: 'All' },
 		{ value: 'MANUAL', label: 'Manual' },
 		{ value: 'GUARDRAIL', label: 'Guardrail' }
 	];
+	const GUARDRAIL_MODE_OPTIONS: ReadonlyArray<SegmentOption<GuardrailMode>> = [
+		{ value: 'DISABLED', label: 'Disabled' },
+		{ value: 'WARN', label: 'Dry-run warn' },
+		{ value: 'ENFORCE', label: 'Enforce' }
+	];
+	const ROLE_OPTIONS: ReadonlyArray<SegmentOption<MiruRole>> = [
+		{ value: 'USER', label: 'User' },
+		{ value: 'ADMIN', label: 'Admin' }
+	];
+	let auditOffset = $state(0);
 	let auditLoading = $state(false);
 	let guardrailError = $state<string | null>(null);
 	let loading = $state(cachedAdmin === null);
 	let hasLoaded = $state(cachedAdmin !== null);
 	let error = $state<string | null>(null);
+	const startAdminLoadRequest = latestRequest();
 	const startAuditRequest = latestRequest();
+	const canPrevAuditPage = $derived(auditOffset > 0);
+	const canNextAuditPage = $derived(auditOffset + AUDIT_PAGE_SIZE < auditTotalCount);
 
 	// Guardrail Edit Sheet
 	let editRuleTarget = $state<GuardrailRuleDto | null>(null);
@@ -659,7 +674,9 @@
 	}
 
 	async function loadAll() {
+		const isLatest = startAdminLoadRequest();
 		const requestedAuditSource = auditSourceFilter;
+		const requestedAuditOffset = auditOffset;
 		loading = !hasLoaded;
 		error = null;
 		guardrailError = null;
@@ -678,12 +695,13 @@
 					params: {
 						query: {
 							source: requestedAuditSource === 'ALL' ? undefined : requestedAuditSource,
-							limit: 20,
-							offset: 0
+							limit: AUDIT_PAGE_SIZE,
+							offset: requestedAuditOffset
 						}
 					}
 				})
 			]);
+			if (!isLatest()) return;
 			const accountList = unwrap(accRes);
 			accounts = accountList.accounts;
 			emailLinkingEnabled = accountList.emailLinkingEnabled;
@@ -707,15 +725,22 @@
 			hasLoaded = true;
 			cacheAdminSnapshot();
 		} catch (e) {
+			if (!isLatest()) return;
 			error = e instanceof MiruApiError ? e.detail : 'Failed to load admin console';
 		} finally {
-			loading = false;
+			if (isLatest()) {
+				loading = false;
+			}
 		}
 	}
 
-	async function loadAudit(sourceFilter: 'ALL' | TerminationAuditSource = auditSourceFilter) {
+	async function loadAudit(
+		sourceFilter: 'ALL' | TerminationAuditSource = auditSourceFilter,
+		offset: number = 0
+	) {
 		const isLatest = startAuditRequest();
 		auditSourceFilter = sourceFilter;
+		auditOffset = offset;
 		auditLoading = true;
 		guardrailError = null;
 		try {
@@ -724,8 +749,8 @@
 					params: {
 						query: {
 							source: sourceFilter === 'ALL' ? undefined : sourceFilter,
-							limit: 20,
-							offset: 0
+							limit: AUDIT_PAGE_SIZE,
+							offset
 						}
 					}
 				})
@@ -758,11 +783,22 @@
 	function guardrailModeLabel(mode: GuardrailMode): string {
 		switch (mode) {
 			case 'DISABLED':
-				return 'DISABLED';
+				return 'Disabled';
 			case 'WARN':
-				return 'DRY-RUN WARN';
+				return 'Dry-run warn';
 			case 'ENFORCE':
-				return 'ENFORCE';
+				return 'Enforce';
+		}
+	}
+
+	function guardrailModeDescription(mode: GuardrailMode): string {
+		switch (mode) {
+			case 'DISABLED':
+				return 'Rule inactive.';
+			case 'WARN':
+				return 'Log & audit only without terminating streams.';
+			case 'ENFORCE':
+				return 'Auto-terminate matching live streams.';
 		}
 	}
 
@@ -791,11 +827,11 @@
 	function auditActionLabel(action: TerminationAuditAction): string {
 		switch (action) {
 			case 'TERMINATED':
-				return 'TERMINATED';
+				return 'Terminated';
 			case 'WARNED':
-				return 'DRY-RUN WARN';
+				return 'Dry-run warn';
 			case 'TERMINATE_FAILED':
-				return 'FAILED';
+				return 'Failed';
 		}
 	}
 
@@ -893,8 +929,6 @@
 			oauthExpiresAtMs = started.expiresAtMs;
 			nowTickMs = Date.now();
 			wizardStep = 'waiting';
-
-			window.open(started.authUrl, '_blank', 'noopener,noreferrer');
 
 			countdownTimerId = setInterval(() => {
 				nowTickMs = Date.now();
@@ -1157,43 +1191,67 @@
 	);
 
 	function connectionLabel(conn: PlexConnectionOptionDto): string {
-		if (conn.relay) return 'RELAY';
-		if (conn.local) return 'LOCAL LAN';
-		return 'REMOTE';
+		if (conn.relay) return 'Relay';
+		if (conn.local) return 'Local LAN';
+		return 'Remote';
 	}
 
 	function credentialSourceLabel(source: PlexConnectionStatus['credentialSource']): string {
 		switch (source) {
 			case 'ENV_OVERRIDE':
-				return 'ENV OVERRIDE';
+				return 'Env override';
 			case 'STORED_ENCRYPTED':
-				return 'STORED · ENCRYPTED';
+				return 'Stored · encrypted';
 			case 'NOT_CONFIGURED':
-				return 'NOT CONFIGURED';
+				return 'Not configured';
 		}
 	}
 
+	function serverTypeDisplay(serverType: string): string {
+		const lower = serverType.toLowerCase();
+		if (lower === 'plex') return 'Plex';
+		if (lower === 'jellyfin') return 'Jellyfin';
+		return serverType;
+	}
+
+	function apiKeyStatusLabel(status: ReturnType<typeof getApiKeyStatus>): string {
+		switch (status) {
+			case 'ACTIVE':
+				return 'Active';
+			case 'EXPIRED':
+				return 'Expired';
+			case 'REVOKED':
+				return 'Revoked';
+		}
+	}
+
+	function formatCheckLabel(name: string, status: string): string {
+		const titleName = name.charAt(0).toUpperCase() + name.slice(1).toLowerCase();
+		const titleStatus = status.charAt(0).toUpperCase() + status.slice(1).toLowerCase();
+		return `${titleName} · ${titleStatus}`;
+	}
+
 	function websocketReadinessBadge(server: AdminServerStatusDto): {
-		tone: 'direct-play' | 'warning' | 'danger' | 'neutral';
+		tone: 'success' | 'warning' | 'danger' | 'neutral';
 		label: string;
 	} {
-		if (!server.configured) return { tone: 'neutral', label: 'WS OFF' };
-		if (!server.websocketEnabled) return { tone: 'neutral', label: 'POLLING ONLY' };
+		if (!server.configured) return { tone: 'neutral', label: 'WS off' };
+		if (!server.websocketEnabled) return { tone: 'neutral', label: 'Polling only' };
 		const st = server.websocketState.toUpperCase();
-		if (st === 'CONNECTED') return { tone: 'direct-play', label: 'WS CONNECTED' };
-		if (st === 'CONNECTING' || st === 'RECONNECTING') return { tone: 'warning', label: `WS ${st}` };
-		if (st === 'BACKOFF') return { tone: 'danger', label: 'WS BACKOFF' };
-		return { tone: 'neutral', label: `WS ${st}` };
+		if (st === 'CONNECTED') return { tone: 'success', label: 'WS connected' };
+		if (st === 'CONNECTING' || st === 'RECONNECTING') return { tone: 'warning', label: `WS ${st.toLowerCase()}` };
+		if (st === 'BACKOFF') return { tone: 'danger', label: 'WS backoff' };
+		return { tone: 'neutral', label: `WS ${st.toLowerCase()}` };
 	}
 
 	function serverConnectionBadge(server: AdminServerStatusDto): {
-		tone: 'direct-play' | 'warning' | 'neutral';
+		tone: 'success' | 'warning' | 'neutral';
 		label: string;
 	} {
-		if (server.reachable) return { tone: 'direct-play', label: 'CONNECTED' };
-		if (server.configured) return { tone: 'warning', label: 'UNREACHABLE' };
-		if (server.id !== null && server.id !== undefined) return { tone: 'neutral', label: 'DISCONNECTED' };
-		return { tone: 'neutral', label: 'NOT CONFIGURED' };
+		if (server.reachable) return { tone: 'success', label: 'Connected' };
+		if (server.configured) return { tone: 'warning', label: 'Unreachable' };
+		if (server.id !== null && server.id !== undefined) return { tone: 'neutral', label: 'Disconnected' };
+		return { tone: 'neutral', label: 'Not configured' };
 	}
 
 	function isEnvManagedServer(server: AdminServerStatusDto): boolean {
@@ -1753,10 +1811,10 @@
 	}
 
 	const activeProviderLabel = $derived.by(() => {
-		if (authStore.authMode === 'none') return 'NONE';
-		if (authStore.localEnabled && authStore.oidcEnabled) return 'LOCAL + OIDC';
+		if (authStore.authMode === 'none') return 'None';
+		if (authStore.localEnabled && authStore.oidcEnabled) return 'Local + OIDC';
 		if (authStore.oidcEnabled) return 'OIDC';
-		return 'LOCAL';
+		return 'Local';
 	});
 
 	const hasMultipleServers = $derived(
@@ -1782,7 +1840,7 @@
 <div class="flex flex-col gap-5">
 	<PageHeader
 		title="Admin & Access Control"
-		subtitle="Manage media server connections, Miru accounts, linked viewers, and API keys"
+		subtitle="Manage media servers, accounts, API keys, guardrails, webhooks, and Tautulli imports"
 	/>
 
 	{#if error}
@@ -1791,7 +1849,7 @@
 		</div>
 	{/if}
 
-	<div class="sticky top-[57px] z-20 -mx-1 bg-canvas/95 px-1 py-2 backdrop-blur-md md:top-0">
+	<div class="sticky top-14 z-20 -mx-4 bg-canvas/95 px-4 py-2 backdrop-blur-md md:top-0 md:mx-0 md:px-0">
 		<SegmentedControl
 			role="tablist"
 			idPrefix="admin"
@@ -1799,7 +1857,6 @@
 			options={ADMIN_SECTIONS}
 			value={activeSection}
 			onchange={selectSection}
-			class="grid w-full grid-cols-3 sm:inline-flex sm:w-auto"
 		/>
 	</div>
 
@@ -1812,7 +1869,7 @@
 	>
 		{#if activeSection === 'servers'}
 			<!-- Media Servers & Readiness -->
-			<section class="overflow-hidden rounded-xl border border-border bg-surface">
+			<section class="overflow-hidden rounded-xl border border-border bg-surface shadow-xs dark:shadow-none">
 				<div class="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3.5">
 					<div class="flex items-center gap-2">
 						<Server class="h-4 w-4 shrink-0 text-fg-secondary" />
@@ -1823,9 +1880,9 @@
 					{#if adminServers.length === 0 && plexStatus}
 						<div class="flex flex-wrap items-center gap-1.5">
 							<StatusBadge
-								tone={plexStatus.reachable ? 'direct-play' : plexStatus.configured ? 'warning' : 'neutral'}
+								tone={plexStatus.reachable ? 'success' : plexStatus.configured ? 'warning' : 'neutral'}
 							>
-								{plexStatus.reachable ? 'CONNECTED' : plexStatus.configured ? 'UNREACHABLE' : 'NOT CONFIGURED'}
+								{plexStatus.reachable ? 'Connected' : plexStatus.configured ? 'Unreachable' : 'Not configured'}
 							</StatusBadge>
 							<Tag
 								tone={plexStatus.credentialSource === 'ENV_OVERRIDE' ? 'cyan' : 'neutral'}
@@ -1839,14 +1896,14 @@
 				{#if serverNotice}
 					<div
 						role="status"
-						class="flex items-start justify-between gap-3 border-b border-border bg-direct-play-soft px-4 py-2.5 text-xs text-direct-play"
+						class="flex items-start justify-between gap-3 border-b border-border bg-success-soft px-4 py-2.5 text-xs text-success"
 					>
 						<p class="leading-relaxed">{serverNotice}</p>
 						<button
 							type="button"
 							aria-label="Dismiss server notice"
 							onclick={() => (serverNotice = null)}
-							class="shrink-0 cursor-pointer rounded p-0.5 text-direct-play/80 hover:text-direct-play"
+							class="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded text-success/80 hover:text-success"
 						>
 							<X class="h-3.5 w-3.5" />
 						</button>
@@ -1906,7 +1963,7 @@
 											{srv.name}
 										</p>
 										<Tag tone="neutral">
-											{srv.serverType.toUpperCase()}
+											{serverTypeDisplay(srv.serverType)}
 										</Tag>
 										<StatusBadge tone={connBadge.tone}>
 											{connBadge.label}
@@ -1951,16 +2008,16 @@
 								</div>
 								<div class="flex shrink-0 items-center gap-1.5">
 									{#if envManaged}
-										<Tag tone="cyan">ENV MANAGED</Tag>
+										<Tag tone="cyan">Env managed</Tag>
 									{/if}
 									{#if srv.serverType === 'plex' && !secondaryHistorical}
-										<Button variant={srv.configured ? 'outline' : 'primary'} size="sm" onclick={startPlexOAuthWizard}>
+										<Button variant={srv.configured ? 'outline' : 'secondary'} size="sm" onclick={startPlexOAuthWizard}>
 											<Link2 class="h-3.5 w-3.5" />
 											{srv.configured ? 'Reconnect Plex' : 'Connect with Plex'}
 										</Button>
 									{:else if srv.serverType === 'jellyfin' && !envManaged && !secondaryHistorical}
 										<Button
-											variant={srv.configured ? 'outline' : 'primary'}
+											variant={srv.configured ? 'outline' : 'secondary'}
 											size="sm"
 											disabled={jellyfinStatus !== null && !jellyfinStatus.encryptionKeyConfigured}
 											title={jellyfinStatus && !jellyfinStatus.encryptionKeyConfigured
@@ -2022,7 +2079,7 @@
 									{/if}
 								</div>
 								<div class="flex shrink-0 items-center gap-1.5">
-									<Button variant={plexStatus.configured ? 'outline' : 'primary'} size="sm" onclick={startPlexOAuthWizard}>
+									<Button variant={plexStatus.configured ? 'outline' : 'secondary'} size="sm" onclick={startPlexOAuthWizard}>
 										<Link2 class="h-3.5 w-3.5" />
 										{plexStatus.configured ? 'Reconnect Plex' : 'Connect with Plex'}
 									</Button>
@@ -2037,11 +2094,11 @@
 										<p class="font-heading text-sm font-semibold text-fg-primary">
 											{jellyfinStatus.serverName || (jellyfinStatus.configured ? 'Jellyfin Server' : 'No Jellyfin server connected')}
 										</p>
-										<Tag tone="neutral">JELLYFIN</Tag>
+										<Tag tone="neutral">Jellyfin</Tag>
 										<StatusBadge
-											tone={jellyfinStatus.reachable ? 'direct-play' : jellyfinStatus.configured ? 'warning' : 'neutral'}
+											tone={jellyfinStatus.reachable ? 'success' : jellyfinStatus.configured ? 'warning' : 'neutral'}
 										>
-											{jellyfinStatus.reachable ? 'CONNECTED' : jellyfinStatus.configured ? 'UNREACHABLE' : 'NOT CONFIGURED'}
+											{jellyfinStatus.reachable ? 'Connected' : jellyfinStatus.configured ? 'Unreachable' : 'Not configured'}
 										</StatusBadge>
 										<Tag
 											tone={jellyfinStatus.credentialSource === 'ENV_OVERRIDE' ? 'cyan' : 'neutral'}
@@ -2073,10 +2130,10 @@
 								</div>
 								<div class="flex shrink-0 items-center gap-1.5">
 									{#if jellyfinStatus.credentialSource === 'ENV_OVERRIDE'}
-										<Tag tone="cyan">ENV MANAGED</Tag>
+										<Tag tone="cyan">Env managed</Tag>
 									{:else}
 										<Button
-											variant={jellyfinStatus.configured ? 'outline' : 'primary'}
+											variant={jellyfinStatus.configured ? 'outline' : 'secondary'}
 											size="sm"
 											disabled={!jellyfinStatus.encryptionKeyConfigured}
 											title={!jellyfinStatus.encryptionKeyConfigured
@@ -2099,7 +2156,7 @@
 
 			<!-- System Health (/readyz & /healthz) -->
 			{#if readiness || health}
-				<section class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface px-4 py-3">
+				<section class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface px-4 py-3 shadow-xs dark:shadow-none">
 					<div class="flex flex-wrap items-center gap-2">
 						<span class="font-heading text-xs font-semibold text-fg-primary">System Status</span>
 						{#if health?.version}
@@ -2109,7 +2166,7 @@
 							<button
 								type="button"
 								onclick={() => (releaseNotesOpen = true)}
-								class="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-primary/50 bg-primary-soft px-2.5 py-0.5 font-mono text-xs font-semibold text-primary-text transition-[background-color,border-color,transform] duration-150 hover:border-primary hover:bg-primary/20 active:scale-[0.97] motion-reduce:active:scale-100"
+								class="inline-flex min-h-6 cursor-pointer items-center gap-1.5 rounded-full border border-primary/50 bg-primary-soft px-2.5 py-0.5 font-mono text-xs font-semibold text-primary-text transition-[background-color,border-color,transform] duration-150 hover:border-primary hover:bg-primary/20 active:scale-[0.97] motion-reduce:active:scale-100"
 							>
 								<ArrowUpCircle class="h-3.5 w-3.5 shrink-0" />
 								v{latestRelease.version} available
@@ -2119,8 +2176,8 @@
 					{#if readiness?.checks}
 						<div class="flex flex-wrap items-center gap-2">
 							{#each Object.entries(readiness.checks) as [name, check]}
-								<StatusBadge tone={check.status === 'healthy' ? 'direct-play' : 'danger'} mono>
-									{name.toUpperCase()} · {check.status.toUpperCase()}
+								<StatusBadge tone={check.status === 'healthy' ? 'success' : 'danger'}>
+									{formatCheckLabel(name, check.status)}
 								</StatusBadge>
 							{/each}
 						</div>
@@ -2129,14 +2186,14 @@
 			{/if}
 		{:else if activeSection === 'accounts'}
 			<!-- Accounts & Linked Media Users -->
-			<section class="overflow-hidden rounded-xl border border-border bg-surface">
+			<section class="overflow-hidden rounded-xl border border-border bg-surface shadow-xs dark:shadow-none">
 				<div class="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-3.5">
 					<div class="flex flex-wrap items-center gap-2">
 						<Users class="h-4 w-4 shrink-0 text-fg-secondary" />
 						<h2 class="font-heading text-sm font-semibold text-fg-primary">
 							Accounts &amp; Linked Media Users
 						</h2>
-						<Tag tone="neutral" mono>AUTH = {activeProviderLabel}</Tag>
+						<Tag tone="neutral">Auth: {activeProviderLabel}</Tag>
 					</div>
 					{#if authStore.localEnabled}
 						<Button variant="primary" size="sm" onclick={() => (createAccountOpen = true)}>
@@ -2147,7 +2204,7 @@
 				</div>
 
 				{#if accountNotice}
-					<p role="status" class="border-b border-border bg-direct-play-soft px-4 py-2.5 text-xs text-direct-play">
+					<p role="status" class="border-b border-border bg-success-soft px-4 py-2.5 text-xs text-success">
 						{accountNotice}
 					</p>
 				{/if}
@@ -2187,10 +2244,10 @@
 								<div class="flex flex-wrap items-center justify-between gap-3 md:justify-end">
 									<div class="flex flex-wrap items-center gap-1.5">
 										{#if acc.disabled}
-											<StatusBadge tone="danger">DISABLED</StatusBadge>
+											<StatusBadge tone="danger">Disabled</StatusBadge>
 										{/if}
 										{#if acc.role === 'ADMIN'}
-											<Tag tone="primary">ADMIN</Tag>
+											<Tag tone="primary">Admin</Tag>
 										{:else if acc.linkedMediaUserIds.length === 0}
 											<Tag tone="neutral">No linked media users</Tag>
 										{:else}
@@ -2219,7 +2276,7 @@
 			</section>
 		{:else if activeSection === 'api-keys'}
 			<!-- API Keys -->
-			<section class="overflow-hidden rounded-xl border border-border bg-surface">
+			<section class="overflow-hidden rounded-xl border border-border bg-surface shadow-xs dark:shadow-none">
 				<div class="flex flex-col gap-3 border-b border-border px-4 py-3.5 sm:flex-row sm:items-start sm:justify-between">
 					<div class="min-w-0 flex-1">
 						<div class="flex items-center gap-2">
@@ -2239,22 +2296,36 @@
 				</div>
 
 				{#if createdRawKey}
-					<div class="flex flex-wrap items-center justify-between gap-3 border-b border-border bg-direct-play-soft px-4 py-3.5">
-						<div class="min-w-0">
-							<p class="font-heading text-xs font-semibold text-direct-play">
+					<div class="flex flex-wrap items-center justify-between gap-3 border-b border-border bg-success-soft px-4 py-3.5">
+						<div class="min-w-0 flex-1">
+							<p class="font-heading text-xs font-semibold text-success">
 								New API Key Created — Copy now, it will not be shown again
 							</p>
 							<p class="mt-1 break-all font-mono text-xs font-semibold text-fg-primary">
 								{createdRawKey}
 							</p>
 						</div>
-						<Button variant="outline" size="sm" onclick={copyKey}>
-							{#if copied}
-								<Check class="h-3.5 w-3.5" /> Copied
-							{:else}
-								<Copy class="h-3.5 w-3.5" /> Copy Key
-							{/if}
-						</Button>
+						<div class="flex shrink-0 items-center gap-1.5">
+							<Button variant="outline" size="sm" onclick={copyKey}>
+								{#if copied}
+									<Check class="h-3.5 w-3.5" /> Copied
+								{:else}
+									<Copy class="h-3.5 w-3.5" /> Copy Key
+								{/if}
+							</Button>
+							<Button
+								variant="ghost"
+								size="sm"
+								onclick={() => {
+									createdRawKey = null;
+									copied = false;
+								}}
+								aria-label="Dismiss API key banner"
+							>
+								<X class="h-3.5 w-3.5" />
+								Dismiss
+							</Button>
+						</div>
 					</div>
 				{/if}
 
@@ -2280,8 +2351,8 @@
 									</p>
 								</div>
 								<div class="flex shrink-0 items-center gap-2">
-									<StatusBadge tone={revoked ? 'danger' : expired ? 'warning' : 'direct-play'}>
-										{status}
+									<StatusBadge tone={revoked ? 'danger' : expired ? 'warning' : 'success'}>
+										{apiKeyStatusLabel(status)}
 									</StatusBadge>
 									{#if !revoked}
 										<ConfirmDestructiveButton
@@ -2304,7 +2375,7 @@
 			</section>
 		{:else if activeSection === 'guardrails'}
 			<!-- Stream Guardrails -->
-			<section class="overflow-hidden rounded-xl border border-border bg-surface">
+			<section class="overflow-hidden rounded-xl border border-border bg-surface shadow-xs dark:shadow-none">
 				<div class="flex flex-col gap-3 border-b border-border px-4 py-3.5 sm:flex-row sm:items-start sm:justify-between">
 					<div class="min-w-0 flex-1">
 						<div class="flex items-center gap-2">
@@ -2370,7 +2441,7 @@
 			</section>
 
 			<!-- Termination & Guardrail Audit Log -->
-			<section class="overflow-hidden rounded-xl border border-border bg-surface">
+			<section class="overflow-hidden rounded-xl border border-border bg-surface shadow-xs dark:shadow-none">
 				<div class="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3.5">
 					<div class="flex items-center gap-2">
 						<h3 class="font-heading text-sm font-semibold text-fg-primary">
@@ -2384,7 +2455,7 @@
 							value={auditSourceFilter}
 							onchange={(source) => {
 								if (source === auditSourceFilter) return;
-								void loadAudit(source);
+								void loadAudit(source, 0);
 							}}
 							label="Audit log source"
 						/>
@@ -2392,7 +2463,7 @@
 							variant="outline"
 							size="sm"
 							disabled={auditLoading}
-							onclick={() => void loadAudit(auditSourceFilter)}
+							onclick={() => void loadAudit(auditSourceFilter, auditOffset)}
 						>
 							<RefreshCw class={`h-3 w-3 ${auditLoading ? 'animate-spin' : ''}`} />
 							Refresh
@@ -2406,7 +2477,7 @@
 							<EmptyState
 								compact
 								title="No audit events match this filter"
-								action={{ label: 'Show all sources', onclick: () => void loadAudit('ALL') }}
+								action={{ label: 'Show all sources', onclick: () => void loadAudit('ALL', 0) }}
 								class="py-4"
 							/>
 						{:else}
@@ -2414,7 +2485,7 @@
 						{/if}
 					</div>
 				{:else}
-					<div class="divide-y divide-border">
+					<div class={cn('divide-y divide-border transition-opacity duration-150', auditLoading && 'opacity-65')}>
 						{#each auditEntries as entry (entry.id)}
 							<div class="flex flex-col gap-1.5 px-4 py-3 text-xs">
 								<div class="flex flex-wrap items-center justify-between gap-2">
@@ -2431,7 +2502,7 @@
 										</span>
 										<span class="text-fg-secondary">· {entry.mediaTitle}</span>
 										{#if entry.videoResolution || entry.streamDecision}
-											<Tag tone="neutral" mono>
+											<Tag tone="neutral">
 												{[entry.videoResolution?.toUpperCase(), formatStreamDecision(entry.streamDecision)]
 													.filter(Boolean)
 													.join(' · ')}
@@ -2453,11 +2524,37 @@
 							</div>
 						{/each}
 					</div>
+
+					{#if auditTotalCount > AUDIT_PAGE_SIZE}
+						<div class="flex items-center justify-between border-t border-border px-4 py-2.5 text-xs text-fg-muted">
+							<span class="font-mono tabular-nums">
+								Showing {auditOffset + 1}–{Math.min(auditOffset + auditEntries.length, auditTotalCount)} of {auditTotalCount}
+							</span>
+							<div class="flex items-center gap-1.5">
+								<Button
+									variant="outline"
+									size="sm"
+									disabled={!canPrevAuditPage || auditLoading}
+									onclick={() => void loadAudit(auditSourceFilter, Math.max(0, auditOffset - AUDIT_PAGE_SIZE))}
+								>
+									Previous
+								</Button>
+								<Button
+									variant="outline"
+									size="sm"
+									disabled={!canNextAuditPage || auditLoading}
+									onclick={() => void loadAudit(auditSourceFilter, auditOffset + AUDIT_PAGE_SIZE)}
+								>
+									Next
+								</Button>
+							</div>
+						</div>
+					{/if}
 				{/if}
 			</section>
 		{:else if activeSection === 'import'}
 			<!-- Data Import (Tautulli) -->
-			<section class="overflow-hidden rounded-xl border border-border bg-surface">
+			<section class="overflow-hidden rounded-xl border border-border bg-surface shadow-xs dark:shadow-none">
 				<div class="flex flex-col gap-3 border-b border-border px-4 py-3.5 sm:flex-row sm:items-start sm:justify-between">
 					<div class="min-w-0 flex-1">
 						<div class="flex items-center gap-2">
@@ -2475,8 +2572,8 @@
 
 				<div class="flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center sm:justify-between">
 					<div class="flex min-w-0 flex-1 items-center gap-3">
-						<label class="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-border-strong bg-canvas px-3 py-2 font-heading text-xs font-semibold text-fg-primary transition-colors hover:border-cyan">
-							<Upload class="h-3.5 w-3.5 text-cyan" />
+						<label class="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-border-strong bg-canvas px-3 py-2 font-heading text-xs font-semibold text-fg-primary transition-colors hover:border-cyan focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-focus-ring">
+							<Upload class="h-3.5 w-3.5 text-cyan-hi" />
 							<span>Choose .db File</span>
 							<input
 								type="file"
@@ -2558,12 +2655,14 @@
 							aria-valuenow={uploadProgress?.percent ?? undefined}
 							class="relative h-1.5 w-full overflow-hidden rounded-full bg-subtle"
 						>
-							<div
-								class="h-full rounded-full bg-cyan transition-[width] duration-300"
-								style:width={uploadProgress?.percent !== null && uploadProgress?.percent !== undefined
-									? `${uploadProgress.percent}%`
-									: '100%'}
-							></div>
+							{#if uploadProgress?.percent !== null && uploadProgress?.percent !== undefined}
+								<div
+									class="h-full rounded-full bg-cyan transition-[width] duration-300"
+									style:width={`${uploadProgress.percent}%`}
+								></div>
+							{:else}
+								<div class="h-full w-2/5 rounded-full bg-cyan animate-indeterminate motion-reduce:w-full motion-reduce:opacity-65"></div>
+							{/if}
 						</div>
 					</div>
 				{/if}
@@ -2578,8 +2677,8 @@
 					<div class="flex flex-col gap-3 border-t border-border px-4 py-4">
 						<div class="flex flex-wrap items-center justify-between gap-2">
 							<div class="flex items-center gap-2">
-								<StatusBadge tone={importReport.dryRun ? 'cyan' : 'direct-play'}>
-									{importReport.dryRun ? 'DRY RUN PREVIEW' : 'IMPORT COMPLETE'}
+								<StatusBadge tone={importReport.dryRun ? 'cyan' : 'success'}>
+									{importReport.dryRun ? 'Dry-run preview' : 'Import complete'}
 								</StatusBadge>
 								<span class="font-mono text-xs text-fg-muted">
 									Server: {importReport.serverId}
@@ -2603,7 +2702,7 @@
 								<p class="text-xs font-medium text-fg-muted">
 									{importReport.dryRun ? 'Would Import' : 'Imported'}
 								</p>
-								<p class="mt-0.5 font-mono text-base font-bold text-direct-play tabular-nums">{importReport.historyImported}</p>
+								<p class="mt-0.5 font-mono text-base font-bold text-fg-primary tabular-nums">{importReport.historyImported}</p>
 							</div>
 							<div>
 								<p class="text-xs font-medium text-fg-muted">Skipped Duplicates</p>
@@ -2621,6 +2720,7 @@
 							<div class="border-t border-border pt-2.5">
 								<button
 									type="button"
+									aria-expanded={warningsOpen}
 									onclick={() => (warningsOpen = !warningsOpen)}
 									class="flex w-full cursor-pointer items-center justify-between py-1 text-left text-xs font-semibold text-fg-secondary hover:text-fg-primary"
 								>
@@ -2651,7 +2751,7 @@
 								</p>
 								<Button variant="outline" size="sm" onclick={copySlimDbCommand}>
 									{#if slimCmdCopied}
-										<Check class="h-3.5 w-3.5 text-direct-play" />
+										<Check class="h-3.5 w-3.5 text-success" />
 										Copied
 									{:else}
 										<Copy class="h-3.5 w-3.5" />
@@ -2669,7 +2769,7 @@
 								</p>
 								<Button variant="outline" size="sm" onclick={copyCliImportCommand}>
 									{#if cliCmdCopied}
-										<Check class="h-3.5 w-3.5 text-direct-play" />
+										<Check class="h-3.5 w-3.5 text-success" />
 										Copied
 									{:else}
 										<Copy class="h-3.5 w-3.5" />
@@ -2728,7 +2828,7 @@
 				</p>
 			</div>
 		{:else if wizardStep === 'waiting'}
-			<div class="flex flex-col gap-3 rounded-xl border border-border bg-elevated p-4">
+			<div class="flex flex-col gap-3 rounded-xl bg-elevated p-4">
 				<div class="flex items-center justify-between gap-2">
 					<span class="inline-flex items-center gap-2 font-heading text-xs font-semibold text-fg-primary">
 						<Loader2 class="h-3.5 w-3.5 animate-spin text-cyan-hi" />
@@ -2737,21 +2837,21 @@
 					<Tag tone="cyan" mono>{remainingCountdown}</Tag>
 				</div>
 				<p class="text-xs text-fg-secondary">
-					Complete sign-in in the Plex tab that opened. If popups are blocked or you are on mobile, use the link below:
+					Open the Plex sign-in page below to authorize Miru with your Plex account, or copy the link to sign in on another device:
 				</p>
 				<div class="flex flex-col gap-2">
 					<a
 						href={oauthAuthUrl}
 						target="_blank"
 						rel="noopener noreferrer"
-						class="inline-flex items-center justify-center gap-2 rounded-lg bg-primary px-3 py-2 text-xs font-semibold text-primary-fg hover:bg-primary/85"
+						class={buttonVariants({ variant: 'primary', size: 'md', class: 'w-full' })}
 					>
 						<ExternalLink class="h-3.5 w-3.5" />
 						Open app.plex.tv Sign-In
 					</a>
 					<Button variant="outline" size="sm" onclick={copyAuthUrl} class="w-full">
 						{#if authUrlCopied}
-							<Check class="h-3.5 w-3.5" /> Link Copied
+							<Check class="h-3.5 w-3.5 text-success" /> Link Copied
 						{:else}
 							<Copy class="h-3.5 w-3.5" /> Copy Fallback Sign-In URL
 						{/if}
@@ -2765,7 +2865,7 @@
 				Cancel
 			</Button>
 		{:else if wizardStep === 'expired'}
-			<div class="flex flex-col items-center gap-3 rounded-xl border border-border bg-elevated p-5 text-center">
+			<div class="flex flex-col items-center gap-3 rounded-xl bg-elevated p-5 text-center">
 				<AlertTriangle class="h-6 w-6 text-warning" />
 				<div>
 					<p class="font-heading text-sm font-semibold text-fg-primary">Plex Sign-In Expired or Interrupted</p>
@@ -2785,7 +2885,7 @@
 			</div>
 		{:else if wizardStep === 'select'}
 			{#if discoveredServers.length === 0}
-				<div class="flex flex-col items-center gap-3 rounded-xl border border-border bg-elevated p-5 text-center">
+				<div class="flex flex-col items-center gap-3 rounded-xl bg-elevated p-5 text-center">
 					<p class="font-heading text-sm font-semibold text-fg-primary">No Plex Servers Found</p>
 					<p class="text-xs text-fg-secondary">
 						This Plex account does not have any accessible Plex Media Server resources.
@@ -2804,17 +2904,17 @@
 								type="button"
 								onclick={() => chooseServer(srv)}
 								class={`flex flex-col gap-1 rounded-xl border p-3 text-left transition-colors cursor-pointer ${
-									active ? 'border-cyan bg-cyan-soft/70 ring-1 ring-cyan' : 'border-border bg-elevated hover:border-border-strong'
+									active ? 'border-cyan bg-cyan-soft/70 ring-1 ring-cyan' : 'border-transparent bg-elevated hover:border-border-strong'
 								}`}
 							>
 								<div class="flex items-center justify-between gap-2">
 									<span class="font-heading text-sm font-semibold text-fg-primary">{srv.name}</span>
 									<div class="flex items-center gap-1">
 										{#if srv.owned}
-											<Tag tone="neutral">OWNED</Tag>
+											<Tag tone="neutral">Owned</Tag>
 										{/if}
-										<StatusBadge tone={srv.presence ? 'direct-play' : 'neutral'}>
-											{srv.presence ? 'ONLINE' : 'OFFLINE'}
+										<StatusBadge tone={srv.presence ? 'success' : 'neutral'}>
+											{srv.presence ? 'Online' : 'Offline'}
 										</StatusBadge>
 									</div>
 								</div>
@@ -2834,7 +2934,7 @@
 								{@const checked = selectedConnectionUri === conn.uri}
 								<label
 									class={`flex cursor-pointer items-center justify-between gap-2 rounded-lg border px-3 py-2.5 text-xs ${
-										checked ? 'border-cyan bg-cyan-soft/50' : 'border-border bg-elevated'
+										checked ? 'border-cyan bg-cyan-soft/50' : 'border-transparent bg-elevated'
 									}`}
 								>
 									<div class="flex min-w-0 items-center gap-2">
@@ -2898,8 +2998,8 @@
 				</div>
 			{/if}
 		{:else if wizardStep === 'done' && selectResult}
-			<div class="flex flex-col items-center gap-3 rounded-xl border border-direct-play/50 bg-direct-play-soft p-5 text-center">
-				<CheckCircle2 class="h-7 w-7 text-direct-play" />
+			<div class="flex flex-col items-center gap-3 rounded-xl bg-success-soft p-5 text-center">
+				<CheckCircle2 class="h-7 w-7 text-success" />
 				<div>
 					<p class="font-heading text-sm font-semibold text-fg-primary">
 						{selectResult.serverName} Saved
@@ -2957,8 +3057,7 @@
 						External URL <span class="font-normal text-fg-muted">(optional)</span>
 					</span>
 					<input
-						type="text"
-						inputmode="url"
+						type="url"
 						placeholder="https://jellyfin.example.com"
 						bind:value={jellyfinExternalUrlInput}
 						class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
@@ -2985,7 +3084,7 @@
 				</p>
 			</div>
 		{:else if jellyfinWizardStep === 'waiting'}
-			<div class="flex flex-col gap-3 rounded-xl border border-border bg-elevated p-4">
+			<div class="flex flex-col gap-3 rounded-xl bg-elevated p-4">
 				<div class="flex items-center justify-between gap-2">
 					<div class="min-w-0">
 						<p class="truncate font-heading text-xs font-semibold text-fg-primary">
@@ -3002,8 +3101,8 @@
 					<Tag tone="cyan" mono>{remainingJellyfinCountdown}</Tag>
 				</div>
 
-				<div class="flex flex-col items-center gap-2 rounded-xl border border-cyan/40 bg-canvas px-4 py-4 text-center">
-					<span class="font-heading text-xs font-semibold uppercase tracking-wider text-fg-muted">Quick Connect Code</span>
+				<div class="flex flex-col items-center gap-2 rounded-xl bg-surface px-4 py-4 text-center">
+					<span class="font-heading text-xs font-semibold text-fg-muted">Quick Connect code</span>
 					<p
 						data-testid="jellyfin-qc-code"
 						class="select-all font-mono text-3xl font-bold tracking-[0.28em] text-cyan-hi"
@@ -3012,7 +3111,7 @@
 					</p>
 					<Button variant="outline" size="sm" onclick={copyJellyfinCode}>
 						{#if jellyfinCodeCopied}
-							<Check class="h-3.5 w-3.5" /> Code Copied
+							<Check class="h-3.5 w-3.5 text-success" /> Code Copied
 						{:else}
 							<Copy class="h-3.5 w-3.5" /> Copy Code
 						{/if}
@@ -3046,7 +3145,7 @@
 				Cancel
 			</Button>
 		{:else if jellyfinWizardStep === 'expired'}
-			<div class="flex flex-col items-center gap-3 rounded-xl border border-border bg-elevated p-5 text-center">
+			<div class="flex flex-col items-center gap-3 rounded-xl bg-elevated p-5 text-center">
 				<AlertTriangle class="h-6 w-6 text-warning" />
 				<div>
 					<p class="font-heading text-sm font-semibold text-fg-primary">Quick Connect Code Expired</p>
@@ -3065,7 +3164,7 @@
 				</div>
 			</div>
 		{:else if jellyfinWizardStep === 'error'}
-			<div class="flex flex-col items-center gap-3 rounded-xl border border-danger/40 bg-elevated p-5 text-center">
+			<div class="flex flex-col items-center gap-3 rounded-xl bg-danger-soft p-5 text-center">
 				<AlertTriangle class="h-6 w-6 text-danger" />
 				<div>
 					<p class="font-heading text-sm font-semibold text-fg-primary">Jellyfin Authorization Failed</p>
@@ -3084,8 +3183,8 @@
 				</div>
 			</div>
 		{:else if jellyfinWizardStep === 'done' && jellyfinConnectResult}
-			<div class="flex flex-col items-center gap-3 rounded-xl border border-direct-play/50 bg-direct-play-soft p-5 text-center">
-				<CheckCircle2 class="h-7 w-7 text-direct-play" />
+			<div class="flex flex-col items-center gap-3 rounded-xl bg-success-soft p-5 text-center">
+				<CheckCircle2 class="h-7 w-7 text-success" />
 				<div>
 					<p class="font-heading text-sm font-semibold text-fg-primary">
 						{jellyfinConnectResult.serverName ?? jellyfinServerName} Connected
@@ -3169,16 +3268,19 @@
 				At least 12 characters with 1 lowercase, 1 uppercase, and 1 digit
 			</span>
 		</label>
-		<label class="flex flex-col gap-1">
+		<div class="flex flex-col gap-1.5">
 			<span class="font-heading text-xs font-semibold text-fg-primary">Role</span>
-			<select
-				bind:value={newRole}
-				class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
-			>
-				<option value="USER">USER (scoped to linked media users)</option>
-				<option value="ADMIN">ADMIN (full access)</option>
-			</select>
-		</label>
+			<SegmentedControl
+				options={ROLE_OPTIONS}
+				value={newRole}
+				onchange={(role) => (newRole = role)}
+				label="New account role"
+				fullWidth
+			/>
+			<span class="text-xs text-fg-muted">
+				{newRole === 'ADMIN' ? 'Full administrative access.' : 'Scoped to linked media users.'}
+			</span>
+		</div>
 		<Button type="submit" variant="primary" size="lg" disabled={accountSubmitting} class="mt-2 w-full">
 			{accountSubmitting ? 'Creating…' : 'Create Account'}
 		</Button>
@@ -3203,11 +3305,11 @@
 		{/if}
 		{#if linkTarget?.authProvider === 'OIDC' && linkTarget.role !== 'ADMIN'}
 			{#if !emailLinkingEnabled}
-				<p class="rounded-lg border border-border bg-elevated px-3 py-2.5 text-xs text-fg-secondary">
+				<p class="rounded-lg bg-elevated px-3 py-2.5 text-xs text-fg-secondary">
 					Automatic email linking is currently disabled, so SSO sign-in never changes these links.
 				</p>
 			{:else if linkTarget.mediaUserLinkMode === 'AUTO'}
-				<p class="rounded-lg border border-border bg-elevated px-3 py-2.5 text-xs text-fg-secondary">
+				<p class="rounded-lg bg-elevated px-3 py-2.5 text-xs text-fg-secondary">
 					Linked by email: this account is linked to the media users with the same verified email,
 					updated when its sign-in email changes and after each hourly user sync.
 					{#if linkTarget.emailVerified === false}
@@ -3218,7 +3320,7 @@
 					Saving a selection here switches it to manual linking.
 				</p>
 			{:else}
-				<div class="flex flex-col gap-2 rounded-lg border border-border bg-elevated px-3 py-2.5">
+				<div class="flex flex-col gap-2 rounded-lg bg-elevated px-3 py-2.5">
 					<p class="text-xs text-fg-secondary">
 						Linked manually: Miru leaves these links as they are. Switching to email linking relinks
 						the account right away if its email was checked at its last SSO sign-in, otherwise at its
@@ -3248,7 +3350,7 @@
 				replaces the first.
 			</p>
 			{#if conflictingLinkUsers.length > 0}
-				<div role="alert" class="rounded-xl border border-warning/50 bg-warning-soft px-3.5 py-2.5 text-xs text-warning">
+				<div role="alert" class="rounded-xl bg-warning-soft px-3.5 py-2.5 text-xs text-warning">
 					This account is linked to more than one user on the same server:
 					{conflictingLinkUsers
 						.map((users) => users.map((mu) => mu.displayName || mu.username).join(' and '))
@@ -3258,7 +3360,7 @@
 			<div class="flex flex-col gap-2">
 				{#each mediaUsers as mu (mu.id)}
 					{@const checked = selectedMediaUserIds.includes(mu.id)}
-					<label class="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-border bg-elevated px-3 py-2.5 text-xs">
+					<label class="flex cursor-pointer items-center justify-between gap-2 rounded-lg bg-elevated px-3 py-2.5 text-xs">
 						<span class="flex min-w-0 flex-wrap items-center gap-1.5 font-heading font-semibold text-fg-primary">
 							<span class="truncate">{mu.displayName || mu.username}</span>
 							<span class="font-mono font-normal text-fg-muted">(#{mu.externalUserId})</span>
@@ -3317,16 +3419,16 @@
 				class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 			/>
 		</label>
-		<label class="flex flex-col gap-1">
+		<div class="flex flex-col gap-1.5">
 			<span class="font-heading text-xs font-semibold text-fg-primary">Role</span>
-			<select
-				bind:value={newKeyRole}
-				class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
-			>
-				<option value="USER">USER</option>
-				<option value="ADMIN">ADMIN</option>
-			</select>
-		</label>
+			<SegmentedControl
+				options={ROLE_OPTIONS}
+				value={newKeyRole}
+				onchange={(role) => (newKeyRole = role)}
+				label="API key role"
+				fullWidth
+			/>
+		</div>
 		<label class="flex flex-col gap-1">
 			<span class="font-heading text-xs font-semibold text-fg-primary">Expiration</span>
 			<select
@@ -3373,20 +3475,17 @@
 				</div>
 			{/if}
 
-			<label class="flex flex-col gap-1">
+			<div class="flex flex-col gap-1.5">
 				<span class="font-heading text-xs font-semibold text-fg-primary">Rule Mode</span>
-				<select
+				<SegmentedControl
+					options={GUARDRAIL_MODE_OPTIONS}
 					value={editRuleMode}
-					onchange={(e) => {
-						editRuleMode = e.currentTarget.value as GuardrailMode;
-					}}
-					class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
-				>
-					<option value="DISABLED">DISABLED — Rule inactive</option>
-					<option value="WARN">DRY-RUN WARN — Log &amp; audit only (do not kill)</option>
-					<option value="ENFORCE">ENFORCE — Auto-terminate matching streams</option>
-				</select>
-			</label>
+					onchange={(mode) => (editRuleMode = mode)}
+					label="Guardrail rule mode"
+					fullWidth
+				/>
+				<span class="text-xs text-fg-muted">{guardrailModeDescription(editRuleMode)}</span>
+			</div>
 
 			{#if editRuleTarget.ruleType === 'PAUSED_TIMEOUT'}
 				<label class="flex flex-col gap-1">
@@ -3434,7 +3533,7 @@
 						onclick={() => {
 							if (editRuleTarget) editRuleMessage = editRuleTarget.defaultMessage;
 						}}
-						class="cursor-pointer font-heading text-xs font-medium text-cyan-hi hover:underline"
+						class="inline-flex min-h-6 cursor-pointer items-center font-heading text-xs font-medium text-cyan-hi hover:underline"
 					>
 						Reset to default
 					</button>
@@ -3447,7 +3546,7 @@
 					class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 				></textarea>
 				<span class="text-xs text-fg-muted">
-					Shown to the viewer on termination ({editRuleMessage.trim().length}/500).
+					Shown to the viewer on termination ({editRuleMessage.length}/500).
 				</span>
 			</div>
 
@@ -3510,12 +3609,12 @@
 				{/if}
 			</div>
 
-			<div class="flex flex-col gap-2.5 rounded-xl border border-border bg-elevated p-3.5">
-				<span class="font-heading text-xs font-semibold uppercase tracking-wider text-fg-secondary">
+			<div class="flex flex-col gap-2.5 rounded-xl bg-elevated p-3.5">
+				<span class="font-heading text-xs font-semibold text-fg-secondary">
 					Profile
 				</span>
 				{#if manageProfileNotice}
-					<p role="status" class="rounded-lg border border-direct-play/50 bg-direct-play-soft px-3 py-2 text-xs text-direct-play">
+					<p role="status" class="rounded-lg bg-success-soft px-3 py-2 text-xs text-success">
 						{manageProfileNotice}
 					</p>
 				{/if}
@@ -3632,36 +3731,40 @@
 				{/if}
 			</div>
 
-			<label class="flex flex-col gap-1">
+			<div class="flex flex-col gap-1.5">
 				<span class="font-heading text-xs font-semibold text-fg-primary">Account Role</span>
-				<select
+				<SegmentedControl
+					options={manageTarget.authProvider === 'OIDC'
+						? [
+								{ value: 'AUTO' as const, label: 'SSO groups', disabled: roleGuard !== null },
+								{ value: 'USER' as const, label: 'User', disabled: roleGuard !== null },
+								{ value: 'ADMIN' as const, label: 'Admin', disabled: roleGuard !== null }
+							]
+						: [
+								{ value: 'USER' as const, label: 'User', disabled: roleGuard !== null },
+								{ value: 'ADMIN' as const, label: 'Admin', disabled: roleGuard !== null }
+							]}
 					value={manageRole}
-					onchange={(e) => {
-						manageRole = e.currentTarget.value as MiruRole | 'AUTO';
-					}}
-					disabled={roleGuard !== null}
-					class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring disabled:cursor-not-allowed disabled:opacity-60"
-				>
-					{#if manageTarget.authProvider === 'OIDC'}
-						<option value="AUTO">
-							{manageTarget.roleMode === 'AUTO' ? `From SSO groups (now ${manageTarget.role})` : 'From SSO groups'}
-						</option>
-					{/if}
-					<option value="USER">USER (scoped to linked media users)</option>
-					<option value="ADMIN">ADMIN (full access)</option>
-				</select>
+					onchange={(role) => (manageRole = role)}
+					label="Account role"
+					fullWidth
+				/>
 				{#if roleGuard}
 					<span class="text-xs text-fg-muted">{roleGuard}.</span>
 				{:else if manageTarget.authProvider === 'OIDC'}
 					<span class="text-xs text-fg-muted">
 						{manageRole === 'AUTO'
-							? 'Every SSO sign-in sets the role from the groups of the account.'
+							? `Every SSO sign-in sets the role from the groups of the account${manageTarget.roleMode === 'AUTO' ? ` (currently ${manageTarget.role})` : ''}.`
 							: 'SSO sign-in leaves this role as it is. It still takes one of the groups Miru accepts.'}
 					</span>
+				{:else}
+					<span class="text-xs text-fg-muted">
+						{manageRole === 'ADMIN' ? 'Full administrative access.' : 'Scoped to linked media users.'}
+					</span>
 				{/if}
-			</label>
+			</div>
 
-			<div class="flex items-center justify-between gap-3 rounded-xl border border-border bg-elevated px-3.5 py-3">
+			<div class="flex items-center justify-between gap-3 rounded-xl bg-elevated px-3.5 py-3">
 				<div class="min-w-0">
 					<p id="manage-account-disabled-label" class="text-xs font-semibold text-fg-primary">
 						Disable Account
@@ -3704,7 +3807,7 @@
 					</span>
 				</label>
 			{:else}
-				<p class="rounded-lg border border-border bg-elevated px-3 py-2.5 text-xs text-fg-secondary">
+				<p class="rounded-lg bg-elevated px-3 py-2.5 text-xs text-fg-secondary">
 					Password resets are unavailable for {manageTarget.authProvider} accounts; credentials are managed by the identity provider.
 				</p>
 			{/if}
@@ -3739,7 +3842,7 @@
 			{/if}
 
 			{#if editExternalUrlTarget.baseUrl}
-				<div class="rounded-xl border border-border bg-elevated px-3.5 py-2.5 text-xs">
+				<div class="rounded-xl bg-elevated px-3.5 py-2.5 text-xs">
 					<span class="font-heading font-semibold text-fg-secondary">Internal URL</span>
 					<p class="mt-0.5 truncate font-mono text-fg-muted">{editExternalUrlTarget.baseUrl}</p>
 				</div>
@@ -3750,8 +3853,7 @@
 					External URL <span class="font-normal text-fg-muted">(optional)</span>
 				</span>
 				<input
-					type="text"
-					inputmode="url"
+					type="url"
 					placeholder={editExternalUrlTarget.serverType === 'plex'
 						? 'https://plex.example.com'
 						: 'https://jellyfin.example.com'}
@@ -3813,7 +3915,7 @@
 				</div>
 			{/if}
 
-			<div class="rounded-xl border border-border bg-elevated p-3.5 leading-relaxed">
+			<div class="rounded-xl bg-elevated p-3.5 leading-relaxed">
 				<p class="font-heading font-semibold text-fg-primary">What happens when you disconnect:</p>
 				<ul class="mt-2 list-disc space-y-1 pl-4">
 					<li>Miru stops WebSocket updates, polling, library/user sync, and guardrails for this server immediately.</li>
@@ -3877,7 +3979,7 @@
 				</div>
 			{/if}
 
-			<div class="rounded-xl border border-danger/40 bg-danger-soft/50 p-3.5 leading-relaxed">
+			<div class="rounded-xl bg-danger-soft p-3.5 leading-relaxed">
 				<p class="font-heading font-semibold text-danger">This permanently deletes all data for {removeTarget.name}:</p>
 				<ul class="mt-2 list-disc space-y-1 pl-4 text-fg-primary">
 					<li><strong>{(summary?.plays ?? 0).toLocaleString()}</strong> playback history plays</li>
@@ -3895,7 +3997,7 @@
 					autocomplete="off"
 					placeholder={removeTarget.name}
 					bind:value={removeConfirmName}
-					class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary focus:border-danger focus:outline-none focus:ring-2 focus:ring-danger"
+					class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 				/>
 			</label>
 

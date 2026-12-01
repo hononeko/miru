@@ -177,11 +177,13 @@ describe('User profile Most Rewatched card', () => {
 		render(UserProfilePage);
 
 		const btn = await screen.findByRole('button', { name: /Severance · Pilot/ });
-		expect(btn.className).toContain('border-border/70');
+		expect(btn.className).toContain('bg-elevated');
+		expect(btn.className).not.toContain('border-border/70');
 		expect(btn.querySelector('svg')).toBeTruthy();
 
 		await fireEvent.click(btn);
 		expect(openSpy).toHaveBeenCalledWith('rk-ep', { serverId: 'srv-1' });
+		expect(screen.getByRole('link', { name: /View full history/ }).getAttribute('href')).toBe('/history?userId=u-1');
 	});
 
 	it('renders linked ServerBadges, recent play server badges, and narrows endpoints via ServerFilterBar', async () => {

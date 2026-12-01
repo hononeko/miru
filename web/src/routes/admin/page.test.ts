@@ -289,9 +289,9 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 		expect(screen.queryByText(/\/readyz/)).toBeNull();
 		expect(screen.queryByText(/IDEMPOTENT/)).toBeNull();
 
-		expect(screen.getByText('DISABLED')).toBeTruthy();
-		expect(screen.getAllByText('DRY-RUN WARN').length).toBeGreaterThanOrEqual(2);
-		expect(screen.getByText('ENFORCE')).toBeTruthy();
+		expect(screen.getByText('Disabled')).toBeTruthy();
+		expect(screen.getAllByText('Dry-run warn').length).toBeGreaterThanOrEqual(2);
+		expect(screen.getByText('Enforce')).toBeTruthy();
 		expect(screen.getByText('30m paused')).toBeTruthy();
 		expect(screen.getByText('Max 2 streams / user')).toBeTruthy();
 
@@ -305,8 +305,8 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 			expect(screen.getByRole('heading', { name: 'Configure 4K Video Transcode' })).toBeTruthy();
 		});
 
-		const modeSelect = screen.getByLabelText('Rule Mode') as HTMLSelectElement;
-		await fireEvent.change(modeSelect, { target: { value: 'WARN' } });
+		const modeGroup = screen.getByRole('radiogroup', { name: 'Guardrail rule mode' });
+		await fireEvent.click(within(modeGroup).getByRole('radio', { name: 'Dry-run warn' }));
 
 		const messageArea = screen.getByLabelText(/Viewer Message/i) as HTMLTextAreaElement;
 		await fireEvent.input(messageArea, { target: { value: 'Updated 4K dry-run warning' } });
@@ -370,7 +370,7 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 				params: { path: { id: 'acc-2' } },
 				body: { disabled: true }
 			});
-			expect(screen.getByText('DISABLED')).toBeTruthy();
+			expect(screen.getByText('Disabled')).toBeTruthy();
 			expect(screen.getByText(/Disabled account 'bob'/)).toBeTruthy();
 		});
 
@@ -388,8 +388,8 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 		});
 
 		const fixtureReset = ['Test', 'Reset', '0001'].join('');
-		const roleSelect = screen.getByLabelText('Account Role') as HTMLSelectElement;
-		await fireEvent.change(roleSelect, { target: { value: 'ADMIN' } });
+		const roleGroup = screen.getByRole('radiogroup', { name: 'Account role' });
+		await fireEvent.click(within(roleGroup).getByRole('radio', { name: 'Admin' }));
 		const resetInput = screen.getByLabelText(/Reset Password/i) as HTMLInputElement;
 		await fireEvent.input(resetInput, { target: { value: fixtureReset } });
 		await fireEvent.click(screen.getByRole('button', { name: 'Save Account Changes' }));
@@ -441,7 +441,10 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 
 		await fireEvent.click(screen.getAllByRole('button', { name: 'Manage' })[0]);
 		await waitFor(() => expect(screen.getByRole('heading', { name: 'Manage Account · admin' })).toBeTruthy());
-		expect((screen.getByLabelText(/Account Role/) as HTMLSelectElement).disabled).toBe(true);
+		const ownRoleGroup = screen.getByRole('radiogroup', { name: 'Account role' });
+		for (const radio of within(ownRoleGroup).getAllByRole('radio') as HTMLButtonElement[]) {
+			expect(radio.disabled).toBe(true);
+		}
 		expect(screen.getByText('Cannot demote your own account.')).toBeTruthy();
 		const disableSwitch = screen.getByRole('switch', { name: 'Disable Account' }) as HTMLButtonElement;
 		expect(disableSwitch.disabled).toBe(true);
@@ -470,7 +473,10 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 
 		await fireEvent.click(screen.getAllByRole('button', { name: 'Manage' })[0]);
 		await waitFor(() => expect(screen.getByRole('heading', { name: 'Manage Account · admin' })).toBeTruthy());
-		expect((screen.getByLabelText(/Account Role/) as HTMLSelectElement).disabled).toBe(true);
+		const lastAdminRoleGroup = screen.getByRole('radiogroup', { name: 'Account role' });
+		for (const radio of within(lastAdminRoleGroup).getAllByRole('radio') as HTMLButtonElement[]) {
+			expect(radio.disabled).toBe(true);
+		}
 		expect(screen.getByText('Cannot demote the last active admin account.')).toBeTruthy();
 	});
 
@@ -709,10 +715,10 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 		expect(screen.queryByText('Role set manually')).toBeNull();
 		expect(screen.queryByText('OIDC')).toBeNull();
 
-		async function openCarol(): Promise<HTMLSelectElement> {
+		async function openCarol(): Promise<HTMLElement> {
 			await fireEvent.click(screen.getAllByRole('button', { name: 'Manage' })[2]);
 			await waitFor(() => expect(screen.getByRole('heading', { name: 'Manage Account · sso-carol' })).toBeTruthy());
-			return screen.getByLabelText(/Account Role/) as HTMLSelectElement;
+			return screen.getByRole('radiogroup', { name: 'Account role' });
 		}
 		async function save(body: object) {
 			await fireEvent.click(screen.getByRole('button', { name: 'Save Account Changes' }));
@@ -726,25 +732,24 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 		}
 
 		// Her role comes from her groups. Choosing that same role by hand keeps it whatever the groups say.
-		let select = await openCarol();
+		let roleGroup = await openCarol();
 		expect(screen.getByText('OIDC')).toBeTruthy();
 		expect(screen.getByText('Role from SSO groups')).toBeTruthy();
-		expect(select.value).toBe('AUTO');
-		expect(select.selectedOptions[0].textContent?.trim()).toBe('From SSO groups (now USER)');
-		expect(screen.getByText(/Every SSO sign-in sets the role/)).toBeTruthy();
-		await fireEvent.change(select, { target: { value: 'USER' } });
+		expect(within(roleGroup).getByRole('radio', { name: 'SSO groups' }).getAttribute('aria-checked')).toBe('true');
+		expect(screen.getByText(/Every SSO sign-in sets the role.*currently USER/)).toBeTruthy();
+		await fireEvent.click(within(roleGroup).getByRole('radio', { name: 'User' }));
 		expect(screen.getByText(/SSO sign-in leaves this role as it is/)).toBeTruthy();
 		await save({ role: 'USER' });
 		// Row remains clean; Manage sheet shows the updated manual role badge
 		expect(screen.queryByText('Role set manually')).toBeNull();
 
-		select = await openCarol();
+		roleGroup = await openCarol();
 		expect(screen.getByText('Role set manually')).toBeTruthy();
-		expect(select.value).toBe('USER');
-		await fireEvent.change(select, { target: { value: 'AUTO' } });
+		expect(within(roleGroup).getByRole('radio', { name: 'User' }).getAttribute('aria-checked')).toBe('true');
+		await fireEvent.click(within(roleGroup).getByRole('radio', { name: 'SSO groups' }));
 		await save({ roleMode: 'AUTO' });
 
-		select = await openCarol();
+		roleGroup = await openCarol();
 		expect(screen.queryByText('Role set manually')).toBeNull();
 		expect(screen.getByText('Role from SSO groups')).toBeTruthy();
 	});
@@ -756,8 +761,8 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 		await fireEvent.click(screen.getAllByRole('button', { name: 'Manage' })[1]);
 		await waitFor(() => expect(screen.getByRole('heading', { name: 'Manage Account · bob' })).toBeTruthy());
 
-		const select = screen.getByLabelText('Account Role') as HTMLSelectElement;
-		expect([...select.options].map((option) => option.value)).toEqual(['USER', 'ADMIN']);
+		const roleGroup = screen.getByRole('radiogroup', { name: 'Account role' });
+		expect(within(roleGroup).getAllByRole('radio').map((radio) => radio.textContent?.trim())).toEqual(['User', 'Admin']);
 	});
 
 	describe('section navigation and URL synchronization', () => {
@@ -1051,14 +1056,14 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 
 			await chooseFile(sizedFile(1024));
 			await fireEvent.click(importButtons()[0]);
-			await waitFor(() => expect(importSection().textContent).toContain('DRY RUN PREVIEW'));
+			await waitFor(() => expect(importSection().textContent).toContain('Dry-run preview'));
 			expect(uploadCreates).toBe(1);
 			expect(chunkPuts).toBe(1);
 			expect(importSection().textContent).toContain('Staged on server');
 
 			// Run Import reuses staged uploadId without re-uploading!
 			await fireEvent.click(importButtons()[1]);
-			await waitFor(() => expect(importSection().textContent).toContain('IMPORT COMPLETE'));
+			await waitFor(() => expect(importSection().textContent).toContain('Import complete'));
 			expect(uploadCreates).toBe(1);
 			expect(chunkPuts).toBe(1);
 			expect(runCalls).toEqual([
@@ -1327,7 +1332,7 @@ describe('Admin console Jellyfin Quick Connect wizard', () => {
 			expect(screen.getByText('Environment override active (JELLYFIN_URL / JELLYFIN_API_KEY)')).toBeTruthy();
 		});
 		expect(screen.queryByRole('button', { name: /Connect Jellyfin|Reconnect Jellyfin/ })).toBeNull();
-		expect(screen.getByText('ENV MANAGED')).toBeTruthy();
+		expect(screen.getByText('Env managed')).toBeTruthy();
 	});
 
 	it('shows error states for Quick Connect disabled, non-admin rejection, and expired code, then completes happy path and refreshes stores', async () => {
@@ -1835,8 +1840,8 @@ describe('Admin console Server Disconnect & Remove flows', () => {
 			expect(screen.getByText('Env Plex')).toBeTruthy();
 		});
 
-		// Env-managed row shows ENV MANAGED and only allows Edit external URL (no Disconnect or Remove)
-		expect(screen.getAllByText('ENV MANAGED').length).toBeGreaterThanOrEqual(1);
+		// Env-managed row shows Env managed and only allows Edit external URL (no Disconnect or Remove)
+		expect(screen.getAllByText('Env managed').length).toBeGreaterThanOrEqual(1);
 		await fireEvent.click(screen.getByRole('button', { name: 'More actions for Env Plex' }));
 		const envMenu = await waitFor(() => screen.getByRole('menu'));
 		expect(within(envMenu).getByRole('menuitem', { name: 'Edit external URL' })).toBeTruthy();
@@ -1863,7 +1868,7 @@ describe('Admin console Server Disconnect & Remove flows', () => {
 			});
 			expect(screen.getByRole('status').textContent).toContain('Playback history, users, and libraries are kept');
 			expect(screen.getByRole('status').textContent).toContain('Jellyfin Dashboard -> API Keys');
-			expect(screen.getByText('DISCONNECTED')).toBeTruthy();
+			expect(screen.getByText('Disconnected')).toBeTruthy();
 		});
 
 		// Only 1 configured server remains in serversStore -> multi-server falls back
@@ -2091,11 +2096,13 @@ describe('Admin console Server Disconnect & Remove flows', () => {
 			return { data: {}, response: new Response(null, { status: 200 }) };
 		}) as never);
 
+		const openSpy = vi.spyOn(window, 'open').mockReturnValue(null);
 		render(AdminPage);
 		await waitFor(() => expect(screen.getByRole('button', { name: 'Connect with Plex' })).toBeTruthy());
 		await fireEvent.click(screen.getByRole('button', { name: 'Connect with Plex' }));
 
 		await waitFor(() => expect(screen.getByText('1. Select Plex Server')).toBeTruthy(), { timeout: 4_000 });
+		expect(openSpy).not.toHaveBeenCalled();
 
 		const extInput = screen.getByLabelText(/External URL/i) as HTMLInputElement;
 		await fireEvent.input(extInput, { target: { value: 'https://plex.example.com' } });
@@ -2203,7 +2210,7 @@ describe('Admin console API key revocation', () => {
 		expect(del).toHaveBeenCalledTimes(1);
 		expect(del).toHaveBeenCalledWith('/api/v1/admin/api-keys/{id}', { params: { path: { id: 'key-1' } } });
 		await waitFor(() => expect(screen.queryByRole('button', { name: 'Revoke API key Grafana' })).toBeNull());
-		expect(screen.getByText('REVOKED')).toBeTruthy();
+		expect(screen.getByText('Revoked')).toBeTruthy();
 	});
 });
 

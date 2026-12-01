@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onDestroy, untrack } from 'svelte';
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
 	import { api, MiruApiError, unwrap } from '$api/client';
@@ -16,30 +17,48 @@
 	import PageHeader from '$components/ui/PageHeader.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
+	import DailyActivityPanel from '$components/miru/DailyActivityPanel.svelte';
 	import PlayRow from '$components/miru/PlayRow.svelte';
 	import KpiCard from '$components/miru/KpiCard.svelte';
 	import UserNameEditor from '$components/miru/UserNameEditor.svelte';
 	import WrappedSection from '$components/miru/WrappedSection.svelte';
-	import BarChart, { type BarPoint } from '$components/miru/BarChart.svelte';
 	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import ServerFilterBar from '$components/miru/ServerFilterBar.svelte';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
+	import { latestRequest } from '$lib/latestRequest';
+	import { readRouteCache, writeRouteCache } from '$lib/routeCache';
 	import { authStore } from '$stores/auth.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { serversStore } from '$stores/servers.svelte';
 	import {
 		cn,
-		fillDailyPlaySeries,
 		formatActiveStreamBadge,
-		formatCalendarDate,
 		formatCount,
 		formatDurationSec,
 		formatStatPercent,
-		getCalendarDateAxisParts,
 		statBarWidth
 	} from '$lib/utils';
+
+	interface UserProfileSnapshot {
+		detail: UserDetailResponse;
+		stats: UserStatsResponse;
+	}
+
+	const profileCacheKey = (
+		id: string,
+		selectedRange: StatsRange,
+		selectedMetric: AnalyticsMetricPreference,
+		serverId: string | null
+	) => `user:${id}:${selectedRange}:${selectedMetric}:${serverId ?? 'all'}`;
+
+	const wrappedCacheKey = (
+		id: string,
+		year: number,
+		selectedMetric: AnalyticsMetricPreference,
+		serverId: string | null
+	) => `user:wrapped:${id}:${year}:${selectedMetric}:${serverId ?? 'all'}`;
 
 	let lastDefaultRange = preferencesStore.prefs.defaultStatsRange;
 	let range = $state<StatsRange>(lastDefaultRange);
@@ -47,12 +66,27 @@
 	let detail = $state<UserDetailResponse | null>(null);
 	let stats = $state<UserStatsResponse | null>(null);
 	let loading = $state(true);
+	let refreshing = $state(false);
 	let error = $state<string | null>(null);
 
 	const currentUtcYear = new Date().getUTCFullYear();
 	let wrappedYear = $state<number>(currentUtcYear);
 	let wrapped = $state<WrappedStatsResponse | null>(null);
 	let loadingWrapped = $state(false);
+	let wrappedError = $state<string | null>(null);
+
+	const startProfileRequest = latestRequest();
+	const startWrappedRequest = latestRequest();
+	let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+
+	function clearRefreshTimer() {
+		if (refreshTimer !== null) {
+			clearTimeout(refreshTimer);
+			refreshTimer = null;
+		}
+	}
+
+	onDestroy(clearRefreshTimer);
 
 	$effect(() => {
 		const nextDefault = preferencesStore.prefs.defaultStatsRange;
@@ -95,6 +129,14 @@
 		preferencesStore.prefs.analyticsMetric
 	);
 
+	const userHistoryHref = $derived.by(() => {
+		const params = new URLSearchParams();
+		if (userId) params.set('userId', userId);
+		if (selectedServerId) params.set('serverId', selectedServerId);
+		const qs = params.toString();
+		return qs ? `/history?${qs}` : '/history';
+	});
+
 	const availableYears = $derived.by(() => {
 		const years = new Set<number>([currentUtcYear, currentUtcYear - 1, currentUtcYear - 2]);
 		for (const play of detail?.recentPlays ?? []) {
@@ -111,11 +153,30 @@
 		serverId: string | null
 	) {
 		if (!id) return;
+		const isLatest = startProfileRequest();
+		clearRefreshTimer();
 		if (!authStore.isAdmin) {
 			loading = false;
+			refreshing = false;
 			return;
 		}
-		loading = true;
+
+		const cacheKey = profileCacheKey(id, selectedRange, selectedMetric, serverId);
+		const cached = readRouteCache<UserProfileSnapshot>(cacheKey);
+		if (cached) {
+			detail = cached.detail;
+			stats = cached.stats;
+			loading = false;
+		} else if (!detail || detail.user.id !== id) {
+			detail = null;
+			stats = null;
+			loading = true;
+		}
+		if (detail !== null) {
+			refreshTimer = setTimeout(() => {
+				if (isLatest()) refreshing = true;
+			}, 150);
+		}
 		error = null;
 		try {
 			const [dRes, sRes] = await Promise.all([
@@ -136,12 +197,24 @@
 					}
 				})
 			]);
-			detail = unwrap(dRes);
-			stats = unwrap(sRes);
+			if (!isLatest()) return;
+			const nextDetail = unwrap(dRes);
+			const nextStats = unwrap(sRes);
+			detail = nextDetail;
+			stats = nextStats;
+			writeRouteCache<UserProfileSnapshot>(cacheKey, {
+				detail: nextDetail,
+				stats: nextStats
+			});
 		} catch (e) {
+			if (!isLatest()) return;
 			error = e instanceof MiruApiError ? e.detail : 'Failed to load user profile';
 		} finally {
-			loading = false;
+			if (isLatest()) {
+				clearRefreshTimer();
+				loading = false;
+				refreshing = false;
+			}
 		}
 	}
 
@@ -183,9 +256,16 @@
 		serverId: string | null
 	) {
 		if (!id || !authStore.isAdmin) return;
-		loadingWrapped = true;
+		const isLatest = startWrappedRequest();
+		const cacheKey = wrappedCacheKey(id, year, selectedMetric, serverId);
+		const cached = readRouteCache<WrappedStatsResponse>(cacheKey);
+		if (cached) {
+			wrapped = cached;
+		}
+		loadingWrapped = cached === null;
+		wrappedError = null;
 		try {
-			wrapped = unwrap(
+			const res = unwrap(
 				await api.GET('/api/v1/stats/wrapped/{year}', {
 					params: {
 						path: { year },
@@ -197,10 +277,17 @@
 					}
 				})
 			);
-		} catch {
+			if (!isLatest()) return;
+			wrapped = res;
+			writeRouteCache(cacheKey, res);
+		} catch (e) {
+			if (!isLatest()) return;
 			wrapped = null;
+			wrappedError = e instanceof MiruApiError ? e.detail : 'Failed to load Year in Review';
 		} finally {
-			loadingWrapped = false;
+			if (isLatest()) {
+				loadingWrapped = false;
+			}
 		}
 	}
 
@@ -215,12 +302,24 @@
 			void goto('/');
 			return;
 		}
-		void loadProfile(userId, range, analyticsMetric, selectedServerId);
+		const id = userId;
+		const r = range;
+		const m = analyticsMetric;
+		const sid = selectedServerId;
+		untrack(() => {
+			void loadProfile(id, r, m, sid);
+		});
 	});
 
 	$effect(() => {
 		if (!authStore.loading && authStore.isAdmin && userId) {
-			void loadWrapped(userId, wrappedYear, analyticsMetric, selectedServerId);
+			const id = userId;
+			const year = wrappedYear;
+			const m = analyticsMetric;
+			const sid = selectedServerId;
+			untrack(() => {
+				void loadWrapped(id, year, m, sid);
+			});
 		}
 	});
 
@@ -254,39 +353,6 @@
 			subtitle
 		};
 	});
-
-	const dailyDays = $derived(fillDailyPlaySeries(stats?.playsPerDay ?? [], range));
-
-	const dailyBars = $derived.by<BarPoint[]>(() => {
-		const days = dailyDays;
-		return days.map((d, idx) => {
-			const axis = getCalendarDateAxisParts(d.date, idx > 0 ? days[idx - 1].date : null);
-			const formattedDate = formatCalendarDate(d.date, preferencesStore.prefs.dateFormat);
-			const playsText = formatCount(d.playCount, 'play', 'plays');
-			return {
-				id: d.date,
-				label: axis.dayLabel,
-				subLabel: axis.monthLabel,
-				value: analyticsMetric === 'duration' ? d.watchDurationSec : d.playCount,
-				tooltip: `${formattedDate}: ${playsText} (${formatDurationSec(d.watchDurationSec)})`,
-				ariaLabel: `${formattedDate}: ${playsText}, ${formatDurationSec(d.watchDurationSec)}`
-			};
-		});
-	});
-
-	const peakDay = $derived.by(() => {
-		const days = stats?.playsPerDay ?? [];
-		if (days.length === 0) return null;
-		return days.reduce(
-			(best, cur) =>
-				(analyticsMetric === 'duration'
-					? cur.watchDurationSec > best.watchDurationSec
-					: cur.playCount > best.playCount)
-					? cur
-					: best,
-			days[0]
-		);
-	});
 </script>
 
 <svelte:head>
@@ -301,12 +367,12 @@
 	{:else if error}
 		<div class="flex flex-col gap-3">
 			<PageHeader title="User profile" back={{ href: '/users', label: 'Users' }} />
-			<div class="rounded-xl border border-danger/50 bg-danger-soft px-4 py-3 text-xs text-danger">
+			<div role="alert" class="rounded-xl border border-danger/50 bg-danger-soft px-4 py-3 text-xs text-danger">
 				{error}
 			</div>
 		</div>
 	{:else if loading && !detail}
-		<div class="rounded-xl border border-border bg-surface p-10 text-center text-xs text-fg-muted">
+		<div class="rounded-xl border border-border bg-surface p-10 text-center text-xs text-fg-muted shadow-xs dark:shadow-none">
 			Loading user profile…
 		</div>
 	{:else if detail && stats}
@@ -373,223 +439,178 @@
 			}}
 		/>
 
-		<!-- KPIs (Plays, Watch Time, Avg Completion, Longest Binge Streak, Direct Play, Transcodes) -->
-		<section class="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-6 lg:gap-4">
-			<KpiCard
-				label={`Plays (${range})`}
-				value={stats.totalPlays.toLocaleString()}
-				subtitle={detail.totalPlays > 0 ? `${formatCount(detail.totalPlays, 'lifetime play', 'lifetime plays')}` : 'No plays yet'}
-			/>
-			<KpiCard
-				label={`Watch Time (${range})`}
-				value={stats.totalPlays > 0 ? formatDurationSec(stats.totalWatchDurationSec) : '—'}
-				subtitle={detail.totalPlays > 0 ? `${formatDurationSec(detail.totalWatchDurationSec)} lifetime` : 'No plays yet'}
-			/>
-			<KpiCard
-				label="Avg Completion"
-				value={stats.totalPlays > 0 ? formatStatPercent(stats.averageCompletionPercent) : '—'}
-				subtitle={stats.totalPlays > 0 ? formatCount(stats.completedPlays, 'completed play', 'completed plays') : 'No plays yet'}
-			/>
-			<KpiCard
-				label="Longest Binge Streak"
-				value={stats.totalPlays > 0 ? formatCount(stats.longestBingeStreakDays, 'day', 'days') : '—'}
-				subtitle={stats.totalPlays > 0 ? `Peak ${formatCount(stats.maxDailyPlays, 'play', 'plays')} in a day` : 'No plays yet'}
-			/>
-			<KpiCard
-				label="Direct Play"
-				value={stats.decisionBreakdown.total > 0 ? formatStatPercent(stats.decisionBreakdown.directPlayPercent) : '—'}
-				subtitle={stats.decisionBreakdown.total > 0
-					? `${stats.decisionBreakdown.directPlay} Direct Play · ${stats.decisionBreakdown.directStream} Direct Stream`
-					: 'No plays yet'}
-			/>
-			<KpiCard
-				label="Transcodes"
-				value={transcodeSummary.value}
-				subtitle={transcodeSummary.subtitle}
-			/>
-		</section>
+		<div class={cn('flex flex-col gap-5 transition-opacity duration-150', refreshing && 'opacity-65')}>
+			<!-- KPIs (Plays, Watch Time, Avg Completion, Longest Binge Streak, Direct Play, Transcodes) -->
+			<section class="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:gap-4">
+				<KpiCard
+					label={`Plays (${range})`}
+					value={stats.totalPlays.toLocaleString()}
+					subtitle={detail.totalPlays > 0 ? `${formatCount(detail.totalPlays, 'lifetime play', 'lifetime plays')}` : 'No plays yet'}
+				/>
+				<KpiCard
+					label={`Watch Time (${range})`}
+					value={stats.totalPlays > 0 ? formatDurationSec(stats.totalWatchDurationSec) : '—'}
+					subtitle={detail.totalPlays > 0 ? `${formatDurationSec(detail.totalWatchDurationSec)} lifetime` : 'No plays yet'}
+				/>
+				<KpiCard
+					label="Avg Completion"
+					value={stats.totalPlays > 0 ? formatStatPercent(stats.averageCompletionPercent) : '—'}
+					subtitle={stats.totalPlays > 0 ? formatCount(stats.completedPlays, 'completed play', 'completed plays') : 'No plays yet'}
+				/>
+				<KpiCard
+					label="Longest Binge Streak"
+					value={stats.totalPlays > 0 ? formatCount(stats.longestBingeStreakDays, 'day', 'days') : '—'}
+					subtitle={stats.totalPlays > 0 ? `Peak ${formatCount(stats.maxDailyPlays, 'play', 'plays')} in a day` : 'No plays yet'}
+				/>
+				<KpiCard
+					label="Direct Play"
+					value={stats.decisionBreakdown.total > 0 ? formatStatPercent(stats.decisionBreakdown.directPlayPercent) : '—'}
+					subtitle={stats.decisionBreakdown.total > 0
+						? `${stats.decisionBreakdown.directPlay} Direct Play · ${stats.decisionBreakdown.directStream} Direct Stream`
+						: 'No plays yet'}
+				/>
+				<KpiCard
+					label="Transcodes"
+					value={transcodeSummary.value}
+					subtitle={transcodeSummary.subtitle}
+				/>
+			</section>
 
-		<!-- Daily Activity + Most Rewatched + Top Platforms -->
-		<section class="grid grid-cols-1 gap-4 lg:grid-cols-2">
-			<div class="flex flex-col justify-between gap-4 rounded-xl border border-border bg-surface p-4 lg:col-span-2">
-				<div class="flex items-center justify-between gap-2">
-					<h2 class="font-heading text-sm font-semibold text-fg-primary">
-						Daily Activity ({range})
-					</h2>
-					{#if peakDay && (analyticsMetric === 'duration' ? peakDay.watchDurationSec > 0 : peakDay.playCount > 0)}
-						<span class="font-mono text-xs font-medium text-fg-secondary tabular-nums">
-							Peak: {analyticsMetric === 'duration' ? formatDurationSec(peakDay.watchDurationSec) : formatCount(peakDay.playCount, 'play', 'plays')} ({peakDay.date})
-						</span>
-					{/if}
-				</div>
-				<BarChart points={dailyBars} heightClass="h-36">
-					{#snippet detail(_point, idx, close)}
-						{@const day = dailyDays[idx]}
-						{#if day}
-							<div class="flex flex-col gap-2 text-xs">
-								<div class="flex items-center justify-between gap-2 border-b border-border pb-2">
-									<div class="flex items-center gap-1.5">
-										<span class="font-mono text-xs font-semibold text-fg-primary">
-											{formatCalendarDate(day.date, preferencesStore.prefs.dateFormat)}
-										</span>
-										{#if peakDay?.date === day.date}
-											<Tag tone="neutral">Peak</Tag>
-										{/if}
-									</div>
-									<span class="font-mono text-xs text-cyan-hi tabular-nums">
-										{formatCount(day.playCount, 'play', 'plays')} · {formatDurationSec(day.watchDurationSec)}
-									</span>
-								</div>
+			<!-- Daily Activity + Most Rewatched + Top Platforms -->
+			<section class="grid grid-cols-1 gap-4 lg:grid-cols-2">
+				<DailyActivityPanel
+					playsPerDay={stats.playsPerDay}
+					{range}
+					metric={analyticsMetric}
+					selectedServerId={userServerId}
+					{userId}
+					{loading}
+					class="lg:col-span-2"
+				/>
 
-								{#if day.playCount === 0}
-									<p class="text-xs text-fg-muted">No plays recorded</p>
-								{:else if day.media.length > 0}
-									<div class="flex max-h-48 flex-col gap-1 overflow-y-auto">
-										{#each day.media as item (`${item.mediaType}:${item.ratingKey}:${item.title}`)}
-											<button
-												type="button"
-												onclick={() => {
-													close();
-													void mediaDetailsModal.open(item.ratingKey, {
-														preferSeries: item.mediaType === 'show',
-														...(userServerId ? { serverId: userServerId } : {})
-													});
-												}}
-												class="group flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg bg-elevated px-2.5 py-1.5 text-left transition-colors hover:bg-subtle/80"
-											>
-												<span class="truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-cyan-hi">
-													{item.title}
-												</span>
-												<span class="shrink-0 font-mono text-xs text-fg-secondary tabular-nums">
+				<div class="flex flex-col justify-between gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none">
+					<div class="flex flex-col gap-3">
+						<div class="flex items-center justify-between gap-2">
+							<h2 class="font-heading text-sm font-semibold text-fg-primary">Most Rewatched</h2>
+						</div>
+						{#if stats.mostRewatched.length === 0}
+							<EmptyState compact title="Nothing watched twice in this range" />
+						{:else}
+							<div class="flex flex-col gap-2">
+								{#each stats.mostRewatched.slice(0, 4) as item, idx (item.ratingKey)}
+									<button
+										type="button"
+										onclick={() => {
+											void mediaDetailsModal.open(item.ratingKey, userServerId ? { serverId: userServerId } : undefined);
+										}}
+										class="group flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg bg-elevated px-3 py-2 text-left transition-[background-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:active:scale-100"
+									>
+										<div class="flex min-w-0 items-center gap-2.5">
+											<span class="font-mono text-xs font-bold text-fg-secondary tabular-nums">
+												{String(idx + 1).padStart(2, '0')}
+											</span>
+											<div class="min-w-0">
+												<p class="truncate font-heading text-xs font-semibold text-fg-primary transition-colors group-hover:text-cyan-hi">
+													{item.grandparentTitle ? `${item.grandparentTitle} · ${item.title}` : item.title}
+												</p>
+												<p class="text-xs text-fg-muted">
 													{formatCount(item.playCount, 'play', 'plays')} · {formatDurationSec(item.watchDurationSec)}
-												</span>
-											</button>
-										{/each}
-									</div>
-								{/if}
+												</p>
+											</div>
+										</div>
+										<div class="flex shrink-0 items-center gap-1.5">
+											<Tag tone="neutral" mono>{item.playCount}x</Tag>
+											<ChevronRight
+												class="h-4 w-4 shrink-0 text-fg-muted transition-[color,transform] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:group-hover:translate-x-0"
+												aria-hidden="true"
+											/>
+										</div>
+									</button>
+								{/each}
 							</div>
 						{/if}
-					{/snippet}
-				</BarChart>
-			</div>
-
-			<div class="flex flex-col justify-between gap-4 rounded-xl border border-border bg-surface p-4">
-				<div class="flex flex-col gap-3">
-					<div class="flex items-center justify-between gap-2">
-						<h2 class="font-heading text-sm font-semibold text-fg-primary">Most Rewatched</h2>
 					</div>
-					{#if stats.mostRewatched.length === 0}
-						<EmptyState compact title="Nothing watched twice in this range" />
-					{:else}
-						<div class="flex flex-col gap-2">
-							{#each stats.mostRewatched.slice(0, 4) as item, idx (item.ratingKey)}
-								<button
-									type="button"
-									onclick={() => {
-										void mediaDetailsModal.open(item.ratingKey, userServerId ? { serverId: userServerId } : undefined);
-									}}
-									class="group flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-xl border border-border/70 bg-elevated/75 px-3 py-2 text-left transition-[background-color,border-color,box-shadow,transform] duration-150 ease-[var(--ease-out-quart)] hover:border-cyan/60 hover:bg-subtle/70 hover:shadow-xs active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring dark:hover:shadow-none motion-reduce:active:scale-100"
-								>
-									<div class="flex min-w-0 items-center gap-2.5">
-										<span class="font-mono text-xs font-bold text-fg-secondary tabular-nums">
-											{String(idx + 1).padStart(2, '0')}
+				</div>
+
+				<div class="flex flex-col justify-between gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none">
+					<div class="flex flex-col gap-3">
+						<h2 class="font-heading text-sm font-semibold text-fg-primary">Top Platforms</h2>
+						{#if stats.topPlatforms.length === 0}
+							<EmptyState compact title="No plays in this range" />
+						{:else}
+							{#each stats.topPlatforms.slice(0, 4) as plat, idx}
+								<div class="flex flex-col gap-1">
+									<div class="flex items-center justify-between text-xs">
+										<span class="truncate font-medium text-fg-primary">{plat.platform}</span>
+										<span class="shrink-0 font-mono text-xs text-fg-secondary tabular-nums">
+											{analyticsMetric === 'duration' ? formatDurationSec(plat.watchDurationSec) : plat.playCount} · {formatStatPercent(plat.percent)}
 										</span>
-										<div class="min-w-0">
-											<p class="truncate font-heading text-xs font-semibold text-fg-primary transition-colors group-hover:text-cyan-hi">
-												{item.grandparentTitle ? `${item.grandparentTitle} · ${item.title}` : item.title}
-											</p>
-											<p class="text-xs text-fg-muted">
-												{formatCount(item.playCount, 'play', 'plays')} · {formatDurationSec(item.watchDurationSec)}
-											</p>
-										</div>
 									</div>
-									<div class="flex shrink-0 items-center gap-1.5">
-										<Tag tone="neutral" mono>{item.playCount}x</Tag>
-										<ChevronRight
-											class="h-4 w-4 shrink-0 text-fg-muted transition-[color,transform] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:group-hover:translate-x-0"
-											aria-hidden="true"
-										/>
+									<div class="h-1.5 w-full overflow-hidden rounded-full bg-subtle">
+										<div
+											class={`h-full rounded-full transition-[width] duration-500 ease-[var(--ease-out-quart)] ${idx === 0 ? 'bg-chart-1' : 'bg-chart-2'} ${plat.percent > 0 ? 'min-w-0.5' : ''}`}
+											style:width={statBarWidth(plat.percent)}
+										></div>
 									</div>
-								</button>
+								</div>
+							{/each}
+						{/if}
+					</div>
+
+					{#if stats.libraryBreakdown.length > 0}
+						<div class="flex flex-wrap gap-1.5 border-t border-border pt-3">
+							{#each stats.libraryBreakdown as lib}
+								<Tag tone="neutral">
+									{lib.librarySectionTitle || 'Unknown library'} · {formatStatPercent(lib.percent, 0)}
+								</Tag>
 							{/each}
 						</div>
 					{/if}
 				</div>
-			</div>
+			</section>
 
-			<div class="flex flex-col justify-between gap-4 rounded-xl border border-border bg-surface p-4">
-				<div class="flex flex-col gap-3">
-					<h2 class="font-heading text-sm font-semibold text-fg-primary">Top Platforms</h2>
-					{#if stats.topPlatforms.length === 0}
-						<EmptyState compact title="No plays in this range" />
-					{:else}
-						{#each stats.topPlatforms.slice(0, 4) as plat, idx}
-							<div class="flex flex-col gap-1">
-								<div class="flex items-center justify-between text-xs">
-									<span class="truncate font-medium text-fg-primary">{plat.platform}</span>
-									<span class="shrink-0 font-mono text-xs text-fg-secondary tabular-nums">
-										{analyticsMetric === 'duration' ? formatDurationSec(plat.watchDurationSec) : plat.playCount} · {formatStatPercent(plat.percent)}
-									</span>
-								</div>
-								<div class="h-1.5 w-full overflow-hidden rounded-full bg-subtle">
-									<div
-										class={`h-full rounded-full transition-[width] duration-500 ease-[var(--ease-out-quart)] ${idx === 0 ? 'bg-chart-1' : 'bg-chart-2'} ${plat.percent > 0 ? 'min-w-0.5' : ''}`}
-										style:width={statBarWidth(plat.percent)}
-									></div>
-								</div>
-							</div>
-						{/each}
-					{/if}
+			<!-- Year in Review (Wrapped) Section -->
+			<WrappedSection
+				{wrapped}
+				loading={loadingWrapped}
+				error={wrappedError}
+				year={wrappedYear}
+				years={availableYears}
+				onyearchange={(year) => (wrappedYear = year)}
+				subjectName={detail.user.displayName || detail.user.username || 'User'}
+				{analyticsMetric}
+				serverId={userServerId}
+			/>
+
+			<!-- Recent Plays -->
+			<section class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none">
+				<div class="flex items-center justify-between">
+					<h2 class="font-heading text-sm font-semibold text-fg-primary">Recent Plays</h2>
+					<a
+						href={userHistoryHref}
+						class="inline-flex min-h-6 items-center font-heading text-xs font-semibold text-cyan-hi hover:underline"
+					>
+						View full history →
+					</a>
 				</div>
 
-				{#if stats.libraryBreakdown.length > 0}
-					<div class="flex flex-wrap gap-1.5 border-t border-border pt-3">
-						{#each stats.libraryBreakdown as lib}
-							<Tag tone="neutral" mono>
-								{lib.librarySectionTitle || 'Unknown library'} · {formatStatPercent(lib.percent, 0)}
-							</Tag>
+				{#if detail.recentPlays.length === 0}
+					<EmptyState compact title="No plays yet" />
+				{:else}
+					<div class="flex flex-col gap-2">
+						{#each detail.recentPlays.slice(0, 6) as play (play.id)}
+							<PlayRow
+								play={{ ...play, serverId: play.serverId ?? detail.user.serverId }}
+								showUser={false}
+								showServer={serversStore.hasMultipleServers ||
+									linkedProfiles.length > 1 ||
+									serversStore.isDisconnected(play.serverId)}
+								inset
+							/>
 						{/each}
 					</div>
 				{/if}
-			</div>
-		</section>
-
-		<!-- Year in Review (Wrapped) Section -->
-		<WrappedSection
-			{wrapped}
-			loading={loadingWrapped}
-			year={wrappedYear}
-			years={availableYears}
-			onyearchange={(year) => (wrappedYear = year)}
-			subjectName={detail.user.displayName || detail.user.username || 'User'}
-			{analyticsMetric}
-		/>
-
-		<!-- Recent Plays -->
-		<section class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
-			<div class="flex items-center justify-between">
-				<h2 class="font-heading text-sm font-semibold text-fg-primary">Recent Plays</h2>
-				<a href="/history" class="font-heading text-xs font-semibold text-cyan-hi hover:underline">
-					View full history →
-				</a>
-			</div>
-
-			{#if detail.recentPlays.length === 0}
-				<EmptyState compact title="No plays yet" />
-			{:else}
-				<div class="flex flex-col gap-2">
-					{#each detail.recentPlays.slice(0, 6) as play (play.id)}
-						<PlayRow
-							play={{ ...play, serverId: play.serverId ?? detail.user.serverId }}
-							showUser={false}
-							showServer={serversStore.hasMultipleServers ||
-								linkedProfiles.length > 1 ||
-								serversStore.isDisconnected(play.serverId)}
-							inset
-						/>
-					{/each}
-				</div>
-			{/if}
-		</section>
+			</section>
+		</div>
 	{/if}
 </div>

@@ -281,7 +281,7 @@ test.describe('Live Activity SSE, stream lifecycle, KPI strip & Top Watched rang
 		await page.getByRole('tab', { name: 'Guardrails' }).click();
 		const auditSection = page.locator('section').filter({ hasText: 'Termination & Guardrail Audit Log' });
 		await expect(auditSection).toContainText('Please switch to 1080p for now');
-		await expect(auditSection).toContainText('FAILED');
+		await expect(auditSection).toContainText('Failed');
 		await expect(auditSection).toContainText('Alice Admin');
 	});
 

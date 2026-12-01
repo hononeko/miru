@@ -16,7 +16,7 @@
 	import EmptyState from '$components/ui/EmptyState.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
 	import PlayRow from '$components/miru/PlayRow.svelte';
-	import Button from '$components/ui/Button.svelte';
+	import Button, { buttonVariants } from '$components/ui/Button.svelte';
 	import Sheet from '$components/ui/Sheet.svelte';
 	import PlayDetailContent from '$components/miru/PlayDetailContent.svelte';
 	import HistoryAnalyticsSection from '$components/miru/HistoryAnalyticsSection.svelte';
@@ -46,14 +46,15 @@
 	type SortField = 'stopped_at' | 'title' | 'watched_duration' | 'completion_percent';
 	type SortDirection = 'asc' | 'desc';
 
-	const COLUMNS: ReadonlyArray<{ label: string; sort?: SortField; alignRight?: boolean }> = [
+	const COLUMNS: ReadonlyArray<{ label: string; sort?: SortField; alignRight?: boolean; srOnly?: boolean }> = [
 		{ label: 'When', sort: 'stopped_at' },
 		{ label: 'User' },
 		{ label: 'Media', sort: 'title' },
 		{ label: 'Player' },
 		{ label: 'Decision' },
 		{ label: 'Duration', sort: 'watched_duration', alignRight: true },
-		{ label: 'Done', sort: 'completion_percent', alignRight: true }
+		{ label: 'Done', sort: 'completion_percent', alignRight: true },
+		{ label: 'Details', alignRight: true, srOnly: true }
 	];
 
 	const visibleColumns = $derived(
@@ -84,9 +85,10 @@
 		Boolean(initialFromParam && !Number.isNaN(Date.parse(initialFromParam))) ||
 		Boolean(initialToParam && !Number.isNaN(Date.parse(initialToParam)));
 	const initialQParam = initialUrlParams?.get('q')?.trim() ?? '';
+	const initialUserIdParam = initialUrlParams?.get('userId')?.trim() ?? '';
 	const initialServerParam = initialUrlParams?.get('serverId')?.trim() || null;
 	const initialLog =
-		!initialHasTimeParam && !initialQParam
+		!initialHasTimeParam && !initialQParam && !initialUserIdParam
 			? readRouteCache<HistoryLogSnapshot>(historyLogKey(initialServerParam))
 			: null;
 	const initialUsers = readRouteCache<UserSummaryDto[]>(historyUsersKey(initialServerParam));
@@ -158,6 +160,14 @@
 			sortBy = field;
 			sortDir = INITIAL_SORT_DIR[field];
 		}
+		jumpStatus = null;
+		pageNum = 1;
+	}
+
+	function clearSearch() {
+		if (debounceTimer) clearTimeout(debounceTimer);
+		searchInput = '';
+		q = '';
 		jumpStatus = null;
 		pageNum = 1;
 	}
@@ -475,6 +485,7 @@
 	});
 
 	let lastUrlQ = $state<string | null>(null);
+	let lastUrlUserId = $state<string | null>(null);
 	let lastUrlServerId = $state<string | null>(null);
 	let lastUrlWindow = $state<string | null>(null);
 	$effect(() => {
@@ -497,6 +508,15 @@
 			if (paramQ) {
 				searchInput = paramQ;
 				q = paramQ;
+				pageNum = 1;
+				jumpToLog = true;
+			}
+		}
+		const paramUserId = page.url.searchParams.get('userId')?.trim() ?? '';
+		if (paramUserId !== lastUrlUserId) {
+			lastUrlUserId = paramUserId;
+			if (paramUserId && authStore.isAdmin) {
+				userId = paramUserId;
 				pageNum = 1;
 				jumpToLog = true;
 			}
@@ -601,7 +621,7 @@
 			{#if !authStore.isUnlinkedUser}
 				<a
 					href="#playback-log"
-					class="inline-flex min-h-7 items-center gap-1 rounded-lg border border-border bg-surface px-2.5 py-1 font-heading text-xs font-semibold text-fg-secondary transition-colors hover:border-border-strong hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+					class={buttonVariants({ variant: 'outline', size: 'sm' })}
 				>
 					Playback Log ↓
 				</a>
@@ -629,7 +649,7 @@
 		id="playback-log"
 		bind:this={playbackLogEl}
 		aria-label="Playback log"
-		class="mt-2 flex scroll-mt-4 flex-col gap-4 border-t border-border pt-6 sm:pt-7"
+		class="mt-2 flex scroll-mt-20 flex-col gap-4 border-t border-border pt-6 sm:pt-7 md:scroll-mt-4"
 	>
 		<div class="flex flex-wrap items-baseline justify-between gap-2">
 			<h2 class="font-heading text-base font-semibold text-fg-primary">Playback Log</h2>
@@ -654,21 +674,20 @@
 				aria-keyshortcuts="/"
 				title="Press / to focus search"
 				class={cn(
-					'w-full rounded-lg border border-input-border bg-surface py-2 pl-9 text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring [&::-webkit-search-cancel-button]:hidden',
-					hasActiveFilters ? 'pr-24' : 'pr-3 sm:pr-10'
+					'h-9 w-full rounded-lg border border-input-border bg-surface pl-9 text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring [&::-webkit-search-cancel-button]:hidden',
+					searchInput ? 'pr-9' : 'pr-3 sm:pr-10'
 				)}
 			/>
-			{#if hasActiveFilters}
-				<Button
-					variant="ghost"
-					size="sm"
-					onclick={clearFilters}
-					title="Clear the search and all filters"
-					class="absolute right-1 top-1/2 h-7 -translate-y-1/2 gap-1.5 px-2.5"
+			{#if searchInput}
+				<button
+					type="button"
+					onclick={clearSearch}
+					aria-label="Clear search"
+					title="Clear search"
+					class="absolute right-1 top-1/2 inline-flex h-7 w-7 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
 				>
-					Reset
 					<X class="h-3.5 w-3.5" />
-				</Button>
+				</button>
 			{:else}
 				<kbd
 					aria-hidden="true"
@@ -689,7 +708,7 @@
 						pageNum = 1;
 					}}
 					aria-label="Filter by user"
-					class="rounded-lg border border-input-border bg-surface px-2.5 py-2 text-xs font-medium text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+					class="h-9 rounded-lg border border-input-border bg-surface px-2.5 text-sm font-medium text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 				>
 					<option value="">All Users</option>
 					{#each users as u}
@@ -705,7 +724,7 @@
 					pageNum = 1;
 				}}
 				aria-label="Filter by media type"
-				class="rounded-lg border border-input-border bg-surface px-2.5 py-2 text-xs font-medium text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+				class="h-9 rounded-lg border border-input-border bg-surface px-2.5 text-sm font-medium text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 			>
 				<option value="">All Types</option>
 				<option value="movie">Movies</option>
@@ -721,7 +740,7 @@
 					pageNum = 1;
 				}}
 				aria-label="Filter by stream decision"
-				class="rounded-lg border border-input-border bg-surface px-2.5 py-2 text-xs font-medium text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+				class="h-9 rounded-lg border border-input-border bg-surface px-2.5 text-sm font-medium text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 			>
 				<option value="">All Decisions</option>
 				<option value="direct_play">Direct Play</option>
@@ -740,7 +759,7 @@
 					disabled={jumpingToDate}
 					onchange={(e) => void jumpToDate(e.currentTarget.value)}
 					aria-label="Jump to date"
-					class="rounded-lg border border-input-border bg-surface px-2.5 py-2 font-mono text-xs text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+					class="h-9 rounded-lg border border-input-border bg-surface px-2.5 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 				/>
 			</div>
 
@@ -750,7 +769,7 @@
 					value={sortBy}
 					onchange={(e) => sortByField(e.currentTarget.value as SortField)}
 					aria-label="Sort by"
-					class="rounded-lg border border-input-border bg-surface px-2.5 py-2 text-xs font-medium text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+					class="h-9 rounded-lg border border-input-border bg-surface px-2.5 text-sm font-medium text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 				>
 					{#each COLUMNS as column (column.label)}
 						{#if column.sort}
@@ -771,6 +790,18 @@
 					{/if}
 				</Button>
 			</div>
+
+			{#if hasActiveFilters}
+				<Button
+					variant="ghost"
+					size="md"
+					onclick={clearFilters}
+					title="Clear the search and all filters"
+				>
+					<X class="h-3.5 w-3.5" />
+					Clear filters
+				</Button>
+			{/if}
 		</div>
 	</div>
 
@@ -786,7 +817,7 @@
 					type="button"
 					onclick={clearTimeWindow}
 					aria-label="Remove the time filter"
-					class="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded-full hover:bg-cyan/20"
+					class="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-full hover:bg-cyan/20"
 				>
 					<X class="h-3 w-3" />
 				</button>
@@ -801,7 +832,7 @@
 	{/if}
 
 	{#if error}
-		<div class="rounded-xl border border-danger/50 bg-danger-soft px-4 py-3 text-xs text-danger">
+		<div role="alert" class="rounded-xl border border-danger/50 bg-danger-soft px-4 py-3 text-xs text-danger">
 			{error}
 		</div>
 	{/if}
@@ -809,11 +840,11 @@
 	<!-- DESKTOP TABLE (>= md) -->
 	<div
 		class={cn(
-			'hidden md:block overflow-hidden rounded-xl border border-border bg-surface transition-opacity duration-150',
+			'hidden md:block overflow-hidden rounded-xl border border-border bg-surface shadow-xs transition-opacity duration-150 dark:shadow-none',
 			refreshing && items.length > 0 && 'opacity-65'
 		)}
 	>
-		<div class="overflow-x-auto">
+		<div class="relative overflow-x-auto">
 			<table class="w-full border-collapse text-left">
 				<thead>
 					<tr class="border-b border-border bg-elevated font-heading text-xs font-semibold text-fg-muted">
@@ -843,6 +874,10 @@
 											<ArrowUp class="h-3 w-3 text-fg-primary" />
 										{/if}
 									</button>
+								</th>
+							{:else if column.srOnly}
+								<th class={cn('relative px-4 py-2.5', column.alignRight && 'text-right')}>
+									<span class="sr-only">{column.label}</span>
 								</th>
 							{:else}
 								<th class="px-4 py-2.5">{column.label}</th>
@@ -929,6 +964,20 @@
 								>
 									{Math.round(item.completionPercent)}%
 								</td>
+								<td class="whitespace-nowrap px-4 py-3 text-right">
+									<button
+										type="button"
+										onclick={(e) => {
+											e.stopPropagation();
+											void openDetail(item.id);
+										}}
+										aria-label="Play details"
+										title={`View play details for ${titles.primary}`}
+										class="inline-flex min-h-6 cursor-pointer items-center rounded-sm font-heading text-xs font-semibold text-cyan-hi hover:underline"
+									>
+										Details
+									</button>
+								</td>
 							</tr>
 						{/each}
 					{/if}
@@ -971,7 +1020,7 @@
 			<nav aria-label="History pagination" class="flex flex-wrap items-center gap-2">
 				<div class="flex items-center gap-1.5">
 					<Button
-						variant="secondary"
+						variant="outline"
 						size="sm"
 						disabled={pageNum <= 1 || loading}
 						onclick={() => goToPage(pageNum - 1)}
@@ -1007,7 +1056,7 @@
 					{/if}
 
 					<Button
-						variant="secondary"
+						variant="outline"
 						size="sm"
 						disabled={pageNum >= totalPages || loading}
 						onclick={() => goToPage(pageNum + 1)}

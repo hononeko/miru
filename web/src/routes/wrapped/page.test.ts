@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '$api/client';
 import type { WrappedStatsResponse } from '$api/types';
 import { authStore } from '$stores/auth.svelte';
+import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 import { preferencesStore } from '$stores/preferences.svelte';
 import { serversStore } from '$stores/servers.svelte';
 import WrappedPage from './+page.svelte';
@@ -79,7 +80,8 @@ describe('Viewer Year in Review (/wrapped)', () => {
 		serversStore.reset();
 	});
 
-	it('loads a linked viewer’s own current year without passing userId, switches years, and opens the summary sheet', async () => {
+	it('loads a linked viewer’s own current year without passing userId, renders inline highlights, opens MediaDetailsModal, and switches years', async () => {
+		const openSpy = vi.spyOn(mediaDetailsModal, 'open').mockResolvedValue(undefined);
 		const getSpy = vi.spyOn(api, 'GET').mockImplementation((async (_url: string, opts?: { params?: { path?: { year?: number } } }) => {
 			const year = opts?.params?.path?.year ?? currentYear;
 			return {
@@ -90,7 +92,7 @@ describe('Viewer Year in Review (/wrapped)', () => {
 
 		render(WrappedPage);
 
-		await waitFor(() => expect(screen.getByText('Spirited Away')).toBeTruthy());
+		await waitFor(() => expect(screen.getAllByText('Spirited Away').length).toBeGreaterThanOrEqual(1));
 		expect(getSpy).toHaveBeenCalledWith('/api/v1/stats/wrapped/{year}', {
 			params: {
 				path: { year: currentYear },
@@ -98,9 +100,13 @@ describe('Viewer Year in Review (/wrapped)', () => {
 			}
 		});
 		expect(screen.getByText('Apple TV')).toBeTruthy();
+		expect(screen.getByRole('heading', { name: `Top Movies (${currentYear})` })).toBeTruthy();
+		expect(screen.getByRole('heading', { name: `Top Shows (${currentYear})` })).toBeTruthy();
+		expect(screen.getByRole('heading', { name: `Most Rewatched (${currentYear})` })).toBeTruthy();
 
-		await fireEvent.click(screen.getByRole('button', { name: 'Open Summary' }));
-		await waitFor(() => expect(screen.getByText(`Alice · ${currentYear} Year in Review`)).toBeTruthy());
+		// Clicking an inline show opens MediaDetailsModal with preferSeries
+		await fireEvent.click(screen.getByRole('button', { name: /Severance/ }));
+		expect(openSpy).toHaveBeenCalledWith('s-1', { preferSeries: true });
 
 		await fireEvent.click(screen.getByRole('radio', { name: String(currentYear - 1) }));
 		await waitFor(() =>
@@ -110,6 +116,24 @@ describe('Viewer Year in Review (/wrapped)', () => {
 					query: { metric: 'plays' }
 				}
 			})
+		);
+	});
+
+	it('uses server-wide subtitle when an unlinked admin views Wrapped', async () => {
+		authStore.principal = {
+			...authStore.principal!,
+			role: 'ADMIN',
+			linkedMediaUserIds: []
+		};
+		vi.spyOn(api, 'GET').mockResolvedValue({
+			data: makeWrapped(currentYear, 10),
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		render(WrappedPage);
+
+		await waitFor(() =>
+			expect(screen.getByText(`Server-wide ${currentYear} playback highlights, monthly cadence, and top titles`)).toBeTruthy()
 		);
 	});
 
@@ -136,6 +160,6 @@ describe('Viewer Year in Review (/wrapped)', () => {
 		render(WrappedPage);
 
 		await waitFor(() => expect(screen.getByText(`No plays recorded in ${currentYear}`)).toBeTruthy());
-		expect((screen.getByRole('button', { name: 'Open Summary' }) as HTMLButtonElement).disabled).toBe(true);
+		expect(screen.queryByRole('heading', { name: `Monthly Activity (${currentYear})` })).toBeNull();
 	});
 });

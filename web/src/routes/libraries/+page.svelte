@@ -21,7 +21,7 @@
 		RecentMediaItemResponse,
 		SectionHygieneSummaryResponse
 	} from '$api/types';
-	import Button from '$components/ui/Button.svelte';
+	import Button, { buttonVariants } from '$components/ui/Button.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
 	import PageHeader from '$components/ui/PageHeader.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
@@ -540,7 +540,7 @@
 	{@const showBadge = (!hideServerBadge && serversStore.hasMultipleServers) || serversStore.isDisconnected(lib.serverId)}
 	<a
 		href={libraryHref(lib)}
-		class="group miru-card-hover flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 text-left hover:border-cyan hover:shadow-sm dark:hover:shadow-none"
+		class="group miru-card-hover flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 text-left shadow-xs hover:border-cyan hover:shadow-sm dark:shadow-none dark:hover:shadow-none"
 	>
 		<div class="flex items-start gap-2.5">
 			<div
@@ -671,7 +671,7 @@
 			</div>
 			<a
 				href="/admin"
-				class="btn-sheen inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 font-heading text-xs font-semibold text-primary-fg transition-[background-color,box-shadow,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-primary/90 hover:-translate-y-px hover:shadow-[0_4px_14px_-3px_color-mix(in_srgb,var(--primary)_45%,transparent)] active:translate-y-0 active:scale-[0.98] motion-reduce:hover:translate-y-0 motion-reduce:active:scale-100"
+				class={buttonVariants({ variant: 'primary', size: 'sm' })}
 			>
 				<Link2 class="h-3.5 w-3.5" />
 				Connect in Admin
@@ -680,13 +680,13 @@
 	{/if}
 
 	{#if syncNotice}
-		<div class="animate-fade-up rounded-xl border border-direct-play/50 bg-direct-play-soft px-4 py-2.5 text-xs text-direct-play">
+		<div role="status" class="animate-fade-up rounded-xl border border-success/50 bg-success-soft px-4 py-2.5 text-xs text-success">
 			{syncNotice}
 		</div>
 	{/if}
 
 	{#if error}
-		<div class="rounded-xl border border-danger/50 bg-danger-soft px-4 py-3 text-xs text-danger">
+		<div role="alert" class="rounded-xl border border-danger/50 bg-danger-soft px-4 py-3 text-xs text-danger">
 			{error}
 		</div>
 	{/if}
@@ -849,14 +849,14 @@
 										<a
 											href={libraryHref(topHygieneSection, 'hygiene')}
 											title={`Inspect stale media in ${topHygieneSection.title}`}
-											class="inline-flex shrink-0 items-center gap-0.5 font-heading text-xs font-semibold text-cyan-hi hover:underline"
+											class="inline-flex min-h-6 shrink-0 items-center gap-0.5 font-heading text-xs font-semibold text-cyan-hi hover:underline"
 										>
 											Inspect<ChevronRight class="h-3.5 w-3.5" aria-hidden="true" />
 										</a>
 									{/if}
 								</div>
 							{:else}
-								<p class="font-heading text-lg font-semibold leading-tight text-direct-play">
+								<p class="font-heading text-lg font-semibold leading-tight text-success">
 									All clear
 								</p>
 								<p class="mt-auto pt-0.5 text-xs text-fg-muted">
@@ -973,7 +973,7 @@
 			{#if recentDisplayCards.length > 0}
 				<section
 					aria-label="Recently added across libraries"
-					class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4"
+					class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none"
 				>
 					<div class="flex flex-wrap items-center justify-between gap-2">
 						<div class="flex items-baseline gap-2">
@@ -990,7 +990,7 @@
 							<button
 								type="button"
 								onclick={() => (showAllRecent = !showAllRecent)}
-								class="cursor-pointer font-heading text-xs font-semibold text-cyan-hi hover:underline"
+								class="inline-flex min-h-6 cursor-pointer items-center font-heading text-xs font-semibold text-cyan-hi hover:underline"
 							>
 								{showAllRecent ? 'Show less' : `Show all (${recentDisplayCards.length})`}
 							</button>
@@ -1016,7 +1016,7 @@
 									alt={displayTitle}
 									fallbackLabel={displayTitle}
 									variant="poster"
-									class="aspect-[2/3] w-full transition-transform group-hover:scale-[1.02]"
+									class="aspect-[2/3] w-full transition-transform group-hover:scale-[1.02] motion-reduce:transition-none motion-reduce:group-hover:scale-100"
 								/>
 								<div class="flex w-full items-center justify-between gap-1">
 									<p class="truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-cyan-hi group-hover:underline">

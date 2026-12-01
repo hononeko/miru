@@ -91,7 +91,10 @@
 		if (authStore.oidcEnabled) {
 			return `Sign in with ${authStore.oidcDisplayName}`;
 		}
-		return 'Enter your local Miru account credentials';
+		if (authStore.localEnabled) {
+			return 'Enter your local Miru account credentials';
+		}
+		return 'No interactive sign-in providers are currently enabled';
 	});
 
 	async function handleSubmit(e: SubmitEvent) {
@@ -115,7 +118,7 @@
 	<title>Sign In · Miru</title>
 </svelte:head>
 
-<div class="flex min-h-dvh flex-col items-center justify-center bg-canvas px-4 py-10">
+<main id="main-content" class="flex min-h-dvh flex-col items-center justify-center bg-canvas px-4 py-10">
 	<div class="flex w-full max-w-[420px] flex-col items-center gap-6">
 		<div class="animate-fade-up flex flex-col items-center gap-2 text-center">
 			<MiruLogo size={52} />
@@ -124,11 +127,11 @@
 		</div>
 
 		<div
-			class="animate-fade-up flex w-full flex-col gap-4 rounded-2xl border border-border bg-surface p-6 shadow-sm dark:shadow-none sm:p-7"
+			class="animate-fade-up flex w-full flex-col gap-4 rounded-xl border border-border bg-surface p-6 shadow-xs dark:shadow-none sm:p-7"
 			style="animation-delay: 60ms;"
 		>
 			<div>
-				<h2 class="font-display text-2xl font-bold text-fg-primary">Sign in</h2>
+				<h2 class="font-heading text-xl font-semibold text-fg-primary">Sign in</h2>
 				<p class="text-xs text-fg-secondary">{subtitleText}</p>
 			</div>
 
@@ -234,6 +237,15 @@
 					</Button>
 				</form>
 			{/if}
+
+			{#if !authStore.oidcEnabled && !authStore.localEnabled}
+				<div
+					role="alert"
+					class="rounded-lg border border-warning/50 bg-warning-soft px-3.5 py-3 text-xs text-warning"
+				>
+					Neither local sign-in nor OIDC single sign-on is enabled for this Miru instance. Check your server authentication configuration or contact an administrator.
+				</div>
+			{/if}
 		</div>
 	</div>
-</div>
+</main>

@@ -170,4 +170,22 @@ describe('MediaDetailsModal', () => {
 			expect(screen.queryByRole('link', { name: /Open in|Open on server/ })).toBeNull();
 		}
 	});
+
+	it('provides a top-right close icon button in hero state, uses h2 for modal title, and title-cases mediaType', async () => {
+		mediaDetailsModal.isOpen = true;
+		mediaDetailsModal.loading = false;
+		mediaDetailsModal.error = null;
+		mediaDetailsModal.data = makeDetails({ mediaType: 'episode' });
+
+		const closeSpy = vi.spyOn(mediaDetailsModal, 'close');
+		render(MediaDetailsModal);
+
+		expect(screen.getByRole('heading', { level: 2, name: 'Ozymandias' })).toBeTruthy();
+		expect(screen.getByText('Episode')).toBeTruthy();
+
+		const closeIconBtn = screen.getByRole('button', { name: 'Close media details' });
+		await fireEvent.click(closeIconBtn);
+		expect(closeSpy).toHaveBeenCalledTimes(1);
+		closeSpy.mockRestore();
+	});
 });

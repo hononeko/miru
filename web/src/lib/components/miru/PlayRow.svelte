@@ -85,7 +85,7 @@
 	class={cn(
 		'flex w-full text-left transition-colors',
 		showPoster ? 'flex-row items-center gap-3' : 'flex-col gap-2',
-		inset ? 'rounded-lg bg-elevated px-3 py-2.5' : 'rounded-xl border p-3',
+		inset ? 'rounded-lg bg-elevated px-3 py-2.5' : 'rounded-xl border p-3 shadow-xs dark:shadow-none',
 		!inset && (selected ? 'border-primary bg-primary-soft/60' : 'border-border bg-surface')
 	)}
 >

@@ -1,4 +1,4 @@
-/** Colours shared by StatusBadge and Tag. The decision tones mean only how a stream is delivered (DESIGN.md). */
+/** Colours shared by StatusBadge and Tag. Stream-decision tones mean only how a stream is delivered; use `success` for operational health and confirmation states (DESIGN.md). */
 export const BADGE_FILLS = {
 	neutral: 'bg-elevated text-fg-secondary',
 	primary: 'bg-primary-soft text-primary-text',
@@ -7,6 +7,7 @@ export const BADGE_FILLS = {
 	'direct-stream': 'bg-direct-stream-soft text-direct-stream',
 	'hw-transcode': 'bg-hw-transcode-soft text-hw-transcode',
 	'sw-transcode': 'bg-sw-transcode-soft text-sw-transcode',
+	success: 'bg-success-soft text-success',
 	warning: 'bg-warning-soft text-warning',
 	danger: 'bg-danger-soft text-danger'
 } as const;
@@ -22,6 +23,7 @@ export const TAG_BORDERS: Record<BadgeTone, string> = {
 	'direct-stream': 'border-direct-stream/40',
 	'hw-transcode': 'border-hw-transcode/40',
 	'sw-transcode': 'border-sw-transcode/40',
+	success: 'border-success/40',
 	warning: 'border-warning/40',
 	danger: 'border-danger/40'
 };

@@ -196,7 +196,7 @@ test.describe('Users & RBAC isolation (ADMIN vs scoped USER vs unlinked USER)', 
 		await expect(page).toHaveURL(`${miru.baseUrl}/profile`);
 		await expect(page.getByRole('heading', { name: 'Profile', exact: true })).toBeVisible();
 		await expect(page.getByRole('heading', { name: 'Identity & Account' })).toBeVisible();
-		await expect(page.getByRole('heading', { name: 'Display, Analytics & Motion' })).toBeVisible();
+		await expect(page.getByRole('heading', { name: 'Display & Analytics' })).toBeVisible();
 		await expect(page.getByRole('heading', { name: 'Security & Session' })).toBeVisible();
 		await expect(page.locator('main').getByRole('link', { name: /Year in Review/ })).toHaveCount(0);
 	});

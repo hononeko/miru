@@ -72,6 +72,13 @@ test.describe('Collapsible sidebar across desktop and tablet viewports', () => {
 			await page.keyboard.press('Escape');
 			await expect(popover).not.toBeVisible();
 
+			// Collapsed 68px rail also exposes 1-click Quick Preferences
+			await sidebar.getByRole('button', { name: 'Quick preferences' }).click();
+			const collapsedQuickPrefs = page.locator('dialog[aria-labelledby="user-preferences-title"]');
+			await expect(collapsedQuickPrefs.getByRole('heading', { name: 'Quick Preferences' })).toBeVisible();
+			await page.keyboard.press('Escape');
+			await expect(collapsedQuickPrefs).not.toBeVisible();
+
 			// Verify zero WCAG 2.2 AA violations in collapsed desktop state
 			const collapsedA11y = await new AxeBuilder({ page }).withTags(WCAG_TAGS).analyze();
 			expect(collapsedA11y.violations).toEqual([]);

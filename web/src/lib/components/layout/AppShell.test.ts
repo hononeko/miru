@@ -1279,7 +1279,7 @@ describe('AppShell collapsible sidebar (desktop & tablet)', () => {
 		expect(window.localStorage.getItem('miru-sidebar-collapsed')).toBe('false');
 	});
 
-	it('links the collapsed rail avatar to /profile with active styling and opens Quick Preferences from the expanded footer button', async () => {
+	it('links the collapsed rail avatar to /profile with active styling and opens Quick Preferences from both expanded and collapsed sidebar states', async () => {
 		createViewportController(1280);
 		render(AppShell);
 
@@ -1290,13 +1290,21 @@ describe('AppShell collapsible sidebar (desktop & tablet)', () => {
 		expect(preferencesStore.modalOpen).toBe(true);
 		preferencesStore.closeModal();
 
-		// Collapsed icon rail links directly to /profile
+		// Collapsed icon rail exposes Quick Preferences directly above the Theme toggle and links avatar to /profile
 		cleanup();
 		window.localStorage.setItem('miru-sidebar-collapsed', 'true');
 		(page as unknown as { url: URL }).url = new URL('http://localhost/profile');
 		render(AppShell);
 
 		const collapsedSidebar = screen.getByTestId('app-sidebar');
+		const collapsedQuickPrefs = within(collapsedSidebar).getByRole('button', { name: 'Quick preferences' });
+		const collapsedThemeToggle = within(collapsedSidebar).getByRole('button', { name: 'Toggle color theme' });
+		expect(collapsedQuickPrefs.getAttribute('title')).toBe('Quick preferences');
+		expect(collapsedQuickPrefs.nextElementSibling).toBe(collapsedThemeToggle);
+		await fireEvent.click(collapsedQuickPrefs);
+		expect(preferencesStore.modalOpen).toBe(true);
+		preferencesStore.closeModal();
+
 		const avatarLink = within(collapsedSidebar).getByRole('link', { name: 'Profile' });
 		expect(avatarLink.getAttribute('href')).toBe('/profile');
 		expect(avatarLink.getAttribute('title')).toBe('Sergiu — Profile');

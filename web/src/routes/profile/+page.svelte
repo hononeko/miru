@@ -1,22 +1,18 @@
 <script lang="ts">
-	import { onDestroy, tick } from 'svelte';
+	import { tick } from 'svelte';
 	import Camera from '@lucide/svelte/icons/camera';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 	import LogOut from '@lucide/svelte/icons/log-out';
-	import Monitor from '@lucide/svelte/icons/monitor';
-	import Moon from '@lucide/svelte/icons/moon';
+	import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
 	import Sparkles from '@lucide/svelte/icons/sparkles';
-	import Sun from '@lucide/svelte/icons/sun';
 	import Trash2 from '@lucide/svelte/icons/trash-2';
 	import Upload from '@lucide/svelte/icons/upload';
 	import { api, MiruApiError, unwrap, uploadBinaryAvatar, validateAvatarFile } from '$api/client';
 	import type {
 		AnalyticsMetricPreference,
 		DateFormatPreference,
-		MotionPreference,
 		PrincipalResponse,
 		StatsRange,
-		ThemePreference,
 		TimeFormatPreference,
 		UpdateUserPreferencesRequest
 	} from '$api/types';
@@ -27,20 +23,18 @@
 	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
 	import SignOutConfirmation from '$components/miru/SignOutConfirmation.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
-	import { applyMotionPreference } from '$lib/motion';
 	import { cn, formatPreferencePreview, validatePassword } from '$lib/utils';
 	import { getWrappedSeasonYear, isWrappedSeason } from '$lib/wrappedSeason';
 	import { authStore } from '$stores/auth.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { themeStore } from '$stores/theme.svelte';
 
-	const signOutTitleId = 'profile-sign-out-title';
+	type DisplayPreferencesDraft = Pick<
+		UpdateUserPreferencesRequest,
+		'timeFormat' | 'dateFormat' | 'defaultStatsRange' | 'relativeTimestamps' | 'analyticsMetric'
+	>;
 
-	const THEME_OPTIONS: { value: ThemePreference; label: string; icon: typeof Monitor }[] = [
-		{ value: 'system', label: 'System', icon: Monitor },
-		{ value: 'dark', label: 'Dark', icon: Moon },
-		{ value: 'light', label: 'Light', icon: Sun }
-	];
+	const signOutTitleId = 'profile-sign-out-title';
 
 	const TIME_OPTIONS: { value: TimeFormatPreference; label: string }[] = [
 		{ value: '24h', label: '24-hour' },
@@ -63,27 +57,18 @@
 		{ value: 'duration', label: 'Watch time' }
 	];
 
-	const MOTION_OPTIONS: { value: MotionPreference; label: string }[] = [
-		{ value: 'system', label: 'System' },
-		{ value: 'full', label: 'Full' },
-		{ value: 'reduced', label: 'Reduced' }
-	];
-
 	/** The account's own display name, which the field edits; a name taken from a linked server is only its placeholder. */
 	function ownDisplayName(principal: PrincipalResponse | null | undefined): string {
 		return principal?.hasCustomDisplayName ? (principal.displayName ?? '') : '';
 	}
 
-	function clonePrefs(): UpdateUserPreferencesRequest {
+	function clonePrefs(): DisplayPreferencesDraft {
 		return {
-			theme: preferencesStore.prefs.theme,
 			timeFormat: preferencesStore.prefs.timeFormat,
 			dateFormat: preferencesStore.prefs.dateFormat,
 			defaultStatsRange: preferencesStore.prefs.defaultStatsRange,
 			relativeTimestamps: preferencesStore.prefs.relativeTimestamps,
-			analyticsMetric: preferencesStore.prefs.analyticsMetric,
-			motionPreference: preferencesStore.prefs.motionPreference,
-			smoothLiveProgress: preferencesStore.prefs.smoothLiveProgress
+			analyticsMetric: preferencesStore.prefs.analyticsMetric
 		};
 	}
 
@@ -104,7 +89,7 @@
 	let avatarSuccess = $state<string | null>(null);
 
 	// Preferences state
-	let draft = $state<UpdateUserPreferencesRequest>(clonePrefs());
+	let draft = $state<DisplayPreferencesDraft>(clonePrefs());
 	let dirtyPrefs = $state(false);
 	let previewSampleMs = $state(Date.now());
 	let savingPreferences = $state(false);
@@ -131,6 +116,14 @@
 			authStore.principal?.authProvider === 'LOCAL'
 	);
 
+	const isSsoAccount = $derived(
+		showAccountSections &&
+			authStore.principal?.authSource !== 'API_KEY' &&
+			authStore.principal?.authProvider === 'OIDC'
+	);
+
+	const ssoProviderName = $derived(authStore.oidcDisplayName?.trim() || 'SSO');
+
 	const showYearInReview = $derived(
 		!authStore.isUnlinkedUser && (authStore.authenticated || authStore.authMode === 'none')
 	);
@@ -151,14 +144,11 @@
 	const hasDisplayNameChange = $derived(profileDisplayName.trim() !== savedOwnDisplayName.trim());
 
 	const hasPreferenceChanges = $derived(
-		draft.theme !== preferencesStore.prefs.theme ||
-			draft.timeFormat !== preferencesStore.prefs.timeFormat ||
+		draft.timeFormat !== preferencesStore.prefs.timeFormat ||
 			draft.dateFormat !== preferencesStore.prefs.dateFormat ||
 			draft.defaultStatsRange !== preferencesStore.prefs.defaultStatsRange ||
 			draft.relativeTimestamps !== preferencesStore.prefs.relativeTimestamps ||
-			draft.analyticsMetric !== preferencesStore.prefs.analyticsMetric ||
-			draft.motionPreference !== preferencesStore.prefs.motionPreference ||
-			draft.smoothLiveProgress !== preferencesStore.prefs.smoothLiveProgress
+			draft.analyticsMetric !== preferencesStore.prefs.analyticsMetric
 	);
 
 	const hasUnsavedChanges = $derived(
@@ -168,6 +158,27 @@
 	);
 
 	const previewText = $derived(formatPreferencePreview(draft, previewSampleMs));
+
+	const appearanceMotionSummary = $derived.by(() => {
+		const { theme, motionPreference, smoothLiveProgress } = preferencesStore.prefs;
+		const themeLabel =
+			theme === 'system'
+				? `System (${themeStore.systemTheme})`
+				: theme === 'dark'
+					? 'Dark'
+					: 'Light';
+		const motionLabel =
+			motionPreference === 'system'
+				? 'System motion'
+				: motionPreference === 'full'
+					? 'Full motion'
+					: 'Reduced motion';
+		const parts = [themeLabel, motionLabel];
+		if (smoothLiveProgress) {
+			parts.push('Smooth progress');
+		}
+		return parts.join(' · ');
+	});
 
 	const pageSubtitle = $derived(
 		authStore.authMode === 'none'
@@ -188,19 +199,16 @@
 		}
 	});
 
-	// Sync preferences draft when preferencesStore loads or updates externally (e.g. sidebar theme toggle) while clean.
+	// Sync display preferences draft when preferencesStore loads or updates externally while clean.
 	let lastPrefsKey = '';
 	$effect(() => {
 		const p = preferencesStore.prefs;
 		const key = JSON.stringify([
-			p.theme,
 			p.timeFormat,
 			p.dateFormat,
 			p.defaultStatsRange,
 			p.relativeTimestamps,
-			p.analyticsMetric,
-			p.motionPreference,
-			p.smoothLiveProgress
+			p.analyticsMetric
 		]);
 		if (key !== lastPrefsKey) {
 			lastPrefsKey = key;
@@ -209,28 +217,6 @@
 			}
 		}
 	});
-
-	// Revert any unsaved live theme or motion preview when leaving the page.
-	onDestroy(() => {
-		themeStore.set(preferencesStore.prefs.theme);
-		applyMotionPreference(preferencesStore.prefs.motionPreference);
-	});
-
-	function selectTheme(nextTheme: ThemePreference) {
-		draft.theme = nextTheme;
-		dirtyPrefs = true;
-		preferencesError = null;
-		preferencesSuccess = null;
-		themeStore.set(nextTheme);
-	}
-
-	function selectMotion(nextMotion: MotionPreference) {
-		draft.motionPreference = nextMotion;
-		dirtyPrefs = true;
-		preferencesError = null;
-		preferencesSuccess = null;
-		applyMotionPreference(nextMotion);
-	}
 
 	function markPrefsDirty() {
 		dirtyPrefs = true;
@@ -243,8 +229,6 @@
 		dirtyPrefs = false;
 		preferencesError = null;
 		preferencesSuccess = null;
-		themeStore.set(preferencesStore.prefs.theme);
-		applyMotionPreference(preferencesStore.prefs.motionPreference);
 	}
 
 	async function handleSavePreferences(e: SubmitEvent) {
@@ -254,7 +238,10 @@
 		preferencesSuccess = null;
 		savingPreferences = true;
 		try {
-			await preferencesStore.save(draft);
+			await preferencesStore.save({
+				...preferencesStore.prefs,
+				...draft
+			});
 			dirtyPrefs = false;
 			preferencesSuccess = 'Preferences saved.';
 		} catch (err) {
@@ -499,33 +486,75 @@
 <div class="flex flex-col gap-5">
 	<PageHeader title="Profile" subtitle={pageSubtitle} />
 
-	<div class="flex max-w-3xl flex-col gap-5">
-		{#if showYearInReview}
-			<a
-				href="/wrapped"
-				class="group flex min-h-[60px] items-center justify-between gap-3 rounded-xl border border-border bg-surface p-4 text-left shadow-xs transition-[background-color,border-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:-translate-y-px hover:border-border-strong active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:hover:translate-y-0 motion-reduce:active:scale-100 dark:shadow-none [-webkit-tap-highlight-color:transparent]"
+	{#if showYearInReview}
+		<a
+			href="/wrapped"
+			class="group flex min-h-[60px] items-center justify-between gap-3 rounded-xl border border-border bg-surface p-4 text-left shadow-xs transition-[background-color,border-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:-translate-y-px hover:border-border-strong active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:hover:translate-y-0 motion-reduce:active:scale-100 dark:shadow-none [-webkit-tap-highlight-color:transparent]"
+		>
+			<span class="flex min-w-0 items-center gap-3.5">
+				<span
+					class={cn(
+						'flex h-10 w-10 shrink-0 items-center justify-center rounded-lg',
+						wrappedSeason ? 'bg-primary-soft text-primary-text' : 'bg-cyan-soft text-cyan-hi'
+					)}
+				>
+					<Sparkles
+						aria-hidden="true"
+						class={cn('h-4.5 w-4.5', wrappedSeason && 'miru-seasonal-sparkle')}
+					/>
+				</span>
+				<span class="flex min-w-0 flex-col gap-0.5">
+					<span class="flex flex-wrap items-center gap-2 font-heading text-sm font-semibold text-fg-primary">
+						<span>Year in Review</span>
+						{#if wrappedSeason}
+							<Tag tone="primary" mono>{wrappedSeasonYear}</Tag>
+						{/if}
+					</span>
+					<span class="text-xs text-fg-secondary">
+						{yearInReviewSubtitle}
+					</span>
+				</span>
+			</span>
+			<ChevronRight
+				aria-hidden="true"
+				class="h-4 w-4 shrink-0 text-fg-muted transition-[color,transform] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-fg-primary motion-reduce:transition-none motion-reduce:group-hover:translate-x-0"
+			/>
+		</a>
+	{/if}
+
+	{#snippet displayAndAnalyticsSection()}
+		<section
+			aria-labelledby="profile-preferences-heading"
+			class="flex min-w-0 flex-col gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs sm:p-5 dark:shadow-none"
+		>
+			<div class="flex flex-col gap-1">
+				<h2 id="profile-preferences-heading" class="font-heading text-base font-semibold text-fg-primary">
+					Display & Analytics
+				</h2>
+				<p class="text-xs text-fg-secondary">
+					Customize timestamp formatting and default dashboard views.
+				</p>
+			</div>
+
+			<!-- 1-tap launcher for Quick Preferences (Appearance & Motion); kept outside the form so tapping never submits -->
+			<button
+				type="button"
+				aria-haspopup="dialog"
+				onclick={() => preferencesStore.openModal()}
+				class="group flex min-h-[52px] w-full cursor-pointer items-center justify-between gap-3 rounded-lg bg-elevated px-3.5 py-2.5 text-left transition-colors duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent]"
 			>
-				<span class="flex min-w-0 items-center gap-3.5">
+				<span class="flex min-w-0 items-center gap-3">
 					<span
-						class={cn(
-							'flex h-10 w-10 shrink-0 items-center justify-center rounded-lg',
-							wrappedSeason ? 'bg-primary-soft text-primary-text' : 'bg-cyan-soft text-cyan-hi'
-						)}
+						class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-surface text-fg-secondary transition-colors motion-reduce:transition-none group-hover:text-fg-primary"
 					>
-						<Sparkles
-							aria-hidden="true"
-							class={cn('h-4.5 w-4.5', wrappedSeason && 'miru-seasonal-sparkle')}
-						/>
+						<SlidersHorizontal aria-hidden="true" class="h-4 w-4" />
 					</span>
 					<span class="flex min-w-0 flex-col gap-0.5">
-						<span class="flex flex-wrap items-center gap-2 font-heading text-sm font-semibold text-fg-primary">
-							<span>Year in Review</span>
-							{#if wrappedSeason}
-								<Tag tone="primary" mono>{wrappedSeasonYear}</Tag>
-							{/if}
+						<span class="font-heading text-xs font-semibold text-fg-primary">
+							Appearance & Motion
 						</span>
-						<span class="text-xs text-fg-secondary">
-							{yearInReviewSubtitle}
+						<span class="truncate text-xs text-fg-secondary">
+							{appearanceMotionSummary}
 						</span>
 					</span>
 				</span>
@@ -533,223 +562,7 @@
 					aria-hidden="true"
 					class="h-4 w-4 shrink-0 text-fg-muted transition-[color,transform] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-fg-primary motion-reduce:transition-none motion-reduce:group-hover:translate-x-0"
 				/>
-			</a>
-		{/if}
-
-		{#if showAccountSections && authStore.principal}
-			<section
-				aria-labelledby="profile-identity-heading"
-				class="flex flex-col gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs sm:p-5 dark:shadow-none"
-			>
-				<h2 id="profile-identity-heading" class="font-heading text-base font-semibold text-fg-primary">
-					Identity & Account
-				</h2>
-
-				<!-- Calm resting identity row; tapping the avatar reveals the upload dropzone -->
-				<div class="flex min-w-0 items-center gap-3.5">
-					<button
-						type="button"
-						aria-label="Change profile picture"
-						aria-expanded={avatarPanelOpen}
-						onclick={() => {
-							avatarPanelOpen = !avatarPanelOpen;
-							avatarError = null;
-						}}
-						class="group relative shrink-0 cursor-pointer rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-					>
-						<ProxiedImage
-							src={authStore.principal.avatarUrl}
-							alt={principalDisplayLabel}
-							fallbackLabel={principalDisplayLabel}
-							variant="avatar"
-							class="h-14 w-14 text-base"
-						/>
-						<span
-							aria-hidden="true"
-							class="absolute -right-0.5 -bottom-0.5 inline-flex h-6 w-6 items-center justify-center rounded-full border border-border-strong bg-surface text-fg-secondary shadow-xs transition-colors motion-reduce:transition-none group-hover:text-fg-primary dark:shadow-none"
-						>
-							<Camera class="h-3 w-3" />
-						</span>
-					</button>
-
-					<div class="flex min-w-0 flex-1 flex-col gap-1">
-						<p class="truncate font-heading text-sm font-semibold text-fg-primary">
-							{principalDisplayLabel}
-						</p>
-						<div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-secondary">
-							{#if authStore.principal.role === 'ADMIN'}
-								<Tag tone="primary">Admin</Tag>
-							{/if}
-							<span class="min-w-0 truncate">
-								{[
-									`@${authStore.principal.username}`,
-									authStore.principal.authProvider === 'OIDC' ? 'SSO' : 'Local',
-									authStore.principal.email
-								]
-									.filter(Boolean)
-									.join(' · ')}
-							</span>
-						</div>
-					</div>
-				</div>
-
-				<!-- Expandable Avatar Dropzone -->
-				<div use:smoothResize={{ duration: 200 }}>
-					{#if avatarPanelOpen}
-						<div
-							role="group"
-							aria-label="Profile Avatar"
-							ondragover={handleAvatarDragOver}
-							ondragleave={handleAvatarDragLeave}
-							ondrop={handleAvatarDrop}
-							class={cn(
-								'flex flex-col items-center gap-2.5 rounded-xl border border-dashed px-4 py-5 text-center transition-colors motion-reduce:transition-none',
-								avatarDragOver
-									? 'border-cyan bg-cyan-soft/40'
-									: 'border-border-strong bg-canvas'
-							)}
-						>
-							<Upload class="h-5 w-5 text-fg-muted" aria-hidden="true" />
-							<div class="flex flex-wrap items-center justify-center gap-2">
-								<label
-									class={cn(
-										buttonVariants({ variant: 'outline', size: 'sm' }),
-										'focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-focus-ring',
-										avatarBusy && 'pointer-events-none opacity-50'
-									)}
-								>
-									<input
-										type="file"
-										accept="image/png,image/jpeg,image/webp"
-										aria-label="Upload Avatar"
-										disabled={avatarBusy}
-										onchange={handleAvatarFileSelected}
-										class="sr-only"
-									/>
-									{avatarBusy ? 'Uploading…' : 'Choose image'}
-								</label>
-								<span class="text-xs text-fg-secondary">or drag and drop here</span>
-							</div>
-							<p class="text-xs text-fg-muted">
-								{#if avatarDragOver}
-									Drop image to upload as your new avatar.
-								{:else}
-									PNG, JPEG, or WebP · up to 512 KiB
-								{/if}
-							</p>
-							<div class="flex flex-wrap items-center justify-center gap-2 pt-0.5">
-								{#if authStore.principal.hasCustomAvatar}
-									<Button
-										type="button"
-										variant="ghost"
-										size="sm"
-										disabled={avatarBusy}
-										onclick={() => void handleRemoveAvatar()}
-									>
-										<Trash2 class="h-3.5 w-3.5" aria-hidden="true" />
-										Remove photo
-									</Button>
-								{/if}
-								<Button
-									type="button"
-									variant="ghost"
-									size="sm"
-									disabled={avatarBusy}
-									onclick={() => (avatarPanelOpen = false)}
-								>
-									Done
-								</Button>
-							</div>
-						</div>
-					{/if}
-				</div>
-
-				{#if avatarError}
-					<div role="alert" class="rounded-lg border border-danger/50 bg-danger-soft px-3.5 py-2.5 text-xs text-danger">
-						{avatarError}
-					</div>
-				{/if}
-				{#if avatarSuccess}
-					<div role="status" class="animate-fade-in rounded-lg border border-success/50 bg-success-soft px-3.5 py-2.5 text-xs text-success">
-						{avatarSuccess}
-					</div>
-				{/if}
-
-				<!-- Display Name Form -->
-				<form onsubmit={handleSaveDisplayName} class="flex flex-col gap-2.5 border-t border-border pt-4">
-					<label for="profile-display-name" class="font-heading text-xs font-semibold text-fg-primary">
-						Display name
-					</label>
-					<div class="flex flex-wrap items-center gap-2">
-						<input
-							id="profile-display-name"
-							type="text"
-							maxlength={100}
-							placeholder={authStore.principal.displayName || authStore.principal.username || 'Display name'}
-							bind:value={profileDisplayName}
-							oninput={() => {
-								displayNameDirty = true;
-								displayNameError = null;
-								displayNameSuccess = null;
-							}}
-							class="min-w-0 flex-1 rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
-						/>
-						<Button
-							type="submit"
-							variant="outline"
-							size="md"
-							disabled={savingDisplayName || !hasDisplayNameChange}
-						>
-							{savingDisplayName ? 'Saving…' : 'Save'}
-						</Button>
-						{#if authStore.principal.hasCustomDisplayName}
-							<Button
-								type="button"
-								variant="ghost"
-								size="md"
-								disabled={savingDisplayName}
-								onclick={() => void handleClearDisplayName()}
-							>
-								Use server name
-							</Button>
-						{/if}
-					</div>
-					{#if authStore.principal.hasCustomDisplayName}
-						<p class="text-xs text-fg-muted">
-							Shown across Miru instead of your media server name.
-						</p>
-					{:else if authStore.principal.displayName && authStore.principal.displayName !== authStore.principal.username}
-						<p class="text-xs text-fg-muted">
-							Using your media server name. Enter a name to override.
-						</p>
-					{/if}
-					{#if displayNameError}
-						<div role="alert" class="rounded-lg border border-danger/50 bg-danger-soft px-3.5 py-2.5 text-xs text-danger">
-							{displayNameError}
-						</div>
-					{/if}
-					{#if displayNameSuccess}
-						<div role="status" class="animate-fade-in rounded-lg border border-success/50 bg-success-soft px-3.5 py-2.5 text-xs text-success">
-							{displayNameSuccess}
-						</div>
-					{/if}
-				</form>
-			</section>
-		{/if}
-
-		<!-- Display, Analytics & Motion Preferences -->
-		<section
-			aria-labelledby="profile-preferences-heading"
-			class="flex flex-col gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs sm:p-5 dark:shadow-none"
-		>
-			<div class="flex flex-col gap-1">
-				<h2 id="profile-preferences-heading" class="font-heading text-base font-semibold text-fg-primary">
-					Display, Analytics & Motion
-				</h2>
-				<p class="text-xs text-fg-secondary">
-					Customize theme, timestamp formatting, default chart settings, and animation behavior.
-				</p>
-			</div>
+			</button>
 
 			<form onsubmit={handleSavePreferences} class="flex flex-col gap-5">
 				{#if preferencesError}
@@ -763,29 +576,8 @@
 					</div>
 				{/if}
 
-				<!-- Appearance -->
-				<div class="flex flex-col gap-2">
-					<div class="flex items-center justify-between gap-2">
-						<span class="font-heading text-xs font-semibold text-fg-primary">
-							Appearance
-						</span>
-						{#if draft.theme === 'system'}
-							<span class="text-xs text-fg-muted">
-								System ({themeStore.systemTheme})
-							</span>
-						{/if}
-					</div>
-					<SegmentedControl
-						options={THEME_OPTIONS}
-						value={draft.theme}
-						onchange={selectTheme}
-						label="Color theme"
-						fullWidth
-					/>
-				</div>
-
 				<!-- Date & Time Format -->
-				<div class="flex flex-col gap-3 border-t border-border pt-4">
+				<div class="flex flex-col gap-3">
 					<span class="font-heading text-xs font-semibold text-fg-primary">
 						Date & Time Format
 					</span>
@@ -909,61 +701,6 @@
 					</div>
 				</div>
 
-				<!-- Motion -->
-				<div class="flex flex-col gap-3 border-t border-border pt-4">
-					<span class="font-heading text-xs font-semibold text-fg-primary">
-						Motion
-					</span>
-
-					<div class="flex flex-col gap-1.5">
-						<span class="text-xs font-medium text-fg-secondary">Animations</span>
-						<SegmentedControl
-							options={MOTION_OPTIONS}
-							value={draft.motionPreference}
-							onchange={selectMotion}
-							label="Animation preference"
-							fullWidth
-						/>
-						<p class="text-xs text-fg-muted">
-							Follow your system setting, keep full transitions, or switch to calm reduced motion.
-						</p>
-					</div>
-
-					<div class="flex items-center justify-between gap-3 py-0.5">
-						<div class="min-w-0">
-							<p id="profile-smooth-progress-label" class="text-xs font-semibold text-fg-primary">
-								Smooth Live Progress
-							</p>
-							<p class="text-xs text-fg-muted">
-								Continuously advance active stream progress bars between server ticks (pauses in reduced motion or background tabs).
-							</p>
-						</div>
-						<button
-							type="button"
-							role="switch"
-							aria-checked={draft.smoothLiveProgress}
-							aria-labelledby="profile-smooth-progress-label"
-							onclick={() => {
-								draft.smoothLiveProgress = !draft.smoothLiveProgress;
-								markPrefsDirty();
-							}}
-							class={cn(
-								'relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
-								draft.smoothLiveProgress
-									? 'border-switch-on bg-switch-on'
-									: 'border-border-strong bg-subtle'
-							)}
-						>
-							<span
-								class={cn(
-									'inline-block h-4 w-4 rounded-full shadow transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
-									draft.smoothLiveProgress ? 'translate-x-5.5 bg-switch-knob-on' : 'translate-x-1 bg-white'
-								)}
-							></span>
-						</button>
-					</div>
-				</div>
-
 				<div class="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-4">
 					{#if hasPreferenceChanges}
 						<span class="text-xs text-fg-muted">Unsaved changes</span>
@@ -983,129 +720,353 @@
 				</div>
 			</form>
 		</section>
+	{/snippet}
 
-		{#if showAccountSections}
-			<section
-				aria-labelledby="profile-security-heading"
-				class="flex flex-col gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs sm:p-5 dark:shadow-none"
-			>
-				<div class="flex flex-col gap-1">
-					<h2 id="profile-security-heading" class="font-heading text-base font-semibold text-fg-primary">
-						Security & Session
-					</h2>
-					<p class="text-xs text-fg-secondary">
-						Manage your sign-in credentials and active session.
-					</p>
-				</div>
+	{#if showAccountSections}
+		<div class="grid grid-cols-1 items-start gap-5 xl:grid-cols-2">
+			<div class="flex min-w-0 flex-col gap-5">
+				{#if authStore.principal}
+					<section
+						aria-labelledby="profile-identity-heading"
+						class="flex min-w-0 flex-col gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs sm:p-5 dark:shadow-none"
+					>
+						<h2 id="profile-identity-heading" class="font-heading text-base font-semibold text-fg-primary">
+							Identity & Account
+						</h2>
 
-				{#if canChangePassword}
-					<form onsubmit={handleChangePassword} aria-label="Change Password" class="flex flex-col gap-3">
-						<div class="flex items-center justify-between gap-2">
-							<span class="font-heading text-xs font-semibold text-fg-primary">
-								Change Password
-							</span>
-							<span class="text-xs text-fg-muted">Local account</span>
-						</div>
-
-						{#if passwordError}
-							<div role="alert" class="rounded-lg border border-danger/50 bg-danger-soft px-3.5 py-2.5 text-xs text-danger">
-								{passwordError}
-							</div>
-						{/if}
-						{#if passwordSuccess}
-							<div role="status" class="animate-fade-in rounded-lg border border-success/50 bg-success-soft px-3.5 py-2.5 text-xs text-success">
-								{passwordSuccess}
-							</div>
-						{/if}
-
-						<div class="flex flex-col gap-2.5">
-							<label class="flex flex-col gap-1">
-								<span class="text-xs font-medium text-fg-secondary">Current Password</span>
-								<input
-									type="password"
-									autocomplete="current-password"
-									bind:value={currentPassword}
-									class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+						<!-- Calm resting identity row; tapping the avatar reveals the upload dropzone -->
+						<div class="flex min-w-0 items-center gap-3.5">
+							<button
+								type="button"
+								aria-label="Change profile picture"
+								aria-expanded={avatarPanelOpen}
+								onclick={() => {
+									avatarPanelOpen = !avatarPanelOpen;
+									avatarError = null;
+								}}
+								class="group relative shrink-0 cursor-pointer rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+							>
+								<ProxiedImage
+									src={authStore.principal.avatarUrl}
+									alt={principalDisplayLabel}
+									fallbackLabel={principalDisplayLabel}
+									variant="avatar"
+									class="h-14 w-14 text-base"
 								/>
-							</label>
-							<div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-								<label class="flex flex-col gap-1">
-									<span class="text-xs font-medium text-fg-secondary">New Password</span>
-									<input
-										type="password"
-										autocomplete="new-password"
-										bind:value={newPassword}
-										class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
-									/>
-								</label>
-								<label class="flex flex-col gap-1">
-									<span class="text-xs font-medium text-fg-secondary">Confirm New Password</span>
-									<input
-										type="password"
-										autocomplete="new-password"
-										bind:value={confirmNewPassword}
-										class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
-									/>
-								</label>
-							</div>
-							<div class="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-								<span class="text-xs text-fg-muted">
-									At least 12 characters with 1 lowercase, 1 uppercase, and 1 digit.
+								<span
+									aria-hidden="true"
+									class="absolute -right-0.5 -bottom-0.5 inline-flex h-6 w-6 items-center justify-center rounded-full border border-border-strong bg-surface text-fg-secondary shadow-xs transition-colors motion-reduce:transition-none group-hover:text-fg-primary dark:shadow-none"
+								>
+									<Camera class="h-3 w-3" />
 								</span>
-								<Button type="submit" variant="outline" size="sm" disabled={passwordSubmitting}>
-									{passwordSubmitting ? 'Updating…' : 'Update Password'}
-								</Button>
+							</button>
+
+							<div class="flex min-w-0 flex-1 flex-col gap-1">
+								<p class="truncate font-heading text-sm font-semibold text-fg-primary">
+									{principalDisplayLabel}
+								</p>
+								<div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-secondary">
+									{#if authStore.principal.role === 'ADMIN'}
+										<Tag tone="primary">Admin</Tag>
+									{/if}
+									<span class="min-w-0 truncate">
+										{[
+											`@${authStore.principal.username}`,
+											authStore.principal.authProvider === 'OIDC' ? 'SSO' : 'Local',
+											authStore.principal.email
+										]
+											.filter(Boolean)
+											.join(' · ')}
+									</span>
+								</div>
 							</div>
 						</div>
-					</form>
+
+						<!-- Expandable Avatar Dropzone -->
+						<div use:smoothResize={{ duration: 200 }}>
+							{#if avatarPanelOpen}
+								<div
+									role="group"
+									aria-label="Profile Avatar"
+									ondragover={handleAvatarDragOver}
+									ondragleave={handleAvatarDragLeave}
+									ondrop={handleAvatarDrop}
+									class={cn(
+										'flex flex-col items-center gap-2.5 rounded-xl border border-dashed px-4 py-5 text-center transition-colors motion-reduce:transition-none',
+										avatarDragOver
+											? 'border-cyan bg-cyan-soft/40'
+											: 'border-border-strong bg-canvas'
+									)}
+								>
+									<Upload class="h-5 w-5 text-fg-muted" aria-hidden="true" />
+									<div class="flex flex-wrap items-center justify-center gap-2">
+										<label
+											class={cn(
+												buttonVariants({ variant: 'outline', size: 'sm' }),
+												'focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-focus-ring',
+												avatarBusy && 'pointer-events-none opacity-50'
+											)}
+										>
+											<input
+												type="file"
+												accept="image/png,image/jpeg,image/webp"
+												aria-label="Upload Avatar"
+												disabled={avatarBusy}
+												onchange={handleAvatarFileSelected}
+												class="sr-only"
+											/>
+											{avatarBusy ? 'Uploading…' : 'Choose image'}
+										</label>
+										<span class="text-xs text-fg-secondary">or drag and drop here</span>
+									</div>
+									<p class="text-xs text-fg-muted">
+										{#if avatarDragOver}
+											Drop image to upload as your new avatar.
+										{:else}
+											PNG, JPEG, or WebP · up to 512 KiB
+										{/if}
+									</p>
+									<div class="flex flex-wrap items-center justify-center gap-2 pt-0.5">
+										{#if authStore.principal.hasCustomAvatar}
+											<Button
+												type="button"
+												variant="ghost"
+												size="sm"
+												disabled={avatarBusy}
+												onclick={() => void handleRemoveAvatar()}
+											>
+												<Trash2 class="h-3.5 w-3.5" aria-hidden="true" />
+												Remove photo
+											</Button>
+										{/if}
+										<Button
+											type="button"
+											variant="ghost"
+											size="sm"
+											disabled={avatarBusy}
+											onclick={() => (avatarPanelOpen = false)}
+										>
+											Done
+										</Button>
+									</div>
+								</div>
+							{/if}
+						</div>
+
+						{#if avatarError}
+							<div role="alert" class="rounded-lg border border-danger/50 bg-danger-soft px-3.5 py-2.5 text-xs text-danger">
+								{avatarError}
+							</div>
+						{/if}
+						{#if avatarSuccess}
+							<div role="status" class="animate-fade-in rounded-lg border border-success/50 bg-success-soft px-3.5 py-2.5 text-xs text-success">
+								{avatarSuccess}
+							</div>
+						{/if}
+
+						<!-- Display Name Form -->
+						<form onsubmit={handleSaveDisplayName} class="flex flex-col gap-2.5 border-t border-border pt-4">
+							<label for="profile-display-name" class="font-heading text-xs font-semibold text-fg-primary">
+								Display name
+							</label>
+							<div class="flex flex-wrap items-center gap-2">
+								<input
+									id="profile-display-name"
+									type="text"
+									maxlength={100}
+									placeholder={authStore.principal.displayName || authStore.principal.username || 'Display name'}
+									bind:value={profileDisplayName}
+									oninput={() => {
+										displayNameDirty = true;
+										displayNameError = null;
+										displayNameSuccess = null;
+									}}
+									class="min-w-0 flex-1 rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+								/>
+								<Button
+									type="submit"
+									variant="outline"
+									size="md"
+									disabled={savingDisplayName || !hasDisplayNameChange}
+								>
+									{savingDisplayName ? 'Saving…' : 'Save'}
+								</Button>
+								{#if authStore.principal.hasCustomDisplayName}
+									<Button
+										type="button"
+										variant="ghost"
+										size="md"
+										disabled={savingDisplayName}
+										onclick={() => void handleClearDisplayName()}
+									>
+										Use server name
+									</Button>
+								{/if}
+							</div>
+							{#if authStore.principal.hasCustomDisplayName}
+								<p class="text-xs text-fg-muted">
+									Shown across Miru instead of your media server name.
+								</p>
+							{:else if authStore.principal.displayName && authStore.principal.displayName !== authStore.principal.username}
+								<p class="text-xs text-fg-muted">
+									Using your media server name. Enter a name to override.
+								</p>
+							{/if}
+							{#if displayNameError}
+								<div role="alert" class="rounded-lg border border-danger/50 bg-danger-soft px-3.5 py-2.5 text-xs text-danger">
+									{displayNameError}
+								</div>
+							{/if}
+							{#if displayNameSuccess}
+								<div role="status" class="animate-fade-in rounded-lg border border-success/50 bg-success-soft px-3.5 py-2.5 text-xs text-success">
+									{displayNameSuccess}
+								</div>
+							{/if}
+						</form>
+					</section>
 				{/if}
 
-				<div bind:this={signOutSectionEl} class={cn('flex flex-col gap-3', canChangePassword && 'border-t border-border pt-4')}>
-					<div class="flex flex-wrap items-center justify-between gap-3">
-						<div class="min-w-0">
-							<p class="font-heading text-xs font-semibold text-fg-primary">Sign Out</p>
-							<p class="text-xs text-fg-muted">End your current Miru session on this browser.</p>
-						</div>
-						{#if !confirmingSignOut}
-							<Button
-								type="button"
-								variant="destructive"
-								size="sm"
-								data-sign-out
-								onclick={() => void askToSignOut()}
-							>
-								<LogOut class="h-3.5 w-3.5" />
-								Sign Out
-							</Button>
-						{/if}
+				<section
+					aria-labelledby="profile-security-heading"
+					class="flex min-w-0 flex-col gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs sm:p-5 dark:shadow-none"
+				>
+					<div class="flex flex-col gap-1">
+						<h2 id="profile-security-heading" class="font-heading text-base font-semibold text-fg-primary">
+							Security & Session
+						</h2>
+						<p class="text-xs text-fg-secondary">
+							Manage your sign-in credentials and active session.
+						</p>
 					</div>
 
-					<div use:smoothResize={{ duration: 200 }}>
-						{#if confirmingSignOut}
-							<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-							<div
-								bind:this={signOutBarEl}
-								role="group"
-								aria-labelledby={signOutTitleId}
-								aria-describedby={hasUnsavedChanges ? `${signOutTitleId}-description` : undefined}
-								onkeydown={handleSignOutBarKeydown}
-								class="animate-fade-in rounded-lg bg-elevated p-3.5"
-							>
-								<SignOutConfirmation
-									titleId={signOutTitleId}
-									description={hasUnsavedChanges ? 'Your unsaved changes will be lost.' : undefined}
-									oncancel={() => void cancelSignOut()}
-									onsignedout={() => {
-										confirmingSignOut = false;
-										themeStore.set(preferencesStore.prefs.theme);
-										applyMotionPreference(preferencesStore.prefs.motionPreference);
-									}}
-								/>
+					{#if canChangePassword}
+						<form onsubmit={handleChangePassword} aria-label="Change Password" class="flex flex-col gap-3">
+							<div class="flex items-center justify-between gap-2">
+								<span class="font-heading text-xs font-semibold text-fg-primary">
+									Change Password
+								</span>
+								<span class="text-xs text-fg-muted">Local account</span>
 							</div>
-						{/if}
+
+							{#if passwordError}
+								<div role="alert" class="rounded-lg border border-danger/50 bg-danger-soft px-3.5 py-2.5 text-xs text-danger">
+									{passwordError}
+								</div>
+							{/if}
+							{#if passwordSuccess}
+								<div role="status" class="animate-fade-in rounded-lg border border-success/50 bg-success-soft px-3.5 py-2.5 text-xs text-success">
+									{passwordSuccess}
+								</div>
+							{/if}
+
+							<div class="flex flex-col gap-2.5">
+								<label class="flex flex-col gap-1">
+									<span class="text-xs font-medium text-fg-secondary">Current Password</span>
+									<input
+										type="password"
+										autocomplete="current-password"
+										bind:value={currentPassword}
+										class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+									/>
+								</label>
+								<div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+									<label class="flex flex-col gap-1">
+										<span class="text-xs font-medium text-fg-secondary">New Password</span>
+										<input
+											type="password"
+											autocomplete="new-password"
+											bind:value={newPassword}
+											class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+										/>
+									</label>
+									<label class="flex flex-col gap-1">
+										<span class="text-xs font-medium text-fg-secondary">Confirm New Password</span>
+										<input
+											type="password"
+											autocomplete="new-password"
+											bind:value={confirmNewPassword}
+											class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+										/>
+									</label>
+								</div>
+								<div class="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+									<span class="text-xs text-fg-muted">
+										At least 12 characters with 1 lowercase, 1 uppercase, and 1 digit.
+									</span>
+									<Button type="submit" variant="outline" size="sm" disabled={passwordSubmitting}>
+										{passwordSubmitting ? 'Updating…' : 'Update Password'}
+									</Button>
+								</div>
+							</div>
+						</form>
+					{:else if isSsoAccount}
+						<div class="flex flex-col gap-2">
+							<div class="flex items-center justify-between gap-2">
+								<span class="font-heading text-xs font-semibold text-fg-primary">
+									Change Password
+								</span>
+								<span class="text-xs text-fg-muted">{ssoProviderName} account</span>
+							</div>
+							<p class="rounded-lg bg-elevated px-3.5 py-2.5 text-xs text-fg-secondary">
+								Password changes are unavailable for {ssoProviderName} accounts; credentials are managed by {ssoProviderName === 'SSO'
+									? 'your SSO provider'
+									: ssoProviderName}.
+							</p>
+						</div>
+					{/if}
+
+					<div
+						bind:this={signOutSectionEl}
+						class={cn('flex flex-col gap-3', (canChangePassword || isSsoAccount) && 'border-t border-border pt-4')}
+					>
+						<div class="flex flex-wrap items-center justify-between gap-3">
+							<div class="min-w-0">
+								<p class="font-heading text-xs font-semibold text-fg-primary">Sign Out</p>
+								<p class="text-xs text-fg-muted">End your current Miru session on this browser.</p>
+							</div>
+							{#if !confirmingSignOut}
+								<Button
+									type="button"
+									variant="destructive"
+									size="sm"
+									data-sign-out
+									onclick={() => void askToSignOut()}
+								>
+									<LogOut class="h-3.5 w-3.5" />
+									Sign Out
+								</Button>
+							{/if}
+						</div>
+
+						<div use:smoothResize={{ duration: 200 }}>
+							{#if confirmingSignOut}
+								<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+								<div
+									bind:this={signOutBarEl}
+									role="group"
+									aria-labelledby={signOutTitleId}
+									aria-describedby={hasUnsavedChanges ? `${signOutTitleId}-description` : undefined}
+									onkeydown={handleSignOutBarKeydown}
+									class="animate-fade-in rounded-lg bg-elevated p-3.5"
+								>
+									<SignOutConfirmation
+										titleId={signOutTitleId}
+										description={hasUnsavedChanges ? 'Your unsaved changes will be lost.' : undefined}
+										oncancel={() => void cancelSignOut()}
+										onsignedout={() => {
+											confirmingSignOut = false;
+										}}
+									/>
+								</div>
+							{/if}
+						</div>
 					</div>
-				</div>
-			</section>
-		{/if}
-	</div>
+				</section>
+			</div>
+
+			{@render displayAndAnalyticsSection()}
+		</div>
+	{:else}
+		{@render displayAndAnalyticsSection()}
+	{/if}
 </div>

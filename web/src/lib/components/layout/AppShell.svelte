@@ -691,6 +691,16 @@
 
 				<button
 					type="button"
+					onclick={handleQuickPreferencesClick}
+					aria-label="Quick preferences"
+					title="Quick preferences"
+					class="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg text-fg-secondary transition-[background-color,color,transform] duration-150 hover:bg-elevated hover:text-fg-primary active:scale-90 motion-reduce:transition-none motion-reduce:active:scale-100"
+				>
+					<SlidersHorizontal aria-hidden="true" class="h-4 w-4" />
+				</button>
+
+				<button
+					type="button"
 					onclick={() => void preferencesStore.toggleTheme()}
 					aria-label="Toggle color theme"
 					title={themeStore.resolved === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}

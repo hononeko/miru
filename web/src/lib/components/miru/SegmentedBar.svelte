@@ -59,7 +59,7 @@
 				if (hoveredName === segment.name) hoveredName = null;
 			}}
 			class={cn(
-				'h-full rounded-full transition-[width,opacity] duration-300 ease-[var(--ease-out-quart)]',
+				'h-full rounded-full transition-[width,opacity] duration-300 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
 				segment.colorClass,
 				segment.percent > 0 && 'min-w-0.5',
 				isDimmed && 'opacity-30'

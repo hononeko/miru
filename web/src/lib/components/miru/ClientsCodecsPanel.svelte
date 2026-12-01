@@ -218,7 +218,7 @@
 										<div
 											data-breakdown-bar={item.name}
 											class={cn(
-												'h-full rounded-full transition-[width] duration-500 ease-[var(--ease-out-quart)]',
+												'h-full rounded-full transition-[width] duration-500 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
 												idx === 0 ? 'bg-cyan' : 'bg-cyan/55',
 												item.percent > 0 && 'min-w-0.5'
 											)}

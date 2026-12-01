@@ -49,9 +49,10 @@ export function streamCardIn(
 	options: StreamCardTransitionOptions = {}
 ): TransitionConfig {
 	const reduced = prefersReducedMotion();
+	const requested = options.duration ?? 220;
 	return {
 		delay: reduced ? 0 : (options.delay ?? 0),
-		duration: reduced ? 100 : (options.duration ?? 220),
+		duration: reduced ? Math.min(requested, 100) : requested,
 		easing: easeOutQuart,
 		css: (t, u) =>
 			reduced
@@ -66,9 +67,10 @@ export function streamCardOut(
 	options: StreamCardTransitionOptions = {}
 ): TransitionConfig {
 	const reduced = prefersReducedMotion();
+	const requested = options.duration ?? 150;
 	return {
 		delay: 0,
-		duration: reduced ? 80 : (options.duration ?? 150),
+		duration: reduced ? Math.min(requested, 80) : requested,
 		easing: easeInQuad,
 		css: (t, u) =>
 			reduced
@@ -86,9 +88,10 @@ export function sweepIn(
 	options: StreamCardTransitionOptions = {}
 ): TransitionConfig {
 	const reduced = prefersReducedMotion();
+	const requested = options.duration ?? 260;
 	return {
 		delay: reduced ? 0 : (options.delay ?? 0),
-		duration: reduced ? 100 : (options.duration ?? 260),
+		duration: reduced ? Math.min(requested, 100) : requested,
 		easing: easeOutQuart,
 		css: (t, u) =>
 			reduced
@@ -103,9 +106,10 @@ export function sweepOut(
 	options: StreamCardTransitionOptions = {}
 ): TransitionConfig {
 	const reduced = prefersReducedMotion();
+	const requested = options.duration ?? 150;
 	return {
 		delay: 0,
-		duration: reduced ? 80 : (options.duration ?? 150),
+		duration: reduced ? Math.min(requested, 80) : requested,
 		easing: easeInQuad,
 		css: (t, u) =>
 			reduced

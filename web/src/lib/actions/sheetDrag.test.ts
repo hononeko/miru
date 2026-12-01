@@ -74,7 +74,9 @@ describe('sheetDrag action', () => {
 	});
 
 	afterEach(() => {
+		delete document.documentElement.dataset.motion;
 		vi.useRealTimers();
+		vi.restoreAllMocks();
 		Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: originalWidth });
 		document.body.innerHTML = '';
 	});
@@ -117,6 +119,26 @@ describe('sheetDrag action', () => {
 
 		vi.advanceTimersByTime(250);
 		expect(sheet.style.transform).toBe('');
+
+		action.destroy();
+	});
+
+	it('snaps back immediately without transition under reduced motion preference', () => {
+		document.documentElement.dataset.motion = 'reduced';
+		const onDismiss = vi.fn();
+		const { sheet, handle } = createSheetDom();
+		const action = sheetDrag(sheet, { onDismiss });
+
+		dispatchTouch(handle, 'touchstart', 150, 120);
+		vi.advanceTimersByTime(300);
+		dispatchTouch(handle, 'touchmove', 150, 150);
+		expect(sheet.style.transform).toBe('translateY(30px)');
+
+		vi.advanceTimersByTime(300);
+		dispatchTouch(handle, 'touchend', 150, 150);
+		expect(onDismiss).not.toHaveBeenCalled();
+		expect(sheet.style.transform).toBe('');
+		expect(sheet.style.transition).toBe('');
 
 		action.destroy();
 	});

@@ -54,6 +54,7 @@ describe('PageScrollbar', () => {
 	});
 
 	afterEach(() => {
+		delete document.documentElement.dataset.motion;
 		vi.useRealTimers();
 		vi.unstubAllGlobals();
 		vi.restoreAllMocks();
@@ -146,5 +147,47 @@ describe('PageScrollbar', () => {
 		await tick();
 		await Promise.resolve();
 		expect(screen.getByTestId('page-scrollbar')).toBeTruthy();
+	});
+
+	it('honors data-motion overrides when clicking the scrollbar track', async () => {
+		mockDesktopFinePointer(true);
+		setDocumentMetrics({ clientHeight: 800, scrollHeight: 2400, scrollY: 0 });
+		const scrollToSpy = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+
+		render(PageScrollbar);
+		const rail = screen.getByTestId('page-scrollbar');
+		rail.getBoundingClientRect = () =>
+			({
+				top: 0,
+				bottom: 800,
+				left: 1266,
+				right: 1280,
+				width: 14,
+				height: 800,
+				x: 1266,
+				y: 0,
+				toJSON: () => ({})
+			}) as DOMRect;
+
+		document.documentElement.dataset.motion = 'reduced';
+		await fireEvent.pointerDown(rail, { button: 0, clientY: 400 });
+		expect(scrollToSpy).toHaveBeenLastCalledWith({ top: expect.any(Number), behavior: 'instant' });
+
+		vi.spyOn(window, 'matchMedia').mockImplementation(
+			(query: string) =>
+				({
+					matches: query.includes('pointer: fine') || query.includes('prefers-reduced-motion'),
+					media: query,
+					onchange: null,
+					addEventListener: vi.fn(),
+					removeEventListener: vi.fn(),
+					addListener: vi.fn(),
+					removeListener: vi.fn(),
+					dispatchEvent: vi.fn()
+				}) as unknown as MediaQueryList
+		);
+		document.documentElement.dataset.motion = 'full';
+		await fireEvent.pointerDown(rail, { button: 0, clientY: 400 });
+		expect(scrollToSpy).toHaveBeenLastCalledWith({ top: expect.any(Number), behavior: 'smooth' });
 	});
 });

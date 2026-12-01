@@ -64,7 +64,7 @@
 					data-arrived={arrived ? 'true' : undefined}
 					in:sweepIn={{ duration: arrived ? 260 : 0, delay: arrived ? Math.min(idx * 35, 105) : 0 }}
 					out:sweepOut={{ duration: hasArrivals ? 150 : 0 }}
-					animate:flip={{ duration: hasArrivals ? motionDuration(260) : 0, easing: easeOutQuart }}
+					animate:flip={{ duration: () => (hasArrivals ? motionDuration(260) : 0), easing: easeOutQuart }}
 				>
 					<PlayRow
 						play={item}

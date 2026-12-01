@@ -482,7 +482,7 @@
 							<div
 								in:streamCardIn
 								out:streamCardOut
-								animate:flip={{ duration: motionDuration(220), easing: easeOutQuart }}
+								animate:flip={{ duration: () => motionDuration(220), easing: easeOutQuart }}
 							>
 								<StreamCard
 									{stream}

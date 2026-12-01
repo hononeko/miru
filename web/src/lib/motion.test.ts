@@ -105,6 +105,10 @@ describe('motion helpers', () => {
 		expect(reducedSweep.delay).toBe(0);
 		expect(reducedSweep.duration).toBe(100);
 		expect(reducedSweep.css?.(0.5, 0.5)).toBe('opacity: 0.5;');
+		expect(sweepIn(el, { duration: 0 }).duration).toBe(0);
+		expect(sweepOut(el, { duration: 0 }).duration).toBe(0);
+		expect(streamCardIn(el, { duration: 0 }).duration).toBe(0);
+		expect(streamCardOut(el, { duration: 0 }).duration).toBe(0);
 
 		vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: true } as MediaQueryList);
 		applyMotionPreference('full');

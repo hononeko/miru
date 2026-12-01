@@ -3,6 +3,7 @@ import { tick } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MediaDetailsResponse } from '$api/types';
 import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
+import { preferencesStore } from '$stores/preferences.svelte';
 import MediaDetailsModal from './MediaDetailsModal.svelte';
 
 function makeDetails(overrides: Partial<MediaDetailsResponse> = {}): MediaDetailsResponse {
@@ -334,5 +335,90 @@ describe('MediaDetailsModal', () => {
 
 		expect(document.activeElement).toBe(dialog);
 		expect(document.activeElement).not.toBe(screen.getByRole('button', { name: 'Close media details' }));
+	});
+
+	it('collapses long subtitle lists behind a toggle and resets expansion when switching items', async () => {
+		mediaDetailsModal.isOpen = true;
+		mediaDetailsModal.loading = false;
+		mediaDetailsModal.error = null;
+		mediaDetailsModal.data = makeDetails({
+			ratingKey: 'movie-subs-1',
+			mediaType: 'movie',
+			title: 'Dune: Part Two',
+			series: null,
+			season: null,
+			technical: {
+				videoResolution: '4k',
+				videoCodec: 'hevc',
+				audioCodec: 'truehd',
+				audioChannels: 8,
+				container: 'mkv',
+				bitrateKbps: 64200,
+				fileSizeBytes: 79_800_000_000,
+				subtitleLanguages: ['English', 'French', 'Arabic', 'Spanish', 'Italian', 'Portuguese', 'Dutch', 'Swedish']
+			}
+		});
+
+		render(MediaDetailsModal);
+		expect(screen.getByText('English')).toBeTruthy();
+		expect(screen.queryByText('Dutch')).toBeNull();
+		const expandBtn = screen.getByRole('button', { name: '+2 more' });
+		expect(expandBtn.getAttribute('aria-expanded')).toBe('false');
+
+		await fireEvent.click(expandBtn);
+		expect(screen.getByText('Dutch')).toBeTruthy();
+		expect(screen.getByText('Swedish')).toBeTruthy();
+		expect(screen.getByRole('button', { name: 'Show less' }).getAttribute('aria-expanded')).toBe('true');
+
+		mediaDetailsModal.data = makeDetails({
+			ratingKey: 'movie-subs-2',
+			mediaType: 'movie',
+			title: 'Blade Runner 2049',
+			series: null,
+			season: null,
+			technical: {
+				videoResolution: '4k',
+				videoCodec: 'hevc',
+				subtitleLanguages: ['English', 'French', 'German', 'Spanish', 'Italian', 'Portuguese', 'Japanese']
+			}
+		});
+		await tick();
+
+		expect(screen.queryByText('Japanese')).toBeNull();
+		expect(screen.getByRole('button', { name: '+1 more' })).toBeTruthy();
+	});
+
+	it('omits zero-count stream decision tags and respects user dateFormat for movie release dates', () => {
+		const previousDateFormat = preferencesStore.prefs.dateFormat;
+		preferencesStore.prefs = { ...preferencesStore.prefs, dateFormat: 'mdy' };
+		try {
+			mediaDetailsModal.isOpen = true;
+			mediaDetailsModal.loading = false;
+			mediaDetailsModal.error = null;
+			mediaDetailsModal.data = makeDetails({
+				mediaType: 'movie',
+				title: 'Spirited Away',
+				originallyAvailableAt: '2001-07-20',
+				series: null,
+				season: null,
+				playSummary: {
+					totalPlays: 4,
+					uniqueUsers: 2,
+					averageCompletionPercent: 100,
+					directPlay: 4,
+					directStream: 0,
+					transcode: 0,
+					totalWatchDurationSec: 30_000
+				}
+			});
+
+			render(MediaDetailsModal);
+			expect(screen.getByText('4 Direct Play')).toBeTruthy();
+			expect(screen.queryByText(/Direct Stream/)).toBeNull();
+			expect(screen.queryByText(/Transcode/)).toBeNull();
+			expect(screen.getByText('Jul 20, 2001')).toBeTruthy();
+		} finally {
+			preferencesStore.prefs = { ...preferencesStore.prefs, dateFormat: previousDateFormat };
+		}
 	});
 });

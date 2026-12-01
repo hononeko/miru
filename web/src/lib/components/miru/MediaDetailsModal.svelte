@@ -1,4 +1,5 @@
 <script lang="ts">
+	import ArrowRight from '@lucide/svelte/icons/arrow-right';
 	import Film from '@lucide/svelte/icons/film';
 	import Tv from '@lucide/svelte/icons/tv';
 	import Layers from '@lucide/svelte/icons/layers';
@@ -6,7 +7,6 @@
 	import Calendar from '@lucide/svelte/icons/calendar';
 	import FolderOpen from '@lucide/svelte/icons/folder-open';
 	import Play from '@lucide/svelte/icons/play';
-	import Users from '@lucide/svelte/icons/users';
 	import HardDrive from '@lucide/svelte/icons/hard-drive';
 	import Subtitles from '@lucide/svelte/icons/subtitles';
 	import History from '@lucide/svelte/icons/history';
@@ -23,11 +23,13 @@
 	import { sheetDrag } from '$lib/actions/sheetDrag';
 	import { evictCachedImageUrl, isCachedImageUrl, markCachedImageUrl } from '$lib/routeCache';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
+	import { preferencesStore } from '$stores/preferences.svelte';
 	import { serversStore } from '$stores/servers.svelte';
 	import {
 		cn,
 		formatBandwidthKbps,
 		formatBytes,
+		formatCalendarDate,
 		formatClockMs,
 		formatCount,
 		formatDurationSec,
@@ -36,6 +38,7 @@
 	} from '$lib/utils';
 
 	const titleId = 'media-details-modal-title';
+	const SUBTITLE_PREVIEW_LIMIT = 6;
 
 	let dialogEl: HTMLDialogElement | undefined = $state();
 	let modalBodyEl: HTMLDivElement | undefined = $state();
@@ -43,10 +46,12 @@
 	// Backdrop candidates that failed to load, so the hero falls back to the next one.
 	let failedBackdrops = $state<string[]>([]);
 	let loadedBackdropSrc = $state<string | null>(null);
+	let showAllSubtitles = $state(false);
 	let lastResetItemKey: string | null = null;
 
 	const data = $derived(mediaDetailsModal.data);
 	const isArchived = $derived(Boolean(data?.removedFromServer));
+	const isErrorOnly = $derived(Boolean(mediaDetailsModal.error && !data));
 
 	$effect(() => {
 		const el = dialogEl;
@@ -62,12 +67,14 @@
 	$effect(() => {
 		if (!mediaDetailsModal.isOpen) {
 			lastResetItemKey = null;
+			showAllSubtitles = false;
 			return;
 		}
 		const itemKey = data ? `${data.serverId ?? ''}:${data.ratingKey}` : null;
 		if (!itemKey || itemKey === lastResetItemKey) return;
 		lastResetItemKey = itemKey;
 		failedBackdrops = [];
+		showAllSubtitles = false;
 		if (modalBodyEl) {
 			modalBodyEl.scrollTop = 0;
 		}
@@ -153,16 +160,16 @@
 		return data.thumbUrl ?? data.season?.thumbUrl ?? data.series?.thumbUrl ?? null;
 	});
 
-	const episodeCode = $derived.by(() => {
+	const episodeCodeParts = $derived.by(() => {
 		if (!data) return null;
 		if (data.mediaType === 'episode') {
-			const s = data.parentIndex != null ? `S${String(data.parentIndex).padStart(2, '0')}` : '';
-			const e = data.mediaIndex != null ? `E${String(data.mediaIndex).padStart(2, '0')}` : '';
-			const code = [s, e].filter(Boolean).join(' · ');
-			return code ? { text: code, mono: true } : null;
+			const season = data.parentIndex != null ? `S${String(data.parentIndex).padStart(2, '0')}` : null;
+			const episode = data.mediaIndex != null ? `E${String(data.mediaIndex).padStart(2, '0')}` : null;
+			if (!season && !episode) return null;
+			return { kind: 'episode' as const, season, episode };
 		}
 		if (data.mediaType === 'season' && data.mediaIndex != null) {
-			return { text: `Season ${data.mediaIndex}`, mono: false };
+			return { kind: 'season' as const, text: `Season ${data.mediaIndex}` };
 		}
 		return null;
 	});
@@ -182,11 +189,41 @@
 			.join(' · ');
 	});
 
+	const displayGenres = $derived.by(() => {
+		if (!data || isArchived) return [];
+		const list = data.genres.length > 0 ? data.genres : (data.series?.genres ?? []);
+		return list.slice(0, 6);
+	});
+
 	const seasonProgressPercent = $derived.by(() => {
 		const cur = data?.season?.currentEpisodeIndex;
 		const total = data?.season?.episodeCount;
 		if (cur == null || total == null || total <= 0) return null;
 		return Math.min(100, Math.max(4, (cur / total) * 100));
+	});
+
+	const seasonSubtitle = $derived.by(() => {
+		const season = data?.season;
+		if (!season) return '';
+		const seasonNumberLabel = season.seasonIndex != null ? `Season ${season.seasonIndex}` : null;
+		const duplicatesTitle =
+			seasonNumberLabel !== null &&
+			season.title.trim().toLowerCase() === seasonNumberLabel.toLowerCase();
+		const episodeCountLabel =
+			season.episodeCount != null && seasonProgressPercent === null
+				? formatCount(season.episodeCount, 'episode', 'episodes')
+				: null;
+		return [duplicatesTitle ? null : seasonNumberLabel, season.year, episodeCountLabel]
+			.filter(Boolean)
+			.join(' · ');
+	});
+
+	const releaseDateDisplay = $derived.by(() => {
+		if (!data) return '—';
+		if (data.originallyAvailableAt) {
+			return formatCalendarDate(data.originallyAvailableAt, preferencesStore.prefs.dateFormat);
+		}
+		return data.year ? String(data.year) : '—';
 	});
 
 	const historyHref = $derived.by(() => {
@@ -219,21 +256,53 @@
 		]
 			.filter(Boolean)
 			.join(' ');
-		const audioValue = [
-			tech.audioCodec?.toUpperCase(),
-			tech.audioChannels ? `${tech.audioChannels}ch` : null
-		]
-			.filter(Boolean)
-			.join(' · ');
 
 		return [
-			{ label: 'Video', value: videoValue || '—' },
-			{ label: 'Audio', value: audioValue || '—' },
-			{ label: 'Container', value: tech.container?.toUpperCase() || '—' },
-			{ label: 'Bitrate', value: tech.bitrateKbps ? formatBandwidthKbps(tech.bitrateKbps) : '—' },
-			{ label: 'File Size', value: tech.fileSizeBytes ? formatBytes(tech.fileSizeBytes) : '—' },
-			{ label: 'Duration', value: data?.durationMs ? formatClockMs(data.durationMs) : '—' }
+			{ label: 'Video', value: videoValue || '—', secondary: null as string | null },
+			{
+				label: 'Audio',
+				value: tech.audioCodec?.toUpperCase() || (tech.audioChannels ? `${tech.audioChannels}ch` : '—'),
+				secondary: tech.audioCodec && tech.audioChannels ? `${tech.audioChannels}ch` : null
+			},
+			{ label: 'Container', value: tech.container?.toUpperCase() || '—', secondary: null as string | null },
+			{
+				label: 'Bitrate',
+				value: tech.bitrateKbps ? formatBandwidthKbps(tech.bitrateKbps) : '—',
+				secondary: null as string | null
+			},
+			{
+				label: 'File Size',
+				value: tech.fileSizeBytes ? formatBytes(tech.fileSizeBytes) : '—',
+				secondary: null as string | null
+			},
+			{
+				label: 'Duration',
+				value: data?.durationMs ? formatClockMs(data.durationMs) : '—',
+				secondary: null as string | null
+			}
 		];
+	});
+
+	const visibleSubtitles = $derived.by(() => {
+		const list = data?.technical?.subtitleLanguages ?? [];
+		if (showAllSubtitles || list.length <= SUBTITLE_PREVIEW_LIMIT) return list;
+		return list.slice(0, SUBTITLE_PREVIEW_LIMIT);
+	});
+
+	const hiddenSubtitleCount = $derived.by(() => {
+		const total = data?.technical?.subtitleLanguages?.length ?? 0;
+		return showAllSubtitles ? 0 : Math.max(0, total - SUBTITLE_PREVIEW_LIMIT);
+	});
+
+	const deliveryTags = $derived.by(() => {
+		const summary = data?.playSummary;
+		if (!summary || summary.totalPlays <= 0) return [];
+		const items: { tone: 'direct-play' | 'direct-stream' | 'hw-transcode'; count: number; label: string }[] = [
+			{ tone: 'direct-play', count: summary.directPlay, label: 'Direct Play' },
+			{ tone: 'direct-stream', count: summary.directStream, label: 'Direct Stream' },
+			{ tone: 'hw-transcode', count: summary.transcode, label: 'Transcode' }
+		];
+		return items.filter((item) => item.count > 0);
 	});
 
 	const modalHeading = $derived.by(() => {
@@ -251,8 +320,9 @@
 	use:modalDialog
 	use:sheetDrag={{ onDismiss: () => mediaDetailsModal.close() }}
 	class={cn(
-		'media-details-dialog fixed inset-x-0 bottom-0 top-auto z-50 m-0 max-h-[90dvh] w-full max-w-none overflow-hidden rounded-t-2xl border-t border-border-strong bg-surface text-fg-primary shadow-2xl focus:outline-none md:inset-0 md:m-auto md:max-h-[88dvh] md:w-[calc(100%-2rem)] md:max-w-3xl md:rounded-2xl md:border',
-		mediaDetailsModal.loading && !data && 'h-[90dvh] md:h-auto md:min-h-[34rem]'
+		'media-details-dialog fixed inset-x-0 bottom-0 top-auto z-50 m-0 max-h-[90dvh] w-full max-w-none overflow-hidden rounded-t-2xl border-t border-border-strong bg-surface text-fg-primary shadow-2xl focus:outline-none md:inset-0 md:m-auto md:max-h-[88dvh] md:w-[calc(100%-2rem)] md:rounded-2xl md:border',
+		isErrorOnly ? 'md:max-w-lg' : 'md:max-w-3xl',
+		mediaDetailsModal.loading && !data && 'h-[90dvh] md:h-fit md:min-h-[28rem]'
 	)}
 >
 	{#if mediaDetailsModal.isOpen}
@@ -270,76 +340,91 @@
 					type="button"
 					onclick={() => mediaDetailsModal.close()}
 					aria-label="Close media details"
-					class="absolute top-3.5 right-3.5 z-20 inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-border/70 bg-surface/85 text-fg-secondary backdrop-blur-sm transition-[background-color,color,transform] duration-150 hover:bg-surface hover:text-fg-primary active:scale-90 motion-reduce:active:scale-100"
+					class="absolute top-3.5 right-3.5 z-20 inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-border/80 bg-surface/90 text-fg-secondary backdrop-blur-sm transition-[background-color,color,transform] duration-150 hover:bg-surface hover:text-fg-primary active:scale-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
 				>
 					<X class="h-4 w-4" aria-hidden="true" />
 				</button>
 				<h2 id={titleId} class="sr-only">{modalHeading}</h2>
-				<div class="relative flex flex-col gap-4 p-5 pt-7 sm:flex-row sm:items-end sm:gap-5 sm:p-6 sm:pt-7 md:pt-6">
-					<div class="h-32 w-[86px] shrink-0 animate-pulse rounded-lg bg-subtle sm:h-40 sm:w-[108px]"></div>
-					<div class="flex min-w-0 flex-1 flex-col gap-2.5 pr-8">
-						<div class="flex flex-wrap gap-1.5">
-							<div class="h-5 w-16 animate-pulse rounded-md bg-subtle"></div>
-							<div class="h-5 w-24 animate-pulse rounded-md bg-subtle"></div>
-							<div class="h-5 w-14 animate-pulse rounded-md bg-subtle"></div>
+				<div class="relative flex flex-row items-start gap-3.5 p-4 pt-7 sm:items-end sm:gap-5 sm:p-6 sm:pt-7 md:pt-6">
+					<div class="h-[114px] w-[76px] shrink-0 animate-pulse rounded-lg bg-subtle motion-reduce:animate-none sm:h-[152px] sm:w-[102px]"></div>
+					<div class="flex min-w-0 flex-1 flex-col gap-2.5 pr-9">
+						<div class="h-7 w-2/3 max-w-xs animate-pulse rounded-lg bg-subtle motion-reduce:animate-none"></div>
+						<div class="h-4 w-1/2 max-w-[14rem] animate-pulse rounded-md bg-subtle/80 motion-reduce:animate-none"></div>
+						<div class="flex flex-wrap gap-1.5 pt-0.5">
+							<div class="h-6 w-16 animate-pulse rounded-md bg-subtle motion-reduce:animate-none"></div>
+							<div class="h-6 w-24 animate-pulse rounded-md bg-subtle motion-reduce:animate-none"></div>
+							<div class="h-6 w-14 animate-pulse rounded-md bg-subtle motion-reduce:animate-none"></div>
 						</div>
-						<div class="h-7 w-2/3 max-w-xs animate-pulse rounded-lg bg-subtle"></div>
-						<div class="h-4 w-1/2 max-w-[14rem] animate-pulse rounded-md bg-subtle/80"></div>
-						<div class="flex gap-1.5 pt-0.5">
-							<div class="h-5 w-16 animate-pulse rounded-md bg-subtle/75"></div>
-							<div class="h-5 w-14 animate-pulse rounded-md bg-subtle/75"></div>
-							<div class="h-5 w-16 animate-pulse rounded-md bg-subtle/75"></div>
-						</div>
+						<div class="h-3.5 w-44 animate-pulse rounded bg-subtle/75 motion-reduce:animate-none"></div>
 					</div>
 				</div>
 			</div>
 
-			<div class="flex min-h-0 flex-1 flex-col gap-4 overflow-hidden p-5 sm:p-6">
+			<div class="flex min-h-0 flex-1 flex-col gap-4 overflow-hidden p-4 sm:p-6">
 				<div class="flex flex-col gap-2">
-					<div class="h-3.5 w-16 animate-pulse rounded bg-subtle"></div>
-					<div class="h-3.5 w-full animate-pulse rounded bg-subtle/80"></div>
-					<div class="h-3.5 w-5/6 animate-pulse rounded bg-subtle/80"></div>
+					<div class="h-3.5 w-16 animate-pulse rounded bg-subtle motion-reduce:animate-none"></div>
+					<div class="h-3.5 w-full max-w-[68ch] animate-pulse rounded bg-subtle/80 motion-reduce:animate-none"></div>
+					<div class="h-3.5 w-5/6 max-w-[56ch] animate-pulse rounded bg-subtle/80 motion-reduce:animate-none"></div>
 				</div>
 				<div class="grid grid-cols-1 gap-3.5 md:grid-cols-2">
-					<div class="h-36 animate-pulse rounded-xl bg-elevated"></div>
-					<div class="h-36 animate-pulse rounded-xl bg-elevated"></div>
+					<div class="flex flex-col gap-3 rounded-xl bg-elevated p-4">
+						<div class="h-4 w-28 animate-pulse rounded bg-subtle motion-reduce:animate-none"></div>
+						<div class="grid grid-cols-2 gap-3 pt-1">
+							<div class="h-10 animate-pulse rounded-md bg-subtle/70 motion-reduce:animate-none"></div>
+							<div class="h-10 animate-pulse rounded-md bg-subtle/70 motion-reduce:animate-none"></div>
+							<div class="h-10 animate-pulse rounded-md bg-subtle/70 motion-reduce:animate-none"></div>
+							<div class="h-10 animate-pulse rounded-md bg-subtle/70 motion-reduce:animate-none"></div>
+						</div>
+					</div>
+					<div class="flex flex-col gap-3 rounded-xl bg-elevated p-4">
+						<div class="h-4 w-32 animate-pulse rounded bg-subtle motion-reduce:animate-none"></div>
+						<div class="grid grid-cols-3 gap-2 pt-1">
+							<div class="h-12 animate-pulse rounded-md bg-subtle/70 motion-reduce:animate-none"></div>
+							<div class="h-12 animate-pulse rounded-md bg-subtle/70 motion-reduce:animate-none"></div>
+							<div class="h-12 animate-pulse rounded-md bg-subtle/70 motion-reduce:animate-none"></div>
+						</div>
+						<div class="flex gap-1.5 pt-1">
+							<div class="h-6 w-24 animate-pulse rounded-md bg-subtle/75 motion-reduce:animate-none"></div>
+							<div class="h-6 w-24 animate-pulse rounded-md bg-subtle/75 motion-reduce:animate-none"></div>
+						</div>
+					</div>
 				</div>
 				<p class="sr-only" role="status">Loading media details…</p>
 			</div>
 
-			<footer class="flex shrink-0 items-center justify-end border-t border-border bg-surface px-5 py-3.5 safe-pb">
-				<Button variant="secondary" size="md" onclick={() => mediaDetailsModal.close()}>Close</Button>
+			<footer class="flex shrink-0 items-center justify-end border-t border-border bg-surface px-4 py-3 safe-pb sm:px-5 sm:py-3.5">
+				<Button variant="ghost" size="sm" onclick={() => mediaDetailsModal.close()}>Close</Button>
 			</footer>
 		</div>
-	{:else if mediaDetailsModal.error && !data}
-		<div class="relative flex items-center justify-between gap-3 border-b border-border px-5 pt-7 pb-4 md:pt-4">
+	{:else if isErrorOnly}
+		<div class="relative flex items-center justify-between gap-3 border-b border-border px-5 pt-7 pb-3.5 md:pt-4">
 			<div
 				data-sheet-drag-handle
 				class="absolute inset-x-0 top-0 z-10 flex cursor-grab touch-none justify-center pt-2.5 pb-2 active:cursor-grabbing md:hidden"
 			>
 				<div class="h-1 w-10 rounded-full bg-border-strong"></div>
 			</div>
-			<h2 id={titleId} class="font-display text-lg font-bold text-fg-primary">
+			<h2 id={titleId} class="font-heading text-base font-semibold text-fg-primary">
 				{modalHeading}
 			</h2>
 			<button
 				type="button"
 				onclick={() => mediaDetailsModal.close()}
 				aria-label="Close media details"
-				class="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-fg-muted transition-[background-color,color,transform] duration-150 hover:bg-elevated hover:text-fg-primary active:scale-90 motion-reduce:active:scale-100"
+				class="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-fg-muted transition-[background-color,color,transform] duration-150 hover:bg-elevated hover:text-fg-primary active:scale-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
 			>
 				<X class="h-4 w-4" aria-hidden="true" />
 			</button>
 		</div>
-		<div class="flex flex-1 flex-col items-center justify-center gap-3 px-6 py-14 text-center">
+		<div class="flex flex-1 flex-col items-center justify-center gap-3.5 px-6 py-10 text-center safe-pb sm:py-12">
 			<div class="flex h-11 w-11 items-center justify-center rounded-full bg-danger-soft text-danger">
-				<AlertCircle class="h-5 w-5" />
+				<AlertCircle class="h-5 w-5" aria-hidden="true" />
 			</div>
 			<div class="max-w-md">
 				<p class="font-heading text-sm font-semibold text-fg-primary">Unable to load media details</p>
-				<p class="mt-1 text-xs text-fg-secondary">{mediaDetailsModal.error}</p>
+				<p class="mt-1.5 text-xs leading-relaxed text-fg-secondary">{mediaDetailsModal.error}</p>
 			</div>
-			<div class="flex items-center gap-2">
+			<div class="flex items-center gap-2 pt-1">
 				{#if mediaDetailsModal.ratingKey && mediaDetailsModal.errorRetryable}
 					<Button
 						variant="secondary"
@@ -357,17 +442,32 @@
 						Retry
 					</Button>
 				{/if}
-				<Button variant={mediaDetailsModal.errorRetryable ? 'ghost' : 'secondary'} size="sm" onclick={() => mediaDetailsModal.close()}>Close</Button>
+				<Button
+					variant={mediaDetailsModal.errorRetryable ? 'ghost' : 'secondary'}
+					size="sm"
+					onclick={() => mediaDetailsModal.close()}
+				>
+					Close
+				</Button>
 			</div>
 		</div>
 	{:else if data}
+		{#if mediaDetailsModal.refreshing}
+			<div
+				class="pointer-events-none absolute inset-x-0 top-0 z-30 h-0.5 overflow-hidden bg-subtle/60"
+				aria-hidden="true"
+			>
+				<div class="h-full w-2/5 rounded-full bg-primary animate-indeterminate motion-reduce:animate-none"></div>
+			</div>
+		{/if}
 		<!-- Scrollable body: flex-auto, not flex-1, because WebKit before 26.4 resolves a 0% basis to 0px in an
 		auto-height dialog and collapses the modal -->
 		<div
 			bind:this={modalBodyEl}
 			data-modal-body
+			aria-busy={mediaDetailsModal.refreshing || undefined}
 			class={cn(
-				'min-h-0 flex-auto overflow-y-auto overscroll-contain transition-opacity duration-150 motion-reduce:transition-none',
+				'media-details-body min-h-0 flex-auto overflow-y-auto overscroll-contain transition-opacity duration-150 motion-reduce:transition-none',
 				mediaDetailsModal.refreshing && 'opacity-65'
 			)}
 		>
@@ -384,7 +484,7 @@
 					type="button"
 					onclick={() => mediaDetailsModal.close()}
 					aria-label="Close media details"
-					class="absolute top-3.5 right-3.5 z-20 inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-border/70 bg-surface/85 text-fg-secondary backdrop-blur-sm transition-[background-color,color,transform] duration-150 hover:bg-surface hover:text-fg-primary active:scale-90 motion-reduce:active:scale-100"
+					class="absolute top-3.5 right-3.5 z-20 inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-border/80 bg-surface/90 text-fg-secondary backdrop-blur-sm transition-[background-color,color,transform] duration-150 hover:bg-surface hover:text-fg-primary active:scale-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
 				>
 					<X class="h-4 w-4" aria-hidden="true" />
 				</button>
@@ -413,10 +513,10 @@
 					/>
 				{/if}
 				<div
-					class="pointer-events-none absolute inset-0 bg-gradient-to-t from-surface via-surface/80 to-surface/40"
+					class="pointer-events-none absolute inset-0 bg-gradient-to-t from-surface via-surface/85 to-surface/40"
 				></div>
 
-				<div class="relative flex flex-col gap-4 p-5 pt-7 sm:flex-row sm:items-end sm:gap-5 sm:p-6 sm:pt-7 md:pt-6">
+				<div class="relative flex flex-row items-start gap-3.5 p-4 pt-7 sm:items-end sm:gap-5 sm:p-6 sm:pt-7 md:pt-6">
 					{#if !isArchived}
 						<ProxiedImage
 							src={heroPosterSrc}
@@ -425,15 +525,39 @@
 							fallbackLabel={data.title}
 							variant="poster"
 							eager
-							class="h-32 w-[86px] shrink-0 sm:h-40 sm:w-[108px]"
+							class="h-[114px] w-[76px] shrink-0 shadow-sm sm:h-[152px] sm:w-[102px]"
 						/>
 					{/if}
 
-					<div class="flex min-w-0 flex-1 flex-col gap-2 pr-8">
-						<div class="flex flex-wrap items-center gap-1.5">
+					<div class="flex min-w-0 flex-1 flex-col gap-1.5">
+						<h2
+							id={titleId}
+							class="pr-10 font-display text-xl font-bold leading-tight text-balance text-fg-primary sm:text-[1.75rem]"
+						>
+							{data.title}
+						</h2>
+
+						{#if heroSubtitle}
+							<p class="text-xs font-medium text-fg-secondary sm:text-sm">{heroSubtitle}</p>
+						{/if}
+
+						<div class="flex flex-wrap items-center gap-1.5 pt-1">
 							<Tag tone="neutral">{formatMediaTypeLabel(data.mediaType)}</Tag>
-							{#if isArchived}
-								<Tag tone="neutral">Removed from server</Tag>
+							{#if episodeCodeParts}
+								{#if episodeCodeParts.kind === 'episode'}
+									<Tag tone="neutral" mono>
+										{#if episodeCodeParts.season && episodeCodeParts.episode}
+											<span>{episodeCodeParts.season}</span><span
+												class="font-sans text-fg-muted"
+												aria-hidden="true">·</span
+											><span>{episodeCodeParts.episode}</span>
+										{:else}
+											{episodeCodeParts.season ?? episodeCodeParts.episode}
+										{/if}
+									</Tag>
+								{:else}
+									<Tag tone="neutral">{episodeCodeParts.text}</Tag>
+								{/if}
 							{/if}
 							{#if serversStore.hasMultipleServers || serversStore.isDisconnected(data.serverId)}
 								<ServerBadge
@@ -441,9 +565,6 @@
 									serverType={data.serverType}
 									serverName={data.serverName}
 								/>
-							{/if}
-							{#if episodeCode}
-								<Tag tone="neutral" mono={episodeCode.mono}>{episodeCode.text}</Tag>
 							{/if}
 							{#if isArchived && data.librarySectionTitle}
 								<Tag tone="neutral">{data.librarySectionTitle}</Tag>
@@ -456,36 +577,25 @@
 							{/if}
 						</div>
 
-						<h2 id={titleId} class="font-display text-2xl font-bold leading-tight text-fg-primary sm:text-3xl">
-							{data.title}
-						</h2>
-
-						{#if heroSubtitle}
-							<p class="text-xs font-medium text-fg-secondary sm:text-sm">{heroSubtitle}</p>
-						{/if}
-
-						{#if data.genres.length > 0 || (data.series?.genres?.length ?? 0) > 0}
-							{@const displayGenres = data.genres.length > 0 ? data.genres : (data.series?.genres ?? [])}
-							<div class="flex flex-wrap gap-1.5 pt-0.5">
-								{#each displayGenres.slice(0, 6) as genre (genre)}
-									<Tag tone="neutral">{genre}</Tag>
-								{/each}
-							</div>
+						{#if displayGenres.length > 0}
+							<p class="pt-0.5 text-xs text-fg-muted">
+								{displayGenres.join(' · ')}
+							</p>
 						{/if}
 					</div>
 				</div>
 			</div>
 
 			<!-- Main Details Content -->
-			<div class="flex flex-col gap-4 p-5 sm:p-6">
+			<div class="flex flex-col gap-4 p-4 sm:gap-5 sm:p-6">
 				{#if isArchived}
 					<div
 						role="status"
 						data-testid="media-details-archived-banner"
-						class="flex items-start gap-3 rounded-xl bg-elevated px-4 py-3 text-xs text-fg-secondary"
+						class="flex items-start gap-3 rounded-xl border border-border bg-elevated px-4 py-3 text-xs text-fg-secondary"
 					>
 						<Archive class="mt-0.5 h-4 w-4 shrink-0 text-fg-muted" aria-hidden="true" />
-						<div class="min-w-0">
+						<div class="min-w-0 max-w-[68ch]">
 							<p class="font-heading font-semibold text-fg-primary">Removed from server</p>
 							<p class="mt-0.5 leading-relaxed">
 								{data.serverName
@@ -500,7 +610,12 @@
 						<h3 class="font-heading text-xs font-semibold text-fg-muted">
 							Synopsis
 						</h3>
-						<p class="text-xs leading-relaxed text-fg-secondary sm:text-sm">
+						<p
+							class={cn(
+								'max-w-[68ch] text-sm leading-relaxed',
+								data.summary ? 'text-fg-secondary' : 'text-fg-muted italic'
+							)}
+						>
 							{data.summary || 'No synopsis available for this item.'}
 						</p>
 					</section>
@@ -511,9 +626,9 @@
 					<div class="grid grid-cols-1 gap-3.5 md:grid-cols-2">
 						{#if data.series}
 							<section class="flex flex-col gap-3 rounded-xl bg-elevated p-4">
-								<div class="flex items-start justify-between gap-2">
+								<div class="flex items-center justify-between gap-2">
 									<div class="flex items-center gap-2">
-										<Tv class="h-4 w-4 text-fg-secondary" />
+										<Tv class="h-4 w-4 shrink-0 text-fg-secondary" aria-hidden="true" />
 										<h3 class="font-heading text-xs font-semibold text-fg-primary">
 											Series Overview
 										</h3>
@@ -530,9 +645,10 @@
 													);
 												}
 											}}
-											class="inline-flex min-h-6 cursor-pointer items-center font-heading text-xs font-semibold text-cyan-hi hover:underline"
+											class="inline-flex min-h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md px-1 -mr-1 font-heading text-xs font-semibold text-cyan-hi transition-colors hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 										>
-											View Series →
+											View Series
+											<ArrowRight class="h-3.5 w-3.5" aria-hidden="true" />
 										</button>
 									{/if}
 								</div>
@@ -548,24 +664,20 @@
 									{/if}
 								</div>
 
-								<div class="grid grid-cols-2 gap-2">
-									<div class="rounded-lg bg-surface px-3 py-2">
-										<span class="block text-xs font-medium text-fg-muted">
-											Seasons
-										</span>
-										<span class="font-mono text-base font-bold text-fg-primary tabular-nums">
+								<dl class="grid grid-cols-2 divide-x divide-border border-y border-border/80 py-2.5">
+									<div class="pr-3">
+										<dt class="text-xs font-medium text-fg-muted">Seasons</dt>
+										<dd class="mt-0.5 font-mono text-base font-bold text-fg-primary tabular-nums">
 											{data.series.seasonCount != null ? data.series.seasonCount : '—'}
-										</span>
+										</dd>
 									</div>
-									<div class="rounded-lg bg-surface px-3 py-2">
-										<span class="block text-xs font-medium text-fg-muted">
-											Total Episodes
-										</span>
-										<span class="font-mono text-base font-bold text-fg-primary tabular-nums">
+									<div class="pl-3">
+										<dt class="text-xs font-medium text-fg-muted">Total Episodes</dt>
+										<dd class="mt-0.5 font-mono text-base font-bold text-fg-primary tabular-nums">
 											{data.series.episodeCount != null ? data.series.episodeCount : '—'}
-										</span>
+										</dd>
 									</div>
-								</div>
+								</dl>
 
 								{#if data.series.summary}
 									<p class="line-clamp-4 text-xs leading-relaxed text-fg-secondary">
@@ -577,38 +689,12 @@
 
 						{#if data.season}
 							<section class="flex flex-col gap-3 rounded-xl bg-elevated p-4">
-								<div class="flex items-start justify-between gap-2">
+								<div class="flex items-center justify-between gap-2">
 									<div class="flex items-center gap-2">
-										<Layers class="h-4 w-4 text-fg-secondary" />
+										<Layers class="h-4 w-4 shrink-0 text-fg-secondary" aria-hidden="true" />
 										<h3 class="font-heading text-xs font-semibold text-fg-primary">
 											Season Details
 										</h3>
-									</div>
-									{#if data.season.currentEpisodeIndex != null && data.season.episodeCount != null}
-										<Tag tone="neutral">
-											Episode {data.season.currentEpisodeIndex} of {data.season.episodeCount}
-										</Tag>
-									{:else if data.season.currentEpisodeIndex != null}
-										<Tag tone="neutral">Episode {data.season.currentEpisodeIndex}</Tag>
-									{:else if data.season.episodeCount != null}
-										<Tag tone="neutral">{formatCount(data.season.episodeCount, 'episode', 'episodes')}</Tag>
-									{/if}
-								</div>
-
-								<div class="flex items-center justify-between gap-2">
-									<div>
-										<p class="font-heading text-sm font-bold text-fg-primary">{data.season.title}</p>
-										<p class="mt-0.5 text-xs text-fg-secondary">
-											{[
-												data.season.seasonIndex != null ? `Season ${data.season.seasonIndex}` : null,
-												data.season.year,
-												data.season.episodeCount != null
-													? formatCount(data.season.episodeCount, 'episode', 'episodes')
-													: null
-											]
-												.filter(Boolean)
-												.join(' · ')}
-										</p>
 									</div>
 									{#if data.season.ratingKey && data.season.ratingKey !== data.ratingKey}
 										<button
@@ -622,18 +708,28 @@
 													);
 												}
 											}}
-											class="inline-flex min-h-6 shrink-0 cursor-pointer items-center font-heading text-xs font-semibold text-cyan-hi hover:underline"
+											class="inline-flex min-h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md px-1 -mr-1 font-heading text-xs font-semibold text-cyan-hi transition-colors hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 										>
-											View Season →
+											View Season
+											<ArrowRight class="h-3.5 w-3.5" aria-hidden="true" />
 										</button>
 									{/if}
 								</div>
 
+								<div>
+									<p class="font-heading text-sm font-bold text-fg-primary">{data.season.title}</p>
+									{#if seasonSubtitle}
+										<p class="mt-0.5 text-xs text-fg-secondary">{seasonSubtitle}</p>
+									{/if}
+								</div>
+
 								{#if seasonProgressPercent !== null}
-									<div class="flex flex-col gap-1">
-										<div class="flex items-center justify-between text-xs text-fg-muted">
-											<span>Season position</span>
-											<span class="font-mono tabular-nums">
+									<div class="flex flex-col gap-1.5 border-y border-border/80 py-2.5">
+										<div class="flex items-center justify-between text-xs">
+											<span class="font-medium text-fg-secondary">
+												Episode {data.season.currentEpisodeIndex} of {data.season.episodeCount}
+											</span>
+											<span class="font-mono text-fg-muted tabular-nums">
 												{data.season.currentEpisodeIndex}/{data.season.episodeCount}
 											</span>
 										</div>
@@ -644,6 +740,10 @@
 											></div>
 										</div>
 									</div>
+								{:else if data.season.currentEpisodeIndex != null}
+									<p class="border-y border-border/80 py-2.5 text-xs font-medium text-fg-secondary">
+										Episode {data.season.currentEpisodeIndex}
+									</p>
 								{/if}
 
 								{#if data.season.summary}
@@ -656,36 +756,36 @@
 					</div>
 				{:else if !isArchived}
 					<!-- Credits & Library strip for standalone movies / items -->
-					<section class="grid grid-cols-2 gap-3 rounded-xl bg-elevated p-4 sm:grid-cols-4">
-						<div>
-							<span class="flex items-center gap-1 text-xs font-medium text-fg-muted">
-								<Film class="h-3 w-3" /> Director
+					<section class="grid grid-cols-2 gap-x-4 gap-y-3 rounded-xl bg-elevated p-4 sm:grid-cols-4">
+						<div class="min-w-0">
+							<span class="flex items-center gap-1.5 text-xs font-medium text-fg-muted">
+								<Film class="h-3.5 w-3.5 shrink-0" aria-hidden="true" /> Director
 							</span>
-							<p class="mt-1 text-xs font-medium text-fg-primary">
+							<p class="mt-1 break-words text-xs font-medium text-fg-primary">
 								{data.directors.length > 0 ? data.directors.join(', ') : '—'}
 							</p>
 						</div>
-						<div>
-							<span class="flex items-center gap-1 text-xs font-medium text-fg-muted">
-								<Calendar class="h-3 w-3" /> Released
+						<div class="min-w-0">
+							<span class="flex items-center gap-1.5 text-xs font-medium text-fg-muted">
+								<Calendar class="h-3.5 w-3.5 shrink-0" aria-hidden="true" /> Released
 							</span>
-							<p class="mt-1 font-mono text-xs font-medium text-fg-primary">
-								{data.originallyAvailableAt || (data.year ? String(data.year) : '—')}
+							<p class="mt-1 font-mono text-xs font-medium text-fg-primary tabular-nums">
+								{releaseDateDisplay}
 							</p>
 						</div>
-						<div>
-							<span class="flex items-center gap-1 text-xs font-medium text-fg-muted">
-								<FolderOpen class="h-3 w-3" /> Library
+						<div class="min-w-0">
+							<span class="flex items-center gap-1.5 text-xs font-medium text-fg-muted">
+								<FolderOpen class="h-3.5 w-3.5 shrink-0" aria-hidden="true" /> Library
 							</span>
-							<p class="mt-1 text-xs font-medium text-fg-primary">
+							<p class="mt-1 break-words text-xs font-medium text-fg-primary">
 								{data.librarySectionTitle || '—'}
 							</p>
 						</div>
-						<div>
-							<span class="flex items-center gap-1 text-xs font-medium text-fg-muted">
-								<Clock class="h-3 w-3" /> Added
+						<div class="min-w-0">
+							<span class="flex items-center gap-1.5 text-xs font-medium text-fg-muted">
+								<Clock class="h-3.5 w-3.5 shrink-0" aria-hidden="true" /> Added
 							</span>
-							<p class="mt-1 font-mono text-xs font-medium text-fg-primary">
+							<p class="mt-1 font-mono text-xs font-medium text-fg-primary tabular-nums">
 								<Timestamp at={data.addedAtMs} />
 							</p>
 						</div>
@@ -697,30 +797,49 @@
 					{#if data.technical}
 						<section class="flex flex-col gap-3 rounded-xl bg-elevated p-4">
 							<div class="flex items-center gap-2">
-								<HardDrive class="h-4 w-4 text-fg-secondary" />
+								<HardDrive class="h-4 w-4 shrink-0 text-fg-secondary" aria-hidden="true" />
 								<h3 class="font-heading text-xs font-semibold text-fg-primary">
 									Technical Specs
 								</h3>
 							</div>
-							<dl class="grid grid-cols-2 gap-x-3 gap-y-2 text-xs">
+							<dl class="grid grid-cols-2 gap-x-4 gap-y-2.5 text-xs">
 								{#each technicalItems as spec (spec.label)}
-									<div>
+									<div class="min-w-0">
 										<dt class="text-xs font-medium text-fg-muted">
 											{spec.label}
 										</dt>
-										<dd class="mt-0.5 font-mono text-xs font-medium text-fg-primary tabular-nums">
-											{spec.value}
+										<dd class="mt-0.5 break-words font-mono text-xs font-medium text-fg-primary tabular-nums">
+											{#if spec.secondary}
+												<span>{spec.value}</span><span
+													class="mx-1 font-sans text-fg-muted"
+													aria-hidden="true">·</span
+												><span>{spec.secondary}</span>
+											{:else}
+												{spec.value}
+											{/if}
 										</dd>
 									</div>
 								{/each}
 							</dl>
 							{#if data.technical.subtitleLanguages.length > 0}
-								<div class="border-t border-border pt-2.5">
-									<span class="flex items-center gap-1 text-xs font-medium text-fg-muted">
-										<Subtitles class="h-3 w-3" /> Subtitles
-									</span>
-									<div class="mt-1.5 flex flex-wrap gap-1">
-										{#each data.technical.subtitleLanguages as lang, idx (`${lang}-${idx}`)}
+								<div class="border-t border-border/80 pt-3">
+									<div class="flex items-center justify-between gap-2">
+										<span class="flex items-center gap-1.5 text-xs font-medium text-fg-muted">
+											<Subtitles class="h-3.5 w-3.5 shrink-0" aria-hidden="true" /> Subtitles
+										</span>
+										{#if data.technical.subtitleLanguages.length > SUBTITLE_PREVIEW_LIMIT}
+											<button
+												type="button"
+												onclick={() => (showAllSubtitles = !showAllSubtitles)}
+												aria-expanded={showAllSubtitles}
+												class="inline-flex min-h-7 cursor-pointer items-center rounded-md px-1 -mr-1 font-heading text-xs font-semibold text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+											>
+												{showAllSubtitles ? 'Show less' : `+${hiddenSubtitleCount} more`}
+											</button>
+										{/if}
+									</div>
+									<div class="mt-2 flex flex-wrap gap-1.5">
+										{#each visibleSubtitles as lang, idx (`${lang}-${idx}`)}
 											<Tag tone="neutral">{lang}</Tag>
 										{/each}
 									</div>
@@ -730,56 +849,55 @@
 					{/if}
 
 					<section
-						class={data.technical
-							? 'flex flex-col gap-3 rounded-xl bg-elevated p-4'
-							: 'flex flex-col gap-3 rounded-xl bg-elevated p-4 md:col-span-2'}
+						class={cn(
+							'flex flex-col gap-3 rounded-xl bg-elevated p-4',
+							!data.technical && 'md:col-span-2'
+						)}
 					>
 						<div class="flex flex-wrap items-center justify-between gap-2">
 							<div class="flex items-center gap-2">
-								<Play class="h-4 w-4 text-fg-secondary" />
+								<Play class="h-4 w-4 shrink-0 text-fg-secondary" aria-hidden="true" />
 								<h3 class="font-heading text-xs font-semibold text-fg-primary">
 									Miru Play Summary
 								</h3>
 							</div>
 							{#if data.playSummary.averageCompletionPercent != null}
-								<Tag>
+								<Tag tone="neutral" class="tabular-nums">
 									{formatStatPercent(data.playSummary.averageCompletionPercent, 0)} avg completion
 								</Tag>
 							{/if}
 						</div>
 
-						<div class="grid grid-cols-3 gap-2">
-							<div class="rounded-lg bg-surface px-2.5 py-2">
-								<span class="block text-xs font-medium text-fg-muted">
-									Plays
-								</span>
-								<span class="font-mono text-sm font-bold text-fg-primary tabular-nums">
+						<dl class="grid grid-cols-3 divide-x divide-border border-y border-border/80 py-2.5">
+							<div class="pr-2.5">
+								<dt class="text-xs font-medium text-fg-muted">Plays</dt>
+								<dd class="mt-0.5 font-mono text-base font-bold text-fg-primary tabular-nums">
 									{data.playSummary.totalPlays}
-								</span>
+								</dd>
 							</div>
-							<div class="rounded-lg bg-surface px-2.5 py-2">
-								<span class="flex items-center gap-1 text-xs font-medium text-fg-muted">
-									<Users class="h-3 w-3" /> Users
-								</span>
-								<span class="font-mono text-sm font-bold text-fg-primary tabular-nums">
+							<div class="px-2.5">
+								<dt class="text-xs font-medium text-fg-muted">Users</dt>
+								<dd class="mt-0.5 font-mono text-base font-bold text-fg-primary tabular-nums">
 									{data.playSummary.uniqueUsers}
-								</span>
+								</dd>
 							</div>
-							<div class="rounded-lg bg-surface px-2.5 py-2">
-								<span class="block text-xs font-medium text-fg-muted">
-									Watch Time
-								</span>
-								<span class="font-mono text-sm font-bold text-fg-primary tabular-nums">
+							<div class="pl-2.5">
+								<dt class="text-xs font-medium text-fg-muted">Watch Time</dt>
+								<dd class="mt-0.5 font-mono text-base font-bold text-fg-primary tabular-nums">
 									{formatDurationSec(data.playSummary.totalWatchDurationSec)}
-								</span>
+								</dd>
 							</div>
-						</div>
+						</dl>
 
-						<div class="flex flex-wrap items-center gap-1.5 text-xs">
-							<Tag tone="direct-play">{data.playSummary.directPlay} Direct Play</Tag>
-							<Tag tone="direct-stream">{data.playSummary.directStream} Direct Stream</Tag>
-							<Tag tone="hw-transcode">{data.playSummary.transcode} Transcode</Tag>
-						</div>
+						{#if deliveryTags.length > 0}
+							<div class="flex flex-wrap items-center gap-1.5 text-xs">
+								{#each deliveryTags as item (item.tone)}
+									<Tag tone={item.tone}>
+										{item.count} {item.label}
+									</Tag>
+								{/each}
+							</div>
+						{/if}
 
 						<div class="text-xs text-fg-secondary">
 							{#if data.playSummary.lastWatchedAtMs}
@@ -793,10 +911,18 @@
 						</div>
 
 						{#if data.seriesPlaySummary && data.seriesPlaySummary.totalPlays > 0 && data.mediaType !== 'movie' && data.mediaType !== 'show'}
-							<div class="border-t border-border pt-2.5 text-xs text-fg-secondary">
+							<div class="border-t border-border/80 pt-2.5 text-xs text-fg-secondary">
 								<span class="font-heading font-semibold text-fg-primary">Series Total:</span>
-								{formatCount(data.seriesPlaySummary.totalPlays, 'play', 'plays')} · {formatCount(data.seriesPlaySummary.uniqueUsers, 'user', 'users')} ·
-								{formatDurationSec(data.seriesPlaySummary.totalWatchDurationSec)} watched
+								<span class="font-mono font-medium text-fg-primary tabular-nums">{data.seriesPlaySummary.totalPlays}</span>
+								{data.seriesPlaySummary.totalPlays === 1 ? 'play' : 'plays'}
+								<span class="mx-1 text-fg-muted" aria-hidden="true">·</span>
+								<span class="font-mono font-medium text-fg-primary tabular-nums">{data.seriesPlaySummary.uniqueUsers}</span>
+								{data.seriesPlaySummary.uniqueUsers === 1 ? 'user' : 'users'}
+								<span class="mx-1 text-fg-muted" aria-hidden="true">·</span>
+								<span class="font-mono font-medium text-fg-primary tabular-nums">
+									{formatDurationSec(data.seriesPlaySummary.totalWatchDurationSec)}
+								</span>
+								watched
 							</div>
 						{/if}
 					</section>
@@ -805,12 +931,15 @@
 		</div>
 
 		<!-- Footer -->
-		<footer class="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-t border-border bg-surface px-5 py-3.5 safe-pb">
+		<footer class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border bg-surface px-4 py-3 safe-pb sm:px-5 sm:py-3.5">
 			<div class="flex flex-wrap items-center gap-2">
 				<a
 					href={historyHref}
 					onclick={() => mediaDetailsModal.close()}
-					class={buttonVariants({ variant: 'secondary', size: 'md' })}
+					class={cn(
+						buttonVariants({ variant: 'secondary', size: 'sm' }),
+						'px-2.5 sm:h-9 sm:px-3.5'
+					)}
 				>
 					<History class="h-3.5 w-3.5 text-cyan-hi" aria-hidden="true" />
 					Filter in History
@@ -820,14 +949,22 @@
 						href={safeExternalUrl}
 						target="_blank"
 						rel="noopener noreferrer"
-						class={buttonVariants({ variant: 'secondary', size: 'md' })}
+						class={cn(
+							buttonVariants({ variant: 'secondary', size: 'sm' }),
+							'px-2.5 sm:h-9 sm:px-3.5'
+						)}
 					>
 						<ExternalLink class="h-3.5 w-3.5 text-cyan-hi" aria-hidden="true" />
 						{openExternalLabel}
 					</a>
 				{/if}
 			</div>
-			<Button variant="secondary" size="md" onclick={() => mediaDetailsModal.close()}>
+			<Button
+				variant="ghost"
+				size="sm"
+				class="ml-auto sm:h-9 sm:px-3.5"
+				onclick={() => mediaDetailsModal.close()}
+			>
 				Close
 			</Button>
 		</footer>
@@ -855,6 +992,11 @@
 
 	.media-details-dialog[open]::backdrop {
 		animation: miru-fade-in 180ms var(--ease-out-quart) backwards;
+	}
+
+	.media-details-body {
+		scrollbar-width: thin;
+		scrollbar-color: var(--ring-muted) transparent;
 	}
 
 	@media (min-width: 768px) {

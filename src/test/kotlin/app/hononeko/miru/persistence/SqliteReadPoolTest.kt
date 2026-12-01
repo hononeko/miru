@@ -344,4 +344,68 @@ class SqliteReadPoolTest :
             DatabaseHandle(dataSource = singleDs, database = db, dialect = DatabaseDialect.POSTGRES).close()
             verify(exactly = 1) { singleDs.close() }
         }
+
+        test("ExposedTransactionRunner uses SQLite WAL reader pool for withReadTransaction and writer pool for withTransaction") {
+            val dir = Files.createTempDirectory("miru-sqlite-tx-readpool-")
+            try {
+                val dbPath = dir.resolve("miru.db").toString()
+                DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dbPath, readPoolSize = 3)).shouldBeRight().use { handle ->
+                    val runner = ExposedTransactionRunner(handle)
+                    val servers = ExposedMediaServerRepository(handle)
+
+                    // withTransaction runs on writer pool (query_only = 0) and reads see uncommitted writes
+                    val writeQueryOnly =
+                        runner
+                            .withTransaction("sqlite_write_pool") {
+                                servers
+                                    .upsert(
+                                        MediaServerRecord(
+                                            id = "srv-wal-tx",
+                                            name = "WAL Plex",
+                                            serverType = "PLEX",
+                                            machineId = "mach-wal-tx",
+                                            baseUrl = "http://wal.local:32400",
+                                            createdAtMs = 1_000L,
+                                            updatedAtMs = 1_000L,
+                                        ),
+                                    ).bind()
+                                // Read inside write tx reuses writer tx and sees uncommitted row
+                                servers.findById("srv-wal-tx").bind()?.name shouldBe "WAL Plex"
+                                handle.database
+                                    .exposedQuery("check_write_query_only") {
+                                        exec("PRAGMA query_only") { rs ->
+                                            rs.next()
+                                            rs.getInt(1)
+                                        }
+                                    }.bind()
+                            }.shouldBeRight()
+                    writeQueryOnly shouldBe 0
+
+                    // withReadTransaction runs on reader pool (query_only = 1) and supports concurrent readers
+                    val readResults =
+                        coroutineScope {
+                            (1..3)
+                                .map {
+                                    async(Dispatchers.IO) {
+                                        runner
+                                            .withReadTransaction("sqlite_read_pool") {
+                                                val server = servers.findById("srv-wal-tx").bind()
+                                                server?.name shouldBe "WAL Plex"
+                                                handle.readDatabase
+                                                    .exposedReadQuery("check_read_query_only") {
+                                                        exec("PRAGMA query_only") { rs ->
+                                                            rs.next()
+                                                            rs.getInt(1)
+                                                        }
+                                                    }.bind()
+                                            }.shouldBeRight()
+                                    }
+                                }.awaitAll()
+                        }
+                    readResults shouldBe listOf(1, 1, 1)
+                }
+            } finally {
+                dir.toFile().deleteRecursively()
+            }
+        }
     })

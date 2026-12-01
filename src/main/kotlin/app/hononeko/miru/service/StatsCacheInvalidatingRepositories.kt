@@ -13,6 +13,7 @@ import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.UserRepository
+import app.hononeko.miru.persistence.runAfterTransactionCommit
 import arrow.core.Either
 
 /*
@@ -41,11 +42,10 @@ class StatsInvalidatingPlaybackHistoryRepository(
     override suspend fun finalizeActiveSession(
         request: SessionFinalizationRequest,
         historyIdGenerator: () -> String,
-    ): Either<MiruError.PersistenceError, SessionFinalizationOutcome> {
-        var shouldInvalidate = true
-        return try {
+    ): Either<MiruError.PersistenceError, SessionFinalizationOutcome> =
+        try {
             val result = delegate.finalizeActiveSession(request, historyIdGenerator)
-            shouldInvalidate =
+            val shouldInvalidate =
                 result.fold(
                     ifLeft = { true },
                     ifRight = { outcome ->
@@ -53,13 +53,14 @@ class StatsInvalidatingPlaybackHistoryRepository(
                             outcome is SessionFinalizationOutcome.Merged
                     },
                 )
-            result
-        } finally {
             if (shouldInvalidate) {
-                invalidate()
+                runAfterTransactionCommit(invalidate)
             }
+            result
+        } catch (t: Throwable) {
+            invalidate()
+            throw t
         }
-    }
 }
 
 /**
@@ -177,14 +178,18 @@ fun MediaServerRepository.invalidatingStats(cache: StatsResultCache): MediaServe
 fun AuthAccountRepository.invalidatingStats(cache: StatsResultCache): AuthAccountRepository =
     StatsInvalidatingAuthAccountRepository(this, cache::invalidate)
 
-// After the write, never before: a stats read starting in between would cache the old rows under the new
-// generation. On failure too, since a write can commit before its error surfaces.
-private inline fun <T> invalidatingAfter(
+// After the write (and strictly after commit when inside a write transaction), never before: a stats read
+// starting in between would cache the old rows under the new generation. On exception, invalidate immediately
+// since a write can commit before its error surfaces.
+private suspend fun <T> invalidatingAfter(
     invalidate: () -> Unit,
-    write: () -> T,
+    write: suspend () -> T,
 ): T =
     try {
-        write()
-    } finally {
+        val result = write()
+        runAfterTransactionCommit(invalidate)
+        result
+    } catch (t: Throwable) {
         invalidate()
+        throw t
     }

@@ -19,6 +19,7 @@ import app.hononeko.miru.http.UserUsageStatDto
 import app.hononeko.miru.http.UsersListResponse
 import app.hononeko.miru.http.buildThumbUrl
 import app.hononeko.miru.http.normalizedDisplayName
+import app.hononeko.miru.persistence.DatabaseTransactionRunner
 import app.hononeko.miru.persistence.model.ActiveSessionKey
 import app.hononeko.miru.persistence.model.ActiveSessionRecord
 import app.hononeko.miru.persistence.model.DisplayNameMutation
@@ -57,29 +58,85 @@ class StreamsAndUsersService(
     /** Called after a person's name was saved on their account, which signed-in sessions of that account cache. */
     private val onAccountProfileChanged: (accountId: String) -> Unit = {},
     private val libraryRepository: LibraryRepository? = null,
+    private val transactionRunner: DatabaseTransactionRunner = DatabaseTransactionRunner.Noop,
 ) {
+    private data class ActiveStreamsDbSnapshot(
+        val serversById: Map<String, MediaServerRecord>,
+        val accessibleServerIds: Set<String>?,
+        val sessions: List<ActiveSessionRecord>,
+        val identitiesByUserId: Map<String, ResolvedMediaUserIdentity>,
+    )
+
+    private data class UserDetailDbSnapshot(
+        val resolved: ResolvedViewer,
+        val serversById: Map<String, MediaServerRecord>,
+        val userSessions: List<ActiveSessionRecord>,
+        val breakdown: List<UserPlaybackBreakdownRow>,
+        val recentPlays: List<PlaybackHistoryRecord>,
+        val sectionTitlesByKey: Map<String, String>,
+    )
+
     suspend fun listActiveStreams(
         principal: MiruPrincipal,
         serverId: String? = null,
     ): Either<MiruError, ActiveStreamsResponse> =
         either {
             val normalizedServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
-            val serversById = loadServersById()
             if (!principal.isAdmin() && principal.linkedMediaUserIds.isEmpty()) {
                 return@either ActiveStreamsResponse(streams = emptyList(), totalCount = 0, serverName = null)
             }
+
+            val dbSnapshot =
+                transactionRunner
+                    .withReadTransaction("streams_list_active") {
+                        val serversById = loadServersById()
+                        val accessibleServerIds =
+                            if (principal.isAdmin()) {
+                                null
+                            } else {
+                                userRepository
+                                    .findByIds(principal.linkedMediaUserIds)
+                                    .bind()
+                                    .map { it.serverId }
+                                    .toSet()
+                            }
+                        // The application wires a LiveActiveSessionRepository here, so this reads the session engines' memory.
+                        val sessions =
+                            activeSessionRepository
+                                .findAll()
+                                .bind()
+                                .filter { session ->
+                                    principal.canAccessMediaUser(session.userId) &&
+                                        (normalizedServerId == null || session.serverId == normalizedServerId)
+                                }
+                        // Only the streaming users (and their linked siblings, which the resolver loads), never the whole table.
+                        val identitiesByUserId =
+                            if (sessions.isEmpty()) {
+                                emptyMap()
+                            } else {
+                                ViewerIdentityResolver
+                                    .resolveMediaUserIdentities(
+                                        userRepository = userRepository,
+                                        authAccountRepository = authAccountRepository,
+                                        mediaUserIds = sessions.map { it.userId },
+                                    ).bind()
+                            }
+                        ActiveStreamsDbSnapshot(
+                            serversById = serversById,
+                            accessibleServerIds = accessibleServerIds,
+                            sessions = sessions,
+                            identitiesByUserId = identitiesByUserId,
+                        )
+                    }.bind()
+
+            val serversById = dbSnapshot.serversById
             val serverName =
                 if (principal.isAdmin()) {
                     val selectedServer = normalizedServerId?.let { serversById[it] }
                     selectedServer?.name?.normalizedDisplayName()
                         ?: serverNameProvider()?.trim()?.takeIf { it.isNotEmpty() }
                 } else {
-                    val accessibleServerIds =
-                        userRepository
-                            .findByIds(principal.linkedMediaUserIds)
-                            .bind()
-                            .map { it.serverId }
-                            .toSet()
+                    val accessibleServerIds = dbSnapshot.accessibleServerIds.orEmpty()
                     if (normalizedServerId != null) {
                         if (normalizedServerId in accessibleServerIds) {
                             serversById[normalizedServerId]?.name?.normalizedDisplayName()
@@ -98,34 +155,17 @@ class StreamsAndUsersService(
                         }
                     }
                 }
-            // The application wires a LiveActiveSessionRepository here, so this reads the session engines' memory.
-            val sessions =
-                activeSessionRepository
-                    .findAll()
-                    .bind()
-                    .filter { session ->
-                        principal.canAccessMediaUser(session.userId) &&
-                            (normalizedServerId == null || session.serverId == normalizedServerId)
-                    }
 
-            if (sessions.isEmpty()) {
+            if (dbSnapshot.sessions.isEmpty()) {
                 return@either ActiveStreamsResponse(streams = emptyList(), totalCount = 0, serverName = serverName)
             }
 
-            // Only the streaming users (and their linked siblings, which the resolver loads), never the whole table.
-            val identitiesByUserId =
-                ViewerIdentityResolver
-                    .resolveMediaUserIdentities(
-                        userRepository = userRepository,
-                        authAccountRepository = authAccountRepository,
-                        mediaUserIds = sessions.map { it.userId },
-                    ).bind()
             val liveTechByKey = liveTechnicalProvider()
             val streams =
-                sessions.map { session ->
+                dbSnapshot.sessions.map { session ->
                     toActiveStreamDto(
                         session = session,
-                        identity = identitiesByUserId[session.userId],
+                        identity = dbSnapshot.identitiesByUserId[session.userId],
                         liveTech = liveTechByKey[session.key],
                         server = serversById[session.serverId],
                     )
@@ -234,77 +274,80 @@ class StreamsAndUsersService(
             principal.requireAdmin().bind()
 
             val normalizedServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
-            val linksByMediaUser = authAccountRepository?.findAllMediaUserLinks()?.bind().orEmpty()
-            // Users who lost access to their server are hidden, unless they belong to a Miru account.
-            val users =
-                if (normalizedServerId != null) {
-                    userRepository.findByServer(normalizedServerId).bind()
-                } else {
-                    userRepository.findAll().bind()
-                }.filter { user -> !user.isDeactivated || user.id in linksByMediaUser }
+            transactionRunner
+                .withReadTransaction("users_list") {
+                    val linksByMediaUser = authAccountRepository?.findAllMediaUserLinks()?.bind().orEmpty()
+                    // Users who lost access to their server are hidden, unless they belong to a Miru account.
+                    val users =
+                        if (normalizedServerId != null) {
+                            userRepository.findByServer(normalizedServerId).bind()
+                        } else {
+                            userRepository.findAll().bind()
+                        }.filter { user -> !user.isDeactivated || user.id in linksByMediaUser }
 
-            if (users.isEmpty()) {
-                return@either UsersListResponse(users = emptyList())
-            }
-
-            val serversById = loadServersById()
-            val accountProfilesById =
-                if (merged && authAccountRepository != null) {
-                    authAccountRepository.findAllAccountProfiles().bind()
-                } else {
-                    emptyMap()
-                }
-            val activeCountByUser =
-                activeSessionRepository
-                    .findAll()
-                    .bind()
-                    .filter { normalizedServerId == null || it.serverId == normalizedServerId }
-                    .groupingBy { it.userId }
-                    .eachCount()
-
-            val userIds = users.mapTo(HashSet(users.size)) { it.id }
-            val summariesByUser = playbackHistoryRepository.summarizeByUser(userIds).bind()
-
-            val items =
-                if (normalizedServerId == null && merged) {
-                    users
-                        .groupBy { user -> linksByMediaUser[user.id] ?: "unlinked:${user.id}" }
-                        .values
-                        .map { group ->
-                            val ordered = group.sortedWith(ViewerIdentityResolver.stableProfileComparator)
-                            val accountId = linksByMediaUser[ordered.first().id]
-                            ViewerIdentityResolver.buildUserSummaryDto(
-                                id = accountId ?: ordered.first().id,
-                                accountId = accountId,
-                                orderedProfiles = ordered,
-                                serversById = serversById,
-                                activeStreamCount = ordered.sumOf { activeCountByUser[it.id] ?: 0 },
-                                totalPlays = ordered.sumOf { summariesByUser[it.id]?.totalPlays ?: 0L },
-                                totalWatchDurationSec = ordered.sumOf { summariesByUser[it.id]?.totalWatchDurationSec ?: 0L },
-                                accountProfile = accountId?.let { accountProfilesById[it] },
-                            )
-                        }.sortedWith(
-                            compareBy<UserSummaryDto> { (it.displayName ?: it.username).lowercase() }
-                                .thenBy { it.id },
-                        )
-                } else {
-                    users.map { user ->
-                        val summary = summariesByUser[user.id]
-                        val accountId = linksByMediaUser[user.id]
-                        val profileForSummary = if (merged) user else user.copy(alias = null)
-                        ViewerIdentityResolver.buildUserSummaryDto(
-                            id = user.id,
-                            accountId = accountId,
-                            orderedProfiles = listOf(profileForSummary),
-                            serversById = serversById,
-                            activeStreamCount = activeCountByUser[user.id] ?: 0,
-                            totalPlays = summary?.totalPlays ?: 0L,
-                            totalWatchDurationSec = summary?.totalWatchDurationSec ?: 0L,
-                            accountProfile = if (merged) accountId?.let { accountProfilesById[it] } else null,
-                        )
+                    if (users.isEmpty()) {
+                        return@withReadTransaction UsersListResponse(users = emptyList())
                     }
-                }
-            UsersListResponse(users = items)
+
+                    val serversById = loadServersById()
+                    val accountProfilesById =
+                        if (merged && authAccountRepository != null) {
+                            authAccountRepository.findAllAccountProfiles().bind()
+                        } else {
+                            emptyMap()
+                        }
+                    val activeCountByUser =
+                        activeSessionRepository
+                            .findAll()
+                            .bind()
+                            .filter { normalizedServerId == null || it.serverId == normalizedServerId }
+                            .groupingBy { it.userId }
+                            .eachCount()
+
+                    val userIds = users.mapTo(HashSet(users.size)) { it.id }
+                    val summariesByUser = playbackHistoryRepository.summarizeByUser(userIds).bind()
+
+                    val items =
+                        if (normalizedServerId == null && merged) {
+                            users
+                                .groupBy { user -> linksByMediaUser[user.id] ?: "unlinked:${user.id}" }
+                                .values
+                                .map { group ->
+                                    val ordered = group.sortedWith(ViewerIdentityResolver.stableProfileComparator)
+                                    val accountId = linksByMediaUser[ordered.first().id]
+                                    ViewerIdentityResolver.buildUserSummaryDto(
+                                        id = accountId ?: ordered.first().id,
+                                        accountId = accountId,
+                                        orderedProfiles = ordered,
+                                        serversById = serversById,
+                                        activeStreamCount = ordered.sumOf { activeCountByUser[it.id] ?: 0 },
+                                        totalPlays = ordered.sumOf { summariesByUser[it.id]?.totalPlays ?: 0L },
+                                        totalWatchDurationSec = ordered.sumOf { summariesByUser[it.id]?.totalWatchDurationSec ?: 0L },
+                                        accountProfile = accountId?.let { accountProfilesById[it] },
+                                    )
+                                }.sortedWith(
+                                    compareBy<UserSummaryDto> { (it.displayName ?: it.username).lowercase() }
+                                        .thenBy { it.id },
+                                )
+                        } else {
+                            users.map { user ->
+                                val summary = summariesByUser[user.id]
+                                val accountId = linksByMediaUser[user.id]
+                                val profileForSummary = if (merged) user else user.copy(alias = null)
+                                ViewerIdentityResolver.buildUserSummaryDto(
+                                    id = user.id,
+                                    accountId = accountId,
+                                    orderedProfiles = listOf(profileForSummary),
+                                    serversById = serversById,
+                                    activeStreamCount = activeCountByUser[user.id] ?: 0,
+                                    totalPlays = summary?.totalPlays ?: 0L,
+                                    totalWatchDurationSec = summary?.totalWatchDurationSec ?: 0L,
+                                    accountProfile = if (merged) accountId?.let { accountProfilesById[it] } else null,
+                                )
+                            }
+                        }
+                    UsersListResponse(users = items)
+                }.bind()
         }
 
     suspend fun getUserDetail(
@@ -323,28 +366,60 @@ class StreamsAndUsersService(
             ViewerIdentityResolver.requireTargetViewerAccess(principal, trimmedUserId).bind()
 
             val normalizedServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
-            val resolved =
-                ViewerIdentityResolver
-                    .resolveViewer(
-                        userRepository = userRepository,
-                        authAccountRepository = authAccountRepository,
-                        targetId = trimmedUserId,
-                        serverId = normalizedServerId,
-                    ).bind()
+            val dbSnapshot =
+                transactionRunner
+                    .withReadTransaction("user_detail") {
+                        val resolved =
+                            ViewerIdentityResolver
+                                .resolveViewer(
+                                    userRepository = userRepository,
+                                    authAccountRepository = authAccountRepository,
+                                    targetId = trimmedUserId,
+                                    serverId = normalizedServerId,
+                                ).bind()
+                        val serversById = loadServersById()
+                        val userSessions =
+                            activeSessionRepository
+                                .findAll()
+                                .bind()
+                                .filter { session ->
+                                    session.userId in resolved.targetMediaUserIds &&
+                                        (normalizedServerId == null || session.serverId == normalizedServerId)
+                                }
+                        val breakdown =
+                            playbackHistoryRepository
+                                .summarizeUserPlaybackBreakdown(resolved.targetMediaUserIds, serverId = normalizedServerId)
+                                .bind()
+                        val recentPlays =
+                            playbackHistoryRepository
+                                .listRecentByUsers(
+                                    resolved.targetMediaUserIds,
+                                    serverId = normalizedServerId,
+                                    limit = RECENT_PLAYS_LIMIT,
+                                ).bind()
+                        val scopedServerIds =
+                            if (normalizedServerId != null) {
+                                setOf(normalizedServerId)
+                            } else {
+                                (resolved.scopedProfiles.ifEmpty { resolved.allProfiles }).map { it.serverId }.toSet()
+                            }
+                        val sectionTitlesByKey = loadLibrarySectionTitlesByKey(scopedServerIds)
+                        UserDetailDbSnapshot(
+                            resolved = resolved,
+                            serversById = serversById,
+                            userSessions = userSessions,
+                            breakdown = breakdown,
+                            recentPlays = recentPlays,
+                            sectionTitlesByKey = sectionTitlesByKey,
+                        )
+                    }.bind()
 
-            val serversById = loadServersById()
+            val resolved = dbSnapshot.resolved
+            val serversById = dbSnapshot.serversById
             val profilesById = resolved.allProfiles.associateBy { it.id }
-            val userSessions =
-                activeSessionRepository
-                    .findAll()
-                    .bind()
-                    .filter { session ->
-                        session.userId in resolved.targetMediaUserIds &&
-                            (normalizedServerId == null || session.serverId == normalizedServerId)
-                    }
-            val liveTechByKey = if (userSessions.isEmpty()) emptyMap() else liveTechnicalProvider()
+            val liveTechByKey = if (dbSnapshot.userSessions.isEmpty()) emptyMap() else liveTechnicalProvider()
             val activeStreams =
-                userSessions.map { session ->
+                dbSnapshot.userSessions.map { session ->
                     val streamUser = profilesById[session.userId] ?: resolved.primaryProfile
                     toActiveStreamDto(
                         session = session,
@@ -359,23 +434,8 @@ class StreamsAndUsersService(
                     )
                 }
 
-            val breakdown =
-                playbackHistoryRepository
-                    .summarizeUserPlaybackBreakdown(resolved.targetMediaUserIds, serverId = normalizedServerId)
-                    .bind()
-            val recentPlays =
-                playbackHistoryRepository
-                    .listRecentByUsers(resolved.targetMediaUserIds, serverId = normalizedServerId, limit = RECENT_PLAYS_LIMIT)
-                    .bind()
-            val totalPlays = breakdown.sumOf { it.playCount }
-            val totalWatchDurationSec = breakdown.sumOf { it.watchDurationSec }
-            val scopedServerIds =
-                if (normalizedServerId != null) {
-                    setOf(normalizedServerId)
-                } else {
-                    (resolved.scopedProfiles.ifEmpty { resolved.allProfiles }).map { it.serverId }.toSet()
-                }
-            val sectionTitlesByKey = loadLibrarySectionTitlesByKey(scopedServerIds)
+            val totalPlays = dbSnapshot.breakdown.sumOf { it.playCount }
+            val totalWatchDurationSec = dbSnapshot.breakdown.sumOf { it.watchDurationSec }
 
             UserDetailResponse(
                 user =
@@ -393,11 +453,11 @@ class StreamsAndUsersService(
                 activeStreams = activeStreams,
                 totalPlays = totalPlays,
                 totalWatchDurationSec = totalWatchDurationSec,
-                recentPlays = recentPlays.map { it.toRecentPlayDto(serversById[it.serverId]) },
-                topClients = aggregateUsage(breakdown) { it.clientName ?: UNKNOWN_LABEL },
-                topPlatforms = aggregateUsage(breakdown) { it.playerPlatform ?: UNKNOWN_LABEL },
-                decisionBreakdown = computeDecisionBreakdown(breakdown, totalPlays),
-                libraryBreakdown = computeLibraryBreakdown(breakdown, totalPlays, sectionTitlesByKey),
+                recentPlays = dbSnapshot.recentPlays.map { it.toRecentPlayDto(serversById[it.serverId]) },
+                topClients = aggregateUsage(dbSnapshot.breakdown) { it.clientName ?: UNKNOWN_LABEL },
+                topPlatforms = aggregateUsage(dbSnapshot.breakdown) { it.playerPlatform ?: UNKNOWN_LABEL },
+                decisionBreakdown = computeDecisionBreakdown(dbSnapshot.breakdown, totalPlays),
+                libraryBreakdown = computeLibraryBreakdown(dbSnapshot.breakdown, totalPlays, dbSnapshot.sectionTitlesByKey),
             )
         }
 
@@ -419,19 +479,27 @@ class StreamsAndUsersService(
                 MiruError.ValidationError("Invalid user id", fieldErrors = mapOf("id" to "must not be blank"))
             }
             val validated = validateDisplayName(displayName).bind()
-            val resolved = ViewerIdentityResolver.resolveViewer(userRepository, authAccountRepository, trimmedId).bind()
-            val accountId = resolved.accountId
-            if (accountId != null && authAccountRepository != null) {
-                authAccountRepository
-                    .updateProfile(accountId, displayName = DisplayNameMutation.Set(validated), updatedAtMs = clock())
-                    .bind()
-                    ?: raise(MiruError.NotFound(resource = "User", id = trimmedId))
-                onAccountProfileChanged(accountId)
-            } else {
-                userRepository
-                    .updateAlias(resolved.primaryProfile.id, validated, updatedAtMs = clock())
-                    .bind()
-                    ?: raise(MiruError.NotFound(resource = "User", id = trimmedId))
+            val updatedAccountId =
+                transactionRunner
+                    .withTransaction("user_update_display_name") {
+                        val resolved = ViewerIdentityResolver.resolveViewer(userRepository, authAccountRepository, trimmedId).bind()
+                        val accountId = resolved.accountId
+                        if (accountId != null && authAccountRepository != null) {
+                            authAccountRepository
+                                .updateProfile(accountId, displayName = DisplayNameMutation.Set(validated), updatedAtMs = clock())
+                                .bind()
+                                ?: raise(MiruError.NotFound(resource = "User", id = trimmedId))
+                            accountId
+                        } else {
+                            userRepository
+                                .updateAlias(resolved.primaryProfile.id, validated, updatedAtMs = clock())
+                                .bind()
+                                ?: raise(MiruError.NotFound(resource = "User", id = trimmedId))
+                            null
+                        }
+                    }.bind()
+            if (updatedAccountId != null) {
+                onAccountProfileChanged(updatedAccountId)
             }
             getUserDetail(principal, trimmedId).bind()
         }

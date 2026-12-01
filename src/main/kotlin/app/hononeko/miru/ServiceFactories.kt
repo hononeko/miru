@@ -3,6 +3,7 @@ package app.hononeko.miru
 import app.hononeko.miru.adapter.plex.PlexRuntimeManager
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.importer.TautulliImporterService
+import app.hononeko.miru.persistence.DatabaseTransactionRunner
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
@@ -40,6 +41,7 @@ internal fun createHistoryAndStatsService(
     accountRepository: AuthAccountRepository,
     statsCache: StatsResultCache,
     libraryRepository: LibraryRepository? = null,
+    transactionRunner: DatabaseTransactionRunner = DatabaseTransactionRunner.Noop,
 ): HistoryAndStatsService =
     HistoryAndStatsService(
         playbackHistoryRepository = playbackHistoryRepository,
@@ -48,6 +50,7 @@ internal fun createHistoryAndStatsService(
         authAccountRepository = accountRepository,
         statsCache = statsCache,
         libraryRepository = libraryRepository,
+        transactionRunner = transactionRunner,
     )
 
 internal fun createTautulliImporterService(

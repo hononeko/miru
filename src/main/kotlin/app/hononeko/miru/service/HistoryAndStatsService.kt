@@ -13,6 +13,7 @@ import app.hononeko.miru.http.WrappedMonthStatDto
 import app.hononeko.miru.http.WrappedStatsResponse
 import app.hononeko.miru.http.toHistoryDetailResponse
 import app.hononeko.miru.http.toHistoryItemDto
+import app.hononeko.miru.persistence.DatabaseTransactionRunner
 import app.hononeko.miru.persistence.model.HistoryFilter
 import app.hononeko.miru.persistence.model.HistorySortDirection
 import app.hononeko.miru.persistence.model.HistorySortField
@@ -98,6 +99,7 @@ class HistoryAndStatsService(
     private val authAccountRepository: AuthAccountRepository? = null,
     private val statsCache: StatsResultCache? = null,
     private val libraryRepository: LibraryRepository? = null,
+    private val transactionRunner: DatabaseTransactionRunner = DatabaseTransactionRunner.Noop,
 ) {
     suspend fun queryHistory(
         principal: MiruPrincipal,
@@ -105,58 +107,63 @@ class HistoryAndStatsService(
     ): Either<MiruError, HistoryListResponse> =
         either {
             val validated = validateHistoryQuery(params).bind()
+            if (validated.userId != null) {
+                ViewerIdentityResolver.requireTargetViewerAccess(principal, validated.userId).bind()
+            }
 
-            val scopedUserIds =
-                if (validated.userId != null) {
-                    ViewerIdentityResolver.requireTargetViewerAccess(principal, validated.userId).bind()
-                    ViewerIdentityResolver.resolveScopedFilterUserIds(authAccountRepository, validated.userId).bind()
-                } else if (!principal.isAdmin()) {
-                    principal.linkedMediaUserIds
-                } else {
-                    null
-                }
+            transactionRunner
+                .withReadTransaction("history_query") {
+                    val scopedUserIds =
+                        if (validated.userId != null) {
+                            ViewerIdentityResolver.resolveScopedFilterUserIds(authAccountRepository, validated.userId).bind()
+                        } else if (!principal.isAdmin()) {
+                            principal.linkedMediaUserIds
+                        } else {
+                            null
+                        }
 
-            val filter =
-                HistoryFilter(
-                    serverId = validated.serverId,
-                    userId = null,
-                    userIds = scopedUserIds,
-                    mediaType = validated.mediaType,
-                    librarySectionKey = validated.librarySectionKey,
-                    streamDecision = validated.streamDecision,
-                    fromMs = validated.fromMs,
-                    toMs = validated.toMs,
-                    q = validated.q,
-                    sortBy = validated.sortBy,
-                    sortDir = validated.sortDir,
-                    limit = validated.pageSize,
-                    offset = validated.offset,
-                )
-
-            val resultPage = playbackHistoryRepository.query(filter).bind()
-            val usersById = resolveUsers(resultPage.items.map { it.userId }.distinct()).bind()
-            val serversById = loadServersById()
-
-            val totalPages =
-                if (resultPage.totalCount == 0L) {
-                    0
-                } else {
-                    ((resultPage.totalCount + validated.pageSize - 1L) / validated.pageSize).toInt()
-                }
-
-            HistoryListResponse(
-                items =
-                    resultPage.items.map { item ->
-                        item.toHistoryItemDto(
-                            user = usersById[item.userId],
-                            server = serversById[item.serverId],
+                    val filter =
+                        HistoryFilter(
+                            serverId = validated.serverId,
+                            userId = null,
+                            userIds = scopedUserIds,
+                            mediaType = validated.mediaType,
+                            librarySectionKey = validated.librarySectionKey,
+                            streamDecision = validated.streamDecision,
+                            fromMs = validated.fromMs,
+                            toMs = validated.toMs,
+                            q = validated.q,
+                            sortBy = validated.sortBy,
+                            sortDir = validated.sortDir,
+                            limit = validated.pageSize,
+                            offset = validated.offset,
                         )
-                    },
-                page = validated.page,
-                pageSize = validated.pageSize,
-                totalCount = resultPage.totalCount,
-                totalPages = totalPages,
-            )
+
+                    val resultPage = playbackHistoryRepository.query(filter).bind()
+                    val usersById = resolveUsers(resultPage.items.map { it.userId }.distinct()).bind()
+                    val serversById = loadServersById()
+
+                    val totalPages =
+                        if (resultPage.totalCount == 0L) {
+                            0
+                        } else {
+                            ((resultPage.totalCount + validated.pageSize - 1L) / validated.pageSize).toInt()
+                        }
+
+                    HistoryListResponse(
+                        items =
+                            resultPage.items.map { item ->
+                                item.toHistoryItemDto(
+                                    user = usersById[item.userId],
+                                    server = serversById[item.serverId],
+                                )
+                            },
+                        page = validated.page,
+                        pageSize = validated.pageSize,
+                        totalCount = resultPage.totalCount,
+                        totalPages = totalPages,
+                    )
+                }.bind()
         }
 
     suspend fun getHistoryDetail(
@@ -172,14 +179,17 @@ class HistoryAndStatsService(
                 raise(MiruError.Forbidden("Access to playback history is forbidden"))
             }
 
-            val record =
-                playbackHistoryRepository.findById(trimmedId).bind()
-                    ?: raise(MiruError.NotFound(resource = "Playback history", id = trimmedId))
+            transactionRunner
+                .withReadTransaction("history_detail") {
+                    val record =
+                        playbackHistoryRepository.findById(trimmedId).bind()
+                            ?: raise(MiruError.NotFound(resource = "Playback history", id = trimmedId))
 
-            principal.requireMediaUserAccess(record.userId).bind()
-            val user = resolveUsers(listOf(record.userId)).bind()[record.userId]
-            val server = mediaServerRepository?.findById(record.serverId)?.getOrNull()
-            record.toHistoryDetailResponse(user = user, server = server)
+                    principal.requireMediaUserAccess(record.userId).bind()
+                    val user = resolveUsers(listOf(record.userId)).bind()[record.userId]
+                    val server = mediaServerRepository?.findById(record.serverId)?.getOrNull()
+                    record.toHistoryDetailResponse(user = user, server = server)
+                }.bind()
         }
 
     private suspend fun computeOverviewStats(

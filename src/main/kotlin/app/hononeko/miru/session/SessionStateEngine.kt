@@ -8,6 +8,7 @@ import app.hononeko.miru.adapter.StreamTechnicalInfo
 import app.hononeko.miru.adapter.StreamUser
 import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.persistence.DatabaseTransactionRunner
 import app.hononeko.miru.persistence.model.ActiveSessionKey
 import app.hononeko.miru.persistence.model.ActiveSessionRecord
 import app.hononeko.miru.persistence.model.MediaMetadataRecord
@@ -52,6 +53,7 @@ internal fun moreConverted(
 /**
  * Reconciles active stream snapshots into persisted `active_sessions` and finalized `playback_history` records.
  */
+@Suppress("LongParameterList")
 class SessionStateEngine(
     private val serverIdProvider: suspend () -> Either<MiruError, String>,
     private val userRepository: UserRepository,
@@ -61,6 +63,7 @@ class SessionStateEngine(
     private val missedPollsThreshold: Int = DEFAULT_MISSED_POLLS_THRESHOLD,
     private val clock: () -> Long = System::currentTimeMillis,
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
+    private val transactionRunner: DatabaseTransactionRunner = DatabaseTransactionRunner.Noop,
 ) : ActiveSessionsSink {
     init {
         require(missedPollsThreshold >= 1) { "missedPollsThreshold must be >= 1" }
@@ -71,6 +74,13 @@ class SessionStateEngine(
         val pausedDurationMs: Long = record.pausedDurationSec * MILLIS_PER_SECOND,
         val fromCrashRecovery: Boolean = false,
         val peakStreamTech: StreamTechRecord = record.streamTech,
+    )
+
+    private class WorkingState(
+        val tracked: LinkedHashMap<ActiveSessionKey, TrackedSession>,
+        val liveTechByKey: LinkedHashMap<ActiveSessionKey, StreamTechnicalInfo>,
+        var recovered: Boolean,
+        var sessionSetChanged: Boolean = false,
     )
 
     private val logger = LoggerFactory.getLogger(SessionStateEngine::class.java)
@@ -106,7 +116,13 @@ class SessionStateEngine(
     suspend fun recoverFromPersistence(): Either<MiruError, Unit> =
         mutex.withLock {
             either {
-                ensureRecoveredLocked()
+                val serverId = serverIdProvider().bind()
+                val working = snapshotWorkingStateLocked()
+                transactionRunner
+                    .withReadTransaction("session_recover") {
+                        ensureRecovered(serverId, working)
+                    }.bind()
+                commitWorkingStateLocked(working)
             }
         }
 
@@ -145,43 +161,53 @@ class SessionStateEngine(
         val result =
             mutex.withLock {
                 either {
-                    val serverId = ensureRecoveredLocked()
-                    val nowMs = clock()
-                    val events = mutableListOf<SessionEvent>()
+                    // Resolve serverId before opening the DB transaction so upstream health checks never hold a tx open.
+                    val serverId = serverIdProvider().bind()
+                    val working = snapshotWorkingStateLocked()
+                    val events =
+                        transactionRunner
+                            .withTransaction("session_reconcile") {
+                                ensureRecovered(serverId, working)
+                                val nowMs = clock()
+                                val events = mutableListOf<SessionEvent>()
 
-                    val incomingKeys = HashSet<ActiveSessionKey>(snapshots.size)
-                    val incomingSessionKeys = HashSet<String>(snapshots.size)
-                    for (snapshot in snapshots) {
-                        val key = snapshotKey(serverId, snapshot)
-                        incomingKeys += key
-                        if (snapshot.state != PlaybackState.STOPPED) {
-                            incomingSessionKeys += key.sessionKey
-                        }
-                    }
+                                val incomingKeys = HashSet<ActiveSessionKey>(snapshots.size)
+                                val incomingSessionKeys = HashSet<String>(snapshots.size)
+                                for (snapshot in snapshots) {
+                                    val key = snapshotKey(serverId, snapshot)
+                                    incomingKeys += key
+                                    if (snapshot.state != PlaybackState.STOPPED) {
+                                        incomingSessionKeys += key.sessionKey
+                                    }
+                                }
 
-                    for (snapshot in snapshots) {
-                        val key = snapshotKey(serverId, snapshot)
-                        val existing = tracked[key]
-                        val event =
-                            if (existing == null) {
-                                handleNewSnapshot(serverId, key, snapshot, nowMs)
-                            } else {
-                                handleOngoingSnapshot(serverId, existing, snapshot, nowMs)
-                            }
-                        if (event != null) {
-                            events += event
-                        }
-                    }
+                                for (snapshot in snapshots) {
+                                    val key = snapshotKey(serverId, snapshot)
+                                    val existing = working.tracked[key]
+                                    val event =
+                                        if (existing == null) {
+                                            handleNewSnapshot(serverId, key, snapshot, nowMs, working)
+                                        } else {
+                                            handleOngoingSnapshot(serverId, existing, snapshot, nowMs, working)
+                                        }
+                                    if (event != null) {
+                                        events += event
+                                    }
+                                }
 
-                    for ((key, prev) in tracked.entries.toList()) {
-                        if (key in incomingKeys) continue
-                        val reportedStopped = stopped.any { it.matches(key.sessionKey, key.ratingKey) }
-                        val event = handleMissingSession(serverId, prev, incomingSessionKeys, reportedStopped, nowMs)
-                        if (event != null) {
-                            events += event
-                        }
-                    }
+                                for ((key, prev) in working.tracked.entries.toList()) {
+                                    if (key in incomingKeys) continue
+                                    val reportedStopped = stopped.any { it.matches(key.sessionKey, key.ratingKey) }
+                                    val event = handleMissingSession(serverId, prev, incomingSessionKeys, reportedStopped, nowMs, working)
+                                    if (event != null) {
+                                        events += event
+                                    }
+                                }
 
+                                events.toList()
+                            }.bind()
+
+                    commitWorkingStateLocked(working)
                     logger.debug(
                         "Reconciled session state {} {} {} {}",
                         kv("trigger", trigger.name),
@@ -189,7 +215,7 @@ class SessionStateEngine(
                         kv("active", tracked.size),
                         kv("events", events.size),
                     )
-                    events.toList()
+                    events
                 }
             }
 
@@ -210,41 +236,50 @@ class SessionStateEngine(
         val result =
             mutex.withLock {
                 either {
-                    val nowMs = clock()
-                    val persisted = activeSessionRepository.findByServer(serverId).bind()
-                    val targets = linkedMapOf<ActiveSessionKey, Pair<ActiveSessionRecord, Long>>()
-                    for (persistedRecord in persisted) {
-                        targets[persistedRecord.key] =
-                            persistedRecord to (persistedRecord.pausedDurationSec * MILLIS_PER_SECOND)
-                    }
-                    for ((key, entry) in tracked) {
-                        if (key.serverId == serverId) {
-                            targets[key] = entry.record to accumulatePauseDurationMs(entry, nowMs)
-                        }
-                    }
+                    val working = snapshotWorkingStateLocked()
+                    val stoppedEvents =
+                        transactionRunner
+                            .withTransaction("session_close_all") {
+                                val nowMs = clock()
+                                val persisted = activeSessionRepository.findByServer(serverId).bind()
+                                val targets = linkedMapOf<ActiveSessionKey, Pair<ActiveSessionRecord, Long>>()
+                                for (persistedRecord in persisted) {
+                                    targets[persistedRecord.key] =
+                                        persistedRecord to (persistedRecord.pausedDurationSec * MILLIS_PER_SECOND)
+                                }
+                                for ((key, entry) in working.tracked) {
+                                    if (key.serverId == serverId) {
+                                        targets[key] = entry.record to accumulatePauseDurationMs(entry, nowMs)
+                                    }
+                                }
 
-                    val stoppedEvents = mutableListOf<SessionEvent.SessionStopped>()
-                    for ((key, target) in targets) {
-                        val (record, pausedDurationMs) = target
-                        val peakTech = tracked[key]?.peakStreamTech ?: record.streamTech
-                        val stoppedEvent =
-                            finalizeSession(
-                                serverId = serverId,
-                                record = record,
-                                pausedDurationMs = pausedDurationMs,
-                                stoppedAtMs = nowMs,
-                                reason = StopReason.EXPLICIT_STOP,
-                                eventTimestampMs = nowMs,
-                                peakStreamTech = peakTech,
-                            )
-                        if (stoppedEvent != null) {
-                            stoppedEvents += stoppedEvent
-                        }
-                    }
-                    if (tracked.keys.none { it.serverId == serverId }) {
-                        recovered = false
-                    }
-                    stoppedEvents.toList()
+                                val events = mutableListOf<SessionEvent.SessionStopped>()
+                                for ((key, target) in targets) {
+                                    val (record, pausedDurationMs) = target
+                                    val peakTech = working.tracked[key]?.peakStreamTech ?: record.streamTech
+                                    val stoppedEvent =
+                                        finalizeSession(
+                                            serverId = serverId,
+                                            record = record,
+                                            pausedDurationMs = pausedDurationMs,
+                                            stoppedAtMs = nowMs,
+                                            reason = StopReason.EXPLICIT_STOP,
+                                            eventTimestampMs = nowMs,
+                                            peakStreamTech = peakTech,
+                                            working = working,
+                                        )
+                                    if (stoppedEvent != null) {
+                                        events += stoppedEvent
+                                    }
+                                }
+                                if (working.tracked.keys.none { it.serverId == serverId }) {
+                                    working.recovered = false
+                                }
+                                events.toList()
+                            }.bind()
+
+                    commitWorkingStateLocked(working)
+                    stoppedEvents
                 }
             }
 
@@ -256,24 +291,43 @@ class SessionStateEngine(
         return result
     }
 
-    private suspend fun Raise<MiruError>.ensureRecoveredLocked(): String {
-        val serverId = serverIdProvider().bind()
-        if (!recovered) {
+    private fun snapshotWorkingStateLocked(): WorkingState =
+        WorkingState(
+            tracked = LinkedHashMap(tracked),
+            liveTechByKey = LinkedHashMap(liveTechByKey),
+            recovered = recovered,
+        )
+
+    private fun commitWorkingStateLocked(working: WorkingState) {
+        tracked.clear()
+        tracked.putAll(working.tracked)
+        liveTechByKey.clear()
+        liveTechByKey.putAll(working.liveTechByKey)
+        recovered = working.recovered
+        if (working.sessionSetChanged) {
+            sessionSetVersion.incrementAndGet()
+        }
+    }
+
+    private suspend fun Raise<MiruError>.ensureRecovered(
+        serverId: String,
+        working: WorkingState,
+    ) {
+        if (!working.recovered) {
             val existing = activeSessionRepository.findByServer(serverId).bind()
-            tracked.clear()
-            liveTechByKey.clear()
+            working.tracked.clear()
+            working.liveTechByKey.clear()
             for (record in existing) {
-                tracked[record.key] =
+                working.tracked[record.key] =
                     TrackedSession(
                         record = record,
                         pausedDurationMs = record.pausedDurationSec * MILLIS_PER_SECOND,
                         fromCrashRecovery = true,
                     )
             }
-            recovered = true
-            sessionSetVersion.incrementAndGet()
+            working.recovered = true
+            working.sessionSetChanged = true
         }
-        return serverId
     }
 
     private suspend fun Raise<MiruError>.handleNewSnapshot(
@@ -281,6 +335,7 @@ class SessionStateEngine(
         key: ActiveSessionKey,
         snapshot: ActiveStreamSnapshot,
         nowMs: Long,
+        working: WorkingState,
     ): SessionEvent? {
         if (snapshot.state == PlaybackState.STOPPED) {
             return null
@@ -299,9 +354,9 @@ class SessionStateEngine(
                 fallbackDurationMs = 0L,
             )
         activeSessionRepository.upsert(record).bind()
-        tracked[key] = TrackedSession(record = record, pausedDurationMs = 0L, fromCrashRecovery = false)
-        liveTechByKey[key] = snapshot.technical
-        sessionSetVersion.incrementAndGet()
+        working.tracked[key] = TrackedSession(record = record, pausedDurationMs = 0L, fromCrashRecovery = false)
+        working.liveTechByKey[key] = snapshot.technical
+        working.sessionSetChanged = true
 
         return SessionEvent.SessionStarted(
             serverId = serverId,
@@ -316,6 +371,7 @@ class SessionStateEngine(
         prev: TrackedSession,
         snapshot: ActiveStreamSnapshot,
         nowMs: Long,
+        working: WorkingState,
     ): SessionEvent? {
         val totalPausedMs = accumulatePauseDurationMs(prev, nowMs)
 
@@ -337,6 +393,7 @@ class SessionStateEngine(
                 reason = StopReason.EXPLICIT_STOP,
                 eventTimestampMs = nowMs,
                 peakStreamTech = prev.peakStreamTech,
+                working = working,
             )
         }
 
@@ -354,14 +411,14 @@ class SessionStateEngine(
                 fallbackDurationMs = prev.record.media.durationMs,
             )
         activeSessionRepository.upsert(updated).bind()
-        tracked[prev.record.key] =
+        working.tracked[prev.record.key] =
             TrackedSession(
                 record = updated,
                 pausedDurationMs = totalPausedMs,
                 fromCrashRecovery = false,
                 peakStreamTech = moreConverted(prev.peakStreamTech, updated.streamTech),
             )
-        liveTechByKey[prev.record.key] = snapshot.technical
+        working.liveTechByKey[prev.record.key] = snapshot.technical
 
         return SessionEvent.SessionUpdated(
             serverId = serverId,
@@ -380,6 +437,7 @@ class SessionStateEngine(
         incomingSessionKeys: Set<String>,
         reportedStopped: Boolean,
         nowMs: Long,
+        working: WorkingState,
     ): SessionEvent? {
         if (prev.fromCrashRecovery) {
             return finalizeSession(
@@ -390,6 +448,7 @@ class SessionStateEngine(
                 reason = StopReason.CRASH_RECOVERY,
                 eventTimestampMs = nowMs,
                 peakStreamTech = prev.peakStreamTech,
+                working = working,
             )
         }
 
@@ -407,6 +466,7 @@ class SessionStateEngine(
                 reason = StopReason.VANISHED,
                 eventTimestampMs = nowMs,
                 peakStreamTech = prev.peakStreamTech,
+                working = working,
             )
         }
 
@@ -421,15 +481,17 @@ class SessionStateEngine(
                 reason = if (reportedStopped) StopReason.EXPLICIT_STOP else StopReason.VANISHED,
                 eventTimestampMs = nowMs,
                 peakStreamTech = prev.peakStreamTech,
+                working = working,
             )
         }
 
         val updated = prev.record.copy(missedPolls = nextMissedPolls)
         activeSessionRepository.upsert(updated).bind()
-        tracked[prev.record.key] = prev.copy(record = updated)
+        working.tracked[prev.record.key] = prev.copy(record = updated)
         return null
     }
 
+    @Suppress("LongParameterList")
     private suspend fun Raise<MiruError>.finalizeSession(
         serverId: String,
         record: ActiveSessionRecord,
@@ -438,6 +500,7 @@ class SessionStateEngine(
         reason: StopReason,
         eventTimestampMs: Long,
         peakStreamTech: StreamTechRecord = record.streamTech,
+        working: WorkingState,
     ): SessionEvent.SessionStopped? {
         val wallSec = ((stoppedAtMs - record.startedAtMs).coerceAtLeast(0L) / MILLIS_PER_SECOND).toInt()
         val pausedSec = (pausedDurationMs / MILLIS_PER_SECOND).toInt().coerceAtMost(wallSec)
@@ -448,7 +511,7 @@ class SessionStateEngine(
         if (!playbackHistoryRepository.claimsActiveSessionOnFinalize) {
             val claimed = activeSessionRepository.deleteByKey(record.key).bind()
             if (!claimed) {
-                removeTrackedSessionLocked(record.key)
+                removeTrackedSession(record.key, working)
                 logger.debug(
                     "Active session already finalized elsewhere {} {} {}",
                     kv("serverId", serverId),
@@ -477,7 +540,7 @@ class SessionStateEngine(
                     historyIdGenerator = idGenerator,
                 ).bind()
 
-        removeTrackedSessionLocked(record.key)
+        removeTrackedSession(record.key, working)
 
         return when (outcome) {
             SessionFinalizationOutcome.AlreadyFinalized -> {
@@ -536,10 +599,13 @@ class SessionStateEngine(
         }
     }
 
-    private fun removeTrackedSessionLocked(key: ActiveSessionKey) {
-        tracked.remove(key)
-        liveTechByKey.remove(key)
-        sessionSetVersion.incrementAndGet()
+    private fun removeTrackedSession(
+        key: ActiveSessionKey,
+        working: WorkingState,
+    ) {
+        working.tracked.remove(key)
+        working.liveTechByKey.remove(key)
+        working.sessionSetChanged = true
     }
 
     private suspend fun Raise<MiruError>.resolveUserId(

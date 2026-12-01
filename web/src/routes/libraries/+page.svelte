@@ -538,7 +538,7 @@
 	>
 		<div class="flex items-start gap-2.5">
 			<div
-				class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-elevated text-fg-secondary transition-colors duration-150 group-hover:bg-cyan-soft group-hover:text-cyan-hi"
+				class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-elevated text-fg-secondary transition-colors duration-150 motion-reduce:transition-none group-hover:bg-cyan-soft group-hover:text-cyan-hi"
 				aria-hidden="true"
 			>
 				<Icon class="h-4 w-4" />
@@ -559,7 +559,7 @@
 			</div>
 			<ChevronRight
 				aria-hidden="true"
-				class="mt-1 h-4 w-4 shrink-0 text-fg-muted transition-[color,transform] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:group-hover:translate-x-0"
+				class="mt-1 h-4 w-4 shrink-0 text-fg-muted transition-[color,transform] duration-150 ease-[var(--ease-out-quart)] motion-reduce:transition-none group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:group-hover:translate-x-0"
 			/>
 		</div>
 
@@ -635,7 +635,7 @@
 			{/if}
 			{#if authStore.isAdmin}
 				<Button variant="primary" size="md" disabled={syncing} onclick={triggerSync}>
-					<RefreshCw class={cn('h-3.5 w-3.5', syncing && 'animate-spin')} />
+					<RefreshCw aria-hidden="true" class={cn('h-3.5 w-3.5', syncing && 'animate-spin motion-reduce:animate-none')} />
 					{syncing ? 'Syncing…' : 'Sync Libraries'}
 				</Button>
 			{/if}

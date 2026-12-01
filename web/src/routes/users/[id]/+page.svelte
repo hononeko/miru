@@ -889,7 +889,7 @@
 					<h2 class="font-heading text-sm font-semibold text-fg-primary">Recent Plays</h2>
 					<a
 						href={userHistoryHref}
-						class="inline-flex min-h-6 items-center font-heading text-xs font-semibold text-cyan-hi hover:underline"
+						class="inline-flex min-h-6 items-center rounded-md font-heading text-xs font-semibold text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 					>
 						View full history →
 					</a>

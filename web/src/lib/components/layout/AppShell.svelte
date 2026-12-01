@@ -1035,11 +1035,11 @@
 				>
 					<span
 						class={cn(
-							'relative flex h-7 w-11 items-center justify-center rounded-full transition-[background-color,color,transform] duration-200 ease-[var(--ease-out-quart)] group-active:scale-95 sm:w-13 motion-reduce:group-active:scale-100',
+							'relative flex h-7 w-11 items-center justify-center rounded-full transition-[background-color,color,transform] duration-200 ease-[var(--ease-out-quart)] group-active:scale-95 sm:w-13 motion-reduce:transition-none motion-reduce:group-active:scale-100',
 							active ? 'bg-primary-soft text-primary-text' : 'text-fg-muted'
 						)}
 					>
-						<Icon class="h-4 w-4" />
+						<Icon aria-hidden="true" class="h-4 w-4" />
 						{#if item.badge}
 							<span
 								class="absolute -top-1 right-0.5 flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-cyan px-1 font-mono text-xs leading-none font-bold text-cyan-fg tabular-nums sm:right-1"
@@ -1072,11 +1072,11 @@
 				>
 					<span
 						class={cn(
-							'relative flex h-7 w-11 items-center justify-center rounded-full transition-[background-color,color,transform] duration-200 ease-[var(--ease-out-quart)] group-active:scale-95 sm:w-13 motion-reduce:group-active:scale-100',
+							'relative flex h-7 w-11 items-center justify-center rounded-full transition-[background-color,color,transform] duration-200 ease-[var(--ease-out-quart)] group-active:scale-95 sm:w-13 motion-reduce:transition-none motion-reduce:group-active:scale-100',
 							manageActive ? 'bg-primary-soft text-primary-text' : 'text-fg-muted'
 						)}
 					>
-						<ShieldCheck class="h-4 w-4" />
+						<ShieldCheck aria-hidden="true" class="h-4 w-4" />
 						{#if updateAvailable}
 							<span
 								aria-hidden="true"
@@ -1108,7 +1108,7 @@
 			>
 				<span
 					class={cn(
-						'relative flex h-7 w-11 items-center justify-center rounded-full transition-[background-color,color,transform] duration-200 ease-[var(--ease-out-quart)] group-active:scale-95 sm:w-13 motion-reduce:group-active:scale-100',
+						'relative flex h-7 w-11 items-center justify-center rounded-full transition-[background-color,color,transform] duration-200 ease-[var(--ease-out-quart)] group-active:scale-95 sm:w-13 motion-reduce:transition-none motion-reduce:group-active:scale-100',
 						mobileProfileActive ? 'bg-primary-soft text-primary-text' : 'text-fg-muted'
 					)}
 				>

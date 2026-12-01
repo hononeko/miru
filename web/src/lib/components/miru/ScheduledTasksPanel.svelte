@@ -307,7 +307,7 @@
 	});
 </script>
 
-<section aria-labelledby="scheduled-tasks-heading" class="rounded-xl border border-border bg-surface">
+<section aria-labelledby="scheduled-tasks-heading" class="rounded-xl border border-border bg-surface shadow-xs dark:shadow-none">
 	<div class="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-3.5 sm:px-5">
 		<div class="min-w-0">
 			<h2 id="scheduled-tasks-heading" class="font-heading text-base font-semibold text-fg-primary">
@@ -319,11 +319,11 @@
 		</div>
 		<Button
 			variant="outline"
-			size="sm"
+			size="md"
 			disabled={loading || refreshing}
 			onclick={() => loadJobs(true)}
 		>
-			<RefreshCw class={cn('h-3.5 w-3.5', refreshing && 'animate-spin motion-reduce:animate-none')} />
+			<RefreshCw aria-hidden="true" class={cn('h-3.5 w-3.5', refreshing && 'animate-spin motion-reduce:animate-none')} />
 			Refresh
 		</Button>
 	</div>
@@ -333,7 +333,7 @@
 			role="status"
 			class="mx-4 mt-4 flex items-center gap-2 rounded-lg border border-success/40 bg-success-soft px-3.5 py-2.5 text-xs text-success sm:mx-5"
 		>
-			<CheckCircle2 class="h-4 w-4 shrink-0" />
+			<CheckCircle2 aria-hidden="true" class="h-4 w-4 shrink-0" />
 			<span class="min-w-0 break-words">{notice}</span>
 		</div>
 	{/if}
@@ -343,15 +343,40 @@
 			role="alert"
 			class="mx-4 mt-4 flex items-center gap-2 rounded-lg border border-danger/40 bg-danger-soft px-3.5 py-2.5 text-xs text-danger sm:mx-5"
 		>
-			<AlertTriangle class="h-4 w-4 shrink-0" />
+			<AlertTriangle aria-hidden="true" class="h-4 w-4 shrink-0" />
 			<span class="min-w-0 break-words">{error}</span>
 		</div>
 	{/if}
 
 	{#if loading && jobs.length === 0}
-		<div class="flex items-center justify-center gap-2 px-5 py-12 text-sm text-fg-secondary">
-			<Loader2 class="h-4 w-4 animate-spin motion-reduce:animate-none" />
-			<span>Loading scheduled tasks…</span>
+		<div role="status" aria-busy="true" data-testid="scheduled-tasks-skeleton">
+			<span class="sr-only">Loading scheduled tasks…</span>
+			<ul class="divide-y divide-border" aria-hidden="true">
+				{#each [0, 1, 2] as idx (idx)}
+					<li class="px-4 py-4 sm:px-5">
+						<div class="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
+							<div class="min-w-0 flex-1 space-y-2.5">
+								<div class="flex flex-wrap items-center gap-2">
+									<div class="h-4 w-40 animate-pulse rounded bg-subtle motion-reduce:animate-none"></div>
+									<div class="h-5 w-16 animate-pulse rounded-full bg-subtle motion-reduce:animate-none"></div>
+									<div class="h-5 w-20 animate-pulse rounded-md bg-subtle motion-reduce:animate-none"></div>
+								</div>
+								<div class="h-3.5 w-3/4 max-w-md animate-pulse rounded bg-subtle/80 motion-reduce:animate-none"></div>
+								<div class="grid grid-cols-1 gap-2 pt-1 sm:grid-cols-3">
+									<div class="h-14 animate-pulse rounded-lg bg-elevated motion-reduce:animate-none"></div>
+									<div class="h-14 animate-pulse rounded-lg bg-elevated motion-reduce:animate-none"></div>
+									<div class="h-14 animate-pulse rounded-lg bg-elevated motion-reduce:animate-none"></div>
+								</div>
+							</div>
+							<div class="flex flex-wrap items-center gap-2 lg:shrink-0">
+								<div class="h-9 w-24 animate-pulse rounded-lg bg-elevated motion-reduce:animate-none"></div>
+								<div class="h-9 w-24 animate-pulse rounded-lg bg-elevated motion-reduce:animate-none"></div>
+								<div class="h-9 w-24 animate-pulse rounded-lg bg-elevated motion-reduce:animate-none"></div>
+							</div>
+						</div>
+					</li>
+				{/each}
+			</ul>
 		</div>
 	{:else if jobs.length === 0}
 		<div class="p-5">
@@ -418,7 +443,7 @@
 										{#if !job.enabled}
 											<span class="text-fg-secondary">Paused</span>
 										{:else if job.nextRunAtMs != null}
-											<Clock class="h-3.5 w-3.5 shrink-0 text-fg-muted" />
+											<Clock aria-hidden="true" class="h-3.5 w-3.5 shrink-0 text-fg-muted" />
 											<Timestamp at={job.nextRunAtMs} class="text-xs text-fg-primary" />
 										{:else}
 											<span class="text-fg-secondary">Pending</span>
@@ -429,7 +454,7 @@
 
 							{#if job.lastError}
 								<p class="flex items-start gap-1.5 text-xs text-danger">
-									<AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" />
+									<AlertTriangle aria-hidden="true" class="mt-0.5 h-3.5 w-3.5 shrink-0" />
 									<span class="min-w-0 break-words">{job.lastError}</span>
 								</p>
 							{:else if job.lastSummary}
@@ -448,7 +473,7 @@
 								disabled={Boolean(togglingIds[job.id])}
 								onclick={() => toggleJob(job)}
 								class={cn(
-									'inline-flex h-9 items-center gap-2 rounded-lg border px-2.5 text-xs font-heading font-semibold transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50',
+									'inline-flex h-9 items-center gap-2 rounded-lg border px-2.5 text-xs font-heading font-semibold transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 [-webkit-tap-highlight-color:transparent]',
 									job.enabled
 										? 'border-success/40 bg-success-soft text-success hover:bg-success-soft/80'
 										: 'border-border bg-elevated text-fg-secondary hover:text-fg-primary'
@@ -457,13 +482,13 @@
 								<span
 									aria-hidden="true"
 									class={cn(
-										'relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors',
+										'relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors motion-reduce:transition-none',
 										job.enabled ? 'bg-success' : 'bg-border-strong'
 									)}
 								>
 									<span
 										class={cn(
-											'inline-block h-3 w-3 rounded-full bg-surface transition-transform',
+											'inline-block h-3 w-3 rounded-full bg-surface transition-transform motion-reduce:transition-none',
 											job.enabled ? 'translate-x-3.5' : 'translate-x-0.5'
 										)}
 									></span>
@@ -473,36 +498,36 @@
 
 							<Button
 								variant="secondary"
-								size="sm"
+								size="md"
 								disabled={isBusy || !job.supportsManualRun}
 								onclick={() => triggerRun(job)}
 							>
 								{#if isBusy}
-									<Loader2 class="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />
+									<Loader2 aria-hidden="true" class="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />
 									Running…
 								{:else}
-									<Play class="h-3.5 w-3.5" />
+									<Play aria-hidden="true" class="h-3.5 w-3.5" />
 									Run Now
 								{/if}
 							</Button>
 
 							<Button
 								variant="outline"
-								size="sm"
+								size="md"
 								aria-label={`Edit schedule for ${job.name}`}
 								onclick={() => openScheduleEditor(job)}
 							>
-								<SlidersHorizontal class="h-3.5 w-3.5" />
+								<SlidersHorizontal aria-hidden="true" class="h-3.5 w-3.5" />
 								Schedule
 							</Button>
 
 							<Button
 								variant="ghost"
-								size="sm"
+								size="md"
 								aria-label={`View run history for ${job.name}`}
 								onclick={() => openRunHistory(job)}
 							>
-								<History class="h-3.5 w-3.5" />
+								<History aria-hidden="true" class="h-3.5 w-3.5" />
 								History
 							</Button>
 						</div>
@@ -543,9 +568,10 @@
 					type="text"
 					bind:value={scheduleCronInput}
 					placeholder={scheduleTarget.defaultCronExpression}
+					aria-invalid={scheduleError ? 'true' : undefined}
 					autocomplete="off"
 					spellcheck="false"
-					class="w-full rounded-lg border border-border-strong bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-primary focus:outline-none"
+					class="h-10 w-full rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 				/>
 				<p class="text-xs text-fg-secondary">
 					Preview: <span class="font-medium text-fg-primary">{describeCron(scheduleCronInput)}</span>
@@ -559,26 +585,26 @@
 				<Button
 					type="button"
 					variant="ghost"
-					size="sm"
+					size="md"
 					disabled={scheduleSubmitting || scheduleTarget.cronExpression === scheduleTarget.defaultCronExpression}
 					onclick={resetScheduleToDefault}
 				>
-					<RotateCcw class="h-3.5 w-3.5" />
+					<RotateCcw aria-hidden="true" class="h-3.5 w-3.5" />
 					Reset to default
 				</Button>
 				<div class="flex items-center gap-2">
 					<Button
 						type="button"
 						variant="outline"
-						size="sm"
+						size="md"
 						disabled={scheduleSubmitting}
 						onclick={() => (scheduleOpen = false)}
 					>
 						Cancel
 					</Button>
-					<Button type="submit" variant="primary" size="sm" disabled={scheduleSubmitting}>
+					<Button type="submit" variant="primary" size="md" disabled={scheduleSubmitting}>
 						{#if scheduleSubmitting}
-							<Loader2 class="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />
+							<Loader2 aria-hidden="true" class="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />
 							Saving…
 						{:else}
 							Save schedule
@@ -608,9 +634,23 @@
 			{historyError}
 		</div>
 	{:else if historyLoading}
-		<div class="flex items-center justify-center gap-2 py-10 text-sm text-fg-secondary">
-			<Loader2 class="h-4 w-4 animate-spin motion-reduce:animate-none" />
-			<span>Loading run history…</span>
+		<div role="status" aria-busy="true" data-testid="run-history-skeleton">
+			<span class="sr-only">Loading run history…</span>
+			<ul class="divide-y divide-border" aria-hidden="true">
+				{#each [0, 1, 2] as idx (idx)}
+					<li class="py-3 first:pt-0 last:pb-0">
+						<div class="flex items-center justify-between gap-2">
+							<div class="flex items-center gap-1.5">
+								<div class="h-5 w-16 animate-pulse rounded-full bg-subtle motion-reduce:animate-none"></div>
+								<div class="h-5 w-16 animate-pulse rounded-md bg-subtle motion-reduce:animate-none"></div>
+							</div>
+							<div class="h-3.5 w-12 animate-pulse rounded bg-subtle motion-reduce:animate-none"></div>
+						</div>
+						<div class="mt-2 h-3.5 w-36 animate-pulse rounded bg-subtle/80 motion-reduce:animate-none"></div>
+						<div class="mt-1.5 h-3.5 w-52 animate-pulse rounded bg-subtle/60 motion-reduce:animate-none"></div>
+					</li>
+				{/each}
+			</ul>
 		</div>
 	{:else if historyRuns.length === 0}
 		<EmptyState

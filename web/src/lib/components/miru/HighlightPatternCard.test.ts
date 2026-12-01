@@ -1,0 +1,102 @@
+import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import HighlightPatternCard, { type HighlightPatternCardMediaRef } from './HighlightPatternCard.svelte';
+
+const mediaRefWithPoster: HighlightPatternCardMediaRef = {
+	serverId: 'srv-plex',
+	ratingKey: 'rk-thing',
+	mediaType: 'movie',
+	title: 'The Thing',
+	year: 1982,
+	thumbUrl: '/api/v1/media/rk-thing/thumb',
+	thumbPath: '/library/metadata/rk-thing/thumb/1',
+	mediaAvailable: true
+};
+
+describe('HighlightPatternCard', () => {
+	afterEach(() => {
+		cleanup();
+	});
+
+	it('uses Montserrat heading font for eyebrows and JetBrains Mono tabular-nums strictly for metric labels', () => {
+		render(HighlightPatternCard, {
+			eyebrow: 'Annual Ritual',
+			headline: 'Spooky Rewatch: The Thing',
+			subtitle: 'Returned to John Carpenter’s classic in late October',
+			metricLabel: '3rd October',
+			kind: 'timely_halloween_ritual',
+			theme: 'halloween'
+		});
+
+		const eyebrowEl = screen.getByText('Annual Ritual');
+		expect(eyebrowEl.className).toContain('font-heading');
+		expect(eyebrowEl.className).toContain('uppercase');
+		expect(eyebrowEl.className).not.toContain('font-mono');
+
+		const metricEl = screen.getByText('3rd October');
+		expect(metricEl.className).toContain('font-mono');
+		expect(metricEl.className).toContain('tabular-nums');
+		expect(metricEl.className).toContain('text-primary-text');
+	});
+
+	it('renders a 36x54 mini-poster and clickable button with focus ring when mediaRef and onselect are provided', async () => {
+		const onselect = vi.fn();
+		const { container } = render(HighlightPatternCard, {
+			eyebrow: 'October Ritual',
+			headline: 'Spooky Rewatch: The Thing',
+			subtitle: 'Returned every October',
+			metricLabel: '3rd October',
+			kind: 'timely_halloween_ritual',
+			theme: 'halloween',
+			mediaRef: mediaRefWithPoster,
+			surface: 'card',
+			onselect
+		});
+
+		const button = screen.getByRole('button', { name: /Spooky Rewatch: The Thing/ });
+		expect(button.getAttribute('data-pattern-theme')).toBe('halloween');
+		expect(button.className).toContain('focus-visible:outline-focus-ring');
+		expect(button.className).toContain('motion-reduce:transition-none');
+
+		const posterImg = container.querySelector('img[src="/api/v1/media/rk-thing/thumb?serverId=srv-plex"]');
+		expect(posterImg).toBeTruthy();
+
+		await fireEvent.click(button);
+		expect(onselect).toHaveBeenCalledTimes(1);
+		expect(onselect).toHaveBeenCalledWith(mediaRefWithPoster, button);
+	});
+
+	it('renders a non-bordered tonal icon fallback when no poster is present and swaps bg-elevated to bg-surface on row surfaces', () => {
+		const { container } = render(HighlightPatternCard, {
+			eyebrow: 'Milestone',
+			headline: '500 Plays Reached',
+			subtitle: 'Crossed 500 completed plays across your servers',
+			metricLabel: '500 plays',
+			kind: 'all_time_milestone',
+			theme: null,
+			surface: 'row'
+		});
+
+		expect(screen.queryByRole('button')).toBeNull();
+		const icon = container.querySelector('[data-pattern-icon="trophy"]');
+		expect(icon).toBeTruthy();
+		const iconWrap = icon?.parentElement;
+		expect(iconWrap?.className).toContain('bg-surface');
+		expect(iconWrap?.className).not.toContain('border');
+	});
+
+	it('omits empty subtitles cleanly and supports compact truncation', () => {
+		render(HighlightPatternCard, {
+			eyebrow: 'Favorite Era',
+			headline: '1990s Cinema',
+			subtitle: '   ',
+			metricLabel: '14 films',
+			kind: 'favorite_decade',
+			surface: 'row',
+			compact: true
+		});
+
+		expect(screen.getByText('1990s Cinema').className).toContain('truncate');
+		expect(screen.getByText('14 films').className).toContain('truncate');
+	});
+});

@@ -242,7 +242,7 @@
 			use:smoothResize
 			aria-label="Overview metrics"
 			class={cn(
-				'grid grid-cols-1 divide-y divide-border overflow-hidden rounded-xl border border-border bg-surface shadow-xs transition-opacity duration-150 sm:grid-cols-2 sm:divide-x sm:divide-y-0 dark:shadow-none',
+				'grid grid-cols-1 divide-y divide-border overflow-hidden rounded-xl border border-border bg-surface shadow-xs transition-opacity duration-150 motion-reduce:transition-none sm:grid-cols-2 sm:divide-x sm:divide-y-0 dark:shadow-none',
 				refreshingStats && overview && 'opacity-65'
 			)}
 		>
@@ -310,7 +310,7 @@
 
 		<section
 			class={cn(
-				'grid grid-cols-1 gap-4 transition-opacity duration-150 lg:grid-cols-3',
+				'grid grid-cols-1 gap-4 transition-opacity duration-150 motion-reduce:transition-none lg:grid-cols-3',
 				refreshingStats && overview && 'opacity-65'
 			)}
 		>

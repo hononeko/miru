@@ -194,7 +194,7 @@ const KIND_EYEBROW_FALLBACKS: Readonly<Record<string, string>> = {
 };
 
 /**
- * Resolves the uppercase mono eyebrow label for a highlight card, preferring the
+ * Resolves the uppercase eyebrow label for a highlight card, preferring the
  * backend-provided `eyebrow` and falling back cleanly from `kind`.
  */
 export function formatPatternEyebrow(

@@ -2266,6 +2266,92 @@ export interface components {
              * @enum {string|null}
              */
             topMoviesRankingMode?: "viewers" | "watches" | "longest" | null;
+            /** @description Personal Year in Review highlights and confidence-gated Standout Pick. Omitted on server-wide Wrapped or when no highlight qualifies. */
+            highlights?: components["schemas"]["WrappedHighlightsDto"] | null;
+        };
+        WrappedStandoutPickDto: {
+            ratingKey: string;
+            title: string;
+            year?: number | null;
+            thumbUrl?: string | null;
+            mediaAvailable?: boolean | null;
+            /** @enum {string} */
+            reasonCode: "instant_watch" | "scene_replay" | "unbroken_watch";
+            /** Format: int64 */
+            watchDurationSec: number;
+            /** Format: double */
+            arrivalDeltaHours?: number | null;
+            /** Format: int64 */
+            pauseDurationSec: number;
+            sessionCount: number;
+            /** Format: double */
+            completionPercent: number;
+        };
+        WrappedInstantWatchDto: {
+            ratingKey: string;
+            title: string;
+            year?: number | null;
+            thumbUrl?: string | null;
+            mediaAvailable?: boolean | null;
+            /** Format: int64 */
+            arrivalDeltaSec: number;
+            /** Format: int64 */
+            addedAtMs: number;
+            /** Format: int64 */
+            startedAtMs: number;
+        };
+        WrappedLongestUnbrokenDto: {
+            ratingKey: string;
+            title: string;
+            year?: number | null;
+            thumbUrl?: string | null;
+            mediaAvailable?: boolean | null;
+            /** Format: int64 */
+            durationSec: number;
+            /** Format: int64 */
+            watchDurationSec: number;
+            /** Format: int64 */
+            pauseDurationSec: number;
+            /** Format: double */
+            completionPercent: number;
+        };
+        WrappedMovieMarathonDto: {
+            movieCount: number;
+            /** Format: int64 */
+            windowStartMs: number;
+            /** Format: int64 */
+            windowEndMs: number;
+            /** Format: int64 */
+            totalWatchDurationSec: number;
+            titles: string[];
+        };
+        WrappedFavoriteDecadeDto: {
+            decade: number;
+            label: string;
+            movieCount: number;
+            totalDatedMovies: number;
+            oldestYear: number;
+            newestYear: number;
+        };
+        WrappedNightOwlDto: {
+            ratingKey: string;
+            title: string;
+            year?: number | null;
+            thumbUrl?: string | null;
+            mediaAvailable?: boolean | null;
+            /** Format: int64 */
+            stoppedAtMs: number;
+            /** @description Local finish time formatted as `HH:mm` in `timeZone`. */
+            localTime: string;
+            timeZone: string;
+        };
+        WrappedHighlightsDto: {
+            standoutPick?: components["schemas"]["WrappedStandoutPickDto"] | null;
+            instantWatch?: components["schemas"]["WrappedInstantWatchDto"] | null;
+            longestUnbroken?: components["schemas"]["WrappedLongestUnbrokenDto"] | null;
+            movieMarathon?: components["schemas"]["WrappedMovieMarathonDto"] | null;
+            favoriteDecade?: components["schemas"]["WrappedFavoriteDecadeDto"] | null;
+            nightOwl?: components["schemas"]["WrappedNightOwlDto"] | null;
         };
         UserStatsResponse: {
             userId: string;
@@ -6938,6 +7024,8 @@ export interface operations {
                 userId?: string;
                 /** @description Whether annual show rankings, platform/client shares, peak periods, and monthly activity are calculated by plays or duration. Top Movies and Most Rewatched are always ranked by play count (with watch duration as tie-breaker). */
                 metric?: "plays" | "duration";
+                /** @description Optional IANA time zone identifier (e.g. `America/New_York`, `UTC`) used exclusively to compute the Personal Wrapped `highlights.nightOwl` card (00:00–04:00 local finish time). Omitted when absent. */
+                tz?: string;
             };
             header?: never;
             path: {
@@ -6956,7 +7044,7 @@ export interface operations {
                     "application/json": components["schemas"]["WrappedStatsResponse"];
                 };
             };
-            /** @description Invalid year parameter */
+            /** @description Invalid year, metric, or tz parameter */
             400: {
                 headers: {
                     [name: string]: unknown;

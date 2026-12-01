@@ -128,6 +128,7 @@ private fun Route.registerStatsRoutes(historyAndStatsService: HistoryAndStatsSer
                         userId = qp["userId"],
                         metricRaw = qp["metric"],
                         serverId = qp["serverId"],
+                        tzRaw = qp["tz"],
                     ).bind()
             }
         call.respondEither(result)

@@ -329,4 +329,24 @@ class StatsResultCacheTest :
             computations.get() shouldBe 2
             cache.entryCount() shouldBe 0
         }
+
+        test("isolates cached entries by timeZoneId") {
+            val cache = StatsResultCache()
+            val computations = AtomicInteger()
+            val compute = suspend { Either.Right(overview(totalPlays = computations.incrementAndGet().toLong())) }
+            val tzKeys =
+                listOf(
+                    overviewKey().copy(timeZoneId = null),
+                    overviewKey().copy(timeZoneId = "UTC"),
+                    overviewKey().copy(timeZoneId = "America/New_York"),
+                )
+
+            tzKeys.forEach { cache.getOrCompute(it, nowMs = 0L, compute = compute).shouldBeRight() }
+            computations.get() shouldBe 3
+
+            tzKeys.forEachIndexed { idx, key ->
+                cache.getOrCompute(key, nowMs = 0L, compute = compute).shouldBeRight().totalPlays shouldBe (idx + 1).toLong()
+            }
+            computations.get() shouldBe 3
+        }
     })

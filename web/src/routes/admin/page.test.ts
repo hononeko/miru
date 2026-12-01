@@ -10,9 +10,14 @@ import type {
 	SystemUpdateStatusResponse,
 	TerminationAuditEntryDto
 } from '$api/types';
+import { goto } from '$app/navigation';
 import { authStore } from '$stores/auth.svelte';
 import { serversStore } from '$stores/servers.svelte';
 import AdminPage from './+page.svelte';
+
+vi.mock('$app/navigation', () => ({
+	goto: vi.fn()
+}));
 
 function makeRules(): GuardrailRuleDto[] {
 	return [
@@ -234,6 +239,7 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 
 	afterEach(() => {
 		vi.restoreAllMocks();
+		vi.mocked(goto).mockReset();
 		cleanup();
 		authStore.principal = null;
 		window.history.replaceState(null, '', '/admin');
@@ -243,12 +249,6 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 		const tab = screen.getByRole('tab', { name });
 		await fireEvent.click(tab);
 		await waitFor(() => expect(tab.getAttribute('aria-selected')).toBe('true'));
-	}
-
-	async function openRowMenu(name: string): Promise<HTMLElement> {
-		const trigger = screen.getByRole('button', { name: `More actions for ${name}` });
-		await fireEvent.click(trigger);
-		return await waitFor(() => screen.getByRole('menu'));
 	}
 
 	it('renders guardrail rules with mode badges and audit entries, and saves rule edits', async () => {
@@ -326,443 +326,32 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 		});
 	});
 
-	it('manages account disable toggle, role update, password reset, and enforces self/last-admin guards', async () => {
-		const patchSpy = vi.spyOn(api, 'PATCH').mockImplementation((async (_url: string, opts: { params: { path: { id: string } }; body: Record<string, unknown> }) => {
-			const base = makeAccounts().find((a) => a.id === opts.params.path.id)!;
-			return {
-				data: {
-					...base,
-					role: (opts.body.role as 'ADMIN' | 'USER' | undefined) ?? base.role,
-					disabled: (opts.body.disabled as boolean | undefined) ?? base.disabled,
-					updatedAtMs: 1_700_000_999_000
-				},
-				response: new Response(null, { status: 200 })
-			};
-		}) as never);
-
+	it('removes the Accounts tab and redirects legacy /admin#accounts and /admin?section=accounts URLs to /users', async () => {
 		render(AdminPage);
-		await openTab('Accounts');
+		await waitFor(() => expect(screen.getByRole('heading', { name: 'Media Servers & Readiness' })).toBeTruthy());
+		expect(screen.queryByRole('tab', { name: 'Accounts' })).toBeNull();
+		expect(screen.getAllByRole('tab').map((t) => t.textContent?.trim())).toEqual([
+			'Servers',
+			'API Keys',
+			'Guardrails',
+			'Webhooks',
+			'Import'
+		]);
 
+		// Legacy hash redirect on hashchange
+		window.history.replaceState(null, '', '/admin#accounts');
+		await fireEvent(window, new HashChangeEvent('hashchange'));
 		await waitFor(() => {
-			expect(screen.getByText('bob')).toBeTruthy();
-			expect(screen.getByText('sso-carol')).toBeTruthy();
+			expect(goto).toHaveBeenCalledWith('/users', { replaceState: true });
 		});
 
-		// Rows expose one visible primary action (Manage) plus overflow menu
-		expect(screen.queryByRole('button', { name: 'Disable' })).toBeNull();
-		expect(screen.queryByRole('button', { name: 'Link Users' })).toBeNull();
-
-		// Self / last active admin Disable action is disabled inside overflow menu
-		const adminMenu = await openRowMenu('admin');
-		const adminDisableItem = within(adminMenu).getByRole('menuitem', { name: 'Disable' });
-		expect(adminDisableItem.getAttribute('aria-disabled')).toBe('true');
-		await fireEvent.keyDown(adminMenu, { key: 'Escape' });
-		await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
-
-		// Toggle Disable on bob via overflow menu
-		const bobMenu = await openRowMenu('bob');
-		const bobDisableItem = within(bobMenu).getByRole('menuitem', { name: 'Disable' });
-		expect(bobDisableItem.getAttribute('aria-disabled')).toBe('false');
-		await fireEvent.click(bobDisableItem);
-
-		await waitFor(() => {
-			expect(patchSpy).toHaveBeenCalledWith('/api/v1/admin/accounts/{id}', {
-				params: { path: { id: 'acc-2' } },
-				body: { disabled: true }
-			});
-			expect(screen.getByText('Disabled')).toBeTruthy();
-			expect(screen.getByText(/Disabled account 'bob'/)).toBeTruthy();
-		});
-
-		const bobDisabledMenu = await openRowMenu('bob');
-		expect(within(bobDisabledMenu).getByRole('menuitem', { name: 'Enable' })).toBeTruthy();
-		await fireEvent.keyDown(bobDisabledMenu, { key: 'Escape' });
-		await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
-
-		// Open Manage sheet for bob (second Manage button)
-		const manageButtons = screen.getAllByRole('button', { name: 'Manage' });
-		await fireEvent.click(manageButtons[1]);
-
-		await waitFor(() => {
-			expect(screen.getByRole('heading', { name: 'Manage Account · bob' })).toBeTruthy();
-		});
-
-		const fixtureReset = ['Test', 'Reset', '0001'].join('');
-		const roleGroup = screen.getByRole('radiogroup', { name: 'Account role' });
-		await fireEvent.click(within(roleGroup).getByRole('radio', { name: 'Admin' }));
-		const resetInput = screen.getByLabelText(/Reset Password/i) as HTMLInputElement;
-		await fireEvent.input(resetInput, { target: { value: fixtureReset } });
-		await fireEvent.click(screen.getByRole('button', { name: 'Save Account Changes' }));
-
-		await waitFor(() => {
-			expect(patchSpy).toHaveBeenCalledWith('/api/v1/admin/accounts/{id}', {
-				params: { path: { id: 'acc-2' } },
-				body: { role: 'ADMIN', password: fixtureReset }
-			});
-			expect(screen.getByText(/Updated account 'bob'/)).toBeTruthy();
-		});
-
-		// Opening Manage sheet for OIDC account shows IdP notice instead of password reset input
-		await fireEvent.click(manageButtons[2]);
-		await waitFor(() => {
-			expect(screen.getByRole('heading', { name: 'Manage Account · sso-carol' })).toBeTruthy();
-			expect(screen.getByText(/Password resets are unavailable for OIDC accounts/i)).toBeTruthy();
-		});
-	});
-
-	function showAccounts(accounts: AccountResponse[]) {
-		const others = vi.mocked(api.GET).getMockImplementation()!;
-		vi.mocked(api.GET).mockImplementation(((url: string, ...rest: unknown[]) =>
-			url === '/api/v1/admin/accounts'
-				? Promise.resolve({ data: { accounts, emailLinkingEnabled: false }, response: new Response(null, { status: 200 }) })
-				: (others as (...args: unknown[]) => unknown)(url, ...rest)) as never);
-	}
-
-	it('protects the own account although there is another active admin', async () => {
-		const [admin, bob, carol] = makeAccounts();
-		showAccounts([admin, { ...bob, role: 'ADMIN' }, carol]);
+		cleanup();
+		vi.mocked(goto).mockReset();
+		window.history.replaceState(null, '', '/admin?section=accounts');
 		render(AdminPage);
-		await openTab('Accounts');
-		await waitFor(() => expect(screen.getByText('bob')).toBeTruthy());
-
-		const ownMenu = await openRowMenu('admin');
-		const ownDisable = within(ownMenu).getByRole('menuitem', { name: 'Disable' });
-		expect(ownDisable.getAttribute('aria-disabled')).toBe('true');
-		expect(ownDisable.getAttribute('title')).toBe('Cannot disable your own account');
-		await fireEvent.keyDown(ownMenu, { key: 'Escape' });
-		await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
-
-		const bobMenu = await openRowMenu('bob');
-		const bobDisable = within(bobMenu).getByRole('menuitem', { name: 'Disable' });
-		expect(bobDisable.getAttribute('aria-disabled')).toBe('false');
-		expect(bobDisable.getAttribute('title')).toBeNull();
-		await fireEvent.keyDown(bobMenu, { key: 'Escape' });
-		await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
-
-		await fireEvent.click(screen.getAllByRole('button', { name: 'Manage' })[0]);
-		await waitFor(() => expect(screen.getByRole('heading', { name: 'Manage Account · admin' })).toBeTruthy());
-		const ownRoleGroup = screen.getByRole('radiogroup', { name: 'Account role' });
-		for (const radio of within(ownRoleGroup).getAllByRole('radio') as HTMLButtonElement[]) {
-			expect(radio.disabled).toBe(true);
-		}
-		expect(screen.getByText('Cannot demote your own account.')).toBeTruthy();
-		const disableSwitch = screen.getByRole('switch', { name: 'Disable Account' }) as HTMLButtonElement;
-		expect(disableSwitch.disabled).toBe(true);
-		expect(screen.getByText('Cannot disable your own account')).toBeTruthy();
-	});
-
-	it('protects the last active admin from others and lets a disabled admin be enabled', async () => {
-		authStore.principal = { ...authStore.principal!, accountId: 'acc-elsewhere' };
-		const [admin, bob, carol] = makeAccounts();
-		showAccounts([admin, { ...bob, role: 'ADMIN', disabled: true }, carol]);
-		render(AdminPage);
-		await openTab('Accounts');
-		await waitFor(() => expect(screen.getByText('bob')).toBeTruthy());
-
-		const adminMenu = await openRowMenu('admin');
-		const adminDisable = within(adminMenu).getByRole('menuitem', { name: 'Disable' });
-		expect(adminDisable.getAttribute('aria-disabled')).toBe('true');
-		expect(adminDisable.getAttribute('title')).toBe('Cannot disable the last active admin account');
-		await fireEvent.keyDown(adminMenu, { key: 'Escape' });
-		await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
-
-		const bobMenu = await openRowMenu('bob');
-		expect(within(bobMenu).getByRole('menuitem', { name: 'Enable' }).getAttribute('aria-disabled')).toBe('false');
-		await fireEvent.keyDown(bobMenu, { key: 'Escape' });
-		await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
-
-		await fireEvent.click(screen.getAllByRole('button', { name: 'Manage' })[0]);
-		await waitFor(() => expect(screen.getByRole('heading', { name: 'Manage Account · admin' })).toBeTruthy());
-		const lastAdminRoleGroup = screen.getByRole('radiogroup', { name: 'Account role' });
-		for (const radio of within(lastAdminRoleGroup).getAllByRole('radio') as HTMLButtonElement[]) {
-			expect(radio.disabled).toBe(true);
-		}
-		expect(screen.getByText('Cannot demote the last active admin account.')).toBeTruthy();
-	});
-
-	it('shows account display names and avatars, and edits, imports, uploads, and clears an account profile', async () => {
-		const [admin, bob, carol] = makeAccounts();
-		const linkedBob: AccountResponse = {
-			...bob,
-			displayName: 'Bob B',
-			linkedMediaUserIds: ['u-bob-plex'],
-			avatarUrl: '/api/v1/users/u-bob-plex/avatar',
-			hasCustomAvatar: false
-		};
-		showAccounts([admin, linkedBob, carol]);
-		const others = vi.mocked(api.GET).getMockImplementation()!;
-		vi.mocked(api.GET).mockImplementation(((url: string, ...rest: unknown[]) =>
-			url === '/api/v1/users'
-				? Promise.resolve({
-						data: {
-							users: [
-								{
-									id: 'u-bob-plex',
-									serverId: 'srv-plex',
-									serverName: 'Plex',
-									externalUserId: 'ext-bob',
-									username: 'bob',
-									displayName: 'Bobby',
-									isAdmin: false
-								}
-							]
-						},
-						response: new Response(null, { status: 200 })
-					})
-				: (others as (...args: unknown[]) => unknown)(url, ...rest)) as never);
-		const imported: AccountResponse = {
-			...linkedBob,
-			avatarUrl: '/api/v1/users/acc-2/avatar?v=10',
-			avatarSourceServerId: 'srv-plex',
-			hasCustomAvatar: true
-		};
-		const patchSpy = vi.spyOn(api, 'PATCH').mockResolvedValue({
-			data: imported,
-			response: new Response(null, { status: 200 })
-		} as never);
-
-		render(AdminPage);
-		await openTab('Accounts');
-		await waitFor(() => expect(screen.getByText('Bob B')).toBeTruthy());
-		expect(screen.getByText(/@bob ·/)).toBeTruthy();
-
-		await fireEvent.click(screen.getAllByRole('button', { name: 'Manage' })[1]);
-		await waitFor(() => expect(screen.getByRole('heading', { name: 'Manage Account · bob' })).toBeTruthy());
-		expect((screen.getByLabelText('Display Name') as HTMLInputElement).value).toBe('Bob B');
-		expect(screen.queryByRole('button', { name: 'Remove Avatar' })).toBeNull();
-
-		const serverSelect = screen.getByLabelText('Import avatar from server') as HTMLSelectElement;
-		expect(Array.from(serverSelect.options, (o) => o.textContent?.trim())).toEqual(['Plex (Bobby)']);
-		// Names are not imported: an account without one goes by its media users' names, which follow renames
-		expect(screen.queryByRole('button', { name: 'Import Name' })).toBeNull();
-		expect(screen.queryByRole('button', { name: 'Import Both' })).toBeNull();
-		await fireEvent.click(screen.getByRole('button', { name: 'Import Avatar' }));
 		await waitFor(() => {
-			expect(patchSpy).toHaveBeenCalledWith('/api/v1/admin/accounts/{id}', {
-				params: { path: { id: 'acc-2' } },
-				body: { importAvatarFromServerId: 'srv-plex' }
-			});
-			expect((screen.getByLabelText('Display Name') as HTMLInputElement).value).toBe('Bob B');
-			expect(screen.getByText('Avatar imported from Plex and saved.')).toBeTruthy();
+			expect(goto).toHaveBeenCalledWith('/users', { replaceState: true });
 		});
-
-		const deleteSpy = vi.spyOn(api, 'DELETE').mockResolvedValueOnce({
-			data: { ...imported, avatarUrl: '/api/v1/users/u-bob-plex/avatar', avatarSourceServerId: null, hasCustomAvatar: false },
-			response: new Response(null, { status: 200 })
-		} as never);
-		await fireEvent.click(screen.getByRole('button', { name: 'Remove Avatar' }));
-		await waitFor(() => {
-			expect(deleteSpy).toHaveBeenCalledWith('/api/v1/admin/accounts/{id}/avatar', { params: { path: { id: 'acc-2' } } });
-			expect(screen.queryByRole('button', { name: 'Remove Avatar' })).toBeNull();
-		});
-
-		const fetchMock = vi.fn(
-			async () => new Response(JSON.stringify(imported), { status: 200, headers: { 'Content-Type': 'application/json' } })
-		);
-		vi.stubGlobal('fetch', fetchMock);
-		const png = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'bob.png', { type: 'image/png' });
-		await fireEvent.change(screen.getByLabelText('Upload Account Avatar'), { target: { files: [png] } });
-		await waitFor(() => expect(screen.getByRole('button', { name: 'Remove Avatar' })).toBeTruthy());
-		expect(fetchMock).toHaveBeenCalledWith(
-			'/api/v1/admin/accounts/acc-2/avatar',
-			expect.objectContaining({ method: 'PUT', headers: { 'Content-Type': 'image/png' }, body: png })
-		);
-		vi.unstubAllGlobals();
-
-		// Emptying the field clears the account's own name on save
-		await fireEvent.input(screen.getByLabelText('Display Name'), { target: { value: '  ' } });
-		await fireEvent.click(screen.getByRole('button', { name: 'Save Account Changes' }));
-		await waitFor(() =>
-			expect(patchSpy).toHaveBeenLastCalledWith('/api/v1/admin/accounts/{id}', {
-				params: { path: { id: 'acc-2' } },
-				body: { clearDisplayName: true }
-			})
-		);
-		await waitFor(() => expect(screen.queryByRole('heading', { name: 'Manage Account · bob' })).toBeNull());
-
-		// An import saves on its own, so Save with nothing else changed just closes the sheet
-		const openBob = async () => {
-			await fireEvent.click(screen.getAllByRole('button', { name: 'Manage' })[1]);
-			await waitFor(() => expect(screen.getByRole('heading', { name: 'Manage Account · bob' })).toBeTruthy());
-		};
-		await openBob();
-		await fireEvent.click(screen.getByRole('button', { name: 'Import Avatar' }));
-		await waitFor(() => expect(screen.getByText('Avatar imported from Plex and saved.')).toBeTruthy());
-		const patchesBeforeSave = patchSpy.mock.calls.length;
-		await fireEvent.click(screen.getByRole('button', { name: 'Save Account Changes' }));
-		await waitFor(() => expect(screen.queryByRole('heading', { name: 'Manage Account · bob' })).toBeNull());
-		expect(patchSpy.mock.calls.length).toBe(patchesBeforeSave);
-		expect(screen.queryByText(/Make at least one change/)).toBeNull();
-
-		// Without any change at all, Save still asks for one
-		await openBob();
-		expect(screen.queryByText(/imported from Plex and saved/)).toBeNull();
-		await fireEvent.click(screen.getByRole('button', { name: 'Save Account Changes' }));
-		expect(screen.getByText(/Make at least one change/)).toBeTruthy();
-	});
-
-	describe('deleting an account', () => {
-		const confirmation = () => screen.queryByRole('dialog', { name: /^Delete account/ });
-		const inConfirmation = (name: string) =>
-			Array.from(confirmation()!.querySelectorAll('button')).find((b) => b.textContent?.trim() === name)!;
-
-		async function openConfirmation(username: string) {
-			await waitFor(() => expect(screen.getByText(username)).toBeTruthy());
-			const menu = await openRowMenu(username);
-			await fireEvent.click(within(menu).getByRole('menuitem', { name: 'Delete' }));
-			await waitFor(() => expect(confirmation()).toBeTruthy());
-		}
-
-		it('asks first and keeps the account when cancelled', async () => {
-			const del = vi.spyOn(api, 'DELETE');
-			render(AdminPage);
-			await openTab('Accounts');
-
-			await openConfirmation('bob');
-			expect(confirmation()!.textContent).toContain("Delete account 'bob'?");
-			expect(confirmation()!.textContent).not.toContain('SSO');
-			await waitFor(() => expect(document.activeElement).toBe(inConfirmation('Cancel')));
-			await fireEvent.click(inConfirmation('Cancel'));
-			await waitFor(() => expect(confirmation()).toBeNull());
-			await waitFor(() =>
-				expect(document.activeElement).toBe(screen.getByRole('button', { name: 'More actions for bob' }))
-			);
-
-			await openConfirmation('sso-carol');
-			expect(confirmation()!.textContent).toContain("Delete account 'sso-carol'?");
-			expect(confirmation()!.textContent).toContain('They can sign in with SSO again, as a new account.');
-			await fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
-			await waitFor(() => expect(confirmation()).toBeNull());
-
-			expect(del).not.toHaveBeenCalled();
-			expect(screen.getByText('bob')).toBeTruthy();
-			expect(screen.getByText('sso-carol')).toBeTruthy();
-		});
-
-		it('deletes only that account, once, when confirmed', async () => {
-			let answer!: (value: unknown) => void;
-			const del = vi.spyOn(api, 'DELETE').mockReturnValue(new Promise((resolve) => (answer = resolve)) as never);
-			render(AdminPage);
-			await openTab('Accounts');
-
-			await openConfirmation('bob');
-			await fireEvent.click(inConfirmation('Delete'));
-			const pending = await waitFor(() => {
-				const button = inConfirmation('Deleting…');
-				expect(button.disabled).toBe(true);
-				return button;
-			});
-
-			// Neither another press nor dismissing it does anything while the request is in flight
-			pending.disabled = false;
-			await fireEvent.click(pending);
-			await fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
-			await new Promise((resolve) => setTimeout(resolve, 50));
-			expect(confirmation()).toBeTruthy();
-
-			const [admin, , carol] = makeAccounts();
-			showAccounts([admin, carol]);
-			answer({ response: new Response(null, { status: 204 }) });
-			await waitFor(() => expect(screen.getByText("Deleted account 'bob'.")).toBeTruthy());
-			await waitFor(() => expect(screen.getByText('sso-carol')).toBeTruthy());
-			await waitFor(() => expect(confirmation()).toBeNull());
-			expect(screen.queryByText('bob')).toBeNull();
-			expect(del).toHaveBeenCalledTimes(1);
-			expect(del).toHaveBeenCalledWith('/api/v1/admin/accounts/{id}', { params: { path: { id: 'acc-2' } } });
-		});
-
-		it('says why an account cannot be deleted and can be tried again', async () => {
-			const refused = { status: 409, title: 'Conflict', type: 'about:blank', detail: 'Cannot delete the last remaining active admin account' };
-			const del = vi.spyOn(api, 'DELETE').mockResolvedValue({ error: refused, response: new Response(null, { status: 409 }) } as never);
-			render(AdminPage);
-			await openTab('Accounts');
-
-			await openConfirmation('bob');
-			await fireEvent.click(inConfirmation('Delete'));
-			await waitFor(() => expect(confirmation()!.querySelector('[role="alert"]')?.textContent).toBe(refused.detail));
-			await new Promise((resolve) => setTimeout(resolve, 50));
-			expect(confirmation()).toBeTruthy();
-			expect(inConfirmation('Delete').disabled).toBe(false);
-			expect(screen.queryByText(/Deleted account/)).toBeNull();
-			expect(screen.getByText('bob')).toBeTruthy();
-
-			await fireEvent.click(inConfirmation('Cancel'));
-			await waitFor(() => expect(confirmation()).toBeNull());
-			await openConfirmation('bob');
-			expect(confirmation()!.querySelector('[role="alert"]')).toBeNull();
-			expect(del).toHaveBeenCalledTimes(1);
-		});
-	});
-
-	it('sets the role of an SSO account and moves provider and role-source details into the Manage sheet', async () => {
-		let carol = makeAccounts()[2];
-		const patchSpy = vi.spyOn(api, 'PATCH').mockImplementation((async (
-			_url: string,
-			opts: { body: { role?: 'ADMIN' | 'USER'; roleMode?: 'AUTO' | 'MANUAL' } }
-		) => {
-			carol = {
-				...carol,
-				role: opts.body.role ?? carol.role,
-				roleMode: opts.body.roleMode ?? (opts.body.role ? 'MANUAL' : carol.roleMode)
-			};
-			return { data: carol, response: new Response(null, { status: 200 }) };
-		}) as never);
-
-		render(AdminPage);
-		await openTab('Accounts');
-		await waitFor(() => expect(screen.getByText('sso-carol')).toBeTruthy());
-		// Trimmed row: secondary badges live in Manage sheet, not on the list row
-		expect(screen.queryByText('Role set manually')).toBeNull();
-		expect(screen.queryByText('OIDC')).toBeNull();
-
-		async function openCarol(): Promise<HTMLElement> {
-			await fireEvent.click(screen.getAllByRole('button', { name: 'Manage' })[2]);
-			await waitFor(() => expect(screen.getByRole('heading', { name: 'Manage Account · sso-carol' })).toBeTruthy());
-			return screen.getByRole('radiogroup', { name: 'Account role' });
-		}
-		async function save(body: object) {
-			await fireEvent.click(screen.getByRole('button', { name: 'Save Account Changes' }));
-			await waitFor(() =>
-				expect(patchSpy).toHaveBeenLastCalledWith('/api/v1/admin/accounts/{id}', {
-					params: { path: { id: 'acc-3' } },
-					body
-				})
-			);
-			await waitFor(() => expect(screen.queryByRole('heading', { name: 'Manage Account · sso-carol' })).toBeNull());
-		}
-
-		// Her role comes from her groups. Choosing that same role by hand keeps it whatever the groups say.
-		let roleGroup = await openCarol();
-		expect(screen.getByText('OIDC')).toBeTruthy();
-		expect(screen.getByText('Role from SSO groups')).toBeTruthy();
-		expect(within(roleGroup).getByRole('radio', { name: 'SSO groups' }).getAttribute('aria-checked')).toBe('true');
-		expect(screen.getByText(/Every SSO sign-in sets the role.*currently USER/)).toBeTruthy();
-		await fireEvent.click(within(roleGroup).getByRole('radio', { name: 'User' }));
-		expect(screen.getByText(/SSO sign-in leaves this role as it is/)).toBeTruthy();
-		await save({ role: 'USER' });
-		// Row remains clean; Manage sheet shows the updated manual role badge
-		expect(screen.queryByText('Role set manually')).toBeNull();
-
-		roleGroup = await openCarol();
-		expect(screen.getByText('Role set manually')).toBeTruthy();
-		expect(within(roleGroup).getByRole('radio', { name: 'User' }).getAttribute('aria-checked')).toBe('true');
-		await fireEvent.click(within(roleGroup).getByRole('radio', { name: 'SSO groups' }));
-		await save({ roleMode: 'AUTO' });
-
-		roleGroup = await openCarol();
-		expect(screen.queryByText('Role set manually')).toBeNull();
-		expect(screen.getByText('Role from SSO groups')).toBeTruthy();
-	});
-
-	it('offers SSO groups only for the role of SSO accounts', async () => {
-		render(AdminPage);
-		await openTab('Accounts');
-		await waitFor(() => expect(screen.getByText('bob')).toBeTruthy());
-		await fireEvent.click(screen.getAllByRole('button', { name: 'Manage' })[1]);
-		await waitFor(() => expect(screen.getByRole('heading', { name: 'Manage Account · bob' })).toBeTruthy());
-
-		const roleGroup = screen.getByRole('radiogroup', { name: 'Account role' });
-		expect(within(roleGroup).getAllByRole('radio').map((radio) => radio.textContent?.trim())).toEqual(['User', 'Admin']);
 	});
 
 	describe('section navigation and URL synchronization', () => {
@@ -808,52 +397,6 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 			expect(screen.queryByText('Loading outbound webhooks…')).toBeNull();
 			expect(screen.getByText('No webhooks yet')).toBeTruthy();
 			expect(webhookCalls()).toBe(1);
-		});
-
-		it('keeps existing accounts rendered without flashing Loading accounts during post-mutation reloads', async () => {
-			let resolveReloadAccounts!: (value: unknown) => void;
-			let accountGets = 0;
-			const baseImpl = vi.mocked(api.GET).getMockImplementation() as (
-				url: string,
-				opts?: unknown
-			) => Promise<unknown>;
-			vi.mocked(api.GET).mockImplementation(((url: string, opts?: unknown) => {
-				if (url === '/api/v1/admin/accounts') {
-					accountGets++;
-					if (accountGets >= 2) {
-						return new Promise((resolve) => {
-							resolveReloadAccounts = resolve;
-						});
-					}
-				}
-				return baseImpl(url, opts);
-			}) as never);
-			vi.spyOn(api, 'PUT').mockResolvedValueOnce({
-				data: makeAccounts()[1],
-				response: new Response(null, { status: 200 })
-			} as never);
-
-			render(AdminPage);
-			await openTab('Accounts');
-			await waitFor(() => expect(screen.getByText('bob')).toBeTruthy());
-
-			const menu = await openRowMenu('bob');
-			await fireEvent.click(within(menu).getByRole('menuitem', { name: 'Link Users' }));
-			const dialog = await waitFor(() => screen.getByRole('dialog'));
-			await fireEvent.click(within(dialog).getByRole('button', { name: 'Save Linked Users' }));
-
-			await waitFor(() => expect(accountGets).toBe(2));
-			expect(screen.queryByText('Loading accounts…')).toBeNull();
-			expect(screen.getByText('bob')).toBeTruthy();
-
-			resolveReloadAccounts({
-				data: {
-					accounts: makeAccounts(),
-					emailLinkingEnabled: false
-				},
-				response: new Response(null, { status: 200 })
-			});
-			await waitFor(() => expect(screen.getByText('bob')).toBeTruthy());
 		});
 
 		it('shows Loading API keys instead of flashing No API keys yet on initial direct navigation', async () => {

@@ -1,7 +1,7 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '$api/client';
-import type { UserSummaryDto } from '$api/types';
+import type { AccountResponse, UserSummaryDto } from '$api/types';
 import { authStore } from '$stores/auth.svelte';
 import { serversStore } from '$stores/servers.svelte';
 import UsersPage from './+page.svelte';
@@ -10,7 +10,12 @@ vi.mock('$app/navigation', () => ({
 	goto: vi.fn()
 }));
 
-function makeUser(username: string, isAdmin: boolean, activeStreamCount: number): UserSummaryDto {
+function makeUser(
+	username: string,
+	isAdmin: boolean,
+	activeStreamCount: number,
+	overrides: Partial<UserSummaryDto> = {}
+): UserSummaryDto {
 	return {
 		id: username,
 		serverId: 'srv-1',
@@ -22,13 +27,40 @@ function makeUser(username: string, isAdmin: boolean, activeStreamCount: number)
 		activeStreamCount,
 		lastSeenAtMs: 1_700_000_000_000,
 		totalPlays: 1,
-		totalWatchDurationSec: 60
+		totalWatchDurationSec: 60,
+		...overrides
+	};
+}
+
+function makeAccount(
+	id: string,
+	username: string,
+	role: 'ADMIN' | 'USER',
+	overrides: Partial<AccountResponse> = {}
+): AccountResponse {
+	return {
+		id,
+		username,
+		email: `${username}@miru.local`,
+		role,
+		roleMode: 'MANUAL',
+		disabled: false,
+		authProvider: 'LOCAL',
+		linkedMediaUserIds: [],
+		mediaUserLinkMode: 'MANUAL',
+		emailVerified: null,
+		createdAtMs: 1_700_000_000_000,
+		updatedAtMs: 1_700_000_000_000,
+		...overrides
 	};
 }
 
 describe('Users page', () => {
 	beforeEach(() => {
 		authStore.loading = false;
+		authStore.authMode = 'local';
+		authStore.localEnabled = true;
+		authStore.oidcEnabled = false;
 		authStore.principal = {
 			accountId: 'acc-1',
 			username: 'admin',
@@ -46,44 +78,119 @@ describe('Users page', () => {
 		cleanup();
 		serversStore.reset();
 		authStore.principal = null;
+		authStore.authMode = 'local';
+		authStore.localEnabled = true;
 	});
 
-	it('shows an Admin badge only for admins, with a separate LIVE badge while users stream', async () => {
-		vi.spyOn(api, 'GET').mockResolvedValue({
-			data: {
-				users: [
-					makeUser('live-admin', true, 2),
-					makeUser('live-user', false, 1),
-					makeUser('idle-admin', true, 0),
-					makeUser('idle-user', false, 0)
-				]
-			},
-			response: new Response(null, { status: 200 })
-		} as never);
+	it('shows Miru role badges (not Plex/Jellyfin isAdmin) with a separate LIVE status pill while streaming', async () => {
+		const users: UserSummaryDto[] = [
+			makeUser('live-admin', false, 2, { id: 'acc-live-admin', accountId: 'acc-live-admin' }),
+			makeUser('live-user', true, 1, { id: 'acc-live-user', accountId: 'acc-live-user' }),
+			makeUser('plex-only-admin', true, 0),
+			makeUser('disabled-member', false, 0, { id: 'acc-disabled', accountId: 'acc-disabled' })
+		];
+		const accounts: AccountResponse[] = [
+			makeAccount('acc-live-admin', 'live-admin', 'ADMIN', { linkedMediaUserIds: ['u-1'] }),
+			makeAccount('acc-live-user', 'live-user', 'USER', { linkedMediaUserIds: ['u-2'] }),
+			makeAccount('acc-disabled', 'disabled-member', 'USER', { disabled: true, linkedMediaUserIds: ['u-4'] })
+		];
+
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/admin/accounts') {
+				return { data: { accounts, emailLinkingEnabled: false }, response: new Response(null, { status: 200 }) };
+			}
+			return { data: { users }, response: new Response(null, { status: 200 }) };
+		}) as never);
 
 		render(UsersPage);
 		await screen.findByRole('heading', { name: 'live-admin' });
+		await waitFor(() => expect(screen.getByText('Disabled')).toBeTruthy());
 
 		const badges = (username: string) => {
-			const card = screen.getByRole('heading', { name: username }).closest('a')!;
+			const card = screen.getByRole('heading', { name: username }).closest('article')!;
 			return Array.from(card.querySelectorAll('[data-badge]'), (b) => b.textContent?.trim());
 		};
 		expect(badges('live-admin')).toEqual(['Admin', 'Live · 2']);
-		expect(badges('live-user')).toEqual(['Live · 1']);
-		expect(badges('idle-admin')).toEqual(['Admin']);
-		expect(badges('idle-user')).toEqual([]);
-		// Admin is a neutral label tag, streaming is a status pill: they look different
-		const adminCard = screen.getByRole('heading', { name: 'live-admin' }).closest('a')!;
+		expect(badges('live-user')).toEqual(['User', 'Live · 1']);
+		// Plex/Jellyfin isAdmin=true without a linked Miru account does NOT render a Miru Admin badge
+		expect(badges('plex-only-admin')).toEqual([]);
+		expect(badges('disabled-member')).toEqual(['Disabled']);
+
+		const adminCard = screen.getByRole('heading', { name: 'live-admin' }).closest('article')!;
 		expect(adminCard.querySelector('[data-badge="tag"]')?.textContent?.trim()).toBe('Admin');
 		expect(adminCard.querySelector('[data-badge="status"]')?.textContent?.trim()).toBe('Live · 2');
 		expect(adminCard.querySelector('[data-badge="status"]')?.className).toContain('bg-success-soft');
 	});
 
-	it('focuses the user filter when `/` is pressed outside inputs and ignores `/` inside inputs', async () => {
-		vi.spyOn(api, 'GET').mockResolvedValue({
-			data: { users: [makeUser('alice', true, 0), makeUser('bob', false, 0)] },
+	it('merges linked viewers, media-only viewers, and unlinked Miru accounts with access filters and sheets', async () => {
+		const linkedUser = makeUser('alice', false, 0, { id: 'acc-alice', accountId: 'acc-alice', displayName: 'Alice' });
+		const mediaOnlyUser = makeUser('guest-plex', false, 0, { id: 'u-guest', displayName: 'Guest Plex' });
+		const accounts: AccountResponse[] = [
+			makeAccount('acc-1', 'admin', 'ADMIN'),
+			makeAccount('acc-alice', 'alice', 'USER', { displayName: 'Alice', linkedMediaUserIds: ['u-alice'] })
+		];
+
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string, opts?: { params?: { query?: { merged?: boolean } } }) => {
+			if (url === '/api/v1/admin/accounts') {
+				return { data: { accounts, emailLinkingEnabled: false }, response: new Response(null, { status: 200 }) };
+			}
+			if (opts?.params?.query?.merged === false) {
+				return { data: { users: [mediaOnlyUser] }, response: new Response(null, { status: 200 }) };
+			}
+			return { data: { users: [linkedUser, mediaOnlyUser] }, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		render(UsersPage);
+		await screen.findByRole('heading', { name: 'Alice' });
+		await screen.findByRole('heading', { name: 'Guest Plex' });
+		await waitFor(() => expect(screen.getByTestId('account-only-card')).toBeTruthy());
+
+		// Filter to Unlinked accounts
+		const accessGroup = screen.getByRole('radiogroup', { name: 'Filter by account status' });
+		await fireEvent.click(within(accessGroup).getByRole('radio', { name: /Unlinked \(1\)/ }));
+		expect(screen.queryByRole('heading', { name: 'Alice' })).toBeNull();
+		expect(screen.queryByRole('heading', { name: 'Guest Plex' })).toBeNull();
+		expect(screen.getByRole('heading', { name: 'admin' })).toBeTruthy();
+
+		// Clicking Manage on unlinked account opens ManageAccountSheet
+		const unlinkedCard = screen.getByTestId('account-only-card');
+		await fireEvent.click(within(unlinkedCard).getByRole('button', { name: /Manage/ }));
+		await waitFor(() => expect(screen.getByRole('heading', { name: 'Manage Account · admin' })).toBeTruthy());
+		await fireEvent.click(screen.getByRole('button', { name: 'Close panel' }));
+		await waitFor(() => expect(screen.queryByRole('heading', { name: 'Manage Account · admin' })).toBeNull());
+
+		// Filter to Media Only and open Connect sheet
+		await fireEvent.click(within(accessGroup).getByRole('radio', { name: 'Media Only' }));
+		const guestCard = screen.getByRole('heading', { name: 'Guest Plex' }).closest('article')!;
+		await fireEvent.click(within(guestCard).getByRole('button', { name: /Connect/ }));
+		await waitFor(() => expect(screen.getByRole('heading', { name: 'Connect Account · Guest Plex' })).toBeTruthy());
+	});
+
+	it('hides account management chrome when AUTH_MODE=none', async () => {
+		authStore.authMode = 'none';
+		authStore.localEnabled = false;
+		const getSpy = vi.spyOn(api, 'GET').mockResolvedValue({
+			data: { users: [makeUser('alice', true, 0)] },
 			response: new Response(null, { status: 200 })
 		} as never);
+
+		render(UsersPage);
+		await screen.findByRole('heading', { name: 'alice' });
+
+		expect(screen.queryByRole('button', { name: 'Create Account' })).toBeNull();
+		expect(screen.queryByRole('radiogroup', { name: 'Filter by account status' })).toBeNull();
+		expect(screen.queryByRole('button', { name: /Manage/ })).toBeNull();
+		expect(screen.queryByRole('button', { name: /Connect/ })).toBeNull();
+		expect(getSpy).not.toHaveBeenCalledWith('/api/v1/admin/accounts');
+	});
+
+	it('focuses the user filter when `/` is pressed outside inputs and ignores `/` inside inputs', async () => {
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/admin/accounts') {
+				return { data: { accounts: [], emailLinkingEnabled: false }, response: new Response(null, { status: 200 }) };
+			}
+			return { data: { users: [makeUser('alice', true, 0), makeUser('bob', false, 0)] }, response: new Response(null, { status: 200 }) };
+		}) as never);
 
 		render(UsersPage);
 		await screen.findByRole('heading', { name: 'alice' });
@@ -131,9 +238,12 @@ describe('Users page', () => {
 		const jfUser = { ...makeUser('jf-bob', false, 0), serverId: 'srv-jf' };
 
 		const getSpy = vi.spyOn(api, 'GET').mockImplementation(((
-			_url: string,
-			opts?: { params?: { query?: { serverId?: string } } }
+			url: string,
+			opts?: { params?: { query?: { serverId?: string; merged?: boolean } } }
 		) => {
+			if (url === '/api/v1/admin/accounts') {
+				return Promise.resolve({ data: { accounts: [], emailLinkingEnabled: false }, response: new Response(null, { status: 200 }) });
+			}
 			const sid = opts?.params?.query?.serverId;
 			if (sid === 'srv-plex') {
 				return new Promise((resolve) => {
@@ -148,21 +258,28 @@ describe('Users page', () => {
 			return Promise.resolve({ data: { users: [plexUser, jfUser] }, response: new Response(null, { status: 200 }) });
 		}) as never);
 
+		const mergedUserCalls = () =>
+			getSpy.mock.calls.filter(
+				(c) =>
+					(c as unknown[])[0] === '/api/v1/users' &&
+					((c as unknown[])[1] as { params?: { query?: { merged?: boolean } } } | undefined)?.params?.query?.merged !== false
+			).length;
+
 		render(UsersPage);
 		await screen.findByRole('heading', { name: 'plex-alice' });
 
 		// Clicking already-selected All Servers is a no-op
 		await fireEvent.click(screen.getByRole('button', { name: 'All Servers' }));
-		expect(getSpy).toHaveBeenCalledTimes(1);
+		expect(mergedUserCalls()).toBe(1);
 
-		// Switching to Plex keeps existing cards visible instead of flashing "Loading media users…"
+		// Switching to Plex keeps existing cards visible instead of flashing "Loading users…"
 		await fireEvent.click(screen.getByRole('button', { name: /Home Plex/ }));
-		expect(screen.queryByText('Loading media users…')).toBeNull();
+		expect(screen.queryByText('Loading users…')).toBeNull();
 		expect(screen.getByRole('heading', { name: 'plex-alice' })).toBeTruthy();
 
 		// Switching to Jellyfin before Plex finishes drops the stale Plex response
 		await fireEvent.click(screen.getByRole('button', { name: /Studio Jellyfin/ }));
-		expect(screen.queryByText('Loading media users…')).toBeNull();
+		expect(screen.queryByText('Loading users…')).toBeNull();
 
 		resolveJf({ data: { users: [jfUser] }, response: new Response(null, { status: 200 }) });
 		await waitFor(() => {
@@ -178,35 +295,38 @@ describe('Users page', () => {
 	});
 
 	it('renders cached users immediately on revisit without flashing loading state while revalidating', async () => {
-		const getSpy = vi
-			.spyOn(api, 'GET')
-			.mockResolvedValueOnce({
-				data: { users: [makeUser('alice', true, 0)] },
-				response: new Response(null, { status: 200 })
-			} as never);
+		let mergedFetchCount = 0;
+		let resolveRevalidate!: (value: unknown) => void;
+		vi.spyOn(api, 'GET').mockImplementation(((url: string, opts?: { params?: { query?: { merged?: boolean } } }) => {
+			if (url === '/api/v1/admin/accounts') {
+				return Promise.resolve({ data: { accounts: [], emailLinkingEnabled: false }, response: new Response(null, { status: 200 }) });
+			}
+			if (opts?.params?.query?.merged === false) {
+				return Promise.resolve({ data: { users: [] }, response: new Response(null, { status: 200 }) });
+			}
+			mergedFetchCount++;
+			if (mergedFetchCount === 1) {
+				return Promise.resolve({ data: { users: [makeUser('alice', true, 0)] }, response: new Response(null, { status: 200 }) });
+			}
+			return new Promise((resolve) => {
+				resolveRevalidate = resolve;
+			});
+		}) as never);
 
 		const first = render(UsersPage);
 		await screen.findByRole('heading', { name: 'alice' });
 		first.unmount();
 
-		let resolveRevalidate!: (value: unknown) => void;
-		getSpy.mockImplementationOnce(
-			() =>
-				new Promise((resolve) => {
-					resolveRevalidate = resolve;
-				}) as never
-		);
-
 		render(UsersPage);
 		// Frame 0 on revisit: cached user renders immediately with zero loading placeholder
 		expect(screen.getByRole('heading', { name: 'alice' })).toBeTruthy();
-		expect(screen.queryByText('Loading media users…')).toBeNull();
+		expect(screen.queryByText('Loading users…')).toBeNull();
 
 		resolveRevalidate({
 			data: { users: [makeUser('alice', true, 0), makeUser('bob', false, 1)] },
 			response: new Response(null, { status: 200 })
 		});
 		await screen.findByRole('heading', { name: 'bob' });
-		expect(getSpy).toHaveBeenCalledTimes(2);
+		expect(mergedFetchCount).toBe(2);
 	});
 });

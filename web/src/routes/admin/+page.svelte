@@ -1,19 +1,17 @@
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
+	import { goto } from '$app/navigation';
 	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
 	import ArrowUpCircle from '@lucide/svelte/icons/arrow-up-circle';
 	import Check from '@lucide/svelte/icons/check';
 	import CheckCircle2 from '@lucide/svelte/icons/check-circle-2';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
 	import Copy from '@lucide/svelte/icons/copy';
-	import Download from '@lucide/svelte/icons/download';
 	import ExternalLink from '@lucide/svelte/icons/external-link';
 	import FileSpreadsheet from '@lucide/svelte/icons/file-spreadsheet';
 	import KeyRound from '@lucide/svelte/icons/key-round';
 	import Link2 from '@lucide/svelte/icons/link-2';
 	import Loader2 from '@lucide/svelte/icons/loader-2';
-	import Plus from '@lucide/svelte/icons/plus';
-	import Power from '@lucide/svelte/icons/power';
 	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
 	import Server from '@lucide/svelte/icons/server';
 	import ShieldAlert from '@lucide/svelte/icons/shield-alert';
@@ -21,7 +19,6 @@
 	import Trash2 from '@lucide/svelte/icons/trash-2';
 	import Unplug from '@lucide/svelte/icons/unplug';
 	import Upload from '@lucide/svelte/icons/upload';
-	import Users from '@lucide/svelte/icons/users';
 	import Webhook from '@lucide/svelte/icons/webhook';
 	import X from '@lucide/svelte/icons/x';
 	import {
@@ -29,12 +26,9 @@
 		MiruApiError,
 		tautulliImportTooLargeMessage,
 		unwrap,
-		uploadBinaryAvatar,
-		validateAvatarFile,
 		validateTautulliImportFile
 	} from '$api/client';
 	import type {
-		AccountResponse,
 		AdminServerStatusDto,
 		ApiKeyResponse,
 		DisconnectServerResponse,
@@ -58,9 +52,7 @@
 		TautulliImportResponse,
 		TerminationAuditAction,
 		TerminationAuditEntryDto,
-		TerminationAuditSource,
-		UpdateAccountRequest,
-		UserSummaryDto
+		TerminationAuditSource
 	} from '$api/types';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import Tag from '$components/ui/Tag.svelte';
@@ -84,8 +76,6 @@
 	import { parseReleaseNotes, type ReleaseNoteInline } from '$lib/releaseNotes';
 	import ActionMenu, { type ActionMenuItem } from '$components/ui/ActionMenu.svelte';
 	import ConfirmDestructiveButton from '$components/ui/ConfirmDestructiveButton.svelte';
-	import ConfirmDialog from '$components/ui/ConfirmDialog.svelte';
-	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import WebhooksPanel from '$components/miru/WebhooksPanel.svelte';
 	import { authStore } from '$stores/auth.svelte';
@@ -102,18 +92,15 @@
 		getApiKeyStatus,
 		resolveApiKeyExpiresAtMs,
 		safeHttpUrl,
-		safeInitial,
-		validatePassword,
 		type ApiKeyExpiryPreset
 	} from '$lib/utils';
 
-	type AdminSectionId = 'servers' | 'accounts' | 'api-keys' | 'guardrails' | 'webhooks' | 'import';
+	type AdminSectionId = 'servers' | 'api-keys' | 'guardrails' | 'webhooks' | 'import';
 	type WizardStep = 'starting' | 'waiting' | 'expired' | 'discovering' | 'select' | 'saving' | 'done';
 	type JellyfinWizardStep = 'url' | 'starting' | 'waiting' | 'expired' | 'error' | 'done';
 
 	const ADMIN_SECTIONS: ReadonlyArray<SegmentOption<AdminSectionId>> = [
 		{ value: 'servers', label: 'Servers', icon: Server },
-		{ value: 'accounts', label: 'Accounts', icon: Users },
 		{ value: 'api-keys', label: 'API Keys', icon: KeyRound },
 		{ value: 'guardrails', label: 'Guardrails', icon: ShieldAlert },
 		{ value: 'webhooks', label: 'Webhooks', icon: Webhook },
@@ -121,6 +108,15 @@
 	];
 
 	const VALID_SECTIONS = new Set<AdminSectionId>(ADMIN_SECTIONS.map((section) => section.value));
+
+	function isLegacyAccountsUrl(): boolean {
+		if (typeof window === 'undefined') return false;
+		const params = new URLSearchParams(window.location.search);
+		const fromQuery = params.get('section')?.trim().toLowerCase();
+		if (fromQuery === 'accounts') return true;
+		const fromHash = window.location.hash.replace(/^#/, '').trim().toLowerCase();
+		return fromHash === 'accounts';
+	}
 
 	function parseAdminSection(raw: string | null | undefined): AdminSectionId | null {
 		if (!raw) return null;
@@ -162,10 +158,7 @@
 	}
 
 	interface AdminConsoleSnapshot {
-		accounts: AccountResponse[];
-		emailLinkingEnabled: boolean;
 		apiKeys: ApiKeyResponse[];
-		mediaUsers: UserSummaryDto[];
 		health: HealthResponse | null;
 		readiness: ReadinessResponse | null;
 		plexStatus: PlexConnectionStatus | null;
@@ -181,10 +174,7 @@
 	const ADMIN_CACHE_KEY = 'admin:console';
 	const cachedAdmin = readRouteCache<AdminConsoleSnapshot>(ADMIN_CACHE_KEY);
 
-	let accounts = $state<AccountResponse[]>(cachedAdmin?.accounts ?? []);
-	let emailLinkingEnabled = $state(cachedAdmin?.emailLinkingEnabled ?? false);
 	let apiKeys = $state<ApiKeyResponse[]>(cachedAdmin?.apiKeys ?? []);
-	let mediaUsers = $state<UserSummaryDto[]>(cachedAdmin?.mediaUsers ?? []);
 	let health = $state<HealthResponse | null>(cachedAdmin?.health ?? null);
 	let readiness = $state<ReadinessResponse | null>(cachedAdmin?.readiness ?? null);
 	let systemUpdate = $state<SystemUpdateStatusResponse | null>(cachedAdmin?.systemUpdate ?? null);
@@ -268,37 +258,6 @@
 	let createdRawKey = $state<string | null>(null);
 	let copied = $state(false);
 
-	// Create Account Sheet
-	let createAccountOpen = $state(false);
-	let newUsername = $state('');
-	let newDisplayName = $state('');
-	let newEmail = $state('');
-	let newPassword = $state('');
-	let newRole = $state<MiruRole>('USER');
-	let accountSubmitting = $state(false);
-	let createAccountError = $state<string | null>(null);
-
-	// Manage Account Sheet & inline actions
-	let accountNotice = $state<string | null>(null);
-	let accountActionBusyId = $state<string | null>(null);
-	let accountMenuTriggerRefs = $state<Record<string, HTMLButtonElement | null>>({});
-	let deleteAccountTarget = $state<AccountResponse | null>(null);
-	let deleteAccountOpen = $state(false);
-	let deleteAccountTriggerEl = $state<HTMLButtonElement | null>(null);
-
-	function openDeleteAccountConfirm(acc: AccountResponse) {
-		deleteAccountTarget = acc;
-		deleteAccountTriggerEl = accountMenuTriggerRefs[acc.id] ?? null;
-		deleteAccountOpen = true;
-	}
-
-	function deleteAccountDescription(acc: AccountResponse): string {
-		return (
-			'Signs them out and deletes their API keys and preferences. Watch history stays.' +
-			(acc.authProvider === 'OIDC' ? ' They can sign in with SSO again, as a new account.' : '')
-		);
-	}
-
 	function serverOverflowItems(
 		srv: AdminServerStatusDto,
 		envManaged: boolean,
@@ -339,61 +298,6 @@
 		}
 		return items;
 	}
-
-	function accountOverflowItems(acc: AccountResponse, disableReason: string | null): ActionMenuItem[] {
-		const items: ActionMenuItem[] = [
-			{
-				id: 'link',
-				label: 'Link Users',
-				icon: Link2,
-				opensDialog: true,
-				onselect: () => openLinkSheet(acc)
-			},
-			{
-				id: 'toggle-disabled',
-				label: acc.disabled ? 'Enable' : 'Disable',
-				icon: Power,
-				disabled: accountActionBusyId === acc.id || disableReason !== null,
-				title: disableReason ?? undefined,
-				onselect: () => void handleToggleDisabled(acc)
-			}
-		];
-		if (acc.id !== authStore.principal?.accountId) {
-			items.push({
-				id: 'delete',
-				label: 'Delete',
-				icon: Trash2,
-				tone: 'danger',
-				separatorBefore: true,
-				opensDialog: true,
-				onselect: () => openDeleteAccountConfirm(acc)
-			});
-		}
-		return items;
-	}
-
-	let manageTarget = $state<AccountResponse | null>(null);
-	let manageOpen = $state(false);
-	// 'AUTO': the role comes from the account's SSO groups
-	let manageRole = $state<MiruRole | 'AUTO'>('USER');
-	let manageDisabled = $state(false);
-	let managePassword = $state('');
-	let manageDisplayName = $state('');
-	let manageImportServerId = $state('');
-	let manageAvatarBusy = $state(false);
-	// Imports and avatar changes save at once, so Save may have nothing left to send
-	let manageProfileSaved = $state(false);
-	let manageProfileNotice = $state<string | null>(null);
-	let manageAvatarInputEl: HTMLInputElement | undefined = $state();
-	let manageSubmitting = $state(false);
-	let manageError = $state<string | null>(null);
-
-	// Link Media Users Sheet
-	let linkTarget = $state<AccountResponse | null>(null);
-	let linkOpen = $state(false);
-	let selectedMediaUserIds = $state<string[]>([]);
-	let linkSubmitting = $state(false);
-	let linkError = $state<string | null>(null);
 
 	// Create API Key Sheet
 	let createKeyOpen = $state(false);
@@ -661,10 +565,7 @@
 	});
 	function cacheAdminSnapshot() {
 		writeRouteCache<AdminConsoleSnapshot>(ADMIN_CACHE_KEY, {
-			accounts,
-			emailLinkingEnabled,
 			apiKeys,
-			mediaUsers,
 			health,
 			readiness,
 			plexStatus,
@@ -686,10 +587,8 @@
 		error = null;
 		guardrailError = null;
 		try {
-			const [accRes, keyRes, usrRes, healthRes, readyRes, plexRes, jellyfinRes, srvRes, guardrailsRes, auditRes] = await Promise.all([
-				api.GET('/api/v1/admin/accounts'),
+			const [keyRes, healthRes, readyRes, plexRes, jellyfinRes, srvRes, guardrailsRes, auditRes] = await Promise.all([
 				api.GET('/api/v1/admin/api-keys'),
-				api.GET('/api/v1/users', { params: { query: { merged: false } } }),
 				api.GET('/healthz'),
 				api.GET('/readyz'),
 				api.GET('/api/v1/admin/plex/status'),
@@ -707,11 +606,7 @@
 				})
 			]);
 			if (!isLatest()) return;
-			const accountList = unwrap(accRes);
-			accounts = accountList.accounts;
-			emailLinkingEnabled = accountList.emailLinkingEnabled;
 			apiKeys = unwrap(keyRes).apiKeys;
-			mediaUsers = usrRes.data?.users ?? [];
 			health = healthRes.data ?? null;
 			readiness = readyRes.data ?? null;
 			plexStatus = plexRes.data ?? null;
@@ -887,6 +782,10 @@
 	}
 
 	onMount(() => {
+		if (isLegacyAccountsUrl()) {
+			void goto('/users', { replaceState: true });
+			return;
+		}
 		void loadAll();
 		void api
 			.GET('/api/v1/admin/system/update')
@@ -898,6 +797,10 @@
 			})
 			.catch(() => {});
 		const syncSection = () => {
+			if (isLegacyAccountsUrl()) {
+				void goto('/users', { replaceState: true });
+				return;
+			}
 			activeSection = readSectionFromUrl();
 		};
 		window.addEventListener('hashchange', syncSection);
@@ -1380,364 +1283,6 @@
 		}
 	}
 
-	async function handleCreateAccount(e: SubmitEvent) {
-		e.preventDefault();
-		error = null;
-		createAccountError = null;
-		const passwordError = validatePassword(newPassword);
-		if (passwordError) {
-			createAccountError = passwordError;
-			return;
-		}
-		accountSubmitting = true;
-		try {
-			unwrap(
-				await api.POST('/api/v1/admin/accounts', {
-					body: {
-						username: newUsername.trim(),
-						password: newPassword,
-						email: newEmail.trim() || null,
-						displayName: newDisplayName.trim() || null,
-						role: newRole
-					}
-				})
-			);
-			createAccountOpen = false;
-			newUsername = '';
-			newDisplayName = '';
-			newEmail = '';
-			newPassword = '';
-			newRole = 'USER';
-			await loadAll();
-		} catch (err) {
-			createAccountError = err instanceof MiruApiError ? err.detail : 'Failed to create account';
-		} finally {
-			accountSubmitting = false;
-		}
-	}
-
-	async function handleDeleteAccount(account: AccountResponse): Promise<string | null> {
-		error = null;
-		accountNotice = null;
-		try {
-			const res = await api.DELETE('/api/v1/admin/accounts/{id}', {
-				params: { path: { id: account.id } }
-			});
-			if (res.error) throw new MiruApiError(res.response.status, res.error);
-		} catch (err) {
-			return err instanceof MiruApiError ? err.detail : 'Failed to delete account';
-		}
-		accountNotice = `Deleted account '${account.username}'.`;
-		await loadAll();
-		return null;
-	}
-
-	const activeAdminCount = $derived(accounts.filter((a) => a.role === 'ADMIN' && !a.disabled).length);
-
-	function isSelfAccount(acc: AccountResponse | null): boolean {
-		return acc !== null && acc.id === authStore.principal?.accountId;
-	}
-
-	function isLastActiveAdmin(acc: AccountResponse | null): boolean {
-		return acc !== null && acc.role === 'ADMIN' && !acc.disabled && activeAdminCount <= 1;
-	}
-
-	function disableToggleGuardReason(acc: AccountResponse): string | null {
-		if (isSelfAccount(acc)) return 'Cannot disable your own account';
-		if (!acc.disabled && isLastActiveAdmin(acc)) return 'Cannot disable the last active admin account';
-		return null;
-	}
-
-	function roleChangeGuardReason(acc: AccountResponse | null): string | null {
-		if (!acc) return null;
-		if (isSelfAccount(acc)) return 'Cannot demote your own account';
-		if (isLastActiveAdmin(acc)) return 'Cannot demote the last active admin account';
-		return null;
-	}
-
-	async function handleToggleDisabled(acc: AccountResponse) {
-		error = null;
-		accountNotice = null;
-		accountActionBusyId = acc.id;
-		const nextDisabled = !acc.disabled;
-		try {
-			const updated = unwrap(
-				await api.PATCH('/api/v1/admin/accounts/{id}', {
-					params: { path: { id: acc.id } },
-					body: { disabled: nextDisabled }
-				})
-			);
-			accounts = accounts.map((a) => (a.id === updated.id ? updated : a));
-			accountNotice = nextDisabled
-				? `Disabled account '${updated.username}' and revoked active sessions.`
-				: `Enabled account '${updated.username}'.`;
-		} catch (err) {
-			error = err instanceof MiruApiError ? err.detail : 'Failed to update account status';
-		} finally {
-			accountActionBusyId = null;
-		}
-	}
-
-	function roleChoice(acc: AccountResponse): MiruRole | 'AUTO' {
-		return acc.authProvider === 'OIDC' && acc.roleMode === 'AUTO' ? 'AUTO' : acc.role;
-	}
-
-	const manageLinkedMediaUsers = $derived.by(() => {
-		const target = manageTarget;
-		if (!target) return [];
-		return mediaUsers.filter((mu) => target.linkedMediaUserIds.includes(mu.id));
-	});
-
-	function openManageAccount(acc: AccountResponse) {
-		manageTarget = acc;
-		manageRole = roleChoice(acc);
-		manageDisabled = acc.disabled;
-		managePassword = '';
-		manageDisplayName = acc.displayName ?? '';
-		const linked = mediaUsers.filter((mu) => acc.linkedMediaUserIds.includes(mu.id));
-		manageImportServerId = linked[0]?.serverId ?? '';
-		manageProfileSaved = false;
-		manageProfileNotice = null;
-		manageError = null;
-		manageOpen = true;
-	}
-
-	async function syncSelfPrincipalIfNeeded(accountId: string) {
-		if (accountId === authStore.principal?.accountId) {
-			await authStore.refreshPrincipal();
-		}
-	}
-
-	/** [profileNotice] marks a profile action that saved on its own while the Manage sheet stays open. */
-	function applyUpdatedManagedAccount(updated: AccountResponse, notice: string, profileNotice?: string) {
-		accounts = accounts.map((a) => (a.id === updated.id ? updated : a));
-		if (manageTarget?.id === updated.id) {
-			manageTarget = updated;
-			manageDisplayName = updated.displayName ?? '';
-			if (profileNotice) {
-				manageProfileSaved = true;
-				manageProfileNotice = profileNotice;
-			}
-		}
-		accountNotice = notice;
-	}
-
-	async function handleSaveManagedAccount(e: SubmitEvent) {
-		e.preventDefault();
-		if (!manageTarget || manageSubmitting) return;
-		manageError = null;
-		accountNotice = null;
-		error = null;
-
-		const body: UpdateAccountRequest = {};
-		if (manageRole !== roleChoice(manageTarget)) {
-			if (manageRole === 'AUTO') body.roleMode = 'AUTO';
-			else body.role = manageRole;
-		}
-		if (manageDisabled !== manageTarget.disabled) {
-			body.disabled = manageDisabled;
-		}
-		const trimmedDisplayName = manageDisplayName.trim();
-		const existingDisplayName = manageTarget.displayName ?? '';
-		if (trimmedDisplayName !== existingDisplayName) {
-			if (trimmedDisplayName.length > 0) {
-				body.displayName = trimmedDisplayName;
-			} else if (existingDisplayName.length > 0) {
-				body.clearDisplayName = true;
-			}
-		}
-		if (managePassword.length > 0) {
-			const pwdError = validatePassword(managePassword);
-			if (pwdError) {
-				manageError = pwdError;
-				return;
-			}
-			body.password = managePassword;
-		}
-
-		if (Object.keys(body).length === 0) {
-			if (manageProfileSaved) {
-				manageOpen = false;
-				return;
-			}
-			manageError = 'Make at least one change or enter a new password before saving.';
-			return;
-		}
-
-		manageSubmitting = true;
-		try {
-			const updated = unwrap(
-				await api.PATCH('/api/v1/admin/accounts/{id}', {
-					params: { path: { id: manageTarget.id } },
-					body
-				})
-			);
-			applyUpdatedManagedAccount(updated, `Updated account '${updated.username}'.`);
-			await syncSelfPrincipalIfNeeded(updated.id);
-			manageOpen = false;
-			managePassword = '';
-		} catch (err) {
-			manageError = err instanceof MiruApiError ? err.detail : 'Failed to update account';
-		} finally {
-			manageSubmitting = false;
-		}
-	}
-
-	async function handleManagedAvatarFileSelected(e: Event) {
-		const target = manageTarget;
-		const input = e.currentTarget as HTMLInputElement;
-		const file = input.files?.[0];
-		if (!target || !file) return;
-		manageError = null;
-		accountNotice = null;
-		const validationMsg = validateAvatarFile(file);
-		if (validationMsg) {
-			manageError = validationMsg;
-			input.value = '';
-			return;
-		}
-		manageAvatarBusy = true;
-		try {
-			const updated = await uploadBinaryAvatar<AccountResponse>(
-				`/api/v1/admin/accounts/${encodeURIComponent(target.id)}/avatar`,
-				file
-			);
-			applyUpdatedManagedAccount(updated, `Updated avatar for '${updated.username}'.`, 'Avatar uploaded and saved.');
-			await syncSelfPrincipalIfNeeded(updated.id);
-		} catch (err) {
-			manageError = err instanceof MiruApiError ? err.detail : 'Failed to upload avatar';
-		} finally {
-			manageAvatarBusy = false;
-			input.value = '';
-		}
-	}
-
-	async function handleRemoveManagedAvatar() {
-		const target = manageTarget;
-		if (!target || manageAvatarBusy) return;
-		manageError = null;
-		accountNotice = null;
-		manageAvatarBusy = true;
-		try {
-			const updated = unwrap(
-				await api.DELETE('/api/v1/admin/accounts/{id}/avatar', {
-					params: { path: { id: target.id } }
-				})
-			);
-			applyUpdatedManagedAccount(
-				updated,
-				`Removed custom avatar for '${updated.username}'.`,
-				'Custom avatar removed and saved.'
-			);
-			await syncSelfPrincipalIfNeeded(updated.id);
-		} catch (err) {
-			manageError = err instanceof MiruApiError ? err.detail : 'Failed to remove avatar';
-		} finally {
-			manageAvatarBusy = false;
-		}
-	}
-
-	// Names are not imported: without one of its own, an account goes by its media users' names, which follow renames
-	async function handleImportManagedAvatar() {
-		const target = manageTarget;
-		if (!target || !manageImportServerId || manageAvatarBusy || manageSubmitting) return;
-		manageError = null;
-		accountNotice = null;
-		const body: UpdateAccountRequest = { importAvatarFromServerId: manageImportServerId };
-		manageAvatarBusy = true;
-		try {
-			const updated = unwrap(
-				await api.PATCH('/api/v1/admin/accounts/{id}', {
-					params: { path: { id: target.id } },
-					body
-				})
-			);
-			const server = manageLinkedMediaUsers.find((mu) => mu.serverId === manageImportServerId);
-			const from = server?.serverName || manageImportServerId;
-			applyUpdatedManagedAccount(
-				updated,
-				`Imported the avatar from the server for '${updated.username}'.`,
-				`Avatar imported from ${from} and saved.`
-			);
-			await syncSelfPrincipalIfNeeded(updated.id);
-		} catch (err) {
-			manageError = err instanceof MiruApiError ? err.detail : 'Failed to import the avatar from the server';
-		} finally {
-			manageAvatarBusy = false;
-		}
-	}
-
-	function openLinkSheet(account: AccountResponse) {
-		linkTarget = account;
-		selectedMediaUserIds = [...account.linkedMediaUserIds];
-		linkError = null;
-		linkOpen = true;
-	}
-
-	/** An account is linked to at most one media user on each server, so picking one replaces the other */
-	function toggleMediaUser(id: string) {
-		if (selectedMediaUserIds.includes(id)) {
-			selectedMediaUserIds = selectedMediaUserIds.filter((x) => x !== id);
-			return;
-		}
-		const serverId = mediaUsers.find((mu) => mu.id === id)?.serverId;
-		const onOtherServers = selectedMediaUserIds.filter(
-			(x) => serverId === undefined || mediaUsers.find((mu) => mu.id === x)?.serverId !== serverId
-		);
-		selectedMediaUserIds = [...onOtherServers, id];
-	}
-
-	/** Media users picked together on one server, which saving would refuse; only links made before this rule */
-	const conflictingLinkUsers = $derived.by(() => {
-		const byServer = new Map<string, UserSummaryDto[]>();
-		for (const id of selectedMediaUserIds) {
-			const mu = mediaUsers.find((m) => m.id === id);
-			if (!mu) continue;
-			byServer.set(mu.serverId, [...(byServer.get(mu.serverId) ?? []), mu]);
-		}
-		return [...byServer.values()].filter((users) => users.length > 1);
-	});
-
-	async function handleSaveLinks() {
-		if (!linkTarget) return;
-		linkSubmitting = true;
-		linkError = null;
-		try {
-			unwrap(
-				await api.PUT('/api/v1/admin/accounts/{id}/media-users', {
-					params: { path: { id: linkTarget.id } },
-					body: { linkedMediaUserIds: selectedMediaUserIds }
-				})
-			);
-			linkOpen = false;
-			await loadAll();
-		} catch (err) {
-			linkError = err instanceof MiruApiError ? err.detail : 'Failed to update linked media users';
-		} finally {
-			linkSubmitting = false;
-		}
-	}
-
-	async function handleUseEmailLinking() {
-		if (!linkTarget) return;
-		linkSubmitting = true;
-		linkError = null;
-		try {
-			unwrap(
-				await api.PUT('/api/v1/admin/accounts/{id}/media-user-link-mode', {
-					params: { path: { id: linkTarget.id } },
-					body: { mode: 'AUTO' }
-				})
-			);
-			linkOpen = false;
-			await loadAll();
-		} catch (err) {
-			linkError = err instanceof MiruApiError ? err.detail : 'Failed to switch to email linking';
-		} finally {
-			linkSubmitting = false;
-		}
-	}
-
 	async function handleCreateKey(e: SubmitEvent) {
 		e.preventDefault();
 		createKeyError = null;
@@ -1808,27 +1353,6 @@
 		}
 	}
 
-	const activeProviderLabel = $derived.by(() => {
-		if (authStore.authMode === 'none') return 'None';
-		if (authStore.localEnabled && authStore.oidcEnabled) return 'Local + OIDC';
-		if (authStore.oidcEnabled) return 'OIDC';
-		return 'Local';
-	});
-
-	const hasMultipleServers = $derived(
-		serversStore.hasMultipleServers ||
-			adminServers.filter((s) => s.configured).length > 1 ||
-			new Set(mediaUsers.map((u) => u.serverId).filter(Boolean)).size > 1
-	);
-
-	function mediaUserName(id: string): string {
-		const found = mediaUsers.find((u) => u.id === id);
-		if (!found) return id;
-		const base = found.displayName || found.username;
-		if (!hasMultipleServers) return base;
-		const srv = found.serverName || found.serverType?.toUpperCase() || '';
-		return srv ? `${base} (${srv})` : base;
-	}
 </script>
 
 <svelte:head>
@@ -1838,7 +1362,7 @@
 <div class="flex flex-col gap-5">
 	<PageHeader
 		title="Admin & Access Control"
-		subtitle="Manage media servers, accounts, API keys, guardrails, webhooks, and Tautulli imports"
+		subtitle="Manage media servers, API keys, guardrails, webhooks, and Tautulli imports"
 	/>
 
 	{#if error}
@@ -2184,96 +1708,6 @@
 					{/if}
 				</section>
 			{/if}
-		{:else if activeSection === 'accounts'}
-			<!-- Accounts & Linked Media Users -->
-			<section class="overflow-hidden rounded-xl border border-border bg-surface shadow-xs dark:shadow-none">
-				<div class="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-3.5">
-					<div class="flex flex-wrap items-center gap-2">
-						<Users class="h-4 w-4 shrink-0 text-fg-secondary" />
-						<h2 class="font-heading text-sm font-semibold text-fg-primary">
-							Accounts &amp; Linked Media Users
-						</h2>
-						<Tag tone="neutral">Auth: {activeProviderLabel}</Tag>
-					</div>
-					{#if authStore.localEnabled}
-						<Button variant="primary" size="sm" onclick={() => (createAccountOpen = true)}>
-							<Plus class="h-3.5 w-3.5" />
-							Create Account
-						</Button>
-					{/if}
-				</div>
-
-				{#if accountNotice}
-					<p role="status" class="border-b border-border bg-success-soft px-4 py-2.5 text-xs text-success">
-						{accountNotice}
-					</p>
-				{/if}
-
-				{#if loading && !hasLoaded}
-					<p class="px-4 py-6 text-center text-xs text-fg-muted">Loading accounts…</p>
-				{:else if accounts.length === 0}
-					<div class="p-4">
-						<EmptyState compact title="No accounts yet" />
-					</div>
-				{:else}
-					<div class="divide-y divide-border">
-						{#each accounts as acc (acc.id)}
-							{@const disableReason = disableToggleGuardReason(acc)}
-							<div class="flex flex-col gap-3 px-4 py-3.5 md:flex-row md:items-center md:justify-between">
-								<div class="flex min-w-0 items-center gap-3">
-									<ProxiedImage
-										src={acc.avatarUrl}
-										alt={acc.displayName || acc.username}
-										fallbackLabel={acc.displayName || acc.username}
-										variant="avatar"
-										class="h-9 w-9 shrink-0 text-xs"
-									/>
-									<div class="min-w-0">
-										<p class="truncate font-heading text-sm font-semibold text-fg-primary">
-											{acc.displayName || acc.username}
-										</p>
-										<p class="text-xs text-fg-muted text-pretty">
-											{#if acc.displayName && acc.displayName !== acc.username}
-												@{acc.username} ·
-											{/if}
-											{acc.email || 'No email'} · Created <Timestamp at={acc.createdAtMs} />
-										</p>
-									</div>
-								</div>
-
-								<div class="flex flex-wrap items-center justify-between gap-3 md:justify-end">
-									<div class="flex flex-wrap items-center gap-1.5">
-										{#if acc.disabled}
-											<StatusBadge tone="danger">Disabled</StatusBadge>
-										{/if}
-										{#if acc.role === 'ADMIN'}
-											<Tag tone="primary">Admin</Tag>
-										{:else if acc.linkedMediaUserIds.length === 0}
-											<Tag tone="neutral">No linked media users</Tag>
-										{:else}
-											{#each acc.linkedMediaUserIds as mId}
-												<Tag tone="neutral">{mediaUserName(mId)}</Tag>
-											{/each}
-										{/if}
-									</div>
-
-									<div class="flex shrink-0 items-center gap-1.5">
-										<Button variant="outline" size="sm" onclick={() => openManageAccount(acc)}>
-											<SlidersHorizontal class="h-3.5 w-3.5" />
-											Manage
-										</Button>
-										<ActionMenu
-											label={`More actions for ${acc.username}`}
-											items={accountOverflowItems(acc, disableReason)}
-											bind:triggerRef={accountMenuTriggerRefs[acc.id]}
-										/>
-									</div>
-								</div>
-							</div>
-						{/each}
-					</div>
-				{/if}
-			</section>
 		{:else if activeSection === 'api-keys'}
 			<!-- API Keys -->
 			<section class="overflow-hidden rounded-xl border border-border bg-surface shadow-xs dark:shadow-none">
@@ -3254,187 +2688,6 @@
 	</div>
 </Sheet>
 
-<!-- Create Account Sheet -->
-<Sheet
-	bind:open={createAccountOpen}
-	onOpenChange={(v) => {
-		createAccountOpen = v;
-		if (!v) createAccountError = null;
-	}}
-	title="Create Local Account"
->
-	<form onsubmit={handleCreateAccount} class="flex flex-col gap-3.5">
-		{#if createAccountError}
-			<div role="alert" class="rounded-lg border border-danger/50 bg-danger-soft px-3 py-2 text-xs text-danger">
-				{createAccountError}
-			</div>
-		{/if}
-		<label class="flex flex-col gap-1">
-			<span class="font-heading text-xs font-semibold text-fg-primary">Username</span>
-			<input
-				type="text"
-				required
-				bind:value={newUsername}
-				class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
-			/>
-		</label>
-		<label class="flex flex-col gap-1">
-			<span class="font-heading text-xs font-semibold text-fg-primary">Display Name (optional)</span>
-			<input
-				type="text"
-				maxlength={100}
-				placeholder="Defaults to username"
-				bind:value={newDisplayName}
-				class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
-			/>
-		</label>
-		<label class="flex flex-col gap-1">
-			<span class="font-heading text-xs font-semibold text-fg-primary">Email (optional)</span>
-			<input
-				type="email"
-				bind:value={newEmail}
-				class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
-			/>
-		</label>
-		<label class="flex flex-col gap-1">
-			<span class="font-heading text-xs font-semibold text-fg-primary">Password</span>
-			<input
-				type="password"
-				required
-				minlength={12}
-				bind:value={newPassword}
-				class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
-			/>
-			<span class="text-xs text-fg-muted">
-				At least 12 characters with 1 lowercase, 1 uppercase, and 1 digit
-			</span>
-		</label>
-		<div class="flex flex-col gap-1.5">
-			<span class="font-heading text-xs font-semibold text-fg-primary">Role</span>
-			<SegmentedControl
-				options={ROLE_OPTIONS}
-				value={newRole}
-				onchange={(role) => (newRole = role)}
-				label="New account role"
-				fullWidth
-			/>
-			<span class="text-xs text-fg-muted">
-				{newRole === 'ADMIN' ? 'Full administrative access.' : 'Scoped to linked media users.'}
-			</span>
-		</div>
-		<Button type="submit" variant="primary" size="lg" disabled={accountSubmitting} class="mt-2 w-full">
-			{accountSubmitting ? 'Creating…' : 'Create Account'}
-		</Button>
-	</form>
-</Sheet>
-
-<!-- Link Media Users Sheet -->
-<Sheet
-	bind:open={linkOpen}
-	onOpenChange={(v) => {
-		linkOpen = v;
-		if (!v) linkError = null;
-	}}
-	title={`Link Media Users · ${linkTarget?.username ?? ''}`}
-	description="Select which media users this account may view"
->
-	<div class="flex flex-col gap-3">
-		{#if linkError}
-			<div role="alert" class="rounded-lg border border-danger/50 bg-danger-soft px-3 py-2 text-xs text-danger">
-				{linkError}
-			</div>
-		{/if}
-		{#if linkTarget?.authProvider === 'OIDC' && linkTarget.role !== 'ADMIN'}
-			{#if !emailLinkingEnabled}
-				<p class="rounded-lg bg-elevated px-3 py-2.5 text-xs text-fg-secondary">
-					Automatic email linking is currently disabled, so SSO sign-in never changes these links.
-				</p>
-			{:else if linkTarget.mediaUserLinkMode === 'AUTO'}
-				<p class="rounded-lg bg-elevated px-3 py-2.5 text-xs text-fg-secondary">
-					Linked by email: this account is linked to the media users with the same verified email,
-					updated when its sign-in email changes and after each hourly user sync.
-					{#if linkTarget.emailVerified === false}
-						Its identity provider has not marked the email as verified, so it has no email links.
-					{:else if linkTarget.emailVerified == null}
-						Its email is checked at its next SSO sign-in.
-					{/if}
-					Saving a selection here switches it to manual linking.
-				</p>
-			{:else}
-				<div class="flex flex-col gap-2 rounded-lg bg-elevated px-3 py-2.5">
-					<p class="text-xs text-fg-secondary">
-						Linked manually: Miru leaves these links as they are. Switching to email linking relinks
-						the account right away if its email was checked at its last SSO sign-in, otherwise at its
-						next one.
-						{#if linkTarget.emailVerified === false}
-							Its identity provider has not marked the email as verified, so switching will clear
-							its current links.
-						{/if}
-					</p>
-					<Button
-						variant="outline"
-						size="sm"
-						disabled={linkSubmitting}
-						onclick={handleUseEmailLinking}
-						class="self-start"
-					>
-						Link by email instead
-					</Button>
-				</div>
-			{/if}
-		{/if}
-		{#if mediaUsers.length === 0}
-			<p class="text-xs text-fg-muted">No media users synced yet.</p>
-		{:else}
-			<p class="text-xs text-fg-muted">
-				An account can be linked to one user on each media server; picking another user on the same server
-				replaces the first.
-			</p>
-			{#if conflictingLinkUsers.length > 0}
-				<div role="alert" class="rounded-xl bg-warning-soft px-3.5 py-2.5 text-xs text-warning">
-					This account is linked to more than one user on the same server:
-					{conflictingLinkUsers
-						.map((users) => users.map((mu) => mu.displayName || mu.username).join(' and '))
-						.join('; ')}. Keep one of them on each server to save.
-				</div>
-			{/if}
-			<div class="flex flex-col gap-2">
-				{#each mediaUsers as mu (mu.id)}
-					{@const checked = selectedMediaUserIds.includes(mu.id)}
-					<label class="flex cursor-pointer items-center justify-between gap-2 rounded-lg bg-elevated px-3 py-2.5 text-xs">
-						<span class="flex min-w-0 flex-wrap items-center gap-1.5 font-heading font-semibold text-fg-primary">
-							<span class="truncate">{mu.displayName || mu.username}</span>
-							<span class="font-mono font-normal text-fg-muted">(#{mu.externalUserId})</span>
-							{#if mu.serverType || mu.serverName || hasMultipleServers}
-								<ServerBadge
-									serverId={mu.serverId}
-									serverType={mu.serverType}
-									serverName={mu.serverName}
-								/>
-							{/if}
-						</span>
-						<input
-							type="checkbox"
-							{checked}
-							onchange={() => toggleMediaUser(mu.id)}
-							class="h-4 w-4 shrink-0 accent-cyan"
-						/>
-					</label>
-				{/each}
-			</div>
-		{/if}
-		<Button
-			variant="primary"
-			size="lg"
-			disabled={linkSubmitting || conflictingLinkUsers.length > 0}
-			onclick={handleSaveLinks}
-			class="mt-2 w-full"
-		>
-			{linkSubmitting ? 'Saving…' : 'Save Linked Users'}
-		</Button>
-	</div>
-</Sheet>
-
 <!-- Create API Key Sheet -->
 <Sheet
 	bind:open={createKeyOpen}
@@ -3593,268 +2846,6 @@
 
 			<Button type="submit" variant="primary" size="lg" disabled={editRuleSubmitting} class="mt-2 w-full">
 				{editRuleSubmitting ? 'Saving…' : 'Save Guardrail Rule'}
-			</Button>
-		</form>
-	{/if}
-</Sheet>
-
-<!-- Manage Account Sheet -->
-<Sheet
-	bind:open={manageOpen}
-	onOpenChange={(v) => {
-		manageOpen = v;
-		if (!v) {
-			manageError = null;
-			managePassword = '';
-		}
-	}}
-	title={`Manage Account · ${manageTarget?.username ?? ''}`}
-	description="Update account role, active status, or reset a local password"
->
-	{#if manageTarget}
-		{@const roleGuard = roleChangeGuardReason(manageTarget)}
-		{@const disableGuard = disableToggleGuardReason(manageTarget)}
-		<form onsubmit={handleSaveManagedAccount} class="flex flex-col gap-3.5">
-			{#if manageError}
-				<div role="alert" class="rounded-lg border border-danger/50 bg-danger-soft px-3 py-2 text-xs text-danger">
-					{manageError}
-				</div>
-			{/if}
-
-			<div class="flex flex-wrap items-center gap-1.5 border-b border-border pb-3">
-				<Tag tone={manageTarget.authProvider === 'OIDC' ? 'cyan' : 'neutral'}>
-					{manageTarget.authProvider}
-				</Tag>
-				<Tag tone="neutral">{manageTarget.role}</Tag>
-				{#if manageTarget.role === 'ADMIN'}
-					<Tag tone="neutral">All Media Users</Tag>
-				{:else if manageTarget.authProvider === 'OIDC'}
-					<Tag tone="neutral">
-						{manageTarget.mediaUserLinkMode === 'MANUAL'
-							? 'Linked manually'
-							: emailLinkingEnabled
-								? 'Linked by email'
-								: 'Email linking off'}
-					</Tag>
-				{:else if manageTarget.linkedMediaUserIds.length === 0}
-					<Tag tone="neutral">No linked media users</Tag>
-				{:else}
-					<Tag tone="neutral">
-						{manageTarget.linkedMediaUserIds.length} linked media {manageTarget.linkedMediaUserIds.length === 1 ? 'user' : 'users'}
-					</Tag>
-				{/if}
-				{#if manageTarget.authProvider === 'OIDC'}
-					<Tag tone="neutral">
-						{manageTarget.roleMode === 'MANUAL' ? 'Role set manually' : 'Role from SSO groups'}
-					</Tag>
-				{/if}
-			</div>
-
-			<div class="flex flex-col gap-2.5 rounded-xl bg-elevated p-3.5">
-				<span class="font-heading text-xs font-semibold text-fg-secondary">
-					Profile
-				</span>
-				{#if manageProfileNotice}
-					<p role="status" class="rounded-lg bg-success-soft px-3 py-2 text-xs text-success">
-						{manageProfileNotice}
-					</p>
-				{/if}
-				<div class="flex flex-col gap-1">
-					<label for="manage-account-display-name" class="font-heading text-xs font-semibold text-fg-primary">
-						Display Name
-					</label>
-					<div class="flex items-center gap-2">
-						<input
-							id="manage-account-display-name"
-							type="text"
-							maxlength={100}
-							placeholder={manageTarget.username}
-							bind:value={manageDisplayName}
-							class="min-w-0 flex-1 rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
-						/>
-						{#if manageDisplayName.trim().length > 0}
-							<Button
-								type="button"
-								variant="ghost"
-								size="sm"
-								onclick={() => (manageDisplayName = '')}
-							>
-								Clear
-							</Button>
-						{/if}
-					</div>
-					<p class="text-xs text-fg-muted">
-						The name Miru shows for this person everywhere. Leave it empty to use their names on the media servers.
-					</p>
-				</div>
-
-				<div class="flex flex-col gap-2 border-t border-border pt-2.5">
-					<span class="font-heading text-xs font-semibold text-fg-primary">Avatar</span>
-					<div class="flex flex-wrap items-center gap-3">
-						<ProxiedImage
-							src={manageTarget.avatarUrl}
-							alt={manageTarget.displayName || manageTarget.username}
-							fallbackLabel={manageTarget.displayName || manageTarget.username}
-							variant="avatar"
-							class="h-10 w-10 text-sm"
-						/>
-						<input
-							bind:this={manageAvatarInputEl}
-							type="file"
-							accept="image/png,image/jpeg,image/webp"
-							aria-label="Upload Account Avatar"
-							onchange={handleManagedAvatarFileSelected}
-							class="sr-only"
-						/>
-						<div class="flex flex-wrap items-center gap-2">
-							<Button
-								type="button"
-								variant="outline"
-								size="sm"
-								disabled={manageAvatarBusy}
-								onclick={() => manageAvatarInputEl?.click()}
-							>
-								<Upload class="h-3.5 w-3.5" />
-								Upload Avatar
-							</Button>
-							{#if manageTarget.hasCustomAvatar}
-								<Button
-									type="button"
-									variant="ghost"
-									size="sm"
-									disabled={manageAvatarBusy}
-									onclick={() => void handleRemoveManagedAvatar()}
-								>
-									<Trash2 class="h-3.5 w-3.5" />
-									Remove Avatar
-								</Button>
-							{/if}
-						</div>
-					</div>
-					<p class="text-xs text-fg-muted">
-						PNG, JPEG, or WebP up to 512 KiB.
-					</p>
-				</div>
-
-				{#if manageLinkedMediaUsers.length > 0}
-					<div class="flex flex-col gap-2 border-t border-border pt-2.5">
-						<label for="manage-account-import-server" class="font-heading text-xs font-semibold text-fg-primary">
-							Import avatar from server
-						</label>
-						<select
-							id="manage-account-import-server"
-							value={manageImportServerId}
-							onchange={(e) => {
-								manageImportServerId = e.currentTarget.value;
-							}}
-							disabled={manageAvatarBusy}
-							class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-xs text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
-						>
-							{#each manageLinkedMediaUsers as mu (mu.id)}
-								<option value={mu.serverId}>
-									{mu.serverName || mu.serverId} ({mu.displayName || mu.username})
-								</option>
-							{/each}
-						</select>
-						<div class="flex flex-wrap items-center gap-2">
-							<Button
-								type="button"
-								variant="outline"
-								size="sm"
-								disabled={manageAvatarBusy || !manageImportServerId}
-								onclick={() => void handleImportManagedAvatar()}
-							>
-								<Download class="h-3.5 w-3.5" />
-								Import Avatar
-							</Button>
-						</div>
-					</div>
-				{/if}
-			</div>
-
-			<div class="flex flex-col gap-1.5">
-				<span class="font-heading text-xs font-semibold text-fg-primary">Account Role</span>
-				<SegmentedControl
-					options={manageTarget.authProvider === 'OIDC'
-						? [
-								{ value: 'AUTO' as const, label: 'SSO groups', disabled: roleGuard !== null },
-								{ value: 'USER' as const, label: 'User', disabled: roleGuard !== null },
-								{ value: 'ADMIN' as const, label: 'Admin', disabled: roleGuard !== null }
-							]
-						: [
-								{ value: 'USER' as const, label: 'User', disabled: roleGuard !== null },
-								{ value: 'ADMIN' as const, label: 'Admin', disabled: roleGuard !== null }
-							]}
-					value={manageRole}
-					onchange={(role) => (manageRole = role)}
-					label="Account role"
-					fullWidth
-				/>
-				{#if roleGuard}
-					<span class="text-xs text-fg-muted">{roleGuard}.</span>
-				{:else if manageTarget.authProvider === 'OIDC'}
-					<span class="text-xs text-fg-muted">
-						{manageRole === 'AUTO'
-							? `Every SSO sign-in sets the role from the groups of the account${manageTarget.roleMode === 'AUTO' ? ` (currently ${manageTarget.role})` : ''}.`
-							: 'SSO sign-in leaves this role as it is. It still takes one of the groups Miru accepts.'}
-					</span>
-				{:else}
-					<span class="text-xs text-fg-muted">
-						{manageRole === 'ADMIN' ? 'Full administrative access.' : 'Scoped to linked media users.'}
-					</span>
-				{/if}
-			</div>
-
-			<div class="flex items-center justify-between gap-3 rounded-xl bg-elevated px-3.5 py-3">
-				<div class="min-w-0">
-					<p id="manage-account-disabled-label" class="text-xs font-semibold text-fg-primary">
-						Disable Account
-					</p>
-					<p class="text-xs text-fg-muted">
-						{disableGuard ?? 'Blocks sign-in and revokes all active browser sessions immediately.'}
-					</p>
-				</div>
-				<button
-					type="button"
-					role="switch"
-					aria-checked={manageDisabled}
-					aria-labelledby="manage-account-disabled-label"
-					disabled={disableGuard !== null && !manageDisabled}
-					onclick={() => (manageDisabled = !manageDisabled)}
-					class={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
-						manageDisabled ? 'border-danger bg-danger' : 'border-border-strong bg-subtle'
-					}`}
-				>
-					<span
-						class={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none ${
-							manageDisabled ? 'translate-x-5.5' : 'translate-x-1'
-						}`}
-					></span>
-				</button>
-			</div>
-
-			{#if manageTarget.authProvider === 'LOCAL'}
-				<label class="flex flex-col gap-1">
-					<span class="font-heading text-xs font-semibold text-fg-primary">Reset Password (optional)</span>
-					<input
-						type="password"
-						autocomplete="new-password"
-						placeholder="Leave blank to keep current password"
-						bind:value={managePassword}
-						class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
-					/>
-					<span class="text-xs text-fg-muted">
-						At least 12 characters with 1 lowercase, 1 uppercase, and 1 digit. Revokes active sessions.
-					</span>
-				</label>
-			{:else}
-				<p class="rounded-lg bg-elevated px-3 py-2.5 text-xs text-fg-secondary">
-					Password resets are unavailable for {manageTarget.authProvider} accounts; credentials are managed by the identity provider.
-				</p>
-			{/if}
-
-			<Button type="submit" variant="primary" size="lg" disabled={manageSubmitting} class="mt-2 w-full">
-				{manageSubmitting ? 'Saving…' : 'Save Account Changes'}
 			</Button>
 		</form>
 	{/if}
@@ -4064,20 +3055,6 @@
 		</form>
 	{/if}
 </Sheet>
-
-<ConfirmDialog
-	bind:open={deleteAccountOpen}
-	onOpenChange={(next) => {
-		deleteAccountOpen = next;
-	}}
-	id={`delete-account-${deleteAccountTarget?.id ?? 'none'}`}
-	title={`Delete account '${deleteAccountTarget?.username ?? ''}'?`}
-	description={deleteAccountTarget ? deleteAccountDescription(deleteAccountTarget) : ''}
-	confirmLabel="Delete"
-	busyLabel="Deleting…"
-	onconfirm={() => (deleteAccountTarget ? handleDeleteAccount(deleteAccountTarget) : Promise.resolve(null))}
-	returnFocusTo={deleteAccountTriggerEl}
-/>
 
 {#snippet renderReleaseInline(spans: ReleaseNoteInline[])}
 	{#each spans as span}

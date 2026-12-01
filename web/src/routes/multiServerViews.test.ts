@@ -173,7 +173,7 @@ describe('Multi-server Admin & Users views', () => {
 		window.history.replaceState(null, '', '/admin');
 	});
 
-	it('renders per-server readiness cards and unambiguous server badges in RBAC Link Media Users sheet', async () => {
+	it('renders per-server readiness cards in Admin and unambiguous server badges in Users Manage Account sheet', async () => {
 		mockAdminApi(['u-jf-alice']);
 
 		render(AdminPage);
@@ -187,37 +187,33 @@ describe('Multi-server Admin & Users views', () => {
 		expect(document.querySelector('[data-server-glyph="plex"]')).toBeTruthy();
 		expect(document.querySelector('[data-server-glyph="jellyfin"]')).toBeTruthy();
 
-		await fireEvent.click(screen.getByRole('tab', { name: 'Accounts' }));
-		await waitFor(() => expect(screen.getByText('Alice (Studio Jellyfin)')).toBeTruthy());
-
-		await fireEvent.click(screen.getByRole('button', { name: 'More actions for alice-viewer' }));
-		const menu = await waitFor(() => screen.getByRole('menu'));
-		await fireEvent.click(within(menu).getByRole('menuitem', { name: 'Link Users' }));
+		cleanup();
+		mockAdminApi(['u-jf-alice']);
+		render(UsersPage);
+		await waitFor(() => expect(screen.getByTestId('account-only-card')).toBeTruthy());
+		await fireEvent.click(within(screen.getByTestId('account-only-card')).getByRole('button', { name: /Manage/ }));
 		await waitFor(() => {
-			expect(screen.getByRole('heading', { name: 'Link Media Users · alice-viewer' })).toBeTruthy();
+			expect(screen.getByRole('heading', { name: 'Manage Account · alice-viewer' })).toBeTruthy();
 		});
-		expect(screen.getByText('PLEX · Home Plex')).toBeTruthy();
-		expect(screen.getByText('JELLYFIN · Studio Jellyfin')).toBeTruthy();
+		expect(screen.getAllByText('PLEX · Home Plex').length).toBeGreaterThanOrEqual(1);
+		expect(screen.getAllByText('JELLYFIN · Studio Jellyfin').length).toBeGreaterThanOrEqual(1);
 	});
 
-	it('links an account to one user per server, replacing the earlier pick and flagging links made before the rule', async () => {
+	it('links an account to one user per server inside ManageAccountSheet, replacing the earlier pick and flagging links made before the rule', async () => {
 		const bob: UserSummaryDto = { ...MULTI_USERS[0], id: 'u-plex-bob', externalUserId: '11', username: 'bob', displayName: 'Bob' };
 		mockAdminApi(['u-plex-alice', 'u-plex-bob'], [...MULTI_USERS, bob]);
-		const put = vi.spyOn(api, 'PUT').mockResolvedValue({ data: {}, response: new Response(null, { status: 200 }) } as never);
+		const put = vi.spyOn(api, 'PUT').mockResolvedValue({ data: { id: 'acc-2', username: 'alice-viewer', linkedMediaUserIds: ['u-plex-bob', 'u-jf-alice'] }, response: new Response(null, { status: 200 }) } as never);
 
-		render(AdminPage);
-		await fireEvent.click(screen.getByRole('tab', { name: 'Accounts' }));
-		await waitFor(() => expect(screen.getByRole('button', { name: 'More actions for alice-viewer' })).toBeTruthy());
-		await fireEvent.click(screen.getByRole('button', { name: 'More actions for alice-viewer' }));
-		const menu = await waitFor(() => screen.getByRole('menu'));
-		await fireEvent.click(within(menu).getByRole('menuitem', { name: 'Link Users' }));
-		await waitFor(() => expect(screen.getByRole('heading', { name: 'Link Media Users · alice-viewer' })).toBeTruthy());
+		render(UsersPage);
+		await waitFor(() => expect(screen.getByTestId('account-only-card')).toBeTruthy());
+		await fireEvent.click(within(screen.getByTestId('account-only-card')).getByRole('button', { name: /Manage/ }));
+		await waitFor(() => expect(screen.getByRole('heading', { name: 'Manage Account · alice-viewer' })).toBeTruthy());
 
 		const box = (externalId: string) =>
 			screen
 				.getAllByRole('checkbox')
 				.find((c) => c.closest('label')?.textContent?.includes(`(#${externalId})`)) as HTMLInputElement;
-		const save = () => screen.getByRole('button', { name: 'Save Linked Users' }) as HTMLButtonElement;
+		const save = () => screen.getByRole('button', { name: 'Save Account Changes' }) as HTMLButtonElement;
 
 		// Linked to two Plex users from before the rule: flagged, and saving is blocked until one is dropped
 		expect(screen.getByRole('alert').textContent).toContain('Alice and Bob');
@@ -343,10 +339,10 @@ describe('Multi-server Admin & Users views', () => {
 
 		cleanup();
 		mockAdminApi(['u-plex-alice']);
-		const adminGetSpy = vi.spyOn(api, 'GET');
-		render(AdminPage);
+		const usersGetSpy = vi.spyOn(api, 'GET');
+		render(UsersPage);
 		await waitFor(() => {
-			expect(adminGetSpy).toHaveBeenCalledWith('/api/v1/users', { params: { query: { merged: false } } });
+			expect(usersGetSpy).toHaveBeenCalledWith('/api/v1/users', { params: { query: { merged: false } } });
 		});
 
 		cleanup();

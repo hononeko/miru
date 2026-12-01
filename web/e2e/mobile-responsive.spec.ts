@@ -85,6 +85,10 @@ test.describe('Responsive mobile viewport: bottom navigation, compact cards & us
 		await expect(manageDialog).not.toBeVisible();
 		await expect(page.getByRole('heading', { name: 'Users' })).toBeVisible();
 		await expect(manageBtn).toHaveAttribute('data-active', 'true');
+		const usersHasOverflow = await page.evaluate(
+			() => document.documentElement.scrollWidth > document.documentElement.clientWidth
+		);
+		expect(usersHasOverflow).toBe(false);
 
 		await mobileNav.getByRole('link', { name: 'Libraries' }).click();
 		await expect(page).toHaveURL(`${miru.baseUrl}/libraries`);
@@ -98,12 +102,12 @@ test.describe('Responsive mobile viewport: bottom navigation, compact cards & us
 		await expect(manageDialog).not.toBeVisible();
 		await expect(manageBtn).toHaveAttribute('data-active', 'true');
 		await expect(page.getByRole('heading', { name: 'Admin & Access Control' })).toBeVisible();
-		// All 6 Admin sections are reachable in one tap at phone width without horizontal overflow
-		for (const section of ['Servers', 'Accounts', 'API Keys', 'Guardrails', 'Webhooks', 'Import']) {
+		// All 5 Admin sections are reachable in one tap at phone width without horizontal overflow
+		for (const section of ['Servers', 'API Keys', 'Guardrails', 'Webhooks', 'Import']) {
 			await expect(page.getByRole('tab', { name: section })).toBeVisible();
 		}
-		await page.getByRole('tab', { name: 'Accounts' }).tap();
-		await expect(page.getByRole('heading', { name: 'Accounts & Linked Media Users' })).toBeVisible();
+		await page.getByRole('tab', { name: 'API Keys' }).tap();
+		await expect(page.getByRole('heading', { name: 'API Keys' })).toBeVisible();
 		const hasHorizontalOverflow = await page.evaluate(
 			() => document.documentElement.scrollWidth > document.documentElement.clientWidth
 		);

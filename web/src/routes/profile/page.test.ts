@@ -704,6 +704,14 @@ describe('Profile page (/profile)', () => {
 		// Pattern without mediaRef is rendered as a non-interactive raised row
 		expect(within(region).queryByRole('button', { name: /Late-Night Thriller Streak/ })).toBeNull();
 		expect(within(region).getByText('Late-Night Thriller Streak')).toBeTruthy();
+
+		// Generic preference helper copy uses "highlights" instead of "Year in Review"
+		expect(
+			screen.getByText('Used for local-time highlights; overrides browser detection when set.')
+		).toBeTruthy();
+		expect(
+			screen.getByText('Orders Top Watched, heatmaps, breakdowns, and highlights.')
+		).toBeTruthy();
 	});
 
 	it('falls back cleanly to the compact Year in Review link card when patterns are empty, fetch fails, or user has no linked media activity', async () => {

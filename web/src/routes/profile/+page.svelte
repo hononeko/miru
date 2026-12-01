@@ -31,10 +31,13 @@
 	import { cn, formatPreferencePreview, validatePassword } from '$lib/utils';
 	import {
 		buildPersonalHighlightsCacheKey,
+		formatPatternEyebrow,
 		getPatternThemeAccent,
 		getSupportedTimeZones,
 		resolveBrowserTimeZone,
-		resolveEffectiveTimeZone
+		resolveEffectiveTimeZone,
+		resolvePatternPosterSrc,
+		resolvePersonalHighlightsScopeKey
 	} from '$lib/wrappedHighlights';
 	import { getWrappedSeasonYear, isWrappedSeason } from '$lib/wrappedSeason';
 	import { authStore } from '$stores/auth.svelte';
@@ -105,17 +108,8 @@
 	const wrappedSeasonYear = getWrappedSeasonYear();
 	const startHighlightsRequest = latestRequest();
 
-	function resolvePersonalHighlightsScopeKey(): string | null {
-		if (authStore.authMode === 'none' || !authStore.authenticated || authStore.isUnlinkedUser) {
-			return null;
-		}
-		const linkedIds = authStore.principal?.linkedMediaUserIds ?? [];
-		if (linkedIds.length === 0) return null;
-		return authStore.principal?.accountId ?? linkedIds[0] ?? 'self';
-	}
-
 	function readInitialHighlights(): PersonalHighlightsResponse | null {
-		const scopeKey = resolvePersonalHighlightsScopeKey();
+		const scopeKey = resolvePersonalHighlightsScopeKey(authStore);
 		if (!scopeKey) return null;
 		const tz = resolveEffectiveTimeZone(preferencesStore.prefs.timeZone);
 		return readRouteCache<PersonalHighlightsResponse>(
@@ -309,7 +303,7 @@
 	// Fetch or reuse cached calendar-gated Timely Personal Highlights for the Profile spotlight card.
 	$effect(() => {
 		if (authStore.loading) return;
-		const scopeKey = resolvePersonalHighlightsScopeKey();
+		const scopeKey = resolvePersonalHighlightsScopeKey(authStore);
 		if (!scopeKey) {
 			highlights = null;
 			return;
@@ -700,80 +694,90 @@
 				>
 					{#each displayedPatterns as pattern (pattern.id)}
 						{@const accent = getPatternThemeAccent(pattern.theme)}
+						{@const eyebrow = formatPatternEyebrow(pattern.eyebrow, pattern.kind)}
+						{@const posterSrc = resolvePatternPosterSrc(pattern.mediaRef)}
 						{#if pattern.mediaRef}
 							<button
 								type="button"
 								data-pattern-theme={pattern.theme ?? 'neutral'}
 								onclick={(e) => openPatternMedia(pattern.mediaRef!, e.currentTarget)}
-								class="group flex min-w-0 w-full cursor-pointer flex-col justify-between gap-2 rounded-lg bg-elevated px-3.5 py-3 text-left transition-[background-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent]"
+								class="group flex min-w-0 w-full cursor-pointer items-start gap-3 rounded-lg bg-elevated px-3.5 py-3 text-left transition-[background-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent]"
 							>
-								<div class="flex items-center justify-between gap-2">
-									<div class="flex min-w-0 items-center gap-2">
-										{#if pattern.theme}
-											<span
-												class={cn(
-													'flex h-6 w-6 shrink-0 items-center justify-center rounded-md',
-													accent.iconWrapClass
-												)}
-											>
-												<WrappedPatternIcon theme={pattern.theme} class="h-3.5 w-3.5" />
-											</span>
-										{/if}
-										<span
-											class={cn(
-												'truncate font-mono text-xs font-medium tabular-nums',
-												accent.metricClass
-											)}
-										>
-											{pattern.metricLabel}
-										</span>
-									</div>
-									<ChevronRight
-										aria-hidden="true"
-										class="h-4 w-4 shrink-0 text-fg-muted transition-[color,transform] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0"
+								{#if posterSrc}
+									<ProxiedImage
+										src={posterSrc}
+										serverId={pattern.mediaRef.serverId}
+										alt=""
+										fallbackLabel={pattern.mediaRef.title}
+										class="h-[54px] w-9 shrink-0 rounded-md overflow-hidden"
 									/>
-								</div>
-								<div class="min-w-0">
+								{:else}
+									<span
+										class={cn(
+											'flex h-8 w-8 shrink-0 items-center justify-center rounded-lg',
+											pattern.theme ? accent.iconWrapClass : 'bg-surface text-fg-secondary'
+										)}
+									>
+										<WrappedPatternIcon kind={pattern.kind} theme={pattern.theme} class="h-4 w-4" />
+									</span>
+								{/if}
+								<div class="flex min-w-0 flex-1 flex-col gap-1">
+									<div class="flex items-center justify-between gap-2">
+										<span class="truncate font-mono text-xs uppercase tracking-wider text-fg-secondary">
+											{eyebrow}
+										</span>
+										<ChevronRight
+											aria-hidden="true"
+											class="h-4 w-4 shrink-0 text-fg-muted transition-[color,transform] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0"
+										/>
+									</div>
 									<p class="font-heading text-sm font-semibold leading-snug text-fg-primary group-hover:text-cyan-hi">
 										{pattern.headline}
 									</p>
-									<p class="mt-0.5 text-xs leading-relaxed text-fg-secondary">
+									<p class="text-xs leading-relaxed text-fg-secondary">
 										{pattern.subtitle}
 									</p>
-								</div>
-							</button>
-						{:else}
-							<div
-								data-pattern-theme={pattern.theme ?? 'neutral'}
-								class="flex min-w-0 flex-col justify-between gap-2 rounded-lg bg-elevated px-3.5 py-3"
-							>
-								<div class="flex min-w-0 items-center gap-2">
-									{#if pattern.theme}
-										<span
-											class={cn(
-												'flex h-6 w-6 shrink-0 items-center justify-center rounded-md',
-												accent.iconWrapClass
-											)}
-										>
-											<WrappedPatternIcon theme={pattern.theme} class="h-3.5 w-3.5" />
-										</span>
-									{/if}
 									<span
 										class={cn(
-											'truncate font-mono text-xs font-medium tabular-nums',
+											'mt-0.5 font-mono text-xs font-medium tabular-nums',
 											accent.metricClass
 										)}
 									>
 										{pattern.metricLabel}
 									</span>
 								</div>
-								<div class="min-w-0">
+							</button>
+						{:else}
+							<div
+								data-pattern-theme={pattern.theme ?? 'neutral'}
+								class="flex min-w-0 items-start gap-3 rounded-lg bg-elevated px-3.5 py-3"
+							>
+								<span
+									class={cn(
+										'flex h-8 w-8 shrink-0 items-center justify-center rounded-lg',
+										pattern.theme ? accent.iconWrapClass : 'bg-surface text-fg-secondary'
+									)}
+								>
+									<WrappedPatternIcon kind={pattern.kind} theme={pattern.theme} class="h-4 w-4" />
+								</span>
+								<div class="flex min-w-0 flex-1 flex-col gap-1">
+									<span class="truncate font-mono text-xs uppercase tracking-wider text-fg-secondary">
+										{eyebrow}
+									</span>
 									<p class="font-heading text-sm font-semibold leading-snug text-fg-primary">
 										{pattern.headline}
 									</p>
-									<p class="mt-0.5 text-xs leading-relaxed text-fg-secondary">
+									<p class="text-xs leading-relaxed text-fg-secondary">
 										{pattern.subtitle}
 									</p>
+									<span
+										class={cn(
+											'mt-0.5 font-mono text-xs font-medium tabular-nums',
+											accent.metricClass
+										)}
+									>
+										{pattern.metricLabel}
+									</span>
 								</div>
 							</div>
 						{/if}
@@ -927,7 +931,7 @@
 							{/each}
 						</select>
 						<p class="text-xs text-fg-muted">
-							Used for Year in Review local-time highlights; overrides browser detection when set.
+							Used for local-time highlights; overrides browser detection when set.
 						</p>
 					</label>
 
@@ -1011,7 +1015,7 @@
 								fullWidth
 							/>
 							<p class="text-xs text-fg-muted">
-								Orders Top Watched, heatmaps, breakdowns, and Year in Review highlights.
+								Orders Top Watched, heatmaps, breakdowns, and highlights.
 							</p>
 						</div>
 					</div>

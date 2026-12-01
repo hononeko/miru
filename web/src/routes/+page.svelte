@@ -17,6 +17,7 @@
 	import TerminateStreamSheet from '$components/miru/TerminateStreamSheet.svelte';
 	import UnlinkedUserEmptyState from '$components/miru/UnlinkedUserEmptyState.svelte';
 	import RecentlyWatchedPanel from '$components/miru/RecentlyWatchedPanel.svelte';
+	import PersonalHighlightsPeek from '$components/miru/PersonalHighlightsPeek.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import { easeOutQuart, motionDuration, streamCardIn, streamCardOut } from '$lib/motion';
 	import { latestRequest } from '$lib/latestRequest';
@@ -504,6 +505,11 @@
 			{analyticsHref}
 			showUser={authStore.isAdmin}
 			arrivedIds={recentArrivals}
+			class="mt-3 border-t border-border pt-6 sm:mt-4 sm:pt-7"
+		/>
+
+		<PersonalHighlightsPeek
+			{selectedServerId}
 			class="mt-3 border-t border-border pt-6 sm:mt-4 sm:pt-7"
 		/>
 	{/if}

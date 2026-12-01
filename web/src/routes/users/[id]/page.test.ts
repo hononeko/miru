@@ -1106,4 +1106,43 @@ describe('User profile flicker prevention (MRU-131)', () => {
 		expect(screen.getByText('14')).toBeTruthy();
 		expect(screen.queryByText('88')).toBeNull();
 	});
+
+	it('renders WrappedSection titled Highlights (outside Dec 1–Jan 7) before DailyActivityPanel', async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date(2026, 6, 15)); // Jul 15 (off-season)
+
+		vi.spyOn(api, 'GET').mockImplementation(((url: string) => {
+			if (url === '/api/v1/users/{id}') {
+				return Promise.resolve({
+					data: linkedAccountDetail('acc-vehkiya', 'srv-1', 25),
+					response: new Response(null, { status: 200 })
+				});
+			}
+			if (url === '/api/v1/users/{id}/stats') {
+				return Promise.resolve({
+					data: { ...sampleStats, range: '30d', totalPlays: 25 },
+					response: new Response(null, { status: 200 })
+				});
+			}
+			if (url === '/api/v1/stats/wrapped/{year}') {
+				return Promise.resolve({
+					data: sampleWrapped,
+					response: new Response(null, { status: 200 })
+				});
+			}
+			return Promise.resolve({ data: { accounts: [], users: [] }, response: new Response(null, { status: 200 }) });
+		}) as never);
+
+		render(UserProfilePage);
+
+		const highlightsHeading = await screen.findByRole('heading', { name: 'Highlights' });
+		const dailyHeading = await screen.findByRole('heading', { name: /per day/i });
+
+		// Highlights section must appear BEFORE DailyActivityPanel in DOM order
+		expect(
+			highlightsHeading.compareDocumentPosition(dailyHeading) & Node.DOCUMENT_POSITION_FOLLOWING
+		).toBeTruthy();
+
+		vi.useRealTimers();
+	});
 });

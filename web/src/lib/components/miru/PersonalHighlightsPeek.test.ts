@@ -1,0 +1,274 @@
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { api } from '$api/client';
+import type { PersonalHighlightsResponse, PrincipalResponse, WrappedPatternDto } from '$api/types';
+import { clearRouteCache } from '$lib/routeCache';
+import {
+	buildPersonalHighlightsCacheKey,
+	HIGHLIGHTS_DISMISSED_STORAGE_KEY
+} from '$lib/wrappedHighlights';
+import { authStore } from '$stores/auth.svelte';
+import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
+import { preferencesStore } from '$stores/preferences.svelte';
+import { serversStore } from '$stores/servers.svelte';
+import PersonalHighlightsPeek from './PersonalHighlightsPeek.svelte';
+
+const linkedPrincipal: PrincipalResponse = {
+	accountId: 'acc-viewer',
+	username: 'alice',
+	displayName: 'Alice',
+	email: 'alice@example.com',
+	role: 'USER',
+	authProvider: 'LOCAL',
+	authSource: 'SESSION_COOKIE',
+	linkedMediaUserIds: ['u-alice'],
+	avatarUrl: null,
+	hasCustomAvatar: false,
+	hasCustomDisplayName: false
+};
+
+const samplePatterns: WrappedPatternDto[] = [
+	{
+		id: 'seasonal:halloween_ritual',
+		kind: 'timely_halloween_ritual',
+		family: 'seasonal',
+		theme: 'halloween',
+		eyebrow: 'October Ritual',
+		surpriseScore: 0.94,
+		headline: 'Spooky Rewatch: The Thing',
+		subtitle: 'Returned to John Carpenter’s classic in late October',
+		metricLabel: '3rd October',
+		mediaRef: {
+			serverId: 'srv-plex',
+			ratingKey: 'rk-thing',
+			mediaType: 'movie',
+			title: 'The Thing',
+			year: 1982,
+			thumbUrl: '/api/v1/media/rk-thing/thumb',
+			thumbPath: '/library/metadata/rk-thing/thumb/1',
+			mediaAvailable: true
+		}
+	},
+	{
+		id: 'habits:all_time_milestone',
+		kind: 'all_time_milestone',
+		family: 'habits',
+		theme: null,
+		eyebrow: 'Milestone',
+		surpriseScore: 0.88,
+		headline: '500 Plays Reached',
+		subtitle: 'Crossed 500 completed plays across your servers',
+		metricLabel: '500 plays',
+		mediaRef: null
+	},
+	{
+		id: 'telemetry:cinema_4k_ratio',
+		kind: 'cinema_4k_ratio',
+		family: 'telemetry',
+		theme: null,
+		eyebrow: null,
+		surpriseScore: 0.81,
+		headline: '4K Cinema Habit',
+		subtitle: 'Most recent movie nights streamed in 4K HDR',
+		metricLabel: '78% 4K',
+		mediaRef: null
+	},
+	{
+		id: 'habits:fourth_trimmed',
+		kind: 'night_owl',
+		family: 'habits',
+		theme: null,
+		eyebrow: 'Night Owl',
+		surpriseScore: 0.72,
+		headline: 'Fourth Card Trimmed',
+		subtitle: 'Should not appear because peek caps at 3 cards',
+		metricLabel: '2:15 AM',
+		mediaRef: null
+	}
+];
+
+function makeHighlights(
+	overrides: Partial<PersonalHighlightsResponse> = {}
+): PersonalHighlightsResponse {
+	return {
+		window: 'halloween',
+		windowKey: '2026-10:halloween',
+		title: 'Spooky Season',
+		theme: 'halloween',
+		isYearInReviewSeason: false,
+		yearInReviewYear: 2025,
+		patterns: samplePatterns,
+		computedAtMs: Date.now(),
+		...overrides
+	};
+}
+
+function ok<T>(data: T) {
+	return { data, response: new Response(null, { status: 200 }) } as never;
+}
+
+describe('PersonalHighlightsPeek', () => {
+	beforeEach(() => {
+		clearRouteCache();
+		localStorage.removeItem(HIGHLIGHTS_DISMISSED_STORAGE_KEY);
+		authStore.loading = false;
+		authStore.authMode = 'local';
+		authStore.principal = { ...linkedPrincipal };
+		preferencesStore.prefs = {
+			...preferencesStore.prefs,
+			timeZone: 'America/New_York'
+		};
+	});
+
+	afterEach(() => {
+		cleanup();
+		vi.restoreAllMocks();
+		clearRouteCache();
+		localStorage.removeItem(HIGHLIGHTS_DISMISSED_STORAGE_KEY);
+		authStore.principal = null;
+	});
+
+	it('renders up to 3 cards with mini-poster, per-kind icon fallback, uppercase mono eyebrows, and opens MediaDetailsModal on click', async () => {
+		const getSpy = vi.spyOn(api, 'GET').mockResolvedValueOnce(ok(makeHighlights()));
+		const openSpy = vi.spyOn(mediaDetailsModal, 'open').mockResolvedValue(undefined);
+		vi.spyOn(serversStore, 'byId').mockReturnValue({
+			id: 'srv-plex',
+			name: 'Home Plex'
+		} as never);
+
+		render(PersonalHighlightsPeek, { selectedServerId: null });
+
+		const region = await screen.findByRole('region', { name: 'Spooky Season' });
+		expect(getSpy).toHaveBeenCalledWith('/api/v1/stats/highlights/current', {
+			params: { query: { tz: 'America/New_York' } }
+		});
+		expect(within(region).getByRole('link', { name: /View in Profile/ }).getAttribute('href')).toBe(
+			'/profile'
+		);
+
+		// Caps at 3 cards
+		expect(within(region).getByText('Spooky Rewatch: The Thing')).toBeTruthy();
+		expect(within(region).getByText('500 Plays Reached')).toBeTruthy();
+		expect(within(region).getByText('4K Cinema Habit')).toBeTruthy();
+		expect(within(region).queryByText('Fourth Card Trimmed')).toBeNull();
+
+		// Eyebrows (explicit + fallback from kind)
+		expect(within(region).getByText('October Ritual')).toBeTruthy();
+		expect(within(region).getByText('Milestone')).toBeTruthy();
+		expect(within(region).getByText('4K Cinema')).toBeTruthy();
+
+		// Mini-poster rendered for mediaRef with thumbUrl/thumbPath
+		const posterImg = region.querySelector('img[src="/api/v1/media/rk-thing/thumb?serverId=srv-plex"]');
+		expect(posterImg).toBeTruthy();
+
+		// Per-kind icons rendered for non-poster cards
+		expect(region.querySelector('[data-pattern-icon="trophy"]')).toBeTruthy();
+		expect(region.querySelector('[data-pattern-icon="tv"]')).toBeTruthy();
+
+		// Clicking mediaRef card opens MediaDetailsModal
+		const clickable = within(region).getByRole('button', { name: /Spooky Rewatch: The Thing/ });
+		await fireEvent.click(clickable);
+		expect(openSpy).toHaveBeenCalledWith('rk-thing', {
+			serverId: 'srv-plex',
+			mediaAvailable: true,
+			title: 'The Thing',
+			serverName: 'Home Plex',
+			anchorEl: clickable
+		});
+	});
+
+	it('hides cleanly when single-server filtered, unlinked, AUTH_MODE=none, empty, or fetch fails', async () => {
+		const getSpy = vi.spyOn(api, 'GET').mockResolvedValue(ok(makeHighlights()));
+
+		// Single-server filter hides without fetching
+		const { unmount } = render(PersonalHighlightsPeek, { selectedServerId: 'srv-plex' });
+		expect(screen.queryByTestId('personal-highlights-peek')).toBeNull();
+		expect(getSpy).not.toHaveBeenCalled();
+		unmount();
+
+		// Unlinked user hides without fetching
+		authStore.principal = { ...linkedPrincipal, linkedMediaUserIds: [] };
+		render(PersonalHighlightsPeek, { selectedServerId: null });
+		expect(screen.queryByTestId('personal-highlights-peek')).toBeNull();
+		expect(getSpy).not.toHaveBeenCalled();
+		cleanup();
+
+		// AUTH_MODE=none hides without fetching
+		authStore.authMode = 'none';
+		authStore.principal = { ...linkedPrincipal };
+		render(PersonalHighlightsPeek, { selectedServerId: null });
+		expect(screen.queryByTestId('personal-highlights-peek')).toBeNull();
+		expect(getSpy).not.toHaveBeenCalled();
+		cleanup();
+
+		// Empty patterns hides cleanly
+		authStore.authMode = 'local';
+		getSpy.mockResolvedValueOnce(ok(makeHighlights({ patterns: [] })));
+		render(PersonalHighlightsPeek, { selectedServerId: null });
+		await waitFor(() => expect(getSpy).toHaveBeenCalledTimes(1));
+		expect(screen.queryByTestId('personal-highlights-peek')).toBeNull();
+		cleanup();
+
+		// Fetch failure hides quietly with zero alert banners
+		clearRouteCache();
+		getSpy.mockRejectedValueOnce(new Error('offline'));
+		render(PersonalHighlightsPeek, { selectedServerId: null });
+		await waitFor(() => expect(getSpy).toHaveBeenCalledTimes(2));
+		expect(screen.queryByTestId('personal-highlights-peek')).toBeNull();
+		expect(screen.queryByRole('alert')).toBeNull();
+	});
+
+	it('persists per-window dismiss in localStorage and reappears when a new windowKey arrives', async () => {
+		const getSpy = vi
+			.spyOn(api, 'GET')
+			.mockResolvedValueOnce(ok(makeHighlights({ windowKey: '2026-04:evergreen', title: 'Your Highlights' })));
+
+		render(PersonalHighlightsPeek, { selectedServerId: null });
+		const region = await screen.findByRole('region', { name: 'Your Highlights' });
+
+		await fireEvent.click(within(region).getByRole('button', { name: 'Dismiss highlights' }));
+		expect(localStorage.getItem(HIGHLIGHTS_DISMISSED_STORAGE_KEY)).toBe('2026-04:evergreen');
+		expect(screen.queryByTestId('personal-highlights-peek')).toBeNull();
+
+		// Re-mounting during the same window stays dismissed (reuses routeCache)
+		cleanup();
+		render(PersonalHighlightsPeek, { selectedServerId: null });
+		expect(screen.queryByTestId('personal-highlights-peek')).toBeNull();
+
+		// When a new windowKey arrives, the peek automatically reappears
+		cleanup();
+		clearRouteCache();
+		getSpy.mockResolvedValueOnce(
+			ok(makeHighlights({ window: 'halloween', windowKey: '2026-10:halloween', title: 'Spooky Season' }))
+		);
+		render(PersonalHighlightsPeek, { selectedServerId: null });
+		expect(await screen.findByRole('region', { name: 'Spooky Season' })).toBeTruthy();
+	});
+
+	it('spotlights Year in Review during Dec 1 – Jan 7 with a Tabby link to /wrapped?year={year} and shares routeCache key with /profile', async () => {
+		vi.spyOn(api, 'GET').mockResolvedValueOnce(
+			ok(
+				makeHighlights({
+					window: 'festive',
+					windowKey: '2026-12:festive',
+					title: 'Festive Favorites',
+					isYearInReviewSeason: true,
+					yearInReviewYear: 2026
+				})
+			)
+		);
+
+		render(PersonalHighlightsPeek, { selectedServerId: null });
+
+		const region = await screen.findByRole('region', { name: /Year in Review/ });
+		expect(within(region).getByText('2026')).toBeTruthy();
+		const cta = within(region).getByRole('link', { name: /Open Year in Review/ });
+		expect(cta.getAttribute('href')).toBe('/wrapped?year=2026');
+		expect(cta.className).toContain('text-primary-text');
+
+		// Verify exact shared routeCache key format
+		expect(buildPersonalHighlightsCacheKey('acc-viewer', 'America/New_York')).toBe(
+			'highlights:current:acc-viewer:America/New_York'
+		);
+	});
+});

@@ -78,6 +78,171 @@ export function buildPersonalHighlightsCacheKey(scopeKey: string, tz: string | n
 	return `highlights:current:${scopeKey}:${tz ?? 'utc'}`;
 }
 
+export const HIGHLIGHTS_DISMISSED_STORAGE_KEY = 'miru:highlights-dismissed';
+
+/**
+ * Resolves the principal-scoped cache key segment for Timely Personal Highlights.
+ * Returns `null` when the viewer is unauthenticated, unlinked, has no linked media users,
+ * or Miru is running in `AUTH_MODE=none`.
+ */
+export function resolvePersonalHighlightsScopeKey(authState: {
+	authMode: string;
+	authenticated: boolean;
+	isUnlinkedUser: boolean;
+	principal: {
+		accountId?: string | null;
+		linkedMediaUserIds?: ReadonlyArray<string> | null;
+	} | null;
+}): string | null {
+	if (authState.authMode === 'none' || !authState.authenticated || authState.isUnlinkedUser) {
+		return null;
+	}
+	const linkedIds = authState.principal?.linkedMediaUserIds ?? [];
+	if (linkedIds.length === 0) return null;
+	return authState.principal?.accountId ?? linkedIds[0] ?? 'self';
+}
+
+/**
+ * Reads the dismissed Timely Highlights `windowKey` from `localStorage`, returning `null`
+ * when unset or storage is unavailable.
+ */
+export function readDismissedHighlightsWindowKey(): string | null {
+	try {
+		const raw = localStorage.getItem(HIGHLIGHTS_DISMISSED_STORAGE_KEY)?.trim();
+		return raw && raw.length > 0 ? raw : null;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Persists a dismissed Timely Highlights `windowKey` so the Dashboard peek stays quiet
+ * until the next calendar window arrives.
+ */
+export function writeDismissedHighlightsWindowKey(windowKey: string): void {
+	const trimmed = windowKey.trim();
+	if (!trimmed) return;
+	try {
+		localStorage.setItem(HIGHLIGHTS_DISMISSED_STORAGE_KEY, trimmed);
+	} catch {
+		// Ignore storage errors (private browsing / restricted storage).
+	}
+}
+
+const KIND_EYEBROW_FALLBACKS: Readonly<Record<string, string>> = {
+	all_time_milestone: 'Milestone',
+	record_year: 'Record Year',
+	director_obsession: 'Director Spotlight',
+	frequent_face: 'Frequent Face',
+	studio_affinity: 'Favorite Studio',
+	timely_festive_studio: 'Festive Studio',
+	longest_streak: 'Watch Streak',
+	evergreen_recent_streak: 'Active Streak',
+	dry_spell_comeback: 'Comeback',
+	movie_marathon: 'Movie Marathon',
+	movieMarathon: 'Movie Marathon',
+	timely_winter_marathon: 'Winter Marathon',
+	timely_new_year_marathon: 'New Year Marathon',
+	timely_winter_long_night_epics: 'Winter Epic',
+	multi_sitting_epic: 'Epic Watch',
+	season_speedrun: 'Speedrun',
+	instant_watch: 'Instant Watch',
+	instantWatch: 'Most Anticipated',
+	cinema_4k_ratio: '4K Cinema',
+	device_loyalty: 'Favorite Screen',
+	device_screen_hopper: 'Multi-Screen',
+	away_from_home: 'On the Road',
+	timely_summer_on_the_road: 'On the Road',
+	evergreen_mood_phase: 'Current Mood',
+	evergreen_watch_pace: 'Watch Pace',
+	evergreen_genre_shift: 'Genre Shift',
+	genre_shift: 'Genre Shift',
+	yoy_pace: 'Year over Year',
+	timely_season_delta: 'Seasonal Pace',
+	timely_festive_december_lift: 'December Lift',
+	seasonal_format_shift: 'Format Shift',
+	annual_ritual: 'Annual Ritual',
+	busiest_single_day: 'Busiest Day',
+	movie_completion_rate: 'Completion Rate',
+	season_finisher: 'Season Finisher',
+	night_owl: 'Night Owl',
+	nightOwl: 'Night Owl',
+	timely_summer_night_shift: 'Late Nights',
+	timely_halloween_midnight: 'Midnight Watch',
+	occasion_nye_midnight: 'Midnight Watch',
+	clockwork_slot: 'Clockwork Habit',
+	longest_unbroken: 'Single Sitting',
+	longestUnbroken: 'Longest Unbroken',
+	dust_collector: 'From the Vault',
+	long_time_no_see: 'Revisit',
+	multi_year_slow_burn: 'Slow Burn',
+	widest_time_jump: 'Time Jump',
+	favorite_decade: 'Favorite Era',
+	favoriteDecade: 'Favorite Era',
+	data_streamed: 'Data Streamed',
+	signature_genre: 'Signature Genre',
+	discovery_rate: 'New Discoveries',
+	new_release_explorer: 'New Discoveries',
+	year_bookends: 'Year Bookends',
+	peak_season: 'Peak Season',
+	holiday_cozy_week: 'Festive Season',
+	occasion_holiday_cozy_week: 'Festive Season',
+	halloween_week_binge: 'Spooky Season',
+	occasion_halloween_week: 'Spooky Season',
+	valentines_day: 'Valentine’s Day',
+	occasion_valentines_double_feature: 'Valentine’s Day'
+};
+
+/**
+ * Resolves the uppercase mono eyebrow label for a highlight card, preferring the
+ * backend-provided `eyebrow` and falling back cleanly from `kind`.
+ */
+export function formatPatternEyebrow(
+	eyebrow: string | null | undefined,
+	kind: string | null | undefined
+): string {
+	const explicit = eyebrow?.trim();
+	if (explicit) return explicit;
+	const normalizedKind = kind?.trim();
+	if (!normalizedKind) return 'Highlight';
+	const mapped = KIND_EYEBROW_FALLBACKS[normalizedKind];
+	if (mapped) return mapped;
+	const cleaned = normalizedKind
+		.replace(/^(timely_|occasion_|evergreen_)/, '')
+		.replace(/[_-]+/g, ' ')
+		.trim();
+	return cleaned.length > 0 ? cleaned : 'Highlight';
+}
+
+/**
+ * Resolves a safe same-origin Miru artwork proxy URL for a highlight card's mini-poster thumbnail.
+ * Returns `null` when no thumbnail metadata is present so callers fall back to the per-kind icon badge.
+ */
+export function resolvePatternPosterSrc(
+	mediaRef:
+		| {
+				ratingKey?: string | null;
+				thumbUrl?: string | null;
+				thumbPath?: string | null;
+		  }
+		| null
+		| undefined
+): string | null {
+	if (!mediaRef) return null;
+	const explicitUrl = mediaRef.thumbUrl?.trim();
+	if (explicitUrl && explicitUrl.startsWith('/api/v1/')) {
+		return explicitUrl;
+	}
+	const thumbPath = mediaRef.thumbPath?.trim();
+	if (!thumbPath) return null;
+	if (thumbPath.startsWith('/api/v1/')) {
+		return thumbPath;
+	}
+	const ratingKey = mediaRef.ratingKey?.trim();
+	if (!ratingKey) return null;
+	return `/api/v1/media/${encodeURIComponent(ratingKey)}/thumb`;
+}
+
 const FALLBACK_IANA_TIME_ZONES: ReadonlyArray<string> = [
 	'UTC',
 	'Pacific/Honolulu',
@@ -308,11 +473,15 @@ export interface WrappedDeckMediaRef {
 	mediaType?: string | null;
 	title: string;
 	year?: number | null;
+	thumbUrl?: string | null;
+	thumbPath?: string | null;
 	mediaAvailable?: boolean | null;
 }
 
 export interface WrappedDeckCard {
 	id: string;
+	kind: string | null;
+	eyebrow: string;
 	headline: string;
 	subtitle: string;
 	metricLabel: string;
@@ -412,6 +581,8 @@ export function buildHighlightsAndPatternsDeck(
 	if (Array.isArray(wrapped.patterns)) {
 		return wrapped.patterns.map((pattern) => ({
 			id: pattern.id,
+			kind: pattern.kind ?? null,
+			eyebrow: formatPatternEyebrow(pattern.eyebrow, pattern.kind),
 			headline: pattern.headline,
 			subtitle: pattern.subtitle,
 			metricLabel: pattern.metricLabel,
@@ -424,6 +595,8 @@ export function buildHighlightsAndPatternsDeck(
 						mediaType: pattern.mediaRef.mediaType,
 						title: pattern.mediaRef.title,
 						year: pattern.mediaRef.year,
+						thumbUrl: pattern.mediaRef.thumbUrl ?? null,
+						thumbPath: pattern.mediaRef.thumbPath ?? null,
 						mediaAvailable: pattern.mediaRef.mediaAvailable
 					}
 				: null
@@ -432,8 +605,10 @@ export function buildHighlightsAndPatternsDeck(
 
 	return buildHighlightCards(wrapped.highlights, options).map((card) => ({
 		id: `legacy:${card.kind}`,
+		kind: card.kind,
+		eyebrow: formatPatternEyebrow(card.label, card.kind),
 		headline: card.title,
-		subtitle: card.secondary ? `${card.label} · ${card.secondary}` : card.label,
+		subtitle: card.secondary ?? '',
 		metricLabel: card.metric,
 		theme: null,
 		family: null,

@@ -11,11 +11,17 @@ import {
 	formatArrivalDeltaHours,
 	formatArrivalDeltaSec,
 	formatNightOwlTime,
+	formatPatternEyebrow,
 	formatStandoutReason,
 	getPatternThemeAccent,
 	getSupportedTimeZones,
+	HIGHLIGHTS_DISMISSED_STORAGE_KEY,
+	readDismissedHighlightsWindowKey,
 	resolveBrowserTimeZone,
-	resolveEffectiveTimeZone
+	resolveEffectiveTimeZone,
+	resolvePatternPosterSrc,
+	resolvePersonalHighlightsScopeKey,
+	writeDismissedHighlightsWindowKey
 } from './wrappedHighlights';
 
 function makeStandoutPick(
@@ -378,13 +384,65 @@ describe('wrappedHighlights helpers', () => {
 		expect(fallbackDeck).toEqual([
 			{
 				id: 'legacy:favoriteDecade',
+				kind: 'favoriteDecade',
+				eyebrow: 'Favorite Era',
 				headline: '1990s',
-				subtitle: 'Favorite Era',
+				subtitle: '',
 				metricLabel: '11 films · 1968–2026',
 				theme: null,
 				family: null,
 				mediaRef: null
 			}
 		]);
+	});
+
+	it('resolves eyebrows, poster proxy URLs, personal highlights scope keys, and per-window dismiss storage', () => {
+		expect(formatPatternEyebrow('Milestone', 'all_time_milestone')).toBe('Milestone');
+		expect(formatPatternEyebrow(null, 'director_obsession')).toBe('Director Spotlight');
+		expect(formatPatternEyebrow('  ', 'timely_custom_event')).toBe('custom event');
+		expect(formatPatternEyebrow(null, null)).toBe('Highlight');
+
+		expect(resolvePatternPosterSrc(null)).toBeNull();
+		expect(resolvePatternPosterSrc({ ratingKey: '101', thumbUrl: '/api/v1/media/101/thumb' })).toBe(
+			'/api/v1/media/101/thumb'
+		);
+		expect(
+			resolvePatternPosterSrc({ ratingKey: '101', thumbPath: '/library/metadata/101/thumb/123' })
+		).toBe('/api/v1/media/101/thumb');
+		expect(resolvePatternPosterSrc({ ratingKey: '101', thumbPath: '/api/v1/media/101/thumb?v=2' })).toBe(
+			'/api/v1/media/101/thumb?v=2'
+		);
+		expect(resolvePatternPosterSrc({ ratingKey: '101', thumbUrl: 'https://evil.example/x.jpg' })).toBeNull();
+
+		expect(
+			resolvePersonalHighlightsScopeKey({
+				authMode: 'none',
+				authenticated: false,
+				isUnlinkedUser: false,
+				principal: null
+			})
+		).toBeNull();
+		expect(
+			resolvePersonalHighlightsScopeKey({
+				authMode: 'local',
+				authenticated: true,
+				isUnlinkedUser: true,
+				principal: { accountId: 'acc-1', linkedMediaUserIds: [] }
+			})
+		).toBeNull();
+		expect(
+			resolvePersonalHighlightsScopeKey({
+				authMode: 'local',
+				authenticated: true,
+				isUnlinkedUser: false,
+				principal: { accountId: 'acc-1', linkedMediaUserIds: ['u-1'] }
+			})
+		).toBe('acc-1');
+
+		localStorage.removeItem(HIGHLIGHTS_DISMISSED_STORAGE_KEY);
+		expect(readDismissedHighlightsWindowKey()).toBeNull();
+		writeDismissedHighlightsWindowKey('2026-04:evergreen');
+		expect(readDismissedHighlightsWindowKey()).toBe('2026-04:evergreen');
+		localStorage.removeItem(HIGHLIGHTS_DISMISSED_STORAGE_KEY);
 	});
 });

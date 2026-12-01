@@ -331,7 +331,7 @@ export function formatCount(count: number, singular: string, plural: string, loc
 
 export interface ActiveStreamHeaderBadge {
 	label: string;
-	tone: 'direct-play' | 'warning' | 'neutral';
+	tone: 'success' | 'warning' | 'neutral';
 	pulse: boolean;
 }
 
@@ -354,7 +354,7 @@ export function formatActiveStreamBadge(
 		pulse = true;
 	} else {
 		stateLabel = 'Playing';
-		tone = 'direct-play';
+		tone = 'success';
 		pulse = true;
 	}
 

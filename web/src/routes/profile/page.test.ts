@@ -41,6 +41,7 @@ describe('Profile page (/profile)', () => {
 	});
 
 	afterEach(() => {
+		vi.useRealTimers();
 		vi.restoreAllMocks();
 		vi.unstubAllGlobals();
 		cleanup();
@@ -53,20 +54,26 @@ describe('Profile page (/profile)', () => {
 		delete document.documentElement.dataset.motion;
 	});
 
-	it('renders Year in Review card with role-aware subtitles and hides it for unlinked non-admin users', () => {
-		// Linked USER sees personal subtitle
+	it('renders Year in Review card year-round with seasonal accent during Dec 1–Jan 7 and hides it for unlinked non-admin users', () => {
+		vi.useFakeTimers();
+		// Off-season (Jul 15): Year in Review card is still present without seasonal year pill/sparkle
+		vi.setSystemTime(new Date(2026, 6, 15));
 		render(ProfilePage);
 		const userLink = screen.getByRole('link', { name: /Year in Review/ });
 		expect(userLink.getAttribute('href')).toBe('/wrapped');
 		expect(userLink.textContent).toContain('View your annual playback highlights');
+		expect(userLink.querySelector('.miru-seasonal-sparkle')).toBeNull();
+		expect(userLink.querySelector('[data-badge="tag"]')).toBeNull();
 
-		// Linked ADMIN sees personal subtitle
+		// In-season (Dec 15): applies subtle seasonal accent + year tag
 		cleanup();
+		vi.setSystemTime(new Date(2026, 11, 15));
 		authStore.principal = { ...linkedUserPrincipal, role: 'ADMIN', linkedMediaUserIds: ['u-plex'] };
 		render(ProfilePage);
-		expect(screen.getByRole('link', { name: /Year in Review/ }).textContent).toContain(
-			'View your annual playback highlights'
-		);
+		const seasonalLink = screen.getByRole('link', { name: /Year in Review/ });
+		expect(seasonalLink.textContent).toContain('View your annual playback highlights');
+		expect(seasonalLink.textContent).toContain('2026');
+		expect(seasonalLink.querySelector('.miru-seasonal-sparkle')).toBeTruthy();
 
 		// Unlinked ADMIN sees server-wide subtitle
 		cleanup();
@@ -102,7 +109,7 @@ describe('Profile page (/profile)', () => {
 		expect(screen.getByRole('heading', { name: 'Display, Analytics & Motion' })).toBeTruthy();
 	});
 
-	it('renders identity summary tags and updates or clears Display Name while preserving linked placeholder semantics', async () => {
+	it('renders calm resting identity row and updates or resets Display name while preserving linked placeholder semantics', async () => {
 		const patchSpy = vi
 			.spyOn(api, 'PATCH')
 			.mockResolvedValueOnce(ok({ ...linkedUserPrincipal, displayName: 'Elena K', hasCustomDisplayName: true }))
@@ -111,20 +118,21 @@ describe('Profile page (/profile)', () => {
 		render(ProfilePage);
 
 		const identity = screen.getByRole('region', { name: 'Identity & Account' });
-		expect(within(identity).getByText('@elena')).toBeTruthy();
-		expect(within(identity).getByText('User')).toBeTruthy();
-		expect(within(identity).getByText('LOCAL')).toBeTruthy();
-		expect(within(identity).getByText('elena@miru.local')).toBeTruthy();
+		// Resting state: plain middot metadata with no tag pile for regular USER and collapsed upload dropzone
+		expect(identity.textContent).toContain('@elena · Local · elena@miru.local');
+		expect(identity.querySelectorAll('[data-badge="tag"]')).toHaveLength(0);
+		expect(within(identity).queryByRole('group', { name: 'Profile Avatar' })).toBeNull();
+		expect(within(identity).queryByLabelText('Upload Avatar')).toBeNull();
 
-		const input = within(identity).getByLabelText('Display Name') as HTMLInputElement;
+		const input = within(identity).getByLabelText('Display name') as HTMLInputElement;
 		expect(input.value).toBe('');
 		expect(input.placeholder).toBe('Elena P');
-		expect(within(identity).getByText(/Synced from your linked profile/)).toBeTruthy();
-		expect(within(identity).queryByRole('button', { name: 'Clear' })).toBeNull();
+		expect(within(identity).getByText('Using your media server name. Enter a name to override.')).toBeTruthy();
+		expect(within(identity).queryByRole('button', { name: 'Use server name' })).toBeNull();
 
 		// Enter custom name and save
 		await fireEvent.input(input, { target: { value: '  Elena K  ' } });
-		const saveNameBtn = within(identity).getByRole('button', { name: 'Save Name' }) as HTMLButtonElement;
+		const saveNameBtn = within(identity).getByRole('button', { name: 'Save' }) as HTMLButtonElement;
 		expect(saveNameBtn.disabled).toBe(false);
 		await fireEvent.click(saveNameBtn);
 
@@ -134,10 +142,11 @@ describe('Profile page (/profile)', () => {
 		});
 		expect(authStore.principal?.displayName).toBe('Elena K');
 		expect(authStore.principal?.hasCustomDisplayName).toBe(true);
+		expect(within(identity).getByText('Shown across Miru instead of your media server name.')).toBeTruthy();
 
-		// Clear custom display name via Clear button
-		const clearBtn = within(identity).getByRole('button', { name: 'Clear' });
-		await fireEvent.click(clearBtn);
+		// Reset custom display name via Use server name button
+		const resetBtn = within(identity).getByRole('button', { name: 'Use server name' });
+		await fireEvent.click(resetBtn);
 		await waitFor(() => {
 			expect(patchSpy).toHaveBeenLastCalledWith('/api/v1/auth/me/profile', {
 				body: { clearDisplayName: true }
@@ -146,9 +155,19 @@ describe('Profile page (/profile)', () => {
 		});
 		expect(authStore.principal?.hasCustomDisplayName).toBe(false);
 		expect(input.value).toBe('');
+
+		// ADMIN renders a single Admin tag beside plain metadata
+		cleanup();
+		authStore.principal = { ...linkedUserPrincipal, username: 'admin', role: 'ADMIN', email: null };
+		render(ProfilePage);
+		const adminIdentity = screen.getByRole('region', { name: 'Identity & Account' });
+		expect(Array.from(adminIdentity.querySelectorAll('[data-badge="tag"]'), (t) => t.textContent?.trim())).toEqual([
+			'Admin'
+		]);
+		expect(adminIdentity.textContent).toContain('@admin · Local');
 	});
 
-	it('validates, uploads via picker and drag-and-drop, and removes custom avatars', async () => {
+	it('expands dashed avatar dropzone on avatar tap, validates, uploads via picker and drag-and-drop, and removes custom avatars', async () => {
 		const fetchMock = vi.fn(async () =>
 			new Response(
 				JSON.stringify({
@@ -165,15 +184,26 @@ describe('Profile page (/profile)', () => {
 		render(ProfilePage);
 
 		const identity = screen.getByRole('region', { name: 'Identity & Account' });
-		const fileInput = within(identity).getByLabelText('Upload Avatar') as HTMLInputElement;
+		const avatarToggle = within(identity).getByRole('button', { name: 'Change profile picture' });
+		expect(avatarToggle.getAttribute('aria-expanded')).toBe('false');
+		expect(within(identity).queryByRole('group', { name: 'Profile Avatar' })).toBeNull();
 
-		// Reject unsupported file type
+		// Tap avatar to reveal dashed dropzone
+		await fireEvent.click(avatarToggle);
+		expect(avatarToggle.getAttribute('aria-expanded')).toBe('true');
+		const dropZone = within(identity).getByRole('group', { name: 'Profile Avatar' });
+		expect(dropZone.textContent).toContain('Choose image');
+		expect(dropZone.textContent).toContain('PNG, JPEG, or WebP · up to 512 KiB');
+		const fileInput = within(dropZone).getByLabelText('Upload Avatar') as HTMLInputElement;
+
+		// Reject unsupported file type (dropzone stays open)
 		const gif = new File([new Uint8Array([0x47, 0x49, 0x46])], 'me.gif', { type: 'image/gif' });
 		await fireEvent.change(fileInput, { target: { files: [gif] } });
 		expect(within(identity).getByRole('alert').textContent).toContain('PNG, JPEG, or WebP');
 		expect(fetchMock).not.toHaveBeenCalled();
+		expect(within(identity).getByRole('group', { name: 'Profile Avatar' })).toBeTruthy();
 
-		// Valid PNG via file picker uploads immediately
+		// Valid PNG via file picker uploads immediately and collapses dropzone
 		const png = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'me.png', { type: 'image/png' });
 		await fireEvent.change(fileInput, { target: { files: [png] } });
 		await waitFor(() => {
@@ -186,9 +216,11 @@ describe('Profile page (/profile)', () => {
 			expect(within(identity).getByRole('status').textContent).toContain('Avatar updated');
 		});
 		expect(authStore.principal?.hasCustomAvatar).toBe(true);
+		expect(within(identity).queryByRole('group', { name: 'Profile Avatar' })).toBeNull();
 
-		// Remove custom avatar
-		const removeBtn = within(identity).getByRole('button', { name: 'Remove' });
+		// Re-open dropzone and remove custom avatar via Remove photo
+		await fireEvent.click(avatarToggle);
+		const removeBtn = within(identity).getByRole('button', { name: 'Remove photo' });
 		await fireEvent.click(removeBtn);
 		await waitFor(() => {
 			expect(deleteSpy).toHaveBeenCalledWith('/api/v1/auth/me/avatar');
@@ -196,10 +228,11 @@ describe('Profile page (/profile)', () => {
 		});
 		expect(authStore.principal?.hasCustomAvatar).toBe(false);
 
-		// Drag-and-drop upload also works
-		const dropZone = within(identity).getByRole('group', { name: 'Profile Avatar' });
+		// Re-open dropzone and verify drag-and-drop upload also works
+		await fireEvent.click(avatarToggle);
+		const reopenedDropZone = within(identity).getByRole('group', { name: 'Profile Avatar' });
 		const webp = new File([new Uint8Array([0x52, 0x49, 0x46, 0x46])], 'me.webp', { type: 'image/webp' });
-		await fireEvent.drop(dropZone, { dataTransfer: { files: [webp] } });
+		await fireEvent.drop(reopenedDropZone, { dataTransfer: { files: [webp] } });
 		await waitFor(() => {
 			expect(fetchMock).toHaveBeenLastCalledWith('/api/v1/auth/me/avatar', {
 				method: 'PUT',
@@ -316,7 +349,7 @@ describe('Profile page (/profile)', () => {
 			expect(within(security).getByRole('status').textContent).toContain('Password updated');
 		});
 
-		// OIDC account hides Change Password but still renders OIDC tag and Sign Out
+		// OIDC account hides Change Password but still shows SSO metadata and Sign Out
 		cleanup();
 		authStore.authMode = 'oidc';
 		authStore.principal = {
@@ -324,7 +357,7 @@ describe('Profile page (/profile)', () => {
 			authProvider: 'OIDC'
 		};
 		render(ProfilePage);
-		expect(screen.getByText('OIDC')).toBeTruthy();
+		expect(screen.getByRole('region', { name: 'Identity & Account' }).textContent).toContain('@elena · SSO');
 		expect(screen.queryByRole('form', { name: 'Change Password' })).toBeNull();
 		expect(screen.getByRole('button', { name: 'Sign Out' })).toBeTruthy();
 	});

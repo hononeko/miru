@@ -13,6 +13,6 @@
 	<EmptyState
 		icon={Link2}
 		title="No media user linked to your account"
-		description={`An administrator must link your media user in Admin & Access Control before your ${context} can appear here.`}
+		description={`An administrator must link your media user in Users before your ${context} can appear here.`}
 	/>
 </div>

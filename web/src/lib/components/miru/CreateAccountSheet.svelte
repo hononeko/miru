@@ -127,7 +127,7 @@
 		{/if}
 
 		{#if initialLinkedMediaUser}
-			<div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-elevated px-3.5 py-2.5 text-xs">
+			<div class="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-elevated px-3.5 py-2.5 text-xs">
 				<span class="text-fg-secondary">
 					Will link to <strong class="font-semibold text-fg-primary">{initialLinkedMediaUser.displayName || initialLinkedMediaUser.username}</strong>
 				</span>

@@ -102,7 +102,7 @@ test.describe('Responsive mobile viewport: bottom navigation, compact cards & us
 		await expect(page).toHaveURL(`${miru.baseUrl}/admin`);
 		await expect(manageDialog).not.toBeVisible();
 		await expect(manageBtn).toHaveAttribute('data-active', 'true');
-		await expect(page.getByRole('heading', { name: 'Admin & Access Control' })).toBeVisible();
+		await expect(page.getByRole('heading', { name: 'Admin', exact: true })).toBeVisible();
 		// All 5 Admin sections are reachable in one tap at phone width without horizontal overflow
 		for (const section of ['Servers', 'API Keys', 'Guardrails', 'Webhooks', 'Import']) {
 			await expect(page.getByRole('tab', { name: section })).toBeVisible();

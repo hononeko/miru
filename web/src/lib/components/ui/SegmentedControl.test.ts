@@ -91,4 +91,29 @@ describe('SegmentedControl', () => {
 		await rerender({ options: [], value: null, onchange, label: 'Empty', role: 'radiogroup' });
 		expect(screen.getByRole('radiogroup', { name: 'Empty' })).toBeTruthy();
 	});
+
+	it('keeps a disabled selected option visibly checked and distinct from inactive disabled options', () => {
+		render(SegmentedControl, {
+			props: {
+				options: [
+					{ value: 'USER', label: 'User', disabled: true },
+					{ value: 'ADMIN', label: 'Admin', disabled: true }
+				],
+				value: 'ADMIN',
+				onchange: vi.fn(),
+				label: 'Account role',
+				fullWidth: true
+			}
+		});
+
+		const userRadio = screen.getByRole('radio', { name: 'User' }) as HTMLButtonElement;
+		const adminRadio = screen.getByRole('radio', { name: 'Admin' }) as HTMLButtonElement;
+		expect(userRadio.disabled).toBe(true);
+		expect(adminRadio.disabled).toBe(true);
+		expect(adminRadio.getAttribute('aria-checked')).toBe('true');
+		expect(userRadio.getAttribute('aria-checked')).toBe('false');
+		expect(adminRadio.className).toContain('bg-cyan-soft/75');
+		expect(adminRadio.className).toContain('disabled:opacity-75');
+		expect(userRadio.className).toContain('disabled:opacity-45');
+	});
 });

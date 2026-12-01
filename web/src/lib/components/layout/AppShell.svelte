@@ -39,6 +39,7 @@
 	import { lockPageScroll } from '$lib/scrollLock';
 	import { getServerStatus } from '$lib/serverStatus';
 	import { MOBILE_VIEWPORT_QUERY, TABLET_VIEWPORT_QUERY, useMediaQuery } from '$lib/viewport';
+	import { getWrappedSeasonYear, isWrappedSeason } from '$lib/wrappedSeason';
 
 	type Props = {
 		children?: Snippet;
@@ -206,6 +207,9 @@
 			: undefined
 	);
 
+	const wrappedSeason = isWrappedSeason();
+	const wrappedSeasonYear = getWrappedSeasonYear();
+
 	const navItems = $derived.by(() => {
 		const liveBadge = connection.live && streamsStore.totalCount > 0 ? String(streamsStore.totalCount) : null;
 		const items: Array<{
@@ -214,6 +218,7 @@
 			icon: typeof Radio;
 			badge: string | null;
 			updateAvailable?: boolean;
+			seasonalYear?: number;
 		}> = [
 			{ href: '/', label: 'Live', icon: Radio, badge: liveBadge },
 			{ href: '/history', label: 'History', icon: History, badge: null }
@@ -222,7 +227,15 @@
 			items.push({ href: '/users', label: 'Users', icon: Users, badge: null });
 		}
 		items.push({ href: '/libraries', label: 'Libraries', icon: Library, badge: null });
-		items.push({ href: '/wrapped', label: 'Year in Review', icon: Sparkles, badge: null });
+		if (wrappedSeason) {
+			items.push({
+				href: '/wrapped',
+				label: 'Year in Review',
+				icon: Sparkles,
+				badge: null,
+				seasonalYear: wrappedSeasonYear
+			});
+		}
 		if (authStore.isAdmin) {
 			items.push({ href: '/admin', label: 'Admin', icon: ShieldCheck, badge: null, updateAvailable });
 		}
@@ -239,13 +252,13 @@
 		{
 			href: '/users',
 			label: 'Users',
-			description: 'Media rosters, aliases & watch stats',
+			description: 'People, Miru accounts, roles & watch stats',
 			icon: Users
 		},
 		{
 			href: '/admin',
 			label: 'Admin',
-			description: 'Servers, accounts & system settings',
+			description: 'Servers, API keys, guardrails & webhooks',
 			icon: ShieldCheck
 		}
 	] as const;
@@ -536,15 +549,19 @@
 						{@const collapsedTitle =
 							item.updateAvailable && updateTitle
 								? updateTitle
-								: item.badge
-									? `${item.label} (${item.badge})`
-									: item.label}
+								: item.seasonalYear
+									? `${item.label} (${item.seasonalYear})`
+									: item.badge
+										? `${item.label} (${item.badge})`
+										: item.label}
 						{@const collapsedAriaLabel =
 							item.updateAvailable && updateTitle
 								? `${item.label} — ${updateTitle}`
-								: item.badge
-									? `${item.label} ${item.badge}`
-									: item.label}
+								: item.seasonalYear
+									? `${item.label} (${item.seasonalYear})`
+									: item.badge
+										? `${item.label} ${item.badge}`
+										: item.label}
 						{#if item.href === '/admin'}
 							<div class="my-1 h-px w-8 bg-border"></div>
 						{/if}
@@ -557,10 +574,15 @@
 								'group relative flex h-10 w-10 items-center justify-center rounded-lg transition-[background-color,color,transform] duration-150 ease-[var(--ease-out-quart)] active:scale-95 motion-reduce:transition-none motion-reduce:active:scale-100',
 								active
 									? 'bg-primary-soft text-primary-text'
-									: 'text-fg-muted hover:bg-elevated hover:text-fg-primary'
+									: item.seasonalYear
+										? 'text-primary-text hover:bg-primary-soft/70'
+										: 'text-fg-muted hover:bg-elevated hover:text-fg-primary'
 							)}
 						>
-							<Icon aria-hidden="true" class="h-4 w-4 shrink-0" />
+							<Icon
+								aria-hidden="true"
+								class={cn('h-4 w-4 shrink-0', item.seasonalYear && 'miru-seasonal-sparkle')}
+							/>
 							{#if item.badge}
 								<span
 									aria-hidden="true"
@@ -749,8 +771,11 @@
 							<span class="flex min-w-0 items-center gap-2.5">
 								<Icon
 									class={cn(
-										'h-4 w-4 shrink-0 transition-colors duration-150',
-										active ? 'text-primary-text' : 'text-fg-muted group-hover:text-fg-primary'
+										'h-4 w-4 shrink-0 transition-colors duration-150 motion-reduce:transition-none',
+										item.seasonalYear && 'miru-seasonal-sparkle',
+										active || item.seasonalYear
+											? 'text-primary-text'
+											: 'text-fg-muted group-hover:text-fg-primary'
 									)}
 								/>
 								<span class="truncate">{item.label}</span>
@@ -758,6 +783,13 @@
 							{#if item.badge}
 								<span class="shrink-0 rounded-full bg-cyan px-2 py-0.5 font-mono text-xs font-semibold text-cyan-fg tabular-nums">
 									{item.badge}
+								</span>
+							{:else if item.seasonalYear}
+								<span
+									data-testid="seasonal-wrapped-year"
+									class="shrink-0 rounded-full bg-primary-soft px-2 py-0.5 font-mono text-xs font-semibold text-primary-text tabular-nums"
+								>
+									{item.seasonalYear}
 								</span>
 							{:else if item.updateAvailable}
 								<span
@@ -820,14 +852,14 @@
 					</div>
 				{/if}
 
-				<div class="flex items-center justify-between gap-1 rounded-lg border border-border bg-elevated px-1.5 py-1.5">
+				<div class="rounded-lg border border-border bg-elevated">
 					<a
 						href="/profile"
 						onclick={handleNavLinkClick}
 						aria-current={profileRouteActive ? 'page' : undefined}
 						title={authStore.principal ? `${principalLabel} — Profile` : 'Profile'}
 						class={cn(
-							'flex min-w-0 flex-1 items-center gap-2 rounded-md px-1 py-0.5 text-left transition-colors',
+							'flex min-w-0 items-center gap-2.5 rounded-t-[7px] px-2.5 py-2 text-left transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
 							profileRouteActive
 								? 'bg-primary-soft text-fg-primary'
 								: 'hover:bg-surface'
@@ -839,9 +871,9 @@
 							alt=""
 							fallbackLabel={principalLabel}
 							variant="avatar"
-							class={cn('h-7 w-7 text-xs', profileRouteActive && 'ring-1 ring-primary')}
+							class={cn('h-7 w-7 shrink-0 text-xs', profileRouteActive && 'ring-1 ring-primary')}
 						/>
-						<div class="min-w-0">
+						<div class="min-w-0 flex-1">
 							<p class="truncate font-heading text-xs font-semibold text-fg-primary">
 								{principalLabel}
 							</p>
@@ -851,13 +883,13 @@
 						</div>
 						<span class="sr-only">Profile</span>
 					</a>
-					<div class="flex shrink-0 items-center gap-0.5">
+					<div class="flex items-center justify-between gap-1 border-t border-border px-1.5 py-1">
 						<button
 							type="button"
 							onclick={handleQuickPreferencesClick}
 							aria-label="Quick preferences"
 							title="Quick preferences"
-							class="inline-flex h-7 w-7 items-center justify-center rounded-md text-fg-secondary transition-[background-color,color,transform] duration-150 hover:bg-surface hover:text-fg-primary active:scale-90 motion-reduce:active:scale-100 cursor-pointer"
+							class="inline-flex h-8 flex-1 cursor-pointer items-center justify-center rounded-md text-fg-secondary transition-[background-color,color,transform] duration-150 hover:bg-surface hover:text-fg-primary active:scale-95 motion-reduce:transition-none motion-reduce:active:scale-100"
 						>
 							<SlidersHorizontal class="h-3.5 w-3.5" />
 						</button>
@@ -865,7 +897,8 @@
 							type="button"
 							onclick={() => void preferencesStore.toggleTheme()}
 							aria-label="Toggle color theme"
-							class="inline-flex h-7 w-7 items-center justify-center rounded-md text-fg-secondary transition-[background-color,color,transform] duration-150 hover:bg-surface hover:text-fg-primary active:scale-90 motion-reduce:active:scale-100 cursor-pointer"
+							title={themeStore.resolved === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+							class="inline-flex h-8 flex-1 cursor-pointer items-center justify-center rounded-md text-fg-secondary transition-[background-color,color,transform] duration-150 hover:bg-surface hover:text-fg-primary active:scale-95 motion-reduce:transition-none motion-reduce:active:scale-100"
 						>
 							{#key themeStore.resolved}
 								{#if themeStore.resolved === 'dark'}
@@ -880,7 +913,8 @@
 								<Popover.Trigger
 									type="button"
 									aria-label="Sign out"
-									class="inline-flex h-7 w-7 items-center justify-center rounded-md text-fg-secondary transition-[background-color,color,transform] duration-150 hover:bg-danger-soft hover:text-danger active:scale-90 motion-reduce:active:scale-100 cursor-pointer data-[state=open]:bg-danger-soft data-[state=open]:text-danger"
+									title="Sign out"
+									class="inline-flex h-8 flex-1 cursor-pointer items-center justify-center rounded-md text-fg-secondary transition-[background-color,color,transform] duration-150 hover:bg-danger-soft hover:text-danger active:scale-95 motion-reduce:transition-none motion-reduce:active:scale-100 data-[state=open]:bg-danger-soft data-[state=open]:text-danger"
 								>
 									<LogOut class="h-3.5 w-3.5" />
 								</Popover.Trigger>

@@ -10,10 +10,10 @@ describe('StatusBadge and Tag', () => {
 	afterEach(() => cleanup());
 
 	it('draws a state as a pill with a dot, pulsing only when asked', () => {
-		const { container } = render(StatusBadge, { props: { tone: 'direct-play', pulse: true, children: text('Playing') } });
+		const { container } = render(StatusBadge, { props: { tone: 'success', pulse: true, children: text('Playing') } });
 		const badge = container.querySelector('[data-badge="status"]')!;
 		expect(badge.className).toContain('rounded-full');
-		expect(badge.className).toContain('text-direct-play');
+		expect(badge.className).toContain('text-success');
 		expect(badge.querySelector('.rounded-full.bg-current')).not.toBeNull();
 		expect(badge.querySelector('.animate-ping-ring')).not.toBeNull();
 		expect(badge.textContent?.trim()).toBe('Playing');

@@ -343,7 +343,7 @@ describe('AppShell media server status', () => {
 		expect(liveRow.textContent).toContain('Live updates');
 		expect(liveRow.textContent).toContain('Offline');
 		expect(liveRow.querySelector('.bg-danger')).toBeTruthy();
-		expect(liveRow.querySelector('.bg-direct-play')).toBeNull();
+		expect(liveRow.querySelector('.bg-success')).toBeNull();
 		expect(mobileBadge.textContent?.trim()).toBe('Offline');
 		expect(mobileBadge.className).toContain('text-danger');
 
@@ -352,7 +352,7 @@ describe('AppShell media server status', () => {
 		await tick();
 		expect(liveRow.textContent).toContain('Live');
 		expect(liveRow.textContent).not.toContain('Offline');
-		expect(liveRow.querySelector('.bg-direct-play')).toBeTruthy();
+		expect(liveRow.querySelector('.bg-success')).toBeTruthy();
 		expect(mobileBadge.textContent?.trim()).toBe('Live');
 	});
 
@@ -505,12 +505,36 @@ describe('AppShell sign out', () => {
 		expect(within(mobileNav).getByRole('link', { name: /^Profile$/ })).toBeTruthy();
 	});
 
-	it('shows the Year in Review navigation link for regular viewers without internal codenames', () => {
-		render(AppShell);
-		const links = screen.getAllByRole('link', { name: 'Year in Review' });
-		expect(links.length).toBeGreaterThanOrEqual(1);
-		expect(links[0].getAttribute('href')).toBe('/wrapped');
-		expect(screen.queryByText(/Wrapped/i)).toBeNull();
+	it('shows the Year in Review navigation link with seasonal accent during Dec 1–Jan 7 and omits it from the sidebar off-season', () => {
+		vi.useFakeTimers();
+		try {
+			// In-season (Dec 15, 2026) -> visible for regular USER with year pill & seasonal sparkle
+			vi.setSystemTime(new Date(2026, 11, 15));
+			render(AppShell);
+			const desktopNav = screen.getByRole('navigation', { name: 'Primary navigation' });
+			const wrappedLink = within(desktopNav).getByRole('link', { name: /Year in Review/ });
+			expect(wrappedLink.getAttribute('href')).toBe('/wrapped');
+			expect(within(wrappedLink).getByTestId('seasonal-wrapped-year').textContent?.trim()).toBe('2026');
+			expect(wrappedLink.querySelector('.miru-seasonal-sparkle')).toBeTruthy();
+			expect(screen.queryByText(/Wrapped/i)).toBeNull();
+
+			// Early January (Jan 5, 2027) -> still in season and spotlights just-completed 2026
+			cleanup();
+			vi.setSystemTime(new Date(2027, 0, 5));
+			render(AppShell);
+			const janNav = screen.getByRole('navigation', { name: 'Primary navigation' });
+			const janLink = within(janNav).getByRole('link', { name: /Year in Review/ });
+			expect(within(janLink).getByTestId('seasonal-wrapped-year').textContent?.trim()).toBe('2026');
+
+			// Off-season (Jul 15, 2026) -> omitted from desktop/tablet sidebar (reachable via /profile)
+			cleanup();
+			vi.setSystemTime(new Date(2026, 6, 15));
+			render(AppShell);
+			const offSeasonNav = screen.getByRole('navigation', { name: 'Primary navigation' });
+			expect(within(offSeasonNav).queryByRole('link', { name: /Year in Review/ })).toBeNull();
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it('persists theme toggles from both expanded and collapsed sidebar states through the preferences store', async () => {
@@ -585,6 +609,7 @@ describe('AppShell mobile Manage sheet', () => {
 	});
 
 	afterEach(() => {
+		vi.useRealTimers();
 		vi.restoreAllMocks();
 		cleanup();
 		authStore.principal = null;
@@ -592,6 +617,8 @@ describe('AppShell mobile Manage sheet', () => {
 	});
 
 	it('groups Users and Admin into a 5-slot mobile bottom bar Manage sheet for ADMIN while keeping desktop links direct', async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		vi.setSystemTime(new Date(2026, 11, 15));
 		authStore.principal = {
 			accountId: 'acc-admin',
 			username: 'sergiu',
@@ -603,28 +630,52 @@ describe('AppShell mobile Manage sheet', () => {
 
 		render(AppShell);
 
-		// Desktop sidebar keeps direct Users, Year in Review (before the Admin divider), and Admin links
+		// Desktop sidebar keeps direct Users, seasonal Year in Review (before the Admin divider), and Admin links
 		const desktopNav = screen.getByRole('navigation', { name: 'Primary navigation' });
-		expect(within(desktopNav).getAllByRole('link').map((el) => el.textContent?.trim())).toEqual([
-			'Live',
-			'History',
-			'Users',
-			'Libraries',
-			'Year in Review',
-			'Admin'
+		expect(within(desktopNav).getAllByRole('link').map((el) => el.getAttribute('href'))).toEqual([
+			'/',
+			'/history',
+			'/users',
+			'/libraries',
+			'/wrapped',
+			'/admin'
 		]);
-		const desktopWrapped = within(desktopNav).getByRole('link', { name: 'Year in Review' });
+		const desktopWrapped = within(desktopNav).getByRole('link', { name: /Year in Review/ });
 		const desktopAdmin = within(desktopNav).getByRole('link', { name: 'Admin' });
 		expect(desktopWrapped.getAttribute('href')).toBe('/wrapped');
+		expect(within(desktopWrapped).getByTestId('seasonal-wrapped-year').textContent?.trim()).toBe('2026');
 		// Divider separates Year in Review from Admin in desktop sidebar
 		expect(desktopAdmin.previousElementSibling?.tagName).toBe('DIV');
 		expect(desktopWrapped.nextElementSibling).toBe(desktopAdmin.previousElementSibling);
+
+		// Collapsed icon rail shows warm tabby seasonal tooltip & sparkle icon during season
+		await fireEvent.click(screen.getByRole('button', { name: 'Collapse sidebar' }));
+		const collapsedNav = screen.getByRole('navigation', { name: 'Primary navigation' });
+		const collapsedWrapped = within(collapsedNav).getByRole('link', { name: 'Year in Review (2026)' });
+		expect(collapsedWrapped.getAttribute('title')).toBe('Year in Review (2026)');
+		expect(collapsedWrapped.querySelector('.miru-seasonal-sparkle')).toBeTruthy();
+		await fireEvent.click(screen.getByRole('button', { name: 'Expand sidebar' }));
+		window.localStorage.removeItem('miru-sidebar-collapsed');
+		delete document.documentElement.dataset.sidebarCollapsed;
+
+		// Off-season: ADMIN sidebar omits Year in Review cleanly
+		cleanup();
+		vi.setSystemTime(new Date(2026, 6, 15));
+		render(AppShell);
+		const offSeasonNav = screen.getByRole('navigation', { name: 'Primary navigation' });
+		expect(within(offSeasonNav).getAllByRole('link').map((el) => el.getAttribute('href'))).toEqual([
+			'/',
+			'/history',
+			'/users',
+			'/libraries',
+			'/admin'
+		]);
 
 		// Mobile bottom nav keeps 5 slots (Live, History, Libraries, Manage, Profile) without /wrapped
 		const mobileNav = screen.getByRole('navigation', { name: 'Mobile navigation' });
 		expect(within(mobileNav).queryByRole('link', { name: 'Users' })).toBeNull();
 		expect(within(mobileNav).queryByRole('link', { name: 'Admin' })).toBeNull();
-		expect(within(mobileNav).queryByRole('link', { name: 'Year in Review' })).toBeNull();
+		expect(within(mobileNav).queryByRole('link', { name: /Year in Review/ })).toBeNull();
 		expect(within(mobileNav).getAllByRole('link').map((el) => el.getAttribute('href'))).toEqual([
 			'/',
 			'/history',
@@ -680,7 +731,9 @@ describe('AppShell mobile Manage sheet', () => {
 		expect(within(manageNav).getByRole('link', { name: /Admin/ }).getAttribute('aria-current')).toBeNull();
 	});
 
-	it('gives regular USER accounts a 4-tab mobile bottom bar (excluding Year in Review) while keeping Year in Review in desktop nav', () => {
+	it('gives regular USER accounts a 4-tab mobile bottom bar (excluding Year in Review) while keeping seasonal Year in Review in desktop nav', () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date(2026, 11, 10));
 		authStore.principal = {
 			accountId: 'acc-user',
 			username: 'viewer',
@@ -693,16 +746,16 @@ describe('AppShell mobile Manage sheet', () => {
 		render(AppShell);
 
 		const desktopNav = screen.getByRole('navigation', { name: 'Primary navigation' });
-		expect(within(desktopNav).getAllByRole('link').map((el) => el.textContent?.trim())).toEqual([
-			'Live',
-			'History',
-			'Libraries',
-			'Year in Review'
+		expect(within(desktopNav).getAllByRole('link').map((el) => el.getAttribute('href'))).toEqual([
+			'/',
+			'/history',
+			'/libraries',
+			'/wrapped'
 		]);
 
 		const mobileNav = screen.getByRole('navigation', { name: 'Mobile navigation' });
 		expect(within(mobileNav).queryByRole('button', { name: 'Manage' })).toBeNull();
-		expect(within(mobileNav).queryByRole('link', { name: 'Year in Review' })).toBeNull();
+		expect(within(mobileNav).queryByRole('link', { name: /Year in Review/ })).toBeNull();
 		expect(within(mobileNav).getAllByRole('link').map((el) => el.getAttribute('href'))).toEqual([
 			'/',
 			'/history',
@@ -713,6 +766,8 @@ describe('AppShell mobile Manage sheet', () => {
 	});
 
 	it('marks Profile active on /profile across sidebar and mobile nav, and visually highlights mobile Profile on /wrapped', () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date(2026, 11, 10));
 		authStore.principal = {
 			accountId: 'acc-user',
 			username: 'viewer',
@@ -741,7 +796,7 @@ describe('AppShell mobile Manage sheet', () => {
 		render(AppShell);
 
 		const desktopNav = screen.getByRole('navigation', { name: 'Primary navigation' });
-		expect(within(desktopNav).getByRole('link', { name: 'Year in Review' }).getAttribute('aria-current')).toBe('page');
+		expect(within(desktopNav).getByRole('link', { name: /Year in Review/ }).getAttribute('aria-current')).toBe('page');
 		const sidebarProfileOnWrapped = within(screen.getByTestId('app-sidebar')).getByRole('link', {
 			name: /^viewer User Profile$/
 		});

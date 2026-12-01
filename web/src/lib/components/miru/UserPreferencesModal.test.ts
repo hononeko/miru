@@ -53,9 +53,16 @@ describe('UserPreferencesModal (Quick Preferences)', () => {
 	});
 
 	it('renders the slim Quick Preferences dialog without account identity, password, sign-out, or Year in Review duplication', () => {
-		render(UserPreferencesModal);
+		const { container } = render(UserPreferencesModal);
 
 		expect(screen.getByRole('heading', { name: 'Quick Preferences' })).toBeTruthy();
+
+		// Initial focus stays on the <dialog> container rather than jumping to the profile link (prevents stray focus ring on tablet)
+		const dialog = container.querySelector('dialog')!;
+		const profileLink = screen.getByRole('link', { name: /Open full Profile & account settings/ });
+		expect(dialog.getAttribute('tabindex')).toBe('-1');
+		expect(document.activeElement).toBe(dialog);
+		expect(document.activeElement).not.toBe(profileLink);
 
 		// Only the 3 high-frequency segmented controls exist in Quick Preferences
 		const groups = ['Color theme', 'Time format', 'Animation preference'];

@@ -1409,12 +1409,12 @@
 </script>
 
 <svelte:head>
-	<title>Admin & Access Control · Miru</title>
+	<title>Admin · Miru</title>
 </svelte:head>
 
 <div class="flex flex-col gap-5">
 	<PageHeader
-		title="Admin & Access Control"
+		title="Admin"
 		subtitle="Manage media servers, API keys, guardrails, webhooks, and Tautulli imports"
 	/>
 

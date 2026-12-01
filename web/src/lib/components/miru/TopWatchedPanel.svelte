@@ -61,7 +61,7 @@
 						type="button"
 						onclick={(e) => onselect(item, e.currentTarget)}
 						title={`View details for ${item.title}`}
-						class="group flex w-full cursor-pointer items-center gap-3 rounded-xl border border-border/70 bg-elevated/75 px-3 py-2 text-left transition-[background-color,border-color,box-shadow,transform] duration-150 ease-[var(--ease-out-quart)] hover:border-cyan/60 hover:bg-subtle/70 hover:shadow-xs active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring dark:hover:shadow-none motion-reduce:active:scale-100"
+						class="group flex w-full cursor-pointer items-center gap-3 rounded-lg bg-elevated px-3 py-2 text-left transition-[background-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
 					>
 						<span
 							class={cn(
@@ -73,7 +73,7 @@
 						</span>
 						<div class="flex min-w-0 flex-1 flex-col gap-1">
 							<p
-								class="truncate font-heading text-xs font-semibold text-fg-primary transition-colors group-hover:text-cyan-hi"
+								class="truncate font-heading text-xs font-semibold text-fg-primary transition-colors motion-reduce:transition-none group-hover:text-cyan-hi"
 							>
 								{item.title}
 							</p>
@@ -100,7 +100,7 @@
 									: formatCount(item.playCount, 'play', 'plays')}
 							</span>
 							<ChevronRight
-								class="h-4 w-4 text-fg-muted transition-[color,transform] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:group-hover:translate-x-0"
+								class="h-4 w-4 text-fg-muted transition-[color,transform] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0"
 								aria-hidden="true"
 							/>
 						</div>

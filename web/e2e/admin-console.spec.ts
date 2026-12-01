@@ -58,7 +58,7 @@ test.describe('Admin console: Plex PIN OAuth, Tautulli import, local accounts & 
 		await expect(page.getByText('Connect your Media Server')).toBeVisible();
 		await page.getByRole('link', { name: 'Connect in Admin' }).click();
 		await expect(page).toHaveURL(`${miru.baseUrl}/admin`);
-		await expect(page.getByRole('heading', { name: 'Admin & Access Control' })).toBeVisible();
+		await expect(page.getByRole('heading', { name: 'Admin', exact: true })).toBeVisible();
 
 		// --- 1. Plex PIN OAuth Wizard ---
 		const serversSection = page.locator('section').filter({ hasText: 'Media Servers & Readiness' });

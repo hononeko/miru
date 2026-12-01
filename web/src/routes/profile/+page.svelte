@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onDestroy, tick } from 'svelte';
+	import Camera from '@lucide/svelte/icons/camera';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 	import LogOut from '@lucide/svelte/icons/log-out';
 	import Monitor from '@lucide/svelte/icons/monitor';
@@ -19,7 +20,7 @@
 		TimeFormatPreference,
 		UpdateUserPreferencesRequest
 	} from '$api/types';
-	import Button from '$components/ui/Button.svelte';
+	import Button, { buttonVariants } from '$components/ui/Button.svelte';
 	import PageHeader from '$components/ui/PageHeader.svelte';
 	import SegmentedControl from '$components/ui/SegmentedControl.svelte';
 	import Tag from '$components/ui/Tag.svelte';
@@ -28,6 +29,7 @@
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import { applyMotionPreference } from '$lib/motion';
 	import { cn, formatPreferencePreview, validatePassword } from '$lib/utils';
+	import { getWrappedSeasonYear, isWrappedSeason } from '$lib/wrappedSeason';
 	import { authStore } from '$stores/auth.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { themeStore } from '$stores/theme.svelte';
@@ -92,7 +94,10 @@
 	let displayNameError = $state<string | null>(null);
 	let displayNameSuccess = $state<string | null>(null);
 
-	let avatarInputEl: HTMLInputElement | undefined = $state();
+	const wrappedSeason = isWrappedSeason();
+	const wrappedSeasonYear = getWrappedSeasonYear();
+
+	let avatarPanelOpen = $state(false);
 	let avatarDragOver = $state(false);
 	let avatarBusy = $state(false);
 	let avatarError = $state<string | null>(null);
@@ -144,10 +149,6 @@
 	const savedOwnDisplayName = $derived(ownDisplayName(authStore.principal));
 
 	const hasDisplayNameChange = $derived(profileDisplayName.trim() !== savedOwnDisplayName.trim());
-
-	const showClearDisplayName = $derived(
-		Boolean(authStore.principal?.hasCustomDisplayName) || profileDisplayName.trim().length > 0
-	);
 
 	const hasPreferenceChanges = $derived(
 		draft.theme !== preferencesStore.prefs.theme ||
@@ -281,6 +282,7 @@
 			const updated = await uploadBinaryAvatar<PrincipalResponse>('/api/v1/auth/me/avatar', file);
 			authStore.setPrincipal(updated);
 			avatarSuccess = 'Avatar updated.';
+			avatarPanelOpen = false;
 		} catch (err) {
 			avatarError =
 				err instanceof MiruApiError
@@ -336,6 +338,7 @@
 			const updated = unwrap(await api.DELETE('/api/v1/auth/me/avatar'));
 			authStore.setPrincipal(updated);
 			avatarSuccess = 'Custom avatar removed.';
+			avatarPanelOpen = false;
 		} catch (err) {
 			avatarError =
 				err instanceof MiruApiError
@@ -490,7 +493,7 @@
 </script>
 
 <svelte:head>
-	<title>Profile — Miru</title>
+	<title>Profile · Miru</title>
 </svelte:head>
 
 <div class="flex flex-col gap-5">
@@ -503,12 +506,23 @@
 				class="group flex min-h-[60px] items-center justify-between gap-3 rounded-xl border border-border bg-surface p-4 text-left shadow-xs transition-[background-color,border-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:-translate-y-px hover:border-border-strong active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:hover:translate-y-0 motion-reduce:active:scale-100 dark:shadow-none [-webkit-tap-highlight-color:transparent]"
 			>
 				<span class="flex min-w-0 items-center gap-3.5">
-					<span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-cyan-soft text-cyan-hi">
-						<Sparkles aria-hidden="true" class="h-4.5 w-4.5" />
+					<span
+						class={cn(
+							'flex h-10 w-10 shrink-0 items-center justify-center rounded-lg',
+							wrappedSeason ? 'bg-primary-soft text-primary-text' : 'bg-cyan-soft text-cyan-hi'
+						)}
+					>
+						<Sparkles
+							aria-hidden="true"
+							class={cn('h-4.5 w-4.5', wrappedSeason && 'miru-seasonal-sparkle')}
+						/>
 					</span>
 					<span class="flex min-w-0 flex-col gap-0.5">
-						<span class="font-heading text-sm font-semibold text-fg-primary">
-							Year in Review
+						<span class="flex flex-wrap items-center gap-2 font-heading text-sm font-semibold text-fg-primary">
+							<span>Year in Review</span>
+							{#if wrappedSeason}
+								<Tag tone="primary" mono>{wrappedSeasonYear}</Tag>
+							{/if}
 						</span>
 						<span class="text-xs text-fg-secondary">
 							{yearInReviewSubtitle}
@@ -527,95 +541,128 @@
 				aria-labelledby="profile-identity-heading"
 				class="flex flex-col gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs sm:p-5 dark:shadow-none"
 			>
-				<div class="flex flex-col gap-1">
-					<h2 id="profile-identity-heading" class="font-heading text-base font-semibold text-fg-primary">
-						Identity & Account
-					</h2>
-					<p class="text-xs text-fg-secondary">
-						Your display name, avatar, and sign-in details across Miru.
-					</p>
-				</div>
+				<h2 id="profile-identity-heading" class="font-heading text-base font-semibold text-fg-primary">
+					Identity & Account
+				</h2>
 
-				<!-- Identity Summary + Avatar Dropzone -->
-				<div
-					role="group"
-					aria-label="Profile Avatar"
-					ondragover={handleAvatarDragOver}
-					ondragleave={handleAvatarDragLeave}
-					ondrop={handleAvatarDrop}
-					class={cn(
-						'flex flex-col gap-4 rounded-lg p-3.5 transition-colors sm:flex-row sm:items-center sm:justify-between',
-						avatarDragOver ? 'bg-cyan-soft/60 ring-1 ring-cyan/60' : 'bg-elevated'
-					)}
-				>
-					<div class="flex min-w-0 items-center gap-3.5">
+				<!-- Calm resting identity row; tapping the avatar reveals the upload dropzone -->
+				<div class="flex min-w-0 items-center gap-3.5">
+					<button
+						type="button"
+						aria-label="Change profile picture"
+						aria-expanded={avatarPanelOpen}
+						onclick={() => {
+							avatarPanelOpen = !avatarPanelOpen;
+							avatarError = null;
+						}}
+						class="group relative shrink-0 cursor-pointer rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+					>
 						<ProxiedImage
 							src={authStore.principal.avatarUrl}
 							alt={principalDisplayLabel}
 							fallbackLabel={principalDisplayLabel}
 							variant="avatar"
-							class="h-14 w-14 shrink-0 text-base"
+							class="h-14 w-14 text-base"
 						/>
-						<div class="flex min-w-0 flex-col gap-1.5">
-							<p class="truncate font-heading text-sm font-semibold text-fg-primary">
-								{principalDisplayLabel}
-							</p>
-							<div class="flex flex-wrap items-center gap-1.5">
-								<Tag tone="neutral">@{authStore.principal.username}</Tag>
-								<Tag tone="neutral">{authStore.principal.role === 'ADMIN' ? 'Admin' : 'User'}</Tag>
-								{#if authStore.principal.authProvider === 'LOCAL' || authStore.principal.authProvider === 'OIDC'}
-									<Tag tone="neutral">{authStore.principal.authProvider}</Tag>
-								{/if}
-								{#if authStore.principal.email}
-									<Tag tone="neutral" class="max-w-full">
-										<span class="truncate">{authStore.principal.email}</span>
-									</Tag>
-								{/if}
-							</div>
-						</div>
-					</div>
-
-					<div class="flex shrink-0 flex-wrap items-center gap-2">
-						<input
-							bind:this={avatarInputEl}
-							type="file"
-							accept="image/png,image/jpeg,image/webp"
-							aria-label="Upload Avatar"
-							onchange={handleAvatarFileSelected}
-							class="sr-only"
-						/>
-						<Button
-							type="button"
-							variant="outline"
-							size="sm"
-							disabled={avatarBusy}
-							onclick={() => avatarInputEl?.click()}
+						<span
+							aria-hidden="true"
+							class="absolute -right-0.5 -bottom-0.5 inline-flex h-6 w-6 items-center justify-center rounded-full border border-border-strong bg-surface text-fg-secondary shadow-xs transition-colors motion-reduce:transition-none group-hover:text-fg-primary dark:shadow-none"
 						>
-							<Upload class="h-3.5 w-3.5" />
-							{avatarBusy ? 'Uploading…' : 'Upload Avatar'}
-						</Button>
-						{#if authStore.principal.hasCustomAvatar}
-							<Button
-								type="button"
-								variant="ghost"
-								size="sm"
-								disabled={avatarBusy}
-								onclick={() => void handleRemoveAvatar()}
-							>
-								<Trash2 class="h-3.5 w-3.5" />
-								Remove
-							</Button>
-						{/if}
+							<Camera class="h-3 w-3" />
+						</span>
+					</button>
+
+					<div class="flex min-w-0 flex-1 flex-col gap-1">
+						<p class="truncate font-heading text-sm font-semibold text-fg-primary">
+							{principalDisplayLabel}
+						</p>
+						<div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-secondary">
+							{#if authStore.principal.role === 'ADMIN'}
+								<Tag tone="primary">Admin</Tag>
+							{/if}
+							<span class="min-w-0 truncate">
+								{[
+									`@${authStore.principal.username}`,
+									authStore.principal.authProvider === 'OIDC' ? 'SSO' : 'Local',
+									authStore.principal.email
+								]
+									.filter(Boolean)
+									.join(' · ')}
+							</span>
+						</div>
 					</div>
 				</div>
 
-				<p class="text-xs text-fg-muted">
-					{#if avatarDragOver}
-						Drop image to upload as your new avatar.
-					{:else}
-						PNG, JPEG, or WebP up to 512 KiB — drop an image onto your profile card or choose a file.
+				<!-- Expandable Avatar Dropzone -->
+				<div use:smoothResize={{ duration: 200 }}>
+					{#if avatarPanelOpen}
+						<div
+							role="group"
+							aria-label="Profile Avatar"
+							ondragover={handleAvatarDragOver}
+							ondragleave={handleAvatarDragLeave}
+							ondrop={handleAvatarDrop}
+							class={cn(
+								'flex flex-col items-center gap-2.5 rounded-xl border border-dashed px-4 py-5 text-center transition-colors motion-reduce:transition-none',
+								avatarDragOver
+									? 'border-cyan bg-cyan-soft/40'
+									: 'border-border-strong bg-canvas'
+							)}
+						>
+							<Upload class="h-5 w-5 text-fg-muted" aria-hidden="true" />
+							<div class="flex flex-wrap items-center justify-center gap-2">
+								<label
+									class={cn(
+										buttonVariants({ variant: 'outline', size: 'sm' }),
+										'focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-focus-ring',
+										avatarBusy && 'pointer-events-none opacity-50'
+									)}
+								>
+									<input
+										type="file"
+										accept="image/png,image/jpeg,image/webp"
+										aria-label="Upload Avatar"
+										disabled={avatarBusy}
+										onchange={handleAvatarFileSelected}
+										class="sr-only"
+									/>
+									{avatarBusy ? 'Uploading…' : 'Choose image'}
+								</label>
+								<span class="text-xs text-fg-secondary">or drag and drop here</span>
+							</div>
+							<p class="text-xs text-fg-muted">
+								{#if avatarDragOver}
+									Drop image to upload as your new avatar.
+								{:else}
+									PNG, JPEG, or WebP · up to 512 KiB
+								{/if}
+							</p>
+							<div class="flex flex-wrap items-center justify-center gap-2 pt-0.5">
+								{#if authStore.principal.hasCustomAvatar}
+									<Button
+										type="button"
+										variant="ghost"
+										size="sm"
+										disabled={avatarBusy}
+										onclick={() => void handleRemoveAvatar()}
+									>
+										<Trash2 class="h-3.5 w-3.5" aria-hidden="true" />
+										Remove photo
+									</Button>
+								{/if}
+								<Button
+									type="button"
+									variant="ghost"
+									size="sm"
+									disabled={avatarBusy}
+									onclick={() => (avatarPanelOpen = false)}
+								>
+									Done
+								</Button>
+							</div>
+						</div>
 					{/if}
-				</p>
+				</div>
 
 				{#if avatarError}
 					<div role="alert" class="rounded-lg border border-danger/50 bg-danger-soft px-3.5 py-2.5 text-xs text-danger">
@@ -631,7 +678,7 @@
 				<!-- Display Name Form -->
 				<form onsubmit={handleSaveDisplayName} class="flex flex-col gap-2.5 border-t border-border pt-4">
 					<label for="profile-display-name" class="font-heading text-xs font-semibold text-fg-primary">
-						Display Name
+						Display name
 					</label>
 					<div class="flex flex-wrap items-center gap-2">
 						<input
@@ -653,9 +700,9 @@
 							size="md"
 							disabled={savingDisplayName || !hasDisplayNameChange}
 						>
-							{savingDisplayName ? 'Saving…' : 'Save Name'}
+							{savingDisplayName ? 'Saving…' : 'Save'}
 						</Button>
-						{#if showClearDisplayName}
+						{#if authStore.principal.hasCustomDisplayName}
 							<Button
 								type="button"
 								variant="ghost"
@@ -663,13 +710,17 @@
 								disabled={savingDisplayName}
 								onclick={() => void handleClearDisplayName()}
 							>
-								Clear
+								Use server name
 							</Button>
 						{/if}
 					</div>
-					{#if !authStore.principal.hasCustomDisplayName && authStore.principal.displayName && authStore.principal.displayName !== authStore.principal.username}
+					{#if authStore.principal.hasCustomDisplayName}
 						<p class="text-xs text-fg-muted">
-							Synced from your linked profile — type here to override.
+							Shown across Miru instead of your media server name.
+						</p>
+					{:else if authStore.principal.displayName && authStore.principal.displayName !== authStore.principal.username}
+						<p class="text-xs text-fg-muted">
+							Using your media server name. Enter a name to override.
 						</p>
 					{/if}
 					{#if displayNameError}
@@ -791,7 +842,7 @@
 								markPrefsDirty();
 							}}
 							class={cn(
-								'relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
+								'relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
 								draft.relativeTimestamps
 									? 'border-switch-on bg-switch-on'
 									: 'border-border-strong bg-subtle'
@@ -897,7 +948,7 @@
 								markPrefsDirty();
 							}}
 							class={cn(
-								'relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
+								'relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
 								draft.smoothLiveProgress
 									? 'border-switch-on bg-switch-on'
 									: 'border-border-strong bg-subtle'
@@ -974,7 +1025,7 @@
 									type="password"
 									autocomplete="current-password"
 									bind:value={currentPassword}
-									class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-xs text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+									class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 								/>
 							</label>
 							<div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
@@ -984,7 +1035,7 @@
 										type="password"
 										autocomplete="new-password"
 										bind:value={newPassword}
-										class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-xs text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+										class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 									/>
 								</label>
 								<label class="flex flex-col gap-1">
@@ -993,13 +1044,13 @@
 										type="password"
 										autocomplete="new-password"
 										bind:value={confirmNewPassword}
-										class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-xs text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+										class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 									/>
 								</label>
 							</div>
 							<div class="flex flex-wrap items-center justify-between gap-2 pt-0.5">
 								<span class="text-xs text-fg-muted">
-									Min 12 chars with lowercase, uppercase, and digit
+									At least 12 characters with 1 lowercase, 1 uppercase, and 1 digit.
 								</span>
 								<Button type="submit" variant="outline" size="sm" disabled={passwordSubmitting}>
 									{passwordSubmitting ? 'Updating…' : 'Update Password'}

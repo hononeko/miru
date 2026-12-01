@@ -5,10 +5,9 @@
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type { AnalyticsMetricPreference, WrappedStatsResponse } from '$api/types';
 	import BarChart, { type BarPoint } from '$components/miru/BarChart.svelte';
+	import HighlightPatternCard from '$components/miru/HighlightPatternCard.svelte';
 	import KpiCard from '$components/miru/KpiCard.svelte';
-	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
 	import UnlinkedUserEmptyState from '$components/miru/UnlinkedUserEmptyState.svelte';
-	import WrappedPatternIcon from '$components/miru/WrappedPatternIcon.svelte';
 	import { buttonVariants } from '$components/ui/Button.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
 	import PageHeader from '$components/ui/PageHeader.svelte';
@@ -39,9 +38,7 @@
 		buildHighlightsAndPatternsDeck,
 		buildWrappedCacheKey,
 		formatStandoutReason,
-		getPatternThemeAccent,
-		resolveEffectiveTimeZone,
-		resolvePatternPosterSrc
+		resolveEffectiveTimeZone
 	} from '$lib/wrappedHighlights';
 	import { getDefaultWrappedYear, getWrappedYearOptions } from '$lib/wrappedSeason';
 
@@ -480,79 +477,17 @@
 					{#if deckCards.length > 0}
 						<div class={cn('grid gap-3 lg:gap-4', deckGridClass)}>
 							{#each deckCards as card (card.id)}
-								{@const accent = getPatternThemeAccent(card.theme)}
-								{@const posterSrc = resolvePatternPosterSrc(card.mediaRef)}
-								{#if card.mediaRef}
-									<button
-										type="button"
-										data-pattern-theme={card.theme ?? 'neutral'}
-										onclick={(e) => openMedia(card.mediaRef!, card.mediaRef!.mediaType === 'show', e.currentTarget)}
-										class={cn(
-											'group flex min-w-0 cursor-pointer items-start gap-3 rounded-xl border bg-surface p-4 text-left shadow-xs transition-[background-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-elevated/60 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 dark:shadow-none',
-											accent.borderClass
-										)}
-									>
-										{#if posterSrc}
-											<ProxiedImage
-												src={posterSrc}
-												serverId={card.mediaRef.serverId}
-												alt=""
-												fallbackLabel={card.mediaRef.title}
-												class="h-[54px] w-9 shrink-0 rounded-md overflow-hidden"
-											/>
-										{:else}
-											<span class={cn('flex h-8 w-8 shrink-0 items-center justify-center rounded-lg', accent.iconWrapClass)}>
-												<WrappedPatternIcon kind={card.kind} theme={card.theme} class="h-4 w-4" />
-											</span>
-										{/if}
-										<div class="flex min-w-0 flex-1 flex-col gap-1">
-											<div class="flex items-center justify-between gap-2">
-												<span class="truncate font-mono text-xs uppercase tracking-wider text-fg-secondary">
-													{card.eyebrow}
-												</span>
-												<ChevronRight
-													class="h-4 w-4 shrink-0 text-fg-muted transition-[color,transform] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0"
-													aria-hidden="true"
-												/>
-											</div>
-											<p class="font-heading text-sm font-semibold leading-snug text-fg-primary group-hover:text-cyan-hi">
-												{card.headline}
-											</p>
-											<p class="text-xs leading-relaxed text-fg-secondary">
-												{card.subtitle}
-											</p>
-											<span class={cn('mt-0.5 font-mono text-xs font-medium tabular-nums', accent.metricClass)}>
-												{card.metricLabel}
-											</span>
-										</div>
-									</button>
-								{:else}
-									<div
-										data-pattern-theme={card.theme ?? 'neutral'}
-										class={cn(
-											'flex min-w-0 items-start gap-3 rounded-xl border bg-surface p-4 shadow-xs dark:shadow-none',
-											accent.borderClass
-										)}
-									>
-										<span class={cn('flex h-8 w-8 shrink-0 items-center justify-center rounded-lg', accent.iconWrapClass)}>
-											<WrappedPatternIcon kind={card.kind} theme={card.theme} class="h-4 w-4" />
-										</span>
-										<div class="flex min-w-0 flex-1 flex-col gap-1">
-											<span class="truncate font-mono text-xs uppercase tracking-wider text-fg-secondary">
-												{card.eyebrow}
-											</span>
-											<p class="font-heading text-sm font-semibold leading-snug text-fg-primary">
-												{card.headline}
-											</p>
-											<p class="text-xs leading-relaxed text-fg-secondary">
-												{card.subtitle}
-											</p>
-											<span class={cn('mt-0.5 font-mono text-xs font-medium tabular-nums', accent.metricClass)}>
-												{card.metricLabel}
-											</span>
-										</div>
-									</div>
-								{/if}
+								<HighlightPatternCard
+									eyebrow={card.eyebrow}
+									headline={card.headline}
+									subtitle={card.subtitle}
+									metricLabel={card.metricLabel}
+									kind={card.kind}
+									theme={card.theme}
+									mediaRef={card.mediaRef}
+									surface="card"
+									onselect={(ref, anchorEl) => openMedia(ref, ref.mediaType === 'show', anchorEl)}
+								/>
 							{/each}
 						</div>
 					{/if}

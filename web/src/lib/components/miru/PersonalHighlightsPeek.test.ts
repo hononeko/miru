@@ -128,7 +128,7 @@ describe('PersonalHighlightsPeek', () => {
 		authStore.principal = null;
 	});
 
-	it('renders up to 3 cards with mini-poster, per-kind icon fallback, uppercase mono eyebrows, and opens MediaDetailsModal on click', async () => {
+	it('renders up to 3 cards with mini-poster, per-kind icon fallback, uppercase heading eyebrows, and opens MediaDetailsModal on click', async () => {
 		const getSpy = vi.spyOn(api, 'GET').mockResolvedValueOnce(ok(makeHighlights()));
 		const openSpy = vi.spyOn(mediaDetailsModal, 'open').mockResolvedValue(undefined);
 		vi.spyOn(serversStore, 'byId').mockReturnValue({

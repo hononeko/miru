@@ -235,6 +235,33 @@ describe('ScheduledTasksPanel', () => {
 		expect(screen.getByText('2.5s')).toBeTruthy();
 	});
 
+	it('renders a calm skeleton list while loading and includes focus-ring and reduced-motion classes on the enable switch', async () => {
+		let resolveJobs: ((value: unknown) => void) | undefined;
+		getSpy.mockReturnValue(
+			new Promise((resolve) => {
+				resolveJobs = resolve;
+			}) as never
+		);
+
+		render(ScheduledTasksPanel);
+
+		expect(screen.getByTestId('scheduled-tasks-skeleton')).toBeTruthy();
+		expect(screen.getByText('Loading scheduled tasks…')).toBeTruthy();
+
+		resolveJobs?.({
+			data: { jobs: makeJobs() },
+			error: undefined,
+			response: new Response(null, { status: 200 })
+		});
+
+		await waitFor(() => expect(screen.getByText('Auth Session Cleanup')).toBeTruthy());
+		expect(screen.queryByTestId('scheduled-tasks-skeleton')).toBeNull();
+
+		const toggle = screen.getByRole('switch', { name: 'Enable Auth Session Cleanup' });
+		expect(toggle.className).toContain('focus-visible:outline-focus-ring');
+		expect(toggle.className).toContain('motion-reduce:transition-none');
+	});
+
 	it('shows an error alert when loading scheduled tasks fails', async () => {
 		getSpy.mockResolvedValue({
 			data: undefined,

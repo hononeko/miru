@@ -28,8 +28,8 @@ const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Se
 const ISO_CALENDAR_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const UTC_ZONE_IDS = new Set(['utc', 'etc/utc', 'z', 'gmt', 'etc/gmt', 'etc/gmt+0', 'etc/gmt-0', 'gmt0']);
 
-const zonedPartsFormatterCache = new Map<string, Intl.DateTimeFormat | null>();
-const shortTzFormatterCache = new Map<string, Intl.DateTimeFormat | null>();
+const zonedPartsFormatterCache = new Map<string, Intl.DateTimeFormat>();
+const shortTzFormatterCache = new Map<string, Intl.DateTimeFormat>();
 
 function normalizeTimeZoneId(timeZone?: string | null): string | null {
 	if (typeof timeZone !== 'string') return null;
@@ -38,9 +38,8 @@ function normalizeTimeZoneId(timeZone?: string | null): string | null {
 }
 
 function getZonedPartsFormatter(timeZone: string): Intl.DateTimeFormat | null {
-	if (zonedPartsFormatterCache.has(timeZone)) {
-		return zonedPartsFormatterCache.get(timeZone) ?? null;
-	}
+	const cached = zonedPartsFormatterCache.get(timeZone);
+	if (cached) return cached;
 	try {
 		const formatter = new Intl.DateTimeFormat('en-US', {
 			timeZone,
@@ -52,10 +51,10 @@ function getZonedPartsFormatter(timeZone: string): Intl.DateTimeFormat | null {
 			second: '2-digit',
 			hourCycle: 'h23'
 		});
+		if (typeof formatter.formatToParts !== 'function') return null;
 		zonedPartsFormatterCache.set(timeZone, formatter);
 		return formatter;
 	} catch {
-		zonedPartsFormatterCache.set(timeZone, null);
 		return null;
 	}
 }
@@ -102,19 +101,19 @@ export function getZonedDateTimeParts(
 }
 
 function getShortTzFormatter(cacheKey: string, tz: string | null): Intl.DateTimeFormat | null {
-	let formatter = shortTzFormatterCache.get(cacheKey);
-	if (formatter === undefined) {
-		try {
-			formatter = new Intl.DateTimeFormat('en-US', {
-				...(tz ? { timeZone: tz } : {}),
-				timeZoneName: 'short'
-			});
-		} catch {
-			formatter = null;
-		}
+	const cached = shortTzFormatterCache.get(cacheKey);
+	if (cached) return cached;
+	try {
+		const formatter = new Intl.DateTimeFormat('en-US', {
+			...(tz ? { timeZone: tz } : {}),
+			timeZoneName: 'short'
+		});
+		if (typeof formatter.formatToParts !== 'function') return null;
 		shortTzFormatterCache.set(cacheKey, formatter);
+		return formatter;
+	} catch {
+		return null;
 	}
-	return formatter;
 }
 
 /**

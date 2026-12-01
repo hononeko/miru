@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
 	buildPaginationItems,
 	fillDailyPlaySeries,
@@ -553,5 +553,20 @@ describe('profile timezone formatting and calendar helpers', () => {
 	it('falls back to browser-local short label when formatTimeZoneShortLabel receives an invalid timezone', () => {
 		const ts = Date.UTC(2026, 10, 20, 14, 30, 0);
 		expect(formatTimeZoneShortLabel('Mars/Olympus', ts)).toBe(formatTimeZoneShortLabel(null, ts));
+	});
+
+	it('does not permanently poison timezone formatter caches after a transient Intl failure', () => {
+		const ts = Date.UTC(2026, 10, 30, 23, 30, 0); // Dec 1 08:30 in Pacific/Auckland (+13)
+		const spy = vi.spyOn(Intl, 'DateTimeFormat').mockImplementationOnce(function () {
+			throw new RangeError('transient Intl failure');
+		} as unknown as typeof Intl.DateTimeFormat);
+		try {
+			// Transient failure falls back safely without poisoning the cache
+			expect(formatIsoDateInTimeZone(ts, 'Pacific/Auckland')).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+		} finally {
+			spy.mockRestore();
+		}
+		// Subsequent call resolves Pacific/Auckland cleanly (2026-12-01)
+		expect(formatIsoDateInTimeZone(ts, 'Pacific/Auckland')).toBe('2026-12-01');
 	});
 });

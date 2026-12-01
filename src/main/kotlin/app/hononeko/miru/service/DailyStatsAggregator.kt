@@ -43,6 +43,7 @@ internal class DailyMediaAccumulator(
                     isEpisode = isEpisode,
                     mediaType = if (isEpisode) "show" else row.mediaType.lowercase(),
                     lastRatingKey = row.ratingKey,
+                    lastServerId = row.serverId,
                     lastTitle = displayTitle,
                 )
             }
@@ -50,28 +51,46 @@ internal class DailyMediaAccumulator(
         mediaBucket.playCount++
         mediaBucket.watchDurationSec += duration
         mediaBucket.lastRatingKey = row.ratingKey
+        mediaBucket.lastServerId = row.serverId
         mediaBucket.lastTitle = displayTitle
         if (!row.thumbPath.isNullOrBlank()) {
             mediaBucket.latestThumbRatingKey = row.ratingKey
+            mediaBucket.latestThumbServerId = row.serverId
         }
         val viewerId = canonicalUserIdFor(row.userId)
         mediaBucket.userStats.getOrPut(viewerId) { CountDuration() }.add(duration)
+    }
+
+    /** Collects the resolved `(serverId, ratingKey)` pairs of the top daily media items across all accumulated days. */
+    fun collectAvailabilityKeys(
+        metric: AnalyticsMetric,
+        fallbackServerId: String? = null,
+        target: MutableSet<Pair<String?, String>>,
+    ) {
+        for (mediaBuckets in mediaByDay.values) {
+            mediaBuckets.values
+                .sortedWith(bucketComparator(metric))
+                .take(DAILY_MEDIA_LIMIT)
+                .forEach { bucket ->
+                    val (sid, rk) = bucket.resolveKey(fallbackServerId)
+                    target += sid to rk
+                }
+        }
     }
 
     fun buildForDay(
         epochDay: Long,
         usersById: Map<String, UserRecord>,
         metric: AnalyticsMetric,
+        availability: Map<Pair<String?, String>, Boolean> = emptyMap(),
+        fallbackServerId: String? = null,
     ): List<DailyMediaPlayDto> {
         val mediaBuckets = mediaByDay[epochDay] ?: return emptyList()
         return mediaBuckets.values
+            .sortedWith(bucketComparator(metric))
+            .take(DAILY_MEDIA_LIMIT)
             .map { bucket ->
-                val resolvedRatingKey =
-                    if (bucket.isEpisode) {
-                        bucket.latestThumbRatingKey ?: bucket.lastRatingKey
-                    } else {
-                        bucket.lastRatingKey
-                    }
+                val (resolvedServerId, resolvedRatingKey) = bucket.resolveKey(fallbackServerId)
                 val viewers =
                     bucket.userStats.entries
                         .map { (userId, stats) ->
@@ -86,24 +105,48 @@ internal class DailyMediaAccumulator(
                     playCount = bucket.playCount,
                     watchDurationSec = bucket.watchDurationSec,
                     users = viewers,
+                    mediaAvailable = availability[resolvedServerId to resolvedRatingKey],
                 )
-            }.sortedWith(dailyMediaComparator(metric))
-            .take(DAILY_MEDIA_LIMIT)
+            }
     }
+
+    private fun bucketComparator(metric: AnalyticsMetric): Comparator<DailyMediaBucket> =
+        when (metric) {
+            AnalyticsMetric.PLAYS ->
+                compareByDescending<DailyMediaBucket> { it.playCount }
+                    .thenByDescending { it.watchDurationSec }
+                    .thenBy { it.lastTitle.lowercase() }
+            AnalyticsMetric.DURATION ->
+                compareByDescending<DailyMediaBucket> { it.watchDurationSec }
+                    .thenByDescending { it.playCount }
+                    .thenBy { it.lastTitle.lowercase() }
+        }
 
     private class DailyMediaBucket(
         val isEpisode: Boolean,
         val mediaType: String,
         var lastRatingKey: String,
+        var lastServerId: String?,
         var lastTitle: String,
     ) {
         var latestThumbRatingKey: String? = null
+        var latestThumbServerId: String? = null
         var playCount: Long = 0L
         var watchDurationSec: Long = 0L
         val userStats: HashMap<String, CountDuration> = HashMap()
+
+        fun resolveKey(fallbackServerId: String?): Pair<String?, String> {
+            val thumbKey = latestThumbRatingKey
+            return if (isEpisode && thumbKey != null) {
+                (latestThumbServerId ?: lastServerId ?: fallbackServerId) to thumbKey
+            } else {
+                (lastServerId ?: fallbackServerId) to lastRatingKey
+            }
+        }
     }
 }
 
+@Suppress("LongParameterList")
 internal fun buildDailyPlayStatsFromRollup(
     dailyBuckets: List<DailyUserRollupBucket>,
     usersById: Map<String, UserRecord>,
@@ -111,6 +154,8 @@ internal fun buildDailyPlayStatsFromRollup(
     canonicalUserIdFor: (String) -> String = { it },
     fixedCanonicalUserId: String? = null,
     dailyMedia: DailyMediaAccumulator? = null,
+    mediaAvailability: Map<Pair<String?, String>, Boolean> = emptyMap(),
+    fallbackServerId: String? = null,
 ): List<DailyPlayStatDto> {
     if (dailyBuckets.isEmpty()) return emptyList()
 
@@ -130,7 +175,7 @@ internal fun buildDailyPlayStatsFromRollup(
                 date = date,
                 playCount = totals.playCount,
                 watchDurationSec = totals.watchDurationSec,
-                media = dailyMedia?.buildForDay(epochDay, usersById, metric).orEmpty(),
+                media = dailyMedia?.buildForDay(epochDay, usersById, metric, mediaAvailability, fallbackServerId).orEmpty(),
                 users =
                     listOf(
                         DailyUserPlayDto(
@@ -177,7 +222,7 @@ internal fun buildDailyPlayStatsFromRollup(
                     date = LocalDate.ofEpochDay(epochDay).toString(),
                     playCount = slot.playCount,
                     watchDurationSec = slot.watchDurationSec,
-                    media = dailyMedia?.buildForDay(epochDay, usersById, metric).orEmpty(),
+                    media = dailyMedia?.buildForDay(epochDay, usersById, metric, mediaAvailability, fallbackServerId).orEmpty(),
                     users = slot.buildUsers(viewerTable, metric),
                 )
         }
@@ -195,7 +240,7 @@ internal fun buildDailyPlayStatsFromRollup(
             date = LocalDate.ofEpochDay(epochDay).toString(),
             playCount = slot.playCount,
             watchDurationSec = slot.watchDurationSec,
-            media = dailyMedia?.buildForDay(epochDay, usersById, metric).orEmpty(),
+            media = dailyMedia?.buildForDay(epochDay, usersById, metric, mediaAvailability, fallbackServerId).orEmpty(),
             users = slot.buildUsers(viewerTable, metric),
         )
     }
@@ -419,18 +464,6 @@ private fun viewerComparator(metric: AnalyticsMetric): Comparator<Triple<String,
             compareByDescending<Triple<String, Long, Long>> { it.third }
                 .thenByDescending { it.second }
                 .thenBy { it.first.lowercase() }
-    }
-
-private fun dailyMediaComparator(metric: AnalyticsMetric): Comparator<DailyMediaPlayDto> =
-    when (metric) {
-        AnalyticsMetric.PLAYS ->
-            compareByDescending<DailyMediaPlayDto> { it.playCount }
-                .thenByDescending { it.watchDurationSec }
-                .thenBy { it.title.lowercase() }
-        AnalyticsMetric.DURATION ->
-            compareByDescending<DailyMediaPlayDto> { it.watchDurationSec }
-                .thenByDescending { it.playCount }
-                .thenBy { it.title.lowercase() }
     }
 
 private fun resolveViewerLabel(

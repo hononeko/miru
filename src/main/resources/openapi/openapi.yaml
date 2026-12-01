@@ -5515,6 +5515,12 @@ components:
         stoppedAtMs:
           type: integer
           format: int64
+        mediaAvailable:
+          type: boolean
+          nullable: true
+          description: >-
+            Whether the media item is present in Miru's synced library cache (`false` when known
+            removed after a completed library sync; `null`/omitted when unknown).
 
     UserUsageStatDto:
       type: object
@@ -5750,6 +5756,12 @@ components:
         stoppedAtMs:
           type: integer
           format: int64
+        mediaAvailable:
+          type: boolean
+          nullable: true
+          description: >-
+            Whether the media item is present in Miru's synced library cache (`false` when known
+            removed after a completed library sync; `null`/omitted when unknown).
 
     HistoryListResponse:
       type: object
@@ -5803,6 +5815,12 @@ components:
         durationMs:
           type: integer
           format: int64
+        mediaAvailable:
+          type: boolean
+          nullable: true
+          description: >-
+            Whether the media item is present in Miru's synced library cache (`false` when known
+            removed after a completed library sync; `null`/omitted when unknown).
 
     HistoryStreamTechDto:
       type: object
@@ -5960,6 +5978,12 @@ components:
           type: array
           items:
             type: string
+        mediaAvailable:
+          type: boolean
+          nullable: true
+          description: >-
+            Whether the media item is present in Miru's synced library cache (`false` when known
+            removed after a completed library sync; `null`/omitted when unknown).
 
     DailyUserPlayDto:
       type: object
@@ -6023,6 +6047,12 @@ components:
         thumbUrl:
           type: string
           nullable: true
+        mediaAvailable:
+          type: boolean
+          nullable: true
+          description: >-
+            Whether the media item is present in Miru's synced library cache (`false` when known
+            removed after a completed library sync; `null`/omitted when unknown).
 
     PlatformStatDto:
       type: object
@@ -6105,6 +6135,12 @@ components:
         thumbUrl:
           type: string
           nullable: true
+        mediaAvailable:
+          type: boolean
+          nullable: true
+          description: >-
+            Whether the media item is present in Miru's synced library cache (`false` when known
+            removed after a completed library sync; `null`/omitted when unknown).
 
     HeatmapCellDto:
       type: object
@@ -7602,6 +7638,13 @@ components:
           oneOf:
             - $ref: '#/components/schemas/MediaPlaySummaryDto'
             - type: 'null'
+        removedFromServer:
+          type: boolean
+          default: false
+          description: >-
+            True when the item is no longer present on the media server and details were
+            reconstructed from Miru's recorded playback history (live metadata, artwork, and
+            technical specs are omitted).
 
     TerminateStreamRequest:
       type: object

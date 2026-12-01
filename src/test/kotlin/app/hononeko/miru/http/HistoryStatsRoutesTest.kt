@@ -20,6 +20,8 @@ import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.model.HourlyPlayBucket
 import app.hononeko.miru.persistence.model.LibrarySectionRecord
+import app.hononeko.miru.persistence.model.LibrarySnapshotRecord
+import app.hononeko.miru.persistence.model.MediaItemCacheRecord
 import app.hononeko.miru.persistence.model.MediaMetadataRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
@@ -1862,6 +1864,271 @@ class HistoryStatsRoutesTest :
                         )
                     stats.libraryBreakdown.map { it.librarySectionKey to it.librarySectionTitle } shouldContainExactly
                         listOf("1" to "Movies", "1" to "Anime")
+                }
+            }
+        }
+
+        test("populates mediaAvailable hints across history, overview, user stats, and wrapped only after deep library sync") {
+            createHistoryHarness().use { harness ->
+                val adminLogin = harness.authService.setupInitialAdmin("admin", "Admin-strong-password-123").shouldBeRight()
+                harness.serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-plex",
+                            name = "Main Plex",
+                            serverType = "PLEX",
+                            machineId = "mach-avail-1",
+                            baseUrl = "http://plex:32400",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                harness.userRepo
+                    .upsert(
+                        UserRecord(
+                            id = "u-1",
+                            serverId = "srv-plex",
+                            externalUserId = "101",
+                            username = "alice",
+                            displayName = "Alice",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+
+                val recentMs = FIXED_NOW_MS - 3_600_000L
+                listOf(
+                    PlaybackHistoryRecord(
+                        id = "h-av-1",
+                        serverId = "srv-plex",
+                        userId = "u-1",
+                        media =
+                            MediaMetadataRecord(
+                                ratingKey = "mov-present",
+                                mediaType = "movie",
+                                title = "Present Movie",
+                                librarySectionKey = "1",
+                                durationMs = 5_000_000L,
+                            ),
+                        viewOffsetMs = 5_000_000L,
+                        watchedDurationSec = 5_000,
+                        pausedDurationSec = 0,
+                        completionPercent = 100.0,
+                        isWatched = true,
+                        streamTech = StreamTechRecord(streamDecision = "direct_play"),
+                        player = PlayerRecord(playerName = "Apple TV", playerPlatform = "tvOS"),
+                        startedAtMs = recentMs - 5_000_000L,
+                        stoppedAtMs = recentMs,
+                    ),
+                    PlaybackHistoryRecord(
+                        id = "h-av-2",
+                        serverId = "srv-plex",
+                        userId = "u-1",
+                        media =
+                            MediaMetadataRecord(
+                                ratingKey = "mov-deleted",
+                                mediaType = "movie",
+                                title = "Deleted Movie",
+                                librarySectionKey = "1",
+                                durationMs = 5_000_000L,
+                            ),
+                        viewOffsetMs = 5_000_000L,
+                        watchedDurationSec = 5_000,
+                        pausedDurationSec = 0,
+                        completionPercent = 100.0,
+                        isWatched = true,
+                        streamTech = StreamTechRecord(streamDecision = "direct_play"),
+                        player = PlayerRecord(playerName = "Apple TV", playerPlatform = "tvOS"),
+                        startedAtMs = recentMs - 10_000_000L,
+                        stoppedAtMs = recentMs - 60_000L,
+                    ),
+                    PlaybackHistoryRecord(
+                        id = "h-av-3",
+                        serverId = "srv-plex",
+                        userId = "u-1",
+                        media =
+                            MediaMetadataRecord(
+                                ratingKey = "mov-deleted",
+                                mediaType = "movie",
+                                title = "Deleted Movie",
+                                librarySectionKey = "1",
+                                durationMs = 5_000_000L,
+                            ),
+                        viewOffsetMs = 5_000_000L,
+                        watchedDurationSec = 4_000,
+                        pausedDurationSec = 0,
+                        completionPercent = 90.0,
+                        isWatched = true,
+                        streamTech = StreamTechRecord(streamDecision = "direct_play"),
+                        player = PlayerRecord(playerName = "Apple TV", playerPlatform = "tvOS"),
+                        startedAtMs = recentMs - 20_000_000L,
+                        stoppedAtMs = recentMs - 120_000L,
+                    ),
+                    PlaybackHistoryRecord(
+                        id = "h-av-4",
+                        serverId = "srv-plex",
+                        userId = "u-1",
+                        media =
+                            MediaMetadataRecord(
+                                ratingKey = "ep-present",
+                                mediaType = "episode",
+                                title = "Pilot",
+                                grandparentTitle = "Present Show",
+                                librarySectionKey = "2",
+                                durationMs = 2_400_000L,
+                            ),
+                        viewOffsetMs = 2_400_000L,
+                        watchedDurationSec = 2_400,
+                        pausedDurationSec = 0,
+                        completionPercent = 100.0,
+                        isWatched = true,
+                        streamTech = StreamTechRecord(streamDecision = "direct_play"),
+                        player = PlayerRecord(playerName = "Apple TV", playerPlatform = "tvOS"),
+                        startedAtMs = recentMs - 30_000_000L,
+                        stoppedAtMs = recentMs - 180_000L,
+                    ),
+                ).forEach { harness.historyRepo.insert(it).shouldBeRight() }
+
+                testApplication {
+                    setupApp(harness)
+
+                    // Before deep sync, mediaAvailable must be null (unknown), never false
+                    val unsyncedHistory =
+                        MiruJson.decodeFromString<HistoryListResponse>(
+                            client.get("/api/v1/history") {
+                                cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    unsyncedHistory.items.forEach { it.mediaAvailable.shouldBeNull() }
+
+                    // Complete deep sync for both sections; only mov-present and ep-present remain cached
+                    harness.libraryRepo
+                        .upsertSection(
+                            LibrarySectionRecord(
+                                serverId = "srv-plex",
+                                sectionKey = "1",
+                                title = "Movies",
+                                sectionType = "movie",
+                                lastSyncedAtMs = FIXED_NOW_MS,
+                                updatedAtMs = FIXED_NOW_MS,
+                            ),
+                        ).shouldBeRight()
+                    harness.libraryRepo
+                        .upsertSection(
+                            LibrarySectionRecord(
+                                serverId = "srv-plex",
+                                sectionKey = "2",
+                                title = "TV Shows",
+                                sectionType = "show",
+                                lastSyncedAtMs = FIXED_NOW_MS,
+                                updatedAtMs = FIXED_NOW_MS,
+                            ),
+                        ).shouldBeRight()
+                    harness.libraryRepo
+                        .insertSnapshot(
+                            LibrarySnapshotRecord(
+                                id = "snap-1",
+                                serverId = "srv-plex",
+                                sectionKey = "1",
+                                capturedAtMs = FIXED_NOW_MS,
+                                itemCount = 1,
+                                childCount = 0,
+                                leafCount = 1,
+                                totalSizeBytes = 1_000L,
+                                totalDurationMs = 5_000_000L,
+                            ),
+                        ).shouldBeRight()
+                    harness.libraryRepo
+                        .insertSnapshot(
+                            LibrarySnapshotRecord(
+                                id = "snap-2",
+                                serverId = "srv-plex",
+                                sectionKey = "2",
+                                capturedAtMs = FIXED_NOW_MS,
+                                itemCount = 1,
+                                childCount = 1,
+                                leafCount = 1,
+                                totalSizeBytes = 1_000L,
+                                totalDurationMs = 2_400_000L,
+                            ),
+                        ).shouldBeRight()
+                    harness.libraryRepo
+                        .upsertMediaItems(
+                            listOf(
+                                MediaItemCacheRecord(
+                                    serverId = "srv-plex",
+                                    ratingKey = "mov-present",
+                                    sectionKey = "1",
+                                    mediaType = "movie",
+                                    title = "Present Movie",
+                                    addedAtMs = 1_000L,
+                                    updatedAtMs = FIXED_NOW_MS,
+                                ),
+                                MediaItemCacheRecord(
+                                    serverId = "srv-plex",
+                                    ratingKey = "ep-present",
+                                    sectionKey = "2",
+                                    mediaType = "episode",
+                                    title = "Pilot",
+                                    grandparentTitle = "Present Show",
+                                    grandparentRatingKey = "show-present",
+                                    addedAtMs = 1_000L,
+                                    updatedAtMs = FIXED_NOW_MS,
+                                ),
+                            ),
+                        ).shouldBeRight()
+
+                    val syncedHistory =
+                        MiruJson.decodeFromString<HistoryListResponse>(
+                            client.get("/api/v1/history") {
+                                cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    syncedHistory.items.associate { it.id to it.mediaAvailable } shouldBe
+                        mapOf("h-av-1" to true, "h-av-2" to false, "h-av-3" to false, "h-av-4" to true)
+
+                    val deletedDetail =
+                        MiruJson.decodeFromString<HistoryDetailResponse>(
+                            client.get("/api/v1/history/h-av-2") {
+                                cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    deletedDetail.media.mediaAvailable shouldBe false
+
+                    val overview =
+                        MiruJson.decodeFromString<OverviewStatsResponse>(
+                            client.get("/api/v1/stats/overview?range=7d") {
+                                cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    overview.topMovies.associate { it.ratingKey to it.mediaAvailable } shouldBe
+                        mapOf("mov-deleted" to false, "mov-present" to true)
+                    overview.topShows.associate { it.ratingKey to it.mediaAvailable } shouldBe
+                        mapOf("ep-present" to true)
+                    overview.playsPerDay
+                        .flatMap { it.media }
+                        .associate { it.ratingKey to it.mediaAvailable } shouldBe
+                        mapOf("mov-deleted" to false, "mov-present" to true, "ep-present" to true)
+
+                    val userStats =
+                        MiruJson.decodeFromString<UserStatsResponse>(
+                            client.get("/api/v1/users/u-1/stats?range=7d") {
+                                cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    userStats.mostRewatched.associate { it.ratingKey to it.mediaAvailable } shouldBe
+                        mapOf("mov-deleted" to false)
+
+                    val wrapped =
+                        MiruJson.decodeFromString<WrappedStatsResponse>(
+                            client.get("/api/v1/stats/wrapped/2026") {
+                                cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    wrapped.topMovies.associate { it.ratingKey to it.mediaAvailable } shouldBe
+                        mapOf("mov-deleted" to false, "mov-present" to true)
+                    wrapped.mostRewatched.associate { it.ratingKey to it.mediaAvailable } shouldBe
+                        mapOf("mov-deleted" to false)
                 }
             }
         }

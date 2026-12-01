@@ -17,14 +17,30 @@
 		mediaUserLabel
 	} from '$lib/utils';
 
+	type OpenMediaMeta = {
+		serverId?: string | null;
+		mediaAvailable?: boolean | null;
+		title?: string | null;
+		serverName?: string | null;
+	};
+
 	type Props = {
 		detail: HistoryDetailResponse;
-		onopenMedia: (ratingKey: string, serverId?: string | null) => void;
+		onopenMedia: (ratingKey: string, meta?: OpenMediaMeta) => void;
 	};
 
 	let { detail, onopenMedia }: Props = $props();
 
 	const titles = $derived(formatMediaTitle(detail.media));
+
+	function triggerOpenMedia() {
+		onopenMedia(detail.media.ratingKey, {
+			serverId: detail.serverId,
+			mediaAvailable: detail.media.mediaAvailable,
+			title: titles.primary,
+			serverName: detail.serverName
+		});
+	}
 	const decision = $derived(getDecisionMeta(detail.streamTech.streamDecision, detail.streamTech.hwTranscode));
 	const pct = $derived(Math.min(100, Math.max(0, detail.completionPercent)));
 	const userLabel = $derived(
@@ -77,7 +93,7 @@
 	<div class="flex items-start gap-3.5">
 		<button
 			type="button"
-			onclick={() => onopenMedia(detail.media.ratingKey, detail.serverId)}
+			onclick={triggerOpenMedia}
 			aria-label={`View media details for ${titles.primary}`}
 			class="shrink-0 cursor-pointer rounded-lg transition-transform hover:scale-[1.02] motion-reduce:transition-none motion-reduce:hover:scale-100"
 		>
@@ -93,7 +109,7 @@
 		<div class="flex min-w-0 flex-1 flex-col gap-1.5">
 			<button
 				type="button"
-				onclick={() => onopenMedia(detail.media.ratingKey, detail.serverId)}
+				onclick={triggerOpenMedia}
 				class="cursor-pointer text-left hover:underline"
 			>
 				<h3 class="font-display text-xl font-bold leading-tight text-fg-primary">
@@ -125,7 +141,7 @@
 				{/if}
 				<button
 					type="button"
-					onclick={() => onopenMedia(detail.media.ratingKey, detail.serverId)}
+					onclick={triggerOpenMedia}
 					class="inline-flex min-h-6 cursor-pointer items-center font-heading text-xs font-semibold text-cyan-hi hover:underline"
 				>
 					Media info →

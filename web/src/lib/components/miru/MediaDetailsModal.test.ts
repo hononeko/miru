@@ -33,6 +33,7 @@ function makeDetails(overrides: Partial<MediaDetailsResponse> = {}): MediaDetail
 			transcode: 0,
 			totalWatchDurationSec: 30
 		},
+		removedFromServer: false,
 		...overrides
 	};
 }
@@ -187,5 +188,69 @@ describe('MediaDetailsModal', () => {
 		await fireEvent.click(closeIconBtn);
 		expect(closeSpy).toHaveBeenCalledTimes(1);
 		closeSpy.mockRestore();
+	});
+
+	it('renders calm archived banner and recorded stats without artwork, synopsis, external link, or Retry when removedFromServer is true', () => {
+		mediaDetailsModal.isOpen = true;
+		mediaDetailsModal.loading = false;
+		mediaDetailsModal.error = null;
+		mediaDetailsModal.data = makeDetails({
+			ratingKey: 'del-ep-1',
+			mediaType: 'episode',
+			title: 'Lost Pilot',
+			grandparentTitle: 'Archived Show',
+			parentTitle: 'Season 1',
+			parentIndex: 1,
+			mediaIndex: 1,
+			serverId: 'srv-1',
+			serverName: 'Main Plex',
+			serverType: 'plex',
+			librarySectionTitle: 'TV Shows',
+			thumbUrl: null,
+			artUrl: null,
+			externalUrl: 'https://app.plex.tv/desktop/#!/server/mach-1/details?key=%2Flibrary%2Fmetadata%2Fdel-ep-1',
+			summary: null,
+			technical: null,
+			series: null,
+			season: null,
+			removedFromServer: true,
+			playSummary: {
+				totalPlays: 4,
+				uniqueUsers: 2,
+				averageCompletionPercent: 95,
+				directPlay: 3,
+				directStream: 1,
+				transcode: 0,
+				totalWatchDurationSec: 7200
+			}
+		});
+
+		const { container } = render(MediaDetailsModal);
+
+		expect(screen.getByTestId('media-details-archived-banner')).toBeTruthy();
+		expect(screen.getByText(/no longer in Main Plex's library/i)).toBeTruthy();
+		expect(screen.getByText('Miru Play Summary')).toBeTruthy();
+		expect(screen.getByText('3 Direct Play')).toBeTruthy();
+		expect(screen.queryByText('Synopsis')).toBeNull();
+		expect(screen.queryByText('Technical Specs')).toBeNull();
+		expect(screen.queryByRole('link', { name: /Open in|Open on server/ })).toBeNull();
+		expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+		expect(container.querySelector('img')).toBeNull();
+
+		const historyLink = screen.getByRole('link', { name: /Filter in History/i });
+		expect(historyLink.getAttribute('href')).toContain('q=Archived+Show');
+	});
+
+	it('shows Retry button in modal error view for transient failures', () => {
+		mediaDetailsModal.isOpen = true;
+		mediaDetailsModal.loading = false;
+		mediaDetailsModal.ratingKey = '54321';
+		mediaDetailsModal.error = 'Plex server is temporarily unreachable';
+		mediaDetailsModal.data = null;
+
+		render(MediaDetailsModal);
+		expect(screen.getByText('Unable to load media details')).toBeTruthy();
+		expect(screen.getByText('Plex server is temporarily unreachable')).toBeTruthy();
+		expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
 	});
 });

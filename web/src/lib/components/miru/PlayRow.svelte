@@ -27,6 +27,7 @@
 		username?: string | null;
 		displayName?: string | null;
 		userDeactivated?: boolean;
+		mediaAvailable?: boolean | null;
 	};
 </script>
 
@@ -80,9 +81,15 @@
 	const meta = $derived([titles.secondary, who, player].filter(Boolean).join(' · '));
 	const isWholeCardClickable = $derived(clickableCard && !onopen);
 
-	function openMedia() {
+	function openMedia(event: MouseEvent) {
 		const sid = play.serverId?.trim();
-		void mediaDetailsModal.open(play.ratingKey, sid ? { serverId: sid } : undefined);
+		void mediaDetailsModal.open(play.ratingKey, {
+			...(sid ? { serverId: sid } : {}),
+			mediaAvailable: play.mediaAvailable,
+			title: titles.primary,
+			serverName: play.serverName,
+			anchorEl: event.currentTarget instanceof HTMLElement ? event.currentTarget : null
+		});
 	}
 </script>
 

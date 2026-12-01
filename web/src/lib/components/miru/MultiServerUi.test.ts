@@ -257,7 +257,8 @@ describe('Multi-server UI components', () => {
 				directStream: 0,
 				transcode: 0,
 				totalWatchDurationSec: 600
-			}
+			},
+			removedFromServer: false
 		};
 		mediaDetailsModal.isOpen = true;
 		mediaDetailsModal.loading = false;

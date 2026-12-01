@@ -16,6 +16,7 @@
 	import { authStore } from '$stores/auth.svelte';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
+	import { serversStore } from '$stores/servers.svelte';
 	import {
 		cn,
 		formatCount,
@@ -331,10 +332,14 @@
 				{range}
 				metric={analyticsMetric}
 				loading={loadingStats && !overview}
-				onselect={(item) =>
+				onselect={(item, anchorEl) =>
 					void mediaDetailsModal.open(item.ratingKey, {
 						preferSeries: item.kind === 'TV Show',
-						...(selectedServerId ? { serverId: selectedServerId } : {})
+						...(selectedServerId ? { serverId: selectedServerId } : {}),
+						mediaAvailable: item.mediaAvailable,
+						title: item.title,
+						serverName: selectedServerId ? serversStore.byId(selectedServerId)?.name : null,
+						anchorEl
 					})}
 			/>
 		</section>

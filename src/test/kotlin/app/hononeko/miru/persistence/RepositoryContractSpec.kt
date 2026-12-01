@@ -182,6 +182,7 @@ fun repositoryContractSpec(handleProvider: () -> DatabaseHandle): TestFactory =
         libraryGrowthTests { ctx }
         librarySnapshotCompactionTests { ctx }
         libraryGrandparentTests { ctx }
+        libraryMediaAvailabilityTests { ctx }
         mediaPlayTests { ctx }
         watchTimePlayTests { ctx }
         staleMediaTests { ctx }
@@ -1958,6 +1959,176 @@ private fun FunSpecRootScope.libraryGrandparentTests(ctxProvider: () -> Contract
 
             ctx.library.upsertMediaItems(listOf(cachedItem("202", "episode", "2", "Severance", "200"))).shouldBeRight()
             ctx.library.lacksGrandparentKeys("srv-1").shouldBeRight() shouldBe false
+        }
+    }
+}
+
+@Suppress("LongMethod")
+private fun FunSpecRootScope.libraryMediaAvailabilityTests(ctxProvider: () -> ContractContext) {
+    context("LibraryRepository findMediaAvailability and PlaybackHistoryRepository findLatestByRatingKey") {
+        test("returns null (omitted) for unsynced or partially synced servers, and true/false once deep synced") {
+            val ctx = ctxProvider()
+            ctx.servers.upsert(sampleServer(id = "srv-unsynced", machineId = "mach-unsynced")).shouldBeRight()
+            ctx.servers.upsert(sampleServer(id = "srv-fast", machineId = "mach-fast")).shouldBeRight()
+            ctx.servers.upsert(sampleServer(id = "srv-partial", machineId = "mach-partial")).shouldBeRight()
+            ctx.servers.upsert(sampleServer(id = "srv-synced", machineId = "mach-synced")).shouldBeRight()
+            ctx.servers.upsert(sampleServer(id = "srv-empty", machineId = "mach-empty")).shouldBeRight()
+
+            fun section(
+                serverId: String,
+                sectionKey: String,
+                title: String,
+            ) = LibrarySectionRecord(
+                serverId = serverId,
+                sectionKey = sectionKey,
+                title = title,
+                sectionType = "movie",
+                lastSyncedAtMs = 1_000L,
+                updatedAtMs = 1_000L,
+            )
+
+            ctx.library.findMediaAvailability(emptySet()).shouldBeRight() shouldBe emptyMap()
+            ctx.library.findMediaAvailability(setOf("srv-unsynced" to "   ")).shouldBeRight() shouldBe emptyMap()
+
+            // Unsynced server: never returns false
+            ctx.library
+                .findMediaAvailability(setOf("srv-unsynced" to "rk-missing"))
+                .shouldBeRight() shouldBe emptyMap()
+
+            // Fast-count only server (library_sections populated, no snapshots or media_items_cache): never returns false
+            ctx.library.upsertSection(section("srv-fast", "1", "Movies")).shouldBeRight()
+            ctx.library
+                .findMediaAvailability(setOf("srv-fast" to "rk-missing"))
+                .shouldBeRight() shouldBe emptyMap()
+
+            // Partially synced server (sec-1 synced, sec-2 not yet deep synced): present -> true, absent -> null
+            ctx.library.upsertSection(section("srv-partial", "1", "Movies")).shouldBeRight()
+            ctx.library.upsertSection(section("srv-partial", "2", "Shows")).shouldBeRight()
+            ctx.library
+                .upsertMediaItems(listOf(cachedItem("p-1", "movie", "1", serverId = "srv-partial")))
+                .shouldBeRight()
+            ctx.library
+                .findMediaAvailability(setOf("srv-partial" to "p-1", "srv-partial" to "p-unknown"))
+                .shouldBeRight() shouldBe mapOf(("srv-partial" to "p-1") to true)
+
+            // Fully synced server (every section has snapshot or cache): matches rating_key and grandparent_rating_key
+            ctx.library.upsertSection(section("srv-synced", "1", "Movies")).shouldBeRight()
+            ctx.library.upsertSection(section("srv-synced", "2", "Shows")).shouldBeRight()
+            ctx.library
+                .insertSnapshot(sampleSnapshot(id = "snap-s1", serverId = "srv-synced", sectionKey = "1", capturedAtMs = 1_000L))
+                .shouldBeRight()
+            ctx.library
+                .insertSnapshot(sampleSnapshot(id = "snap-s2", serverId = "srv-synced", sectionKey = "2", capturedAtMs = 1_000L))
+                .shouldBeRight()
+            ctx.library
+                .upsertMediaItems(
+                    listOf(
+                        cachedItem("m-1", "movie", "1", serverId = "srv-synced"),
+                        cachedItem("ep-1", "episode", "2", "Severance", "show-1", serverId = "srv-synced"),
+                    ),
+                ).shouldBeRight()
+
+            // Empty deep-synced server (snapshot exists, cache emptied after deletion): missing -> false
+            ctx.library.upsertSection(section("srv-empty", "1", "Movies")).shouldBeRight()
+            ctx.library
+                .insertSnapshot(sampleSnapshot(id = "snap-e1", serverId = "srv-empty", sectionKey = "1", capturedAtMs = 1_000L))
+                .shouldBeRight()
+
+            ctx.library
+                .findMediaAvailability(
+                    setOf(
+                        "srv-synced" to "m-1",
+                        "srv-synced" to "ep-1",
+                        "srv-synced" to "show-1",
+                        "srv-synced" to "deleted-1",
+                        "srv-empty" to "deleted-2",
+                        null to "m-1",
+                        null to "show-1",
+                        null to "missing-global",
+                    ),
+                ).shouldBeRight() shouldBe
+                mapOf(
+                    ("srv-synced" to "m-1") to true,
+                    ("srv-synced" to "ep-1") to true,
+                    ("srv-synced" to "show-1") to true,
+                    ("srv-synced" to "deleted-1") to false,
+                    ("srv-empty" to "deleted-2") to false,
+                    (null to "m-1") to true,
+                    (null to "show-1") to true,
+                    // null to "missing-global" is omitted because srv-fast and srv-partial are not fully deep-synced
+                )
+
+            // Once all servers with sections have snapshots, unscoped missing key resolves to false
+            ctx.library
+                .insertSnapshot(sampleSnapshot(id = "snap-fast", serverId = "srv-fast", sectionKey = "1", capturedAtMs = 1_000L))
+                .shouldBeRight()
+            ctx.library
+                .insertSnapshot(sampleSnapshot(id = "snap-p2", serverId = "srv-partial", sectionKey = "2", capturedAtMs = 1_000L))
+                .shouldBeRight()
+            ctx.library
+                .findMediaAvailability(setOf(null to "missing-global", null to "m-1"))
+                .shouldBeRight() shouldBe
+                mapOf(
+                    (null to "m-1") to true,
+                    (null to "missing-global") to false,
+                )
+        }
+
+        test("findLatestByRatingKey returns latest play respecting serverId and allowedUserIds") {
+            val ctx = ctxProvider()
+            ctx.servers.upsert(sampleServer(id = "srv-1", machineId = "mach-1")).shouldBeRight()
+            ctx.servers.upsert(sampleServer(id = "srv-2", machineId = "mach-2")).shouldBeRight()
+            ctx.users.upsert(sampleUser(id = "u-1", serverId = "srv-1", externalUserId = "1", username = "alice")).shouldBeRight()
+            ctx.users.upsert(sampleUser(id = "u-2", serverId = "srv-1", externalUserId = "2", username = "bob")).shouldBeRight()
+            ctx.users.upsert(sampleUser(id = "u-3", serverId = "srv-2", externalUserId = "3", username = "carol")).shouldBeRight()
+
+            ctx.history.findLatestByRatingKey("").shouldBeRight().shouldBeNull()
+            ctx.history.findLatestByRatingKey("rk-1", allowedUserIds = emptySet()).shouldBeRight().shouldBeNull()
+
+            ctx.history
+                .insert(
+                    sampleHistory(
+                        id = "h-old",
+                        serverId = "srv-1",
+                        userId = "u-1",
+                        ratingKey = "rk-1",
+                        title = "Old Title",
+                        stoppedAtMs = 10_000L,
+                    ),
+                ).shouldBeRight()
+            ctx.history
+                .insert(
+                    sampleHistory(
+                        id = "h-new",
+                        serverId = "srv-1",
+                        userId = "u-2",
+                        ratingKey = "rk-1",
+                        title = "Newer Title",
+                        stoppedAtMs = 20_000L,
+                    ),
+                ).shouldBeRight()
+            ctx.history
+                .insert(
+                    sampleHistory(
+                        id = "h-srv2",
+                        serverId = "srv-2",
+                        userId = "u-3",
+                        ratingKey = "rk-1",
+                        title = "Server 2 Title",
+                        stoppedAtMs = 30_000L,
+                    ),
+                ).shouldBeRight()
+
+            ctx.history.findLatestByRatingKey("rk-1").shouldBeRight()?.id shouldBe "h-srv2"
+            ctx.history.findLatestByRatingKey("rk-1", serverId = "srv-1").shouldBeRight()?.id shouldBe "h-new"
+            ctx.history
+                .findLatestByRatingKey("rk-1", allowedUserIds = setOf("u-1"), serverId = "srv-1")
+                .shouldBeRight()
+                ?.id shouldBe "h-old"
+            ctx.history
+                .findLatestByRatingKey("rk-1", allowedUserIds = setOf("u-1"), serverId = "srv-2")
+                .shouldBeRight()
+                .shouldBeNull()
         }
     }
 }

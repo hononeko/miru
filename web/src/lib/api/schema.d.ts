@@ -1871,6 +1871,8 @@ export interface components {
             startedAtMs: number;
             /** Format: int64 */
             stoppedAtMs: number;
+            /** @description Whether the media item is present in Miru's synced library cache (`false` when known removed after a completed library sync; `null`/omitted when unknown). */
+            mediaAvailable?: boolean | null;
         };
         UserUsageStatDto: {
             name: string;
@@ -1976,6 +1978,8 @@ export interface components {
             startedAtMs: number;
             /** Format: int64 */
             stoppedAtMs: number;
+            /** @description Whether the media item is present in Miru's synced library cache (`false` when known removed after a completed library sync; `null`/omitted when unknown). */
+            mediaAvailable?: boolean | null;
         };
         HistoryListResponse: {
             items: components["schemas"]["HistoryItemDto"][];
@@ -1998,6 +2002,8 @@ export interface components {
             librarySectionKey?: string | null;
             /** Format: int64 */
             durationMs: number;
+            /** @description Whether the media item is present in Miru's synced library cache (`false` when known removed after a completed library sync; `null`/omitted when unknown). */
+            mediaAvailable?: boolean | null;
         };
         HistoryStreamTechDto: {
             streamDecision: string;
@@ -2061,6 +2067,8 @@ export interface components {
             /** Format: int64 */
             watchDurationSec: number;
             users: string[];
+            /** @description Whether the media item is present in Miru's synced library cache (`false` when known removed after a completed library sync; `null`/omitted when unknown). */
+            mediaAvailable?: boolean | null;
         };
         DailyUserPlayDto: {
             userId: string;
@@ -2095,6 +2103,8 @@ export interface components {
             /** Format: int64 */
             watchDurationSec: number;
             thumbUrl?: string | null;
+            /** @description Whether the media item is present in Miru's synced library cache (`false` when known removed after a completed library sync; `null`/omitted when unknown). */
+            mediaAvailable?: boolean | null;
         };
         PlatformStatDto: {
             platform: string;
@@ -2131,6 +2141,8 @@ export interface components {
             /** Format: int64 */
             watchDurationSec: number;
             thumbUrl?: string | null;
+            /** @description Whether the media item is present in Miru's synced library cache (`false` when known removed after a completed library sync; `null`/omitted when unknown). */
+            mediaAvailable?: boolean | null;
         };
         HeatmapCellDto: {
             /**
@@ -2755,6 +2767,11 @@ export interface components {
             season?: components["schemas"]["SeasonDetailsDto"] | null;
             playSummary: components["schemas"]["MediaPlaySummaryDto"];
             seriesPlaySummary?: components["schemas"]["MediaPlaySummaryDto"] | null;
+            /**
+             * @description True when the item is no longer present on the media server and details were reconstructed from Miru's recorded playback history (live metadata, artwork, and technical specs are omitted).
+             * @default false
+             */
+            removedFromServer: boolean;
         };
         TerminateStreamRequest: {
             reason?: string | null;

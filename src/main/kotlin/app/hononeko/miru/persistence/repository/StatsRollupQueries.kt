@@ -49,10 +49,12 @@ private data class RankedMediaKey(
 )
 
 private data class LatestPlayMeta(
+    val serverId: String,
     val ratingKey: String,
     val mediaType: String,
     val title: String,
     val grandparentTitle: String?,
+    val thumbServerId: String?,
     val thumbRatingKey: String?,
     val thumbPath: String?,
 )
@@ -524,6 +526,7 @@ internal fun queryTopMediaRollup(
                         playCount = candidate.playCount,
                         watchDurationSec = candidate.watchDurationSec,
                         thumbPath = meta.thumbPath,
+                        serverId = meta.serverId,
                     )
                 }.sortedWith(topCandidateComparator(metric))
                 .take(limit)
@@ -538,12 +541,14 @@ internal fun queryTopMediaRollup(
                 .mapNotNull { candidate ->
                     val meta = metaByKey[candidate.key] ?: return@mapNotNull null
                     val resolvedRatingKey = meta.thumbRatingKey ?: meta.ratingKey
+                    val resolvedServerId = if (meta.thumbRatingKey != null) meta.thumbServerId ?: meta.serverId else meta.serverId
                     TopMediaRollupCandidate(
                         ratingKey = resolvedRatingKey,
                         title = meta.title,
                         playCount = candidate.playCount,
                         watchDurationSec = candidate.watchDurationSec,
                         thumbPath = meta.thumbPath,
+                        serverId = resolvedServerId,
                     )
                 }.sortedWith(topCandidateComparator(metric))
                 .take(limit)
@@ -620,6 +625,7 @@ internal fun queryMostRewatched(
                 playCount = candidate.playCount,
                 watchDurationSec = candidate.watchDurationSec,
                 thumbPath = meta.thumbPath,
+                serverId = meta.serverId,
             )
         }.sortedWith(rewatchedCandidateComparator(metric))
         .take(limit)
@@ -828,7 +834,7 @@ private fun lookupLatestRatingKeysPerKey(
     result: MutableMap<String, LatestPlayMeta>,
 ) {
     val latestSql =
-        "SELECT rating_key, media_type, title, grandparent_title, thumb_path " +
+        "SELECT server_id, rating_key, media_type, title, grandparent_title, thumb_path " +
             "FROM playback_history WHERE $baseWhere ORDER BY stopped_at_ms DESC, id DESC LIMIT 1"
     jdbc.prepareStatement(latestSql).use { latestStmt ->
         for (ratingKey in ratingKeys) {
@@ -836,10 +842,20 @@ private fun lookupLatestRatingKeysPerKey(
             bindParams(latestStmt, baseParams, startIndex = 2)
             latestStmt.executeQuery().use { rs ->
                 if (rs.next()) {
-                    val rk = rs.getString(1)
-                    val thumb = rs.getString(5)?.takeIf { it.isNotBlank() }
+                    val sid = rs.getString(1)
+                    val rk = rs.getString(2)
+                    val thumb = rs.getString(6)?.takeIf { it.isNotBlank() }
                     result[ratingKey] =
-                        LatestPlayMeta(rk, rs.getString(2), rs.getString(3), rs.getString(4), if (thumb != null) rk else null, thumb)
+                        LatestPlayMeta(
+                            serverId = sid,
+                            ratingKey = rk,
+                            mediaType = rs.getString(3),
+                            title = rs.getString(4),
+                            grandparentTitle = rs.getString(5),
+                            thumbServerId = if (thumb != null) sid else null,
+                            thumbRatingKey = if (thumb != null) rk else null,
+                            thumbPath = thumb,
+                        )
                 }
             }
         }
@@ -855,7 +871,7 @@ private fun fillMissingThumbs(
 ) {
     if (missingKeys.isEmpty()) return
     val thumbSql =
-        "SELECT rating_key, thumb_path " +
+        "SELECT server_id, rating_key, thumb_path " +
             "FROM playback_history WHERE $baseWhere AND $NON_BLANK_THUMB_SQL ORDER BY stopped_at_ms DESC, id DESC"
     jdbc.prepareStatement(thumbSql).use { thumbStmt ->
         for (key in missingKeys) {
@@ -864,7 +880,12 @@ private fun fillMissingThumbs(
             val foundThumb = findFirstNonBlankThumb(thumbStmt)
             if (foundThumb != null) {
                 val existing = result.getValue(key)
-                result[key] = existing.copy(thumbRatingKey = foundThumb.first, thumbPath = foundThumb.second)
+                result[key] =
+                    existing.copy(
+                        thumbServerId = foundThumb.first,
+                        thumbRatingKey = foundThumb.second,
+                        thumbPath = foundThumb.third,
+                    )
             }
         }
     }
@@ -886,10 +907,10 @@ private fun lookupLatestRatingKeysLateralPg(
     appendHistoryScopeClauses(clauses, params, scope, prefix = "p.")
     val sql =
         """
-        SELECT k.key, latest.rating_key, latest.media_type, latest.title, latest.grandparent_title, latest.thumb_path
+        SELECT k.key, latest.server_id, latest.rating_key, latest.media_type, latest.title, latest.grandparent_title, latest.thumb_path
         FROM UNNEST(?::text[]) AS k(key)
         CROSS JOIN LATERAL (
-            SELECT p.rating_key, p.media_type, p.title, p.grandparent_title, p.thumb_path
+            SELECT p.server_id, p.rating_key, p.media_type, p.title, p.grandparent_title, p.thumb_path
             FROM playback_history p
             WHERE ${clauses.joinToString(" AND ")}
             ORDER BY p.stopped_at_ms DESC, p.id DESC
@@ -904,10 +925,20 @@ private fun lookupLatestRatingKeysLateralPg(
             stmt.executeQuery().use { rs ->
                 while (rs.next()) {
                     val key = rs.getString(1)
-                    val rk = rs.getString(2)
-                    val thumb = rs.getString(6)?.takeIf { it.isNotBlank() }
+                    val sid = rs.getString(2)
+                    val rk = rs.getString(3)
+                    val thumb = rs.getString(7)?.takeIf { it.isNotBlank() }
                     result[key] =
-                        LatestPlayMeta(rk, rs.getString(3), rs.getString(4), rs.getString(5), if (thumb != null) rk else null, thumb)
+                        LatestPlayMeta(
+                            serverId = sid,
+                            ratingKey = rk,
+                            mediaType = rs.getString(4),
+                            title = rs.getString(5),
+                            grandparentTitle = rs.getString(6),
+                            thumbServerId = if (thumb != null) sid else null,
+                            thumbRatingKey = if (thumb != null) rk else null,
+                            thumbPath = thumb,
+                        )
                 }
             }
         }
@@ -959,7 +990,7 @@ private fun lookupLatestShowsPerKey(
     result: MutableMap<String, LatestPlayMeta>,
 ) {
     val latestSql =
-        "SELECT rating_key, media_type, title, grandparent_title, thumb_path " +
+        "SELECT server_id, rating_key, media_type, title, grandparent_title, thumb_path " +
             "FROM playback_history WHERE $baseWhere ORDER BY stopped_at_ms DESC, id DESC LIMIT 1"
     jdbc.prepareStatement(latestSql).use { latestStmt ->
         for (showKey in showKeys) {
@@ -967,16 +998,19 @@ private fun lookupLatestShowsPerKey(
             bindParams(latestStmt, baseParams, startIndex = 2)
             latestStmt.executeQuery().use { rs ->
                 if (rs.next()) {
-                    val rk = rs.getString(1)
-                    val rawTitle = rs.getString(3)
-                    val gp = rs.getString(4)
-                    val thumb = rs.getString(5)?.takeIf { it.isNotBlank() }
+                    val sid = rs.getString(1)
+                    val rk = rs.getString(2)
+                    val rawTitle = rs.getString(4)
+                    val gp = rs.getString(5)
+                    val thumb = rs.getString(6)?.takeIf { it.isNotBlank() }
                     result[showKey] =
                         LatestPlayMeta(
+                            serverId = sid,
                             ratingKey = rk,
-                            mediaType = rs.getString(2),
+                            mediaType = rs.getString(3),
                             title = normalizeShowTitle(gp, rawTitle),
                             grandparentTitle = gp,
+                            thumbServerId = if (thumb != null) sid else null,
                             thumbRatingKey = if (thumb != null) rk else null,
                             thumbPath = thumb,
                         )
@@ -1001,10 +1035,10 @@ private fun lookupLatestShowsLateralPg(
     appendHistoryScopeClauses(clauses, params, scope, prefix = "p.")
     val sql =
         """
-        SELECT k.key, latest.rating_key, latest.media_type, latest.title, latest.grandparent_title, latest.thumb_path
+        SELECT k.key, latest.server_id, latest.rating_key, latest.media_type, latest.title, latest.grandparent_title, latest.thumb_path
         FROM UNNEST(?::text[]) AS k(key)
         CROSS JOIN LATERAL (
-            SELECT p.rating_key, p.media_type, p.title, p.grandparent_title, p.thumb_path
+            SELECT p.server_id, p.rating_key, p.media_type, p.title, p.grandparent_title, p.thumb_path
             FROM playback_history p
             WHERE ${clauses.joinToString(" AND ")}
             ORDER BY p.stopped_at_ms DESC, p.id DESC
@@ -1019,16 +1053,19 @@ private fun lookupLatestShowsLateralPg(
             stmt.executeQuery().use { rs ->
                 while (rs.next()) {
                     val key = rs.getString(1)
-                    val rk = rs.getString(2)
-                    val rawTitle = rs.getString(4)
-                    val gp = rs.getString(5)
-                    val thumb = rs.getString(6)?.takeIf { it.isNotBlank() }
+                    val sid = rs.getString(2)
+                    val rk = rs.getString(3)
+                    val rawTitle = rs.getString(5)
+                    val gp = rs.getString(6)
+                    val thumb = rs.getString(7)?.takeIf { it.isNotBlank() }
                     result[key] =
                         LatestPlayMeta(
+                            serverId = sid,
                             ratingKey = rk,
-                            mediaType = rs.getString(3),
+                            mediaType = rs.getString(4),
                             title = normalizeShowTitle(gp, rawTitle),
                             grandparentTitle = gp,
+                            thumbServerId = if (thumb != null) sid else null,
                             thumbRatingKey = if (thumb != null) rk else null,
                             thumbPath = thumb,
                         )
@@ -1052,6 +1089,7 @@ private fun lookupShowMetadataKotlinFallback(
 
     PlaybackHistoryTable
         .select(
+            PlaybackHistoryTable.serverId,
             PlaybackHistoryTable.ratingKey,
             PlaybackHistoryTable.mediaType,
             PlaybackHistoryTable.title,
@@ -1066,15 +1104,18 @@ private fun lookupShowMetadataKotlinFallback(
             val showKey = normalizeShowKey(gp, rawTitle)
             if (showKey !in targetShowKeys) return@forEach
 
+            val sid = row[PlaybackHistoryTable.serverId]
             val rk = row[PlaybackHistoryTable.ratingKey]
             val thumb = row[PlaybackHistoryTable.thumbPath]?.takeIf { it.isNotBlank() }
             if (remainingLatest.remove(showKey)) {
                 result[showKey] =
                     LatestPlayMeta(
+                        serverId = sid,
                         ratingKey = rk,
                         mediaType = row[PlaybackHistoryTable.mediaType],
                         title = normalizeShowTitle(gp, rawTitle),
                         grandparentTitle = gp,
+                        thumbServerId = if (thumb != null) sid else null,
                         thumbRatingKey = if (thumb != null) rk else null,
                         thumbPath = thumb,
                     )
@@ -1084,19 +1125,20 @@ private fun lookupShowMetadataKotlinFallback(
             } else if (thumb != null && remainingThumb.remove(showKey)) {
                 val existing = result[showKey]
                 if (existing != null) {
-                    result[showKey] = existing.copy(thumbRatingKey = rk, thumbPath = thumb)
+                    result[showKey] = existing.copy(thumbServerId = sid, thumbRatingKey = rk, thumbPath = thumb)
                 }
             }
         }
 }
 
-private fun findFirstNonBlankThumb(stmt: PreparedStatement): Pair<String, String>? {
+private fun findFirstNonBlankThumb(stmt: PreparedStatement): Triple<String, String, String>? {
     stmt.executeQuery().use { rs ->
         while (rs.next()) {
-            val rk = rs.getString(1)
-            val thumb = rs.getString(2)
+            val sid = rs.getString(1)
+            val rk = rs.getString(2)
+            val thumb = rs.getString(3)
             if (!thumb.isNullOrBlank()) {
-                return rk to thumb
+                return Triple(sid, rk, thumb)
             }
         }
     }

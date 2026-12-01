@@ -75,6 +75,7 @@ data class TopMediaRollupCandidate(
     val playCount: Long,
     val watchDurationSec: Long,
     val thumbPath: String?,
+    val serverId: String? = null,
 )
 
 /** Ranked top movies, top shows, and unique title counts for a stats window. */
@@ -98,6 +99,7 @@ data class RewatchedMediaRollupCandidate(
     val playCount: Long,
     val watchDurationSec: Long,
     val thumbPath: String?,
+    val serverId: String? = null,
 )
 
 /** Narrow projection of a play for short-range (`7d`/`30d`/`90d`) per-day media tooltips. */
@@ -110,4 +112,5 @@ data class DailyMediaPlayRow(
     val thumbPath: String?,
     val watchedDurationSec: Int,
     val stoppedAtMs: Long,
+    val serverId: String? = null,
 )

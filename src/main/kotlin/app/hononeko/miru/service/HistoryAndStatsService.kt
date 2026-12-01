@@ -167,6 +167,10 @@ class HistoryAndStatsService(
                     val resultPage = playbackHistoryRepository.query(filter).bind()
                     val usersById = resolveUsers(resultPage.items.map { it.userId }.distinct()).bind()
                     val serversById = loadServersById()
+                    val mediaAvailability =
+                        resolveMediaAvailability(
+                            resultPage.items.mapTo(HashSet(resultPage.items.size)) { it.serverId to it.media.ratingKey },
+                        )
 
                     val totalPages =
                         if (resultPage.totalCount == 0L) {
@@ -181,6 +185,7 @@ class HistoryAndStatsService(
                                 item.toHistoryItemDto(
                                     user = usersById[item.userId],
                                     server = serversById[item.serverId],
+                                    mediaAvailable = mediaAvailability[item.serverId to item.media.ratingKey],
                                 )
                             },
                         page = validated.page,
@@ -213,7 +218,11 @@ class HistoryAndStatsService(
                     principal.requireMediaUserAccess(record.userId).bind()
                     val user = resolveUsers(listOf(record.userId)).bind()[record.userId]
                     val server = mediaServerRepository?.findById(record.serverId)?.getOrNull()
-                    record.toHistoryDetailResponse(user = user, server = server)
+                    val mediaAvailable =
+                        resolveMediaAvailability(setOf(record.serverId to record.media.ratingKey))[
+                            record.serverId to record.media.ratingKey,
+                        ]
+                    record.toHistoryDetailResponse(user = user, server = server, mediaAvailable = mediaAvailable)
                 }.bind()
         }
 
@@ -290,6 +299,12 @@ class HistoryAndStatsService(
                         preloadedLinks = allLinks,
                     ).bind()
             val decisionSummary = summarizeDecisions(dailyPlayback.decisions, metric)
+            val availabilityKeys = HashSet<Pair<String?, String>>()
+            topMedia.topMovies.forEach { availabilityKeys += (it.serverId ?: normalizedServerId) to it.ratingKey }
+            topMedia.topShows.forEach { availabilityKeys += (it.serverId ?: normalizedServerId) to it.ratingKey }
+            dailyMedia?.collectAvailabilityKeys(metric, fallbackServerId = normalizedServerId, target = availabilityKeys)
+            val mediaAvailability = resolveMediaAvailability(availabilityKeys)
+
             val playsPerDay =
                 buildDailyPlayStatsFromRollup(
                     dailyBuckets = dailyPlayback.dailyBuckets,
@@ -297,6 +312,8 @@ class HistoryAndStatsService(
                     metric = metric,
                     canonicalUserIdFor = canonicalUserIdFor,
                     dailyMedia = dailyMedia,
+                    mediaAvailability = mediaAvailability,
+                    fallbackServerId = normalizedServerId,
                 )
 
             OverviewStatsResponse(
@@ -306,8 +323,8 @@ class HistoryAndStatsService(
                 totalWatchDurationSec = decisionSummary.totalWatchDurationSec,
                 activeUsers = activeUserCount,
                 playsPerDay = playsPerDay,
-                topMovies = buildTopMediaDtos(topMedia.topMovies),
-                topShows = buildTopMediaDtos(topMedia.topShows),
+                topMovies = buildTopMediaDtos(topMedia.topMovies, mediaAvailability, normalizedServerId),
+                topShows = buildTopMediaDtos(topMedia.topShows, mediaAvailability, normalizedServerId),
                 decisionBreakdown = decisionSummary.decisionBreakdown,
             )
         }
@@ -360,6 +377,13 @@ class HistoryAndStatsService(
                         deactivatedAtMs = if (resolved.accountId != null) null else resolved.primaryProfile.deactivatedAtMs,
                     ).withShownName(resolved.primaryDisplayName)
             val decisionSummary = summarizeDecisions(dailyPlayback.decisions, metric)
+            val availabilityKeys = HashSet<Pair<String?, String>>()
+            topMedia.topMovies.forEach { availabilityKeys += (it.serverId ?: normalizedServerId) to it.ratingKey }
+            topMedia.topShows.forEach { availabilityKeys += (it.serverId ?: normalizedServerId) to it.ratingKey }
+            mostRewatched.forEach { availabilityKeys += (it.serverId ?: normalizedServerId) to it.ratingKey }
+            dailyMedia?.collectAvailabilityKeys(metric, fallbackServerId = normalizedServerId, target = availabilityKeys)
+            val mediaAvailability = resolveMediaAvailability(availabilityKeys)
+
             val playsPerDay =
                 buildDailyPlayStatsFromRollup(
                     dailyBuckets = dailyPlayback.dailyBuckets,
@@ -367,6 +391,8 @@ class HistoryAndStatsService(
                     metric = metric,
                     fixedCanonicalUserId = resolved.canonicalId,
                     dailyMedia = dailyMedia,
+                    mediaAvailability = mediaAvailability,
+                    fallbackServerId = normalizedServerId,
                 )
             val epochDays = dailyPlayback.dailyBuckets.mapTo(HashSet()) { it.utcDay }
             val longestStreak = computeLongestStreakFromEpochDays(epochDays)
@@ -386,9 +412,9 @@ class HistoryAndStatsService(
                 longestBingeStreakDays = longestStreak,
                 maxDailyPlays = maxDailyPlays,
                 playsPerDay = playsPerDay,
-                topMovies = buildTopMediaDtos(topMedia.topMovies),
-                topShows = buildTopMediaDtos(topMedia.topShows),
-                mostRewatched = buildMostRewatchedDtos(mostRewatched),
+                topMovies = buildTopMediaDtos(topMedia.topMovies, mediaAvailability, normalizedServerId),
+                topShows = buildTopMediaDtos(topMedia.topShows, mediaAvailability, normalizedServerId),
+                mostRewatched = buildMostRewatchedDtos(mostRewatched, mediaAvailability, normalizedServerId),
                 decisionBreakdown = decisionSummary.decisionBreakdown,
                 topPlatforms =
                     buildTopPlatformsFromRollup(
@@ -588,6 +614,11 @@ class HistoryAndStatsService(
 
             val decisionSummary = summarizeDecisions(dailyPlayback.decisions, metric)
             val calendar = summarizeWrappedCalendar(dailyPlayback.dailyBuckets, metric)
+            val availabilityKeys = HashSet<Pair<String?, String>>()
+            topMedia.topMovies.forEach { availabilityKeys += (it.serverId ?: normalizedServerId) to it.ratingKey }
+            topMedia.topShows.forEach { availabilityKeys += (it.serverId ?: normalizedServerId) to it.ratingKey }
+            mostRewatched.forEach { availabilityKeys += (it.serverId ?: normalizedServerId) to it.ratingKey }
+            val mediaAvailability = resolveMediaAvailability(availabilityKeys)
 
             WrappedStatsResponse(
                 year = year,
@@ -605,9 +636,9 @@ class HistoryAndStatsService(
                 uniqueShowsCount = topMedia.uniqueShowsCount,
                 peakMonth = calendar.peakMonth,
                 peakDayOfWeek = calendar.peakDayOfWeek,
-                topMovies = buildTopMediaDtos(topMedia.topMovies),
-                topShows = buildTopMediaDtos(topMedia.topShows),
-                mostRewatched = buildMostRewatchedDtos(mostRewatched),
+                topMovies = buildTopMediaDtos(topMedia.topMovies, mediaAvailability, normalizedServerId),
+                topShows = buildTopMediaDtos(topMedia.topShows, mediaAvailability, normalizedServerId),
+                mostRewatched = buildMostRewatchedDtos(mostRewatched, mediaAvailability, normalizedServerId),
                 topPlatforms =
                     buildTopPlatformsFromRollup(
                         platforms = dimensions.platforms,
@@ -930,6 +961,13 @@ class HistoryAndStatsService(
             ?.getOrNull()
             .orEmpty()
             .associateBy { it.id }
+
+    private suspend fun resolveMediaAvailability(
+        keys: Set<Pair<String?, String>>,
+    ): Map<Pair<String?, String>, Boolean> {
+        if (keys.isEmpty()) return emptyMap()
+        return libraryRepository?.findMediaAvailability(keys)?.getOrNull().orEmpty()
+    }
 
     private fun normalizeOptionalId(value: String?): String? =
         value?.trim()?.takeIf { it.isNotEmpty() }

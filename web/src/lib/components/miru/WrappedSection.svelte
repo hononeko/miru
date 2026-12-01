@@ -14,6 +14,7 @@
 	import Tag from '$components/ui/Tag.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
+	import { serversStore } from '$stores/servers.svelte';
 	import { cn, formatCount, formatDurationSec, formatStatPercent } from '$lib/utils';
 
 	type Props = {
@@ -78,13 +79,19 @@
 		}))
 	);
 
-	async function openMediaFromSheet(ratingKey: string, preferSeries = false) {
+	async function openMediaFromSheet(
+		item: { ratingKey: string; title: string; grandparentTitle?: string | null; mediaAvailable?: boolean | null },
+		preferSeries = false
+	) {
 		sheetOpen = false;
 		await tick();
 		const sid = serverId?.trim();
-		void mediaDetailsModal.open(ratingKey, {
+		void mediaDetailsModal.open(item.ratingKey, {
 			...(preferSeries ? { preferSeries: true } : {}),
-			...(sid ? { serverId: sid } : {})
+			...(sid ? { serverId: sid } : {}),
+			mediaAvailable: item.mediaAvailable,
+			title: item.grandparentTitle ? `${item.grandparentTitle} · ${item.title}` : item.title,
+			serverName: sid ? serversStore.byId(sid)?.name : null
 		});
 	}
 </script>
@@ -260,7 +267,7 @@
 					{#each wrapped.topMovies.slice(0, 3) as movie, idx (movie.ratingKey)}
 						<button
 							type="button"
-							onclick={() => void openMediaFromSheet(movie.ratingKey)}
+							onclick={() => void openMediaFromSheet(movie)}
 							class="group flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg bg-elevated px-3 py-2 text-left text-xs transition-[background-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.99] motion-reduce:active:scale-100"
 						>
 							<span class="truncate font-medium text-fg-primary group-hover:text-cyan-hi">
@@ -281,7 +288,7 @@
 					{#each wrapped.topShows.slice(0, 3) as show, idx (show.ratingKey || show.title)}
 						<button
 							type="button"
-							onclick={() => void openMediaFromSheet(show.ratingKey, true)}
+							onclick={() => void openMediaFromSheet(show, true)}
 							class="group flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg bg-elevated px-3 py-2 text-left text-xs transition-[background-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.99] motion-reduce:active:scale-100"
 						>
 							<span class="truncate font-medium text-fg-primary group-hover:text-cyan-hi">
@@ -304,7 +311,7 @@
 					{#each wrapped.mostRewatched.slice(0, 3) as item (item.ratingKey)}
 						<button
 							type="button"
-							onclick={() => void openMediaFromSheet(item.ratingKey, item.mediaType === 'show')}
+							onclick={() => void openMediaFromSheet(item, item.mediaType === 'show')}
 							class="group flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg bg-elevated px-3 py-2 text-left text-xs transition-[background-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.99] motion-reduce:active:scale-100"
 						>
 							<span class="truncate font-medium text-fg-primary group-hover:text-cyan-hi">

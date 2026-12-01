@@ -162,6 +162,16 @@ interface PlaybackHistoryRepository {
         serverId: String? = null,
     ): Either<MiruError.PersistenceError, MediaPlaySummary>
 
+    /**
+     * Most recent recorded play matching [ratingKey] (optionally scoped to [serverId] and [allowedUserIds]),
+     * used to build archived media details when the item is no longer on the media server.
+     */
+    suspend fun findLatestByRatingKey(
+        ratingKey: String,
+        allowedUserIds: Set<String>? = null,
+        serverId: String? = null,
+    ): Either<MiruError.PersistenceError, PlaybackHistoryRecord?> = Either.Right(null)
+
     suspend fun listRecentByUser(
         userId: String,
         limit: Int = 10,
@@ -422,8 +432,9 @@ interface PlaybackHistoryRepository {
         return forEachStatsRow(serverId = serverId, userIds = userIds, fromMs = fromMs, toMs = toMs) { row ->
             val watchSec = row.watchedDurationSec.toLong()
             if (row.mediaType.equals("movie", ignoreCase = true)) {
-                val bucket = movies.getOrPut(row.ratingKey) { RawMovieRollupBucket(row.ratingKey, row.title) }
+                val bucket = movies.getOrPut(row.ratingKey) { RawMovieRollupBucket(row.ratingKey, row.title, row.serverId) }
                 bucket.title = row.title
+                bucket.serverId = row.serverId
                 bucket.playCount++
                 bucket.watchDurationSec += watchSec
                 if (!row.thumbPath.isNullOrBlank()) {
@@ -432,13 +443,15 @@ interface PlaybackHistoryRepository {
             } else if (row.mediaType.equals("episode", ignoreCase = true)) {
                 val showTitle = normalizeShowTitle(row.grandparentTitle, row.title)
                 val showKey = showTitle.lowercase()
-                val bucket = shows.getOrPut(showKey) { RawShowRollupBucket(showTitle, row.ratingKey) }
+                val bucket = shows.getOrPut(showKey) { RawShowRollupBucket(showTitle, row.ratingKey, row.serverId) }
                 bucket.title = showTitle
                 bucket.lastRatingKey = row.ratingKey
+                bucket.lastServerId = row.serverId
                 bucket.playCount++
                 bucket.watchDurationSec += watchSec
                 if (!row.thumbPath.isNullOrBlank()) {
                     bucket.latestThumbRatingKey = row.ratingKey
+                    bucket.latestThumbServerId = row.serverId
                     bucket.latestThumbPath = row.thumbPath
                 }
             }
@@ -456,6 +469,7 @@ interface PlaybackHistoryRepository {
                                 playCount = bucket.playCount,
                                 watchDurationSec = bucket.watchDurationSec,
                                 thumbPath = bucket.thumbPath,
+                                serverId = bucket.serverId,
                             )
                         }.sortedWith(comp)
                         .take(limit.coerceAtLeast(0)),
@@ -463,12 +477,19 @@ interface PlaybackHistoryRepository {
                     shows.values
                         .map { bucket ->
                             val rk = bucket.latestThumbRatingKey ?: bucket.lastRatingKey
+                            val sid =
+                                if (bucket.latestThumbRatingKey != null) {
+                                    bucket.latestThumbServerId ?: bucket.lastServerId
+                                } else {
+                                    bucket.lastServerId
+                                }
                             TopMediaRollupCandidate(
                                 ratingKey = rk,
                                 title = bucket.title,
                                 playCount = bucket.playCount,
                                 watchDurationSec = bucket.watchDurationSec,
                                 thumbPath = bucket.latestThumbPath,
+                                serverId = sid,
                             )
                         }.sortedWith(comp)
                         .take(limit.coerceAtLeast(0)),
@@ -489,11 +510,12 @@ interface PlaybackHistoryRepository {
         return forEachStatsRow(serverId = serverId, userIds = userIds, fromMs = fromMs, toMs = toMs) { row ->
             val bucket =
                 buckets.getOrPut(row.ratingKey) {
-                    RawRewatchedRollupBucket(row.ratingKey, row.mediaType, row.title, row.grandparentTitle)
+                    RawRewatchedRollupBucket(row.ratingKey, row.mediaType, row.title, row.grandparentTitle, row.serverId)
                 }
             bucket.mediaType = row.mediaType
             bucket.title = row.title
             bucket.grandparentTitle = row.grandparentTitle
+            bucket.serverId = row.serverId
             bucket.playCount++
             bucket.watchDurationSec += row.watchedDurationSec.toLong()
             if (!row.thumbPath.isNullOrBlank()) {
@@ -512,6 +534,7 @@ interface PlaybackHistoryRepository {
                         playCount = bucket.playCount,
                         watchDurationSec = bucket.watchDurationSec,
                         thumbPath = bucket.thumbPath,
+                        serverId = bucket.serverId,
                     )
                 }.sortedWith(rewatchedCandidateComparator(metric))
                 .take(limit.coerceAtLeast(0))
@@ -527,7 +550,7 @@ interface PlaybackHistoryRepository {
         toMs: Long? = null,
         onRow: (DailyMediaPlayRow) -> Unit,
     ): Either<MiruError.PersistenceError, Unit> =
-        forEachOverviewStatsRow(serverId = serverId, userIds = userIds, fromMs = fromMs, toMs = toMs) { row ->
+        forEachStatsRow(serverId = serverId, userIds = userIds, fromMs = fromMs, toMs = toMs) { row ->
             onRow(
                 DailyMediaPlayRow(
                     userId = row.userId,
@@ -538,6 +561,7 @@ interface PlaybackHistoryRepository {
                     thumbPath = row.thumbPath,
                     watchedDurationSec = row.watchedDurationSec,
                     stoppedAtMs = row.stoppedAtMs,
+                    serverId = row.serverId,
                 ),
             )
         }
@@ -546,6 +570,7 @@ interface PlaybackHistoryRepository {
 private class RawMovieRollupBucket(
     val ratingKey: String,
     var title: String,
+    var serverId: String,
 ) {
     var thumbPath: String? = null
     var playCount: Long = 0L
@@ -555,8 +580,10 @@ private class RawMovieRollupBucket(
 private class RawShowRollupBucket(
     var title: String,
     var lastRatingKey: String,
+    var lastServerId: String,
 ) {
     var latestThumbRatingKey: String? = null
+    var latestThumbServerId: String? = null
     var latestThumbPath: String? = null
     var playCount: Long = 0L
     var watchDurationSec: Long = 0L
@@ -567,6 +594,7 @@ private class RawRewatchedRollupBucket(
     var mediaType: String,
     var title: String,
     var grandparentTitle: String?,
+    var serverId: String,
 ) {
     var thumbPath: String? = null
     var playCount: Long = 0L
@@ -1281,6 +1309,7 @@ class ExposedPlaybackHistoryRepository(
             val condition = buildStatsCondition(serverId, userIds, fromMs, toMs)
             PlaybackHistoryTable
                 .select(
+                    PlaybackHistoryTable.serverId,
                     PlaybackHistoryTable.userId,
                     PlaybackHistoryTable.mediaType,
                     PlaybackHistoryTable.ratingKey,
@@ -1303,6 +1332,7 @@ class ExposedPlaybackHistoryRepository(
                             thumbPath = row[PlaybackHistoryTable.thumbPath],
                             watchedDurationSec = row[PlaybackHistoryTable.watchedDurationSec],
                             stoppedAtMs = row[PlaybackHistoryTable.stoppedAtMs],
+                            serverId = row[PlaybackHistoryTable.serverId],
                         ),
                     )
                 }
@@ -1456,6 +1486,32 @@ class ExposedPlaybackHistoryRepository(
         ) {
             (PlaybackHistoryTable.mediaType eq "episode") and
                 (PlaybackHistoryTable.grandparentTitle.lowerCase() eq trimmed.lowercase())
+        }
+    }
+
+    override suspend fun findLatestByRatingKey(
+        ratingKey: String,
+        allowedUserIds: Set<String>?,
+        serverId: String?,
+    ): Either<MiruError.PersistenceError, PlaybackHistoryRecord?> {
+        if (ratingKey.isBlank() || (allowedUserIds != null && allowedUserIds.isEmpty())) {
+            return Either.Right(null)
+        }
+        return readDatabase.exposedReadQuery("playback_history_find_latest_by_rating_key") {
+            var condition: Op<Boolean> = PlaybackHistoryTable.ratingKey eq ratingKey
+            if (serverId != null) {
+                condition = condition and (PlaybackHistoryTable.serverId eq serverId)
+            }
+            if (allowedUserIds != null) {
+                condition = condition and (PlaybackHistoryTable.userId inList allowedUserIds)
+            }
+            PlaybackHistoryTable
+                .selectAll()
+                .where { condition }
+                .orderBy(PlaybackHistoryTable.stoppedAtMs to SortOrder.DESC, PlaybackHistoryTable.id to SortOrder.ASC)
+                .limit(1)
+                .singleOrNull()
+                ?.toPlaybackHistoryRecord()
         }
     }
 

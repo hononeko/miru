@@ -24,6 +24,7 @@
 	import SignOutConfirmation from '$components/miru/SignOutConfirmation.svelte';
 	import UserPreferencesModal from '$components/miru/UserPreferencesModal.svelte';
 	import MediaDetailsModal from '$components/miru/MediaDetailsModal.svelte';
+	import MediaUnavailablePopover from '$components/miru/MediaUnavailablePopover.svelte';
 	import { authStore } from '$stores/auth.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { serversStore } from '$stores/servers.svelte';
@@ -745,3 +746,4 @@
 
 <UserPreferencesModal />
 <MediaDetailsModal />
+<MediaUnavailablePopover />

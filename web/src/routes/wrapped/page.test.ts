@@ -123,7 +123,10 @@ describe('Year in Review (/wrapped)', () => {
 
 		// Clicking an inline show opens MediaDetailsModal with preferSeries
 		await fireEvent.click(screen.getByRole('button', { name: /Severance/ }));
-		expect(openSpy).toHaveBeenCalledWith('s-1', { preferSeries: true });
+		expect(openSpy).toHaveBeenCalledWith(
+			's-1',
+			expect.objectContaining({ preferSeries: true })
+		);
 
 		await fireEvent.click(screen.getByRole('radio', { name: String(currentYear - 1) }));
 		await waitFor(() =>

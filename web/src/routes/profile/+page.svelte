@@ -11,12 +11,12 @@
 	import type {
 		AnalyticsMetricPreference,
 		DateFormatPreference,
+		PersonalHighlightsResponse,
 		PrincipalResponse,
 		StatsRange,
 		TimeFormatPreference,
 		UpdateUserPreferencesRequest,
-		WrappedPatternDto,
-		WrappedStatsResponse
+		WrappedPatternDto
 	} from '$api/types';
 	import Button, { buttonVariants } from '$components/ui/Button.svelte';
 	import PageHeader from '$components/ui/PageHeader.svelte';
@@ -30,7 +30,7 @@
 	import { readRouteCache, writeRouteCache } from '$lib/routeCache';
 	import { cn, formatPreferencePreview, validatePassword } from '$lib/utils';
 	import {
-		buildWrappedCacheKey,
+		buildPersonalHighlightsCacheKey,
 		getPatternThemeAccent,
 		getSupportedTimeZones,
 		resolveBrowserTimeZone,
@@ -103,56 +103,35 @@
 
 	const wrappedSeason = isWrappedSeason();
 	const wrappedSeasonYear = getWrappedSeasonYear();
-	const startPeekRequest = latestRequest();
+	const startHighlightsRequest = latestRequest();
 
-	function resolvePersonalWrappedScope(): {
-		targetUserId: string | null;
-		scopeKey: string;
-	} | null {
+	function resolvePersonalHighlightsScopeKey(): string | null {
 		if (authStore.authMode === 'none' || !authStore.authenticated || authStore.isUnlinkedUser) {
 			return null;
 		}
 		const linkedIds = authStore.principal?.linkedMediaUserIds ?? [];
 		if (linkedIds.length === 0) return null;
-		if (authStore.isAdmin) {
-			const targetUserId = authStore.principal?.accountId ?? linkedIds[0] ?? null;
-			if (!targetUserId) return null;
-			return { targetUserId, scopeKey: `self:${targetUserId}` };
-		}
-		return { targetUserId: null, scopeKey: 'self' };
+		return authStore.principal?.accountId ?? linkedIds[0] ?? 'self';
 	}
 
-	function readInitialPeekPatterns(): WrappedPatternDto[] {
-		const scope = resolvePersonalWrappedScope();
-		if (!scope) return [];
-		const year = new Date().getUTCFullYear();
-		const metric: AnalyticsMetricPreference =
-			preferencesStore.prefs.analyticsMetric === 'duration' ? 'duration' : 'plays';
+	function readInitialHighlights(): PersonalHighlightsResponse | null {
+		const scopeKey = resolvePersonalHighlightsScopeKey();
+		if (!scopeKey) return null;
 		const tz = resolveEffectiveTimeZone(preferencesStore.prefs.timeZone);
-		const cached = readRouteCache<WrappedStatsResponse>(
-			buildWrappedCacheKey(year, metric, scope.scopeKey, tz)
+		return readRouteCache<PersonalHighlightsResponse>(
+			buildPersonalHighlightsCacheKey(scopeKey, tz)
 		);
-		return (cached?.patterns ?? []).slice(0, 2);
 	}
 
-	let peekPatterns = $state<WrappedPatternDto[]>(readInitialPeekPatterns());
+	let highlights = $state<PersonalHighlightsResponse | null>(readInitialHighlights());
 
-	async function loadPersonalFunFacts(
-		year: number,
-		metric: AnalyticsMetricPreference,
-		targetUserId: string | null,
-		cacheKey: string,
-		tz: string | null
-	) {
-		const isLatest = startPeekRequest();
+	async function loadPersonalHighlights(cacheKey: string, tz: string | null) {
+		const isLatest = startHighlightsRequest();
 		try {
 			const res = unwrap(
-				await api.GET('/api/v1/stats/wrapped/{year}', {
+				await api.GET('/api/v1/stats/highlights/current', {
 					params: {
-						path: { year },
 						query: {
-							metric,
-							...(targetUserId ? { userId: targetUserId } : {}),
 							...(tz ? { tz } : {})
 						}
 					}
@@ -160,12 +139,12 @@
 			);
 			if (isLatest()) {
 				writeRouteCache(cacheKey, res);
-				peekPatterns = (res.patterns ?? []).slice(0, 2);
+				highlights = res;
 			}
 		} catch {
 			// Non-blocking: silently fall back to the compact Year in Review link card.
 			if (isLatest()) {
-				peekPatterns = [];
+				highlights = null;
 			}
 		}
 	}
@@ -241,6 +220,40 @@
 			: 'View your annual playback highlights'
 	);
 
+	const effectiveYearInReviewSeason = $derived(
+		highlights?.isYearInReviewSeason ?? wrappedSeason
+	);
+
+	const effectiveYearInReviewYear = $derived(
+		highlights?.yearInReviewYear ?? wrappedSeasonYear
+	);
+
+	const yearInReviewHref = $derived(
+		effectiveYearInReviewSeason ? `/wrapped?year=${effectiveYearInReviewYear}` : '/wrapped'
+	);
+
+	const displayedPatterns = $derived(
+		effectiveYearInReviewSeason
+			? (highlights?.patterns ?? []).slice(0, 2)
+			: (highlights?.patterns ?? []).slice(0, 3)
+	);
+
+	const highlightsThemeAccent = $derived(
+		highlights?.theme ? getPatternThemeAccent(highlights.theme) : null
+	);
+
+	const highlightsTitle = $derived(
+		effectiveYearInReviewSeason
+			? 'Year in Review'
+			: highlights?.title?.trim() || 'Your Highlights'
+	);
+
+	const highlightsSubtitle = $derived(
+		effectiveYearInReviewSeason
+			? yearInReviewSubtitle
+			: 'Personal playback highlights across your servers'
+	);
+
 	const principalDisplayLabel = $derived(
 		authStore.principal?.displayName || authStore.principal?.username || 'Guest'
 	);
@@ -293,26 +306,23 @@
 			: 'Manage your identity, display preferences, and account security.'
 	);
 
-	// Fetch or reuse cached current-year Personal Wrapped patterns for the Year in Review peek card.
+	// Fetch or reuse cached calendar-gated Timely Personal Highlights for the Profile spotlight card.
 	$effect(() => {
 		if (authStore.loading) return;
-		const scope = resolvePersonalWrappedScope();
-		if (!scope) {
-			peekPatterns = [];
+		const scopeKey = resolvePersonalHighlightsScopeKey();
+		if (!scopeKey) {
+			highlights = null;
 			return;
 		}
-		const year = new Date().getUTCFullYear();
-		const metric: AnalyticsMetricPreference =
-			preferencesStore.prefs.analyticsMetric === 'duration' ? 'duration' : 'plays';
 		const tz = resolveEffectiveTimeZone(preferencesStore.prefs.timeZone);
-		const cacheKey = buildWrappedCacheKey(year, metric, scope.scopeKey, tz);
-		const cached = readRouteCache<WrappedStatsResponse>(cacheKey);
+		const cacheKey = buildPersonalHighlightsCacheKey(scopeKey, tz);
+		const cached = readRouteCache<PersonalHighlightsResponse>(cacheKey);
 		if (cached) {
-			peekPatterns = (cached.patterns ?? []).slice(0, 2);
+			highlights = cached;
 			return;
 		}
 		untrack(() => {
-			void loadPersonalFunFacts(year, metric, scope.targetUserId, cacheKey, tz);
+			void loadPersonalHighlights(cacheKey, tz);
 		});
 	});
 
@@ -618,45 +628,62 @@
 	<PageHeader title="Profile" subtitle={pageSubtitle} />
 
 	{#if showYearInReview}
-		{#if peekPatterns.length > 0}
+		{#if displayedPatterns.length > 0}
 			<section
-				aria-labelledby="profile-year-in-review-heading"
+				aria-labelledby="profile-highlights-heading"
+				data-highlights-window={highlights?.window ?? 'evergreen'}
 				use:smoothResize
 				class="flex min-w-0 flex-col gap-3.5 rounded-xl border border-border bg-surface p-4 shadow-xs sm:p-5 dark:shadow-none"
 			>
 				<div class="flex flex-wrap items-center justify-between gap-3">
 					<div class="flex min-w-0 items-center gap-3.5">
-						<span
-							class={cn(
-								'flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-cyan-soft text-cyan-hi',
-								wrappedSeason && 'miru-seasonal-shimmer border border-cyan/25'
-							)}
-						>
-							<Sparkles
-								aria-hidden="true"
-								class={cn('h-4.5 w-4.5', wrappedSeason && 'miru-seasonal-sparkle')}
-							/>
-						</span>
+						{#if effectiveYearInReviewSeason}
+							<span
+								class="miru-seasonal-shimmer flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-cyan/25 bg-cyan-soft text-cyan-hi"
+							>
+								<Sparkles aria-hidden="true" class="miru-seasonal-sparkle h-4.5 w-4.5" />
+							</span>
+						{:else if highlights?.theme && highlightsThemeAccent}
+							<span
+								class={cn(
+									'flex h-10 w-10 shrink-0 items-center justify-center rounded-lg',
+									highlightsThemeAccent.iconWrapClass
+								)}
+							>
+								<WrappedPatternIcon theme={highlights.theme} class="h-4.5 w-4.5" />
+							</span>
+						{:else}
+							<span
+								class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-cyan-soft text-cyan-hi"
+							>
+								<Sparkles aria-hidden="true" class="h-4.5 w-4.5" />
+							</span>
+						{/if}
 						<div class="flex min-w-0 flex-col gap-0.5">
 							<h2
-								id="profile-year-in-review-heading"
+								id="profile-highlights-heading"
 								class="flex flex-wrap items-center gap-2 font-heading text-sm font-semibold text-fg-primary"
 							>
-								<span>Year in Review</span>
-								{#if wrappedSeason}
-									<Tag tone="cyan" mono>{wrappedSeasonYear}</Tag>
+								<span>{highlightsTitle}</span>
+								{#if effectiveYearInReviewSeason}
+									<Tag tone="cyan" mono>{effectiveYearInReviewYear}</Tag>
 								{/if}
 							</h2>
 							<p class="text-xs text-fg-secondary">
-								{yearInReviewSubtitle}
+								{highlightsSubtitle}
 							</p>
 						</div>
 					</div>
 					<a
-						href="/wrapped"
-						class="inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-lg px-2.5 py-1.5 font-heading text-xs font-semibold text-cyan-hi transition-colors duration-150 ease-[var(--ease-out-quart)] hover:bg-cyan-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none [-webkit-tap-highlight-color:transparent]"
+						href={yearInReviewHref}
+						class={cn(
+							'inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-lg px-2.5 py-1.5 font-heading text-xs font-semibold transition-colors duration-150 ease-[var(--ease-out-quart)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none [-webkit-tap-highlight-color:transparent]',
+							effectiveYearInReviewSeason
+								? 'text-cyan-hi hover:bg-cyan-soft'
+								: 'text-fg-secondary hover:bg-elevated hover:text-fg-primary'
+						)}
 					>
-						<span>See all in Year in Review</span>
+						<span>{effectiveYearInReviewSeason ? 'See all in Year in Review' : 'Past Years in Review'}</span>
 						<span aria-hidden="true">→</span>
 					</a>
 				</div>
@@ -664,10 +691,14 @@
 				<div
 					class={cn(
 						'grid gap-2.5',
-						peekPatterns.length > 1 ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1'
+						displayedPatterns.length >= 3
+							? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3'
+							: displayedPatterns.length === 2
+								? 'grid-cols-1 sm:grid-cols-2'
+								: 'grid-cols-1'
 					)}
 				>
-					{#each peekPatterns as pattern (pattern.id)}
+					{#each displayedPatterns as pattern (pattern.id)}
 						{@const accent = getPatternThemeAccent(pattern.theme)}
 						{#if pattern.mediaRef}
 							<button
@@ -751,26 +782,26 @@
 			</section>
 		{:else}
 			<a
-				href="/wrapped"
+				href={yearInReviewHref}
 				class="group flex min-h-[60px] items-center justify-between gap-3 rounded-xl border border-border bg-surface p-4 text-left shadow-xs transition-[background-color,border-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:-translate-y-px hover:border-border-strong active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:hover:translate-y-0 motion-reduce:active:scale-100 dark:shadow-none [-webkit-tap-highlight-color:transparent]"
 			>
 				<span class="flex min-w-0 items-center gap-3.5">
 					<span
 						class={cn(
 							'flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-cyan-soft text-cyan-hi',
-							wrappedSeason && 'miru-seasonal-shimmer border border-cyan/25'
+							effectiveYearInReviewSeason && 'miru-seasonal-shimmer border border-cyan/25'
 						)}
 					>
 						<Sparkles
 							aria-hidden="true"
-							class={cn('h-4.5 w-4.5', wrappedSeason && 'miru-seasonal-sparkle')}
+							class={cn('h-4.5 w-4.5', effectiveYearInReviewSeason && 'miru-seasonal-sparkle')}
 						/>
 					</span>
 					<span class="flex min-w-0 flex-col gap-0.5">
 						<span class="flex flex-wrap items-center gap-2 font-heading text-sm font-semibold text-fg-primary">
 							<span>Year in Review</span>
-							{#if wrappedSeason}
-								<Tag tone="cyan" mono>{wrappedSeasonYear}</Tag>
+							{#if effectiveYearInReviewSeason}
+								<Tag tone="cyan" mono>{effectiveYearInReviewYear}</Tag>
 							{/if}
 						</span>
 						<span class="text-xs text-fg-secondary">

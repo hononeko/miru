@@ -4,6 +4,7 @@ import { api } from '$api/client';
 import type { WrappedStatsResponse } from '$api/types';
 import { clearRouteCache } from '$lib/routeCache';
 import { resolveBrowserTimeZone } from '$lib/wrappedHighlights';
+import { getDefaultWrappedYear } from '$lib/wrappedSeason';
 import { authStore } from '$stores/auth.svelte';
 import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 import { preferencesStore } from '$stores/preferences.svelte';
@@ -16,7 +17,7 @@ vi.mock('$app/state', () => ({
 	page: pageState
 }));
 
-const currentYear = new Date().getUTCFullYear();
+const currentYear = getDefaultWrappedYear();
 
 function makeWrapped(
 	year: number,
@@ -817,5 +818,53 @@ describe('Year in Review (/wrapped)', () => {
 				}
 			});
 		});
+	});
+
+	it('defaults to the latest completed year and omits the incomplete current year outside Dec 1–Jan 7 unless explicitly deep-linked', async () => {
+		vi.useFakeTimers();
+		try {
+			vi.setSystemTime(new Date(2026, 3, 15, 12, 0, 0)); // Apr 15, 2026 (off-season)
+			const getSpy = vi.spyOn(api, 'GET').mockImplementation((async (_url: string, opts?: { params?: { path?: { year?: number } } }) => {
+				const year = opts?.params?.path?.year ?? 2025;
+				return {
+					data: makeWrapped(year, 10),
+					response: new Response(null, { status: 200 })
+				};
+			}) as never);
+
+			render(WrappedPage);
+
+			await waitFor(() => {
+				expect(getSpy).toHaveBeenCalledWith('/api/v1/stats/wrapped/{year}', {
+					params: {
+						path: { year: 2025 },
+						query: expect.objectContaining({ metric: 'plays' })
+					}
+				});
+			});
+			expect(screen.getByRole('radio', { name: '2025' })).toBeTruthy();
+			expect(screen.getByRole('radio', { name: '2024' })).toBeTruthy();
+			expect(screen.getByRole('radio', { name: '2023' })).toBeTruthy();
+			expect(screen.queryByRole('radio', { name: '2026' })).toBeNull();
+
+			// Explicit ?year=2026 deep-link includes 2026 in the picker
+			cleanup();
+			clearRouteCache();
+			pageState.url = new URL('http://localhost/wrapped?year=2026');
+			render(WrappedPage);
+
+			await waitFor(() => {
+				expect(getSpy).toHaveBeenLastCalledWith('/api/v1/stats/wrapped/{year}', {
+					params: {
+						path: { year: 2026 },
+						query: expect.objectContaining({ metric: 'plays' })
+					}
+				});
+			});
+			expect(screen.getByRole('radio', { name: '2026' })).toBeTruthy();
+			expect(screen.getByRole('radio', { name: '2025' })).toBeTruthy();
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });

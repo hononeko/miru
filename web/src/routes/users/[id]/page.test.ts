@@ -5,6 +5,7 @@ import { api } from '$api/client';
 import type { UserDetailResponse, UserStatsResponse, WrappedStatsResponse } from '$api/types';
 import { clearRouteCache } from '$lib/routeCache';
 import { resolveBrowserTimeZone } from '$lib/wrappedHighlights';
+import { getDefaultWrappedYear } from '$lib/wrappedSeason';
 import { authStore } from '$stores/auth.svelte';
 import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 import { serversStore } from '$stores/servers.svelte';
@@ -89,7 +90,7 @@ const sampleStats: UserStatsResponse = {
 };
 
 const sampleWrapped: WrappedStatsResponse = {
-	year: new Date().getUTCFullYear(),
+	year: getDefaultWrappedYear(),
 	userId: 'u-1',
 	username: 'vehkiya',
 	displayName: 'Vehkiya',
@@ -306,7 +307,7 @@ describe('User profile Most Rewatched card', () => {
 		expect(wrappedCalls).toHaveLength(1);
 		expect(wrappedCalls[0][1]).toEqual({
 			params: {
-				path: { year: new Date().getUTCFullYear() },
+				path: { year: getDefaultWrappedYear() },
 				query: {
 					userId: 'u-1',
 					metric: 'plays',
@@ -645,7 +646,7 @@ describe('User profile name', () => {
 	});
 
 	it('links the Year in Review Full Page action to /wrapped with userId and year, omitting userId for the admin’s own profile', async () => {
-		const year = new Date().getUTCFullYear();
+		const year = getDefaultWrappedYear();
 		authStore.principal = {
 			accountId: 'acc-1',
 			username: 'admin',

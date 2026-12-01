@@ -70,6 +70,14 @@ export function buildWrappedCacheKey(
 	return `wrapped:${year}:${metric}:${scopeKey}:${tz ?? 'utc'}`;
 }
 
+/**
+ * Shared routeCache key for Timely Personal Highlights (`/api/v1/stats/highlights/current`),
+ * scoped to the viewer and effective IANA time zone.
+ */
+export function buildPersonalHighlightsCacheKey(scopeKey: string, tz: string | null): string {
+	return `highlights:current:${scopeKey}:${tz ?? 'utc'}`;
+}
+
 const FALLBACK_IANA_TIME_ZONES: ReadonlyArray<string> = [
 	'UTC',
 	'Pacific/Honolulu',

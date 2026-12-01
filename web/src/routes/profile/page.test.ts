@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { goto } from '$app/navigation';
 import { api } from '$api/client';
-import type { PrincipalResponse, WrappedPatternDto, WrappedStatsResponse } from '$api/types';
+import type { PersonalHighlightsResponse, PrincipalResponse, WrappedPatternDto } from '$api/types';
 import { clearRouteCache } from '$lib/routeCache';
 import { authStore } from '$stores/auth.svelte';
 import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
@@ -17,36 +17,18 @@ vi.mock('$app/navigation', () => ({
 
 const ok = <T>(data: T) => ({ data, response: new Response(null, { status: 200 }) }) as never;
 
-function makeWrappedResponse(patterns: WrappedPatternDto[] = [], year = 2026): WrappedStatsResponse {
-	const totalPlays = patterns.length > 0 ? 42 : 0;
+function makeHighlightsResponse(
+	overrides: Partial<PersonalHighlightsResponse> = {}
+): PersonalHighlightsResponse {
 	return {
-		year,
-		totalPlays,
-		completedPlays: patterns.length > 0 ? 38 : 0,
-		totalWatchDurationSec: patterns.length > 0 ? 86_400 : 0,
-		averageCompletionPercent: patterns.length > 0 ? 92 : 0,
-		uniqueMoviesCount: 10,
-		uniqueShowsCount: 4,
-		longestBingeStreakDays: 5,
-		activeDaysCount: 18,
-		playsByMonth: [],
-		topMovies: [],
-		topShows: [],
-		mostRewatched: [],
-		topPlatforms: [],
-		topClients: [],
-		decisionBreakdown: {
-			directPlay: totalPlays,
-			directStream: 0,
-			transcode: 0,
-			hwTranscode: 0,
-			total: totalPlays,
-			directPlayPercent: totalPlays > 0 ? 100 : 0,
-			directStreamPercent: 0,
-			transcodePercent: 0,
-			hwTranscodePercent: 0
-		},
-		patterns
+		window: 'evergreen',
+		title: 'Your Highlights',
+		theme: null,
+		isYearInReviewSeason: false,
+		yearInReviewYear: 2025,
+		patterns: [],
+		computedAtMs: Date.now(),
+		...overrides
 	};
 }
 
@@ -111,7 +93,7 @@ describe('Profile page (/profile)', () => {
 	beforeEach(() => {
 		vi.mocked(goto).mockClear();
 		clearRouteCache();
-		vi.spyOn(api, 'GET').mockResolvedValue(ok(makeWrappedResponse([])));
+		vi.spyOn(api, 'GET').mockResolvedValue(ok(makeHighlightsResponse()));
 		authStore.loading = false;
 		authStore.authMode = 'local';
 		authStore.oidcEnabled = false;
@@ -156,9 +138,22 @@ describe('Profile page (/profile)', () => {
 		// In-season (Dec 15): applies calm pine seasonal accent, soft shimmer badge, and year tag
 		cleanup();
 		vi.setSystemTime(new Date(2026, 11, 15));
+		vi.spyOn(api, 'GET').mockResolvedValue(
+			ok(
+				makeHighlightsResponse({
+					window: 'festive',
+					title: 'Festive Season',
+					theme: 'festive',
+					isYearInReviewSeason: true,
+					yearInReviewYear: 2026,
+					patterns: []
+				})
+			)
+		);
 		authStore.principal = { ...linkedUserPrincipal, role: 'ADMIN', linkedMediaUserIds: ['u-plex'] };
 		render(ProfilePage);
 		const seasonalLink = screen.getByRole('link', { name: /Year in Review/ });
+		expect(seasonalLink.getAttribute('href')).toBe('/wrapped?year=2026');
 		expect(seasonalLink.textContent).toContain('View your annual playback highlights');
 		expect(seasonalLink.textContent).toContain('2026');
 		expect(seasonalLink.querySelector('.miru-seasonal-sparkle')).toBeTruthy();
@@ -564,91 +559,128 @@ describe('Profile page (/profile)', () => {
 		expect(authStore.authenticated).toBe(false);
 	});
 
-	it('surfaces top 2 current-year personal patterns with effective timezone (?tz=) and reuses routeCache on revisit', async () => {
-		const currentYear = new Date().getUTCFullYear();
+	it('renders calendar-gated Timely Personal Highlights outside Dec 1–Jan 7 with seasonal title, up to 3 patterns, Past Years in Review link, and routeCache reuse', async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date(2026, 9, 20)); // Oct 20 (Spooky Season)
 		const browserTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-		const getSpy = vi
-			.spyOn(api, 'GET')
-			.mockResolvedValue(ok(makeWrappedResponse(samplePatterns, currentYear)));
+		const getSpy = vi.spyOn(api, 'GET').mockResolvedValue(
+			ok(
+				makeHighlightsResponse({
+					window: 'halloween',
+					title: 'Spooky Season',
+					theme: 'halloween',
+					isYearInReviewSeason: false,
+					yearInReviewYear: 2025,
+					patterns: samplePatterns
+				})
+			)
+		);
 
-		// 1. Default Auto timezone sends browser timezone
+		// 1. Default Auto timezone sends browser timezone to /api/v1/stats/highlights/current
 		render(ProfilePage);
 
-		const region = await screen.findByRole('region', { name: /Year in Review/ });
+		const region = await screen.findByRole('region', { name: /Spooky Season/ });
+		expect(region.getAttribute('data-highlights-window')).toBe('halloween');
 		expect(getSpy).toHaveBeenCalledTimes(1);
-		expect(getSpy).toHaveBeenCalledWith('/api/v1/stats/wrapped/{year}', {
+		expect(getSpy).toHaveBeenCalledWith('/api/v1/stats/highlights/current', {
 			params: {
-				path: { year: currentYear },
 				query: {
-					metric: 'plays',
 					...(browserTz ? { tz: browserTz } : {})
 				}
 			}
 		});
 
-		// Top 2 patterns appear; 3rd pattern is sliced out
+		// Outside Dec 1–Jan 7: renders up to 3 patterns + quiet Past Years in Review archive link
 		expect(within(region).getByText('Festive Rewatch Ritual')).toBeTruthy();
 		expect(within(region).getByText('4 holiday films')).toBeTruthy();
 		expect(within(region).getByText('Late-Night Thriller Streak')).toBeTruthy();
 		expect(within(region).getByText('1:15 AM avg')).toBeTruthy();
-		expect(within(region).queryByText('Third Pattern Should Be Sliced Out')).toBeNull();
+		expect(within(region).getByText('Third Pattern Should Be Sliced Out')).toBeTruthy();
 		expect(region.querySelector('[data-pattern-theme="festive"]')).toBeTruthy();
 		expect(region.querySelector('[data-pattern-theme="halloween"]')).toBeTruthy();
 
-		const seeAllLink = within(region).getByRole('link', { name: /See all in Year in Review/ });
-		expect(seeAllLink.getAttribute('href')).toBe('/wrapped');
+		const archiveLink = within(region).getByRole('link', { name: /Past Years in Review/ });
+		expect(archiveLink.getAttribute('href')).toBe('/wrapped');
 
 		// 2. Revisiting /profile reuses routeCache instantly with zero extra API requests
 		cleanup();
 		render(ProfilePage);
-		const cachedRegion = screen.getByRole('region', { name: /Year in Review/ });
+		const cachedRegion = screen.getByRole('region', { name: /Spooky Season/ });
 		expect(within(cachedRegion).getByText('Festive Rewatch Ritual')).toBeTruthy();
 		expect(getSpy).toHaveBeenCalledTimes(1);
 
-		// 3. Explicit timezone preference overrides browser timezone
+		// 3. Explicit timezone preference overrides browser timezone and renders evergreen fallback title
 		cleanup();
 		preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES, timeZone: 'Asia/Tokyo' };
+		getSpy.mockResolvedValueOnce(
+			ok(
+				makeHighlightsResponse({
+					window: 'evergreen',
+					title: 'Your Highlights',
+					theme: null,
+					isYearInReviewSeason: false,
+					yearInReviewYear: 2025,
+					patterns: [samplePatterns[1]]
+				})
+			)
+		);
 		render(ProfilePage);
-		await waitFor(() => {
-			expect(getSpy).toHaveBeenCalledTimes(2);
-			expect(getSpy).toHaveBeenLastCalledWith('/api/v1/stats/wrapped/{year}', {
-				params: {
-					path: { year: currentYear },
-					query: {
-						metric: 'plays',
-						tz: 'Asia/Tokyo'
-					}
+		const evergreenRegion = await screen.findByRole('region', { name: /Your Highlights/ });
+		expect(evergreenRegion.getAttribute('data-highlights-window')).toBe('evergreen');
+		expect(getSpy).toHaveBeenCalledTimes(2);
+		expect(getSpy).toHaveBeenLastCalledWith('/api/v1/stats/highlights/current', {
+			params: {
+				query: {
+					tz: 'Asia/Tokyo'
 				}
-			});
+			}
 		});
+		expect(within(evergreenRegion).getByRole('link', { name: /Past Years in Review/ }).getAttribute('href')).toBe(
+			'/wrapped'
+		);
+	});
 
-		// 4. Linked ADMIN passes userId so personal patterns are fetched instead of server-wide
-		cleanup();
-		clearRouteCache();
-		authStore.principal = {
-			...linkedUserPrincipal,
-			accountId: 'acc-admin',
-			role: 'ADMIN',
-			linkedMediaUserIds: ['u-admin-plex']
-		};
+	it('spotlights Year in Review with top 2 patterns and /wrapped?year= link during Dec 1–Jan 7', async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date(2026, 11, 15)); // Dec 15 (Year in Review season)
+		vi.spyOn(api, 'GET').mockResolvedValue(
+			ok(
+				makeHighlightsResponse({
+					window: 'festive',
+					title: 'Festive Season',
+					theme: 'festive',
+					isYearInReviewSeason: true,
+					yearInReviewYear: 2026,
+					patterns: samplePatterns
+				})
+			)
+		);
+
 		render(ProfilePage);
-		await waitFor(() => {
-			expect(getSpy).toHaveBeenLastCalledWith('/api/v1/stats/wrapped/{year}', {
-				params: {
-					path: { year: currentYear },
-					query: {
-						metric: 'plays',
-						userId: 'acc-admin',
-						tz: 'Asia/Tokyo'
-					}
-				}
-			});
-		});
+
+		const region = await screen.findByRole('region', { name: /Year in Review/ });
+		expect(within(region).getByText('2026')).toBeTruthy();
+		expect(within(region).getByText('Festive Rewatch Ritual')).toBeTruthy();
+		expect(within(region).getByText('Late-Night Thriller Streak')).toBeTruthy();
+		// During Year in Review spotlight, top 2 patterns are shown
+		expect(within(region).queryByText('Third Pattern Should Be Sliced Out')).toBeNull();
+		const seeAllLink = within(region).getByRole('link', { name: /See all in Year in Review/ });
+		expect(seeAllLink.getAttribute('href')).toBe('/wrapped?year=2026');
 	});
 
 	it('opens MediaDetailsModal when clicking a surfaced pattern with mediaRef and leaves non-media patterns static', async () => {
-		const currentYear = new Date().getUTCFullYear();
-		vi.spyOn(api, 'GET').mockResolvedValue(ok(makeWrappedResponse(samplePatterns, currentYear)));
+		vi.spyOn(api, 'GET').mockResolvedValue(
+			ok(
+				makeHighlightsResponse({
+					window: 'autumn',
+					title: 'Autumn Return',
+					theme: 'autumn',
+					isYearInReviewSeason: false,
+					yearInReviewYear: 2025,
+					patterns: samplePatterns
+				})
+			)
+		);
 		const openSpy = vi.spyOn(mediaDetailsModal, 'open').mockResolvedValue(undefined);
 		vi.spyOn(serversStore, 'byId').mockReturnValue({
 			id: 'srv-plex',
@@ -657,7 +689,7 @@ describe('Profile page (/profile)', () => {
 
 		render(ProfilePage);
 
-		const region = await screen.findByRole('region', { name: /Year in Review/ });
+		const region = await screen.findByRole('region', { name: /Autumn Return/ });
 		const clickablePattern = within(region).getByRole('button', { name: /Festive Rewatch Ritual/ });
 		await fireEvent.click(clickablePattern);
 
@@ -675,8 +707,11 @@ describe('Profile page (/profile)', () => {
 	});
 
 	it('falls back cleanly to the compact Year in Review link card when patterns are empty, fetch fails, or user has no linked media activity', async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date(2026, 6, 15)); // Jul 15 (off-season)
+
 		// 1. Empty patterns -> compact Year in Review link card, no alert banner
-		const getSpy = vi.spyOn(api, 'GET').mockResolvedValueOnce(ok(makeWrappedResponse([])));
+		const getSpy = vi.spyOn(api, 'GET').mockResolvedValueOnce(ok(makeHighlightsResponse()));
 		render(ProfilePage);
 		await waitFor(() => expect(getSpy).toHaveBeenCalledTimes(1));
 		expect(screen.queryByRole('alert')).toBeNull();
@@ -693,7 +728,7 @@ describe('Profile page (/profile)', () => {
 		expect(screen.queryByRole('alert')).toBeNull();
 		expect(screen.getByRole('link', { name: /Year in Review/ }).getAttribute('href')).toBe('/wrapped');
 
-		// 3. Unlinked ADMIN and AUTH_MODE=none do not fire personal wrapped requests
+		// 3. Unlinked ADMIN and AUTH_MODE=none do not fire personal highlights requests
 		cleanup();
 		clearRouteCache();
 		getSpy.mockClear();

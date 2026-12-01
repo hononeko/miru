@@ -83,8 +83,7 @@
 	let manageSheetOpen = $state(false);
 	let desktopCollapsed = $state(readDesktopCollapsed());
 	let tabletExpanded = $state(false);
-	let collapseToggleBtn = $state<HTMLButtonElement | null>(null);
-	let expandToggleBtn = $state<HTMLButtonElement | null>(null);
+	let sidebarToggleBtn = $state<HTMLButtonElement | null>(null);
 	const isMobileViewport = useMediaQuery(MOBILE_VIEWPORT_QUERY);
 	const isTabletViewport = useMediaQuery(TABLET_VIEWPORT_QUERY);
 	const isTablet = $derived(isTabletViewport.current);
@@ -94,14 +93,14 @@
 	async function openTabletDrawer() {
 		tabletExpanded = true;
 		await tick();
-		collapseToggleBtn?.focus();
+		sidebarToggleBtn?.focus();
 	}
 
 	async function closeTabletDrawer(options: { restoreFocus?: boolean } = {}) {
 		tabletExpanded = false;
 		if (options.restoreFocus) {
 			await tick();
-			expandToggleBtn?.focus();
+			sidebarToggleBtn?.focus();
 		}
 	}
 
@@ -111,7 +110,7 @@
 		writeDesktopCollapsed(next);
 		if (options.preserveToggleFocus) {
 			await tick();
-			(next ? expandToggleBtn : collapseToggleBtn)?.focus();
+			sidebarToggleBtn?.focus();
 		}
 	}
 
@@ -502,92 +501,176 @@
 		data-collapsed={isCollapsed ? 'true' : 'false'}
 		data-overlay={isTabletOverlay ? 'true' : 'false'}
 		class={cn(
-			'hidden md:flex shrink-0 flex-col justify-between overflow-x-hidden border-r bg-surface',
+			'hidden md:flex shrink-0 flex-col justify-between overflow-x-hidden border-r bg-surface py-4',
 			isTabletOverlay
-				? 'animate-drawer-in fixed inset-y-0 left-0 z-50 h-dvh w-60 border-border-strong p-4 shadow-xl'
+				? 'animate-drawer-in fixed inset-y-0 left-0 z-50 h-dvh w-60 border-border-strong shadow-xl'
 				: cn(
 						'sticky top-0 h-dvh border-border transition-[width] duration-[220ms] ease-[var(--ease-out-quart)] motion-reduce:transition-none',
-						isCollapsed ? 'w-[68px] items-center px-2 py-4' : 'w-60 p-4'
+						isCollapsed ? 'w-[68px]' : 'w-60'
 					)
 		)}
 	>
-		{#if isCollapsed}
-			<div class="flex w-full flex-col items-center gap-3">
-				<div class="flex flex-col items-center gap-2">
+		<!-- Persistent header + divider + nav so icons glide smoothly down/up in lockstep with sidebar width -->
+		<div class="flex w-full flex-col gap-3.5 px-3.5">
+			<div class="relative flex flex-col">
+				<div class="flex h-9 items-center">
 					<a
 						href="/"
-						aria-label="Miru Home"
-						title="Miru"
-						class="group inline-flex h-9 w-9 items-center justify-center rounded-lg transition-colors hover:bg-elevated"
+						onclick={handleNavLinkClick}
+						aria-label={isCollapsed ? 'Miru Home' : undefined}
+						title={isCollapsed ? 'Miru' : undefined}
+						class="group flex h-9 min-w-0 items-center gap-2.5 rounded-lg pl-1 whitespace-nowrap"
 					>
-						<MiruLogo size={28} />
-					</a>
-					<button
-						bind:this={expandToggleBtn}
-						type="button"
-						onclick={handleSidebarToggleClick}
-						aria-label="Expand sidebar"
-						aria-expanded="false"
-						title="Expand sidebar (Ctrl+B)"
-						data-testid="sidebar-toggle"
-						class="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-fg-muted transition-[background-color,color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-elevated hover:text-fg-primary active:scale-90 motion-reduce:transition-none motion-reduce:active:scale-100"
-					>
-						<PanelLeftOpen aria-hidden="true" class="h-4 w-4" />
-					</button>
-				</div>
-
-				<div class="h-px w-8 bg-border"></div>
-
-				<nav
-					aria-label="Primary navigation"
-					data-sveltekit-preload-code="viewport"
-					class="flex w-full flex-col items-center gap-1"
-				>
-					{#each navItems as item}
-						{@const active = isActive(item.href, page.url.pathname)}
-						{@const Icon = item.icon}
-						{@const collapsedTitle =
-							item.updateAvailable && updateTitle
-								? updateTitle
-								: item.seasonalYear
-									? `${item.label} (${item.seasonalYear})`
-									: item.badge
-										? `${item.label} (${item.badge})`
-										: item.label}
-						{@const collapsedAriaLabel =
-							item.updateAvailable && updateTitle
-								? `${item.label} — ${updateTitle}`
-								: item.seasonalYear
-									? `${item.label} (${item.seasonalYear})`
-									: item.badge
-										? `${item.label} ${item.badge}`
-										: item.label}
-						{#if item.href === '/admin'}
-							<div class="my-1 h-px w-8 bg-border"></div>
-						{/if}
-						<a
-							href={item.href}
-							aria-current={active ? 'page' : undefined}
-							aria-label={collapsedAriaLabel}
-							title={collapsedTitle}
+						<MiruLogo size={30} class="shrink-0" />
+						<span
+							aria-hidden={isCollapsed ? 'true' : undefined}
 							class={cn(
-								'group relative flex h-10 w-10 items-center justify-center rounded-lg transition-[background-color,color,transform] duration-150 ease-[var(--ease-out-quart)] active:scale-95 motion-reduce:transition-none motion-reduce:active:scale-100',
-								active
-									? 'bg-primary-soft text-primary-text'
-									: item.seasonalYear
-										? 'miru-seasonal-shimmer border border-cyan/25 bg-cyan-soft/55 text-cyan-hi hover:bg-cyan-soft'
-										: 'text-fg-muted hover:bg-elevated hover:text-fg-primary'
+								'font-display text-xl font-bold tracking-wide text-fg-primary transition-opacity ease-[var(--ease-out-quart)] motion-reduce:transition-none',
+								isCollapsed ? 'pointer-events-none opacity-0 duration-100' : 'opacity-100 duration-150 delay-75'
 							)}
 						>
-							<Icon
-								aria-hidden="true"
-								class={cn('h-4 w-4 shrink-0', item.seasonalYear && 'miru-seasonal-sparkle')}
-							/>
+							Miru
+						</span>
+					</a>
+				</div>
+
+				<!-- Animated spacer reserves row 2 beneath the logo when collapsed, gliding divider & nav down/up -->
+				<div
+					aria-hidden="true"
+					data-testid="sidebar-toggle-spacer"
+					class={cn(
+						'grid transition-[grid-template-rows] duration-[220ms] ease-[var(--ease-out-quart)] motion-reduce:transition-none',
+						isCollapsed ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'
+					)}
+				>
+					<div class="min-h-0 overflow-hidden">
+						<div class="h-10"></div>
+					</div>
+				</div>
+
+				<button
+					bind:this={sidebarToggleBtn}
+					type="button"
+					onclick={handleSidebarToggleClick}
+					aria-label={isCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+					aria-expanded={isCollapsed ? 'false' : 'true'}
+					title={isCollapsed ? 'Expand sidebar (Ctrl+B)' : 'Collapse sidebar (Ctrl+B)'}
+					data-testid="sidebar-toggle"
+					class={cn(
+						'absolute top-0.5 inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-fg-muted transition-[translate,right,background-color,color,scale] duration-[220ms] ease-[var(--ease-out-quart)] hover:bg-elevated hover:text-fg-primary active:scale-90 motion-reduce:transition-none motion-reduce:active:scale-100',
+						isCollapsed ? 'right-[3.5px] translate-y-[42px]' : 'right-0 translate-y-0'
+					)}
+				>
+					{#if isCollapsed}
+						<PanelLeftOpen aria-hidden="true" class="h-4 w-4" />
+					{:else}
+						<PanelLeftClose aria-hidden="true" class="h-4 w-4" />
+					{/if}
+				</button>
+			</div>
+
+			<div class="h-px w-full bg-border"></div>
+
+			<nav
+				aria-label="Primary navigation"
+				data-sveltekit-preload-code="viewport"
+				class="flex w-full flex-col gap-1"
+			>
+				{#each navItems as item}
+					{@const active = isActive(item.href, page.url.pathname)}
+					{@const Icon = item.icon}
+					{@const collapsedTitle =
+						item.updateAvailable && updateTitle
+							? updateTitle
+							: item.seasonalYear
+								? `${item.label} (${item.seasonalYear})`
+								: item.badge
+									? `${item.label} (${item.badge})`
+									: item.label}
+					{@const collapsedAriaLabel =
+						item.updateAvailable && updateTitle
+							? `${item.label} — ${updateTitle}`
+							: item.seasonalYear
+								? `${item.label} (${item.seasonalYear})`
+								: item.badge
+									? `${item.label} ${item.badge}`
+									: item.label}
+					{#if item.href === '/admin'}
+						<div class="my-1 h-px w-full bg-border"></div>
+					{/if}
+					<a
+						href={item.href}
+						onclick={handleNavLinkClick}
+						aria-current={active ? 'page' : undefined}
+						aria-label={isCollapsed ? collapsedAriaLabel : undefined}
+						title={isCollapsed ? collapsedTitle : item.updateAvailable ? updateTitle : undefined}
+						class={cn(
+							'group relative flex h-9 w-full items-center rounded-lg pl-3 font-heading text-[13px] transition-[background-color,color,transform] duration-150 ease-[var(--ease-out-quart)] motion-reduce:transition-none motion-reduce:active:scale-100',
+							isCollapsed ? 'pr-0 active:scale-95' : 'pr-2.5 active:scale-[0.985]',
+							active
+								? isCollapsed
+									? 'bg-primary-soft text-primary-text'
+									: 'bg-primary-soft font-semibold text-fg-primary'
+								: isCollapsed && item.seasonalYear
+									? 'miru-seasonal-shimmer border border-cyan/25 bg-cyan-soft/55 text-cyan-hi hover:bg-cyan-soft'
+									: isCollapsed
+										? 'text-fg-muted hover:bg-elevated hover:text-fg-primary'
+										: 'font-medium text-fg-secondary hover:bg-elevated hover:text-fg-primary'
+						)}
+					>
+						<Icon
+							aria-hidden="true"
+							class={cn(
+								'h-4 w-4 shrink-0 transition-colors duration-150 motion-reduce:transition-none',
+								item.seasonalYear && 'miru-seasonal-sparkle',
+								active
+									? 'text-primary-text'
+									: item.seasonalYear
+										? 'text-cyan-hi'
+										: 'text-fg-muted group-hover:text-fg-primary'
+							)}
+						/>
+						<span
+							aria-hidden={isCollapsed ? 'true' : undefined}
+							class={cn(
+								'ml-2.5 flex min-w-0 flex-1 items-center justify-between gap-2 overflow-hidden whitespace-nowrap transition-opacity ease-[var(--ease-out-quart)] motion-reduce:transition-none',
+								isCollapsed ? 'pointer-events-none opacity-0 duration-100' : 'opacity-100 duration-150 delay-75'
+							)}
+						>
+							<span class="truncate">{item.label}</span>
+							{#if !isCollapsed}
+								{#if item.badge}
+									<span class="shrink-0 rounded-full bg-cyan px-2 py-0.5 font-mono text-xs font-semibold text-cyan-fg tabular-nums">
+										{item.badge}
+									</span>
+								{:else if item.seasonalYear}
+									<span
+										data-testid="seasonal-wrapped-year"
+										class={cn(
+											'inline-flex shrink-0 items-center rounded-full px-2 py-0.5 font-mono text-xs font-semibold tabular-nums',
+											active
+												? 'bg-primary-soft text-primary-text'
+												: 'miru-seasonal-shimmer bg-cyan-soft text-cyan-hi'
+										)}
+									>
+										{item.seasonalYear}
+									</span>
+								{:else if item.updateAvailable}
+									<span
+										data-testid="admin-update-badge"
+										class="shrink-0 rounded-full bg-primary px-2 py-0.5 font-heading text-xs font-semibold text-primary-fg"
+									>
+										Update
+									</span>
+								{/if}
+							{/if}
+						</span>
+						{#if isCollapsed}
 							{#if item.badge}
 								<span
 									aria-hidden="true"
 									data-testid="collapsed-live-badge"
-									class="absolute -top-1 -right-1 flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-cyan px-1 font-mono text-xs leading-none font-bold text-cyan-fg ring-2 ring-surface tabular-nums"
+									class="animate-fade-in absolute -top-1 -right-1 flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-cyan px-1 font-mono text-xs leading-none font-bold text-cyan-fg ring-2 ring-surface tabular-nums motion-reduce:animate-none"
 								>
 									{item.badge}
 								</span>
@@ -595,15 +678,17 @@
 								<span
 									aria-hidden="true"
 									data-testid="sidebar-admin-update-dot"
-									class="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-primary ring-2 ring-surface"
+									class="animate-fade-in absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-primary ring-2 ring-surface motion-reduce:animate-none"
 								></span>
 							{/if}
-						</a>
-					{/each}
-				</nav>
-			</div>
+						{/if}
+					</a>
+				{/each}
+			</nav>
+		</div>
 
-			<div class="flex flex-col items-center gap-2">
+		{#if isCollapsed}
+			<div class="animate-fade-in flex flex-col items-center gap-2 px-2 motion-reduce:animate-none">
 				<Popover.Root bind:open={collapsedStatusOpen}>
 					<Popover.Trigger
 						type="button"
@@ -737,91 +822,7 @@
 				</a>
 			</div>
 		{:else}
-			<div class="flex min-w-[207px] flex-col gap-4">
-				<div class="flex items-center justify-between gap-2 px-1">
-					<a href="/" onclick={handleNavLinkClick} class="group flex min-w-0 items-center gap-2.5 whitespace-nowrap">
-						<MiruLogo size={30} class="shrink-0" />
-						<span class="font-display text-xl font-bold tracking-wide text-fg-primary">Miru</span>
-					</a>
-					<button
-						bind:this={collapseToggleBtn}
-						type="button"
-						onclick={handleSidebarToggleClick}
-						aria-label="Collapse sidebar"
-						aria-expanded="true"
-						title="Collapse sidebar (Ctrl+B)"
-						data-testid="sidebar-toggle"
-						class="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-fg-muted transition-[background-color,color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-elevated hover:text-fg-primary active:scale-90 motion-reduce:transition-none motion-reduce:active:scale-100"
-					>
-						<PanelLeftClose aria-hidden="true" class="h-4 w-4" />
-					</button>
-				</div>
-
-				<div class="h-px bg-border"></div>
-
-				<nav aria-label="Primary navigation" data-sveltekit-preload-code="viewport" class="flex flex-col gap-1">
-					{#each navItems as item}
-						{@const active = isActive(item.href, page.url.pathname)}
-						{@const Icon = item.icon}
-						{#if item.href === '/admin'}
-							<div class="my-1.5 h-px bg-border"></div>
-						{/if}
-						<a
-							href={item.href}
-							onclick={handleNavLinkClick}
-							aria-current={active ? 'page' : undefined}
-							title={item.updateAvailable ? updateTitle : undefined}
-							class={cn(
-								'group flex items-center justify-between gap-2 whitespace-nowrap rounded-lg px-3 py-2 font-heading text-[13px] transition-[background-color,color,transform] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.985] motion-reduce:active:scale-100',
-								active
-									? 'bg-primary-soft font-semibold text-fg-primary'
-									: 'font-medium text-fg-secondary hover:bg-elevated hover:text-fg-primary'
-							)}
-						>
-							<span class="flex min-w-0 items-center gap-2.5">
-								<Icon
-									class={cn(
-										'h-4 w-4 shrink-0 transition-colors duration-150 motion-reduce:transition-none',
-										item.seasonalYear && 'miru-seasonal-sparkle',
-										active
-											? 'text-primary-text'
-											: item.seasonalYear
-												? 'text-cyan-hi'
-												: 'text-fg-muted group-hover:text-fg-primary'
-									)}
-								/>
-								<span class="truncate">{item.label}</span>
-							</span>
-							{#if item.badge}
-								<span class="shrink-0 rounded-full bg-cyan px-2 py-0.5 font-mono text-xs font-semibold text-cyan-fg tabular-nums">
-									{item.badge}
-								</span>
-							{:else if item.seasonalYear}
-								<span
-									data-testid="seasonal-wrapped-year"
-									class={cn(
-										'inline-flex shrink-0 items-center rounded-full px-2 py-0.5 font-mono text-xs font-semibold tabular-nums',
-										active
-											? 'bg-primary-soft text-primary-text'
-											: 'miru-seasonal-shimmer bg-cyan-soft text-cyan-hi'
-									)}
-								>
-									{item.seasonalYear}
-								</span>
-							{:else if item.updateAvailable}
-								<span
-									data-testid="admin-update-badge"
-									class="shrink-0 rounded-full bg-primary px-2 py-0.5 font-heading text-xs font-semibold text-primary-fg"
-								>
-									Update
-								</span>
-							{/if}
-						</a>
-					{/each}
-				</nav>
-			</div>
-
-			<div class="flex min-w-[207px] flex-col gap-2.5">
+			<div class="animate-fade-in flex min-w-[239px] flex-col gap-2.5 px-4 motion-reduce:animate-none">
 				{#if serversStore.hasMultipleServers}
 					<div class="flex flex-col rounded-lg border border-border bg-canvas" data-testid="sidebar-server-status">
 						<div class="flex flex-col gap-2 px-3 pt-2 pb-2.5">

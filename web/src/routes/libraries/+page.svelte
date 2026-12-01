@@ -154,13 +154,6 @@
 		}
 	}
 
-	function averageItemBytes(lib: LibrarySectionResponse): number | null {
-		if (lib.totalSizeBytes <= 0) return null;
-		const denom = lib.leafCount > 0 ? lib.leafCount : lib.itemCount;
-		if (denom <= 0) return null;
-		return Math.round(lib.totalSizeBytes / denom);
-	}
-
 	$effect(() => {
 		if (authStore.isAdmin) {
 			void api
@@ -537,7 +530,6 @@
 	{@const Icon = sectionIcon(lib.sectionType)}
 	{@const sharePct = totalBytes > 0 && lib.totalSizeBytes > 0 ? (lib.totalSizeBytes / totalBytes) * 100 : 0}
 	{@const barColor = storageFootprint.colorByKey.get(libraryKey(lib)) ?? 'bg-chart-1'}
-	{@const avgBytes = averageItemBytes(lib)}
 	{@const secHygiene = authStore.isAdmin ? hygieneBySectionKey.get(libraryKey(lib)) : undefined}
 	{@const showBadge = (!hideServerBadge && serversStore.hasMultipleServers) || serversStore.isDisconnected(lib.serverId)}
 	<a
@@ -609,8 +601,6 @@
 					{formatCount(lib.childCount, 'album', 'albums')} · {formatCount(lib.leafCount, 'track', 'tracks')}
 				{:else if lib.totalDurationMs > 0}
 					{formatCatalogDuration(Math.floor(lib.totalDurationMs / 1000))} runtime
-				{:else if avgBytes}
-					~{formatBytes(avgBytes)} avg
 				{:else}
 					Synced section
 				{/if}
@@ -619,9 +609,9 @@
 				<span class="shrink-0 font-mono text-xs text-warning tabular-nums">
 					{formatBytes(secHygiene.reclaimableBytes)} stale
 				</span>
-			{:else if avgBytes && (lib.sectionType === 'movie' ? lib.totalDurationMs > 0 : true)}
+			{:else if (lib.sectionType === 'show' || lib.sectionType === 'artist') && lib.totalDurationMs > 0}
 				<span class="shrink-0 font-mono text-xs text-fg-muted tabular-nums">
-					~{formatBytes(avgBytes)} avg
+					{formatCatalogDuration(Math.floor(lib.totalDurationMs / 1000))} runtime
 				</span>
 			{/if}
 		</div>
@@ -887,14 +877,9 @@
 
 				{#if storageFootprint.segments.length > 0}
 					<div class="animate-panel-in flex flex-col gap-2 border-t border-border px-3.5 py-3 sm:px-4">
-						<div class="flex items-center justify-between gap-2">
-							<span class="font-heading text-xs font-semibold text-fg-secondary">
-								Storage Footprint
-							</span>
-							<span class="hidden text-xs text-fg-muted sm:inline">
-								Click a segment to inspect
-							</span>
-						</div>
+						<span class="font-heading text-xs font-semibold text-fg-secondary">
+							Storage Footprint
+						</span>
 						<SegmentedBar segments={storageFootprint.segments} />
 					</div>
 				{/if}

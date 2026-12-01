@@ -67,14 +67,26 @@ test.describe('Playback History filtering, search, pagination, sorting & detail 
 			`${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 		const hundredDaysAgo = new Date(Date.now() - 100 * 86_400_000);
 		const jumpDateInput = page.getByLabel('Jump to date');
+		await jumpDateInput.focus();
 		await jumpDateInput.fill(toLocalIsoDate(hundredDaysAgo));
 		await expect(page.getByText('Page 2 of 2 · 30 total')).toBeVisible();
 		await expect(page.getByTestId('history-jump-status')).toContainText('page 2');
+		await expect(jumpDateInput).toBeFocused();
+		await expect(page.getByRole('button', { name: 'Clear filters' })).toBeVisible();
+
+		// Clear filters clears Jump to date, dismisses jump status, and returns to Page 1
+		await page.getByRole('button', { name: 'Clear filters' }).click();
+		await expect(page.getByText('Page 1 of 2 · 30 total')).toBeVisible();
+		await expect(jumpDateInput).toHaveValue('');
+		await expect(page.getByTestId('history-jump-status')).toHaveCount(0);
+		await expect(page.getByRole('button', { name: 'Clear filters' })).toHaveCount(0);
 
 		// Jump back to today -> lands on Page 1
 		await jumpDateInput.fill(toLocalIsoDate(new Date()));
 		await expect(page.getByText('Page 1 of 2 · 30 total')).toBeVisible();
 		await expect(page.getByTestId('history-jump-status')).toContainText('page 1');
+		await page.getByRole('button', { name: 'Clear filters' }).click();
+		await expect(jumpDateInput).toHaveValue('');
 
 		// Keyboard shortcut `/` focuses search from outside inputs, but types `/` when already inside an input
 		await page.getByTestId('page-header').click();
@@ -194,6 +206,8 @@ test.describe('Playback History filtering, search, pagination, sorting & detail 
 		await desktopRows.first().getByRole('button', { name: 'Akira' }).click();
 		const mediaDialog = page.locator('dialog.media-details-dialog');
 		await expect(mediaDialog).toBeVisible();
+		await expect(mediaDialog).toBeFocused();
+		await expect(mediaDialog.getByRole('button', { name: 'Close media details' })).not.toBeFocused();
 		await expect(mediaDialog.getByRole('heading', { name: 'Akira' })).toBeVisible();
 		await expect(mediaDialog).toContainText('Katsuhiro Otomo');
 		await expect(mediaDialog).toContainText('Miru Play Summary');

@@ -318,4 +318,21 @@ describe('MediaDetailsModal', () => {
 		expect(backdrop()?.getAttribute('src')).toBe('/api/v1/media/54321/thumb?w=960');
 		expect(body.scrollTop).toBe(180);
 	});
+
+	it('focuses the dialog container (tabindex="-1") on open instead of preselecting the close button', async () => {
+		mediaDetailsModal.isOpen = false;
+		mediaDetailsModal.loading = false;
+		mediaDetailsModal.error = null;
+		mediaDetailsModal.data = makeDetails();
+
+		const { container } = render(MediaDetailsModal);
+		const dialog = container.querySelector<HTMLDialogElement>('dialog.media-details-dialog')!;
+		expect(dialog.getAttribute('tabindex')).toBe('-1');
+
+		mediaDetailsModal.isOpen = true;
+		await tick();
+
+		expect(document.activeElement).toBe(dialog);
+		expect(document.activeElement).not.toBe(screen.getByRole('button', { name: 'Close media details' }));
+	});
 });

@@ -21,9 +21,11 @@
 	import ServerBadge from './ServerBadge.svelte';
 	import { modalDialog } from '$lib/actions/modalDialog';
 	import { sheetDrag } from '$lib/actions/sheetDrag';
+	import { evictCachedImageUrl, isCachedImageUrl, markCachedImageUrl } from '$lib/routeCache';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { serversStore } from '$stores/servers.svelte';
 	import {
+		cn,
 		formatBandwidthKbps,
 		formatBytes,
 		formatClockMs,
@@ -36,8 +38,11 @@
 	const titleId = 'media-details-modal-title';
 
 	let dialogEl: HTMLDialogElement | undefined = $state();
+	let modalBodyEl: HTMLDivElement | undefined = $state();
+	let backdropImgEl: HTMLImageElement | undefined = $state();
 	// Backdrop candidates that failed to load, so the hero falls back to the next one.
 	let failedBackdrops = $state<string[]>([]);
+	let loadedBackdropSrc = $state<string | null>(null);
 
 	const data = $derived(mediaDetailsModal.data);
 	const isArchived = $derived(Boolean(data?.removedFromServer));
@@ -53,8 +58,11 @@
 	});
 
 	$effect(() => {
-		void data;
+		void data?.ratingKey;
 		failedBackdrops = [];
+		if (modalBodyEl) {
+			modalBodyEl.scrollTop = 0;
+		}
 	});
 
 	function handleNativeClose() {
@@ -80,7 +88,7 @@
 
 	// First backdrop that has not failed: the item's art, then its poster, then the season/series poster.
 	const heroBackdrop = $derived.by(() => {
-		if (!data) return null;
+		if (!data || isArchived) return null;
 		return (
 			[data.artUrl, data.thumbUrl, data.season?.thumbUrl, data.series?.thumbUrl].find(
 				(candidate): candidate is string =>
@@ -102,6 +110,34 @@
 		const qs = params.toString();
 		if (!qs) return heroBackdrop;
 		return heroBackdrop.includes('?') ? `${heroBackdrop}&${qs}` : `${heroBackdrop}?${qs}`;
+	});
+
+	const backdropCached = $derived(heroBackdropSrc !== null && isCachedImageUrl(heroBackdropSrc));
+	const backdropReady = $derived(
+		heroBackdropSrc !== null && (loadedBackdropSrc === heroBackdropSrc || backdropCached)
+	);
+
+	function handleBackdropLoad(img: HTMLImageElement, src: string, candidate: string) {
+		if (img.naturalWidth === 1 && img.naturalHeight === 1) {
+			evictCachedImageUrl(src);
+			if (loadedBackdropSrc === src) loadedBackdropSrc = null;
+			if (!failedBackdrops.includes(candidate)) {
+				failedBackdrops = [...failedBackdrops, candidate];
+			}
+			return;
+		}
+		markCachedImageUrl(src);
+		loadedBackdropSrc = src;
+	}
+
+	$effect(() => {
+		const src = heroBackdropSrc;
+		const candidate = heroBackdrop;
+		const img = backdropImgEl;
+		if (!src || !candidate || !img) return;
+		if (img.complete && img.naturalWidth > 0) {
+			handleBackdropLoad(img, src, candidate);
+		}
 	});
 
 	const heroPosterSrc = $derived.by(() => {
@@ -205,34 +241,68 @@
 	onclose={handleNativeClose}
 	use:modalDialog
 	use:sheetDrag={{ onDismiss: () => mediaDetailsModal.close() }}
-	class="media-details-dialog fixed inset-x-0 bottom-0 top-auto z-50 m-0 max-h-[90dvh] w-full max-w-none overflow-hidden rounded-t-2xl border-t border-border-strong bg-surface text-fg-primary shadow-2xl focus:outline-none md:inset-0 md:m-auto md:max-h-[88dvh] md:w-[calc(100%-2rem)] md:max-w-3xl md:rounded-2xl md:border"
+	class={cn(
+		'media-details-dialog fixed inset-x-0 bottom-0 top-auto z-50 m-0 max-h-[90dvh] w-full max-w-none overflow-hidden rounded-t-2xl border-t border-border-strong bg-surface text-fg-primary shadow-2xl focus:outline-none md:inset-0 md:m-auto md:max-h-[88dvh] md:w-[calc(100%-2rem)] md:max-w-3xl md:rounded-2xl md:border',
+		mediaDetailsModal.loading && !data && 'h-[90dvh] md:h-auto md:min-h-[34rem]'
+	)}
 >
-	{#if mediaDetailsModal.loading}
-		<div class="relative flex items-center justify-between gap-3 border-b border-border px-5 pt-7 pb-4 md:pt-4">
-			<div
-				data-sheet-drag-handle
-				class="absolute inset-x-0 top-0 z-10 flex cursor-grab touch-none justify-center pt-2.5 pb-2 active:cursor-grabbing md:hidden"
-			>
-				<div class="h-1 w-10 rounded-full bg-border-strong"></div>
+	{#if mediaDetailsModal.isOpen}
+	{#if mediaDetailsModal.loading && !data}
+		<div class="flex min-h-0 flex-auto flex-col overflow-hidden" aria-busy="true">
+			<!-- Skeleton hero matching the loaded sheet proportions so height never jumps when data arrives -->
+			<div class="relative border-b border-border bg-elevated">
+				<div
+					data-sheet-drag-handle
+					class="absolute inset-x-0 top-0 z-10 flex cursor-grab touch-none justify-center pt-2.5 pb-2 active:cursor-grabbing md:hidden"
+				>
+					<div class="h-1 w-10 rounded-full bg-border-strong"></div>
+				</div>
+				<button
+					type="button"
+					onclick={() => mediaDetailsModal.close()}
+					aria-label="Close media details"
+					class="absolute top-3.5 right-3.5 z-20 inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-border/70 bg-surface/85 text-fg-secondary backdrop-blur-sm transition-[background-color,color,transform] duration-150 hover:bg-surface hover:text-fg-primary active:scale-90 motion-reduce:active:scale-100"
+				>
+					<X class="h-4 w-4" aria-hidden="true" />
+				</button>
+				<h2 id={titleId} class="sr-only">{modalHeading}</h2>
+				<div class="relative flex flex-col gap-4 p-5 pt-7 sm:flex-row sm:items-end sm:gap-5 sm:p-6 sm:pt-7 md:pt-6">
+					<div class="h-32 w-[86px] shrink-0 animate-pulse rounded-lg bg-subtle sm:h-40 sm:w-[108px]"></div>
+					<div class="flex min-w-0 flex-1 flex-col gap-2.5 pr-8">
+						<div class="flex flex-wrap gap-1.5">
+							<div class="h-5 w-16 animate-pulse rounded-md bg-subtle"></div>
+							<div class="h-5 w-24 animate-pulse rounded-md bg-subtle"></div>
+							<div class="h-5 w-14 animate-pulse rounded-md bg-subtle"></div>
+						</div>
+						<div class="h-7 w-2/3 max-w-xs animate-pulse rounded-lg bg-subtle"></div>
+						<div class="h-4 w-1/2 max-w-[14rem] animate-pulse rounded-md bg-subtle/80"></div>
+						<div class="flex gap-1.5 pt-0.5">
+							<div class="h-5 w-16 animate-pulse rounded-md bg-subtle/75"></div>
+							<div class="h-5 w-14 animate-pulse rounded-md bg-subtle/75"></div>
+							<div class="h-5 w-16 animate-pulse rounded-md bg-subtle/75"></div>
+						</div>
+					</div>
+				</div>
 			</div>
-			<h2 id={titleId} class="font-display text-lg font-bold text-fg-primary">
-				{modalHeading}
-			</h2>
-			<button
-				type="button"
-				onclick={() => mediaDetailsModal.close()}
-				aria-label="Close media details"
-				class="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-fg-muted transition-[background-color,color,transform] duration-150 hover:bg-elevated hover:text-fg-primary active:scale-90 motion-reduce:active:scale-100"
-			>
-				<X class="h-4 w-4" aria-hidden="true" />
-			</button>
+
+			<div class="flex min-h-0 flex-1 flex-col gap-4 overflow-hidden p-5 sm:p-6">
+				<div class="flex flex-col gap-2">
+					<div class="h-3.5 w-16 animate-pulse rounded bg-subtle"></div>
+					<div class="h-3.5 w-full animate-pulse rounded bg-subtle/80"></div>
+					<div class="h-3.5 w-5/6 animate-pulse rounded bg-subtle/80"></div>
+				</div>
+				<div class="grid grid-cols-1 gap-3.5 md:grid-cols-2">
+					<div class="h-36 animate-pulse rounded-xl bg-elevated"></div>
+					<div class="h-36 animate-pulse rounded-xl bg-elevated"></div>
+				</div>
+				<p class="sr-only" role="status">Loading media details…</p>
+			</div>
+
+			<footer class="flex shrink-0 items-center justify-end border-t border-border bg-surface px-5 py-3.5 safe-pb">
+				<Button variant="secondary" size="md" onclick={() => mediaDetailsModal.close()}>Close</Button>
+			</footer>
 		</div>
-		<div class="flex flex-1 flex-col items-center justify-center gap-3 px-6 py-16 text-center">
-			<div class="h-8 w-8 animate-spin rounded-full border-2 border-cyan border-t-transparent"></div>
-			<p class="text-xs text-fg-muted">Loading media details…</p>
-			<Button variant="ghost" size="sm" onclick={() => mediaDetailsModal.close()}>Close</Button>
-		</div>
-	{:else if mediaDetailsModal.error}
+	{:else if mediaDetailsModal.error && !data}
 		<div class="relative flex items-center justify-between gap-3 border-b border-border px-5 pt-7 pb-4 md:pt-4">
 			<div
 				data-sheet-drag-handle
@@ -284,7 +354,14 @@
 	{:else if data}
 		<!-- Scrollable body: flex-auto, not flex-1, because WebKit before 26.4 resolves a 0% basis to 0px in an
 		auto-height dialog and collapses the modal -->
-		<div data-modal-body class="min-h-0 flex-auto overflow-y-auto overscroll-contain">
+		<div
+			bind:this={modalBodyEl}
+			data-modal-body
+			class={cn(
+				'min-h-0 flex-auto overflow-y-auto overscroll-contain transition-opacity duration-150 motion-reduce:transition-none',
+				mediaDetailsModal.refreshing && 'opacity-65'
+			)}
+		>
 			<!-- Hero Banner -->
 			<div class="relative overflow-hidden border-b border-border bg-elevated">
 				<!-- Mobile drag indicator sits inside the hero so art reaches the top edge without floating over scrolled content -->
@@ -304,16 +381,25 @@
 				</button>
 				{#if heroBackdropSrc && heroBackdrop}
 					{@const currentBackdrop = heroBackdrop}
+					{@const currentSrc = heroBackdropSrc}
 					<img
-						src={heroBackdropSrc}
+						bind:this={backdropImgEl}
+						src={currentSrc}
 						alt=""
 						aria-hidden="true"
+						onload={(e) => handleBackdropLoad(e.currentTarget as HTMLImageElement, currentSrc, currentBackdrop)}
 						onerror={() => {
+							evictCachedImageUrl(currentSrc);
+							if (loadedBackdropSrc === currentSrc) loadedBackdropSrc = null;
 							if (!failedBackdrops.includes(currentBackdrop)) {
 								failedBackdrops = [...failedBackdrops, currentBackdrop];
 							}
 						}}
-						class="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-25 blur-[1px]"
+						class={cn(
+							'pointer-events-none absolute inset-0 h-full w-full object-cover blur-[1px]',
+							!backdropCached && 'transition-opacity duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
+							backdropReady ? 'opacity-25' : 'opacity-0'
+						)}
 					/>
 				{/if}
 				<div
@@ -328,6 +414,7 @@
 							alt={data.title}
 							fallbackLabel={data.title}
 							variant="poster"
+							eager
 							class="h-32 w-[86px] shrink-0 sm:h-40 sm:w-[108px]"
 						/>
 					{/if}
@@ -735,6 +822,7 @@
 			</Button>
 		</footer>
 	{/if}
+	{/if}
 </dialog>
 
 <style>
@@ -743,8 +831,8 @@
 	}
 
 	.media-details-dialog::backdrop {
-		background: rgb(0 0 0 / 0.65);
-		backdrop-filter: blur(4px);
+		background: rgb(0 0 0 / 0.6);
+		backdrop-filter: blur(2px);
 		overflow: hidden;
 		overscroll-behavior: contain;
 	}

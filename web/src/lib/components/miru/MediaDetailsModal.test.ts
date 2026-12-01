@@ -60,15 +60,17 @@ describe('MediaDetailsModal', () => {
 		cleanup();
 	});
 
-	it('offers a Close button while loading so desktop users can dismiss slow requests', async () => {
+	it('offers a stable full-height loading skeleton and Close button so users can dismiss slow requests without height jump', async () => {
 		mediaDetailsModal.isOpen = true;
 		mediaDetailsModal.loading = true;
 		mediaDetailsModal.error = null;
 		mediaDetailsModal.data = null;
 
 		const closeSpy = vi.spyOn(mediaDetailsModal, 'close');
-		render(MediaDetailsModal);
+		const { container } = render(MediaDetailsModal);
 
+		const dialog = container.querySelector('dialog.media-details-dialog');
+		expect(dialog?.className).toContain('h-[90dvh]');
 		const closeBtn = screen.getByRole('button', { name: 'Close' });
 		expect(closeBtn).toBeTruthy();
 		await fireEvent.click(closeBtn);
@@ -252,5 +254,22 @@ describe('MediaDetailsModal', () => {
 		expect(screen.getByText('Unable to load media details')).toBeTruthy();
 		expect(screen.getByText('Plex server is temporarily unreachable')).toBeTruthy();
 		expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+	});
+
+	it('renders the hero poster eagerly and fades in uncached backdrop images on load', async () => {
+		mediaDetailsModal.isOpen = true;
+		mediaDetailsModal.loading = false;
+		mediaDetailsModal.error = null;
+		mediaDetailsModal.data = makeDetails({ artUrl: '/api/v1/media/fresh-art/art' });
+
+		const { container } = render(MediaDetailsModal);
+
+		const poster = screen.getByRole('img', { name: 'Ozymandias' });
+		expect(poster.getAttribute('loading')).toBe('eager');
+
+		const backdrop = container.querySelector<HTMLImageElement>('img[aria-hidden="true"]')!;
+		expect(backdrop.className).toContain('opacity-0');
+		await fireEvent.load(backdrop);
+		expect(backdrop.className).toContain('opacity-25');
 	});
 });

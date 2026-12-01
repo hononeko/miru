@@ -1,5 +1,6 @@
 import { api, MiruApiError, unwrap } from '$api/client';
 import type { MediaDetailsResponse } from '$api/types';
+import { readRouteCache, writeRouteCache } from '$lib/routeCache';
 
 export type MediaDetailsFetcher = (ratingKey: string, serverId?: string | null) => Promise<MediaDetailsResponse>;
 
@@ -29,6 +30,22 @@ export interface MediaUnavailableState {
 	canViewRecordedStats: boolean;
 }
 
+export interface MediaDetailsModalStoreOptions {
+	/** Delay before revealing a cold loading sheet so fast LAN fetches open directly to full content. */
+	loadingRevealDelayMs?: number;
+	/** Delay before dimming existing content while switching items inside an already-open modal. */
+	refreshDimDelayMs?: number;
+	/** Whether to hydrate repeat opens from the principal-scoped route cache. */
+	useRouteCache?: boolean;
+}
+
+const DEFAULT_LOADING_REVEAL_DELAY_MS = 120;
+const DEFAULT_REFRESH_DIM_DELAY_MS = 150;
+
+function mediaDetailsCacheKey(ratingKey: string, serverId: string | null, preferSeries: boolean): string {
+	return `media:details:${serverId ?? 'default'}:${preferSeries ? 'series' : 'item'}:${ratingKey}`;
+}
+
 async function defaultFetchMediaDetails(
 	ratingKey: string,
 	serverId?: string | null
@@ -49,16 +66,58 @@ export class MediaDetailsModalStore {
 	ratingKey = $state<string | null>(null);
 	serverId = $state<string | null>(null);
 	loading = $state(false);
+	refreshing = $state(false);
 	error = $state<string | null>(null);
 	data = $state<MediaDetailsResponse | null>(null);
 	unavailable = $state<MediaUnavailableState | null>(null);
 
 	private requestToken = 0;
 	private readonly missingKeys = new Set<string>();
+	private openRevealTimer: ReturnType<typeof setTimeout> | null = null;
+	private refreshDimTimer: ReturnType<typeof setTimeout> | null = null;
 	private readonly fetcher: MediaDetailsFetcher;
+	private readonly loadingRevealDelayMs: number;
+	private readonly refreshDimDelayMs: number;
+	private readonly useRouteCache: boolean;
 
-	constructor(fetcher: MediaDetailsFetcher = defaultFetchMediaDetails) {
+	constructor(
+		fetcher: MediaDetailsFetcher = defaultFetchMediaDetails,
+		options: MediaDetailsModalStoreOptions = {}
+	) {
 		this.fetcher = fetcher;
+		this.loadingRevealDelayMs = options.loadingRevealDelayMs ?? DEFAULT_LOADING_REVEAL_DELAY_MS;
+		this.refreshDimDelayMs = options.refreshDimDelayMs ?? DEFAULT_REFRESH_DIM_DELAY_MS;
+		this.useRouteCache = options.useRouteCache ?? true;
+	}
+
+	private clearTimers(): void {
+		if (this.openRevealTimer !== null) {
+			clearTimeout(this.openRevealTimer);
+			this.openRevealTimer = null;
+		}
+		if (this.refreshDimTimer !== null) {
+			clearTimeout(this.refreshDimTimer);
+			this.refreshDimTimer = null;
+		}
+	}
+
+	private readCached(ratingKey: string, serverId: string | null, preferSeries: boolean): MediaDetailsResponse | null {
+		if (!this.useRouteCache) return null;
+		return readRouteCache<MediaDetailsResponse>(mediaDetailsCacheKey(ratingKey, serverId, preferSeries));
+	}
+
+	private writeCached(
+		requestedKey: string,
+		requestedServerId: string | null,
+		preferSeries: boolean,
+		resolved: MediaDetailsResponse
+	): void {
+		if (!this.useRouteCache) return;
+		writeRouteCache(mediaDetailsCacheKey(requestedKey, requestedServerId, preferSeries), resolved);
+		const resolvedServerId = resolved.serverId?.trim() || requestedServerId;
+		if (resolved.ratingKey !== requestedKey || resolvedServerId !== requestedServerId || preferSeries) {
+			writeRouteCache(mediaDetailsCacheKey(resolved.ratingKey, resolvedServerId, false), resolved);
+		}
 	}
 
 	private cacheKey(ratingKey: string, serverId: string | null): string {
@@ -69,7 +128,9 @@ export class MediaDetailsModalStore {
 		const trimmed = ratingKey.trim();
 		if (!trimmed) return;
 
+		this.clearTimers();
 		const requestedServerId = options?.serverId?.trim() || null;
+		const preferSeries = Boolean(options?.preferSeries);
 		const normalizedTitle = options?.title?.trim() || null;
 		const normalizedServerName = options?.serverName?.trim() || null;
 		const key = this.cacheKey(trimmed, requestedServerId);
@@ -82,6 +143,7 @@ export class MediaDetailsModalStore {
 			this.ratingKey = trimmed;
 			this.serverId = requestedServerId;
 			this.loading = false;
+			this.refreshing = false;
 			this.error = null;
 			this.data = null;
 			this.unavailable = {
@@ -90,28 +152,67 @@ export class MediaDetailsModalStore {
 				title: normalizedTitle,
 				serverName: normalizedServerName,
 				anchorEl: options?.anchorEl ?? null,
-				preferSeries: Boolean(options?.preferSeries),
+				preferSeries,
 				canViewRecordedStats: !isCachedNotFound
 			};
 			return;
 		}
 
 		const token = ++this.requestToken;
+		const wasOpen = this.isOpen;
 		this.unavailable = null;
-		this.isOpen = true;
-		this.ratingKey = trimmed;
-		this.serverId = requestedServerId;
-		this.loading = true;
-		this.error = null;
-		this.data = null;
+		const rawCached = this.readCached(trimmed, requestedServerId, preferSeries);
+		const cached =
+			(options?.forceFetch || isKnownUnavailable) && rawCached && !rawCached.removedFromServer
+				? null
+				: rawCached;
+
+		if (cached) {
+			this.ratingKey = cached.ratingKey;
+			this.serverId = cached.serverId?.trim() || requestedServerId;
+			this.data = cached;
+			this.error = null;
+			this.loading = false;
+			this.refreshing = false;
+			this.isOpen = true;
+		} else {
+			this.ratingKey = trimmed;
+			this.serverId = requestedServerId;
+			this.loading = true;
+			this.refreshing = false;
+			this.error = null;
+
+			if (!wasOpen) {
+				this.data = null;
+				if (this.loadingRevealDelayMs <= 0) {
+					this.isOpen = true;
+				} else {
+					this.openRevealTimer = setTimeout(() => {
+						this.openRevealTimer = null;
+						if (token === this.requestToken && this.loading) {
+							this.isOpen = true;
+						}
+					}, this.loadingRevealDelayMs);
+				}
+			} else if (this.data !== null) {
+				// Keep the current item visible while navigating to its series/season to prevent height collapse.
+				this.refreshDimTimer = setTimeout(() => {
+					this.refreshDimTimer = null;
+					if (token === this.requestToken && this.loading) {
+						this.refreshing = true;
+					}
+				}, this.refreshDimDelayMs);
+			}
+		}
 
 		try {
 			const response = await this.fetcher(trimmed, requestedServerId);
 			if (token !== this.requestToken) return;
 			const resolvedServerId = response.serverId?.trim() || requestedServerId;
 			const seriesKey = response.series?.ratingKey?.trim();
+			let resolvedResponse = response;
 			if (
-				options?.preferSeries &&
+				preferSeries &&
 				!response.removedFromServer &&
 				response.mediaType !== 'show' &&
 				seriesKey &&
@@ -120,23 +221,30 @@ export class MediaDetailsModalStore {
 				try {
 					const seriesResponse = await this.fetcher(seriesKey, resolvedServerId);
 					if (token !== this.requestToken) return;
-					this.ratingKey = seriesResponse.ratingKey;
-					this.serverId = seriesResponse.serverId?.trim() || resolvedServerId;
-					this.data = seriesResponse;
+					resolvedResponse = seriesResponse;
 				} catch {
 					if (token !== this.requestToken) return;
-					this.serverId = resolvedServerId;
-					this.data = response;
+					resolvedResponse = response;
 				}
-			} else {
-				this.serverId = resolvedServerId;
-				this.data = response;
 			}
+			this.clearTimers();
+			this.missingKeys.delete(key);
+			this.ratingKey = resolvedResponse.ratingKey;
+			this.serverId = resolvedResponse.serverId?.trim() || resolvedServerId;
+			this.data = resolvedResponse;
+			this.error = null;
+			this.loading = false;
+			this.refreshing = false;
+			this.isOpen = true;
+			this.writeCached(trimmed, requestedServerId, preferSeries, resolvedResponse);
 		} catch (err) {
 			if (token !== this.requestToken) return;
+			this.clearTimers();
 			if (err instanceof MiruApiError && err.status === 404) {
 				this.missingKeys.add(key);
 				this.isOpen = false;
+				this.loading = false;
+				this.refreshing = false;
 				this.error = null;
 				this.data = null;
 				this.unavailable = {
@@ -145,11 +253,18 @@ export class MediaDetailsModalStore {
 					title: normalizedTitle,
 					serverName: normalizedServerName,
 					anchorEl: options?.anchorEl ?? null,
-					preferSeries: Boolean(options?.preferSeries),
+					preferSeries,
 					canViewRecordedStats: false
 				};
 				return;
 			}
+			if (cached) {
+				// Background SWR revalidation failed — keep the cached snapshot visible.
+				this.loading = false;
+				this.refreshing = false;
+				return;
+			}
+			this.data = null;
 			if (err instanceof MiruApiError) {
 				this.error = err.detail;
 			} else if (err instanceof Error && err.message.trim().length > 0) {
@@ -157,10 +272,9 @@ export class MediaDetailsModalStore {
 			} else {
 				this.error = 'Failed to load media details';
 			}
-		} finally {
-			if (token === this.requestToken) {
-				this.loading = false;
-			}
+			this.loading = false;
+			this.refreshing = false;
+			this.isOpen = true;
 		}
 	}
 
@@ -169,9 +283,11 @@ export class MediaDetailsModalStore {
 	}
 
 	close(): void {
+		this.clearTimers();
 		this.requestToken++;
 		this.isOpen = false;
 		this.loading = false;
+		this.refreshing = false;
 		this.error = null;
 		this.unavailable = null;
 	}

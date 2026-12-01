@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DailyPlayStatDto } from '$api/types';
 import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 import DailyActivityPanel from './DailyActivityPanel.svelte';
@@ -66,7 +66,13 @@ function mockMobileViewport(matches: boolean) {
 }
 
 describe('DailyActivityPanel', () => {
+	beforeEach(() => {
+		vi.useFakeTimers();
+		vi.setSystemTime(Date.UTC(2026, 10, 30, 12, 0, 0));
+	});
+
 	afterEach(() => {
+		vi.useRealTimers();
 		vi.restoreAllMocks();
 		cleanup();
 	});

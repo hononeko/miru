@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '$api/client';
 import type { WebhookDeliveryDto, WebhookTargetDto } from '$api/types';
+import { clearRouteCache } from '$lib/routeCache';
 import WebhooksPanel from './WebhooksPanel.svelte';
 
 function makeServers() {
@@ -99,6 +100,7 @@ describe('WebhooksPanel', () => {
 	afterEach(() => {
 		vi.restoreAllMocks();
 		cleanup();
+		clearRouteCache();
 	});
 
 	it('renders configured targets with badges, redacted URLs, single primary row action, and expandable failed delivery errors', async () => {
@@ -618,5 +620,195 @@ describe('WebhooksPanel', () => {
 				})
 			});
 		});
+	});
+
+	it('animates newly arrived and in-place updated deliveries on Refresh and Send Test without false positives', async () => {
+		const retryingDelivery: WebhookDeliveryDto = {
+			...makeDeliveries()[0],
+			id: 'del-retry',
+			eventType: 'stream.buffering_spike',
+			status: 'RETRYING',
+			attemptCount: 1,
+			httpStatus: 503,
+			durationMs: 90,
+			errorMessage: 'Transient upstream error'
+		};
+		const existingPage1 = [retryingDelivery, makeDeliveries()[1]];
+		const page2Delivery: WebhookDeliveryDto = {
+			...makeDeliveries()[0],
+			id: 'del-21',
+			eventType: 'playback.started'
+		};
+
+		let page1Deliveries = [...existingPage1];
+		let totalCount = 25;
+
+		vi.spyOn(api, 'GET').mockImplementation((async (
+			url: string,
+			opts?: { params?: { query?: { status?: string; targetId?: string; offset?: number } } }
+		) => {
+			if (url === '/api/v1/admin/webhooks') {
+				return {
+					data: { targets: makeTargets(), encryptionKeyConfigured: true },
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (url === '/api/v1/admin/webhooks/deliveries') {
+				const offset = opts?.params?.query?.offset ?? 0;
+				const status = opts?.params?.query?.status;
+				const items =
+					offset >= 20
+						? [page2Delivery]
+						: status
+							? page1Deliveries.filter((d) => d.status === status)
+							: page1Deliveries;
+				return {
+					data: { items, totalCount, limit: 20, offset },
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (url === '/api/v1/servers') {
+				return { data: { servers: makeServers() }, response: new Response(null, { status: 200 }) };
+			}
+			return { data: {}, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		const testDeliveryFromPage1: WebhookDeliveryDto = {
+			...makeDeliveries()[0],
+			id: 'del-test-p1',
+			eventType: 'webhook.test',
+			status: 'DELIVERED',
+			attemptCount: 1,
+			httpStatus: 204,
+			durationMs: 11
+		};
+		const testDeliveryFromPage2: WebhookDeliveryDto = {
+			...makeDeliveries()[0],
+			id: 'del-test-p2',
+			eventType: 'webhook.test',
+			status: 'DELIVERED',
+			attemptCount: 1,
+			httpStatus: 204,
+			durationMs: 12
+		};
+		let testCallCount = 0;
+
+		vi.spyOn(api, 'POST').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/admin/webhooks/{id}/test') {
+				testCallCount += 1;
+				const created = testCallCount === 1 ? testDeliveryFromPage1 : testDeliveryFromPage2;
+				page1Deliveries = [created, ...page1Deliveries];
+				totalCount += 1;
+				return { data: created, response: new Response(null, { status: 200 }) };
+			}
+			return { data: {}, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		vi.spyOn(api, 'DELETE').mockResolvedValueOnce({
+			response: new Response(null, { status: 204 })
+		} as never);
+
+		render(WebhooksPanel, { props: { servers: makeServers() } });
+
+		const deliveriesSection = () =>
+			screen.getByRole('heading', { name: 'Recent Deliveries' }).closest('section') as HTMLElement;
+
+		await waitFor(() => {
+			expect(within(deliveriesSection()).getByText('stream.buffering_spike')).toBeTruthy();
+		});
+
+		// Initial load has zero arrival or update highlights
+		expect(deliveriesSection().querySelectorAll('[data-arrived="true"]')).toHaveLength(0);
+		expect(deliveriesSection().querySelectorAll('[data-updated="true"]')).toHaveLength(0);
+
+		// Refresh with a brand-new delivery AND an in-place status transition (RETRYING -> DELIVERED)
+		const freshDelivery: WebhookDeliveryDto = {
+			...makeDeliveries()[0],
+			id: 'del-new',
+			eventType: 'playback.watched',
+			status: 'DELIVERED',
+			attemptCount: 1
+		};
+		page1Deliveries = [
+			freshDelivery,
+			{ ...retryingDelivery, status: 'DELIVERED', attemptCount: 2, httpStatus: 200, errorMessage: null },
+			makeDeliveries()[1]
+		];
+
+		await fireEvent.click(within(deliveriesSection()).getByRole('button', { name: /Refresh/i }));
+
+		await waitFor(() => {
+			expect(within(deliveriesSection()).getByText('playback.watched')).toBeTruthy();
+		});
+		const arrivedRows = deliveriesSection().querySelectorAll('[data-arrived="true"]');
+		const updatedRows = deliveriesSection().querySelectorAll('[data-updated="true"]');
+		expect(arrivedRows).toHaveLength(1);
+		expect(arrivedRows[0].textContent).toContain('playback.watched');
+		expect(arrivedRows[0].className).toContain('miru-log-arrived');
+		expect(arrivedRows[0].getAttribute('data-updated')).toBeNull();
+
+		expect(updatedRows).toHaveLength(1);
+		expect(updatedRows[0].textContent).toContain('stream.buffering_spike');
+		expect(updatedRows[0].className).toContain('miru-log-updated');
+		expect(updatedRows[0].getAttribute('data-arrived')).toBeNull();
+
+		// Send Test on page 1 marks ONLY the newly created test delivery as arrived
+		await fireEvent.click(screen.getByRole('button', { name: 'More actions for Media Notifier' }));
+		const page1Menu = await waitFor(() => screen.getByRole('menu'));
+		await fireEvent.click(within(page1Menu).getByRole('menuitem', { name: /Send Test/i }));
+
+		await waitFor(() => {
+			expect(within(deliveriesSection()).getByText('webhook.test')).toBeTruthy();
+		});
+		const page1TestArrived = deliveriesSection().querySelectorAll('[data-arrived="true"]');
+		expect(page1TestArrived).toHaveLength(1);
+		expect(page1TestArrived[0].textContent).toContain('11ms');
+
+		// Status filter change suppresses highlights
+		const statusGroup = within(deliveriesSection()).getByRole('radiogroup', { name: 'Delivery status' });
+		await fireEvent.click(within(statusGroup).getByRole('radio', { name: 'Failed' }));
+		await waitFor(() => {
+			expect(within(deliveriesSection()).queryByText('playback.watched')).toBeNull();
+		});
+		expect(deliveriesSection().querySelectorAll('[data-arrived="true"]')).toHaveLength(0);
+		expect(deliveriesSection().querySelectorAll('[data-updated="true"]')).toHaveLength(0);
+
+		// Back to All, paginate to page 2 -> no highlights
+		await fireEvent.click(within(statusGroup).getByRole('radio', { name: 'All' }));
+		await waitFor(() => {
+			expect(within(deliveriesSection()).getByText('playback.watched')).toBeTruthy();
+		});
+		await fireEvent.click(within(deliveriesSection()).getByRole('button', { name: 'Next' }));
+		await waitFor(() => {
+			expect(within(deliveriesSection()).getByText('playback.started')).toBeTruthy();
+		});
+		expect(deliveriesSection().querySelectorAll('[data-arrived="true"]')).toHaveLength(0);
+
+		// Send Test from page 2 jumps back to page 1 and marks ONLY the test delivery arrived
+		await fireEvent.click(screen.getByRole('button', { name: 'More actions for Media Notifier' }));
+		const menu = await waitFor(() => screen.getByRole('menu'));
+		await fireEvent.click(within(menu).getByRole('menuitem', { name: /Send Test/i }));
+
+		await waitFor(() => {
+			expect(within(deliveriesSection()).getByText('12ms')).toBeTruthy();
+		});
+		const testArrivedRows = deliveriesSection().querySelectorAll('[data-arrived="true"]');
+		expect(testArrivedRows).toHaveLength(1);
+		expect(testArrivedRows[0].textContent).toContain('12ms');
+
+		// Deleting a target reloads deliveries silently without marking arrived
+		await fireEvent.click(screen.getByRole('button', { name: 'More actions for Media Notifier' }));
+		const deleteMenu = await waitFor(() => screen.getByRole('menu'));
+		await fireEvent.click(within(deleteMenu).getByRole('menuitem', { name: 'Delete' }));
+		const dialog = await waitFor(() =>
+			screen.getByRole('dialog', { name: "Delete webhook 'Media Notifier'?" })
+		);
+		await fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
+
+		await waitFor(() => {
+			expect(screen.getByText('No webhooks yet')).toBeTruthy();
+		});
+		expect(deliveriesSection().querySelectorAll('[data-arrived="true"]')).toHaveLength(0);
+		expect(deliveriesSection().querySelectorAll('[data-updated="true"]')).toHaveLength(0);
 	});
 });

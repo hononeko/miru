@@ -118,6 +118,56 @@ export function sweepOut(
 	};
 }
 
+export interface LogEventTransitionOptions {
+	duration?: number;
+	delay?: number;
+	y?: number;
+}
+
+/**
+ * Calm downward settle for a newly logged event row entering the top of an Admin event log;
+ * opacity-only under reduced motion and honors explicit `duration: 0`.
+ */
+export function logEventIn(
+	_node: Element,
+	options: LogEventTransitionOptions = {}
+): TransitionConfig {
+	const reduced = prefersReducedMotion();
+	const requested = options.duration ?? 220;
+	const y = options.y ?? -8;
+	return {
+		delay: reduced ? 0 : (options.delay ?? 0),
+		duration: reduced ? Math.min(requested, 100) : requested,
+		easing: easeOutQuart,
+		css: (t, u) =>
+			reduced
+				? `opacity: ${t};`
+				: `opacity: ${t}; transform: translateY(${(u * y || 0).toFixed(2)}px);`
+	};
+}
+
+/**
+ * Clean downward exit for an older event row evicted off the bottom of a page when new rows arrive;
+ * opacity-only under reduced motion and honors explicit `duration: 0`.
+ */
+export function logEventOut(
+	_node: Element,
+	options: LogEventTransitionOptions = {}
+): TransitionConfig {
+	const reduced = prefersReducedMotion();
+	const requested = options.duration ?? 140;
+	const y = options.y ?? 6;
+	return {
+		delay: 0,
+		duration: reduced ? Math.min(requested, 80) : requested,
+		easing: easeInQuad,
+		css: (t, u) =>
+			reduced
+				? `opacity: ${t}; pointer-events: none;`
+				: `opacity: ${t}; pointer-events: none; transform: translateY(${(u * y || 0).toFixed(2)}px);`
+	};
+}
+
 let cancelActiveScroll: (() => void) | null = null;
 
 const SCROLL_CANCEL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ']);

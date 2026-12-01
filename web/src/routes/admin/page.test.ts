@@ -11,6 +11,7 @@ import type {
 	TerminationAuditEntryDto
 } from '$api/types';
 import { goto } from '$app/navigation';
+import { clearRouteCache } from '$lib/routeCache';
 import { authStore } from '$stores/auth.svelte';
 import { serversStore } from '$stores/servers.svelte';
 import AdminPage from './+page.svelte';
@@ -241,6 +242,7 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 		vi.restoreAllMocks();
 		vi.mocked(goto).mockReset();
 		cleanup();
+		clearRouteCache();
 		authStore.principal = null;
 		window.history.replaceState(null, '', '/admin');
 	});
@@ -324,6 +326,125 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 			});
 			expect(screen.getByText(/Updated 4K dry-run warning/)).toBeTruthy();
 		});
+	});
+
+	it('animates newly arrived audit log rows on Refresh, suppresses arrivals on initial load/filter/pagination, and delays opacity dimming by 150ms', async () => {
+		const initialEntries = makeAuditEntries();
+		const newEntry: TerminationAuditEntryDto = {
+			...initialEntries[0],
+			id: 'aud-3',
+			createdAtMs: 1_700_000_200_000,
+			mediaTitle: 'Princess Mononoke',
+			reason: 'New guardrail termination'
+		};
+		const page2Entry: TerminationAuditEntryDto = {
+			...initialEntries[1],
+			id: 'aud-21',
+			createdAtMs: 1_700_000_010_000,
+			mediaTitle: 'Nausicaa',
+			reason: 'Older page-2 audit entry'
+		};
+
+		let currentAuditItems = initialEntries;
+		let totalCount = 25;
+		let holdNextAudit = false;
+		let releaseAudit!: () => void;
+
+		const baseImpl = vi.mocked(api.GET).getMockImplementation() as (
+			url: string,
+			opts?: unknown
+		) => Promise<unknown>;
+		vi.mocked(api.GET).mockImplementation((async (url: string, opts?: { params?: { query?: { source?: string; offset?: number } } }) => {
+			if (url === '/api/v1/admin/guardrails/audit') {
+				const offset = opts?.params?.query?.offset ?? 0;
+				const source = opts?.params?.query?.source;
+				if (holdNextAudit) {
+					holdNextAudit = false;
+					await new Promise<void>((resolve) => {
+						releaseAudit = resolve;
+					});
+				}
+				const items =
+					offset >= 20
+						? [page2Entry]
+						: source
+							? currentAuditItems.filter((item) => item.source === source)
+							: currentAuditItems;
+				return {
+					data: { items, totalCount, limit: 20, offset },
+					response: new Response(null, { status: 200 })
+				};
+			}
+			return baseImpl(url, opts);
+		}) as never);
+
+		window.history.replaceState(null, '', '/admin#guardrails');
+		render(AdminPage);
+
+		const auditSection = () =>
+			screen
+				.getByRole('heading', { name: 'Termination & Guardrail Audit Log' })
+				.closest('section') as HTMLElement;
+
+		await waitFor(() => {
+			expect(within(auditSection()).getByText(/Spirited Away/)).toBeTruthy();
+		});
+
+		// Initial load must NOT mark any row as arrived
+		expect(auditSection().querySelectorAll('[data-arrived="true"]')).toHaveLength(0);
+
+		// Explicit Refresh with a newly logged entry marks ONLY the new row as arrived
+		currentAuditItems = [newEntry, ...initialEntries];
+		await fireEvent.click(within(auditSection()).getByRole('button', { name: /Refresh/i }));
+
+		await waitFor(() => {
+			expect(within(auditSection()).getByText(/Princess Mononoke/)).toBeTruthy();
+		});
+		const arrivedRows = auditSection().querySelectorAll('[data-arrived="true"]');
+		expect(arrivedRows).toHaveLength(1);
+		expect(arrivedRows[0].textContent).toContain('Princess Mononoke');
+		expect(arrivedRows[0].className).toContain('miru-log-arrived');
+
+		// Source filter change clears and must NOT mark rows as arrived
+		const sourceGroup = within(auditSection()).getByRole('radiogroup', { name: 'Audit log source' });
+		await fireEvent.click(within(sourceGroup).getByRole('radio', { name: 'Manual' }));
+		await waitFor(() => {
+			expect(within(auditSection()).queryByText(/Akira/)).toBeNull();
+		});
+		expect(auditSection().querySelectorAll('[data-arrived="true"]')).toHaveLength(0);
+
+		// Pagination to page 2 must NOT mark rows as arrived
+		await fireEvent.click(within(sourceGroup).getByRole('radio', { name: 'All' }));
+		await waitFor(() => {
+			expect(within(auditSection()).getByText(/Akira/)).toBeTruthy();
+		});
+		await fireEvent.click(within(auditSection()).getByRole('button', { name: 'Next' }));
+		await waitFor(() => {
+			expect(within(auditSection()).getByText(/Nausicaa/)).toBeTruthy();
+		});
+		expect(auditSection().querySelectorAll('[data-arrived="true"]')).toHaveLength(0);
+
+		// Delayed 150ms opacity dim: does NOT dim immediately, dims only after 150ms while in-flight
+		vi.useFakeTimers();
+		try {
+			holdNextAudit = true;
+			await fireEvent.click(within(auditSection()).getByRole('button', { name: /Refresh/i }));
+			const listContainer = auditSection().querySelector('.divide-y') as HTMLElement;
+			expect(listContainer.className).not.toContain('opacity-65');
+
+			await vi.advanceTimersByTimeAsync(160);
+			expect(listContainer.className).toContain('opacity-65');
+
+			releaseAudit();
+			await vi.advanceTimersByTimeAsync(0);
+			await waitFor(() => {
+				expect(listContainer.className).not.toContain('opacity-65');
+			});
+			// Refresh on page 2 (offset > 0) must never mark rows as arrived
+			expect(auditSection().querySelectorAll('[data-arrived="true"]')).toHaveLength(0);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it('removes the Accounts tab and redirects legacy /admin#accounts and /admin?section=accounts URLs to /users', async () => {

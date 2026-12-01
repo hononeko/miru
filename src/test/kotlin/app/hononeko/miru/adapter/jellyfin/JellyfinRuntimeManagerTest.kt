@@ -38,6 +38,7 @@ import io.ktor.websocket.close
 import io.ktor.websocket.readText
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeout
 import java.nio.file.Files
@@ -92,7 +93,7 @@ class JellyfinRuntimeManagerTest :
                             JellyfinConfig(
                                 baseUrl = "http://jellyfin.local:8096/",
                                 apiKey = RUNTIME_JF_KEY,
-                                pollIntervalSeconds = 5,
+                                pollIntervalSeconds = 1,
                                 websocketEnabled = false,
                             ),
                         databaseHandle = handle,
@@ -121,10 +122,16 @@ class JellyfinRuntimeManagerTest :
                 summary.name shouldBe "Lab Jellyfin"
 
                 // Wait for reconciler health signal to confirm reachable = true
-                withTimeout(5_000) {
-                    val health = manager.lastReconcileHealth() ?: manager.reconcileHealth.first()
-                    health.reachable shouldBe true
-                }
+                val health =
+                    withTimeout(5_000) {
+                        var current = manager.lastReconcileHealth()
+                        while (current == null) {
+                            delay(20)
+                            current = manager.lastReconcileHealth()
+                        }
+                        current
+                    }
+                health.reachable shouldBe true
 
                 manager.stop()
                 manager.isConfigured() shouldBe false
@@ -280,7 +287,7 @@ class JellyfinRuntimeManagerTest :
 
                 withTimeout(5_000) {
                     while (manager.sessionEngine.currentSessions().isEmpty()) {
-                        kotlinx.coroutines.delay(50)
+                        delay(50)
                     }
                 }
                 val active = manager.sessionEngine.currentSessions().single()

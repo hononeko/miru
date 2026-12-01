@@ -116,6 +116,7 @@ describe('PersonalHighlightsPeek', () => {
 		authStore.principal = { ...linkedPrincipal };
 		preferencesStore.prefs = {
 			...preferencesStore.prefs,
+			showDashboardHighlights: true,
 			timeZone: 'America/New_York'
 		};
 	});
@@ -226,7 +227,11 @@ describe('PersonalHighlightsPeek', () => {
 		render(PersonalHighlightsPeek, { selectedServerId: null });
 		const region = await screen.findByRole('region', { name: 'Your Highlights' });
 
-		await fireEvent.click(within(region).getByRole('button', { name: 'Dismiss highlights' }));
+		const dismissBtn = within(region).getByRole('button', { name: 'Dismiss highlights' });
+		expect(dismissBtn.getAttribute('title')).toBe('Hide for this period (restore anytime in Profile)');
+		expect(dismissBtn.className).toContain('h-9');
+		expect(dismissBtn.className).toContain('w-9');
+		await fireEvent.click(dismissBtn);
 		expect(localStorage.getItem(HIGHLIGHTS_DISMISSED_STORAGE_KEY)).toBe('2026-04:evergreen');
 		expect(screen.queryByTestId('personal-highlights-peek')).toBeNull();
 
@@ -270,5 +275,24 @@ describe('PersonalHighlightsPeek', () => {
 		expect(buildPersonalHighlightsCacheKey('acc-viewer', 'America/New_York')).toBe(
 			'highlights:current:acc-viewer:America/New_York'
 		);
+	});
+
+	it('stays hidden when showDashboardHighlights preference is false even if not per-window dismissed, and reappears when re-enabled', async () => {
+		const getSpy = vi.spyOn(api, 'GET').mockResolvedValue(ok(makeHighlights()));
+		preferencesStore.prefs = {
+			...preferencesStore.prefs,
+			showDashboardHighlights: false
+		};
+
+		render(PersonalHighlightsPeek, { selectedServerId: null });
+		expect(screen.queryByTestId('personal-highlights-peek')).toBeNull();
+		expect(getSpy).not.toHaveBeenCalled();
+
+		preferencesStore.prefs = {
+			...preferencesStore.prefs,
+			showDashboardHighlights: true
+		};
+		expect(await screen.findByRole('region', { name: 'Spooky Season' })).toBeTruthy();
+		expect(getSpy).toHaveBeenCalledTimes(1);
 	});
 });

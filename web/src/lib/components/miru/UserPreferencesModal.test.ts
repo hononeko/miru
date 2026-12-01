@@ -201,7 +201,8 @@ describe('UserPreferencesModal (Quick Preferences)', () => {
 					relativeTimestamps: false,
 					analyticsMetric: 'duration',
 					motionPreference: 'full',
-					smoothLiveProgress: true
+					smoothLiveProgress: true,
+					showDashboardHighlights: true
 				}
 			});
 			expect(preferencesStore.modalOpen).toBe(false);

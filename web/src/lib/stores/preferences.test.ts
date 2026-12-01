@@ -53,9 +53,11 @@ describe('PreferencesStore', () => {
 			analyticsMetric: 'bandwidth' as never,
 			motionPreference: 'warp' as never,
 			smoothLiveProgress: 'yes' as never,
+			showDashboardHighlights: 'no' as never,
 			timeZone: '   '
 		});
 		expect(normalized).toEqual(DEFAULT_USER_PREFERENCES);
+		expect(normalized.showDashboardHighlights).toBe(true);
 
 		const trimmedTz = normalizePreferences({
 			timeZone: '  America/New_York  '
@@ -78,6 +80,7 @@ describe('PreferencesStore', () => {
 			analyticsMetric: 'duration',
 			motionPreference: 'reduced',
 			smoothLiveProgress: true,
+			showDashboardHighlights: false,
 			timeZone: 'Europe/Helsinki',
 			updatedAtMs: 1234
 		};
@@ -104,6 +107,7 @@ describe('PreferencesStore', () => {
 			analyticsMetric: 'duration',
 			motionPreference: 'full',
 			smoothLiveProgress: true,
+			showDashboardHighlights: false,
 			timeZone: 'America/New_York',
 			updatedAtMs: 5_000
 		};
@@ -129,6 +133,7 @@ describe('PreferencesStore', () => {
 			analyticsMetric: 'plays',
 			motionPreference: 'system',
 			smoothLiveProgress: false,
+			showDashboardHighlights: true,
 			timeZone: null,
 			updatedAtMs: 9_000
 		};
@@ -146,6 +151,7 @@ describe('PreferencesStore', () => {
 			analyticsMetric: 'plays',
 			motionPreference: 'system',
 			smoothLiveProgress: false,
+			showDashboardHighlights: true,
 			timeZone: ''
 		});
 		expect(putSpy).toHaveBeenCalledWith('/api/v1/auth/me/preferences', {
@@ -158,6 +164,7 @@ describe('PreferencesStore', () => {
 				analyticsMetric: 'plays',
 				motionPreference: 'system',
 				smoothLiveProgress: false,
+				showDashboardHighlights: true,
 				timeZone: ''
 			}
 		});

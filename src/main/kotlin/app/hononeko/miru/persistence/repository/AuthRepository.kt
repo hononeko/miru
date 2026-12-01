@@ -880,6 +880,7 @@ class ExposedUserPreferencesRepository(
                 it[analyticsMetric] = preferences.analyticsMetric
                 it[motionPreference] = preferences.motionPreference
                 it[smoothLiveProgress] = preferences.smoothLiveProgress
+                it[showDashboardHighlights] = preferences.showDashboardHighlights
                 it[timeZone] = preferences.timeZone
                 it[updatedAtMs] = preferences.updatedAtMs
             }
@@ -987,6 +988,7 @@ private fun ResultRow.toUserPreferencesRecord(): UserPreferencesRecord =
         analyticsMetric = this[UserPreferencesTable.analyticsMetric],
         motionPreference = this[UserPreferencesTable.motionPreference],
         smoothLiveProgress = this[UserPreferencesTable.smoothLiveProgress],
+        showDashboardHighlights = this[UserPreferencesTable.showDashboardHighlights],
         timeZone = this[UserPreferencesTable.timeZone],
         updatedAtMs = this[UserPreferencesTable.updatedAtMs],
     )

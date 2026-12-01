@@ -1258,6 +1258,7 @@ class AuthService(
                             analyticsMetric = validated.analyticsMetric,
                             motionPreference = validated.motionPreference,
                             smoothLiveProgress = validated.smoothLiveProgress,
+                            showDashboardHighlights = validated.showDashboardHighlights,
                             timeZone = validated.timeZone,
                             updatedAtMs = now,
                         )
@@ -1651,6 +1652,7 @@ class AuthService(
                 analyticsMetric = analyticsMetric,
                 motionPreference = motionPreference,
                 smoothLiveProgress = request.smoothLiveProgress ?: current.smoothLiveProgress,
+                showDashboardHighlights = request.showDashboardHighlights ?: current.showDashboardHighlights,
                 timeZone = timeZone,
             )
         }
@@ -1665,6 +1667,7 @@ class AuthService(
             analyticsMetric = DEFAULT_ANALYTICS_METRIC,
             motionPreference = DEFAULT_MOTION_PREFERENCE,
             smoothLiveProgress = DEFAULT_SMOOTH_LIVE_PROGRESS,
+            showDashboardHighlights = DEFAULT_SHOW_DASHBOARD_HIGHLIGHTS,
             timeZone = null,
             updatedAtMs = null,
         )
@@ -1735,6 +1738,7 @@ class AuthService(
         const val DEFAULT_ANALYTICS_METRIC = "plays"
         const val DEFAULT_MOTION_PREFERENCE = "system"
         const val DEFAULT_SMOOTH_LIVE_PROGRESS = false
+        const val DEFAULT_SHOW_DASHBOARD_HIGHLIGHTS = true
         val ALLOWED_THEMES = listOf("system", "dark", "light")
         val ALLOWED_TIME_FORMATS = listOf("24h", "12h")
         val ALLOWED_DATE_FORMATS = listOf("iso", "mdy", "dmy")

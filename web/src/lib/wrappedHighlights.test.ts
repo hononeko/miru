@@ -8,6 +8,7 @@ import type {
 import {
 	buildHighlightCards,
 	buildHighlightsAndPatternsDeck,
+	clearDismissedHighlightsWindowKey,
 	formatArrivalDeltaHours,
 	formatArrivalDeltaSec,
 	formatNightOwlTime,
@@ -443,6 +444,8 @@ describe('wrappedHighlights helpers', () => {
 		expect(readDismissedHighlightsWindowKey()).toBeNull();
 		writeDismissedHighlightsWindowKey('2026-04:evergreen');
 		expect(readDismissedHighlightsWindowKey()).toBe('2026-04:evergreen');
-		localStorage.removeItem(HIGHLIGHTS_DISMISSED_STORAGE_KEY);
+		clearDismissedHighlightsWindowKey();
+		expect(readDismissedHighlightsWindowKey()).toBeNull();
+		expect(localStorage.getItem(HIGHLIGHTS_DISMISSED_STORAGE_KEY)).toBeNull();
 	});
 });

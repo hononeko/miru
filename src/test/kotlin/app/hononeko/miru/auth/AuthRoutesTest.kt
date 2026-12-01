@@ -1312,6 +1312,7 @@ class AuthRoutesTest :
                                         analyticsMetric = "duration",
                                         motionPreference = "reduced",
                                         smoothLiveProgress = true,
+                                        showDashboardHighlights = false,
                                         timeZone = "America/New_York",
                                     ),
                                 ),
@@ -1328,6 +1329,7 @@ class AuthRoutesTest :
                             analyticsMetric = "duration",
                             motionPreference = "reduced",
                             smoothLiveProgress = true,
+                            showDashboardHighlights = false,
                             timeZone = "America/New_York",
                             updatedAtMs = 1_010_000L,
                         )
@@ -1357,6 +1359,7 @@ class AuthRoutesTest :
                             analyticsMetric = "plays",
                             motionPreference = "system",
                             smoothLiveProgress = false,
+                            showDashboardHighlights = true,
                             updatedAtMs = null,
                         )
 
@@ -1446,6 +1449,9 @@ class AuthRoutesTest :
                             """{"smoothLiveProgress":true}""" to { copy(smoothLiveProgress = true) },
                             """{"motionPreference":"reduced"}""" to { copy(motionPreference = "reduced") },
                             """{"smoothLiveProgress":false}""" to { copy(smoothLiveProgress = false) },
+                            """{"showDashboardHighlights":false}""" to { copy(showDashboardHighlights = false) },
+                            "{}" to { this },
+                            """{"showDashboardHighlights":true}""" to { copy(showDashboardHighlights = true) },
                             """{"timeZone":"America/New_York"}""" to { copy(timeZone = "America/New_York") },
                             "{}" to { this },
                             """{"theme":null}""" to { this },

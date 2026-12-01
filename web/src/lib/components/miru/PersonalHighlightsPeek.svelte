@@ -74,7 +74,7 @@
 	$effect(() => {
 		if (authStore.loading) return;
 		const scopeKey = resolvePersonalHighlightsScopeKey(authStore);
-		if (!scopeKey || selectedServerId !== null) {
+		if (!scopeKey || selectedServerId !== null || !preferencesStore.prefs.showDashboardHighlights) {
 			if (!scopeKey) highlights = null;
 			return;
 		}
@@ -98,7 +98,8 @@
 		effectiveWindowKey !== null && dismissedWindowKey === effectiveWindowKey
 	);
 	const isVisible = $derived(
-		selectedServerId === null &&
+		preferencesStore.prefs.showDashboardHighlights &&
+			selectedServerId === null &&
 			resolvePersonalHighlightsScopeKey(authStore) !== null &&
 			highlights !== null &&
 			displayedPatterns.length > 0 &&
@@ -172,7 +173,7 @@
 				<a
 					href={ctaHref}
 					class={cn(
-						'inline-flex min-h-7 shrink-0 items-center gap-1 rounded-lg px-2 py-1 font-heading text-xs font-semibold transition-colors duration-150 ease-[var(--ease-out-quart)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none [-webkit-tap-highlight-color:transparent]',
+						'inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-lg px-2.5 py-1.5 font-heading text-xs font-semibold transition-colors duration-150 ease-[var(--ease-out-quart)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none [-webkit-tap-highlight-color:transparent]',
 						isYearInReviewSeason
 							? 'text-primary-text hover:bg-primary-soft'
 							: 'text-fg-secondary hover:bg-elevated hover:text-fg-primary'
@@ -185,9 +186,10 @@
 					type="button"
 					onclick={handleDismiss}
 					aria-label="Dismiss highlights"
-					class="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors duration-150 hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none"
+					title="Hide for this period (restore anytime in Profile)"
+					class="inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-lg text-fg-muted transition-[background-color,color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-elevated hover:text-fg-primary active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent]"
 				>
-					<X class="h-3.5 w-3.5" aria-hidden="true" />
+					<X class="h-4 w-4" aria-hidden="true" />
 				</button>
 			</div>
 		</div>

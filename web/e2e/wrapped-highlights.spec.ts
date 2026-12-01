@@ -475,13 +475,60 @@ test.describe('Personal Wrapped Highlights & Patterns Deck (MRU-149)', () => {
 			await page.getByRole('option', { name: /All Servers/ }).click();
 			await expect(peek).toBeVisible();
 
-			// Per-window dismiss persists across reload and reappears on a new windowKey
+			// Per-window dismiss persists across reload, can be restored from /profile, and reappears on a new windowKey
 			await peek.getByRole('button', { name: 'Dismiss highlights' }).click();
 			await expect(peek).toHaveCount(0);
 			await page.reload();
 			await expect(page.getByRole('heading', { name: 'Recently Watched' })).toBeVisible();
 			await expect(page.getByTestId('personal-highlights-peek')).toHaveCount(0);
 
+			// Restore dismissed window from /profile Highlights card
+			await page.goto(`${miru.baseUrl}/profile`);
+			const profileHighlights = page.getByRole('region', { name: 'Spooky Season' });
+			await expect(profileHighlights).toBeVisible();
+			const restoreBtn = profileHighlights.getByRole('button', { name: 'Show on Live Activity' });
+			await expect(restoreBtn).toBeVisible();
+			await restoreBtn.click();
+			await expect(restoreBtn).toHaveCount(0);
+			await expect(profileHighlights.getByRole('status')).toContainText('Shown on Live Activity');
+
+			await page.goto(`${miru.baseUrl}/`);
+			await expect(page.getByTestId('personal-highlights-peek')).toBeVisible();
+
+			// Permanently toggle off Show highlights on Live Activity in /profile preferences
+			await page.goto(`${miru.baseUrl}/profile`);
+			const prefsRegion = page.getByRole('region', { name: 'Display & Analytics' });
+			const highlightsSwitch = prefsRegion.getByRole('switch', {
+				name: 'Show highlights on Live Activity'
+			});
+			await expect(highlightsSwitch).toHaveAttribute('aria-checked', 'true');
+			await highlightsSwitch.click();
+			await expect(highlightsSwitch).toHaveAttribute('aria-checked', 'false');
+			await prefsRegion.getByRole('button', { name: 'Save Preferences' }).click();
+			await expect(prefsRegion.getByRole('status')).toContainText('Preferences saved');
+
+			await page.goto(`${miru.baseUrl}/`);
+			await expect(page.getByRole('heading', { name: 'Recently Watched' })).toBeVisible();
+			await expect(page.getByTestId('personal-highlights-peek')).toHaveCount(0);
+
+			// Re-enable Show highlights on Live Activity in /profile preferences
+			await page.goto(`${miru.baseUrl}/profile`);
+			const prefsRegionAgain = page.getByRole('region', { name: 'Display & Analytics' });
+			const highlightsSwitchAgain = prefsRegionAgain.getByRole('switch', {
+				name: 'Show highlights on Live Activity'
+			});
+			await expect(highlightsSwitchAgain).toHaveAttribute('aria-checked', 'false');
+			await highlightsSwitchAgain.click();
+			await expect(highlightsSwitchAgain).toHaveAttribute('aria-checked', 'true');
+			await prefsRegionAgain.getByRole('button', { name: 'Save Preferences' }).click();
+			await expect(prefsRegionAgain.getByRole('status')).toContainText('Preferences saved');
+
+			await page.goto(`${miru.baseUrl}/`);
+			await expect(page.getByTestId('personal-highlights-peek')).toBeVisible();
+
+			// Dismiss again and confirm a new windowKey still reappears automatically
+			await page.getByTestId('personal-highlights-peek').getByRole('button', { name: 'Dismiss highlights' }).click();
+			await expect(page.getByTestId('personal-highlights-peek')).toHaveCount(0);
 			activeWindowKey = '2026-12:festive';
 			await page.reload();
 			await expect(page.getByTestId('personal-highlights-peek')).toBeVisible();

@@ -1649,6 +1649,11 @@ export interface components {
             motionPreference: "system" | "full" | "reduced";
             /** @default false */
             smoothLiveProgress: boolean;
+            /**
+             * @description Whether to display the personal highlights strip on the Live Activity dashboard.
+             * @default true
+             */
+            showDashboardHighlights: boolean;
             /** @description Optional IANA time zone identifier (e.g. `America/New_York`, `UTC`). Omitted / `null` when using browser auto-detection. */
             timeZone?: string | null;
             /** Format: int64 */
@@ -1669,6 +1674,8 @@ export interface components {
             /** @enum {string} */
             motionPreference?: "system" | "full" | "reduced";
             smoothLiveProgress?: boolean;
+            /** @description Whether to display the personal highlights strip on the Live Activity dashboard. Omit to keep the existing value. */
+            showDashboardHighlights?: boolean;
             /** @description Optional IANA time zone identifier (e.g. `America/New_York`, `UTC`). Omit or send `null` to keep the existing value; send an empty or blank string (`""`) to clear back to `null` (browser auto-detection); non-blank values are trimmed and validated against IANA `ZoneId`. */
             timeZone?: string | null;
         };

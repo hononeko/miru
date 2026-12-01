@@ -106,16 +106,17 @@
 			items.push({ href: '/users', label: 'Users', icon: Users, badge: null });
 		}
 		items.push({ href: '/libraries', label: 'Libraries', icon: Library, badge: null });
+		items.push({ href: '/wrapped', label: 'Year in Review', icon: Sparkles, badge: null });
 		if (authStore.isAdmin) {
 			items.push({ href: '/admin', label: 'Admin', icon: ShieldCheck, badge: null, updateAvailable });
-		} else {
-			items.push({ href: '/wrapped', label: 'Year in Review', icon: Sparkles, badge: null });
 		}
 		return items;
 	});
 
 	const mobileNavItems = $derived(
-		authStore.isAdmin ? navItems.filter((item) => item.href !== '/users' && item.href !== '/admin') : navItems
+		authStore.isAdmin
+			? navItems.filter((item) => item.href !== '/users' && item.href !== '/admin' && item.href !== '/wrapped')
+			: navItems
 	);
 
 	const manageNavItems = [

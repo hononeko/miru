@@ -1,7 +1,10 @@
 <script lang="ts">
 	import { tick, untrack } from 'svelte';
+	import { goto } from '$app/navigation';
+	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 	import Monitor from '@lucide/svelte/icons/monitor';
 	import Moon from '@lucide/svelte/icons/moon';
+	import Sparkles from '@lucide/svelte/icons/sparkles';
 	import Sun from '@lucide/svelte/icons/sun';
 	import LogOut from '@lucide/svelte/icons/log-out';
 	import Upload from '@lucide/svelte/icons/upload';
@@ -81,6 +84,17 @@
 			authStore.authenticated &&
 			authStore.principal?.authSource !== 'API_KEY' &&
 			authStore.principal?.authProvider === 'LOCAL'
+	);
+
+	const showYearInReviewLink = $derived(
+		!authStore.isUnlinkedUser && (authStore.authenticated || authStore.authMode === 'none')
+	);
+
+	const yearInReviewSubtitle = $derived(
+		authStore.authMode === 'none' ||
+			(authStore.isAdmin && (authStore.principal?.linkedMediaUserIds?.length ?? 0) === 0)
+			? 'View server-wide annual playback highlights'
+			: 'View your annual playback highlights'
 	);
 
 	const THEME_OPTIONS: { value: ThemePreference; label: string; icon: typeof Monitor }[] = [
@@ -326,6 +340,19 @@
 		applyMotionPreference(preferencesStore.prefs.motionPreference);
 		resetStagedProfile();
 		preferencesStore.closeModal();
+	}
+
+	function handleYearInReviewClick(e: MouseEvent) {
+		if (confirmingSignOut) {
+			e.preventDefault();
+			return;
+		}
+		if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
+			return;
+		}
+		e.preventDefault();
+		handleCancel();
+		void goto('/wrapped');
 	}
 
 	async function handleSave(e: SubmitEvent) {
@@ -743,6 +770,32 @@
 				<div role="alert" class="rounded-xl border border-danger/50 bg-danger-soft px-3.5 py-2.5 text-xs text-danger">
 					{saveError}
 				</div>
+			{/if}
+
+			{#if showYearInReviewLink}
+				<a
+					href="/wrapped"
+					onclick={handleYearInReviewClick}
+					class="group flex min-h-[52px] items-center justify-between gap-3 rounded-xl border border-border bg-canvas px-3.5 py-2.5 text-left transition-[background-color,border-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:border-border-strong hover:bg-elevated active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent]"
+				>
+					<span class="flex min-w-0 items-center gap-3">
+						<span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-cyan-soft text-cyan-hi">
+							<Sparkles aria-hidden="true" class="h-4 w-4" />
+						</span>
+						<span class="flex min-w-0 flex-col gap-0.5">
+							<span class="font-heading text-sm font-semibold text-fg-primary">
+								Year in Review
+							</span>
+							<span class="text-xs text-fg-secondary">
+								{yearInReviewSubtitle}
+							</span>
+						</span>
+					</span>
+					<ChevronRight
+						aria-hidden="true"
+						class="h-4 w-4 shrink-0 text-fg-muted transition-[color,transform] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-fg-primary motion-reduce:transition-none motion-reduce:group-hover:translate-x-0"
+					/>
+				</a>
 			{/if}
 
 			{#if canEditProfile}

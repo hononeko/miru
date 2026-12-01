@@ -1,16 +1,27 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '$api/client';
 import type { WrappedStatsResponse } from '$api/types';
+import { clearRouteCache } from '$lib/routeCache';
 import { authStore } from '$stores/auth.svelte';
 import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 import { preferencesStore } from '$stores/preferences.svelte';
 import { serversStore } from '$stores/servers.svelte';
 import WrappedPage from './+page.svelte';
 
+const pageState = vi.hoisted(() => ({ url: new URL('http://localhost/wrapped') }));
+
+vi.mock('$app/state', () => ({
+	page: pageState
+}));
+
 const currentYear = new Date().getUTCFullYear();
 
-function makeWrapped(year: number, totalPlays = 18): WrappedStatsResponse {
+function makeWrapped(
+	year: number,
+	totalPlays = 18,
+	overrides: Partial<WrappedStatsResponse> = {}
+): WrappedStatsResponse {
 	return {
 		year,
 		totalPlays,
@@ -51,12 +62,15 @@ function makeWrapped(year: number, totalPlays = 18): WrappedStatsResponse {
 		},
 		playsByMonth: [
 			{ month: 11, monthName: 'Nov', playCount: totalPlays, watchDurationSec: totalPlays * 3_600 }
-		]
+		],
+		...overrides
 	};
 }
 
-describe('Viewer Year in Review (/wrapped)', () => {
+describe('Year in Review (/wrapped)', () => {
 	beforeEach(() => {
+		clearRouteCache();
+		pageState.url = new URL('http://localhost/wrapped');
 		authStore.loading = false;
 		authStore.authMode = 'local';
 		authStore.principal = {
@@ -76,6 +90,8 @@ describe('Viewer Year in Review (/wrapped)', () => {
 	afterEach(() => {
 		vi.restoreAllMocks();
 		cleanup();
+		clearRouteCache();
+		pageState.url = new URL('http://localhost/wrapped');
 		authStore.principal = null;
 		serversStore.reset();
 	});
@@ -99,6 +115,7 @@ describe('Viewer Year in Review (/wrapped)', () => {
 				query: { metric: 'plays' }
 			}
 		});
+		expect(screen.queryByRole('radiogroup', { name: 'Year in Review scope' })).toBeNull();
 		expect(screen.getByText('Apple TV')).toBeTruthy();
 		expect(screen.getByRole('heading', { name: `Top Movies (${currentYear})` })).toBeTruthy();
 		expect(screen.getByRole('heading', { name: `Top Shows (${currentYear})` })).toBeTruthy();
@@ -122,22 +139,143 @@ describe('Viewer Year in Review (/wrapped)', () => {
 		);
 	});
 
-	it('uses server-wide subtitle when an unlinked admin views Wrapped', async () => {
+	it('lets a linked admin toggle between My Review and Server-wide with separate cache keys', async () => {
+		authStore.principal = {
+			...authStore.principal!,
+			accountId: 'acc-admin',
+			username: 'sergiu',
+			displayName: 'Sergiu',
+			role: 'ADMIN',
+			linkedMediaUserIds: ['mu-admin']
+		};
+		const getSpy = vi.spyOn(api, 'GET').mockImplementation((async (_url: string, opts?: { params?: { path?: { year?: number }; query?: { userId?: string } } }) => {
+			const year = opts?.params?.path?.year ?? currentYear;
+			const isPersonal = Boolean(opts?.params?.query?.userId);
+			return {
+				data: makeWrapped(year, isPersonal ? 12 : 95, {
+					topMovies: [
+						{
+							ratingKey: isPersonal ? 'm-personal' : 'm-server',
+							title: isPersonal ? 'Personal Favorite' : 'Server Blockbuster',
+							playCount: isPersonal ? 3 : 20,
+							watchDurationSec: 18_000
+						}
+					]
+				}),
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
+
+		render(WrappedPage);
+
+		const scopeGroup = screen.getByRole('radiogroup', { name: 'Year in Review scope' });
+		expect(within(scopeGroup).getByRole('radio', { name: 'My Review' }).getAttribute('aria-checked')).toBe('true');
+		expect(within(scopeGroup).getByRole('radio', { name: 'Server-wide' }).getAttribute('aria-checked')).toBe('false');
+
+		await waitFor(() => expect(screen.getAllByText('Personal Favorite').length).toBeGreaterThanOrEqual(1));
+		expect(screen.getByText(`Your ${currentYear} playback highlights, monthly cadence, and top titles`)).toBeTruthy();
+		expect(getSpy).toHaveBeenCalledWith('/api/v1/stats/wrapped/{year}', {
+			params: {
+				path: { year: currentYear },
+				query: { metric: 'plays', userId: 'acc-admin' }
+			}
+		});
+
+		// Switch to Server-wide: omits userId and updates subtitle + movie list
+		await fireEvent.click(within(scopeGroup).getByRole('radio', { name: 'Server-wide' }));
+		await waitFor(() => expect(screen.getAllByText('Server Blockbuster').length).toBeGreaterThanOrEqual(1));
+		expect(screen.getByText(`Server-wide ${currentYear} playback highlights, monthly cadence, and top titles`)).toBeTruthy();
+		expect(getSpy).toHaveBeenCalledWith('/api/v1/stats/wrapped/{year}', {
+			params: {
+				path: { year: currentYear },
+				query: { metric: 'plays' }
+			}
+		});
+
+		// Switching back to My Review immediately restores cached personal payload without mixing scopes
+		await fireEvent.click(within(scopeGroup).getByRole('radio', { name: 'My Review' }));
+		await waitFor(() => expect(screen.getAllByText('Personal Favorite').length).toBeGreaterThanOrEqual(1));
+	});
+
+	it('uses server-wide subtitle without a redundant toggle when an unlinked admin views Wrapped', async () => {
 		authStore.principal = {
 			...authStore.principal!,
 			role: 'ADMIN',
 			linkedMediaUserIds: []
 		};
-		vi.spyOn(api, 'GET').mockResolvedValue({
+		const getSpy = vi.spyOn(api, 'GET').mockResolvedValue({
 			data: makeWrapped(currentYear, 10),
 			response: new Response(null, { status: 200 })
 		} as never);
 
 		render(WrappedPage);
 
+		expect(screen.queryByRole('radiogroup', { name: 'Year in Review scope' })).toBeNull();
 		await waitFor(() =>
 			expect(screen.getByText(`Server-wide ${currentYear} playback highlights, monthly cadence, and top titles`)).toBeTruthy()
 		);
+		expect(getSpy).toHaveBeenCalledWith('/api/v1/stats/wrapped/{year}', {
+			params: {
+				path: { year: currentYear },
+				query: { metric: 'plays' }
+			}
+		});
+	});
+
+	it('supports admin ?userId= and ?year= deep-links with subject badge, subtitle, and back controls', async () => {
+		const targetYear = currentYear - 1;
+		pageState.url = new URL(`http://localhost/wrapped?userId=u-bob&year=${targetYear}`);
+		authStore.principal = {
+			...authStore.principal!,
+			accountId: 'acc-admin',
+			username: 'admin',
+			role: 'ADMIN',
+			linkedMediaUserIds: ['mu-admin']
+		};
+		const getSpy = vi.spyOn(api, 'GET').mockResolvedValue({
+			data: makeWrapped(targetYear, 14, {
+				userId: 'u-bob',
+				username: 'bob',
+				displayName: 'Bob Viewer',
+				topMovies: [{ ratingKey: 'm-bob', title: 'Akira', playCount: 5, watchDurationSec: 25_000 }]
+			}),
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		render(WrappedPage);
+
+		await waitFor(() => expect(screen.getAllByText('Akira').length).toBeGreaterThanOrEqual(1));
+		expect(getSpy).toHaveBeenCalledWith('/api/v1/stats/wrapped/{year}', {
+			params: {
+				path: { year: targetYear },
+				query: { metric: 'plays', userId: 'u-bob' }
+			}
+		});
+		expect(screen.queryByRole('radiogroup', { name: 'Year in Review scope' })).toBeNull();
+		expect(screen.getByText('Bob Viewer')).toBeTruthy();
+		expect(screen.getByText(`Bob Viewer’s ${targetYear} playback highlights, monthly cadence, and top titles`)).toBeTruthy();
+		expect(screen.getByRole('link', { name: /User profile/ }).getAttribute('href')).toBe('/users/u-bob');
+		expect(screen.getByRole('link', { name: 'Back to My Review' }).getAttribute('href')).toBe('/wrapped');
+		expect(screen.getByRole('radio', { name: String(targetYear) }).getAttribute('aria-checked')).toBe('true');
+	});
+
+	it('ignores ?userId= query parameter for non-admin viewers', async () => {
+		pageState.url = new URL('http://localhost/wrapped?userId=u-bob');
+		const getSpy = vi.spyOn(api, 'GET').mockResolvedValue({
+			data: makeWrapped(currentYear, 8),
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		render(WrappedPage);
+
+		await waitFor(() => expect(screen.getAllByText('Spirited Away').length).toBeGreaterThanOrEqual(1));
+		expect(getSpy).toHaveBeenCalledWith('/api/v1/stats/wrapped/{year}', {
+			params: {
+				path: { year: currentYear },
+				query: { metric: 'plays' }
+			}
+		});
+		expect(screen.queryByRole('link', { name: /User profile/ })).toBeNull();
 	});
 
 	it('shows the unlinked empty state without calling the API for an unlinked viewer', async () => {

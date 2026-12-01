@@ -1,12 +1,13 @@
 <script lang="ts">
 	import { tick } from 'svelte';
+	import ArrowUpRight from '@lucide/svelte/icons/arrow-up-right';
 	import Calendar from '@lucide/svelte/icons/calendar';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 	import Flame from '@lucide/svelte/icons/flame';
 	import Sparkles from '@lucide/svelte/icons/sparkles';
 	import type { AnalyticsMetricPreference, WrappedStatsResponse } from '$api/types';
 	import BarChart, { type BarPoint } from '$components/miru/BarChart.svelte';
-	import Button from '$components/ui/Button.svelte';
+	import Button, { buttonVariants } from '$components/ui/Button.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import Sheet from '$components/ui/Sheet.svelte';
@@ -14,7 +15,7 @@
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { serversStore } from '$stores/servers.svelte';
-	import { formatCount, formatDurationSec, formatStatPercent } from '$lib/utils';
+	import { cn, formatCount, formatDurationSec, formatStatPercent } from '$lib/utils';
 
 	type Props = {
 		wrapped: WrappedStatsResponse | null;
@@ -26,6 +27,7 @@
 		subjectName: string;
 		analyticsMetric: AnalyticsMetricPreference;
 		serverId?: string | null;
+		fullPageHref?: string | null;
 	};
 
 	let {
@@ -37,7 +39,8 @@
 		onyearchange,
 		subjectName,
 		analyticsMetric,
-		serverId = null
+		serverId = null,
+		fullPageHref = null
 	}: Props = $props();
 
 	let sheetOpen = $state(false);
@@ -123,6 +126,19 @@
 				<Calendar class="h-3.5 w-3.5" aria-hidden="true" />
 				Open Summary
 			</Button>
+
+			{#if fullPageHref}
+				<a
+					href={fullPageHref}
+					class={cn(
+						buttonVariants({ variant: 'secondary', size: 'sm' }),
+						'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring'
+					)}
+				>
+					Full Page
+					<ArrowUpRight class="h-3.5 w-3.5" aria-hidden="true" />
+				</a>
+			{/if}
 		</div>
 	</div>
 

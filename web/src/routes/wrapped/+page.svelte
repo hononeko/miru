@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onDestroy, untrack } from 'svelte';
+	import { page } from '$app/state';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type { AnalyticsMetricPreference, WrappedStatsResponse } from '$api/types';
@@ -7,6 +8,7 @@
 	import KpiCard from '$components/miru/KpiCard.svelte';
 	import ServerFilterBar from '$components/miru/ServerFilterBar.svelte';
 	import UnlinkedUserEmptyState from '$components/miru/UnlinkedUserEmptyState.svelte';
+	import { buttonVariants } from '$components/ui/Button.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
 	import PageHeader from '$components/ui/PageHeader.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
@@ -20,27 +22,55 @@
 	import { serversStore } from '$stores/servers.svelte';
 	import { cn, formatCount, formatDurationSec, formatStatPercent, statBarScale } from '$lib/utils';
 
+	type AdminWrappedScope = 'personal' | 'server';
+
+	const SCOPE_OPTIONS: ReadonlyArray<SegmentOption<AdminWrappedScope>> = [
+		{ value: 'personal', label: 'My Review' },
+		{ value: 'server', label: 'Server-wide' }
+	];
+
+	function parseQueryYear(raw: string | null): number | null {
+		if (!raw) return null;
+		const trimmed = raw.trim();
+		if (!/^\d{4}$/.test(trimmed)) return null;
+		const parsed = Number.parseInt(trimmed, 10);
+		return parsed >= 1970 && parsed <= 2100 ? parsed : null;
+	}
+
 	const currentUtcYear = new Date().getUTCFullYear();
-	const years = [currentUtcYear, currentUtcYear - 1, currentUtcYear - 2];
-	const yearOptions: ReadonlyArray<SegmentOption<number>> = years.map((y) => ({
-		value: y,
-		label: String(y)
-	}));
-	const wrappedCacheKey = (year: number, metric: AnalyticsMetricPreference, serverId: string | null) =>
-		`wrapped:${year}:${metric}:${serverId ?? 'all'}`;
+	const wrappedCacheKey = (
+		year: number,
+		metric: AnalyticsMetricPreference,
+		serverId: string | null,
+		scopeKey: string
+	) => `wrapped:${year}:${metric}:${serverId ?? 'all'}:${scopeKey}`;
 
 	const initialMetric: AnalyticsMetricPreference =
 		preferencesStore.prefs.analyticsMetric === 'duration' ? 'duration' : 'plays';
+	const initialQueryUserId = authStore.isAdmin ? (page.url.searchParams.get('userId')?.trim() || null) : null;
+	const initialQueryYear = parseQueryYear(page.url.searchParams.get('year'));
+	const initialYear = initialQueryYear ?? currentUtcYear;
+	const initialLinkedIds = authStore.principal?.linkedMediaUserIds ?? [];
+	const initialScopeKey = initialQueryUserId
+		? `user:${initialQueryUserId}`
+		: authStore.isAdmin
+			? initialLinkedIds.length > 0
+				? `self:${authStore.principal?.accountId ?? initialLinkedIds[0]}`
+				: 'server'
+			: 'self';
 	const initialWrapped = readRouteCache<WrappedStatsResponse>(
-		wrappedCacheKey(currentUtcYear, initialMetric, null)
+		wrappedCacheKey(initialYear, initialMetric, null, initialScopeKey)
 	);
 
-	let selectedYear = $state<number>(currentUtcYear);
+	let selectedYear = $state<number>(initialYear);
+	let lastAppliedQueryYear = initialQueryYear;
+	let adminScope = $state<AdminWrappedScope>('personal');
 	let selectedServerId = $state<string | null>(null);
 	let wrapped = $state<WrappedStatsResponse | null>(initialWrapped);
 	let loading = $state(initialWrapped === null);
 	let refreshing = $state(false);
 	let error = $state<string | null>(null);
+	let lastLoadedScopeKey: string | null = initialWrapped ? initialScopeKey : null;
 
 	const startWrappedRequest = latestRequest();
 	let refreshTimer: ReturnType<typeof setTimeout> | null = null;
@@ -58,15 +88,77 @@
 		preferencesStore.prefs.analyticsMetric === 'duration' ? 'duration' : 'plays'
 	);
 
-	const isServerWideAdmin = $derived(
-		authStore.isAdmin && (authStore.principal?.linkedMediaUserIds?.length ?? 0) === 0
+	const deepLinkUserId = $derived.by(() => {
+		if (!authStore.isAdmin) return null;
+		const raw = page.url.searchParams.get('userId')?.trim();
+		return raw ? raw : null;
+	});
+
+	const queryYear = $derived(parseQueryYear(page.url.searchParams.get('year')));
+
+	$effect(() => {
+		const nextQueryYear = queryYear;
+		if (nextQueryYear !== lastAppliedQueryYear) {
+			lastAppliedQueryYear = nextQueryYear;
+			if (nextQueryYear !== null) {
+				selectedYear = nextQueryYear;
+			}
+		}
+	});
+
+	const yearOptions = $derived.by<ReadonlyArray<SegmentOption<number>>>(() => {
+		const set = new Set<number>([currentUtcYear, currentUtcYear - 1, currentUtcYear - 2, selectedYear]);
+		return Array.from(set)
+			.sort((a, b) => b - a)
+			.map((y) => ({ value: y, label: String(y) }));
+	});
+
+	const hasLinkedMediaUsers = $derived(
+		(authStore.principal?.linkedMediaUserIds?.length ?? 0) > 0
 	);
 
-	const headerSubtitle = $derived(
-		isServerWideAdmin
-			? `Server-wide ${selectedYear} playback highlights, monthly cadence, and top titles`
-			: `Your ${selectedYear} playback highlights, monthly cadence, and top titles`
+	const showAdminScopeToggle = $derived(
+		authStore.isAdmin && hasLinkedMediaUsers && !deepLinkUserId
 	);
+
+	const isServerWideView = $derived(
+		!deepLinkUserId && authStore.isAdmin && (!hasLinkedMediaUsers || adminScope === 'server')
+	);
+
+	const deepLinkSubjectName = $derived.by(() => {
+		if (!deepLinkUserId || !wrapped) return null;
+		return (wrapped.displayName || wrapped.username)?.trim() || null;
+	});
+
+	const headerBack = $derived(
+		deepLinkUserId
+			? { href: `/users/${encodeURIComponent(deepLinkUserId)}`, label: 'User profile' }
+			: undefined
+	);
+
+	const headerSubtitle = $derived.by(() => {
+		if (deepLinkUserId) {
+			return deepLinkSubjectName
+				? `${deepLinkSubjectName}’s ${selectedYear} playback highlights, monthly cadence, and top titles`
+				: `${selectedYear} playback highlights, monthly cadence, and top titles`;
+		}
+		if (isServerWideView) {
+			return `Server-wide ${selectedYear} playback highlights, monthly cadence, and top titles`;
+		}
+		return `Your ${selectedYear} playback highlights, monthly cadence, and top titles`;
+	});
+
+	const emptyDescription = $derived.by(() => {
+		if (deepLinkUserId) {
+			return deepLinkSubjectName
+				? `${deepLinkSubjectName}’s annual watch highlights appear here once playback is recorded for this year.`
+				: 'Annual watch highlights for this user appear here once playback is recorded for this year.';
+		}
+		if (isServerWideView) {
+			return 'Server-wide watch highlights appear here once playback is recorded for this year.';
+		}
+		return 'Your annual watch highlights appear here once playback is recorded for this year.';
+	});
 
 	function formatMonthTick(value: number): string {
 		if (analyticsMetric === 'duration') {
@@ -120,15 +212,20 @@
 		year: number,
 		metric: AnalyticsMetricPreference,
 		serverId: string | null,
-		scopedAdminUserId: string | null
+		targetUserId: string | null,
+		scopeKey: string
 	) {
 		const isLatest = startWrappedRequest();
 		clearRefreshTimer();
-		const key = wrappedCacheKey(year, metric, serverId);
+		const key = wrappedCacheKey(year, metric, serverId, scopeKey);
 		const cached = readRouteCache<WrappedStatsResponse>(key);
 		if (cached) {
 			wrapped = cached;
+			lastLoadedScopeKey = scopeKey;
 			loading = false;
+		} else if (scopeKey !== lastLoadedScopeKey) {
+			wrapped = null;
+			loading = true;
 		} else {
 			loading = wrapped === null;
 		}
@@ -145,7 +242,7 @@
 						path: { year },
 						query: {
 							metric,
-							...(scopedAdminUserId ? { userId: scopedAdminUserId } : {}),
+							...(targetUserId ? { userId: targetUserId } : {}),
 							...(serverId ? { serverId } : {})
 						}
 					}
@@ -153,11 +250,13 @@
 			);
 			if (isLatest()) {
 				wrapped = res;
+				lastLoadedScopeKey = scopeKey;
 				writeRouteCache(key, res);
 			}
 		} catch (e) {
 			if (isLatest()) {
 				wrapped = null;
+				lastLoadedScopeKey = null;
 				error = e instanceof MiruApiError ? e.detail : 'Failed to load Year in Review';
 			}
 		} finally {
@@ -181,30 +280,63 @@
 			return;
 		}
 		// Regular viewers are always scoped server-side to their linked media users.
-		// Admins with linked media users see their own personal Wrapped here (server-wide if unlinked).
-		const scopedAdminUserId =
-			authStore.isAdmin &&
-			authStore.principal?.accountId &&
-			(authStore.principal.linkedMediaUserIds?.length ?? 0) > 0
-				? authStore.principal.accountId
-				: null;
+		// Admins can inspect a specific user via ?userId=, toggle My Review vs Server-wide when linked,
+		// or view Server-wide directly when unlinked.
+		let targetUserId: string | null = null;
+		let scopeKey = 'self';
+		if (deepLinkUserId) {
+			targetUserId = deepLinkUserId;
+			scopeKey = `user:${deepLinkUserId}`;
+		} else if (authStore.isAdmin) {
+			if (hasLinkedMediaUsers && adminScope === 'personal') {
+				targetUserId =
+					authStore.principal?.accountId ?? authStore.principal?.linkedMediaUserIds?.[0] ?? null;
+				scopeKey = targetUserId ? `self:${targetUserId}` : 'server';
+			} else {
+				targetUserId = null;
+				scopeKey = 'server';
+			}
+		}
 		const year = selectedYear;
 		const metric = analyticsMetric;
 		const serverId = selectedServerId;
 		untrack(() => {
-			void loadWrapped(year, metric, serverId, scopedAdminUserId);
+			void loadWrapped(year, metric, serverId, targetUserId, scopeKey);
 		});
 	});
 </script>
 
 <svelte:head>
-	<title>Year in Review ({selectedYear}) · Miru</title>
+	<title>{deepLinkSubjectName ? `${deepLinkSubjectName} · ` : ''}Year in Review ({selectedYear}) · Miru</title>
 </svelte:head>
 
 <div class="flex flex-col gap-5">
-	<PageHeader title="Year in Review" subtitle={headerSubtitle}>
+	<PageHeader title="Year in Review" subtitle={headerSubtitle} back={headerBack}>
+		{#snippet badges()}
+			{#if deepLinkUserId && deepLinkSubjectName}
+				<Tag tone="neutral">{deepLinkSubjectName}</Tag>
+			{/if}
+		{/snippet}
 		{#snippet actions()}
 			{#if !authStore.isUnlinkedUser}
+				{#if deepLinkUserId}
+					<a
+						href="/wrapped"
+						class={cn(
+							buttonVariants({ variant: 'outline', size: 'sm' }),
+							'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring'
+						)}
+					>
+						{hasLinkedMediaUsers ? 'Back to My Review' : 'Server-wide'}
+					</a>
+				{:else if showAdminScopeToggle}
+					<SegmentedControl
+						options={SCOPE_OPTIONS}
+						value={adminScope}
+						onchange={(next) => (adminScope = next)}
+						label="Year in Review scope"
+					/>
+				{/if}
 				<SegmentedControl
 					options={yearOptions}
 					value={selectedYear}
@@ -232,12 +364,7 @@
 		</div>
 	{:else if wrapped && wrapped.totalPlays === 0}
 		<div class={cn('transition-opacity duration-150', refreshing && 'opacity-65')}>
-			<EmptyState
-				title={`No plays recorded in ${wrapped.year}`}
-				description={isServerWideAdmin
-					? 'Server-wide watch highlights appear here once playback is recorded for this year.'
-					: 'Your annual watch highlights appear here once playback is recorded for this year.'}
-			/>
+			<EmptyState title={`No plays recorded in ${wrapped.year}`} description={emptyDescription} />
 		</div>
 	{:else if wrapped}
 		<div class={cn('flex flex-col gap-5 transition-opacity duration-150', refreshing && 'opacity-65')}>

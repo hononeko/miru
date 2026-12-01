@@ -86,6 +86,7 @@ const sampleStats: UserStatsResponse = {
 		hwTranscodePercent: 0
 	},
 	topPlatforms: [],
+	topPlayerPlatforms: [],
 	libraryBreakdown: []
 };
 
@@ -196,6 +197,50 @@ describe('User profile Most Rewatched card', () => {
 			expect.objectContaining({ serverId: 'srv-1', title: 'Severance · Pilot' })
 		);
 		expect(screen.getByRole('link', { name: /View full history/ }).getAttribute('href')).toBe('/history?userId=u-1');
+	});
+
+	it('renders the Players & OS card with combined Player · OS rows and deduplicates identical or unknown labels', async () => {
+		const pairedStats: UserStatsResponse = {
+			...sampleStats,
+			totalPlays: 10,
+			topPlatforms: [
+				{ platform: 'tvOS', playCount: 4, watchDurationSec: 14_400, percent: 40 },
+				{ platform: 'Android TV', playCount: 6, watchDurationSec: 21_600, percent: 60 }
+			],
+			topPlayerPlatforms: [
+				{ player: 'Infuse', platform: 'tvOS', playCount: 4, watchDurationSec: 14_400, percent: 40 },
+				{ player: 'Android TV', platform: 'Android TV', playCount: 3, watchDurationSec: 10_800, percent: 30 },
+				{ player: 'Unknown', platform: 'Chrome', playCount: 2, watchDurationSec: 7_200, percent: 20 },
+				{ player: 'Custom Player', platform: null, playCount: 1, watchDurationSec: 3_600, percent: 10 }
+			]
+		};
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/users/{id}') {
+				return { data: sampleDetail, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/users/{id}/stats') {
+				return { data: pairedStats, response: new Response(null, { status: 200 }) };
+			}
+			return { data: sampleWrapped, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		const { container } = render(UserProfilePage);
+
+		await waitFor(() => {
+			expect(screen.getByRole('heading', { name: 'Players & OS' })).toBeTruthy();
+		});
+		expect(screen.queryByRole('heading', { name: 'Top Platforms' })).toBeNull();
+
+		// Paired Player · OS row
+		expect(container.querySelector('[title="Infuse · tvOS"]')).toBeTruthy();
+		// Deduplicated identical Player == OS row
+		expect(container.querySelector('[title="Android TV"]')).toBeTruthy();
+		expect(container.querySelector('[title="Android TV · Android TV"]')).toBeNull();
+		// Unknown player falls back to OS without "Unknown ·"
+		expect(container.querySelector('[title="Chrome"]')).toBeTruthy();
+		expect(container.querySelector('[title="Unknown · Chrome"]')).toBeNull();
+		// Missing platform renders player alone
+		expect(container.querySelector('[title="Custom Player"]')).toBeTruthy();
 	});
 
 	it('renders linked ServerBadges, recent play server badges, and narrows endpoints via ServerFilterBar', async () => {

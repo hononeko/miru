@@ -4,6 +4,7 @@ import app.hononeko.miru.analytics.http.ClientBreakdownItemDto
 import app.hononeko.miru.analytics.http.DecisionBreakdownDto
 import app.hononeko.miru.analytics.http.LibraryBreakdownDto
 import app.hononeko.miru.analytics.http.PlatformStatDto
+import app.hononeko.miru.analytics.http.PlayerPlatformStatDto
 import app.hononeko.miru.analytics.http.RewatchedMediaStatDto
 import app.hononeko.miru.analytics.http.TopMediaStatDto
 import app.hononeko.miru.analytics.http.WrappedMonthStatDto
@@ -238,6 +239,30 @@ internal fun buildTopPlatformsFromRollup(
                 percent = pct,
             )
         }.sortedWith(platformComparator(metric))
+        .take(TOP_MEDIA_CAP)
+
+internal fun buildTopPlayerPlatformsFromRollup(
+    playerPlatforms: Map<Pair<String, String?>, DimensionCountDuration>,
+    totalPlays: Long,
+    totalWatchDurationSec: Long,
+    metric: AnalyticsMetric,
+): List<PlayerPlatformStatDto> =
+    playerPlatforms.entries
+        .map { (pair, stats) ->
+            val (player, platform) = pair
+            val pct =
+                when (metric) {
+                    AnalyticsMetric.PLAYS -> computeStatsPercent(stats.playCount, totalPlays)
+                    AnalyticsMetric.DURATION -> computeStatsPercent(stats.watchDurationSec, totalWatchDurationSec)
+                }
+            PlayerPlatformStatDto(
+                player = player,
+                platform = platform,
+                playCount = stats.playCount,
+                watchDurationSec = stats.watchDurationSec,
+                percent = pct,
+            )
+        }.sortedWith(playerPlatformComparator(metric))
         .take(TOP_MEDIA_CAP)
 
 internal fun buildLibraryBreakdownFromRollup(
@@ -542,6 +567,20 @@ private fun platformComparator(metric: AnalyticsMetric): Comparator<PlatformStat
             compareByDescending<PlatformStatDto> { it.watchDurationSec }
                 .thenByDescending { it.playCount }
                 .thenBy { it.platform.lowercase() }
+    }
+
+private fun playerPlatformComparator(metric: AnalyticsMetric): Comparator<PlayerPlatformStatDto> =
+    when (metric) {
+        AnalyticsMetric.PLAYS ->
+            compareByDescending<PlayerPlatformStatDto> { it.playCount }
+                .thenByDescending { it.watchDurationSec }
+                .thenBy { it.player.lowercase() }
+                .thenBy { it.platform.orEmpty().lowercase() }
+        AnalyticsMetric.DURATION ->
+            compareByDescending<PlayerPlatformStatDto> { it.watchDurationSec }
+                .thenByDescending { it.playCount }
+                .thenBy { it.player.lowercase() }
+                .thenBy { it.platform.orEmpty().lowercase() }
     }
 
 private fun libraryComparator(metric: AnalyticsMetric): Comparator<LibraryBreakdownDto> =

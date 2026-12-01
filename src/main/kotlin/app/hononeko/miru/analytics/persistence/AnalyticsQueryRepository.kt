@@ -11,7 +11,9 @@ import app.hononeko.miru.analytics.rollup.hybridSublinearWeight
 import app.hononeko.miru.analytics.rollup.normalizeClientKey
 import app.hononeko.miru.analytics.rollup.normalizeMovieKey
 import app.hononeko.miru.analytics.rollup.normalizePlatformKey
+import app.hononeko.miru.analytics.rollup.normalizePlayerPlatformKey
 import app.hononeko.miru.analytics.rollup.normalizeShowTitle
+import app.hononeko.miru.analytics.rollup.parsePlayerPlatformKey
 import app.hononeko.miru.analytics.rollup.queryActiveUserIdsInWindow
 import app.hononeko.miru.analytics.rollup.queryBulkImportedMovieDays
 import app.hononeko.miru.analytics.rollup.queryDailyDimensionRollup
@@ -232,7 +234,8 @@ interface AnalyticsQueryRepository {
         }
     }
 
-    /** Platform, client, and library breakdowns across the stats window. */
+    /** Platform, client, library, and `(player, platform)` breakdowns across the stats window. */
+    @Suppress("LongParameterList")
     suspend fun aggregateDailyDimensionStats(
         serverId: String? = null,
         userIds: Set<String>? = null,
@@ -240,10 +243,12 @@ interface AnalyticsQueryRepository {
         toMs: Long? = null,
         includeLibraries: Boolean = false,
         includeClients: Boolean = false,
+        includePlayerPlatforms: Boolean = false,
     ): Either<MiruError.PersistenceError, DailyDimensionStatsRollup> {
         val platforms = HashMap<String, LongArray>()
         val clients = HashMap<String, LongArray>()
         val libraries = HashMap<Pair<String, String?>, LongArray>()
+        val playerPlatforms = HashMap<Pair<String, String?>, LongArray>()
         return forEachStatsRow(serverId = serverId, userIds = userIds, fromMs = fromMs, toMs = toMs) { row ->
             val watchSec = row.watchedDurationSec.toLong()
             val pArr = platforms.getOrPut(normalizePlatformKey(row.playerPlatform, row.playerProduct, row.playerName)) { LongArray(2) }
@@ -260,11 +265,21 @@ interface AnalyticsQueryRepository {
                 lArr[0] += 1L
                 lArr[1] += watchSec
             }
+            if (includePlayerPlatforms) {
+                val pairKey =
+                    parsePlayerPlatformKey(
+                        normalizePlayerPlatformKey(row.playerPlatform, row.playerProduct, row.playerName),
+                    )
+                val ppArr = playerPlatforms.getOrPut(pairKey) { LongArray(2) }
+                ppArr[0] += 1L
+                ppArr[1] += watchSec
+            }
         }.map {
             DailyDimensionStatsRollup(
                 platforms = platforms.mapValues { (_, v) -> DimensionCountDuration(v[0], v[1]) },
                 clients = clients.mapValues { (_, v) -> DimensionCountDuration(v[0], v[1]) },
                 libraries = libraries.mapValues { (_, v) -> DimensionCountDuration(v[0], v[1]) },
+                playerPlatforms = playerPlatforms.mapValues { (_, v) -> DimensionCountDuration(v[0], v[1]) },
             )
         }
     }
@@ -697,6 +712,7 @@ class ExposedAnalyticsQueryRepository(
         toMs: Long?,
         includeLibraries: Boolean,
         includeClients: Boolean,
+        includePlayerPlatforms: Boolean,
     ): Either<MiruError.PersistenceError, DailyDimensionStatsRollup> {
         if (userIds != null && userIds.isEmpty()) {
             return Either.Right(DailyDimensionStatsRollup.EMPTY)
@@ -707,6 +723,7 @@ class ExposedAnalyticsQueryRepository(
                 scope = StatsQueryScope(serverId = serverId, userIds = userIds, fromMs = fromMs, toMs = toMs),
                 includeLibraries = includeLibraries,
                 includeClients = includeClients,
+                includePlayerPlatforms = includePlayerPlatforms,
             )
         }
     }

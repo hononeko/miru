@@ -197,6 +197,15 @@ data class PlatformStatDto(
 )
 
 @Serializable
+data class PlayerPlatformStatDto(
+    val player: String,
+    val platform: String? = null,
+    val playCount: Long,
+    val watchDurationSec: Long,
+    val percent: Double,
+)
+
+@Serializable
 data class LibraryBreakdownDto(
     val librarySectionKey: String? = null,
     val librarySectionTitle: String? = null,
@@ -469,6 +478,7 @@ data class UserStatsResponse(
     val mostRewatched: List<RewatchedMediaStatDto> = emptyList(),
     val decisionBreakdown: DecisionBreakdownDto,
     val topPlatforms: List<PlatformStatDto>,
+    val topPlayerPlatforms: List<PlayerPlatformStatDto> = emptyList(),
     val libraryBreakdown: List<LibraryBreakdownDto>,
 )
 

@@ -36,18 +36,20 @@ import java.util.TreeMap
 import kotlin.math.roundToLong
 import kotlin.math.sqrt
 
-internal const val STATS_ROLLUP_VERSION = 4
+internal const val STATS_ROLLUP_VERSION = 5
 internal const val STATS_ROLLUP_STATE_ID = 1
 internal const val DEFAULT_WATCHED_THRESHOLD_PERCENT = 85
 internal const val WATCH_RATIO_BP_MAX = 10_000L
 internal const val EFFECTIVE_COMPLETIONS_OFFSET_BP = 1_000L
 internal const val MAX_EFFECTIVE_COMPLETIONS_DIVISOR_BP = 8_500L
 internal const val MOVIE_KEY_YEAR_SEPARATOR = '\u001F'
+internal const val DIMENSION_PAIR_SEPARATOR = '\u001F'
 internal const val MILLIS_PER_UTC_DAY = 86_400_000L
 internal const val MONTHS_PER_YEAR = 12
 internal const val ROLLUP_DIM_PLATFORM = "platform"
 internal const val ROLLUP_DIM_CLIENT = "client"
 internal const val ROLLUP_DIM_LIBRARY = "library"
+internal const val ROLLUP_DIM_PLAYER_PLATFORM = "player_platform"
 private const val COMPLETION_BP_SCALE = 100.0
 private const val WATCH_RATIO_BP_SCALE = 10_000.0
 private const val MILLIS_PER_SECOND_DOUBLE = 1_000.0
@@ -177,6 +179,34 @@ internal fun normalizeClientKey(
     playerProduct?.trim()?.takeIf { it.isNotEmpty() }
         ?: playerName?.trim()?.takeIf { it.isNotEmpty() }
         ?: "Unknown"
+
+internal fun normalizePlayerPlatformKey(
+    playerPlatform: String?,
+    playerProduct: String?,
+    playerName: String? = null,
+): String {
+    val player = normalizeClientKey(playerProduct, playerName).replace(DIMENSION_PAIR_SEPARATOR, ' ')
+    val platform =
+        PlayerPlatformNormalizer
+            .resolvePlatform(
+                platform = playerPlatform,
+                product = playerProduct,
+                title = playerName,
+            )?.replace(DIMENSION_PAIR_SEPARATOR, ' ')
+            .orEmpty()
+    return "$player$DIMENSION_PAIR_SEPARATOR$platform"
+}
+
+internal fun parsePlayerPlatformKey(dimensionKey: String): Pair<String, String?> {
+    val sepIdx = dimensionKey.indexOf(DIMENSION_PAIR_SEPARATOR)
+    return if (sepIdx >= 0) {
+        val player = dimensionKey.substring(0, sepIdx).ifBlank { "Unknown" }
+        val platform = dimensionKey.substring(sepIdx + 1).takeIf { it.isNotBlank() }
+        player to platform
+    } else {
+        dimensionKey.ifBlank { "Unknown" } to null
+    }
+}
 
 internal fun normalizeLibrarySectionKey(librarySectionKey: String?): String =
     librarySectionKey?.takeIf { it.isNotBlank() }.orEmpty()
@@ -585,6 +615,15 @@ internal class StatsRollupDeltaBatch {
             userId = userId,
             dimensionType = ROLLUP_DIM_CLIENT,
             dimensionKey = normalizeClientKey(playerProduct, playerName),
+            factor = factor,
+            duration = duration,
+        )
+        addDimensionDelta(
+            utcMonth = utcMonth,
+            serverId = serverId,
+            userId = userId,
+            dimensionType = ROLLUP_DIM_PLAYER_PLATFORM,
+            dimensionKey = normalizePlayerPlatformKey(playerPlatform, playerProduct, playerName),
             factor = factor,
             duration = duration,
         )

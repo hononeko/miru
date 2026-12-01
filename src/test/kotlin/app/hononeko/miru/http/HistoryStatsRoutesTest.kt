@@ -672,6 +672,11 @@ class HistoryStatsRoutesTest :
                     aliceStats.topShows shouldHaveSize 1
                     aliceStats.topPlatforms.map { it.platform to it.playCount } shouldContainExactly
                         listOf("Chrome" to 2L, "tvOS" to 1L)
+                    aliceStats.topPlayerPlatforms.map { Triple(it.player, it.platform, it.playCount) } shouldContainExactly
+                        listOf(
+                            Triple("Plex Web", "Chrome", 2L),
+                            Triple("Plex for Apple TV", "tvOS", 1L),
+                        )
                     aliceStats.libraryBreakdown.map { it.librarySectionKey to it.playCount } shouldContainExactly
                         listOf("sec-movies" to 2L, "sec-anime" to 1L)
 
@@ -2346,6 +2351,13 @@ class HistoryStatsRoutesTest :
                             }.bodyAsText(),
                         )
                     userStatsDuration.topMovies.map { it.ratingKey } shouldContainExactly listOf("mov-rewatch", "mov-epic", "mov-short")
+                    userStatsDuration.topPlayerPlatforms.map { Triple(it.player, it.platform, it.playCount) } shouldContainExactly
+                        listOf(
+                            Triple("Plezy", "macOS", 2L),
+                            Triple("Plex for iOS", "iOS", 1L),
+                            Triple("Plex for Mac", "macOS", 5L),
+                            Triple("Plezy", "iOS", 3L),
+                        )
 
                     // Clients endpoint unifies Flutter + OS-hinting playerName onto real OS platforms
                     val clientStats =

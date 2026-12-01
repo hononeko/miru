@@ -97,6 +97,7 @@ export type WrappedStatsResponse = Schemas['WrappedStatsResponse'];
 export type PersonalHighlightsResponse = Schemas['PersonalHighlightsResponse'];
 export type PersonalHighlightsWindow = PersonalHighlightsResponse['window'];
 export type OverviewStatsResponse = Schemas['OverviewStatsResponse'];
+export type PlayerPlatformStatDto = Schemas['PlayerPlatformStatDto'];
 export type UserStatsResponse = Schemas['UserStatsResponse'];
 
 export type LibrarySectionResponse = Schemas['LibrarySectionResponse'];

@@ -72,14 +72,15 @@ data class DimensionCountDuration(
     val watchDurationSec: Long,
 )
 
-/** Aggregated platform, client, and library breakdowns from daily dimension rollups. */
+/** Aggregated platform, client, library, and `(player, platform)` breakdowns from daily dimension rollups. */
 data class DailyDimensionStatsRollup(
     val platforms: Map<String, DimensionCountDuration>,
     val clients: Map<String, DimensionCountDuration>,
     val libraries: Map<Pair<String, String?>, DimensionCountDuration>,
+    val playerPlatforms: Map<Pair<String, String?>, DimensionCountDuration> = emptyMap(),
 ) {
     companion object {
-        val EMPTY = DailyDimensionStatsRollup(emptyMap(), emptyMap(), emptyMap())
+        val EMPTY = DailyDimensionStatsRollup(emptyMap(), emptyMap(), emptyMap(), emptyMap())
     }
 }
 

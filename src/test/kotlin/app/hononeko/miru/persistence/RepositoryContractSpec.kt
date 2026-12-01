@@ -4199,6 +4199,7 @@ private fun FunSpecRootScope.historyAndStatsServiceTests(ctxProvider: () -> Cont
             val emptyUserStats = service.statsOverview.getUserStats(userAlice, "u-alice", "all").shouldBeRight()
             emptyUserStats.totalPlays shouldBe 0L
             emptyUserStats.topPlatforms.shouldBeEmpty()
+            emptyUserStats.topPlayerPlatforms.shouldBeEmpty()
             emptyUserStats.libraryBreakdown.shouldBeEmpty()
 
             // Seed multi-day playback across 7d, 30d, and >90d
@@ -4256,6 +4257,8 @@ private fun FunSpecRootScope.historyAndStatsServiceTests(ctxProvider: () -> Cont
             aliceStats.maxDailyPlays shouldBe 1
             aliceStats.mostRewatched.shouldBeEmpty()
             aliceStats.topPlatforms.map { it.platform } shouldContainExactly listOf("tvOS", "Web")
+            aliceStats.topPlayerPlatforms.map { it.player to it.platform } shouldContainExactly
+                listOf("Plex for Apple TV" to "tvOS", "Plex Web" to "Web")
             aliceStats.libraryBreakdown.map { it.librarySectionKey } shouldContainExactly listOf("sec-movies", "sec-tv")
         }
     }

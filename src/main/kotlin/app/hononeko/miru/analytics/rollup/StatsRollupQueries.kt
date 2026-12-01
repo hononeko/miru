@@ -315,6 +315,7 @@ internal fun queryDailyDimensionRollup(
     scope: StatsQueryScope,
     includeLibraries: Boolean,
     includeClients: Boolean,
+    includePlayerPlatforms: Boolean = false,
 ): DailyDimensionStatsRollup {
     val split = splitRangeByUtcMonth(scope.fromMs, scope.toMs)
     if (split.isEmpty) return DailyDimensionStatsRollup.EMPTY
@@ -324,13 +325,15 @@ internal fun queryDailyDimensionRollup(
     val platforms = HashMap<String, LongArray>()
     val clients = HashMap<String, LongArray>()
     val libraries = HashMap<Pair<String, String?>, LongArray>()
+    val playerPlatforms = HashMap<Pair<String, String?>, LongArray>()
 
     if (split.hasFullMonths) {
         val requestedTypes =
-            buildList(3) {
+            buildList(4) {
                 add(ROLLUP_DIM_PLATFORM)
                 if (includeClients) add(ROLLUP_DIM_CLIENT)
                 if (includeLibraries) add(ROLLUP_DIM_LIBRARY)
+                if (includePlayerPlatforms) add(ROLLUP_DIM_PLAYER_PLATFORM)
             }
         queryMonthlyDimensionsSql(
             jdbc = jdbc,
@@ -341,6 +344,7 @@ internal fun queryDailyDimensionRollup(
             platforms = platforms,
             clients = clients,
             libraries = libraries,
+            playerPlatforms = playerPlatforms,
         )
     }
 
@@ -351,9 +355,11 @@ internal fun queryDailyDimensionRollup(
             partial = partial,
             includeLibraries = includeLibraries,
             includeClients = includeClients,
+            includePlayerPlatforms = includePlayerPlatforms,
             platforms = platforms,
             clients = clients,
             libraries = libraries,
+            playerPlatforms = playerPlatforms,
         )
     }
 
@@ -361,6 +367,7 @@ internal fun queryDailyDimensionRollup(
         platforms = platforms.mapValues { (_, v) -> DimensionCountDuration(v[0], v[1]) },
         clients = clients.mapValues { (_, v) -> DimensionCountDuration(v[0], v[1]) },
         libraries = libraries.mapValues { (_, v) -> DimensionCountDuration(v[0], v[1]) },
+        playerPlatforms = playerPlatforms.mapValues { (_, v) -> DimensionCountDuration(v[0], v[1]) },
     )
 }
 
@@ -374,6 +381,7 @@ private fun queryMonthlyDimensionsSql(
     platforms: MutableMap<String, LongArray>,
     clients: MutableMap<String, LongArray>,
     libraries: MutableMap<Pair<String, String?>, LongArray>,
+    playerPlatforms: MutableMap<Pair<String, String?>, LongArray>,
 ) {
     val clauses = mutableListOf<String>()
     val params = mutableListOf<Any>()
@@ -424,6 +432,7 @@ private fun queryMonthlyDimensionsSql(
                     ROLLUP_DIM_PLATFORM -> addDimensionCounts(platforms, dimKey, plays, watchSec)
                     ROLLUP_DIM_CLIENT -> addDimensionCounts(clients, dimKey, plays, watchSec)
                     ROLLUP_DIM_LIBRARY -> addDimensionCounts(libraries, serverKey to dimKey.takeIf { it.isNotEmpty() }, plays, watchSec)
+                    ROLLUP_DIM_PLAYER_PLATFORM -> addDimensionCounts(playerPlatforms, parsePlayerPlatformKey(dimKey), plays, watchSec)
                 }
             }
         }
@@ -437,9 +446,11 @@ private fun foldPartialMonthlyDimensionsSql(
     partial: TimeRange,
     includeLibraries: Boolean,
     includeClients: Boolean,
+    includePlayerPlatforms: Boolean,
     platforms: MutableMap<String, LongArray>,
     clients: MutableMap<String, LongArray>,
     libraries: MutableMap<Pair<String, String?>, LongArray>,
+    playerPlatforms: MutableMap<Pair<String, String?>, LongArray>,
 ) {
     val filter = buildHistorySqlFilter(scope.copy(fromMs = partial.fromMs, toMs = partial.toMs))
     val sql =
@@ -462,6 +473,10 @@ private fun foldPartialMonthlyDimensionsSql(
                 if (includeLibraries) {
                     val sectionKey = librarySectionKey?.takeIf { it.isNotBlank() }
                     addDimensionCounts(libraries, serverId to sectionKey, 1L, watchSec)
+                }
+                if (includePlayerPlatforms) {
+                    val pairKey = parsePlayerPlatformKey(normalizePlayerPlatformKey(playerPlatform, playerProduct, playerName))
+                    addDimensionCounts(playerPlatforms, pairKey, 1L, watchSec)
                 }
             }
         }

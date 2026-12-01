@@ -2216,6 +2216,16 @@ export interface components {
             /** Format: double */
             percent: number;
         };
+        PlayerPlatformStatDto: {
+            player: string;
+            platform?: string | null;
+            /** Format: int64 */
+            playCount: number;
+            /** Format: int64 */
+            watchDurationSec: number;
+            /** Format: double */
+            percent: number;
+        };
         OverviewStatsResponse: {
             /** @enum {string} */
             range: "7d" | "30d" | "90d" | "365d" | "all";
@@ -2507,6 +2517,7 @@ export interface components {
             mostRewatched: components["schemas"]["RewatchedMediaStatDto"][];
             decisionBreakdown: components["schemas"]["DecisionBreakdownDto"];
             topPlatforms: components["schemas"]["PlatformStatDto"][];
+            topPlayerPlatforms: components["schemas"]["PlayerPlatformStatDto"][];
             libraryBreakdown: components["schemas"]["LibraryBreakdownDto"][];
         };
         LibrarySectionResponse: {

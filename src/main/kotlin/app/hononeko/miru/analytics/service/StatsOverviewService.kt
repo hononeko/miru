@@ -342,6 +342,13 @@ class StatsOverviewService(
                         totalWatchDurationSec = decisionSummary.totalWatchDurationSec,
                         metric = metric,
                     ),
+                topPlayerPlatforms =
+                    buildTopPlayerPlatformsFromRollup(
+                        playerPlatforms = dimensions.playerPlatforms,
+                        totalPlays = decisionSummary.totalPlays,
+                        totalWatchDurationSec = decisionSummary.totalWatchDurationSec,
+                        metric = metric,
+                    ),
                 libraryBreakdown =
                     buildLibraryBreakdownFromRollup(
                         libraries = dimensions.libraries,
@@ -502,6 +509,7 @@ class StatsOverviewService(
                         fromMs = range.fromMs,
                         includeLibraries = true,
                         includeClients = false,
+                        includePlayerPlatforms = true,
                     )
                 }
             val topDeferred =

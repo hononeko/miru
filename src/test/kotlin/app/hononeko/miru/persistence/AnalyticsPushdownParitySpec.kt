@@ -218,6 +218,43 @@ private suspend fun assertFullAnalyticsParity(handle: DatabaseHandle) {
     val clients = pushedDown.getClientStats(admin, "all").shouldBeRight()
     clients.totalPlays shouldBe history.query(HistoryFilter(limit = Int.MAX_VALUE)).shouldBeRight().totalCount
     clients.transcodeReasons.shouldNotBeEmpty()
+
+    assertDirectRollupBoundaryParity(history, RawRowReference(history))
+}
+
+private suspend fun assertDirectRollupBoundaryParity(
+    history: PlaybackHistoryRepository,
+    raw: PlaybackHistoryRepository,
+) {
+    // Exercise mid-month start + mid-month end, single-month partial, full-month aligned, and full-year boundaries directly
+    val windows =
+        listOf(
+            Instant.parse("2026-01-15T06:30:00Z").toEpochMilli() to Instant.parse("2026-03-20T18:45:00Z").toEpochMilli(),
+            Instant.parse("2026-02-05T00:00:00Z").toEpochMilli() to Instant.parse("2026-02-20T23:59:59Z").toEpochMilli(),
+            Instant.parse("2026-02-01T00:00:00Z").toEpochMilli() to (Instant.parse("2026-03-01T00:00:00Z").toEpochMilli() - 1L),
+            Instant.parse("2026-01-01T00:00:00Z").toEpochMilli() to (Instant.parse("2027-01-01T00:00:00Z").toEpochMilli() - 1L),
+            null to Instant.parse("2026-03-15T12:00:00Z").toEpochMilli(),
+        )
+    for ((fromMs, toMs) in windows) {
+        for (serverId in listOf(null, "srv-a")) {
+            for (userIds in listOf(null, setOf("u-a1"), setOf("u-a1", "u-b1"))) {
+                for (includePerDayUsers in listOf(true, false)) {
+                    val actual = history.aggregateDailyPlaybackStats(serverId, userIds, fromMs, toMs, includePerDayUsers).shouldBeRight()
+                    val expected = raw.aggregateDailyPlaybackStats(serverId, userIds, fromMs, toMs, includePerDayUsers).shouldBeRight()
+                    actual.decisions.toSet() shouldBe expected.decisions.toSet()
+                    actual.dailyBuckets.toSet() shouldBe expected.dailyBuckets.toSet()
+                }
+                for ((incLib, incCli) in listOf(false to false, true to false, false to true, true to true)) {
+                    history.aggregateDailyDimensionStats(serverId, userIds, fromMs, toMs, incLib, incCli).shouldBeRight() shouldBe
+                        raw.aggregateDailyDimensionStats(serverId, userIds, fromMs, toMs, incLib, incCli).shouldBeRight()
+                }
+                for (metric in listOf(TopMediaSortMetric.PLAYS, TopMediaSortMetric.DURATION)) {
+                    history.aggregateTopMediaStats(serverId, userIds, fromMs, toMs, metric, limit = 10).shouldBeRight() shouldBe
+                        raw.aggregateTopMediaStats(serverId, userIds, fromMs, toMs, metric, limit = 10).shouldBeRight()
+                }
+            }
+        }
+    }
 }
 
 private suspend fun assertScopedAnalyticsParity(
@@ -353,8 +390,11 @@ private suspend fun assertServerDeleteAndDriftRecovery(handle: DatabaseHandle) {
         conn.createStatement().use { stmt ->
             stmt.executeUpdate("DELETE FROM stats_rollup_state")
             stmt.executeUpdate("DELETE FROM daily_playback_rollups")
-            stmt.executeUpdate("DELETE FROM daily_dimension_rollups")
+            stmt.executeUpdate("DELETE FROM monthly_decision_rollups")
+            stmt.executeUpdate("DELETE FROM monthly_dimension_rollups")
             stmt.executeUpdate("DELETE FROM monthly_media_rollups")
+            stmt.executeUpdate("DELETE FROM server_monthly_media_rollups")
+            stmt.executeUpdate("DELETE FROM yearly_media_rollups")
         }
     }
     history.reconcileStatsRollupsIfNeeded(PARITY_NOW_MS).shouldBeRight() shouldBe true

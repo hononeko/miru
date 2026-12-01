@@ -13,6 +13,7 @@ import app.hononeko.miru.persistence.repository.ExposedUserRepository
 import app.hononeko.miru.service.HistoryAndStatsService
 import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
+import io.kotest.assertions.withClue
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.collections.shouldNotBeEmpty
@@ -111,7 +112,9 @@ class PostgresRepositoryIntegrationTest :
                     conn.createStatement().use { stmt ->
                         stmt.execute(
                             "VACUUM ANALYZE playback_history, daily_playback_rollups, " +
-                                "daily_dimension_rollups, monthly_media_rollups, stats_rollup_state",
+                                "monthly_decision_rollups, monthly_dimension_rollups, " +
+                                "monthly_media_rollups, server_monthly_media_rollups, " +
+                                "yearly_media_rollups, stats_rollup_state",
                         )
                     }
                 }
@@ -167,6 +170,13 @@ class PostgresRepositoryIntegrationTest :
                         "getWrappedStats(admin, 2025)" to suspend { service.getWrappedStats(admin, "2025").shouldBeRight() },
                     )
 
+                // Warm up JVM JIT across each benchmark path while statsCache stays null (every call hits PostgreSQL)
+                repeat(2) {
+                    for ((_, call) in benchmarks) {
+                        call()
+                    }
+                }
+
                 println(String.format(Locale.US, "=== MRU-79 100k-Play PostgreSQL Cold Stats Benchmark (rebuild=%.1f ms) ===", rebuildMs))
                 val medians = mutableListOf<Pair<String, Double>>()
                 for ((label, call) in benchmarks) {
@@ -189,8 +199,12 @@ class PostgresRepositoryIntegrationTest :
                         ),
                     )
                 }
-                for ((_, median) in medians) {
-                    median shouldBeLessThan BENCH_LATENCY_BUDGET_MS
+                for ((label, median) in medians) {
+                    withClue(
+                        "$label exceeded budget (all medians: ${medians.joinToString { (k, v) -> "$k=%.2fms".format(Locale.US, v) }})",
+                    ) {
+                        median shouldBeLessThan BENCH_LATENCY_BUDGET_MS
+                    }
                 }
             } finally {
                 benchHandle.close()

@@ -40,8 +40,6 @@ import app.hononeko.miru.persistence.table.PlaybackHistoryTable
 import app.hononeko.miru.persistence.table.UsersTable
 import arrow.core.Either
 import arrow.core.raise.either
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import org.jetbrains.exposed.v1.core.Case
 import org.jetbrains.exposed.v1.core.Coalesce
 import org.jetbrains.exposed.v1.core.Expression
@@ -1197,36 +1195,10 @@ class ExposedPlaybackHistoryRepository(
         if (userIds != null && userIds.isEmpty()) {
             return Either.Right(DailyPlaybackStatsRollup.EMPTY)
         }
-        val scope = StatsQueryScope(serverId = serverId, userIds = userIds, fromMs = fromMs, toMs = toMs)
-        val split = splitRangeByUtcDay(fromMs, toMs)
-        if (split.isEmpty) {
-            return Either.Right(DailyPlaybackStatsRollup.EMPTY)
-        }
-        if (includePerDayUsers && split.isFullDaysOnly) {
-            return either {
-                val (decResult, dayResult) =
-                    coroutineScope {
-                        val decDeferred =
-                            async {
-                                readDatabase.exposedReadQuery("playback_history_aggregate_daily_decisions") {
-                                    queryDailyPlaybackDecisionsFast(this, scope, split)
-                                }
-                            }
-                        val dayDeferred =
-                            async {
-                                readDatabase.exposedReadQuery("playback_history_aggregate_daily_users") {
-                                    queryDailyPlaybackBucketsFast(this, scope, split, includePerDayUsers = true)
-                                }
-                            }
-                        decDeferred.await() to dayDeferred.await()
-                    }
-                DailyPlaybackStatsRollup(decisions = decResult.bind(), dailyBuckets = dayResult.bind())
-            }
-        }
         return readDatabase.exposedReadQuery("playback_history_aggregate_daily_playback_stats") {
             queryDailyPlaybackRollup(
                 tx = this,
-                scope = scope,
+                scope = StatsQueryScope(serverId = serverId, userIds = userIds, fromMs = fromMs, toMs = toMs),
                 includePerDayUsers = includePerDayUsers,
             )
         }

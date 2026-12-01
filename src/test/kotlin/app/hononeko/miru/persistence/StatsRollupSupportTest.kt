@@ -1,7 +1,11 @@
 package app.hononeko.miru.persistence
 
 import app.hononeko.miru.config.DatabaseConfig
+import app.hononeko.miru.persistence.model.DailyUserRollupBucket
+import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
+import app.hononeko.miru.service.AnalyticsMetric
+import app.hononeko.miru.service.buildDailyPlayStatsFromRollup
 import app.hononeko.miru.persistence.repository.MILLIS_PER_UTC_DAY
 import app.hononeko.miru.persistence.repository.averageCompletionPercentFromBp
 import app.hononeko.miru.persistence.repository.completionPercentToBp
@@ -11,6 +15,7 @@ import app.hononeko.miru.persistence.repository.normalizePlatformKey
 import app.hononeko.miru.persistence.repository.normalizeShowKey
 import app.hononeko.miru.persistence.repository.normalizeShowTitle
 import app.hononeko.miru.persistence.repository.rollupUtcMonth
+import app.hononeko.miru.persistence.repository.rollupUtcYear
 import app.hononeko.miru.persistence.repository.splitRangeByUtcDay
 import app.hononeko.miru.persistence.repository.splitRangeByUtcMonth
 import app.hononeko.miru.persistence.repository.utcMonthEndMs
@@ -137,6 +142,9 @@ class StatsRollupSupportTest :
 
             utcMonthStartMs(janMonth) shouldBe janStart
             utcMonthEndMs(janMonth) shouldBe janEnd
+            rollupUtcYear(janStart) shouldBe 2026
+            rollupUtcYear(decEnd) shouldBe 2026
+            rollupUtcYear(decEnd + 1L) shouldBe 2027
             splitRangeByUtcMonth(janEnd, janStart).isEmpty shouldBe true
 
             splitRangeByUtcMonth(null, null).let { split ->
@@ -238,11 +246,99 @@ class StatsRollupSupportTest :
                     val daily = repo.aggregateDailyPlaybackStats().shouldBeRight()
                     daily.decisions.sumOf { it.playCount } shouldBe 1L
                     daily.decisions.sumOf { it.watchDurationSec } shouldBe 5_500L
+
+                    val expectedTables =
+                        listOf(
+                            "daily_playback_rollups" to 1L,
+                            "monthly_decision_rollups" to 1L,
+                            "monthly_dimension_rollups" to 3L,
+                            "monthly_media_rollups" to 1L,
+                            "server_monthly_media_rollups" to 1L,
+                            "yearly_media_rollups" to 1L,
+                        )
+                    handle.dataSource.connection.use { conn ->
+                        conn.createStatement().use { stmt ->
+                            for ((table, expectedCount) in expectedTables) {
+                                stmt.executeQuery("SELECT COUNT(*) FROM $table").use { rs ->
+                                    rs.next() shouldBe true
+                                    rs.getLong(1) shouldBe expectedCount
+                                }
+                            }
+                        }
+                    }
+
+                    // Moving the play across year/month/day boundaries via updateMergedSession cleans up zero rows in all 5 tables
+                    val original = repo.findById("h-up-1").shouldBeRight().shouldNotBeNull()
+                    val shiftedStoppedAt = Instant.parse("2026-01-02T03:04:05Z").toEpochMilli()
+                    repo
+                        .updateMergedSession(
+                            original.copy(
+                                watchedDurationSec = 6_000,
+                                stoppedAtMs = shiftedStoppedAt,
+                                streamTech = original.streamTech.copy(streamDecision = "transcode", hwTranscode = true),
+                                player = original.player.copy(playerPlatform = "tvOS", playerProduct = "Infuse"),
+                            ),
+                        ).shouldBeRight() shouldBe true
+
+                    handle.dataSource.connection.use { conn ->
+                        conn.createStatement().use { stmt ->
+                            for ((table, expectedCount) in expectedTables) {
+                                stmt.executeQuery("SELECT COUNT(*) FROM $table").use { rs ->
+                                    rs.next() shouldBe true
+                                    rs.getLong(1) shouldBe expectedCount
+                                }
+                            }
+                        }
+                    }
+                    repo.reconcileStatsRollupsIfNeeded(1_700_030_000_000L).shouldBeRight() shouldBe false
                 } finally {
                     handle.close()
                 }
             } finally {
                 dir.toFile().deleteRecursively()
             }
+        }
+
+        test("buildDailyPlayStatsFromRollup handles >32 viewers per day and wide multi-decade epoch spans") {
+            val users =
+                (1..40).associate { i ->
+                    val id = "u-$i"
+                    id to
+                        UserRecord(
+                            id = id,
+                            serverId = "srv-1",
+                            externalUserId = "ext-$i",
+                            username = "user${i.toString().padStart(2, '0')}",
+                            displayName = "User ${i.toString().padStart(2, '0')}",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        )
+                }
+            val highCardinalityDay =
+                (1..40).flatMap { i ->
+                    listOf(
+                        DailyUserRollupBucket(utcDay = 20_000L, userId = "u-$i", playCount = i.toLong(), watchDurationSec = i * 60L),
+                        DailyUserRollupBucket(utcDay = 20_000L, userId = "u-$i", playCount = 1L, watchDurationSec = 30L),
+                    )
+                }
+            val byPlays = buildDailyPlayStatsFromRollup(highCardinalityDay, users, AnalyticsMetric.PLAYS)
+            byPlays.size shouldBe 1
+            byPlays.single().users.size shouldBe 40
+            byPlays.single().users.first().userId shouldBe "u-40"
+            byPlays.single().users.first().playCount shouldBe 41L
+
+            val byDuration = buildDailyPlayStatsFromRollup(highCardinalityDay, users, AnalyticsMetric.DURATION)
+            byDuration.single().users.first().userId shouldBe "u-40"
+
+            // Wide span (>20,000 days) falls back to TreeMap
+            val sparseBuckets =
+                listOf(
+                    DailyUserRollupBucket(utcDay = 30_000L, userId = "u-2", playCount = 3L, watchDurationSec = 300L),
+                    DailyUserRollupBucket(utcDay = 1_000L, userId = "u-1", playCount = 2L, watchDurationSec = 200L),
+                )
+            val sparse = buildDailyPlayStatsFromRollup(sparseBuckets, users, AnalyticsMetric.PLAYS)
+            sparse.map { it.playCount } shouldBe listOf(2L, 3L)
+            sparse.first().users.single().userId shouldBe "u-1"
+            sparse.last().users.single().userId shouldBe "u-2"
         }
     })

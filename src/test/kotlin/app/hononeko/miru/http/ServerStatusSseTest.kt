@@ -71,6 +71,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -114,6 +115,12 @@ private class ServerStatusSseHarness(
     val managementService: MediaServerManagementService,
     val appConfig: AppConfig,
 ) : AutoCloseable {
+    fun runtimesReady(): Boolean {
+        val plexReady = plexRuntime.isConfigured() && plexRuntime.lastReconcileHealth() != null
+        val jfReady = jfRuntime.isConfigured() && jfRuntime.lastReconcileHealth() != null
+        return plexReady && jfReady
+    }
+
     override fun close() {
         handle.close()
         dir.toFile().deleteRecursively()
@@ -133,7 +140,7 @@ private fun createServerStatusSseHarness(): ServerStatusSseHarness {
     val jfOnline = AtomicBoolean(true)
     val jsonHeaders = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
 
-    val plexEngine =
+    fun createPlexEngine() =
         MockEngine { req ->
             when {
                 !plexOnline.get() -> respond("down", HttpStatusCode.ServiceUnavailable)
@@ -146,7 +153,7 @@ private fun createServerStatusSseHarness(): ServerStatusSseHarness {
                 else -> respond("""{"MediaContainer":{"size":0}}""", HttpStatusCode.OK, jsonHeaders)
             }
         }
-    val jfEngine =
+    fun createJfEngine() =
         MockEngine { req ->
             when {
                 !jfOnline.get() -> respond("down", HttpStatusCode.ServiceUnavailable)
@@ -180,7 +187,7 @@ private fun createServerStatusSseHarness(): ServerStatusSseHarness {
             plexConfig = plexConfig,
             databaseHandle = handle,
             mediaServerRepository = serverRepo,
-            httpClientEngineFactory = { plexEngine },
+            httpClientEngineFactory = { createPlexEngine() },
             userRepository = userRepo,
             playbackHistoryRepository = historyRepo,
         )
@@ -189,7 +196,7 @@ private fun createServerStatusSseHarness(): ServerStatusSseHarness {
             jellyfinConfig = jfConfig,
             databaseHandle = handle,
             mediaServerRepository = serverRepo,
-            httpClientEngineFactory = { jfEngine },
+            httpClientEngineFactory = { createJfEngine() },
             encryptionKey = SSE_ENC_KEY,
             userRepository = userRepo,
             playbackHistoryRepository = historyRepo,
@@ -339,16 +346,14 @@ class ServerStatusSseTest :
         test("GET /api/v1/streams/events delivers scoped server_status on connect, deduplicates, and pushes live changes") {
             createServerStatusSseHarness().use { h ->
                 try {
-                    h.plexRuntime.initialize().shouldBeRight()
-                    h.jfRuntime.initialize().shouldBeRight()
                     h.registry.start()
-                    val plexId = h.plexRuntime.serverIdProvider().shouldBeRight()
-                    val jfId = h.jfRuntime.serverIdProvider().shouldBeRight()
                     withTimeout(5.seconds) {
-                        while (h.plexRuntime.lastReconcileHealth() == null || h.jfRuntime.lastReconcileHealth() == null) {
+                        while (!h.runtimesReady()) {
                             delay(20.milliseconds)
                         }
                     }
+                    val plexId = h.plexRuntime.serverIdProvider().shouldBeRight()
+                    val jfId = h.jfRuntime.serverIdProvider().shouldBeRight()
 
                     val adminLogin = h.authService.setupInitialAdmin("admin", "Admin-password-123").shouldBeRight()
                     h.userRepo
@@ -437,7 +442,7 @@ class ServerStatusSseTest :
                             adminUrl.servers.first { it.id == jfId }.externalUrl shouldBe "https://jf.example.com"
                         }
 
-                        jobs.forEach { it.cancel() }
+                        jobs.forEach { it.cancelAndJoin() }
                     }
                 } finally {
                     h.registry.stop()

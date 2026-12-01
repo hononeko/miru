@@ -229,8 +229,9 @@ class JellyfinRuntimeManagerTest :
                         }
                         webSocket("/socket") {
                             val attempt = connections.incrementAndGet()
-                            call.request.queryParameters["api_key"] shouldBe RUNTIME_JF_KEY
-                            call.request.queryParameters["deviceId"] shouldBe "miru-ws-dev"
+                            call.request.headers[HttpHeaders.Authorization] shouldBe
+                                buildMediaBrowserAuthHeader(RUNTIME_JF_KEY, "miru-ws-dev")
+                            call.request.queryParameters.isEmpty() shouldBe true
 
                             val startFrame = (incoming.receive() as Frame.Text).readText()
                             sessionsStartReceived.complete(startFrame)

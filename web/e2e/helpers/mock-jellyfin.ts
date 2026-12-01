@@ -732,9 +732,8 @@ export async function startMockJellyfinServer(options: MockJellyfinOptions = {})
 		}
 
 		const url = new URL(req.url ?? '/', `http://127.0.0.1:${port}`);
-		const wsKey = url.searchParams.get('api_key') ?? '';
-		if (url.pathname !== '/socket' || !validApiKeys.has(wsKey)) {
-			socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+		if (url.pathname !== '/socket' || !isAuthorized(req)) {
+			socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
 			socket.destroy();
 			return;
 		}

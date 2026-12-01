@@ -170,18 +170,23 @@ class JellyfinNotificationParserTest :
             active.keys shouldContainExactly listOf("s-1")
         }
 
-        test("jellyfinWebSocketUrl and redactJellyfinSecrets handle http/https, blank deviceId, and URL-encoded secrets") {
-            val httpUrl = jellyfinWebSocketUrl("http://jf.local:8096///", "key+with/chars=", "   ")
-            httpUrl shouldBe "ws://jf.local:8096/socket?api_key=key%2Bwith%2Fchars%3D&deviceId=miru"
+        test("jellyfinWebSocketUrl and redactJellyfinSecrets handle http/https, subpaths, query/header tokens, and URL-encoded secrets") {
+            val httpUrl = jellyfinWebSocketUrl("http://jf.local:8096///")
+            httpUrl shouldBe "ws://jf.local:8096/socket"
+            jellyfinWebSocketUrl("https://jf.local/jellyfin/") shouldBe "wss://jf.local/jellyfin/socket"
 
             val redacted =
                 redactJellyfinSecrets(
-                    raw = "Failed connecting to $httpUrl with key+with/chars= and ?api_key=other-secret&foo=1",
+                    raw =
+                        "Failed connecting to $httpUrl with key+with/chars=, key%2Bwith%2Fchars%3D, " +
+                            "?api_key=other-secret&ApiKey=modern-secret&foo=1, and Token=\"header-secret\"",
                     secret = "key+with/chars=",
                 )
             redacted shouldNotContain "key+with/chars="
             redacted shouldNotContain "key%2Bwith%2Fchars%3D"
             redacted shouldNotContain "other-secret"
+            redacted shouldNotContain "modern-secret"
+            redacted shouldNotContain "header-secret"
 
             redactJellyfinSecrets(null) shouldBe "unexpected socket error"
             redactJellyfinSecrets("   ") shouldBe "unexpected socket error"

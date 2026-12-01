@@ -12,6 +12,8 @@ import io.ktor.client.engine.java.Java
 import io.ktor.client.plugins.ResponseException
 import io.ktor.client.plugins.websocket.WebSockets
 import io.ktor.client.plugins.websocket.webSocket
+import io.ktor.client.request.header
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.websocket.Frame
 import io.ktor.websocket.readText
@@ -64,27 +66,22 @@ fun createJellyfinWebSocketClient(
         }
     }
 
-/** Builds the Jellyfin WebSocket URL (`ws(s)://host:port/socket?api_key=...&deviceId=...`). */
-fun jellyfinWebSocketUrl(
-    baseUrl: String,
-    apiKey: String,
-    deviceId: String = "miru",
-): String {
+/** Builds the Jellyfin WebSocket endpoint (`ws(s)://host:port/socket`) from the Jellyfin base URL. */
+fun jellyfinWebSocketUrl(baseUrl: String): String {
     val trimmed = baseUrl.trimEnd('/')
     val uri = URI(trimmed)
     val wsScheme = if (uri.scheme.equals("https", ignoreCase = true)) "wss" else "ws"
-    val encodedKey = URLEncoder.encode(apiKey, StandardCharsets.UTF_8)
-    val encodedDeviceId = URLEncoder.encode(deviceId.ifBlank { "miru" }, StandardCharsets.UTF_8)
-    return "$wsScheme${trimmed.substring(uri.scheme.length)}$SOCKET_PATH?api_key=$encodedKey&deviceId=$encodedDeviceId"
+    return "$wsScheme${trimmed.substring(uri.scheme.length)}$SOCKET_PATH"
 }
 
-/** Redacts any `api_key` query value and explicit secret literal from strings before logging. */
+/** Redacts query API keys, MediaBrowser header tokens, and explicit secret literals from strings before logging. */
 internal fun redactJellyfinSecrets(
     raw: String?,
     secret: String? = null,
 ): String {
     var text = raw?.takeIf { it.isNotBlank() } ?: "unexpected socket error"
     text = API_KEY_QUERY_REGEX.replace(text, "$1***")
+    text = MEDIA_BROWSER_TOKEN_REGEX.replace(text, "$1***")
     if (!secret.isNullOrEmpty()) {
         text = text.replace(secret, "***")
         val encoded = URLEncoder.encode(secret, StandardCharsets.UTF_8)
@@ -95,7 +92,8 @@ internal fun redactJellyfinSecrets(
     return text
 }
 
-private val API_KEY_QUERY_REGEX = Regex("([?&]api_key=)[^&\\s]+", RegexOption.IGNORE_CASE)
+private val API_KEY_QUERY_REGEX = Regex("([?&](?:api_key|apikey)=)[^&\\s]+", RegexOption.IGNORE_CASE)
+private val MEDIA_BROWSER_TOKEN_REGEX = Regex("""(\bToken="?)([^",\s]+)""", RegexOption.IGNORE_CASE)
 
 /**
  * Opens a single Jellyfin WebSocket session, invoking [onConnected] with a `sendText` callback
@@ -111,15 +109,22 @@ fun interface JellyfinNotificationConnector {
 class KtorJellyfinNotificationConnector(
     private val httpClient: HttpClient,
     config: JellyfinConfig,
+    appVersion: String = "1.0.0",
 ) : JellyfinNotificationConnector {
     private val deviceId = config.clientIdentifier?.trim()?.takeIf { it.isNotEmpty() } ?: "miru"
-    private val url = jellyfinWebSocketUrl(config.baseUrl, config.apiKey, deviceId)
+    private val url = jellyfinWebSocketUrl(config.baseUrl)
+    private val authHeaderValue = buildMediaBrowserAuthHeader(config.apiKey, deviceId, appVersion)
 
     override suspend fun connect(
         onConnected: suspend (sendText: suspend (String) -> Unit) -> Unit,
         onFrame: suspend (String, suspend (String) -> Unit) -> Unit,
     ) {
-        httpClient.webSocket(urlString = url) {
+        httpClient.webSocket(
+            urlString = url,
+            request = {
+                header(HttpHeaders.Authorization, authHeaderValue)
+            },
+        ) {
             val sendText: suspend (String) -> Unit = { payload ->
                 send(Frame.Text(payload))
             }

@@ -18,6 +18,7 @@ import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldNotContain
 import io.kotest.matchers.types.shouldBeInstanceOf
+import io.ktor.http.HttpHeaders
 import io.ktor.server.application.install
 import io.ktor.server.testing.testApplication
 import io.ktor.server.websocket.webSocket
@@ -46,6 +47,7 @@ import org.slf4j.LoggerFactory
 import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.random.Random
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
@@ -157,10 +159,18 @@ class JellyfinNotificationListenerTest :
             libResult.events[1].sectionId shouldBe "lib-2"
         }
 
-        test("jellyfinWebSocketUrl and redactJellyfinSecrets preserve wss scheme and scrub api_key") {
-            val url = jellyfinWebSocketUrl("https://jf.example.com/", SECRET_KEY, "miru-dev")
-            url shouldBe "wss://jf.example.com/socket?api_key=$SECRET_KEY&deviceId=miru-dev"
-            redactJellyfinSecrets("GET $url failed for $SECRET_KEY", SECRET_KEY).shouldNotContain(SECRET_KEY)
+        test("jellyfinWebSocketUrl omits query secrets and redactJellyfinSecrets scrubs query and header tokens") {
+            val url = jellyfinWebSocketUrl("https://jf.example.com/")
+            url shouldBe "wss://jf.example.com/socket"
+            val authHeader = buildMediaBrowserAuthHeader(SECRET_KEY, "miru-dev")
+            val redacted =
+                redactJellyfinSecrets(
+                    "GET $url?ApiKey=inline-secret&api_key=legacy-secret $authHeader failed for $SECRET_KEY",
+                    SECRET_KEY,
+                )
+            redacted shouldNotContain SECRET_KEY
+            redacted shouldNotContain "inline-secret"
+            redacted shouldNotContain "legacy-secret"
         }
 
         test("listener sends SessionsStart, replies KeepAlive to ForceKeepAlive, reconnects with backoff, and redacts logs") {
@@ -254,13 +264,17 @@ class JellyfinNotificationListenerTest :
             logs.joinToString("\n") { it.formattedMessage } shouldNotContain SECRET_KEY
         }
 
-        test("KtorJellyfinNotificationConnector handles live socket frames, KeepAlive, and reconnect") {
+        test("KtorJellyfinNotificationConnector authenticates with MediaBrowser header and handles live frames") {
             val receivedStart = AtomicInteger()
             val receivedKeepAlive = AtomicInteger()
+            val receivedAuthHeader = AtomicReference<String?>(null)
+            val receivedQueryParams = AtomicReference<Set<String>>(emptySet())
             testApplication {
                 install(ServerWebSockets)
                 routing {
                     webSocket("/socket") {
+                        receivedAuthHeader.set(call.request.headers[HttpHeaders.Authorization])
+                        receivedQueryParams.set(call.request.queryParameters.names())
                         val firstMsg = (incoming.receive() as Frame.Text).readText()
                         if (firstMsg.contains("SessionsStart")) receivedStart.incrementAndGet()
                         send(Frame.Text("""{"MessageType":"ForceKeepAlive","Data":30}"""))
@@ -309,6 +323,8 @@ class JellyfinNotificationListenerTest :
                     scope.cancel()
                 }
             }
+            receivedAuthHeader.get() shouldBe buildMediaBrowserAuthHeader(SECRET_KEY, "miru")
+            receivedQueryParams.get() shouldBe emptySet()
             (receivedStart.get() >= 1) shouldBe true
             (receivedKeepAlive.get() >= 1) shouldBe true
         }

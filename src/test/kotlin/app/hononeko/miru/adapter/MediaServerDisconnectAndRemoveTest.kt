@@ -49,7 +49,7 @@ import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
 import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
-import app.hononeko.miru.service.HistoryAndStatsService
+import app.hononeko.miru.createAnalyticsServices
 import app.hononeko.miru.service.LibraryQueryService
 import app.hononeko.miru.service.MediaServerManagementService
 import app.hononeko.miru.service.StreamsAndUsersService
@@ -262,7 +262,7 @@ internal class DisconnectHarness(
                         playbackHistoryRepository = historyRepo,
                         mediaServerRepository = serverRepo,
                     ),
-                historyAndStatsService = HistoryAndStatsService(historyRepo, userRepo, mediaServerRepository = serverRepo),
+                analyticsServices = createAnalyticsServices(historyRepo, userRepo, mediaServerRepository = serverRepo),
                 libraryQueryService = LibraryQueryService(libraryRepo, mediaServerRepository = serverRepo),
                 mediaServerRegistry = registry,
                 mediaServerManagementService = managementService,

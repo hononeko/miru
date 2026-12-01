@@ -37,8 +37,10 @@ import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
 import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
-import app.hononeko.miru.service.HistoryAndStatsService
-import app.hononeko.miru.service.HistoryQueryParams
+import app.hononeko.miru.analytics.http.HistoryDetailResponse
+import app.hononeko.miru.analytics.http.HistoryListResponse
+import app.hononeko.miru.analytics.service.HistoryQueryParams
+import app.hononeko.miru.createAnalyticsServices
 import app.hononeko.miru.service.StreamsAndUsersService
 import app.hononeko.miru.service.TautulliCompatService
 import arrow.core.right
@@ -89,13 +91,13 @@ private class NameHarness(
             clock = { NOW_MS },
             onAccountProfileChanged = authService::invalidateAccount,
         )
-    val historyAndStats =
-        HistoryAndStatsService(
+    val analytics =
+        createAnalyticsServices(
             playbackHistoryRepository = history,
             userRepository = users,
             clock = { NOW_MS },
             mediaServerRepository = servers,
-            authAccountRepository = accounts,
+            accountRepository = accounts,
         )
 
     suspend fun seed() {
@@ -218,7 +220,7 @@ private fun ApplicationTestBuilder.setupNameApp(harness: NameHarness) {
             config = harness.appConfig,
             authService = harness.authService,
             streamsAndUsersService = harness.streamsAndUsers,
-            historyAndStatsService = harness.historyAndStats,
+            analyticsServices = harness.analytics,
         )
     }
 }
@@ -389,7 +391,7 @@ class UserDisplayNameRoutesTest :
                 created.account.displayName shouldBe "Grandma"
                 harness.users.findById("mu-mom-jf").shouldBeRight()?.alias.shouldBeNull()
                 streamNames() shouldBe listOf("Grandma", "Grandma")
-                harness.historyAndStats
+                harness.analytics.history
                     .queryHistory(ADMIN, HistoryQueryParams())
                     .shouldBeRight()
                     .items
@@ -474,25 +476,25 @@ class UserDisplayNameRoutesTest :
                             linkedMediaUserIds = setOf("mu-mom", "mu-mom-jf"),
                         ).shouldBeRight()
 
-                val historyItems = harness.historyAndStats.queryHistory(ADMIN, HistoryQueryParams()).shouldBeRight().items
+                val historyItems = harness.analytics.history.queryHistory(ADMIN, HistoryQueryParams()).shouldBeRight().items
                 historyItems.first { it.id == "hist-mom" }.userDeactivated shouldBe false
                 historyItems.first { it.id == "hist-ex" }.userDeactivated shouldBe true
 
-                harness.historyAndStats.getHistoryDetail(ADMIN, "hist-mom").shouldBeRight().userDeactivated shouldBe false
-                harness.historyAndStats.getHistoryDetail(ADMIN, "hist-ex").shouldBeRight().userDeactivated shouldBe true
+                harness.analytics.history.getHistoryDetail(ADMIN, "hist-mom").shouldBeRight().userDeactivated shouldBe false
+                harness.analytics.history.getHistoryDetail(ADMIN, "hist-ex").shouldBeRight().userDeactivated shouldBe true
 
-                val overview = harness.historyAndStats.getOverviewStats(ADMIN, rangeRaw = "7d").shouldBeRight()
+                val overview = harness.analytics.statsOverview.getOverviewStats(ADMIN, rangeRaw = "7d").shouldBeRight()
                 val dailyUsers = overview.playsPerDay.flatMap { it.users }
                 dailyUsers.first { it.userId == created.account.id }.deactivated shouldBe false
                 dailyUsers.first { it.userId == "mu-ex" }.deactivated shouldBe true
 
                 val serverOverview =
-                    harness.historyAndStats.getOverviewStats(ADMIN, rangeRaw = "7d", serverId = "srv-plex").shouldBeRight()
+                    harness.analytics.statsOverview.getOverviewStats(ADMIN, rangeRaw = "7d", serverId = "srv-plex").shouldBeRight()
                 val serverDailyUsers = serverOverview.playsPerDay.flatMap { it.users }
                 serverDailyUsers.first { it.userId == "mu-mom" }.deactivated shouldBe false
                 serverDailyUsers.first { it.userId == "mu-ex" }.deactivated shouldBe true
 
-                val userStats = harness.historyAndStats.getUserStats(ADMIN, created.account.id, rangeRaw = "7d").shouldBeRight()
+                val userStats = harness.analytics.statsOverview.getUserStats(ADMIN, created.account.id, rangeRaw = "7d").shouldBeRight()
                 userStats.playsPerDay.flatMap { it.users }.single().deactivated shouldBe false
             }
         }

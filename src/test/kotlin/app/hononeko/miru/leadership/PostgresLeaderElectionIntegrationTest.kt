@@ -22,8 +22,8 @@ import app.hononeko.miru.http.ActiveStreamsResponse
 import app.hononeko.miru.http.CreateAccountRequest
 import app.hononeko.miru.http.CreateWebhookTargetRequest
 import app.hononeko.miru.http.LoginRequest
+import app.hononeko.miru.analytics.http.OverviewStatsResponse
 import app.hononeko.miru.http.MediaServersResponse
-import app.hononeko.miru.http.OverviewStatsResponse
 import app.hononeko.miru.http.ProblemDetails
 import app.hononeko.miru.http.SetLinkedMediaUsersRequest
 import app.hononeko.miru.http.UpdateAccountRequest

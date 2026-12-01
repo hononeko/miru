@@ -23,7 +23,7 @@ import app.hononeko.miru.createCoreServiceWiring
 import app.hononeko.miru.createMetricsRuntime
 import app.hononeko.miru.http.ActiveStreamsResponse
 import app.hononeko.miru.http.AdminServersResponse
-import app.hononeko.miru.http.HistoryListResponse
+import app.hononeko.miru.analytics.http.HistoryListResponse
 import app.hononeko.miru.http.LibraryListResponse
 import app.hononeko.miru.http.MediaDetailsResponse
 import app.hononeko.miru.http.MediaServersResponse
@@ -40,7 +40,8 @@ import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
 import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
-import app.hononeko.miru.service.HistoryAndStatsService
+import app.hononeko.miru.analytics.service.AnalyticsServices
+import app.hononeko.miru.createAnalyticsServices
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.core.spec.style.funSpec
@@ -76,7 +77,7 @@ private data class PipelineItEnv(
     val authService: AuthService,
     val historyRepo: ExposedPlaybackHistoryRepository,
     val userRepo: ExposedUserRepository,
-    val historyStats: HistoryAndStatsService,
+    val analyticsServices: AnalyticsServices,
     val wiring: CoreServiceWiring,
     val metricsRuntime: MetricsRuntime,
     val cleanupDb: () -> Unit,
@@ -177,7 +178,7 @@ private fun createPipelineItEnv(
             passwordHasher = Argon2idPasswordHasher(Argon2Params(memoryKb = 8192, iterations = 1, parallelism = 1)),
             authConfig = authConfig,
         )
-    val historyStats = HistoryAndStatsService(historyRepo, userRepo, mediaServerRepository = serverRepo)
+    val analyticsServices = createAnalyticsServices(historyRepo, userRepo, mediaServerRepository = serverRepo)
     val wiring =
         createCoreServiceWiring(
             appConfig = appConfig,
@@ -211,7 +212,7 @@ private fun createPipelineItEnv(
         authService = authService,
         historyRepo = historyRepo,
         userRepo = userRepo,
-        historyStats = historyStats,
+        analyticsServices = analyticsServices,
         wiring = wiring,
         metricsRuntime = metricsRuntime,
         cleanupDb = cleanupDb,
@@ -410,7 +411,7 @@ private fun mediaServerPipelineIntegrationSpec(
                         artworkProxyService = env.wiring.artworkProxyService,
                         streamsAndUsersService = env.wiring.streamsAndUsersService,
                         streamControlService = env.wiring.streamControlService,
-                        historyAndStatsService = env.historyStats,
+                        analyticsServices = env.analyticsServices,
                         libraryQueryService = env.wiring.libraryQueryService,
                         librarySyncTrigger = env.wiring.syncServices.compositeLibrarySyncTrigger,
                         mediaDetailsService = env.wiring.mediaDetailsService,

@@ -43,11 +43,11 @@ import app.hononeko.miru.persistence.repository.ExposedWebhookTargetRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
 import app.hononeko.miru.persistence.table.UsersTable
-import app.hononeko.miru.service.HistoryAndStatsService
-import app.hononeko.miru.service.HistoryQueryParams
-import app.hononeko.miru.service.StatsInvalidatingMediaServerRepository
-import app.hononeko.miru.service.StatsInvalidatingPlaybackHistoryRepository
-import app.hononeko.miru.service.StatsInvalidatingUserRepository
+import app.hononeko.miru.analytics.cache.StatsInvalidatingMediaServerRepository
+import app.hononeko.miru.analytics.cache.StatsInvalidatingPlaybackHistoryRepository
+import app.hononeko.miru.analytics.cache.StatsInvalidatingUserRepository
+import app.hononeko.miru.analytics.service.HistoryQueryParams
+import app.hononeko.miru.analytics.service.HistoryQueryService
 import app.hononeko.miru.service.StreamsAndUsersService
 import app.hononeko.miru.session.ReconcileTrigger
 import app.hononeko.miru.session.SessionStateEngine
@@ -771,7 +771,7 @@ private fun FunSpecRootScope.registerStreamsAndHistoryTransactionTests(handlePro
                 transactionRunner = runner,
             )
         val historyService =
-            HistoryAndStatsService(
+            HistoryQueryService(
                 playbackHistoryRepository = history,
                 userRepository = users,
                 mediaServerRepository = servers,

@@ -1,5 +1,7 @@
 package app.hononeko.miru.http
 
+import app.hononeko.miru.analytics.http.DecisionBreakdownDto
+import app.hononeko.miru.analytics.http.LibraryBreakdownDto
 import kotlinx.serialization.Serializable
 
 @Serializable

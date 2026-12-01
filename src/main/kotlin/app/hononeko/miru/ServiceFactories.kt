@@ -1,6 +1,13 @@
 package app.hononeko.miru
 
 import app.hononeko.miru.adapter.plex.PlexRuntimeManager
+import app.hononeko.miru.analytics.cache.StatsResultCache
+import app.hononeko.miru.analytics.persistence.AnalyticsQueryRepository
+import app.hononeko.miru.analytics.rollup.DEFAULT_WATCHED_THRESHOLD_PERCENT
+import app.hononeko.miru.analytics.service.AnalyticsServices
+import app.hononeko.miru.analytics.service.HistoryQueryService
+import app.hononeko.miru.analytics.service.StatsOverviewService
+import app.hononeko.miru.analytics.service.WrappedStatsService
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.importer.TautulliImporterService
 import app.hononeko.miru.persistence.DatabaseTransactionRunner
@@ -11,8 +18,6 @@ import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.UserPreferencesRepository
 import app.hononeko.miru.persistence.repository.UserRepository
-import app.hononeko.miru.service.HistoryAndStatsService
-import app.hononeko.miru.service.StatsResultCache
 import app.hononeko.miru.service.TautulliCompatService
 
 /*
@@ -36,27 +41,50 @@ internal fun createTautulliCompatService(
     )
 
 @Suppress("LongParameterList")
-internal fun createHistoryAndStatsService(
+internal fun createAnalyticsServices(
     playbackHistoryRepository: PlaybackHistoryRepository,
     userRepository: UserRepository,
-    mediaServerRepository: MediaServerRepository,
-    accountRepository: AuthAccountRepository,
-    statsCache: StatsResultCache,
+    mediaServerRepository: MediaServerRepository? = null,
+    accountRepository: AuthAccountRepository? = null,
+    statsCache: StatsResultCache? = null,
     libraryRepository: LibraryRepository? = null,
     transactionRunner: DatabaseTransactionRunner = DatabaseTransactionRunner.Noop,
-    watchedThresholdPercent: Int = app.hononeko.miru.persistence.repository.DEFAULT_WATCHED_THRESHOLD_PERCENT,
+    watchedThresholdPercent: Int = DEFAULT_WATCHED_THRESHOLD_PERCENT,
     userPreferencesRepository: UserPreferencesRepository? = null,
-): HistoryAndStatsService =
-    HistoryAndStatsService(
-        playbackHistoryRepository = playbackHistoryRepository,
-        userRepository = userRepository,
-        mediaServerRepository = mediaServerRepository,
-        authAccountRepository = accountRepository,
-        statsCache = statsCache,
-        libraryRepository = libraryRepository,
-        transactionRunner = transactionRunner,
-        watchedThresholdPercent = watchedThresholdPercent,
-        userPreferencesRepository = userPreferencesRepository,
+    analyticsQueryRepository: AnalyticsQueryRepository = playbackHistoryRepository,
+    clock: () -> Long = System::currentTimeMillis,
+): AnalyticsServices =
+    AnalyticsServices(
+        history =
+            HistoryQueryService(
+                playbackHistoryRepository = playbackHistoryRepository,
+                userRepository = userRepository,
+                mediaServerRepository = mediaServerRepository,
+                authAccountRepository = accountRepository,
+                libraryRepository = libraryRepository,
+                transactionRunner = transactionRunner,
+            ),
+        statsOverview =
+            StatsOverviewService(
+                analyticsQueryRepository = analyticsQueryRepository,
+                userRepository = userRepository,
+                clock = clock,
+                authAccountRepository = accountRepository,
+                statsCache = statsCache,
+                libraryRepository = libraryRepository,
+                watchedThresholdPercent = watchedThresholdPercent,
+            ),
+        wrapped =
+            WrappedStatsService(
+                analyticsQueryRepository = analyticsQueryRepository,
+                userRepository = userRepository,
+                clock = clock,
+                authAccountRepository = accountRepository,
+                statsCache = statsCache,
+                libraryRepository = libraryRepository,
+                watchedThresholdPercent = watchedThresholdPercent,
+                userPreferencesRepository = userPreferencesRepository,
+            ),
     )
 
 internal fun createTautulliImporterService(

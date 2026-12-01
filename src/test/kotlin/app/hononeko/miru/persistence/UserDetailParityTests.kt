@@ -4,8 +4,10 @@ import app.hononeko.miru.MiruJson
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.auth.MiruRole
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.http.DecisionBreakdownDto
-import app.hononeko.miru.http.LibraryBreakdownDto
+import app.hononeko.miru.analytics.http.DecisionBreakdownDto
+import app.hononeko.miru.analytics.http.LibraryBreakdownDto
+import app.hononeko.miru.analytics.rollup.normalizePlatformKey
+import app.hononeko.miru.analytics.service.computeStatsPercent
 import app.hononeko.miru.http.UserDetailResponse
 import app.hononeko.miru.http.UserRecentPlayDto
 import app.hononeko.miru.http.UserUsageStatDto
@@ -26,12 +28,10 @@ import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
 import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
-import app.hononeko.miru.persistence.repository.normalizePlatformKey
 import app.hononeko.miru.persistence.repository.toPlaybackHistoryRecord
 import app.hononeko.miru.persistence.table.PlaybackHistoryTable
 import app.hononeko.miru.service.StreamsAndUsersService
 import app.hononeko.miru.service.ViewerIdentityResolver
-import app.hononeko.miru.service.computeStatsPercent
 import arrow.core.Either
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.assertions.withClue

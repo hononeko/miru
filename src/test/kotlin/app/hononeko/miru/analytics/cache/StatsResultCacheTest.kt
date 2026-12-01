@@ -1,9 +1,10 @@
-package app.hononeko.miru.service
+package app.hononeko.miru.analytics.cache
 
+import app.hononeko.miru.analytics.http.DecisionBreakdownDto
+import app.hononeko.miru.analytics.http.OverviewStatsResponse
+import app.hononeko.miru.analytics.http.TopMediaStatDto
+import app.hononeko.miru.analytics.service.AnalyticsMetric
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.http.DecisionBreakdownDto
-import app.hononeko.miru.http.OverviewStatsResponse
-import app.hononeko.miru.http.TopMediaStatDto
 import arrow.core.Either
 import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight

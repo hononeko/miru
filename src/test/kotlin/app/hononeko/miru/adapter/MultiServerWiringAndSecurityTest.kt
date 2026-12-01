@@ -54,7 +54,7 @@ import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.ExposedStreamTerminationAuditRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
 import app.hononeko.miru.registerLifecycleHandlers
-import app.hononeko.miru.service.HistoryAndStatsService
+import app.hononeko.miru.createAnalyticsServices
 import app.hononeko.miru.service.MediaSectionAccessChecker
 import app.hononeko.miru.service.StreamControlService
 import app.hononeko.miru.session.ReconcileTrigger
@@ -576,8 +576,8 @@ class MultiServerWiringAndSecurityTest :
                             streamControlService = wiring.streamControlService,
                             webhookService = wiring.webhookBundle.service,
                             sessionEvents = wiring.mediaServerRegistry.sessionEvents,
-                            historyAndStatsService =
-                                HistoryAndStatsService(
+                            analyticsServices =
+                                createAnalyticsServices(
                                     playbackHistoryRepository = historyRepo,
                                     userRepository = userRepo,
                                     mediaServerRepository = serverRepo,

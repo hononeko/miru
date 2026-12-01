@@ -1,13 +1,13 @@
-package app.hononeko.miru.service
+package app.hononeko.miru.analytics.service
 
-import app.hononeko.miru.http.DailyMediaPlayDto
-import app.hononeko.miru.http.DailyPlayStatDto
-import app.hononeko.miru.http.DailyUserPlayDto
+import app.hononeko.miru.analytics.http.DailyMediaPlayDto
+import app.hononeko.miru.analytics.http.DailyPlayStatDto
+import app.hononeko.miru.analytics.http.DailyUserPlayDto
+import app.hononeko.miru.analytics.rollup.normalizeShowTitle
+import app.hononeko.miru.analytics.rollup.rollupUtcDay
 import app.hononeko.miru.persistence.model.DailyMediaPlayRow
 import app.hononeko.miru.persistence.model.DailyUserRollupBucket
 import app.hononeko.miru.persistence.model.UserRecord
-import app.hononeko.miru.persistence.repository.normalizeShowTitle
-import app.hononeko.miru.persistence.repository.rollupUtcDay
 import java.time.LocalDate
 import java.util.TreeMap
 

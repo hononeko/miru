@@ -1,13 +1,16 @@
 package app.hononeko.miru.service
 
 import app.hononeko.miru.adapter.StreamTechnicalInfo
+import app.hononeko.miru.analytics.http.DecisionBreakdownDto
+import app.hononeko.miru.analytics.http.LibraryBreakdownDto
+import app.hononeko.miru.analytics.rollup.normalizePlatformKey
+import app.hononeko.miru.analytics.service.CountDuration
+import app.hononeko.miru.analytics.service.computeStatsPercent
 import app.hononeko.miru.auth.AuthService
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.http.ActiveStreamDto
 import app.hononeko.miru.http.ActiveStreamsResponse
-import app.hononeko.miru.http.DecisionBreakdownDto
-import app.hononeko.miru.http.LibraryBreakdownDto
 import app.hononeko.miru.http.StreamMediaDto
 import app.hononeko.miru.http.StreamPlayerDto
 import app.hononeko.miru.http.StreamTechnicalDto
@@ -32,7 +35,6 @@ import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.UserRepository
-import app.hononeko.miru.persistence.repository.normalizePlatformKey
 import app.hononeko.miru.service.ViewerIdentityResolver.avatarProxyUrl
 import arrow.core.Either
 import arrow.core.raise.either

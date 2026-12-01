@@ -1,4 +1,4 @@
-package app.hononeko.miru.service
+package app.hononeko.miru.analytics.service
 
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe

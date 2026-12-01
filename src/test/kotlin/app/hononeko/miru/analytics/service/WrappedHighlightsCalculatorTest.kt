@@ -1,9 +1,9 @@
-package app.hononeko.miru.service
+package app.hononeko.miru.analytics.service
 
+import app.hononeko.miru.analytics.rollup.rollupUtcDay
 import app.hononeko.miru.persistence.model.MovieImportDayBucket
 import app.hononeko.miru.persistence.model.PersonalMoviePlayRow
 import app.hononeko.miru.persistence.model.TopMoviesRankingMode
-import app.hononeko.miru.persistence.repository.rollupUtcDay
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.nulls.shouldBeNull

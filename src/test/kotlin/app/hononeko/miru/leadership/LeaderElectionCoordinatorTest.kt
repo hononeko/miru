@@ -24,8 +24,12 @@ import app.hononeko.miru.createCoreServiceWiring
 import app.hononeko.miru.createLeaderElectionCoordinator
 import app.hononeko.miru.createServerRuntime
 import app.hononeko.miru.ensureSseShutdownJob
-import app.hononeko.miru.http.DecisionBreakdownDto
-import app.hononeko.miru.http.OverviewStatsResponse
+import app.hononeko.miru.analytics.cache.StatsCacheEndpoint
+import app.hononeko.miru.analytics.cache.StatsCacheKey
+import app.hononeko.miru.analytics.cache.StatsResultCache
+import app.hononeko.miru.analytics.http.DecisionBreakdownDto
+import app.hononeko.miru.analytics.http.OverviewStatsResponse
+import app.hononeko.miru.analytics.service.AnalyticsMetric
 import app.hononeko.miru.importer.TautulliImportJobManager
 import app.hononeko.miru.importer.TautulliImporterService
 import app.hononeko.miru.miruModule
@@ -40,10 +44,6 @@ import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
 import app.hononeko.miru.persistence.repository.ExposedWebhookTargetRepository
 import app.hononeko.miru.registerLifecycleHandlers
-import app.hononeko.miru.service.AnalyticsMetric
-import app.hononeko.miru.service.StatsCacheEndpoint
-import app.hononeko.miru.service.StatsCacheKey
-import app.hononeko.miru.service.StatsResultCache
 import app.hononeko.miru.session.SessionEvent
 import arrow.core.Either
 import ch.qos.logback.classic.Level

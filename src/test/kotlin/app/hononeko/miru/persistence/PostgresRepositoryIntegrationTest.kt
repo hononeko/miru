@@ -10,7 +10,8 @@ import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
 import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
-import app.hononeko.miru.service.HistoryAndStatsService
+import app.hononeko.miru.analytics.service.StatsOverviewService
+import app.hononeko.miru.analytics.service.WrappedStatsService
 import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.assertions.withClue
@@ -132,40 +133,47 @@ class PostgresRepositoryIntegrationTest :
                     }
                 }
 
-                // Cold service with statsCache = null so every call hits PostgreSQL directly
-                val service =
-                    HistoryAndStatsService(
-                        playbackHistoryRepository = history,
+                // Cold services with statsCache = null so every call hits PostgreSQL directly
+                val overviewService =
+                    StatsOverviewService(
+                        analyticsQueryRepository = history,
                         userRepository = users,
                         clock = { BENCH_NOW_MS },
-                        mediaServerRepository = servers,
+                        libraryRepository = library,
+                        statsCache = null,
+                    )
+                val wrappedService =
+                    WrappedStatsService(
+                        analyticsQueryRepository = history,
+                        userRepository = users,
+                        clock = { BENCH_NOW_MS },
                         libraryRepository = library,
                         statsCache = null,
                     )
                 val admin = MiruPrincipal(accountId = "acc-admin", username = "admin", role = MiruRole.ADMIN)
                 val sampleUserId = "bench-u-0"
 
-                val overviewAll = service.getOverviewStats(admin, "all").shouldBeRight()
+                val overviewAll = overviewService.getOverviewStats(admin, "all").shouldBeRight()
                 overviewAll.totalPlays shouldBe BENCH_PLAY_COUNT.toLong()
                 overviewAll.topMovies shouldHaveSize 10
                 overviewAll.topShows shouldHaveSize 10
                 overviewAll.playsPerDay.all { it.media.isEmpty() && it.users.isNotEmpty() } shouldBe true
 
-                val overview365d = service.getOverviewStats(admin, "365d").shouldBeRight()
+                val overview365d = overviewService.getOverviewStats(admin, "365d").shouldBeRight()
                 overview365d.totalPlays shouldBeGreaterThan 25_000L
                 overview365d.topMovies shouldHaveSize 10
                 overview365d.topShows shouldHaveSize 10
 
-                val userAll = service.getUserStats(admin, sampleUserId, "all").shouldBeRight()
+                val userAll = overviewService.getUserStats(admin, sampleUserId, "all").shouldBeRight()
                 userAll.totalPlays shouldBeGreaterThan 8_000L
                 userAll.mostRewatched.shouldNotBeEmpty()
                 userAll.topPlatforms.shouldNotBeEmpty()
                 userAll.libraryBreakdown.shouldNotBeEmpty()
 
-                val user365d = service.getUserStats(admin, sampleUserId, "365d").shouldBeRight()
+                val user365d = overviewService.getUserStats(admin, sampleUserId, "365d").shouldBeRight()
                 user365d.totalPlays shouldBeGreaterThan 2_000L
 
-                val wrapped2025 = service.getWrappedStats(admin, "2025").shouldBeRight()
+                val wrapped2025 = wrappedService.getWrappedStats(admin, "2025").shouldBeRight()
                 wrapped2025.totalPlays shouldBeGreaterThan 25_000L
                 wrapped2025.topMovies shouldHaveSize 10
                 wrapped2025.topShows shouldHaveSize 10
@@ -174,13 +182,13 @@ class PostgresRepositoryIntegrationTest :
 
                 val benchmarks =
                     listOf(
-                        "getOverviewStats(admin, all)" to suspend { service.getOverviewStats(admin, "all").shouldBeRight() },
-                        "getOverviewStats(admin, 365d)" to suspend { service.getOverviewStats(admin, "365d").shouldBeRight() },
+                        "getOverviewStats(admin, all)" to suspend { overviewService.getOverviewStats(admin, "all").shouldBeRight() },
+                        "getOverviewStats(admin, 365d)" to suspend { overviewService.getOverviewStats(admin, "365d").shouldBeRight() },
                         "getUserStats(admin, userId, all)" to
-                            suspend { service.getUserStats(admin, sampleUserId, "all").shouldBeRight() },
+                            suspend { overviewService.getUserStats(admin, sampleUserId, "all").shouldBeRight() },
                         "getUserStats(admin, userId, 365d)" to
-                            suspend { service.getUserStats(admin, sampleUserId, "365d").shouldBeRight() },
-                        "getWrappedStats(admin, 2025)" to suspend { service.getWrappedStats(admin, "2025").shouldBeRight() },
+                            suspend { overviewService.getUserStats(admin, sampleUserId, "365d").shouldBeRight() },
+                        "getWrappedStats(admin, 2025)" to suspend { wrappedService.getWrappedStats(admin, "2025").shouldBeRight() },
                     )
 
                 // Warm up JVM JIT across each benchmark path while statsCache stays null (every call hits PostgreSQL)

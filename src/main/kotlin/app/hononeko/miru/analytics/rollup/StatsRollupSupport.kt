@@ -1,6 +1,6 @@
 @file:Suppress("TooManyFunctions")
 
-package app.hononeko.miru.persistence.repository
+package app.hononeko.miru.analytics.rollup
 
 import app.hononeko.miru.adapter.PlayerPlatformNormalizer
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord

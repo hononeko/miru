@@ -1,6 +1,9 @@
 package app.hononeko.miru.http
 
 import app.hononeko.miru.MiruJson
+import app.hononeko.miru.analytics.http.LibraryBreakdownDto
+import app.hononeko.miru.analytics.http.toHistoryDetailResponse
+import app.hononeko.miru.analytics.http.toHistoryItemDto
 import app.hononeko.miru.adapter.PlaybackState
 import app.hononeko.miru.adapter.StreamDecision
 import app.hononeko.miru.adapter.StreamTechnicalInfo

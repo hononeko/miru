@@ -33,11 +33,12 @@ import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
 import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
-import app.hononeko.miru.persistence.repository.STATS_ROLLUP_VERSION
-import app.hononeko.miru.persistence.repository.rollupUtcDay
-import app.hononeko.miru.service.HistoryAndStatsService
-import app.hononeko.miru.service.utcEpochDay
-import app.hononeko.miru.service.utcHourOfDay
+import app.hononeko.miru.analytics.rollup.STATS_ROLLUP_VERSION
+import app.hononeko.miru.analytics.rollup.rollupUtcDay
+import app.hononeko.miru.analytics.service.AnalyticsServices
+import app.hononeko.miru.analytics.service.utcEpochDay
+import app.hononeko.miru.analytics.service.utcHourOfDay
+import app.hononeko.miru.createAnalyticsServices
 import arrow.core.Either
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.factory.TestFactory
@@ -203,21 +204,21 @@ private suspend fun assertFullAnalyticsParity(handle: DatabaseHandle) {
     history.reconcileStatsRollupsIfNeeded(PARITY_NOW_MS).shouldBeRight() shouldBe false
 
     val pushedDown =
-        HistoryAndStatsService(
+        createAnalyticsServices(
             playbackHistoryRepository = history,
             userRepository = users,
             clock = { PARITY_NOW_MS },
             mediaServerRepository = servers,
-            authAccountRepository = accounts,
+            accountRepository = accounts,
             libraryRepository = library,
         )
     val rawRows =
-        HistoryAndStatsService(
+        createAnalyticsServices(
             playbackHistoryRepository = RawRowReference(history),
             userRepository = users,
             clock = { PARITY_NOW_MS },
             mediaServerRepository = servers,
-            authAccountRepository = accounts,
+            accountRepository = accounts,
             libraryRepository = library,
         )
     val admin = MiruPrincipal(accountId = "acc-admin", username = "admin", role = MiruRole.ADMIN)
@@ -240,15 +241,15 @@ private suspend fun assertFullAnalyticsParity(handle: DatabaseHandle) {
         assertUserStatsRangeParity(pushedDown, rawRows, principal, targetUser)
     }
 
-    val overview90d = pushedDown.getOverviewStats(admin, "90d").shouldBeRight()
+    val overview90d = pushedDown.statsOverview.getOverviewStats(admin, "90d").shouldBeRight()
     overview90d.playsPerDay.any { it.media.isNotEmpty() } shouldBe true
-    val overviewAll = pushedDown.getOverviewStats(admin, "all").shouldBeRight()
+    val overviewAll = pushedDown.statsOverview.getOverviewStats(admin, "all").shouldBeRight()
     overviewAll.topMovies shouldHaveSize 10
     overviewAll.topShows shouldHaveSize 10
     overviewAll.playsPerDay.all { it.media.isEmpty() && it.users.isNotEmpty() } shouldBe true
 
     assertHeatmapMatchesRawCells(history, pushedDown, admin)
-    val clients = pushedDown.getClientStats(admin, "all").shouldBeRight()
+    val clients = pushedDown.statsOverview.getClientStats(admin, "all").shouldBeRight()
     clients.totalPlays shouldBe history.query(HistoryFilter(limit = Int.MAX_VALUE)).shouldBeRight().totalCount
     clients.transcodeReasons.shouldNotBeEmpty()
 
@@ -318,39 +319,39 @@ private suspend fun assertDirectRollupBoundaryParity(
 }
 
 private suspend fun assertScopedAnalyticsParity(
-    pushedDown: HistoryAndStatsService,
-    rawRows: HistoryAndStatsService,
+    pushedDown: AnalyticsServices,
+    rawRows: AnalyticsServices,
     principal: MiruPrincipal,
     userId: String?,
 ) {
     for (serverId in listOf(null, "srv-a", "srv-b")) {
         for (metric in listOf("plays", "duration")) {
             for (range in listOf("7d", "30d")) {
-                pushedDown.getHeatmapStats(principal, range, userId, metric, serverId).shouldBeRight() shouldBe
-                    rawRows.getHeatmapStats(principal, range, userId, metric, serverId).shouldBeRight()
+                pushedDown.statsOverview.getHeatmapStats(principal, range, userId, metric, serverId).shouldBeRight() shouldBe
+                    rawRows.statsOverview.getHeatmapStats(principal, range, userId, metric, serverId).shouldBeRight()
             }
             for (range in listOf("7d", "30d", "90d", "365d", "all")) {
-                pushedDown.getClientStats(principal, range, userId, metric, serverId).shouldBeRight() shouldBe
-                    rawRows.getClientStats(principal, range, userId, metric, serverId).shouldBeRight()
+                pushedDown.statsOverview.getClientStats(principal, range, userId, metric, serverId).shouldBeRight() shouldBe
+                    rawRows.statsOverview.getClientStats(principal, range, userId, metric, serverId).shouldBeRight()
             }
             for (year in listOf("2025", "2026", "2020")) {
-                pushedDown.getWrappedStats(principal, year, userId, metric, serverId).shouldBeRight() shouldBe
-                    rawRows.getWrappedStats(principal, year, userId, metric, serverId).shouldBeRight()
+                pushedDown.wrapped.getWrappedStats(principal, year, userId, metric, serverId).shouldBeRight() shouldBe
+                    rawRows.wrapped.getWrappedStats(principal, year, userId, metric, serverId).shouldBeRight()
             }
         }
     }
 }
 
 private suspend fun assertOverviewRangeParity(
-    pushedDown: HistoryAndStatsService,
-    rawRows: HistoryAndStatsService,
+    pushedDown: AnalyticsServices,
+    rawRows: AnalyticsServices,
     principal: MiruPrincipal,
 ) {
     for (serverId in listOf(null, "srv-a", "srv-b")) {
         for (metric in listOf("plays", "duration")) {
             for (range in listOf("7d", "30d", "90d", "365d", "all")) {
-                val overview = pushedDown.getOverviewStats(principal, range, metric, serverId).shouldBeRight()
-                overview shouldBe rawRows.getOverviewStats(principal, range, metric, serverId).shouldBeRight()
+                val overview = pushedDown.statsOverview.getOverviewStats(principal, range, metric, serverId).shouldBeRight()
+                overview shouldBe rawRows.statsOverview.getOverviewStats(principal, range, metric, serverId).shouldBeRight()
                 if (range in setOf("365d", "all")) {
                     overview.playsPerDay.all { it.media.isEmpty() && it.users.isNotEmpty() } shouldBe true
                 }
@@ -360,16 +361,16 @@ private suspend fun assertOverviewRangeParity(
 }
 
 private suspend fun assertUserStatsRangeParity(
-    pushedDown: HistoryAndStatsService,
-    rawRows: HistoryAndStatsService,
+    pushedDown: AnalyticsServices,
+    rawRows: AnalyticsServices,
     principal: MiruPrincipal,
     targetUser: String,
 ) {
     for (serverId in listOf(null, "srv-a", "srv-b")) {
         for (metric in listOf("plays", "duration")) {
             for (range in listOf("7d", "30d", "90d", "365d", "all")) {
-                val userStats = pushedDown.getUserStats(principal, targetUser, range, metric, serverId).shouldBeRight()
-                userStats shouldBe rawRows.getUserStats(principal, targetUser, range, metric, serverId).shouldBeRight()
+                val userStats = pushedDown.statsOverview.getUserStats(principal, targetUser, range, metric, serverId).shouldBeRight()
+                userStats shouldBe rawRows.statsOverview.getUserStats(principal, targetUser, range, metric, serverId).shouldBeRight()
                 if (range in setOf("365d", "all")) {
                     userStats.playsPerDay.all { it.media.isEmpty() && it.users.isNotEmpty() } shouldBe true
                 }
@@ -389,21 +390,21 @@ private suspend fun assertServerDeleteAndDriftRecovery(handle: DatabaseHandle) {
     seedAnalyticsHistory(history, sessions)
 
     val pushedDown =
-        HistoryAndStatsService(
+        createAnalyticsServices(
             playbackHistoryRepository = history,
             userRepository = users,
             clock = { PARITY_NOW_MS },
             mediaServerRepository = servers,
-            authAccountRepository = accounts,
+            accountRepository = accounts,
             libraryRepository = library,
         )
     val rawRows =
-        HistoryAndStatsService(
+        createAnalyticsServices(
             playbackHistoryRepository = RawRowReference(history),
             userRepository = users,
             clock = { PARITY_NOW_MS },
             mediaServerRepository = servers,
-            authAccountRepository = accounts,
+            accountRepository = accounts,
             libraryRepository = library,
         )
     val admin = MiruPrincipal(accountId = "acc-admin", username = "admin", role = MiruRole.ADMIN)
@@ -411,10 +412,10 @@ private suspend fun assertServerDeleteAndDriftRecovery(handle: DatabaseHandle) {
     // 1. Delete srv-b through MediaServerRepository and verify cascade + state remain exact
     servers.delete("srv-b").shouldBeRight() shouldBe true
     history.reconcileStatsRollupsIfNeeded(PARITY_NOW_MS).shouldBeRight() shouldBe false
-    pushedDown.getOverviewStats(admin, "all").shouldBeRight() shouldBe
-        rawRows.getOverviewStats(admin, "all").shouldBeRight()
-    pushedDown.getWrappedStats(admin, "2026").shouldBeRight() shouldBe
-        rawRows.getWrappedStats(admin, "2026").shouldBeRight()
+    pushedDown.statsOverview.getOverviewStats(admin, "all").shouldBeRight() shouldBe
+        rawRows.statsOverview.getOverviewStats(admin, "all").shouldBeRight()
+    pushedDown.wrapped.getWrappedStats(admin, "2026").shouldBeRight() shouldBe
+        rawRows.wrapped.getWrappedStats(admin, "2026").shouldBeRight()
 
     // 2. Simulate rollback to an older Miru version that wrote directly to playback_history without updating rollups
     handle.dataSource.connection.use { conn ->
@@ -436,14 +437,14 @@ private suspend fun assertServerDeleteAndDriftRecovery(handle: DatabaseHandle) {
     history.reconcileStatsRollupsIfNeeded(PARITY_NOW_MS).shouldBeRight() shouldBe true
     history.reconcileStatsRollupsIfNeeded(PARITY_NOW_MS).shouldBeRight() shouldBe false
 
-    pushedDown.getOverviewStats(admin, "all").shouldBeRight() shouldBe
-        rawRows.getOverviewStats(admin, "all").shouldBeRight()
-    pushedDown.getOverviewStats(admin, "365d").shouldBeRight() shouldBe
-        rawRows.getOverviewStats(admin, "365d").shouldBeRight()
-    pushedDown.getUserStats(admin, "u-a1", "all").shouldBeRight() shouldBe
-        rawRows.getUserStats(admin, "u-a1", "all").shouldBeRight()
-    pushedDown.getWrappedStats(admin, "2026").shouldBeRight() shouldBe
-        rawRows.getWrappedStats(admin, "2026").shouldBeRight()
+    pushedDown.statsOverview.getOverviewStats(admin, "all").shouldBeRight() shouldBe
+        rawRows.statsOverview.getOverviewStats(admin, "all").shouldBeRight()
+    pushedDown.statsOverview.getOverviewStats(admin, "365d").shouldBeRight() shouldBe
+        rawRows.statsOverview.getOverviewStats(admin, "365d").shouldBeRight()
+    pushedDown.statsOverview.getUserStats(admin, "u-a1", "all").shouldBeRight() shouldBe
+        rawRows.statsOverview.getUserStats(admin, "u-a1", "all").shouldBeRight()
+    pushedDown.wrapped.getWrappedStats(admin, "2026").shouldBeRight() shouldBe
+        rawRows.wrapped.getWrappedStats(admin, "2026").shouldBeRight()
 
     // 3. Simulate first boot after V25 migration on a pre-existing DB (empty stats_rollup_state + empty rollups)
     handle.dataSource.connection.use { conn ->
@@ -459,12 +460,12 @@ private suspend fun assertServerDeleteAndDriftRecovery(handle: DatabaseHandle) {
     }
     history.reconcileStatsRollupsIfNeeded(PARITY_NOW_MS).shouldBeRight() shouldBe true
     history.reconcileStatsRollupsIfNeeded(PARITY_NOW_MS).shouldBeRight() shouldBe false
-    pushedDown.getOverviewStats(admin, "all").shouldBeRight() shouldBe
-        rawRows.getOverviewStats(admin, "all").shouldBeRight()
-    pushedDown.getUserStats(admin, "u-a1", "365d").shouldBeRight() shouldBe
-        rawRows.getUserStats(admin, "u-a1", "365d").shouldBeRight()
-    pushedDown.getWrappedStats(admin, "2026").shouldBeRight() shouldBe
-        rawRows.getWrappedStats(admin, "2026").shouldBeRight()
+    pushedDown.statsOverview.getOverviewStats(admin, "all").shouldBeRight() shouldBe
+        rawRows.statsOverview.getOverviewStats(admin, "all").shouldBeRight()
+    pushedDown.statsOverview.getUserStats(admin, "u-a1", "365d").shouldBeRight() shouldBe
+        rawRows.statsOverview.getUserStats(admin, "u-a1", "365d").shouldBeRight()
+    pushedDown.wrapped.getWrappedStats(admin, "2026").shouldBeRight() shouldBe
+        rawRows.wrapped.getWrappedStats(admin, "2026").shouldBeRight()
 }
 
 private suspend fun seedServersAndUsers(
@@ -770,10 +771,10 @@ private suspend fun seedResumeAndCrossMidnightMerges(
 
 private suspend fun assertHeatmapMatchesRawCells(
     history: ExposedPlaybackHistoryRepository,
-    service: HistoryAndStatsService,
+    service: AnalyticsServices,
     admin: MiruPrincipal,
 ) {
-    val heatmap = service.getHeatmapStats(admin, "30d").shouldBeRight()
+    val heatmap = service.statsOverview.getHeatmapStats(admin, "30d").shouldBeRight()
     val fromMs = (TODAY - 29) * DAY_MS
     val toMs = (TODAY + 1) * DAY_MS - 1
     val expected =
@@ -1086,21 +1087,21 @@ private suspend fun assertMru140RankingParity(handle: DatabaseHandle) {
     history.reconcileStatsRollupsIfNeeded(PARITY_NOW_MS).shouldBeRight() shouldBe false
 
     val pushedDown =
-        HistoryAndStatsService(
+        createAnalyticsServices(
             playbackHistoryRepository = history,
             userRepository = users,
             clock = { PARITY_NOW_MS },
             mediaServerRepository = servers,
-            authAccountRepository = accounts,
+            accountRepository = accounts,
             libraryRepository = library,
         )
     val rawRows =
-        HistoryAndStatsService(
+        createAnalyticsServices(
             playbackHistoryRepository = RawRowReference(history),
             userRepository = users,
             clock = { PARITY_NOW_MS },
             mediaServerRepository = servers,
-            authAccountRepository = accounts,
+            accountRepository = accounts,
             libraryRepository = library,
         )
 
@@ -1122,8 +1123,8 @@ private suspend fun assertMru140RankingParity(handle: DatabaseHandle) {
 
     // Server-wide Wrapped (multi-user): VIEWERS mode, Hybrid 3b shows, true rewatches, exact parity!
     for (metric in listOf("plays", "duration")) {
-        val serverWrapped = pushedDown.getWrappedStats(admin, "2026", metricRaw = metric).shouldBeRight()
-        serverWrapped shouldBe rawRows.getWrappedStats(admin, "2026", metricRaw = metric).shouldBeRight()
+        val serverWrapped = pushedDown.wrapped.getWrappedStats(admin, "2026", metricRaw = metric).shouldBeRight()
+        serverWrapped shouldBe rawRows.wrapped.getWrappedStats(admin, "2026", metricRaw = metric).shouldBeRight()
         serverWrapped.topMoviesRankingMode shouldBe "viewers"
         serverWrapped.topMovies.first().let { amelie ->
             amelie.title shouldBe "Amélie"
@@ -1146,8 +1147,8 @@ private suspend fun assertMru140RankingParity(handle: DatabaseHandle) {
     }
 
     // Personal Wrapped for Alice (rewatched Amélie -> WATCHES mode, uniqueViewers/uniqueRewatchers omitted!)
-    val aliceWrapped = pushedDown.getWrappedStats(alicePrincipal, "2026").shouldBeRight()
-    aliceWrapped shouldBe rawRows.getWrappedStats(alicePrincipal, "2026").shouldBeRight()
+    val aliceWrapped = pushedDown.wrapped.getWrappedStats(alicePrincipal, "2026").shouldBeRight()
+    aliceWrapped shouldBe rawRows.wrapped.getWrappedStats(alicePrincipal, "2026").shouldBeRight()
     aliceWrapped.topMoviesRankingMode shouldBe "watches"
     aliceWrapped.topMovies.single().let { amelie ->
         amelie.completedPlayCount shouldBe 2L
@@ -1161,8 +1162,8 @@ private suspend fun assertMru140RankingParity(handle: DatabaseHandle) {
     }
 
     // Personal Wrapped for Bob (all movies E <= 1 -> LONGEST mode, no rewatches!)
-    val bobWrapped = pushedDown.getWrappedStats(bobPrincipal, "2026").shouldBeRight()
-    bobWrapped shouldBe rawRows.getWrappedStats(bobPrincipal, "2026").shouldBeRight()
+    val bobWrapped = pushedDown.wrapped.getWrappedStats(bobPrincipal, "2026").shouldBeRight()
+    bobWrapped shouldBe rawRows.wrapped.getWrappedStats(bobPrincipal, "2026").shouldBeRight()
     bobWrapped.topMoviesRankingMode shouldBe "longest"
     bobWrapped.mostRewatched shouldHaveSize 0
     bobWrapped.topMovies.all { it.uniqueViewers == null } shouldBe true
@@ -1170,8 +1171,8 @@ private suspend fun assertMru140RankingParity(handle: DatabaseHandle) {
     bobWrapped.topMovies.last().title shouldBe "Aborted Flick"
 
     // Server-wide Wrapped scoped to srv-jf (single user u-alice-jf -> auto-degrades to LONGEST since E=1 on srv-jf!)
-    val jfOnlyWrapped = pushedDown.getWrappedStats(admin, "2026", serverId = "srv-jf").shouldBeRight()
-    jfOnlyWrapped shouldBe rawRows.getWrappedStats(admin, "2026", serverId = "srv-jf").shouldBeRight()
+    val jfOnlyWrapped = pushedDown.wrapped.getWrappedStats(admin, "2026", serverId = "srv-jf").shouldBeRight()
+    jfOnlyWrapped shouldBe rawRows.wrapped.getWrappedStats(admin, "2026", serverId = "srv-jf").shouldBeRight()
     jfOnlyWrapped.topMoviesRankingMode shouldBe "longest"
     jfOnlyWrapped.topMovies.single().uniqueViewers shouldBe 1
 

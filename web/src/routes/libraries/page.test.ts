@@ -249,8 +249,22 @@ describe('Libraries page', () => {
 		expect(overview.textContent).toContain('42.0 GB');
 		expect(overview.textContent).toContain('5 stale items');
 		expect(overview.textContent).toContain('Storage Footprint');
+		expect(overview.textContent).not.toContain('Click a segment to inspect');
+		expect(container.textContent).not.toMatch(/\bavg\b/);
 		const inspectLink = within(overview).getByRole('link', { name: /Inspect/i });
 		expect(inspectLink.getAttribute('href')).toBe('/libraries/1?serverId=srv-plex&tab=hygiene');
+
+		// TV section without stale bytes displays total runtime in the footer right slot (never "~X avg")
+		const animeCard = screen.getByRole('link', { name: /Anime/ });
+		expect(animeCard.textContent).toContain('400 seasons · 4,800 episodes');
+		expect(animeCard.textContent).toContain('13,888d 21h runtime');
+		expect(animeCard.textContent).not.toContain('avg');
+
+		// Movies section with stale bytes displays runtime on the left and stale bytes on the right
+		const moviesCard = screen.getByRole('link', { name: /Movies/ });
+		expect(moviesCard.textContent).toContain('10,416d 16h runtime');
+		expect(moviesCard.textContent).toContain('42.0 GB stale');
+		expect(moviesCard.textContent).not.toContain('avg');
 
 		// Default sort is Largest first: Movies (600 GB) before Anime (200 GB)
 		const cardTitles = () =>
@@ -310,6 +324,77 @@ describe('Libraries page', () => {
 		expect(overview.textContent).toContain('Total Runtime');
 		expect(overview.textContent).toContain('3d');
 		expect(overview.textContent).not.toContain('Storage Hygiene');
+		expect(overview.textContent).not.toContain('Click a segment to inspect');
 		expect(getSpy.mock.calls.some((call) => (call as unknown[])[0] === '/api/v1/libraries/hygiene')).toBe(false);
+	});
+
+	it('omits avg file sizes across section types and shows runtime in TV and Music footers when no stale bytes exist', async () => {
+		const musicLib = makeLibrary('srv-plex', '3', 'Music', {
+			sectionType: 'artist',
+			itemCount: 80,
+			childCount: 210,
+			leafCount: 2_400,
+			totalSizeBytes: 90 * 1024 ** 3,
+			totalDurationMs: 540_000_000 // 150h -> 6d 6h
+		});
+		const cleanMovieLib = makeLibrary('srv-plex', '4', '4K Movies', {
+			sectionType: 'movie',
+			itemCount: 30,
+			leafCount: 30,
+			totalSizeBytes: 900 * 1024 ** 3,
+			totalDurationMs: 216_000_000 // 60h -> 2d 12h
+		});
+		const photosLib = makeLibrary('srv-jf', '5', 'Photos', {
+			sectionType: 'photo',
+			itemCount: 500,
+			leafCount: 500,
+			totalSizeBytes: 25 * 1024 ** 3,
+			totalDurationMs: 0
+		});
+
+		vi.spyOn(api, 'GET').mockImplementation(((url: string) => {
+			if (url === '/api/v1/admin/plex/status') {
+				return Promise.resolve({
+					data: { configured: true, connected: true, credentialSource: 'OAUTH' },
+					response: new Response(null, { status: 200 })
+				});
+			}
+			if (url === '/api/v1/libraries/recent') {
+				return Promise.resolve({ data: { items: [] }, response: new Response(null, { status: 200 }) });
+			}
+			if (url === '/api/v1/libraries/hygiene') {
+				return Promise.resolve({
+					data: {
+						unwatchedDays: 180,
+						totalStaleCount: 0,
+						totalReclaimableBytes: 0,
+						neverPlayedCount: 0,
+						sections: []
+					},
+					response: new Response(null, { status: 200 })
+				});
+			}
+			return Promise.resolve({
+				data: { libraries: [musicLib, cleanMovieLib, photosLib] },
+				response: new Response(null, { status: 200 })
+			});
+		}) as never);
+
+		const { container } = render(LibrariesPage);
+		await screen.findByRole('heading', { name: 'Music' });
+
+		expect(container.textContent).not.toContain('Click a segment to inspect');
+		expect(container.textContent).not.toMatch(/\bavg\b/);
+
+		const musicCard = screen.getByRole('link', { name: /Music/ });
+		expect(musicCard.textContent).toContain('210 albums · 2,400 tracks');
+		expect(musicCard.textContent).toContain('6d 6h runtime');
+
+		const movieCard = screen.getByRole('link', { name: /4K Movies/ });
+		expect(movieCard.textContent).toContain('2d 12h runtime');
+		expect(movieCard.textContent).not.toContain('stale');
+
+		const photosCard = screen.getByRole('link', { name: /Photos/ });
+		expect(photosCard.textContent).toContain('Synced section');
 	});
 });

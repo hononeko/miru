@@ -193,6 +193,8 @@
 
 	function clearFilters() {
 		if (debounceTimer) clearTimeout(debounceTimer);
+		startJumpRequest();
+		jumpingToDate = false;
 		searchInput = '';
 		q = '';
 		selectedServerId = null;
@@ -309,6 +311,8 @@
 		jumpDate = dateStr;
 		const trimmed = dateStr.trim();
 		if (!trimmed) {
+			startJumpRequest();
+			jumpingToDate = false;
 			jumpStatus = null;
 			return;
 		}
@@ -643,6 +647,7 @@
 	const hasActiveFilters = $derived(
 		Boolean(searchInput || q || selectedServerId || userId || mediaType || decision || fromIso || toIso)
 	);
+	const canClearFilters = $derived(hasActiveFilters || Boolean(jumpDate || jumpStatus));
 	const paginationItems = $derived(buildPaginationItems(pageNum, totalPages));
 </script>
 
@@ -800,7 +805,7 @@
 					id="history-jump-date"
 					type="date"
 					value={jumpDate}
-					disabled={jumpingToDate}
+					aria-busy={jumpingToDate || undefined}
 					onchange={(e) => void jumpToDate(e.currentTarget.value)}
 					aria-label="Jump to date"
 					class="h-9 rounded-lg border border-input-border bg-surface px-2.5 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
@@ -835,7 +840,7 @@
 				</Button>
 			</div>
 
-			{#if hasActiveFilters}
+			{#if canClearFilters}
 				<Button
 					variant="ghost"
 					size="md"

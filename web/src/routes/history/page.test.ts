@@ -520,6 +520,64 @@ describe('History search shortcut, direct pagination, and jump to date', () => {
 			.at(-1);
 		expect(ascProbe?.[1]?.params?.query?.to).toBe(expectedBefore);
 	});
+
+	it('keeps #history-jump-date enabled and focused while jumping, and lets Clear filters reset jumpDate, jumpStatus, and page 1', async () => {
+		let resolveProbe!: (value: unknown) => void;
+		vi.spyOn(api, 'GET').mockImplementation(((
+			url: string,
+			init?: { params?: { query?: Record<string, unknown> } }
+		) => {
+			const stats = analyticsMockResponse(url);
+			if (stats) return Promise.resolve(stats);
+			if (url === '/api/v1/users') {
+				return Promise.resolve({ data: { users: [] }, response: new Response(null, { status: 200 }) });
+			}
+			const query = init?.params?.query ?? {};
+			if (query.pageSize === 1 && (query.from || query.to)) {
+				return new Promise((resolve) => {
+					resolveProbe = resolve;
+				});
+			}
+			const reqPage = Number(query.page ?? 1);
+			return Promise.resolve({
+				data: { items: [], page: reqPage, pageSize: 25, totalCount: 200, totalPages: 8 },
+				response: new Response(null, { status: 200 })
+			});
+		}) as never);
+
+		render(HistoryPage);
+		await screen.findByText('Page 1 of 8 · 200 total');
+		expect(screen.queryByRole('button', { name: /Clear filters/ })).toBeNull();
+
+		const dateInput = screen.getByLabelText('Jump to date') as HTMLInputElement;
+		dateInput.focus();
+		expect(document.activeElement).toBe(dateInput);
+
+		// Start jumpToDate probe: input stays enabled + focused while request is in flight and Clear filters mounts
+		await fireEvent.change(dateInput, { target: { value: '2026-10-15' } });
+		expect(dateInput.disabled).toBe(false);
+		expect(dateInput.getAttribute('aria-busy')).toBe('true');
+		expect(document.activeElement).toBe(dateInput);
+		expect(screen.getByRole('button', { name: /Clear filters/ })).toBeTruthy();
+
+		// Resolve probe -> lands on Page 4 (floor(77 / 25) + 1 = 4) and clears aria-busy
+		resolveProbe({
+			data: { items: [], page: 1, pageSize: 1, totalCount: 77, totalPages: 77 },
+			response: new Response(null, { status: 200 })
+		});
+		await screen.findByText('Page 4 of 8 · 200 total');
+		expect(dateInput.disabled).toBe(false);
+		expect(dateInput.getAttribute('aria-busy')).toBeNull();
+		expect(document.activeElement).toBe(dateInput);
+		expect(screen.getByTestId('history-jump-status').textContent).toContain('Jumped to page 4');
+
+		// Clicking Clear filters clears jumpDate, dismisses jumpStatus, hides Clear filters, and returns to Page 1
+		await fireEvent.click(screen.getByRole('button', { name: /Clear filters/ }));
+		await screen.findByText('Page 1 of 8 · 200 total');
+		expect(dateInput.value).toBe('');
+		expect(screen.queryByTestId('history-jump-status')).toBeNull();
+		expect(screen.queryByRole('button', { name: /Clear filters/ })).toBeNull();
+	});
 });
 
 describe('History ?media= deep-link modal opening', () => {

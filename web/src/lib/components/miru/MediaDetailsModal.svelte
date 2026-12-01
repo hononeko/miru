@@ -53,6 +53,7 @@
 		if (!el) return;
 		if (mediaDetailsModal.isOpen && !el.open) {
 			el.showModal();
+			el.focus({ preventScroll: true });
 		} else if (!mediaDetailsModal.isOpen && el.open) {
 			el.close();
 		}
@@ -244,6 +245,7 @@
 
 <dialog
 	bind:this={dialogEl}
+	tabindex="-1"
 	aria-labelledby={titleId}
 	onclose={handleNativeClose}
 	use:modalDialog

@@ -66,6 +66,7 @@ test.describe('Libraries browsing, admin-triggered deep sync & media details', (
 		const overview = page.getByRole('region', { name: 'Library overview' });
 		await expect(overview).toContainText('Total Storage');
 		await expect(overview).toContainText('Storage Footprint');
+		await expect(overview).not.toContainText('Click a segment to inspect');
 		await expect(overview).toContainText('Storage Hygiene');
 		const crossLibraryRecent = page.getByRole('region', { name: 'Recently added across libraries' });
 		await expect(crossLibraryRecent).toBeVisible();

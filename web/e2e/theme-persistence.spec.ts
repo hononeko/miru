@@ -45,9 +45,10 @@ test.describe('Theme toggle persistence across reload and fresh sign-in', () => 
 			await expect(page.getByRole('heading', { name: 'Live Activity' })).toBeVisible();
 			await expect(page.locator('html')).not.toHaveClass(/\bdark\b/);
 
-			// Open Preferences modal -> Light is selected
-			await page.locator('aside').first().getByRole('button', { name: /Open user preferences/i }).click();
+			// Open Quick Preferences modal -> Light is selected, and link leads to /profile
+			await page.locator('aside').first().getByRole('button', { name: 'Quick preferences' }).click();
 			const prefsDialog = page.getByRole('dialog');
+			await expect(prefsDialog.getByRole('heading', { name: 'Quick Preferences' })).toBeVisible();
 			await expect(prefsDialog.getByRole('radio', { name: 'Light' })).toBeChecked();
 			await prefsDialog.getByRole('button', { name: 'Cancel' }).click();
 			await expect(prefsDialog).toBeHidden();
@@ -63,8 +64,8 @@ test.describe('Theme toggle persistence across reload and fresh sign-in', () => 
 			await loginViaUi(freshPage, miru.baseUrl, E2E_ADMIN_USERNAME, E2E_ADMIN_PASSWORD);
 			await expect(freshPage.locator('html')).not.toHaveClass(/\bdark\b/);
 
-			// Change to Dark via Preferences modal and verify reload keeps dark
-			await freshPage.locator('aside').first().getByRole('button', { name: /Open user preferences/i }).click();
+			// Change to Dark via Quick Preferences modal and verify reload keeps dark
+			await freshPage.locator('aside').first().getByRole('button', { name: 'Quick preferences' }).click();
 			const prefsDialog = freshPage.getByRole('dialog');
 			await prefsDialog.getByRole('radio', { name: 'Dark' }).click();
 			await prefsDialog.getByRole('button', { name: 'Save Preferences' }).click();
@@ -87,7 +88,7 @@ test.describe('Theme toggle persistence across reload and fresh sign-in', () => 
 
 		try {
 			await loginViaUi(page, miru.baseUrl, E2E_ADMIN_USERNAME, E2E_ADMIN_PASSWORD);
-			await page.locator('aside').first().getByRole('button', { name: /Open user preferences/i }).click();
+			await page.locator('aside').first().getByRole('button', { name: 'Quick preferences' }).click();
 			const prefsDialog = page.getByRole('dialog');
 			await expect(prefsDialog).toBeVisible();
 
@@ -125,7 +126,7 @@ test.describe('Theme toggle persistence across reload and fresh sign-in', () => 
 			await expect(page.getByRole('heading', { name: 'Live Activity' })).toBeVisible();
 			await expect(page.locator('html')).toHaveAttribute('data-motion', 'reduced');
 
-			await page.locator('aside').first().getByRole('button', { name: /Open user preferences/i }).click();
+			await page.locator('aside').first().getByRole('button', { name: 'Quick preferences' }).click();
 			await expect(prefsDialog).toBeVisible();
 			await expect
 				.poll(() =>
@@ -154,7 +155,7 @@ test.describe('Theme toggle persistence across reload and fresh sign-in', () => 
 
 		try {
 			await loginViaUi(reducedOsPage, miru.baseUrl, E2E_ADMIN_USERNAME, E2E_ADMIN_PASSWORD);
-			await reducedOsPage.locator('aside').first().getByRole('button', { name: /Open user preferences/i }).click();
+			await reducedOsPage.locator('aside').first().getByRole('button', { name: 'Quick preferences' }).click();
 			const prefsDialog = reducedOsPage.getByRole('dialog');
 			await expect(prefsDialog).toBeVisible();
 
@@ -167,7 +168,7 @@ test.describe('Theme toggle persistence across reload and fresh sign-in', () => 
 			await saveFull;
 			await expect(prefsDialog).toBeHidden();
 
-			await reducedOsPage.locator('aside').first().getByRole('button', { name: /Open user preferences/i }).click();
+			await reducedOsPage.locator('aside').first().getByRole('button', { name: 'Quick preferences' }).click();
 			await expect(prefsDialog).toBeVisible();
 			await expect
 				.poll(() =>

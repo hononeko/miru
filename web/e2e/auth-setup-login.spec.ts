@@ -147,6 +147,6 @@ test.describe('First-run setup, login, session persistence, sign-out & OIDC SSO'
 		await expect(page).toHaveURL(`${miru.baseUrl}/`);
 		await expect(page.getByRole('heading', { name: 'Live Activity' })).toBeVisible();
 		await expect(page.locator('aside').first()).toContainText('ssoadmin');
-		await expect(page.locator('aside').first().getByRole('link', { name: 'Admin' })).toBeVisible();
+		await expect(page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('link', { name: 'Admin' })).toBeVisible();
 	});
 });

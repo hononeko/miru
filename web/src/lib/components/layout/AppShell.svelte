@@ -17,6 +17,7 @@
 	import Sun from '@lucide/svelte/icons/sun';
 	import Moon from '@lucide/svelte/icons/moon';
 	import LogOut from '@lucide/svelte/icons/log-out';
+	import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
 	import MiruLogo from './MiruLogo.svelte';
 	import Sheet from '$components/ui/Sheet.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
@@ -231,7 +232,7 @@
 	const mobileNavItems = $derived(
 		authStore.isAdmin
 			? navItems.filter((item) => item.href !== '/users' && item.href !== '/admin' && item.href !== '/wrapped')
-			: navItems
+			: navItems.filter((item) => item.href !== '/wrapped')
 	);
 
 	const manageNavItems = [
@@ -257,6 +258,8 @@
 	const manageRouteActive = $derived(
 		isActive('/users', page.url.pathname) || isActive('/admin', page.url.pathname)
 	);
+	const profileRouteActive = $derived(isActive('/profile', page.url.pathname));
+	const mobileProfileActive = $derived(profileRouteActive || isActive('/wrapped', page.url.pathname));
 
 	let lastPathname = page.url.pathname;
 	$effect(() => {
@@ -451,6 +454,13 @@
 		if (isTabletOverlay) {
 			void closeTabletDrawer({ restoreFocus: false });
 		}
+	}
+
+	function handleQuickPreferencesClick() {
+		if (isTabletOverlay) {
+			tabletExpanded = false;
+		}
+		preferencesStore.openModal();
 	}
 </script>
 
@@ -673,12 +683,17 @@
 					{/key}
 				</button>
 
-				<button
-					type="button"
-					onclick={() => preferencesStore.openModal()}
-					aria-label="Open user preferences"
-					title={authStore.principal ? principalLabel : 'User preferences'}
-					class="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-full ring-2 ring-border transition-transform duration-150 ease-[var(--ease-out-quart)] hover:scale-105 hover:ring-border-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:hover:scale-100"
+				<a
+					href="/profile"
+					aria-current={profileRouteActive ? 'page' : undefined}
+					aria-label="Profile"
+					title={authStore.principal ? `${principalLabel} — Profile` : 'Profile'}
+					class={cn(
+						'inline-flex h-9 w-9 items-center justify-center rounded-full ring-2 transition-transform duration-150 ease-[var(--ease-out-quart)] hover:scale-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:hover:scale-100',
+						profileRouteActive
+							? 'bg-primary-soft ring-primary'
+							: 'ring-border hover:ring-border-strong'
+					)}
 				>
 					<ProxiedImage
 						src={authStore.principal?.avatarUrl}
@@ -687,7 +702,7 @@
 						variant="avatar"
 						class="h-9 w-9 text-xs"
 					/>
-				</button>
+				</a>
 			</div>
 		{:else}
 			<div class="flex min-w-[207px] flex-col gap-4">
@@ -805,31 +820,47 @@
 					</div>
 				{/if}
 
-				<div class="flex items-center justify-between gap-1 rounded-lg border border-border bg-elevated px-2 py-1.5">
-					<button
-						type="button"
-						onclick={() => preferencesStore.openModal()}
-						class="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md px-1 py-0.5 text-left transition-colors hover:bg-surface"
+				<div class="flex items-center justify-between gap-1 rounded-lg border border-border bg-elevated px-1.5 py-1.5">
+					<a
+						href="/profile"
+						onclick={handleNavLinkClick}
+						aria-current={profileRouteActive ? 'page' : undefined}
+						title={authStore.principal ? `${principalLabel} — Profile` : 'Profile'}
+						class={cn(
+							'flex min-w-0 flex-1 items-center gap-2 rounded-md px-1 py-0.5 text-left transition-colors',
+							profileRouteActive
+								? 'bg-primary-soft text-fg-primary'
+								: 'hover:bg-surface'
+						)}
 					>
-						<!-- The visible name and role start the button's name (WCAG 2.5.3); the avatar repeats the name -->
+						<!-- The visible name and role start the link's name (WCAG 2.5.3); the avatar repeats the name -->
 						<ProxiedImage
 							src={authStore.principal?.avatarUrl}
 							alt=""
 							fallbackLabel={principalLabel}
 							variant="avatar"
-							class="h-7 w-7 text-xs"
+							class={cn('h-7 w-7 text-xs', profileRouteActive && 'ring-1 ring-primary')}
 						/>
 						<div class="min-w-0">
 							<p class="truncate font-heading text-xs font-semibold text-fg-primary">
 								{principalLabel}
 							</p>
-							<p class="text-xs text-fg-muted">
+							<p class={cn('text-xs', profileRouteActive ? 'font-medium text-primary-text' : 'text-fg-muted')}>
 								{authStore.principal?.role === 'ADMIN' ? 'Admin' : 'User'}
 							</p>
 						</div>
-						<span class="sr-only">Open user preferences</span>
-					</button>
-					<div class="flex shrink-0 items-center gap-1">
+						<span class="sr-only">Profile</span>
+					</a>
+					<div class="flex shrink-0 items-center gap-0.5">
+						<button
+							type="button"
+							onclick={handleQuickPreferencesClick}
+							aria-label="Quick preferences"
+							title="Quick preferences"
+							class="inline-flex h-7 w-7 items-center justify-center rounded-md text-fg-secondary transition-[background-color,color,transform] duration-150 hover:bg-surface hover:text-fg-primary active:scale-90 motion-reduce:active:scale-100 cursor-pointer"
+						>
+							<SlidersHorizontal class="h-3.5 w-3.5" />
+						</button>
 						<button
 							type="button"
 							onclick={() => void preferencesStore.toggleTheme()}
@@ -1008,18 +1039,18 @@
 					{/if}
 				</button>
 			{/if}
-			<button
-				type="button"
-				onclick={() => preferencesStore.openModal()}
-				aria-haspopup="dialog"
-				aria-expanded={preferencesStore.modalOpen}
-				title={authStore.principal ? principalLabel : 'User preferences'}
-				class="group flex min-h-[48px] min-w-0 flex-1 cursor-pointer flex-col items-center justify-center gap-1 [-webkit-tap-highlight-color:transparent]"
+			<a
+				href="/profile"
+				aria-current={profileRouteActive ? 'page' : undefined}
+				title={authStore.principal ? principalLabel : 'Profile'}
+				data-testid="mobile-profile-link"
+				data-active={mobileProfileActive ? 'true' : 'false'}
+				class="group flex min-h-[48px] min-w-0 flex-1 flex-col items-center justify-center gap-1 [-webkit-tap-highlight-color:transparent]"
 			>
 				<span
 					class={cn(
 						'relative flex h-7 w-11 items-center justify-center rounded-full transition-[background-color,color,transform] duration-200 ease-[var(--ease-out-quart)] group-active:scale-95 sm:w-13 motion-reduce:group-active:scale-100',
-						preferencesStore.modalOpen ? 'bg-primary-soft text-primary-text' : 'text-fg-muted'
+						mobileProfileActive ? 'bg-primary-soft text-primary-text' : 'text-fg-muted'
 					)}
 				>
 					<ProxiedImage
@@ -1027,19 +1058,18 @@
 						alt=""
 						fallbackLabel={principalLabel}
 						variant="avatar"
-						class={cn('h-6 w-6 text-xs', preferencesStore.modalOpen && 'ring-1 ring-primary')}
+						class={cn('h-6 w-6 text-xs', mobileProfileActive && 'ring-1 ring-primary')}
 					/>
 				</span>
 				<span
 					class={cn(
 						'max-w-full truncate text-center font-heading text-xs leading-tight',
-						preferencesStore.modalOpen ? 'font-semibold text-fg-primary' : 'font-medium text-fg-muted'
+						mobileProfileActive ? 'font-semibold text-fg-primary' : 'font-medium text-fg-muted'
 					)}
 				>
 					Profile
 				</span>
-				<span class="sr-only">Open user preferences</span>
-			</button>
+			</a>
 		</nav>
 	</div>
 </div>

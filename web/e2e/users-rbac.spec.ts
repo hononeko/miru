@@ -150,6 +150,13 @@ test.describe('Users & RBAC isolation (ADMIN vs scoped USER vs unlinked USER)', 
 		await expect(page.locator('table thead th', { hasText: /^User$/i })).toHaveCount(0);
 		await expect(page.getByRole('group', { name: 'Filter by media server' })).toHaveCount(0);
 		await expect(page.locator('table tbody')).not.toContainText(/\bbob\b/);
+		// Scoped USER can visit /profile and sees Year in Review with personal subtitle
+		await page.goto(`${miru.baseUrl}/profile`);
+		await expect(page).toHaveURL(`${miru.baseUrl}/profile`);
+		await expect(page.getByRole('heading', { name: 'Profile', exact: true })).toBeVisible();
+		await expect(page.locator('main').getByRole('link', { name: /Year in Review/ })).toContainText(
+			'View your annual playback highlights'
+		);
 	});
 
 	test('unlinked USER sees clear unlinked empty state across Live, History, and Libraries', async ({ page }) => {
@@ -177,5 +184,14 @@ test.describe('Users & RBAC isolation (ADMIN vs scoped USER vs unlinked USER)', 
 
 		await nav.getByRole('link', { name: 'Libraries' }).click();
 		await expect(page.getByText('No media user linked to your account')).toBeVisible();
+
+		// Unlinked USER can still access /profile to manage identity, preferences, and sign-out, with Year in Review hidden
+		await page.goto(`${miru.baseUrl}/profile`);
+		await expect(page).toHaveURL(`${miru.baseUrl}/profile`);
+		await expect(page.getByRole('heading', { name: 'Profile', exact: true })).toBeVisible();
+		await expect(page.getByRole('heading', { name: 'Identity & Account' })).toBeVisible();
+		await expect(page.getByRole('heading', { name: 'Display, Analytics & Motion' })).toBeVisible();
+		await expect(page.getByRole('heading', { name: 'Security & Session' })).toBeVisible();
+		await expect(page.locator('main').getByRole('link', { name: /Year in Review/ })).toHaveCount(0);
 	});
 });

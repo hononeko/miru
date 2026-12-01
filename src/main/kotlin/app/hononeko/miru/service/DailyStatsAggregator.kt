@@ -3,116 +3,74 @@ package app.hononeko.miru.service
 import app.hononeko.miru.http.DailyMediaPlayDto
 import app.hononeko.miru.http.DailyPlayStatDto
 import app.hononeko.miru.http.DailyUserPlayDto
+import app.hononeko.miru.persistence.model.DailyMediaPlayRow
+import app.hononeko.miru.persistence.model.DailyUserRollupBucket
 import app.hononeko.miru.persistence.model.UserRecord
+import app.hononeko.miru.persistence.repository.normalizeShowTitle
+import app.hononeko.miru.persistence.repository.rollupUtcDay
 import java.time.LocalDate
+import java.util.TreeMap
 
 private const val DAILY_MEDIA_LIMIT = 10
+private const val DENSE_DAY_SPAN_LIMIT = 20_000
+private const val LINEAR_DAY_USER_THRESHOLD = 32
 
-internal class DailyStatsAccumulator(
-    private val includeBreakdowns: Boolean = true,
+/**
+ * Accumulates short-range (`7d`/`30d`/`90d`) per-day media tooltips from plays streamed in
+ * `(stopped_at_ms ASC, id ASC)` order so the latest play (and latest play with a non-blank thumb)
+ * deterministically supplies representative title and ratingKey.
+ */
+internal class DailyMediaAccumulator(
+    private val canonicalUserIdFor: (String) -> String,
 ) {
-    private val bucketsByDay = HashMap<Long, DailyBucket>()
+    private val mediaByDay = HashMap<Long, HashMap<String, DailyMediaBucket>>()
 
-    val activeDaysCount: Int
-        get() = bucketsByDay.size
-
-    fun distinctEpochDays(): Set<Long> = bucketsByDay.keys
-
-    fun record(
-        epochDay: Long,
-        userId: String,
-        mediaType: String,
-        ratingKey: String,
-        title: String,
-        grandparentTitle: String?,
-        thumbPath: String?,
-        watchedDurationSec: Long,
-    ) {
-        val day = bucketsByDay.getOrPut(epochDay) { DailyBucket(includeBreakdowns) }
-        day.playCount++
-        day.watchDurationSec += watchedDurationSec
-        if (!includeBreakdowns) return
-
-        val mediaMap = day.media ?: return
-        val usersMap = day.users ?: return
-
-        val isEpisode = mediaType.equals("episode", ignoreCase = true)
-        val trimmedGrandparent = grandparentTitle?.trim()?.takeIf { it.isNotEmpty() }
+    fun record(row: DailyMediaPlayRow) {
+        val epochDay = rollupUtcDay(row.stoppedAtMs)
+        val mediaMap = mediaByDay.getOrPut(epochDay) { HashMap() }
+        val isEpisode = row.mediaType.equals("episode", ignoreCase = true)
+        val displayTitle = if (isEpisode) normalizeShowTitle(row.grandparentTitle, row.title) else row.title
         val mediaKey =
             if (isEpisode) {
-                val showTitle = trimmedGrandparent ?: title
-                "show:${showTitle.lowercase()}"
+                "show:${displayTitle.lowercase()}"
             } else {
-                "${mediaType.lowercase()}:$ratingKey"
+                "${row.mediaType.lowercase()}:${row.ratingKey}"
             }
 
         val mediaBucket =
             mediaMap.getOrPut(mediaKey) {
                 DailyMediaBucket(
                     isEpisode = isEpisode,
-                    mediaType = if (isEpisode) "show" else mediaType.lowercase(),
-                    firstRatingKey = ratingKey,
-                    firstGrandparentTitle = trimmedGrandparent,
-                    lastRatingKey = ratingKey,
-                    lastTitle = title,
+                    mediaType = if (isEpisode) "show" else row.mediaType.lowercase(),
+                    lastRatingKey = row.ratingKey,
+                    lastTitle = displayTitle,
                 )
             }
+        val duration = row.watchedDurationSec.toLong()
         mediaBucket.playCount++
-        mediaBucket.watchDurationSec += watchedDurationSec
-        mediaBucket.lastRatingKey = ratingKey
-        mediaBucket.lastTitle = title
-        if (mediaBucket.firstThumbRatingKey == null && !thumbPath.isNullOrBlank()) {
-            mediaBucket.firstThumbRatingKey = ratingKey
+        mediaBucket.watchDurationSec += duration
+        mediaBucket.lastRatingKey = row.ratingKey
+        mediaBucket.lastTitle = displayTitle
+        if (!row.thumbPath.isNullOrBlank()) {
+            mediaBucket.latestThumbRatingKey = row.ratingKey
         }
-        mediaBucket.userStats.getOrPut(userId) { CountDuration() }.add(watchedDurationSec)
-        usersMap.getOrPut(userId) { CountDuration() }.add(watchedDurationSec)
+        val viewerId = canonicalUserIdFor(row.userId)
+        mediaBucket.userStats.getOrPut(viewerId) { CountDuration() }.add(duration)
     }
 
-    fun toDailyPlayStats(
+    fun buildForDay(
+        epochDay: Long,
         usersById: Map<String, UserRecord>,
         metric: AnalyticsMetric,
-    ): List<DailyPlayStatDto> {
-        if (bucketsByDay.isEmpty()) return emptyList()
-        val sortedDays = bucketsByDay.keys.sorted()
-        return sortedDays.map { epochDay ->
-            val day = bucketsByDay.getValue(epochDay)
-            val date = LocalDate.ofEpochDay(epochDay).toString()
-            if (!includeBreakdowns) {
-                DailyPlayStatDto(
-                    date = date,
-                    playCount = day.playCount,
-                    watchDurationSec = day.watchDurationSec,
-                )
-            } else {
-                DailyPlayStatDto(
-                    date = date,
-                    playCount = day.playCount,
-                    watchDurationSec = day.watchDurationSec,
-                    media = buildDailyMedia(day.media.orEmpty(), usersById, metric),
-                    users = buildDailyUsers(day.users.orEmpty(), usersById, metric),
-                )
-            }
-        }
-    }
-
-    private fun buildDailyMedia(
-        mediaBuckets: Map<String, DailyMediaBucket>,
-        usersById: Map<String, UserRecord>,
-        metric: AnalyticsMetric,
-    ): List<DailyMediaPlayDto> =
-        mediaBuckets.values
+    ): List<DailyMediaPlayDto> {
+        val mediaBuckets = mediaByDay[epochDay] ?: return emptyList()
+        return mediaBuckets.values
             .map { bucket ->
-                val resolvedTitle =
-                    if (bucket.isEpisode) {
-                        bucket.firstGrandparentTitle ?: bucket.lastTitle
-                    } else {
-                        bucket.lastTitle
-                    }
                 val resolvedRatingKey =
                     if (bucket.isEpisode) {
-                        bucket.firstThumbRatingKey ?: bucket.lastRatingKey
+                        bucket.latestThumbRatingKey ?: bucket.lastRatingKey
                     } else {
-                        bucket.firstRatingKey
+                        bucket.lastRatingKey
                     }
                 val viewers =
                     bucket.userStats.entries
@@ -124,54 +82,331 @@ internal class DailyStatsAccumulator(
                 DailyMediaPlayDto(
                     ratingKey = resolvedRatingKey,
                     mediaType = bucket.mediaType,
-                    title = resolvedTitle,
+                    title = bucket.lastTitle,
                     playCount = bucket.playCount,
                     watchDurationSec = bucket.watchDurationSec,
                     users = viewers,
                 )
             }.sortedWith(dailyMediaComparator(metric))
             .take(DAILY_MEDIA_LIMIT)
-
-    private fun buildDailyUsers(
-        userBuckets: Map<String, CountDuration>,
-        usersById: Map<String, UserRecord>,
-        metric: AnalyticsMetric,
-    ): List<DailyUserPlayDto> =
-        userBuckets.entries
-            .map { (userId, stats) ->
-                val user = usersById[userId]
-                DailyUserPlayDto(
-                    userId = userId,
-                    username = user?.username ?: userId,
-                    displayName = user?.shownName,
-                    deactivated = user?.isDeactivated == true,
-                    playCount = stats.playCount,
-                    watchDurationSec = stats.watchDurationSec,
-                )
-            }.sortedWith(dailyUserComparator(metric))
-
-    private class DailyBucket(
-        includeBreakdowns: Boolean,
-    ) {
-        var playCount: Long = 0L
-        var watchDurationSec: Long = 0L
-        val media: HashMap<String, DailyMediaBucket>? = if (includeBreakdowns) HashMap() else null
-        val users: HashMap<String, CountDuration>? = if (includeBreakdowns) HashMap() else null
     }
 
     private class DailyMediaBucket(
         val isEpisode: Boolean,
         val mediaType: String,
-        val firstRatingKey: String,
-        val firstGrandparentTitle: String?,
         var lastRatingKey: String,
         var lastTitle: String,
     ) {
-        var firstThumbRatingKey: String? = null
+        var latestThumbRatingKey: String? = null
         var playCount: Long = 0L
         var watchDurationSec: Long = 0L
         val userStats: HashMap<String, CountDuration> = HashMap()
     }
+}
+
+internal fun buildDailyPlayStatsFromRollup(
+    dailyBuckets: List<DailyUserRollupBucket>,
+    usersById: Map<String, UserRecord>,
+    metric: AnalyticsMetric,
+    canonicalUserIdFor: (String) -> String = { it },
+    fixedCanonicalUserId: String? = null,
+    dailyMedia: DailyMediaAccumulator? = null,
+): List<DailyPlayStatDto> {
+    if (dailyBuckets.isEmpty()) return emptyList()
+
+    if (fixedCanonicalUserId != null) {
+        val user = usersById[fixedCanonicalUserId]
+        val username = user?.username ?: fixedCanonicalUserId
+        val displayName = user?.shownName
+        val deactivated = user?.isDeactivated == true
+        val dayTotals = HashMap<Long, CountDuration>(dailyBuckets.size)
+        for (bucket in dailyBuckets) {
+            dayTotals.getOrPut(bucket.utcDay) { CountDuration() }.add(bucket.playCount, bucket.watchDurationSec)
+        }
+        return dayTotals.keys.sorted().map { epochDay ->
+            val totals = dayTotals.getValue(epochDay)
+            val date = LocalDate.ofEpochDay(epochDay).toString()
+            DailyPlayStatDto(
+                date = date,
+                playCount = totals.playCount,
+                watchDurationSec = totals.watchDurationSec,
+                media = dailyMedia?.buildForDay(epochDay, usersById, metric).orEmpty(),
+                users =
+                    listOf(
+                        DailyUserPlayDto(
+                            userId = fixedCanonicalUserId,
+                            username = username,
+                            displayName = displayName,
+                            deactivated = deactivated,
+                            playCount = totals.playCount,
+                            watchDurationSec = totals.watchDurationSec,
+                        ),
+                    ),
+            )
+        }
+    }
+
+    val viewerTable = DailyViewerTable(usersById, canonicalUserIdFor)
+    var minDay = Long.MAX_VALUE
+    var maxDay = Long.MIN_VALUE
+    for (bucket in dailyBuckets) {
+        if (bucket.utcDay < minDay) minDay = bucket.utcDay
+        if (bucket.utcDay > maxDay) maxDay = bucket.utcDay
+    }
+    val span = maxDay - minDay
+    if (span in 0L until DENSE_DAY_SPAN_LIMIT.toLong()) {
+        val slots = arrayOfNulls<DaySlot>(span.toInt() + 1)
+        var activeDays = 0
+        for (bucket in dailyBuckets) {
+            val offset = (bucket.utcDay - minDay).toInt()
+            var slot = slots[offset]
+            if (slot == null) {
+                slot = DaySlot()
+                slots[offset] = slot
+                activeDays++
+            }
+            val viewerIdx = bucket.userId?.let { viewerTable.indexFor(it) } ?: -1
+            slot.add(viewerIdx, bucket.playCount, bucket.watchDurationSec)
+        }
+        val result = ArrayList<DailyPlayStatDto>(activeDays)
+        for (offset in slots.indices) {
+            val slot = slots[offset] ?: continue
+            val epochDay = minDay + offset
+            result +=
+                DailyPlayStatDto(
+                    date = LocalDate.ofEpochDay(epochDay).toString(),
+                    playCount = slot.playCount,
+                    watchDurationSec = slot.watchDurationSec,
+                    media = dailyMedia?.buildForDay(epochDay, usersById, metric).orEmpty(),
+                    users = slot.buildUsers(viewerTable, metric),
+                )
+        }
+        return result
+    }
+
+    val slotsByDay = TreeMap<Long, DaySlot>()
+    for (bucket in dailyBuckets) {
+        val slot = slotsByDay.getOrPut(bucket.utcDay) { DaySlot() }
+        val viewerIdx = bucket.userId?.let { viewerTable.indexFor(it) } ?: -1
+        slot.add(viewerIdx, bucket.playCount, bucket.watchDurationSec)
+    }
+    return slotsByDay.entries.map { (epochDay, slot) ->
+        DailyPlayStatDto(
+            date = LocalDate.ofEpochDay(epochDay).toString(),
+            playCount = slot.playCount,
+            watchDurationSec = slot.watchDurationSec,
+            media = dailyMedia?.buildForDay(epochDay, usersById, metric).orEmpty(),
+            users = slot.buildUsers(viewerTable, metric),
+        )
+    }
+}
+
+private class DailyViewerTable(
+    private val usersById: Map<String, UserRecord>,
+    private val canonicalUserIdFor: (String) -> String,
+) {
+    private val rawToIdx = HashMap<String, Int>(32)
+    private val canonicalToIdx = HashMap<String, Int>(32)
+    val userIds = ArrayList<String>(16)
+    val usernames = ArrayList<String>(16)
+    val displayNames = ArrayList<String?>(16)
+    val deactivated = ArrayList<Boolean>(16)
+    val sortKeys = ArrayList<String>(16)
+
+    fun indexFor(rawUserId: String): Int =
+        rawToIdx.getOrPut(rawUserId) {
+            val canonical = canonicalUserIdFor(rawUserId)
+            canonicalToIdx.getOrPut(canonical) {
+                val idx = userIds.size
+                val user = usersById[canonical]
+                val username = user?.username ?: canonical
+                val displayName = user?.shownName
+                userIds += canonical
+                usernames += username
+                displayNames += displayName
+                deactivated += (user?.isDeactivated == true)
+                sortKeys += (displayName ?: username).lowercase()
+                idx
+            }
+        }
+}
+
+private class DaySlot {
+    var playCount: Long = 0L
+    var watchDurationSec: Long = 0L
+    var userCount: Int = 0
+    var userIndices: IntArray = IntArray(4)
+    var userPlays: LongArray = LongArray(4)
+    var userDurations: LongArray = LongArray(4)
+    // Stores 1-based slot positions indexed by dense viewerIdx once a day exceeds LINEAR_DAY_USER_THRESHOLD viewers.
+    private var slotPosByViewer: IntArray? = null
+
+    fun add(
+        viewerIdx: Int,
+        plays: Long,
+        duration: Long,
+    ) {
+        playCount += plays
+        watchDurationSec += duration
+        if (viewerIdx < 0) return
+        val existingPos = findPosition(viewerIdx)
+        if (existingPos >= 0) {
+            userPlays[existingPos] += plays
+            userDurations[existingPos] += duration
+            return
+        }
+        if (userCount == userIndices.size) {
+            val newCap = userIndices.size * 2
+            userIndices = userIndices.copyOf(newCap)
+            userPlays = userPlays.copyOf(newCap)
+            userDurations = userDurations.copyOf(newCap)
+        }
+        val pos = userCount++
+        userIndices[pos] = viewerIdx
+        userPlays[pos] = plays
+        userDurations[pos] = duration
+        val lookup = slotPosByViewer
+        if (lookup != null) {
+            recordSlotPosition(lookup, viewerIdx, pos)
+        } else if (userCount > LINEAR_DAY_USER_THRESHOLD) {
+            var maxIdx = viewerIdx
+            for (i in 0 until userCount) {
+                if (userIndices[i] > maxIdx) maxIdx = userIndices[i]
+            }
+            val newLookup = IntArray((maxIdx + 1).coerceAtLeast(userCount * 2))
+            for (i in 0 until userCount) {
+                newLookup[userIndices[i]] = i + 1
+            }
+            slotPosByViewer = newLookup
+        }
+    }
+
+    private fun recordSlotPosition(
+        current: IntArray,
+        viewerIdx: Int,
+        pos: Int,
+    ) {
+        val target =
+            if (viewerIdx < current.size) {
+                current
+            } else {
+                current.copyOf((viewerIdx + 1).coerceAtLeast(current.size * 2)).also { slotPosByViewer = it }
+            }
+        target[viewerIdx] = pos + 1
+    }
+
+    private fun findPosition(viewerIdx: Int): Int {
+        val lookup = slotPosByViewer
+        if (lookup != null) {
+            return if (viewerIdx < lookup.size) lookup[viewerIdx] - 1 else -1
+        }
+        for (i in 0 until userCount) {
+            if (userIndices[i] == viewerIdx) return i
+        }
+        return -1
+    }
+
+    fun buildUsers(
+        table: DailyViewerTable,
+        metric: AnalyticsMetric,
+    ): List<DailyUserPlayDto> {
+        if (userCount == 0) return emptyList()
+        val sortKeys = table.sortKeys
+        if (userCount <= LINEAR_DAY_USER_THRESHOLD) {
+            for (i in 1 until userCount) {
+                val idx = userIndices[i]
+                val plays = userPlays[i]
+                val dur = userDurations[i]
+                val key = sortKeys[idx]
+                var j = i - 1
+                while (j >= 0 && isUserBefore(metric, plays, dur, key, userPlays[j], userDurations[j], sortKeys[userIndices[j]])) {
+                    userIndices[j + 1] = userIndices[j]
+                    userPlays[j + 1] = userPlays[j]
+                    userDurations[j + 1] = userDurations[j]
+                    j--
+                }
+                userIndices[j + 1] = idx
+                userPlays[j + 1] = plays
+                userDurations[j + 1] = dur
+            }
+            val result = ArrayList<DailyUserPlayDto>(userCount)
+            for (i in 0 until userCount) {
+                val idx = userIndices[i]
+                result +=
+                    DailyUserPlayDto(
+                        userId = table.userIds[idx],
+                        username = table.usernames[idx],
+                        displayName = table.displayNames[idx],
+                        deactivated = table.deactivated[idx],
+                        playCount = userPlays[i],
+                        watchDurationSec = userDurations[i],
+                    )
+            }
+            return result
+        }
+        val order = Array(userCount) { it }
+        order.sortWith { a, b ->
+            compareUsers(
+                metric = metric,
+                playsA = userPlays[a],
+                durA = userDurations[a],
+                sortKeyA = sortKeys[userIndices[a]],
+                playsB = userPlays[b],
+                durB = userDurations[b],
+                sortKeyB = sortKeys[userIndices[b]],
+            )
+        }
+        val result = ArrayList<DailyUserPlayDto>(userCount)
+        for (pos in order) {
+            val idx = userIndices[pos]
+            result +=
+                DailyUserPlayDto(
+                    userId = table.userIds[idx],
+                    username = table.usernames[idx],
+                    displayName = table.displayNames[idx],
+                    deactivated = table.deactivated[idx],
+                    playCount = userPlays[pos],
+                    watchDurationSec = userDurations[pos],
+                )
+        }
+        return result
+    }
+}
+
+@Suppress("LongParameterList")
+private fun isUserBefore(
+    metric: AnalyticsMetric,
+    playsA: Long,
+    durA: Long,
+    sortKeyA: String,
+    playsB: Long,
+    durB: Long,
+    sortKeyB: String,
+): Boolean = compareUsers(metric, playsA, durA, sortKeyA, playsB, durB, sortKeyB) < 0
+
+@Suppress("LongParameterList")
+private fun compareUsers(
+    metric: AnalyticsMetric,
+    playsA: Long,
+    durA: Long,
+    sortKeyA: String,
+    playsB: Long,
+    durB: Long,
+    sortKeyB: String,
+): Int {
+    val primary =
+        when (metric) {
+            AnalyticsMetric.PLAYS -> playsB.compareTo(playsA)
+            AnalyticsMetric.DURATION -> durB.compareTo(durA)
+        }
+    if (primary != 0) return primary
+    val secondary =
+        when (metric) {
+            AnalyticsMetric.PLAYS -> durB.compareTo(durA)
+            AnalyticsMetric.DURATION -> playsB.compareTo(playsA)
+        }
+    if (secondary != 0) return secondary
+    return sortKeyA.compareTo(sortKeyB)
 }
 
 private fun viewerComparator(metric: AnalyticsMetric): Comparator<Triple<String, Long, Long>> =
@@ -196,18 +431,6 @@ private fun dailyMediaComparator(metric: AnalyticsMetric): Comparator<DailyMedia
             compareByDescending<DailyMediaPlayDto> { it.watchDurationSec }
                 .thenByDescending { it.playCount }
                 .thenBy { it.title.lowercase() }
-    }
-
-private fun dailyUserComparator(metric: AnalyticsMetric): Comparator<DailyUserPlayDto> =
-    when (metric) {
-        AnalyticsMetric.PLAYS ->
-            compareByDescending<DailyUserPlayDto> { it.playCount }
-                .thenByDescending { it.watchDurationSec }
-                .thenBy { (it.displayName ?: it.username).lowercase() }
-        AnalyticsMetric.DURATION ->
-            compareByDescending<DailyUserPlayDto> { it.watchDurationSec }
-                .thenByDescending { it.playCount }
-                .thenBy { (it.displayName ?: it.username).lowercase() }
     }
 
 private fun resolveViewerLabel(

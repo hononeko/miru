@@ -33,7 +33,7 @@ class LeaderElectionCoordinator(
     private val leaderLock: LeaderLock,
     private val retryInterval: Duration = 1.seconds,
     private val healthCheckInterval: Duration = 5.seconds,
-    private val onBeforeBecomeLeader: () -> Unit = {},
+    private val onBeforeBecomeLeader: suspend () -> Unit = {},
     private val onLeadershipAcquired: suspend () -> Unit,
     private val onLeadershipLost: suspend () -> Unit,
     private val scope: CoroutineScope =

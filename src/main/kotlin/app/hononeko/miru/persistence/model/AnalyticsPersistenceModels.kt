@@ -16,3 +16,98 @@ data class ClientStatsGroup(
     val playCount: Long,
     val watchDurationSec: Long,
 )
+
+/** Metric selector for SQL/rollup-backed top-media and rewatch ranking queries. */
+enum class TopMediaSortMetric {
+    PLAYS,
+    DURATION,
+}
+
+/** Aggregated playback counters for one `(streamDecision, hwTranscode)` pair across a stats window. */
+data class DecisionRollupBucket(
+    val streamDecision: String,
+    val hwTranscode: Boolean,
+    val playCount: Long,
+    val watchDurationSec: Long,
+    val completedPlays: Long,
+    val completionPercentBp: Long,
+)
+
+/** Aggregated play count and watch time for one UTC day, optionally broken down by raw media user id. */
+data class DailyUserRollupBucket(
+    val utcDay: Long,
+    val userId: String?,
+    val playCount: Long,
+    val watchDurationSec: Long,
+)
+
+/** Combined daily & decision rollup summary for Overview, User, and Wrapped stats. */
+data class DailyPlaybackStatsRollup(
+    val decisions: List<DecisionRollupBucket>,
+    val dailyBuckets: List<DailyUserRollupBucket>,
+) {
+    companion object {
+        val EMPTY = DailyPlaybackStatsRollup(emptyList(), emptyList())
+    }
+}
+
+/** Play count and watch duration pair for one dimension value (platform, client, or library section). */
+data class DimensionCountDuration(
+    val playCount: Long,
+    val watchDurationSec: Long,
+)
+
+/** Aggregated platform, client, and library breakdowns from daily dimension rollups. */
+data class DailyDimensionStatsRollup(
+    val platforms: Map<String, DimensionCountDuration>,
+    val clients: Map<String, DimensionCountDuration>,
+    val libraries: Map<Pair<String, String?>, DimensionCountDuration>,
+) {
+    companion object {
+        val EMPTY = DailyDimensionStatsRollup(emptyMap(), emptyMap(), emptyMap())
+    }
+}
+
+/** Ranked movie or show entry with resolved representative metadata from its latest matching plays. */
+data class TopMediaRollupCandidate(
+    val ratingKey: String,
+    val title: String,
+    val playCount: Long,
+    val watchDurationSec: Long,
+    val thumbPath: String?,
+)
+
+/** Ranked top movies, top shows, and unique title counts for a stats window. */
+data class TopMediaStatsRollup(
+    val uniqueMoviesCount: Int,
+    val uniqueShowsCount: Int,
+    val topMovies: List<TopMediaRollupCandidate>,
+    val topShows: List<TopMediaRollupCandidate>,
+) {
+    companion object {
+        val EMPTY = TopMediaStatsRollup(0, 0, emptyList(), emptyList())
+    }
+}
+
+/** Ranked rewatched item (`playCount >= 2`) with representative metadata from its latest matching plays. */
+data class RewatchedMediaRollupCandidate(
+    val ratingKey: String,
+    val mediaType: String,
+    val title: String,
+    val grandparentTitle: String?,
+    val playCount: Long,
+    val watchDurationSec: Long,
+    val thumbPath: String?,
+)
+
+/** Narrow projection of a play for short-range (`7d`/`30d`/`90d`) per-day media tooltips. */
+data class DailyMediaPlayRow(
+    val userId: String,
+    val mediaType: String,
+    val ratingKey: String,
+    val title: String,
+    val grandparentTitle: String?,
+    val thumbPath: String?,
+    val watchedDurationSec: Int,
+    val stoppedAtMs: Long,
+)

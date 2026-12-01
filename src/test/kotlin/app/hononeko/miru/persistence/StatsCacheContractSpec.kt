@@ -16,10 +16,10 @@ import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.importer.TautulliImportOptions
 import app.hononeko.miru.importer.TautulliImporterService
 import app.hononeko.miru.persistence.model.AuthAccountRecord
+import app.hononeko.miru.persistence.model.DailyPlaybackStatsRollup
 import app.hononeko.miru.persistence.model.DisplayNameMutation
 import app.hononeko.miru.persistence.model.MediaMetadataRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
-import app.hononeko.miru.persistence.model.OverviewStatsRow
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.PlayerRecord
 import app.hononeko.miru.persistence.model.SessionFinalizationOutcome
@@ -75,6 +75,7 @@ private val HISTORY_WRITE_METHODS =
         "insertBatchIfAbsentByImportKey",
         "updateMergedSession",
         "finalizeActiveSession",
+        "reconcileStatsRollupsIfNeeded",
     )
 private val ADMIN = MiruPrincipal(accountId = "acc-admin", username = "admin", role = MiruRole.ADMIN)
 private const val CONCURRENT_CALLERS = 8
@@ -90,18 +91,18 @@ private class OverviewScanGate(
     @Volatile
     var release: CompletableDeferred<Unit>? = null
 
-    override suspend fun forEachOverviewStatsRow(
+    override suspend fun aggregateDailyPlaybackStats(
         serverId: String?,
         userIds: Set<String>?,
         fromMs: Long?,
         toMs: Long?,
-        onRow: (OverviewStatsRow) -> Unit,
-    ): Either<MiruError.PersistenceError, Unit> {
+        includePerDayUsers: Boolean,
+    ): Either<MiruError.PersistenceError, DailyPlaybackStatsRollup> {
         release?.let { gate ->
             reached.complete(Unit)
             gate.await()
         }
-        return delegate.forEachOverviewStatsRow(serverId, userIds, fromMs, toMs, onRow)
+        return delegate.aggregateDailyPlaybackStats(serverId, userIds, fromMs, toMs, includePerDayUsers)
     }
 }
 
@@ -803,7 +804,7 @@ private fun FunSpecRootScope.statsCacheConcurrencyTests(envProvider: () -> Stats
             env.seedServer("srv-1")
             env.seedUser("u-alice")
             env.seedPlay("p-1", "u-alice", "2026-04-09T20:00:00Z")
-            val scansPerRequest = env.reads { env.service.getOverviewStats(ADMIN, "30d").shouldBeRight() }.second
+            val scansPerRequest = env.reads { env.service.getOverviewStats(ADMIN, "365d").shouldBeRight() }.second
             scansPerRequest shouldBeGreaterThan 0
 
             val release = CompletableDeferred<Unit>()

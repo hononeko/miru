@@ -3,15 +3,29 @@ package app.hononeko.miru.persistence
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.auth.MiruRole
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.persistence.model.ActiveSessionRecord
+import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.model.ClientStatsGroup
+import app.hononeko.miru.persistence.model.DailyDimensionStatsRollup
+import app.hononeko.miru.persistence.model.DailyMediaPlayRow
+import app.hononeko.miru.persistence.model.DailyPlaybackStatsRollup
 import app.hononeko.miru.persistence.model.HistoryFilter
 import app.hononeko.miru.persistence.model.HourlyPlayBucket
+import app.hononeko.miru.persistence.model.LibrarySectionRecord
 import app.hononeko.miru.persistence.model.MediaMetadataRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.PlayerRecord
+import app.hononeko.miru.persistence.model.RewatchedMediaRollupCandidate
+import app.hononeko.miru.persistence.model.SessionFinalizationOutcome
+import app.hononeko.miru.persistence.model.SessionFinalizationRequest
 import app.hononeko.miru.persistence.model.StreamTechRecord
+import app.hononeko.miru.persistence.model.TopMediaSortMetric
+import app.hononeko.miru.persistence.model.TopMediaStatsRollup
 import app.hononeko.miru.persistence.model.UserRecord
+import app.hononeko.miru.persistence.repository.ExposedActiveSessionRepository
+import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
+import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
 import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
@@ -23,9 +37,11 @@ import arrow.core.Either
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.factory.TestFactory
 import io.kotest.core.spec.style.funSpec
+import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.collections.shouldNotBeEmpty
 import io.kotest.matchers.longs.shouldBeGreaterThan
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.types.shouldBeInstanceOf
 import java.time.Instant
 import java.time.LocalDate
 import java.util.Random
@@ -35,10 +51,11 @@ private const val HOUR_MS = 3_600_000L
 private val PARITY_NOW_MS = Instant.parse("2026-04-10T12:00:00Z").toEpochMilli()
 private val TODAY = Math.floorDiv(PARITY_NOW_MS, DAY_MS)
 private val PARITY_USERS = listOf("u-a1" to "srv-a", "u-a2" to "srv-a", "u-b1" to "srv-b")
+private val PARITY_SECTIONS = listOf("sec-movies", "sec-tv", " ", null)
 
 /**
- * The repository as it aggregated before SQL did: every SQL aggregation falls back to the interface's default,
- * which folds the raw rows one by one.
+ * The repository as it aggregated before SQL/rollups did: every SQL/rollup aggregation falls back to the
+ * interface's default, which folds the raw rows one by one.
  */
 private class RawRowReference(
     delegate: PlaybackHistoryRepository,
@@ -59,9 +76,57 @@ private class RawRowReference(
         onGroup: (ClientStatsGroup) -> Unit,
     ): Either<MiruError.PersistenceError, Unit> =
         super<PlaybackHistoryRepository>.forEachClientStatsGroup(serverId, userIds, fromMs, toMs, onGroup)
+
+    override suspend fun aggregateDailyPlaybackStats(
+        serverId: String?,
+        userIds: Set<String>?,
+        fromMs: Long?,
+        toMs: Long?,
+        includePerDayUsers: Boolean,
+    ): Either<MiruError.PersistenceError, DailyPlaybackStatsRollup> =
+        super<PlaybackHistoryRepository>.aggregateDailyPlaybackStats(serverId, userIds, fromMs, toMs, includePerDayUsers)
+
+    override suspend fun aggregateDailyDimensionStats(
+        serverId: String?,
+        userIds: Set<String>?,
+        fromMs: Long?,
+        toMs: Long?,
+        includeLibraries: Boolean,
+        includeClients: Boolean,
+    ): Either<MiruError.PersistenceError, DailyDimensionStatsRollup> =
+        super<PlaybackHistoryRepository>.aggregateDailyDimensionStats(serverId, userIds, fromMs, toMs, includeLibraries, includeClients)
+
+    override suspend fun aggregateTopMediaStats(
+        serverId: String?,
+        userIds: Set<String>?,
+        fromMs: Long?,
+        toMs: Long?,
+        metric: TopMediaSortMetric,
+        limit: Int,
+    ): Either<MiruError.PersistenceError, TopMediaStatsRollup> =
+        super<PlaybackHistoryRepository>.aggregateTopMediaStats(serverId, userIds, fromMs, toMs, metric, limit)
+
+    override suspend fun aggregateMostRewatched(
+        serverId: String?,
+        userIds: Set<String>?,
+        fromMs: Long?,
+        toMs: Long?,
+        metric: TopMediaSortMetric,
+        limit: Int,
+    ): Either<MiruError.PersistenceError, List<RewatchedMediaRollupCandidate>> =
+        super<PlaybackHistoryRepository>.aggregateMostRewatched(serverId, userIds, fromMs, toMs, metric, limit)
+
+    override suspend fun forEachDailyMediaPlay(
+        serverId: String?,
+        userIds: Set<String>?,
+        fromMs: Long?,
+        toMs: Long?,
+        onRow: (DailyMediaPlayRow) -> Unit,
+    ): Either<MiruError.PersistenceError, Unit> =
+        super<PlaybackHistoryRepository>.forEachDailyMediaPlay(serverId, userIds, fromMs, toMs, onRow)
 }
 
-/** Proves on SQLite and PostgreSQL that aggregations done in SQL answer exactly as folding the raw rows in Kotlin did. */
+/** Proves on SQLite and PostgreSQL that SQL/rollup aggregations answer identically to folding raw rows in Kotlin. */
 fun analyticsPushdownParitySpec(handleProvider: () -> DatabaseHandle): TestFactory =
     funSpec {
         beforeEach {
@@ -69,57 +134,284 @@ fun analyticsPushdownParitySpec(handleProvider: () -> DatabaseHandle): TestFacto
                 conn.createStatement().use { stmt ->
                     stmt.executeUpdate("DELETE FROM auth_accounts")
                     stmt.executeUpdate("DELETE FROM media_servers")
+                    stmt.executeUpdate("DELETE FROM stats_rollup_state")
+                    stmt.executeUpdate(
+                        "INSERT INTO stats_rollup_state " +
+                            "(id, rollup_version, history_row_count, history_max_stopped_at_ms, " +
+                            "history_sum_watched_sec, history_sum_completion_bp, reconciled_at_ms) " +
+                            "VALUES (1, 1, 0, NULL, 0, 0, 0)",
+                    )
                 }
             }
         }
 
-        context("Analytics aggregated in SQL") {
-            test("answer the heatmap and client breakdowns exactly as raw rows did") {
-                val handle = handleProvider()
-                val servers = ExposedMediaServerRepository(handle)
-                val users = ExposedUserRepository(handle)
-                val history = ExposedPlaybackHistoryRepository(handle)
-                seedServersAndUsers(servers, users)
-                seedAnalyticsHistory(history)
+        context("Analytics aggregated in SQL and rollups") {
+            test("answer heatmap, clients, overview, user, and wrapped stats identically to raw rows across all scopes and edge cases") {
+                assertFullAnalyticsParity(handleProvider())
+            }
 
-                val pushedDown = HistoryAndStatsService(history, users, clock = { PARITY_NOW_MS })
-                val rawRows = HistoryAndStatsService(RawRowReference(history), users, clock = { PARITY_NOW_MS })
-                val admin = MiruPrincipal(accountId = "acc-admin", username = "admin", role = MiruRole.ADMIN)
-                val viewer =
-                    MiruPrincipal(
-                        accountId = "acc-alice",
-                        username = "alice",
-                        role = MiruRole.USER,
-                        linkedMediaUserIds = setOf("u-a1", "u-b1"),
-                    )
-                val scopes = listOf(admin to null, admin to "u-a2", viewer to null, viewer to "u-b1")
-
-                for ((principal, userId) in scopes) {
-                    for (serverId in listOf(null, "srv-a", "srv-b")) {
-                        for (metric in listOf("plays", "duration")) {
-                            for (range in listOf("7d", "30d")) {
-                                val heatmap = pushedDown.getHeatmapStats(principal, range, userId, metric, serverId).shouldBeRight()
-                                heatmap shouldBe rawRows.getHeatmapStats(principal, range, userId, metric, serverId).shouldBeRight()
-                            }
-                            for (range in listOf("7d", "30d", "90d", "365d", "all")) {
-                                val clients = pushedDown.getClientStats(principal, range, userId, metric, serverId).shouldBeRight()
-                                clients shouldBe rawRows.getClientStats(principal, range, userId, metric, serverId).shouldBeRight()
-                            }
-                        }
-                    }
-                }
-
-                assertHeatmapMatchesRawCells(history, pushedDown, admin)
-                val clients = pushedDown.getClientStats(admin, "all").shouldBeRight()
-                clients.totalPlays shouldBe history.query(HistoryFilter(limit = Int.MAX_VALUE)).shouldBeRight().totalCount
-                clients.transcodeReasons.shouldNotBeEmpty()
+            test("keeps rollups and state in sync across server delete cascade and recovers from rollback drift") {
+                assertServerDeleteAndDriftRecovery(handleProvider())
             }
         }
     }
 
+private suspend fun assertFullAnalyticsParity(handle: DatabaseHandle) {
+    val servers = ExposedMediaServerRepository(handle)
+    val users = ExposedUserRepository(handle)
+    val accounts = ExposedAuthAccountRepository(handle)
+    val library = ExposedLibraryRepository(handle)
+    val sessions = ExposedActiveSessionRepository(handle)
+    val history = ExposedPlaybackHistoryRepository(handle)
+    seedServersAndUsers(servers, users, accounts, library)
+    seedAnalyticsHistory(history, sessions)
+
+    // Write-through maintenance kept rollups in sync — reconcile must be a fast no-op
+    history.reconcileStatsRollupsIfNeeded(PARITY_NOW_MS).shouldBeRight() shouldBe false
+
+    val pushedDown =
+        HistoryAndStatsService(
+            playbackHistoryRepository = history,
+            userRepository = users,
+            clock = { PARITY_NOW_MS },
+            mediaServerRepository = servers,
+            authAccountRepository = accounts,
+            libraryRepository = library,
+        )
+    val rawRows =
+        HistoryAndStatsService(
+            playbackHistoryRepository = RawRowReference(history),
+            userRepository = users,
+            clock = { PARITY_NOW_MS },
+            mediaServerRepository = servers,
+            authAccountRepository = accounts,
+            libraryRepository = library,
+        )
+    val admin = MiruPrincipal(accountId = "acc-admin", username = "admin", role = MiruRole.ADMIN)
+    val viewer =
+        MiruPrincipal(
+            accountId = "acc-alice",
+            username = "alice",
+            role = MiruRole.USER,
+            linkedMediaUserIds = setOf("u-a1", "u-b1"),
+        )
+    val scopes = listOf(admin to null, admin to "u-a2", viewer to null, viewer to "u-b1")
+
+    for ((principal, userId) in scopes) {
+        assertScopedAnalyticsParity(pushedDown, rawRows, principal, userId)
+    }
+    for (principal in listOf(admin, viewer)) {
+        assertOverviewRangeParity(pushedDown, rawRows, principal)
+    }
+    for ((principal, targetUser) in listOf(admin to "acc-alice", admin to "u-a2", viewer to "u-a1", viewer to "u-b1")) {
+        assertUserStatsRangeParity(pushedDown, rawRows, principal, targetUser)
+    }
+
+    val overview90d = pushedDown.getOverviewStats(admin, "90d").shouldBeRight()
+    overview90d.playsPerDay.any { it.media.isNotEmpty() } shouldBe true
+    val overviewAll = pushedDown.getOverviewStats(admin, "all").shouldBeRight()
+    overviewAll.topMovies shouldHaveSize 10
+    overviewAll.topShows shouldHaveSize 10
+    overviewAll.playsPerDay.all { it.media.isEmpty() && it.users.isNotEmpty() } shouldBe true
+
+    assertHeatmapMatchesRawCells(history, pushedDown, admin)
+    val clients = pushedDown.getClientStats(admin, "all").shouldBeRight()
+    clients.totalPlays shouldBe history.query(HistoryFilter(limit = Int.MAX_VALUE)).shouldBeRight().totalCount
+    clients.transcodeReasons.shouldNotBeEmpty()
+
+    assertDirectRollupBoundaryParity(history, RawRowReference(history))
+}
+
+private suspend fun assertDirectRollupBoundaryParity(
+    history: PlaybackHistoryRepository,
+    raw: PlaybackHistoryRepository,
+) {
+    // Exercise mid-month start + mid-month end, single-month partial, full-month aligned, and full-year boundaries directly
+    val windows =
+        listOf(
+            Instant.parse("2026-01-15T06:30:00Z").toEpochMilli() to Instant.parse("2026-03-20T18:45:00Z").toEpochMilli(),
+            Instant.parse("2026-02-05T00:00:00Z").toEpochMilli() to Instant.parse("2026-02-20T23:59:59Z").toEpochMilli(),
+            Instant.parse("2026-02-01T00:00:00Z").toEpochMilli() to (Instant.parse("2026-03-01T00:00:00Z").toEpochMilli() - 1L),
+            Instant.parse("2026-01-01T00:00:00Z").toEpochMilli() to (Instant.parse("2027-01-01T00:00:00Z").toEpochMilli() - 1L),
+            null to Instant.parse("2026-03-15T12:00:00Z").toEpochMilli(),
+        )
+    for ((fromMs, toMs) in windows) {
+        for (serverId in listOf(null, "srv-a")) {
+            for (userIds in listOf(null, setOf("u-a1"), setOf("u-a1", "u-b1"))) {
+                for (includePerDayUsers in listOf(true, false)) {
+                    val actual = history.aggregateDailyPlaybackStats(serverId, userIds, fromMs, toMs, includePerDayUsers).shouldBeRight()
+                    val expected = raw.aggregateDailyPlaybackStats(serverId, userIds, fromMs, toMs, includePerDayUsers).shouldBeRight()
+                    actual.decisions.toSet() shouldBe expected.decisions.toSet()
+                    actual.dailyBuckets.toSet() shouldBe expected.dailyBuckets.toSet()
+                }
+                for ((incLib, incCli) in listOf(false to false, true to false, false to true, true to true)) {
+                    history.aggregateDailyDimensionStats(serverId, userIds, fromMs, toMs, incLib, incCli).shouldBeRight() shouldBe
+                        raw.aggregateDailyDimensionStats(serverId, userIds, fromMs, toMs, incLib, incCli).shouldBeRight()
+                }
+                for (metric in listOf(TopMediaSortMetric.PLAYS, TopMediaSortMetric.DURATION)) {
+                    history.aggregateTopMediaStats(serverId, userIds, fromMs, toMs, metric, limit = 10).shouldBeRight() shouldBe
+                        raw.aggregateTopMediaStats(serverId, userIds, fromMs, toMs, metric, limit = 10).shouldBeRight()
+                }
+            }
+        }
+    }
+}
+
+private suspend fun assertScopedAnalyticsParity(
+    pushedDown: HistoryAndStatsService,
+    rawRows: HistoryAndStatsService,
+    principal: MiruPrincipal,
+    userId: String?,
+) {
+    for (serverId in listOf(null, "srv-a", "srv-b")) {
+        for (metric in listOf("plays", "duration")) {
+            for (range in listOf("7d", "30d")) {
+                pushedDown.getHeatmapStats(principal, range, userId, metric, serverId).shouldBeRight() shouldBe
+                    rawRows.getHeatmapStats(principal, range, userId, metric, serverId).shouldBeRight()
+            }
+            for (range in listOf("7d", "30d", "90d", "365d", "all")) {
+                pushedDown.getClientStats(principal, range, userId, metric, serverId).shouldBeRight() shouldBe
+                    rawRows.getClientStats(principal, range, userId, metric, serverId).shouldBeRight()
+            }
+            for (year in listOf("2025", "2026", "2020")) {
+                pushedDown.getWrappedStats(principal, year, userId, metric, serverId).shouldBeRight() shouldBe
+                    rawRows.getWrappedStats(principal, year, userId, metric, serverId).shouldBeRight()
+            }
+        }
+    }
+}
+
+private suspend fun assertOverviewRangeParity(
+    pushedDown: HistoryAndStatsService,
+    rawRows: HistoryAndStatsService,
+    principal: MiruPrincipal,
+) {
+    for (serverId in listOf(null, "srv-a", "srv-b")) {
+        for (metric in listOf("plays", "duration")) {
+            for (range in listOf("7d", "30d", "90d", "365d", "all")) {
+                val overview = pushedDown.getOverviewStats(principal, range, metric, serverId).shouldBeRight()
+                overview shouldBe rawRows.getOverviewStats(principal, range, metric, serverId).shouldBeRight()
+                if (range in setOf("365d", "all")) {
+                    overview.playsPerDay.all { it.media.isEmpty() && it.users.isNotEmpty() } shouldBe true
+                }
+            }
+        }
+    }
+}
+
+private suspend fun assertUserStatsRangeParity(
+    pushedDown: HistoryAndStatsService,
+    rawRows: HistoryAndStatsService,
+    principal: MiruPrincipal,
+    targetUser: String,
+) {
+    for (serverId in listOf(null, "srv-a", "srv-b")) {
+        for (metric in listOf("plays", "duration")) {
+            for (range in listOf("7d", "30d", "90d", "365d", "all")) {
+                val userStats = pushedDown.getUserStats(principal, targetUser, range, metric, serverId).shouldBeRight()
+                userStats shouldBe rawRows.getUserStats(principal, targetUser, range, metric, serverId).shouldBeRight()
+                if (range in setOf("365d", "all")) {
+                    userStats.playsPerDay.all { it.media.isEmpty() && it.users.isNotEmpty() } shouldBe true
+                }
+            }
+        }
+    }
+}
+
+private suspend fun assertServerDeleteAndDriftRecovery(handle: DatabaseHandle) {
+    val servers = ExposedMediaServerRepository(handle)
+    val users = ExposedUserRepository(handle)
+    val accounts = ExposedAuthAccountRepository(handle)
+    val library = ExposedLibraryRepository(handle)
+    val sessions = ExposedActiveSessionRepository(handle)
+    val history = ExposedPlaybackHistoryRepository(handle)
+    seedServersAndUsers(servers, users, accounts, library)
+    seedAnalyticsHistory(history, sessions)
+
+    val pushedDown =
+        HistoryAndStatsService(
+            playbackHistoryRepository = history,
+            userRepository = users,
+            clock = { PARITY_NOW_MS },
+            mediaServerRepository = servers,
+            authAccountRepository = accounts,
+            libraryRepository = library,
+        )
+    val rawRows =
+        HistoryAndStatsService(
+            playbackHistoryRepository = RawRowReference(history),
+            userRepository = users,
+            clock = { PARITY_NOW_MS },
+            mediaServerRepository = servers,
+            authAccountRepository = accounts,
+            libraryRepository = library,
+        )
+    val admin = MiruPrincipal(accountId = "acc-admin", username = "admin", role = MiruRole.ADMIN)
+
+    // 1. Delete srv-b through MediaServerRepository and verify cascade + state remain exact
+    servers.delete("srv-b").shouldBeRight() shouldBe true
+    history.reconcileStatsRollupsIfNeeded(PARITY_NOW_MS).shouldBeRight() shouldBe false
+    pushedDown.getOverviewStats(admin, "all").shouldBeRight() shouldBe
+        rawRows.getOverviewStats(admin, "all").shouldBeRight()
+    pushedDown.getWrappedStats(admin, "2026").shouldBeRight() shouldBe
+        rawRows.getWrappedStats(admin, "2026").shouldBeRight()
+
+    // 2. Simulate rollback to an older Miru version that wrote directly to playback_history without updating rollups
+    handle.dataSource.connection.use { conn ->
+        conn.createStatement().use { stmt ->
+            val boolTrue = if (handle.dialect == DatabaseDialect.POSTGRES) "TRUE" else "1"
+            stmt.executeUpdate(
+                "INSERT INTO playback_history (" +
+                    "id, server_id, user_id, rating_key, media_type, title, grandparent_title, thumb_path, " +
+                    "library_section_key, duration_ms, view_offset_ms, watched_duration_sec, paused_duration_sec, " +
+                    "completion_percent, is_watched, stream_decision, hw_transcode, player_name, player_platform, " +
+                    "player_product, started_at_ms, stopped_at_ms) VALUES (" +
+                    "'rollback-drift-1', 'srv-a', 'u-a1', 'rk-drift', 'episode', 'Ep Drift', '  Über Drift  ', " +
+                    "'/library/metadata/rk-drift/thumb', 'sec-tv', 3600000, 3500000, 3500, 0, 97.22, " +
+                    "$boolTrue, 'transcode', $boolTrue, 'DriftPlayer', 'AppleTV', 'Plex', " +
+                    "${PARITY_NOW_MS - 3_600_000L}, ${PARITY_NOW_MS - 1_000L})",
+            )
+        }
+    }
+    history.reconcileStatsRollupsIfNeeded(PARITY_NOW_MS).shouldBeRight() shouldBe true
+    history.reconcileStatsRollupsIfNeeded(PARITY_NOW_MS).shouldBeRight() shouldBe false
+
+    pushedDown.getOverviewStats(admin, "all").shouldBeRight() shouldBe
+        rawRows.getOverviewStats(admin, "all").shouldBeRight()
+    pushedDown.getOverviewStats(admin, "365d").shouldBeRight() shouldBe
+        rawRows.getOverviewStats(admin, "365d").shouldBeRight()
+    pushedDown.getUserStats(admin, "u-a1", "all").shouldBeRight() shouldBe
+        rawRows.getUserStats(admin, "u-a1", "all").shouldBeRight()
+    pushedDown.getWrappedStats(admin, "2026").shouldBeRight() shouldBe
+        rawRows.getWrappedStats(admin, "2026").shouldBeRight()
+
+    // 3. Simulate first boot after V25 migration on a pre-existing DB (empty stats_rollup_state + empty rollups)
+    handle.dataSource.connection.use { conn ->
+        conn.createStatement().use { stmt ->
+            stmt.executeUpdate("DELETE FROM stats_rollup_state")
+            stmt.executeUpdate("DELETE FROM daily_playback_rollups")
+            stmt.executeUpdate("DELETE FROM monthly_decision_rollups")
+            stmt.executeUpdate("DELETE FROM monthly_dimension_rollups")
+            stmt.executeUpdate("DELETE FROM monthly_media_rollups")
+            stmt.executeUpdate("DELETE FROM server_monthly_media_rollups")
+            stmt.executeUpdate("DELETE FROM yearly_media_rollups")
+        }
+    }
+    history.reconcileStatsRollupsIfNeeded(PARITY_NOW_MS).shouldBeRight() shouldBe true
+    history.reconcileStatsRollupsIfNeeded(PARITY_NOW_MS).shouldBeRight() shouldBe false
+    pushedDown.getOverviewStats(admin, "all").shouldBeRight() shouldBe
+        rawRows.getOverviewStats(admin, "all").shouldBeRight()
+    pushedDown.getUserStats(admin, "u-a1", "365d").shouldBeRight() shouldBe
+        rawRows.getUserStats(admin, "u-a1", "365d").shouldBeRight()
+    pushedDown.getWrappedStats(admin, "2026").shouldBeRight() shouldBe
+        rawRows.getWrappedStats(admin, "2026").shouldBeRight()
+}
+
 private suspend fun seedServersAndUsers(
     servers: ExposedMediaServerRepository,
     users: ExposedUserRepository,
+    accounts: ExposedAuthAccountRepository,
+    library: ExposedLibraryRepository,
 ) {
     for ((id, type) in listOf("srv-a" to "PLEX", "srv-b" to "JELLYFIN")) {
         servers
@@ -131,6 +423,26 @@ private suspend fun seedServersAndUsers(
                     machineId = "machine-$id",
                     baseUrl = "http://$id.local",
                     createdAtMs = 1_000L,
+                    updatedAtMs = 1_000L,
+                ),
+            ).shouldBeRight()
+        library
+            .upsertSection(
+                LibrarySectionRecord(
+                    serverId = id,
+                    sectionKey = "sec-movies",
+                    title = "Movies ($id)",
+                    sectionType = "movie",
+                    updatedAtMs = 1_000L,
+                ),
+            ).shouldBeRight()
+        library
+            .upsertSection(
+                LibrarySectionRecord(
+                    serverId = id,
+                    sectionKey = "sec-tv",
+                    title = "TV Shows",
+                    sectionType = "show",
                     updatedAtMs = 1_000L,
                 ),
             ).shouldBeRight()
@@ -148,10 +460,26 @@ private suspend fun seedServersAndUsers(
                 ),
             ).shouldBeRight()
     }
+    accounts
+        .insert(
+            AuthAccountRecord(
+                id = "acc-alice",
+                username = "alice",
+                usernameNormalized = "alice",
+                passwordHash = "hash",
+                role = "USER",
+                createdAtMs = 1_000L,
+                updatedAtMs = 1_000L,
+            ),
+        ).shouldBeRight()
+    accounts.replaceLinkedMediaUserIds("acc-alice", setOf("u-a1", "u-b1"), createdAtMs = 1_000L).shouldBeRight()
 }
 
-/** Plays over the last 40 days and beyond, with the boundaries of the heatmap's days and hours, some of them resumed. */
-private suspend fun seedAnalyticsHistory(history: ExposedPlaybackHistoryRepository) {
+/** Plays over 2 years including boundaries, Unicode shows, blank thumbs, rank-10 ties, and midnight/month-crossing merges. */
+private suspend fun seedAnalyticsHistory(
+    history: ExposedPlaybackHistoryRepository,
+    sessions: ExposedActiveSessionRepository,
+) {
     history.insertBatchIfAbsentByImportKey(randomPlays(count = 400, seed = 42L)).shouldBeRight()
     val firstHeatmapDay = TODAY - 29
     val edges =
@@ -164,6 +492,8 @@ private suspend fun seedAnalyticsHistory(history: ExposedPlaybackHistoryReposito
             (TODAY - 1) * DAY_MS + 13 * HOUR_MS,
             PARITY_NOW_MS - 30 * DAY_MS,
             PARITY_NOW_MS - 30 * DAY_MS - 1,
+            PARITY_NOW_MS - 365 * DAY_MS,
+            PARITY_NOW_MS - 365 * DAY_MS - 1,
             PARITY_NOW_MS,
             (TODAY + 1) * DAY_MS - 1,
             (TODAY + 1) * DAY_MS,
@@ -172,19 +502,210 @@ private suspend fun seedAnalyticsHistory(history: ExposedPlaybackHistoryReposito
         val (userId, serverId) = PARITY_USERS[idx % PARITY_USERS.size]
         history.insert(parityPlay("hm-edge-$idx", serverId, userId, stoppedAtMs, watchedSec = 100 + idx)).shouldBeRight()
     }
-    // Resumed plays, some of them carried past midnight into the next day
+    seedUnicodeAndTiePlays(history)
+    seedResumeAndCrossMidnightMerges(history, sessions)
+}
+
+private suspend fun seedUnicodeAndTiePlays(history: ExposedPlaybackHistoryRepository) {
+    // Unicode show title case/trim normalization + latest non-blank thumb vs latest play without thumb
+    val unicodeShowPlays =
+        listOf(
+            parityPlay("uni-1", "srv-a", "u-a1", PARITY_NOW_MS - 40 * DAY_MS, watchedSec = 1_200).copy(
+                media =
+                    MediaMetadataRecord(
+                        ratingKey = "ep-uni-1",
+                        mediaType = "episode",
+                        title = "Pilot",
+                        grandparentTitle = "  Über Show  ",
+                        thumbPath = "/library/metadata/ep-uni-1/thumb",
+                        librarySectionKey = "sec-tv",
+                        durationMs = 2_400_000L,
+                    ),
+            ),
+            parityPlay("uni-2", "srv-a", "u-a1", PARITY_NOW_MS - 10 * DAY_MS, watchedSec = 1_300).copy(
+                media =
+                    MediaMetadataRecord(
+                        ratingKey = "ep-uni-2",
+                        mediaType = "episode",
+                        title = "Second",
+                        grandparentTitle = "ÜBER SHOW",
+                        thumbPath = "   ",
+                        librarySectionKey = "sec-tv",
+                        durationMs = 2_400_000L,
+                    ),
+            ),
+            parityPlay("uni-3", "srv-b", "u-b1", PARITY_NOW_MS - 2 * DAY_MS, watchedSec = 1_400).copy(
+                media =
+                    MediaMetadataRecord(
+                        ratingKey = "ep-uni-3",
+                        mediaType = "episode",
+                        title = "  \tTab Show\t ",
+                        grandparentTitle = null,
+                        thumbPath = "\t",
+                        librarySectionKey = "sec-tv",
+                        durationMs = 2_400_000L,
+                    ),
+            ),
+            parityPlay("uni-4", "srv-b", "u-b1", PARITY_NOW_MS - 5 * DAY_MS, watchedSec = 1_500).copy(
+                media =
+                    MediaMetadataRecord(
+                        ratingKey = "ep-uni-4",
+                        mediaType = "episode",
+                        title = "Tab Show",
+                        grandparentTitle = "  ",
+                        thumbPath = "/library/metadata/ep-uni-4/thumb",
+                        librarySectionKey = "sec-tv",
+                        durationMs = 2_400_000L,
+                    ),
+            ),
+        )
+    unicodeShowPlays.forEach { history.insert(it).shouldBeRight() }
+
+    // 14 tied movies & 14 tied shows with identical (playCount, watchDurationSec) to exercise rank-10 tie boundary
+    val tieStoppedAt = Instant.parse("2026-02-15T10:00:00Z").toEpochMilli()
+    for (i in 1..14) {
+        val letter = ('A' + (14 - i))
+        repeat(4) { rep ->
+            history
+                .insert(
+                    parityPlay(
+                        id = "tie-mov-$i-$rep",
+                        serverId = "srv-a",
+                        userId = "u-a1",
+                        stoppedAtMs = tieStoppedAt + rep * 60_000L,
+                        watchedSec = 1_000,
+                    ).copy(
+                        media =
+                            MediaMetadataRecord(
+                                ratingKey = "rk-tie-mov-$i",
+                                mediaType = "movie",
+                                title = "Tie Movie $letter",
+                                thumbPath = if (rep == 2) "/library/metadata/rk-tie-mov-$i/thumb" else null,
+                                librarySectionKey = "sec-movies",
+                                durationMs = 7_200_000L,
+                            ),
+                        completionPercent = 88.88,
+                        isWatched = true,
+                    ),
+                ).shouldBeRight()
+            history
+                .insert(
+                    parityPlay(
+                        id = "tie-show-$i-$rep",
+                        serverId = "srv-a",
+                        userId = "u-a1",
+                        stoppedAtMs = tieStoppedAt + rep * 60_000L,
+                        watchedSec = 900,
+                    ).copy(
+                        media =
+                            MediaMetadataRecord(
+                                ratingKey = "rk-tie-ep-$i-$rep",
+                                mediaType = "episode",
+                                title = "Ep $rep",
+                                grandparentTitle = "Tie Show $letter",
+                                thumbPath = if (rep == 1) "/library/metadata/rk-tie-ep-$i-1/thumb" else " ",
+                                librarySectionKey = "sec-tv",
+                                durationMs = 3_600_000L,
+                            ),
+                        completionPercent = 91.25,
+                        isWatched = true,
+                    ),
+                ).shouldBeRight()
+        }
+    }
+}
+
+private suspend fun seedResumeAndCrossMidnightMerges(
+    history: ExposedPlaybackHistoryRepository,
+    sessions: ExposedActiveSessionRepository,
+) {
+
+    // Resumed plays via updateMergedSession, some crossing midnight and month boundaries
     val merges = history.query(HistoryFilter(limit = 9, userIds = setOf("u-a1"))).shouldBeRight().items
     merges.forEachIndexed { idx, play ->
         val stoppedAtMs =
-            if (idx % 3 == 0) (Math.floorDiv(play.stoppedAtMs, DAY_MS) + 1) * DAY_MS + 60_000L else play.stoppedAtMs + 300_000L
+            when (idx % 3) {
+                0 -> (Math.floorDiv(play.stoppedAtMs, DAY_MS) + 1) * DAY_MS + 60_000L
+                1 -> Instant.parse("2026-03-01T00:05:00Z").toEpochMilli() + idx * 1_000L
+                else -> play.stoppedAtMs + 300_000L
+            }
         val merged =
             play.copy(
                 watchedDurationSec = play.watchedDurationSec + 300,
+                completionPercent = 95.5,
+                isWatched = true,
                 stoppedAtMs = stoppedAtMs,
                 streamTech = play.streamTech.copy(streamDecision = "transcode", hwTranscode = idx % 2 == 0, videoDecision = "transcode"),
+                player = play.player.copy(playerPlatform = "tvOS", playerProduct = "Infuse"),
             )
         history.updateMergedSession(merged).shouldBeRight() shouldBe true
     }
+
+    // Active session finalizeActiveSession (Inserted + Merged crossing UTC midnight)
+    val startBeforeMidnight = Instant.parse("2026-03-31T23:55:00Z").toEpochMilli()
+    val firstActive =
+        ActiveSessionRecord(
+            serverId = "srv-a",
+            sessionKey = "live-sess-1",
+            userId = "u-a2",
+            media =
+                MediaMetadataRecord(
+                    ratingKey = "rk-live-cross",
+                    mediaType = "movie",
+                    title = "Midnight Crossing",
+                    thumbPath = "/library/metadata/rk-live-cross/thumb",
+                    librarySectionKey = "sec-movies",
+                    durationMs = 3_600_000L,
+                ),
+            viewOffsetMs = 600_000L,
+            state = "playing",
+            streamTech = StreamTechRecord(streamDecision = "direct_play", hwTranscode = false),
+            player = PlayerRecord(playerName = "Apple TV", playerPlatform = "tvOS", playerProduct = "Plex", playerMachineId = "atv-live"),
+            startedAtMs = startBeforeMidnight,
+            lastSeenAtMs = startBeforeMidnight + 120_000L,
+        )
+    sessions.upsert(firstActive).shouldBeRight()
+    history
+        .finalizeActiveSession(
+            SessionFinalizationRequest(
+                session = firstActive,
+                watchedDurationSec = 120,
+                pausedDurationSec = 0,
+                completionPercent = 20.0,
+                isWatched = false,
+                peakStreamTech = firstActive.streamTech,
+                stoppedAtMs = startBeforeMidnight + 120_000L,
+                minPlayDurationSeconds = 30,
+                resumeMergeWindowSeconds = 600,
+                watchedThresholdPercent = 85,
+            ),
+        ).shouldBeRight()
+        .shouldBeInstanceOf<SessionFinalizationOutcome.Inserted>()
+
+    val resumedAfterMidnight =
+        firstActive.copy(
+            sessionKey = "live-sess-2",
+            viewOffsetMs = 3_400_000L,
+            startedAtMs = Instant.parse("2026-04-01T00:01:00Z").toEpochMilli(),
+            lastSeenAtMs = Instant.parse("2026-04-01T00:45:00Z").toEpochMilli(),
+        )
+    sessions.upsert(resumedAfterMidnight).shouldBeRight()
+    history
+        .finalizeActiveSession(
+            SessionFinalizationRequest(
+                session = resumedAfterMidnight,
+                watchedDurationSec = 2_400,
+                pausedDurationSec = 0,
+                completionPercent = 94.44,
+                isWatched = true,
+                peakStreamTech = StreamTechRecord(streamDecision = "transcode", hwTranscode = true),
+                stoppedAtMs = Instant.parse("2026-04-01T00:45:00Z").toEpochMilli(),
+                minPlayDurationSeconds = 30,
+                resumeMergeWindowSeconds = 600,
+                watchedThresholdPercent = 85,
+            ),
+        ).shouldBeRight()
+        .shouldBeInstanceOf<SessionFinalizationOutcome.Merged>()
 }
 
 private suspend fun assertHeatmapMatchesRawCells(
@@ -218,8 +739,9 @@ private val PRODUCTS = listOf("Plex Web", "Plex for Android (TV)", "Infuse", "Je
 private val PLAYER_NAMES = listOf("Chrome", "Living Room", "Roku", "", null)
 private val PLATFORMS = listOf("Chrome", "Android", "tvOS", "Roku", "", " ", null)
 private val MEDIA_TYPES = listOf("movie", "episode", "episode", "track", "Movie")
+private val SHOW_NAMES = listOf("Frieren", "  Severance  ", "SEVERANCE", "Arcane", "Andor", "  ", null)
 
-/** Plays spread over the last 40 days and a few much older, mixing every column the analytics read. */
+/** Plays spread over the last 40 days and older years, mixing every column the analytics read. */
 private fun randomPlays(
     count: Int,
     seed: Long,
@@ -228,11 +750,24 @@ private fun randomPlays(
     fun <T> List<T>.pick(): T = this[random.nextInt(size)]
     return (1..count).map { idx ->
         val (userId, serverId) = PARITY_USERS.pick()
-        val daysAgo = if (idx % 25 == 0) 100L + random.nextInt(400) else random.nextInt(40).toLong()
+        val daysAgo = if (idx % 10 == 0) 100L + random.nextInt(400) else random.nextInt(40).toLong()
         val stoppedAtMs = (TODAY - daysAgo) * DAY_MS + random.nextLong(DAY_MS)
+        val mediaType = MEDIA_TYPES.pick()
+        val rk = "rk-${random.nextInt(30)}"
+        val thumb = if (random.nextInt(3) == 0) null else "/library/metadata/$rk/thumb"
+        val gp = if (mediaType.equals("episode", ignoreCase = true)) SHOW_NAMES.pick() else null
         val play = parityPlay("rnd-$idx", serverId, userId, stoppedAtMs, random.nextInt(7_200), DECISIONS.pick())
         play.copy(
-            media = play.media.copy(mediaType = MEDIA_TYPES.pick(), ratingKey = "rk-${random.nextInt(30)}"),
+            media =
+                play.media.copy(
+                    mediaType = mediaType,
+                    ratingKey = rk,
+                    grandparentTitle = gp,
+                    thumbPath = thumb,
+                    librarySectionKey = PARITY_SECTIONS.pick(),
+                ),
+            completionPercent = (random.nextInt(10_001)) / 100.0,
+            isWatched = random.nextBoolean(),
             streamTech =
                 play.streamTech.copy(
                     videoDecision = SUB_DECISIONS.pick(),

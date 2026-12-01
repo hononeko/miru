@@ -310,6 +310,11 @@ class ExposedMediaServerRepository(
 
     override suspend fun delete(id: String): Either<MiruError.PersistenceError, Boolean> =
         database.exposedQuery("media_server_delete") {
-            MediaServersTable.deleteWhere { MediaServersTable.id eq id } > 0
+            val deletedTotals = snapshotServerRollupTotalsBeforeDelete(id)
+            val deleted = MediaServersTable.deleteWhere { MediaServersTable.id eq id } > 0
+            if (deleted) {
+                applyRollupStateAfterServerDelete(deletedTotals)
+            }
+            deleted
         }
 }

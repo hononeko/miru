@@ -395,7 +395,8 @@ internal class EmbeddedJellyfinTestServer(
     }
 
     private suspend fun handleWebSocket(session: DefaultWebSocketServerSession) {
-        if (session.call.request.queryParameters["api_key"] != apiKey) {
+        val authHeader = session.call.request.headers[HttpHeaders.Authorization].orEmpty()
+        if (!authHeader.startsWith("MediaBrowser ") || !authHeader.contains("""Token="$apiKey"""")) {
             session.close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "unauthorized"))
             return
         }

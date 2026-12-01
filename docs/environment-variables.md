@@ -71,7 +71,7 @@ Miru can monitor a Jellyfin server alongside Plex or standalone. Set `JELLYFIN_U
 | `JELLYFIN_API_KEY` 🔒 | *(none)* | Jellyfin API key for `JELLYFIN_URL` (created under Dashboard → API Keys). Set it together with `JELLYFIN_URL`. |
 | `JELLYFIN_POLL_INTERVAL_SECONDS` | `20` | How often, in seconds, Miru polls active sessions when the Jellyfin WebSocket has been quiet. At least 5. |
 | `JELLYFIN_WEBSOCKET_ENABLED` | `true` | `true` to receive real-time session updates over Jellyfin's `/socket` WebSocket. `false` runs Jellyfin in polling-only mode. |
-| `JELLYFIN_CLIENT_IDENTIFIER` | `miru` | `DeviceId` sent in Jellyfin's `Authorization: MediaBrowser` header and WebSocket query string. |
+| `JELLYFIN_CLIENT_IDENTIFIER` | `miru` | `DeviceId` sent in Jellyfin's `Authorization: MediaBrowser` header for HTTP and WebSocket requests. |
 
 ## Security
 

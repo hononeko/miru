@@ -573,12 +573,12 @@ describe('ViewingHeatmap mobile / compact view', () => {
 				screen.getByRole('button', { name: /Mon 2026-10-12 20:00–20:59 (CEST|GMT\+2): 2 plays/ })
 			).toBeTruthy();
 
-			// Mobile view with a midnight DST spring-forward gap cell (America/Havana 2026-03-08 hour 0 has null bounds)
+			// Mobile view with a midnight DST spring-forward gap cell (America/Havana 2024-03-10 hour 0 has null bounds)
 			cleanup();
 			mockCompactViewport(true);
-			const havanaDayStart = Date.UTC(2026, 2, 8, 5, 0, 0); // 2026-03-08 01:00 CDT (-04)
+			const havanaDayStart = Date.UTC(2024, 2, 10, 5, 0, 0); // 2024-03-10 01:00 CDT (-04)
 			const havanaCells: HeatmapCellDto[] = Array.from({ length: 24 }, (_, hour) => ({
-				date: '2026-03-08',
+				date: '2024-03-10',
 				dayOfWeek: 6,
 				dayName: 'Sun',
 				hour,
@@ -589,13 +589,13 @@ describe('ViewingHeatmap mobile / compact view', () => {
 			}));
 			const havanaHeatmap: HeatmapStatsResponse = {
 				range: '7d',
-				fromMs: Date.UTC(2026, 2, 2, 5, 0, 0), // Earlier day in CST (-05)
+				fromMs: Date.UTC(2024, 2, 4, 5, 0, 0), // Earlier day in CST (-05)
 				timeZone: 'America/Havana',
 				totalPlays: 3,
 				totalWatchDurationSec: 5_400,
 				maxCellPlays: 3,
 				maxCellWatchDurationSec: 5_400,
-				peakDate: '2026-03-08',
+				peakDate: '2024-03-10',
 				peakDayName: 'Sun',
 				peakHour: 1,
 				cells: havanaCells
@@ -616,11 +616,11 @@ describe('ViewingHeatmap mobile / compact view', () => {
 
 			// Block 00:00–03:59 picks the valid hour 1 cell (CDT / GMT-4), NOT stale CST / GMT-5 from fromMs
 			const blockBtn = screen.getByRole('button', {
-				name: /Sun 2026-03-08 00:00–03:59 (CDT|GMT-4): 3 plays/
+				name: /Sun 2024-03-10 00:00–03:59 (CDT|GMT-4): 3 plays/
 			});
 			await fireEvent.click(blockBtn);
 			expect(
-				await screen.findByText(/Sun 2026-03-08 · 00:00–03:59 (CDT|GMT-4)/)
+				await screen.findByText(/Sun 2024-03-10 · 00:00–03:59 (CDT|GMT-4)/)
 			).toBeTruthy();
 		} finally {
 			preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES };

@@ -3148,51 +3148,52 @@ class HistoryStatsRoutesTest :
         }
 
         test("localHourBoundsMs handles 30m/45m/midnight DST transitions and skipped calendar days accurately") {
-            // Australia/Lord_Howe: 30-min fall-back on 2026-04-05 (02:00 +11:00 -> 01:30 +10:30 at 2026-04-04T15:00Z)
+            // Use immutable historical 2024 transitions so test assertions stay invariant across tzdata updates.
+            // Australia/Lord_Howe: 30-min fall-back on 2024-04-07 (02:00 +11:00 -> 01:30 +10:30 at 2024-04-06T15:00Z)
             val lordHowe = ZoneId.of("Australia/Lord_Howe")
             val lordHoweFall =
                 app.hononeko.miru.analytics.service.localHourBoundsMs(
-                    LocalDate.of(2026, 4, 5),
+                    LocalDate.of(2024, 4, 7),
                     1,
                     lordHowe,
                 )
-            lordHoweFall.first shouldBe Instant.parse("2026-04-04T14:00:00Z").toEpochMilli()
-            lordHoweFall.second shouldBe Instant.parse("2026-04-04T15:29:59.999Z").toEpochMilli()
+            lordHoweFall.first shouldBe Instant.parse("2024-04-06T14:00:00Z").toEpochMilli()
+            lordHoweFall.second shouldBe Instant.parse("2024-04-06T15:29:59.999Z").toEpochMilli()
 
-            // Australia/Lord_Howe: 30-min spring-forward on 2026-10-04 (02:00 +10:30 -> 02:30 +11:00 at 2026-10-03T15:30Z)
+            // Australia/Lord_Howe: 30-min spring-forward on 2024-10-06 (02:00 +10:30 -> 02:30 +11:00 at 2024-10-05T15:30Z)
             val lordHoweSpring =
                 app.hononeko.miru.analytics.service.localHourBoundsMs(
-                    LocalDate.of(2026, 10, 4),
+                    LocalDate.of(2024, 10, 6),
                     2,
                     lordHowe,
                 )
-            lordHoweSpring.first shouldBe Instant.parse("2026-10-03T15:30:00Z").toEpochMilli()
-            lordHoweSpring.second shouldBe Instant.parse("2026-10-03T15:59:59.999Z").toEpochMilli()
+            lordHoweSpring.first shouldBe Instant.parse("2024-10-05T15:30:00Z").toEpochMilli()
+            lordHoweSpring.second shouldBe Instant.parse("2024-10-05T15:59:59.999Z").toEpochMilli()
 
-            // Pacific/Chatham: spring-forward on 2026-09-27 (02:45 +12:45 -> 03:45 +13:45 at 2026-09-26T14:00Z)
+            // Pacific/Chatham: spring-forward on 2024-09-29 (02:45 +12:45 -> 03:45 +13:45 at 2024-09-28T14:00Z)
             val chatham = ZoneId.of("Pacific/Chatham")
             val chathamHour2 =
                 app.hononeko.miru.analytics.service.localHourBoundsMs(
-                    LocalDate.of(2026, 9, 27),
+                    LocalDate.of(2024, 9, 29),
                     2,
                     chatham,
                 )
-            chathamHour2.first shouldBe Instant.parse("2026-09-26T13:15:00Z").toEpochMilli()
-            chathamHour2.second shouldBe Instant.parse("2026-09-26T13:59:59.999Z").toEpochMilli()
+            chathamHour2.first shouldBe Instant.parse("2024-09-28T13:15:00Z").toEpochMilli()
+            chathamHour2.second shouldBe Instant.parse("2024-09-28T13:59:59.999Z").toEpochMilli()
             val chathamHour3 =
                 app.hononeko.miru.analytics.service.localHourBoundsMs(
-                    LocalDate.of(2026, 9, 27),
+                    LocalDate.of(2024, 9, 29),
                     3,
                     chatham,
                 )
-            chathamHour3.first shouldBe Instant.parse("2026-09-26T14:00:00Z").toEpochMilli()
-            chathamHour3.second shouldBe Instant.parse("2026-09-26T14:14:59.999Z").toEpochMilli()
+            chathamHour3.first shouldBe Instant.parse("2024-09-28T14:00:00Z").toEpochMilli()
+            chathamHour3.second shouldBe Instant.parse("2024-09-28T14:14:59.999Z").toEpochMilli()
 
-            // America/Havana: midnight spring-forward (2026-03-08 00:00 -> 01:00) and fall-back (2026-11-01 01:00 -> 00:00)
+            // America/Havana: midnight spring-forward (2024-03-10 00:00 -> 01:00) and fall-back (2024-11-03 01:00 -> 00:00)
             val havana = ZoneId.of("America/Havana")
             val havanaGap =
                 app.hononeko.miru.analytics.service.localHourBoundsMs(
-                    LocalDate.of(2026, 3, 8),
+                    LocalDate.of(2024, 3, 10),
                     0,
                     havana,
                 )
@@ -3200,23 +3201,23 @@ class HistoryStatsRoutesTest :
             havanaGap.second.shouldBeNull()
             val havanaOverlap =
                 app.hononeko.miru.analytics.service.localHourBoundsMs(
-                    LocalDate.of(2026, 11, 1),
+                    LocalDate.of(2024, 11, 3),
                     0,
                     havana,
                 )
-            havanaOverlap.first shouldBe Instant.parse("2026-11-01T04:00:00Z").toEpochMilli()
-            havanaOverlap.second shouldBe Instant.parse("2026-11-01T05:59:59.999Z").toEpochMilli()
+            havanaOverlap.first shouldBe Instant.parse("2024-11-03T04:00:00Z").toEpochMilli()
+            havanaOverlap.second shouldBe Instant.parse("2024-11-03T05:59:59.999Z").toEpochMilli()
 
-            // America/Santiago: end-of-day fall-back on 2026-04-04 (24:00 -03:00 -> 23:00 -04:00)
+            // America/Santiago: end-of-day fall-back on 2024-04-06 (24:00 -03:00 -> 23:00 -04:00)
             val santiago = ZoneId.of("America/Santiago")
             val santiagoHour23 =
                 app.hononeko.miru.analytics.service.localHourBoundsMs(
-                    LocalDate.of(2026, 4, 4),
+                    LocalDate.of(2024, 4, 6),
                     23,
                     santiago,
                 )
-            santiagoHour23.first shouldBe Instant.parse("2026-04-05T02:00:00Z").toEpochMilli()
-            santiagoHour23.second shouldBe Instant.parse("2026-04-05T03:59:59.999Z").toEpochMilli()
+            santiagoHour23.first shouldBe Instant.parse("2024-04-07T02:00:00Z").toEpochMilli()
+            santiagoHour23.second shouldBe Instant.parse("2024-04-07T03:59:59.999Z").toEpochMilli()
 
             // Pacific/Apia: skipped calendar day 2011-12-30 (date line jump)
             val apiaSkipped =

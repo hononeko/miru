@@ -510,43 +510,44 @@ describe('profile timezone formatting and calendar helpers', () => {
 	});
 
 	it('resolves exact day bounds on midnight DST spring-forward/fall-back transitions, fractional offsets, and skipped days', () => {
-		// Africa/Cairo 2026-04-24: spring-forward 00:00 +02 -> 01:00 +03 at 2026-04-23T22:00Z (23-hour day)
-		expect(zonedDateBoundsMs('2026-04-24', 'Africa/Cairo')).toEqual({
-			startOfDayMs: Date.UTC(2026, 3, 23, 22, 0, 0, 0),
-			endOfDayMs: Date.UTC(2026, 3, 24, 20, 59, 59, 999)
+		// Use immutable historical 2024 transitions so assertions remain invariant across ICU tzdata updates.
+		// Africa/Cairo 2024-04-26: spring-forward 00:00 +02 -> 01:00 +03 at 2024-04-25T22:00Z (23-hour day)
+		expect(zonedDateBoundsMs('2024-04-26', 'Africa/Cairo')).toEqual({
+			startOfDayMs: Date.UTC(2024, 3, 25, 22, 0, 0, 0),
+			endOfDayMs: Date.UTC(2024, 3, 26, 20, 59, 59, 999)
 		});
-		// Africa/Cairo 2026-10-29: fall-back 24:00 +03 -> 23:00 +02 at 2026-10-29T21:00Z (25-hour day)
-		expect(zonedDateBoundsMs('2026-10-29', 'Africa/Cairo')).toEqual({
-			startOfDayMs: Date.UTC(2026, 9, 28, 21, 0, 0, 0),
-			endOfDayMs: Date.UTC(2026, 9, 29, 21, 59, 59, 999)
+		// Africa/Cairo 2024-10-31: fall-back 24:00 +03 -> 23:00 +02 at 2024-10-31T21:00Z (25-hour day)
+		expect(zonedDateBoundsMs('2024-10-31', 'Africa/Cairo')).toEqual({
+			startOfDayMs: Date.UTC(2024, 9, 30, 21, 0, 0, 0),
+			endOfDayMs: Date.UTC(2024, 9, 31, 21, 59, 59, 999)
 		});
-		// America/Havana 2026-03-08: midnight spring-forward 00:00 -05 -> 01:00 -04 (23-hour day)
-		expect(zonedDateBoundsMs('2026-03-08', 'America/Havana')).toEqual({
-			startOfDayMs: Date.UTC(2026, 2, 8, 5, 0, 0, 0),
-			endOfDayMs: Date.UTC(2026, 2, 9, 3, 59, 59, 999)
+		// America/Havana 2024-03-10: midnight spring-forward 00:00 -05 -> 01:00 -04 (23-hour day)
+		expect(zonedDateBoundsMs('2024-03-10', 'America/Havana')).toEqual({
+			startOfDayMs: Date.UTC(2024, 2, 10, 5, 0, 0, 0),
+			endOfDayMs: Date.UTC(2024, 2, 11, 3, 59, 59, 999)
 		});
-		// America/Havana 2026-11-01: midnight fall-back 01:00 -04 -> 00:00 -05 (25-hour day)
-		expect(zonedDateBoundsMs('2026-11-01', 'America/Havana')).toEqual({
-			startOfDayMs: Date.UTC(2026, 10, 1, 4, 0, 0, 0),
-			endOfDayMs: Date.UTC(2026, 10, 2, 4, 59, 59, 999)
+		// America/Havana 2024-11-03: midnight fall-back 01:00 -04 -> 00:00 -05 (25-hour day)
+		expect(zonedDateBoundsMs('2024-11-03', 'America/Havana')).toEqual({
+			startOfDayMs: Date.UTC(2024, 10, 3, 4, 0, 0, 0),
+			endOfDayMs: Date.UTC(2024, 10, 4, 4, 59, 59, 999)
 		});
-		// America/Santiago 2026-04-04: end-of-day fall-back 24:00 -03 -> 23:00 -04 (25-hour day)
-		expect(zonedDateBoundsMs('2026-04-04', 'America/Santiago')).toEqual({
-			startOfDayMs: Date.UTC(2026, 3, 4, 3, 0, 0, 0),
-			endOfDayMs: Date.UTC(2026, 3, 5, 3, 59, 59, 999)
+		// America/Santiago 2024-04-06: end-of-day fall-back 24:00 -03 -> 23:00 -04 (25-hour day)
+		expect(zonedDateBoundsMs('2024-04-06', 'America/Santiago')).toEqual({
+			startOfDayMs: Date.UTC(2024, 3, 6, 3, 0, 0, 0),
+			endOfDayMs: Date.UTC(2024, 3, 7, 3, 59, 59, 999)
 		});
 		// Asia/Kathmandu (+05:45 fractional offset)
-		expect(zonedDateBoundsMs('2026-11-21', 'Asia/Kathmandu')).toEqual({
-			startOfDayMs: Date.UTC(2026, 10, 20, 18, 15, 0, 0),
-			endOfDayMs: Date.UTC(2026, 10, 21, 18, 14, 59, 999)
+		expect(zonedDateBoundsMs('2024-11-21', 'Asia/Kathmandu')).toEqual({
+			startOfDayMs: Date.UTC(2024, 10, 20, 18, 15, 0, 0),
+			endOfDayMs: Date.UTC(2024, 10, 21, 18, 14, 59, 999)
 		});
 		// Pacific/Apia skipped 2011-12-30 across the International Date Line
 		expect(zonedDateBoundsMs('2011-12-30', 'Pacific/Apia')).toBeNull();
 		// Browser-local fallback uses next-day midnight minus 1ms
-		const localBounds = zonedDateBoundsMs('2026-11-21', null);
+		const localBounds = zonedDateBoundsMs('2024-11-21', null);
 		expect(localBounds).toEqual({
-			startOfDayMs: new Date(2026, 10, 21, 0, 0, 0, 0).getTime(),
-			endOfDayMs: new Date(2026, 10, 22, 0, 0, 0, 0).getTime() - 1
+			startOfDayMs: new Date(2024, 10, 21, 0, 0, 0, 0).getTime(),
+			endOfDayMs: new Date(2024, 10, 22, 0, 0, 0, 0).getTime() - 1
 		});
 	});
 

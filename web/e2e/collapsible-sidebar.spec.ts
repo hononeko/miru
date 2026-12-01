@@ -89,6 +89,15 @@ test.describe('Collapsible sidebar across desktop and tablet viewports', () => {
 			await expect(sidebar).toHaveAttribute('data-collapsed', 'false');
 			expect((await sidebar.boundingBox())?.width).toBeCloseTo(240, 0);
 			expect(await page.evaluate(() => window.localStorage.getItem('miru-sidebar-collapsed'))).toBe('false');
+
+			// Sidebar profile card links to /profile and Quick Preferences opens the slim modal
+			await sidebar.getByRole('button', { name: 'Quick preferences' }).click();
+			const quickPrefs = page.locator('dialog[aria-labelledby="user-preferences-title"]');
+			await expect(quickPrefs.getByRole('heading', { name: 'Quick Preferences' })).toBeVisible();
+			await quickPrefs.getByRole('link', { name: /Open full Profile & account settings/ }).click();
+			await expect(quickPrefs).not.toBeVisible();
+			await expect(page).toHaveURL(`${miru.baseUrl}/profile`);
+			await expect(page.getByRole('heading', { name: 'Profile', exact: true })).toBeVisible();
 		} finally {
 			await context.close();
 		}

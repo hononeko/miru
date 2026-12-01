@@ -117,61 +117,70 @@ test.describe('Responsive mobile viewport: bottom navigation, compact cards & us
 		await mobileNav.getByRole('link', { name: 'Live' }).click();
 		await expect(page).toHaveURL(`${miru.baseUrl}/`);
 
-		// Open mobile bottom-nav Profile item (user preferences sheet)
-		const userMenuBtn = mobileNav.getByRole('button', { name: /Open user preferences/ });
-		await expect(userMenuBtn).toBeVisible();
-		await expect(userMenuBtn).toContainText('Profile');
-		await expect(mobileHeader.getByRole('button', { name: /Open user preferences/ })).toHaveCount(0);
-		await userMenuBtn.click();
+		// Open mobile bottom-nav Profile link (standalone /profile page)
+		const profileLink = mobileNav.getByRole('link', { name: 'Profile' });
+		await expect(profileLink).toBeVisible();
+		await expect(profileLink).toHaveAttribute('href', '/profile');
+		await expect(mobileHeader.getByRole('button', { name: /Quick preferences|Open user preferences/ })).toHaveCount(0);
+		await profileLink.click();
 
-		const prefsDialog = page.locator('dialog[aria-labelledby="user-preferences-title"]');
-		await expect(prefsDialog).toBeVisible();
-		await expect(prefsDialog.getByRole('heading', { name: E2E_ADMIN_USERNAME })).toBeVisible();
-		await expect(prefsDialog).toContainText('Admin');
+		await expect(page).toHaveURL(`${miru.baseUrl}/profile`);
+		await expect(profileLink).toHaveAttribute('aria-current', 'page');
+		await expect(profileLink).toHaveAttribute('data-active', 'true');
+		await expect(page.getByRole('heading', { name: 'Profile', exact: true })).toBeVisible();
+		await expect(page.getByText(`@${E2E_ADMIN_USERNAME}`)).toBeVisible();
+		await expect(page.getByRole('region', { name: 'Identity & Account' })).toContainText('Admin');
+		const profileHasOverflow = await page.evaluate(
+			() => document.documentElement.scrollWidth > document.documentElement.clientWidth
+		);
+		expect(profileHasOverflow).toBe(false);
 
-		// Open Year in Review directly from the Profile sheet on mobile without horizontal overflow
-		const wrappedLink = prefsDialog.getByRole('link', { name: /Year in Review/ });
+		// Open Year in Review directly from the Profile page on mobile without horizontal overflow
+		const wrappedLink = page.getByRole('link', { name: /Year in Review/ });
 		await expect(wrappedLink).toBeVisible();
 		await wrappedLink.click();
-		await expect(prefsDialog).not.toBeVisible();
 		await expect(page).toHaveURL(`${miru.baseUrl}/wrapped`);
 		await expect(page.getByRole('heading', { name: 'Year in Review' })).toBeVisible();
+		// Mobile Profile tab stays visually highlighted on /wrapped
+		await expect(profileLink).toHaveAttribute('data-active', 'true');
 		const wrappedHasOverflow = await page.evaluate(
 			() => document.documentElement.scrollWidth > document.documentElement.clientWidth
 		);
 		expect(wrappedHasOverflow).toBe(false);
 
-		// Re-open Profile sheet to test preferences and sign-out
-		await userMenuBtn.click();
-		await expect(prefsDialog).toBeVisible();
+		// Return to Profile page to test preferences persistence and sign-out
+		await profileLink.click();
+		await expect(page).toHaveURL(`${miru.baseUrl}/profile`);
+		const prefsSection = page.getByRole('region', { name: 'Display, Analytics & Motion' });
 
 		// Update Theme to Light & Time Format to 12-hour, save, and verify persistence across reload
-		await prefsDialog.getByRole('radiogroup', { name: 'Color theme' }).getByRole('radio', { name: 'Light' }).click();
-		await prefsDialog.getByRole('radiogroup', { name: 'Time format' }).getByRole('radio', { name: '12-hour' }).click();
-		await prefsDialog.getByRole('button', { name: 'Save Preferences' }).click();
-		await expect(prefsDialog).not.toBeVisible();
+		await prefsSection.getByRole('radiogroup', { name: 'Color theme' }).getByRole('radio', { name: 'Light' }).click();
+		await prefsSection.getByRole('radiogroup', { name: 'Time format' }).getByRole('radio', { name: '12-hour' }).click();
+		await prefsSection.getByRole('button', { name: 'Save Preferences' }).click();
+		await expect(prefsSection.getByRole('status')).toContainText('Preferences saved');
 
 		await expect
 			.poll(() => page.evaluate(() => document.documentElement.classList.contains('dark')))
 			.toBe(false);
 
 		await page.reload();
-		await mobileNav.getByRole('button', { name: /Open user preferences/ }).click();
-		await expect(prefsDialog).toBeVisible();
+		await expect(page.getByRole('heading', { name: 'Profile', exact: true })).toBeVisible();
+		const reloadedPrefs = page.getByRole('region', { name: 'Display, Analytics & Motion' });
 		await expect(
-			prefsDialog.getByRole('radiogroup', { name: 'Color theme' }).getByRole('radio', { name: 'Light' })
+			reloadedPrefs.getByRole('radiogroup', { name: 'Color theme' }).getByRole('radio', { name: 'Light' })
 		).toHaveAttribute('aria-checked', 'true');
 		await expect(
-			prefsDialog.getByRole('radiogroup', { name: 'Time format' }).getByRole('radio', { name: '12-hour' })
+			reloadedPrefs.getByRole('radiogroup', { name: 'Time format' }).getByRole('radio', { name: '12-hour' })
 		).toHaveAttribute('aria-checked', 'true');
 
-		// Sign out from mobile user menu, which asks first
-		const signOut = prefsDialog.getByRole('button', { name: 'Sign Out' });
-		const confirmation = prefsDialog.getByRole('group', { name: 'Sign out of Miru?' });
+		// Sign out from Profile page Security & Session section, which asks first
+		const securitySection = page.getByRole('region', { name: 'Security & Session' });
+		const signOut = securitySection.getByRole('button', { name: 'Sign Out' });
+		const confirmation = securitySection.getByRole('group', { name: 'Sign out of Miru?' });
 		await signOut.tap();
 		await confirmation.getByRole('button', { name: 'Cancel' }).tap();
 		await expect(confirmation).toBeHidden();
-		await expect(prefsDialog).toBeVisible();
+		await expect(page).toHaveURL(`${miru.baseUrl}/profile`);
 
 		await signOut.tap();
 		await confirmation.getByRole('button', { name: 'Sign Out' }).tap();

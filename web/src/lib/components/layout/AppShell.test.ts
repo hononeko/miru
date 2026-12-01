@@ -48,7 +48,9 @@ describe('AppShell user avatars', () => {
 		for (const img of imgs) {
 			expect(img.getAttribute('src')).toBe('/api/v1/users/u-1/avatar');
 		}
-		expect(screen.getAllByRole('button', { name: /^sergiu Admin Open user preferences$/ })).toHaveLength(1);
+		const profileLinks = screen.getAllByRole('link', { name: /^sergiu Admin Profile$/ });
+		expect(profileLinks).toHaveLength(1);
+		expect(profileLinks[0].getAttribute('href')).toBe('/profile');
 	});
 
 	it('labels the account with its display name, falling back to the username', () => {
@@ -71,8 +73,9 @@ describe('AppShell user avatars', () => {
 		expect(imgs.every((img) => img.getAttribute('src') === '/api/v1/users/acc-3/avatar?v=7')).toBe(true);
 		expect(screen.getAllByText('Elena K').length).toBeGreaterThanOrEqual(1);
 		expect(screen.queryByText('elena.k')).toBeNull();
-		const titles = screen.getAllByRole('button', { name: /Open user preferences/ }).map((b) => b.getAttribute('title'));
-		expect(titles.filter((t) => t === 'Elena K')).toHaveLength(1);
+		const mobileProfile = screen.getByTestId('mobile-profile-link');
+		expect(mobileProfile.getAttribute('title')).toBe('Elena K');
+		expect(mobileProfile.getAttribute('href')).toBe('/profile');
 	});
 
 	it('renders initial fallback across the unified sidebar and mobile bottom nav when avatarUrl is null', () => {
@@ -89,10 +92,11 @@ describe('AppShell user avatars', () => {
 		render(AppShell);
 
 		expect(screen.queryByRole('img')).toBeNull();
-		const buttons = screen.getAllByRole('button', { name: /Open user preferences/ });
-		expect(buttons).toHaveLength(2);
-		for (const button of buttons) {
-			expect(button.querySelector('span.rounded-full')?.textContent?.trim()).toBe('A');
+		const links = screen.getAllByRole('link', { name: /Profile$/ });
+		expect(links).toHaveLength(2);
+		for (const link of links) {
+			expect(link.getAttribute('href')).toBe('/profile');
+			expect(link.querySelector('span.rounded-full')?.textContent?.trim()).toBe('A');
 		}
 	});
 
@@ -299,13 +303,10 @@ describe('AppShell media server status', () => {
 		expect(header.querySelector('button[title]')).toBeNull();
 
 		const mobileNav = screen.getByRole('navigation', { name: 'Mobile navigation' });
-		const profileButton = screen.getByRole('button', { name: /^Profile Open user preferences$/ });
-		expect(mobileNav.contains(profileButton)).toBe(true);
-		expect(header.contains(profileButton)).toBe(false);
-		expect(profileButton.getAttribute('aria-expanded')).toBe('false');
-		await fireEvent.click(profileButton);
-		expect(profileButton.getAttribute('aria-expanded')).toBe('true');
-		preferencesStore.closeModal();
+		const profileLink = within(mobileNav).getByRole('link', { name: 'Profile' });
+		expect(profileLink.getAttribute('href')).toBe('/profile');
+		expect(mobileNav.contains(profileLink)).toBe(true);
+		expect(header.contains(profileLink)).toBe(false);
 
 		// In single-server mode, the live badge stays in the left group beside the logo and the right header cluster hides
 		serversStore.servers = [plex];
@@ -313,7 +314,7 @@ describe('AppShell media server status', () => {
 		expect(leftGroup.contains(header.querySelector('[data-badge="status"]'))).toBe(true);
 		expect(mobileTrigger()).toBeNull();
 		expect(header.children).toHaveLength(1);
-		expect(mobileNav.contains(profileButton)).toBe(true);
+		expect(mobileNav.contains(profileLink)).toBe(true);
 	});
 
 	it('shows Unknown for every server when the last status refresh failed', () => {
@@ -497,10 +498,11 @@ describe('AppShell sign out', () => {
 		expect(goto).not.toHaveBeenCalled();
 	});
 
-	it('does not leak the avatar fallback initial into the user menu accessible name when avatarUrl is null', () => {
+	it('does not leak the avatar fallback initial into the user profile link accessible name when avatarUrl is null', () => {
 		render(AppShell);
-		expect(screen.getByRole('button', { name: /^alice User Open user preferences$/ })).toBeTruthy();
-		expect(screen.getByRole('button', { name: /^Profile Open user preferences$/ })).toBeTruthy();
+		expect(screen.getByRole('link', { name: /^alice User Profile$/ })).toBeTruthy();
+		const mobileNav = screen.getByRole('navigation', { name: 'Mobile navigation' });
+		expect(within(mobileNav).getByRole('link', { name: /^Profile$/ })).toBeTruthy();
 	});
 
 	it('shows the Year in Review navigation link for regular viewers without internal codenames', () => {
@@ -618,16 +620,18 @@ describe('AppShell mobile Manage sheet', () => {
 		expect(desktopAdmin.previousElementSibling?.tagName).toBe('DIV');
 		expect(desktopWrapped.nextElementSibling).toBe(desktopAdmin.previousElementSibling);
 
-		// Mobile bottom nav keeps 5 slots (Live, History, Libraries, Manage, Profile) without adding /wrapped
+		// Mobile bottom nav keeps 5 slots (Live, History, Libraries, Manage, Profile) without /wrapped
 		const mobileNav = screen.getByRole('navigation', { name: 'Mobile navigation' });
 		expect(within(mobileNav).queryByRole('link', { name: 'Users' })).toBeNull();
 		expect(within(mobileNav).queryByRole('link', { name: 'Admin' })).toBeNull();
 		expect(within(mobileNav).queryByRole('link', { name: 'Year in Review' })).toBeNull();
-		expect(within(mobileNav).getAllByRole('link').map((el) => el.textContent?.trim())).toEqual([
-			'Live',
-			'History',
-			'Libraries'
+		expect(within(mobileNav).getAllByRole('link').map((el) => el.getAttribute('href'))).toEqual([
+			'/',
+			'/history',
+			'/libraries',
+			'/profile'
 		]);
+		expect(within(mobileNav).getByRole('link', { name: 'Profile' }).getAttribute('href')).toBe('/profile');
 
 		const manageBtn = within(mobileNav).getByRole('button', { name: 'Manage' });
 		expect(manageBtn.getAttribute('aria-haspopup')).toBe('dialog');
@@ -676,7 +680,7 @@ describe('AppShell mobile Manage sheet', () => {
 		expect(within(manageNav).getByRole('link', { name: /Admin/ }).getAttribute('aria-current')).toBeNull();
 	});
 
-	it('does not render the Manage button or sheet for regular USER accounts', () => {
+	it('gives regular USER accounts a 4-tab mobile bottom bar (excluding Year in Review) while keeping Year in Review in desktop nav', () => {
 		authStore.principal = {
 			accountId: 'acc-user',
 			username: 'viewer',
@@ -688,14 +692,67 @@ describe('AppShell mobile Manage sheet', () => {
 
 		render(AppShell);
 
-		const mobileNav = screen.getByRole('navigation', { name: 'Mobile navigation' });
-		expect(within(mobileNav).queryByRole('button', { name: 'Manage' })).toBeNull();
-		expect(within(mobileNav).getAllByRole('link').map((el) => el.textContent?.trim())).toEqual([
+		const desktopNav = screen.getByRole('navigation', { name: 'Primary navigation' });
+		expect(within(desktopNav).getAllByRole('link').map((el) => el.textContent?.trim())).toEqual([
 			'Live',
 			'History',
 			'Libraries',
 			'Year in Review'
 		]);
+
+		const mobileNav = screen.getByRole('navigation', { name: 'Mobile navigation' });
+		expect(within(mobileNav).queryByRole('button', { name: 'Manage' })).toBeNull();
+		expect(within(mobileNav).queryByRole('link', { name: 'Year in Review' })).toBeNull();
+		expect(within(mobileNav).getAllByRole('link').map((el) => el.getAttribute('href'))).toEqual([
+			'/',
+			'/history',
+			'/libraries',
+			'/profile'
+		]);
+		expect(within(mobileNav).getByRole('link', { name: 'Profile' }).getAttribute('href')).toBe('/profile');
+	});
+
+	it('marks Profile active on /profile across sidebar and mobile nav, and visually highlights mobile Profile on /wrapped', () => {
+		authStore.principal = {
+			accountId: 'acc-user',
+			username: 'viewer',
+			role: 'USER',
+			linkedMediaUserIds: ['u-2'],
+			authSource: 'SESSION_COOKIE',
+			avatarUrl: null
+		};
+		(page as unknown as { url: URL }).url = new URL('http://localhost/profile');
+
+		render(AppShell);
+
+		const sidebar = screen.getByTestId('app-sidebar');
+		const sidebarProfile = within(sidebar).getByRole('link', { name: /^viewer User Profile$/ });
+		expect(sidebarProfile.getAttribute('href')).toBe('/profile');
+		expect(sidebarProfile.getAttribute('aria-current')).toBe('page');
+		expect(sidebarProfile.className).toContain('bg-primary-soft');
+
+		const mobileNav = screen.getByRole('navigation', { name: 'Mobile navigation' });
+		const mobileProfile = within(mobileNav).getByRole('link', { name: 'Profile' });
+		expect(mobileProfile.getAttribute('aria-current')).toBe('page');
+		expect(mobileProfile.getAttribute('data-active')).toBe('true');
+
+		cleanup();
+		(page as unknown as { url: URL }).url = new URL('http://localhost/wrapped');
+		render(AppShell);
+
+		const desktopNav = screen.getByRole('navigation', { name: 'Primary navigation' });
+		expect(within(desktopNav).getByRole('link', { name: 'Year in Review' }).getAttribute('aria-current')).toBe('page');
+		const sidebarProfileOnWrapped = within(screen.getByTestId('app-sidebar')).getByRole('link', {
+			name: /^viewer User Profile$/
+		});
+		expect(sidebarProfileOnWrapped.getAttribute('aria-current')).toBeNull();
+
+		const mobileProfileOnWrapped = within(screen.getByRole('navigation', { name: 'Mobile navigation' })).getByRole(
+			'link',
+			{ name: 'Profile' }
+		);
+		expect(mobileProfileOnWrapped.getAttribute('aria-current')).toBeNull();
+		expect(mobileProfileOnWrapped.getAttribute('data-active')).toBe('true');
 	});
 });
 
@@ -1167,16 +1224,28 @@ describe('AppShell collapsible sidebar (desktop & tablet)', () => {
 		expect(window.localStorage.getItem('miru-sidebar-collapsed')).toBe('false');
 	});
 
-	it('opens UserPreferencesModal from the collapsed avatar button with principal title', async () => {
+	it('links the collapsed rail avatar to /profile with active styling and opens Quick Preferences from the expanded footer button', async () => {
 		createViewportController(1280);
-		window.localStorage.setItem('miru-sidebar-collapsed', 'true');
-
 		render(AppShell);
 
 		const sidebar = screen.getByTestId('app-sidebar');
-		const avatarBtn = within(sidebar).getByRole('button', { name: 'Open user preferences' });
-		expect(avatarBtn.getAttribute('title')).toBe('Sergiu');
-		await fireEvent.click(avatarBtn);
+		const quickPrefsBtn = within(sidebar).getByRole('button', { name: 'Quick preferences' });
+		expect(quickPrefsBtn.getAttribute('title')).toBe('Quick preferences');
+		await fireEvent.click(quickPrefsBtn);
 		expect(preferencesStore.modalOpen).toBe(true);
+		preferencesStore.closeModal();
+
+		// Collapsed icon rail links directly to /profile
+		cleanup();
+		window.localStorage.setItem('miru-sidebar-collapsed', 'true');
+		(page as unknown as { url: URL }).url = new URL('http://localhost/profile');
+		render(AppShell);
+
+		const collapsedSidebar = screen.getByTestId('app-sidebar');
+		const avatarLink = within(collapsedSidebar).getByRole('link', { name: 'Profile' });
+		expect(avatarLink.getAttribute('href')).toBe('/profile');
+		expect(avatarLink.getAttribute('title')).toBe('Sergiu — Profile');
+		expect(avatarLink.getAttribute('aria-current')).toBe('page');
+		expect(avatarLink.className).toContain('ring-primary');
 	});
 });

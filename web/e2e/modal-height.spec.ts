@@ -47,7 +47,7 @@ async function expectAutoFlexBasis(dialog: Locator) {
 }
 
 async function expectInsideViewport(page: Page, dialog: Locator) {
-	const footerButton = dialog.getByRole('button', { name: /^(Close|Save Preferences)$/ });
+	const footerButton = dialog.getByRole('button', { name: /^(Close|Save Preferences)$/ }).last();
 	await expect(footerButton).toBeInViewport({ ratio: 1 });
 	const box = await dialog.boundingBox();
 	const viewport = page.viewportSize();
@@ -81,20 +81,26 @@ test.describe('Modal height across phone, tablet and desktop viewports', () => {
 		test.describe(viewport.name, () => {
 			test.use({ viewport: { width: viewport.width, height: viewport.height } });
 
-			test('user preferences modal shows its content', async ({ page }) => {
-				await loginViaUi(page, miru.baseUrl, E2E_ADMIN_USERNAME, E2E_ADMIN_PASSWORD);
-				await page
-					.getByRole('button', { name: /user preferences/i })
-					.filter({ visible: true })
-					.first()
-					.click();
+			if (viewport.name !== 'phone') {
+				test('user preferences modal shows its content', async ({ page }) => {
+					await loginViaUi(page, miru.baseUrl, E2E_ADMIN_USERNAME, E2E_ADMIN_PASSWORD);
+					const expandSidebar = page.getByRole('button', { name: 'Expand sidebar' });
+					if (await expandSidebar.isVisible()) {
+						await expandSidebar.click();
+					}
+					await page
+						.getByRole('button', { name: 'Quick preferences' })
+						.filter({ visible: true })
+						.first()
+						.click();
 
-				const dialog = page.locator('dialog[aria-labelledby="user-preferences-title"]');
-				await expect(dialog).toBeVisible();
-				await expectAutoFlexBasis(dialog);
-				await expectModalUsesAvailableHeight(dialog);
-				await expectInsideViewport(page, dialog);
-			});
+					const dialog = page.locator('dialog[aria-labelledby="user-preferences-title"]');
+					await expect(dialog).toBeVisible();
+					await expectAutoFlexBasis(dialog);
+					await expectModalUsesAvailableHeight(dialog);
+					await expectInsideViewport(page, dialog);
+				});
+			}
 
 			test('media details modal shows its content', async ({ page }) => {
 				await loginViaUi(page, miru.baseUrl, E2E_ADMIN_USERNAME, E2E_ADMIN_PASSWORD);

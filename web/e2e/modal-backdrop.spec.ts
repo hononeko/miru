@@ -45,6 +45,7 @@ test.use({
 
 type ModalCase = {
 	name: string;
+	skipOnPhone?: boolean;
 	open: (page: Page) => Promise<Locator>;
 };
 
@@ -64,9 +65,14 @@ const MODALS: ModalCase[] = [
 	},
 	{
 		name: 'user preferences dialog',
+		skipOnPhone: true,
 		open: async (page) => {
+			const expandSidebar = page.getByRole('button', { name: 'Expand sidebar' });
+			if (await expandSidebar.isVisible()) {
+				await expandSidebar.click();
+			}
 			await page
-				.getByRole('button', { name: /user preferences/i })
+				.getByRole('button', { name: 'Quick preferences' })
 				.filter({ visible: true })
 				.first()
 				.click();
@@ -181,6 +187,7 @@ test.describe('Modals block the page behind them', () => {
 			test.use({ viewport: device.viewport, hasTouch: device.hasTouch, isMobile: device.isMobile });
 
 			for (const modal of MODALS) {
+				if (modal.skipOnPhone && device.name === 'phone touch') continue;
 				test(`${modal.name}: pressing the backdrop closes it without activating the page behind`, async ({
 					page,
 					backdropEnv
@@ -296,50 +303,32 @@ test.describe('Modals block the page behind them', () => {
 				await expect(page.getByLabel('Search playback history')).not.toHaveValue('');
 			});
 
-			test('user preferences dialog: signing out asks first, and dismissing that keeps the unsaved changes', async ({
-				page,
-				backdropEnv
-			}) => {
-				await openHistory(page, backdropEnv);
-				const dialog = await MODALS[1].open(page);
-				const press = (locator: Locator) => (device.hasTouch ? locator.tap() : locator.click());
-				const signOut = dialog.getByRole('button', { name: 'Sign Out' });
-				const confirmation = dialog.getByRole('group', { name: 'Sign out of Miru?' });
-				const draftChoice = dialog.getByRole('radio', { name: '12-hour' });
-				await press(draftChoice);
+			if (device.name !== 'phone touch') {
+				test('quick preferences dialog: dismissing via Escape or backdrop reverts unsaved preview changes', async ({
+					page,
+					backdropEnv
+				}) => {
+					await openHistory(page, backdropEnv);
+					const dialog = await MODALS[1].open(page);
+					const press = (locator: Locator) => (device.hasTouch ? locator.tap() : locator.click());
+					const initialDark = await page.evaluate(() => document.documentElement.classList.contains('dark'));
+					const alternateTheme = initialDark ? 'Light' : 'Dark';
 
-				const dismissals: Array<() => Promise<void>> = [
-					() => press(confirmation.getByRole('button', { name: 'Cancel' })),
-					() => page.keyboard.press('Escape'),
-					() => press(dialog.getByText('Time Format', { exact: true })),
-					async () => {
-						const point = await backdropPoint(page, dialog);
-						await (device.hasTouch ? page.touchscreen.tap(point.x, point.y) : page.mouse.click(point.x, point.y));
-					}
-				];
-				for (const dismiss of dismissals) {
-					await press(signOut);
-					await expect(confirmation).toContainText('Your unsaved changes will be lost.');
-					await expect(confirmation.getByRole('button', { name: 'Cancel' })).toBeFocused();
-					const inner = (await confirmation.boundingBox())!;
-					const outer = (await dialog.boundingBox())!;
-					expect(inner.x).toBeGreaterThanOrEqual(outer.x);
-					expect(inner.x + inner.width).toBeLessThanOrEqual(outer.x + outer.width);
-					expect(inner.y + inner.height).toBeLessThanOrEqual(outer.y + outer.height + 1);
+					await press(dialog.getByRole('radio', { name: alternateTheme }));
+					await expect(dialog.getByText('Unsaved changes')).toBeVisible();
+					await expect
+						.poll(() => page.evaluate(() => document.documentElement.classList.contains('dark')))
+						.toBe(!initialDark);
 
-					await dismiss();
-					await expect(confirmation).toBeHidden();
-					await expect(signOut).toBeFocused();
-					await page.waitForTimeout(300);
-					await expect(dialog).toBeVisible();
-					await expect(draftChoice).toHaveAttribute('aria-checked', 'true');
-				}
-
-				// With nothing to confirm, Escape closes the dialog as usual
-				await page.keyboard.press('Escape');
-				await expect(dialog).not.toBeVisible();
-				await expect(page).toHaveURL(`${backdropEnv.miru.baseUrl}/history`);
-			});
+					// Escape closes the dialog and reverts the live theme preview
+					await page.keyboard.press('Escape');
+					await expect(dialog).not.toBeVisible();
+					await expect
+						.poll(() => page.evaluate(() => document.documentElement.classList.contains('dark')))
+						.toBe(initialDark);
+					await expect(page).toHaveURL(`${backdropEnv.miru.baseUrl}/history`);
+				});
+			}
 
 			test('a dialog stays usable while the body ignores pointer events, as it does under a bits-ui dialog', async ({
 				page,
@@ -367,6 +356,7 @@ test.describe('Modals block the page behind them', () => {
 				await openHistory(page, backdropEnv);
 
 				for (const modal of MODALS.slice(0, 2)) {
+					if (modal.skipOnPhone && device.name === 'phone touch') continue;
 					const dialog = await modal.open(page);
 					const box = (await dialog.boundingBox())!;
 					const point = await backdropPoint(page, dialog);

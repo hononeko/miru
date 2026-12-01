@@ -85,4 +85,18 @@ describe('PlayRow', () => {
 		expect(screen.getByLabelText('Severance')).toBeTruthy();
 		vi.restoreAllMocks();
 	});
+
+	it('renders the entire card as a single clickable button when clickableCard is true without onopen', async () => {
+		const openSpy = vi.spyOn(mediaDetailsModal, 'open').mockResolvedValue(undefined);
+		render(PlayRow, {
+			props: { play: { ...play, thumbUrl: '/api/v1/media/201/thumb' }, showPoster: true, clickableCard: true }
+		});
+
+		const row = screen.getByTestId('play-row');
+		expect(row.tagName).toBe('BUTTON');
+		expect(row.querySelectorAll('button')).toHaveLength(0);
+		await fireEvent.click(row);
+		expect(openSpy).toHaveBeenCalledWith('201', { serverId: 'srv-1' });
+		vi.restoreAllMocks();
+	});
 });

@@ -28,6 +28,7 @@
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { serversStore } from '$stores/servers.svelte';
 	import { searchShortcut } from '$lib/actions/searchShortcut';
+	import { quickScrollToElement } from '$lib/motion';
 	import { latestRequest } from '$lib/latestRequest';
 	import { readRouteCache, writeRouteCache } from '$lib/routeCache';
 	import {
@@ -130,6 +131,22 @@
 
 	let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 	let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+	let cancelPlaybackLogScroll: (() => void) | null = null;
+
+	function scrollToPlaybackLog() {
+		cancelPlaybackLogScroll?.();
+		cancelPlaybackLogScroll = quickScrollToElement(playbackLogEl, { duration: 320 });
+	}
+
+	function handlePlaybackLogJump(event: MouseEvent) {
+		if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+		event.preventDefault();
+		const nextUrl = new URL(page.url.href);
+		nextUrl.hash = '#playback-log';
+		const targetPath = `${nextUrl.pathname}${nextUrl.search}${nextUrl.hash}`;
+		void Promise.resolve(replaceState(targetPath, page.state ?? {})).catch(() => {});
+		scrollToPlaybackLog();
+	}
 
 	function clearRefreshTimer() {
 		if (refreshTimer !== null) {
@@ -141,6 +158,8 @@
 	onDestroy(() => {
 		clearRefreshTimer();
 		if (debounceTimer) clearTimeout(debounceTimer);
+		cancelPlaybackLogScroll?.();
+		cancelPlaybackLogScroll = null;
 	});
 
 	function onSearchInput(val: string) {
@@ -199,9 +218,7 @@
 		toIso = window.to;
 		jumpStatus = null;
 		pageNum = 1;
-		if (typeof playbackLogEl?.scrollIntoView === 'function') {
-			playbackLogEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
-		}
+		scrollToPlaybackLog();
 	}
 
 	function goToPage(target: number) {
@@ -482,6 +499,19 @@
 
 	onMount(() => {
 		void loadUsers(selectedServerId);
+		const scrollIfHashMatches = () => {
+			if (window.location.hash !== '#playback-log') return;
+			void tick().then(() => {
+				if (typeof requestAnimationFrame === 'function') {
+					requestAnimationFrame(() => scrollToPlaybackLog());
+				} else {
+					scrollToPlaybackLog();
+				}
+			});
+		};
+		scrollIfHashMatches();
+		window.addEventListener('hashchange', scrollIfHashMatches);
+		return () => window.removeEventListener('hashchange', scrollIfHashMatches);
 	});
 
 	let lastUrlQ = $state<string | null>(null);
@@ -529,8 +559,8 @@
 				pageNum = 1;
 			}
 		}
-		if (jumpToLog && typeof playbackLogEl?.scrollIntoView === 'function') {
-			void tick().then(() => playbackLogEl?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+		if (jumpToLog && playbackLogEl) {
+			void tick().then(() => scrollToPlaybackLog());
 		}
 	});
 
@@ -621,6 +651,7 @@
 			{#if !authStore.isUnlinkedUser}
 				<a
 					href="#playback-log"
+					onclick={handlePlaybackLogJump}
 					class={buttonVariants({ variant: 'outline', size: 'sm' })}
 				>
 					Playback Log ↓

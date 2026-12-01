@@ -55,6 +55,7 @@
 					{showUser}
 					showServer={serversStore.hasMultipleServers || serversStore.isDisconnected(item.serverId)}
 					showPoster
+					clickableCard
 				/>
 			{/each}
 		</div>

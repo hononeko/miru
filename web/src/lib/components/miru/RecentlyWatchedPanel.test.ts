@@ -1,6 +1,7 @@
-import { cleanup, render, screen } from '@testing-library/svelte';
-import { afterEach, describe, expect, it } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { HistoryItemDto } from '$api/types';
+import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 import RecentlyWatchedPanel from './RecentlyWatchedPanel.svelte';
 
 function makePlay(id: string, title: string): HistoryItemDto {
@@ -53,7 +54,8 @@ describe('RecentlyWatchedPanel', () => {
 		);
 	});
 
-	it('renders standalone PlayRow poster cards in a 2-column grid and hides viewer names when showUser is false', () => {
+	it('renders standalone full-card clickable PlayRow poster cards in a 2-column grid and hides viewer names when showUser is false', async () => {
+		const openSpy = vi.spyOn(mediaDetailsModal, 'open').mockResolvedValue(undefined);
 		const { container, rerender } = render(RecentlyWatchedPanel, {
 			props: {
 				items: [makePlay('h-1', 'Spirited Away'), makePlay('h-2', 'Akira')],
@@ -66,10 +68,14 @@ describe('RecentlyWatchedPanel', () => {
 		expect(screen.getByText('Akira')).toBeTruthy();
 		expect(container.querySelector('.xl\\:grid-cols-2')).toBeTruthy();
 		const firstRow = screen.getAllByTestId('play-row')[0];
+		expect(firstRow.tagName).toBe('BUTTON');
 		expect(firstRow.className).toContain('border-border');
 		expect(firstRow.className).toContain('bg-surface');
 		expect(container.querySelector('img[src="/api/v1/media/rk-h-1/thumb?serverId=srv-1"]')).toBeTruthy();
 		expect(screen.getAllByText(/Alice/).length).toBe(2);
+
+		await fireEvent.click(firstRow);
+		expect(openSpy).toHaveBeenCalledWith('rk-h-1', { serverId: 'srv-1' });
 
 		rerender({
 			items: [{ ...makePlay('h-1', 'Spirited Away'), thumbUrl: null }],
@@ -78,5 +84,6 @@ describe('RecentlyWatchedPanel', () => {
 		});
 		expect(screen.queryByText(/Alice/)).toBeNull();
 		expect(container.querySelector('img')).toBeNull();
+		vi.restoreAllMocks();
 	});
 });

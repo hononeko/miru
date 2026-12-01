@@ -227,7 +227,11 @@ describe('PersonalHighlightsPeek', () => {
 		render(PersonalHighlightsPeek, { selectedServerId: null });
 		const region = await screen.findByRole('region', { name: 'Your Highlights' });
 
-		await fireEvent.click(within(region).getByRole('button', { name: 'Dismiss highlights' }));
+		const dismissBtn = within(region).getByRole('button', { name: 'Dismiss highlights' });
+		expect(dismissBtn.getAttribute('title')).toBe('Hide for this period (restore anytime in Profile)');
+		expect(dismissBtn.className).toContain('h-9');
+		expect(dismissBtn.className).toContain('w-9');
+		await fireEvent.click(dismissBtn);
 		expect(localStorage.getItem(HIGHLIGHTS_DISMISSED_STORAGE_KEY)).toBe('2026-04:evergreen');
 		expect(screen.queryByTestId('personal-highlights-peek')).toBeNull();
 

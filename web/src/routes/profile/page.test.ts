@@ -169,13 +169,14 @@ describe('Profile page (/profile)', () => {
 			'View server-wide annual playback highlights'
 		);
 
-		// Unlinked regular USER does not see Year in Review card
+		// Unlinked regular USER does not see Year in Review card or Live Activity highlights preference toggle
 		cleanup();
 		authStore.principal = { ...linkedUserPrincipal, role: 'USER', linkedMediaUserIds: [] };
 		render(ProfilePage);
 		expect(screen.queryByRole('link', { name: /Year in Review/ })).toBeNull();
+		expect(screen.queryByRole('switch', { name: 'Show highlights on Live Activity' })).toBeNull();
 
-		// AUTH_MODE=none sees server-wide subtitle, hides Identity & Security sections, and renders full-width single-column Display & Analytics
+		// AUTH_MODE=none sees server-wide subtitle, hides Identity & Security sections, hides Live Activity highlights toggle, and renders full-width single-column Display & Analytics
 		cleanup();
 		authStore.authMode = 'none';
 		authStore.principal = {
@@ -192,6 +193,7 @@ describe('Profile page (/profile)', () => {
 		expect(screen.queryByRole('heading', { name: 'Identity & Account' })).toBeNull();
 		expect(screen.queryByRole('heading', { name: 'Security & Session' })).toBeNull();
 		expect(screen.queryByRole('button', { name: 'Sign Out' })).toBeNull();
+		expect(screen.queryByRole('switch', { name: 'Show highlights on Live Activity' })).toBeNull();
 		expect(screen.getByRole('heading', { name: 'Display & Analytics' })).toBeTruthy();
 		expect(noneContainer.querySelector('.max-w-3xl')).toBeNull();
 		expect(noneContainer.querySelector('.xl\\:grid-cols-2')).toBeNull();
@@ -789,6 +791,7 @@ describe('Profile page (/profile)', () => {
 		expect(localStorage.getItem(HIGHLIGHTS_DISMISSED_STORAGE_KEY)).toBeNull();
 		await waitFor(() => {
 			expect(within(highlightsRegion).queryByRole('button', { name: 'Show on Live Activity' })).toBeNull();
+			expect(within(highlightsRegion).getByRole('status').textContent).toContain('Shown on Live Activity');
 		});
 
 		// Toggle Show highlights on Live Activity off and save
@@ -797,6 +800,12 @@ describe('Profile page (/profile)', () => {
 			name: 'Show highlights on Live Activity'
 		});
 		expect(highlightsSwitch.getAttribute('aria-checked')).toBe('true');
+		expect(highlightsSwitch.getAttribute('aria-describedby')).toBe('profile-dashboard-highlights-desc');
+		expect(
+			within(prefsRegion).getByText(
+				'Display timely personal highlights below Recently Watched on Live Activity.'
+			)
+		).toBeTruthy();
 
 		await fireEvent.click(highlightsSwitch);
 		expect(highlightsSwitch.getAttribute('aria-checked')).toBe('false');

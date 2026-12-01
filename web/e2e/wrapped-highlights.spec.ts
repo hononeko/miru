@@ -490,6 +490,7 @@ test.describe('Personal Wrapped Highlights & Patterns Deck (MRU-149)', () => {
 			await expect(restoreBtn).toBeVisible();
 			await restoreBtn.click();
 			await expect(restoreBtn).toHaveCount(0);
+			await expect(profileHighlights.getByRole('status')).toContainText('Shown on Live Activity');
 
 			await page.goto(`${miru.baseUrl}/`);
 			await expect(page.getByTestId('personal-highlights-peek')).toBeVisible();

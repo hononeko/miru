@@ -1,22 +1,38 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import TopWatchedPanel, { type TopWatchedItem } from './TopWatchedPanel.svelte';
+import type { TopMediaStatDto } from '$api/types';
+import TopWatchedPanel from './TopWatchedPanel.svelte';
 
-const sampleItems: TopWatchedItem[] = [
+const sampleShows: TopMediaStatDto[] = [
 	{
-		ratingKey: 'rk-1',
+		ratingKey: 'rk-s1',
 		title: 'Severance',
-		kind: 'TV Show',
 		playCount: 10,
 		watchDurationSec: 36_000,
-		thumbUrl: '/api/v1/media/rk-1/thumb'
+		thumbUrl: '/api/v1/media/rk-s1/thumb'
 	},
 	{
-		ratingKey: 'rk-2',
-		title: 'Spirited Away',
-		kind: 'Movie',
+		ratingKey: 'rk-s2',
+		title: 'Andor',
 		playCount: 5,
 		watchDurationSec: 9_000,
+		thumbUrl: null
+	}
+];
+
+const sampleMovies: TopMediaStatDto[] = [
+	{
+		ratingKey: 'rk-m1',
+		title: 'Spirited Away',
+		playCount: 4,
+		watchDurationSec: 10_000,
+		thumbUrl: '/api/v1/media/rk-m1/thumb'
+	},
+	{
+		ratingKey: 'rk-m2',
+		title: 'Akira',
+		playCount: 2,
+		watchDurationSec: 5_000,
 		thumbUrl: null
 	}
 ];
@@ -27,10 +43,11 @@ describe('TopWatchedPanel', () => {
 		vi.restoreAllMocks();
 	});
 
-	it('renders loading and empty states when items are empty', () => {
+	it('renders loading and empty states when both shows and movies are empty', async () => {
 		const { rerender } = render(TopWatchedPanel, {
 			props: {
-				items: [],
+				shows: [],
+				movies: [],
 				range: '30d',
 				metric: 'duration',
 				loading: true,
@@ -41,9 +58,11 @@ describe('TopWatchedPanel', () => {
 		expect(screen.getByRole('heading', { name: 'Top Watched (30d)' })).toBeTruthy();
 		expect(screen.getByText('By watch time')).toBeTruthy();
 		expect(screen.getByText('Loading stats…')).toBeTruthy();
+		expect(screen.getByRole('tab', { name: 'Shows' }).getAttribute('aria-selected')).toBe('true');
 
-		rerender({
-			items: [],
+		await rerender({
+			shows: [],
+			movies: [],
 			range: '7d',
 			metric: 'plays',
 			loading: false,
@@ -55,41 +74,71 @@ describe('TopWatchedPanel', () => {
 		expect(screen.getByText('No plays in this range')).toBeTruthy();
 	});
 
-	it('highlights rank 01, renders clean text-first rows without posters, and sizes duration proportion bars', () => {
+	it('defaults to Shows when both tabs have items, switches to Movies, and scales share bars per tab', async () => {
 		const { container } = render(TopWatchedPanel, {
 			props: {
-				items: sampleItems,
+				shows: sampleShows,
+				movies: sampleMovies,
 				range: '30d',
 				metric: 'duration',
 				onselect: vi.fn()
 			}
 		});
 
+		const tablist = screen.getByRole('tablist', { name: 'Top watched media type' });
+		const showsTab = screen.getByRole('tab', { name: 'Shows' });
+		const moviesTab = screen.getByRole('tab', { name: 'Movies' });
+		expect(tablist).toBeTruthy();
+		expect(showsTab.getAttribute('aria-selected')).toBe('true');
+		expect(moviesTab.getAttribute('aria-selected')).toBe('false');
+
+		const showsPanel = screen.getByRole('tabpanel');
+		expect(showsPanel.id).toBe('top-watched-panel-shows');
+		expect(showsTab.getAttribute('aria-controls')).toBe('top-watched-panel-shows');
+		expect(showsPanel.getAttribute('aria-labelledby')).toBe('top-watched-tab-shows');
+
+		// Shows tab renders text-first rows without posters
 		const rank1 = screen.getByText('01');
 		const rank2 = screen.getByText('02');
 		expect(rank1.className).toContain('text-primary-text');
 		expect(rank2.className).toContain('text-fg-muted');
 		expect(container.querySelector('img')).toBeNull();
-		expect(screen.getAllByText('Spirited Away')).toHaveLength(1);
+		expect(screen.getByText('Severance')).toBeTruthy();
+		expect(screen.getByText('Andor')).toBeTruthy();
+		expect(screen.queryByText('Spirited Away')).toBeNull();
 
 		// Duration mode shows watch time on right and play count in meta
-		expect(screen.getByText('TV Show · 10 plays')).toBeTruthy();
+		expect(screen.getByText('10 plays')).toBeTruthy();
 		expect(screen.getByText('10h 0m')).toBeTruthy();
-		expect(screen.getByText('Movie · 5 plays')).toBeTruthy();
+		expect(screen.getByText('5 plays')).toBeTruthy();
 		expect(screen.getByText('2h 30m')).toBeTruthy();
 
-		// Share bars: 36000/36000 = 100%, 9000/36000 = 25%
-		const bars = Array.from(container.querySelectorAll<HTMLElement>('[data-share-bar]'));
-		expect(bars.map((b) => b.style.transform)).toEqual(['scaleX(1)', 'scaleX(0.25)']);
-		expect(bars[0].className).toContain('bg-cyan');
-		expect(bars[0].className).not.toContain('bg-cyan/55');
-		expect(bars[1].className).toContain('bg-cyan/55');
+		// Shows share bars: 36000/36000 = 100%, 9000/36000 = 25%
+		const showBars = Array.from(container.querySelectorAll<HTMLElement>('[data-share-bar]'));
+		expect(showBars.map((b) => b.style.transform)).toEqual(['scaleX(1)', 'scaleX(0.25)']);
+		expect(showBars[0].className).toContain('bg-cyan');
+		expect(showBars[0].className).not.toContain('bg-cyan/55');
+		expect(showBars[1].className).toContain('bg-cyan/55');
+
+		// Switch to Movies tab
+		await fireEvent.click(moviesTab);
+		expect(moviesTab.getAttribute('aria-selected')).toBe('true');
+		expect(showsTab.getAttribute('aria-selected')).toBe('false');
+		expect(screen.getByRole('tabpanel').id).toBe('top-watched-panel-movies');
+		expect(screen.getByText('Spirited Away')).toBeTruthy();
+		expect(screen.getByText('Akira')).toBeTruthy();
+		expect(screen.queryByText('Severance')).toBeNull();
+
+		// Movies share bars scale against top movie (10000s), NOT top show (36000s): 10000/10000 = 100%, 5000/10000 = 50%
+		const movieBars = Array.from(container.querySelectorAll<HTMLElement>('[data-share-bar]'));
+		expect(movieBars.map((b) => b.style.transform)).toEqual(['scaleX(1)', 'scaleX(0.5)']);
 	});
 
 	it('swaps primary metric, meta line, header subtitle, and bar proportions when metric is plays', () => {
 		const { container } = render(TopWatchedPanel, {
 			props: {
-				items: sampleItems,
+				shows: sampleShows,
+				movies: sampleMovies,
 				range: '90d',
 				metric: 'plays',
 				onselect: vi.fn()
@@ -97,33 +146,132 @@ describe('TopWatchedPanel', () => {
 		});
 
 		expect(screen.getByText('By plays')).toBeTruthy();
-		expect(screen.getByText('TV Show · 10h 0m')).toBeTruthy();
+		expect(screen.getByText('10h 0m')).toBeTruthy();
 		expect(screen.getByText('10 plays')).toBeTruthy();
-		expect(screen.getByText('Movie · 2h 30m')).toBeTruthy();
+		expect(screen.getByText('2h 30m')).toBeTruthy();
 		expect(screen.getByText('5 plays')).toBeTruthy();
 
 		const bars = Array.from(container.querySelectorAll<HTMLElement>('[data-share-bar]'));
 		expect(bars.map((b) => b.style.transform)).toEqual(['scaleX(1)', 'scaleX(0.5)']);
 	});
 
-	it('calls onselect with the clicked item and exposes clear click affordances', async () => {
+	it('auto-selects Movies when only movies have plays, and lets users inspect an empty tab', async () => {
+		const { rerender } = render(TopWatchedPanel, {
+			props: {
+				shows: [],
+				movies: sampleMovies,
+				range: '30d',
+				metric: 'plays',
+				onselect: vi.fn()
+			}
+		});
+
+		expect(screen.getByRole('tab', { name: 'Movies' }).getAttribute('aria-selected')).toBe('true');
+		expect(screen.getByText('Spirited Away')).toBeTruthy();
+
+		// Clicking empty Shows tab shows a tab-specific empty state without bouncing back
+		await fireEvent.click(screen.getByRole('tab', { name: 'Shows' }));
+		expect(screen.getByRole('tab', { name: 'Shows' }).getAttribute('aria-selected')).toBe('true');
+		expect(screen.getByText('No show plays in this range')).toBeTruthy();
+
+		// When data updates so both tabs have items, user selection (Shows) is preserved
+		await rerender({
+			shows: sampleShows,
+			movies: sampleMovies,
+			range: '90d',
+			metric: 'plays',
+			onselect: vi.fn()
+		});
+		expect(screen.getByRole('tab', { name: 'Shows' }).getAttribute('aria-selected')).toBe('true');
+		expect(screen.getByText('Severance')).toBeTruthy();
+
+		// Explicit user switch to Movies stays on Movies across range updates when both are non-empty
+		await fireEvent.click(screen.getByRole('tab', { name: 'Movies' }));
+		expect(screen.getByRole('tab', { name: 'Movies' }).getAttribute('aria-selected')).toBe('true');
+		await rerender({
+			shows: sampleShows,
+			movies: sampleMovies,
+			range: '30d',
+			metric: 'plays',
+			onselect: vi.fn()
+		});
+		expect(screen.getByRole('tab', { name: 'Movies' }).getAttribute('aria-selected')).toBe('true');
+
+		// When a filter update empties Movies while Shows still has items, auto-selects Shows
+		await rerender({
+			shows: sampleShows,
+			movies: [],
+			range: '7d',
+			metric: 'plays',
+			onselect: vi.fn()
+		});
+		expect(screen.getByRole('tab', { name: 'Shows' }).getAttribute('aria-selected')).toBe('true');
+		expect(screen.getByText('Severance')).toBeTruthy();
+
+		// Clicking empty Movies tab displays movie-specific empty message
+		await fireEvent.click(screen.getByRole('tab', { name: 'Movies' }));
+		expect(screen.getByText('No movie plays in this range')).toBeTruthy();
+	});
+
+	it('slices each tab independently to at most 5 items', async () => {
+		const sixShows: TopMediaStatDto[] = Array.from({ length: 6 }, (_, i) => ({
+			ratingKey: `rk-s-${i + 1}`,
+			title: `Show ${i + 1}`,
+			playCount: 10 - i,
+			watchDurationSec: (10 - i) * 1_800,
+			thumbUrl: null
+		}));
+		const sixMovies: TopMediaStatDto[] = Array.from({ length: 6 }, (_, i) => ({
+			ratingKey: `rk-m-${i + 1}`,
+			title: `Movie ${i + 1}`,
+			playCount: 8 - i,
+			watchDurationSec: (8 - i) * 3_600,
+			thumbUrl: null
+		}));
+
+		render(TopWatchedPanel, {
+			props: {
+				shows: sixShows,
+				movies: sixMovies,
+				range: '30d',
+				metric: 'plays',
+				onselect: vi.fn()
+			}
+		});
+
+		expect(screen.getByText('Show 1')).toBeTruthy();
+		expect(screen.getByText('Show 5')).toBeTruthy();
+		expect(screen.getByText('05')).toBeTruthy();
+		expect(screen.queryByText('Show 6')).toBeNull();
+
+		await fireEvent.click(screen.getByRole('tab', { name: 'Movies' }));
+		expect(screen.getByText('Movie 1')).toBeTruthy();
+		expect(screen.getByText('Movie 5')).toBeTruthy();
+		expect(screen.queryByText('Movie 6')).toBeNull();
+	});
+
+	it('calls onselect with the clicked item, its media kind, and anchor element', async () => {
 		const onselect = vi.fn();
 		render(TopWatchedPanel, {
 			props: {
-				items: sampleItems,
+				shows: sampleShows,
+				movies: sampleMovies,
 				range: '30d',
 				metric: 'duration',
 				onselect
 			}
 		});
 
-		const buttons = screen.getAllByRole('button');
-		expect(buttons).toHaveLength(2);
-		expect(buttons[0].getAttribute('title')).toBe('View details for Severance');
-		expect(buttons[0].querySelector('svg')).toBeTruthy();
+		const showButton = screen.getByRole('button', { name: /Severance/ });
+		expect(showButton.getAttribute('title')).toBe('View details for Severance');
+		expect(showButton.querySelector('svg')).toBeTruthy();
 
-		await fireEvent.click(buttons[1]);
-		expect(onselect).toHaveBeenCalledTimes(1);
-		expect(onselect).toHaveBeenCalledWith(sampleItems[1], buttons[1]);
+		await fireEvent.click(showButton);
+		expect(onselect).toHaveBeenCalledWith({ ...sampleShows[0], kind: 'TV Show' }, showButton);
+
+		await fireEvent.click(screen.getByRole('tab', { name: 'Movies' }));
+		const movieButton = screen.getByRole('button', { name: /Akira/ });
+		await fireEvent.click(movieButton);
+		expect(onselect).toHaveBeenCalledWith({ ...sampleMovies[1], kind: 'Movie' }, movieButton);
 	});
 });

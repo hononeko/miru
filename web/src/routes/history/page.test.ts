@@ -1173,7 +1173,7 @@ describe('History Activity Overview & Playback Log layout', () => {
 		await waitFor(() => expect(screen.getByText('No plays recorded')).toBeTruthy());
 	});
 
-	it('renders up to 5 Top Watched entries with share bars (without posters) and opens MediaDetailsModal on click', async () => {
+	it('renders Top Watched with Shows and Movies tabs (up to 5 per tab, without posters) and opens MediaDetailsModal on click', async () => {
 		const openSpy = vi.spyOn(mediaDetailsModal, 'open').mockResolvedValue(undefined);
 		const overviewWithTop: OverviewStatsResponse = {
 			...makeRichOverview(),
@@ -1216,6 +1216,27 @@ describe('History Activity Overview & Playback Log layout', () => {
 					thumbUrl: null
 				},
 				{
+					ratingKey: 'rk-m3',
+					title: 'Arrival',
+					playCount: 2,
+					watchDurationSec: 6_900,
+					thumbUrl: null
+				},
+				{
+					ratingKey: 'rk-m4',
+					title: 'Blade Runner',
+					playCount: 1,
+					watchDurationSec: 6_800,
+					thumbUrl: null
+				},
+				{
+					ratingKey: 'rk-m5',
+					title: 'Interstellar',
+					playCount: 1,
+					watchDurationSec: 6_500,
+					thumbUrl: null
+				},
+				{
 					ratingKey: 'rk-sixth',
 					title: 'Overflow Sixth',
 					playCount: 1,
@@ -1248,12 +1269,16 @@ describe('History Activity Overview & Playback Log layout', () => {
 		const showBtn = await screen.findByRole('button', { name: /Severance/ });
 		expect(showBtn.getAttribute('title')).toBe('View details for Severance');
 		expect(container.querySelector('img[src="/api/v1/media/rk-sev/thumb"]')).toBeNull();
-		expect(screen.getByText('05')).toBeTruthy();
-		expect(screen.getByRole('button', { name: /Akira/ })).toBeTruthy();
-		expect(screen.queryByText('Overflow Sixth')).toBeNull();
+		expect(screen.getByRole('tab', { name: 'Shows' }).getAttribute('aria-selected')).toBe('true');
+		expect(screen.queryByRole('button', { name: /Dune/ })).toBeNull();
 
 		await fireEvent.click(showBtn);
 		expect(openSpy).toHaveBeenCalledWith('rk-sev', expect.objectContaining({ preferSeries: true }));
+
+		await fireEvent.click(screen.getByRole('tab', { name: 'Movies' }));
+		expect(screen.getByText('05')).toBeTruthy();
+		expect(screen.getByRole('button', { name: /Akira/ })).toBeTruthy();
+		expect(screen.queryByText('Overflow Sixth')).toBeNull();
 
 		const movieBtn = screen.getByRole('button', { name: /Dune/ });
 		await fireEvent.click(movieBtn);

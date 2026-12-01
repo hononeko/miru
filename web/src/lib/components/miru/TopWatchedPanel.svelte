@@ -1,13 +1,23 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import type { AnalyticsMetricPreference, StatsRange, TopMediaStatDto } from '$api/types';
+	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import { cn, formatCount, formatDurationSec, statBarScale } from '$lib/utils';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 
+	export type TopWatchedTab = 'shows' | 'movies';
 	export type TopWatchedItem = TopMediaStatDto & { kind: 'TV Show' | 'Movie' };
 
+	const MAX_ITEMS = 5;
+	const TAB_OPTIONS: ReadonlyArray<SegmentOption<TopWatchedTab>> = [
+		{ value: 'shows', label: 'Shows' },
+		{ value: 'movies', label: 'Movies' }
+	];
+
 	type Props = {
-		items: TopWatchedItem[];
+		shows: TopMediaStatDto[];
+		movies: TopMediaStatDto[];
 		range: StatsRange;
 		metric: AnalyticsMetricPreference;
 		loading?: boolean;
@@ -16,7 +26,8 @@
 	};
 
 	let {
-		items,
+		shows,
+		movies,
 		range,
 		metric,
 		loading = false,
@@ -24,12 +35,47 @@
 		class: className = ''
 	}: Props = $props();
 
+	let selectedTab = $state<TopWatchedTab | null>(null);
+	let animateTabPanel = $state(false);
+
+	const activeTab = $derived.by<TopWatchedTab>(() => {
+		if (selectedTab !== null) return selectedTab;
+		if (shows.length === 0 && movies.length > 0) return 'movies';
+		return 'shows';
+	});
+
+	$effect(() => {
+		const hasShows = shows.length > 0;
+		const hasMovies = movies.length > 0;
+		const current = untrack(() => selectedTab);
+		if (current === 'shows' && !hasShows && hasMovies) {
+			selectedTab = null;
+		} else if (current === 'movies' && !hasMovies && hasShows) {
+			selectedTab = null;
+		}
+	});
+
+	function handleTabChange(next: TopWatchedTab) {
+		if (next === activeTab) return;
+		animateTabPanel = true;
+		selectedTab = next;
+	}
+
+	const activeKind = $derived<'TV Show' | 'Movie'>(activeTab === 'shows' ? 'TV Show' : 'Movie');
+	const visibleItems = $derived((activeTab === 'shows' ? shows : movies).slice(0, MAX_ITEMS));
+
 	const maxMetricValue = $derived(
 		Math.max(
 			1,
-			...items.map((item) => (metric === 'duration' ? item.watchDurationSec : item.playCount))
+			...visibleItems.map((item) => (metric === 'duration' ? item.watchDurationSec : item.playCount))
 		)
 	);
+
+	const emptyMessage = $derived.by(() => {
+		if (loading) return 'Loading stats…';
+		if (shows.length === 0 && movies.length === 0) return 'No plays in this range';
+		return activeTab === 'shows' ? 'No show plays in this range' : 'No movie plays in this range';
+	});
 </script>
 
 <div
@@ -39,74 +85,93 @@
 		className
 	)}
 >
-	<div class="flex items-baseline justify-between gap-2">
-		<h3 class="font-heading text-sm font-semibold text-fg-primary">Top Watched ({range})</h3>
-		<span class="text-xs text-fg-muted">
-			{metric === 'duration' ? 'By watch time' : 'By plays'}
-		</span>
+	<div class="flex flex-wrap items-center justify-between gap-2">
+		<div class="min-w-0">
+			<h3 class="font-heading text-sm font-semibold text-fg-primary">Top Watched ({range})</h3>
+			<p class="text-xs text-fg-muted">
+				{metric === 'duration' ? 'By watch time' : 'By plays'}
+			</p>
+		</div>
+		<SegmentedControl
+			options={TAB_OPTIONS}
+			value={activeTab}
+			onchange={handleTabChange}
+			label="Top watched media type"
+			role="tablist"
+			idPrefix="top-watched"
+		/>
 	</div>
 
-	{#if items.length === 0}
+	{#key activeTab}
 		<div
-			class="flex flex-1 items-center justify-center rounded-lg bg-elevated/50 py-8 text-xs text-fg-muted"
+			role="tabpanel"
+			id={`top-watched-panel-${activeTab}`}
+			aria-labelledby={`top-watched-tab-${activeTab}`}
+			class={cn('flex flex-1 flex-col', animateTabPanel && 'animate-panel-in')}
 		>
-			{loading ? 'Loading stats…' : 'No plays in this range'}
-		</div>
-	{:else}
-		<ol class="flex flex-col gap-2">
-			{#each items as item, idx (`${item.kind}:${item.ratingKey}:${idx}`)}
-				{@const itemVal = metric === 'duration' ? item.watchDurationSec : item.playCount}
-				<li>
-					<button
-						type="button"
-						onclick={(e) => onselect(item, e.currentTarget)}
-						title={`View details for ${item.title}`}
-						class="group flex w-full cursor-pointer items-center gap-3 rounded-lg bg-elevated px-3 py-2 text-left transition-[background-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
-					>
-						<span
-							class={cn(
-								'w-5 shrink-0 text-center font-mono text-xs font-bold tabular-nums',
-								idx === 0 ? 'text-primary-text' : 'text-fg-muted'
-							)}
-						>
-							{String(idx + 1).padStart(2, '0')}
-						</span>
-						<div class="flex min-w-0 flex-1 flex-col gap-1">
-							<p
-								class="truncate font-heading text-xs font-semibold text-fg-primary transition-colors motion-reduce:transition-none group-hover:text-cyan-hi"
+			{#if visibleItems.length === 0}
+				<div
+					class="flex flex-1 items-center justify-center rounded-lg bg-elevated/50 py-8 text-xs text-fg-muted"
+				>
+					{emptyMessage}
+				</div>
+			{:else}
+				<ol class="flex flex-col gap-2">
+					{#each visibleItems as item, idx (`${activeTab}:${item.ratingKey}:${idx}`)}
+						{@const itemVal = metric === 'duration' ? item.watchDurationSec : item.playCount}
+						<li>
+							<button
+								type="button"
+								onclick={(e) => onselect({ ...item, kind: activeKind }, e.currentTarget)}
+								title={`View details for ${item.title}`}
+								class="group flex w-full cursor-pointer items-center gap-3 rounded-lg bg-elevated px-3 py-2 text-left transition-[background-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
 							>
-								{item.title}
-							</p>
-							<p class="truncate text-xs text-fg-muted">
-								{item.kind} · {metric === 'duration'
-									? formatCount(item.playCount, 'play', 'plays')
-									: formatDurationSec(item.watchDurationSec)}
-							</p>
-							<div class="mt-0.5 h-1 w-full overflow-hidden rounded-full bg-subtle">
-								<div
-									data-share-bar
+								<span
 									class={cn(
-										'h-full w-full origin-left rounded-full transition-transform duration-500 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
-										idx === 0 ? 'bg-cyan' : 'bg-cyan/55'
+										'w-5 shrink-0 text-center font-mono text-xs font-bold tabular-nums',
+										idx === 0 ? 'text-primary-text' : 'text-fg-muted'
 									)}
-									style:transform={statBarScale((itemVal / maxMetricValue) * 100)}
-								></div>
-							</div>
-						</div>
-						<div class="flex shrink-0 items-center gap-1.5">
-							<span class="font-mono text-xs font-semibold text-fg-primary tabular-nums">
-								{metric === 'duration'
-									? formatDurationSec(item.watchDurationSec)
-									: formatCount(item.playCount, 'play', 'plays')}
-							</span>
-							<ChevronRight
-								class="h-4 w-4 text-fg-muted transition-[color,transform] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0"
-								aria-hidden="true"
-							/>
-						</div>
-					</button>
-				</li>
-			{/each}
-		</ol>
-	{/if}
+								>
+									{String(idx + 1).padStart(2, '0')}
+								</span>
+								<div class="flex min-w-0 flex-1 flex-col gap-1">
+									<p
+										class="truncate font-heading text-xs font-semibold text-fg-primary transition-colors motion-reduce:transition-none group-hover:text-cyan-hi"
+									>
+										{item.title}
+									</p>
+									<p class="truncate font-mono text-xs text-fg-muted tabular-nums">
+										{metric === 'duration'
+											? formatCount(item.playCount, 'play', 'plays')
+											: formatDurationSec(item.watchDurationSec)}
+									</p>
+									<div class="mt-0.5 h-1 w-full overflow-hidden rounded-full bg-subtle">
+										<div
+											data-share-bar
+											class={cn(
+												'h-full w-full origin-left rounded-full transition-transform duration-500 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
+												idx === 0 ? 'bg-cyan' : 'bg-cyan/55'
+											)}
+											style:transform={statBarScale((itemVal / maxMetricValue) * 100)}
+										></div>
+									</div>
+								</div>
+								<div class="flex shrink-0 items-center gap-1.5">
+									<span class="font-mono text-xs font-semibold text-fg-primary tabular-nums">
+										{metric === 'duration'
+											? formatDurationSec(item.watchDurationSec)
+											: formatCount(item.playCount, 'play', 'plays')}
+									</span>
+									<ChevronRight
+										class="h-4 w-4 text-fg-muted transition-[color,transform] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0"
+										aria-hidden="true"
+									/>
+								</div>
+							</button>
+						</li>
+					{/each}
+				</ol>
+			{/if}
+		</div>
+	{/key}
 </div>

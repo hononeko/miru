@@ -215,21 +215,6 @@
 			void loadHeatmap(hr, m, sid);
 		});
 	});
-
-	const topWatched = $derived.by(() => {
-		if (!overview) return [];
-		const combined = [
-			...(overview.topShows ?? []).map((s) => ({ ...s, kind: 'TV Show' as const })),
-			...(overview.topMovies ?? []).map((m) => ({ ...m, kind: 'Movie' as const }))
-		];
-		return combined
-			.sort((a, b) =>
-				analyticsMetric === 'duration'
-					? b.watchDurationSec - a.watchDurationSec || b.playCount - a.playCount
-					: b.playCount - a.playCount || b.watchDurationSec - a.watchDurationSec
-			)
-			.slice(0, 5);
-	});
 </script>
 
 <section aria-label="Activity overview" class="flex flex-col gap-4">
@@ -328,7 +313,8 @@
 			/>
 
 			<TopWatchedPanel
-				items={topWatched}
+				shows={overview?.topShows ?? []}
+				movies={overview?.topMovies ?? []}
 				{range}
 				metric={analyticsMetric}
 				loading={loadingStats && !overview}

@@ -142,17 +142,24 @@ test.describe('Live Activity SSE, stream lifecycle, KPI strip & Top Watched rang
 
 		await timeRangeGroup.getByRole('radio', { name: '7d', exact: true }).click();
 		await expect(topWatchedCard.getByRole('heading', { name: 'Top Watched (7d)' })).toBeVisible();
+		await expect(topWatchedCard.getByRole('tab', { name: 'Shows' })).toHaveAttribute('aria-selected', 'true');
+		await expect(topWatchedCard).toContainText('Severance');
+
+		await topWatchedCard.getByRole('tab', { name: 'Movies' }).click();
+		await expect(topWatchedCard.getByRole('tab', { name: 'Movies' })).toHaveAttribute('aria-selected', 'true');
 		await expect(topWatchedCard).toContainText('Spirited Away');
 		await expect(topWatchedCard).not.toContainText('Akira');
 		await expect(topWatchedCard).not.toContainText('Blade Runner 2049');
 
 		await timeRangeGroup.getByRole('radio', { name: '30d', exact: true }).click();
 		await expect(topWatchedCard.getByRole('heading', { name: 'Top Watched (30d)' })).toBeVisible();
+		await expect(topWatchedCard.getByRole('tab', { name: 'Movies' })).toHaveAttribute('aria-selected', 'true');
 		await expect(topWatchedCard).toContainText('Akira');
 		await expect(topWatchedCard).not.toContainText('Blade Runner 2049');
 
 		await timeRangeGroup.getByRole('radio', { name: '90d', exact: true }).click();
 		await expect(topWatchedCard.getByRole('heading', { name: 'Top Watched (90d)' })).toBeVisible();
+		await expect(topWatchedCard.getByRole('tab', { name: 'Movies' })).toHaveAttribute('aria-selected', 'true');
 		await expect(topWatchedCard).toContainText('Blade Runner 2049');
 		await expect(overviewMetrics).toContainText('Direct Play (90d)');
 

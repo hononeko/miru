@@ -5,7 +5,7 @@
 	import Timestamp from '$components/ui/Timestamp.svelte';
 	import ProxiedImage from './ProxiedImage.svelte';
 	import ServerBadge from './ServerBadge.svelte';
-	import { preferencesStore } from '$stores/preferences.svelte';
+	import { authStore } from '$stores/auth.svelte';
 	import { serversStore } from '$stores/servers.svelte';
 	import {
 		formatBandwidthKbps,
@@ -79,7 +79,7 @@
 			type="button"
 			onclick={() => onopenMedia(detail.media.ratingKey, detail.serverId)}
 			aria-label={`View media details for ${titles.primary}`}
-			class="shrink-0 cursor-pointer rounded-lg transition-transform hover:scale-[1.02]"
+			class="shrink-0 cursor-pointer rounded-lg transition-transform hover:scale-[1.02] motion-reduce:transition-none motion-reduce:hover:scale-100"
 		>
 			<ProxiedImage
 				src={detail.media.thumbUrl}
@@ -113,18 +113,20 @@
 						wrap
 					/>
 				{/if}
-				{#if detail.userDeactivated}
-					<!-- No user page exists for a user who lost access, so there is nothing to link to. -->
-					<Tag tone="neutral">{userLabel}</Tag>
-				{:else if userLabel}
-					<a href={`/users/${encodeURIComponent(detail.userId)}`}>
+				{#if userLabel}
+					{#if authStore.isAdmin && !detail.userDeactivated}
+						<a href={`/users/${encodeURIComponent(detail.userId)}`}>
+							<Tag tone="neutral">{userLabel}</Tag>
+						</a>
+					{:else}
+						<!-- Non-admin viewers and deactivated users do not link to /users/[id]. -->
 						<Tag tone="neutral">{userLabel}</Tag>
-					</a>
+					{/if}
 				{/if}
 				<button
 					type="button"
 					onclick={() => onopenMedia(detail.media.ratingKey, detail.serverId)}
-					class="cursor-pointer font-heading text-xs font-semibold text-cyan-hi hover:underline"
+					class="inline-flex min-h-6 cursor-pointer items-center font-heading text-xs font-semibold text-cyan-hi hover:underline"
 				>
 					Media info →
 				</button>
@@ -133,7 +135,7 @@
 	</div>
 
 	<!-- Completion bar -->
-	<div class="flex flex-col gap-2 rounded-xl border border-border bg-elevated p-3">
+	<div class="flex flex-col gap-2 rounded-xl bg-elevated p-3">
 		<div class="flex items-center justify-between text-xs">
 			<span class="font-heading font-semibold text-fg-secondary">Completion</span>
 			<span class="font-mono font-semibold text-cyan-hi tabular-nums">
@@ -149,7 +151,7 @@
 	</div>
 
 	<!-- Stream & Transcode -->
-	<div class="flex flex-col gap-2 rounded-xl border border-border bg-elevated p-3.5">
+	<div class="flex flex-col gap-2 rounded-xl bg-elevated p-3.5">
 		<h4 class="font-heading text-xs font-semibold text-fg-primary">
 			Stream & Transcode
 		</h4>
@@ -179,12 +181,12 @@
 			{#if subtitleSummary}
 				<div class="flex items-center justify-between gap-2">
 					<dt class="text-fg-muted">Subtitles</dt>
-					<dd class="font-mono text-xs text-fg-primary">{subtitleSummary}</dd>
+					<dd class="text-xs font-medium text-fg-primary">{subtitleSummary}</dd>
 				</div>
 			{/if}
 			<div class="flex items-center justify-between gap-2">
 				<dt class="text-fg-muted">Hardware Accel</dt>
-				<dd class="font-mono text-xs text-fg-primary">
+				<dd class="text-xs font-medium text-fg-primary">
 					{detail.streamTech.hwTranscode ? 'Enabled (HW)' : 'No'}
 				</dd>
 			</div>
@@ -198,7 +200,7 @@
 	</div>
 
 	<!-- Player & Network -->
-	<div class="flex flex-col gap-2 rounded-xl border border-border bg-elevated p-3.5">
+	<div class="flex flex-col gap-2 rounded-xl bg-elevated p-3.5">
 		<h4 class="font-heading text-xs font-semibold text-fg-primary">
 			Player & Network
 		</h4>
@@ -223,7 +225,7 @@
 	</div>
 
 	<!-- Session Timing -->
-	<div class="flex flex-col gap-2 rounded-xl border border-border bg-elevated p-3.5">
+	<div class="flex flex-col gap-2 rounded-xl bg-elevated p-3.5">
 		<h4 class="font-heading text-xs font-semibold text-fg-primary">
 			Session Timing
 		</h4>

@@ -1,5 +1,7 @@
 <script lang="ts">
+	import { tick } from 'svelte';
 	import Calendar from '@lucide/svelte/icons/calendar';
+	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 	import Flame from '@lucide/svelte/icons/flame';
 	import Sparkles from '@lucide/svelte/icons/sparkles';
 	import type { AnalyticsMetricPreference, WrappedStatsResponse } from '$api/types';
@@ -9,6 +11,7 @@
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import Sheet from '$components/ui/Sheet.svelte';
 	import Tag from '$components/ui/Tag.svelte';
+	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { formatCount, formatDurationSec, formatStatPercent } from '$lib/utils';
 
 	type Props = {
@@ -20,6 +23,7 @@
 		onyearchange: (year: number) => void;
 		subjectName: string;
 		analyticsMetric: AnalyticsMetricPreference;
+		serverId?: string | null;
 	};
 
 	let {
@@ -30,23 +34,58 @@
 		years,
 		onyearchange,
 		subjectName,
-		analyticsMetric
+		analyticsMetric,
+		serverId = null
 	}: Props = $props();
 
 	let sheetOpen = $state(false);
 
 	const yearOptions = $derived<SegmentOption<number>[]>(years.map((y) => ({ value: y, label: String(y) })));
 
+	function formatMonthTick(value: number): string {
+		if (analyticsMetric === 'duration') {
+			if (value <= 0) return '0m';
+			if (value >= 3600) {
+				const hours = value / 3600;
+				return hours < 10 && !Number.isInteger(Math.round(hours * 2) / 2)
+					? `${Math.round(hours)}h`
+					: `${Number.isInteger(hours) ? hours : hours.toFixed(hours < 10 ? 1 : 0)}h`;
+			}
+			return `${Math.max(1, Math.round(value / 60))}m`;
+		}
+		return String(Math.round(value));
+	}
+
+	const peakActivityLabel = $derived.by(() => {
+		if (!wrapped) return 'No plays';
+		const parts = [wrapped.peakMonth, wrapped.peakDayOfWeek].filter(
+			(part): part is string => Boolean(part && part.trim())
+		);
+		return parts.length > 0 ? parts.join(' · ') : 'No plays';
+	});
+
 	const wrappedMonthBars = $derived.by<BarPoint[]>(() =>
 		(wrapped?.playsByMonth ?? []).map((m) => ({
+			id: String(m.month),
 			label: m.monthName,
 			value: analyticsMetric === 'duration' ? m.watchDurationSec : m.playCount,
-			tooltip: `${m.monthName} ${wrapped?.year ?? year}: ${formatCount(m.playCount, 'play', 'plays')} (${formatDurationSec(m.watchDurationSec)})`
+			tooltip: `${m.monthName} ${wrapped?.year ?? year}: ${formatCount(m.playCount, 'play', 'plays')} (${formatDurationSec(m.watchDurationSec)})`,
+			ariaLabel: `${m.monthName} ${wrapped?.year ?? year}: ${formatCount(m.playCount, 'play', 'plays')}, ${formatDurationSec(m.watchDurationSec)}`
 		}))
 	);
+
+	async function openMediaFromSheet(ratingKey: string, preferSeries = false) {
+		sheetOpen = false;
+		await tick();
+		const sid = serverId?.trim();
+		void mediaDetailsModal.open(ratingKey, {
+			...(preferSeries ? { preferSeries: true } : {}),
+			...(sid ? { serverId: sid } : {})
+		});
+	}
 </script>
 
-<section class="flex flex-col gap-4 rounded-xl border border-cyan/40 bg-surface p-4">
+<section class="flex flex-col gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none">
 	<div class="flex flex-wrap items-center justify-between gap-3">
 		<div class="flex items-center gap-2.5">
 			<div class="flex h-9 w-9 items-center justify-center rounded-lg bg-cyan-soft text-cyan-hi">
@@ -137,7 +176,7 @@
 					Peak Activity
 				</span>
 				<p class="mt-1 font-heading text-sm font-bold text-fg-primary">
-					{wrapped.peakMonth ? `${wrapped.peakMonth} · ${wrapped.peakDayOfWeek ?? ''}` : 'No plays'}
+					{peakActivityLabel}
 				</p>
 				<p class="text-xs text-fg-secondary">
 					{formatCount(wrapped.uniqueMoviesCount, 'movie', 'movies')} · {formatCount(wrapped.uniqueShowsCount, 'show', 'shows')}
@@ -160,14 +199,14 @@
 	{:else}
 		<div class="flex flex-col gap-4">
 			<div class="grid grid-cols-2 gap-2.5">
-				<div class="rounded-lg border border-border bg-elevated p-3">
+				<div class="rounded-lg bg-elevated p-3">
 					<span class="font-heading text-xs font-semibold text-fg-muted">Total Watch Time</span>
 					<p class="mt-1 font-mono text-lg font-bold text-cyan-hi tabular-nums">
 						{formatDurationSec(wrapped.totalWatchDurationSec)}
 					</p>
 					<p class="text-xs text-fg-secondary">{formatCount(wrapped.totalPlays, 'play', 'plays')}</p>
 				</div>
-				<div class="rounded-lg border border-border bg-elevated p-3">
+				<div class="rounded-lg bg-elevated p-3">
 					<span class="font-heading text-xs font-semibold text-fg-muted">Longest Streak</span>
 					<p class="mt-1 flex items-center gap-1 font-mono text-lg font-bold text-fg-primary tabular-nums">
 						<Flame class="h-4 w-4 text-fg-secondary" aria-hidden="true" />
@@ -179,30 +218,42 @@
 				</div>
 			</div>
 
-			<div class="flex flex-col gap-2 rounded-lg border border-border bg-elevated p-3">
-				<div class="flex items-center justify-between">
+			<div class="flex flex-col gap-2 rounded-lg bg-elevated p-3">
+				<div class="flex items-center justify-between gap-2">
 					<span class="font-heading text-xs font-semibold text-fg-primary">
 						Monthly Activity ({wrapped.year})
 					</span>
 					{#if wrapped.peakMonth}
-						<Tag tone="neutral" mono>Peak: {wrapped.peakMonth}</Tag>
+						<Tag tone="neutral">Peak: {wrapped.peakMonth}</Tag>
 					{/if}
 				</div>
-				<BarChart points={wrappedMonthBars} heightClass="h-28" />
+				<BarChart
+					points={wrappedMonthBars}
+					heightClass="h-28"
+					formatTick={formatMonthTick}
+					ariaLabel={analyticsMetric === 'duration'
+						? `Monthly watch time for ${wrapped.year}`
+						: `Monthly plays for ${wrapped.year}`}
+				/>
 			</div>
 
 			{#if wrapped.topMovies.length > 0}
 				<div class="flex flex-col gap-1.5">
 					<h3 class="font-heading text-xs font-semibold text-fg-primary">Top Movies ({wrapped.year})</h3>
 					{#each wrapped.topMovies.slice(0, 3) as movie, idx (movie.ratingKey)}
-						<div class="flex items-center justify-between rounded-lg bg-elevated px-3 py-2 text-xs">
-							<span class="truncate font-medium text-fg-primary">
+						<button
+							type="button"
+							onclick={() => void openMediaFromSheet(movie.ratingKey)}
+							class="group flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg bg-elevated px-3 py-2 text-left text-xs transition-colors hover:bg-subtle/70"
+						>
+							<span class="truncate font-medium text-fg-primary group-hover:text-cyan-hi">
 								{idx + 1}. {movie.title}
 							</span>
-							<span class="shrink-0 font-mono text-xs text-fg-secondary tabular-nums">
+							<span class="flex shrink-0 items-center gap-1.5 font-mono text-xs text-fg-secondary tabular-nums">
 								{formatCount(movie.playCount, 'play', 'plays')} · {formatDurationSec(movie.watchDurationSec)}
+								<ChevronRight class="h-3.5 w-3.5 text-fg-muted group-hover:text-cyan-hi" aria-hidden="true" />
 							</span>
-						</div>
+						</button>
 					{/each}
 				</div>
 			{/if}
@@ -210,15 +261,20 @@
 			{#if wrapped.topShows.length > 0}
 				<div class="flex flex-col gap-1.5">
 					<h3 class="font-heading text-xs font-semibold text-fg-primary">Top Shows ({wrapped.year})</h3>
-					{#each wrapped.topShows.slice(0, 3) as show, idx (show.title)}
-						<div class="flex items-center justify-between rounded-lg bg-elevated px-3 py-2 text-xs">
-							<span class="truncate font-medium text-fg-primary">
+					{#each wrapped.topShows.slice(0, 3) as show, idx (show.ratingKey || show.title)}
+						<button
+							type="button"
+							onclick={() => void openMediaFromSheet(show.ratingKey, true)}
+							class="group flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg bg-elevated px-3 py-2 text-left text-xs transition-colors hover:bg-subtle/70"
+						>
+							<span class="truncate font-medium text-fg-primary group-hover:text-cyan-hi">
 								{idx + 1}. {show.title}
 							</span>
-							<span class="shrink-0 font-mono text-xs text-fg-secondary tabular-nums">
+							<span class="flex shrink-0 items-center gap-1.5 font-mono text-xs text-fg-secondary tabular-nums">
 								{formatCount(show.playCount, 'play', 'plays')} · {formatDurationSec(show.watchDurationSec)}
+								<ChevronRight class="h-3.5 w-3.5 text-fg-muted group-hover:text-cyan-hi" aria-hidden="true" />
 							</span>
-						</div>
+						</button>
 					{/each}
 				</div>
 			{/if}
@@ -229,12 +285,19 @@
 						Most Rewatched ({wrapped.year})
 					</h3>
 					{#each wrapped.mostRewatched.slice(0, 3) as item (item.ratingKey)}
-						<div class="flex items-center justify-between rounded-lg bg-elevated px-3 py-2 text-xs">
-							<span class="truncate font-medium text-fg-primary">
+						<button
+							type="button"
+							onclick={() => void openMediaFromSheet(item.ratingKey, item.mediaType === 'show')}
+							class="group flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg bg-elevated px-3 py-2 text-left text-xs transition-colors hover:bg-subtle/70"
+						>
+							<span class="truncate font-medium text-fg-primary group-hover:text-cyan-hi">
 								{item.grandparentTitle ? `${item.grandparentTitle} · ${item.title}` : item.title}
 							</span>
-							<Tag tone="neutral" mono>{item.playCount}x</Tag>
-						</div>
+							<span class="flex shrink-0 items-center gap-1.5">
+								<Tag tone="neutral" mono>{item.playCount}x</Tag>
+								<ChevronRight class="h-3.5 w-3.5 text-fg-muted group-hover:text-cyan-hi" aria-hidden="true" />
+							</span>
+						</button>
 					{/each}
 				</div>
 			{/if}

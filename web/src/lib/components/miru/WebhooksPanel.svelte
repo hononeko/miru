@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onDestroy, onMount } from 'svelte';
 	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
 	import CheckCircle2 from '@lucide/svelte/icons/check-circle-2';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
@@ -31,7 +31,8 @@
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import Sheet from '$components/ui/Sheet.svelte';
 	import { latestRequest } from '$lib/latestRequest';
-	import { preferencesStore } from '$stores/preferences.svelte';
+	import { readRouteCache, writeRouteCache } from '$lib/routeCache';
+	import { cn } from '$lib/utils';
 
 	type ScopeableServer = {
 		id?: string | null;
@@ -243,14 +244,51 @@
 	]);
 
 	const DELIVERY_PAGE_SIZE = 20;
+	const WEBHOOKS_TARGETS_CACHE_KEY = 'admin:webhooks:targets';
+	const WEBHOOKS_DELIVERIES_CACHE_KEY = 'admin:webhooks:deliveries:default';
 
-	let targets = $state<WebhookTargetDto[]>([]);
+	interface CachedWebhookTargets {
+		targets: WebhookTargetDto[];
+		encryptionKeyConfigured: boolean;
+	}
+
+	interface CachedWebhookDeliveries {
+		items: WebhookDeliveryDto[];
+		totalCount: number;
+	}
+
+	const cachedTargets = readRouteCache<CachedWebhookTargets>(WEBHOOKS_TARGETS_CACHE_KEY);
+	const cachedDeliveries = readRouteCache<CachedWebhookDeliveries>(WEBHOOKS_DELIVERIES_CACHE_KEY);
+
+	let targets = $state<WebhookTargetDto[]>(cachedTargets?.targets ?? []);
 	let fetchedServers = $state<Array<ScopeableServer & { id: string }>>([]);
-	let encryptionKeyConfigured = $state(true);
-	let loadingTargets = $state(true);
-	let hasLoadedTargets = $state(false);
+	let encryptionKeyConfigured = $state(cachedTargets?.encryptionKeyConfigured ?? true);
+	let loadingTargets = $state(cachedTargets === null);
+	let refreshingTargets = $state(false);
+	let hasLoadedTargets = $state(cachedTargets !== null);
 	let panelError = $state<string | null>(null);
 	const startTargetsRequest = latestRequest();
+	let targetsRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+	let deliveriesRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+
+	function clearTargetsRefreshTimer() {
+		if (targetsRefreshTimer !== null) {
+			clearTimeout(targetsRefreshTimer);
+			targetsRefreshTimer = null;
+		}
+	}
+
+	function clearDeliveriesRefreshTimer() {
+		if (deliveriesRefreshTimer !== null) {
+			clearTimeout(deliveriesRefreshTimer);
+			deliveriesRefreshTimer = null;
+		}
+	}
+
+	onDestroy(() => {
+		clearTargetsRefreshTimer();
+		clearDeliveriesRefreshTimer();
+	});
 
 	const availableServers = $derived.by(() => {
 		const source = propServers ?? fetchedServers;
@@ -268,8 +306,8 @@
 		return serverType;
 	}
 
-	let deliveries = $state<WebhookDeliveryDto[]>([]);
-	let deliveryTotalCount = $state(0);
+	let deliveries = $state<WebhookDeliveryDto[]>(cachedDeliveries?.items ?? []);
+	let deliveryTotalCount = $state(cachedDeliveries?.totalCount ?? 0);
 	let deliveryStatusFilter = $state<'ALL' | WebhookDeliveryStatus>('ALL');
 	let loadedDeliveryStatusFilter = $state<'ALL' | WebhookDeliveryStatus>('ALL');
 	const DELIVERY_STATUS_OPTIONS: ReadonlyArray<SegmentOption<'ALL' | WebhookDeliveryStatus>> = [
@@ -282,7 +320,9 @@
 	let loadedDeliveryTargetFilter = $state<string>('ALL');
 	let deliveryOffset = $state(0);
 	let loadingDeliveries = $state(false);
+	let refreshingDeliveries = $state(false);
 	let expandedErrorIds = $state<Record<string, boolean>>({});
+	let expandedEventGroups = $state<Record<string, boolean>>({});
 	const startDeliveriesRequest = latestRequest();
 
 	// Per-target transient states
@@ -358,7 +398,13 @@
 
 	async function loadTargets() {
 		const isLatest = startTargetsRequest();
-		loadingTargets = true;
+		clearTargetsRefreshTimer();
+		loadingTargets = !hasLoadedTargets;
+		if (hasLoadedTargets) {
+			targetsRefreshTimer = setTimeout(() => {
+				if (isLatest()) refreshingTargets = true;
+			}, 150);
+		}
 		panelError = null;
 		try {
 			const res = unwrap(await api.GET('/api/v1/admin/webhooks'));
@@ -366,12 +412,18 @@
 			targets = res.targets;
 			encryptionKeyConfigured = res.encryptionKeyConfigured;
 			hasLoadedTargets = true;
+			writeRouteCache<CachedWebhookTargets>(WEBHOOKS_TARGETS_CACHE_KEY, {
+				targets: res.targets,
+				encryptionKeyConfigured: res.encryptionKeyConfigured
+			});
 		} catch (e) {
 			if (!isLatest()) return;
 			panelError = e instanceof MiruApiError ? e.detail : 'Failed to load outbound webhooks';
 		} finally {
 			if (isLatest()) {
+				clearTargetsRefreshTimer();
 				loadingTargets = false;
+				refreshingTargets = false;
 			}
 		}
 	}
@@ -382,10 +434,16 @@
 		offset: number = deliveryOffset
 	) {
 		const isLatest = startDeliveriesRequest();
+		clearDeliveriesRefreshTimer();
 		deliveryStatusFilter = statusFilter;
 		deliveryTargetFilter = targetFilter;
 		deliveryOffset = offset;
 		loadingDeliveries = true;
+		if (deliveries.length > 0) {
+			deliveriesRefreshTimer = setTimeout(() => {
+				if (isLatest()) refreshingDeliveries = true;
+			}, 150);
+		}
 		try {
 			const data = unwrap(
 				await api.GET('/api/v1/admin/webhooks/deliveries', {
@@ -404,12 +462,20 @@
 			deliveryTotalCount = data.totalCount;
 			loadedDeliveryStatusFilter = statusFilter;
 			loadedDeliveryTargetFilter = targetFilter;
+			if (statusFilter === 'ALL' && targetFilter === 'ALL' && offset === 0) {
+				writeRouteCache<CachedWebhookDeliveries>(WEBHOOKS_DELIVERIES_CACHE_KEY, {
+					items: data.items,
+					totalCount: data.totalCount
+				});
+			}
 		} catch (e) {
 			if (!isLatest()) return;
 			panelError = e instanceof MiruApiError ? e.detail : 'Failed to load webhook deliveries';
 		} finally {
 			if (isLatest()) {
+				clearDeliveriesRefreshTimer();
 				loadingDeliveries = false;
+				refreshingDeliveries = false;
 			}
 		}
 	}
@@ -441,6 +507,27 @@
 		void refreshAll();
 	});
 
+	function initExpandedEventGroups(selectedEvents: ReadonlyArray<WebhookEventType>) {
+		const next: Record<string, boolean> = {};
+		let anyExpanded = false;
+		for (const group of WEBHOOK_EVENT_GROUPS) {
+			const hasSelected = group.events.some((ev) => selectedEvents.includes(ev.key));
+			next[group.id] = hasSelected;
+			if (hasSelected) anyExpanded = true;
+		}
+		if (!anyExpanded && WEBHOOK_EVENT_GROUPS.length > 0) {
+			next[WEBHOOK_EVENT_GROUPS[0].id] = true;
+		}
+		expandedEventGroups = next;
+	}
+
+	function toggleEventGroupExpanded(groupId: string) {
+		expandedEventGroups = {
+			...expandedEventGroups,
+			[groupId]: !expandedEventGroups[groupId]
+		};
+	}
+
 	function openCreateSheet() {
 		editingTarget = null;
 		formName = '';
@@ -464,6 +551,7 @@
 		formAuthHeaderValue = '';
 		formClearAuthHeader = false;
 		formError = null;
+		initExpandedEventGroups(formEvents);
 		sheetOpen = true;
 	}
 
@@ -490,6 +578,7 @@
 		formAuthHeaderValue = '';
 		formClearAuthHeader = false;
 		formError = null;
+		initExpandedEventGroups(formEvents);
 		sheetOpen = true;
 	}
 
@@ -675,14 +764,25 @@
 		return null;
 	}
 
-	function deliveryStatusTone(status: WebhookDeliveryStatus): 'direct-play' | 'warning' | 'danger' {
+	function deliveryStatusTone(status: WebhookDeliveryStatus): 'success' | 'warning' | 'danger' {
 		switch (status) {
 			case 'DELIVERED':
-				return 'direct-play';
+				return 'success';
 			case 'RETRYING':
 				return 'warning';
 			case 'FAILED':
 				return 'danger';
+		}
+	}
+
+	function deliveryStatusLabel(status: WebhookDeliveryStatus): string {
+		switch (status) {
+			case 'DELIVERED':
+				return 'Delivered';
+			case 'RETRYING':
+				return 'Retrying';
+			case 'FAILED':
+				return 'Failed';
 		}
 	}
 
@@ -698,7 +798,7 @@
 </script>
 
 <div class="flex flex-col gap-5">
-	<section class="overflow-hidden rounded-xl border border-border bg-surface">
+	<section class="overflow-hidden rounded-xl border border-border bg-surface shadow-xs dark:shadow-none">
 		<div class="flex flex-col gap-3 border-b border-border px-4 py-3.5 sm:flex-row sm:items-start sm:justify-between">
 			<div class="min-w-0 flex-1">
 				<div class="flex items-center gap-2">
@@ -748,7 +848,7 @@
 				/>
 			</div>
 		{:else}
-			<div class="divide-y divide-border">
+			<div class={cn('divide-y divide-border transition-opacity duration-150', refreshingTargets && 'opacity-65')}>
 				{#each targets as target (target.id)}
 					{@const lastTest = testResultsByTargetId[target.id]}
 					<div class="flex flex-col gap-3 px-4 py-3.5">
@@ -756,7 +856,7 @@
 							<div class="min-w-0 flex-1">
 								<div class="flex flex-wrap items-center gap-1.5">
 									<h3 class="font-heading text-sm font-semibold text-fg-primary">{target.name}</h3>
-									<StatusBadge tone={target.enabled ? 'direct-play' : 'neutral'}>
+									<StatusBadge tone={target.enabled ? 'success' : 'neutral'}>
 										{target.enabled ? 'Enabled' : 'Disabled'}
 									</StatusBadge>
 									{#if target.hasSigningSecret}
@@ -833,11 +933,12 @@
 						{#if lastTest}
 							<div
 								role="status"
-								class={`flex flex-wrap items-center justify-between gap-2 border-l-2 px-3 py-2 text-xs ${
+								class={cn(
+									'flex flex-wrap items-center justify-between gap-2 rounded-lg px-3 py-2 text-xs',
 									lastTest.status === 'DELIVERED'
-										? 'border-direct-play bg-direct-play-soft/60 text-direct-play'
-										: 'border-danger bg-danger-soft/60 text-danger'
-								}`}
+										? 'bg-success-soft text-success'
+										: 'bg-danger-soft text-danger'
+								)}
 							>
 								<div class="flex items-center gap-2">
 									{#if lastTest.status === 'DELIVERED'}
@@ -867,7 +968,7 @@
 	</section>
 
 	<!-- Recent Deliveries -->
-	<section class="overflow-hidden rounded-xl border border-border bg-surface">
+	<section class="overflow-hidden rounded-xl border border-border bg-surface shadow-xs dark:shadow-none">
 		<div class="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3.5">
 			<div class="flex items-center gap-2">
 				<h3 class="font-heading text-sm font-semibold text-fg-primary">Recent Deliveries</h3>
@@ -931,14 +1032,14 @@
 				{/if}
 			</div>
 		{:else}
-			<div class="divide-y divide-border">
+			<div class={cn('divide-y divide-border transition-opacity duration-150', refreshingDeliveries && 'opacity-65')}>
 				{#each deliveries as item (item.id)}
 					{@const errorExpanded = Boolean(expandedErrorIds[item.id])}
 					<div class="flex flex-col gap-1.5 px-4 py-3 text-xs">
 						<div class="flex flex-wrap items-center justify-between gap-2">
 							<div class="flex flex-wrap items-center gap-1.5">
 								<StatusBadge tone={deliveryStatusTone(item.status)}>
-									{item.status}
+									{deliveryStatusLabel(item.status)}
 								</StatusBadge>
 								<Tag tone="neutral" mono>{item.eventType}</Tag>
 								<span class="font-heading font-semibold text-fg-primary">{item.targetName}</span>
@@ -961,7 +1062,7 @@
 										type="button"
 										onclick={() => toggleErrorDetail(item.id)}
 										aria-expanded={errorExpanded}
-										class="inline-flex cursor-pointer items-center gap-1 rounded-md border border-danger/40 bg-danger-soft px-2 py-0.5 font-heading text-xs font-semibold text-danger"
+										class="inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-md border border-danger/40 bg-danger-soft px-2 py-0.5 font-heading text-xs font-semibold text-danger"
 									>
 										<span>{errorExpanded ? 'Hide error' : 'Error details'}</span>
 										<ChevronDown
@@ -976,7 +1077,7 @@
 						</div>
 
 						{#if item.errorMessage && errorExpanded}
-							<p class="border-l-2 border-danger bg-danger-soft/50 px-3 py-1.5 font-mono text-xs text-danger">
+							<p class="rounded-lg bg-danger-soft px-3 py-1.5 font-mono text-xs text-danger">
 								{item.errorMessage}
 							</p>
 						{/if}
@@ -1069,13 +1170,13 @@
 			{/if}
 		</label>
 
-		<label class="flex cursor-pointer items-center justify-between rounded-lg border border-border bg-elevated px-3 py-2.5 text-xs">
+		<label class="flex cursor-pointer items-center justify-between rounded-lg bg-elevated px-3 py-2.5 text-xs">
 			<span class="font-heading font-semibold text-fg-primary">Enabled</span>
 			<input type="checkbox" bind:checked={formEnabled} class="h-4 w-4 accent-cyan" />
 		</label>
 
 		<!-- Server Scope -->
-		<div class="flex flex-col gap-2 rounded-xl border border-border bg-elevated p-3">
+		<div class="flex flex-col gap-2 rounded-xl bg-elevated p-3">
 			<div class="flex flex-wrap items-center justify-between gap-2">
 				<span class="font-heading text-xs font-semibold text-fg-primary">Media Servers</span>
 				<SegmentedControl
@@ -1097,10 +1198,10 @@
 				<div class="flex flex-col gap-1.5">
 					{#each availableServers as srv (srv.id)}
 						{@const checked = formServerIds.includes(srv.id)}
-						<label class="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-border bg-canvas px-3 py-2 text-xs">
+						<label class="flex cursor-pointer items-center justify-between gap-2 rounded-lg bg-surface px-3 py-2 text-xs">
 							<div class="flex min-w-0 items-center gap-2">
 								<span class="truncate font-heading font-semibold text-fg-primary">{srv.name}</span>
-								<span class="font-mono text-xs text-fg-muted">{serverTypeLabel(srv.serverType)}</span>
+								<span class="text-xs text-fg-muted">{serverTypeLabel(srv.serverType)}</span>
 								{#if !srv.configured}
 									<span class="text-xs text-fg-muted">(Disconnected)</span>
 								{/if}
@@ -1122,52 +1223,73 @@
 				<span class="font-heading text-xs font-semibold text-fg-primary">Subscribed Events</span>
 				<span class="font-mono text-xs text-fg-muted tabular-nums">{formEvents.length} selected</span>
 			</div>
-			<div class="flex flex-col gap-2.5">
+			<div class="flex flex-col gap-2">
 				{#each WEBHOOK_EVENT_GROUPS as group (group.id)}
 					{@const groupSelectedCount = group.events.filter((ev) => formEvents.includes(ev.key)).length}
 					{@const allGroupSelected = groupSelectedCount === group.events.length}
-					<div class="flex flex-col gap-1.5 rounded-xl border border-border bg-elevated/60 p-2.5">
-						<div class="flex items-center justify-between gap-2 px-0.5">
-							<span class="font-heading text-xs font-semibold text-fg-primary">
-								{group.label}
-								<span class="ml-1 font-mono text-xs font-normal text-fg-muted tabular-nums">
-									{groupSelectedCount}/{group.events.length}
+					{@const groupExpanded = Boolean(expandedEventGroups[group.id])}
+					<div class="flex flex-col gap-1.5 rounded-xl bg-elevated p-2.5">
+						<div class="flex items-center justify-between gap-2">
+							<button
+								type="button"
+								aria-expanded={groupExpanded}
+								onclick={() => toggleEventGroupExpanded(group.id)}
+								class="flex min-h-7 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md px-0.5 text-left"
+							>
+								<ChevronDown
+									aria-hidden="true"
+									class={cn(
+										'h-3.5 w-3.5 shrink-0 text-fg-muted transition-transform duration-150',
+										groupExpanded && 'rotate-180'
+									)}
+								/>
+								<span class="truncate font-heading text-xs font-semibold text-fg-primary">
+									{group.label}
 								</span>
-							</span>
+								<Tag
+									tone={groupSelectedCount > 0 ? 'cyan' : 'neutral'}
+									mono
+									class="px-1.5 py-0.5"
+								>
+									{groupSelectedCount}/{group.events.length}
+								</Tag>
+							</button>
 							<button
 								type="button"
 								onclick={() => toggleEventGroup(group)}
-								class="cursor-pointer font-heading text-xs font-semibold text-cyan hover:underline"
+								class="inline-flex min-h-6 shrink-0 cursor-pointer items-center rounded-sm px-1 font-heading text-xs font-semibold text-cyan-hi hover:underline"
 							>
 								{allGroupSelected ? 'Clear' : 'Select all'}
 							</button>
 						</div>
-						<div class="flex flex-col gap-1.5">
-							{#each group.events as ev (ev.key)}
-								{@const checked = formEvents.includes(ev.key)}
-								<label class="flex cursor-pointer items-start justify-between gap-2 rounded-lg border border-border bg-canvas px-3 py-2 text-xs">
-									<div class="min-w-0">
-										<p class="font-heading font-semibold text-fg-primary">
-											{ev.label}
-											<span class="ml-1 font-mono text-xs font-normal text-fg-muted">{ev.key}</span>
-										</p>
-										<p class="mt-0.5 text-xs text-fg-muted">{ev.description}</p>
-									</div>
-									<input
-										type="checkbox"
-										{checked}
-										onchange={() => toggleEvent(ev.key)}
-										class="mt-0.5 h-4 w-4 shrink-0 accent-cyan"
-									/>
-								</label>
-							{/each}
-						</div>
+						{#if groupExpanded}
+							<div class="flex flex-col gap-1.5 pt-1">
+								{#each group.events as ev (ev.key)}
+									{@const checked = formEvents.includes(ev.key)}
+									<label class="flex cursor-pointer items-start justify-between gap-2 rounded-lg bg-surface px-3 py-2 text-xs">
+										<div class="min-w-0">
+											<p class="font-heading font-semibold text-fg-primary">
+												{ev.label}
+												<span class="ml-1 font-mono text-xs font-normal text-fg-muted">{ev.key}</span>
+											</p>
+											<p class="mt-0.5 text-xs text-fg-muted">{ev.description}</p>
+										</div>
+										<input
+											type="checkbox"
+											{checked}
+											onchange={() => toggleEvent(ev.key)}
+											class="mt-0.5 h-4 w-4 shrink-0 accent-cyan"
+										/>
+									</label>
+								{/each}
+							</div>
+						{/if}
 					</div>
 				{/each}
 			</div>
 		</div>
 
-		<label class="flex cursor-pointer items-center justify-between rounded-lg border border-border bg-elevated px-3 py-2 text-xs">
+		<label class="flex cursor-pointer items-center justify-between rounded-lg bg-elevated px-3 py-2 text-xs">
 			<div>
 				<span class="font-heading font-semibold text-fg-primary">4K Video Transcodes Only</span>
 				<p class="text-xs text-fg-muted">Only emit transcode.started for 4K / UHD streams</p>
@@ -1175,7 +1297,7 @@
 			<input type="checkbox" bind:checked={formTranscode4kOnly} class="h-4 w-4 accent-cyan" />
 		</label>
 
-		<label class="flex cursor-pointer items-center justify-between rounded-lg border border-border bg-elevated px-3 py-2 text-xs">
+		<label class="flex cursor-pointer items-center justify-between rounded-lg bg-elevated px-3 py-2 text-xs">
 			<div>
 				<span class="font-heading font-semibold text-fg-primary">Software Transcodes Only</span>
 				<p class="text-xs text-fg-muted">Only emit transcode.started when hardware acceleration is not used</p>
@@ -1239,14 +1361,14 @@
 					class="rounded-lg border border-input-border bg-canvas px-2.5 py-1.5 font-mono text-xs text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 				/>
 			</label>
-			<label class="flex cursor-pointer items-center justify-between self-end rounded-lg border border-border bg-elevated px-3 py-2 text-xs">
+			<label class="flex cursor-pointer items-center justify-between self-end rounded-lg bg-elevated px-3 py-2 text-xs">
 				<span class="font-heading font-semibold text-fg-primary">WAN Only</span>
 				<input type="checkbox" bind:checked={formBandwidthWanOnly} class="h-4 w-4 accent-cyan" />
 			</label>
 		</div>
 
 		<!-- Signing Secret -->
-		<div class="flex flex-col gap-2 rounded-xl border border-border bg-elevated p-3">
+		<div class="flex flex-col gap-2 rounded-xl bg-elevated p-3">
 			<label class="flex flex-col gap-1">
 				<span class="font-heading text-xs font-semibold text-fg-primary">
 					HMAC Signing Secret (optional)
@@ -1277,7 +1399,7 @@
 		</div>
 
 		<!-- Optional Custom Auth Header -->
-		<div class="flex flex-col gap-2 rounded-xl border border-border bg-elevated p-3">
+		<div class="flex flex-col gap-2 rounded-xl bg-elevated p-3">
 			<span class="font-heading text-xs font-semibold text-fg-primary">
 				Custom Auth Header (optional)
 			</span>
@@ -1322,9 +1444,11 @@
 			{/if}
 		</div>
 
-		<Button type="submit" variant="primary" size="lg" disabled={formSubmitting} class="mt-1 w-full">
-			{formSubmitting ? 'Saving…' : editingTarget ? 'Save Webhook Changes' : 'Create Webhook'}
-		</Button>
+		<div class="sticky -bottom-5 -mx-5 mt-1 border-t border-border bg-surface/95 px-5 py-3.5 backdrop-blur-sm">
+			<Button type="submit" variant="primary" size="lg" disabled={formSubmitting} class="w-full">
+				{formSubmitting ? 'Saving…' : editingTarget ? 'Save Webhook Changes' : 'Create Webhook'}
+			</Button>
+		</div>
 	</form>
 </Sheet>
 

@@ -32,6 +32,10 @@ colors:
   direct-stream: "#0369a1"
   hw-transcode: "#6b35b5"
   sw-transcode: "#9e1071"
+  success: "#166534"
+  success-dusk: "#4ade80"
+  success-wash: "#f0fdf4"
+  success-wash-dusk: "#0c2617"
   warning-amber: "#694e00"
   danger-rose: "#d4174a"
   danger-wash: "#fff1f2"
@@ -175,7 +179,7 @@ Spacing: hairline 2px, tight 6px, group 12px, card 16px, section 20px, gutter-ph
 Radius: segment 6px, control 8px, card 12px, sheet 16px, pill 9999px
 North Star: "The Watchful Tabby"
 Rules:
-- The Status Is Sacred Rule. The four stream-decision colours mean only how a stream is delivered, and they never appear without the decision's name.
+- The Status Is Sacred Rule. The four stream-decision colours mean only how a stream is delivered, and they never appear without the decision's name. Use the separate `success` semantic token (`--success` / `--success-soft`) for operational health, connectivity, and confirmation states (`Connected`, `Enabled`, `Delivered`, `Active`, `Live`, save notices, checkmarks), and never reuse `direct-play` outside stream delivery.
 - The Glow Means Live Rule. The orange glow and breathing border belong to a stream that is playing *and* whose data is current.
 - The Ink, Not Fill, Rule. Orange and pine as text always use their ink values (Tabby Ink / Tabby Ink Dusk, Pine Ink / Pine Ink Dusk), never the fill values (`tabby-orange`, `pine-mist`), so text keeps 4.5:1 in both themes.
 - The Twelve-Pixel Floor Rule. No interface text below 12px (`0.75rem`); chart tick labels are the only exception, at 11px (`--text-chart-tick`).

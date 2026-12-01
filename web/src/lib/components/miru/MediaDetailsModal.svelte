@@ -12,9 +12,10 @@
 	import History from '@lucide/svelte/icons/history';
 	import ExternalLink from '@lucide/svelte/icons/external-link';
 	import AlertCircle from '@lucide/svelte/icons/alert-circle';
+	import X from '@lucide/svelte/icons/x';
 	import Tag from '$components/ui/Tag.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
-	import Button from '$components/ui/Button.svelte';
+	import Button, { buttonVariants } from '$components/ui/Button.svelte';
 	import ProxiedImage from './ProxiedImage.svelte';
 	import ServerBadge from './ServerBadge.svelte';
 	import { modalDialog } from '$lib/actions/modalDialog';
@@ -60,6 +61,21 @@
 		}
 	}
 
+	function formatMediaTypeLabel(rawType: string): string {
+		const normalized = rawType.trim().toLowerCase();
+		if (normalized === 'live_tv') return 'Live TV';
+		if (normalized === 'show') return 'Show';
+		if (normalized === 'season') return 'Season';
+		if (normalized === 'episode') return 'Episode';
+		if (normalized === 'movie') return 'Movie';
+		if (normalized === 'track') return 'Track';
+		return normalized
+			.split('_')
+			.filter(Boolean)
+			.map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+			.join(' ');
+	}
+
 	// First backdrop that has not failed: the item's art, then its poster, then the season/series poster.
 	const heroBackdrop = $derived.by(() => {
 		if (!data) return null;
@@ -96,10 +112,11 @@
 		if (data.mediaType === 'episode') {
 			const s = data.parentIndex != null ? `S${String(data.parentIndex).padStart(2, '0')}` : '';
 			const e = data.mediaIndex != null ? `E${String(data.mediaIndex).padStart(2, '0')}` : '';
-			return [s, e].filter(Boolean).join(' · ') || null;
+			const code = [s, e].filter(Boolean).join(' · ');
+			return code ? { text: code, mono: true } : null;
 		}
 		if (data.mediaType === 'season' && data.mediaIndex != null) {
-			return `SEASON ${data.mediaIndex}`;
+			return { text: `Season ${data.mediaIndex}`, mono: false };
 		}
 		return null;
 	});
@@ -189,33 +206,49 @@
 	class="media-details-dialog fixed inset-x-0 bottom-0 top-auto z-50 m-0 max-h-[90dvh] w-full max-w-none overflow-hidden rounded-t-2xl border-t border-border-strong bg-surface text-fg-primary shadow-2xl focus:outline-none md:inset-0 md:m-auto md:max-h-[88dvh] md:w-[calc(100%-2rem)] md:max-w-3xl md:rounded-2xl md:border"
 >
 	{#if mediaDetailsModal.loading}
-		<div class="relative border-b border-border px-5 pt-7 pb-4 md:pt-4">
+		<div class="relative flex items-center justify-between gap-3 border-b border-border px-5 pt-7 pb-4 md:pt-4">
 			<div
 				data-sheet-drag-handle
 				class="absolute inset-x-0 top-0 z-10 flex cursor-grab touch-none justify-center pt-2.5 pb-2 active:cursor-grabbing md:hidden"
 			>
 				<div class="h-1 w-10 rounded-full bg-border-strong"></div>
 			</div>
-			<h1 id={titleId} class="font-display text-lg font-bold text-fg-primary">
+			<h2 id={titleId} class="font-display text-lg font-bold text-fg-primary">
 				{modalHeading}
-			</h1>
+			</h2>
+			<button
+				type="button"
+				onclick={() => mediaDetailsModal.close()}
+				aria-label="Close media details"
+				class="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-fg-muted transition-[background-color,color,transform] duration-150 hover:bg-elevated hover:text-fg-primary active:scale-90 motion-reduce:active:scale-100"
+			>
+				<X class="h-4 w-4" aria-hidden="true" />
+			</button>
 		</div>
 		<div class="flex flex-1 flex-col items-center justify-center gap-3 px-6 py-16 text-center">
 			<div class="h-8 w-8 animate-spin rounded-full border-2 border-cyan border-t-transparent"></div>
-			<p class="font-mono text-xs text-fg-muted">Loading media details…</p>
+			<p class="text-xs text-fg-muted">Loading media details…</p>
 			<Button variant="ghost" size="sm" onclick={() => mediaDetailsModal.close()}>Close</Button>
 		</div>
 	{:else if mediaDetailsModal.error}
-		<div class="relative border-b border-border px-5 pt-7 pb-4 md:pt-4">
+		<div class="relative flex items-center justify-between gap-3 border-b border-border px-5 pt-7 pb-4 md:pt-4">
 			<div
 				data-sheet-drag-handle
 				class="absolute inset-x-0 top-0 z-10 flex cursor-grab touch-none justify-center pt-2.5 pb-2 active:cursor-grabbing md:hidden"
 			>
 				<div class="h-1 w-10 rounded-full bg-border-strong"></div>
 			</div>
-			<h1 id={titleId} class="font-display text-lg font-bold text-fg-primary">
+			<h2 id={titleId} class="font-display text-lg font-bold text-fg-primary">
 				{modalHeading}
-			</h1>
+			</h2>
+			<button
+				type="button"
+				onclick={() => mediaDetailsModal.close()}
+				aria-label="Close media details"
+				class="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-fg-muted transition-[background-color,color,transform] duration-150 hover:bg-elevated hover:text-fg-primary active:scale-90 motion-reduce:active:scale-100"
+			>
+				<X class="h-4 w-4" aria-hidden="true" />
+			</button>
 		</div>
 		<div class="flex flex-1 flex-col items-center justify-center gap-3 px-6 py-14 text-center">
 			<div class="flex h-11 w-11 items-center justify-center rounded-full bg-danger-soft text-danger">
@@ -259,6 +292,14 @@
 				>
 					<div class="h-1 w-10 rounded-full bg-border-strong"></div>
 				</div>
+				<button
+					type="button"
+					onclick={() => mediaDetailsModal.close()}
+					aria-label="Close media details"
+					class="absolute top-3.5 right-3.5 z-20 inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-border/70 bg-surface/85 text-fg-secondary backdrop-blur-sm transition-[background-color,color,transform] duration-150 hover:bg-surface hover:text-fg-primary active:scale-90 motion-reduce:active:scale-100"
+				>
+					<X class="h-4 w-4" aria-hidden="true" />
+				</button>
 				{#if heroBackdropSrc && heroBackdrop}
 					{@const currentBackdrop = heroBackdrop}
 					<img
@@ -284,12 +325,12 @@
 						alt={data.title}
 						fallbackLabel={data.title}
 						variant="poster"
-						class="h-32 w-[86px] shrink-0 shadow-md sm:h-40 sm:w-[108px]"
+						class="h-32 w-[86px] shrink-0 sm:h-40 sm:w-[108px]"
 					/>
 
-					<div class="flex min-w-0 flex-1 flex-col gap-2">
+					<div class="flex min-w-0 flex-1 flex-col gap-2 pr-8">
 						<div class="flex flex-wrap items-center gap-1.5">
-							<Tag tone="neutral">{data.mediaType.replace('_', ' ')}</Tag>
+							<Tag tone="neutral">{formatMediaTypeLabel(data.mediaType)}</Tag>
 							{#if serversStore.hasMultipleServers || serversStore.isDisconnected(data.serverId)}
 								<ServerBadge
 									serverId={data.serverId}
@@ -298,7 +339,7 @@
 								/>
 							{/if}
 							{#if episodeCode}
-								<Tag tone="neutral" mono>{episodeCode}</Tag>
+								<Tag tone="neutral" mono={episodeCode.mono}>{episodeCode.text}</Tag>
 							{/if}
 							{#if data.contentRating ?? data.series?.contentRating}
 								<Tag tone="neutral">{data.contentRating ?? data.series?.contentRating}</Tag>
@@ -308,9 +349,9 @@
 							{/if}
 						</div>
 
-						<h1 id={titleId} class="font-display text-2xl font-bold leading-tight text-fg-primary sm:text-3xl">
+						<h2 id={titleId} class="font-display text-2xl font-bold leading-tight text-fg-primary sm:text-3xl">
 							{data.title}
-						</h1>
+						</h2>
 
 						{#if heroSubtitle}
 							<p class="text-xs font-medium text-fg-secondary sm:text-sm">{heroSubtitle}</p>
@@ -320,11 +361,7 @@
 							{@const displayGenres = data.genres.length > 0 ? data.genres : (data.series?.genres ?? [])}
 							<div class="flex flex-wrap gap-1.5 pt-0.5">
 								{#each displayGenres.slice(0, 6) as genre}
-									<span
-										class="rounded-md border border-border bg-surface/85 px-2 py-0.5 text-xs font-medium text-fg-secondary"
-									>
-										{genre}
-									</span>
+									<Tag tone="neutral">{genre}</Tag>
 								{/each}
 							</div>
 						{/if}
@@ -336,9 +373,9 @@
 			<div class="flex flex-col gap-4 p-5 sm:p-6">
 				<!-- Synopsis -->
 				<section class="flex flex-col gap-1.5">
-					<h2 class="font-heading text-xs font-semibold uppercase tracking-wider text-fg-muted">
+					<h3 class="font-heading text-xs font-semibold text-fg-muted">
 						Synopsis
-					</h2>
+					</h3>
 					<p class="text-xs leading-relaxed text-fg-secondary sm:text-sm">
 						{data.summary || 'No synopsis available for this item.'}
 					</p>
@@ -348,13 +385,13 @@
 				{#if data.series || data.season}
 					<div class="grid grid-cols-1 gap-3.5 md:grid-cols-2">
 						{#if data.series}
-							<section class="flex flex-col gap-3 rounded-xl border border-border bg-elevated/70 p-4">
+							<section class="flex flex-col gap-3 rounded-xl bg-elevated p-4">
 								<div class="flex items-start justify-between gap-2">
 									<div class="flex items-center gap-2">
 										<Tv class="h-4 w-4 text-fg-secondary" />
-										<h2 class="font-heading text-xs font-semibold uppercase tracking-wider text-fg-primary">
+										<h3 class="font-heading text-xs font-semibold text-fg-primary">
 											Series Overview
-										</h2>
+										</h3>
 									</div>
 									{#if data.series.ratingKey && data.series.ratingKey !== data.ratingKey}
 										<button
@@ -368,7 +405,7 @@
 													);
 												}
 											}}
-											class="cursor-pointer font-heading text-xs font-semibold text-cyan-hi hover:underline"
+											class="inline-flex min-h-6 cursor-pointer items-center font-heading text-xs font-semibold text-cyan-hi hover:underline"
 										>
 											View Series →
 										</button>
@@ -387,7 +424,7 @@
 								</div>
 
 								<div class="grid grid-cols-2 gap-2">
-									<div class="rounded-lg border border-border bg-surface px-3 py-2">
+									<div class="rounded-lg bg-surface px-3 py-2">
 										<span class="block text-xs font-medium text-fg-muted">
 											Seasons
 										</span>
@@ -395,7 +432,7 @@
 											{data.series.seasonCount != null ? data.series.seasonCount : '—'}
 										</span>
 									</div>
-									<div class="rounded-lg border border-border bg-surface px-3 py-2">
+									<div class="rounded-lg bg-surface px-3 py-2">
 										<span class="block text-xs font-medium text-fg-muted">
 											Total Episodes
 										</span>
@@ -414,22 +451,22 @@
 						{/if}
 
 						{#if data.season}
-							<section class="flex flex-col gap-3 rounded-xl border border-border bg-elevated/70 p-4">
+							<section class="flex flex-col gap-3 rounded-xl bg-elevated p-4">
 								<div class="flex items-start justify-between gap-2">
 									<div class="flex items-center gap-2">
 										<Layers class="h-4 w-4 text-fg-secondary" />
-										<h2 class="font-heading text-xs font-semibold uppercase tracking-wider text-fg-primary">
+										<h3 class="font-heading text-xs font-semibold text-fg-primary">
 											Season Details
-										</h2>
+										</h3>
 									</div>
 									{#if data.season.currentEpisodeIndex != null && data.season.episodeCount != null}
-										<Tag tone="neutral" mono>
+										<Tag tone="neutral">
 											Episode {data.season.currentEpisodeIndex} of {data.season.episodeCount}
 										</Tag>
 									{:else if data.season.currentEpisodeIndex != null}
-										<Tag tone="neutral" mono>Episode {data.season.currentEpisodeIndex}</Tag>
+										<Tag tone="neutral">Episode {data.season.currentEpisodeIndex}</Tag>
 									{:else if data.season.episodeCount != null}
-										<Tag tone="neutral" mono>{data.season.episodeCount} Episodes</Tag>
+										<Tag tone="neutral">{formatCount(data.season.episodeCount, 'episode', 'episodes')}</Tag>
 									{/if}
 								</div>
 
@@ -460,7 +497,7 @@
 													);
 												}
 											}}
-											class="shrink-0 cursor-pointer font-heading text-xs font-semibold text-cyan-hi hover:underline"
+											class="inline-flex min-h-6 shrink-0 cursor-pointer items-center font-heading text-xs font-semibold text-cyan-hi hover:underline"
 										>
 											View Season →
 										</button>
@@ -494,7 +531,7 @@
 					</div>
 				{:else}
 					<!-- Credits & Library strip for standalone movies / items -->
-					<section class="grid grid-cols-2 gap-3 rounded-xl border border-border bg-elevated/70 p-4 sm:grid-cols-4">
+					<section class="grid grid-cols-2 gap-3 rounded-xl bg-elevated p-4 sm:grid-cols-4">
 						<div>
 							<span class="flex items-center gap-1 text-xs font-medium text-fg-muted">
 								<Film class="h-3 w-3" /> Director
@@ -533,12 +570,12 @@
 				<!-- Technical Specs & Miru Play Summary -->
 				<div class="grid grid-cols-1 gap-3.5 md:grid-cols-2">
 					{#if data.technical}
-						<section class="flex flex-col gap-3 rounded-xl border border-border bg-elevated/70 p-4">
+						<section class="flex flex-col gap-3 rounded-xl bg-elevated p-4">
 							<div class="flex items-center gap-2">
 								<HardDrive class="h-4 w-4 text-fg-secondary" />
-								<h2 class="font-heading text-xs font-semibold uppercase tracking-wider text-fg-primary">
+								<h3 class="font-heading text-xs font-semibold text-fg-primary">
 									Technical Specs
-								</h2>
+								</h3>
 							</div>
 							<dl class="grid grid-cols-2 gap-x-3 gap-y-2 text-xs">
 								{#each technicalItems as spec}
@@ -569,25 +606,25 @@
 
 					<section
 						class={data.technical
-							? 'flex flex-col gap-3 rounded-xl border border-border bg-elevated/70 p-4'
-							: 'flex flex-col gap-3 rounded-xl border border-border bg-elevated/70 p-4 md:col-span-2'}
+							? 'flex flex-col gap-3 rounded-xl bg-elevated p-4'
+							: 'flex flex-col gap-3 rounded-xl bg-elevated p-4 md:col-span-2'}
 					>
 						<div class="flex flex-wrap items-center justify-between gap-2">
 							<div class="flex items-center gap-2">
 								<Play class="h-4 w-4 text-fg-secondary" />
-								<h2 class="font-heading text-xs font-semibold uppercase tracking-wider text-fg-primary">
+								<h3 class="font-heading text-xs font-semibold text-fg-primary">
 									Miru Play Summary
-								</h2>
+								</h3>
 							</div>
 							{#if data.playSummary.averageCompletionPercent != null}
-								<Tag mono>
+								<Tag>
 									{formatStatPercent(data.playSummary.averageCompletionPercent, 0)} avg completion
 								</Tag>
 							{/if}
 						</div>
 
 						<div class="grid grid-cols-3 gap-2">
-							<div class="rounded-lg border border-border bg-surface px-2.5 py-2">
+							<div class="rounded-lg bg-surface px-2.5 py-2">
 								<span class="block text-xs font-medium text-fg-muted">
 									Plays
 								</span>
@@ -595,7 +632,7 @@
 									{data.playSummary.totalPlays}
 								</span>
 							</div>
-							<div class="rounded-lg border border-border bg-surface px-2.5 py-2">
+							<div class="rounded-lg bg-surface px-2.5 py-2">
 								<span class="flex items-center gap-1 text-xs font-medium text-fg-muted">
 									<Users class="h-3 w-3" /> Users
 								</span>
@@ -603,7 +640,7 @@
 									{data.playSummary.uniqueUsers}
 								</span>
 							</div>
-							<div class="rounded-lg border border-border bg-surface px-2.5 py-2">
+							<div class="rounded-lg bg-surface px-2.5 py-2">
 								<span class="block text-xs font-medium text-fg-muted">
 									Watch Time
 								</span>
@@ -614,9 +651,9 @@
 						</div>
 
 						<div class="flex flex-wrap items-center gap-1.5 text-xs">
-							<Tag tone="direct-play" mono>{data.playSummary.directPlay} Direct Play</Tag>
-							<Tag tone="direct-stream" mono>{data.playSummary.directStream} Direct Stream</Tag>
-							<Tag tone="hw-transcode" mono>{data.playSummary.transcode} Transcode</Tag>
+							<Tag tone="direct-play">{data.playSummary.directPlay} Direct Play</Tag>
+							<Tag tone="direct-stream">{data.playSummary.directStream} Direct Stream</Tag>
+							<Tag tone="hw-transcode">{data.playSummary.transcode} Transcode</Tag>
 						</div>
 
 						<div class="text-xs text-fg-secondary">
@@ -648,7 +685,7 @@
 				<a
 					href={historyHref}
 					onclick={() => mediaDetailsModal.close()}
-					class="inline-flex h-9 items-center gap-1.5 rounded-lg border border-border-strong bg-elevated px-3 font-heading text-xs font-semibold text-fg-primary transition-colors hover:bg-subtle"
+					class={buttonVariants({ variant: 'secondary', size: 'md' })}
 				>
 					<History class="h-3.5 w-3.5 text-cyan-hi" aria-hidden="true" />
 					Filter in History
@@ -658,7 +695,7 @@
 						href={safeExternalUrl}
 						target="_blank"
 						rel="noopener noreferrer"
-						class="inline-flex h-9 items-center gap-1.5 rounded-lg border border-border-strong bg-elevated px-3 font-heading text-xs font-semibold text-fg-primary transition-colors hover:bg-subtle"
+						class={buttonVariants({ variant: 'secondary', size: 'md' })}
 					>
 						<ExternalLink class="h-3.5 w-3.5 text-cyan-hi" aria-hidden="true" />
 						{openExternalLabel}

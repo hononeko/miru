@@ -32,10 +32,10 @@ test.describe.serial('Admin server disconnect & remove flow (MRU-60 + MRU-64)', 
 		await nav.getByRole('link', { name: 'Admin' }).click();
 		await expect(page).toHaveURL(`${miru.baseUrl}/admin`);
 
-		// Env-managed Plex row has ENV MANAGED badge and only Edit external URL in overflow menu (no Disconnect/Remove)
+		// Env-managed Plex row has Env managed badge and only Edit external URL in overflow menu (no Disconnect/Remove)
 		const serversSection = page.locator('section').filter({ hasText: 'Media Servers & Readiness' });
 		const plexCard = serversSection.locator('> div > div').filter({ hasText: 'Miru Env Plex' });
-		await expect(plexCard).toContainText('ENV MANAGED');
+		await expect(plexCard).toContainText('Env managed');
 		await plexCard.getByRole('button', { name: 'More actions for Miru Env Plex' }).click();
 		await expect(page.getByRole('menuitem', { name: 'Edit external URL' })).toBeVisible();
 		await expect(page.getByRole('menuitem', { name: 'Disconnect' })).toHaveCount(0);
@@ -45,7 +45,7 @@ test.describe.serial('Admin server disconnect & remove flow (MRU-60 + MRU-64)', 
 		await expect(plexCard.getByRole('button', { name: 'Remove' })).toHaveCount(0);
 
 		// Connect Jellyfin via Quick Connect from the Admin UI
-		const jfCard = serversSection.locator('> div > div').filter({ hasText: 'JELLYFIN' }).first();
+		const jfCard = serversSection.locator('> div > div').filter({ hasText: 'Jellyfin' }).first();
 		await jfCard.getByRole('button', { name: 'Connect Jellyfin' }).click();
 		const dialog = page.getByRole('dialog');
 		await dialog.getByLabel('Jellyfin Server URL').fill(mockJellyfin.baseUrl);
@@ -118,7 +118,7 @@ test.describe.serial('Admin server disconnect & remove flow (MRU-60 + MRU-64)', 
 
 		// API key revoked remotely & multi-server sidebar fell back to single-server
 		expect(mockJellyfin.getRevokedApiKeys()).toEqual(mockJellyfin.getIssuedApiKeys());
-		await expect(connectedJfCard).toContainText('DISCONNECTED');
+		await expect(connectedJfCard).toContainText('Disconnected');
 		await expect(sidebarStatus).toHaveCount(0);
 
 		// Live stream is gone from Live page

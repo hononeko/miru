@@ -115,8 +115,8 @@ describe('WebhooksPanel', () => {
 		expect(screen.getByText('Signed')).toBeTruthy();
 		expect(screen.getByText('Auth header: Authorization')).toBeTruthy();
 		expect(screen.getByText('4K only')).toBeTruthy();
-		expect(screen.getByText('DELIVERED')).toBeTruthy();
-		expect(screen.getByText('FAILED')).toBeTruthy();
+		expect(screen.getAllByText('Delivered').length).toBeGreaterThanOrEqual(2);
+		expect(screen.getAllByText('Failed').length).toBeGreaterThanOrEqual(2);
 		expect(screen.getByText('HTTP 200')).toBeTruthy();
 		expect(screen.getByText('28ms')).toBeTruthy();
 
@@ -230,7 +230,7 @@ describe('WebhooksPanel', () => {
 		});
 
 		const feedback = screen.getByText('Test Delivered').closest('[role="status"]')!;
-		expect(feedback.className).toContain('text-direct-play');
+		expect(feedback.className).toContain('text-success');
 		expect(feedback.className).not.toContain('text-danger');
 	});
 
@@ -264,7 +264,7 @@ describe('WebhooksPanel', () => {
 
 		const feedback = screen.getByText('Test Failed').closest('[role="status"]')!;
 		expect(feedback.className).toContain('text-danger');
-		expect(feedback.className).not.toContain('text-direct-play');
+		expect(feedback.className).not.toContain('text-success');
 		expect(feedback.textContent).toContain('HTTP 503');
 		expect(feedback.textContent).toContain('Receiver is down');
 	});
@@ -381,6 +381,10 @@ describe('WebhooksPanel', () => {
 		});
 
 		await fireEvent.click(screen.getByRole('button', { name: /Add Webhook/i }));
+		await waitFor(() => expect(screen.getByRole('button', { name: /Playback Lifecycle/i })).toBeTruthy());
+		// Playback Lifecycle starts collapsed because no playback events are selected by default
+		expect(screen.queryByText('Playback Watched')).toBeNull();
+		await fireEvent.click(screen.getByRole('button', { name: /Playback Lifecycle/i }));
 		await waitFor(() => expect(screen.getByText('Playback Watched')).toBeTruthy());
 
 		await fireEvent.input(screen.getByLabelText('Target Name'), {

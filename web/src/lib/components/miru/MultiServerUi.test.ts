@@ -275,7 +275,8 @@ describe('Multi-server UI components', () => {
 
 	it('uses server-agnostic copy in UnlinkedUserEmptyState', () => {
 		render(UnlinkedUserEmptyState, { props: { context: 'playback history' } });
-		expect(screen.getByRole('heading', { name: 'No media user linked to your account' })).toBeTruthy();
+		expect(screen.getByRole('status')).toBeTruthy();
+		expect(screen.getByText('No media user linked to your account')).toBeTruthy();
 		expect(screen.queryByText(/Plex/i)).toBeNull();
 	});
 });

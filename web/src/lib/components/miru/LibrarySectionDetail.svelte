@@ -441,15 +441,21 @@
 			onchange={(next) => (activeTab = next)}
 			label="Library view"
 			role="tablist"
+			idPrefix="library-section"
 		/>
 	</div>
 {/if}
 
 {#if !showHygiene}
 	<!-- Breakdown + Growth Row -->
-	<div role={authStore.isAdmin ? 'tabpanel' : undefined} class="flex flex-col gap-5">
+	<div
+		role={authStore.isAdmin ? 'tabpanel' : undefined}
+		id={authStore.isAdmin ? 'library-section-panel-overview' : undefined}
+		aria-labelledby={authStore.isAdmin ? 'library-section-tab-overview' : undefined}
+		class="flex flex-col gap-5"
+	>
 	<section class="grid grid-cols-1 gap-4 lg:grid-cols-12">
-		<div class="flex flex-col gap-4 rounded-xl border border-border bg-surface p-4 lg:col-span-7">
+		<div class="flex flex-col gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs lg:col-span-7 dark:shadow-none">
 			<div class="flex items-center justify-between gap-2">
 				<h2 class="font-heading text-sm font-semibold text-fg-primary">
 					{stats.section.title} · Technical Breakdown
@@ -474,7 +480,7 @@
 			{/each}
 		</div>
 
-		<div class="flex flex-col justify-between gap-4 rounded-xl border border-border bg-surface p-4 lg:col-span-5">
+		<div class="flex flex-col justify-between gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs lg:col-span-5 dark:shadow-none">
 			<div class="flex items-start justify-between gap-2">
 				<div>
 					<h2 class="font-heading text-sm font-semibold text-fg-primary">Growth History</h2>
@@ -538,7 +544,7 @@
 	</section>
 
 	<!-- Recently Added Poster Grid -->
-	<section class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
+	<section class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none">
 		<div class="flex items-center justify-between gap-2">
 			<h2 class="font-heading text-sm font-semibold text-fg-primary">
 				Recently Added · {stats.section.title}
@@ -567,7 +573,7 @@
 							alt={displayTitle}
 							fallbackLabel={displayTitle}
 							variant="poster"
-							class="aspect-[2/3] w-full transition-transform group-hover:scale-[1.02]"
+							class="aspect-[2/3] w-full transition-transform group-hover:scale-[1.02] motion-reduce:transition-none motion-reduce:group-hover:scale-100"
 						/>
 						<div class="flex w-full items-center justify-between gap-1">
 							<p class="truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-cyan-hi group-hover:underline">
@@ -600,9 +606,14 @@
 	</div>
 {:else}
 	<!-- Stale / Unwatched Media Hygiene Tab -->
-	<div role="tabpanel" class="flex flex-col gap-4" aria-label="Stale media hygiene report">
+	<div
+		role="tabpanel"
+		id="library-section-panel-hygiene"
+		aria-labelledby="library-section-tab-hygiene"
+		class="flex flex-col gap-4"
+	>
 		<!-- Reclaimable Storage KPI Strip -->
-		<div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+		<div class={cn('grid grid-cols-1 gap-3 transition-opacity duration-150 sm:grid-cols-3', loadingStale && staleReport && 'opacity-65')}>
 			<KpiCard
 				label="Reclaimable Storage"
 				value={staleReport ? formatBytes(staleReport.totalReclaimableBytes) : '—'}
@@ -678,15 +689,15 @@
 			{/if}
 
 			{#if staleError}
-				<div class="rounded-xl border border-danger/50 bg-danger-soft px-4 py-3 text-xs text-danger">
+				<div role="alert" class="rounded-xl border border-danger/50 bg-danger-soft px-4 py-3 text-xs text-danger">
 					{staleError}
 				</div>
 			{:else if loadingStale && !staleReport}
-				<div class="rounded-xl border border-border bg-surface py-10 text-center text-xs text-fg-muted">
+				<div class="rounded-xl border border-border bg-surface py-10 text-center text-xs text-fg-muted shadow-xs dark:shadow-none">
 					Analyzing library hygiene…
 				</div>
 			{:else if !staleReport || staleReport.items.length === 0}
-				<div class="rounded-xl border border-border bg-surface">
+				<div class={cn('rounded-xl border border-border bg-surface shadow-xs transition-opacity duration-150 dark:shadow-none', loadingStale && 'opacity-65')}>
 					<EmptyState
 						compact
 						title="Nothing here has gone unwatched that long"
@@ -695,6 +706,7 @@
 					/>
 				</div>
 			{:else}
+				<div class={cn('flex flex-col gap-3.5 transition-opacity duration-150', loadingStale && 'opacity-65')}>
 				<div class="flex items-center justify-between gap-2 text-xs text-fg-muted">
 					<span data-testid="stale-showing-count" class="font-mono text-xs tabular-nums">
 						Showing {staleReport.items.length.toLocaleString()} of {formatCount(staleReport.totalStaleCount, 'item', 'items')}
@@ -702,7 +714,7 @@
 				</div>
 
 				{#if staleView === 'table'}
-					<div class="overflow-hidden rounded-xl border border-border bg-surface">
+					<div class="overflow-hidden rounded-xl border border-border bg-surface shadow-xs dark:shadow-none">
 						<div class="overflow-x-auto">
 							<table class="w-full border-collapse text-left">
 								<thead>
@@ -818,7 +830,7 @@
 							<button
 								type="button"
 								onclick={() => openStaleItemDetails(item)}
-								class="group flex w-full cursor-pointer items-center gap-3 rounded-xl border border-border bg-surface p-3 text-left transition-colors hover:border-cyan/60 hover:bg-elevated/60"
+								class="group flex w-full cursor-pointer items-center gap-3 rounded-xl border border-border bg-surface p-3 text-left shadow-xs transition-colors hover:border-cyan/60 hover:bg-elevated/60 dark:shadow-none"
 							>
 								<ProxiedImage
 									src={item.thumbUrl}
@@ -870,13 +882,11 @@
 
 									<div class="flex flex-wrap items-center justify-between gap-2 text-xs text-fg-muted">
 										<span>Added <Timestamp at={item.addedAtMs} /></span>
-										<span>
-											{#if item.lastPlayedAtMs}
+										{#if item.lastPlayedAtMs}
+											<span>
 												Last played <Timestamp at={item.lastPlayedAtMs} />
-											{:else}
-												Never played
-											{/if}
-										</span>
+											</span>
+										{/if}
 									</div>
 								</div>
 							</button>
@@ -905,6 +915,7 @@
 						</Button>
 					</div>
 				{/if}
+				</div>
 			{/if}
 		</section>
 	</div>

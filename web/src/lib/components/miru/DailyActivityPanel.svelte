@@ -24,6 +24,7 @@
 		range: StatsRange;
 		metric: AnalyticsMetricPreference;
 		selectedServerId?: string | null;
+		userId?: string | null;
 		loading?: boolean;
 		class?: string;
 	};
@@ -33,6 +34,7 @@
 		range,
 		metric,
 		selectedServerId = null,
+		userId = null,
 		loading = false,
 		class: className = ''
 	}: Props = $props();
@@ -194,6 +196,15 @@
 
 	const dateFormat = $derived(preferencesStore.prefs.dateFormat);
 
+	function dayHistoryHref(isoDate: string): string {
+		const params = new URLSearchParams();
+		params.set('from', `${isoDate}T00:00:00.000Z`);
+		params.set('to', `${isoDate}T23:59:59.999Z`);
+		if (selectedServerId) params.set('serverId', selectedServerId);
+		if (userId) params.set('userId', userId);
+		return `/history?${params.toString()}`;
+	}
+
 	function toggleByViewer() {
 		byViewer = !byViewer;
 		if (!byViewer) highlightedViewer = null;
@@ -222,6 +233,7 @@
 			{byViewer}
 			{highlightedViewer}
 			{selectedServerId}
+			{userId}
 			{loading}
 			formatTick={formatAxisTick}
 			onToggleByViewer={toggleByViewer}
@@ -392,6 +404,16 @@
 										</button>
 									{/each}
 								</div>
+							</div>
+						{:else if day.playCount > 0}
+							<div class="pt-0.5">
+								<a
+									href={dayHistoryHref(day.date)}
+									onclick={close}
+									class="inline-flex min-h-6 items-center font-heading text-xs font-semibold text-cyan-hi hover:underline"
+								>
+									View plays in log →
+								</a>
 							</div>
 						{/if}
 					</div>

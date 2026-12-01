@@ -278,16 +278,16 @@ test.describe.serial('Multi-server Plex + Jellyfin E2E (live SSE, artwork proxy,
 		await nav.getByRole('link', { name: 'Admin' }).click();
 		await expect(page).toHaveURL(`${miru.baseUrl}/admin`);
 
-		// Verify both Plex and Jellyfin cards appear with WS CONNECTED and ENV OVERRIDE
+		// Verify both Plex and Jellyfin cards appear with WS connected and Env override
 		const serversSection = page.locator('section').filter({ hasText: 'Media Servers & Readiness' });
 		const plexCard = serversSection.locator('> div > div').filter({ hasText: 'Miru Lab Plex' });
 		const jfCard = serversSection.locator('> div > div').filter({ hasText: 'Studio Jellyfin' });
-		await expect(plexCard).toContainText('PLEX');
-		await expect(plexCard).toContainText('ENV OVERRIDE');
-		await expect(plexCard).toContainText('WS CONNECTED');
-		await expect(jfCard).toContainText('JELLYFIN');
-		await expect(jfCard).toContainText('ENV OVERRIDE');
-		await expect(jfCard).toContainText('WS CONNECTED');
+		await expect(plexCard).toContainText('Plex');
+		await expect(plexCard).toContainText('Env override');
+		await expect(plexCard).toContainText('WS connected');
+		await expect(jfCard).toContainText('Jellyfin');
+		await expect(jfCard).toContainText('Env override');
+		await expect(jfCard).toContainText('WS connected');
 
 		// Create scoped USER linked ONLY to Jellyfin's alice (leaving Plex's alice unlinked)
 		await miru.apiCreateAccount(adminCookie, {

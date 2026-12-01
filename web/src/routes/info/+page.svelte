@@ -40,7 +40,7 @@
 	{#if validRatingKey}
 		<div
 			role="status"
-			class="flex items-center justify-center gap-2.5 rounded-xl border border-border bg-surface px-6 py-12 text-xs text-fg-muted"
+			class="flex items-center justify-center gap-2.5 rounded-xl border border-border bg-surface px-6 py-12 text-xs text-fg-muted shadow-xs dark:shadow-none"
 		>
 			<LoaderCircle class="h-4 w-4 animate-spin text-cyan-hi" />
 			<span>Redirecting to media details…</span>

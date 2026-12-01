@@ -467,7 +467,7 @@
 	<div class="flex min-w-0 flex-1 flex-col">
 		<!-- COMPACT MOBILE PWA TOP APP BAR (<768px) -->
 		<header
-			class="sticky top-0 z-30 flex items-center justify-between gap-2 border-b border-border bg-surface/95 px-3 py-3 backdrop-blur-md sm:px-4 md:hidden"
+			class="sticky top-0 z-30 flex h-14 items-center justify-between gap-2 border-b border-border bg-surface/95 px-3 backdrop-blur-md sm:px-4 md:hidden"
 		>
 			<div class="flex min-w-0 items-center gap-2">
 				<a href="/" class="group flex shrink-0 items-center gap-1.5">

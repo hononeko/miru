@@ -1,6 +1,7 @@
 import { cleanup, render, screen } from '@testing-library/svelte';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { HistoryDetailResponse } from '$api/types';
+import { authStore } from '$stores/auth.svelte';
 import PlayDetailContent from './PlayDetailContent.svelte';
 
 function makeDetail(overrides: Partial<HistoryDetailResponse> = {}): HistoryDetailResponse {
@@ -52,6 +53,7 @@ function makeDetail(overrides: Partial<HistoryDetailResponse> = {}): HistoryDeta
 describe('PlayDetailContent', () => {
 	afterEach(() => {
 		cleanup();
+		authStore.principal = null;
 	});
 
 	it('renders stream conversion details including target codecs, container, and subtitle burn-in without raw enum values', () => {
@@ -102,14 +104,49 @@ describe('PlayDetailContent', () => {
 		expect(screen.getByText('u-fallback')).toBeTruthy();
 	});
 
-	it('links the user to their page while they have access', () => {
+	it('links the user to their page for admins while they have access', () => {
+		authStore.principal = {
+			accountId: 'acc-admin',
+			username: 'admin',
+			email: null,
+			role: 'ADMIN',
+			linkedMediaUserIds: [],
+			authSource: 'SESSION_COOKIE',
+			avatarUrl: null
+		};
 		render(PlayDetailContent, { props: { detail: makeDetail(), onopenMedia: () => {} } });
 
 		const link = screen.getByText('Alice').closest('a');
 		expect(link?.getAttribute('href')).toBe('/users/u-1');
 	});
 
+	it('renders a plain user tag without a link for non-admin viewers', () => {
+		authStore.principal = {
+			accountId: 'acc-user',
+			username: 'alice',
+			email: null,
+			role: 'USER',
+			linkedMediaUserIds: ['u-1'],
+			authSource: 'SESSION_COOKIE',
+			avatarUrl: null
+		};
+		render(PlayDetailContent, { props: { detail: makeDetail(), onopenMedia: () => {} } });
+
+		const label = screen.getByText('Alice');
+		expect(label.closest('a')).toBeNull();
+		expect(document.querySelector('a[href^="/users/"]')).toBeNull();
+	});
+
 	it('labels a user who lost access as deactivated and does not link to their hidden page', () => {
+		authStore.principal = {
+			accountId: 'acc-admin',
+			username: 'admin',
+			email: null,
+			role: 'ADMIN',
+			linkedMediaUserIds: [],
+			authSource: 'SESSION_COOKIE',
+			avatarUrl: null
+		};
 		render(PlayDetailContent, {
 			props: { detail: makeDetail({ userDeactivated: true }), onopenMedia: () => {} }
 		});

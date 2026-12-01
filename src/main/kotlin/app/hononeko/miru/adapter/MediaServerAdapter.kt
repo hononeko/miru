@@ -43,6 +43,14 @@ interface MediaServerAdapter {
         mediaTypeCode: Int? = null,
     ): Either<MiruError, LibraryItemsPage>
 
+    suspend fun fetchRecentLibraryItems(
+        sectionKey: String,
+        start: Int = 0,
+        size: Int = 100,
+        mediaTypeCode: Int? = null,
+    ): Either<MiruError, LibraryItemsPage> =
+        fetchLibraryItems(sectionKey = sectionKey, start = start, size = size, mediaTypeCode = mediaTypeCode)
+
     suspend fun fetchMediaDetails(ratingKey: String): Either<MiruError, MediaItemDetails>
 
     suspend fun fetchMediaSectionKey(ratingKey: String): Either<MiruError, String?> =

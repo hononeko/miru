@@ -85,6 +85,7 @@ fun createPlexHttpClient(
         }
     }
 
+@Suppress("TooManyFunctions")
 class PlexMediaServerAdapter(
     private val config: PlexConfig,
     private val httpClient: HttpClient = createPlexHttpClient(),
@@ -406,6 +407,35 @@ class PlexMediaServerAdapter(
         size: Int,
         mediaTypeCode: Int?,
     ): Either<MiruError, LibraryItemsPage> =
+        fetchLibraryItemsPage(
+            sectionKey = sectionKey,
+            start = start,
+            size = size,
+            mediaTypeCode = mediaTypeCode,
+            sort = null,
+        )
+
+    override suspend fun fetchRecentLibraryItems(
+        sectionKey: String,
+        start: Int,
+        size: Int,
+        mediaTypeCode: Int?,
+    ): Either<MiruError, LibraryItemsPage> =
+        fetchLibraryItemsPage(
+            sectionKey = sectionKey,
+            start = start,
+            size = size,
+            mediaTypeCode = mediaTypeCode,
+            sort = "addedAt:desc",
+        )
+
+    private suspend fun fetchLibraryItemsPage(
+        sectionKey: String,
+        start: Int,
+        size: Int,
+        mediaTypeCode: Int?,
+        sort: String?,
+    ): Either<MiruError, LibraryItemsPage> =
         either {
             validateSectionKey(sectionKey).bind()
             ensure(start >= 0) {
@@ -440,6 +470,9 @@ class PlexMediaServerAdapter(
                     parameter("X-Plex-Container-Size", size)
                     if (mediaTypeCode != null) {
                         parameter("type", mediaTypeCode)
+                    }
+                    if (sort != null) {
+                        parameter("sort", sort)
                     }
                 }.bind()
 

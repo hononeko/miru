@@ -19,6 +19,8 @@ import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle
+import app.hononeko.miru.persistence.DatabaseTransactionRunner
+import app.hononeko.miru.persistence.ExposedTransactionRunner
 import app.hononeko.miru.persistence.model.ActiveSessionKey
 import app.hononeko.miru.persistence.model.ActiveSessionRecord
 import app.hononeko.miru.persistence.model.HistoryFilter
@@ -29,13 +31,16 @@ import app.hononeko.miru.persistence.model.SessionFinalizationOutcome
 import app.hononeko.miru.persistence.model.SessionFinalizationRequest
 import app.hononeko.miru.persistence.model.StreamTechRecord
 import app.hononeko.miru.persistence.model.UserRecord
+import app.hononeko.miru.persistence.repository.ActiveSessionRepository
 import app.hononeko.miru.persistence.repository.ExposedActiveSessionRepository
 import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
 import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
+import app.hononeko.miru.persistence.repository.UserRepository
 import arrow.core.Either
 import arrow.core.left
+import arrow.core.raise.Raise
 import arrow.core.right
 import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
@@ -1589,6 +1594,307 @@ class SessionStateEngineTest :
                             ReconcileTrigger.NOTIFICATION,
                         ).shouldBeRight()
                         .shouldBeEmpty()
+                }
+            }
+        }
+
+        test("rejects negative userLastSeenThrottleMs") {
+            newEnv().use { env ->
+                shouldThrow<IllegalArgumentException> {
+                    SessionStateEngine(
+                        serverIdProvider = { DEFAULT_SERVER_ID.right() },
+                        userRepository = env.users,
+                        activeSessionRepository = env.sessions,
+                        playbackHistoryRepository = env.history,
+                        userLastSeenThrottleMs = -1L,
+                    )
+                }
+            }
+        }
+
+        test("throttles users.last_seen_at_ms on ongoing polls and updates on start, threshold crossing, and clean stop") {
+            runTest {
+                newEnv().use { env ->
+                    env.seedServer()
+                    val updateLastSeenCalls = mutableListOf<Pair<String, Long>>()
+                    val spyUsers =
+                        object : UserRepository by env.users {
+                            override suspend fun updateLastSeen(
+                                id: String,
+                                lastSeenAtMs: Long,
+                                updatedAtMs: Long,
+                            ): Either<MiruError.PersistenceError, Boolean> {
+                                updateLastSeenCalls += id to lastSeenAtMs
+                                return env.users.updateLastSeen(id, lastSeenAtMs, updatedAtMs)
+                            }
+                        }
+                    val seq = AtomicInteger(0)
+                    val engine =
+                        SessionStateEngine(
+                            serverIdProvider = { DEFAULT_SERVER_ID.right() },
+                            userRepository = spyUsers,
+                            activeSessionRepository = env.sessions,
+                            playbackHistoryRepository = env.history,
+                            config = SessionConfig(minPlayDurationSeconds = 10),
+                            clock = { env.nowMs },
+                            idGenerator = { "u-gen-${seq.incrementAndGet()}" },
+                            transactionRunner = ExposedTransactionRunner(env.handle),
+                            userLastSeenThrottleMs = 60_000L,
+                        )
+
+                    // Start at t=10s -> created with lastSeenAtMs = 10_000L
+                    env.nowMs = 10_000L
+                    engine.reconcile(listOf(sampleSnapshot(viewOffsetMs = 10_000L)), ReconcileTrigger.NOTIFICATION).shouldBeRight()
+                    env.users.findByExternalId(DEFAULT_SERVER_ID, "ext-user-1").shouldBeRight()?.lastSeenAtMs shouldBe 10_000L
+                    updateLastSeenCalls.shouldBeEmpty()
+
+                    // Ongoing ticks inside 60s throttle window -> updateLastSeen skipped
+                    env.nowMs = 25_000L
+                    engine.reconcile(listOf(sampleSnapshot(viewOffsetMs = 25_000L)), ReconcileTrigger.PERIODIC).shouldBeRight()
+                    env.nowMs = 69_999L
+                    engine.reconcile(listOf(sampleSnapshot(viewOffsetMs = 69_999L)), ReconcileTrigger.PERIODIC).shouldBeRight()
+                    updateLastSeenCalls.shouldBeEmpty()
+                    env.users.findByExternalId(DEFAULT_SERVER_ID, "ext-user-1").shouldBeRight()?.lastSeenAtMs shouldBe 10_000L
+
+                    // Ongoing tick >= 60s after last persisted (70_000 - 10_000 = 60_000) -> persisted
+                    env.nowMs = 70_000L
+                    engine.reconcile(listOf(sampleSnapshot(viewOffsetMs = 70_000L)), ReconcileTrigger.PERIODIC).shouldBeRight()
+                    updateLastSeenCalls shouldHaveSize 1
+                    updateLastSeenCalls.last().second shouldBe 70_000L
+                    env.users.findByExternalId(DEFAULT_SERVER_ID, "ext-user-1").shouldBeRight()?.lastSeenAtMs shouldBe 70_000L
+
+                    // Another ongoing tick inside the new 60s window -> skipped
+                    env.nowMs = 95_000L
+                    engine.reconcile(listOf(sampleSnapshot(viewOffsetMs = 95_000L)), ReconcileTrigger.PERIODIC).shouldBeRight()
+                    updateLastSeenCalls shouldHaveSize 1
+
+                    // Clean explicit stop at t=105s -> updates users.last_seen_at_ms to 105_000L
+                    env.nowMs = 105_000L
+                    engine
+                        .reconcile(
+                            listOf(sampleSnapshot(state = PlaybackState.STOPPED, viewOffsetMs = 105_000L)),
+                            ReconcileTrigger.NOTIFICATION,
+                        ).shouldBeRight()
+                    updateLastSeenCalls shouldHaveSize 2
+                    updateLastSeenCalls.last().second shouldBe 105_000L
+                    env.users.findByExternalId(DEFAULT_SERVER_ID, "ext-user-1").shouldBeRight()?.lastSeenAtMs shouldBe 105_000L
+
+                    // Crash recovery finalization does NOT overwrite users.last_seen_at_ms
+                    env.nowMs = 200_000L
+                    engine
+                        .reconcile(
+                            listOf(sampleSnapshot(sessionKey = "20", ratingKey = "mov-crash", viewOffsetMs = 10_000L)),
+                            ReconcileTrigger.PERIODIC,
+                        ).shouldBeRight()
+                    val callsBeforeRecovery = updateLastSeenCalls.size
+                    env.nowMs = 230_000L
+                    engine
+                        .reconcile(
+                            listOf(sampleSnapshot(sessionKey = "20", ratingKey = "mov-crash", viewOffsetMs = 40_000L)),
+                            ReconcileTrigger.PERIODIC,
+                        ).shouldBeRight()
+                    // Active session has lastSeenAtMs = 230_000L while user still has 200_000L; simulate restart & crash recovery
+                    engine.resetInMemoryState()
+                    env.nowMs = 300_000L
+                    val recovered = engine.reconcile(emptyList(), ReconcileTrigger.PERIODIC).shouldBeRight()
+                    recovered.single().shouldBeInstanceOf<SessionEvent.SessionStopped>().reason shouldBe StopReason.CRASH_RECOVERY
+                    updateLastSeenCalls shouldHaveSize callsBeforeRecovery
+                    env.users.findByExternalId(DEFAULT_SERVER_ID, "ext-user-1").shouldBeRight()?.lastSeenAtMs shouldBe 200_000L
+                }
+            }
+        }
+
+        test("batches all active session upserts into one upsertBatch call per reconcile transaction and preserves crash recovery fields") {
+            runTest {
+                newEnv().use { env ->
+                    env.seedServer()
+                    val singleUpsertCalls = AtomicInteger(0)
+                    val batchSizes = mutableListOf<Int>()
+                    val writeTxCalls = AtomicInteger(0)
+
+                    val spySessions =
+                        object : ActiveSessionRepository by env.sessions {
+                            override suspend fun upsert(session: ActiveSessionRecord): Either<MiruError.PersistenceError, Unit> {
+                                singleUpsertCalls.incrementAndGet()
+                                return env.sessions.upsert(session)
+                            }
+
+                            override suspend fun upsertBatch(
+                                sessions: List<ActiveSessionRecord>,
+                            ): Either<MiruError.PersistenceError, Unit> {
+                                batchSizes += sessions.size
+                                return env.sessions.upsertBatch(sessions)
+                            }
+                        }
+                    val realTxRunner = ExposedTransactionRunner(env.handle)
+                    val spyTxRunner =
+                        object : DatabaseTransactionRunner {
+                            override suspend fun <T> withTransaction(
+                                operation: String,
+                                block: suspend Raise<MiruError>.() -> T,
+                            ): Either<MiruError, T> {
+                                writeTxCalls.incrementAndGet()
+                                return realTxRunner.withTransaction(operation, block)
+                            }
+
+                            override suspend fun <T> withReadTransaction(
+                                operation: String,
+                                block: suspend Raise<MiruError>.() -> T,
+                            ): Either<MiruError, T> = realTxRunner.withReadTransaction(operation, block)
+                        }
+                    val seq = AtomicInteger(0)
+                    val engine =
+                        SessionStateEngine(
+                            serverIdProvider = { DEFAULT_SERVER_ID.right() },
+                            userRepository = env.users,
+                            activeSessionRepository = spySessions,
+                            playbackHistoryRepository = env.history,
+                            missedPollsThreshold = 2,
+                            clock = { env.nowMs },
+                            idGenerator = { "batch-id-${seq.incrementAndGet()}" },
+                            transactionRunner = spyTxRunner,
+                        )
+
+                    val s1 = sampleSnapshot(sessionKey = "k1", ratingKey = "m1", userExternalId = "u1", username = "alice")
+                    val s2 = sampleSnapshot(sessionKey = "k2", ratingKey = "m2", userExternalId = "u2", username = "bob")
+                    val s3 = sampleSnapshot(sessionKey = "k3", ratingKey = "m3", userExternalId = "u3", username = "carol")
+
+                    // Start 3 concurrent streams in one reconcile pass -> 1 transaction, 1 batch of 3, 0 single upserts
+                    env.nowMs = 10_000L
+                    engine.reconcile(listOf(s1, s2, s3), ReconcileTrigger.PERIODIC).shouldBeRight() shouldHaveSize 3
+                    writeTxCalls.get() shouldBe 1
+                    singleUpsertCalls.get() shouldBe 0
+                    batchSizes shouldBe listOf(3)
+
+                    // Ongoing pass: s1 playing updated offset, s2 paused, s3 missed 1 poll -> still 1 tx, 1 batch of 3
+                    env.nowMs = 20_000L
+                    engine
+                        .reconcile(
+                            listOf(
+                                s1.copy(viewOffsetMs = 45_000L),
+                                s2.copy(state = PlaybackState.PAUSED, viewOffsetMs = 12_000L),
+                            ),
+                            ReconcileTrigger.PERIODIC,
+                        ).shouldBeRight() shouldHaveSize 2
+                    writeTxCalls.get() shouldBe 2
+                    singleUpsertCalls.get() shouldBe 0
+                    batchSizes shouldBe listOf(3, 3)
+
+                    // Pause accumulates on s2 at t=30s; verify persisted crash-recovery fields in DB
+                    env.nowMs = 30_000L
+                    engine
+                        .reconcile(
+                            listOf(
+                                s1.copy(viewOffsetMs = 55_000L),
+                                s2.copy(state = PlaybackState.PAUSED, viewOffsetMs = 12_000L),
+                                s3.copy(viewOffsetMs = 30_000L),
+                            ),
+                            ReconcileTrigger.PERIODIC,
+                        ).shouldBeRight()
+                    val persisted = env.sessions.findByServer(DEFAULT_SERVER_ID).shouldBeRight().associateBy { it.sessionKey }
+                    persisted["k1"]?.viewOffsetMs shouldBe 55_000L
+                    persisted["k1"]?.lastSeenAtMs shouldBe 30_000L
+                    persisted["k2"]?.state shouldBe "paused"
+                    persisted["k2"]?.pausedDurationSec shouldBe 10
+                    persisted["k3"]?.missedPolls shouldBe 0
+                }
+            }
+        }
+
+        test("rolled-back reconcile transaction does not leave stale user last_seen throttle timestamps in memory") {
+            runTest {
+                newEnv().use { env ->
+                    env.seedServer()
+                    var failNextBatch = false
+                    val flakySessions =
+                        object : ActiveSessionRepository by env.sessions {
+                            override suspend fun upsertBatch(
+                                sessions: List<ActiveSessionRecord>,
+                            ): Either<MiruError.PersistenceError, Unit> =
+                                if (failNextBatch) {
+                                    failNextBatch = false
+                                    MiruError.PersistenceError("active_session_upsert_batch", "injected failure").left()
+                                } else {
+                                    env.sessions.upsertBatch(sessions)
+                                }
+                        }
+                    val engine =
+                        SessionStateEngine(
+                            serverIdProvider = { DEFAULT_SERVER_ID.right() },
+                            userRepository = env.users,
+                            activeSessionRepository = flakySessions,
+                            playbackHistoryRepository = env.history,
+                            clock = { env.nowMs },
+                            transactionRunner = ExposedTransactionRunner(env.handle),
+                            userLastSeenThrottleMs = 60_000L,
+                        )
+
+                    // Start at t=10s
+                    env.nowMs = 10_000L
+                    engine.reconcile(listOf(sampleSnapshot(viewOffsetMs = 10_000L)), ReconcileTrigger.PERIODIC).shouldBeRight()
+                    env.users.findByExternalId(DEFAULT_SERVER_ID, "ext-user-1").shouldBeRight()?.lastSeenAtMs shouldBe 10_000L
+
+                    // At t=80s (>= 60s), updateLastSeen runs inside tx, then upsertBatch fails -> tx rolls back!
+                    env.nowMs = 80_000L
+                    failNextBatch = true
+                    engine.reconcile(listOf(sampleSnapshot(viewOffsetMs = 80_000L)), ReconcileTrigger.PERIODIC).shouldBeLeft()
+                    env.users.findByExternalId(DEFAULT_SERVER_ID, "ext-user-1").shouldBeRight()?.lastSeenAtMs shouldBe 10_000L
+
+                    // Retry at t=85s (only 5s after failed 80s, but 75s after committed 10s) -> MUST persist 85_000L!
+                    env.nowMs = 85_000L
+                    engine.reconcile(listOf(sampleSnapshot(viewOffsetMs = 85_000L)), ReconcileTrigger.PERIODIC).shouldBeRight()
+                    env.users.findByExternalId(DEFAULT_SERVER_ID, "ext-user-1").shouldBeRight()?.lastSeenAtMs shouldBe 85_000L
+                }
+            }
+        }
+
+        test("default ActiveSessionRepository.upsertBatch delegates to upsert per record") {
+            runTest {
+                newEnv().use { env ->
+                    env.seedServer()
+                    env.users
+                        .upsert(
+                            UserRecord(
+                                id = "u-1",
+                                serverId = DEFAULT_SERVER_ID,
+                                externalUserId = "ext-1",
+                                username = "alice",
+                                createdAtMs = 1_000L,
+                                updatedAtMs = 1_000L,
+                            ),
+                        ).shouldBeRight()
+                    val fallbackRepo =
+                        object : ActiveSessionRepository {
+                            override suspend fun upsert(session: ActiveSessionRecord) = env.sessions.upsert(session)
+
+                            override suspend fun findByKey(key: ActiveSessionKey) = env.sessions.findByKey(key)
+
+                            override suspend fun findByServer(serverId: String) = env.sessions.findByServer(serverId)
+
+                            override suspend fun findAll() = env.sessions.findAll()
+
+                            override suspend fun deleteByKey(key: ActiveSessionKey) = env.sessions.deleteByKey(key)
+
+                            override suspend fun deleteStaleMissing(
+                                serverId: String,
+                                activeKeys: Set<ActiveSessionKey>,
+                            ) = env.sessions.deleteStaleMissing(serverId, activeKeys)
+                        }
+                    val rec =
+                        ActiveSessionRecord(
+                            serverId = DEFAULT_SERVER_ID,
+                            sessionKey = "s-default",
+                            userId = "u-1",
+                            media = MediaMetadataRecord(ratingKey = "m-1", mediaType = "movie", title = "Dune", durationMs = 1_000L),
+                            viewOffsetMs = 100L,
+                            state = "playing",
+                            streamTech = StreamTechRecord(streamDecision = "direct_play"),
+                            player = PlayerRecord(playerName = "Web"),
+                            startedAtMs = 1_000L,
+                            lastSeenAtMs = 2_000L,
+                        )
+                    fallbackRepo.upsertBatch(listOf(rec)).shouldBeRight()
+                    fallbackRepo.findByKey(rec.key).shouldBeRight() shouldBe rec
                 }
             }
         }

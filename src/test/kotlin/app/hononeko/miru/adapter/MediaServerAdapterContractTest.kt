@@ -2,10 +2,12 @@ package app.hononeko.miru.adapter
 
 import app.hononeko.miru.adapter.jellyfin.JellyfinMediaServerAdapter
 import app.hononeko.miru.adapter.jellyfin.createJellyfinHttpClient
+import app.hononeko.miru.adapter.plex.DelegatingMediaServerAdapter
 import app.hononeko.miru.adapter.plex.PlexMediaServerAdapter
 import app.hononeko.miru.adapter.plex.createPlexHttpClient
 import app.hononeko.miru.config.JellyfinConfig
 import app.hononeko.miru.config.PlexConfig
+import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
@@ -50,6 +52,13 @@ private object PlexContractHarness : MediaServerAdapterContractSpec.Harness {
 
     override fun assertAuthHeader(request: HttpRequestData) {
         request.headers["X-Plex-Token"] shouldBe PLEX_CONTRACT_TOKEN
+    }
+
+    override fun assertRecentItemsQueryParams(request: HttpRequestData) {
+        request.url.parameters["sort"] shouldBe "addedAt:desc"
+        request.url.parameters["X-Plex-Container-Start"] shouldBe "5"
+        request.url.parameters["X-Plex-Container-Size"] shouldBe "2"
+        request.url.parameters["type"] shouldBe "4"
     }
 
     override fun createHealthyAdapter(): Pair<MediaServerAdapter, () -> List<HttpRequestData>> =
@@ -195,6 +204,14 @@ private object JellyfinContractHarness : MediaServerAdapterContractSpec.Harness 
         val header = request.headers[HttpHeaders.Authorization].shouldNotBeNull()
         header shouldContain "MediaBrowser "
         header shouldContain """Token="$JF_CONTRACT_KEY""""
+    }
+
+    override fun assertRecentItemsQueryParams(request: HttpRequestData) {
+        request.url.parameters["SortBy"] shouldBe "DateCreated"
+        request.url.parameters["SortOrder"] shouldBe "Descending"
+        request.url.parameters["StartIndex"] shouldBe "5"
+        request.url.parameters["Limit"] shouldBe "2"
+        request.url.parameters["IncludeItemTypes"] shouldBe "Episode"
     }
 
     override fun createHealthyAdapter(): Pair<MediaServerAdapter, () -> List<HttpRequestData>> =
@@ -345,6 +362,15 @@ class MediaServerAdapterContractTest :
     FunSpec({
         include(MediaServerAdapterContractSpec.tests("Plex", PlexContractHarness))
         include(MediaServerAdapterContractSpec.tests("Jellyfin", JellyfinContractHarness))
+
+        test("DelegatingMediaServerAdapter forwards fetchRecentLibraryItems to its active delegate") {
+            val (plexDelegate, recorded) = PlexContractHarness.createHealthyAdapter()
+            val delegating = DelegatingMediaServerAdapter(initialDelegate = plexDelegate)
+
+            val page = delegating.fetchRecentLibraryItems("2", start = 5, size = 2, mediaTypeCode = 4).shouldBeRight()
+            page.totalSize shouldBe 25
+            PlexContractHarness.assertRecentItemsQueryParams(recorded().last())
+        }
     })
 
 private val PLEX_CONTRACT_SESSIONS_JSON =

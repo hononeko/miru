@@ -178,7 +178,9 @@ fun repositoryContractSpec(handleProvider: () -> DatabaseHandle): TestFactory =
         playbackHistorySortTieTests { ctx }
         playbackHistorySortAndStatsTests { ctx }
         libraryTests { ctx }
+        libraryIncrementalHelperTests { ctx }
         libraryGrowthTests { ctx }
+        librarySnapshotCompactionTests { ctx }
         libraryGrandparentTests { ctx }
         mediaPlayTests { ctx }
         watchTimePlayTests { ctx }
@@ -733,6 +735,31 @@ private fun FunSpecRootScope.activeSessionTests(ctxProvider: () -> ContractConte
             ctx.sessions.deleteByKey(ep2.key).shouldBeRight() shouldBe false
             ctx.sessions.deleteStaleMissing("srv-2", emptySet()).shouldBeRight() shouldBe 1
             ctx.sessions.findAll().shouldBeRight() shouldHaveSize 0
+        }
+
+        test("upsertBatch handles empty input, inserts multiple rows, and updates existing rows atomically") {
+            val ctx = ctxProvider()
+            ctx.servers.upsert(sampleServer(id = "srv-1", machineId = "m-1")).shouldBeRight()
+            ctx.users.upsert(sampleUser(id = "u-1", serverId = "srv-1", externalUserId = "1")).shouldBeRight()
+
+            ctx.sessions.upsertBatch(emptyList()).shouldBeRight()
+            ctx.sessions.findAll().shouldBeRight().shouldBeEmpty()
+
+            val s1 = sampleSession(serverId = "srv-1", sessionKey = "b-1", ratingKey = "m-1", userId = "u-1", startedAtMs = 1_000L)
+            val s2 = sampleSession(serverId = "srv-1", sessionKey = "b-2", ratingKey = "m-2", userId = "u-1", startedAtMs = 2_000L)
+            val s3 = sampleSession(serverId = "srv-1", sessionKey = "b-3", ratingKey = "m-3", userId = "u-1", startedAtMs = 3_000L)
+            ctx.sessions.upsertBatch(listOf(s1, s2, s3)).shouldBeRight()
+            ctx.sessions.findByServer("srv-1").shouldBeRight() shouldContainExactly listOf(s3, s2, s1)
+
+            val updatedS1 = s1.copy(viewOffsetMs = 90_000L, state = "paused", pausedDurationSec = 12, lastSeenAtMs = 9_000L)
+            val updatedS2 = s2.copy(missedPolls = 1, lastSeenAtMs = 9_000L)
+            val s4 = sampleSession(serverId = "srv-1", sessionKey = "b-4", ratingKey = "m-4", userId = "u-1", startedAtMs = 4_000L)
+            ctx.sessions.upsertBatch(listOf(updatedS1, updatedS2, s4)).shouldBeRight()
+
+            ctx.sessions.findByKey(s1.key).shouldBeRight() shouldBe updatedS1
+            ctx.sessions.findByKey(s2.key).shouldBeRight() shouldBe updatedS2
+            ctx.sessions.findByKey(s3.key).shouldBeRight() shouldBe s3
+            ctx.sessions.findByKey(s4.key).shouldBeRight() shouldBe s4
         }
     }
 }
@@ -1777,6 +1804,91 @@ private fun FunSpecRootScope.libraryTests(ctxProvider: () -> ContractContext) {
     }
 }
 
+private fun FunSpecRootScope.libraryIncrementalHelperTests(ctxProvider: () -> ContractContext) {
+    context("LibraryRepository incremental helpers") {
+        test("findExistingRatingKeys and summarizeCachedSectionMedia scope accurately and handle chunked lookups") {
+            val ctx = ctxProvider()
+            ctx.servers.upsert(sampleServer(id = "srv-1", machineId = "m-1")).shouldBeRight()
+            ctx.servers.upsert(sampleServer(id = "srv-2", machineId = "m-2")).shouldBeRight()
+
+            ctx.library.findExistingRatingKeys("srv-1", "sec-1", emptySet()).shouldBeRight().shouldBeEmpty()
+            ctx.library.summarizeCachedSectionMedia("srv-1", "sec-1").shouldBeRight() shouldBe (0L to 0L)
+
+            val records =
+                listOf(
+                    MediaItemCacheRecord(
+                        serverId = "srv-1",
+                        ratingKey = "k-1",
+                        sectionKey = "sec-1",
+                        mediaType = "movie",
+                        title = "M1",
+                        durationMs = 100_000L,
+                        tech = MediaItemTechRecord(fileSizeBytes = 1_500_000_000L),
+                        addedAtMs = 1_000L,
+                        updatedAtMs = 1_000L,
+                    ),
+                    MediaItemCacheRecord(
+                        serverId = "srv-1",
+                        ratingKey = "k-2",
+                        sectionKey = "sec-1",
+                        mediaType = "movie",
+                        title = "M2",
+                        durationMs = 200_000L,
+                        tech = MediaItemTechRecord(fileSizeBytes = 2_500_000_000L),
+                        addedAtMs = 2_000L,
+                        updatedAtMs = 2_000L,
+                    ),
+                    MediaItemCacheRecord(
+                        serverId = "srv-1",
+                        ratingKey = "k-null",
+                        sectionKey = "sec-1",
+                        mediaType = "movie",
+                        title = "M3",
+                        durationMs = null,
+                        tech = MediaItemTechRecord(fileSizeBytes = null),
+                        addedAtMs = 3_000L,
+                        updatedAtMs = 3_000L,
+                    ),
+                    MediaItemCacheRecord(
+                        serverId = "srv-1",
+                        ratingKey = "k-other-sec",
+                        sectionKey = "sec-2",
+                        mediaType = "movie",
+                        title = "Other Section",
+                        durationMs = 999_000L,
+                        tech = MediaItemTechRecord(fileSizeBytes = 9_999_000_000L),
+                        addedAtMs = 4_000L,
+                        updatedAtMs = 4_000L,
+                    ),
+                    MediaItemCacheRecord(
+                        serverId = "srv-2",
+                        ratingKey = "k-1",
+                        sectionKey = "sec-1",
+                        mediaType = "movie",
+                        title = "Other Server",
+                        durationMs = 888_000L,
+                        tech = MediaItemTechRecord(fileSizeBytes = 8_888_000_000L),
+                        addedAtMs = 5_000L,
+                        updatedAtMs = 5_000L,
+                    ),
+                )
+            ctx.library.upsertMediaItems(records).shouldBeRight() shouldBe 5
+
+            ctx.library
+                .findExistingRatingKeys("srv-1", "sec-1", setOf("k-1", "k-2", "k-other-sec", "missing"))
+                .shouldBeRight() shouldBe setOf("k-1", "k-2")
+
+            // Chunked lookup spanning > 500 keys
+            val largeQuery = (1..650).map { "probe-$it" }.toSet() + setOf("k-1", "k-null")
+            ctx.library.findExistingRatingKeys("srv-1", "sec-1", largeQuery).shouldBeRight() shouldBe setOf("k-1", "k-null")
+
+            ctx.library.summarizeCachedSectionMedia("srv-1", "sec-1").shouldBeRight() shouldBe (4_000_000_000L to 300_000L)
+            ctx.library.summarizeCachedSectionMedia("srv-1", "sec-2").shouldBeRight() shouldBe (9_999_000_000L to 999_000L)
+            ctx.library.summarizeCachedSectionMedia("srv-2", "sec-1").shouldBeRight() shouldBe (8_888_000_000L to 888_000L)
+        }
+    }
+}
+
 private fun cachedItem(
     ratingKey: String,
     mediaType: String,
@@ -2051,6 +2163,121 @@ private fun FunSpecRootScope.libraryGrowthTests(ctxProvider: () -> ContractConte
                 .getLibraryStats(principal = admin, sectionId = "sec-1", limit = 1)
                 .shouldBeRight()
                 .growth shouldContainExactly listOf(day105)
+        }
+    }
+}
+
+private fun FunSpecRootScope.librarySnapshotCompactionTests(ctxProvider: () -> ContractContext) {
+    context("LibraryRepository snapshot compaction") {
+        test("compactSnapshots retains recent snapshots, compacts older days to last per UTC day, and preserves daily growth parity") {
+            val ctx = ctxProvider()
+            ctx.servers.upsert(sampleServer(id = "srv-1", machineId = "mach-1")).shouldBeRight()
+            ctx.servers.upsert(sampleServer(id = "srv-2", machineId = "mach-2")).shouldBeRight()
+            listOf("srv-1" to "sec-1", "srv-1" to "sec-2", "srv-2" to "sec-1").forEach { (serverId, sectionKey) ->
+                ctx.library
+                    .upsertSection(
+                        LibrarySectionRecord(
+                            serverId = serverId,
+                            sectionKey = sectionKey,
+                            title = "$serverId-$sectionKey",
+                            sectionType = "movie",
+                            itemCount = 10,
+                            updatedAtMs = 1L,
+                        ),
+                    ).shouldBeRight()
+            }
+
+            val dayMs = 86_400_000L
+
+            suspend fun insertSnap(
+                id: String,
+                day: Long,
+                offsetMs: Long,
+                count: Int,
+                sizeBytes: Long,
+                serverId: String = "srv-1",
+                sectionKey: String = "sec-1",
+            ) {
+                ctx.library
+                    .insertSnapshot(
+                        LibrarySnapshotRecord(
+                            id = id,
+                            serverId = serverId,
+                            sectionKey = sectionKey,
+                            capturedAtMs = day * dayMs + offsetMs,
+                            itemCount = count,
+                            childCount = 0,
+                            leafCount = count,
+                            totalSizeBytes = sizeBytes,
+                            totalDurationMs = count * 1_000L,
+                        ),
+                    ).shouldBeRight()
+            }
+
+            // Old baseline day 100 (3 snapshots including timestamp tie -> keep id "d100-c")
+            insertSnap("d100-a", day = 100, offsetMs = 1_000L, count = 50, sizeBytes = 5_000L)
+            insertSnap("d100-b", day = 100, offsetMs = 5_000L, count = 50, sizeBytes = 5_000L)
+            insertSnap("d100-c", day = 100, offsetMs = 5_000L, count = 50, sizeBytes = 5_000L)
+
+            // Old day 102: monotonic additions 50 -> 52 -> 55 (keep "d102-c")
+            insertSnap("d102-a", day = 102, offsetMs = 1_000L, count = 52, sizeBytes = 5_200L)
+            insertSnap("d102-b", day = 102, offsetMs = 2_000L, count = 54, sizeBytes = 5_400L)
+            insertSnap("d102-c", day = 102, offsetMs = dayMs - 1L, count = 55, sizeBytes = 5_500L)
+
+            // Old day 104: monotonic removals 55 -> 53 -> 51 (keep "d104-b")
+            insertSnap("d104-a", day = 104, offsetMs = 1_000L, count = 53, sizeBytes = 5_300L)
+            insertSnap("d104-b", day = 104, offsetMs = 9_000L, count = 51, sizeBytes = 5_100L)
+
+            // Cutoff day 120 (mid-day cutoff = day 120 + 12h): must NOT partially compact day 120!
+            insertSnap("d120-a", day = 120, offsetMs = 1_000L, count = 52, sizeBytes = 5_200L)
+            insertSnap("d120-b", day = 120, offsetMs = 2_000L, count = 53, sizeBytes = 5_300L)
+            insertSnap("d120-c", day = 120, offsetMs = 50_000_000L, count = 54, sizeBytes = 5_400L)
+
+            // Recent day 125 (< 30d window): keep ALL snapshots
+            insertSnap("d125-a", day = 125, offsetMs = 1_000L, count = 55, sizeBytes = 5_500L)
+            insertSnap("d125-b", day = 125, offsetMs = 2_000L, count = 56, sizeBytes = 5_600L)
+
+            // Other section & other server on old day 102: each keeps its own last snapshot
+            insertSnap("s1-sec2-a", day = 102, offsetMs = 1_000L, count = 10, sizeBytes = 100L, sectionKey = "sec-2")
+            insertSnap("s1-sec2-b", day = 102, offsetMs = 2_000L, count = 12, sizeBytes = 120L, sectionKey = "sec-2")
+            insertSnap("s2-sec1-a", day = 102, offsetMs = 1_000L, count = 20, sizeBytes = 200L, serverId = "srv-2")
+            insertSnap("s2-sec1-b", day = 102, offsetMs = 2_000L, count = 21, sizeBytes = 210L, serverId = "srv-2")
+
+            val fullGrowthBefore = ctx.library.findDailyGrowth("srv-1", "sec-1", limit = 20).shouldBeRight()
+            val windowedGrowthBefore =
+                ctx.library
+                    .findDailyGrowth("srv-1", "sec-1", limit = 20, fromMs = 102L * dayMs, toMs = 125L * dayMs + dayMs)
+                    .shouldBeRight()
+
+            // Cutoff mid-way through day 120 -> aligns to start of day 120 (120 * dayMs)
+            val cutoffMs = 120L * dayMs + 12L * 3_600_000L
+            // Deletions: d100 (2) + d102 (2) + d104 (1) + s1-sec2 (1) + s2-sec1 (1) = 7
+            ctx.library.compactSnapshots(cutoffMs).shouldBeRight() shouldBe 7
+            // Second run is idempotent
+            ctx.library.compactSnapshots(cutoffMs).shouldBeRight() shouldBe 0
+
+            val remainingSec1 = ctx.library.findSnapshots("srv-1", "sec-1", limit = 50).shouldBeRight().map { it.id }
+            remainingSec1 shouldContainExactly
+                listOf(
+                    "d125-b",
+                    "d125-a",
+                    "d120-c",
+                    "d120-b",
+                    "d120-a",
+                    "d104-b",
+                    "d102-c",
+                    "d100-c",
+                )
+            ctx.library.findSnapshots("srv-1", "sec-2", limit = 10).shouldBeRight().map { it.id } shouldContainExactly
+                listOf("s1-sec2-b")
+            ctx.library.findSnapshots("srv-2", "sec-1", limit = 10).shouldBeRight().map { it.id } shouldContainExactly
+                listOf("s2-sec1-b")
+
+            // Daily growth is identical before and after compaction (including baseline before window!)
+            ctx.library.findDailyGrowth("srv-1", "sec-1", limit = 20).shouldBeRight() shouldContainExactly fullGrowthBefore
+            ctx.library
+                .findDailyGrowth("srv-1", "sec-1", limit = 20, fromMs = 102L * dayMs, toMs = 125L * dayMs + dayMs)
+                .shouldBeRight() shouldContainExactly windowedGrowthBefore
         }
     }
 }

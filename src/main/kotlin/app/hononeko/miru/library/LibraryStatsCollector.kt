@@ -62,6 +62,9 @@ class LibraryStatsCollector(
     private val clock: () -> Long = System::currentTimeMillis,
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
     private val webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
+    private val incrementalMaxPages: Int = DEFAULT_INCREMENTAL_MAX_PAGES,
+    private val snapshotRetentionDays: Int = DEFAULT_SNAPSHOT_RETENTION_DAYS,
+    private val compactionInterval: Duration = DEFAULT_COMPACTION_INTERVAL,
 ) : RealtimeLifecycle,
     LibrarySyncTrigger {
     init {
@@ -70,6 +73,9 @@ class LibraryStatsCollector(
         require(pageSize > 0) { "pageSize must be positive" }
         require(timelineDebounceWindow.isPositive()) { "timelineDebounceWindow must be positive" }
         require(timelineMaxWait >= timelineDebounceWindow) { "timelineMaxWait must be >= timelineDebounceWindow" }
+        require(incrementalMaxPages > 0) { "incrementalMaxPages must be positive" }
+        require(snapshotRetentionDays > 0) { "snapshotRetentionDays must be positive" }
+        require(compactionInterval.isPositive()) { "compactionInterval must be positive" }
     }
 
     private data class SectionCounts(
@@ -83,6 +89,11 @@ class LibraryStatsCollector(
         val prunedItems: Int,
     )
 
+    private data class IncrementalSectionOutcome(
+        val itemsSynced: Int,
+        val snapshotsCreated: Int,
+    )
+
     private val logger = LoggerFactory.getLogger(LibraryStatsCollector::class.java)
     private val syncMutex = Mutex()
     private val lifecycleLock = Any()
@@ -90,6 +101,7 @@ class LibraryStatsCollector(
     private var job: Job? = null
     private var pendingAllSections = false
     private val pendingSectionKeys = linkedSetOf<String>()
+    private var lastCompactionAtMs: Long? = null
 
     private val _syncEvents =
         MutableSharedFlow<LibrarySyncSummary>(
@@ -128,6 +140,16 @@ class LibraryStatsCollector(
     suspend fun syncDeep(sectionKeyFilter: String? = null): Either<MiruError, LibrarySyncSummary> =
         syncMutex.withLock {
             syncDeepLocked(sectionKeyFilter)
+        }
+
+    suspend fun syncTimelineIncremental(sectionKeyFilter: String): Either<MiruError, LibrarySyncSummary> =
+        syncMutex.withLock {
+            syncTimelineIncrementalLocked(sectionKeyFilter)
+        }
+
+    suspend fun compactOldSnapshots(): Either<MiruError, Int> =
+        syncMutex.withLock {
+            compactOldSnapshotsLocked()
         }
 
     /**
@@ -346,10 +368,260 @@ class LibraryStatsCollector(
             }
 
             syncLibraryAccessBestEffort(serverId)
+            if (sectionKeyFilter == null) {
+                compactOldSnapshotsIfDue()
+            }
             _syncEvents.tryEmit(summary)
             emitSyncCompleted(serverId, summary)
             summary
         }
+
+    private suspend fun syncTimelineIncrementalLocked(sectionKeyFilter: String): Either<MiruError, LibrarySyncSummary> =
+        either {
+            val serverId = serverIdProvider().bind()
+            val nowMs = clock()
+            val targetSections =
+                resolveTargetSections(sectionKeyFilter).fold(
+                    ifLeft = { error ->
+                        emitSyncFailed(serverId, LibrarySyncMode.FAST, syncedSections = 0, failedSections = 1, error, nowMs)
+                        raise(error)
+                    },
+                    ifRight = { it },
+                )
+
+            var syncedSections = 0
+            var failedSections = 0
+            var totalItemsSynced = 0
+            var snapshotsCreated = 0
+            var prunedItems = 0
+            var usedDeepFallback = false
+            var firstError: MiruError? = null
+
+            for (section in targetSections) {
+                val existingSection = libraryRepository.findSection(serverId, section.sectionKey).bind()
+                val latestSnapshot =
+                    libraryRepository.findSnapshots(serverId, section.sectionKey, limit = 1).bind().firstOrNull()
+
+                if (existingSection == null || latestSnapshot == null) {
+                    syncSectionDeep(serverId = serverId, section = section).fold(
+                        ifLeft = { error ->
+                            failedSections++
+                            if (firstError == null) firstError = error
+                            logger.warn(
+                                "Timeline deep fallback aborted for section {} ({}): preserving existing cached items and snapshots",
+                                kv("sectionKey", section.sectionKey),
+                                error.message,
+                            )
+                        },
+                        ifRight = { outcome ->
+                            syncedSections++
+                            totalItemsSynced += outcome.itemsSynced
+                            snapshotsCreated++
+                            prunedItems += outcome.prunedItems
+                            usedDeepFallback = true
+                        },
+                    )
+                } else {
+                    syncSectionIncremental(
+                        serverId = serverId,
+                        section = section,
+                        existingSection = existingSection,
+                        latestSnapshot = latestSnapshot,
+                    ).fold(
+                        ifLeft = { error ->
+                            failedSections++
+                            if (firstError == null) firstError = error
+                            logger.warn(
+                                "Incremental timeline sync aborted for section {} ({})",
+                                kv("sectionKey", section.sectionKey),
+                                error.message,
+                            )
+                        },
+                        ifRight = { outcome ->
+                            syncedSections++
+                            totalItemsSynced += outcome.itemsSynced
+                            snapshotsCreated += outcome.snapshotsCreated
+                        },
+                    )
+                }
+            }
+
+            val mode = if (usedDeepFallback) LibrarySyncMode.DEEP else LibrarySyncMode.FAST
+            val summary =
+                LibrarySyncSummary(
+                    mode = mode,
+                    syncedSections = syncedSections,
+                    failedSections = failedSections,
+                    totalItemsSynced = totalItemsSynced,
+                    snapshotsCreated = snapshotsCreated,
+                    prunedItems = prunedItems,
+                    syncedAtMs = nowMs,
+                )
+            val failure = firstError
+            if (failure != null) {
+                if (syncedSections > 0) {
+                    _syncEvents.tryEmit(summary)
+                }
+                emitSyncFailed(serverId, mode, syncedSections, failedSections, failure, nowMs)
+                raise(failure)
+            }
+
+            _syncEvents.tryEmit(summary)
+            emitSyncCompleted(serverId, summary)
+            summary
+        }
+
+    private suspend fun syncSectionIncremental(
+        serverId: String,
+        section: LibrarySectionInfo,
+        existingSection: LibrarySectionRecord,
+        latestSnapshot: LibrarySnapshotRecord,
+    ): Either<MiruError, IncrementalSectionOutcome> =
+        either {
+            val counts = fetchSectionCounts(section).bind()
+            val leafTypeCode = leafMediaTypeCode(section.type)
+            val lookbackThresholdMs = (existingSection.lastSyncedAtMs ?: 0L) - TIMELINE_LOOKBACK_OVERLAP_MS
+            val seenKeys = linkedSetOf<String>()
+            val newlyAddedItems = mutableListOf<LibraryItemInfo>()
+            var itemsSynced = 0
+
+            var start = 0
+            var pagesFetched = 0
+            while (pagesFetched < incrementalMaxPages) {
+                pagesFetched++
+                val page =
+                    adapter
+                        .fetchRecentLibraryItems(
+                            sectionKey = section.sectionKey,
+                            start = start,
+                            size = pageSize,
+                            mediaTypeCode = leafTypeCode,
+                        ).bind()
+
+                val items = page.items
+                if (items.isEmpty()) break
+
+                val itemTimestampMs = clock()
+                val uniquePageItems = ArrayList<Pair<LibraryItemInfo, MediaItemCacheRecord>>(items.size)
+                for (item in items) {
+                    if (item.ratingKey.isBlank() || !seenKeys.add(item.ratingKey)) {
+                        continue
+                    }
+                    val cacheRecord = item.toCacheRecord(serverId = serverId, sectionKey = section.sectionKey, nowMs = itemTimestampMs)
+                    uniquePageItems += item to cacheRecord
+                }
+
+                var allCachedAndOlderThanLookback = uniquePageItems.isNotEmpty()
+                if (uniquePageItems.isNotEmpty()) {
+                    val pageKeys = uniquePageItems.mapTo(linkedSetOf()) { it.first.ratingKey }
+                    val existingKeys = libraryRepository.findExistingRatingKeys(serverId, section.sectionKey, pageKeys).bind()
+                    for ((item, cacheRecord) in uniquePageItems) {
+                        if (item.ratingKey !in existingKeys) {
+                            newlyAddedItems += item
+                            allCachedAndOlderThanLookback = false
+                        } else if (cacheRecord.addedAtMs >= lookbackThresholdMs) {
+                            allCachedAndOlderThanLookback = false
+                        }
+                    }
+                    libraryRepository.upsertMediaItems(uniquePageItems.map { it.second }).bind()
+                    itemsSynced += uniquePageItems.size
+                }
+
+                val nextStart = start + items.size
+                if (nextStart >= page.totalSize || allCachedAndOlderThanLookback) break
+                start = nextStart
+            }
+
+            val completedAtMs = clock()
+            val (cachedSizeBytes, cachedDurationMs) =
+                libraryRepository.summarizeCachedSectionMedia(serverId, section.sectionKey).bind()
+            val hasItems = counts.leafCount > 0 || counts.itemCount > 0
+            val totalSizeBytes =
+                if (cachedSizeBytes == 0L && hasItems) existingSection.totalSizeBytes else cachedSizeBytes
+            val totalDurationMs =
+                if (cachedDurationMs == 0L && hasItems) existingSection.totalDurationMs else cachedDurationMs
+
+            val sectionRecord =
+                LibrarySectionRecord(
+                    serverId = serverId,
+                    sectionKey = section.sectionKey,
+                    title = section.title,
+                    sectionType = section.type.name.lowercase(),
+                    itemCount = counts.itemCount,
+                    childCount = counts.childCount,
+                    leafCount = counts.leafCount,
+                    totalSizeBytes = totalSizeBytes,
+                    totalDurationMs = totalDurationMs,
+                    lastSyncedAtMs = completedAtMs,
+                    updatedAtMs = completedAtMs,
+                )
+            libraryRepository.upsertSection(sectionRecord).bind()
+
+            val snapshotChanged =
+                counts.itemCount != latestSnapshot.itemCount ||
+                    counts.childCount != latestSnapshot.childCount ||
+                    counts.leafCount != latestSnapshot.leafCount ||
+                    totalSizeBytes != latestSnapshot.totalSizeBytes
+            val snapshotsCreated =
+                if (snapshotChanged) {
+                    val snapshot =
+                        LibrarySnapshotRecord(
+                            id = idGenerator(),
+                            serverId = serverId,
+                            sectionKey = section.sectionKey,
+                            capturedAtMs = completedAtMs,
+                            itemCount = counts.itemCount,
+                            childCount = counts.childCount,
+                            leafCount = counts.leafCount,
+                            totalSizeBytes = totalSizeBytes,
+                            totalDurationMs = totalDurationMs,
+                            aggregatesJson = latestSnapshot.aggregatesJson,
+                        )
+                    libraryRepository.insertSnapshot(snapshot).bind()
+                    1
+                } else {
+                    0
+                }
+
+            emitLibraryItemAddedEvents(serverId, section, newlyAddedItems, completedAtMs)
+
+            IncrementalSectionOutcome(
+                itemsSynced = itemsSynced,
+                snapshotsCreated = snapshotsCreated,
+            )
+        }
+
+    private suspend fun compactOldSnapshotsLocked(): Either<MiruError, Int> {
+        val nowMs = clock()
+        val olderThanMs = nowMs - snapshotRetentionDays.toLong() * MILLIS_PER_DAY
+        return libraryRepository.compactSnapshots(olderThanMs).onRight { deleted ->
+            lastCompactionAtMs = nowMs
+            if (deleted > 0) {
+                logger.info(
+                    "Compacted old library snapshots {} {}",
+                    kv("deleted", deleted),
+                    kv("retentionDays", snapshotRetentionDays),
+                )
+            }
+        }
+    }
+
+    private suspend fun compactOldSnapshotsIfDue() {
+        val nowMs = clock()
+        val lastRun = lastCompactionAtMs
+        if (lastRun != null && nowMs - lastRun < compactionInterval.inWholeMilliseconds) {
+            return
+        }
+        try {
+            compactOldSnapshotsLocked().onLeft { error ->
+                logger.warn("Library snapshot compaction failed: {}", error.message)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger.warn("Unexpected error during library snapshot compaction: {}", e.message)
+        }
+    }
 
     private suspend fun syncSectionDeep(
         serverId: String,
@@ -633,8 +905,8 @@ class LibraryStatsCollector(
                                 runSafeSync("timeline fast count sync") { syncFastCounts(sectionKeyFilter = null) }
                             } else {
                                 for (sectionKey in sections) {
-                                    runSafeSync("timeline deep scan ($sectionKey)") {
-                                        syncDeep(sectionKeyFilter = sectionKey)
+                                    runSafeSync("timeline incremental sync ($sectionKey)") {
+                                        syncTimelineIncremental(sectionKeyFilter = sectionKey)
                                     }
                                 }
                             }
@@ -816,9 +1088,14 @@ class LibraryStatsCollector(
         val DEFAULT_DEEP_SCAN_INTERVAL: Duration = 6.hours
         val DEFAULT_ACCESS_SYNC_INTERVAL: Duration = 15.minutes
         const val DEFAULT_PAGE_SIZE = 200
+        const val DEFAULT_INCREMENTAL_MAX_PAGES = 2
+        const val DEFAULT_SNAPSHOT_RETENTION_DAYS = 30
+        val DEFAULT_COMPACTION_INTERVAL: Duration = 24.hours
         val DEFAULT_TIMELINE_DEBOUNCE_WINDOW: Duration = 10.seconds
         val DEFAULT_TIMELINE_MAX_WAIT: Duration = 60.seconds
 
+        private const val TIMELINE_LOOKBACK_OVERLAP_MS = 5L * 60L * 1_000L
+        private const val MILLIS_PER_DAY = 86_400_000L
         private const val MAX_ADDED_ITEM_TITLES = 25
 
         private const val SYNC_EVENT_BUFFER_CAPACITY = 16

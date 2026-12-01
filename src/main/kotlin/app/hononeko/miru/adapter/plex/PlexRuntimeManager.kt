@@ -130,6 +130,14 @@ class DelegatingMediaServerAdapter(
     ): Either<MiruError, LibraryItemsPage> =
         withDelegate { it.fetchLibraryItems(sectionKey, start, size, mediaTypeCode) }
 
+    override suspend fun fetchRecentLibraryItems(
+        sectionKey: String,
+        start: Int,
+        size: Int,
+        mediaTypeCode: Int?,
+    ): Either<MiruError, LibraryItemsPage> =
+        withDelegate { it.fetchRecentLibraryItems(sectionKey, start, size, mediaTypeCode) }
+
     override suspend fun fetchMediaDetails(ratingKey: String): Either<MiruError, MediaItemDetails> =
         withDelegate { it.fetchMediaDetails(ratingKey) }
 

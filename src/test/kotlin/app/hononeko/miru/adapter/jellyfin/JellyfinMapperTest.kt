@@ -484,4 +484,28 @@ class JellyfinMapperTest :
             page.offset shouldBe 20
             page.items shouldHaveSize 1
         }
+
+        test("mapSession resolves OS platform from Jellyfin client and deviceName with safe client fallback") {
+            val item = JellyfinBaseItemDto(id = "m1", name = "Dune", type = "Movie")
+            fun mappedPlatform(
+                client: String?,
+                deviceName: String?,
+            ): String? =
+                JellyfinMapper
+                    .mapSession(
+                        session = JellyfinSessionDto(id = "s-1", client = client, deviceName = deviceName),
+                        item = item,
+                    ).player
+                    .platform
+
+            mappedPlatform(client = "Plezy", deviceName = "Living Room Apple TV") shouldBe "tvOS"
+            mappedPlatform(client = "Plezy", deviceName = "MacBook Pro") shouldBe "macOS"
+            mappedPlatform(client = "Jellyfin Web", deviceName = "Chrome") shouldBe "Web"
+            mappedPlatform(client = "Jellyfin Android TV", deviceName = "SHIELD") shouldBe "Android TV"
+            mappedPlatform(client = "Findroid", deviceName = "Pixel 9") shouldBe "Android"
+            mappedPlatform(client = "Swiftfin", deviceName = "Living Room Apple TV") shouldBe "tvOS"
+            mappedPlatform(client = "Swiftfin", deviceName = "Bedroom iPad") shouldBe "iOS"
+            mappedPlatform(client = "Infuse", deviceName = "Living Room") shouldBe "Infuse"
+            mappedPlatform(client = "   ", deviceName = "   ").shouldBeNull()
+        }
     })

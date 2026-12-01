@@ -430,7 +430,7 @@ private fun foldPartialMonthlyDimensionsSql(
                 val playerProduct = rs.getString(4)
                 val playerName = rs.getString(5)
                 val watchSec = rs.getInt(6).toLong()
-                addDimensionCounts(platforms, normalizePlatformKey(playerPlatform, playerProduct), 1L, watchSec)
+                addDimensionCounts(platforms, normalizePlatformKey(playerPlatform, playerProduct, playerName), 1L, watchSec)
                 if (includeClients) {
                     addDimensionCounts(clients, normalizeClientKey(playerProduct, playerName), 1L, watchSec)
                 }
@@ -446,7 +446,8 @@ private fun foldPartialMonthlyDimensionsSql(
 internal fun queryTopMediaRollup(
     tx: JdbcTransaction,
     scope: StatsQueryScope,
-    metric: TopMediaSortMetric,
+    movieMetric: TopMediaSortMetric,
+    showMetric: TopMediaSortMetric = movieMetric,
     limit: Int,
 ): TopMediaStatsRollup {
     val split = splitRangeByUtcMonth(scope.fromMs, scope.toMs)
@@ -474,7 +475,8 @@ internal fun queryTopMediaRollup(
                 serverId = scope.serverId,
                 fromYear = split.fullFromMonth?.let { Math.floorDiv(it, MONTHS_PER_YEAR) },
                 toYear = split.fullToMonth?.let { Math.floorDiv(it, MONTHS_PER_YEAR) },
-                metric = metric,
+                movieMetric = movieMetric,
+                showMetric = showMetric,
                 limit = limit,
             )
         uniqueMovies = ranked.uniqueMoviesCount
@@ -490,7 +492,8 @@ internal fun queryTopMediaRollup(
                 userIds = scope.userIds,
                 fromMonth = split.fullFromMonth,
                 toMonth = split.fullToMonth,
-                metric = metric,
+                movieMetric = movieMetric,
+                showMetric = showMetric,
                 limit = limit,
             )
         uniqueMovies = ranked.uniqueMoviesCount
@@ -508,8 +511,8 @@ internal fun queryTopMediaRollup(
         }
         uniqueMovies = movieTotals.size
         uniqueShows = showTotals.size
-        movieCandidates = selectTopWithTies(movieTotals, metric, limit)
-        showCandidates = selectTopWithTies(showTotals, metric, limit)
+        movieCandidates = selectTopWithTies(movieTotals, movieMetric, limit)
+        showCandidates = selectTopWithTies(showTotals, showMetric, limit)
     }
 
     val topMovies =
@@ -528,7 +531,7 @@ internal fun queryTopMediaRollup(
                         thumbPath = meta.thumbPath,
                         serverId = meta.serverId,
                     )
-                }.sortedWith(topCandidateComparator(metric))
+                }.sortedWith(topCandidateComparator(movieMetric))
                 .take(limit)
         }
 
@@ -550,7 +553,7 @@ internal fun queryTopMediaRollup(
                         thumbPath = meta.thumbPath,
                         serverId = resolvedServerId,
                     )
-                }.sortedWith(topCandidateComparator(metric))
+                }.sortedWith(topCandidateComparator(showMetric))
                 .take(limit)
         }
 
@@ -645,7 +648,8 @@ private fun queryYearlyRollupsRankedSql(
     serverId: String?,
     fromYear: Int?,
     toYear: Int?,
-    metric: TopMediaSortMetric,
+    movieMetric: TopMediaSortMetric,
+    showMetric: TopMediaSortMetric,
     limit: Int,
 ): RankedMediaRollupResult {
     val clauses = mutableListOf<String>()
@@ -663,7 +667,7 @@ private fun queryYearlyRollupsRankedSql(
         params += it
     }
     val whereSql = if (clauses.isEmpty()) "" else "WHERE ${clauses.joinToString(" AND ")}"
-    return executeRankedMediaRollupQuery(jdbc, cast, "yearly_media_rollups", whereSql, params, metric, limit)
+    return executeRankedMediaRollupQuery(jdbc, cast, "yearly_media_rollups", whereSql, params, movieMetric, showMetric, limit)
 }
 
 @Suppress("LongParameterList")
@@ -674,12 +678,13 @@ private fun queryMonthlyRollupsRankedSql(
     userIds: Set<String>?,
     fromMonth: Int?,
     toMonth: Int?,
-    metric: TopMediaSortMetric,
+    movieMetric: TopMediaSortMetric,
+    showMetric: TopMediaSortMetric,
     limit: Int,
 ): RankedMediaRollupResult {
     val tableName = if (userIds == null) "server_monthly_media_rollups" else "monthly_media_rollups"
     val filter = buildMonthlyRollupSqlFilter(serverId, userIds, fromMonth, toMonth)
-    return executeRankedMediaRollupQuery(jdbc, cast, tableName, filter.whereSql, filter.params, metric, limit)
+    return executeRankedMediaRollupQuery(jdbc, cast, tableName, filter.whereSql, filter.params, movieMetric, showMetric, limit)
 }
 
 @Suppress("LongParameterList")
@@ -689,13 +694,28 @@ private fun executeRankedMediaRollupQuery(
     tableName: String,
     whereSql: String,
     params: List<Any>,
-    metric: TopMediaSortMetric,
+    movieMetric: TopMediaSortMetric,
+    showMetric: TopMediaSortMetric,
     limit: Int,
 ): RankedMediaRollupResult {
     val orderSql =
-        when (metric) {
-            TopMediaSortMetric.PLAYS -> "pc DESC, wd DESC"
-            TopMediaSortMetric.DURATION -> "wd DESC, pc DESC"
+        if (movieMetric == showMetric) {
+            when (movieMetric) {
+                TopMediaSortMetric.PLAYS -> "pc DESC, wd DESC"
+                TopMediaSortMetric.DURATION -> "wd DESC, pc DESC"
+            }
+        } else {
+            val primaryExpr =
+                when (movieMetric) {
+                    TopMediaSortMetric.PLAYS -> "CASE WHEN media_type = 'movie' THEN pc ELSE wd END"
+                    TopMediaSortMetric.DURATION -> "CASE WHEN media_type = 'movie' THEN wd ELSE pc END"
+                }
+            val secondaryExpr =
+                when (movieMetric) {
+                    TopMediaSortMetric.PLAYS -> "CASE WHEN media_type = 'movie' THEN wd ELSE pc END"
+                    TopMediaSortMetric.DURATION -> "CASE WHEN media_type = 'movie' THEN pc ELSE wd END"
+                }
+            "$primaryExpr DESC, $secondaryExpr DESC"
         }
     val sql =
         """

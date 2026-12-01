@@ -123,6 +123,7 @@ internal data class TautulliHistoryRow(
     val player: String?,
     val product: String?,
     val platform: String?,
+    val platformVersion: String? = null,
     val machineId: String?,
     val ipAddress: String?,
     val location: String?,

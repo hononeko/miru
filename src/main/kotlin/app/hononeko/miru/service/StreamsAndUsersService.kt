@@ -32,6 +32,7 @@ import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.UserRepository
+import app.hononeko.miru.persistence.repository.normalizePlatformKey
 import app.hononeko.miru.service.ViewerIdentityResolver.avatarProxyUrl
 import arrow.core.Either
 import arrow.core.raise.either
@@ -473,7 +474,7 @@ class StreamsAndUsersService(
                         )
                     },
                 topClients = aggregateUsage(dbSnapshot.breakdown) { it.clientName ?: UNKNOWN_LABEL },
-                topPlatforms = aggregateUsage(dbSnapshot.breakdown) { it.playerPlatform ?: UNKNOWN_LABEL },
+                topPlatforms = aggregateUsage(dbSnapshot.breakdown, ::platformKeyForBreakdown),
                 decisionBreakdown = computeDecisionBreakdown(dbSnapshot.breakdown, totalPlays),
                 libraryBreakdown = computeLibraryBreakdown(dbSnapshot.breakdown, totalPlays, dbSnapshot.sectionTitlesByKey),
             )
@@ -579,6 +580,9 @@ class StreamsAndUsersService(
             stoppedAtMs = stoppedAtMs,
             mediaAvailable = mediaAvailable,
         )
+
+    private fun platformKeyForBreakdown(row: UserPlaybackBreakdownRow): String =
+        normalizePlatformKey(row.playerPlatform, row.playerProduct, row.playerName)
 
     private fun aggregateUsage(
         breakdown: List<UserPlaybackBreakdownRow>,

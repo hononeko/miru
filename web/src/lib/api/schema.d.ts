@@ -6910,7 +6910,7 @@ export interface operations {
                 serverId?: string;
                 /** @description Canonical Miru `accountId` or media server `users.id`; linked accounts match across all linked media user profiles */
                 userId?: string;
-                /** @description Whether annual rankings, peak periods, and percentages are calculated by plays or duration */
+                /** @description Whether annual show rankings, platform/client shares, peak periods, and monthly activity are calculated by plays or duration. Top Movies and Most Rewatched are always ranked by play count (with watch duration as tie-breaker). */
                 metric?: "plays" | "duration";
             };
             header?: never;

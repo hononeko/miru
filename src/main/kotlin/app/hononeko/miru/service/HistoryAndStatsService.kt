@@ -914,6 +914,8 @@ class HistoryAndStatsService(
                         fromMs = fromMs,
                         toMs = toMs,
                         metric = sortMetric,
+                        movieMetric = TopMediaSortMetric.PLAYS,
+                        showMetric = sortMetric,
                     )
                 }
             val rewatchDeferred =
@@ -923,7 +925,7 @@ class HistoryAndStatsService(
                         userIds = userIds,
                         fromMs = fromMs,
                         toMs = toMs,
-                        metric = sortMetric,
+                        metric = TopMediaSortMetric.PLAYS,
                     )
                 }
             WrappedStatsQueryResults(

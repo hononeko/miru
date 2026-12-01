@@ -26,6 +26,7 @@ import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
 import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
+import app.hononeko.miru.persistence.repository.normalizePlatformKey
 import app.hononeko.miru.persistence.repository.toPlaybackHistoryRecord
 import app.hononeko.miru.persistence.table.PlaybackHistoryTable
 import app.hononeko.miru.service.StreamsAndUsersService
@@ -288,7 +289,10 @@ private class LegacyUserHistoryView(
     val totalWatchDurationSec = history.sumOf { it.watchedDurationSec.toLong() }
     val recentPlays = history.take(LEGACY_RECENT_PLAYS_LIMIT).map { it.toLegacyRecentPlayDto(serversById[it.serverId]) }
     val allClients = legacyUsage(history) { it.player.playerProduct ?: it.player.playerName ?: LEGACY_UNKNOWN_LABEL }
-    val allPlatforms = legacyUsage(history) { it.player.playerPlatform ?: LEGACY_UNKNOWN_LABEL }
+    val allPlatforms =
+        legacyUsage(history) {
+            normalizePlatformKey(it.player.playerPlatform, it.player.playerProduct, it.player.playerName)
+        }
     val topClients = allClients.take(LEGACY_TOP_STATS_LIMIT)
     val topPlatforms = allPlatforms.take(LEGACY_TOP_STATS_LIMIT)
     val decisionBreakdown = legacyDecisionBreakdown(history)

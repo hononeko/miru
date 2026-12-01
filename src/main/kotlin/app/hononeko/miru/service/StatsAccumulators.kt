@@ -17,6 +17,7 @@ import app.hononeko.miru.persistence.model.DimensionCountDuration
 import app.hononeko.miru.persistence.model.RewatchedMediaRollupCandidate
 import app.hononeko.miru.persistence.model.TopMediaRollupCandidate
 import app.hononeko.miru.persistence.repository.averageCompletionPercentFromBp
+import app.hononeko.miru.persistence.repository.normalizePlatformKey
 import java.time.LocalDate
 import kotlin.math.roundToLong
 
@@ -383,7 +384,7 @@ internal class ClientStatsAccumulator {
                 .ifBlank { "Unknown" }
         players.getOrPut(playerKey) { CountDuration() }.add(plays, duration)
 
-        val platformKey = (row.playerPlatform?.takeIf { it.isNotBlank() } ?: "Unknown").ifBlank { "Unknown" }
+        val platformKey = normalizePlatformKey(row.playerPlatform, row.playerProduct, row.playerName)
         platforms.getOrPut(platformKey) { CountDuration() }.add(plays, duration)
 
         val videoCodecKey = LibraryNormalizer.normalizeCodec(row.videoCodec).ifBlank { "Unknown" }

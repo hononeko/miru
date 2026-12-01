@@ -2,6 +2,7 @@
 
 package app.hononeko.miru.persistence.repository
 
+import app.hononeko.miru.adapter.PlayerPlatformNormalizer
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.table.DailyPlaybackRollupsTable
 import app.hononeko.miru.persistence.table.MonthlyDecisionRollupsTable
@@ -34,7 +35,7 @@ import java.time.ZoneOffset
 import java.util.TreeMap
 import kotlin.math.roundToLong
 
-internal const val STATS_ROLLUP_VERSION = 1
+internal const val STATS_ROLLUP_VERSION = 2
 internal const val STATS_ROLLUP_STATE_ID = 1
 internal const val MILLIS_PER_UTC_DAY = 86_400_000L
 internal const val MONTHS_PER_YEAR = 12
@@ -88,9 +89,14 @@ internal fun normalizeShowKey(
 internal fun normalizePlatformKey(
     playerPlatform: String?,
     playerProduct: String?,
+    playerName: String? = null,
 ): String =
-    playerPlatform?.trim()?.takeIf { it.isNotEmpty() }
-        ?: playerProduct?.trim()?.takeIf { it.isNotEmpty() }
+    PlayerPlatformNormalizer.resolvePlatform(
+        platform = playerPlatform,
+        product = playerProduct,
+        title = playerName,
+    )
+        ?: playerProduct?.trim()?.takeIf { it.isNotEmpty() && !it.equals("unknown", ignoreCase = true) }
         ?: "Unknown"
 
 internal fun normalizeClientKey(
@@ -486,7 +492,7 @@ internal class StatsRollupDeltaBatch {
             serverId = serverId,
             userId = userId,
             dimensionType = ROLLUP_DIM_PLATFORM,
-            dimensionKey = normalizePlatformKey(playerPlatform, playerProduct),
+            dimensionKey = normalizePlatformKey(playerPlatform, playerProduct, playerName),
             factor = factor,
             duration = duration,
         )

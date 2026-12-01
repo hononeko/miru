@@ -1208,13 +1208,6 @@
 		}
 	}
 
-	function serverTypeDisplay(serverType: string): string {
-		const lower = serverType.toLowerCase();
-		if (lower === 'plex') return 'Plex';
-		if (lower === 'jellyfin') return 'Jellyfin';
-		return serverType;
-	}
-
 	function apiKeyStatusLabel(status: ReturnType<typeof getApiKeyStatus>): string {
 		switch (status) {
 			case 'ACTIVE':
@@ -1963,9 +1956,7 @@
 										<p class="font-heading text-sm font-semibold text-fg-primary">
 											{srv.name}
 										</p>
-										<Tag tone="neutral">
-											{serverTypeDisplay(srv.serverType)}
-										</Tag>
+										<ServerBadge serverType={srv.serverType} compact />
 										<StatusBadge tone={connBadge.tone}>
 											{connBadge.label}
 										</StatusBadge>
@@ -2054,9 +2045,12 @@
 						{#if plexStatus}
 							<div class="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
 								<div class="min-w-0">
-									<p class="font-heading text-sm font-semibold text-fg-primary">
-										{plexStatus.serverName || (plexStatus.configured ? 'Plex Media Server' : 'No Plex server connected')}
-									</p>
+									<div class="flex flex-wrap items-center gap-1.5">
+										<p class="font-heading text-sm font-semibold text-fg-primary">
+											{plexStatus.serverName || (plexStatus.configured ? 'Plex Media Server' : 'No Plex server connected')}
+										</p>
+										<ServerBadge serverType="plex" compact />
+									</div>
 									{#if plexStatus.baseUrl}
 										<p class="mt-0.5 truncate font-mono text-xs text-fg-muted">
 											{#if plexStatus.externalUrl}
@@ -2095,7 +2089,7 @@
 										<p class="font-heading text-sm font-semibold text-fg-primary">
 											{jellyfinStatus.serverName || (jellyfinStatus.configured ? 'Jellyfin Server' : 'No Jellyfin server connected')}
 										</p>
-										<Tag tone="neutral">Jellyfin</Tag>
+										<ServerBadge serverType="jellyfin" compact />
 										<StatusBadge
 											tone={jellyfinStatus.reachable ? 'success' : jellyfinStatus.configured ? 'warning' : 'neutral'}
 										>

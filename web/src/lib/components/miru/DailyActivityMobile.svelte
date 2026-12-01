@@ -372,7 +372,7 @@
 								<div class="relative w-full flex-1">
 									{#if segments.length > 0}
 										<div
-											class="animate-segments-reveal absolute inset-x-0.5 bottom-0 flex flex-col-reverse overflow-hidden rounded-t-sm transition-[height,opacity] duration-300 ease-[var(--ease-out-quart)]"
+											class="animate-segments-reveal absolute inset-x-0.5 bottom-0 flex flex-col-reverse overflow-hidden rounded-t-sm transition-[height,opacity] duration-300 ease-[var(--ease-out-quart)] motion-reduce:transition-none"
 											style:animation-delay={`${dayIdx * 16}ms`}
 											style:height={`${barHeightPct(val)}%`}
 										>
@@ -382,7 +382,7 @@
 													highlightedViewer !== null && seg.label !== highlightedViewer}
 												<div
 													class={cn(
-														'min-h-[2px] w-full transition-opacity duration-200 ease-[var(--ease-out-quart)]',
+														'min-h-[2px] w-full transition-opacity duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
 														seg.colorClass,
 														isDimmed && 'opacity-20'
 													)}
@@ -393,7 +393,7 @@
 									{:else}
 										<div
 											class={cn(
-												'absolute inset-x-0.5 bottom-0 rounded-t-sm transition-[height,background-color] duration-300 ease-[var(--ease-out-quart)]',
+												'absolute inset-x-0.5 bottom-0 rounded-t-sm transition-[height,background-color] duration-300 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
 												val <= 0
 													? 'bg-border-strong/55'
 													: isPeak

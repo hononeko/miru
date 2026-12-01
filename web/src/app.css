@@ -1,5 +1,28 @@
 @import 'tailwindcss';
 
+/* Honor Miru's in-app motion preference (data-motion="reduced" | "full") alongside the OS media query. */
+@custom-variant motion-reduce {
+	:root[data-motion='reduced'] & {
+		@slot;
+	}
+	@media (prefers-reduced-motion: reduce) {
+		:root:not([data-motion='full']) & {
+			@slot;
+		}
+	}
+}
+
+@custom-variant motion-safe {
+	:root[data-motion='full'] & {
+		@slot;
+	}
+	@media (prefers-reduced-motion: no-preference) {
+		:root:not([data-motion='reduced']) & {
+			@slot;
+		}
+	}
+}
+
 /* ==========================================================================
    Miru (見る) Design Tokens — Hononeko: Tabby Orange on Spruce Green (hononeko.app)
    1:1 parity with Penpot Token Sets (Theme/Light & Theme/Dark).
@@ -744,8 +767,8 @@
 /* One-shot handoff accent when a finished live stream arrives in Recently Watched */
 @keyframes miru-recent-border-glow {
 	0% {
-		border-color: color-mix(in srgb, var(--cyan) 58%, var(--border));
-		box-shadow: 0 0 0 1px color-mix(in srgb, var(--cyan) 22%, transparent);
+		border-color: color-mix(in srgb, var(--accent-cyan) 58%, var(--border));
+		box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent-cyan) 22%, transparent);
 	}
 	100% {
 		border-color: var(--border);
@@ -783,7 +806,7 @@
 	background: linear-gradient(
 		105deg,
 		transparent 24%,
-		color-mix(in srgb, var(--cyan) 16%, transparent) 50%,
+		color-mix(in srgb, var(--accent-cyan) 16%, transparent) 50%,
 		transparent 76%
 	);
 	animation: miru-recent-sheen 520ms var(--ease-out-quart) 40ms both;
@@ -872,7 +895,8 @@
 	:root:not([data-motion='full']) [class*='animate-ping-ring'],
 	:root:not([data-motion='full']) [class*='animate-logo-breathe'],
 	:root:not([data-motion='full']) [class*='animate-icon-pop'],
-	:root:not([data-motion='full']) [class*='animate-indeterminate'] {
+	:root:not([data-motion='full']) [class*='animate-indeterminate'],
+	:root:not([data-motion='full']) .animate-pulse {
 		animation: none !important;
 	}
 

@@ -1,3 +1,5 @@
+import { prefersReducedMotion } from '$lib/motion';
+
 export interface SheetDragOptions {
 	onDismiss: () => void;
 	maxViewportWidthPx?: number;
@@ -157,6 +159,10 @@ export function sheetDrag(node: HTMLElement, initialOptions: SheetDragOptions) {
 	}
 
 	function snapBack() {
+		if (prefersReducedMotion()) {
+			clearInlineStyles();
+			return;
+		}
 		node.style.transition = `transform ${SNAP_BACK_MS}ms cubic-bezier(0.22, 1, 0.36, 1)`;
 		node.style.transform = 'translateY(0px)';
 		clearSnapBackTimer();

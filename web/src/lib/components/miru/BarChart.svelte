@@ -353,7 +353,7 @@
 								<div class="relative w-full flex-1">
 									{#if activeSegments.length > 0}
 										<div
-											class="animate-segments-reveal absolute inset-x-0 flex flex-col-reverse overflow-hidden rounded-t-sm transition-[height,opacity] duration-300 ease-[var(--ease-out-quart)]"
+											class="animate-segments-reveal absolute inset-x-0 flex flex-col-reverse overflow-hidden rounded-t-sm transition-[height,opacity] duration-300 ease-[var(--ease-out-quart)] motion-reduce:transition-none"
 											style:animation-delay={`${Math.min(idx * 4, 80)}ms`}
 											style:bottom={`${baselinePct}%`}
 											style:height={`${barHeightPct(point.value)}%`}
@@ -364,7 +364,7 @@
 													highlightSegment !== null && seg.label !== highlightSegment}
 												<div
 													class={cn(
-														'min-h-[2px] w-full transition-opacity duration-200 ease-[var(--ease-out-quart)]',
+														'min-h-[2px] w-full transition-opacity duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
 														seg.colorClass,
 														isDimmed ? 'opacity-20' : 'group-hover:opacity-90'
 													)}
@@ -375,7 +375,7 @@
 									{:else if hasUpperBar}
 										<div
 											class={cn(
-												'absolute inset-x-0 rounded-t-sm transition-[height,background-color,opacity] duration-300 ease-[var(--ease-out-quart)]',
+												'absolute inset-x-0 rounded-t-sm transition-[height,background-color,opacity] duration-300 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
 												point.value <= 0
 													? 'bg-border-strong/55 group-hover:bg-border-strong'
 													: isPeak
@@ -395,7 +395,7 @@
 									{#if point.negative && negativeValue > 0}
 										<div
 											class={cn(
-												'absolute inset-x-0 rounded-b-sm transition-[height,opacity] duration-300 ease-[var(--ease-out-quart)] group-hover:opacity-90',
+												'absolute inset-x-0 rounded-b-sm transition-[height,opacity] duration-300 ease-[var(--ease-out-quart)] group-hover:opacity-90 motion-reduce:transition-none',
 												point.negative.colorClass
 											)}
 											style:top={`${100 - baselinePct}%`}
@@ -406,7 +406,7 @@
 									<div
 										data-testid="bar-outline"
 										class={cn(
-											'pointer-events-none absolute inset-x-0 transition-[top,bottom,box-shadow] duration-300 ease-[var(--ease-out-quart)]',
+											'pointer-events-none absolute inset-x-0 transition-[top,bottom,box-shadow] duration-300 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
 											'group-focus-visible:ring-2 group-focus-visible:ring-focus-ring group-focus-visible:ring-offset-1 group-focus-visible:ring-offset-surface',
 											hasUpperBar && 'rounded-t-sm',
 											negativeValue > 0 && 'rounded-b-sm',

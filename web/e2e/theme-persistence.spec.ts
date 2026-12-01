@@ -78,4 +78,124 @@ test.describe('Theme toggle persistence across reload and fresh sign-in', () => 
 			await freshContext.close();
 		}
 	});
+
+	test('honors in-app Reduced and Full motion preferences for Tailwind motion-reduce utilities and modals', async ({
+		browser
+	}) => {
+		const normalContext = await browser.newContext({ colorScheme: 'dark', reducedMotion: 'no-preference' });
+		const page = await normalContext.newPage();
+
+		try {
+			await loginViaUi(page, miru.baseUrl, E2E_ADMIN_USERNAME, E2E_ADMIN_PASSWORD);
+			await page.locator('aside').first().getByRole('button', { name: /Open user preferences/i }).click();
+			const prefsDialog = page.getByRole('dialog');
+			await expect(prefsDialog).toBeVisible();
+
+			// Under normal motion, dialog and controls animate
+			await expect
+				.poll(() =>
+					prefsDialog.evaluate((el) => ({
+						dialogAnimation: getComputedStyle(el).animationName,
+						indicatorTransition: getComputedStyle(
+							el.querySelector('[data-testid="segmented-indicator"]') as HTMLElement
+						).transitionProperty,
+						saveBtnTransition: getComputedStyle(
+							el.querySelector('button[type="submit"]') as HTMLElement
+						).transitionProperty
+					}))
+				)
+				.toMatchObject({
+					dialogAnimation: expect.not.stringMatching(/^none$/),
+					indicatorTransition: 'transform, width, height',
+					saveBtnTransition: expect.not.stringMatching(/^none$/)
+				});
+
+			// Switch to Reduced -> data-motion="reduced" immediately disables Tailwind motion-reduce transitions and modal animation
+			const saveReduced = page.waitForResponse(
+				(resp) => resp.url().includes('/api/v1/auth/me/preferences') && resp.request().method() === 'PUT' && resp.ok()
+			);
+			await prefsDialog.getByRole('radio', { name: 'Reduced' }).click();
+			await expect(page.locator('html')).toHaveAttribute('data-motion', 'reduced');
+			await prefsDialog.getByRole('button', { name: 'Save Preferences' }).click();
+			await saveReduced;
+			await expect(prefsDialog).toBeHidden();
+
+			// Reload and verify data-motion="reduced" persists and suppresses both modal and motion-reduce:* CSS
+			await page.reload();
+			await expect(page.getByRole('heading', { name: 'Live Activity' })).toBeVisible();
+			await expect(page.locator('html')).toHaveAttribute('data-motion', 'reduced');
+
+			await page.locator('aside').first().getByRole('button', { name: /Open user preferences/i }).click();
+			await expect(prefsDialog).toBeVisible();
+			await expect
+				.poll(() =>
+					prefsDialog.evaluate((el) => ({
+						dialogAnimation: getComputedStyle(el).animationName,
+						indicatorTransition: getComputedStyle(
+							el.querySelector('[data-testid="segmented-indicator"]') as HTMLElement
+						).transitionProperty,
+						saveBtnTransition: getComputedStyle(
+							el.querySelector('button[type="submit"]') as HTMLElement
+						).transitionProperty
+					}))
+				)
+				.toEqual({
+					dialogAnimation: 'none',
+					indicatorTransition: 'none',
+					saveBtnTransition: 'none'
+				});
+		} finally {
+			await normalContext.close();
+		}
+
+		// Emulate OS reduced motion and confirm Full override re-enables modal & Tailwind transitions
+		const reducedOsContext = await browser.newContext({ colorScheme: 'dark', reducedMotion: 'reduce' });
+		const reducedOsPage = await reducedOsContext.newPage();
+
+		try {
+			await loginViaUi(reducedOsPage, miru.baseUrl, E2E_ADMIN_USERNAME, E2E_ADMIN_PASSWORD);
+			await reducedOsPage.locator('aside').first().getByRole('button', { name: /Open user preferences/i }).click();
+			const prefsDialog = reducedOsPage.getByRole('dialog');
+			await expect(prefsDialog).toBeVisible();
+
+			const saveFull = reducedOsPage.waitForResponse(
+				(resp) => resp.url().includes('/api/v1/auth/me/preferences') && resp.request().method() === 'PUT' && resp.ok()
+			);
+			await prefsDialog.getByRole('radio', { name: 'Full' }).click();
+			await expect(reducedOsPage.locator('html')).toHaveAttribute('data-motion', 'full');
+			await prefsDialog.getByRole('button', { name: 'Save Preferences' }).click();
+			await saveFull;
+			await expect(prefsDialog).toBeHidden();
+
+			await reducedOsPage.locator('aside').first().getByRole('button', { name: /Open user preferences/i }).click();
+			await expect(prefsDialog).toBeVisible();
+			await expect
+				.poll(() =>
+					prefsDialog.evaluate((el) => ({
+						dialogAnimation: getComputedStyle(el).animationName,
+						indicatorTransition: getComputedStyle(
+							el.querySelector('[data-testid="segmented-indicator"]') as HTMLElement
+						).transitionProperty,
+						saveBtnTransition: getComputedStyle(
+							el.querySelector('button[type="submit"]') as HTMLElement
+						).transitionProperty
+					}))
+				)
+				.toMatchObject({
+					dialogAnimation: expect.not.stringMatching(/^none$/),
+					indicatorTransition: 'transform, width, height',
+					saveBtnTransition: expect.not.stringMatching(/^none$/)
+				});
+
+			// Restore default 'system' preference
+			const saveSystem = reducedOsPage.waitForResponse(
+				(resp) => resp.url().includes('/api/v1/auth/me/preferences') && resp.request().method() === 'PUT' && resp.ok()
+			);
+			await prefsDialog.getByRole('radio', { name: 'System', exact: true }).last().click();
+			await prefsDialog.getByRole('button', { name: 'Save Preferences' }).click();
+			await saveSystem;
+		} finally {
+			await reducedOsContext.close();
+		}
+	});
 });

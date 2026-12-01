@@ -514,7 +514,7 @@
 										</div>
 										<div class="h-1.5 w-full overflow-hidden rounded-full bg-subtle">
 											<div
-												class="h-full rounded-full bg-cyan transition-[width] duration-500 ease-[var(--ease-out-quart)]"
+												class="h-full rounded-full bg-cyan transition-[width] duration-500 ease-[var(--ease-out-quart)] motion-reduce:transition-none"
 												style:width={`${seasonProgressPercent}%`}
 											></div>
 										</div>
@@ -737,9 +737,14 @@
 		}
 	}
 
+	:global(:root[data-motion='reduced']) .media-details-dialog[open],
+	:global(:root[data-motion='reduced']) .media-details-dialog[open]::backdrop {
+		animation: none;
+	}
+
 	@media (prefers-reduced-motion: reduce) {
-		.media-details-dialog[open],
-		.media-details-dialog[open]::backdrop {
+		:global(:root:not([data-motion='full'])) .media-details-dialog[open],
+		:global(:root:not([data-motion='full'])) .media-details-dialog[open]::backdrop {
 			animation: none;
 		}
 	}

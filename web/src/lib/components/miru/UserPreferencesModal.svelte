@@ -1123,9 +1123,14 @@
 		}
 	}
 
+	:global(:root[data-motion='reduced']) dialog[open],
+	:global(:root[data-motion='reduced']) dialog[open]::backdrop {
+		animation: none;
+	}
+
 	@media (prefers-reduced-motion: reduce) {
-		dialog[open],
-		dialog[open]::backdrop {
+		:global(:root:not([data-motion='full'])) dialog[open],
+		:global(:root:not([data-motion='full'])) dialog[open]::backdrop {
 			animation: none;
 		}
 	}

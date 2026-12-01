@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { prefersReducedMotion } from '$lib/motion';
 	import { cn } from '$lib/utils';
 
 	const DESKTOP_SCROLLBAR_QUERY = '(hover: hover) and (pointer: fine) and (forced-colors: none)';
@@ -95,10 +96,9 @@
 		const rect = trackEl.getBoundingClientRect();
 		const targetThumbTop = event.clientY - rect.top - thumbHeight / 2;
 		const ratio = Math.min(1, Math.max(0, (targetThumbTop - INSET_PX) / Math.max(1, trackRange)));
-		const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
 		window.scrollTo({
 			top: Math.round(ratio * maxScroll),
-			behavior: reducedMotion ? 'instant' : 'smooth'
+			behavior: prefersReducedMotion() ? 'instant' : 'smooth'
 		});
 		scrolling = true;
 		scheduleHide();

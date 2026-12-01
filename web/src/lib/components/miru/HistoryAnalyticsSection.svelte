@@ -266,15 +266,15 @@
 				{#if overview?.decisionBreakdown && overview.totalPlays > 0}
 					<div class="animate-panel-in flex h-1.5 w-full gap-0.5 overflow-hidden rounded-full bg-subtle">
 						<div
-							class={`h-full rounded-full bg-direct-play transition-[width] duration-500 ease-[var(--ease-out-quart)] ${overview.decisionBreakdown.directPlay > 0 ? 'min-w-0.5' : ''}`}
+							class={`h-full rounded-full bg-direct-play transition-[width] duration-500 ease-[var(--ease-out-quart)] motion-reduce:transition-none ${overview.decisionBreakdown.directPlay > 0 ? 'min-w-0.5' : ''}`}
 							style:width={statBarWidth(overview.decisionBreakdown.directPlayPercent)}
 						></div>
 						<div
-							class={`h-full rounded-full bg-direct-stream transition-[width] duration-500 ease-[var(--ease-out-quart)] ${overview.decisionBreakdown.directStream > 0 ? 'min-w-0.5' : ''}`}
+							class={`h-full rounded-full bg-direct-stream transition-[width] duration-500 ease-[var(--ease-out-quart)] motion-reduce:transition-none ${overview.decisionBreakdown.directStream > 0 ? 'min-w-0.5' : ''}`}
 							style:width={statBarWidth(overview.decisionBreakdown.directStreamPercent)}
 						></div>
 						<div
-							class={`h-full rounded-full bg-hw-transcode transition-[width] duration-500 ease-[var(--ease-out-quart)] ${overview.decisionBreakdown.transcode > 0 ? 'min-w-0.5' : ''}`}
+							class={`h-full rounded-full bg-hw-transcode transition-[width] duration-500 ease-[var(--ease-out-quart)] motion-reduce:transition-none ${overview.decisionBreakdown.transcode > 0 ? 'min-w-0.5' : ''}`}
 							style:width={statBarWidth(overview.decisionBreakdown.transcodePercent)}
 						></div>
 					</div>

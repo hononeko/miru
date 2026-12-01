@@ -139,6 +139,7 @@
 
 	const initialSection = readSectionFromUrl();
 	let activeSection = $state<AdminSectionId>(initialSection);
+	let animateTabPanel = $state(false);
 	let webhooksMounted = $state(initialSection === 'webhooks');
 
 	$effect(() => {
@@ -148,6 +149,9 @@
 	});
 
 	function selectSection(section: AdminSectionId) {
+		if (section !== activeSection) {
+			animateTabPanel = true;
+		}
 		activeSection = section;
 		if (section === 'webhooks') {
 			webhooksMounted = true;
@@ -1855,11 +1859,12 @@
 	</div>
 
 	{#if activeSection !== 'webhooks'}
+	{#key activeSection}
 	<div
 		role="tabpanel"
 		id={`admin-panel-${activeSection}`}
 		aria-labelledby={`admin-tab-${activeSection}`}
-		class="flex flex-col gap-5"
+		class={animateTabPanel ? 'animate-panel-in flex flex-col gap-5' : 'flex flex-col gap-5'}
 	>
 		{#if activeSection === 'servers'}
 			<!-- Media Servers & Readiness -->
@@ -2716,19 +2721,33 @@
 								<button
 									type="button"
 									aria-expanded={warningsOpen}
+									aria-controls="import-warnings-list"
 									onclick={() => (warningsOpen = !warningsOpen)}
-									class="flex w-full cursor-pointer items-center justify-between py-1 text-left text-xs font-semibold text-fg-secondary hover:text-fg-primary"
+									class="flex w-full cursor-pointer items-center justify-between gap-2 py-1 text-left text-xs font-semibold text-fg-secondary transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 								>
 									<span>Warnings ({importReport.warnings.length})</span>
-									<ChevronDown class={warningsOpen ? 'h-4 w-4 rotate-180 transition-transform' : 'h-4 w-4 transition-transform'} />
+									<ChevronDown
+										aria-hidden="true"
+										class={warningsOpen
+											? 'h-4 w-4 shrink-0 rotate-180 text-fg-muted transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none'
+											: 'h-4 w-4 shrink-0 text-fg-muted transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none'}
+									/>
 								</button>
-								{#if warningsOpen}
-									<ul class="mt-1.5 flex flex-col gap-1 font-mono text-xs text-fg-muted">
-										{#each importReport.warnings as warning}
-											<li>• {warning}</li>
-										{/each}
-									</ul>
-								{/if}
+								<div
+									id="import-warnings-list"
+									class="miru-collapse"
+									data-open={warningsOpen ? 'true' : 'false'}
+									aria-hidden={!warningsOpen}
+									inert={!warningsOpen}
+								>
+									<div class="miru-collapse-inner">
+										<ul class="flex flex-col gap-1 pt-1.5 font-mono text-xs text-fg-muted">
+											{#each importReport.warnings as warning}
+												<li>• {warning}</li>
+											{/each}
+										</ul>
+									</div>
+								</div>
 							</div>
 						{/if}
 					</div>
@@ -2801,6 +2820,7 @@
 			</section>
 		{/if}
 	</div>
+	{/key}
 	{/if}
 
 	{#if webhooksMounted}
@@ -2809,7 +2829,11 @@
 			id="admin-panel-webhooks"
 			aria-labelledby="admin-tab-webhooks"
 			hidden={activeSection !== 'webhooks'}
-			class={activeSection === 'webhooks' ? 'flex flex-col gap-5' : 'hidden'}
+			class={activeSection === 'webhooks'
+				? animateTabPanel
+					? 'animate-panel-in flex flex-col gap-5'
+					: 'flex flex-col gap-5'
+				: 'hidden'}
 		>
 			<!-- Outbound Webhooks -->
 			<WebhooksPanel servers={adminServers} />
@@ -3802,7 +3826,7 @@
 					}`}
 				>
 					<span
-						class={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform duration-200 ease-[var(--ease-out-quart)] ${
+						class={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none ${
 							manageDisabled ? 'translate-x-5.5' : 'translate-x-1'
 						}`}
 					></span>

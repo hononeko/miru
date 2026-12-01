@@ -505,7 +505,7 @@
 				onclick={() => preferencesStore.openModal()}
 				aria-label="Open user preferences"
 				title={authStore.principal ? principalLabel : 'User preferences'}
-				class="inline-flex cursor-pointer items-center justify-center rounded-full ring-2 ring-border transition-transform hover:scale-105 hover:ring-border-strong"
+				class="inline-flex cursor-pointer items-center justify-center rounded-full ring-2 ring-border transition-transform duration-150 ease-[var(--ease-out-quart)] hover:scale-105 hover:ring-border-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:hover:scale-100"
 			>
 				<ProxiedImage
 					src={authStore.principal?.avatarUrl}

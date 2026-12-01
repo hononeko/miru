@@ -195,4 +195,116 @@ describe('smoothResize action', () => {
 		);
 		handle?.destroy?.();
 	});
+
+	it('snaps without animating when container width changes (viewport resize or mobile rotation)', () => {
+		const hooks: { ro: ResizeObserverCallback | null } = { ro: null };
+		vi.stubGlobal(
+			'ResizeObserver',
+			class {
+				constructor(cb: ResizeObserverCallback) {
+					hooks.ro = cb;
+				}
+				observe = vi.fn();
+				disconnect = vi.fn();
+				unobserve = vi.fn();
+			}
+		);
+
+		let currentHeight = 320;
+		let currentWidth = 360;
+		const el = document.createElement('div');
+		vi.spyOn(el, 'getBoundingClientRect').mockImplementation(
+			() => ({ height: currentHeight, width: currentWidth }) as DOMRect
+		);
+		const animateMock = vi.fn(
+			() =>
+				({
+					cancel: vi.fn(),
+					finished: Promise.resolve(),
+					currentTime: 0,
+					onfinish: null,
+					oncancel: null
+				}) as unknown as Animation
+		);
+		el.animate = animateMock;
+
+		const handle = smoothResize(el);
+		hooks.ro?.([], {} as ResizeObserver);
+
+		// Rotating phone changes width AND reflows height -> must snap, not animate
+		currentWidth = 780;
+		currentHeight = 210;
+		hooks.ro?.([], {} as ResizeObserver);
+		expect(animateMock).not.toHaveBeenCalled();
+
+		// Subsequent content-only height change at the new width animates from 210 -> 300
+		currentHeight = 300;
+		hooks.ro?.([], {} as ResizeObserver);
+		expect(animateMock).toHaveBeenCalledTimes(1);
+		expect(animateMock).toHaveBeenCalledWith(
+			[{ height: '210px' }, { height: '300px' }],
+			expect.objectContaining({ fill: 'both' })
+		);
+		handle?.destroy?.();
+	});
+
+	it('catches up smoothly once if content height changes mid-animation', () => {
+		const hooks: { ro: ResizeObserverCallback | null; finish: (() => void) | null } = {
+			ro: null,
+			finish: null
+		};
+		vi.stubGlobal(
+			'ResizeObserver',
+			class {
+				constructor(cb: ResizeObserverCallback) {
+					hooks.ro = cb;
+				}
+				observe = vi.fn();
+				disconnect = vi.fn();
+				unobserve = vi.fn();
+			}
+		);
+		vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
+		vi.stubGlobal('cancelAnimationFrame', vi.fn());
+
+		let currentHeight = 100;
+		const el = document.createElement('div');
+		vi.spyOn(el, 'getBoundingClientRect').mockImplementation(
+			() => ({ height: currentHeight, width: 400 }) as DOMRect
+		);
+		const animateMock = vi.fn(() => {
+			const anim = {
+				cancel: vi.fn(),
+				finished: Promise.resolve(),
+				currentTime: 0,
+				set onfinish(fn: (() => void) | null) {
+					hooks.finish = fn;
+				},
+				get onfinish() {
+					return hooks.finish;
+				},
+				oncancel: null as (() => void) | null
+			};
+			return anim as unknown as Animation;
+		});
+		el.animate = animateMock;
+
+		const handle = smoothResize(el);
+		hooks.ro?.([], {} as ResizeObserver);
+
+		// Expand 100 -> 300
+		currentHeight = 300;
+		hooks.ro?.([], {} as ResizeObserver);
+		expect(animateMock).toHaveBeenCalledTimes(1);
+
+		// While animating, user collapses content back to 100
+		currentHeight = 100;
+		hooks.finish?.();
+		expect(animateMock).toHaveBeenCalledTimes(2);
+		expect(animateMock).toHaveBeenLastCalledWith(
+			[{ height: '300px' }, { height: '100px' }],
+			expect.objectContaining({ fill: 'both' })
+		);
+		handle?.destroy?.();
+	});
 });

@@ -18,6 +18,7 @@
 	import { authStore } from '$stores/auth.svelte';
 	import { serversStore } from '$stores/servers.svelte';
 	import { searchShortcut } from '$lib/actions/searchShortcut';
+	import { smoothResize } from '$lib/actions/smoothResize';
 	import { cn, formatCount, formatDurationSec } from '$lib/utils';
 
 	const usersCacheKey = (serverId: string | null) => `users:${serverId ?? 'all'}`;
@@ -238,6 +239,7 @@
 		</div>
 	{:else}
 		<div
+			use:smoothResize
 			class={cn(
 				'grid grid-cols-1 gap-3.5 transition-opacity duration-150 md:grid-cols-2 xl:grid-cols-3',
 				refreshing && 'opacity-65'

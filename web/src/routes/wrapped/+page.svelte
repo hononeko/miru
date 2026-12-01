@@ -11,6 +11,7 @@
 	import PageHeader from '$components/ui/PageHeader.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import Tag from '$components/ui/Tag.svelte';
+	import { smoothResize } from '$lib/actions/smoothResize';
 	import { latestRequest } from '$lib/latestRequest';
 	import { readRouteCache, writeRouteCache } from '$lib/routeCache';
 	import { authStore } from '$stores/auth.svelte';
@@ -281,7 +282,7 @@
 					/>
 				</div>
 
-				<div class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs lg:col-span-5 dark:shadow-none">
+				<div use:smoothResize class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs lg:col-span-5 dark:shadow-none">
 					<h2 class="font-heading text-sm font-semibold text-fg-primary">
 						Top Platforms ({wrapped.year})
 					</h2>
@@ -319,7 +320,7 @@
 			<!-- Top Movies, Top Shows & Most Rewatched -->
 			{#if wrapped.topMovies.length > 0 || wrapped.topShows.length > 0 || wrapped.mostRewatched.length > 0}
 				<section class="grid grid-cols-1 gap-4 lg:grid-cols-3">
-					<div class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none">
+					<div use:smoothResize class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none">
 						<h2 class="font-heading text-sm font-semibold text-fg-primary">
 							Top Movies ({wrapped.year})
 						</h2>
@@ -356,7 +357,7 @@
 						{/if}
 					</div>
 
-					<div class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none">
+					<div use:smoothResize class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none">
 						<h2 class="font-heading text-sm font-semibold text-fg-primary">
 							Top Shows ({wrapped.year})
 						</h2>
@@ -393,7 +394,7 @@
 						{/if}
 					</div>
 
-					<div class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none">
+					<div use:smoothResize class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none">
 						<h2 class="font-heading text-sm font-semibold text-fg-primary">
 							Most Rewatched ({wrapped.year})
 						</h2>

@@ -31,6 +31,7 @@
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import Sheet from '$components/ui/Sheet.svelte';
 	import { latestRequest } from '$lib/latestRequest';
+	import { smoothResize } from '$lib/actions/smoothResize';
 	import { readRouteCache, writeRouteCache } from '$lib/routeCache';
 	import { cn } from '$lib/utils';
 
@@ -1062,11 +1063,16 @@
 										type="button"
 										onclick={() => toggleErrorDetail(item.id)}
 										aria-expanded={errorExpanded}
-										class="inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-md border border-danger/40 bg-danger-soft px-2 py-0.5 font-heading text-xs font-semibold text-danger"
+										aria-controls={`webhook-delivery-error-${item.id}`}
+										class="inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-md border border-danger/40 bg-danger-soft px-2 py-0.5 font-heading text-xs font-semibold text-danger transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 									>
 										<span>{errorExpanded ? 'Hide error' : 'Error details'}</span>
 										<ChevronDown
-											class={`h-3 w-3 transition-transform ${errorExpanded ? 'rotate-180' : ''}`}
+											aria-hidden="true"
+											class={cn(
+												'h-3 w-3 shrink-0 transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
+												errorExpanded && 'rotate-180'
+											)}
 										/>
 									</button>
 								{/if}
@@ -1076,10 +1082,14 @@
 							</div>
 						</div>
 
-						{#if item.errorMessage && errorExpanded}
-							<p class="rounded-lg bg-danger-soft px-3 py-1.5 font-mono text-xs text-danger">
-								{item.errorMessage}
-							</p>
+						{#if item.errorMessage}
+							<div id={`webhook-delivery-error-${item.id}`} use:smoothResize={{ duration: 200 }}>
+								{#if errorExpanded}
+									<p class="animate-panel-in rounded-lg bg-danger-soft px-3 py-1.5 font-mono text-xs text-danger">
+										{item.errorMessage}
+									</p>
+								{/if}
+							</div>
 						{/if}
 					</div>
 				{/each}
@@ -1176,7 +1186,7 @@
 		</label>
 
 		<!-- Server Scope -->
-		<div class="flex flex-col gap-2 rounded-xl bg-elevated p-3">
+		<div use:smoothResize={{ duration: 220 }} class="flex flex-col gap-2 rounded-xl bg-elevated p-3">
 			<div class="flex flex-wrap items-center justify-between gap-2">
 				<span class="font-heading text-xs font-semibold text-fg-primary">Media Servers</span>
 				<SegmentedControl
@@ -1228,18 +1238,19 @@
 					{@const groupSelectedCount = group.events.filter((ev) => formEvents.includes(ev.key)).length}
 					{@const allGroupSelected = groupSelectedCount === group.events.length}
 					{@const groupExpanded = Boolean(expandedEventGroups[group.id])}
-					<div class="flex flex-col gap-1.5 rounded-xl bg-elevated p-2.5">
+					<div class="flex flex-col rounded-xl bg-elevated p-2.5">
 						<div class="flex items-center justify-between gap-2">
 							<button
 								type="button"
 								aria-expanded={groupExpanded}
+								aria-controls={`webhook-event-group-${group.id}`}
 								onclick={() => toggleEventGroupExpanded(group.id)}
-								class="flex min-h-7 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md px-0.5 text-left"
+								class="flex min-h-7 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md px-0.5 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 							>
 								<ChevronDown
 									aria-hidden="true"
 									class={cn(
-										'h-3.5 w-3.5 shrink-0 text-fg-muted transition-transform duration-150',
+										'h-3.5 w-3.5 shrink-0 text-fg-muted transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
 										groupExpanded && 'rotate-180'
 									)}
 								/>
@@ -1257,33 +1268,35 @@
 							<button
 								type="button"
 								onclick={() => toggleEventGroup(group)}
-								class="inline-flex min-h-6 shrink-0 cursor-pointer items-center rounded-sm px-1 font-heading text-xs font-semibold text-cyan-hi hover:underline"
+								class="inline-flex min-h-6 shrink-0 cursor-pointer items-center rounded-sm px-1 font-heading text-xs font-semibold text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 							>
 								{allGroupSelected ? 'Clear' : 'Select all'}
 							</button>
 						</div>
-						{#if groupExpanded}
-							<div class="flex flex-col gap-1.5 pt-1">
-								{#each group.events as ev (ev.key)}
-									{@const checked = formEvents.includes(ev.key)}
-									<label class="flex cursor-pointer items-start justify-between gap-2 rounded-lg bg-surface px-3 py-2 text-xs">
-										<div class="min-w-0">
-											<p class="font-heading font-semibold text-fg-primary">
-												{ev.label}
-												<span class="ml-1 font-mono text-xs font-normal text-fg-muted">{ev.key}</span>
-											</p>
-											<p class="mt-0.5 text-xs text-fg-muted">{ev.description}</p>
-										</div>
-										<input
-											type="checkbox"
-											{checked}
-											onchange={() => toggleEvent(ev.key)}
-											class="mt-0.5 h-4 w-4 shrink-0 accent-cyan"
-										/>
-									</label>
-								{/each}
-							</div>
-						{/if}
+						<div id={`webhook-event-group-${group.id}`} use:smoothResize={{ duration: 220 }}>
+							{#if groupExpanded}
+								<div class="animate-panel-in flex flex-col gap-1.5 pt-2.5">
+									{#each group.events as ev (ev.key)}
+										{@const checked = formEvents.includes(ev.key)}
+										<label class="flex cursor-pointer items-start justify-between gap-2 rounded-lg bg-surface px-3 py-2 text-xs">
+											<div class="min-w-0">
+												<p class="font-heading font-semibold text-fg-primary">
+													{ev.label}
+													<span class="ml-1 font-mono text-xs font-normal text-fg-muted">{ev.key}</span>
+												</p>
+												<p class="mt-0.5 text-xs text-fg-muted">{ev.description}</p>
+											</div>
+											<input
+												type="checkbox"
+												{checked}
+												onchange={() => toggleEvent(ev.key)}
+												class="mt-0.5 h-4 w-4 shrink-0 accent-cyan"
+											/>
+										</label>
+									{/each}
+								</div>
+							{/if}
+						</div>
 					</div>
 				{/each}
 			</div>

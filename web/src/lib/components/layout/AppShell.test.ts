@@ -1096,6 +1096,33 @@ describe('AppShell collapsible sidebar (desktop & tablet)', () => {
 		expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Collapse sidebar' }));
 	});
 
+	it('keeps header toggle and nav links mounted across collapse/expand so icons animate smoothly in place', async () => {
+		createViewportController(1280);
+		render(AppShell);
+
+		const toggleBtn = screen.getByTestId('sidebar-toggle');
+		const spacer = screen.getByTestId('sidebar-toggle-spacer');
+		const nav = screen.getByRole('navigation', { name: 'Primary navigation' });
+		const liveLink = within(nav).getByRole('link', { name: 'Live' });
+
+		expect(spacer.className).toContain('grid-rows-[0fr]');
+		expect(spacer.className).toContain('motion-reduce:transition-none');
+		expect(toggleBtn.className).toContain('translate-y-0');
+
+		await fireEvent.click(toggleBtn);
+		expect(screen.getByTestId('sidebar-toggle')).toBe(toggleBtn);
+		expect(screen.getByRole('navigation', { name: 'Primary navigation' })).toBe(nav);
+		expect(within(nav).getByRole('link', { name: 'Live' })).toBe(liveLink);
+		expect(spacer.className).toContain('grid-rows-[1fr]');
+		expect(toggleBtn.className).toContain('translate-y-[42px]');
+
+		await fireEvent.click(toggleBtn);
+		expect(screen.getByTestId('sidebar-toggle')).toBe(toggleBtn);
+		expect(within(nav).getByRole('link', { name: 'Live' })).toBe(liveLink);
+		expect(spacer.className).toContain('grid-rows-[0fr]');
+		expect(toggleBtn.className).toContain('translate-y-0');
+	});
+
 	it('initializes desktop sidebar collapsed synchronously when persisted in localStorage', () => {
 		createViewportController(1280);
 		window.localStorage.setItem('miru-sidebar-collapsed', 'true');

@@ -1,7 +1,9 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { tick } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '$api/client';
 import type { UserDetailResponse, UserStatsResponse, WrappedStatsResponse } from '$api/types';
+import { clearRouteCache } from '$lib/routeCache';
 import { authStore } from '$stores/auth.svelte';
 import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 import { serversStore } from '$stores/servers.svelte';
@@ -665,5 +667,352 @@ describe('User profile name', () => {
 
 		const ownFullPageLink = await screen.findByRole('link', { name: /Full Page/ });
 		expect(ownFullPageLink.getAttribute('href')).toBe(`/wrapped?year=${year}`);
+	});
+});
+
+interface Deferred<T> {
+	promise: Promise<T>;
+	resolve: (value: T) => void;
+}
+
+function deferred<T>(): Deferred<T> {
+	let resolve!: (value: T) => void;
+	const promise = new Promise<T>((res) => {
+		resolve = res;
+	});
+	return { promise, resolve };
+}
+
+describe('User profile flicker prevention (MRU-131)', () => {
+	const twoServers = [
+		{
+			id: 'srv-1',
+			name: 'Home Plex',
+			serverType: 'plex',
+			configured: true,
+			reachable: true,
+			websocketEnabled: true,
+			websocketState: 'CONNECTED'
+		},
+		{
+			id: 'srv-jf',
+			name: 'Studio Jellyfin',
+			serverType: 'jellyfin',
+			configured: true,
+			reachable: true,
+			websocketEnabled: true,
+			websocketState: 'CONNECTED'
+		}
+	];
+
+	const linkedAccountDetail = (canonicalId: string, serverId: string, totalPlays: number): UserDetailResponse => ({
+		...sampleDetail,
+		user: {
+			...sampleDetail.user,
+			id: canonicalId,
+			accountId: 'acc-vehkiya',
+			serverId,
+			displayName: 'Vehkiya',
+			linkedProfiles: [
+				{
+					userId: 'u-1',
+					serverId: 'srv-1',
+					serverName: 'Home Plex',
+					serverType: 'plex',
+					externalUserId: '101',
+					username: 'vehkiya',
+					displayName: 'Vehkiya',
+					isAdmin: true
+				},
+				{
+					userId: 'u-jf',
+					serverId: 'srv-jf',
+					serverName: 'Studio Jellyfin',
+					serverType: 'jellyfin',
+					externalUserId: 'jf-101',
+					username: 'vehkiya_jf',
+					displayName: 'Vehkiya',
+					isAdmin: false
+				}
+			]
+		},
+		totalPlays,
+		totalWatchDurationSec: totalPlays * 1_800
+	});
+
+	beforeEach(() => {
+		clearRouteCache();
+		authStore.loading = false;
+		authStore.principal = {
+			accountId: 'acc-admin',
+			username: 'admin',
+			email: null,
+			role: 'ADMIN',
+			linkedMediaUserIds: [],
+			authSource: 'SESSION_COOKIE',
+			avatarUrl: null
+		};
+		serversStore.servers = twoServers;
+		serversStore.loaded = true;
+	});
+
+	afterEach(() => {
+		vi.restoreAllMocks();
+		cleanup();
+		clearRouteCache();
+		serversStore.reset();
+		authStore.principal = null;
+	});
+
+	it('keeps the page, UserNameEditor, and WrappedSection mounted with zero loading flashes when switching servers on a linked account where detail.user.id !== routeId', async () => {
+		const jfDetailDeferred = deferred<{ data: UserDetailResponse; response: Response }>();
+		const jfStatsDeferred = deferred<{ data: UserStatsResponse; response: Response }>();
+		const jfWrappedDeferred = deferred<{ data: WrappedStatsResponse; response: Response }>();
+
+		vi.spyOn(api, 'GET').mockImplementation(((url: string, opts?: { params?: { query?: Record<string, unknown> } }) => {
+			const sid = opts?.params?.query?.serverId;
+			if (url === '/api/v1/users/{id}') {
+				if (sid === 'srv-jf') return jfDetailDeferred.promise;
+				return Promise.resolve({
+					data: linkedAccountDetail('acc-vehkiya', 'srv-1', 42),
+					response: new Response(null, { status: 200 })
+				});
+			}
+			if (url === '/api/v1/users/{id}/stats') {
+				if (sid === 'srv-jf') return jfStatsDeferred.promise;
+				return Promise.resolve({
+					data: { ...sampleStats, range: '30d', totalPlays: 42 },
+					response: new Response(null, { status: 200 })
+				});
+			}
+			if (url === '/api/v1/stats/wrapped/{year}') {
+				if (sid === 'srv-jf') return jfWrappedDeferred.promise;
+				return Promise.resolve({
+					data: { ...sampleWrapped, totalPlays: 42 },
+					response: new Response(null, { status: 200 })
+				});
+			}
+			return Promise.resolve({ data: { accounts: [], users: [] }, response: new Response(null, { status: 200 }) });
+		}) as never);
+
+		render(UserProfilePage);
+
+		const headingBefore = await screen.findByRole('heading', { level: 1, name: 'Vehkiya' });
+		expect(await screen.findByText(/42 plays across/)).toBeTruthy();
+
+		// Switch to Studio Jellyfin while all three responses are still in flight
+		await fireEvent.click(screen.getByRole('button', { name: /Studio Jellyfin/, pressed: false }));
+		await tick();
+
+		// Zero full-page or WrappedSection loading flashes while in flight
+		expect(screen.queryByText(/Loading user profile/)).toBeNull();
+		expect(screen.queryByText(/Loading .* Year in Review/)).toBeNull();
+		expect(screen.getByRole('heading', { level: 1, name: 'Vehkiya' })).toBe(headingBefore);
+		expect(screen.getByText(/42 plays across/)).toBeTruthy();
+
+		// Resolve with a server-scoped detail.user.id ('u-jf') that differs from routeId ('u-1')
+		jfDetailDeferred.resolve({
+			data: linkedAccountDetail('u-jf', 'srv-jf', 12),
+			response: new Response(null, { status: 200 })
+		});
+		jfStatsDeferred.resolve({
+			data: { ...sampleStats, range: '30d', totalPlays: 12 },
+			response: new Response(null, { status: 200 })
+		});
+		jfWrappedDeferred.resolve({
+			data: { ...sampleWrapped, totalPlays: 12 },
+			response: new Response(null, { status: 200 })
+		});
+
+		await waitFor(() => {
+			expect(screen.getByText(/12 plays across/)).toBeTruthy();
+		});
+		// UserNameEditor heading remained the exact same mounted DOM node (not remounted)
+		expect(screen.getByRole('heading', { level: 1, name: 'Vehkiya' })).toBe(headingBefore);
+	});
+
+	it('keeps DailyActivityPanel and KPI labels on the loaded stats.range until 90d/all resolves and skips redundant /users/{id} refetches', async () => {
+		const stats90dDeferred = deferred<{ data: UserStatsResponse; response: Response }>();
+		const statsAllDeferred = deferred<{ data: UserStatsResponse; response: Response }>();
+
+		const plays30d = [
+			{ date: '2026-11-10', playCount: 2, watchDurationSec: 3_600, media: [], users: [] },
+			{ date: '2026-11-29', playCount: 5, watchDurationSec: 9_000, media: [], users: [] }
+		];
+		const plays90d = [
+			{ date: '2026-09-10', playCount: 3, watchDurationSec: 5_400, media: [], users: [] },
+			...plays30d
+		];
+		const playsAll = [
+			{ date: '2026-05-01', playCount: 1, watchDurationSec: 1_800, media: [], users: [] },
+			...plays90d
+		];
+
+		let detailCallCount = 0;
+		vi.spyOn(api, 'GET').mockImplementation(((url: string, opts?: { params?: { query?: Record<string, unknown> } }) => {
+			if (url === '/api/v1/users/{id}') {
+				detailCallCount += 1;
+				return Promise.resolve({
+					data: linkedAccountDetail('acc-vehkiya', 'srv-1', 50),
+					response: new Response(null, { status: 200 })
+				});
+			}
+			if (url === '/api/v1/users/{id}/stats') {
+				const r = opts?.params?.query?.range;
+				if (r === '90d') return stats90dDeferred.promise;
+				if (r === 'all') return statsAllDeferred.promise;
+				return Promise.resolve({
+					data: { ...sampleStats, range: '30d', totalPlays: 7, playsPerDay: plays30d },
+					response: new Response(null, { status: 200 })
+				});
+			}
+			if (url === '/api/v1/stats/wrapped/{year}') {
+				return Promise.resolve({ data: sampleWrapped, response: new Response(null, { status: 200 }) });
+			}
+			return Promise.resolve({ data: { accounts: [], users: [] }, response: new Response(null, { status: 200 }) });
+		}) as never);
+
+		render(UserProfilePage);
+
+		await waitFor(() => {
+			expect(screen.getByRole('heading', { name: 'Plays Per Day (30d)' })).toBeTruthy();
+		});
+		expect(screen.getAllByRole('button', { name: /\d{4}-\d{2}-\d{2}:/ })).toHaveLength(30);
+		expect(screen.getByText('Plays (30d)')).toBeTruthy();
+		expect(screen.getByText('Watch Time (30d)')).toBeTruthy();
+		expect(detailCallCount).toBe(1);
+
+		// Click 90d while the 90d stats response is still pending
+		await fireEvent.click(screen.getByRole('radio', { name: '90d' }));
+		await tick();
+
+		// Must NOT flash loading, must NOT prematurely switch to 90 zero-filled bars, must NOT refetch /users/{id}
+		expect(screen.queryByText(/Loading user profile/)).toBeNull();
+		expect(screen.getByRole('heading', { name: 'Plays Per Day (30d)' })).toBeTruthy();
+		expect(screen.getByText('Plays (30d)')).toBeTruthy();
+		expect(screen.getAllByRole('button', { name: /\d{4}-\d{2}-\d{2}:/ })).toHaveLength(30);
+		expect(detailCallCount).toBe(1);
+
+		// Resolve 90d -> updates atomically to 90d bars & KPI labels
+		stats90dDeferred.resolve({
+			data: { ...sampleStats, range: '90d', totalPlays: 10, playsPerDay: plays90d },
+			response: new Response(null, { status: 200 })
+		});
+
+		await waitFor(() => {
+			expect(screen.getByRole('heading', { name: 'Plays Per Day (90d)' })).toBeTruthy();
+			expect(screen.getByText('Plays (90d)')).toBeTruthy();
+		});
+		expect(screen.getAllByRole('button', { name: /\d{4}-\d{2}-\d{2}:/ })).toHaveLength(90);
+
+		// Click all while pending -> stays on 90d until 'all' resolves and still skips /users/{id}
+		await fireEvent.click(screen.getByRole('radio', { name: 'all' }));
+		await tick();
+
+		expect(screen.queryByText(/Loading user profile/)).toBeNull();
+		expect(screen.getByRole('heading', { name: 'Plays Per Day (90d)' })).toBeTruthy();
+		expect(screen.getAllByRole('button', { name: /\d{4}-\d{2}-\d{2}:/ })).toHaveLength(90);
+		expect(detailCallCount).toBe(1);
+
+		statsAllDeferred.resolve({
+			data: { ...sampleStats, range: 'all', totalPlays: 11, playsPerDay: playsAll },
+			response: new Response(null, { status: 200 })
+		});
+
+		await waitFor(() => {
+			expect(screen.getByRole('heading', { name: 'Plays Per Day (all)' })).toBeTruthy();
+			expect(screen.getByText('Plays (all)')).toBeTruthy();
+		});
+		expect(screen.getAllByRole('button', { name: /\d{4}-\d{2}-\d{2}:/ }).length).toBeGreaterThan(90);
+	});
+
+	it('discards stale out-of-order responses cleanly during rapid range and server switches', async () => {
+		const slow90dStats = deferred<{ data: UserStatsResponse; response: Response }>();
+		const fastAllStats = deferred<{ data: UserStatsResponse; response: Response }>();
+		const slowPlexDetail = deferred<{ data: UserDetailResponse; response: Response }>();
+		const slowPlexStats = deferred<{ data: UserStatsResponse; response: Response }>();
+		const fastJfDetail = deferred<{ data: UserDetailResponse; response: Response }>();
+		const fastJfStats = deferred<{ data: UserStatsResponse; response: Response }>();
+
+		vi.spyOn(api, 'GET').mockImplementation(((url: string, opts?: { params?: { query?: Record<string, unknown> } }) => {
+			const sid = opts?.params?.query?.serverId;
+			const r = opts?.params?.query?.range;
+			if (url === '/api/v1/users/{id}') {
+				if (sid === 'srv-1') return slowPlexDetail.promise;
+				if (sid === 'srv-jf') return fastJfDetail.promise;
+				return Promise.resolve({
+					data: linkedAccountDetail('acc-vehkiya', 'srv-1', 25),
+					response: new Response(null, { status: 200 })
+				});
+			}
+			if (url === '/api/v1/users/{id}/stats') {
+				if (sid === 'srv-1') return slowPlexStats.promise;
+				if (sid === 'srv-jf') return fastJfStats.promise;
+				if (r === '90d') return slow90dStats.promise;
+				if (r === 'all') return fastAllStats.promise;
+				return Promise.resolve({
+					data: { ...sampleStats, range: '30d', totalPlays: 25 },
+					response: new Response(null, { status: 200 })
+				});
+			}
+			if (url === '/api/v1/stats/wrapped/{year}') {
+				return Promise.resolve({ data: sampleWrapped, response: new Response(null, { status: 200 }) });
+			}
+			return Promise.resolve({ data: { accounts: [], users: [] }, response: new Response(null, { status: 200 }) });
+		}) as never);
+
+		render(UserProfilePage);
+		await waitFor(() => expect(screen.getByText('Plays (30d)')).toBeTruthy());
+
+		// Rapid range switch: 30d -> 90d -> all (all resolves before stale 90d)
+		await fireEvent.click(screen.getByRole('radio', { name: '90d' }));
+		await fireEvent.click(screen.getByRole('radio', { name: 'all' }));
+
+		fastAllStats.resolve({
+			data: { ...sampleStats, range: 'all', totalPlays: 99 },
+			response: new Response(null, { status: 200 })
+		});
+		await waitFor(() => {
+			expect(screen.getByText('Plays (all)')).toBeTruthy();
+			expect(screen.getByText('99')).toBeTruthy();
+		});
+
+		// Late 90d response must be ignored
+		slow90dStats.resolve({
+			data: { ...sampleStats, range: '90d', totalPlays: 55 },
+			response: new Response(null, { status: 200 })
+		});
+		await tick();
+		expect(screen.getByText('Plays (all)')).toBeTruthy();
+		expect(screen.getByText('99')).toBeTruthy();
+		expect(screen.queryByText('55')).toBeNull();
+
+		// Rapid server switch: All -> Home Plex -> Studio Jellyfin (Jellyfin resolves before stale Home Plex)
+		await fireEvent.click(screen.getByRole('button', { name: /Home Plex/, pressed: false }));
+		await fireEvent.click(screen.getByRole('button', { name: /Studio Jellyfin/, pressed: false }));
+		expect(screen.queryByText(/Loading user profile/)).toBeNull();
+
+		fastJfDetail.resolve({
+			data: linkedAccountDetail('u-jf', 'srv-jf', 14),
+			response: new Response(null, { status: 200 })
+		});
+		fastJfStats.resolve({
+			data: { ...sampleStats, range: 'all', totalPlays: 14 },
+			response: new Response(null, { status: 200 })
+		});
+		await waitFor(() => expect(screen.getByText('14')).toBeTruthy());
+
+		// Stale Home Plex response arrives late and must be ignored
+		slowPlexDetail.resolve({
+			data: linkedAccountDetail('u-1', 'srv-1', 88),
+			response: new Response(null, { status: 200 })
+		});
+		slowPlexStats.resolve({
+			data: { ...sampleStats, range: 'all', totalPlays: 88 },
+			response: new Response(null, { status: 200 })
+		});
+		await tick();
+		expect(screen.getByText('14')).toBeTruthy();
+		expect(screen.queryByText('88')).toBeNull();
 	});
 });

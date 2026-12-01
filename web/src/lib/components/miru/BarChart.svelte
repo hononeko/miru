@@ -215,12 +215,19 @@
 		if (scrollEl) {
 			scrollEl.scrollLeft = 0;
 			updateScrollCue();
+		} else {
+			canScrollLeft = false;
+			canScrollRight = false;
 		}
 	});
 
 	$effect(() => {
 		const el = scrollEl;
-		if (!el) return;
+		if (!el) {
+			canScrollLeft = false;
+			canScrollRight = false;
+			return;
+		}
 		updateScrollCue();
 		if (typeof ResizeObserver === 'undefined') return;
 		const observer = new ResizeObserver(() => updateScrollCue());
@@ -230,14 +237,16 @@
 </script>
 
 {#if points.length === 0 || (maxValue === 0 && maxNegative === 0)}
-	<div
-		class={cn(
-			'flex items-center justify-center rounded-lg bg-elevated/50 text-xs text-fg-muted',
-			heightClass,
-			className
-		)}
-	>
-		{emptyMessage}
+	<div class="flex w-full flex-1 p-1">
+		<div
+			class={cn(
+				'flex w-full flex-1 items-center justify-center rounded-lg bg-elevated/50 text-xs text-fg-muted',
+				heightClass,
+				className
+			)}
+		>
+			{emptyMessage}
+		</div>
 	</div>
 {:else}
 	<div class="flex w-full flex-1 items-stretch gap-2">

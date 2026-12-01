@@ -20,6 +20,7 @@
 	type Props = {
 		wrapped: WrappedStatsResponse | null;
 		loading?: boolean;
+		refreshing?: boolean;
 		error?: string | null;
 		year: number;
 		years: number[];
@@ -33,6 +34,7 @@
 	let {
 		wrapped,
 		loading = false,
+		refreshing = false,
 		error = null,
 		year,
 		years,
@@ -107,7 +109,7 @@
 					Year in Review
 				</h2>
 				<p class="text-xs text-fg-secondary">
-					Annual playback highlights, binge streaks, and favorite titles for {year}
+					Annual playback highlights, binge streaks, and favorite titles for {wrapped?.year ?? year}
 				</p>
 			</div>
 		</div>
@@ -155,10 +157,10 @@
 			compact
 			title={`No plays recorded in ${wrapped.year}`}
 			description="Your annual watch highlights appear here once playback is recorded for this year."
-			class="py-6"
+			class={cn('py-6 transition-opacity duration-150', refreshing && 'opacity-65')}
 		/>
 	{:else if wrapped}
-		<div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
+		<div class={cn('grid grid-cols-2 gap-3 transition-opacity duration-150 sm:grid-cols-4', refreshing && 'opacity-65')}>
 			<div class="rounded-lg bg-elevated px-3 py-2.5">
 				<span class="font-heading text-xs font-semibold text-fg-muted">
 					{wrapped.year} Watch Time

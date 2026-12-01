@@ -364,4 +364,22 @@ describe('BarChart', () => {
 		});
 		expect(bar2.getAttribute('aria-expanded')).toBe('false');
 	});
+
+	it('clears horizontal scroll cue cleanly when transitioning from a scrollable series through empty back to a compact series', async () => {
+		const { container, rerender } = render(BarChart, { props: { points: makeSeries(90) } });
+		const scrollContainer = container.querySelector<HTMLDivElement>('.overflow-x-auto')!;
+
+		Object.defineProperty(scrollContainer, 'scrollWidth', { configurable: true, value: 2400 });
+		Object.defineProperty(scrollContainer, 'clientWidth', { configurable: true, value: 800 });
+		await fireEvent.scroll(scrollContainer);
+		expect(screen.getByTestId('bar-chart-scroll-cue')).toBeTruthy();
+
+		// Switch to an empty series (unmounts scrollEl)
+		await rerender({ points: [] });
+		expect(screen.queryByTestId('bar-chart-scroll-cue')).toBeNull();
+
+		// Switch back to a compact 7d series that does not overflow: scroll cue stays absent
+		await rerender({ points: makeSeries(7) });
+		expect(screen.queryByTestId('bar-chart-scroll-cue')).toBeNull();
+	});
 });

@@ -27,6 +27,8 @@
 		selectedServerId?: string | null;
 		userId?: string | null;
 		loading?: boolean;
+		/** Animate vertical card height changes on desktop too (safe when not stretched beside a sibling card). */
+		smoothHeight?: boolean;
 		class?: string;
 	};
 
@@ -37,6 +39,7 @@
 		selectedServerId = null,
 		userId = null,
 		loading = false,
+		smoothHeight = false,
 		class: className = ''
 	}: Props = $props();
 
@@ -217,7 +220,7 @@
 </script>
 
 <div
-	use:smoothResize={{ enabled: isMobile.current }}
+	use:smoothResize={{ enabled: isMobile.current || smoothHeight }}
 	class={cn(
 		'flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none',
 		className
@@ -242,7 +245,7 @@
 			onToggleHighlightViewer={toggleHighlightViewer}
 		/>
 	{:else}
-		<div class="flex flex-wrap items-center justify-between gap-2">
+		<div class="flex min-h-6 flex-wrap items-center justify-between gap-2">
 			<h3 class="font-heading text-sm font-semibold text-fg-primary">
 				{metric === 'duration' ? 'Watch Time Per Day' : 'Plays Per Day'} ({range})
 			</h3>

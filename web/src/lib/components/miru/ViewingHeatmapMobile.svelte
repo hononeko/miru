@@ -19,6 +19,9 @@
 		HEATMAP_FOUR_HOUR_BLOCKS,
 		HEATMAP_RANGE_OPTIONS,
 		formatCompactDayTotal,
+		formatFourHourBlockRange,
+		formatHeatmapHourTick,
+		formatHeatmapZoneLabel,
 		formatHourSlot,
 		groupHeatmapDays,
 		heatmapBlockIntensityClass,
@@ -28,7 +31,15 @@
 		type HeatmapDayRow,
 		type HeatmapHourBlock
 	} from '$lib/heatmap';
-	import { cn, formatCalendarDate, formatCalendarMonthDay, formatCount, formatDurationSec, formatMediaTitle } from '$lib/utils';
+	import {
+		cn,
+		formatCalendarDate,
+		formatCalendarMonthDay,
+		formatCount,
+		formatDurationSec,
+		formatHourOfDay,
+		formatMediaTitle
+	} from '$lib/utils';
 
 	type Props = {
 		heatmap: HeatmapStatsResponse | null;
@@ -64,7 +75,14 @@
 	const PAGE_DAYS = 7;
 
 	const dateFormat = $derived(preferencesStore.prefs.dateFormat);
+	const timeFormat = $derived(preferencesStore.prefs.timeFormat);
+	const heatmapTimeZone = $derived(heatmap?.timeZone ?? 'UTC');
+	const tzLabel = $derived(formatHeatmapZoneLabel(heatmapTimeZone, heatmap?.fromMs ?? Date.now()));
 	const days = $derived(groupHeatmapDays(heatmap?.cells ?? []));
+
+	function cellZoneLabel(cell: Pick<HeatmapCellDto, 'fromMs'> | null | undefined): string {
+		return formatHeatmapZoneLabel(heatmapTimeZone, cell?.fromMs ?? heatmap?.fromMs ?? Date.now());
+	}
 
 	// 0 = newest 7 days; increases when paging back into older weeks in 30d mode
 	let pageOffset = $state(0);
@@ -113,7 +131,9 @@
 
 	function blockDescription(day: HeatmapDayRow, block: HeatmapHourBlock, blockCells: HeatmapCellDto[]): string {
 		const { plays, durationSec } = blockTotals(blockCells);
-		return `${day.dayName} ${formatCalendarDate(day.date, dateFormat)} ${block.rangeLabel}: ${formatCount(plays, 'play', 'plays')}, ${formatDurationSec(durationSec)}`;
+		const blockTz = cellZoneLabel(blockCells[0]);
+		const rangeText = formatFourHourBlockRange(block, timeFormat, blockTz);
+		return `${day.dayName} ${formatCalendarDate(day.date, dateFormat)} ${rangeText}: ${formatCount(plays, 'play', 'plays')}, ${formatDurationSec(durationSec)}`;
 	}
 
 	async function loadHourPlays(cell: HeatmapCellDto) {
@@ -198,7 +218,7 @@
 
 	const sheetTitle = $derived(
 		openBlock
-			? `${openBlock.day.dayName} ${formatCalendarDate(openBlock.day.date, dateFormat)} · ${openBlock.block.rangeLabel}`
+			? `${openBlock.day.dayName} ${formatCalendarDate(openBlock.day.date, dateFormat)} · ${formatFourHourBlockRange(openBlock.block, timeFormat, cellZoneLabel(openBlock.cells[0]))}`
 			: ''
 	);
 	const sheetDescription = $derived.by(() => {
@@ -230,10 +250,10 @@
 
 		<div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs">
 			<span class="text-fg-muted">
-				UTC · {metric === 'duration' ? 'by duration' : 'by plays'}
+				{tzLabel} · {metric === 'duration' ? 'by duration' : 'by plays'}
 			</span>
 			{#if heatmap?.peakDate && heatmap.peakHour != null}
-				{@const peakText = `Peak ${heatmap.peakDayName} ${formatCalendarMonthDay(heatmap.peakDate, dateFormat)} ${String(heatmap.peakHour).padStart(2, '0')}:00`}
+				{@const peakText = `Peak ${heatmap.peakDayName} ${formatCalendarMonthDay(heatmap.peakDate, dateFormat)} ${formatHourOfDay(heatmap.peakHour, timeFormat)}`}
 				<button
 					type="button"
 					onclick={openPeakBlock}
@@ -291,11 +311,11 @@
 				)}
 			>
 			<div class="flex items-center gap-2">
-				<span class="w-16 shrink-0 font-mono text-[length:var(--text-chart-tick)] text-fg-muted">UTC</span>
+				<span class="w-16 shrink-0 truncate font-mono text-[length:var(--text-chart-tick)] text-fg-muted">{tzLabel}</span>
 				<div class="grid flex-1 grid-cols-6 gap-1.5">
 					{#each HEATMAP_FOUR_HOUR_BLOCKS as block (block.index)}
 						<span class="text-center font-mono text-[length:var(--text-chart-tick)] text-fg-secondary tabular-nums">
-							{block.tick}
+							{formatHeatmapHourTick(block.startHour, timeFormat)}
 						</span>
 					{/each}
 				</div>
@@ -366,7 +386,7 @@
 	</div>
 </div>
 
-<!-- Native bottom sheet inspecting the 4 exact UTC hours inside the tapped block -->
+<!-- Native bottom sheet inspecting the 4 exact hours inside the tapped block -->
 <Sheet
 	open={openBlock !== null}
 	onOpenChange={(open) => {
@@ -377,7 +397,7 @@
 >
 	{#if openBlock}
 		<div class="flex flex-col gap-4" data-testid="heatmap-mobile-sheet">
-			<div class="grid grid-cols-4 gap-2" role="radiogroup" aria-label="Select UTC hour">
+			<div class="grid grid-cols-4 gap-2" role="radiogroup" aria-label="Select hour">
 				{#each openBlock.cells as cell (cell.hour)}
 					{@const isSelected = selectedHourCell?.hour === cell.hour}
 					<button
@@ -398,7 +418,7 @@
 								class={cn('h-2.5 w-2.5 rounded-[3px] border', heatmapCellIntensityClass(cell, heatmap, metric))}
 							></span>
 							<span class="font-mono text-xs font-semibold tabular-nums">
-								{String(cell.hour).padStart(2, '0')}:00
+								{formatHourOfDay(cell.hour, timeFormat)}
 							</span>
 						</div>
 						<span class="font-mono text-xs text-fg-secondary tabular-nums">
@@ -417,7 +437,7 @@
 				<div class="flex flex-col gap-2.5">
 					<div class="flex items-center justify-between gap-2">
 						<span class="font-mono text-xs font-semibold text-fg-primary tabular-nums">
-							{formatHourSlot(cell.hour)}
+							{formatHourSlot(cell.hour, timeFormat, cellZoneLabel(cell))}
 						</span>
 						<span class="font-mono text-xs text-fg-secondary tabular-nums">
 							{formatCount(cell.playCount, 'play', 'plays')} · {formatDurationSec(cell.watchDurationSec)}

@@ -89,6 +89,7 @@ private fun Route.registerStatsRoutes(
                         rangeRaw = qp["range"],
                         metricRaw = qp["metric"],
                         serverId = qp["serverId"],
+                        tzRaw = qp["tz"],
                     ).bind()
             }
         call.respondEither(result)
@@ -106,6 +107,7 @@ private fun Route.registerStatsRoutes(
                         userId = qp["userId"],
                         metricRaw = qp["metric"],
                         serverId = qp["serverId"],
+                        tzRaw = qp["tz"],
                     ).bind()
             }
         call.respondEither(result)
@@ -173,6 +175,7 @@ private fun Route.registerStatsRoutes(
                         rangeRaw = qp["range"],
                         metricRaw = qp["metric"],
                         serverId = qp["serverId"],
+                        tzRaw = qp["tz"],
                     ).bind()
             }
         call.respondEither(result)

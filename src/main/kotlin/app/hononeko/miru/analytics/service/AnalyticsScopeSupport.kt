@@ -2,18 +2,29 @@ package app.hononeko.miru.analytics.service
 
 import app.hononeko.miru.analytics.cache.StatsCacheKey
 import app.hononeko.miru.analytics.cache.StatsResultCache
+import app.hononeko.miru.analytics.persistence.AnalyticsQueryRepository
+import app.hononeko.miru.auth.AuthSource
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.persistence.model.DailyUserRollupBucket
 import app.hononeko.miru.persistence.model.TopMediaSortMetric
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
+import app.hononeko.miru.persistence.repository.UserPreferencesRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.service.ViewerIdentityResolver
 import arrow.core.Either
 import arrow.core.raise.Raise
 import arrow.core.raise.either
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
+import java.time.ZoneId
+import java.time.ZoneOffset
 
 internal const val MILLIS_PER_DAY = 86_400_000L
+internal const val SECONDS_PER_HOUR = 3_600L
 internal const val DEFAULT_HEATMAP_RANGE = "7d"
 internal val HEATMAP_RANGE_DAYS = mapOf("7d" to 7, "30d" to 30)
 internal val SHORT_DAILY_MEDIA_RANGES = setOf("7d", "30d", "90d")
@@ -100,6 +111,138 @@ internal fun parseHeatmapRange(rangeRaw: String?): Either<MiruError.ValidationEr
         normalized to days
     }
 
+internal fun parseTimeZone(tzRaw: String?): Either<MiruError.ValidationError, ZoneId?> =
+    either {
+        val trimmed = tzRaw?.trim()?.takeIf { it.isNotEmpty() } ?: return@either null
+        runCatching { ZoneId.of(trimmed) }.getOrElse {
+            raise(
+                MiruError.ValidationError(
+                    message = "Invalid time zone",
+                    fieldErrors = mapOf("tz" to "Must be a valid IANA time zone identifier (e.g. America/New_York, UTC)"),
+                ),
+            )
+        }
+    }
+
+internal fun isUtcZone(zone: ZoneId): Boolean =
+    zone == ZoneOffset.UTC || (zone.rules.isFixedOffset && zone.rules.getOffset(Instant.EPOCH) == ZoneOffset.UTC)
+
+internal fun normalizedTimeZoneId(zone: ZoneId): String = if (isUtcZone(zone)) "UTC" else zone.id
+
+internal fun localEpochDay(
+    epochMillis: Long,
+    zone: ZoneId,
+): Long =
+    if (isUtcZone(zone)) {
+        utcEpochDay(epochMillis)
+    } else {
+        Instant.ofEpochMilli(epochMillis).atZone(zone).toLocalDate().toEpochDay()
+    }
+
+internal fun localYearBoundsMs(
+    year: Int,
+    zone: ZoneId,
+): Pair<Long, Long> {
+    val fromMs = LocalDate.of(year, 1, 1).atStartOfDay(zone).toInstant().toEpochMilli()
+    val toMs = LocalDate.of(year + 1, 1, 1).atStartOfDay(zone).toInstant().toEpochMilli() - 1L
+    return fromMs to toMs
+}
+
+/**
+ * Returns `true` when every UTC offset active across `[fromMs, toMs]` in [zone] is a whole number of hours,
+ * allowing UTC-hour SQL pushdown to be mapped directly to local hours without splitting buckets.
+ */
+internal fun isWholeHourZoneInWindow(
+    zone: ZoneId,
+    fromMs: Long,
+    toMs: Long,
+): Boolean {
+    if (isUtcZone(zone)) return true
+    val rules = zone.rules
+    val start = Instant.ofEpochMilli(fromMs)
+    val end = Instant.ofEpochMilli(toMs)
+    var whole =
+        rules.getOffset(start).totalSeconds % SECONDS_PER_HOUR == 0L &&
+            rules.getOffset(end).totalSeconds % SECONDS_PER_HOUR == 0L
+    var transition = if (whole) rules.nextTransition(start) else null
+    while (whole && transition != null && !transition.instant.isAfter(end)) {
+        whole =
+            transition.offsetBefore.totalSeconds % SECONDS_PER_HOUR == 0L &&
+            transition.offsetAfter.totalSeconds % SECONDS_PER_HOUR == 0L
+        transition = rules.nextTransition(transition.instant)
+    }
+    return whole
+}
+
+/**
+ * Computes the inclusive UTC epoch ms bounds for a single local `(date, hour)` cell in [zone].
+ * - Normal hour: exact 1-hour span (`3_599_999` ms).
+ * - DST spring-forward gap: `null to null` (no real instants occur in that local hour).
+ * - DST fall-back overlap: 2-hour span covering both occurrences of that local hour.
+ */
+internal fun localHourBoundsMs(
+    date: LocalDate,
+    hour: Int,
+    zone: ZoneId,
+): Pair<Long?, Long?> {
+    val localStart = LocalDateTime.of(date, LocalTime.of(hour, 0))
+    val validOffsets = zone.rules.getValidOffsets(localStart)
+    if (validOffsets.isEmpty()) return null to null
+    val startMs = localStart.toInstant(validOffsets.first()).toEpochMilli()
+    val endMs = localStart.plusHours(1).toInstant(validOffsets.last()).toEpochMilli() - 1L
+    return startMs to endMs
+}
+
+/**
+ * Aggregates local-calendar-day playback totals (without per-user breakdown) for a non-UTC [zone].
+ * Uses SQL UTC-hour pushdown for whole-hour zones and streams raw `(stoppedAtMs, watchedSec)` samples
+ * for fractional-hour zones (e.g. `Asia/Kolkata`, `Asia/Kathmandu`).
+ */
+@Suppress("LongParameterList")
+internal suspend fun aggregateLocalDailyBuckets(
+    analyticsQueryRepository: AnalyticsQueryRepository,
+    serverId: String?,
+    userIds: Set<String>?,
+    fromMs: Long?,
+    toMs: Long?,
+    zone: ZoneId,
+): Either<MiruError.PersistenceError, List<DailyUserRollupBucket>> {
+    val byDay = HashMap<Long, CountDuration>()
+    val useHourlyPushdown =
+        fromMs != null && toMs != null && isWholeHourZoneInWindow(zone, fromMs, toMs)
+    val result =
+        if (useHourlyPushdown) {
+            analyticsQueryRepository
+                .aggregatePlaysByUtcHour(serverId = serverId, userIds = userIds, fromMs = fromMs, toMs = toMs)
+                .map { buckets ->
+                    for (bucket in buckets) {
+                        val epochDay = Instant.ofEpochSecond(bucket.utcHour * SECONDS_PER_HOUR).atZone(zone).toLocalDate().toEpochDay()
+                        byDay.getOrPut(epochDay) { CountDuration() }.add(bucket.playCount, bucket.watchDurationSec)
+                    }
+                }
+        } else {
+            analyticsQueryRepository.forEachHeatmapSample(
+                serverId = serverId,
+                userIds = userIds,
+                fromMs = fromMs,
+                toMs = toMs,
+            ) { stoppedAtMs, watchedSec ->
+                val epochDay = localEpochDay(stoppedAtMs, zone)
+                byDay.getOrPut(epochDay) { CountDuration() }.add(1L, watchedSec.toLong())
+            }
+        }
+    return result.map {
+        byDay.entries.map { (epochDay, totals) ->
+            DailyUserRollupBucket(
+                utcDay = epochDay,
+                userId = null,
+                playCount = totals.playCount,
+                watchDurationSec = totals.watchDurationSec,
+            )
+        }
+    }
+}
+
 /**
  * Shared scope resolution, media-availability lookup, and stats-cache execution helpers used by
  * [StatsOverviewService] and [WrappedStatsService].
@@ -109,8 +252,31 @@ internal class AnalyticsScopeSupport(
     private val authAccountRepository: AuthAccountRepository? = null,
     private val statsCache: StatsResultCache? = null,
     private val libraryRepository: LibraryRepository? = null,
+    private val userPreferencesRepository: UserPreferencesRepository? = null,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
+    /**
+     * Resolves the caller's effective IANA [ZoneId]: explicit `?tz=` takes precedence, otherwise falls back
+     * to the authenticated caller's saved `user_preferences.time_zone`, or `null` when unset.
+     */
+    suspend fun resolveCallerTimeZone(
+        principal: MiruPrincipal,
+        tzRaw: String?,
+    ): Either<MiruError, ZoneId?> =
+        either {
+            val explicit = parseTimeZone(tzRaw).bind()
+            if (explicit != null) return@either explicit
+            if (principal.authSource == AuthSource.DEV_BYPASS) return@either null
+            val repo = userPreferencesRepository ?: return@either null
+            val storedTz =
+                repo
+                    .findByAccountId(principal.accountId)
+                    .bind()
+                    ?.timeZone
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+            storedTz?.let { runCatching { ZoneId.of(it) }.getOrNull() }
+        }
     /**
      * Serves a stats payload from [statsCache] when there is one. [resolveKey] runs on every call, hit or miss,
      * so the caller's access checks still apply and the key holds the scope they resolve to. Any failure there
@@ -186,5 +352,8 @@ internal class AnalyticsScopeSupport(
         return { sid, key -> byServerAndKey[sid to key] ?: uniqueTitleByKey[key] }
     }
 
-    fun rollingWindowDay(range: StatsRange): Long? = range.fromMs?.let { utcEpochDay(clock()) }
+    fun rollingWindowDay(
+        range: StatsRange,
+        zone: ZoneId = ZoneOffset.UTC,
+    ): Long? = range.fromMs?.let { localEpochDay(clock(), zone) }
 }

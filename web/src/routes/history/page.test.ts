@@ -10,12 +10,14 @@ import type {
 } from '$api/types';
 import { authStore } from '$stores/auth.svelte';
 import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
+import { DEFAULT_USER_PREFERENCES, preferencesStore } from '$stores/preferences.svelte';
 import { serversStore } from '$stores/servers.svelte';
 import HistoryPage from './+page.svelte';
 
 const EMPTY_OVERVIEW: OverviewStatsResponse = {
 	range: '30d',
 	fromMs: 1_700_000_000_000,
+	timeZone: 'UTC',
 	totalPlays: 0,
 	totalWatchDurationSec: 0,
 	activeUsers: 0,
@@ -51,6 +53,7 @@ const EMPTY_CLIENTS: ClientStatsResponse = {
 const EMPTY_HEATMAP: HeatmapStatsResponse = {
 	range: '7d',
 	fromMs: 1_700_000_000_000,
+	timeZone: 'UTC',
 	totalPlays: 0,
 	totalWatchDurationSec: 0,
 	maxCellPlays: 0,
@@ -90,6 +93,7 @@ const TO = '2026-11-20T21:59:59.999Z';
 describe('History time window from the URL', () => {
 	beforeEach(() => {
 		authStore.loading = false;
+		preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES, timeZone: 'UTC' };
 		authStore.principal = {
 			accountId: 'acc-1',
 			username: 'admin',
@@ -106,6 +110,7 @@ describe('History time window from the URL', () => {
 		vi.restoreAllMocks();
 		cleanup();
 		authStore.principal = null;
+		preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES };
 		pageState.url = new URL('http://localhost/history');
 	});
 
@@ -129,6 +134,7 @@ describe('History time window from the URL', () => {
 			.map(([, init]) => init.params.query);
 
 	it('filters to the linked hour, names it in a chip, and lets the chip remove it', async () => {
+		preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES, timeZone: 'UTC' };
 		pageState.url = new URL(`http://localhost/history?${new URLSearchParams({ from: FROM, to: TO, serverId: 'srv-plex' })}`);
 		const spy = spyOnHistory();
 		render(HistoryPage);
@@ -148,9 +154,27 @@ describe('History time window from the URL', () => {
 		);
 		// The server filter from the same link stays
 		expect(historyQueries(spy).at(-1)).toEqual(expect.objectContaining({ serverId: 'srv-plex' }));
+		preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES };
+	});
+
+	it('adjusts the time window chip to the user’s profile timezone', async () => {
+		preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES, timeZone: 'Europe/Berlin' };
+		pageState.url = new URL(
+			`http://localhost/history?${new URLSearchParams({
+				from: '2026-11-20T23:00:00.000Z',
+				to: '2026-11-20T23:59:59.999Z'
+			})}`
+		);
+		spyOnHistory();
+		render(HistoryPage);
+
+		const chip = await screen.findByTestId('history-time-window');
+		expect(chip.textContent).toContain('2026-11-21 · 00:00–00:59');
+		preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES };
 	});
 
 	it('ignores a time bound that is not a date and shows a window that is not one hour by its ends', async () => {
+		preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES, timeZone: 'UTC' };
 		pageState.url = new URL(
 			`http://localhost/history?${new URLSearchParams({ from: '2026-11-20T08:15:00.000Z', to: 'not-a-date' })}`
 		);
@@ -167,12 +191,14 @@ describe('History time window from the URL', () => {
 		// Clear filters clears the time window along with the other filters
 		await fireEvent.click(screen.getByRole('button', { name: /Clear filters/ }));
 		await waitFor(() => expect(screen.queryByTestId('history-time-window')).toBeNull());
+		preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES };
 	});
 });
 
 describe('History rows for users who lost access', () => {
 	beforeEach(() => {
 		authStore.loading = false;
+		preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES, timeZone: 'UTC' };
 		authStore.principal = {
 			accountId: 'acc-1',
 			username: 'admin',
@@ -362,6 +388,7 @@ describe('History rows for users who lost access', () => {
 describe('History search shortcut, direct pagination, and jump to date', () => {
 	beforeEach(() => {
 		authStore.loading = false;
+		preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES };
 		authStore.principal = {
 			accountId: 'acc-1',
 			username: 'admin',
@@ -378,6 +405,7 @@ describe('History search shortcut, direct pagination, and jump to date', () => {
 		vi.restoreAllMocks();
 		cleanup();
 		authStore.principal = null;
+		preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES };
 		pageState.url = new URL('http://localhost/history');
 	});
 
@@ -798,6 +826,7 @@ function makeRichOverview(): OverviewStatsResponse {
 	return {
 		range: '30d',
 		fromMs: 1_700_000_000_000,
+		timeZone: 'UTC',
 		totalPlays: 24,
 		totalWatchDurationSec: 28_200,
 		activeUsers: 2,
@@ -821,6 +850,7 @@ function makeRichOverview(): OverviewStatsResponse {
 describe('History Activity Overview & Playback Log layout', () => {
 	beforeEach(() => {
 		authStore.loading = false;
+		preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES, timeZone: 'UTC' };
 		authStore.principal = {
 			accountId: 'acc-1',
 			username: 'admin',
@@ -837,6 +867,7 @@ describe('History Activity Overview & Playback Log layout', () => {
 		vi.restoreAllMocks();
 		cleanup();
 		authStore.principal = null;
+		preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES };
 		pageState.url = new URL('http://localhost/history');
 	});
 
@@ -853,6 +884,7 @@ describe('History Activity Overview & Playback Log layout', () => {
 		const sampleHeatmap: HeatmapStatsResponse = {
 			range: '7d',
 			fromMs: 1_700_000_000_000,
+			timeZone: 'UTC',
 			totalPlays: 3,
 			totalWatchDurationSec: 5_400,
 			maxCellPlays: 3,
@@ -965,6 +997,7 @@ describe('History Activity Overview & Playback Log layout', () => {
 		const unifiedOverview: OverviewStatsResponse = {
 			range: '30d',
 			fromMs: 1_700_000_000_000,
+			timeZone: 'UTC',
 			totalPlays: 5,
 			totalWatchDurationSec: 5_400,
 			activeUsers: 2,
@@ -1058,6 +1091,7 @@ describe('History Activity Overview & Playback Log layout', () => {
 		const overview: OverviewStatsResponse = {
 			range: '30d',
 			fromMs: 1_700_000_000_000,
+			timeZone: 'UTC',
 			totalPlays: 3,
 			totalWatchDurationSec: 3_600,
 			activeUsers: 2,
@@ -1154,6 +1188,7 @@ describe('History Activity Overview & Playback Log layout', () => {
 		const sparseOverview: OverviewStatsResponse = {
 			range: '30d',
 			fromMs: Date.parse('2024-05-17T00:00:00Z'),
+			timeZone: 'UTC',
 			totalPlays: 1,
 			totalWatchDurationSec: 1_800,
 			activeUsers: 1,

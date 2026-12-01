@@ -49,6 +49,7 @@
 		formatCount,
 		formatDurationSec,
 		formatStatPercent,
+		getZonedDateTimeParts,
 		statBarScale
 	} from '$lib/utils';
 	import { formatRewatchedMeta, rewatchBadgeCount } from '$lib/wrappedRanking';
@@ -64,8 +65,9 @@
 		id: string,
 		selectedRange: StatsRange,
 		selectedMetric: AnalyticsMetricPreference,
-		serverId: string | null
-	) => `user:${id}:${selectedRange}:${selectedMetric}:${serverId ?? 'all'}`;
+		serverId: string | null,
+		tz: string | null
+	) => `user:${id}:${selectedRange}:${selectedMetric}:${serverId ?? 'all'}:${tz ?? 'utc'}`;
 
 	const wrappedCacheKey = (
 		id: string,
@@ -83,7 +85,7 @@
 	let refreshing = $state(false);
 	let error = $state<string | null>(null);
 
-	const defaultWrappedYear = getDefaultWrappedYear();
+	const defaultWrappedYear = getDefaultWrappedYear(new Date(), preferencesStore.prefs.timeZone);
 	let wrappedYear = $state<number>(defaultWrappedYear);
 	let wrapped = $state<WrappedStatsResponse | null>(null);
 	let loadingWrapped = $state(false);
@@ -185,10 +187,12 @@
 		return qs ? `/history?${qs}` : '/history';
 	});
 
+	const effectiveTimeZone = $derived(resolveEffectiveTimeZone(preferencesStore.prefs.timeZone));
+
 	const availableYears = $derived.by(() => {
-		const years = new Set<number>(getWrappedYearOptions(wrappedYear));
+		const years = new Set<number>(getWrappedYearOptions(wrappedYear, new Date(), preferencesStore.prefs.timeZone));
 		for (const play of detail?.recentPlays ?? []) {
-			const y = new Date(play.stoppedAtMs).getUTCFullYear();
+			const y = getZonedDateTimeParts(play.stoppedAtMs, preferencesStore.prefs.timeZone).year;
 			if (y >= 1970 && y <= defaultWrappedYear) years.add(y);
 		}
 		return Array.from(years).sort((a, b) => b - a);
@@ -299,7 +303,8 @@
 			return;
 		}
 
-		const cacheKey = profileCacheKey(id, selectedRange, selectedMetric, serverId);
+		const tz = resolveEffectiveTimeZone(preferencesStore.prefs.timeZone);
+		const cacheKey = profileCacheKey(id, selectedRange, selectedMetric, serverId, tz);
 		const cached = options.forceDetail ? null : readRouteCache<UserProfileSnapshot>(cacheKey);
 		const sameProfileAndServer =
 			!options.forceDetail &&
@@ -329,16 +334,18 @@
 			}, 150);
 		}
 		error = null;
+		const statsQuery = {
+			range: selectedRange,
+			metric: selectedMetric,
+			...(serverId ? { serverId } : {}),
+			...(tz ? { tz } : {})
+		};
 		try {
 			if (sameProfileAndServer && detail !== null) {
 				const sRes = await api.GET('/api/v1/users/{id}/stats', {
 					params: {
 						path: { id },
-						query: {
-							range: selectedRange,
-							metric: selectedMetric,
-							...(serverId ? { serverId } : {})
-						}
+						query: statsQuery
 					}
 				});
 				if (!isLatest()) return;
@@ -359,11 +366,7 @@
 					api.GET('/api/v1/users/{id}/stats', {
 						params: {
 							path: { id },
-							query: {
-								range: selectedRange,
-								metric: selectedMetric,
-								...(serverId ? { serverId } : {})
-							}
+							query: statsQuery
 						}
 					})
 				]);
@@ -408,7 +411,7 @@
 				detail = refreshed;
 				if (stats) {
 					writeRouteCache<UserProfileSnapshot>(
-						profileCacheKey(id, displayedRange, analyticsMetric, serverId),
+						profileCacheKey(id, displayedRange, analyticsMetric, serverId, effectiveTimeZone),
 						{ detail: refreshed, stats }
 					);
 				}
@@ -426,7 +429,7 @@
 			detail = saved;
 			if (stats) {
 				writeRouteCache<UserProfileSnapshot>(
-					profileCacheKey(userId, displayedRange, analyticsMetric, selectedServerId),
+					profileCacheKey(userId, displayedRange, analyticsMetric, selectedServerId, effectiveTimeZone),
 					{ detail: saved, stats }
 				);
 			}
@@ -511,6 +514,7 @@
 		const r = range;
 		const m = analyticsMetric;
 		const sid = selectedServerId;
+		void effectiveTimeZone;
 		untrack(() => {
 			void loadProfile(id, r, m, sid);
 		});
@@ -784,6 +788,7 @@
 					range={displayedRange}
 					metric={analyticsMetric}
 					selectedServerId={userServerId}
+					timeZone={stats.timeZone ?? effectiveTimeZone}
 					{userId}
 					{loading}
 					smoothHeight

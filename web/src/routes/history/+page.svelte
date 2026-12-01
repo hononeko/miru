@@ -36,10 +36,16 @@
 		cn,
 		formatCalendarDate,
 		formatCount,
+		formatDateTime,
 		formatDurationSec,
+		formatHourRange,
+		formatIsoDateInTimeZone,
 		formatMediaTitle,
+		formatTimeZoneShortLabel,
 		getDecisionMeta,
-		mediaUserLabel
+		getZonedDateTimeParts,
+		mediaUserLabel,
+		zonedDateBoundsMs
 	} from '$lib/utils';
 
 	type MediaFilter = '' | 'movie' | 'episode' | 'track' | 'clip' | 'live_tv';
@@ -248,31 +254,43 @@
 		return raw && !Number.isNaN(Date.parse(raw)) ? raw : null;
 	}
 
-	function formatUtcInstant(iso: string): string {
-		const at = new Date(iso);
-		const time = at.toISOString().slice(11, 16);
-		return `${formatCalendarDate(at.toISOString().slice(0, 10), preferencesStore.prefs.dateFormat)} ${time} UTC`;
+	function formatWindowInstant(iso: string): string {
+		const ms = Date.parse(iso);
+		const tzLabel = formatTimeZoneShortLabel(preferencesStore.prefs.timeZone, ms);
+		return `${formatDateTime(ms, preferencesStore.prefs)} ${tzLabel}`;
 	}
 
-	/** One UTC hour reads as a date and hour slot; any other window as its two ends. */
+	/** One local hour (or DST 2h overlap of the same local hour) reads as a date and hour slot; any other window as its two ends. */
 	function formatTimeWindow(from: string | null, to: string | null): string {
 		if (from && to) {
-			const start = new Date(from);
-			const end = new Date(to);
-			const isOneHour =
-				start.getUTCMinutes() === 0 &&
-				start.getUTCSeconds() === 0 &&
-				start.getUTCMilliseconds() === 0 &&
-				end.getTime() - start.getTime() === 3_600_000 - 1;
-			if (isOneHour) {
-				const h = String(start.getUTCHours()).padStart(2, '0');
-				const date = formatCalendarDate(start.toISOString().slice(0, 10), preferencesStore.prefs.dateFormat);
-				return `${date} · ${h}:00–${h}:59 UTC`;
+			const startMs = Date.parse(from);
+			const endMs = Date.parse(to);
+			const tz = preferencesStore.prefs.timeZone;
+			const startParts = getZonedDateTimeParts(startMs, tz);
+			const endParts = getZonedDateTimeParts(endMs, tz);
+			const spanMs = endMs - startMs;
+			const isSingleLocalHour =
+				startParts.minute === 0 &&
+				startParts.second === 0 &&
+				startMs % 1000 === 0 &&
+				(spanMs === 3_600_000 - 1 || spanMs === 7_200_000 - 1) &&
+				startParts.year === endParts.year &&
+				startParts.month === endParts.month &&
+				startParts.day === endParts.day &&
+				startParts.hour === endParts.hour &&
+				endParts.minute === 59 &&
+				endParts.second === 59;
+			if (isSingleLocalHour) {
+				const isoDate = `${startParts.year}-${String(startParts.month).padStart(2, '0')}-${String(startParts.day).padStart(2, '0')}`;
+				const date = formatCalendarDate(isoDate, preferencesStore.prefs.dateFormat);
+				const hourSlot = formatHourRange(startParts.hour, startParts.hour, preferencesStore.prefs.timeFormat);
+				const tzLabel = formatTimeZoneShortLabel(tz, startMs);
+				return `${date} · ${hourSlot} ${tzLabel}`;
 			}
-			return `${formatUtcInstant(from)} – ${formatUtcInstant(to)}`;
+			return `${formatWindowInstant(from)} – ${formatWindowInstant(to)}`;
 		}
-		if (from) return `since ${formatUtcInstant(from)}`;
-		return to ? `until ${formatUtcInstant(to)}` : '';
+		if (from) return `since ${formatWindowInstant(from)}`;
+		return to ? `until ${formatWindowInstant(to)}` : '';
 	}
 
 	async function loadUsers(serverId: string | null = selectedServerId) {
@@ -296,24 +314,11 @@
 	const startJumpRequest = latestRequest();
 
 	function formatLocalIsoDate(date: Date = new Date()): string {
-		const year = date.getFullYear();
-		const month = String(date.getMonth() + 1).padStart(2, '0');
-		const day = String(date.getDate()).padStart(2, '0');
-		return `${year}-${month}-${day}`;
+		return formatIsoDateInTimeZone(date.getTime(), preferencesStore.prefs.timeZone);
 	}
 
 	function parseLocalCalendarDate(dateStr: string): { startOfDayMs: number; endOfDayMs: number } | null {
-		const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr.trim());
-		if (!match) return null;
-		const year = Number(match[1]);
-		const month = Number(match[2]);
-		const day = Number(match[3]);
-		const start = new Date(year, month - 1, day, 0, 0, 0, 0);
-		if (start.getFullYear() !== year || start.getMonth() !== month - 1 || start.getDate() !== day) {
-			return null;
-		}
-		const end = new Date(year, month - 1, day, 23, 59, 59, 999);
-		return { startOfDayMs: start.getTime(), endOfDayMs: end.getTime() };
+		return zonedDateBoundsMs(dateStr, preferencesStore.prefs.timeZone);
 	}
 
 	async function jumpToDate(dateStr: string) {

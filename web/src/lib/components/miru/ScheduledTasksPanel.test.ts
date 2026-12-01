@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '$api/client';
 import type { ScheduledJobDto, ScheduledJobRunDto } from '$api/types';
+import { DEFAULT_USER_PREFERENCES, preferencesStore } from '$stores/preferences.svelte';
 import ScheduledTasksPanel from './ScheduledTasksPanel.svelte';
 
 function makeJobs(): ScheduledJobDto[] {
@@ -277,5 +278,34 @@ describe('ScheduledTasksPanel', () => {
 		render(ScheduledTasksPanel);
 
 		await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Scheduler storage unavailable'));
+	});
+
+	it('keeps cron schedule in UTC while rendering Next run in the user’s configured timezone', async () => {
+		preferencesStore.prefs = {
+			...DEFAULT_USER_PREFERENCES,
+			dateFormat: 'iso',
+			timeFormat: '24h',
+			timeZone: 'Asia/Tokyo'
+		};
+		const jobs = makeJobs();
+		// 2026-11-20 23:00 UTC -> 2026-11-21 08:00 JST (GMT+9)
+		jobs[0] = {
+			...jobs[0],
+			cronExpression: '0 23 * * *',
+			nextRunAtMs: Date.UTC(2026, 10, 20, 23, 0, 0)
+		};
+		getSpy.mockResolvedValue({
+			data: { jobs },
+			error: undefined,
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		render(ScheduledTasksPanel);
+
+		await waitFor(() => expect(screen.getByText('Auth Session Cleanup')).toBeTruthy());
+		expect(screen.getByText('Daily at 23:00 UTC')).toBeTruthy();
+		expect(screen.getByText('2026-11-21 08:00')).toBeTruthy();
+		expect(screen.getByText(/^(JST|GMT\+9)$/)).toBeTruthy();
+		preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES };
 	});
 });

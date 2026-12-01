@@ -711,7 +711,9 @@ describe('Profile page (/profile)', () => {
 
 		// Generic preference helper copy uses "highlights" instead of "Year in Review"
 		expect(
-			screen.getByText('Used for local-time highlights; overrides browser detection when set.')
+			screen.getByText(
+				'Used for timestamps, analytics charts, scheduled task run times, and highlights; overrides browser detection when set.'
+			)
 		).toBeTruthy();
 		expect(
 			screen.getByText('Orders Top Watched, heatmaps, breakdowns, and highlights.')

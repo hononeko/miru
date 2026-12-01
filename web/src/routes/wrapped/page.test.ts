@@ -26,6 +26,7 @@ function makeWrapped(
 ): WrappedStatsResponse {
 	return {
 		year,
+		timeZone: 'UTC',
 		totalPlays,
 		totalWatchDurationSec: totalPlays * 3_600,
 		completedPlays: Math.max(0, totalPlays - 2),
@@ -186,14 +187,14 @@ describe('Year in Review (/wrapped)', () => {
 			}
 		});
 
-		// Switch to Server-wide: omits userId and tz, and updates subtitle + movie list
+		// Switch to Server-wide: omits userId while keeping tz for the year boundary, and updates subtitle + movie list
 		await fireEvent.click(within(scopeGroup).getByRole('radio', { name: 'Server-wide' }));
 		await waitFor(() => expect(screen.getAllByText('Server Blockbuster').length).toBeGreaterThanOrEqual(1));
 		expect(screen.getByText(`Server-wide ${currentYear} playback highlights, monthly cadence, and top titles`)).toBeTruthy();
 		expect(getSpy).toHaveBeenCalledWith('/api/v1/stats/wrapped/{year}', {
 			params: {
 				path: { year: currentYear },
-				query: { metric: 'plays' }
+				query: { metric: 'plays', ...(expectedTz ? { tz: expectedTz } : {}) }
 			}
 		});
 
@@ -219,10 +220,11 @@ describe('Year in Review (/wrapped)', () => {
 		await waitFor(() =>
 			expect(screen.getByText(`Server-wide ${currentYear} playback highlights, monthly cadence, and top titles`)).toBeTruthy()
 		);
+		const expectedTz = resolveBrowserTimeZone();
 		expect(getSpy).toHaveBeenCalledWith('/api/v1/stats/wrapped/{year}', {
 			params: {
 				path: { year: currentYear },
-				query: { metric: 'plays' }
+				query: { metric: 'plays', ...(expectedTz ? { tz: expectedTz } : {}) }
 			}
 		});
 	});
@@ -491,10 +493,11 @@ describe('Year in Review (/wrapped)', () => {
 		render(WrappedPage);
 
 		await waitFor(() => expect(screen.getAllByText('Spirited Away').length).toBeGreaterThanOrEqual(1));
+		const expectedTz = resolveBrowserTimeZone();
 		expect(getSpy).toHaveBeenCalledWith('/api/v1/stats/wrapped/{year}', {
 			params: {
 				path: { year: currentYear },
-				query: { metric: 'plays' }
+				query: { metric: 'plays', ...(expectedTz ? { tz: expectedTz } : {}) }
 			}
 		});
 	});

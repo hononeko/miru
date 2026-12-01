@@ -3,9 +3,15 @@ import type {
 	DateFormatPreference,
 	HeatmapCellDto,
 	HeatmapRange,
-	HeatmapStatsResponse
+	HeatmapStatsResponse,
+	TimeFormatPreference
 } from '$api/types';
-import { formatCalendarDate, formatDurationSec } from '$lib/utils';
+import {
+	formatCalendarDate,
+	formatDurationSec,
+	formatHourRange,
+	formatTimeZoneShortLabel
+} from '$lib/utils';
 
 export const HEATMAP_CELL_PLAYS_LIMIT = 5;
 export const HEATMAP_MIN_PEAK_PLAYS = 4;
@@ -24,7 +30,7 @@ export interface HeatmapHourBlock {
 	readonly rangeLabel: string;
 }
 
-/** Six 4-hour blocks covering 00:00–23:59 UTC cleanly without horizontal scroll on phones & tablets. */
+/** Six 4-hour blocks covering 00:00–23:59 cleanly without horizontal scroll on phones & tablets. */
 export const HEATMAP_FOUR_HOUR_BLOCKS: ReadonlyArray<HeatmapHourBlock> = [
 	{ index: 0, startHour: 0, endHour: 3, tick: '00', rangeLabel: '00:00–03:59 UTC' },
 	{ index: 1, startHour: 4, endHour: 7, tick: '04', rangeLabel: '04:00–07:59 UTC' },
@@ -33,6 +39,31 @@ export const HEATMAP_FOUR_HOUR_BLOCKS: ReadonlyArray<HeatmapHourBlock> = [
 	{ index: 4, startHour: 16, endHour: 19, tick: '16', rangeLabel: '16:00–19:59 UTC' },
 	{ index: 5, startHour: 20, endHour: 23, tick: '20', rangeLabel: '20:00–23:59 UTC' }
 ];
+
+export function formatHeatmapHourTick(hour: number, timeFormat: TimeFormatPreference = '24h'): string {
+	const safe = ((Math.floor(hour) % 24) + 24) % 24;
+	if (timeFormat === '12h') {
+		const h12 = safe % 12 === 0 ? 12 : safe % 12;
+		return `${h12}${safe >= 12 ? 'p' : 'a'}`;
+	}
+	return String(safe).padStart(2, '0');
+}
+
+export function formatHeatmapZoneLabel(
+	timeZone?: string | null,
+	atMs = Date.now()
+): string {
+	const tz = typeof timeZone === 'string' && timeZone.trim().length > 0 ? timeZone.trim() : 'UTC';
+	return formatTimeZoneShortLabel(tz, atMs);
+}
+
+export function formatFourHourBlockRange(
+	block: Pick<HeatmapHourBlock, 'startHour' | 'endHour'>,
+	timeFormat: TimeFormatPreference = '24h',
+	tzLabel = 'UTC'
+): string {
+	return `${formatHourRange(block.startHour, block.endHour, timeFormat)} ${tzLabel}`;
+}
 
 export interface HeatmapDayRow {
 	date: string;
@@ -69,25 +100,44 @@ export function groupHeatmapDays(cells: HeatmapCellDto[]): HeatmapDayRow[] {
 	}).reverse();
 }
 
-export function formatHourSlot(hour: number): string {
-	const h = String(hour).padStart(2, '0');
-	return `${h}:00–${h}:59 UTC`;
+export function formatHourSlot(
+	hour: number,
+	timeFormat: TimeFormatPreference = '24h',
+	tzLabel = 'UTC'
+): string {
+	return `${formatHourRange(hour, hour, timeFormat)} ${tzLabel}`;
 }
 
 /** Inclusive UTC hour bounds matching how `/api/v1/history` filters plays by stop time. */
-export function heatmapHourWindow(cell: Pick<HeatmapCellDto, 'date' | 'hour'>): { from: string; to: string } {
+export function heatmapHourWindow(
+	cell: Pick<HeatmapCellDto, 'date' | 'hour' | 'fromMs' | 'toMs'>
+): { from: string; to: string } {
+	if (typeof cell.fromMs === 'number' && typeof cell.toMs === 'number') {
+		return {
+			from: new Date(cell.fromMs).toISOString(),
+			to: new Date(cell.toMs).toISOString()
+		};
+	}
 	const h = String(cell.hour).padStart(2, '0');
 	return { from: `${cell.date}T${h}:00:00.000Z`, to: `${cell.date}T${h}:59:59.999Z` };
 }
 
-export function heatmapHistoryHref(cell: Pick<HeatmapCellDto, 'date' | 'hour'>, serverId: string | null): string {
+export function heatmapHistoryHref(
+	cell: Pick<HeatmapCellDto, 'date' | 'hour' | 'fromMs' | 'toMs'>,
+	serverId: string | null
+): string {
 	const params = new URLSearchParams(heatmapHourWindow(cell));
 	if (serverId) params.set('serverId', serverId);
 	return `/history?${params}`;
 }
 
-export function heatmapCellDescription(cell: HeatmapCellDto, dateFormat: DateFormatPreference): string {
-	return `${cell.dayName} ${formatCalendarDate(cell.date, dateFormat)} ${formatHourSlot(cell.hour)}: ${cell.playCount} ${cell.playCount === 1 ? 'play' : 'plays'}, ${formatDurationSec(cell.watchDurationSec)}`;
+export function heatmapCellDescription(
+	cell: HeatmapCellDto,
+	dateFormat: DateFormatPreference,
+	timeFormat: TimeFormatPreference = '24h',
+	tzLabel = 'UTC'
+): string {
+	return `${cell.dayName} ${formatCalendarDate(cell.date, dateFormat)} ${formatHourSlot(cell.hour, timeFormat, tzLabel)}: ${cell.playCount} ${cell.playCount === 1 ? 'play' : 'plays'}, ${formatDurationSec(cell.watchDurationSec)}`;
 }
 
 export function heatmapCellIntensityClass(

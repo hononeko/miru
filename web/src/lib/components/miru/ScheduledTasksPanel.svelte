@@ -20,7 +20,8 @@
 	import Timestamp from '$components/ui/Timestamp.svelte';
 	import type { BadgeTone } from '$components/ui/badgeTones';
 	import { latestRequest } from '$lib/latestRequest';
-	import { cn } from '$lib/utils';
+	import { preferencesStore } from '$stores/preferences.svelte';
+	import { cn, formatTimeZoneShortLabel } from '$lib/utils';
 
 	let jobs = $state<ScheduledJobDto[]>([]);
 	let loading = $state(true);
@@ -314,7 +315,7 @@
 				Scheduled Tasks
 			</h2>
 			<p class="mt-0.5 text-xs text-fg-secondary">
-				Leader-managed background jobs running on UTC cron schedules. Trigger a manual run or adjust cadence at any time.
+				Leader-managed background jobs running on UTC cron schedules. Run times are shown in your timezone.
 			</p>
 		</div>
 		<Button
@@ -439,12 +440,15 @@
 
 								<div class="rounded-lg bg-elevated px-3 py-2">
 									<dt class="font-heading font-semibold text-fg-muted">Next run</dt>
-									<dd class="mt-1 flex items-center gap-1.5 text-fg-primary">
+									<dd class="mt-1 flex flex-wrap items-center gap-1.5 text-fg-primary">
 										{#if !job.enabled}
 											<span class="text-fg-secondary">Paused</span>
 										{:else if job.nextRunAtMs != null}
 											<Clock aria-hidden="true" class="h-3.5 w-3.5 shrink-0 text-fg-muted" />
-											<Timestamp at={job.nextRunAtMs} class="text-xs text-fg-primary" />
+											<Timestamp at={job.nextRunAtMs} absolute class="text-xs text-fg-primary" />
+											<span class="font-mono text-xs text-fg-muted">
+												{formatTimeZoneShortLabel(preferencesStore.prefs.timeZone, job.nextRunAtMs)}
+											</span>
 										{:else}
 											<span class="text-fg-secondary">Pending</span>
 										{/if}

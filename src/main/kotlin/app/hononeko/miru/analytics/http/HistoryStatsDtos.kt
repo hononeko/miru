@@ -235,19 +235,25 @@ data class RewatchedMediaStatDto(
 
 @Serializable
 data class HeatmapCellDto(
-    /** UTC calendar date, ISO-8601. */
+    /** Calendar date in the response's `timeZone`, ISO-8601. */
     val date: String,
     val dayOfWeek: Int,
     val dayName: String,
     val hour: Int,
     val playCount: Long,
     val watchDurationSec: Long,
+    /** Inclusive UTC epoch ms start of this local hour slot (`null` for DST spring-forward skipped hours). */
+    val fromMs: Long? = null,
+    /** Inclusive UTC epoch ms end of this local hour slot (`null` for DST spring-forward skipped hours). */
+    val toMs: Long? = null,
 )
 
 @Serializable
 data class HeatmapStatsResponse(
     val range: String,
     val fromMs: Long? = null,
+    /** Effective IANA time zone used to bucket days and hours (e.g. `Europe/Berlin`, `UTC`). */
+    val timeZone: String = "UTC",
     val totalPlays: Long,
     val totalWatchDurationSec: Long,
     val maxCellPlays: Long,
@@ -446,12 +452,16 @@ data class WrappedStatsResponse(
     val highlights: WrappedHighlightsDto? = null,
     /** Surprise-scored Personal Wrapped patterns (all-servers Personal Wrapped only; omitted when server-filtered or server-wide). */
     val patterns: List<WrappedPatternDto>? = null,
+    /** Effective IANA time zone used for year boundaries and calendar breakdowns (e.g. `America/New_York`, `UTC`). */
+    val timeZone: String = "UTC",
 )
 
 @Serializable
 data class OverviewStatsResponse(
     val range: String,
     val fromMs: Long? = null,
+    /** Effective IANA time zone used to bucket `playsPerDay` (e.g. `Europe/Berlin`, `UTC`). */
+    val timeZone: String = "UTC",
     val totalPlays: Long,
     val totalWatchDurationSec: Long,
     val activeUsers: Int,
@@ -469,6 +479,8 @@ data class UserStatsResponse(
     val displayName: String? = null,
     val range: String,
     val fromMs: Long? = null,
+    /** Effective IANA time zone used to bucket `playsPerDay` and streaks (e.g. `Europe/Berlin`, `UTC`). */
+    val timeZone: String = "UTC",
     val totalPlays: Long,
     val totalWatchDurationSec: Long,
     val averageCompletionPercent: Double = 0.0,

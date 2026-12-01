@@ -26,11 +26,11 @@ import arrow.core.raise.either
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import java.time.Instant
-import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZoneOffset
 
 private const val CURRENT_YEAR_SNAPSHOT_TTL_MS = 24L * 60L * 60L * 1_000L
+private const val MAX_TIME_ZONE_OFFSET_MARGIN_MS = 14L * 60L * 60L * 1_000L
 
 fun accountViewerScopeKey(accountId: String): String = "account:$accountId"
 
@@ -132,7 +132,8 @@ class WrappedPatternsService(
         either {
             if (userIds.isEmpty()) return@either emptyList()
             val nowMs = clock()
-            val currentYear = Instant.ofEpochMilli(nowMs).atZone(ZoneOffset.UTC).year
+            val effectiveZone = timeZone ?: ZoneOffset.UTC
+            val currentYear = Instant.ofEpochMilli(nowMs).atZone(effectiveZone).year
             val tzKey = timeZone?.id.orEmpty()
 
             if (!forceRefresh && wrappedSnapshotRepository != null) {
@@ -148,8 +149,7 @@ class WrappedPatternsService(
                 }
             }
 
-            val fromMs = LocalDate.of(year, 1, 1).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
-            val toMs = LocalDate.of(year + 1, 1, 1).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli() - 1L
+            val (fromMs, toMs) = localYearBoundsMs(year, effectiveZone)
             val plays = analyticsQueryRepository.listPersonalPlaysForPatterns(userIds, fromMs, toMs).bind()
             val priorPlays =
                 if (plays.isNotEmpty()) {
@@ -167,7 +167,6 @@ class WrappedPatternsService(
 
             val enrichedMetadata = loadEnrichedMetadata(plays, priorPlays).bind()
 
-            val effectiveZone = timeZone ?: ZoneOffset.UTC
             val referenceDate = Instant.ofEpochMilli(nowMs).atZone(effectiveZone).toLocalDate()
             val evaluated =
                 patternEngine.evaluate(
@@ -212,11 +211,12 @@ class WrappedPatternsService(
         either {
             val accountRepo = authAccountRepository ?: return@either "No active accounts to refresh"
             val nowMs = clock()
-            val currentYear = Instant.ofEpochMilli(nowMs).atZone(ZoneOffset.UTC).year
-            val fromMs = LocalDate.of(currentYear, 1, 1).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
-            val toMs = LocalDate.of(currentYear + 1, 1, 1).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli() - 1L
+            val utcYear = Instant.ofEpochMilli(nowMs).atZone(ZoneOffset.UTC).year
+            val (utcFromMs, utcToMs) = localYearBoundsMs(utcYear, ZoneOffset.UTC)
+            val discoveryFromMs = utcFromMs - MAX_TIME_ZONE_OFFSET_MARGIN_MS
+            val discoveryToMs = utcToMs + MAX_TIME_ZONE_OFFSET_MARGIN_MS
 
-            val activeUserIds = analyticsQueryRepository.findActiveUserIdsInWindow(fromMs, toMs).bind()
+            val activeUserIds = analyticsQueryRepository.findActiveUserIdsInWindow(discoveryFromMs, discoveryToMs).bind()
             if (activeUserIds.isEmpty()) {
                 return@either "No active accounts to refresh"
             }
@@ -246,10 +246,11 @@ class WrappedPatternsService(
                         ?.trim()
                         ?.takeIf { it.isNotEmpty() }
                 val timeZone = storedTz?.let { runCatching { ZoneId.of(it) }.getOrNull() }
+                val accountYear = Instant.ofEpochMilli(nowMs).atZone(timeZone ?: ZoneOffset.UTC).year
                 getOrComputePatterns(
                     viewerScopeKey = accountViewerScopeKey(accountId),
                     userIds = linkedIds,
-                    year = currentYear,
+                    year = accountYear,
                     timeZone = timeZone,
                     forceRefresh = true,
                 ).bind()

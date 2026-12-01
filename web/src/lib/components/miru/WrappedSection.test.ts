@@ -7,6 +7,7 @@ import WrappedSection from './WrappedSection.svelte';
 function makeWrapped(overrides: Partial<WrappedStatsResponse> = {}): WrappedStatsResponse {
 	return {
 		year: 2026,
+		timeZone: 'UTC',
 		totalPlays: 18,
 		totalWatchDurationSec: 64_800,
 		completedPlays: 16,

@@ -26,6 +26,8 @@
 		metric: AnalyticsMetricPreference;
 		selectedServerId?: string | null;
 		userId?: string | null;
+		/** IANA time zone used to anchor "today" when padding sparse daily series. */
+		timeZone?: string | null;
 		loading?: boolean;
 		/** Animate vertical card height changes on desktop too (safe when not stretched beside a sibling card). */
 		smoothHeight?: boolean;
@@ -38,6 +40,7 @@
 		metric,
 		selectedServerId = null,
 		userId = null,
+		timeZone = null,
 		loading = false,
 		smoothHeight = false,
 		class: className = ''
@@ -83,7 +86,14 @@
 		return String(Math.round(value));
 	}
 
-	const dailyDays = $derived(fillDailyPlaySeries(playsPerDay, range));
+	const dailyDays = $derived(
+		fillDailyPlaySeries(
+			playsPerDay,
+			range,
+			Date.now(),
+			timeZone ?? preferencesStore.prefs.timeZone ?? undefined
+		)
+	);
 
 	const dailyUserLegend = $derived.by<ViewerLegendEntry[]>(() => {
 		const totals = new Map<string, { id: string; label: string; total: number }>();

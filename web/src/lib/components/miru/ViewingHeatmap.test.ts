@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api } from '$api/client';
 import type { HeatmapCellDto, HeatmapRange, HeatmapStatsResponse, HistoryItemDto } from '$api/types';
 import { formatDurationSec } from '$lib/utils';
+import { DEFAULT_USER_PREFERENCES, preferencesStore } from '$stores/preferences.svelte';
 import ViewingHeatmap from './ViewingHeatmap.svelte';
 
 const DAY_NAMES = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -30,6 +31,7 @@ function buildSampleHeatmap(range: HeatmapRange): HeatmapStatsResponse {
 	return {
 		range,
 		fromMs: LAST_DAY_MS - (dayCount - 1) * 86_400_000,
+		timeZone: 'UTC',
 		totalPlays: 8,
 		totalWatchDurationSec: 14_400,
 		maxCellPlays: 8,
@@ -444,5 +446,72 @@ describe('ViewingHeatmap mobile / compact view', () => {
 		await fireEvent.click(prevBtn);
 		expect(screen.getByTestId('heatmap-mobile-window').textContent?.trim()).toBe('11-11 – 11-17');
 		expect(nextBtn.disabled).toBe(false);
+	});
+
+	it('renders timezone-adjusted heatmap peak, labels, and exact UTC click-through bounds', async () => {
+		preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES, timeZone: 'Europe/Berlin', timeFormat: '24h' };
+		const peakFromMs = Date.UTC(2026, 10, 20, 23, 0, 0, 0); // 2026-11-21 00:00 CET (GMT+1)
+		const peakToMs = Date.UTC(2026, 10, 20, 23, 59, 59, 999);
+		const cells: HeatmapCellDto[] = Array.from({ length: 24 }, (_, hour) => ({
+			date: '2026-11-21',
+			dayOfWeek: 5,
+			dayName: 'Sat',
+			hour,
+			playCount: hour === 0 ? 5 : 0,
+			watchDurationSec: hour === 0 ? 7_200 : 0,
+			fromMs: peakFromMs + hour * 3_600_000,
+			toMs: peakToMs + hour * 3_600_000
+		}));
+		const berlinHeatmap: HeatmapStatsResponse = {
+			range: '7d',
+			fromMs: peakFromMs,
+			timeZone: 'Europe/Berlin',
+			totalPlays: 5,
+			totalWatchDurationSec: 7_200,
+			maxCellPlays: 5,
+			maxCellWatchDurationSec: 7_200,
+			peakDate: '2026-11-21',
+			peakDayName: 'Sat',
+			peakHour: 0,
+			cells
+		};
+		const onInspectHour = vi.fn();
+		const getSpy = vi.spyOn(api, 'GET').mockResolvedValue({
+			data: { items: [], page: 1, pageSize: 5, totalCount: 0, totalPages: 0 },
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		render(ViewingHeatmap, {
+			props: {
+				heatmap: berlinHeatmap,
+				range: '7d',
+				metric: 'plays',
+				onchangeRange: vi.fn(),
+				onInspectHour
+			}
+		});
+
+		const peakBtn = screen.getByRole('button', { name: /Peak Sat 11-21 00:00 (CET|GMT\+1)/ });
+		expect(peakBtn).toBeTruthy();
+
+		await fireEvent.click(peakBtn);
+		await waitFor(() =>
+			expect(getSpy).toHaveBeenCalledWith('/api/v1/history', {
+				params: {
+					query: expect.objectContaining({
+						from: '2026-11-20T23:00:00.000Z',
+						to: '2026-11-20T23:59:59.999Z'
+					})
+				}
+			})
+		);
+
+		const filterLink = await screen.findByRole('link', { name: 'Filter in Playback Log ↓' });
+		await fireEvent.click(filterLink);
+		expect(onInspectHour).toHaveBeenCalledWith({
+			from: '2026-11-20T23:00:00.000Z',
+			to: '2026-11-20T23:59:59.999Z'
+		});
+		preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES };
 	});
 });

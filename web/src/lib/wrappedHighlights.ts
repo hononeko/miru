@@ -382,11 +382,14 @@ export function formatNightOwlTime(
 	return `${hour12}:${minute} ${period}`;
 }
 
-export function formatMarathonDate(windowStartMs: number): string {
+export function formatMarathonDate(windowStartMs: number, timeZone?: string | null): string {
+	const tz = typeof timeZone === 'string' && timeZone.trim().length > 0 ? timeZone.trim() : undefined;
 	try {
-		return new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format(
-			new Date(windowStartMs)
-		);
+		return new Intl.DateTimeFormat(undefined, {
+			month: 'short',
+			day: 'numeric',
+			...(tz ? { timeZone: tz } : {})
+		}).format(new Date(windowStartMs));
 	} catch {
 		return new Date(windowStartMs).toISOString().slice(0, 10);
 	}
@@ -394,7 +397,7 @@ export function formatMarathonDate(windowStartMs: number): string {
 
 export function buildHighlightCards(
 	highlights: WrappedHighlightsDto | null | undefined,
-	options: { timeFormat?: TimeFormatPreference } = {}
+	options: { timeFormat?: TimeFormatPreference; timeZone?: string | null } = {}
 ): WrappedHighlightCard[] {
 	if (!highlights) return [];
 	const cards: WrappedHighlightCard[] = [];
@@ -438,7 +441,7 @@ export function buildHighlightCards(
 			kind: 'movieMarathon',
 			label: 'Movie Marathon',
 			title: `${formatCount(mm.movieCount, 'movie', 'movies')} in 24h`,
-			metric: `${formatMarathonDate(mm.windowStartMs)} · ${formatDurationSec(mm.totalWatchDurationSec)}`,
+			metric: `${formatMarathonDate(mm.windowStartMs, options.timeZone)} · ${formatDurationSec(mm.totalWatchDurationSec)}`,
 			secondary: titlePreview ? `${titlePreview}${extraCount}` : null
 		});
 	}
@@ -586,7 +589,7 @@ export function getPatternThemeAccent(
  */
 export function buildHighlightsAndPatternsDeck(
 	wrapped: Pick<WrappedStatsResponse, 'patterns' | 'highlights'> | null | undefined,
-	options: { timeFormat?: TimeFormatPreference } = {}
+	options: { timeFormat?: TimeFormatPreference; timeZone?: string | null } = {}
 ): WrappedDeckCard[] {
 	if (!wrapped) return [];
 

@@ -4,11 +4,12 @@ import app.hononeko.miru.analytics.http.DailyMediaPlayDto
 import app.hononeko.miru.analytics.http.DailyPlayStatDto
 import app.hononeko.miru.analytics.http.DailyUserPlayDto
 import app.hononeko.miru.analytics.rollup.normalizeShowTitle
-import app.hononeko.miru.analytics.rollup.rollupUtcDay
 import app.hononeko.miru.persistence.model.DailyMediaPlayRow
 import app.hononeko.miru.persistence.model.DailyUserRollupBucket
 import app.hononeko.miru.persistence.model.UserRecord
 import java.time.LocalDate
+import java.time.ZoneId
+import java.time.ZoneOffset
 import java.util.TreeMap
 
 private const val DAILY_MEDIA_LIMIT = 10
@@ -16,17 +17,21 @@ private const val DENSE_DAY_SPAN_LIMIT = 20_000
 private const val LINEAR_DAY_USER_THRESHOLD = 32
 
 /**
- * Accumulates short-range (`7d`/`30d`/`90d`) per-day media tooltips from plays streamed in
- * `(stopped_at_ms ASC, id ASC)` order so the latest play (and latest play with a non-blank thumb)
+ * Accumulates short-range (`7d`/`30d`/`90d`) per-day media tooltips and local-day play totals from plays
+ * streamed in `(stopped_at_ms ASC, id ASC)` order so the latest play (and latest play with a non-blank thumb)
  * deterministically supplies representative title and ratingKey.
  */
 internal class DailyMediaAccumulator(
     private val canonicalUserIdFor: (String) -> String,
+    private val zone: ZoneId = ZoneOffset.UTC,
 ) {
     private val mediaByDay = HashMap<Long, HashMap<String, DailyMediaBucket>>()
+    private val totalsByDayUser = HashMap<Pair<Long, String>, CountDuration>()
 
     fun record(row: DailyMediaPlayRow) {
-        val epochDay = rollupUtcDay(row.stoppedAtMs)
+        val epochDay = localEpochDay(row.stoppedAtMs, zone)
+        val duration = row.watchedDurationSec.toLong()
+        totalsByDayUser.getOrPut(epochDay to row.userId) { CountDuration() }.add(duration)
         val mediaMap = mediaByDay.getOrPut(epochDay) { HashMap() }
         val isEpisode = row.mediaType.equals("episode", ignoreCase = true)
         val displayTitle = if (isEpisode) normalizeShowTitle(row.grandparentTitle, row.title) else row.title
@@ -47,7 +52,6 @@ internal class DailyMediaAccumulator(
                     lastTitle = displayTitle,
                 )
             }
-        val duration = row.watchedDurationSec.toLong()
         mediaBucket.playCount++
         mediaBucket.watchDurationSec += duration
         mediaBucket.lastRatingKey = row.ratingKey
@@ -59,6 +63,32 @@ internal class DailyMediaAccumulator(
         }
         val viewerId = canonicalUserIdFor(row.userId)
         mediaBucket.userStats.getOrPut(viewerId) { CountDuration() }.add(duration)
+    }
+
+    /** Returns local-calendar-day playback buckets matching the accumulated plays in [zone]. */
+    fun toDailyUserRollupBuckets(includePerDayUsers: Boolean): List<DailyUserRollupBucket> {
+        if (includePerDayUsers) {
+            return totalsByDayUser.entries.map { (key, totals) ->
+                DailyUserRollupBucket(
+                    utcDay = key.first,
+                    userId = key.second,
+                    playCount = totals.playCount,
+                    watchDurationSec = totals.watchDurationSec,
+                )
+            }
+        }
+        val byDay = HashMap<Long, CountDuration>()
+        for ((key, totals) in totalsByDayUser) {
+            byDay.getOrPut(key.first) { CountDuration() }.add(totals.playCount, totals.watchDurationSec)
+        }
+        return byDay.entries.map { (epochDay, totals) ->
+            DailyUserRollupBucket(
+                utcDay = epochDay,
+                userId = null,
+                playCount = totals.playCount,
+                watchDurationSec = totals.watchDurationSec,
+            )
+        }
     }
 
     /** Collects the resolved `(serverId, ratingKey)` pairs of the top daily media items across all accumulated days. */

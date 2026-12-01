@@ -3647,6 +3647,12 @@ paths:
             type: string
             enum: [plays, duration]
             default: plays
+        - name: tz
+          in: query
+          required: false
+          description: Optional IANA time zone identifier (e.g. `America/New_York`, `UTC`) used to bucket `playsPerDay` into local calendar days. When omitted, falls back to the caller's saved `user_preferences.timeZone`, or `UTC`.
+          schema:
+            type: string
       responses:
         '200':
           description: Aggregated overview playback statistics
@@ -3655,7 +3661,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/OverviewStatsResponse'
         '400':
-          description: Invalid range parameter
+          description: Invalid range, metric, or tz parameter
           content:
             application/problem+json:
               schema:
@@ -3671,7 +3677,7 @@ paths:
     get:
       tags: [Stats]
       operationId: getHeatmapStats
-      summary: Retrieve playback activity per UTC date and hour of day
+      summary: Retrieve playback activity per local date and hour of day
       security:
         - CookieAuth: []
         - ApiKeyAuth: []
@@ -3703,15 +3709,21 @@ paths:
             type: string
             enum: [plays, duration]
             default: plays
+        - name: tz
+          in: query
+          required: false
+          description: Optional IANA time zone identifier (e.g. `Europe/Berlin`, `UTC`) used to bucket heatmap days and hours. When omitted, falls back to the caller's saved `user_preferences.timeZone`, or `UTC`.
+          schema:
+            type: string
       responses:
         '200':
-          description: Playback buckets for every hour of every UTC date in the range, and the peak activity slot
+          description: Playback buckets for every hour of every date in the resolved time zone, and the peak activity slot
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/HeatmapStatsResponse'
         '400':
-          description: Invalid range parameter
+          description: Invalid range, metric, or tz parameter
           content:
             application/problem+json:
               schema:
@@ -3867,7 +3879,7 @@ paths:
         - name: tz
           in: query
           required: false
-          description: Optional IANA time zone identifier (e.g. `America/New_York`, `UTC`) used exclusively to compute the Personal Wrapped `highlights.nightOwl` card (00:00–04:00 local finish time). When omitted for the authenticated caller's own Personal Wrapped, falls back to the caller's saved `user_preferences.timeZone` if configured; otherwise the `nightOwl` highlight is omitted.
+          description: Optional IANA time zone identifier (e.g. `America/New_York`, `UTC`) used for the annual Jan 1–Dec 31 year boundary, monthly/day-of-week cadence, local streaks, and Personal Wrapped local-time highlights/patterns (including `highlights.nightOwl`). When omitted for the authenticated caller's own Wrapped or server-wide Wrapped, falls back to the caller's saved `user_preferences.timeZone` if configured; otherwise UTC boundaries are used and `nightOwl` is omitted.
           schema:
             type: string
       responses:
@@ -3942,6 +3954,12 @@ paths:
             type: string
             enum: [plays, duration]
             default: plays
+        - name: tz
+          in: query
+          required: false
+          description: Optional IANA time zone identifier (e.g. `America/New_York`, `UTC`) used to bucket `playsPerDay` and streaks into local calendar days. When omitted, falls back to the caller's saved `user_preferences.timeZone`, or `UTC`.
+          schema:
+            type: string
       responses:
         '200':
           description: User-scoped playback statistics
@@ -3950,7 +3968,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/UserStatsResponse'
         '400':
-          description: Invalid range parameter
+          description: Invalid range, metric, or tz parameter
           content:
             application/problem+json:
               schema:
@@ -6387,6 +6405,10 @@ components:
           type: integer
           format: int64
           nullable: true
+        timeZone:
+          type: string
+          default: UTC
+          description: Effective IANA time zone used to bucket `playsPerDay` (e.g. `Europe/Berlin`, `UTC`).
         totalPlays:
           type: integer
           format: int64
@@ -6465,7 +6487,7 @@ components:
         date:
           type: string
           format: date
-          description: UTC calendar date
+          description: Calendar date in the response's `timeZone`
         dayOfWeek:
           type: integer
           minimum: 0
@@ -6482,6 +6504,16 @@ components:
         watchDurationSec:
           type: integer
           format: int64
+        fromMs:
+          type: integer
+          format: int64
+          nullable: true
+          description: Inclusive UTC epoch ms start of this local hour slot (`null` for DST spring-forward skipped hours)
+        toMs:
+          type: integer
+          format: int64
+          nullable: true
+          description: Inclusive UTC epoch ms end of this local hour slot (`null` for DST spring-forward skipped hours)
 
     HeatmapStatsResponse:
       type: object
@@ -6500,6 +6532,10 @@ components:
           type: integer
           format: int64
           nullable: true
+        timeZone:
+          type: string
+          default: UTC
+          description: Effective IANA time zone used to bucket heatmap days and hours (e.g. `Europe/Berlin`, `UTC`).
         totalPlays:
           type: integer
           format: int64
@@ -6524,7 +6560,7 @@ components:
           nullable: true
         cells:
           type: array
-          description: Every hour of every UTC date in the range, oldest date first
+          description: Every hour of every date in the response's `timeZone`, oldest date first
           items:
             $ref: '#/components/schemas/HeatmapCellDto'
 
@@ -6727,6 +6763,10 @@ components:
             Surprise-scored Personal Wrapped Highlights & Patterns cards aggregated across all
             linked servers. Omitted on server-wide Wrapped, when filtered by `serverId`, or when
             no patterns qualify.
+        timeZone:
+          type: string
+          default: UTC
+          description: Effective IANA time zone used for year boundaries and calendar breakdowns (e.g. `America/New_York`, `UTC`).
 
     WrappedStandoutPickDto:
       type: object
@@ -7086,6 +7126,10 @@ components:
           type: integer
           format: int64
           nullable: true
+        timeZone:
+          type: string
+          default: UTC
+          description: Effective IANA time zone used to bucket `playsPerDay` (e.g. `Europe/Berlin`, `UTC`).
         totalPlays:
           type: integer
           format: int64

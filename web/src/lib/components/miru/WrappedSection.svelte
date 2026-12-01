@@ -32,7 +32,8 @@
 	} from '$lib/wrappedRanking';
 	import {
 		buildHighlightsAndPatternsDeck,
-		formatStandoutReason
+		formatStandoutReason,
+		resolveEffectiveTimeZone
 	} from '$lib/wrappedHighlights';
 	import { isWrappedSeason } from '$lib/wrappedSeason';
 
@@ -63,7 +64,9 @@
 	}: Props = $props();
 
 	let sheetOpen = $state(false);
-	const sectionTitle = isWrappedSeason() ? 'Year in Review' : 'Highlights';
+	const sectionTitle = $derived(
+		isWrappedSeason(new Date(), preferencesStore.prefs.timeZone) ? 'Year in Review' : 'Highlights'
+	);
 
 	const yearOptions = $derived<SegmentOption<number>[]>(years.map((y) => ({ value: y, label: String(y) })));
 
@@ -92,7 +95,10 @@
 	const topMoviesMode = $derived(resolveTopMoviesRankingMode(wrapped));
 	const standoutPick = $derived(wrapped?.highlights?.standoutPick ?? null);
 	const deckCards = $derived(
-		buildHighlightsAndPatternsDeck(wrapped, { timeFormat: preferencesStore.prefs.timeFormat })
+		buildHighlightsAndPatternsDeck(wrapped, {
+			timeFormat: preferencesStore.prefs.timeFormat,
+			timeZone: wrapped?.timeZone ?? resolveEffectiveTimeZone(preferencesStore.prefs.timeZone)
+		})
 	);
 	const previewDeckCards = $derived(deckCards.slice(0, 3));
 	const sheetTopMovies = $derived((wrapped?.topMovies ?? []).slice(0, 3));

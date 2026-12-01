@@ -15,21 +15,27 @@ import {
 	formatCount,
 	formatDateTime,
 	formatDurationSec,
+	formatHourOfDay,
+	formatHourRange,
+	formatIsoDateInTimeZone,
 	formatMediaTitle,
 	formatPreferencePreview,
 	formatRelativeTime,
 	formatStreamDecision,
+	formatTimeZoneShortLabel,
 	formatTimestamp,
 	getApiKeyStatus,
 	getCalendarDateAxisParts,
 	getDecisionMeta,
+	getZonedDateTimeParts,
 	mediaUserLabel,
 	safeHttpUrl,
 	pluralize,
 	resolveApiKeyExpiresAtMs,
 	safeInitial,
 	safeInitials,
-	validatePassword
+	validatePassword,
+	zonedDateBoundsMs
 } from './utils';
 
 describe('Miru telemetry formatters', () => {
@@ -425,5 +431,81 @@ describe('safeHttpUrl', () => {
 		expect(safeHttpUrl('/relative/path')).toBeNull();
 		expect(safeHttpUrl('')).toBeNull();
 		expect(safeHttpUrl(null)).toBeNull();
+	});
+});
+
+describe('profile timezone formatting and calendar helpers', () => {
+	it('formats timestamps and dates in an explicit profile timezone (including day rollover and fractional offsets)', () => {
+		const ts = Date.UTC(2026, 10, 20, 23, 30, 0); // 2026-11-20 23:30 UTC
+		expect(formatDateTime(ts, { dateFormat: 'iso', timeFormat: '24h', timeZone: 'UTC' })).toBe(
+			'2026-11-20 23:30'
+		);
+		expect(formatDateTime(ts, { dateFormat: 'iso', timeFormat: '24h', timeZone: 'Europe/Berlin' })).toBe(
+			'2026-11-21 00:30'
+		);
+		expect(formatDateTime(ts, { dateFormat: 'mdy', timeFormat: '12h', timeZone: 'America/New_York' })).toBe(
+			'Nov 20, 2026 6:30 PM'
+		);
+		expect(formatDateTime(ts, { dateFormat: 'iso', timeFormat: '24h', timeZone: 'Asia/Kolkata' })).toBe(
+			'2026-11-21 05:00'
+		);
+		expect(
+			formatTimestamp(ts, { dateFormat: 'iso', timeFormat: '24h', relativeTimestamps: false, timeZone: 'Asia/Tokyo' })
+		).toBe('2026-11-21 08:30');
+		expect(
+			formatApiKeyExpiry(ts, ts - 7_200_000, { dateFormat: 'iso', timeZone: 'Europe/Berlin' })
+		).toBe('Expires 2026-11-21 (in 2h)');
+	});
+
+	it('resolves timezone-aware calendar date bounds, ISO dates, and short timezone labels', () => {
+		const ts = Date.UTC(2026, 10, 20, 23, 30, 0);
+		expect(formatIsoDateInTimeZone(ts, 'UTC')).toBe('2026-11-20');
+		expect(formatIsoDateInTimeZone(ts, 'Europe/Berlin')).toBe('2026-11-21');
+		expect(getZonedDateTimeParts(ts, 'Asia/Tokyo')).toMatchObject({
+			year: 2026,
+			month: 11,
+			day: 21,
+			hour: 8,
+			minute: 30
+		});
+
+		const berlinBounds = zonedDateBoundsMs('2026-11-21', 'Europe/Berlin');
+		expect(berlinBounds).toEqual({
+			startOfDayMs: Date.UTC(2026, 10, 20, 23, 0, 0, 0),
+			endOfDayMs: Date.UTC(2026, 10, 21, 22, 59, 59, 999)
+		});
+		expect(zonedDateBoundsMs('2026-02-30', 'Europe/Berlin')).toBeNull();
+
+		const customKeyExpiry = resolveApiKeyExpiresAtMs(
+			'custom',
+			'2026-11-21',
+			Date.UTC(2026, 10, 20, 12, 0, 0),
+			'Europe/Berlin'
+		);
+		expect(customKeyExpiry).toBe(Date.UTC(2026, 10, 21, 22, 59, 59, 999));
+
+		expect(formatTimeZoneShortLabel('UTC', ts)).toBe('UTC');
+		expect(formatTimeZoneShortLabel('Etc/UTC', ts)).toBe('UTC');
+		expect(formatTimeZoneShortLabel('Europe/Berlin', ts)).toMatch(/^(CET|GMT\+1)$/);
+		expect(formatHourOfDay(0, '24h')).toBe('00:00');
+		expect(formatHourOfDay(0, '12h')).toBe('12:00 AM');
+		expect(formatHourOfDay(15, '12h')).toBe('3:00 PM');
+		expect(formatHourRange(0, 0, '24h')).toBe('00:00–00:59');
+		expect(formatHourRange(0, 0, '12h')).toBe('12:00–12:59 AM');
+		expect(formatHourRange(20, 23, '12h')).toBe('8:00–11:59 PM');
+	});
+
+	it('anchors fillDailyPlaySeries "today" in the specified timezone', () => {
+		// 2026-11-20 23:30 UTC is already 2026-11-21 in Asia/Tokyo (UTC+9)
+		const nowMs = Date.UTC(2026, 10, 20, 23, 30, 0);
+		const filled = fillDailyPlaySeries(
+			[{ date: '2026-11-21', playCount: 2, watchDurationSec: 3_600, media: [], users: [] }],
+			'7d',
+			nowMs,
+			'Asia/Tokyo'
+		);
+		expect(filled).toHaveLength(7);
+		expect(filled[0].date).toBe('2026-11-15');
+		expect(filled.at(-1)?.date).toBe('2026-11-21');
 	});
 });

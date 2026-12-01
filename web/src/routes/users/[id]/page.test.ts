@@ -64,6 +64,7 @@ const sampleStats: UserStatsResponse = {
 	displayName: 'Vehkiya',
 	range: '30d',
 	fromMs: 1_700_000_000_000,
+	timeZone: 'UTC',
 	totalPlays: 10,
 	totalWatchDurationSec: 36_000,
 	averageCompletionPercent: 95,
@@ -92,6 +93,7 @@ const sampleStats: UserStatsResponse = {
 
 const sampleWrapped: WrappedStatsResponse = {
 	year: getDefaultWrappedYear(),
+	timeZone: 'UTC',
 	userId: 'u-1',
 	username: 'vehkiya',
 	displayName: 'Vehkiya',
@@ -335,17 +337,20 @@ describe('User profile Most Rewatched card', () => {
 			expect(screen.getAllByText('JELLYFIN · Studio Jellyfin · Disconnected').length).toBeGreaterThanOrEqual(2);
 		});
 
+		const expectedTz = resolveBrowserTimeZone();
 		await fireEvent.click(screen.getByRole('button', { name: /Studio Jellyfin/, pressed: false }));
 		await waitFor(() => {
 			expect(getSpy).toHaveBeenCalledWith('/api/v1/users/{id}', {
 				params: { path: { id: 'u-1' }, query: { serverId: 'srv-jf' } }
 			});
 			expect(getSpy).toHaveBeenCalledWith('/api/v1/users/{id}/stats', {
-				params: { path: { id: 'u-1' }, query: { range: '30d', metric: 'plays', serverId: 'srv-jf' } }
+				params: {
+					path: { id: 'u-1' },
+					query: { range: '30d', metric: 'plays', serverId: 'srv-jf', ...(expectedTz ? { tz: expectedTz } : {}) }
+				}
 			});
 		});
 		// Year in Review stays aggregated across all servers and never sends serverId
-		const expectedTz = resolveBrowserTimeZone();
 		const wrappedCalls = (getSpy.mock.calls as unknown as Array<[string, unknown]>).filter(
 			([url]) => url === '/api/v1/stats/wrapped/{year}'
 		);

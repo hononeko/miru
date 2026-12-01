@@ -79,6 +79,7 @@ class MiruMetricsService(
 
     private val logger = LoggerFactory.getLogger(MiruMetricsService::class.java)
     private val lifecycleLock = Any()
+    private val gaugePublishLock = Any()
     private val stateMutex = Mutex()
     private val trackedSessions = linkedMapOf<ActiveSessionKey, ActiveSessionRecord>()
     private val serverNameCache = linkedMapOf<String, String>()
@@ -115,7 +116,7 @@ class MiruMetricsService(
             .description("Plex notification WebSocket connection status (1=connected, 0=disconnected)")
             .register(registry)
 
-    fun scrape(): String = registry.scrape()
+    fun scrape(): String = synchronized(gaugePublishLock) { registry.scrape() }
 
     override fun start() {
         val targetScope = scope ?: return
@@ -318,8 +319,10 @@ class MiruMetricsService(
 
     private suspend fun updateActiveSessionGaugesLocked() {
         if (trackedSessions.isEmpty()) {
-            activeStreamsGauge.register(emptyList(), true)
-            activeBandwidthGauge.register(emptyList(), true)
+            synchronized(gaugePublishLock) {
+                activeStreamsGauge.register(emptyList(), true)
+                activeBandwidthGauge.register(emptyList(), true)
+            }
             return
         }
 
@@ -379,14 +382,18 @@ class MiruMetricsService(
                 )
             }
 
-        activeStreamsGauge.register(streamRows, true)
-        activeBandwidthGauge.register(bandwidthRows, true)
+        synchronized(gaugePublishLock) {
+            activeStreamsGauge.register(streamRows, true)
+            activeBandwidthGauge.register(bandwidthRows, true)
+        }
     }
 
     private suspend fun updateLibraryGaugesLocked(sections: List<LibrarySectionRecord>) {
         if (sections.isEmpty()) {
-            libraryItemsGauge.register(emptyList(), true)
-            librarySizeBytesGauge.register(emptyList(), true)
+            synchronized(gaugePublishLock) {
+                libraryItemsGauge.register(emptyList(), true)
+                librarySizeBytesGauge.register(emptyList(), true)
+            }
             return
         }
 
@@ -435,17 +442,21 @@ class MiruMetricsService(
                 )
             }
 
-        libraryItemsGauge.register(itemRows, true)
-        librarySizeBytesGauge.register(sizeRows, true)
+        synchronized(gaugePublishLock) {
+            libraryItemsGauge.register(itemRows, true)
+            librarySizeBytesGauge.register(sizeRows, true)
+        }
     }
 
     private suspend fun updateWebsocketGaugeLocked(connected: Boolean) {
         val server = resolveActiveWebsocketServerLabelLocked()
         val value = if (connected) 1.0 else 0.0
-        websocketConnectedGauge.register(
-            listOf(MultiGauge.Row.of(Tags.of(TAG_SERVER, server), value)),
-            true,
-        )
+        synchronized(gaugePublishLock) {
+            websocketConnectedGauge.register(
+                listOf(MultiGauge.Row.of(Tags.of(TAG_SERVER, server), value)),
+                true,
+            )
+        }
     }
 
     private suspend fun resolveServerLabelLocked(serverId: String): String {

@@ -165,6 +165,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import org.slf4j.LoggerFactory
 import org.slf4j.bridge.SLF4JBridgeHandler
+import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.system.exitProcess
 import kotlin.time.Duration
@@ -1402,6 +1403,7 @@ fun Application.miruModule(
     mediaServerManagementService: MediaServerManagementService? = null,
     syncServerUsers: (suspend (serverId: String) -> Unit)? = null,
     tautulliMaxUploadBytes: Long = MAX_TAUTULLI_UPLOAD_BYTES,
+    tautulliTempDir: Path? = null,
     jsonMaxBodyBytes: Long = DEFAULT_JSON_BODY_LIMIT_BYTES,
     leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
     webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
@@ -1496,6 +1498,7 @@ fun Application.miruModule(
                 mediaServerManagementService = mediaServerManagementService,
                 syncServerUsers = syncServerUsers,
                 tautulliMaxUploadBytes = tautulliMaxUploadBytes,
+                tautulliTempDir = tautulliTempDir,
                 leadershipState = leadershipState,
                 webhookEmitter = webhookEmitter,
                 releaseCheckService = releaseCheckService,
@@ -1508,7 +1511,7 @@ fun Application.miruModule(
     }
 }
 
-@Suppress("LongParameterList")
+@Suppress("LongMethod", "LongParameterList")
 private fun io.ktor.server.routing.Routing.registerAuthenticatedRoutes(
     config: AppConfig,
     appVersion: String,
@@ -1534,6 +1537,7 @@ private fun io.ktor.server.routing.Routing.registerAuthenticatedRoutes(
     mediaServerManagementService: MediaServerManagementService?,
     syncServerUsers: (suspend (serverId: String) -> Unit)?,
     tautulliMaxUploadBytes: Long,
+    tautulliTempDir: Path?,
     leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
     webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
     releaseCheckService: ReleaseCheckService? = null,
@@ -1638,6 +1642,7 @@ private fun io.ktor.server.routing.Routing.registerAuthenticatedRoutes(
             maxUploadBytes = tautulliMaxUploadBytes,
             tautulliImportJobManager = tautulliImportJobManager,
             leadershipState = leadershipState,
+            tempDir = tautulliTempDir,
         )
     }
     if (tautulliCompatService != null && config.tautulliCompat.enabled) {

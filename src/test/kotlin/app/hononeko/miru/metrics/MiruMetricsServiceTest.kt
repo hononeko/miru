@@ -158,7 +158,9 @@ class MiruMetricsServiceTest :
 
                 awaitCondition {
                     val out = service.scrape()
-                    out.contains("""decision="direct_play"""") && out.contains("""decision="transcode"""")
+                    out.contains("""decision="direct_play"""") &&
+                        out.contains("""decision="transcode"""") &&
+                        out.contains("""miru_active_bandwidth_kbps{location="wan",server="Home Plex"} 12500.0""")
                 }
 
                 val activeOutput = service.scrape()
@@ -192,7 +194,9 @@ class MiruMetricsServiceTest :
 
                 awaitCondition {
                     val out = service.scrape()
-                    out.contains("""decision="direct_stream"""") && !out.contains("""decision="transcode"""")
+                    out.contains("""decision="direct_stream"""") &&
+                        !out.contains("""decision="transcode"""") &&
+                        out.contains("""miru_active_bandwidth_kbps{location="wan",server="Home Plex"} 4000.0""")
                 }
                 val updatedOutput = service.scrape()
                 updatedOutput shouldContain

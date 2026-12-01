@@ -150,6 +150,7 @@ class AdminImportRoutesTest :
                             config = harness.appConfig,
                             authService = harness.authService,
                             tautulliImporterService = harness.importerService,
+                            tautulliTempDir = harness.tempDir.resolve("tautulli-uploads"),
                         )
                     }
 
@@ -285,6 +286,8 @@ class AdminImportRoutesTest :
                 // Beyond the limit plus Ktor's 16 MiB multipart headroom, so the Content-Length check applies.
                 val oversized = ByteArray(17 * 1024 * 1024) { 7 }
 
+                val uploadTempDir = Files.createDirectories(harness.tempDir.resolve("tautulli-uploads"))
+
                 testApplication {
                     application {
                         miruModule(
@@ -292,9 +295,9 @@ class AdminImportRoutesTest :
                             authService = harness.authService,
                             tautulliImporterService = harness.importerService,
                             tautulliMaxUploadBytes = 1024L,
+                            tautulliTempDir = uploadTempDir,
                         )
                     }
-                    val tempFilesBefore = tautulliTempFiles()
 
                     // Content-Length is known: rejected before the body is read.
                     val declaredResp =
@@ -317,7 +320,7 @@ class AdminImportRoutesTest :
                     streamedResp.assertPayloadTooLarge(limitText = "1 KiB")
 
                     harness.historyRepo.query(HistoryFilter()).shouldBeRight().totalCount shouldBe 0L
-                    tautulliTempFiles() shouldBe tempFilesBefore
+                    tautulliTempFiles(uploadTempDir) shouldBe emptySet()
                 }
             }
         }
@@ -332,6 +335,7 @@ class AdminImportRoutesTest :
                             config = harness.appConfig,
                             authService = harness.authService,
                             tautulliImporterService = harness.importerService,
+                            tautulliTempDir = harness.tempDir.resolve("tautulli-uploads"),
                         )
                     }
 
@@ -481,8 +485,8 @@ private suspend fun HttpResponse.assertPayloadTooLarge(limitText: String) {
     problem.errors shouldBe mapOf("file" to "must be <= $limitText")
 }
 
-private fun tautulliTempFiles(): Set<String> =
-    Files.list(Path.of(System.getProperty("java.io.tmpdir"))).use { paths ->
+private fun tautulliTempFiles(dir: Path): Set<String> =
+    Files.list(dir).use { paths ->
         paths
             .map { it.fileName.toString() }
             .filter { it.startsWith("miru-tautulli-") }

@@ -7,6 +7,7 @@
 	import Sparkles from '@lucide/svelte/icons/sparkles';
 	import type { AnalyticsMetricPreference, WrappedStatsResponse } from '$api/types';
 	import BarChart, { type BarPoint } from '$components/miru/BarChart.svelte';
+	import WrappedPatternIcon from '$components/miru/WrappedPatternIcon.svelte';
 	import Button, { buttonVariants } from '$components/ui/Button.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
@@ -29,7 +30,11 @@
 		topMoviesCardHeading,
 		topMoviesModeCaption
 	} from '$lib/wrappedRanking';
-	import { buildHighlightCards, formatStandoutReason } from '$lib/wrappedHighlights';
+	import {
+		buildHighlightsAndPatternsDeck,
+		formatStandoutReason,
+		getPatternThemeAccent
+	} from '$lib/wrappedHighlights';
 
 	type Props = {
 		wrapped: WrappedStatsResponse | null;
@@ -41,7 +46,6 @@
 		onyearchange: (year: number) => void;
 		subjectName: string;
 		analyticsMetric: AnalyticsMetricPreference;
-		serverId?: string | null;
 		fullPageHref?: string | null;
 	};
 
@@ -55,7 +59,6 @@
 		onyearchange,
 		subjectName,
 		analyticsMetric,
-		serverId = null,
 		fullPageHref = null
 	}: Props = $props();
 
@@ -87,10 +90,10 @@
 
 	const topMoviesMode = $derived(resolveTopMoviesRankingMode(wrapped));
 	const standoutPick = $derived(wrapped?.highlights?.standoutPick ?? null);
-	const highlightCards = $derived(
-		buildHighlightCards(wrapped?.highlights, { timeFormat: preferencesStore.prefs.timeFormat })
+	const deckCards = $derived(
+		buildHighlightsAndPatternsDeck(wrapped, { timeFormat: preferencesStore.prefs.timeFormat })
 	);
-	const previewHighlightCards = $derived(highlightCards.slice(0, 3));
+	const previewDeckCards = $derived(deckCards.slice(0, 3));
 	const sheetTopMovies = $derived((wrapped?.topMovies ?? []).slice(0, 3));
 	const sheetTopShows = $derived((wrapped?.topShows ?? []).slice(0, 3));
 	const sheetMovieDuplicates = $derived(buildDuplicateTitleSet(sheetTopMovies));
@@ -162,11 +165,19 @@
 	);
 
 	function openMediaInline(
-		item: { ratingKey: string; title: string; grandparentTitle?: string | null; mediaAvailable?: boolean | null },
+		item: {
+			ratingKey: string;
+			title: string;
+			grandparentTitle?: string | null;
+			mediaAvailable?: boolean | null;
+			serverId?: string | null;
+		},
+		preferSeries = false,
 		anchorEl?: HTMLElement | null
 	) {
-		const sid = serverId?.trim();
+		const sid = item.serverId?.trim() || null;
 		void mediaDetailsModal.open(item.ratingKey, {
+			...(preferSeries ? { preferSeries: true } : {}),
 			...(sid ? { serverId: sid } : {}),
 			mediaAvailable: item.mediaAvailable,
 			title: item.grandparentTitle ? `${item.grandparentTitle} · ${item.title}` : item.title,
@@ -176,12 +187,18 @@
 	}
 
 	async function openMediaFromSheet(
-		item: { ratingKey: string; title: string; grandparentTitle?: string | null; mediaAvailable?: boolean | null },
+		item: {
+			ratingKey: string;
+			title: string;
+			grandparentTitle?: string | null;
+			mediaAvailable?: boolean | null;
+			serverId?: string | null;
+		},
 		preferSeries = false
 	) {
 		sheetOpen = false;
 		await tick();
-		const sid = serverId?.trim();
+		const sid = item.serverId?.trim() || null;
 		void mediaDetailsModal.open(item.ratingKey, {
 			...(preferSeries ? { preferSeries: true } : {}),
 			...(sid ? { serverId: sid } : {}),
@@ -304,12 +321,12 @@
 			</div>
 		</div>
 
-		{#if standoutPick || previewHighlightCards.length > 0}
+		{#if standoutPick || previewDeckCards.length > 0}
 			<div class={cn('flex flex-col gap-2 transition-opacity duration-150 motion-reduce:transition-none', refreshing && 'opacity-65')}>
 				{#if standoutPick}
 					<button
 						type="button"
-						onclick={(e) => openMediaInline(standoutPick, e.currentTarget)}
+						onclick={(e) => openMediaInline(standoutPick, false, e.currentTarget)}
 						class="group flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg bg-elevated px-3 py-2 text-left transition-[background-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
 					>
 						<div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
@@ -328,21 +345,30 @@
 					</button>
 				{/if}
 
-				{#if previewHighlightCards.length > 0}
+				{#if previewDeckCards.length > 0}
 					<div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
-						{#each previewHighlightCards as card (card.kind)}
-							{#if card.media}
+						{#each previewDeckCards as card (card.id)}
+							{@const accent = getPatternThemeAccent(card.theme)}
+							{#if card.mediaRef}
 								<button
 									type="button"
-									onclick={(e) => openMediaInline(card.media!, e.currentTarget)}
+									data-pattern-theme={card.theme ?? 'neutral'}
+									onclick={(e) => openMediaInline(card.mediaRef!, card.mediaRef!.mediaType === 'show', e.currentTarget)}
 									class="group flex min-w-0 cursor-pointer items-center justify-between gap-2 rounded-lg bg-elevated px-3 py-2 text-left transition-[background-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
 								>
 									<div class="min-w-0">
-										<span class="block font-heading text-xs font-semibold text-fg-muted">{card.label}</span>
-										<p class="truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-cyan-hi">
-											{card.title}
+										<div class="flex items-center gap-1.5">
+											{#if card.theme}
+												<WrappedPatternIcon theme={card.theme} class={cn('h-3.5 w-3.5 shrink-0', accent.metricClass)} />
+											{/if}
+											<span class={cn('truncate font-mono text-xs font-medium tabular-nums', accent.metricClass)}>
+												{card.metricLabel}
+											</span>
+										</div>
+										<p class="mt-0.5 truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-cyan-hi">
+											{card.headline}
 										</p>
-										<p class="truncate font-mono text-xs text-fg-secondary tabular-nums">{card.metric}</p>
+										<p class="truncate text-xs text-fg-secondary">{card.subtitle}</p>
 									</div>
 									<ChevronRight
 										class="h-3.5 w-3.5 shrink-0 text-fg-muted transition-[color,transform] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0"
@@ -350,10 +376,17 @@
 									/>
 								</button>
 							{:else}
-								<div class="min-w-0 rounded-lg bg-elevated px-3 py-2">
-									<span class="block font-heading text-xs font-semibold text-fg-muted">{card.label}</span>
-									<p class="truncate font-heading text-xs font-semibold text-fg-primary">{card.title}</p>
-									<p class="truncate font-mono text-xs text-fg-secondary tabular-nums">{card.metric}</p>
+								<div data-pattern-theme={card.theme ?? 'neutral'} class="min-w-0 rounded-lg bg-elevated px-3 py-2">
+									<div class="flex items-center gap-1.5">
+										{#if card.theme}
+											<WrappedPatternIcon theme={card.theme} class={cn('h-3.5 w-3.5 shrink-0', accent.metricClass)} />
+										{/if}
+										<span class={cn('truncate font-mono text-xs font-medium tabular-nums', accent.metricClass)}>
+											{card.metricLabel}
+										</span>
+									</div>
+									<p class="mt-0.5 truncate font-heading text-xs font-semibold text-fg-primary">{card.headline}</p>
+									<p class="truncate text-xs text-fg-secondary">{card.subtitle}</p>
 								</div>
 							{/if}
 						{/each}
@@ -441,31 +474,46 @@
 				</div>
 			{/if}
 
-			{#if highlightCards.length > 0}
+			{#if deckCards.length > 0}
 				<div class="flex flex-col gap-1.5">
-					<h3 class="font-heading text-xs font-semibold text-fg-primary">Highlights ({wrapped.year})</h3>
-					{#each highlightCards as card (card.kind)}
-						{#if card.media}
+					<h3 class="font-heading text-xs font-semibold text-fg-primary">
+						Highlights &amp; Patterns ({wrapped.year})
+					</h3>
+					{#each deckCards as card (card.id)}
+						{@const accent = getPatternThemeAccent(card.theme)}
+						{#if card.mediaRef}
 							<button
 								type="button"
-								onclick={() => void openMediaFromSheet(card.media!)}
+								data-pattern-theme={card.theme ?? 'neutral'}
+								onclick={() => void openMediaFromSheet(card.mediaRef!, card.mediaRef!.mediaType === 'show')}
 								class="group flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg bg-elevated px-3 py-2 text-left text-xs transition-[background-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100"
 							>
 								<div class="min-w-0">
-									<span class="block font-heading text-xs font-semibold text-fg-muted">{card.label}</span>
-									<p class="truncate font-medium text-fg-primary group-hover:text-cyan-hi">{card.title}</p>
-									<p class="font-mono text-xs text-fg-secondary tabular-nums">{card.metric}</p>
+									<div class="flex items-center gap-1.5">
+										{#if card.theme}
+											<WrappedPatternIcon theme={card.theme} class={cn('h-3.5 w-3.5 shrink-0', accent.metricClass)} />
+										{/if}
+										<span class={cn('truncate font-mono text-xs font-medium tabular-nums', accent.metricClass)}>
+											{card.metricLabel}
+										</span>
+									</div>
+									<p class="mt-0.5 truncate font-medium text-fg-primary group-hover:text-cyan-hi">{card.headline}</p>
+									<p class="text-xs text-fg-secondary">{card.subtitle}</p>
 								</div>
 								<ChevronRight class="h-3.5 w-3.5 shrink-0 text-fg-muted transition-[color,transform] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0" aria-hidden="true" />
 							</button>
 						{:else}
-							<div class="rounded-lg bg-elevated px-3 py-2 text-xs">
-								<span class="block font-heading text-xs font-semibold text-fg-muted">{card.label}</span>
-								<p class="truncate font-medium text-fg-primary">{card.title}</p>
-								<p class="font-mono text-xs text-fg-secondary tabular-nums">{card.metric}</p>
-								{#if card.secondary}
-									<p class="truncate text-xs text-fg-muted">{card.secondary}</p>
-								{/if}
+							<div data-pattern-theme={card.theme ?? 'neutral'} class="rounded-lg bg-elevated px-3 py-2 text-xs">
+								<div class="flex items-center gap-1.5">
+									{#if card.theme}
+										<WrappedPatternIcon theme={card.theme} class={cn('h-3.5 w-3.5 shrink-0', accent.metricClass)} />
+									{/if}
+									<span class={cn('truncate font-mono text-xs font-medium tabular-nums', accent.metricClass)}>
+										{card.metricLabel}
+									</span>
+								</div>
+								<p class="mt-0.5 truncate font-medium text-fg-primary">{card.headline}</p>
+								<p class="text-xs text-fg-secondary">{card.subtitle}</p>
 							</div>
 						{/if}
 					{/each}

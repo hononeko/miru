@@ -497,11 +497,72 @@ describe('Year in Review (/wrapped)', () => {
 		});
 	});
 
-	it('renders Standout Pick with factual reason pill and populated Personal Highlights strip, opening MediaDetailsModal on click', async () => {
+	it('omits ServerFilterBar on /wrapped even when multiple media servers are configured', async () => {
+		serversStore.servers = [
+			{
+				id: 'srv-plex',
+				name: 'Home Plex',
+				serverType: 'plex',
+				configured: true,
+				reachable: true,
+				websocketEnabled: true,
+				websocketState: 'CONNECTED'
+			},
+			{
+				id: 'srv-jf',
+				name: 'Studio Jellyfin',
+				serverType: 'jellyfin',
+				configured: true,
+				reachable: true,
+				websocketEnabled: true,
+				websocketState: 'CONNECTED'
+			}
+		];
+		serversStore.loaded = true;
+
+		const getSpy = vi.spyOn(api, 'GET').mockResolvedValue({
+			data: makeWrapped(currentYear, 14),
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		render(WrappedPage);
+
+		await waitFor(() => expect(screen.getAllByText('Spirited Away').length).toBeGreaterThanOrEqual(1));
+		expect(screen.queryByRole('button', { name: /All Servers/ })).toBeNull();
+		expect(screen.queryByRole('button', { name: /Home Plex/ })).toBeNull();
+		expect(screen.queryByRole('button', { name: /Studio Jellyfin/ })).toBeNull();
+		const call = (getSpy.mock.calls as unknown as Array<[string, { params?: { query?: Record<string, unknown> } }]>).find(
+			([url]) => url === '/api/v1/stats/wrapped/{year}'
+		);
+		expect(call?.[1]?.params?.query?.serverId).toBeUndefined();
+	});
+
+	it('renders unified Highlights & Patterns deck with seasonal themes, Standout Pick, and clickable MediaDetailsModal triggers', async () => {
 		const openSpy = vi.spyOn(mediaDetailsModal, 'open').mockResolvedValue(undefined);
-		preferencesStore.prefs = { ...preferencesStore.prefs, timeFormat: '12h' };
+		serversStore.servers = [
+			{
+				id: 'srv-plex',
+				name: 'Home Plex',
+				serverType: 'plex',
+				configured: true,
+				reachable: true,
+				websocketEnabled: true,
+				websocketState: 'CONNECTED'
+			},
+			{
+				id: 'srv-jf',
+				name: 'Studio Jellyfin',
+				serverType: 'jellyfin',
+				configured: true,
+				reachable: true,
+				websocketEnabled: true,
+				websocketState: 'CONNECTED'
+			}
+		];
+		serversStore.loaded = true;
+
 		vi.spyOn(api, 'GET').mockResolvedValue({
-			data: makeWrapped(currentYear, 12, {
+			data: makeWrapped(currentYear, 18, {
 				topMoviesRankingMode: 'longest',
 				highlights: {
 					standoutPick: {
@@ -516,75 +577,78 @@ describe('Year in Review (/wrapped)', () => {
 						pauseDurationSec: 30,
 						sessionCount: 1,
 						completionPercent: 98
-					},
-					instantWatch: {
-						ratingKey: 'm-iw',
-						title: 'Dune: Part Two',
-						year: 2024,
-						mediaAvailable: true,
-						arrivalDeltaSec: 10_800,
-						addedAtMs: 1_710_000_000_000,
-						startedAtMs: 1_710_010_800_000
-					},
-					longestUnbroken: {
-						ratingKey: 'm-lu',
-						title: 'Oppenheimer',
-						year: 2023,
-						mediaAvailable: true,
-						durationSec: 10_800,
-						watchDurationSec: 10_800,
-						pauseDurationSec: 0,
-						completionPercent: 100
-					},
-					movieMarathon: {
-						movieCount: 3,
-						windowStartMs: Date.UTC(currentYear, 10, 14, 12, 0, 0),
-						windowEndMs: Date.UTC(currentYear, 10, 15, 10, 0, 0),
-						totalWatchDurationSec: 21_600,
-						titles: ['Alien', 'Aliens', 'Prometheus']
-					},
-					favoriteDecade: {
-						decade: 1990,
-						label: '1990s',
-						movieCount: 11,
-						totalDatedMovies: 20,
-						oldestYear: 1968,
-						newestYear: 2026
-					},
-					nightOwl: {
-						ratingKey: 'm-no',
-						title: 'Blade Runner',
-						year: 1982,
-						mediaAvailable: true,
-						stoppedAtMs: Date.UTC(currentYear, 10, 20, 2, 14, 0),
-						localTime: '02:14',
-						timeZone: 'America/New_York'
 					}
-				}
+				},
+				patterns: [
+					{
+						id: 'seasonal:holiday_cozy_week',
+						kind: 'holiday_cozy_week',
+						family: 'seasonal',
+						theme: 'festive',
+						surpriseScore: 0.94,
+						headline: 'Holiday Cozy Week',
+						subtitle: 'You logged 18 hours between Dec 23 and Jan 1',
+						metricLabel: '18 hrs',
+						mediaRef: null
+					},
+					{
+						id: 'seasonal:halloween_binge',
+						kind: 'halloween_week_binge',
+						family: 'seasonal',
+						theme: 'halloween',
+						surpriseScore: 0.89,
+						headline: 'Halloween Week Binge',
+						subtitle: 'Watched 4 horror classics in late October',
+						metricLabel: '4 films',
+						mediaRef: {
+							serverId: 'srv-plex',
+							ratingKey: 'm-halloween',
+							mediaType: 'movie',
+							title: 'The Thing',
+							year: 1982,
+							mediaAvailable: true
+						}
+					},
+					{
+						id: 'multi_year:slow_burn:s-1',
+						kind: 'slow_burn',
+						family: 'multi_year',
+						theme: null,
+						surpriseScore: 0.84,
+						headline: 'Slow Burn: Severance',
+						subtitle: 'Progressed to S02E10 across 3 calendar years',
+						metricLabel: '3 years · S02E10',
+						mediaRef: {
+							serverId: 'srv-jf',
+							ratingKey: 's-1',
+							mediaType: 'show',
+							title: 'Severance',
+							year: 2022,
+							mediaAvailable: true
+						}
+					}
+				]
 			}),
 			response: new Response(null, { status: 200 })
 		} as never);
 
 		render(WrappedPage);
 
-		const section = await screen.findByRole('region', { name: 'Personal highlights' });
+		const section = await screen.findByRole('region', { name: 'Highlights & Patterns' });
+		expect(within(section).getByRole('heading', { name: 'Highlights & Patterns' })).toBeTruthy();
 		expect(within(section).getByText('Standout Pick')).toBeTruthy();
 		expect(within(section).getByText('Watched 3h after arrival · single sitting')).toBeTruthy();
 		expect(within(section).getByText('Past Lives (2023)')).toBeTruthy();
-		expect(within(section).getByText('Most Anticipated')).toBeTruthy();
-		expect(within(section).getByText('Dune: Part Two')).toBeTruthy();
-		expect(within(section).getByText('Watched 3h after arrival')).toBeTruthy();
-		expect(within(section).getByText('Longest Unbroken')).toBeTruthy();
-		expect(within(section).getByText('Oppenheimer')).toBeTruthy();
-		expect(within(section).getByText('3h 0m · single sitting')).toBeTruthy();
-		expect(within(section).getByText('Movie Marathon')).toBeTruthy();
-		expect(within(section).getByText('3 movies in 24h')).toBeTruthy();
-		expect(within(section).getByText('Favorite Era')).toBeTruthy();
-		expect(within(section).getByText('1990s')).toBeTruthy();
-		expect(within(section).getByText('11 films · 1968–2026')).toBeTruthy();
-		expect(within(section).getByText('Night Owl Feature')).toBeTruthy();
-		expect(within(section).getByText('Blade Runner')).toBeTruthy();
-		expect(within(section).getByText('Finished at 2:14 AM')).toBeTruthy();
+
+		expect(within(section).getByText('Holiday Cozy Week')).toBeTruthy();
+		expect(within(section).getByText('18 hrs')).toBeTruthy();
+		expect(within(section).getByText('Halloween Week Binge')).toBeTruthy();
+		expect(within(section).getByText('Slow Burn: Severance')).toBeTruthy();
+
+		// Seasonal theme attributes are applied cleanly
+		expect(section.querySelector('[data-pattern-theme="festive"]')).toBeTruthy();
+		expect(section.querySelector('[data-pattern-theme="halloween"]')).toBeTruthy();
+		expect(section.querySelector('[data-pattern-theme="neutral"]')).toBeTruthy();
 
 		// Clicking Standout Pick opens MediaDetailsModal
 		await fireEvent.click(within(section).getByRole('button', { name: /Past Lives/ }));
@@ -593,15 +657,34 @@ describe('Year in Review (/wrapped)', () => {
 			expect.objectContaining({ title: 'Past Lives', mediaAvailable: true })
 		);
 
-		// Clicking a media-backed highlight card also opens MediaDetailsModal
-		await fireEvent.click(within(section).getByRole('button', { name: /Blade Runner/ }));
+		// Clicking a movie pattern card forwards serverId & serverName to MediaDetailsModal
+		await fireEvent.click(within(section).getByRole('button', { name: /Halloween Week Binge/ }));
 		expect(openSpy).toHaveBeenCalledWith(
-			'm-no',
-			expect.objectContaining({ title: 'Blade Runner', mediaAvailable: true })
+			'm-halloween',
+			expect.objectContaining({
+				serverId: 'srv-plex',
+				serverName: 'Home Plex',
+				title: 'The Thing',
+				mediaAvailable: true
+			})
+		);
+
+		// Clicking a show pattern card forwards preferSeries: true and serverId
+		await fireEvent.click(within(section).getByRole('button', { name: /Slow Burn: Severance/ }));
+		expect(openSpy).toHaveBeenCalledWith(
+			's-1',
+			expect.objectContaining({
+				preferSeries: true,
+				serverId: 'srv-jf',
+				serverName: 'Studio Jellyfin',
+				title: 'Severance',
+				mediaAvailable: true
+			})
 		);
 	});
 
-	it('renders only populated sparse highlight cards, abstains cleanly when standoutPick is null, and hides highlights on Server-wide Wrapped', async () => {
+	it('falls back to legacy highlights when patterns is absent, omits deck when patterns is empty, and hides personal patterns on Server-wide Wrapped', async () => {
+		preferencesStore.prefs = { ...preferencesStore.prefs, timeFormat: '12h' };
 		vi.spyOn(api, 'GET').mockResolvedValue({
 			data: makeWrapped(currentYear, 10, {
 				topMoviesRankingMode: 'longest',
@@ -622,16 +705,27 @@ describe('Year in Review (/wrapped)', () => {
 
 		render(WrappedPage);
 
-		const section = await screen.findByRole('region', { name: 'Personal highlights' });
+		const section = await screen.findByRole('region', { name: 'Highlights & Patterns' });
 		expect(within(section).queryByText('Standout Pick')).toBeNull();
-		expect(within(section).getByText('Favorite Era')).toBeTruthy();
 		expect(within(section).getByText('2010s')).toBeTruthy();
-		expect(within(section).queryByText('Most Anticipated')).toBeNull();
-		expect(within(section).queryByText('Longest Unbroken')).toBeNull();
-		expect(within(section).queryByText('Movie Marathon')).toBeNull();
-		expect(within(section).queryByText('Night Owl Feature')).toBeNull();
+		expect(within(section).getByText('Favorite Era')).toBeTruthy();
 
-		// Server-wide Wrapped never renders Personal Highlights even if highlights is present
+		// Explicit empty patterns + null standoutPick omits the entire deck cleanly
+		cleanup();
+		clearRouteCache();
+		vi.spyOn(api, 'GET').mockResolvedValue({
+			data: makeWrapped(currentYear, 10, {
+				highlights: null,
+				patterns: []
+			}),
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		render(WrappedPage);
+		await waitFor(() => expect(screen.getAllByText('Spirited Away').length).toBeGreaterThanOrEqual(1));
+		expect(screen.queryByRole('region', { name: 'Highlights & Patterns' })).toBeNull();
+
+		// Server-wide Wrapped never renders Personal Highlights or Patterns even if present
 		cleanup();
 		clearRouteCache();
 		authStore.principal = {
@@ -651,25 +745,30 @@ describe('Year in Review (/wrapped)', () => {
 						pauseDurationSec: 0,
 						sessionCount: 1,
 						completionPercent: 100
-					},
-					favoriteDecade: {
-						decade: 1990,
-						label: '1990s',
-						movieCount: 11,
-						totalDatedMovies: 20,
-						oldestYear: 1968,
-						newestYear: 2026
 					}
-				}
+				},
+				patterns: [
+					{
+						id: 'seasonal:holiday_cozy_week',
+						kind: 'holiday_cozy_week',
+						family: 'seasonal',
+						theme: 'festive',
+						surpriseScore: 0.9,
+						headline: 'Holiday Cozy Week',
+						subtitle: 'You logged 18 hours between Dec 23 and Jan 1',
+						metricLabel: '18 hrs',
+						mediaRef: null
+					}
+				]
 			}),
 			response: new Response(null, { status: 200 })
 		} as never);
 
 		render(WrappedPage);
 		await waitFor(() => expect(screen.getAllByText('Spirited Away').length).toBeGreaterThanOrEqual(1));
-		expect(screen.queryByRole('region', { name: 'Personal highlights' })).toBeNull();
+		expect(screen.queryByRole('region', { name: 'Highlights & Patterns' })).toBeNull();
 		expect(screen.queryByText('Standout Pick')).toBeNull();
-		expect(screen.queryByText('Favorite Era')).toBeNull();
+		expect(screen.queryByText('Holiday Cozy Week')).toBeNull();
 	});
 
 	it('uses explicit Profile timezone preference over browser timezone for Personal Wrapped requests', async () => {

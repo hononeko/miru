@@ -131,7 +131,7 @@ describe('WrappedSection', () => {
 		expect(screen.getByText('3 viewers rewatched · 3 rewatches · 12h 0m')).toBeTruthy();
 	});
 
-	it('renders compact Standout Pick and highlights preview in the card and summary sheet, and opens MediaDetailsModal on click', async () => {
+	it('renders compact Standout Pick and unified Highlights & Patterns preview in the card and summary sheet, and opens MediaDetailsModal on click', async () => {
 		const openSpy = vi.spyOn(mediaDetailsModal, 'open').mockResolvedValue(undefined);
 		const wrapped = makeWrapped({
 			topMoviesRankingMode: 'longest',
@@ -146,16 +146,115 @@ describe('WrappedSection', () => {
 					pauseDurationSec: 0,
 					sessionCount: 1,
 					completionPercent: 100
+				}
+			},
+			patterns: [
+				{
+					id: 'seasonal:halloween_binge',
+					kind: 'halloween_week_binge',
+					family: 'seasonal',
+					theme: 'halloween',
+					surpriseScore: 0.92,
+					headline: 'Halloween Week Binge',
+					subtitle: 'Watched 5 horror classics in late October',
+					metricLabel: '5 films',
+					mediaRef: {
+						serverId: 'srv-plex',
+						ratingKey: 'm-halloween',
+						mediaType: 'movie',
+						title: 'The Thing',
+						year: 1982,
+						mediaAvailable: true
+					}
 				},
-				instantWatch: {
-					ratingKey: 'm-iw',
-					title: 'Dune: Part Two',
-					year: 2024,
-					mediaAvailable: true,
-					arrivalDeltaSec: 7_200,
-					addedAtMs: 1_710_000_000_000,
-					startedAtMs: 1_710_007_200_000
+				{
+					id: 'multi_year:slow_burn:s-1',
+					kind: 'slow_burn',
+					family: 'multi_year',
+					theme: null,
+					surpriseScore: 0.88,
+					headline: 'Slow Burn: Severance',
+					subtitle: 'Progressed to S02E10 across 3 calendar years',
+					metricLabel: '3 years · S02E10',
+					mediaRef: {
+						serverId: 'srv-jf',
+						ratingKey: 's-1',
+						mediaType: 'show',
+						title: 'Severance',
+						year: 2022,
+						mediaAvailable: true
+					}
 				},
+				{
+					id: 'seasonal:holiday_cozy',
+					kind: 'holiday_cozy_week',
+					family: 'seasonal',
+					theme: 'festive',
+					surpriseScore: 0.81,
+					headline: 'Holiday Cozy Week',
+					subtitle: 'You logged 16 hours between Dec 23 and Jan 1',
+					metricLabel: '16 hrs',
+					mediaRef: null
+				},
+				{
+					id: 'habits:weekend_viewer',
+					kind: 'weekend_viewer',
+					family: 'habits',
+					theme: null,
+					surpriseScore: 0.72,
+					headline: 'Weekend Matinee Fan',
+					subtitle: 'Most of your watch time landed on Saturday afternoons',
+					metricLabel: '64% weekend',
+					mediaRef: null
+				}
+			]
+		});
+
+		render(WrappedSection, {
+			wrapped,
+			year: 2026,
+			years: [2026, 2025],
+			onyearchange: vi.fn(),
+			subjectName: 'Alice',
+			analyticsMetric: 'plays'
+		});
+
+		expect(screen.getByText('Standout Pick')).toBeTruthy();
+		expect(screen.getByText('Watched + replayed favorite scenes')).toBeTruthy();
+		expect(screen.getByText('Past Lives (2023)')).toBeTruthy();
+		// Compact card previews the top 3 patterns (4th appears in the summary sheet)
+		expect(screen.getByText('Halloween Week Binge')).toBeTruthy();
+		expect(screen.getByText('Slow Burn: Severance')).toBeTruthy();
+		expect(screen.getByText('Holiday Cozy Week')).toBeTruthy();
+		expect(screen.queryByText('Weekend Matinee Fan')).toBeNull();
+
+		await fireEvent.click(screen.getByRole('button', { name: /Past Lives/ }));
+		expect(openSpy).toHaveBeenCalledWith(
+			'm-standout',
+			expect.objectContaining({ title: 'Past Lives', mediaAvailable: true })
+		);
+
+		const showPatternBtn = screen.getByRole('button', { name: /Slow Burn: Severance/ });
+		await fireEvent.click(showPatternBtn);
+		expect(openSpy).toHaveBeenCalledWith(
+			's-1',
+			expect.objectContaining({
+				preferSeries: true,
+				serverId: 'srv-jf',
+				title: 'Severance',
+				mediaAvailable: true
+			})
+		);
+
+		await fireEvent.click(screen.getByRole('button', { name: /Open Summary/ }));
+		expect(screen.getByRole('heading', { name: 'Highlights & Patterns (2026)' })).toBeTruthy();
+		expect(screen.getByText('Weekend Matinee Fan')).toBeTruthy();
+	});
+
+	it('falls back gracefully to legacy highlights when patterns is absent', async () => {
+		const wrapped = makeWrapped({
+			topMoviesRankingMode: 'longest',
+			highlights: {
 				favoriteDecade: {
 					decade: 1990,
 					label: '1990s',
@@ -173,25 +272,10 @@ describe('WrappedSection', () => {
 			years: [2026, 2025],
 			onyearchange: vi.fn(),
 			subjectName: 'Alice',
-			analyticsMetric: 'plays',
-			serverId: 'srv-1'
+			analyticsMetric: 'plays'
 		});
 
-		expect(screen.getByText('Standout Pick')).toBeTruthy();
-		expect(screen.getByText('Watched + replayed favorite scenes')).toBeTruthy();
-		expect(screen.getByText('Past Lives (2023)')).toBeTruthy();
-		expect(screen.getByText('Most Anticipated')).toBeTruthy();
-		expect(screen.getByText('Dune: Part Two')).toBeTruthy();
-		expect(screen.getByText('Favorite Era')).toBeTruthy();
 		expect(screen.getByText('1990s')).toBeTruthy();
-
-		await fireEvent.click(screen.getByRole('button', { name: /Past Lives/ }));
-		expect(openSpy).toHaveBeenCalledWith(
-			'm-standout',
-			expect.objectContaining({ serverId: 'srv-1', title: 'Past Lives' })
-		);
-
-		await fireEvent.click(screen.getByRole('button', { name: /Open Summary/ }));
-		expect(screen.getByRole('heading', { name: 'Highlights (2026)' })).toBeTruthy();
+		expect(screen.getByText('Favorite Era')).toBeTruthy();
 	});
 });

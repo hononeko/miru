@@ -3,6 +3,8 @@ import {
 	applyMotionPreference,
 	easeInQuad,
 	easeOutQuart,
+	logEventIn,
+	logEventOut,
 	motionDuration,
 	prefersReducedMotion,
 	quickScrollToElement,
@@ -126,5 +128,41 @@ describe('motion helpers', () => {
 		applyMotionPreference('system');
 		expect(document.documentElement.dataset.motion).toBeUndefined();
 		expect(prefersReducedMotion()).toBe(true);
+	});
+
+	it('generates calm downward logEventIn/logEventOut CSS and honors reduced motion and duration: 0', () => {
+		const el = document.createElement('div');
+		vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: false } as MediaQueryList);
+
+		const enter = logEventIn(el, { delay: 60 });
+		expect(enter.duration).toBe(220);
+		expect(enter.delay).toBe(60);
+		expect(enter.easing).toBe(easeOutQuart);
+		expect(enter.css?.(0, 1)).toBe('opacity: 0; transform: translateY(-8.00px);');
+		expect(enter.css?.(1, 0)).toBe('opacity: 1; transform: translateY(0.00px);');
+
+		const exit = logEventOut(el);
+		expect(exit.duration).toBe(140);
+		expect(exit.delay).toBe(0);
+		expect(exit.easing).toBe(easeInQuad);
+		expect(exit.css?.(1, 0)).toBe('opacity: 1; pointer-events: none; transform: translateY(0.00px);');
+		expect(exit.css?.(0, 1)).toBe('opacity: 0; pointer-events: none; transform: translateY(6.00px);');
+
+		// Explicit duration: 0 is honored immediately under full motion
+		expect(logEventIn(el, { duration: 0 }).duration).toBe(0);
+		expect(logEventOut(el, { duration: 0 }).duration).toBe(0);
+
+		// Reduced motion via matchMedia: opacity-only, 100ms / 80ms, delay: 0, duration: 0 preserved
+		vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: true } as MediaQueryList);
+		const reducedEnter = logEventIn(el, { delay: 90 });
+		expect(reducedEnter.delay).toBe(0);
+		expect(reducedEnter.duration).toBe(100);
+		expect(reducedEnter.css?.(0.5, 0.5)).toBe('opacity: 0.5;');
+		expect(logEventIn(el, { duration: 0 }).duration).toBe(0);
+
+		const reducedExit = logEventOut(el);
+		expect(reducedExit.duration).toBe(80);
+		expect(reducedExit.css?.(0.5, 0.5)).toBe('opacity: 0.5; pointer-events: none;');
+		expect(logEventOut(el, { duration: 0 }).duration).toBe(0);
 	});
 });

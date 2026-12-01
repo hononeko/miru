@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
+	import { flip } from 'svelte/animate';
 	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
 	import CheckCircle2 from '@lucide/svelte/icons/check-circle-2';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
@@ -31,6 +32,8 @@
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import Sheet from '$components/ui/Sheet.svelte';
 	import { latestRequest } from '$lib/latestRequest';
+	import { createLogArrivalsTracker } from '$lib/logArrivals.svelte';
+	import { easeOutQuart, logEventIn, logEventOut, motionDuration } from '$lib/motion';
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import { readRouteCache, writeRouteCache } from '$lib/routeCache';
 	import { cn } from '$lib/utils';
@@ -289,6 +292,7 @@
 	onDestroy(() => {
 		clearTargetsRefreshTimer();
 		clearDeliveriesRefreshTimer();
+		deliveryArrivals.dispose();
 	});
 
 	const availableServers = $derived.by(() => {
@@ -325,6 +329,25 @@
 	let expandedErrorIds = $state<Record<string, boolean>>({});
 	let expandedEventGroups = $state<Record<string, boolean>>({});
 	const startDeliveriesRequest = latestRequest();
+	const deliveryArrivals = createLogArrivalsTracker();
+
+	function deliveryScopeKey(statusFilter: 'ALL' | WebhookDeliveryStatus, targetFilter: string): string {
+		return `${statusFilter}:${targetFilter}`;
+	}
+
+	function deliveryFingerprint(item: WebhookDeliveryDto): string {
+		return `${item.status}:${item.attemptCount}`;
+	}
+
+	if (cachedDeliveries) {
+		deliveryArrivals.commit(cachedDeliveries.items, {
+			scopeKey: deliveryScopeKey('ALL', 'ALL'),
+			offset: 0,
+			getId: (d) => d.id,
+			getFingerprint: deliveryFingerprint,
+			animate: false
+		});
+	}
 
 	// Per-target transient states
 	let testingTargetId = $state<string | null>(null);
@@ -432,10 +455,20 @@
 	async function loadDeliveries(
 		statusFilter: 'ALL' | WebhookDeliveryStatus = deliveryStatusFilter,
 		targetFilter: string = deliveryTargetFilter,
-		offset: number = deliveryOffset
+		offset: number = deliveryOffset,
+		options: { animate?: boolean; explicitArrivedIds?: ReadonlyArray<string> } = {}
 	) {
+		const { animate = false, explicitArrivedIds } = options;
 		const isLatest = startDeliveriesRequest();
 		clearDeliveriesRefreshTimer();
+		if (
+			!animate ||
+			statusFilter !== deliveryStatusFilter ||
+			targetFilter !== deliveryTargetFilter ||
+			offset !== deliveryOffset
+		) {
+			deliveryArrivals.clear();
+		}
 		deliveryStatusFilter = statusFilter;
 		deliveryTargetFilter = targetFilter;
 		deliveryOffset = offset;
@@ -459,6 +492,14 @@
 				})
 			);
 			if (!isLatest()) return;
+			deliveryArrivals.commit(data.items, {
+				scopeKey: deliveryScopeKey(statusFilter, targetFilter),
+				offset,
+				getId: (d) => d.id,
+				getFingerprint: deliveryFingerprint,
+				animate,
+				explicitArrivedIds
+			});
 			deliveries = data.items;
 			deliveryTotalCount = data.totalCount;
 			loadedDeliveryStatusFilter = statusFilter;
@@ -741,7 +782,11 @@
 				...testResultsByTargetId,
 				[target.id]: delivery
 			};
-			await loadDeliveries(deliveryStatusFilter, deliveryTargetFilter, 0);
+			const wasLaterPage = deliveryOffset > 0;
+			await loadDeliveries(deliveryStatusFilter, deliveryTargetFilter, 0, {
+				animate: true,
+				explicitArrivedIds: wasLaterPage ? (delivery?.id ? [delivery.id] : []) : undefined
+			});
 		} catch (err) {
 			panelError = err instanceof MiruApiError ? err.detail : 'Failed to dispatch test webhook';
 		} finally {
@@ -1004,7 +1049,8 @@
 					variant="outline"
 					size="sm"
 					disabled={loadingDeliveries}
-					onclick={() => void loadDeliveries(deliveryStatusFilter, deliveryTargetFilter, deliveryOffset)}
+					onclick={() =>
+						void loadDeliveries(deliveryStatusFilter, deliveryTargetFilter, deliveryOffset, { animate: true })}
 				>
 					<RefreshCw class={`h-3 w-3 ${loadingDeliveries ? 'animate-spin' : ''}`} />
 					Refresh
@@ -1033,10 +1079,33 @@
 				{/if}
 			</div>
 		{:else}
-			<div class={cn('divide-y divide-border transition-opacity duration-150', refreshingDeliveries && 'opacity-65')}>
+			<div
+				use:smoothResize={{ enabled: deliveryArrivals.hasArrivals }}
+				class={cn('divide-y divide-border transition-opacity duration-150', refreshingDeliveries && 'opacity-65')}
+			>
 				{#each deliveries as item (item.id)}
 					{@const errorExpanded = Boolean(expandedErrorIds[item.id])}
-					<div class="flex flex-col gap-1.5 px-4 py-3 text-xs">
+					{@const arrived = deliveryArrivals.arrivedIds.has(item.id)}
+					{@const updated = !arrived && deliveryArrivals.updatedIds.has(item.id)}
+					{@const arrivalIdx = deliveryArrivals.arrivalIndex(item.id)}
+					<div
+						data-arrived={arrived ? 'true' : undefined}
+						data-updated={updated ? 'true' : undefined}
+						in:logEventIn={{
+							duration: arrived ? 220 : 0,
+							delay: arrived && arrivalIdx >= 0 ? Math.min(arrivalIdx * 30, 120) : 0
+						}}
+						out:logEventOut={{ duration: deliveryArrivals.hasArrivals ? 140 : 0 }}
+						animate:flip={{
+							duration: () => (deliveryArrivals.hasArrivals ? motionDuration(220) : 0),
+							easing: easeOutQuart
+						}}
+						class={cn(
+							'flex flex-col gap-1.5 px-4 py-3 text-xs',
+							arrived && 'miru-log-arrived',
+							updated && 'miru-log-updated'
+						)}
+					>
 						<div class="flex flex-wrap items-center justify-between gap-2">
 							<div class="flex flex-wrap items-center gap-1.5">
 								<StatusBadge tone={deliveryStatusTone(item.status)}>

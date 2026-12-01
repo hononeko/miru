@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
+	import { flip } from 'svelte/animate';
 	import { goto } from '$app/navigation';
 	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
 	import ArrowUpCircle from '@lucide/svelte/icons/arrow-up-circle';
@@ -70,8 +71,11 @@
 		uploadTautulliInChunks,
 		type TautulliUploadProgress
 	} from '$lib/tautulliUpload';
+	import { smoothResize } from '$lib/actions/smoothResize';
 	import { jellyfinQuickConnectTarget, jellyfinQuickConnectUrl } from '$lib/jellyfin';
 	import { latestRequest } from '$lib/latestRequest';
+	import { createLogArrivalsTracker } from '$lib/logArrivals.svelte';
+	import { easeOutQuart, logEventIn, logEventOut, motionDuration } from '$lib/motion';
 	import { clearRouteCache, readRouteCache, writeRouteCache } from '$lib/routeCache';
 	import { parseReleaseNotes, type ReleaseNoteInline } from '$lib/releaseNotes';
 	import ActionMenu, { type ActionMenuItem } from '$components/ui/ActionMenu.svelte';
@@ -236,6 +240,25 @@
 	];
 	let auditOffset = $state(0);
 	let auditLoading = $state(false);
+	let auditRefreshing = $state(false);
+	let auditRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+	const auditArrivals = createLogArrivalsTracker();
+	if (cachedAdmin) {
+		auditArrivals.commit(cachedAdmin.auditEntries, {
+			scopeKey: cachedAdmin.loadedAuditSourceFilter,
+			offset: 0,
+			getId: (entry) => entry.id,
+			animate: false
+		});
+	}
+
+	function clearAuditRefreshTimer() {
+		if (auditRefreshTimer !== null) {
+			clearTimeout(auditRefreshTimer);
+			auditRefreshTimer = null;
+		}
+	}
+
 	let guardrailError = $state<string | null>(null);
 	let loading = $state(cachedAdmin === null);
 	let hasLoaded = $state(cachedAdmin !== null);
@@ -560,6 +583,8 @@
 	onDestroy(() => {
 		stopOAuthTimers();
 		stopJellyfinTimers();
+		clearAuditRefreshTimer();
+		auditArrivals.dispose();
 		importAbortController?.abort();
 		clearStagedUpload();
 	});
@@ -618,6 +643,12 @@
 				guardrailError = new MiruApiError(guardrailsRes.response.status, guardrailsRes.error).detail;
 			}
 			if (auditRes.data) {
+				auditArrivals.commit(auditRes.data.items, {
+					scopeKey: requestedAuditSource,
+					offset: requestedAuditOffset,
+					getId: (entry) => entry.id,
+					animate: false
+				});
 				auditEntries = auditRes.data.items;
 				auditTotalCount = auditRes.data.totalCount;
 				loadedAuditSourceFilter = requestedAuditSource;
@@ -636,12 +667,23 @@
 
 	async function loadAudit(
 		sourceFilter: 'ALL' | TerminationAuditSource = auditSourceFilter,
-		offset: number = 0
+		offset: number = 0,
+		options: { animate?: boolean } = {}
 	) {
+		const { animate = false } = options;
 		const isLatest = startAuditRequest();
+		clearAuditRefreshTimer();
+		if (!animate || sourceFilter !== auditSourceFilter || offset !== auditOffset) {
+			auditArrivals.clear();
+		}
 		auditSourceFilter = sourceFilter;
 		auditOffset = offset;
 		auditLoading = true;
+		if (auditEntries.length > 0) {
+			auditRefreshTimer = setTimeout(() => {
+				if (isLatest()) auditRefreshing = true;
+			}, 150);
+		}
 		guardrailError = null;
 		try {
 			const data = unwrap(
@@ -656,15 +698,26 @@
 				})
 			);
 			if (!isLatest()) return;
+			auditArrivals.commit(data.items, {
+				scopeKey: sourceFilter,
+				offset,
+				getId: (entry) => entry.id,
+				animate
+			});
 			auditEntries = data.items;
 			auditTotalCount = data.totalCount;
 			loadedAuditSourceFilter = sourceFilter;
+			if (sourceFilter === 'ALL' && offset === 0) {
+				cacheAdminSnapshot();
+			}
 		} catch (e) {
 			if (!isLatest()) return;
 			guardrailError = e instanceof MiruApiError ? e.detail : 'Failed to load termination audit log';
 		} finally {
 			if (isLatest()) {
+				clearAuditRefreshTimer();
 				auditLoading = false;
+				auditRefreshing = false;
 			}
 		}
 	}
@@ -1897,7 +1950,7 @@
 							variant="outline"
 							size="sm"
 							disabled={auditLoading}
-							onclick={() => void loadAudit(auditSourceFilter, auditOffset)}
+							onclick={() => void loadAudit(auditSourceFilter, auditOffset, { animate: true })}
 						>
 							<RefreshCw class={`h-3 w-3 ${auditLoading ? 'animate-spin' : ''}`} />
 							Refresh
@@ -1919,9 +1972,26 @@
 						{/if}
 					</div>
 				{:else}
-					<div class={cn('divide-y divide-border transition-opacity duration-150', auditLoading && 'opacity-65')}>
+					<div
+						use:smoothResize={{ enabled: auditArrivals.hasArrivals }}
+						class={cn('divide-y divide-border transition-opacity duration-150', auditRefreshing && 'opacity-65')}
+					>
 						{#each auditEntries as entry (entry.id)}
-							<div class="flex flex-col gap-1.5 px-4 py-3 text-xs">
+							{@const arrived = auditArrivals.arrivedIds.has(entry.id)}
+							{@const arrivalIdx = auditArrivals.arrivalIndex(entry.id)}
+							<div
+								data-arrived={arrived ? 'true' : undefined}
+								in:logEventIn={{
+									duration: arrived ? 220 : 0,
+									delay: arrived && arrivalIdx >= 0 ? Math.min(arrivalIdx * 30, 120) : 0
+								}}
+								out:logEventOut={{ duration: auditArrivals.hasArrivals ? 140 : 0 }}
+								animate:flip={{
+									duration: () => (auditArrivals.hasArrivals ? motionDuration(220) : 0),
+									easing: easeOutQuart
+								}}
+								class={cn('flex flex-col gap-1.5 px-4 py-3 text-xs', arrived && 'miru-log-arrived')}
+							>
 								<div class="flex flex-wrap items-center justify-between gap-2">
 									<div class="flex flex-wrap items-center gap-1.5">
 										<StatusBadge tone={auditActionTone(entry.action)}>

@@ -99,8 +99,17 @@ private class RawRowReference(
         toMs: Long?,
         includeLibraries: Boolean,
         includeClients: Boolean,
+        includePlayerPlatforms: Boolean,
     ): Either<MiruError.PersistenceError, DailyDimensionStatsRollup> =
-        super<PlaybackHistoryRepository>.aggregateDailyDimensionStats(serverId, userIds, fromMs, toMs, includeLibraries, includeClients)
+        super<PlaybackHistoryRepository>.aggregateDailyDimensionStats(
+            serverId = serverId,
+            userIds = userIds,
+            fromMs = fromMs,
+            toMs = toMs,
+            includeLibraries = includeLibraries,
+            includeClients = includeClients,
+            includePlayerPlatforms = includePlayerPlatforms,
+        )
 
     override suspend fun aggregateTopMediaStats(
         serverId: String?,
@@ -278,9 +287,14 @@ private suspend fun assertDirectRollupBoundaryParity(
                     actual.decisions.toSet() shouldBe expected.decisions.toSet()
                     actual.dailyBuckets.toSet() shouldBe expected.dailyBuckets.toSet()
                 }
-                for ((incLib, incCli) in listOf(false to false, true to false, false to true, true to true)) {
-                    history.aggregateDailyDimensionStats(serverId, userIds, fromMs, toMs, incLib, incCli).shouldBeRight() shouldBe
-                        raw.aggregateDailyDimensionStats(serverId, userIds, fromMs, toMs, incLib, incCli).shouldBeRight()
+                for ((incLib, incCli, incPP) in listOf(
+                    Triple(false, false, false),
+                    Triple(true, false, true),
+                    Triple(false, true, false),
+                    Triple(true, true, true),
+                )) {
+                    history.aggregateDailyDimensionStats(serverId, userIds, fromMs, toMs, incLib, incCli, incPP).shouldBeRight() shouldBe
+                        raw.aggregateDailyDimensionStats(serverId, userIds, fromMs, toMs, incLib, incCli, incPP).shouldBeRight()
                 }
                 val metricPairs =
                     listOf(

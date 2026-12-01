@@ -13,9 +13,11 @@ import app.hononeko.miru.analytics.rollup.normalizeClientKey
 import app.hononeko.miru.analytics.rollup.normalizeLibrarySectionKey
 import app.hononeko.miru.analytics.rollup.normalizeMovieKey
 import app.hononeko.miru.analytics.rollup.normalizePlatformKey
+import app.hononeko.miru.analytics.rollup.normalizePlayerPlatformKey
 import app.hononeko.miru.analytics.rollup.normalizeShowKey
 import app.hononeko.miru.analytics.rollup.normalizeShowTitle
 import app.hononeko.miru.analytics.rollup.parseMovieKey
+import app.hononeko.miru.analytics.rollup.parsePlayerPlatformKey
 import app.hononeko.miru.analytics.rollup.rollupUtcMonth
 import app.hononeko.miru.analytics.rollup.rollupUtcYear
 import app.hononeko.miru.analytics.rollup.splitRangeByUtcDay
@@ -63,6 +65,18 @@ class StatsRollupSupportTest :
             normalizeClientKey("  Plex Web ", "Chrome") shouldBe "Plex Web"
             normalizeClientKey("  ", " Living Room ") shouldBe "Living Room"
             normalizeClientKey(null, null) shouldBe "Unknown"
+
+            parsePlayerPlatformKey(normalizePlayerPlatformKey("Android", "Plex for Android (TV)", "SHIELD Android TV")) shouldBe
+                ("Plex for Android (TV)" to "Android TV")
+            parsePlayerPlatformKey(normalizePlayerPlatformKey("Apple TV", "Infuse", "Living Room")) shouldBe
+                ("Infuse" to "tvOS")
+            parsePlayerPlatformKey(normalizePlayerPlatformKey("Web", "Jellyfin Web", "Firefox")) shouldBe
+                ("Jellyfin Web" to "Firefox")
+            parsePlayerPlatformKey(normalizePlayerPlatformKey(null, "Infuse", "Living Room")) shouldBe
+                ("Infuse" to null)
+            parsePlayerPlatformKey(normalizePlayerPlatformKey("Android", null, "SHIELD Android TV")) shouldBe
+                ("SHIELD Android TV" to "Android TV")
+            parsePlayerPlatformKey("LegacyKeyWithoutSep") shouldBe ("LegacyKeyWithoutSep" to null)
 
             normalizeLibrarySectionKey("sec-1") shouldBe "sec-1"
             normalizeLibrarySectionKey("   ") shouldBe ""
@@ -265,7 +279,7 @@ class StatsRollupSupportTest :
                         listOf(
                             "daily_playback_rollups" to 1L,
                             "monthly_decision_rollups" to 1L,
-                            "monthly_dimension_rollups" to 3L,
+                            "monthly_dimension_rollups" to 4L,
                             "monthly_media_rollups" to 1L,
                             "server_monthly_media_rollups" to 1L,
                             "yearly_media_rollups" to 1L,
@@ -413,9 +427,15 @@ class StatsRollupSupportTest :
                 repo.reconcileStatsRollupsIfNeeded(1_736_920_000_000L).shouldBeRight() shouldBe true
                 repo.reconcileStatsRollupsIfNeeded(1_736_930_000_000L).shouldBeRight() shouldBe false
 
-                val dims = repo.aggregateDailyDimensionStats(includeClients = true).shouldBeRight()
+                val dims = repo.aggregateDailyDimensionStats(includeClients = true, includePlayerPlatforms = true).shouldBeRight()
                 dims.platforms.keys shouldBe setOf("iOS", "Android TV", "tvOS")
                 dims.clients.keys shouldBe setOf("Plezy", "Plex for Android (TV)", "Plex for Apple TV")
+                dims.playerPlatforms.keys shouldBe
+                    setOf(
+                        "Plezy" to "iOS",
+                        "Plex for Android (TV)" to "Android TV",
+                        "Plex for Apple TV" to "tvOS",
+                    )
             } finally {
                 handle.close()
                 dir.toFile().deleteRecursively()

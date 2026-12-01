@@ -7,6 +7,7 @@
 		AccountResponse,
 		AnalyticsMetricPreference,
 		LinkedUserProfileDto,
+		PlayerPlatformStatDto,
 		StatsRange,
 		UserDetailResponse,
 		UserStatsResponse,
@@ -557,6 +558,39 @@
 			subtitle
 		};
 	});
+
+	const topPlayerPlatforms = $derived.by<PlayerPlatformStatDto[]>(() => {
+		if (!stats) return [];
+		if (Array.isArray(stats.topPlayerPlatforms)) {
+			return stats.topPlayerPlatforms;
+		}
+		return (stats.topPlatforms ?? []).map((p) => ({
+			player: p.platform,
+			platform: null,
+			playCount: p.playCount,
+			watchDurationSec: p.watchDurationSec,
+			percent: p.percent
+		}));
+	});
+
+	function formatPlayerPlatformRow(item: {
+		player: string;
+		platform?: string | null;
+	}): { primary: string; secondary: string | null } {
+		const rawPlayer = item.player.trim();
+		const rawPlatform = item.platform?.trim() || null;
+		const playerKnown = rawPlayer.length > 0 && rawPlayer.toLowerCase() !== 'unknown';
+		const platformKnown = rawPlatform !== null && rawPlatform.toLowerCase() !== 'unknown';
+
+		if (!playerKnown && platformKnown) {
+			return { primary: rawPlatform, secondary: null };
+		}
+		const primary = rawPlayer || 'Unknown';
+		if (!platformKnown || primary.toLowerCase() === rawPlatform.toLowerCase()) {
+			return { primary, secondary: null };
+		}
+		return { primary, secondary: rawPlatform };
+	}
 </script>
 
 <svelte:head>
@@ -729,7 +763,7 @@
 				/>
 			</section>
 
-			<!-- Daily Activity + Most Rewatched + Top Platforms -->
+			<!-- Daily Activity + Most Rewatched + Players & OS -->
 			<section class="grid grid-cols-1 gap-4 lg:grid-cols-2">
 				<DailyActivityPanel
 					playsPerDay={stats.playsPerDay}
@@ -794,22 +828,28 @@
 
 				<div use:smoothResize class="flex flex-col justify-between gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none">
 					<div class="flex flex-col gap-3">
-						<h2 class="font-heading text-sm font-semibold text-fg-primary">Top Platforms</h2>
-						{#if stats.topPlatforms.length === 0}
+						<h2 class="font-heading text-sm font-semibold text-fg-primary">Players &amp; OS</h2>
+						{#if topPlayerPlatforms.length === 0}
 							<EmptyState compact title="No plays in this range" />
 						{:else}
-							{#each stats.topPlatforms.slice(0, 4) as plat, idx}
+							{#each topPlayerPlatforms.slice(0, 4) as entry, idx}
+								{@const label = formatPlayerPlatformRow(entry)}
 								<div class="flex flex-col gap-1">
-									<div class="flex items-center justify-between text-xs">
-										<span class="truncate font-medium text-fg-primary">{plat.platform}</span>
+									<div class="flex items-center justify-between gap-2 text-xs">
+										<span
+											class="min-w-0 truncate"
+											title={label.secondary ? `${label.primary} · ${label.secondary}` : label.primary}
+										>
+											<span class="font-medium text-fg-primary">{label.primary}</span>{#if label.secondary}<span class="text-fg-muted"> · {label.secondary}</span>{/if}
+										</span>
 										<span class="shrink-0 font-mono text-xs text-fg-secondary tabular-nums">
-											{analyticsMetric === 'duration' ? formatDurationSec(plat.watchDurationSec) : plat.playCount} · {formatStatPercent(plat.percent)}
+											{analyticsMetric === 'duration' ? formatDurationSec(entry.watchDurationSec) : entry.playCount} · {formatStatPercent(entry.percent)}
 										</span>
 									</div>
 									<div class="h-1.5 w-full overflow-hidden rounded-full bg-subtle">
 										<div
 											class={`h-full w-full origin-left rounded-full transition-transform duration-500 ease-[var(--ease-out-quart)] motion-reduce:transition-none ${idx === 0 ? 'bg-chart-1' : 'bg-chart-2'}`}
-											style:transform={statBarScale(plat.percent)}
+											style:transform={statBarScale(entry.percent)}
 										></div>
 									</div>
 								</div>

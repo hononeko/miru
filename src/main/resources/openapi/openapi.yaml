@@ -6342,6 +6342,25 @@ components:
           type: number
           format: double
 
+    PlayerPlatformStatDto:
+      type: object
+      required: [player, playCount, watchDurationSec, percent]
+      properties:
+        player:
+          type: string
+        platform:
+          type: string
+          nullable: true
+        playCount:
+          type: integer
+          format: int64
+        watchDurationSec:
+          type: integer
+          format: int64
+        percent:
+          type: number
+          format: double
+
     OverviewStatsResponse:
       type: object
       required:
@@ -7040,6 +7059,7 @@ components:
         - mostRewatched
         - decisionBreakdown
         - topPlatforms
+        - topPlayerPlatforms
         - libraryBreakdown
       properties:
         userId:
@@ -7097,6 +7117,10 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/PlatformStatDto'
+        topPlayerPlatforms:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlayerPlatformStatDto'
         libraryBreakdown:
           type: array
           items:

@@ -33,9 +33,15 @@ object PlayerPlatformNormalizer {
             "ipados" to "iOS",
             "iphoneos" to "iOS",
             "tvos" to "tvOS",
+            "apple tv" to "tvOS",
+            "appletv" to "tvOS",
             "android" to "Android",
             "android tv" to "Android TV",
             "androidtv" to "Android TV",
+            "google tv" to "Android TV",
+            "googletv" to "Android TV",
+            "fire tv" to "Android TV",
+            "firetv" to "Android TV",
             "windows" to "Windows",
             "win32" to "Windows",
             "win64" to "Windows",
@@ -45,20 +51,23 @@ object PlayerPlatformNormalizer {
             "safari" to "Safari",
             "firefox" to "Firefox",
             "edge" to "Edge",
+            "opera" to "Opera",
+            "brave" to "Brave",
+            "vivaldi" to "Vivaldi",
             "roku" to "Roku",
-            "apple tv" to "Apple TV",
-            "appletv" to "Apple TV",
             "playstation" to "PlayStation",
             "xbox" to "Xbox",
             "webos" to "webOS",
+            "lg webos" to "webOS",
             "tizen" to "Tizen",
+            "samsung tizen" to "Tizen",
         )
 
     // Platform version patterns (step 1)
     private val VERSION_TVOS = Regex("""\btvos\b""", RegexOption.IGNORE_CASE)
     private val VERSION_IOS = Regex("""\b(ios|ipados|iphoneos)\b""", RegexOption.IGNORE_CASE)
     private val VERSION_MACOS = Regex("""\b(macos|mac\s*os(\s*x)?|os\s*x|osx|darwin)\b""", RegexOption.IGNORE_CASE)
-    private val VERSION_ANDROID_TV = Regex("""\bandroid\s*tv\b""", RegexOption.IGNORE_CASE)
+    private val VERSION_ANDROID_TV = Regex("""\b(?:android\s*tv|androidtv|google\s*tv)\b""", RegexOption.IGNORE_CASE)
     private val VERSION_ANDROID = Regex("""\bandroid\b""", RegexOption.IGNORE_CASE)
     private val VERSION_WINDOWS = Regex("""\b(windows|win32|win64)\b""", RegexOption.IGNORE_CASE)
     private val VERSION_LINUX = Regex("""\b(linux|ubuntu|debian|fedora|arch\s*linux|steamos)\b""", RegexOption.IGNORE_CASE)
@@ -71,19 +80,25 @@ object PlayerPlatformNormalizer {
             """\b(macbook|imac|mac\s*studio|mac\s*mini|mac\s*pro|mac\d+,\d+|macos|mac\s*os(\s*x)?|os\s*x|osx)\b""",
             RegexOption.IGNORE_CASE,
         )
-    private val DEVICE_ANDROID_TV =
-        Regex("""\b(shield\s+android\s+tv|nvidia\s+shield|android\s*tv|google\s*tv|chromecast|fire\s*tv)\b""", RegexOption.IGNORE_CASE)
+    private val ANDROID_TV_HARDWARE =
+        Regex(
+            """\b(?:(?:nvidia\s+)?shield(?!\s+tablet\b)|android\s*tv|androidtv|google\s*tv|chromecast|fire\s*tv|""" +
+                """bravia|mi\s*box\w*|mi\s*tv\s*stick|nexus\s*player|tivo\s*stream|""" +
+                """onn\.?\s*(?:4k|uhd|fhd|hd|pro|streaming|google\s*tv|android\s*tv))\b""",
+            RegexOption.IGNORE_CASE,
+        )
 
     // Case-sensitive Fire TV hardware model prefix (e.g. AFTMM, AFTKA, AFTB) so words like "after" never match.
     private val DEVICE_FIRE_TV_MODEL = Regex("""\bAFT[A-Z0-9]{1,6}\b""")
-    private val DEVICE_ANDROID = Regex("""\b(android|pixel\s*\d+[a-z]?|sm-[a-z]\d+[a-z0-9]*|oneplus)\b""", RegexOption.IGNORE_CASE)
+    private val DEVICE_ANDROID = Regex("""\b(android|pixel\s*\d+[a-z]?|sm-[a-z]\d+[a-z0-9]*|galaxy|oneplus)\b""", RegexOption.IGNORE_CASE)
     private val DEVICE_WINDOWS = Regex("""\bwindows\b""", RegexOption.IGNORE_CASE)
     private val DEVICE_LINUX = Regex("""\b(linux|ubuntu|debian|fedora|steamos|arch\s*linux)\b|^arch$""", RegexOption.IGNORE_CASE)
 
     // Product patterns (step 3)
     private val PRODUCT_APPLE_TV = Regex("""\b(apple\s*tv|tvos)\b""", RegexOption.IGNORE_CASE)
     private val PRODUCT_IOS = Regex("""\b(ios|ipados)\b""", RegexOption.IGNORE_CASE)
-    private val PRODUCT_ANDROID_TV = Regex("""\bandroid\s*\(?\s*tv\s*\)?\b""", RegexOption.IGNORE_CASE)
+    private val PRODUCT_ANDROID_TV =
+        Regex("""\bandroid\s*(?:\(\s*tv\s*\)|tv\b)|\b(?:fire\s*tv|google\s*tv|wholphin)\b""", RegexOption.IGNORE_CASE)
     private val PRODUCT_ANDROID = Regex("""\b(android|findroid)\b""", RegexOption.IGNORE_CASE)
     private val PRODUCT_WINDOWS = Regex("""\bwindows\b""", RegexOption.IGNORE_CASE)
     private val PRODUCT_MACOS = Regex("""\b(for\s+mac|macos|mac\s*os(\s*x)?|os\s*x|osx)\b""", RegexOption.IGNORE_CASE)
@@ -91,19 +106,27 @@ object PlayerPlatformNormalizer {
     private val PRODUCT_SWIFTFIN = Regex("""\bswiftfin\b""", RegexOption.IGNORE_CASE)
     private val PRODUCT_ROKU = Regex("""\broku\b""", RegexOption.IGNORE_CASE)
     private val PRODUCT_WEB = Regex("""\bweb\b""", RegexOption.IGNORE_CASE)
+    private val PRODUCT_MOBILE = Regex("""\bmobile\b""", RegexOption.IGNORE_CASE)
 
     // Conservative high-precision title patterns (step 4)
     private val TITLE_APPLE_TV = Regex("""\b(apple\s*tv|appletv\d*|tvos)\b""", RegexOption.IGNORE_CASE)
     private val TITLE_IOS = Regex("""\b(iphone\d*|ipad\d*|ipod\d*)\b""", RegexOption.IGNORE_CASE)
     private val TITLE_MACOS = Regex("""\b(macbook|imac|mac\s*studio|mac\s*mini|mac\s*pro|macos)\b""", RegexOption.IGNORE_CASE)
-    private val TITLE_ANDROID_TV = Regex("""\b(shield|android\s*tv|google\s*tv|chromecast|fire\s*tv)\b""", RegexOption.IGNORE_CASE)
-    private val TITLE_ANDROID = Regex("""\b(android|pixel\s*\d+[a-z]?|sm-[a-z]\d+[a-z0-9]*|oneplus)\b""", RegexOption.IGNORE_CASE)
+    private val TITLE_ANDROID = Regex("""\b(android|pixel\s*\d+[a-z]?|sm-[a-z]\d+[a-z0-9]*|galaxy|oneplus)\b""", RegexOption.IGNORE_CASE)
     private val TITLE_WINDOWS = Regex("""\bwindows\b""", RegexOption.IGNORE_CASE)
     private val TITLE_LINUX = Regex("""\b(ubuntu|debian|fedora|steamos|linux)\b""", RegexOption.IGNORE_CASE)
-    private val TITLE_CHROME = Regex("""\bchrome\b""", RegexOption.IGNORE_CASE)
-    private val TITLE_FIREFOX = Regex("""\bfirefox\b""", RegexOption.IGNORE_CASE)
-    private val TITLE_SAFARI = Regex("""\bsafari\b""", RegexOption.IGNORE_CASE)
-    private val TITLE_EDGE = Regex("""\bedge\b""", RegexOption.IGNORE_CASE)
+    private val BROWSER_EDGE = Regex("""\bedge\b""", RegexOption.IGNORE_CASE)
+    private val BROWSER_CHROME = Regex("""\bchrome\b""", RegexOption.IGNORE_CASE)
+    private val BROWSER_FIREFOX = Regex("""\bfirefox\b""", RegexOption.IGNORE_CASE)
+    private val BROWSER_SAFARI = Regex("""\bsafari\b""", RegexOption.IGNORE_CASE)
+    private val BROWSER_OPERA = Regex("""\bopera\b""", RegexOption.IGNORE_CASE)
+    private val BROWSER_BRAVE = Regex("""\bbrave\b""", RegexOption.IGNORE_CASE)
+    private val BROWSER_VIVALDI = Regex("""\bvivaldi\b""", RegexOption.IGNORE_CASE)
+
+    // Android-only disambiguation helpers (used only after platform resolves to "Android")
+    private val ANDROID_MOBILE_DEVICE =
+        Regex("""\b(phone|pixel\s*\d+[a-z]?|sm-[a-z]\d+[a-z0-9]*|galaxy|oneplus|tablet|pad)\b""", RegexOption.IGNORE_CASE)
+    private val STANDALONE_TV = Regex("""\btv\b""", RegexOption.IGNORE_CASE)
 
     /** Returns true when [platform] is a generic or cross-platform framework token rather than a concrete OS. */
     fun isGenericFrameworkPlatform(platform: String?): Boolean {
@@ -121,6 +144,9 @@ object PlayerPlatformNormalizer {
      * 3. [product]
      * 4. [title]
      *
+     * Resolved `"Android"` platforms are refined to `"Android TV"` when TV signals are present,
+     * and resolved `"Web"` platforms are refined to a specific browser when device/title hints match.
+     *
      * When zero OS signals match, placeholder tokens (`"Generic"`, `"Unknown"`) return `null` so caller
      * fallbacks apply, while concrete framework tokens (e.g. `"Flutter"`) are preserved verbatim.
      */
@@ -135,18 +161,26 @@ object PlayerPlatformNormalizer {
         title: String? = null,
     ): String? {
         val rawPlatform = platform?.trim()?.takeIf { it.isNotEmpty() }
-        if (rawPlatform != null && !isGenericFrameworkPlatform(rawPlatform)) {
-            return canonicalizeDirectPlatform(rawPlatform)
-        }
+        val baseResolved =
+            if (rawPlatform != null && !isGenericFrameworkPlatform(rawPlatform)) {
+                canonicalizeDirectPlatform(rawPlatform)
+            } else {
+                inferFromPlatformVersion(platformVersion)
+                    ?: inferFromDeviceFields(device, model, vendor)
+                    ?: inferFromProduct(product, device, model, title)
+                    ?: inferFromTitle(title)
+            }
 
-        val inferred =
-            inferFromPlatformVersion(platformVersion)
-                ?: inferFromDeviceFields(device, model, vendor)
-                ?: inferFromProduct(product, device, model, title)
-                ?: inferFromTitle(title)
-
-        if (inferred != null) {
-            return inferred
+        if (baseResolved != null) {
+            return refineResolvedPlatform(
+                resolved = baseResolved,
+                platformVersion = platformVersion,
+                device = device,
+                model = model,
+                vendor = vendor,
+                product = product,
+                title = title,
+            )
         }
 
         if (rawPlatform == null || rawPlatform.lowercase() in PLACEHOLDER_PLATFORMS) {
@@ -154,6 +188,81 @@ object PlayerPlatformNormalizer {
         }
         return rawPlatform
     }
+
+    @Suppress("LongParameterList")
+    private fun refineResolvedPlatform(
+        resolved: String,
+        platformVersion: String?,
+        device: String?,
+        model: String?,
+        vendor: String?,
+        product: String?,
+        title: String?,
+    ): String =
+        when (resolved) {
+            "Android" ->
+                if (isAndroidTvContext(platformVersion, device, model, vendor, product, title)) {
+                    "Android TV"
+                } else {
+                    "Android"
+                }
+            "Web" -> inferBrowserFromHints(device, model, title) ?: "Web"
+            else -> resolved
+        }
+
+    @Suppress("LongParameterList")
+    private fun isAndroidTvContext(
+        platformVersion: String?,
+        device: String?,
+        model: String?,
+        vendor: String?,
+        product: String?,
+        title: String?,
+    ): Boolean {
+        if (matchesAny(VERSION_ANDROID_TV, platformVersion)) return true
+        if (matchesAny(PRODUCT_ANDROID_TV, product)) return true
+        if (matchesAndroidTvHardware(device, model, vendor, title)) return true
+        val isExplicitlyMobile =
+            matchesAny(PRODUCT_MOBILE, product) ||
+                matchesAny(ANDROID_MOBILE_DEVICE, device, model, title)
+        return !isExplicitlyMobile && matchesAny(STANDALONE_TV, device, model, title)
+    }
+
+    private fun matchesAndroidTvHardware(vararg values: String?): Boolean =
+        values.any { raw ->
+            val value = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return@any false
+            ANDROID_TV_HARDWARE.containsMatchIn(value) || DEVICE_FIRE_TV_MODEL.containsMatchIn(value)
+        }
+
+    private fun matchesAny(
+        regex: Regex,
+        vararg values: String?,
+    ): Boolean =
+        values.any { raw ->
+            val value = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return@any false
+            regex.containsMatchIn(value)
+        }
+
+    private fun inferBrowserFromHints(vararg hints: String?): String? {
+        for (raw in hints) {
+            val value = raw?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+            val browser = matchBrowser(value)
+            if (browser != null) return browser
+        }
+        return null
+    }
+
+    private fun matchBrowser(value: String): String? =
+        when {
+            BROWSER_EDGE.containsMatchIn(value) -> "Edge"
+            BROWSER_CHROME.containsMatchIn(value) -> "Chrome"
+            BROWSER_FIREFOX.containsMatchIn(value) -> "Firefox"
+            BROWSER_SAFARI.containsMatchIn(value) -> "Safari"
+            BROWSER_OPERA.containsMatchIn(value) -> "Opera"
+            BROWSER_BRAVE.containsMatchIn(value) -> "Brave"
+            BROWSER_VIVALDI.containsMatchIn(value) -> "Vivaldi"
+            else -> null
+        }
 
     private fun canonicalizeDirectPlatform(raw: String): String =
         CANONICAL_DIRECT_PLATFORMS[raw.lowercase()] ?: raw
@@ -190,7 +299,7 @@ object PlayerPlatformNormalizer {
             DEVICE_APPLE_TV.containsMatchIn(value) -> "tvOS"
             DEVICE_IOS.containsMatchIn(value) -> "iOS"
             DEVICE_MACOS.containsMatchIn(value) -> "macOS"
-            DEVICE_ANDROID_TV.containsMatchIn(value) || DEVICE_FIRE_TV_MODEL.containsMatchIn(value) -> "Android TV"
+            ANDROID_TV_HARDWARE.containsMatchIn(value) || DEVICE_FIRE_TV_MODEL.containsMatchIn(value) -> "Android TV"
             DEVICE_ANDROID.containsMatchIn(value) -> "Android"
             DEVICE_WINDOWS.containsMatchIn(value) -> "Windows"
             DEVICE_LINUX.containsMatchIn(value) -> "Linux"
@@ -231,15 +340,11 @@ object PlayerPlatformNormalizer {
             TITLE_APPLE_TV.containsMatchIn(value) -> "tvOS"
             TITLE_IOS.containsMatchIn(value) -> "iOS"
             TITLE_MACOS.containsMatchIn(value) -> "macOS"
-            TITLE_ANDROID_TV.containsMatchIn(value) || DEVICE_FIRE_TV_MODEL.containsMatchIn(value) -> "Android TV"
+            ANDROID_TV_HARDWARE.containsMatchIn(value) || DEVICE_FIRE_TV_MODEL.containsMatchIn(value) -> "Android TV"
             TITLE_ANDROID.containsMatchIn(value) -> "Android"
             TITLE_WINDOWS.containsMatchIn(value) -> "Windows"
             TITLE_LINUX.containsMatchIn(value) -> "Linux"
-            TITLE_CHROME.containsMatchIn(value) -> "Chrome"
-            TITLE_FIREFOX.containsMatchIn(value) -> "Firefox"
-            TITLE_SAFARI.containsMatchIn(value) -> "Safari"
-            TITLE_EDGE.containsMatchIn(value) -> "Edge"
-            else -> null
+            else -> matchBrowser(value)
         }
     }
 }

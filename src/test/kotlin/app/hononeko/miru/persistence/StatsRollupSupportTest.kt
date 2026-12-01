@@ -56,7 +56,8 @@ class StatsRollupSupportTest :
             normalizePlatformKey("Flutter", "Plezy", "Living Room") shouldBe "Flutter"
             normalizePlatformKey("Generic", "Plezy", "Living Room") shouldBe "Plezy"
             normalizePlatformKey("Generic", "Plezy", "Living Room Apple TV") shouldBe "tvOS"
-            normalizePlatformKey("Unknown", "Plex Web", "Chrome") shouldBe "Web"
+            normalizePlatformKey("Unknown", "Plex Web", "Chrome") shouldBe "Chrome"
+            normalizePlatformKey("Unknown", "Plex Web", "Living Room") shouldBe "Web"
             normalizePlatformKey("Unknown", null, null) shouldBe "Unknown"
 
             normalizeClientKey("  Plex Web ", "Chrome") shouldBe "Plex Web"
@@ -380,23 +381,41 @@ class StatsRollupSupportTest :
                                 "5500, 100.0, 1, 'direct_play', 0, 'John''s iPhone', 'Flutter', 'Plezy', " +
                                 "1736899200000, 1736904700000)",
                         )
-                        // Simulate v1 rollup state with stale 'Flutter' dimension key
+                        stmt.executeUpdate(
+                            "INSERT INTO playback_history (" +
+                                "id, server_id, user_id, rating_key, media_type, title, duration_ms, view_offset_ms, " +
+                                "watched_duration_sec, completion_percent, is_watched, stream_decision, hw_transcode, " +
+                                "player_name, player_platform, player_product, started_at_ms, stopped_at_ms) VALUES (" +
+                                "'h-v2-2', 'srv-v2', 'u-v2', 'mov-v2-2', 'movie', 'Arrival', 6000000, 6000000, " +
+                                "5500, 100.0, 1, 'direct_play', 0, 'SHIELD Android TV', 'Android', 'Plex for Android (TV)', " +
+                                "1736905000000, 1736910500000)",
+                        )
+                        stmt.executeUpdate(
+                            "INSERT INTO playback_history (" +
+                                "id, server_id, user_id, rating_key, media_type, title, duration_ms, view_offset_ms, " +
+                                "watched_duration_sec, completion_percent, is_watched, stream_decision, hw_transcode, " +
+                                "player_name, player_platform, player_product, started_at_ms, stopped_at_ms) VALUES (" +
+                                "'h-v2-3', 'srv-v2', 'u-v2', 'mov-v2-3', 'movie', 'Akira', 6000000, 6000000, " +
+                                "5500, 100.0, 1, 'direct_play', 0, 'Living Room', 'Apple TV', 'Plex for Apple TV', " +
+                                "1736911000000, 1736916500000)",
+                        )
+                        // Simulate stale v3 rollup state before v4 platform normalization
                         stmt.executeUpdate(
                             "INSERT OR REPLACE INTO stats_rollup_state (" +
                                 "id, rollup_version, history_row_count, history_max_stopped_at_ms, " +
                                 "history_sum_watched_sec, history_sum_completion_bp, reconciled_at_ms) VALUES (" +
-                                "1, 1, 1, 1736904700000, 5500, 10000, 1736904700000)",
+                                "1, 3, 3, 1736916500000, 16500, 30000, 1736916500000)",
                         )
                     }
                 }
 
-                // Version mismatch (1 -> 2) triggers rebuild and resolves 'Flutter' + "John's iPhone" -> 'iOS'
-                repo.reconcileStatsRollupsIfNeeded(1_736_910_000_000L).shouldBeRight() shouldBe true
-                repo.reconcileStatsRollupsIfNeeded(1_736_920_000_000L).shouldBeRight() shouldBe false
+                // Version mismatch (3 -> 4) triggers rebuild and resolves Flutter->iOS, Android(TV)->Android TV, Apple TV->tvOS
+                repo.reconcileStatsRollupsIfNeeded(1_736_920_000_000L).shouldBeRight() shouldBe true
+                repo.reconcileStatsRollupsIfNeeded(1_736_930_000_000L).shouldBeRight() shouldBe false
 
                 val dims = repo.aggregateDailyDimensionStats(includeClients = true).shouldBeRight()
-                dims.platforms.keys shouldBe setOf("iOS")
-                dims.clients.keys shouldBe setOf("Plezy")
+                dims.platforms.keys shouldBe setOf("iOS", "Android TV", "tvOS")
+                dims.clients.keys shouldBe setOf("Plezy", "Plex for Android (TV)", "Plex for Apple TV")
             } finally {
                 handle.close()
                 dir.toFile().deleteRecursively()

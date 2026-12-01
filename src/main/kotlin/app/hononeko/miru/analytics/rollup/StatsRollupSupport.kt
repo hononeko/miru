@@ -36,7 +36,7 @@ import java.util.TreeMap
 import kotlin.math.roundToLong
 import kotlin.math.sqrt
 
-internal const val STATS_ROLLUP_VERSION = 3
+internal const val STATS_ROLLUP_VERSION = 4
 internal const val STATS_ROLLUP_STATE_ID = 1
 internal const val DEFAULT_WATCHED_THRESHOLD_PERCENT = 85
 internal const val WATCH_RATIO_BP_MAX = 10_000L

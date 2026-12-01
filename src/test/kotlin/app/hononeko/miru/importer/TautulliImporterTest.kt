@@ -988,6 +988,19 @@ class TautulliImporterTest :
                                 "101, 'alice', 0, 'Living Room Apple TV', 'Plezy', 'Flutter', NULL, 'lan', 'movie', 1800000, '1')",
                         )
                         stmt.executeUpdate(
+                            "INSERT INTO session_history (id, reference_id, started, stopped, rating_key, user_id, " +
+                                "user, paused_counter, player, product, platform, platform_version, location, " +
+                                "media_type, view_offset, section_id) VALUES (3, 3, 1700004000, 1700005800, 'rk-p3', " +
+                                "101, 'alice', 0, 'SHIELD Android TV', 'Plex for Android (TV)', 'Android', '11', " +
+                                "'lan', 'movie', 1800000, '1')",
+                        )
+                        stmt.executeUpdate(
+                            "INSERT INTO session_history (id, reference_id, started, stopped, rating_key, user_id, " +
+                                "user, paused_counter, player, product, platform, platform_version, location, " +
+                                "media_type, view_offset, section_id) VALUES (4, 4, 1700006000, 1700007800, 'rk-p4', " +
+                                "101, 'alice', 0, 'Pixel 9', 'Plex for Android (Mobile)', 'Android', '15', 'wan', 'movie', 1800000, '1')",
+                        )
+                        stmt.executeUpdate(
                             "INSERT INTO session_history_metadata VALUES " +
                                 "(1, 'rk-p1', 'Arrival', 'Arrival', NULL, NULL, NULL, NULL, 2016, NULL, 1800000)",
                         )
@@ -995,17 +1008,29 @@ class TautulliImporterTest :
                             "INSERT INTO session_history_metadata VALUES " +
                                 "(2, 'rk-p2', 'Dune', 'Dune', NULL, NULL, NULL, NULL, 2021, NULL, 1800000)",
                         )
+                        stmt.executeUpdate(
+                            "INSERT INTO session_history_metadata VALUES " +
+                                "(3, 'rk-p3', 'Akira', 'Akira', NULL, NULL, NULL, NULL, 1988, NULL, 1800000)",
+                        )
+                        stmt.executeUpdate(
+                            "INSERT INTO session_history_metadata VALUES " +
+                                "(4, 'rk-p4', 'Blade Runner', 'Blade Runner', NULL, NULL, NULL, NULL, 1982, NULL, 1800000)",
+                        )
                         stmt.executeUpdate("INSERT INTO session_history_media_info (id, transcode_decision) VALUES (1, 'direct play')")
                         stmt.executeUpdate("INSERT INTO session_history_media_info (id, transcode_decision) VALUES (2, 'direct play')")
+                        stmt.executeUpdate("INSERT INTO session_history_media_info (id, transcode_decision) VALUES (3, 'direct play')")
+                        stmt.executeUpdate("INSERT INTO session_history_media_info (id, transcode_decision) VALUES (4, 'direct play')")
                     }
                 }
 
                 val report = harness.service.import(dbWithVersion).shouldBeRight()
-                report.historyImported shouldBe 2
+                report.historyImported shouldBe 4
 
                 val imported = harness.historyRepo.query(HistoryFilter(limit = 10)).shouldBeRight().items.associateBy { it.media.ratingKey }
                 imported.getValue("rk-p1").player.playerPlatform shouldBe "macOS"
                 imported.getValue("rk-p2").player.playerPlatform shouldBe "tvOS"
+                imported.getValue("rk-p3").player.playerPlatform shouldBe "Android TV"
+                imported.getValue("rk-p4").player.playerPlatform shouldBe "Android"
             }
         }
     })

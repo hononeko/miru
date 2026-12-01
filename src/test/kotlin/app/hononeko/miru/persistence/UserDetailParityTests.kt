@@ -1,6 +1,7 @@
 package app.hononeko.miru.persistence
 
 import app.hononeko.miru.MiruJson
+import app.hononeko.miru.adapter.PlayerPlatformNormalizer
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.auth.MiruRole
 import app.hononeko.miru.domain.error.MiruError
@@ -411,7 +412,12 @@ private fun PlaybackHistoryRecord.toLegacyRecentPlayDto(server: MediaServerRecor
         hwTranscode = streamTech.hwTranscode,
         videoResolution = streamTech.videoResolution,
         playerName = player.playerName,
-        playerPlatform = player.playerPlatform,
+        playerPlatform =
+            PlayerPlatformNormalizer.resolvePlatform(
+                platform = player.playerPlatform,
+                product = player.playerProduct,
+                title = player.playerName,
+            ),
         playerProduct = player.playerProduct,
         location = player.location,
         startedAtMs = startedAtMs,

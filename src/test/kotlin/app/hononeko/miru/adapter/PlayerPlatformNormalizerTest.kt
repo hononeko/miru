@@ -46,6 +46,10 @@ class PlayerPlatformNormalizerTest :
             PlayerPlatformNormalizer.resolvePlatform("android") shouldBe "Android"
             PlayerPlatformNormalizer.resolvePlatform("android tv") shouldBe "Android TV"
             PlayerPlatformNormalizer.resolvePlatform("AndroidTV") shouldBe "Android TV"
+            PlayerPlatformNormalizer.resolvePlatform("Google TV") shouldBe "Android TV"
+            PlayerPlatformNormalizer.resolvePlatform("GoogleTV") shouldBe "Android TV"
+            PlayerPlatformNormalizer.resolvePlatform("Fire TV") shouldBe "Android TV"
+            PlayerPlatformNormalizer.resolvePlatform("FireTV") shouldBe "Android TV"
             PlayerPlatformNormalizer.resolvePlatform("windows") shouldBe "Windows"
             PlayerPlatformNormalizer.resolvePlatform("Win64") shouldBe "Windows"
             PlayerPlatformNormalizer.resolvePlatform("linux") shouldBe "Linux"
@@ -54,15 +58,92 @@ class PlayerPlatformNormalizerTest :
             PlayerPlatformNormalizer.resolvePlatform("safari") shouldBe "Safari"
             PlayerPlatformNormalizer.resolvePlatform("firefox") shouldBe "Firefox"
             PlayerPlatformNormalizer.resolvePlatform("edge") shouldBe "Edge"
+            PlayerPlatformNormalizer.resolvePlatform("opera") shouldBe "Opera"
+            PlayerPlatformNormalizer.resolvePlatform("brave") shouldBe "Brave"
+            PlayerPlatformNormalizer.resolvePlatform("vivaldi") shouldBe "Vivaldi"
             PlayerPlatformNormalizer.resolvePlatform("roku") shouldBe "Roku"
-            PlayerPlatformNormalizer.resolvePlatform("Apple TV") shouldBe "Apple TV"
-            PlayerPlatformNormalizer.resolvePlatform("AppleTV") shouldBe "Apple TV"
+            PlayerPlatformNormalizer.resolvePlatform("Apple TV") shouldBe "tvOS"
+            PlayerPlatformNormalizer.resolvePlatform("AppleTV") shouldBe "tvOS"
             PlayerPlatformNormalizer.resolvePlatform("playstation") shouldBe "PlayStation"
             PlayerPlatformNormalizer.resolvePlatform("xbox") shouldBe "Xbox"
             PlayerPlatformNormalizer.resolvePlatform("webos") shouldBe "webOS"
+            PlayerPlatformNormalizer.resolvePlatform("LG webOS") shouldBe "webOS"
             PlayerPlatformNormalizer.resolvePlatform("tizen") shouldBe "Tizen"
+            PlayerPlatformNormalizer.resolvePlatform("Samsung Tizen") shouldBe "Tizen"
             // Unrecognized concrete platforms are preserved verbatim (trimmed)
             PlayerPlatformNormalizer.resolvePlatform("  LG Smart TV  ") shouldBe "LG Smart TV"
+        }
+
+        test("distinguishes Android TV from Android mobile even when platform is directly Android or Flutter Android") {
+            // Plex / Tautulli Android TV plays always report platform="Android"
+            PlayerPlatformNormalizer.resolvePlatform("Android", product = "Plex for Android (TV)") shouldBe "Android TV"
+            PlayerPlatformNormalizer.resolvePlatform("Android", product = "Jellyfin Android TV") shouldBe "Android TV"
+            PlayerPlatformNormalizer.resolvePlatform("Android", product = "Wholphin") shouldBe "Android TV"
+            PlayerPlatformNormalizer.resolvePlatform("Android", platformVersion = "Android TV 14") shouldBe "Android TV"
+            PlayerPlatformNormalizer.resolvePlatform("Android", platformVersion = "Google TV 12") shouldBe "Android TV"
+            PlayerPlatformNormalizer.resolvePlatform("Android", device = "SHIELD Android TV") shouldBe "Android TV"
+            PlayerPlatformNormalizer.resolvePlatform("Android", device = "Chromecast") shouldBe "Android TV"
+            PlayerPlatformNormalizer.resolvePlatform("Android", device = "Google TV Streamer") shouldBe "Android TV"
+            PlayerPlatformNormalizer.resolvePlatform("Android", device = "BRAVIA 4K VH2") shouldBe "Android TV"
+            PlayerPlatformNormalizer.resolvePlatform("Android", device = "MiBOX4") shouldBe "Android TV"
+            PlayerPlatformNormalizer.resolvePlatform("Android", device = "Mi TV Stick") shouldBe "Android TV"
+            PlayerPlatformNormalizer.resolvePlatform("Android", device = "onn. 4K Streaming Box") shouldBe "Android TV"
+            PlayerPlatformNormalizer.resolvePlatform("Android", device = "Nexus Player") shouldBe "Android TV"
+            PlayerPlatformNormalizer.resolvePlatform("Android", device = "TiVo Stream 4K") shouldBe "Android TV"
+            PlayerPlatformNormalizer.resolvePlatform("Android", model = "AFTMM") shouldBe "Android TV"
+            PlayerPlatformNormalizer.resolvePlatform("Android", product = "Plezy", title = "Living Room TV") shouldBe "Android TV"
+            PlayerPlatformNormalizer.resolvePlatform("Android", product = "Plezy", title = "TCL TV") shouldBe "Android TV"
+
+            // Flutter on Android TV sends platformVersion="Android 14" alongside TV device/title
+            PlayerPlatformNormalizer.resolvePlatform(
+                platform = "Flutter",
+                platformVersion = "Android 14",
+                device = "SHIELD Android TV",
+                product = "Plezy",
+            ) shouldBe "Android TV"
+            PlayerPlatformNormalizer.resolvePlatform(
+                platform = "Flutter",
+                platformVersion = "Android 14",
+                product = "Plezy",
+                title = "Bedroom TV",
+            ) shouldBe "Android TV"
+
+            // Android mobile devices and tablets remain Android
+            PlayerPlatformNormalizer.resolvePlatform(
+                "Android",
+                product = "Plex for Android (Mobile)",
+                title = "Living Room TV",
+            ) shouldBe "Android"
+            PlayerPlatformNormalizer.resolvePlatform("Android", product = "Plexamp", device = "Pixel 9") shouldBe "Android"
+            PlayerPlatformNormalizer.resolvePlatform("Android", device = "Galaxy S24") shouldBe "Android"
+            PlayerPlatformNormalizer.resolvePlatform("Android", model = "SM-S928B") shouldBe "Android"
+            PlayerPlatformNormalizer.resolvePlatform("Android", device = "SHIELD Tablet") shouldBe "Android"
+            PlayerPlatformNormalizer.resolvePlatform("Android", title = "Galaxy Tab S9 TV Remote") shouldBe "Android"
+            PlayerPlatformNormalizer.resolvePlatform("Android", title = "John's Phone") shouldBe "Android"
+            PlayerPlatformNormalizer.resolvePlatform("Flutter", device = "Galaxy S24 Ultra") shouldBe "Android"
+        }
+
+        test("refines Web platforms to concrete browser names when device or title hints match") {
+            PlayerPlatformNormalizer.resolvePlatform("Web", product = "Plex Web", title = "Chrome") shouldBe "Chrome"
+            PlayerPlatformNormalizer.resolvePlatform("Web", product = "Jellyfin Web", title = "Firefox") shouldBe "Firefox"
+            PlayerPlatformNormalizer.resolvePlatform("Web", product = "Jellyfin Web", device = "Safari") shouldBe "Safari"
+            PlayerPlatformNormalizer.resolvePlatform("Web", product = "Jellyfin Web", device = "Edge Chromium") shouldBe "Edge"
+            PlayerPlatformNormalizer.resolvePlatform("Web", product = "Jellyfin Web", title = "Opera") shouldBe "Opera"
+            PlayerPlatformNormalizer.resolvePlatform("Web", product = "Jellyfin Web", title = "Brave") shouldBe "Brave"
+            PlayerPlatformNormalizer.resolvePlatform("Web", product = "Jellyfin Web", title = "Vivaldi") shouldBe "Vivaldi"
+            PlayerPlatformNormalizer.resolvePlatform("Web", product = "Jellyfin Web", title = "Living Room") shouldBe "Web"
+            PlayerPlatformNormalizer.resolvePlatform(
+                null,
+                product = "Jellyfin Web",
+                device = "Chrome",
+                title = "Chrome",
+            ) shouldBe "Chrome"
+            PlayerPlatformNormalizer.resolvePlatform(
+                null,
+                product = "Jellyfin Web",
+                device = "Living Room",
+                title = "Living Room",
+            ) shouldBe "Web"
         }
 
         test("infers OS from platformVersion first with strict confidence precedence") {

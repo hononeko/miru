@@ -4,20 +4,26 @@
 	import { goto } from '$app/navigation';
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type {
+		AccountResponse,
 		AnalyticsMetricPreference,
 		LinkedUserProfileDto,
 		StatsRange,
 		UserDetailResponse,
 		UserStatsResponse,
+		UserSummaryDto,
 		WrappedStatsResponse
 	} from '$api/types';
+	import Button from '$components/ui/Button.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import RangeTabs from '$components/ui/RangeTabs.svelte';
 	import PageHeader from '$components/ui/PageHeader.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
+	import CreateAccountSheet from '$components/miru/CreateAccountSheet.svelte';
 	import DailyActivityPanel from '$components/miru/DailyActivityPanel.svelte';
+	import LinkMediaUserSheet from '$components/miru/LinkMediaUserSheet.svelte';
+	import ManageAccountSheet from '$components/miru/ManageAccountSheet.svelte';
 	import PlayRow from '$components/miru/PlayRow.svelte';
 	import KpiCard from '$components/miru/KpiCard.svelte';
 	import UserNameEditor from '$components/miru/UserNameEditor.svelte';
@@ -26,6 +32,9 @@
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import ServerFilterBar from '$components/miru/ServerFilterBar.svelte';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
+	import Link2 from '@lucide/svelte/icons/link-2';
+	import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
+	import X from '@lucide/svelte/icons/x';
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import { latestRequest } from '$lib/latestRequest';
 	import { readRouteCache, writeRouteCache } from '$lib/routeCache';
@@ -76,8 +85,21 @@
 	let loadingWrapped = $state(false);
 	let wrappedError = $state<string | null>(null);
 
+	let accounts = $state<AccountResponse[]>([]);
+	let emailLinkingEnabled = $state(false);
+	let unmergedMediaUsers = $state<UserSummaryDto[]>([]);
+	let actionNotice = $state<string | null>(null);
+	let manageOpen = $state(false);
+	let manageAccount = $state<AccountResponse | null>(null);
+	let managePreselectMediaUserId = $state<string | null>(null);
+	let createOpen = $state(false);
+	let linkSheetOpen = $state(false);
+
+	const accountsEnabled = $derived(authStore.isAdmin && authStore.authMode !== 'none');
+
 	const startProfileRequest = latestRequest();
 	const startWrappedRequest = latestRequest();
+	const startAccountsRequest = latestRequest();
 	let refreshTimer: ReturnType<typeof setTimeout> | null = null;
 
 	function clearRefreshTimer() {
@@ -146,6 +168,73 @@
 		}
 		return Array.from(years).sort((a, b) => b - a);
 	});
+
+	const linkedAccount = $derived(
+		accountsEnabled && detail?.user.accountId
+			? (accounts.find((a) => a.id === detail!.user.accountId) ?? null)
+			: null
+	);
+
+	async function loadAccountsMeta() {
+		if (!accountsEnabled) return;
+		const isLatest = startAccountsRequest();
+		try {
+			const [accRes, unmergedRes] = await Promise.all([
+				api.GET('/api/v1/admin/accounts'),
+				api.GET('/api/v1/users', { params: { query: { merged: false } } })
+			]);
+			if (!isLatest()) return;
+			if (accRes?.data && Array.isArray(accRes.data.accounts)) {
+				accounts = accRes.data.accounts;
+				emailLinkingEnabled = accRes.data.emailLinkingEnabled ?? false;
+			}
+			if (unmergedRes?.data && Array.isArray(unmergedRes.data.users)) {
+				unmergedMediaUsers = unmergedRes.data.users;
+			}
+		} catch {
+			// Keep user profile usable even if admin accounts metadata is unavailable
+		}
+	}
+
+	$effect(() => {
+		if (accountsEnabled && userId) {
+			untrack(() => {
+				void loadAccountsMeta();
+			});
+		}
+	});
+
+	function openManageAccount(acc: AccountResponse, preselectMediaUserId: string | null = null) {
+		manageAccount = acc;
+		managePreselectMediaUserId = preselectMediaUserId;
+		manageOpen = true;
+	}
+
+	async function refreshProfileAndAccounts() {
+		await Promise.all([
+			loadProfile(userId, range, analyticsMetric, selectedServerId),
+			loadAccountsMeta()
+		]);
+	}
+
+	async function handleAccountUpdated(updated: AccountResponse, notice: string) {
+		accounts = accounts.map((a) => (a.id === updated.id ? updated : a));
+		if (manageAccount?.id === updated.id) manageAccount = updated;
+		actionNotice = notice;
+		await refreshProfileAndAccounts();
+	}
+
+	async function handleAccountCreated(created: AccountResponse, linkedLabel?: string) {
+		actionNotice = linkedLabel
+			? `Created account '${created.username}' and linked it to ${linkedLabel}.`
+			: `Created account '${created.username}'.`;
+		await refreshProfileAndAccounts();
+	}
+
+	async function handleAccountDeleted(_deleted: AccountResponse, notice: string) {
+		actionNotice = notice;
+		await refreshProfileAndAccounts();
+	}
 
 	async function loadProfile(
 		id: string,
@@ -398,8 +487,12 @@
 				{/key}
 			{/snippet}
 			{#snippet badges()}
-				{#if detail!.user.isAdmin}
-					<Tag tone="neutral">Admin</Tag>
+				{#if linkedAccount?.disabled}
+					<StatusBadge tone="danger">Disabled</StatusBadge>
+				{:else if linkedAccount?.role === 'ADMIN'}
+					<Tag tone="primary">Admin</Tag>
+				{:else if linkedAccount}
+					<Tag tone="neutral">{linkedAccount.authProvider === 'OIDC' ? 'SSO User' : 'User'}</Tag>
 				{/if}
 				{#if showServerBadges}
 					{#each linkedProfiles as profile (profile.userId)}
@@ -421,6 +514,9 @@
 			{/snippet}
 			{#snippet details()}
 				<p class="text-xs text-fg-secondary">
+					{#if linkedAccount}
+						@{linkedAccount.username}{linkedAccount.email ? ` · ${linkedAccount.email}` : ''} ·
+					{/if}
 					{#if linkedProfiles.length > 1}
 						Linked across {formatCount(linkedProfiles.length, 'server', 'servers')} · {#if detail!.user.isStreaming}Active now{:else}Last seen <Timestamp at={detail!.user.lastSeenAtMs} />{/if}
 					{:else}
@@ -429,9 +525,51 @@
 				</p>
 			{/snippet}
 			{#snippet actions()}
-				<RangeTabs value={range} onchange={(r) => (range = r)} />
+				<div class="flex flex-wrap items-center gap-2">
+					{#if accountsEnabled}
+						{#if linkedAccount}
+							<Button
+								type="button"
+								variant="outline"
+								size="sm"
+								onclick={() => openManageAccount(linkedAccount)}
+							>
+								<SlidersHorizontal class="h-3.5 w-3.5" />
+								Manage
+							</Button>
+						{:else if authStore.localEnabled || accounts.length > 0}
+							<Button
+								type="button"
+								variant="outline"
+								size="sm"
+								onclick={() => (linkSheetOpen = true)}
+							>
+								<Link2 class="h-3.5 w-3.5" />
+								Connect Account
+							</Button>
+						{/if}
+					{/if}
+					<RangeTabs value={range} onchange={(r) => (range = r)} />
+				</div>
 			{/snippet}
 		</PageHeader>
+
+		{#if actionNotice}
+			<div
+				role="status"
+				class="animate-fade-in flex items-center justify-between gap-3 rounded-xl border border-success/40 bg-success-soft px-4 py-2.5 text-xs text-success"
+			>
+				<span>{actionNotice}</span>
+				<button
+					type="button"
+					onclick={() => (actionNotice = null)}
+					aria-label="Dismiss notice"
+					class="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-success/80 transition-colors hover:bg-success/15 hover:text-success focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
+				>
+					<X class="h-3.5 w-3.5" />
+				</button>
+			</div>
+		{/if}
 
 		<ServerFilterBar
 			{selectedServerId}
@@ -616,3 +754,30 @@
 		</div>
 	{/if}
 </div>
+
+{#if accountsEnabled && detail}
+	<ManageAccountSheet
+		bind:open={manageOpen}
+		account={manageAccount}
+		{accounts}
+		mediaUsers={unmergedMediaUsers}
+		{emailLinkingEnabled}
+		preselectMediaUserId={managePreselectMediaUserId}
+		onupdated={handleAccountUpdated}
+		ondeleted={handleAccountDeleted}
+	/>
+
+	<CreateAccountSheet
+		bind:open={createOpen}
+		initialLinkedMediaUser={detail.user}
+		oncreated={handleAccountCreated}
+	/>
+
+	<LinkMediaUserSheet
+		bind:open={linkSheetOpen}
+		mediaUser={detail.user}
+		{accounts}
+		onselectaccount={(acc, mu) => openManageAccount(acc, mu.id)}
+		oncreateaccount={() => (createOpen = true)}
+	/>
+{/if}

@@ -1,0 +1,608 @@
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { api } from '$api/client';
+import type { AccountResponse, UserSummaryDto } from '$api/types';
+import { authStore } from '$stores/auth.svelte';
+import { serversStore } from '$stores/servers.svelte';
+import ManageAccountSheet from './ManageAccountSheet.svelte';
+
+function makeAccounts(): AccountResponse[] {
+	return [
+		{
+			id: 'acc-1',
+			username: 'admin',
+			email: 'admin@miru.local',
+			role: 'ADMIN',
+			roleMode: 'MANUAL',
+			disabled: false,
+			authProvider: 'LOCAL',
+			linkedMediaUserIds: [],
+			mediaUserLinkMode: 'MANUAL',
+			emailVerified: null,
+			createdAtMs: 1_700_000_000_000,
+			updatedAtMs: 1_700_000_000_000
+		},
+		{
+			id: 'acc-2',
+			username: 'bob',
+			email: 'bob@miru.local',
+			role: 'USER',
+			roleMode: 'MANUAL',
+			disabled: false,
+			authProvider: 'LOCAL',
+			linkedMediaUserIds: [],
+			mediaUserLinkMode: 'MANUAL',
+			emailVerified: null,
+			createdAtMs: 1_700_000_010_000,
+			updatedAtMs: 1_700_000_010_000
+		},
+		{
+			id: 'acc-3',
+			username: 'sso-carol',
+			email: 'carol@miru.local',
+			role: 'USER',
+			roleMode: 'AUTO',
+			disabled: false,
+			authProvider: 'OIDC',
+			linkedMediaUserIds: [],
+			mediaUserLinkMode: 'AUTO',
+			emailVerified: true,
+			createdAtMs: 1_700_000_020_000,
+			updatedAtMs: 1_700_000_020_000
+		}
+	];
+}
+
+function makeMediaUsers(): UserSummaryDto[] {
+	return [
+		{
+			id: 'u-plex-alice',
+			serverId: 'srv-plex',
+			serverName: 'Home Plex',
+			serverType: 'plex',
+			externalUserId: '10',
+			username: 'alice',
+			displayName: 'Alice',
+			hasCustomDisplayName: false,
+			isAdmin: false,
+			isStreaming: false,
+			activeStreamCount: 0,
+			lastSeenAtMs: 1_700_000_000_000,
+			totalPlays: 4,
+			totalWatchDurationSec: 1200
+		},
+		{
+			id: 'u-plex-bob',
+			serverId: 'srv-plex',
+			serverName: 'Home Plex',
+			serverType: 'plex',
+			externalUserId: '11',
+			username: 'bob',
+			displayName: 'Bob',
+			hasCustomDisplayName: false,
+			isAdmin: false,
+			isStreaming: false,
+			activeStreamCount: 0,
+			lastSeenAtMs: 1_700_000_000_000,
+			totalPlays: 2,
+			totalWatchDurationSec: 600
+		},
+		{
+			id: 'u-jf-alice',
+			serverId: 'srv-jf',
+			serverName: 'Studio Jellyfin',
+			serverType: 'jellyfin',
+			externalUserId: 'jf-10',
+			username: 'alice_jf',
+			displayName: 'Alice',
+			hasCustomDisplayName: false,
+			isAdmin: false,
+			isStreaming: false,
+			activeStreamCount: 0,
+			lastSeenAtMs: 1_700_000_000_000,
+			totalPlays: 1,
+			totalWatchDurationSec: 300
+		}
+	];
+}
+
+describe('ManageAccountSheet', () => {
+	beforeEach(() => {
+		authStore.loading = false;
+		authStore.principal = {
+			accountId: 'acc-1',
+			username: 'admin',
+			email: null,
+			role: 'ADMIN',
+			linkedMediaUserIds: [],
+			authSource: 'SESSION_COOKIE',
+			authProvider: 'LOCAL',
+			avatarUrl: null
+		};
+		serversStore.servers = [
+			{
+				id: 'srv-plex',
+				name: 'Home Plex',
+				serverType: 'plex',
+				configured: true,
+				reachable: true,
+				websocketEnabled: true,
+				websocketState: 'CONNECTED'
+			},
+			{
+				id: 'srv-jf',
+				name: 'Studio Jellyfin',
+				serverType: 'jellyfin',
+				configured: true,
+				reachable: true,
+				websocketEnabled: true,
+				websocketState: 'CONNECTED'
+			}
+		];
+		serversStore.loaded = true;
+	});
+
+	afterEach(() => {
+		vi.restoreAllMocks();
+		cleanup();
+		serversStore.reset();
+		authStore.principal = null;
+	});
+
+	it('updates role, disable toggle, and password reset on a local account', async () => {
+		const accounts = makeAccounts();
+		const bob = accounts[1];
+		const onupdated = vi.fn();
+		const patchSpy = vi.spyOn(api, 'PATCH').mockImplementation((async (_url: string, opts: { body: Record<string, unknown> }) => ({
+			data: {
+				...bob,
+				role: (opts.body.role as 'ADMIN' | 'USER' | undefined) ?? bob.role,
+				disabled: (opts.body.disabled as boolean | undefined) ?? bob.disabled,
+				updatedAtMs: 1_700_000_999_000
+			},
+			response: new Response(null, { status: 200 })
+		})) as never);
+
+		render(ManageAccountSheet, {
+			props: {
+				open: true,
+				account: bob,
+				accounts,
+				mediaUsers: makeMediaUsers(),
+				emailLinkingEnabled: false,
+				onupdated
+			}
+		});
+
+		expect(screen.getByRole('heading', { name: 'Manage Account · bob' })).toBeTruthy();
+		const roleGroup = screen.getByRole('radiogroup', { name: 'Account role' });
+		expect(within(roleGroup).getAllByRole('radio').map((r) => r.textContent?.trim())).toEqual(['User', 'Admin']);
+
+		await fireEvent.click(within(roleGroup).getByRole('radio', { name: 'Admin' }));
+		await fireEvent.click(screen.getByRole('switch', { name: 'Disable Account' }));
+		const fixtureReset = ['Test', 'Reset', '0001'].join('');
+		await fireEvent.input(screen.getByLabelText(/Reset Password/i), { target: { value: fixtureReset } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Save Account Changes' }));
+
+		await waitFor(() => {
+			expect(patchSpy).toHaveBeenCalledWith('/api/v1/admin/accounts/{id}', {
+				params: { path: { id: 'acc-2' } },
+				body: { role: 'ADMIN', disabled: true, password: fixtureReset }
+			});
+			expect(onupdated).toHaveBeenCalledWith(expect.objectContaining({ id: 'acc-2', role: 'ADMIN', disabled: true }), "Updated account 'bob'.");
+		});
+	});
+
+	it('protects the own account even when another active admin exists', async () => {
+		const [admin, bob, carol] = makeAccounts();
+		const accounts = [admin, { ...bob, role: 'ADMIN' as const }, carol];
+
+		render(ManageAccountSheet, {
+			props: {
+				open: true,
+				account: admin,
+				accounts,
+				mediaUsers: [],
+				emailLinkingEnabled: false
+			}
+		});
+
+		expect(screen.getByRole('heading', { name: 'Manage Account · admin' })).toBeTruthy();
+		const roleGroup = screen.getByRole('radiogroup', { name: 'Account role' });
+		for (const radio of within(roleGroup).getAllByRole('radio') as HTMLButtonElement[]) {
+			expect(radio.disabled).toBe(true);
+		}
+		expect(screen.getByText('Cannot demote your own account.')).toBeTruthy();
+		expect((screen.getByRole('switch', { name: 'Disable Account' }) as HTMLButtonElement).disabled).toBe(true);
+		expect(screen.getByText('Cannot disable your own account')).toBeTruthy();
+		expect((screen.getByRole('button', { name: 'Delete' }) as HTMLButtonElement).disabled).toBe(true);
+		expect(screen.getByText('Cannot delete your own account')).toBeTruthy();
+	});
+
+	it('protects the last active admin from others and allows enabling a disabled admin', async () => {
+		authStore.principal = { ...authStore.principal!, accountId: 'acc-elsewhere' };
+		const [admin, bob, carol] = makeAccounts();
+		const disabledAdmin: AccountResponse = { ...bob, role: 'ADMIN', disabled: true };
+		const accounts = [admin, disabledAdmin, carol];
+
+		render(ManageAccountSheet, {
+			props: {
+				open: true,
+				account: admin,
+				accounts,
+				mediaUsers: [],
+				emailLinkingEnabled: false
+			}
+		});
+
+		const roleGroup = screen.getByRole('radiogroup', { name: 'Account role' });
+		for (const radio of within(roleGroup).getAllByRole('radio') as HTMLButtonElement[]) {
+			expect(radio.disabled).toBe(true);
+		}
+		expect(screen.getByText('Cannot demote the last active admin account.')).toBeTruthy();
+		expect((screen.getByRole('switch', { name: 'Disable Account' }) as HTMLButtonElement).disabled).toBe(true);
+		expect((screen.getByRole('button', { name: 'Delete' }) as HTMLButtonElement).disabled).toBe(true);
+
+		cleanup();
+		render(ManageAccountSheet, {
+			props: {
+				open: true,
+				account: disabledAdmin,
+				accounts,
+				mediaUsers: [],
+				emailLinkingEnabled: false
+			}
+		});
+		expect((screen.getByRole('switch', { name: 'Disable Account' }) as HTMLButtonElement).disabled).toBe(false);
+	});
+
+	it('edits display name and imports, removes, and uploads an account avatar', async () => {
+		const [admin, bob, carol] = makeAccounts();
+		const linkedBob: AccountResponse = {
+			...bob,
+			displayName: 'Bob B',
+			linkedMediaUserIds: ['u-plex-bob'],
+			avatarUrl: '/api/v1/users/u-plex-bob/avatar',
+			hasCustomAvatar: false
+		};
+		const imported: AccountResponse = {
+			...linkedBob,
+			avatarUrl: '/api/v1/users/acc-2/avatar?v=10',
+			avatarSourceServerId: 'srv-plex',
+			hasCustomAvatar: true
+		};
+		const patchSpy = vi.spyOn(api, 'PATCH').mockResolvedValue({
+			data: imported,
+			response: new Response(null, { status: 200 })
+		} as never);
+		const onupdated = vi.fn();
+
+		render(ManageAccountSheet, {
+			props: {
+				open: true,
+				account: linkedBob,
+				accounts: [admin, linkedBob, carol],
+				mediaUsers: makeMediaUsers(),
+				emailLinkingEnabled: false,
+				onupdated
+			}
+		});
+
+		expect((screen.getByLabelText('Display Name') as HTMLInputElement).value).toBe('Bob B');
+		expect(screen.queryByRole('button', { name: 'Remove Avatar' })).toBeNull();
+
+		const serverSelect = screen.getByLabelText('Import avatar from server') as HTMLSelectElement;
+		expect(Array.from(serverSelect.options, (o) => o.textContent?.trim())).toEqual(['Home Plex (Bob)']);
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Import Avatar' }));
+		await waitFor(() => {
+			expect(patchSpy).toHaveBeenCalledWith('/api/v1/admin/accounts/{id}', {
+				params: { path: { id: 'acc-2' } },
+				body: { importAvatarFromServerId: 'srv-plex' }
+			});
+			expect(screen.getByText('Avatar imported from Home Plex and saved.')).toBeTruthy();
+			expect((screen.getByRole('button', { name: 'Remove Avatar' }) as HTMLButtonElement).disabled).toBe(false);
+		});
+
+		const deleteSpy = vi.spyOn(api, 'DELETE').mockResolvedValueOnce({
+			data: { ...imported, avatarUrl: '/api/v1/users/u-plex-bob/avatar', avatarSourceServerId: null, hasCustomAvatar: false },
+			response: new Response(null, { status: 200 })
+		} as never);
+		await fireEvent.click(screen.getByRole('button', { name: 'Remove Avatar' }));
+		await waitFor(() => {
+			expect(deleteSpy).toHaveBeenCalledWith('/api/v1/admin/accounts/{id}/avatar', { params: { path: { id: 'acc-2' } } });
+			expect(screen.queryByRole('button', { name: 'Remove Avatar' })).toBeNull();
+		});
+
+		const fetchMock = vi.fn(
+			async () => new Response(JSON.stringify(imported), { status: 200, headers: { 'Content-Type': 'application/json' } })
+		);
+		vi.stubGlobal('fetch', fetchMock);
+		const png = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'bob.png', { type: 'image/png' });
+		await fireEvent.change(screen.getByLabelText('Upload Account Avatar'), { target: { files: [png] } });
+		await waitFor(() => expect(screen.getByRole('button', { name: 'Remove Avatar' })).toBeTruthy());
+		expect(fetchMock).toHaveBeenCalledWith(
+			'/api/v1/admin/accounts/acc-2/avatar',
+			expect.objectContaining({ method: 'PUT', headers: { 'Content-Type': 'image/png' }, body: png })
+		);
+		vi.unstubAllGlobals();
+
+		// Clearing display name sends clearDisplayName: true
+		await fireEvent.input(screen.getByLabelText('Display Name'), { target: { value: '   ' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Save Account Changes' }));
+		await waitFor(() => {
+			expect(patchSpy).toHaveBeenLastCalledWith('/api/v1/admin/accounts/{id}', {
+				params: { path: { id: 'acc-2' } },
+				body: { clearDisplayName: true }
+			});
+		});
+	});
+
+	it('closes cleanly after an avatar import without extra PATCH, and asks for a change when completely unmodified', async () => {
+		const [admin, bob, carol] = makeAccounts();
+		const linkedBob: AccountResponse = {
+			...bob,
+			linkedMediaUserIds: ['u-plex-bob'],
+			hasCustomAvatar: false
+		};
+		const patchSpy = vi.spyOn(api, 'PATCH').mockResolvedValue({
+			data: { ...linkedBob, hasCustomAvatar: true },
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		const view = render(ManageAccountSheet, {
+			props: {
+				open: true,
+				account: linkedBob,
+				accounts: [admin, linkedBob, carol],
+				mediaUsers: makeMediaUsers(),
+				emailLinkingEnabled: false
+			}
+		});
+
+		// Without any change, Save asks for a change
+		await fireEvent.click(screen.getByRole('button', { name: 'Save Account Changes' }));
+		expect(screen.getByText(/Make at least one change/)).toBeTruthy();
+
+		// After an avatar import, Save closes without issuing an extra PATCH
+		await fireEvent.click(screen.getByRole('button', { name: 'Import Avatar' }));
+		await waitFor(() => expect(screen.getByText('Avatar imported from Home Plex and saved.')).toBeTruthy());
+		const callsAfterImport = patchSpy.mock.calls.length;
+		await fireEvent.click(screen.getByRole('button', { name: 'Save Account Changes' }));
+		await waitFor(() => expect(screen.queryByRole('heading', { name: 'Manage Account · bob' })).toBeNull());
+		expect(patchSpy.mock.calls.length).toBe(callsAfterImport);
+		view.unmount();
+	});
+
+	it('manages SSO roleMode (SSO groups vs manual) and OIDC email linking mode', async () => {
+		const [admin, bob, initialCarol] = makeAccounts();
+		let carol: AccountResponse = { ...initialCarol };
+		const patchSpy = vi.spyOn(api, 'PATCH').mockImplementation((async (
+			_url: string,
+			opts: { body: { role?: 'ADMIN' | 'USER'; roleMode?: 'AUTO' | 'MANUAL' } }
+		) => {
+			carol = {
+				...carol,
+				role: opts.body.role ?? carol.role,
+				roleMode: opts.body.roleMode ?? (opts.body.role ? 'MANUAL' : carol.roleMode)
+			};
+			return { data: carol, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		const { rerender } = render(ManageAccountSheet, {
+			props: {
+				open: true,
+				account: carol,
+				accounts: [admin, bob, carol],
+				mediaUsers: makeMediaUsers(),
+				emailLinkingEnabled: true
+			}
+		});
+
+		expect(screen.getByText('OIDC')).toBeTruthy();
+		expect(screen.getByText('Role from SSO groups')).toBeTruthy();
+		expect(screen.getByText(/Password resets are unavailable for OIDC accounts/i)).toBeTruthy();
+		expect(screen.getByText(/Linked by email:/)).toBeTruthy();
+
+		const roleGroup = screen.getByRole('radiogroup', { name: 'Account role' });
+		expect(within(roleGroup).getByRole('radio', { name: 'SSO groups' }).getAttribute('aria-checked')).toBe('true');
+		await fireEvent.click(within(roleGroup).getByRole('radio', { name: 'User' }));
+		expect(screen.getByText(/SSO sign-in leaves this role as it is/)).toBeTruthy();
+		await fireEvent.click(screen.getByRole('button', { name: 'Save Account Changes' }));
+		await waitFor(() => {
+			expect(patchSpy).toHaveBeenCalledWith('/api/v1/admin/accounts/{id}', {
+				params: { path: { id: 'acc-3' } },
+				body: { role: 'USER' }
+			});
+		});
+
+		// Re-open with manual role + manual media user link mode -> switch back to AUTO
+		const manualCarol: AccountResponse = { ...carol, roleMode: 'MANUAL', mediaUserLinkMode: 'MANUAL' };
+		const putSpy = vi.spyOn(api, 'PUT').mockResolvedValue({
+			data: { ...manualCarol, mediaUserLinkMode: 'AUTO' },
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		await rerender({
+			open: true,
+			account: manualCarol,
+			accounts: [admin, bob, manualCarol],
+			mediaUsers: makeMediaUsers(),
+			emailLinkingEnabled: true
+		});
+
+		expect(screen.getByText('Role set manually')).toBeTruthy();
+		await fireEvent.click(screen.getByRole('button', { name: 'Link by email instead' }));
+		await waitFor(() => {
+			expect(putSpy).toHaveBeenCalledWith('/api/v1/admin/accounts/{id}/media-user-link-mode', {
+				params: { path: { id: 'acc-3' } },
+				body: { mode: 'AUTO' }
+			});
+		});
+
+		const updatedRoleGroup = screen.getByRole('radiogroup', { name: 'Account role' });
+		await fireEvent.click(within(updatedRoleGroup).getByRole('radio', { name: 'SSO groups' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Save Account Changes' }));
+		await waitFor(() => {
+			expect(patchSpy).toHaveBeenLastCalledWith('/api/v1/admin/accounts/{id}', {
+				params: { path: { id: 'acc-3' } },
+				body: { roleMode: 'AUTO' }
+			});
+		});
+	});
+
+	it('folds in Linked Media Users with one-per-server swap and blocks saving legacy multi-user conflicts', async () => {
+		const [admin, bob, carol] = makeAccounts();
+		const legacyBob: AccountResponse = { ...bob, linkedMediaUserIds: ['u-plex-alice', 'u-plex-bob'] };
+		const putSpy = vi.spyOn(api, 'PUT').mockResolvedValue({
+			data: { ...legacyBob, linkedMediaUserIds: ['u-plex-bob', 'u-jf-alice'] },
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		render(ManageAccountSheet, {
+			props: {
+				open: true,
+				account: legacyBob,
+				accounts: [admin, legacyBob, carol],
+				mediaUsers: makeMediaUsers(),
+				emailLinkingEnabled: false
+			}
+		});
+
+		const box = (externalId: string) =>
+			screen
+				.getAllByRole('checkbox')
+				.find((c) => c.closest('label')?.textContent?.includes(`(#${externalId})`)) as HTMLInputElement;
+		const saveBtn = () => screen.getByRole('button', { name: 'Save Account Changes' }) as HTMLButtonElement;
+
+		expect(screen.getAllByText('PLEX · Home Plex').length).toBeGreaterThanOrEqual(1);
+		expect(screen.getAllByText('JELLYFIN · Studio Jellyfin').length).toBeGreaterThanOrEqual(1);
+		expect(screen.getByRole('alert').textContent).toContain('Alice and Bob');
+		expect(saveBtn().disabled).toBe(true);
+
+		// Dropping Bob resolves the conflict
+		await fireEvent.click(box('11'));
+		await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+		expect(saveBtn().disabled).toBe(false);
+
+		// Picking Bob replaces Alice on Home Plex, and picking Jellyfin Alice adds alongside
+		await fireEvent.click(box('11'));
+		expect(box('10').checked).toBe(false);
+		expect(box('11').checked).toBe(true);
+		await fireEvent.click(box('jf-10'));
+		expect(box('11').checked).toBe(true);
+		expect(box('jf-10').checked).toBe(true);
+
+		await fireEvent.click(saveBtn());
+		await waitFor(() => {
+			expect(putSpy).toHaveBeenCalledWith('/api/v1/admin/accounts/{id}/media-users', {
+				params: { path: { id: 'acc-2' } },
+				body: { linkedMediaUserIds: ['u-plex-bob', 'u-jf-alice'] }
+			});
+		});
+	});
+
+	describe('deleting an account', () => {
+		const confirmation = () => screen.queryByRole('dialog', { name: /^Delete account/ });
+		const inConfirmation = (name: string) =>
+			Array.from(confirmation()!.querySelectorAll('button')).find((b) => b.textContent?.trim() === name)!;
+
+		it('asks first, focuses Cancel, restores focus on cancel, and differentiates SSO copy', async () => {
+			const accounts = makeAccounts();
+			const del = vi.spyOn(api, 'DELETE');
+
+			const { rerender } = render(ManageAccountSheet, {
+				props: {
+					open: true,
+					account: accounts[1],
+					accounts,
+					mediaUsers: [],
+					emailLinkingEnabled: false
+				}
+			});
+
+			const deleteTrigger = screen.getByRole('button', { name: 'Delete' });
+			await fireEvent.click(deleteTrigger);
+			await waitFor(() => expect(confirmation()).toBeTruthy());
+			expect(confirmation()!.textContent).toContain("Delete account 'bob'?");
+			expect(confirmation()!.textContent).not.toContain('SSO');
+			await waitFor(() => expect(document.activeElement).toBe(inConfirmation('Cancel')));
+
+			await fireEvent.click(inConfirmation('Cancel'));
+			await waitFor(() => expect(confirmation()).toBeNull());
+			await waitFor(() => expect(document.activeElement).toBe(deleteTrigger));
+
+			// SSO copy mentions signing in again
+			await rerender({
+				open: true,
+				account: accounts[2],
+				accounts,
+				mediaUsers: [],
+				emailLinkingEnabled: false
+			});
+			await fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+			await waitFor(() => expect(confirmation()).toBeTruthy());
+			expect(confirmation()!.textContent).toContain('They can sign in with SSO again, as a new account.');
+			await fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+			await waitFor(() => expect(confirmation()).toBeNull());
+			expect(del).not.toHaveBeenCalled();
+		});
+
+		it('deletes only once while in flight and reports errors inside the confirm dialog', async () => {
+			const accounts = makeAccounts();
+			let answer!: (value: unknown) => void;
+			const del = vi.spyOn(api, 'DELETE').mockReturnValue(new Promise((resolve) => (answer = resolve)) as never);
+			const ondeleted = vi.fn();
+
+			render(ManageAccountSheet, {
+				props: {
+					open: true,
+					account: accounts[1],
+					accounts,
+					mediaUsers: [],
+					emailLinkingEnabled: false,
+					ondeleted
+				}
+			});
+
+			await fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+			await waitFor(() => expect(confirmation()).toBeTruthy());
+			await fireEvent.click(inConfirmation('Delete Account'));
+
+			const pending = await waitFor(() => {
+				const btn = inConfirmation('Deleting…');
+				expect(btn.disabled).toBe(true);
+				return btn;
+			});
+
+			pending.disabled = false;
+			await fireEvent.click(pending);
+			await fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+			await new Promise((r) => setTimeout(r, 40));
+			expect(confirmation()).toBeTruthy();
+
+			answer({ response: new Response(null, { status: 204 }) });
+			await waitFor(() => expect(ondeleted).toHaveBeenCalledWith(accounts[1], "Deleted account 'bob'."));
+			expect(del).toHaveBeenCalledTimes(1);
+
+			// Error path keeps confirmation open and clears error on retry
+			cleanup();
+			const refused = { status: 409, title: 'Conflict', type: 'about:blank', detail: 'Cannot delete the last remaining active admin account' };
+			vi.spyOn(api, 'DELETE').mockResolvedValue({ error: refused, response: new Response(null, { status: 409 }) } as never);
+			render(ManageAccountSheet, {
+				props: {
+					open: true,
+					account: accounts[1],
+					accounts,
+					mediaUsers: [],
+					emailLinkingEnabled: false
+				}
+			});
+			await fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+			await waitFor(() => expect(confirmation()).toBeTruthy());
+			await fireEvent.click(inConfirmation('Delete Account'));
+			await waitFor(() => expect(confirmation()!.querySelector('[role="alert"]')?.textContent).toBe(refused.detail));
+			expect(inConfirmation('Delete Account').disabled).toBe(false);
+		});
+	});
+});

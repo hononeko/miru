@@ -115,9 +115,11 @@ test.describe('Admin console: Plex PIN OAuth, Tautulli import, local accounts & 
 		await expect(importSection.locator('div').filter({ hasText: /^Imported\s*0$/ }).first()).toBeVisible();
 		await expect(importSection.locator('div').filter({ hasText: /^Skipped Duplicates\s*30$/ }).first()).toBeVisible();
 
-		// --- 3. Local Account Creation, Media User Linking & Deletion ---
-		await page.getByRole('tab', { name: 'Accounts' }).click();
-		await expect(page).toHaveURL(`${miru.baseUrl}/admin#accounts`);
+		// --- 3. Local Account Creation, Media User Linking & Deletion (consolidated on /users) ---
+		// Legacy /admin#accounts URL redirects cleanly to /users
+		await page.goto(`${miru.baseUrl}/admin#accounts`);
+		await expect(page).toHaveURL(`${miru.baseUrl}/users`);
+
 		await page.getByRole('button', { name: 'Create Account' }).click();
 		const createSheet = page.getByRole('dialog');
 		await expect(createSheet.getByText('Create Local Account')).toBeVisible();
@@ -135,39 +137,41 @@ test.describe('Admin console: Plex PIN OAuth, Tautulli import, local accounts & 
 		await createSheet.getByRole('button', { name: 'Create Account' }).click();
 		await expect(createSheet).not.toBeVisible();
 
-		const accountsSection = page.locator('section').filter({ hasText: 'Accounts & Linked Media Users' });
-		const memberRow = accountsSection.locator('> div > div').filter({ hasText: 'e2e_member' });
-		await expect(memberRow).toBeVisible();
-		await expect(memberRow).toContainText('No linked media users');
+		const memberUnlinkedCard = page.getByTestId('account-only-card').filter({ hasText: 'e2e_member' });
+		await expect(memberUnlinkedCard).toBeVisible();
+		await expect(memberUnlinkedCard).toContainText('Needs media server link');
 
-		// Link Alice Admin media user to e2e_member via row overflow menu
-		await memberRow.getByRole('button', { name: 'More actions for e2e_member' }).click();
-		await page.getByRole('menuitem', { name: 'Link Users' }).click();
-		const linkSheet = page.getByRole('dialog');
-		await expect(linkSheet).toContainText('Link Media Users · e2e_member');
-		await linkSheet.locator('label').filter({ hasText: 'Alice Admin' }).locator('input[type="checkbox"]').check();
-		await linkSheet.getByRole('button', { name: 'Save Linked Users' }).click();
-		await expect(linkSheet).not.toBeVisible();
-		await expect(memberRow).toContainText('Alice Admin');
+		// Link Alice Admin media user to e2e_member inside the consolidated Manage Account sheet
+		await memberUnlinkedCard.getByRole('button', { name: /Manage/ }).click();
+		const manageSheet = page.getByRole('dialog');
+		await expect(manageSheet).toContainText('Manage Account · e2e_member');
+		await manageSheet.locator('label').filter({ hasText: 'Alice Admin' }).locator('input[type="checkbox"]').check();
+		await manageSheet.getByRole('button', { name: 'Save Account Changes' }).click();
+		await expect(manageSheet).not.toBeVisible();
 
-		// Delete e2e_member account via overflow menu, which asks first
+		// e2e_member is now merged into Alice Admin's unified user card with a Miru User badge
+		const aliceLinkedCard = page.getByTestId('user-card').filter({ hasText: 'Alice Admin' });
+		await expect(aliceLinkedCard).toContainText('@e2e_member');
+		await expect(aliceLinkedCard).toContainText('User');
+
+		// Delete e2e_member account from Manage Account sheet, which asks first and restores focus on cancel
+		await aliceLinkedCard.getByRole('button', { name: /Manage/ }).click();
+		await expect(manageSheet).toContainText('Manage Account · e2e_member');
+		const deleteBtn = manageSheet.getByRole('button', { name: 'Delete' });
 		const deleteConfirmation = page.getByRole('dialog', { name: "Delete account 'e2e_member'?" });
-		const memberOverflowBtn = memberRow.getByRole('button', { name: 'More actions for e2e_member' });
-		await memberOverflowBtn.click();
-		await page.getByRole('menuitem', { name: 'Delete' }).click();
+		await deleteBtn.click();
 		await expect(deleteConfirmation.getByRole('button', { name: 'Cancel' })).toBeFocused();
 		await deleteConfirmation.getByRole('button', { name: 'Cancel' }).click();
 		await expect(deleteConfirmation).not.toBeVisible();
-		await expect(memberOverflowBtn).toBeFocused();
-		await memberOverflowBtn.click();
-		await page.getByRole('menuitem', { name: 'Delete' }).click();
-		await deleteConfirmation.getByRole('button', { name: 'Delete' }).click();
+		await expect(deleteBtn).toBeFocused();
+		await deleteBtn.click();
+		await deleteConfirmation.getByRole('button', { name: 'Delete Account' }).click();
 		await expect(page.getByText("Deleted account 'e2e_member'.")).toBeVisible();
 		await expect(deleteConfirmation).not.toBeVisible();
-		await expect(accountsSection.locator('> div > div').filter({ hasText: 'e2e_member' })).toHaveCount(0);
+		await expect(page.getByTestId('account-only-card').filter({ hasText: 'e2e_member' })).toHaveCount(0);
 
 		// --- 4. API Key Creation (with Expiration Interval), Live Verification & Revocation ---
-		await page.getByRole('tab', { name: 'API Keys' }).click();
+		await page.goto(`${miru.baseUrl}/admin#api-keys`);
 		await expect(page).toHaveURL(`${miru.baseUrl}/admin#api-keys`);
 		await page.getByRole('button', { name: 'New API Key' }).click();
 		const keySheet = page.getByRole('dialog');

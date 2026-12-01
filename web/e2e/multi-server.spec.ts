@@ -251,14 +251,14 @@ test.describe.serial('Multi-server Plex + Jellyfin E2E (live SSE, artwork proxy,
 		// 3. Users server filtering (both Plex alice and Jellyfin alice present and disambiguated)
 		await nav.getByRole('link', { name: 'Users' }).click();
 		await expect(page).toHaveURL(`${miru.baseUrl}/users`);
-		await expect(page.getByRole('link', { name: /diana/i })).toBeVisible();
-		await expect(page.getByRole('link', { name: /@alice/i })).toHaveCount(2);
+		await expect(page.getByTestId('user-card').filter({ hasText: /diana/i })).toBeVisible();
+		await expect(page.getByTestId('user-card').filter({ hasText: /@alice/i })).toHaveCount(2);
 
 		const usersFilter = page.getByRole('group', { name: 'Filter by media server' });
 		await usersFilter.getByRole('button', { name: /Studio Jellyfin/i }).click();
-		await expect(page.getByRole('link', { name: /diana/i })).toBeVisible();
-		await expect(page.getByRole('link', { name: /@alice/i })).toHaveCount(1);
-		await expect(page.getByRole('link', { name: /Bob Viewer/i })).toHaveCount(0);
+		await expect(page.getByTestId('user-card').filter({ hasText: /diana/i })).toBeVisible();
+		await expect(page.getByTestId('user-card').filter({ hasText: /@alice/i })).toHaveCount(1);
+		await expect(page.getByTestId('user-card').filter({ hasText: /Bob Viewer/i })).toHaveCount(0);
 	});
 
 	test('shows dual-server WS readiness in Admin and enforces RBAC disambiguation for identically named Plex & Jellyfin users', async ({
@@ -297,13 +297,11 @@ test.describe.serial('Multi-server Plex + Jellyfin E2E (live SSE, artwork proxy,
 			linkedMediaUserIds: [jfAlice!.id]
 		});
 
-		await page.reload();
-		await page.getByRole('tab', { name: 'Accounts' }).click();
-		const accountsSection = page.locator('section').filter({ hasText: 'Accounts & Linked Media Users' });
-		const jfOnlyRow = accountsSection.locator('> div > div').filter({ hasText: 'jf_only_alice' });
-		await expect(jfOnlyRow).toBeVisible();
-		await jfOnlyRow.getByRole('button', { name: 'More actions for jf_only_alice' }).click();
-		await page.getByRole('menuitem', { name: 'Link Users' }).click();
+		await nav.getByRole('link', { name: 'Users' }).click();
+		await expect(page).toHaveURL(`${miru.baseUrl}/users`);
+		const jfOnlyCard = page.getByTestId('user-card').filter({ hasText: '@jf_only_alice' });
+		await expect(jfOnlyCard).toBeVisible();
+		await jfOnlyCard.getByRole('button', { name: /Manage/ }).click();
 		const linkDialog = page.getByRole('dialog');
 		await expect(linkDialog).toContainText('JELLYFIN');
 		await expect(linkDialog).toContainText('PLEX');

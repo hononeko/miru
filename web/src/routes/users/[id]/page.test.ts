@@ -559,4 +559,67 @@ describe('User profile name', () => {
 		});
 		expect(emptyRender.container.textContent).not.toContain('0.0%');
 	});
+
+	it('shows Miru account role badge and Manage button when linked, or Connect Account when media-only', async () => {
+		authStore.authMode = 'local';
+		authStore.localEnabled = true;
+		authStore.principal = {
+			accountId: 'acc-1',
+			username: 'admin',
+			email: null,
+			role: 'ADMIN',
+			linkedMediaUserIds: [],
+			authSource: 'SESSION_COOKIE',
+			authProvider: 'LOCAL',
+			avatarUrl: null
+		};
+		const linkedDetail: UserDetailResponse = {
+			...sampleDetail,
+			user: { ...sampleDetail.user, id: 'acc-2', accountId: 'acc-2', isAdmin: true }
+		};
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/users/{id}') {
+				return { data: linkedDetail, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/users/{id}/stats') {
+				return { data: sampleStats, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/admin/accounts') {
+				return {
+					data: {
+						accounts: [
+							{
+								id: 'acc-2',
+								username: 'vehkiya',
+								email: null,
+								role: 'USER',
+								roleMode: 'MANUAL',
+								disabled: false,
+								authProvider: 'LOCAL',
+								linkedMediaUserIds: ['u-1'],
+								mediaUserLinkMode: 'MANUAL',
+								emailVerified: null,
+								createdAtMs: 1_700_000_000_000,
+								updatedAtMs: 1_700_000_000_000
+							}
+						],
+						emailLinkingEnabled: false
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (url === '/api/v1/users') {
+				return { data: { users: [] }, response: new Response(null, { status: 200 }) };
+			}
+			return { data: sampleWrapped, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		render(UserProfilePage);
+		// Favors Miru role ('User') instead of Plex isAdmin: true
+		await waitFor(() => expect(screen.getByRole('button', { name: 'Manage' })).toBeTruthy());
+		expect(screen.getByText('User')).toBeTruthy();
+		expect(screen.queryByText('Admin')).toBeNull();
+		await fireEvent.click(screen.getByRole('button', { name: 'Manage' }));
+		await waitFor(() => expect(screen.getByRole('heading', { name: 'Manage Account · vehkiya' })).toBeTruthy());
+	});
 });

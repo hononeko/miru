@@ -597,15 +597,39 @@ describe('AppShell mobile Manage sheet', () => {
 
 		render(AppShell);
 
-		// Desktop sidebar keeps direct Users and Admin links
+		// Desktop sidebar keeps direct Users, Year in Review (before the Admin divider), and Admin links
 		const desktopNav = screen.getByRole('navigation', { name: 'Primary navigation' });
-		expect(within(desktopNav).getByRole('link', { name: 'Users' })).toBeTruthy();
-		expect(within(desktopNav).getByRole('link', { name: 'Admin' })).toBeTruthy();
+		expect(within(desktopNav).getAllByRole('link').map((el) => el.textContent?.trim())).toEqual([
+			'Live',
+			'History',
+			'Users',
+			'Libraries',
+			'Year in Review',
+			'Admin'
+		]);
+		const desktopWrapped = within(desktopNav).getByRole('link', { name: 'Year in Review' });
+		const desktopAdmin = within(desktopNav).getByRole('link', { name: 'Admin' });
+		expect(desktopWrapped.getAttribute('href')).toBe('/wrapped');
+		// Divider separates Year in Review from Admin in desktop sidebar
+		expect(desktopAdmin.previousElementSibling?.tagName).toBe('DIV');
+		expect(desktopWrapped.nextElementSibling).toBe(desktopAdmin.previousElementSibling);
 
-		// Mobile bottom nav collapses Users & Admin into the Manage button (5 items total)
+		// Tablet rail includes Year in Review for ADMIN too
+		const tabletNav = screen.getByRole('navigation', { name: 'Tablet navigation' });
+		expect(within(tabletNav).getAllByRole('link').map((el) => el.textContent?.trim())).toEqual([
+			'Live',
+			'History',
+			'Users',
+			'Libraries',
+			'Year in Review',
+			'Admin'
+		]);
+
+		// Mobile bottom nav keeps 5 slots (Live, History, Libraries, Manage, Profile) without adding /wrapped
 		const mobileNav = screen.getByRole('navigation', { name: 'Mobile navigation' });
 		expect(within(mobileNav).queryByRole('link', { name: 'Users' })).toBeNull();
 		expect(within(mobileNav).queryByRole('link', { name: 'Admin' })).toBeNull();
+		expect(within(mobileNav).queryByRole('link', { name: 'Year in Review' })).toBeNull();
 		expect(within(mobileNav).getAllByRole('link').map((el) => el.textContent?.trim())).toEqual([
 			'Live',
 			'History',

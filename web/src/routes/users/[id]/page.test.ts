@@ -622,4 +622,45 @@ describe('User profile name', () => {
 		await fireEvent.click(screen.getByRole('button', { name: 'Manage' }));
 		await waitFor(() => expect(screen.getByRole('heading', { name: 'Manage Account · vehkiya' })).toBeTruthy());
 	});
+
+	it('links the Year in Review Full Page action to /wrapped with userId and year, omitting userId for the admin’s own profile', async () => {
+		const year = new Date().getUTCFullYear();
+		authStore.principal = {
+			accountId: 'acc-1',
+			username: 'admin',
+			email: null,
+			role: 'ADMIN',
+			linkedMediaUserIds: [],
+			authSource: 'SESSION_COOKIE',
+			avatarUrl: null
+		};
+		render(UserProfilePage);
+
+		const fullPageLink = await screen.findByRole('link', { name: /Full Page/ });
+		expect(fullPageLink.getAttribute('href')).toBe(`/wrapped?userId=u-1&year=${year}`);
+
+		// Changing the Wrapped year updates the Full Page link
+		await fireEvent.click(screen.getByRole('radio', { name: String(year - 1) }));
+		await waitFor(() => {
+			expect(screen.getByRole('link', { name: /Full Page/ }).getAttribute('href')).toBe(
+				`/wrapped?userId=u-1&year=${year - 1}`
+			);
+		});
+
+		// Viewing own linked profile omits userId so /wrapped opens directly in personal mode
+		cleanup();
+		authStore.principal = {
+			accountId: 'acc-1',
+			username: 'admin',
+			email: null,
+			role: 'ADMIN',
+			linkedMediaUserIds: ['u-1'],
+			authSource: 'SESSION_COOKIE',
+			avatarUrl: null
+		};
+		render(UserProfilePage);
+
+		const ownFullPageLink = await screen.findByRole('link', { name: /Full Page/ });
+		expect(ownFullPageLink.getAttribute('href')).toBe(`/wrapped?year=${year}`);
+	});
 });

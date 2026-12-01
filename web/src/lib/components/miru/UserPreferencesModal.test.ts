@@ -738,4 +738,64 @@ describe('UserPreferencesModal profile', () => {
 		expect(previewRow.textContent).toContain('ago');
 		expect(screen.queryByText('Unsaved changes')).toBeNull();
 	});
+
+	it('shows the Year in Review link for linked users, admins, and AUTH_MODE=none, hides it for unlinked viewers, and navigates on click', async () => {
+		vi.mocked(goto).mockClear();
+		const savedTheme = preferencesStore.prefs.theme;
+
+		// Linked USER sees personal subtitle and clicking closes modal, reverts unsaved preview, and navigates
+		render(UserPreferencesModal);
+		const userLink = screen.getByRole('link', { name: /Year in Review/ });
+		expect(userLink.getAttribute('href')).toBe('/wrapped');
+		expect(userLink.textContent).toContain('View your annual playback highlights');
+
+		await fireEvent.click(screen.getByRole('radio', { name: savedTheme === 'light' ? 'Dark' : 'Light' }));
+		await fireEvent.click(userLink);
+		expect(preferencesStore.modalOpen).toBe(false);
+		expect(themeStore.mode).toBe(savedTheme);
+		expect(goto).toHaveBeenCalledWith('/wrapped');
+
+		// Unlinked regular USER does not see the Year in Review link
+		cleanup();
+		vi.mocked(goto).mockClear();
+		authStore.authMode = 'local';
+		authStore.principal = { ...linkedPrincipal, role: 'USER', linkedMediaUserIds: [] };
+		preferencesStore.openModal();
+		render(UserPreferencesModal);
+		expect(screen.queryByRole('link', { name: /Year in Review/ })).toBeNull();
+
+		// Unlinked ADMIN sees the Year in Review link with server-wide subtitle
+		cleanup();
+		authStore.principal = { ...linkedPrincipal, role: 'ADMIN', linkedMediaUserIds: [] };
+		preferencesStore.openModal();
+		render(UserPreferencesModal);
+		const adminLink = screen.getByRole('link', { name: /Year in Review/ });
+		expect(adminLink.getAttribute('href')).toBe('/wrapped');
+		expect(adminLink.textContent).toContain('View server-wide annual playback highlights');
+
+		// Linked ADMIN sees personal subtitle
+		cleanup();
+		authStore.principal = { ...linkedPrincipal, role: 'ADMIN', linkedMediaUserIds: ['u-plex'] };
+		preferencesStore.openModal();
+		render(UserPreferencesModal);
+		expect(screen.getByRole('link', { name: /Year in Review/ }).textContent).toContain(
+			'View your annual playback highlights'
+		);
+
+		// AUTH_MODE=none shows the server-wide link
+		cleanup();
+		authStore.authMode = 'none';
+		authStore.principal = {
+			...linkedPrincipal,
+			role: 'ADMIN',
+			linkedMediaUserIds: [],
+			authSource: 'DEV_BYPASS',
+			authProvider: 'NONE'
+		};
+		preferencesStore.openModal();
+		render(UserPreferencesModal);
+		expect(screen.getByRole('link', { name: /Year in Review/ }).textContent).toContain(
+			'View server-wide annual playback highlights'
+		);
+	});
 });

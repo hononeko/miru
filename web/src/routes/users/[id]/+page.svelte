@@ -169,6 +169,28 @@
 		return Array.from(years).sort((a, b) => b - a);
 	});
 
+	const isOwnWrappedSubject = $derived.by(() => {
+		if (!detail || !authStore.principal) return false;
+		const principalAccountId = authStore.principal.accountId;
+		if (
+			principalAccountId &&
+			(detail.user.accountId === principalAccountId || detail.user.id === principalAccountId)
+		) {
+			return true;
+		}
+		return (authStore.principal.linkedMediaUserIds ?? []).includes(detail.user.id);
+	});
+
+	const wrappedFullPageHref = $derived.by(() => {
+		if (!detail) return null;
+		const params = new URLSearchParams();
+		if (!isOwnWrappedSubject) {
+			params.set('userId', detail.user.id);
+		}
+		params.set('year', String(wrappedYear));
+		return `/wrapped?${params.toString()}`;
+	});
+
 	const linkedAccount = $derived(
 		accountsEnabled && detail?.user.accountId
 			? (accounts.find((a) => a.id === detail!.user.accountId) ?? null)
@@ -719,6 +741,7 @@
 				subjectName={detail.user.displayName || detail.user.username || 'User'}
 				{analyticsMetric}
 				serverId={userServerId}
+				fullPageHref={wrappedFullPageHref}
 			/>
 
 			<!-- Recent Plays -->

@@ -32,7 +32,7 @@ Defined in `web/vite.config.ts` (`tsconfig` in `web/tsconfig.json`):
 | Library detail | `web/src/routes/libraries/[key]/+page.svelte` | Auth | Direct route for a library section's growth stats, recent items, and stale-media cleanup (`ADMIN`) |
 | Users | `web/src/routes/users/+page.svelte` | `ADMIN` | Unified People & Access directory merging linked viewers, media-only viewers, and unlinked Miru accounts; Miru role badges, access & server filters, `CreateAccountSheet`, `ManageAccountSheet`, `LinkMediaUserSheet` |
 | User detail | `web/src/routes/users/[id]/+page.svelte` | Auth (self or `ADMIN`) | Per-user stats, daily plays, recent plays, Miru role badge, `UserNameEditor`, `ManageAccountSheet`/`LinkMediaUserSheet` (`ADMIN`), `WrappedSection` |
-| Wrapped | `web/src/routes/wrapped/+page.svelte` | Auth | Viewer-accessible Year in Review across years & servers (`WrappedSection`, `BarChart`) |
+| Wrapped | `web/src/routes/wrapped/+page.svelte` | Auth | Year in Review across years & servers for all roles, with admin My Review / Server-wide scope toggle and `?userId=` / `?year=` deep-links (`BarChart`, `KpiCard`) |
 | Admin | `web/src/routes/admin/+page.svelte` | `ADMIN` | URL-synced tabbed sections (Servers, API Keys, Guardrails, Webhooks, Import; legacy `#accounts`/`?section=accounts` redirects to `/users`): multi-server Plex OAuth & Jellyfin Quick Connect/disconnect/remove, API keys, guardrails & audit log, `WebhooksPanel`, Tautulli import |
 | Login | `web/src/routes/login/+page.svelte` | Public | Local login + OIDC SSO redirect button |
 | Setup | `web/src/routes/setup/+page.svelte` | Public (first-run) | Initial local admin account creation when `setupRequired` is true |

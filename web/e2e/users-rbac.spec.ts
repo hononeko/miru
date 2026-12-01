@@ -65,6 +65,7 @@ test.describe('Users & RBAC isolation (ADMIN vs scoped USER vs unlinked USER)', 
 		await loginViaUi(page, miru.baseUrl, E2E_ADMIN_USERNAME, E2E_ADMIN_PASSWORD);
 		const nav = page.getByRole('navigation', { name: 'Primary navigation' });
 		await expect(nav.getByRole('link', { name: 'Admin' })).toBeVisible();
+		await expect(nav.getByRole('link', { name: 'Year in Review' })).toBeVisible();
 
 		await nav.getByRole('link', { name: 'Users' }).click();
 		await expect(page).toHaveURL(`${miru.baseUrl}/users`);
@@ -94,6 +95,16 @@ test.describe('Users & RBAC isolation (ADMIN vs scoped USER vs unlinked USER)', 
 		await expect(page.getByRole('dialog')).toContainText('Monthly Activity');
 		await page.keyboard.press('Escape');
 		await expect(page.getByRole('heading', { name: 'Recent Plays' })).toBeVisible();
+
+		// Deep-link to Bob's full Year in Review page and navigate back to server-wide /wrapped
+		await page.getByRole('link', { name: /Full Page/ }).click();
+		await expect(page).toHaveURL(new RegExp(`${miru.baseUrl}/wrapped\\?userId=${bobMediaUserId}&year=\\d{4}`));
+		await expect(page.getByRole('heading', { name: 'Year in Review' })).toBeVisible();
+		await expect(page.getByTestId('page-header')).toContainText('Bob Viewer');
+		await expect(page.getByRole('link', { name: /User profile/ })).toHaveAttribute('href', `/users/${bobMediaUserId}`);
+		await page.getByRole('link', { name: 'Server-wide' }).click();
+		await expect(page).toHaveURL(`${miru.baseUrl}/wrapped`);
+		await expect(page.getByTestId('page-header')).toContainText('Server-wide');
 
 		// Visit /admin as admin
 		await nav.getByRole('link', { name: 'Admin' }).click();

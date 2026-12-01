@@ -20,6 +20,7 @@ import app.hononeko.miru.persistence.model.RewatchedMediaRollupCandidate
 import app.hononeko.miru.persistence.model.SessionFinalizationOutcome
 import app.hononeko.miru.persistence.model.SessionFinalizationRequest
 import app.hononeko.miru.persistence.model.StreamTechRecord
+import app.hononeko.miru.persistence.model.TopMediaRankingStrategy
 import app.hononeko.miru.persistence.model.TopMediaSortMetric
 import app.hononeko.miru.persistence.model.TopMediaStatsRollup
 import app.hononeko.miru.persistence.model.UserRecord
@@ -106,6 +107,8 @@ private class RawRowReference(
         limit: Int,
         movieMetric: TopMediaSortMetric,
         showMetric: TopMediaSortMetric,
+        rankingStrategy: TopMediaRankingStrategy,
+        watchedThresholdPercent: Int,
     ): Either<MiruError.PersistenceError, TopMediaStatsRollup> =
         super<PlaybackHistoryRepository>.aggregateTopMediaStats(
             serverId = serverId,
@@ -116,6 +119,8 @@ private class RawRowReference(
             limit = limit,
             movieMetric = movieMetric,
             showMetric = showMetric,
+            rankingStrategy = rankingStrategy,
+            watchedThresholdPercent = watchedThresholdPercent,
         )
 
     override suspend fun aggregateMostRewatched(
@@ -125,8 +130,17 @@ private class RawRowReference(
         toMs: Long?,
         metric: TopMediaSortMetric,
         limit: Int,
+        watchedThresholdPercent: Int,
     ): Either<MiruError.PersistenceError, List<RewatchedMediaRollupCandidate>> =
-        super<PlaybackHistoryRepository>.aggregateMostRewatched(serverId, userIds, fromMs, toMs, metric, limit)
+        super<PlaybackHistoryRepository>.aggregateMostRewatched(
+            serverId = serverId,
+            userIds = userIds,
+            fromMs = fromMs,
+            toMs = toMs,
+            metric = metric,
+            limit = limit,
+            watchedThresholdPercent = watchedThresholdPercent,
+        )
 
     override suspend fun forEachDailyMediaPlay(
         serverId: String?,
@@ -164,6 +178,10 @@ fun analyticsPushdownParitySpec(handleProvider: () -> DatabaseHandle): TestFacto
 
             test("keeps rollups and state in sync across server delete cascade and recovers from rollback drift") {
                 assertServerDeleteAndDriftRecovery(handleProvider())
+            }
+
+            test("ranks Wrapped Top Movies, Hybrid 3b Top Shows, unified movie identity, and true Most Rewatched with exact parity") {
+                assertMru140RankingParity(handleProvider())
             }
         }
     }
@@ -847,3 +865,336 @@ private fun parityPlay(
         startedAtMs = stoppedAtMs - watchedSec * 1_000L,
         stoppedAtMs = stoppedAtMs,
     )
+
+@Suppress("LongMethod")
+private suspend fun assertMru140RankingParity(handle: DatabaseHandle) {
+    val servers = ExposedMediaServerRepository(handle)
+    val users = ExposedUserRepository(handle)
+    val accounts = ExposedAuthAccountRepository(handle)
+    val library = ExposedLibraryRepository(handle)
+    val history = ExposedPlaybackHistoryRepository(handle)
+
+    for ((id, type) in listOf("srv-plex" to "PLEX", "srv-jf" to "JELLYFIN")) {
+        servers
+            .upsert(
+                MediaServerRecord(
+                    id = id,
+                    name = id,
+                    serverType = type,
+                    machineId = "mach-$id",
+                    baseUrl = "http://$id.local",
+                    createdAtMs = 1_000L,
+                    updatedAtMs = 1_000L,
+                ),
+            ).shouldBeRight()
+    }
+    // 5 canonical viewers: Alice (linked u-alice-plex + u-alice-jf), Bob, Carol, Dave, Eve
+    val userDefs =
+        listOf(
+            "u-alice-plex" to "srv-plex",
+            "u-alice-jf" to "srv-jf",
+            "u-bob" to "srv-plex",
+            "u-carol" to "srv-plex",
+            "u-dave" to "srv-plex",
+            "u-eve" to "srv-plex",
+        )
+    for ((uid, sid) in userDefs) {
+        users
+            .upsert(
+                UserRecord(
+                    id = uid,
+                    serverId = sid,
+                    externalUserId = "ext-$uid",
+                    username = uid,
+                    createdAtMs = 1_000L,
+                    updatedAtMs = 1_000L,
+                ),
+            ).shouldBeRight()
+    }
+    accounts
+        .insert(
+            AuthAccountRecord(
+                id = "acc-alice",
+                username = "alice",
+                usernameNormalized = "alice",
+                passwordHash = "hash",
+                role = "USER",
+                createdAtMs = 1_000L,
+                updatedAtMs = 1_000L,
+            ),
+        ).shouldBeRight()
+    accounts.replaceLinkedMediaUserIds("acc-alice", setOf("u-alice-plex", "u-alice-jf"), createdAtMs = 1_000L).shouldBeRight()
+
+    val baseMs = Instant.parse("2026-06-15T12:00:00Z").toEpochMilli()
+    var seq = 0L
+    suspend fun recordPlay(
+        serverId: String = "srv-plex",
+        userId: String,
+        mediaType: String,
+        ratingKey: String,
+        title: String,
+        grandparentTitle: String? = null,
+        year: Int? = null,
+        durationMs: Long,
+        watchedSec: Int,
+        isWatched: Boolean,
+        thumbPath: String? = "/library/metadata/$ratingKey/thumb",
+    ) {
+        val stopped = baseMs + (++seq) * 10_000L
+        history
+            .insert(
+                PlaybackHistoryRecord(
+                    id = "mru140-$seq",
+                    serverId = serverId,
+                    userId = userId,
+                    media =
+                        MediaMetadataRecord(
+                            ratingKey = ratingKey,
+                            mediaType = mediaType,
+                            title = title,
+                            grandparentTitle = grandparentTitle,
+                            year = year,
+                            thumbPath = thumbPath,
+                            durationMs = durationMs,
+                        ),
+                    viewOffsetMs = watchedSec * 1_000L,
+                    watchedDurationSec = watchedSec,
+                    completionPercent = if (isWatched) 95.0 else 40.0,
+                    isWatched = isWatched,
+                    streamTech = StreamTechRecord(streamDecision = "direct_play"),
+                    player = PlayerRecord(playerPlatform = "tvOS", playerProduct = "Plex"),
+                    startedAtMs = stopped - watchedSec * 1_000L,
+                    stoppedAtMs = stopped,
+                ),
+            ).shouldBeRight()
+    }
+
+    // 1. Unified movie identity across servers + Unicode title (Amélie) + year disambiguation (Dune 1984 vs 2021)
+    // Alice watches "Amélie" (2001) on Plex AND on Jellyfin (different ratingKeys) -> E = 2 for Alice (true rewatch!)
+    recordPlay(
+        "srv-plex", "u-alice-plex", "movie", "rk-amelie-plex", "  Amélie  ",
+        year = 2001, durationMs = 7_200_000L, watchedSec = 7_000, isWatched = true,
+    )
+    recordPlay(
+        "srv-jf", "u-alice-jf", "movie", "rk-amelie-jf", "amélie",
+        year = 2001, durationMs = 7_200_000L, watchedSec = 7_100, isWatched = true,
+    )
+    // Bob & Carol each watch "Amélie" once -> 3 unique canonical completed viewers!
+    recordPlay(
+        "srv-plex", "u-bob", "movie", "rk-amelie-plex", "Amélie",
+        year = 2001, durationMs = 7_200_000L, watchedSec = 6_900, isWatched = true,
+    )
+    recordPlay(
+        "srv-plex", "u-carol", "movie", "rk-amelie-plex", "Amélie",
+        year = 2001, durationMs = 7_200_000L, watchedSec = 6_800, isWatched = true,
+    )
+
+    // 2. Two-sitting split (50% + 50% -> E = 1, NOT rewatched) and 3m scrub-to-end (100% + 3% -> E = 1, NOT rewatched)
+    recordPlay(
+        "srv-plex", "u-bob", "movie", "rk-split", "Split Sitting",
+        year = 2020, durationMs = 6_000_000L, watchedSec = 3_000, isWatched = false,
+    )
+    recordPlay(
+        "srv-plex", "u-bob", "movie", "rk-split", "Split Sitting",
+        year = 2020, durationMs = 6_000_000L, watchedSec = 3_000, isWatched = true,
+    )
+    recordPlay(
+        "srv-plex", "u-bob", "movie", "rk-scrub", "Post Credits",
+        year = 2021, durationMs = 6_000_000L, watchedSec = 6_000, isWatched = true,
+    )
+    recordPlay(
+        "srv-plex", "u-bob", "movie", "rk-scrub", "Post Credits",
+        year = 2021, durationMs = 6_000_000L, watchedSec = 180, isWatched = true,
+    )
+    // Aborted play (10%, isWatched = false -> E = 0)
+    recordPlay(
+        "srv-plex", "u-bob", "movie", "rk-abort", "Aborted Flick",
+        year = 2022, durationMs = 7_200_000L, watchedSec = 720, isWatched = false,
+    )
+    // Legacy Tautulli row (durationMs = 0, watchedSec = 0, isWatched = true -> E = 1)
+    recordPlay(
+        "srv-plex", "u-bob", "movie", "rk-legacy", "Legacy Import",
+        year = 1999, durationMs = 0L, watchedSec = 0, isWatched = true,
+    )
+
+    // 3. Same-title different-year disambiguation: Dune (1984) vs Dune (2021)
+    recordPlay(
+        "srv-plex", "u-dave", "movie", "rk-dune-84", "Dune",
+        year = 1984, durationMs = 8_000_000L, watchedSec = 7_800, isWatched = true,
+    )
+    recordPlay(
+        "srv-plex", "u-dave", "movie", "rk-dune-21", "Dune",
+        year = 2021, durationMs = 9_300_000L, watchedSec = 9_000, isWatched = true,
+    )
+
+    // 4. Two different users watching an episode once each -> NOT a rewatch; one user watching an episode twice -> IS a rewatch!
+    recordPlay(
+        "srv-plex", "u-bob", "episode", "ep-shared", "Shared Ep",
+        grandparentTitle = "Shared Show", durationMs = 3_000_000L, watchedSec = 2_900, isWatched = true,
+    )
+    recordPlay(
+        "srv-plex", "u-carol", "episode", "ep-shared", "Shared Ep",
+        grandparentTitle = "Shared Show", durationMs = 3_000_000L, watchedSec = 2_900, isWatched = true,
+    )
+    recordPlay(
+        "srv-plex", "u-carol", "episode", "ep-fav", "Favorite Ep",
+        grandparentTitle = "Shared Show", durationMs = 3_000_000L, watchedSec = 2_900, isWatched = true,
+    )
+    recordPlay(
+        "srv-plex", "u-carol", "episode", "ep-fav", "Favorite Ep",
+        grandparentTitle = "Shared Show", durationMs = 3_000_000L, watchedSec = 2_950, isWatched = true,
+    )
+
+    // 5. Hybrid 3b Server-wide Top Shows:
+    //    Breaking Bad: 5 users * 4 eps = 5 * sqrt(4) = 10.0
+    //    Severance: 4 users * 4 eps = 4 * sqrt(4) = 8.0
+    //    The Office: 1 user * 49 eps = 1 * sqrt(49) = 7.0
+    //    Pilot Show: 5 users * 1 ep = 5 * 1.0 = 5.0
+    val allFiveUsers = listOf("u-alice-plex", "u-bob", "u-carol", "u-dave", "u-eve")
+    for (u in allFiveUsers) {
+        for (ep in 1..4) {
+            recordPlay(
+                "srv-plex", u, "episode", "bb-$ep", "BB Ep $ep",
+                grandparentTitle = "Breaking Bad", durationMs = 3_000_000L, watchedSec = 2_800, isWatched = true,
+            )
+        }
+    }
+    for (u in allFiveUsers.take(4)) {
+        for (ep in 1..4) {
+            recordPlay(
+                "srv-plex", u, "episode", "sev-$ep", "Sev Ep $ep",
+                grandparentTitle = "Severance", durationMs = 3_000_000L, watchedSec = 2_800, isWatched = true,
+            )
+        }
+    }
+    for (ep in 1..49) {
+        recordPlay(
+            "srv-plex", "u-eve", "episode", "off-$ep", "Office Ep $ep",
+            grandparentTitle = "The Office", durationMs = 1_320_000L, watchedSec = 1_260, isWatched = true,
+        )
+    }
+    for (u in allFiveUsers) {
+        recordPlay(
+            "srv-plex", u, "episode", "pilot-1", "Pilot Ep 1",
+            grandparentTitle = "Pilot Show", durationMs = 3_000_000L, watchedSec = 2_800, isWatched = true,
+        )
+    }
+
+    history.reconcileStatsRollupsIfNeeded(PARITY_NOW_MS).shouldBeRight() shouldBe false
+
+    val pushedDown =
+        HistoryAndStatsService(
+            playbackHistoryRepository = history,
+            userRepository = users,
+            clock = { PARITY_NOW_MS },
+            mediaServerRepository = servers,
+            authAccountRepository = accounts,
+            libraryRepository = library,
+        )
+    val rawRows =
+        HistoryAndStatsService(
+            playbackHistoryRepository = RawRowReference(history),
+            userRepository = users,
+            clock = { PARITY_NOW_MS },
+            mediaServerRepository = servers,
+            authAccountRepository = accounts,
+            libraryRepository = library,
+        )
+
+    val admin = MiruPrincipal(accountId = "acc-admin", username = "admin", role = MiruRole.ADMIN)
+    val alicePrincipal =
+        MiruPrincipal(
+            accountId = "acc-alice",
+            username = "alice",
+            role = MiruRole.USER,
+            linkedMediaUserIds = setOf("u-alice-plex", "u-alice-jf"),
+        )
+    val bobPrincipal =
+        MiruPrincipal(
+            accountId = "acc-bob",
+            username = "bob",
+            role = MiruRole.USER,
+            linkedMediaUserIds = setOf("u-bob"),
+        )
+
+    // Server-wide Wrapped (multi-user): VIEWERS mode, Hybrid 3b shows, true rewatches, exact parity!
+    for (metric in listOf("plays", "duration")) {
+        val serverWrapped = pushedDown.getWrappedStats(admin, "2026", metricRaw = metric).shouldBeRight()
+        serverWrapped shouldBe rawRows.getWrappedStats(admin, "2026", metricRaw = metric).shouldBeRight()
+        serverWrapped.topMoviesRankingMode shouldBe "viewers"
+        serverWrapped.topMovies.first().let { amelie ->
+            amelie.title shouldBe "Amélie"
+            amelie.ratingKey shouldBe "rk-amelie-plex"
+            amelie.year shouldBe 2001
+            amelie.uniqueViewers shouldBe 3
+            amelie.completedPlayCount shouldBe 4L
+        }
+        // Dune (1984) and Dune (2021) remain distinct entries
+        serverWrapped.topMovies.filter { it.title == "Dune" }.map { it.year }.toSet() shouldBe setOf(1984, 2021)
+        // True Most Rewatched: only Amélie (Alice E=2) and Favorite Ep (Carol E=2); NOT Split Sitting, Post Credits, or Shared Ep!
+        serverWrapped.mostRewatched.map { it.title }.toSet() shouldBe setOf("Amélie", "Favorite Ep")
+        serverWrapped.mostRewatched.all {
+            it.uniqueRewatchers == 1 && it.rewatchCount == 1L && it.completedPlayCount == 2L
+        } shouldBe true
+        if (metric == "plays") {
+            serverWrapped.topShows.take(4).map { it.title } shouldBe listOf("Breaking Bad", "Severance", "The Office", "Pilot Show")
+            serverWrapped.topShows.first().uniqueViewers shouldBe 5
+        }
+    }
+
+    // Personal Wrapped for Alice (rewatched Amélie -> WATCHES mode, uniqueViewers/uniqueRewatchers omitted!)
+    val aliceWrapped = pushedDown.getWrappedStats(alicePrincipal, "2026").shouldBeRight()
+    aliceWrapped shouldBe rawRows.getWrappedStats(alicePrincipal, "2026").shouldBeRight()
+    aliceWrapped.topMoviesRankingMode shouldBe "watches"
+    aliceWrapped.topMovies.single().let { amelie ->
+        amelie.completedPlayCount shouldBe 2L
+        amelie.uniqueViewers shouldBe null
+        amelie.year shouldBe 2001
+    }
+    aliceWrapped.mostRewatched.single().let { rewatched ->
+        rewatched.completedPlayCount shouldBe 2L
+        rewatched.rewatchCount shouldBe 1L
+        rewatched.uniqueRewatchers shouldBe null
+    }
+
+    // Personal Wrapped for Bob (all movies E <= 1 -> LONGEST mode, no rewatches!)
+    val bobWrapped = pushedDown.getWrappedStats(bobPrincipal, "2026").shouldBeRight()
+    bobWrapped shouldBe rawRows.getWrappedStats(bobPrincipal, "2026").shouldBeRight()
+    bobWrapped.topMoviesRankingMode shouldBe "longest"
+    bobWrapped.mostRewatched shouldHaveSize 0
+    bobWrapped.topMovies.all { it.uniqueViewers == null } shouldBe true
+    // Completed movies (E=1) sorted by watchDurationSec DESC, ahead of Aborted Flick (E=0)
+    bobWrapped.topMovies.last().title shouldBe "Aborted Flick"
+
+    // Server-wide Wrapped scoped to srv-jf (single user u-alice-jf -> auto-degrades to LONGEST since E=1 on srv-jf!)
+    val jfOnlyWrapped = pushedDown.getWrappedStats(admin, "2026", serverId = "srv-jf").shouldBeRight()
+    jfOnlyWrapped shouldBe rawRows.getWrappedStats(admin, "2026", serverId = "srv-jf").shouldBeRight()
+    jfOnlyWrapped.topMoviesRankingMode shouldBe "longest"
+    jfOnlyWrapped.topMovies.single().uniqueViewers shouldBe 1
+
+    // Direct rollup boundary parity for WRAPPED strategy across partial & full month splits
+    val partialFrom = Instant.parse("2026-06-15T00:00:00Z").toEpochMilli()
+    val partialTo = Instant.parse("2026-06-16T00:00:00Z").toEpochMilli()
+    for (uids in listOf(null, setOf("u-alice-plex", "u-alice-jf"))) {
+        history
+            .aggregateTopMediaStats(
+                userIds = uids,
+                fromMs = partialFrom,
+                toMs = partialTo,
+                rankingStrategy = TopMediaRankingStrategy.WRAPPED,
+            ).shouldBeRight() shouldBe
+            RawRowReference(history)
+                .aggregateTopMediaStats(
+                    userIds = uids,
+                    fromMs = partialFrom,
+                    toMs = partialTo,
+                    rankingStrategy = TopMediaRankingStrategy.WRAPPED,
+                ).shouldBeRight()
+        history
+            .aggregateMostRewatched(userIds = uids, fromMs = partialFrom, toMs = partialTo)
+            .shouldBeRight() shouldBe
+            RawRowReference(history)
+                .aggregateMostRewatched(userIds = uids, fromMs = partialFrom, toMs = partialTo)
+                .shouldBeRight()
+    }
+}

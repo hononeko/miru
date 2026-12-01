@@ -348,6 +348,7 @@ private fun historyMovieRecord(
     player: PlayerRecord,
     startedAt: String,
     stoppedAt: String,
+    durationMs: Long = 7_500_000L,
 ): PlaybackHistoryRecord =
     PlaybackHistoryRecord(
         id = id,
@@ -361,7 +362,7 @@ private fun historyMovieRecord(
                 year = year,
                 thumbPath = thumbPath,
                 librarySectionKey = "sec-movies",
-                durationMs = 7_500_000L,
+                durationMs = durationMs,
             ),
         viewOffsetMs = watchedDurationSec * 1_000L,
         watchedDurationSec = watchedDurationSec,
@@ -1534,6 +1535,7 @@ class HistoryStatsRoutesTest :
                             player = appleTvPlayer,
                             startedAt = "2026-04-12T18:00:00Z",
                             stoppedAt = "2026-04-12T18:20:00Z",
+                            durationMs = 1_000_000L,
                         ).copy(serverId = "srv-plex"),
                         historyMovieRecord(
                             id = "m-jf-1",
@@ -1549,6 +1551,7 @@ class HistoryStatsRoutesTest :
                             player = jfWebPlayer,
                             startedAt = "2026-04-13T18:00:00Z",
                             stoppedAt = "2026-04-13T18:40:00Z",
+                            durationMs = 2_000_000L,
                         ).copy(serverId = "srv-jf"),
                         historyMovieRecord(
                             id = "m-plex-2",
@@ -1700,16 +1703,24 @@ class HistoryStatsRoutesTest :
                     clients.players.map { it.name to it.playCount } shouldContainExactly
                         listOf("Jellyfin Web" to 2L, "Plex for Apple TV" to 2L)
 
-                    val wrapped =
-                        MiruJson.decodeFromString<WrappedStatsResponse>(
-                            client.get("/api/v1/stats/wrapped/2026?userId=${elenaAccount.account.id}") {
-                                cookie(SESSION_COOKIE_NAME, elenaLogin.signedToken)
-                            }.bodyAsText(),
-                        )
+                    val wrappedBody =
+                        client.get("/api/v1/stats/wrapped/2026?userId=${elenaAccount.account.id}") {
+                            cookie(SESSION_COOKIE_NAME, elenaLogin.signedToken)
+                        }.bodyAsText()
+                    wrappedBody.contains("uniqueViewers") shouldBe false
+                    wrappedBody.contains("uniqueRewatchers") shouldBe false
+                    val wrapped = MiruJson.decodeFromString<WrappedStatsResponse>(wrappedBody)
                     wrapped.userId shouldBe elenaAccount.account.id
                     wrapped.totalPlays shouldBe 4L
                     wrapped.totalWatchDurationSec shouldBe 7_000L
                     wrapped.longestBingeStreakDays shouldBe 3
+                    wrapped.topMoviesRankingMode shouldBe "watches"
+                    wrapped.topMovies.all { it.uniqueViewers == null } shouldBe true
+                    wrapped.mostRewatched.single().let { rewatched ->
+                        rewatched.completedPlayCount shouldBe 2L
+                        rewatched.rewatchCount shouldBe 1L
+                        rewatched.uniqueRewatchers shouldBe null
+                    }
 
                     // 5. Fail-closed USER RBAC blocks accessing Bob by media user ID
                     client.get("/api/v1/users/u-plex-bob/stats") {
@@ -2179,6 +2190,7 @@ class HistoryStatsRoutesTest :
                                 player = PlayerRecord(playerName = "Alice's iPhone", playerPlatform = "Flutter", playerProduct = "Plezy"),
                                 startedAt = "2026-04-0${i}T18:00:00Z",
                                 stoppedAt = "2026-04-0${i}T18:30:00Z",
+                                durationMs = 1_800_000L,
                             ),
                         ).shouldBeRight()
                 }

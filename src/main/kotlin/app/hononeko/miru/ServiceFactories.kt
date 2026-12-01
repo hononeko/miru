@@ -42,6 +42,7 @@ internal fun createHistoryAndStatsService(
     statsCache: StatsResultCache,
     libraryRepository: LibraryRepository? = null,
     transactionRunner: DatabaseTransactionRunner = DatabaseTransactionRunner.Noop,
+    watchedThresholdPercent: Int = app.hononeko.miru.persistence.repository.DEFAULT_WATCHED_THRESHOLD_PERCENT,
 ): HistoryAndStatsService =
     HistoryAndStatsService(
         playbackHistoryRepository = playbackHistoryRepository,
@@ -51,6 +52,7 @@ internal fun createHistoryAndStatsService(
         statsCache = statsCache,
         libraryRepository = libraryRepository,
         transactionRunner = transactionRunner,
+        watchedThresholdPercent = watchedThresholdPercent,
     )
 
 internal fun createTautulliImporterService(

@@ -283,6 +283,8 @@ object MonthlyMediaRollupsTable : Table("monthly_media_rollups") {
     val mediaKey = text("media_key")
     val playCount = long("play_count").default(0L)
     val watchDurationSec = long("watch_duration_sec").default(0L)
+    val completedPlays = long("completed_plays").default(0L)
+    val watchRatioBp = long("watch_ratio_bp").default(0L)
 
     override val primaryKey = PrimaryKey(utcMonth, serverId, userId, mediaType, mediaKey)
 }
@@ -294,6 +296,8 @@ object ServerMonthlyMediaRollupsTable : Table("server_monthly_media_rollups") {
     val mediaKey = text("media_key")
     val playCount = long("play_count").default(0L)
     val watchDurationSec = long("watch_duration_sec").default(0L)
+    val completedPlays = long("completed_plays").default(0L)
+    val watchRatioBp = long("watch_ratio_bp").default(0L)
 
     override val primaryKey = PrimaryKey(utcMonth, serverId, mediaType, mediaKey)
 }
@@ -305,6 +309,8 @@ object YearlyMediaRollupsTable : Table("yearly_media_rollups") {
     val mediaKey = text("media_key")
     val playCount = long("play_count").default(0L)
     val watchDurationSec = long("watch_duration_sec").default(0L)
+    val completedPlays = long("completed_plays").default(0L)
+    val watchRatioBp = long("watch_ratio_bp").default(0L)
 
     override val primaryKey = PrimaryKey(utcYear, serverId, mediaType, mediaKey)
 }

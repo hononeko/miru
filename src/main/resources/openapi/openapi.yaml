@@ -6053,6 +6053,22 @@ components:
           description: >-
             Whether the media item is present in Miru's synced library cache (`false` when known
             removed after a completed library sync; `null`/omitted when unknown).
+        completedPlayCount:
+          type: integer
+          format: int64
+          nullable: true
+          description: >-
+            Effective completed watches (`E`) accounting for watched status and accumulated watch ratio.
+        uniqueViewers:
+          type: integer
+          nullable: true
+          description: >-
+            Distinct canonical viewers who completed the item (populated only on admin server-wide
+            Wrapped responses; omitted on scoped user requests).
+        year:
+          type: integer
+          nullable: true
+          description: Release year of the media item when available.
 
     PlatformStatDto:
       type: object
@@ -6141,6 +6157,24 @@ components:
           description: >-
             Whether the media item is present in Miru's synced library cache (`false` when known
             removed after a completed library sync; `null`/omitted when unknown).
+        completedPlayCount:
+          type: integer
+          format: int64
+          nullable: true
+          description: >-
+            Total effective completed watches (`SUM(E_u)`) across rewatching viewers (`E_u >= 2`).
+        rewatchCount:
+          type: integer
+          format: int64
+          nullable: true
+          description: >-
+            Total repeat completions (`SUM(E_u - 1)`) across rewatching viewers (`E_u >= 2`).
+        uniqueRewatchers:
+          type: integer
+          nullable: true
+          description: >-
+            Distinct canonical viewers who completed the item at least twice (populated only on
+            admin server-wide responses; omitted on scoped user requests).
 
     HeatmapCellDto:
       type: object
@@ -6387,6 +6421,14 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/WrappedMonthStatDto'
+        topMoviesRankingMode:
+          type: string
+          enum: [viewers, watches, longest]
+          nullable: true
+          description: >-
+            Ranking mode used to order `topMovies`: `viewers` (server-wide multi-user canonical
+            reach), `watches` (effective completions), or `longest` (watch duration when no movie
+            exceeds 1 effective completion).
 
     UserStatsResponse:
       type: object

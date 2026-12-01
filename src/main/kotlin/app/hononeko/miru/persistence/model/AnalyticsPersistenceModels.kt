@@ -23,6 +23,21 @@ enum class TopMediaSortMetric {
     DURATION,
 }
 
+/** Ranking strategy selector distinguishing Overview/User leaderboards from Year in Review (Wrapped). */
+enum class TopMediaRankingStrategy {
+    OVERVIEW,
+    WRAPPED,
+}
+
+/** Ranking mode used to order Wrapped `topMovies` for the resolved scope. */
+enum class TopMoviesRankingMode(
+    val code: String,
+) {
+    VIEWERS("viewers"),
+    WATCHES("watches"),
+    LONGEST("longest"),
+}
+
 /** Aggregated playback counters for one `(streamDecision, hwTranscode)` pair across a stats window. */
 data class DecisionRollupBucket(
     val streamDecision: String,
@@ -76,6 +91,9 @@ data class TopMediaRollupCandidate(
     val watchDurationSec: Long,
     val thumbPath: String?,
     val serverId: String? = null,
+    val completedPlayCount: Long? = null,
+    val uniqueViewers: Int? = null,
+    val year: Int? = null,
 )
 
 /** Ranked top movies, top shows, and unique title counts for a stats window. */
@@ -84,13 +102,14 @@ data class TopMediaStatsRollup(
     val uniqueShowsCount: Int,
     val topMovies: List<TopMediaRollupCandidate>,
     val topShows: List<TopMediaRollupCandidate>,
+    val topMoviesRankingMode: TopMoviesRankingMode? = null,
 ) {
     companion object {
         val EMPTY = TopMediaStatsRollup(0, 0, emptyList(), emptyList())
     }
 }
 
-/** Ranked rewatched item (`playCount >= 2`) with representative metadata from its latest matching plays. */
+/** Ranked rewatched item (per-canonical-viewer `E >= 2`) with representative metadata from its latest matching plays. */
 data class RewatchedMediaRollupCandidate(
     val ratingKey: String,
     val mediaType: String,
@@ -100,6 +119,9 @@ data class RewatchedMediaRollupCandidate(
     val watchDurationSec: Long,
     val thumbPath: String?,
     val serverId: String? = null,
+    val completedPlayCount: Long? = null,
+    val rewatchCount: Long? = null,
+    val uniqueRewatchers: Int? = null,
 )
 
 /** Narrow projection of a play for short-range (`7d`/`30d`/`90d`) per-day media tooltips. */

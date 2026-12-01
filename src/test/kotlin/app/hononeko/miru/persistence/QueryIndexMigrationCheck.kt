@@ -98,6 +98,14 @@ internal suspend fun assertQueryIndexesBuildOverExistingRows(config: DatabaseCon
             listOf("rating_key ASC", "server_id ASC", "section_key ASC")
         indexColumns(handle, "idx_playback_history_server_rating_stopped") shouldContainExactly
             listOf("server_id ASC", "rating_key ASC", "stopped_at_ms DESC")
+        indexColumns(handle, "idx_playback_history_watched_rewatch") shouldContainExactly
+            listOf("stopped_at_ms ASC", "server_id ASC", "user_id ASC", "rating_key ASC")
+        indexColumns(handle, "idx_playback_history_user_watched_rewatch") shouldContainExactly
+            listOf("user_id ASC", "stopped_at_ms ASC", "server_id ASC", "rating_key ASC")
+        indexColumns(handle, "idx_playback_history_movie_key_stopped").let { cols ->
+            cols.size shouldBe 4
+            cols.takeLast(2) shouldContainExactly listOf("stopped_at_ms DESC", "id DESC")
+        }
 
         val library = ExposedLibraryRepository(handle)
         library.findSectionKeysByRatingKey("rk-1").shouldBeRight() shouldBe setOf("srv-1" to "sec-1")

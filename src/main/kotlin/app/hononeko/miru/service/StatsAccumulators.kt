@@ -178,6 +178,7 @@ internal fun buildTopMediaDtos(
     candidates: List<TopMediaRollupCandidate>,
     availability: Map<Pair<String?, String>, Boolean> = emptyMap(),
     fallbackServerId: String? = null,
+    includeViewerCounts: Boolean = false,
 ): List<TopMediaStatDto> =
     candidates.map { candidate ->
         val effectiveServerId = candidate.serverId ?: fallbackServerId
@@ -188,6 +189,9 @@ internal fun buildTopMediaDtos(
             watchDurationSec = candidate.watchDurationSec,
             thumbUrl = buildThumbUrl(candidate.ratingKey, candidate.thumbPath),
             mediaAvailable = availability[effectiveServerId to candidate.ratingKey],
+            completedPlayCount = candidate.completedPlayCount,
+            uniqueViewers = if (includeViewerCounts) candidate.uniqueViewers else null,
+            year = candidate.year,
         )
     }
 
@@ -195,6 +199,7 @@ internal fun buildMostRewatchedDtos(
     candidates: List<RewatchedMediaRollupCandidate>,
     availability: Map<Pair<String?, String>, Boolean> = emptyMap(),
     fallbackServerId: String? = null,
+    includeViewerCounts: Boolean = false,
 ): List<RewatchedMediaStatDto> =
     candidates.map { candidate ->
         val effectiveServerId = candidate.serverId ?: fallbackServerId
@@ -207,6 +212,9 @@ internal fun buildMostRewatchedDtos(
             watchDurationSec = candidate.watchDurationSec,
             thumbUrl = buildThumbUrl(candidate.ratingKey, candidate.thumbPath),
             mediaAvailable = availability[effectiveServerId to candidate.ratingKey],
+            completedPlayCount = candidate.completedPlayCount,
+            rewatchCount = candidate.rewatchCount,
+            uniqueRewatchers = if (includeViewerCounts) candidate.uniqueRewatchers else null,
         )
     }
 

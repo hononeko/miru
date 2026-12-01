@@ -204,6 +204,12 @@ data class TopMediaStatDto(
     val thumbUrl: String? = null,
     /** Whether the media item is currently present in the synced server library (`null` when unknown). */
     val mediaAvailable: Boolean? = null,
+    /** Effective completed watches (`E`) accounting for watched status and watch ratio. */
+    val completedPlayCount: Long? = null,
+    /** Distinct canonical viewers who completed the item (admin server-wide Wrapped only; omitted for scoped users). */
+    val uniqueViewers: Int? = null,
+    /** Release year of the media item when available. */
+    val year: Int? = null,
 )
 
 @Serializable
@@ -247,6 +253,12 @@ data class RewatchedMediaStatDto(
     val thumbUrl: String? = null,
     /** Whether the media item is currently present in the synced server library (`null` when unknown). */
     val mediaAvailable: Boolean? = null,
+    /** Total effective completed watches (`SUM(E_u)`) across rewatching viewers (`E_u >= 2`). */
+    val completedPlayCount: Long? = null,
+    /** Total repeat completions (`SUM(E_u - 1)`) across rewatching viewers (`E_u >= 2`). */
+    val rewatchCount: Long? = null,
+    /** Distinct canonical viewers who completed the item at least twice (admin server-wide only; omitted for scoped users). */
+    val uniqueRewatchers: Int? = null,
 )
 
 @Serializable
@@ -329,6 +341,8 @@ data class WrappedStatsResponse(
     val topClients: List<ClientBreakdownItemDto>,
     val decisionBreakdown: DecisionBreakdownDto,
     val playsByMonth: List<WrappedMonthStatDto>,
+    /** Ranking mode used to order `topMovies`: `"viewers"`, `"watches"`, or `"longest"`. */
+    val topMoviesRankingMode: String? = null,
 )
 
 @Serializable

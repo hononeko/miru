@@ -136,7 +136,9 @@ test.describe.serial('Admin server disconnect & remove flow (MRU-60 + MRU-64)', 
 		await expect(page.getByRole('link', { name: /Jellyfin Movies/i })).toContainText('JELLYFIN · Studio Jellyfin · Disconnected');
 
 		await nav.getByRole('link', { name: 'Users' }).click();
-		await expect(page.getByRole('link', { name: /diana/i })).toContainText('JELLYFIN · Studio Jellyfin · Disconnected');
+		await expect(page.getByTestId('user-card').filter({ hasText: /diana/i })).toContainText(
+			'JELLYFIN · Studio Jellyfin · Disconnected'
+		);
 
 		// Remove the disconnected Jellyfin server with typed confirmation via overflow menu
 		await nav.getByRole('link', { name: 'Admin' }).click();

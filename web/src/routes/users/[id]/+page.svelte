@@ -50,6 +50,7 @@
 		formatStatPercent,
 		statBarScale
 	} from '$lib/utils';
+	import { formatRewatchedMeta, rewatchBadgeCount } from '$lib/wrappedRanking';
 
 	interface UserProfileSnapshot {
 		detail: UserDetailResponse;
@@ -769,13 +770,13 @@
 												<p class="truncate font-heading text-xs font-semibold text-fg-primary transition-colors motion-reduce:transition-none group-hover:text-cyan-hi">
 													{item.grandparentTitle ? `${item.grandparentTitle} · ${item.title}` : item.title}
 												</p>
-												<p class="text-xs text-fg-muted">
-													{formatCount(item.playCount, 'play', 'plays')} · {formatDurationSec(item.watchDurationSec)}
+												<p class="font-mono text-xs text-fg-muted tabular-nums">
+													{formatRewatchedMeta(item)}
 												</p>
 											</div>
 										</div>
 										<div class="flex shrink-0 items-center gap-1.5">
-											<Tag tone="neutral" mono>{item.playCount}x</Tag>
+											<Tag tone="neutral" mono>{rewatchBadgeCount(item)}x</Tag>
 											<ChevronRight
 												class="h-4 w-4 shrink-0 text-fg-muted transition-[color,transform] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0"
 												aria-hidden="true"

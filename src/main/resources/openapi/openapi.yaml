@@ -3625,6 +3625,12 @@ paths:
             type: string
             enum: [plays, duration]
             default: plays
+        - name: tz
+          in: query
+          required: false
+          description: Optional IANA time zone identifier (e.g. `America/New_York`, `UTC`) used exclusively to compute the Personal Wrapped `highlights.nightOwl` card (00:00–04:00 local finish time). Omitted when absent.
+          schema:
+            type: string
       responses:
         '200':
           description: Annual Wrapped playback analytics summary
@@ -3633,7 +3639,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/WrappedStatsResponse'
         '400':
-          description: Invalid year parameter
+          description: Invalid year, metric, or tz parameter
           content:
             application/problem+json:
               schema:
@@ -6429,6 +6435,231 @@ components:
             Ranking mode used to order `topMovies`: `viewers` (server-wide multi-user canonical
             reach), `watches` (effective completions), or `longest` (watch duration when no movie
             exceeds 1 effective completion).
+        highlights:
+          allOf:
+            - $ref: '#/components/schemas/WrappedHighlightsDto'
+          nullable: true
+          description: >-
+            Personal Year in Review highlights and confidence-gated Standout Pick. Omitted on
+            server-wide Wrapped or when no highlight qualifies.
+
+    WrappedStandoutPickDto:
+      type: object
+      required:
+        - ratingKey
+        - title
+        - reasonCode
+        - watchDurationSec
+        - pauseDurationSec
+        - sessionCount
+        - completionPercent
+      properties:
+        ratingKey:
+          type: string
+        title:
+          type: string
+        year:
+          type: integer
+          nullable: true
+        thumbUrl:
+          type: string
+          nullable: true
+        mediaAvailable:
+          type: boolean
+          nullable: true
+        reasonCode:
+          type: string
+          enum: [instant_watch, scene_replay, unbroken_watch]
+        watchDurationSec:
+          type: integer
+          format: int64
+        arrivalDeltaHours:
+          type: number
+          format: double
+          nullable: true
+        pauseDurationSec:
+          type: integer
+          format: int64
+        sessionCount:
+          type: integer
+        completionPercent:
+          type: number
+          format: double
+
+    WrappedInstantWatchDto:
+      type: object
+      required:
+        - ratingKey
+        - title
+        - arrivalDeltaSec
+        - addedAtMs
+        - startedAtMs
+      properties:
+        ratingKey:
+          type: string
+        title:
+          type: string
+        year:
+          type: integer
+          nullable: true
+        thumbUrl:
+          type: string
+          nullable: true
+        mediaAvailable:
+          type: boolean
+          nullable: true
+        arrivalDeltaSec:
+          type: integer
+          format: int64
+        addedAtMs:
+          type: integer
+          format: int64
+        startedAtMs:
+          type: integer
+          format: int64
+
+    WrappedLongestUnbrokenDto:
+      type: object
+      required:
+        - ratingKey
+        - title
+        - durationSec
+        - watchDurationSec
+        - pauseDurationSec
+        - completionPercent
+      properties:
+        ratingKey:
+          type: string
+        title:
+          type: string
+        year:
+          type: integer
+          nullable: true
+        thumbUrl:
+          type: string
+          nullable: true
+        mediaAvailable:
+          type: boolean
+          nullable: true
+        durationSec:
+          type: integer
+          format: int64
+        watchDurationSec:
+          type: integer
+          format: int64
+        pauseDurationSec:
+          type: integer
+          format: int64
+        completionPercent:
+          type: number
+          format: double
+
+    WrappedMovieMarathonDto:
+      type: object
+      required:
+        - movieCount
+        - windowStartMs
+        - windowEndMs
+        - totalWatchDurationSec
+        - titles
+      properties:
+        movieCount:
+          type: integer
+        windowStartMs:
+          type: integer
+          format: int64
+        windowEndMs:
+          type: integer
+          format: int64
+        totalWatchDurationSec:
+          type: integer
+          format: int64
+        titles:
+          type: array
+          items:
+            type: string
+
+    WrappedFavoriteDecadeDto:
+      type: object
+      required:
+        - decade
+        - label
+        - movieCount
+        - totalDatedMovies
+        - oldestYear
+        - newestYear
+      properties:
+        decade:
+          type: integer
+        label:
+          type: string
+        movieCount:
+          type: integer
+        totalDatedMovies:
+          type: integer
+        oldestYear:
+          type: integer
+        newestYear:
+          type: integer
+
+    WrappedNightOwlDto:
+      type: object
+      required:
+        - ratingKey
+        - title
+        - stoppedAtMs
+        - localTime
+        - timeZone
+      properties:
+        ratingKey:
+          type: string
+        title:
+          type: string
+        year:
+          type: integer
+          nullable: true
+        thumbUrl:
+          type: string
+          nullable: true
+        mediaAvailable:
+          type: boolean
+          nullable: true
+        stoppedAtMs:
+          type: integer
+          format: int64
+        localTime:
+          type: string
+          description: Local finish time formatted as `HH:mm` in `timeZone`.
+        timeZone:
+          type: string
+
+    WrappedHighlightsDto:
+      type: object
+      properties:
+        standoutPick:
+          allOf:
+            - $ref: '#/components/schemas/WrappedStandoutPickDto'
+          nullable: true
+        instantWatch:
+          allOf:
+            - $ref: '#/components/schemas/WrappedInstantWatchDto'
+          nullable: true
+        longestUnbroken:
+          allOf:
+            - $ref: '#/components/schemas/WrappedLongestUnbrokenDto'
+          nullable: true
+        movieMarathon:
+          allOf:
+            - $ref: '#/components/schemas/WrappedMovieMarathonDto'
+          nullable: true
+        favoriteDecade:
+          allOf:
+            - $ref: '#/components/schemas/WrappedFavoriteDecadeDto'
+          nullable: true
+        nightOwl:
+          allOf:
+            - $ref: '#/components/schemas/WrappedNightOwlDto'
+          nullable: true
 
     UserStatsResponse:
       type: object

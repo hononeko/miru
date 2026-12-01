@@ -2339,4 +2339,256 @@ class HistoryStatsRoutesTest :
                 }
             }
         }
+
+        test("computes Personal Wrapped highlights, validates tz, isolates cache by tz, and omits highlights on server-wide Wrapped") {
+            createHistoryHarness().use { harness ->
+                val adminLogin = harness.authService.setupInitialAdmin("admin", "Admin-strong-password-123").shouldBeRight()
+                harness.serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-plex",
+                            name = "Main Plex",
+                            serverType = "PLEX",
+                            machineId = "mach-hl-1",
+                            baseUrl = "http://plex:32400",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                harness.userRepo
+                    .upsert(
+                        UserRecord(
+                            id = "u-alice",
+                            serverId = "srv-plex",
+                            externalUserId = "ext-alice",
+                            username = "alice",
+                            displayName = "Alice",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+
+                val hourMs = 3_600_000L
+                val dayMs = 86_400_000L
+                // Movie 1: watched 5h after library arrival on 2026-07-09 (legit instant watch), finished at 06:30Z (02:30 EDT)
+                val mov1Start = Instant.parse("2026-07-10T04:30:00Z").toEpochMilli()
+                val mov1Stop = Instant.parse("2026-07-10T06:30:00Z").toEpochMilli()
+                val mov1Added = Instant.parse("2026-07-09T23:30:00Z").toEpochMilli()
+                // Movie 2: watched 6h later (forms 2-movie marathon with Movie 1), added on a bulk-imported migration day (>20 movies)
+                val mov2Start = mov1Stop + 4L * hourMs
+                val mov2Stop = mov2Start + 2L * hourMs
+                val bulkDayAdded = mov2Start - 1L * hourMs
+                // Movie 3: older 1990s backlog movie (gives >= 3 dated movies for favoriteDecade)
+                val mov3Start = Instant.parse("2026-04-01T18:00:00Z").toEpochMilli()
+                val mov3Stop = mov3Start + 3L * hourMs
+
+                listOf(
+                    PlaybackHistoryRecord(
+                        id = "hl-1",
+                        serverId = "srv-plex",
+                        userId = "u-alice",
+                        media =
+                            MediaMetadataRecord(
+                                ratingKey = "mov-instant",
+                                mediaType = "movie",
+                                title = "Anticipated Sci-Fi",
+                                year = 1999,
+                                thumbPath = "/library/metadata/mov-instant/thumb/1",
+                                librarySectionKey = "1",
+                                durationMs = 7_200_000L,
+                            ),
+                        viewOffsetMs = 7_200_000L,
+                        watchedDurationSec = 7_200,
+                        pausedDurationSec = 0,
+                        completionPercent = 100.0,
+                        isWatched = true,
+                        streamTech = StreamTechRecord(streamDecision = "direct_play"),
+                        player = PlayerRecord(playerName = "Apple TV", playerPlatform = "tvOS"),
+                        startedAtMs = mov1Start,
+                        stoppedAtMs = mov1Stop,
+                    ),
+                    PlaybackHistoryRecord(
+                        id = "hl-2",
+                        serverId = "srv-plex",
+                        userId = "u-alice",
+                        media =
+                            MediaMetadataRecord(
+                                ratingKey = "mov-bulk",
+                                mediaType = "movie",
+                                title = "Migrated Classic",
+                                year = 1995,
+                                librarySectionKey = "1",
+                                durationMs = 7_200_000L,
+                            ),
+                        viewOffsetMs = 7_200_000L,
+                        watchedDurationSec = 7_200,
+                        pausedDurationSec = 0,
+                        completionPercent = 98.0,
+                        isWatched = true,
+                        streamTech = StreamTechRecord(streamDecision = "direct_play"),
+                        player = PlayerRecord(playerName = "Apple TV", playerPlatform = "tvOS"),
+                        startedAtMs = mov2Start,
+                        stoppedAtMs = mov2Stop,
+                    ),
+                    PlaybackHistoryRecord(
+                        id = "hl-3",
+                        serverId = "srv-plex",
+                        userId = "u-alice",
+                        media =
+                            MediaMetadataRecord(
+                                ratingKey = "mov-epic",
+                                mediaType = "movie",
+                                title = "Three Hour Epic",
+                                year = 2024,
+                                librarySectionKey = "1",
+                                durationMs = 10_800_000L,
+                            ),
+                        viewOffsetMs = 10_800_000L,
+                        watchedDurationSec = 10_800,
+                        pausedDurationSec = 60,
+                        completionPercent = 99.0,
+                        isWatched = true,
+                        streamTech = StreamTechRecord(streamDecision = "direct_play"),
+                        player = PlayerRecord(playerName = "Apple TV", playerPlatform = "tvOS"),
+                        startedAtMs = mov3Start,
+                        stoppedAtMs = mov3Stop,
+                    ),
+                ).forEach { harness.historyRepo.insert(it).shouldBeRight() }
+
+                // Seed library section + media_items_cache: mov-instant on normal day; 21 movies on bulkDayAdded!
+                harness.libraryRepo
+                    .upsertSection(
+                        LibrarySectionRecord(
+                            serverId = "srv-plex",
+                            sectionKey = "1",
+                            title = "Movies",
+                            sectionType = "movie",
+                            itemCount = 23,
+                            lastSyncedAtMs = FIXED_NOW_MS,
+                            updatedAtMs = FIXED_NOW_MS,
+                        ),
+                    ).shouldBeRight()
+                val cacheItems =
+                    buildList {
+                        add(
+                            MediaItemCacheRecord(
+                                serverId = "srv-plex",
+                                ratingKey = "mov-instant",
+                                sectionKey = "1",
+                                mediaType = "movie",
+                                title = "Anticipated Sci-Fi",
+                                addedAtMs = mov1Added,
+                                updatedAtMs = FIXED_NOW_MS,
+                            ),
+                        )
+                        add(
+                            MediaItemCacheRecord(
+                                serverId = "srv-plex",
+                                ratingKey = "mov-bulk",
+                                sectionKey = "1",
+                                mediaType = "movie",
+                                title = "Migrated Classic",
+                                addedAtMs = bulkDayAdded,
+                                updatedAtMs = FIXED_NOW_MS,
+                            ),
+                        )
+                        // 20 additional movies added on the same UTC day -> total 21 > 20 triggers bulk-import guard
+                        for (i in 1..20) {
+                            add(
+                                MediaItemCacheRecord(
+                                    serverId = "srv-plex",
+                                    ratingKey = "bulk-extra-$i",
+                                    sectionKey = "1",
+                                    mediaType = "movie",
+                                    title = "Migrated Filler $i",
+                                    addedAtMs = bulkDayAdded + i * 1_000L,
+                                    updatedAtMs = FIXED_NOW_MS,
+                                ),
+                            )
+                        }
+                        add(
+                            MediaItemCacheRecord(
+                                serverId = "srv-plex",
+                                ratingKey = "mov-epic",
+                                sectionKey = "1",
+                                mediaType = "movie",
+                                title = "Three Hour Epic",
+                                addedAtMs = mov3Start - 200L * dayMs,
+                                updatedAtMs = FIXED_NOW_MS,
+                            ),
+                        )
+                    }
+                harness.libraryRepo.upsertMediaItems(cacheItems).shouldBeRight()
+
+                testApplication {
+                    setupApp(harness)
+
+                    // 1. Invalid tz -> 400 Problem Details
+                    client
+                        .get("/api/v1/stats/wrapped/2026?userId=u-alice&tz=Mars/Olympus") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                        }.shouldBeProblem(field = "tz")
+
+                    // 2. Server-wide Wrapped (no userId) -> highlights strictly omitted
+                    val serverWide =
+                        MiruJson.decodeFromString<WrappedStatsResponse>(
+                            client.get("/api/v1/stats/wrapped/2026?tz=America/New_York") {
+                                cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    serverWide.highlights.shouldBeNull()
+
+                    // 3. Personal Wrapped without ?tz= -> highlights populated, nightOwl strictly omitted
+                    val personalNoTz =
+                        MiruJson.decodeFromString<WrappedStatsResponse>(
+                            client.get("/api/v1/stats/wrapped/2026?userId=u-alice") {
+                                cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    personalNoTz.topMoviesRankingMode shouldBe "longest"
+                    val hlNoTz = personalNoTz.highlights.shouldNotBeNull()
+                    hlNoTz.standoutPick.shouldNotBeNull().let { pick ->
+                        pick.ratingKey shouldBe "mov-instant"
+                        pick.reasonCode shouldBe "instant_watch"
+                        pick.mediaAvailable shouldBe true
+                    }
+                    // mov-bulk was 1h after arrival but disqualified by bulk-import guard (>20 movies same day)!
+                    hlNoTz.instantWatch.shouldNotBeNull().ratingKey shouldBe "mov-instant"
+                    hlNoTz.longestUnbroken.shouldNotBeNull().ratingKey shouldBe "mov-epic"
+                    hlNoTz.movieMarathon.shouldNotBeNull().let { marathon ->
+                        marathon.movieCount shouldBe 2
+                        marathon.titles shouldContainExactly listOf("Anticipated Sci-Fi", "Migrated Classic")
+                    }
+                    hlNoTz.favoriteDecade.shouldNotBeNull().let { decade ->
+                        decade.label shouldBe "1990s"
+                        decade.movieCount shouldBe 2
+                        decade.oldestYear shouldBe 1995
+                        decade.newestYear shouldBe 2024
+                    }
+                    hlNoTz.nightOwl.shouldBeNull()
+
+                    // 4. Personal Wrapped WITH ?tz=America/New_York -> cache isolated & nightOwl populated!
+                    val personalNy =
+                        MiruJson.decodeFromString<WrappedStatsResponse>(
+                            client.get("/api/v1/stats/wrapped/2026?userId=u-alice&tz=America/New_York") {
+                                cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    val nightOwl = personalNy.highlights.shouldNotBeNull().nightOwl.shouldNotBeNull()
+                    nightOwl.ratingKey shouldBe "mov-instant"
+                    nightOwl.localTime shouldBe "02:30"
+                    nightOwl.timeZone shouldBe "America/New_York"
+                    nightOwl.mediaAvailable shouldBe true
+
+                    // 5. Personal Wrapped WITH ?tz=UTC -> cache isolated (06:30Z is not in 00:00..04:00 UTC)
+                    val personalUtc =
+                        MiruJson.decodeFromString<WrappedStatsResponse>(
+                            client.get("/api/v1/stats/wrapped/2026?userId=u-alice&tz=UTC") {
+                                cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    personalUtc.highlights.shouldNotBeNull().nightOwl.shouldBeNull()
+                }
+            }
+        }
     })

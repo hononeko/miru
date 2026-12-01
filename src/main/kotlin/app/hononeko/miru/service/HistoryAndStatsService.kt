@@ -35,6 +35,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
 import java.time.ZoneOffset
 
 private const val DEFAULT_PAGE_SIZE = 50
@@ -116,6 +117,7 @@ private data class WrappedStatsQueryResults(
     val dimensions: Either<MiruError.PersistenceError, app.hononeko.miru.persistence.model.DailyDimensionStatsRollup>,
     val topMedia: Either<MiruError.PersistenceError, app.hononeko.miru.persistence.model.TopMediaStatsRollup>,
     val rewatched: Either<MiruError.PersistenceError, List<app.hononeko.miru.persistence.model.RewatchedMediaRollupCandidate>>,
+    val personalMoviePlays: Either<MiruError.PersistenceError, List<app.hononeko.miru.persistence.model.PersonalMoviePlayRow>>?,
 )
 
 class HistoryAndStatsService(
@@ -562,12 +564,14 @@ class HistoryAndStatsService(
             )
         }
 
+    @Suppress("LongParameterList")
     private suspend fun computeWrappedStats(
         principal: MiruPrincipal,
         yearRaw: String?,
         userId: String? = null,
         metricRaw: String? = null,
         serverId: String? = null,
+        tzRaw: String? = null,
     ): Either<MiruError, WrappedStatsResponse> =
         either {
             val year =
@@ -579,6 +583,7 @@ class HistoryAndStatsService(
                         ),
                     )
             val metric = parseMetric(metricRaw).bind()
+            val timeZone = parseTimeZone(tzRaw).bind()
             val normalizedServerId = normalizeOptionalId(serverId)
             val trimmedUserId = userId?.trim()?.takeIf { it.isNotEmpty() }
             val resolvedViewer =
@@ -615,6 +620,27 @@ class HistoryAndStatsService(
             val dimensions = wrappedBundle.dimensions.bind()
             val topMedia = wrappedBundle.topMedia.bind()
             val mostRewatched = wrappedBundle.rewatched.bind()
+            val personalMoviePlays = wrappedBundle.personalMoviePlays?.bind()
+
+            val highlightsResult =
+                if (scopedUserIds != null && !personalMoviePlays.isNullOrEmpty()) {
+                    val candidateBuckets = WrappedHighlightsCalculator.candidateImportDayBuckets(personalMoviePlays)
+                    val bulkDays =
+                        if (candidateBuckets.isNotEmpty()) {
+                            playbackHistoryRepository.findBulkImportedMovieDays(candidateBuckets).bind()
+                        } else {
+                            emptySet()
+                        }
+                    WrappedHighlightsCalculator.compute(
+                        plays = personalMoviePlays,
+                        bulkImportedDays = bulkDays,
+                        topMoviesRankingMode = topMedia.topMoviesRankingMode,
+                        timeZone = timeZone,
+                        watchedThresholdPercent = watchedThresholdPercent,
+                    )
+                } else {
+                    null
+                }
 
             val decisionSummary = summarizeDecisions(dailyPlayback.decisions, metric)
             val calendar = summarizeWrappedCalendar(dailyPlayback.dailyBuckets, metric)
@@ -622,6 +648,7 @@ class HistoryAndStatsService(
             topMedia.topMovies.forEach { availabilityKeys += (it.serverId ?: normalizedServerId) to it.ratingKey }
             topMedia.topShows.forEach { availabilityKeys += (it.serverId ?: normalizedServerId) to it.ratingKey }
             mostRewatched.forEach { availabilityKeys += (it.serverId ?: normalizedServerId) to it.ratingKey }
+            highlightsResult?.referencedMediaKeys(normalizedServerId)?.forEach { availabilityKeys += it }
             val mediaAvailability = resolveMediaAvailability(availabilityKeys)
 
             val includeViewerCounts = scopedUserIds == null && principal.isAdmin()
@@ -661,6 +688,7 @@ class HistoryAndStatsService(
                 decisionBreakdown = decisionSummary.decisionBreakdown,
                 playsByMonth = calendar.playsByMonth,
                 topMoviesRankingMode = topMedia.topMoviesRankingMode?.code,
+                highlights = highlightsResult?.toDto(mediaAvailability, normalizedServerId),
             )
         }
 
@@ -749,17 +777,20 @@ class HistoryAndStatsService(
             )
         }
 
+    @Suppress("LongParameterList")
     suspend fun getWrappedStats(
         principal: MiruPrincipal,
         yearRaw: String?,
         userId: String? = null,
         metricRaw: String? = null,
         serverId: String? = null,
+        tzRaw: String? = null,
     ): Either<MiruError, WrappedStatsResponse> =
-        cachedStats(compute = { computeWrappedStats(principal, yearRaw, userId, metricRaw, serverId) }) { generation ->
+        cachedStats(compute = { computeWrappedStats(principal, yearRaw, userId, metricRaw, serverId, tzRaw) }) { generation ->
             val year =
                 yearRaw?.trim()?.toIntOrNull()?.takeIf { it in MIN_WRAPPED_YEAR..MAX_WRAPPED_YEAR }
                     ?: raise(MiruError.ValidationError("Invalid wrapped year"))
+            val timeZone = parseTimeZone(tzRaw).bind()
             val normalizedServerId = normalizeOptionalId(serverId)
             val viewerId = userId?.trim()?.takeIf { it.isNotEmpty() }
             StatsCacheKey(
@@ -776,6 +807,7 @@ class HistoryAndStatsService(
                 period = year.toString(),
                 metric = parseMetric(metricRaw).bind(),
                 utcDay = null,
+                timeZoneId = timeZone?.id,
             )
         }
 
@@ -939,11 +971,25 @@ class HistoryAndStatsService(
                         watchedThresholdPercent = watchedThresholdPercent,
                     )
                 }
+            val personalMoviePlaysDeferred =
+                if (!userIds.isNullOrEmpty()) {
+                    async {
+                        playbackHistoryRepository.listPersonalMoviePlaysForHighlights(
+                            serverId = serverId,
+                            userIds = userIds,
+                            fromMs = fromMs,
+                            toMs = toMs,
+                        )
+                    }
+                } else {
+                    null
+                }
             WrappedStatsQueryResults(
                 daily = dailyDeferred.await(),
                 dimensions = dimDeferred.await(),
                 topMedia = topDeferred.await(),
                 rewatched = rewatchDeferred.await(),
+                personalMoviePlays = personalMoviePlaysDeferred?.await(),
             )
         }
 
@@ -1156,6 +1202,19 @@ class HistoryAndStatsService(
                             fieldErrors = mapOf("metric" to "Must be one of: plays, duration"),
                         ),
                     )
+            }
+        }
+
+    private fun parseTimeZone(tzRaw: String?): Either<MiruError.ValidationError, ZoneId?> =
+        either {
+            val trimmed = tzRaw?.trim()?.takeIf { it.isNotEmpty() } ?: return@either null
+            runCatching { ZoneId.of(trimmed) }.getOrElse {
+                raise(
+                    MiruError.ValidationError(
+                        message = "Invalid time zone",
+                        fieldErrors = mapOf("tz" to "Must be a valid IANA time zone identifier (e.g. America/New_York, UTC)"),
+                    ),
+                )
             }
         }
 

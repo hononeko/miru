@@ -16,6 +16,18 @@
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { serversStore } from '$stores/servers.svelte';
 	import { cn, formatCount, formatDurationSec, formatStatPercent } from '$lib/utils';
+	import {
+		buildDuplicateTitleSet,
+		formatMediaTitleWithYear,
+		formatRewatchedMeta,
+		formatTopMovieMeta,
+		formatTopShowMeta,
+		resolveTopMoviesRankingMode,
+		rewatchBadgeCount,
+		showsHaveViewerReach,
+		topMoviesCardHeading,
+		topMoviesModeCaption
+	} from '$lib/wrappedRanking';
 
 	type Props = {
 		wrapped: WrappedStatsResponse | null;
@@ -71,31 +83,51 @@
 		return parts.length > 0 ? parts.join(' · ') : 'No plays';
 	});
 
-	const hasRewatchedMovie = $derived(
-		(wrapped?.topMovies ?? []).some((movie) => movie.playCount > 1)
-	);
+	const topMoviesMode = $derived(resolveTopMoviesRankingMode(wrapped));
+	const sheetTopMovies = $derived((wrapped?.topMovies ?? []).slice(0, 3));
+	const sheetTopShows = $derived((wrapped?.topShows ?? []).slice(0, 3));
+	const sheetMovieDuplicates = $derived(buildDuplicateTitleSet(sheetTopMovies));
+	const sheetShowDuplicates = $derived(buildDuplicateTitleSet(sheetTopShows));
+	const sheetShowsHasViewers = $derived(showsHaveViewerReach(sheetTopShows));
 
 	const topMediaTile = $derived.by(() => {
 		if (!wrapped) {
 			return { label: 'Top Movie & Show', primary: 'No movies', secondary: 'Show: No shows' };
 		}
+		const movieDuplicates = buildDuplicateTitleSet(wrapped.topMovies);
+		const showDuplicates = buildDuplicateTitleSet(wrapped.topShows);
 		const topMovie = wrapped.topMovies[0];
 		const topShow = wrapped.topShows[0];
-		if (topMovie?.title && topMovie.playCount > 1) {
+		const topMovieLabel = topMovie?.title
+			? formatMediaTitleWithYear(topMovie, movieDuplicates)
+			: null;
+		const topShowLabel = topShow?.title ? formatMediaTitleWithYear(topShow, showDuplicates) : null;
+
+		if (topMoviesMode !== 'longest' && topMovieLabel) {
 			return {
 				label: 'Top Movie & Show',
-				primary: topMovie.title,
-				secondary: `Show: ${topShow?.title ?? 'No shows'}`
+				primary: topMovieLabel,
+				secondary: `Show: ${topShowLabel ?? 'No shows'}`
 			};
 		}
-		if (topShow?.title) {
+		if (topShowLabel) {
 			return {
-				label: topMovie?.title ? 'Top Show & Movies' : 'Top Show',
-				primary: topShow.title,
+				label: topMovieLabel ? 'Top Show & Movies' : 'Top Show',
+				primary: topShowLabel,
 				secondary:
 					wrapped.uniqueMoviesCount > 0
 						? `${formatCount(wrapped.uniqueMoviesCount, 'movie', 'movies')} watched`
 						: 'No movies'
+			};
+		}
+		if (topMoviesMode === 'longest' && topMovieLabel) {
+			return {
+				label: 'Movies Watched',
+				primary:
+					wrapped.uniqueMoviesCount > 0
+						? `${formatCount(wrapped.uniqueMoviesCount, 'movie', 'movies')} finished`
+						: 'Movies watched',
+				secondary: `Longest film: ${topMovieLabel}`
 			};
 		}
 		if (wrapped.uniqueMoviesCount > 0) {
@@ -304,46 +336,59 @@
 				/>
 			</div>
 
-			{#if wrapped.topMovies.length > 0}
+			{#if sheetTopMovies.length > 0}
 				<div class="flex flex-col gap-1.5">
-					<div class="flex items-baseline justify-between gap-2">
-						<h3 class="font-heading text-xs font-semibold text-fg-primary">Top Movies ({wrapped.year})</h3>
-						<span class="text-xs text-fg-muted">{hasRewatchedMovie ? 'By plays' : 'Watched once'}</span>
+					<div class="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
+						<h3 class="font-heading text-xs font-semibold text-fg-primary">
+							{topMoviesCardHeading(wrapped.year, topMoviesMode)}
+						</h3>
+						<span class="text-xs text-fg-muted">{topMoviesModeCaption(topMoviesMode)}</span>
 					</div>
-					{#each wrapped.topMovies.slice(0, 3) as movie, idx (movie.ratingKey)}
+					{#each sheetTopMovies as movie, idx (movie.ratingKey)}
+						{@const movieLabel = formatMediaTitleWithYear(movie, sheetMovieDuplicates)}
 						<button
 							type="button"
 							onclick={() => void openMediaFromSheet(movie)}
 							class="group flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg bg-elevated px-3 py-2 text-left text-xs transition-[background-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100"
 						>
-							<span class="truncate font-medium text-fg-primary group-hover:text-cyan-hi">
-								{idx + 1}. {movie.title}
-							</span>
-							<span class="flex shrink-0 items-center gap-1.5 font-mono text-xs text-fg-secondary tabular-nums">
-								{formatCount(movie.playCount, 'play', 'plays')} · {formatDurationSec(movie.watchDurationSec)}
-								<ChevronRight class="h-3.5 w-3.5 text-fg-muted transition-[color,transform] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0" aria-hidden="true" />
-							</span>
+							<div class="min-w-0">
+								<p class="truncate font-medium text-fg-primary group-hover:text-cyan-hi">
+									{#if topMoviesMode !== 'longest'}<span class="font-mono tabular-nums">{idx + 1}.</span> {/if}{movieLabel}
+								</p>
+								<p class="font-mono text-xs text-fg-muted tabular-nums">
+									{formatTopMovieMeta(movie, topMoviesMode)}
+								</p>
+							</div>
+							<ChevronRight class="h-3.5 w-3.5 shrink-0 text-fg-muted transition-[color,transform] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0" aria-hidden="true" />
 						</button>
 					{/each}
 				</div>
 			{/if}
 
-			{#if wrapped.topShows.length > 0}
+			{#if sheetTopShows.length > 0}
 				<div class="flex flex-col gap-1.5">
-					<h3 class="font-heading text-xs font-semibold text-fg-primary">Top Shows ({wrapped.year})</h3>
-					{#each wrapped.topShows.slice(0, 3) as show, idx (show.ratingKey || show.title)}
+					<div class="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
+						<h3 class="font-heading text-xs font-semibold text-fg-primary">Top Shows ({wrapped.year})</h3>
+						{#if sheetShowsHasViewers}
+							<span class="text-xs text-fg-muted">Balanced by viewers &amp; activity</span>
+						{/if}
+					</div>
+					{#each sheetTopShows as show, idx (show.ratingKey || show.title)}
+						{@const showLabel = formatMediaTitleWithYear(show, sheetShowDuplicates)}
 						<button
 							type="button"
 							onclick={() => void openMediaFromSheet(show, true)}
 							class="group flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg bg-elevated px-3 py-2 text-left text-xs transition-[background-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100"
 						>
-							<span class="truncate font-medium text-fg-primary group-hover:text-cyan-hi">
-								{idx + 1}. {show.title}
-							</span>
-							<span class="flex shrink-0 items-center gap-1.5 font-mono text-xs text-fg-secondary tabular-nums">
-								{formatCount(show.playCount, 'play', 'plays')} · {formatDurationSec(show.watchDurationSec)}
-								<ChevronRight class="h-3.5 w-3.5 text-fg-muted transition-[color,transform] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0" aria-hidden="true" />
-							</span>
+							<div class="min-w-0">
+								<p class="truncate font-medium text-fg-primary group-hover:text-cyan-hi">
+									<span class="font-mono tabular-nums">{idx + 1}.</span> {showLabel}
+								</p>
+								<p class="font-mono text-xs text-fg-muted tabular-nums">
+									{formatTopShowMeta(show)}
+								</p>
+							</div>
+							<ChevronRight class="h-3.5 w-3.5 shrink-0 text-fg-muted transition-[color,transform] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0" aria-hidden="true" />
 						</button>
 					{/each}
 				</div>
@@ -360,11 +405,16 @@
 							onclick={() => void openMediaFromSheet(item, item.mediaType === 'show')}
 							class="group flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg bg-elevated px-3 py-2 text-left text-xs transition-[background-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100"
 						>
-							<span class="truncate font-medium text-fg-primary group-hover:text-cyan-hi">
-								{item.grandparentTitle ? `${item.grandparentTitle} · ${item.title}` : item.title}
-							</span>
+							<div class="min-w-0">
+								<p class="truncate font-medium text-fg-primary group-hover:text-cyan-hi">
+									{item.grandparentTitle ? `${item.grandparentTitle} · ${item.title}` : item.title}
+								</p>
+								<p class="font-mono text-xs text-fg-muted tabular-nums">
+									{formatRewatchedMeta(item)}
+								</p>
+							</div>
 							<span class="flex shrink-0 items-center gap-1.5">
-								<Tag tone="neutral" mono>{item.playCount}x</Tag>
+								<Tag tone="neutral" mono>{rewatchBadgeCount(item)}x</Tag>
 								<ChevronRight class="h-3.5 w-3.5 text-fg-muted transition-[color,transform] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0" aria-hidden="true" />
 							</span>
 						</button>

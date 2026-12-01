@@ -20,7 +20,9 @@ import app.hononeko.miru.persistence.model.HistorySortField
 import app.hononeko.miru.persistence.model.HourlyPlayBucket
 import app.hononeko.miru.persistence.model.MediaPlayRow
 import app.hononeko.miru.persistence.model.MediaPlaySummary
+import app.hononeko.miru.persistence.model.MovieImportDayBucket
 import app.hononeko.miru.persistence.model.OverviewStatsRow
+import app.hononeko.miru.persistence.model.PersonalMoviePlayRow
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.PlaybackHistoryStatsRow
 import app.hononeko.miru.persistence.model.RewatchedMediaRollupCandidate
@@ -598,6 +600,20 @@ interface PlaybackHistoryRepository {
                 ),
             )
         }
+
+    /** Personal movie plays for Wrapped highlights, left-joined with `media_items_cache` for arrival timestamps. */
+    suspend fun listPersonalMoviePlaysForHighlights(
+        serverId: String? = null,
+        userIds: Set<String>,
+        fromMs: Long,
+        toMs: Long,
+    ): Either<MiruError.PersistenceError, List<PersonalMoviePlayRow>> = Either.Right(emptyList())
+
+    /** Returns `(serverId, sectionKey, utcAddedDay)` buckets with more than [threshold] cached movies added that day. */
+    suspend fun findBulkImportedMovieDays(
+        buckets: Set<MovieImportDayBucket>,
+        threshold: Int = BULK_IMPORT_MOVIE_DAY_THRESHOLD,
+    ): Either<MiruError.PersistenceError, Set<MovieImportDayBucket>> = Either.Right(emptySet())
 }
 
 private const val RAW_SECONDS_PER_HOUR = 3_600.0
@@ -1682,6 +1698,38 @@ class ExposedPlaybackHistoryRepository(
                         ),
                     )
                 }
+        }
+    }
+
+    override suspend fun listPersonalMoviePlaysForHighlights(
+        serverId: String?,
+        userIds: Set<String>,
+        fromMs: Long,
+        toMs: Long,
+    ): Either<MiruError.PersistenceError, List<PersonalMoviePlayRow>> {
+        if (userIds.isEmpty() || fromMs > toMs) return Either.Right(emptyList())
+        return readDatabase.exposedReadQuery("playback_history_list_personal_movie_plays_for_highlights") {
+            queryPersonalMoviePlaysForHighlights(
+                tx = this,
+                serverId = serverId,
+                userIds = userIds,
+                fromMs = fromMs,
+                toMs = toMs,
+            )
+        }
+    }
+
+    override suspend fun findBulkImportedMovieDays(
+        buckets: Set<MovieImportDayBucket>,
+        threshold: Int,
+    ): Either<MiruError.PersistenceError, Set<MovieImportDayBucket>> {
+        if (buckets.isEmpty()) return Either.Right(emptySet())
+        return readDatabase.exposedReadQuery("playback_history_find_bulk_imported_movie_days") {
+            queryBulkImportedMovieDays(
+                tx = this,
+                buckets = buckets,
+                threshold = threshold,
+            )
         }
     }
 

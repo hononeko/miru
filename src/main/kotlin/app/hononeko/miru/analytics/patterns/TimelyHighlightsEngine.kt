@@ -3,8 +3,10 @@
 package app.hononeko.miru.analytics.patterns
 
 import app.hononeko.miru.analytics.rollup.DEFAULT_WATCHED_THRESHOLD_PERCENT
+import app.hononeko.miru.analytics.rollup.MILLIS_PER_UTC_DAY
 import app.hononeko.miru.analytics.rollup.normalizeMovieKey
 import app.hononeko.miru.analytics.rollup.normalizeShowTitle
+import app.hononeko.miru.analytics.rollup.rollupUtcDay
 import app.hononeko.miru.persistence.model.MovieImportDayBucket
 import app.hononeko.miru.persistence.model.PersonalPatternPlayRow
 import app.hononeko.miru.persistence.model.PriorMediaPlayRow
@@ -20,15 +22,40 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /** Increment whenever Timely Personal Highlights detector logic or payload semantics change. */
-const val CURRENT_HIGHLIGHTS_DETECTOR_VERSION = 1
+const val CURRENT_HIGHLIGHTS_DETECTOR_VERSION = 2
 
 private const val MAX_HIGHLIGHT_CARDS = 3
+private const val EVERGREEN_MAX_PER_FAMILY = 1
 private const val SECONDS_PER_HOUR = 3_600.0
+private const val MINUTES_PER_HOUR = 60.0
+private const val HOURS_PER_DAY = 24
 private const val PERCENT_SCALE = 100.0
 private const val MIN_RITUAL_PRIOR_YEARS = 2
 private const val MIN_GENRE_TITLES = 3
 private const val MIN_DIRECTOR_MOVIES = 2
 private const val MAX_SAMPLE_TITLES = 3
+private const val DAYS_PER_MONTH_APPROX = 30.4375
+private const val MONTHS_PER_YEAR = 12
+private const val SPRING_CLEANING_MIN_WAIT_MS = 365L * MILLIS_PER_UTC_DAY
+private const val FRESH_SERIES_MIN_COUNT = 3
+private const val SUMMER_NIGHT_SHIFT_MIN_PLAYS = 10
+private const val SUMMER_NIGHT_SHIFT_MIN_MINUTES = 45.0
+private const val NIGHT_ANCHOR_HOUR = 5
+private const val SUMMER_ROAD_MIN_HOURS = 2.0
+private const val AUTUMN_SERIES_MIN_HOURS = 5.0
+private const val AUTUMN_SERIES_MIN_SWING = 0.15
+private const val MARATHON_MIN_MOVIES = 2
+private const val WINTER_EPIC_MIN_DURATION_MS = 135L * 60L * 1_000L
+private const val WINTER_EPIC_MIN_COUNT = 2
+private const val DEC_BINGE_MIN_HOURS = 4.0
+private const val DEC_BINGE_MIN_PLAYS = 3
+private const val FESTIVE_STUDIO_MIN_TITLES = 3
+private const val HALLOWEEN_MIDNIGHT_MAX_HOUR = 5
+private const val HALLOWEEN_WEEK_START_DAY = 25
+private const val HALLOWEEN_WEEK_MIN_MOVIES = 3
+private const val NY_MARATHON_DEC_START = 26
+private const val CLOSING_YEAR_DEC_START = 15
+private const val EVERGREEN_SEASON_FINISHER_MIN = 2
 
 private const val FESTIVE_RITUAL_START_DAY = 10
 private const val FESTIVE_RITUAL_END_DAY = 26
@@ -73,11 +100,34 @@ private const val SCORE_SEASON_DELTA_MAX = 86.0
 private const val SCORE_EVERGREEN_STREAK_BASE = 76.0
 private const val SCORE_EVERGREEN_STREAK_DAY_BONUS = 1.2
 private const val SCORE_EVERGREEN_STREAK_MAX = 86.0
+private const val SCORE_SEASONAL_PERSONALITY_BASE = 79.0
+private const val SCORE_SEASONAL_PERSONALITY_BONUS = 2.0
+private const val SCORE_SEASONAL_PERSONALITY_MAX = 88.0
+private const val SCORE_MARATHON_BASE = 80.0
+private const val SCORE_MARATHON_EXTRA_BONUS = 3.0
+private const val SCORE_MARATHON_MAX = 89.0
 
 private val SHORT_DATE_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d", Locale.US)
+private val LOCAL_TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
 
 private val HALLOWEEN_GENRES = setOf("horror", "thriller")
 private val VALENTINES_GENRES = setOf("romance")
+private val SUMMER_BLOCKBUSTER_GENRES = setOf("action", "adventure", "sci-fi", "science fiction")
+private val AUTUMN_MOOD_GENRES = setOf("drama", "mystery", "crime")
+private val WINTER_EPIC_GENRES = setOf("fantasy", "sci-fi", "science fiction")
+private val FESTIVE_COZY_GENRES = setOf("family", "animation", "comedy")
+
+private fun themeEyebrow(theme: SeasonTheme): String =
+    when (theme) {
+        SeasonTheme.FESTIVE -> "Festive Season"
+        SeasonTheme.HALLOWEEN -> "Spooky Season"
+        SeasonTheme.VALENTINES -> "Valentine's"
+        SeasonTheme.NEW_YEAR -> "New Year's"
+        SeasonTheme.SPRING -> "Hello Spring"
+        SeasonTheme.SUMMER -> "Summer Mode"
+        SeasonTheme.AUTUMN -> "Autumn Return"
+        SeasonTheme.WINTER -> "Winter Mode"
+    }
 
 data class TimelyHighlightsContext(
     val today: LocalDate,
@@ -139,7 +189,12 @@ class TimelyHighlightsEngine(
         }
 
         val evergreenCandidates = detectEvergreen(ctx).map { it.copy(theme = null) }
-        val selectedEvergreen = selectTopNonDuplicate(evergreenCandidates, maxCards)
+        val selectedEvergreen =
+            selectTopNonDuplicate(
+                candidates = evergreenCandidates,
+                maxCards = maxCards,
+                maxPerFamily = EVERGREEN_MAX_PER_FAMILY,
+            )
         return TimelyHighlightsResult(
             window = CalendarHighlightWindow.EVERGREEN,
             patterns = selectedEvergreen,
@@ -150,6 +205,7 @@ class TimelyHighlightsEngine(
 private fun selectTopNonDuplicate(
     candidates: List<WrappedPatternCandidate>,
     maxCards: Int,
+    maxPerFamily: Int = Int.MAX_VALUE,
 ): List<WrappedPatternCandidate> {
     if (candidates.isEmpty() || maxCards <= 0) return emptyList()
     val sorted =
@@ -158,12 +214,19 @@ private fun selectTopNonDuplicate(
                 .thenBy { it.id },
         )
     val selected = ArrayList<WrappedPatternCandidate>(maxCards)
+    val familyCounts = HashMap<PatternFamily, Int>()
     val seenKeys = HashSet<String>()
     for (candidate in sorted) {
         if (selected.size >= maxCards) break
+        val familyCount = familyCounts[candidate.family] ?: 0
+        if (familyCount >= maxPerFamily) continue
         val key = candidate.resolvedDedupeKey()
-        if (key != null && !seenKeys.add(key)) continue
+        if (key != null && key in seenKeys) continue
         selected += candidate
+        familyCounts[candidate.family] = familyCount + 1
+        if (key != null) {
+            seenKeys += key
+        }
     }
     return selected
 }
@@ -252,6 +315,7 @@ private fun detectRecurringWindowRitual(
         kind = kind,
         family = PatternFamily.SEASONAL,
         theme = theme,
+        eyebrow = themeEyebrow(theme),
         surpriseScore = score,
         headline = "$headlinePrefix: $title",
         subtitle = "Watched during $periodLabel across $count years (${sortedYears.joinToString(", ")})",
@@ -308,6 +372,7 @@ private fun detectGenreTrackRecordAndDirector(
                 kind = genreId,
                 family = PatternFamily.SEASONAL,
                 theme = theme,
+                eyebrow = themeEyebrow(theme),
                 surpriseScore = score,
                 headline = genreHeadline,
                 subtitle = "You've finished $count $genreDescriptor titles including ${sampleTitles.joinToString(", ")}",
@@ -339,6 +404,7 @@ private fun detectGenreTrackRecordAndDirector(
                 kind = directorIdPrefix,
                 family = PatternFamily.SEASONAL,
                 theme = theme,
+                eyebrow = themeEyebrow(theme),
                 surpriseScore = score,
                 headline = "$directorHeadlinePrefix: $directorName",
                 subtitle = "Watched $count $genreDescriptor films by $directorName including ${sample.joinToString(", ")}",
@@ -401,6 +467,7 @@ private fun detectHalloween(ctx: TimelyHighlightsContext): List<WrappedPatternCa
                 kind = "timely_halloween_last_year",
                 family = PatternFamily.SEASONAL,
                 theme = SeasonTheme.HALLOWEEN,
+                eyebrow = themeEyebrow(SeasonTheme.HALLOWEEN),
                 surpriseScore = SCORE_LAST_YEAR_WATCH,
                 headline = "Last Halloween: $title",
                 subtitle = "You celebrated Halloween $lastYear watching $title on $dateLabel",
@@ -409,6 +476,9 @@ private fun detectHalloween(ctx: TimelyHighlightsContext): List<WrappedPatternCa
                 dedupeKey = canonicalTitleKey(lastHalloweenPlay.play),
             )
     }
+
+    detectHalloweenMidnightFinish(ctx, dated)?.let { candidates += it }
+    detectHalloweenWeekMoviePeak(dated, ctx.today.year)?.let { candidates += it }
 
     return candidates
 }
@@ -450,6 +520,7 @@ private fun detectFestive(ctx: TimelyHighlightsContext): List<WrappedPatternCand
                 kind = "timely_festive_christmas",
                 family = PatternFamily.SEASONAL,
                 theme = SeasonTheme.FESTIVE,
+                eyebrow = themeEyebrow(SeasonTheme.FESTIVE),
                 surpriseScore = SCORE_LAST_YEAR_WATCH,
                 headline = "$dayLabel Watch: $title",
                 subtitle = "On $dayLabel $year you settled in with $title",
@@ -458,6 +529,9 @@ private fun detectFestive(ctx: TimelyHighlightsContext): List<WrappedPatternCand
                 dedupeKey = canonicalTitleKey(pastChristmasPlay.play),
             )
     }
+
+    detectFestiveFavorites(ctx)?.let { candidates += it }
+    detectDecemberBingeDay(dated, ctx.today.year)?.let { candidates += it }
 
     return candidates
 }
@@ -496,6 +570,7 @@ private fun detectDecemberWatchTimeLift(
         kind = "timely_festive_december_lift",
         family = PatternFamily.SEASONAL,
         theme = SeasonTheme.FESTIVE,
+        eyebrow = themeEyebrow(SeasonTheme.FESTIVE),
         surpriseScore = score,
         headline = "December Cozy Surge",
         subtitle =
@@ -548,6 +623,7 @@ private fun detectNewYear(ctx: TimelyHighlightsContext): List<WrappedPatternCand
                 kind = "timely_new_year_last_watch",
                 family = PatternFamily.SEASONAL,
                 theme = SeasonTheme.NEW_YEAR,
+                eyebrow = themeEyebrow(SeasonTheme.NEW_YEAR),
                 surpriseScore = SCORE_LAST_YEAR_WATCH,
                 headline = "Past New Year's Watch: $title",
                 subtitle = "You rang in the new year with $title on $dateLabel, $year",
@@ -556,6 +632,9 @@ private fun detectNewYear(ctx: TimelyHighlightsContext): List<WrappedPatternCand
                 dedupeKey = canonicalTitleKey(lastNyPlay.play),
             )
     }
+
+    detectYearEndMarathon(dated, currentNySeasonYear)?.let { candidates += it }
+    detectClosingYearGenre(ctx, dated, ctx.today.year)?.let { candidates += it }
 
     return candidates
 }
@@ -603,6 +682,7 @@ private fun detectValentines(ctx: TimelyHighlightsContext): List<WrappedPatternC
                         kind = "timely_valentines_feb14",
                         family = PatternFamily.SEASONAL,
                         theme = SeasonTheme.VALENTINES,
+                        eyebrow = themeEyebrow(SeasonTheme.VALENTINES),
                         surpriseScore = SCORE_LAST_YEAR_WATCH,
                         headline = "Feb 14 Double Feature ($latestFeb14Year)",
                         subtitle = "Watched ${titles.joinToString(", ")} on Valentine's Day $latestFeb14Year",
@@ -618,6 +698,7 @@ private fun detectValentines(ctx: TimelyHighlightsContext): List<WrappedPatternC
                         kind = "timely_valentines_feb14",
                         family = PatternFamily.SEASONAL,
                         theme = SeasonTheme.VALENTINES,
+                        eyebrow = themeEyebrow(SeasonTheme.VALENTINES),
                         surpriseScore = SCORE_LAST_YEAR_WATCH,
                         headline = "Last Valentine's: $title",
                         subtitle = "Watched $title on Valentine's Day $latestFeb14Year",
@@ -732,6 +813,27 @@ private fun detectAstronomicalSeason(
         currentYearBucket = currentInstanceYear,
     )?.let { candidates += it }
 
+    when (window) {
+        CalendarHighlightWindow.SPRING -> {
+            detectSpringCleaning(ctx, dated, mapping, currentInstanceYear)?.let { candidates += it }
+            detectFreshSeriesStart(dated, mapping, currentInstanceYear)?.let { candidates += it }
+        }
+        CalendarHighlightWindow.SUMMER -> {
+            detectSummerNightShift(ctx, dated, mapping, currentInstanceYear)?.let { candidates += it }
+            detectSummerBlockbusters(ctx)?.let { candidates += it }
+            detectSummerOnTheRoad(ctx, dated, mapping, currentInstanceYear)?.let { candidates += it }
+        }
+        CalendarHighlightWindow.AUTUMN -> {
+            detectSeriesSeasonReturns(dated, mapping, currentInstanceYear)?.let { candidates += it }
+            detectAutumnMood(ctx, dated, mapping, currentInstanceYear)?.let { candidates += it }
+        }
+        CalendarHighlightWindow.WINTER -> {
+            detectWinterMarathonRecord(dated, mapping, currentInstanceYear)?.let { candidates += it }
+            detectWinterLongNightEpics(ctx, dated, mapping, currentInstanceYear)?.let { candidates += it }
+        }
+        else -> Unit
+    }
+
     return candidates
 }
 
@@ -788,6 +890,7 @@ private fun detectSeasonWatchDelta(
         kind = "timely_season_delta",
         family = PatternFamily.SEASONAL,
         theme = theme,
+        eyebrow = themeEyebrow(theme),
         surpriseScore = score,
         headline = headline,
         subtitle =
@@ -840,6 +943,7 @@ private fun detectSeasonTopGenre(
         kind = "timely_season_genre",
         family = PatternFamily.SEASONAL,
         theme = theme,
+        eyebrow = themeEyebrow(theme),
         surpriseScore = score,
         headline = "Your ${mapping.incomingName} Genre: $genreName",
         subtitle = "Across past ${mapping.incomingName}s you watched $count $genreName titles including ${sample.joinToString(", ")}",
@@ -889,8 +993,20 @@ private fun detectEvergreen(ctx: TimelyHighlightsContext): List<WrappedPatternCa
         )
 
     val candidates = ArrayList<WrappedPatternCandidate>()
+    AllTimeMilestoneDetector.detectRecent(ctx.orderedPlays, last30dStartMs)?.let { candidates += it }
+    detectWatchPaceVsUsual(ctx.orderedPlays, ctx.today, zone)?.let { candidates += it }
+    detectMovieVsShowMoodPhase(plays30d, plays12m)?.let { candidates += it }
+    detectRecentGenreShift(
+        orderedPlays = ctx.orderedPlays,
+        today = ctx.today,
+        zone = zone,
+        enrichedMetadata = ctx.enrichedMetadata,
+        watchedThresholdPercent = ctx.watchedThresholdPercent,
+    )?.let { candidates += it }
     detectRecentWatchStreak(plays30d, ctx.today, zone)?.let { candidates += it }
     candidates += DirectorObsessionDetector.detect(ctx12m)
+    candidates += FrequentFaceDetector.detect(ctx12m)
+    candidates += StudioAffinityDetector.detect(ctx12m)
 
     val signatureGenre90d =
         SignatureGenreDetector.detect(
@@ -903,9 +1019,16 @@ private fun detectEvergreen(ctx: TimelyHighlightsContext): List<WrappedPatternCa
     }
 
     candidates += SeasonSpeedrunDetector.detect(ctx90d)
+    candidates += BusiestSingleDayDetector.detect(ctx90d)
+    candidates += SeasonFinisherDetector.detectWithMinSeasons(ctx90d, EVERGREEN_SEASON_FINISHER_MIN)
     candidates += DustCollectorDetector.detect(ctx90d)
+    candidates += InstantWatchDetector.detect(ctx90d)
+    candidates += NightOwlDetector.detect(ctx90d)
+    candidates += ClockworkSlotDetector.detect(ctx90d)
     candidates += LongTimeNoSeeDetector.detect(ctx90d)
+    candidates += MultiYearSlowBurnDetector.detect(ctx90d)
     candidates += MovieMarathonDetector.detect(ctx90d)
+    candidates += Cinema4KRatioDetector.detect(ctx90d)
     candidates +=
         DataStreamedDetector.detect(ctx90d).map { candidate ->
             candidate.copy(
@@ -961,10 +1084,723 @@ private fun detectRecentWatchStreak(
         kind = "evergreen_recent_streak",
         family = PatternFamily.HABITS,
         theme = null,
+        eyebrow = "Watch Streak",
         surpriseScore = score,
         headline = headline,
         subtitle = subtitle,
         metricLabel = "$longest days straight",
+    )
+}
+
+private fun oppositeQuarter(quarter: SeasonQuarter): SeasonQuarter =
+    when (quarter) {
+        SeasonQuarter.DJF -> SeasonQuarter.JJA
+        SeasonQuarter.MAM -> SeasonQuarter.SON
+        SeasonQuarter.JJA -> SeasonQuarter.DJF
+        SeasonQuarter.SON -> SeasonQuarter.MAM
+    }
+
+private fun isBulkImportedPlay(
+    play: PersonalPatternPlayRow,
+    addedAtMs: Long,
+    bulkImportedDays: Set<MovieImportDayBucket>,
+): Boolean {
+    val sectionKey = play.cachedSectionKey?.takeIf { it.isNotBlank() } ?: return false
+    return MovieImportDayBucket(play.serverId, sectionKey, rollupUtcDay(addedAtMs)) in bulkImportedDays
+}
+
+private fun detectSpringCleaning(
+    ctx: TimelyHighlightsContext,
+    dated: List<DatedPlay>,
+    mapping: SeasonMapping,
+    currentInstanceYear: Int,
+): WrappedPatternCandidate? {
+    val recentCutoff = ctx.today.minusDays(ROLLING_RECENT_DAYS - 1L)
+    var bestPlay: PersonalPatternPlayRow? = null
+    var bestWaitMs = 0L
+    for ((play, d) in dated) {
+        if (!play.isWatched || !play.mediaType.equals("movie", ignoreCase = true)) continue
+        val addedAtMs = play.addedAtMs ?: continue
+        val waitMs = play.startedAtMs - addedAtMs
+        if (waitMs < SPRING_CLEANING_MIN_WAIT_MS) continue
+        if (isBulkImportedPlay(play, addedAtMs, ctx.bulkImportedDays)) continue
+        val (q, instanceYear) = quarterOfDate(d)
+        val inPriorSpring = q == mapping.incoming && instanceYear < currentInstanceYear
+        val inRecentWindow = !d.isBefore(recentCutoff)
+        if (!inPriorSpring && !inRecentWindow) continue
+        if (waitMs > bestWaitMs) {
+            bestWaitMs = waitMs
+            bestPlay = play
+        }
+    }
+    val winner = bestPlay ?: return null
+    val waitMonths = ((bestWaitMs / MILLIS_PER_UTC_DAY) / DAYS_PER_MONTH_APPROX).roundToInt()
+    val waitYears = waitMonths / MONTHS_PER_YEAR
+    val label = if (waitYears >= 2) "$waitYears years on the shelf" else "$waitMonths months on the shelf"
+    val movieKey = normalizeMovieKey(winner.title, winner.year)
+    val score =
+        (SCORE_SEASONAL_PERSONALITY_BASE + (waitYears - 1).coerceAtLeast(0) * SCORE_SEASONAL_PERSONALITY_BONUS)
+            .coerceAtMost(SCORE_SEASONAL_PERSONALITY_MAX)
+    return WrappedPatternCandidate(
+        id = "timely_spring_cleaning:$movieKey",
+        kind = "timely_spring_cleaning",
+        family = PatternFamily.SEASONAL,
+        theme = SeasonTheme.SPRING,
+        eyebrow = themeEyebrow(SeasonTheme.SPRING),
+        surpriseScore = score,
+        headline = "Spring Cleaning: ${winner.title}",
+        subtitle = "Finally cleared ${winner.title} after $label",
+        metricLabel = label,
+        mediaRef = winner.toMediaRef(),
+        dedupeKey = "movie:$movieKey",
+    )
+}
+
+private fun detectFreshSeriesStart(
+    dated: List<DatedPlay>,
+    mapping: SeasonMapping,
+    currentInstanceYear: Int,
+): WrappedPatternCandidate? {
+    val firstPlayByShow = LinkedHashMap<String, DatedPlay>()
+    for (entry in dated) {
+        if (!entry.play.mediaType.equals("episode", ignoreCase = true)) continue
+        val key = canonicalTitleKey(entry.play) ?: continue
+        firstPlayByShow.putIfAbsent(key, entry)
+    }
+    val springStarted =
+        firstPlayByShow.values.filter { (_, d) ->
+            val (q, instanceYear) = quarterOfDate(d)
+            q == mapping.incoming && instanceYear < currentInstanceYear
+        }
+    if (springStarted.size < FRESH_SERIES_MIN_COUNT) return null
+    val count = springStarted.size
+    val sample = springStarted.map { displayTitleOf(it.play) }.distinct().take(MAX_SAMPLE_TITLES)
+    val rep = springStarted.last().play
+    val score =
+        (SCORE_SEASONAL_PERSONALITY_BASE + (count - FRESH_SERIES_MIN_COUNT) * SCORE_SEASONAL_PERSONALITY_BONUS)
+            .coerceAtMost(SCORE_SEASONAL_PERSONALITY_MAX)
+    return WrappedPatternCandidate(
+        id = "timely_spring_fresh_series:$count",
+        kind = "timely_spring_fresh_series",
+        family = PatternFamily.SEASONAL,
+        theme = SeasonTheme.SPRING,
+        eyebrow = themeEyebrow(SeasonTheme.SPRING),
+        surpriseScore = score,
+        headline = "Fresh Series Starts",
+        subtitle = "Started $count brand-new series across past Springs including ${sample.joinToString(", ")}",
+        metricLabel = "$count new series",
+        mediaRef = rep.toMediaRef(),
+    )
+}
+
+private fun detectSummerNightShift(
+    ctx: TimelyHighlightsContext,
+    dated: List<DatedPlay>,
+    mapping: SeasonMapping,
+    currentInstanceYear: Int,
+): WrappedPatternCandidate? {
+    val zone = ctx.timeZone ?: return null
+    val winterQuarter = oppositeQuarter(mapping.incoming)
+    var summerMinSum = 0.0
+    var summerCount = 0
+    var winterMinSum = 0.0
+    var winterCount = 0
+
+    for ((play, d) in dated) {
+        val (q, instanceYear) = quarterOfDate(d)
+        if (instanceYear >= currentInstanceYear) continue
+        if (q != mapping.incoming && q != winterQuarter) continue
+        val localTime = Instant.ofEpochMilli(play.startedAtMs).atZone(zone).toLocalTime()
+        val shiftedHour = if (localTime.hour < NIGHT_ANCHOR_HOUR) localTime.hour + HOURS_PER_DAY else localTime.hour
+        val minutes = shiftedHour * MINUTES_PER_HOUR + localTime.minute
+        if (q == mapping.incoming) {
+            summerMinSum += minutes
+            summerCount++
+        } else {
+            winterMinSum += minutes
+            winterCount++
+        }
+    }
+    if (summerCount < SUMMER_NIGHT_SHIFT_MIN_PLAYS || winterCount < SUMMER_NIGHT_SHIFT_MIN_PLAYS) return null
+    val shiftMin = (summerMinSum / summerCount) - (winterMinSum / winterCount)
+    if (shiftMin < SUMMER_NIGHT_SHIFT_MIN_MINUTES) return null
+
+    val roundedMin = shiftMin.roundToInt()
+    val shiftLabel =
+        if (roundedMin >= MINUTES_PER_HOUR.toInt()) {
+            val h = roundedMin / MINUTES_PER_HOUR.toInt()
+            val m = roundedMin % MINUTES_PER_HOUR.toInt()
+            if (m == 0) "${h}h later" else "${h}h ${m}m later"
+        } else {
+            "${roundedMin}m later"
+        }
+    val score =
+        (SCORE_SEASONAL_PERSONALITY_BASE + ((shiftMin - SUMMER_NIGHT_SHIFT_MIN_MINUTES) / 30.0) * SCORE_SEASONAL_PERSONALITY_BONUS)
+            .coerceAtMost(SCORE_SEASONAL_PERSONALITY_MAX)
+    return WrappedPatternCandidate(
+        id = "timely_summer_night_shift",
+        kind = "timely_summer_night_shift",
+        family = PatternFamily.SEASONAL,
+        theme = SeasonTheme.SUMMER,
+        eyebrow = themeEyebrow(SeasonTheme.SUMMER),
+        surpriseScore = score,
+        headline = "Summer Night Shift",
+        subtitle = "Your past Summer watch sessions start $shiftLabel on average than in Winter",
+        metricLabel = shiftLabel,
+    )
+}
+
+private fun detectSummerBlockbusters(ctx: TimelyHighlightsContext): WrappedPatternCandidate? =
+    detectSingleGenreTrackRecord(
+        ctx = ctx,
+        targetGenres = SUMMER_BLOCKBUSTER_GENRES,
+        theme = SeasonTheme.SUMMER,
+        id = "timely_summer_blockbusters",
+        headline = "Summer Blockbusters",
+        descriptor = "Action, Adventure & Sci-Fi",
+    )
+
+private fun detectSummerOnTheRoad(
+    ctx: TimelyHighlightsContext,
+    dated: List<DatedPlay>,
+    mapping: SeasonMapping,
+    currentInstanceYear: Int,
+): WrappedPatternCandidate? {
+    if (!hasBalancedLanWanTelemetry(ctx.orderedPlays)) return null
+    var wanSec = 0L
+    var wanPlays = 0
+    for ((play, d) in dated) {
+        val (q, instanceYear) = quarterOfDate(d)
+        if (q != mapping.incoming || instanceYear >= currentInstanceYear) continue
+        if (play.location.equals("wan", ignoreCase = true)) {
+            wanSec += play.watchedDurationSec.coerceAtLeast(0).toLong()
+            wanPlays++
+        }
+    }
+    val wanHours = wanSec / SECONDS_PER_HOUR
+    if (wanHours < SUMMER_ROAD_MIN_HOURS) return null
+    val roundedHours = wanHours.roundToInt()
+    val score =
+        (SCORE_SEASONAL_PERSONALITY_BASE + (wanHours - SUMMER_ROAD_MIN_HOURS) * 0.5)
+            .coerceAtMost(SCORE_SEASONAL_PERSONALITY_MAX)
+    return WrappedPatternCandidate(
+        id = "timely_summer_on_the_road",
+        kind = "timely_summer_on_the_road",
+        family = PatternFamily.SEASONAL,
+        theme = SeasonTheme.SUMMER,
+        eyebrow = "On the Road",
+        surpriseScore = score,
+        headline = "Summer on the Road",
+        subtitle = "Streamed ${roundedHours}h away from home across $wanPlays past Summer plays",
+        metricLabel = "${roundedHours}h remote",
+    )
+}
+
+private fun detectSeriesSeasonReturns(
+    dated: List<DatedPlay>,
+    mapping: SeasonMapping,
+    currentInstanceYear: Int,
+): WrappedPatternCandidate? {
+    var autumnEpSec = 0L
+    var autumnTotalSec = 0L
+    var summerEpSec = 0L
+    var summerTotalSec = 0L
+    for ((play, d) in dated) {
+        val sec = play.watchedDurationSec.coerceAtLeast(0).toLong()
+        if (sec <= 0L) continue
+        val isMovie = play.mediaType.equals("movie", ignoreCase = true)
+        val isEp = play.mediaType.equals("episode", ignoreCase = true)
+        if (!isMovie && !isEp) continue
+        val (q, instanceYear) = quarterOfDate(d)
+        if (instanceYear >= currentInstanceYear) continue
+        if (q == mapping.incoming) {
+            autumnTotalSec += sec
+            if (isEp) autumnEpSec += sec
+        } else if (q == mapping.preceding) {
+            summerTotalSec += sec
+            if (isEp) summerEpSec += sec
+        }
+    }
+    if (autumnTotalSec / SECONDS_PER_HOUR < AUTUMN_SERIES_MIN_HOURS ||
+        summerTotalSec / SECONDS_PER_HOUR < AUTUMN_SERIES_MIN_HOURS
+    ) {
+        return null
+    }
+    val autumnShare = autumnEpSec.toDouble() / autumnTotalSec.toDouble()
+    val summerShare = summerEpSec.toDouble() / summerTotalSec.toDouble()
+    val swing = autumnShare - summerShare
+    if (swing < AUTUMN_SERIES_MIN_SWING) return null
+
+    val swingPts = (swing * PERCENT_SCALE).roundToInt()
+    val autumnPct = (autumnShare * PERCENT_SCALE).roundToInt()
+    val score =
+        (SCORE_SEASONAL_PERSONALITY_BASE + (swing - AUTUMN_SERIES_MIN_SWING) * 20.0)
+            .coerceAtMost(SCORE_SEASONAL_PERSONALITY_MAX)
+    return WrappedPatternCandidate(
+        id = "timely_autumn_series_returns",
+        kind = "timely_autumn_series_returns",
+        family = PatternFamily.SEASONAL,
+        theme = SeasonTheme.AUTUMN,
+        eyebrow = themeEyebrow(SeasonTheme.AUTUMN),
+        surpriseScore = score,
+        headline = "Series Season Returns",
+        subtitle = "TV episodes jump to $autumnPct% of your Autumn watch time (+${swingPts}pp vs Summer)",
+        metricLabel = "+${swingPts}pp TV share",
+    )
+}
+
+private fun detectAutumnMood(
+    ctx: TimelyHighlightsContext,
+    dated: List<DatedPlay>,
+    mapping: SeasonMapping,
+    currentInstanceYear: Int,
+): WrappedPatternCandidate? {
+    detectSingleGenreTrackRecord(
+        ctx = ctx,
+        targetGenres = AUTUMN_MOOD_GENRES,
+        theme = SeasonTheme.AUTUMN,
+        id = "timely_autumn_mood",
+        headline = "Autumn Mood: Drama & Mystery",
+        descriptor = "Drama, Mystery & Crime",
+    )?.let { return it }
+
+    val episodeOnly = dated.filter { it.play.mediaType.equals("episode", ignoreCase = true) }
+    return detectRecurringWindowRitual(
+        datedPlays = episodeOnly,
+        idPrefix = "timely_autumn_comfort_series",
+        kind = "timely_autumn_comfort_series",
+        theme = SeasonTheme.AUTUMN,
+        headlinePrefix = "Autumn Comfort Series",
+        periodLabel = "Autumn",
+        yearBucketOf = { d ->
+            val (q, instanceYear) = quarterOfDate(d)
+            if (q == mapping.incoming) instanceYear else null
+        },
+        currentYearBucket = currentInstanceYear,
+    )
+}
+
+private fun detectWinterMarathonRecord(
+    dated: List<DatedPlay>,
+    mapping: SeasonMapping,
+    currentInstanceYear: Int,
+): WrappedPatternCandidate? {
+    val pastWinterMovies =
+        dated
+            .filter { (play, d) ->
+                val (q, instanceYear) = quarterOfDate(d)
+                play.isWatched &&
+                    play.mediaType.equals("movie", ignoreCase = true) &&
+                    q == mapping.incoming &&
+                    instanceYear < currentInstanceYear
+            }.map { it.play }
+    return detectBest24hMarathon(
+        watchedMovies = pastWinterMovies,
+        idPrefix = "timely_winter_marathon",
+        kind = "timely_winter_marathon",
+        theme = SeasonTheme.WINTER,
+        headlinePrefix = "Winter Marathon Record",
+        contextLabel = "in a past Winter 24h run",
+    )
+}
+
+private fun detectWinterLongNightEpics(
+    ctx: TimelyHighlightsContext,
+    dated: List<DatedPlay>,
+    mapping: SeasonMapping,
+    currentInstanceYear: Int,
+): WrappedPatternCandidate? {
+    val pastWinterMovies = LinkedHashMap<String, PersonalPatternPlayRow>()
+    for ((play, d) in dated) {
+        if (!play.isWatched || !play.mediaType.equals("movie", ignoreCase = true)) continue
+        val (q, instanceYear) = quarterOfDate(d)
+        if (q != mapping.incoming || instanceYear >= currentInstanceYear) continue
+        pastWinterMovies[normalizeMovieKey(play.title, play.year)] = play
+    }
+    val longMovies = pastWinterMovies.values.filter { it.durationMs >= WINTER_EPIC_MIN_DURATION_MS }
+    if (longMovies.size >= WINTER_EPIC_MIN_COUNT) {
+        val longest = longMovies.maxBy { it.durationMs }
+        val sample = longMovies.sortedByDescending { it.durationMs }.map { it.title }.distinct().take(MAX_SAMPLE_TITLES)
+        val score =
+            (SCORE_SEASONAL_PERSONALITY_BASE + (longMovies.size - WINTER_EPIC_MIN_COUNT) * SCORE_SEASONAL_PERSONALITY_BONUS)
+                .coerceAtMost(SCORE_SEASONAL_PERSONALITY_MAX)
+        return WrappedPatternCandidate(
+            id = "timely_winter_long_night_epics:${longMovies.size}",
+            kind = "timely_winter_long_night_epics",
+            family = PatternFamily.SEASONAL,
+            theme = SeasonTheme.WINTER,
+            eyebrow = themeEyebrow(SeasonTheme.WINTER),
+            surpriseScore = score,
+            headline = "Long-Night Epics",
+            subtitle = "Watched ${longMovies.size} epic films (2h 15m+) in past Winters including ${sample.joinToString(", ")}",
+            metricLabel = "${longMovies.size} epic films",
+            mediaRef = longest.toMediaRef(),
+            dedupeKey = "movie:${normalizeMovieKey(longest.title, longest.year)}",
+        )
+    }
+
+    if (ctx.enrichedMetadata.isNotEmpty()) {
+        val fantasySciFi =
+            pastWinterMovies.values.filter { play ->
+                val meta = resolvePlayEnrichedMetadata(play, ctx.enrichedMetadata) ?: return@filter false
+                meta.genres.any { it.trim().lowercase() in WINTER_EPIC_GENRES }
+            }
+        if (fantasySciFi.size >= WINTER_EPIC_MIN_COUNT) {
+            val sample = fantasySciFi.map { it.title }.distinct().take(MAX_SAMPLE_TITLES)
+            val rep = fantasySciFi.last()
+            return WrappedPatternCandidate(
+                id = "timely_winter_long_night_epics:genre:${fantasySciFi.size}",
+                kind = "timely_winter_long_night_epics",
+                family = PatternFamily.SEASONAL,
+                theme = SeasonTheme.WINTER,
+                eyebrow = themeEyebrow(SeasonTheme.WINTER),
+                surpriseScore = SCORE_SEASONAL_PERSONALITY_BASE,
+                headline = "Winter Fantasy & Sci-Fi",
+                subtitle =
+                    "Escaped into ${fantasySciFi.size} Fantasy & Sci-Fi films in past Winters " +
+                        "including ${sample.joinToString(", ")}",
+                metricLabel = "${fantasySciFi.size} films",
+                mediaRef = rep.toMediaRef(),
+                dedupeKey = "movie:${normalizeMovieKey(rep.title, rep.year)}",
+            )
+        }
+    }
+    return null
+}
+
+private fun detectFestiveFavorites(ctx: TimelyHighlightsContext): WrappedPatternCandidate? {
+    detectSingleGenreTrackRecord(
+        ctx = ctx,
+        targetGenres = FESTIVE_COZY_GENRES,
+        theme = SeasonTheme.FESTIVE,
+        id = "timely_festive_cozy_genre",
+        headline = "Festive Cozy Favorites",
+        descriptor = "Family, Animation & Comedy",
+    )?.let { return it }
+
+    if (ctx.enrichedMetadata.isEmpty()) return null
+    val byStudio = LinkedHashMap<String, Pair<String, MutableMap<String, PersonalPatternPlayRow>>>()
+    for (play in ctx.orderedPlays) {
+        if (!play.isWatched) continue
+        val meta = resolvePlayEnrichedMetadata(play, ctx.enrichedMetadata) ?: continue
+        val studio = meta.studio?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+        val titleKey = canonicalTitleKey(play) ?: continue
+        val (_, map) = byStudio.getOrPut(studio.lowercase()) { studio to LinkedHashMap() }
+        map[titleKey] = play
+    }
+    val topStudio =
+        byStudio.entries
+            .filter { it.value.second.size >= FESTIVE_STUDIO_MIN_TITLES }
+            .maxWithOrNull(
+                compareBy<Map.Entry<String, Pair<String, MutableMap<String, PersonalPatternPlayRow>>>> { it.value.second.size }
+                    .thenByDescending { it.key },
+            ) ?: return null
+    val (studioName, titlesMap) = topStudio.value
+    val count = titlesMap.size
+    val sample = titlesMap.values.map { displayTitleOf(it) }.distinct().take(MAX_SAMPLE_TITLES)
+    val rep = titlesMap.values.last()
+    return WrappedPatternCandidate(
+        id = "timely_festive_studio:${topStudio.key}",
+        kind = "timely_festive_studio",
+        family = PatternFamily.SEASONAL,
+        theme = SeasonTheme.FESTIVE,
+        eyebrow = themeEyebrow(SeasonTheme.FESTIVE),
+        surpriseScore = SCORE_GENRE_BASE,
+        headline = "Cozy Studio Pick: $studioName",
+        subtitle = "Watched $count $studioName titles including ${sample.joinToString(", ")}",
+        metricLabel = "$count titles",
+        mediaRef = rep.toMediaRef(),
+        dedupeKey = "studio:${topStudio.key}",
+    )
+}
+
+private fun detectDecemberBingeDay(
+    dated: List<DatedPlay>,
+    currentYear: Int,
+): WrappedPatternCandidate? {
+    val byDate = LinkedHashMap<LocalDate, MutableList<PersonalPatternPlayRow>>()
+    for ((play, d) in dated) {
+        if (d.year >= currentYear || d.month != Month.DECEMBER) continue
+        byDate.getOrPut(d) { ArrayList() } += play
+    }
+    val best =
+        byDate.entries
+            .mapNotNull { (date, plays) ->
+                if (plays.size < DEC_BINGE_MIN_PLAYS) return@mapNotNull null
+                val totalSec = plays.sumOf { it.watchedDurationSec.coerceAtLeast(0).toLong() }
+                if (totalSec / SECONDS_PER_HOUR < DEC_BINGE_MIN_HOURS) return@mapNotNull null
+                Triple(date, totalSec, plays)
+            }.maxWithOrNull(
+                compareBy<Triple<LocalDate, Long, List<PersonalPatternPlayRow>>> { it.second }
+                    .thenBy { it.third.size }
+                    .thenBy { it.first },
+            ) ?: return null
+
+    val (date, totalSec, plays) = best
+    val hours = "%.1fh".format(Locale.US, totalSec / SECONDS_PER_HOUR)
+    val dateLabel = "${date.format(SHORT_DATE_FORMATTER)}, ${date.year}"
+    val rep = plays.maxByOrNull { it.watchedDurationSec } ?: plays.last()
+    return WrappedPatternCandidate(
+        id = "timely_festive_dec_binge:$date",
+        kind = "timely_festive_dec_binge",
+        family = PatternFamily.SEASONAL,
+        theme = SeasonTheme.FESTIVE,
+        eyebrow = themeEyebrow(SeasonTheme.FESTIVE),
+        surpriseScore = SCORE_SEASONAL_PERSONALITY_BASE,
+        headline = "Biggest December Binge",
+        subtitle = "Logged $hours across ${plays.size} plays on $dateLabel",
+        metricLabel = "$hours • ${plays.size} plays",
+        mediaRef = rep.toMediaRef(),
+    )
+}
+
+private fun detectHalloweenMidnightFinish(
+    ctx: TimelyHighlightsContext,
+    dated: List<DatedPlay>,
+): WrappedPatternCandidate? {
+    val zone = ctx.timeZone ?: return null
+    if (ctx.enrichedMetadata.isEmpty()) return null
+    var bestPlay: PersonalPatternPlayRow? = null
+    var bestSecOfDay = -1
+    var bestTimeLabel = ""
+    var bestYear = 0
+
+    for ((play, d) in dated) {
+        if (!play.isWatched || d.year >= ctx.today.year) continue
+        val inOctWindow = d.month == Month.OCTOBER || (d.month == Month.NOVEMBER && d.dayOfMonth == 1)
+        if (!inOctWindow) continue
+        val meta = resolvePlayEnrichedMetadata(play, ctx.enrichedMetadata) ?: continue
+        if (meta.genres.none { it.trim().lowercase() in HALLOWEEN_GENRES }) continue
+        val localTime = Instant.ofEpochMilli(play.stoppedAtMs).atZone(zone).toLocalTime()
+        if (localTime.hour >= HALLOWEEN_MIDNIGHT_MAX_HOUR) continue
+        val secOfDay = localTime.toSecondOfDay()
+        if (secOfDay > bestSecOfDay) {
+            bestSecOfDay = secOfDay
+            bestPlay = play
+            bestTimeLabel = localTime.format(LOCAL_TIME_FORMATTER)
+            bestYear = d.year
+        }
+    }
+    val winner = bestPlay ?: return null
+    val title = displayTitleOf(winner)
+    return WrappedPatternCandidate(
+        id = "timely_halloween_midnight:${winner.ratingKey}",
+        kind = "timely_halloween_midnight",
+        family = PatternFamily.SEASONAL,
+        theme = SeasonTheme.HALLOWEEN,
+        eyebrow = themeEyebrow(SeasonTheme.HALLOWEEN),
+        surpriseScore = SCORE_SEASONAL_PERSONALITY_BASE + SCORE_SEASONAL_PERSONALITY_BONUS,
+        headline = "Midnight Scare: $bestTimeLabel",
+        subtitle = "Finished $title at $bestTimeLabel local time during October $bestYear",
+        metricLabel = "$bestTimeLabel • $bestYear",
+        mediaRef = winner.toMediaRef(),
+        dedupeKey = canonicalTitleKey(winner),
+    )
+}
+
+private fun detectHalloweenWeekMoviePeak(
+    dated: List<DatedPlay>,
+    currentYear: Int,
+): WrappedPatternCandidate? {
+    val moviesByYear = LinkedHashMap<Int, LinkedHashMap<String, PersonalPatternPlayRow>>()
+    for ((play, d) in dated) {
+        if (!play.isWatched || !play.mediaType.equals("movie", ignoreCase = true) || d.year >= currentYear) continue
+        val inWeek =
+            (d.month == Month.OCTOBER && d.dayOfMonth >= HALLOWEEN_WEEK_START_DAY) ||
+                (d.month == Month.NOVEMBER && d.dayOfMonth == 1)
+        if (!inWeek) continue
+        val map = moviesByYear.getOrPut(d.year) { LinkedHashMap() }
+        map.putIfAbsent(normalizeMovieKey(play.title, play.year), play)
+    }
+    val best =
+        moviesByYear.entries
+            .filter { it.value.size >= HALLOWEEN_WEEK_MIN_MOVIES }
+            .maxWithOrNull(
+                compareBy<Map.Entry<Int, LinkedHashMap<String, PersonalPatternPlayRow>>> { it.value.size }
+                    .thenBy { it.key },
+            ) ?: return null
+    val year = best.key
+    val count = best.value.size
+    val sample = best.value.values.map { it.title }.take(MAX_SAMPLE_TITLES)
+    val rep = best.value.values.first()
+    val score =
+        (SCORE_SEASONAL_PERSONALITY_BASE + (count - HALLOWEEN_WEEK_MIN_MOVIES) * SCORE_SEASONAL_PERSONALITY_BONUS)
+            .coerceAtMost(SCORE_SEASONAL_PERSONALITY_MAX)
+    return WrappedPatternCandidate(
+        id = "timely_halloween_week_peak:$year",
+        kind = "timely_halloween_week_peak",
+        family = PatternFamily.SEASONAL,
+        theme = SeasonTheme.HALLOWEEN,
+        eyebrow = themeEyebrow(SeasonTheme.HALLOWEEN),
+        surpriseScore = score,
+        headline = "Peak Halloween Week ($year)",
+        subtitle = "Finished $count movies during Oct 25–Nov 1, $year including ${sample.joinToString(", ")}",
+        metricLabel = "$count movies",
+        mediaRef = rep.toMediaRef(),
+    )
+}
+
+private fun detectYearEndMarathon(
+    dated: List<DatedPlay>,
+    currentNySeasonYear: Int,
+): WrappedPatternCandidate? {
+    val pastYearEndMovies =
+        dated
+            .filter { (play, d) ->
+                if (!play.isWatched || !play.mediaType.equals("movie", ignoreCase = true)) return@filter false
+                val seasonYear =
+                    when {
+                        d.month == Month.DECEMBER && d.dayOfMonth >= NY_MARATHON_DEC_START -> d.year
+                        d.month == Month.JANUARY && d.dayOfMonth <= NYE_JAN_END_DAY -> d.year - 1
+                        else -> null
+                    }
+                seasonYear != null && seasonYear < currentNySeasonYear
+            }.map { it.play }
+    return detectBest24hMarathon(
+        watchedMovies = pastYearEndMovies,
+        idPrefix = "timely_new_year_marathon",
+        kind = "timely_new_year_marathon",
+        theme = SeasonTheme.NEW_YEAR,
+        headlinePrefix = "Year-End Marathon Record",
+        contextLabel = "during a past year-end marathon",
+    )
+}
+
+private fun detectClosingYearGenre(
+    ctx: TimelyHighlightsContext,
+    dated: List<DatedPlay>,
+    currentYear: Int,
+): WrappedPatternCandidate? {
+    if (ctx.enrichedMetadata.isEmpty()) return null
+    val titlesByGenre = LinkedHashMap<String, Pair<String, MutableMap<String, PersonalPatternPlayRow>>>()
+    for ((play, d) in dated) {
+        if (!play.isWatched || d.year >= currentYear) continue
+        if (d.month != Month.DECEMBER || d.dayOfMonth < CLOSING_YEAR_DEC_START) continue
+        val meta = resolvePlayEnrichedMetadata(play, ctx.enrichedMetadata) ?: continue
+        val titleKey = canonicalTitleKey(play) ?: continue
+        val seen = HashSet<String>()
+        for (raw in meta.genres) {
+            val display = raw.trim()
+            if (display.isEmpty()) continue
+            val gKey = display.lowercase()
+            if (!seen.add(gKey)) continue
+            val (_, map) = titlesByGenre.getOrPut(gKey) { display to LinkedHashMap() }
+            map[titleKey] = play
+        }
+    }
+    val top =
+        titlesByGenre.entries
+            .filter { it.value.second.size >= MIN_GENRE_TITLES }
+            .maxWithOrNull(
+                compareBy<Map.Entry<String, Pair<String, MutableMap<String, PersonalPatternPlayRow>>>> { it.value.second.size }
+                    .thenByDescending { it.key },
+            ) ?: return null
+    val (genreName, map) = top.value
+    val count = map.size
+    val sample = map.values.map { displayTitleOf(it) }.distinct().take(MAX_SAMPLE_TITLES)
+    val rep = map.values.last()
+    val score = (SCORE_GENRE_BASE + (count - MIN_GENRE_TITLES) * SCORE_GENRE_TITLE_BONUS).coerceAtMost(SCORE_GENRE_MAX)
+    return WrappedPatternCandidate(
+        id = "timely_new_year_closing_genre:${top.key}",
+        kind = "timely_new_year_closing_genre",
+        family = PatternFamily.SEASONAL,
+        theme = SeasonTheme.NEW_YEAR,
+        eyebrow = themeEyebrow(SeasonTheme.NEW_YEAR),
+        surpriseScore = score,
+        headline = "How You Close the Year: $genreName",
+        subtitle = "Late-December favorites lean $genreName ($count titles including ${sample.joinToString(", ")})",
+        metricLabel = "$genreName • $count titles",
+        mediaRef = rep.toMediaRef(),
+        dedupeKey = "genre:${top.key}",
+    )
+}
+
+private fun detectSingleGenreTrackRecord(
+    ctx: TimelyHighlightsContext,
+    targetGenres: Set<String>,
+    theme: SeasonTheme,
+    id: String,
+    headline: String,
+    descriptor: String,
+): WrappedPatternCandidate? {
+    if (ctx.enrichedMetadata.isEmpty()) return null
+    val matchedByTitle = LinkedHashMap<String, PersonalPatternPlayRow>()
+    for (play in ctx.orderedPlays) {
+        if (!play.isWatched) continue
+        val meta = resolvePlayEnrichedMetadata(play, ctx.enrichedMetadata) ?: continue
+        if (meta.genres.none { it.trim().lowercase() in targetGenres }) continue
+        val key = canonicalTitleKey(play) ?: continue
+        matchedByTitle[key] = play
+    }
+    if (matchedByTitle.size < MIN_GENRE_TITLES) return null
+    val count = matchedByTitle.size
+    val sample = matchedByTitle.values.map { displayTitleOf(it) }.distinct().take(MAX_SAMPLE_TITLES)
+    val rep = matchedByTitle.values.last()
+    val score = (SCORE_GENRE_BASE + (count - MIN_GENRE_TITLES) * SCORE_GENRE_TITLE_BONUS).coerceAtMost(SCORE_GENRE_MAX)
+    return WrappedPatternCandidate(
+        id = id,
+        kind = id,
+        family = PatternFamily.SEASONAL,
+        theme = theme,
+        eyebrow = themeEyebrow(theme),
+        surpriseScore = score,
+        headline = headline,
+        subtitle = "You've finished $count $descriptor titles including ${sample.joinToString(", ")}",
+        metricLabel = "$count titles",
+        mediaRef = rep.toMediaRef(),
+        dedupeKey = "genre:$id",
+    )
+}
+
+private fun detectBest24hMarathon(
+    watchedMovies: List<PersonalPatternPlayRow>,
+    idPrefix: String,
+    kind: String,
+    theme: SeasonTheme,
+    headlinePrefix: String,
+    contextLabel: String,
+): WrappedPatternCandidate? {
+    if (watchedMovies.size < MARATHON_MIN_MOVIES) return null
+    var bestCount = 0
+    var bestWatchSec = 0L
+    var bestTitles: List<String> = emptyList()
+    var bestFirst: PersonalPatternPlayRow? = null
+    var left = 0
+    for (right in watchedMovies.indices) {
+        val endMs = watchedMovies[right].stoppedAtMs
+        while (left < right && endMs - watchedMovies[left].stoppedAtMs > MILLIS_PER_UTC_DAY) {
+            left++
+        }
+        val distinct = LinkedHashMap<String, PersonalPatternPlayRow>()
+        for (idx in left..right) {
+            val p = watchedMovies[idx]
+            distinct.putIfAbsent(normalizeMovieKey(p.title, p.year), p)
+        }
+        if (distinct.size < MARATHON_MIN_MOVIES) continue
+        val watchSec = distinct.values.sumOf { it.watchedDurationSec.coerceAtLeast(0).toLong() }
+        if (distinct.size > bestCount || (distinct.size == bestCount && watchSec > bestWatchSec)) {
+            bestCount = distinct.size
+            bestWatchSec = watchSec
+            bestTitles = distinct.values.map { it.title }
+            bestFirst = distinct.values.first()
+        }
+    }
+    if (bestCount < MARATHON_MIN_MOVIES) return null
+    val hours = (bestWatchSec.toDouble() / SECONDS_PER_HOUR).roundToInt().coerceAtLeast(1)
+    val score =
+        (SCORE_MARATHON_BASE + (bestCount - MARATHON_MIN_MOVIES) * SCORE_MARATHON_EXTRA_BONUS)
+            .coerceAtMost(SCORE_MARATHON_MAX)
+    return WrappedPatternCandidate(
+        id = "$idPrefix:$bestCount",
+        kind = kind,
+        family = PatternFamily.SEASONAL,
+        theme = theme,
+        eyebrow = themeEyebrow(theme),
+        surpriseScore = score,
+        headline = "$headlinePrefix: $bestCount Movies",
+        subtitle = "Watched ${bestTitles.take(MAX_SAMPLE_TITLES).joinToString(", ")} $contextLabel",
+        metricLabel = "$bestCount movies • ${hours}h",
+        mediaRef = bestFirst?.toMediaRef(),
     )
 }
 

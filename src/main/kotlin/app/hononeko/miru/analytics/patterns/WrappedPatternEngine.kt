@@ -58,6 +58,8 @@ class WrappedPatternEngine(
         fun defaultDetectors(): List<WrappedPatternDetector> =
             listOf(
                 AnnualRitualDetector,
+                AllTimeMilestoneDetector,
+                RecordYearPaceDetector,
                 LongTimeNoSeeDetector,
                 MultiYearSlowBurnDetector,
                 DiscoveryRateDetector,
@@ -67,6 +69,9 @@ class WrappedPatternEngine(
                 InstantWatchDetector,
                 MovieMarathonDetector,
                 SeasonSpeedrunDetector,
+                BusiestSingleDayDetector,
+                SeasonFinisherDetector,
+                MovieCompletionRateDetector,
                 LongestUnbrokenDetector,
                 MultiSittingEpicDetector,
                 StreakAndDrySpellDetector,
@@ -79,6 +84,9 @@ class WrappedPatternEngine(
                 SignatureGenreDetector,
                 FrequentFaceDetector,
                 StudioAffinityDetector,
+                Cinema4KRatioDetector,
+                DeviceLoyaltyDetector,
+                AwayFromHomeDetector,
                 DataStreamedDetector,
                 YearBookendsDetector,
             )

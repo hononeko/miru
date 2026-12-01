@@ -13,6 +13,7 @@ import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.DailyDimensionStatsRollup
 import app.hononeko.miru.persistence.model.DailyPlaybackStatsRollup
 import app.hononeko.miru.persistence.model.PersonalMoviePlayRow
+import app.hononeko.miru.persistence.model.PersonalPatternPlayRow
 import app.hononeko.miru.persistence.model.RewatchedMediaRollupCandidate
 import app.hononeko.miru.persistence.model.TopMediaRankingStrategy
 import app.hononeko.miru.persistence.model.TopMediaSortMetric
@@ -26,9 +27,11 @@ import arrow.core.Either
 import arrow.core.raise.either
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZoneOffset
+import java.time.temporal.ChronoUnit
 
 private const val MIN_WRAPPED_YEAR = 1970
 private const val MAX_WRAPPED_YEAR = 2100
@@ -39,6 +42,7 @@ private data class WrappedStatsQueryResults(
     val topMedia: Either<MiruError.PersistenceError, TopMediaStatsRollup>,
     val rewatched: Either<MiruError.PersistenceError, List<RewatchedMediaRollupCandidate>>,
     val personalMoviePlays: Either<MiruError.PersistenceError, List<PersonalMoviePlayRow>>?,
+    val personalPatternPlays: Either<MiruError.PersistenceError, List<PersonalPatternPlayRow>>?,
 )
 
 @Suppress("LongParameterList")
@@ -170,12 +174,14 @@ class WrappedStatsService(
                     fromMs = fromMs,
                     toMs = toMs,
                     sortMetric = metric.toTopMediaSortMetric(),
+                    includeLocalStreakPlays = timeZone != null,
                 )
             val dailyPlayback = wrappedBundle.daily.bind()
             val dimensions = wrappedBundle.dimensions.bind()
             val topMedia = wrappedBundle.topMedia.bind()
             val mostRewatched = wrappedBundle.rewatched.bind()
             val personalMoviePlays = wrappedBundle.personalMoviePlays?.bind()
+            val personalPatternPlays = wrappedBundle.personalPatternPlays?.bind()
 
             val highlightsResult =
                 if (scopedUserIds != null && !personalMoviePlays.isNullOrEmpty()) {
@@ -215,6 +221,18 @@ class WrappedStatsService(
 
             val decisionSummary = summarizeDecisions(dailyPlayback.decisions, metric)
             val calendar = summarizeWrappedCalendar(dailyPlayback.dailyBuckets, metric)
+            val longestStreakDays =
+                if (timeZone != null && personalPatternPlays != null) {
+                    val scopedPlays =
+                        if (normalizedServerId != null) {
+                            personalPatternPlays.filter { it.serverId == normalizedServerId }
+                        } else {
+                            personalPatternPlays
+                        }
+                    computeLongestLocalStreakDays(scopedPlays, timeZone)
+                } else {
+                    calendar.longestBingeStreakDays
+                }
             val availabilityKeys = HashSet<Pair<String?, String>>()
             topMedia.topMovies.forEach { availabilityKeys += (it.serverId ?: normalizedServerId) to it.ratingKey }
             topMedia.topShows.forEach { availabilityKeys += (it.serverId ?: normalizedServerId) to it.ratingKey }
@@ -242,7 +260,7 @@ class WrappedStatsService(
                 totalWatchDurationSec = decisionSummary.totalWatchDurationSec,
                 completedPlays = decisionSummary.completedPlays,
                 averageCompletionPercent = decisionSummary.averageCompletionPercent,
-                longestBingeStreakDays = calendar.longestBingeStreakDays,
+                longestBingeStreakDays = longestStreakDays,
                 activeDaysCount = calendar.activeDaysCount,
                 uniqueMoviesCount = topMedia.uniqueMoviesCount,
                 uniqueShowsCount = topMedia.uniqueShowsCount,
@@ -273,12 +291,14 @@ class WrappedStatsService(
             )
         }
 
+    @Suppress("LongParameterList")
     private suspend fun fetchWrappedStatsBundle(
         serverId: String?,
         userIds: Set<String>?,
         fromMs: Long,
         toMs: Long,
         sortMetric: TopMediaSortMetric,
+        includeLocalStreakPlays: Boolean,
     ): WrappedStatsQueryResults =
         coroutineScope {
             val dailyDeferred =
@@ -340,14 +360,51 @@ class WrappedStatsService(
                 } else {
                     null
                 }
+            val personalPatternPlaysDeferred =
+                if (includeLocalStreakPlays && !userIds.isNullOrEmpty()) {
+                    async {
+                        analyticsQueryRepository.listPersonalPlaysForPatterns(
+                            userIds = userIds,
+                            fromMs = fromMs,
+                            toMs = toMs,
+                        )
+                    }
+                } else {
+                    null
+                }
             WrappedStatsQueryResults(
                 daily = dailyDeferred.await(),
                 dimensions = dimDeferred.await(),
                 topMedia = topDeferred.await(),
                 rewatched = rewatchDeferred.await(),
                 personalMoviePlays = personalMoviePlaysDeferred?.await(),
+                personalPatternPlays = personalPatternPlaysDeferred?.await(),
             )
         }
+
+    private fun computeLongestLocalStreakDays(
+        plays: List<PersonalPatternPlayRow>,
+        zone: ZoneId,
+    ): Int {
+        if (plays.isEmpty()) return 0
+        val sortedDates =
+            plays
+                .mapTo(HashSet()) { Instant.ofEpochMilli(it.stoppedAtMs).atZone(zone).toLocalDate() }
+                .sorted()
+        var current = 1
+        var longest = 1
+        for (i in 1 until sortedDates.size) {
+            if (ChronoUnit.DAYS.between(sortedDates[i - 1], sortedDates[i]) == 1L) {
+                current++
+                if (current > longest) {
+                    longest = current
+                }
+            } else {
+                current = 1
+            }
+        }
+        return longest
+    }
 
     private suspend fun resolveWrappedTimeZone(
         principal: MiruPrincipal,

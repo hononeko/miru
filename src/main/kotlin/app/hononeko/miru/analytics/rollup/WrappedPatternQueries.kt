@@ -27,6 +27,10 @@ private const val PAT_COL_ADDED_AT_MS = 19
 private const val PAT_COL_CACHED_SECTION_KEY = 20
 private const val PAT_COL_FILE_SIZE_BYTES = 21
 private const val PAT_COL_GRANDPARENT_RATING_KEY = 22
+private const val PAT_COL_VIDEO_RESOLUTION = 23
+private const val PAT_COL_PLAYER_PLATFORM = 24
+private const val PAT_COL_PLAYER_NAME = 25
+private const val PAT_COL_LOCATION = 26
 
 private const val PRIOR_COL_MEDIA_TYPE = 1
 private const val PRIOR_COL_TITLE = 2
@@ -86,7 +90,11 @@ internal fun queryPersonalPlaysForPatterns(
                mic.added_at_ms,
                mic.section_key,
                mic.file_size_bytes,
-               mic.grandparent_rating_key
+               mic.grandparent_rating_key,
+               ph.video_resolution,
+               ph.player_platform,
+               ph.player_name,
+               ph.location
         FROM playback_history ph
         LEFT JOIN media_items_cache mic
                ON mic.server_id = ph.server_id
@@ -123,6 +131,10 @@ internal fun queryPersonalPlaysForPatterns(
                         cachedSectionKey = rs.getString(PAT_COL_CACHED_SECTION_KEY),
                         fileSizeBytes = rs.getObject(PAT_COL_FILE_SIZE_BYTES)?.let { (it as Number).toLong() },
                         grandparentRatingKey = rs.getString(PAT_COL_GRANDPARENT_RATING_KEY),
+                        videoResolution = rs.getString(PAT_COL_VIDEO_RESOLUTION),
+                        playerPlatform = rs.getString(PAT_COL_PLAYER_PLATFORM),
+                        playerName = rs.getString(PAT_COL_PLAYER_NAME),
+                        location = rs.getString(PAT_COL_LOCATION),
                     )
             }
         }

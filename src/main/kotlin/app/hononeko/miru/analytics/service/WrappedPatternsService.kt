@@ -60,6 +60,7 @@ internal data class StoredWrappedPattern(
     val kind: String,
     val family: String,
     val theme: String? = null,
+    val eyebrow: String? = null,
     val surpriseScore: Double,
     val headline: String,
     val subtitle: String,
@@ -72,12 +73,14 @@ internal data class StoredWrappedPattern(
             kind = kind,
             family = family,
             theme = theme,
+            eyebrow = eyebrow,
             surpriseScore = surpriseScore,
             headline = headline,
             subtitle = subtitle,
             metricLabel = metricLabel,
             mediaRef =
                 mediaRef?.let { ref ->
+                    val normalizedThumbPath = ref.thumbPath?.trim()?.takeIf { it.isNotEmpty() }
                     val lookupKey = ref.serverId.ifBlank { null } to ref.ratingKey
                     WrappedPatternMediaRefDto(
                         serverId = ref.serverId,
@@ -85,7 +88,8 @@ internal data class StoredWrappedPattern(
                         mediaType = ref.mediaType,
                         title = ref.title,
                         year = ref.year,
-                        thumbUrl = buildThumbUrl(ref.ratingKey, ref.thumbPath),
+                        thumbUrl = buildThumbUrl(ref.ratingKey, normalizedThumbPath),
+                        thumbPath = normalizedThumbPath,
                         mediaAvailable = mediaAvailability[lookupKey],
                     )
                 },
@@ -314,6 +318,7 @@ internal fun WrappedPatternCandidate.toStored(): StoredWrappedPattern =
         kind = kind,
         family = family.code,
         theme = theme?.code,
+        eyebrow = eyebrow,
         surpriseScore = surpriseScore,
         headline = headline,
         subtitle = subtitle,
@@ -326,7 +331,7 @@ internal fun WrappedPatternCandidate.toStored(): StoredWrappedPattern =
                     mediaType = ref.mediaType,
                     title = ref.title,
                     year = ref.year,
-                    thumbPath = ref.thumbPath,
+                    thumbPath = ref.thumbPath?.trim()?.takeIf { it.isNotEmpty() },
                 )
             },
     )

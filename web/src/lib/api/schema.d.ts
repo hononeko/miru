@@ -2454,6 +2454,7 @@ export interface components {
             title: string;
             year?: number | null;
             thumbUrl?: string | null;
+            thumbPath?: string | null;
             mediaAvailable?: boolean | null;
         };
         WrappedPatternDto: {
@@ -2463,6 +2464,7 @@ export interface components {
             family: "multi_year" | "seasonal" | "habits" | "library_era" | "telemetry" | "fallback";
             /** @enum {string|null} */
             theme?: "festive" | "halloween" | "valentines" | "new_year" | "spring" | "summer" | "autumn" | "winter" | null;
+            eyebrow?: string | null;
             /** Format: double */
             surpriseScore: number;
             headline: string;
@@ -2473,6 +2475,7 @@ export interface components {
         PersonalHighlightsResponse: {
             /** @enum {string} */
             window: "halloween" | "festive" | "new_year" | "valentines" | "spring" | "summer" | "autumn" | "winter" | "evergreen";
+            windowKey?: string | null;
             title: string;
             /** @enum {string|null} */
             theme?: "festive" | "halloween" | "valentines" | "new_year" | "spring" | "summer" | "autumn" | "winter" | null;

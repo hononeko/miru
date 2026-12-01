@@ -7,6 +7,12 @@ import app.hononeko.miru.persistence.exposedQuery
 import app.hononeko.miru.persistence.exposedReadQuery
 import app.hononeko.miru.persistence.model.ClientStatsGroup
 import app.hononeko.miru.persistence.model.ClientStatsRow
+import app.hononeko.miru.persistence.model.DailyDimensionStatsRollup
+import app.hononeko.miru.persistence.model.DailyMediaPlayRow
+import app.hononeko.miru.persistence.model.DailyPlaybackStatsRollup
+import app.hononeko.miru.persistence.model.DailyUserRollupBucket
+import app.hononeko.miru.persistence.model.DecisionRollupBucket
+import app.hononeko.miru.persistence.model.DimensionCountDuration
 import app.hononeko.miru.persistence.model.HistoryFilter
 import app.hononeko.miru.persistence.model.HistoryPage
 import app.hononeko.miru.persistence.model.HistorySortDirection
@@ -17,8 +23,12 @@ import app.hononeko.miru.persistence.model.MediaPlaySummary
 import app.hononeko.miru.persistence.model.OverviewStatsRow
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.PlaybackHistoryStatsRow
+import app.hononeko.miru.persistence.model.RewatchedMediaRollupCandidate
 import app.hononeko.miru.persistence.model.SessionFinalizationOutcome
 import app.hononeko.miru.persistence.model.SessionFinalizationRequest
+import app.hononeko.miru.persistence.model.TopMediaRollupCandidate
+import app.hononeko.miru.persistence.model.TopMediaSortMetric
+import app.hononeko.miru.persistence.model.TopMediaStatsRollup
 import app.hononeko.miru.persistence.model.UserPlaybackBreakdownRow
 import app.hononeko.miru.persistence.model.UserPlaybackSummary
 import app.hononeko.miru.persistence.model.buildFinalizedHistoryRecord
@@ -30,6 +40,8 @@ import app.hononeko.miru.persistence.table.PlaybackHistoryTable
 import app.hononeko.miru.persistence.table.UsersTable
 import arrow.core.Either
 import arrow.core.raise.either
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import org.jetbrains.exposed.v1.core.Case
 import org.jetbrains.exposed.v1.core.Coalesce
 import org.jetbrains.exposed.v1.core.Expression
@@ -315,8 +327,255 @@ interface PlaybackHistoryRepository {
         userId: String,
         playerMachineId: String,
     ): Either<MiruError.PersistenceError, Boolean> = Either.Right(false)
+
+    /**
+     * Checks whether the pre-aggregated stats rollup tables match `playback_history` and rebuilds them
+     * atomically inside one transaction when drifted (e.g. first boot after V25 or rollback recovery).
+     * Returns `true` if a rebuild occurred, `false` if already in sync.
+     */
+    suspend fun reconcileStatsRollupsIfNeeded(
+        nowMs: Long = System.currentTimeMillis(),
+    ): Either<MiruError.PersistenceError, Boolean> = Either.Right(false)
+
+    /** Daily play/duration totals (optionally per raw user id) and decision/completion totals across the window. */
+    suspend fun aggregateDailyPlaybackStats(
+        serverId: String? = null,
+        userIds: Set<String>? = null,
+        fromMs: Long? = null,
+        toMs: Long? = null,
+        includePerDayUsers: Boolean = true,
+    ): Either<MiruError.PersistenceError, DailyPlaybackStatsRollup> {
+        val decisions = HashMap<Pair<String, Boolean>, LongArray>()
+        val daily = HashMap<Pair<Long, String?>, LongArray>()
+        return forEachStatsRow(serverId = serverId, userIds = userIds, fromMs = fromMs, toMs = toMs) { row ->
+            val watchSec = row.watchedDurationSec.toLong()
+            val dArr = decisions.getOrPut(row.streamDecision.lowercase() to row.hwTranscode) { LongArray(4) }
+            dArr[0] += 1L
+            dArr[1] += watchSec
+            if (row.isWatched) dArr[2] += 1L
+            dArr[3] += completionPercentToBp(row.completionPercent)
+
+            val dayKey = rollupUtcDay(row.stoppedAtMs) to if (includePerDayUsers) row.userId else null
+            val dayArr = daily.getOrPut(dayKey) { LongArray(2) }
+            dayArr[0] += 1L
+            dayArr[1] += watchSec
+        }.map {
+            DailyPlaybackStatsRollup(
+                decisions =
+                    decisions.entries.map { (key, vals) ->
+                        DecisionRollupBucket(key.first, key.second, vals[0], vals[1], vals[2], vals[3])
+                    },
+                dailyBuckets =
+                    daily.entries.map { (key, vals) ->
+                        DailyUserRollupBucket(key.first, key.second, vals[0], vals[1])
+                    },
+            )
+        }
+    }
+
+    /** Platform, client, and library breakdowns across the stats window. */
+    suspend fun aggregateDailyDimensionStats(
+        serverId: String? = null,
+        userIds: Set<String>? = null,
+        fromMs: Long? = null,
+        toMs: Long? = null,
+        includeLibraries: Boolean = false,
+        includeClients: Boolean = false,
+    ): Either<MiruError.PersistenceError, DailyDimensionStatsRollup> {
+        val platforms = HashMap<String, LongArray>()
+        val clients = HashMap<String, LongArray>()
+        val libraries = HashMap<Pair<String, String?>, LongArray>()
+        return forEachStatsRow(serverId = serverId, userIds = userIds, fromMs = fromMs, toMs = toMs) { row ->
+            val watchSec = row.watchedDurationSec.toLong()
+            val pArr = platforms.getOrPut(normalizePlatformKey(row.playerPlatform, row.playerProduct)) { LongArray(2) }
+            pArr[0] += 1L
+            pArr[1] += watchSec
+            if (includeClients) {
+                val cArr = clients.getOrPut(normalizeClientKey(row.playerProduct, row.playerName)) { LongArray(2) }
+                cArr[0] += 1L
+                cArr[1] += watchSec
+            }
+            if (includeLibraries) {
+                val libKey = row.serverId to row.librarySectionKey?.takeIf { it.isNotBlank() }
+                val lArr = libraries.getOrPut(libKey) { LongArray(2) }
+                lArr[0] += 1L
+                lArr[1] += watchSec
+            }
+        }.map {
+            DailyDimensionStatsRollup(
+                platforms = platforms.mapValues { (_, v) -> DimensionCountDuration(v[0], v[1]) },
+                clients = clients.mapValues { (_, v) -> DimensionCountDuration(v[0], v[1]) },
+                libraries = libraries.mapValues { (_, v) -> DimensionCountDuration(v[0], v[1]) },
+            )
+        }
+    }
+
+    /** Top movies, top shows, and unique movie/show counts across the stats window. */
+    suspend fun aggregateTopMediaStats(
+        serverId: String? = null,
+        userIds: Set<String>? = null,
+        fromMs: Long? = null,
+        toMs: Long? = null,
+        metric: TopMediaSortMetric = TopMediaSortMetric.PLAYS,
+        limit: Int = 10,
+    ): Either<MiruError.PersistenceError, TopMediaStatsRollup> {
+        val movies = HashMap<String, RawMovieRollupBucket>()
+        val shows = HashMap<String, RawShowRollupBucket>()
+        return forEachStatsRow(serverId = serverId, userIds = userIds, fromMs = fromMs, toMs = toMs) { row ->
+            val watchSec = row.watchedDurationSec.toLong()
+            if (row.mediaType.equals("movie", ignoreCase = true)) {
+                val bucket = movies.getOrPut(row.ratingKey) { RawMovieRollupBucket(row.ratingKey, row.title) }
+                bucket.title = row.title
+                bucket.playCount++
+                bucket.watchDurationSec += watchSec
+                if (!row.thumbPath.isNullOrBlank()) {
+                    bucket.thumbPath = row.thumbPath
+                }
+            } else if (row.mediaType.equals("episode", ignoreCase = true)) {
+                val showTitle = normalizeShowTitle(row.grandparentTitle, row.title)
+                val showKey = showTitle.lowercase()
+                val bucket = shows.getOrPut(showKey) { RawShowRollupBucket(showTitle, row.ratingKey) }
+                bucket.title = showTitle
+                bucket.lastRatingKey = row.ratingKey
+                bucket.playCount++
+                bucket.watchDurationSec += watchSec
+                if (!row.thumbPath.isNullOrBlank()) {
+                    bucket.latestThumbRatingKey = row.ratingKey
+                    bucket.latestThumbPath = row.thumbPath
+                }
+            }
+        }.map {
+            val comp = topCandidateComparator(metric)
+            TopMediaStatsRollup(
+                uniqueMoviesCount = movies.size,
+                uniqueShowsCount = shows.size,
+                topMovies =
+                    movies.values
+                        .map { bucket ->
+                            TopMediaRollupCandidate(
+                                ratingKey = bucket.ratingKey,
+                                title = bucket.title,
+                                playCount = bucket.playCount,
+                                watchDurationSec = bucket.watchDurationSec,
+                                thumbPath = bucket.thumbPath,
+                            )
+                        }.sortedWith(comp)
+                        .take(limit.coerceAtLeast(0)),
+                topShows =
+                    shows.values
+                        .map { bucket ->
+                            val rk = bucket.latestThumbRatingKey ?: bucket.lastRatingKey
+                            TopMediaRollupCandidate(
+                                ratingKey = rk,
+                                title = bucket.title,
+                                playCount = bucket.playCount,
+                                watchDurationSec = bucket.watchDurationSec,
+                                thumbPath = bucket.latestThumbPath,
+                            )
+                        }.sortedWith(comp)
+                        .take(limit.coerceAtLeast(0)),
+            )
+        }
+    }
+
+    /** Most rewatched items (`playCount >= 2`) across the stats window. */
+    suspend fun aggregateMostRewatched(
+        serverId: String? = null,
+        userIds: Set<String>? = null,
+        fromMs: Long? = null,
+        toMs: Long? = null,
+        metric: TopMediaSortMetric = TopMediaSortMetric.PLAYS,
+        limit: Int = 10,
+    ): Either<MiruError.PersistenceError, List<RewatchedMediaRollupCandidate>> {
+        val buckets = HashMap<String, RawRewatchedRollupBucket>()
+        return forEachStatsRow(serverId = serverId, userIds = userIds, fromMs = fromMs, toMs = toMs) { row ->
+            val bucket =
+                buckets.getOrPut(row.ratingKey) {
+                    RawRewatchedRollupBucket(row.ratingKey, row.mediaType, row.title, row.grandparentTitle)
+                }
+            bucket.mediaType = row.mediaType
+            bucket.title = row.title
+            bucket.grandparentTitle = row.grandparentTitle
+            bucket.playCount++
+            bucket.watchDurationSec += row.watchedDurationSec.toLong()
+            if (!row.thumbPath.isNullOrBlank()) {
+                bucket.thumbPath = row.thumbPath
+            }
+        }.map {
+            buckets.values
+                .asSequence()
+                .filter { bucket -> bucket.playCount >= 2L }
+                .map { bucket ->
+                    RewatchedMediaRollupCandidate(
+                        ratingKey = bucket.ratingKey,
+                        mediaType = bucket.mediaType,
+                        title = bucket.title,
+                        grandparentTitle = bucket.grandparentTitle,
+                        playCount = bucket.playCount,
+                        watchDurationSec = bucket.watchDurationSec,
+                        thumbPath = bucket.thumbPath,
+                    )
+                }.sortedWith(rewatchedCandidateComparator(metric))
+                .take(limit.coerceAtLeast(0))
+                .toList()
+        }
+    }
+
+    /** Streams plays needed to compute short-range (`7d`/`30d`/`90d`) per-day top media breakdowns. */
+    suspend fun forEachDailyMediaPlay(
+        serverId: String? = null,
+        userIds: Set<String>? = null,
+        fromMs: Long? = null,
+        toMs: Long? = null,
+        onRow: (DailyMediaPlayRow) -> Unit,
+    ): Either<MiruError.PersistenceError, Unit> =
+        forEachOverviewStatsRow(serverId = serverId, userIds = userIds, fromMs = fromMs, toMs = toMs) { row ->
+            onRow(
+                DailyMediaPlayRow(
+                    userId = row.userId,
+                    mediaType = row.mediaType,
+                    ratingKey = row.ratingKey,
+                    title = row.title,
+                    grandparentTitle = row.grandparentTitle,
+                    thumbPath = row.thumbPath,
+                    watchedDurationSec = row.watchedDurationSec,
+                    stoppedAtMs = row.stoppedAtMs,
+                ),
+            )
+        }
 }
 
+private class RawMovieRollupBucket(
+    val ratingKey: String,
+    var title: String,
+) {
+    var thumbPath: String? = null
+    var playCount: Long = 0L
+    var watchDurationSec: Long = 0L
+}
+
+private class RawShowRollupBucket(
+    var title: String,
+    var lastRatingKey: String,
+) {
+    var latestThumbRatingKey: String? = null
+    var latestThumbPath: String? = null
+    var playCount: Long = 0L
+    var watchDurationSec: Long = 0L
+}
+
+private class RawRewatchedRollupBucket(
+    val ratingKey: String,
+    var mediaType: String,
+    var title: String,
+    var grandparentTitle: String?,
+) {
+    var thumbPath: String? = null
+    var playCount: Long = 0L
+    var watchDurationSec: Long = 0L
+}
+
+@Suppress("TooManyFunctions")
 class ExposedPlaybackHistoryRepository(
     private val database: Database,
     private val readDatabase: Database = database,
@@ -329,6 +588,7 @@ class ExposedPlaybackHistoryRepository(
     override suspend fun insert(record: PlaybackHistoryRecord): Either<MiruError.PersistenceError, PlaybackHistoryRecord> =
         database.exposedQuery("playback_history_insert") {
             PlaybackHistoryTable.insert { populateInsert(it, record) }
+            applyRollupInsertForRecords(listOf(record))
             record
         }
 
@@ -351,7 +611,11 @@ class ExposedPlaybackHistoryRepository(
 
     override suspend fun insertIfAbsentByImportKey(record: PlaybackHistoryRecord): Either<MiruError.PersistenceError, Boolean> =
         database.exposedQuery("playback_history_insert_if_absent") {
-            PlaybackHistoryTable.insertIgnore { populateInsert(it, record) }.insertedCount > 0
+            val inserted = PlaybackHistoryTable.insertIgnore { populateInsert(it, record) }.insertedCount > 0
+            if (inserted) {
+                applyRollupInsertForRecords(listOf(record))
+            }
+            inserted
         }
 
     override suspend fun insertBatchIfAbsentByImportKey(
@@ -361,11 +625,16 @@ class ExposedPlaybackHistoryRepository(
             return Either.Right(0)
         }
         return database.exposedQuery("playback_history_insert_batch_if_absent") {
-            var inserted = 0
+            val insertedRecords = ArrayList<PlaybackHistoryRecord>(records.size)
             for (record in records) {
-                inserted += PlaybackHistoryTable.insertIgnore { populateInsert(it, record) }.insertedCount
+                if (PlaybackHistoryTable.insertIgnore { populateInsert(it, record) }.insertedCount > 0) {
+                    insertedRecords += record
+                }
             }
-            inserted
+            if (insertedRecords.isNotEmpty()) {
+                applyRollupInsertForRecords(insertedRecords)
+            }
+            insertedRecords.size
         }
     }
 
@@ -473,6 +742,7 @@ class ExposedPlaybackHistoryRepository(
                     PlaybackHistoryTable.update({ PlaybackHistoryTable.id eq merged.id }) {
                         populateMergeUpdate(it, merged, updateStartedAt = false)
                     }
+                    applyRollupMerge(previous = candidate, merged = merged)
                     return@exposedQuery SessionFinalizationOutcome.Merged(merged, wasPreviouslyWatched)
                 }
             }
@@ -486,15 +756,28 @@ class ExposedPlaybackHistoryRepository(
             if (insertedCount == 0) {
                 SessionFinalizationOutcome.AlreadyFinalized
             } else {
+                applyRollupInsertForRecords(listOf(historyRecord))
                 SessionFinalizationOutcome.Inserted(historyRecord)
             }
         }
 
     override suspend fun updateMergedSession(record: PlaybackHistoryRecord): Either<MiruError.PersistenceError, Boolean> =
         database.exposedQuery("playback_history_update_merged") {
-            PlaybackHistoryTable.update({ PlaybackHistoryTable.id eq record.id }) {
-                populateMergeUpdate(it, record, updateStartedAt = true)
-            } > 0
+            val previous =
+                PlaybackHistoryTable
+                    .selectAll()
+                    .where { PlaybackHistoryTable.id eq record.id }
+                    .singleOrNull()
+                    ?.toPlaybackHistoryRecord()
+                    ?: return@exposedQuery false
+            val updated =
+                PlaybackHistoryTable.update({ PlaybackHistoryTable.id eq record.id }) {
+                    populateMergeUpdate(it, record, updateStartedAt = true)
+                } > 0
+            if (updated) {
+                applyRollupMerge(previous = previous, merged = record)
+            }
+            updated
         }
 
     override suspend fun query(filter: HistoryFilter): Either<MiruError.PersistenceError, HistoryPage> {
@@ -894,6 +1177,163 @@ class ExposedPlaybackHistoryRepository(
                 .where { buildStatsCondition(serverId, userIds, fromMs, toMs) }
                 .groupBy(utcHour)
                 .map { row -> HourlyPlayBucket(row[utcHour], playCount = row[plays], watchDurationSec = row[watchedSec] ?: 0L) }
+        }
+    }
+
+    override suspend fun reconcileStatsRollupsIfNeeded(
+        nowMs: Long,
+    ): Either<MiruError.PersistenceError, Boolean> =
+        database.exposedQuery("playback_history_reconcile_stats_rollups") {
+            reconcileStatsRollupsInTransaction(nowMs)
+        }
+
+    override suspend fun aggregateDailyPlaybackStats(
+        serverId: String?,
+        userIds: Set<String>?,
+        fromMs: Long?,
+        toMs: Long?,
+        includePerDayUsers: Boolean,
+    ): Either<MiruError.PersistenceError, DailyPlaybackStatsRollup> {
+        if (userIds != null && userIds.isEmpty()) {
+            return Either.Right(DailyPlaybackStatsRollup.EMPTY)
+        }
+        val scope = StatsQueryScope(serverId = serverId, userIds = userIds, fromMs = fromMs, toMs = toMs)
+        val split = splitRangeByUtcDay(fromMs, toMs)
+        if (split.isEmpty) {
+            return Either.Right(DailyPlaybackStatsRollup.EMPTY)
+        }
+        if (includePerDayUsers && split.isFullDaysOnly) {
+            return either {
+                val (decResult, dayResult) =
+                    coroutineScope {
+                        val decDeferred =
+                            async {
+                                readDatabase.exposedReadQuery("playback_history_aggregate_daily_decisions") {
+                                    queryDailyPlaybackDecisionsFast(this, scope, split)
+                                }
+                            }
+                        val dayDeferred =
+                            async {
+                                readDatabase.exposedReadQuery("playback_history_aggregate_daily_users") {
+                                    queryDailyPlaybackBucketsFast(this, scope, split, includePerDayUsers = true)
+                                }
+                            }
+                        decDeferred.await() to dayDeferred.await()
+                    }
+                DailyPlaybackStatsRollup(decisions = decResult.bind(), dailyBuckets = dayResult.bind())
+            }
+        }
+        return readDatabase.exposedReadQuery("playback_history_aggregate_daily_playback_stats") {
+            queryDailyPlaybackRollup(
+                tx = this,
+                scope = scope,
+                includePerDayUsers = includePerDayUsers,
+            )
+        }
+    }
+
+    override suspend fun aggregateDailyDimensionStats(
+        serverId: String?,
+        userIds: Set<String>?,
+        fromMs: Long?,
+        toMs: Long?,
+        includeLibraries: Boolean,
+        includeClients: Boolean,
+    ): Either<MiruError.PersistenceError, DailyDimensionStatsRollup> {
+        if (userIds != null && userIds.isEmpty()) {
+            return Either.Right(DailyDimensionStatsRollup.EMPTY)
+        }
+        return readDatabase.exposedReadQuery("playback_history_aggregate_daily_dimension_stats") {
+            queryDailyDimensionRollup(
+                tx = this,
+                scope = StatsQueryScope(serverId = serverId, userIds = userIds, fromMs = fromMs, toMs = toMs),
+                includeLibraries = includeLibraries,
+                includeClients = includeClients,
+            )
+        }
+    }
+
+    override suspend fun aggregateTopMediaStats(
+        serverId: String?,
+        userIds: Set<String>?,
+        fromMs: Long?,
+        toMs: Long?,
+        metric: TopMediaSortMetric,
+        limit: Int,
+    ): Either<MiruError.PersistenceError, TopMediaStatsRollup> {
+        if (userIds != null && userIds.isEmpty()) {
+            return Either.Right(TopMediaStatsRollup.EMPTY)
+        }
+        return readDatabase.exposedReadQuery("playback_history_aggregate_top_media_stats") {
+            queryTopMediaRollup(
+                tx = this,
+                scope = StatsQueryScope(serverId = serverId, userIds = userIds, fromMs = fromMs, toMs = toMs),
+                metric = metric,
+                limit = limit,
+            )
+        }
+    }
+
+    override suspend fun aggregateMostRewatched(
+        serverId: String?,
+        userIds: Set<String>?,
+        fromMs: Long?,
+        toMs: Long?,
+        metric: TopMediaSortMetric,
+        limit: Int,
+    ): Either<MiruError.PersistenceError, List<RewatchedMediaRollupCandidate>> {
+        if (userIds != null && userIds.isEmpty()) {
+            return Either.Right(emptyList())
+        }
+        return readDatabase.exposedReadQuery("playback_history_aggregate_most_rewatched") {
+            queryMostRewatched(
+                tx = this,
+                scope = StatsQueryScope(serverId = serverId, userIds = userIds, fromMs = fromMs, toMs = toMs),
+                metric = metric,
+                limit = limit,
+            )
+        }
+    }
+
+    override suspend fun forEachDailyMediaPlay(
+        serverId: String?,
+        userIds: Set<String>?,
+        fromMs: Long?,
+        toMs: Long?,
+        onRow: (DailyMediaPlayRow) -> Unit,
+    ): Either<MiruError.PersistenceError, Unit> {
+        if (userIds != null && userIds.isEmpty()) {
+            return Either.Right(Unit)
+        }
+        return readDatabase.exposedReadQuery("playback_history_stream_daily_media_plays") {
+            val condition = buildStatsCondition(serverId, userIds, fromMs, toMs)
+            PlaybackHistoryTable
+                .select(
+                    PlaybackHistoryTable.userId,
+                    PlaybackHistoryTable.mediaType,
+                    PlaybackHistoryTable.ratingKey,
+                    PlaybackHistoryTable.title,
+                    PlaybackHistoryTable.grandparentTitle,
+                    PlaybackHistoryTable.thumbPath,
+                    PlaybackHistoryTable.watchedDurationSec,
+                    PlaybackHistoryTable.stoppedAtMs,
+                ).where { condition }
+                .orderBy(PlaybackHistoryTable.stoppedAtMs to SortOrder.ASC, PlaybackHistoryTable.id to SortOrder.ASC)
+                .fetchSize(STATS_STREAM_FETCH_SIZE)
+                .forEach { row ->
+                    onRow(
+                        DailyMediaPlayRow(
+                            userId = row[PlaybackHistoryTable.userId],
+                            mediaType = row[PlaybackHistoryTable.mediaType],
+                            ratingKey = row[PlaybackHistoryTable.ratingKey],
+                            title = row[PlaybackHistoryTable.title],
+                            grandparentTitle = row[PlaybackHistoryTable.grandparentTitle],
+                            thumbPath = row[PlaybackHistoryTable.thumbPath],
+                            watchedDurationSec = row[PlaybackHistoryTable.watchedDurationSec],
+                            stoppedAtMs = row[PlaybackHistoryTable.stoppedAtMs],
+                        ),
+                    )
+                }
         }
     }
 

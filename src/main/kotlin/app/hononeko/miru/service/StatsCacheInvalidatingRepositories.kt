@@ -61,6 +61,18 @@ class StatsInvalidatingPlaybackHistoryRepository(
             invalidate()
             throw t
         }
+    override suspend fun reconcileStatsRollupsIfNeeded(nowMs: Long): Either<MiruError.PersistenceError, Boolean> =
+        try {
+            val result = delegate.reconcileStatsRollupsIfNeeded(nowMs)
+            val shouldInvalidate = result.fold(ifLeft = { true }, ifRight = { rebuilt -> rebuilt })
+            if (shouldInvalidate) {
+                runAfterTransactionCommit(invalidate)
+            }
+            result
+        } catch (t: Throwable) {
+            invalidate()
+            throw t
+        }
 }
 
 /**

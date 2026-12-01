@@ -300,6 +300,21 @@ internal fun createServerRuntime(
         )
     val userRepository = ExposedUserRepository(databaseHandle).invalidatingStats(statsCache)
     val playbackHistoryRepository = ExposedPlaybackHistoryRepository(databaseHandle).invalidatingStats(statsCache)
+    val reconcileRollups: suspend (String) -> Unit = { phase ->
+        playbackHistoryRepository.reconcileStatsRollupsIfNeeded().fold(
+            ifLeft = { error ->
+                logger.warn("Failed to reconcile playback stats rollups during {}: {}", phase, error.message)
+            },
+            ifRight = { rebuilt ->
+                if (rebuilt) {
+                    logger.info("Rebuilt playback stats rollups from playback_history during {}", phase)
+                }
+            },
+        )
+    }
+    if (!appConfig.leaderElection.enabled) {
+        runBlocking { reconcileRollups("startup") }
+    }
     val accountRepository = ExposedAuthAccountRepository(databaseHandle).invalidatingStats(statsCache)
     val sessionRepository = ExposedAuthSessionRepository(databaseHandle)
     val emailLinker = EmailMediaUserLinker(accountRepository, userRepository, appConfig.auth)
@@ -395,6 +410,7 @@ internal fun createServerRuntime(
             invalidateAllCaches = invalidateAllCaches,
             applicationProvider = { applicationRef.get() },
             leaderLockFactory = leaderLockFactory,
+            onBeforeLeaderReady = { reconcileRollups("leader takeover") },
         )
     if (leaderElectionCoordinator != null) {
         leadershipRef.set(leaderElectionCoordinator)
@@ -932,6 +948,7 @@ internal fun createLeaderElectionCoordinator(
     leaderLockFactory: (DatabaseConfig.Postgres, Long) -> LeaderLock = { pg, key ->
         PostgresAdvisoryLeaderLock.forConfig(pg, key)
     },
+    onBeforeLeaderReady: suspend () -> Unit = {},
 ): LeaderElectionCoordinator? {
     if (!appConfig.leaderElection.enabled) {
         return null
@@ -947,6 +964,7 @@ internal fun createLeaderElectionCoordinator(
         healthCheckInterval = appConfig.leaderElection.healthCheckIntervalSeconds.seconds,
         onBeforeBecomeLeader = {
             applicationProvider()?.resetSseStreamsIfNotStopping()
+            onBeforeLeaderReady()
             invalidateAllCaches()
         },
         onLeadershipAcquired = {

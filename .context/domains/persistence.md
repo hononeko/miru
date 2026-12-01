@@ -12,7 +12,8 @@ PostgreSQL, and dual-DB repository tests. Adding a schema change: `flows/add-db-
 | Readiness probe | `src/main/kotlin/app/hononeko/miru/persistence/DatabaseReadinessCheck.kt` | Executes lightweight connectivity probe for `/readyz` |
 | Caching & snapshots | `src/main/kotlin/app/hononeko/miru/persistence/repository/ReferenceTableSnapshot.kt`, `CachingMediaServerRepository.kt`, `CachingWebhookTargetRepository.kt` | In-memory write-through snapshot wrappers for `media_servers` and `webhook_targets` to avoid repeated hot-path DB reads; bypassed on followers (`isCacheActive = isLeader`) and cleared on leadership handoff |
 | Row mappers | `src/main/kotlin/app/hononeko/miru/persistence/repository/RowMappers.kt` | Shared Exposed `ResultRow` -> persistence model mappers |
-| Models | `src/main/kotlin/app/hononeko/miru/persistence/model` | `PersistenceModels.kt` (servers, users, sessions, history, libraries, filters), `AnalyticsPersistenceModels.kt` (SQL pushdown aggregations), `AuthPersistenceModels.kt`, `GuardrailPersistenceModels.kt`, `WebhookPersistenceModels.kt` |
+| Stats rollups | `src/main/kotlin/app/hononeko/miru/persistence/repository/StatsRollupSupport.kt`, `StatsRollupQueries.kt` | Write-through delta batching (sorted PK order), rollback drift check & atomic rebuild, boundary-split daily/monthly rollup & rewatch queries |
+| Models | `src/main/kotlin/app/hononeko/miru/persistence/model` | `PersistenceModels.kt` (servers, users, sessions, history, libraries, filters), `AnalyticsPersistenceModels.kt` (SQL pushdown & rollup aggregations), `AuthPersistenceModels.kt`, `GuardrailPersistenceModels.kt`, `WebhookPersistenceModels.kt` |
 
 ## Tables & Repositories
 
@@ -21,7 +22,11 @@ PostgreSQL, and dual-DB repository tests. Adding a schema change: `flows/add-db-
 | `media_servers` | `MediaServersTable` (`Tables.kt`) | `MediaServerRepository.kt` (+ `CachingMediaServerRepository.kt`) | PK `id`, unique `machine_id`, optional `encrypted_token` (AES-GCM), cascade deletes server data |
 | `users` | `UsersTable` (`Tables.kt`) | `UserRepository.kt` | PK `id`, unique `(server_id, external_user_id)`, admin-set `alias`, `deactivated_at_ms` for revoked server access |
 | `active_sessions` | `ActiveSessionsTable` (`Tables.kt`) | `ActiveSessionRepository.kt` | Composite PK `(server_id, session_key, rating_key)` |
-| `playback_history` | `PlaybackHistoryTable` (`Tables.kt`) | `PlaybackHistoryRepository.kt` | PK `id`, unique nullable `external_import_key` (idempotent Tautulli import) and partial unique `(server_id, live_session_key, rating_key, started_at_ms)` (atomic claim-and-finalize with `active_sessions`), indexed SQL pushdown for heatmap, clients & watch-time queries |
+| `playback_history` | `PlaybackHistoryTable` (`Tables.kt`) | `PlaybackHistoryRepository.kt` | PK `id`, unique nullable `external_import_key` (idempotent Tautulli import) and partial unique `(server_id, live_session_key, rating_key, started_at_ms)` (atomic claim-and-finalize with `active_sessions`), indexed SQL pushdown for heatmap, clients, rewatch & watch-time queries |
+| `daily_playback_rollups` | `DailyPlaybackRollupsTable` (`Tables.kt`) | `PlaybackHistoryRepository.kt` | Write-through daily play/duration/completion rollup PK `(utc_day, server_id, user_id, media_type, stream_decision, hw_transcode)` with FK cascades |
+| `daily_dimension_rollups` | `DailyDimensionRollupsTable` (`Tables.kt`) | `PlaybackHistoryRepository.kt` | Write-through daily platform/client/library rollup PK `(utc_day, server_id, user_id, library_section_key, player_platform, client_name)` with FK cascades |
+| `monthly_media_rollups` | `MonthlyMediaRollupsTable` (`Tables.kt`) | `PlaybackHistoryRepository.kt` | Write-through monthly movie/show rollup PK `(utc_month, server_id, user_id, media_type, media_key)` with FK cascades |
+| `stats_rollup_state` | `StatsRollupStateTable` (`Tables.kt`) | `PlaybackHistoryRepository.kt` | Singleton (`id = 1`) rollup checksum/watermark for O(1) startup & leader-takeover drift detection |
 | `library_sections` | `LibrarySectionsTable` (`Tables.kt`) | `LibraryRepository.kt` | Composite PK `(server_id, section_key)` |
 | `library_snapshots` | `LibrarySnapshotsTable` (`Tables.kt`) | `LibraryRepository.kt` | FK `(server_id, section_key)` -> `library_sections`, stores `aggregates_json` |
 | `media_items_cache` | `MediaItemsCacheTable` (`Tables.kt`) | `LibraryRepository.kt` | Composite PK `(server_id, rating_key)`, `grandparent_rating_key`, single-query stale media join |

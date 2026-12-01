@@ -6,6 +6,7 @@ import arrow.core.Either
 import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
 import org.flywaydb.core.Flyway
+import org.flywaydb.database.postgresql.PostgreSQLConfigurationExtension
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.slf4j.LoggerFactory
 import java.nio.file.Files
@@ -74,14 +75,20 @@ object DatabaseFactory {
                     DatabaseDialect.POSTGRES -> POSTGRES_LOCATION
                 }
 
-            val result =
+            val flywayConfig =
                 Flyway
                     .configure()
                     .dataSource(dataSource)
                     .locations(migrationLocation)
                     .validateMigrationNaming(true)
-                    .load()
-                    .migrate()
+            if (dialect == DatabaseDialect.POSTGRES) {
+                // Session-level advisory lock avoids holding an open transaction on Flyway's metadata
+                // connection, which otherwise deadlocks with CREATE INDEX CONCURRENTLY migrations.
+                flywayConfig
+                    .getConfigurationExtension(PostgreSQLConfigurationExtension::class.java)
+                    ?.isTransactionalLock = false
+            }
+            val result = flywayConfig.load().migrate()
 
             val database = Database.connect(datasource = dataSource)
             val separateReadPool = config is DatabaseConfig.Sqlite && !isInMemorySqlite(config.path)

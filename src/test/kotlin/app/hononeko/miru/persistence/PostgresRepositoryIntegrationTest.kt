@@ -1,12 +1,41 @@
 package app.hononeko.miru.persistence
 
+import app.hononeko.miru.auth.MiruPrincipal
+import app.hononeko.miru.auth.MiruRole
 import app.hononeko.miru.config.DatabaseConfig
+import app.hononeko.miru.persistence.model.LibrarySectionRecord
+import app.hononeko.miru.persistence.model.MediaServerRecord
+import app.hononeko.miru.persistence.model.UserRecord
+import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
+import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
+import app.hononeko.miru.persistence.repository.ExposedUserRepository
+import app.hononeko.miru.service.HistoryAndStatsService
 import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.collections.shouldHaveSize
+import io.kotest.matchers.collections.shouldNotBeEmpty
+import io.kotest.matchers.doubles.shouldBeLessThan
+import io.kotest.matchers.longs.shouldBeGreaterThan
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldNotContain
 import io.kotest.matchers.types.shouldBeSameInstanceAs
+import java.time.Instant
+import java.util.Locale
+import java.util.Random
+
+private const val BENCH_PLAY_COUNT = 100_000
+private const val BENCH_BATCH_SIZE = 5_000
+private const val BENCH_DAYS_SPAN = 1_095
+private const val BENCH_DAY_MS = 86_400_000L
+private const val BENCH_LATENCY_BUDGET_MS = 25.0
+private const val BENCH_RUNS = 5
+private const val NANOS_PER_MS = 1_000_000.0
+private val BENCH_NOW_MS = Instant.parse("2026-04-15T12:00:00Z").toEpochMilli()
+private val BENCH_PLATFORMS = listOf("tvOS", "Android", "iOS", "Chrome", "Roku", "WebOS", "Windows", "macOS")
+private val BENCH_CLIENTS =
+    listOf("Plex for Apple TV", "Plex for Android", "Infuse", "Plex Web", "Plex for Roku", "Jellyfin Web", "Plex HTPC", "Swiftfin")
 
 class PostgresRepositoryIntegrationTest :
     FunSpec({
@@ -58,6 +87,116 @@ class PostgresRepositoryIntegrationTest :
             )
         }
 
+        test("cold overview, user, and wrapped stats complete in under 25 ms at 100k plays on PostgreSQL") {
+            val benchHandle =
+                DatabaseFactory
+                    .createAndMigrate(SharedPostgresContainer.createDatabaseConfig("miru_stats_100k_bench", maxPoolSize = 4))
+                    .shouldBeRight()
+            try {
+                val servers = ExposedMediaServerRepository(benchHandle)
+                val users = ExposedUserRepository(benchHandle)
+                val library = ExposedLibraryRepository(benchHandle)
+                val history = ExposedPlaybackHistoryRepository(benchHandle)
+
+                seedBenchmarkTopology(servers, users, library)
+                seedBenchmarkPlaysJdbc(benchHandle)
+
+                val rebuildStart = System.nanoTime()
+                history.reconcileStatsRollupsIfNeeded(BENCH_NOW_MS).shouldBeRight() shouldBe true
+                val rebuildMs = (System.nanoTime() - rebuildStart) / NANOS_PER_MS
+                history.reconcileStatsRollupsIfNeeded(BENCH_NOW_MS).shouldBeRight() shouldBe false
+
+                benchHandle.dataSource.connection.use { conn ->
+                    conn.autoCommit = true
+                    conn.createStatement().use { stmt ->
+                        stmt.execute(
+                            "VACUUM ANALYZE playback_history, daily_playback_rollups, " +
+                                "daily_dimension_rollups, monthly_media_rollups, stats_rollup_state",
+                        )
+                    }
+                }
+
+                // Cold service with statsCache = null so every call hits PostgreSQL directly
+                val service =
+                    HistoryAndStatsService(
+                        playbackHistoryRepository = history,
+                        userRepository = users,
+                        clock = { BENCH_NOW_MS },
+                        mediaServerRepository = servers,
+                        libraryRepository = library,
+                        statsCache = null,
+                    )
+                val admin = MiruPrincipal(accountId = "acc-admin", username = "admin", role = MiruRole.ADMIN)
+                val sampleUserId = "bench-u-0"
+
+                val overviewAll = service.getOverviewStats(admin, "all").shouldBeRight()
+                overviewAll.totalPlays shouldBe BENCH_PLAY_COUNT.toLong()
+                overviewAll.topMovies shouldHaveSize 10
+                overviewAll.topShows shouldHaveSize 10
+                overviewAll.playsPerDay.all { it.media.isEmpty() && it.users.isNotEmpty() } shouldBe true
+
+                val overview365d = service.getOverviewStats(admin, "365d").shouldBeRight()
+                overview365d.totalPlays shouldBeGreaterThan 25_000L
+                overview365d.topMovies shouldHaveSize 10
+                overview365d.topShows shouldHaveSize 10
+
+                val userAll = service.getUserStats(admin, sampleUserId, "all").shouldBeRight()
+                userAll.totalPlays shouldBeGreaterThan 8_000L
+                userAll.mostRewatched.shouldNotBeEmpty()
+                userAll.topPlatforms.shouldNotBeEmpty()
+                userAll.libraryBreakdown.shouldNotBeEmpty()
+
+                val user365d = service.getUserStats(admin, sampleUserId, "365d").shouldBeRight()
+                user365d.totalPlays shouldBeGreaterThan 2_000L
+
+                val wrapped2025 = service.getWrappedStats(admin, "2025").shouldBeRight()
+                wrapped2025.totalPlays shouldBeGreaterThan 25_000L
+                wrapped2025.topMovies shouldHaveSize 10
+                wrapped2025.topShows shouldHaveSize 10
+                wrapped2025.mostRewatched.shouldNotBeEmpty()
+                wrapped2025.topClients.shouldNotBeEmpty()
+
+                val benchmarks =
+                    listOf(
+                        "getOverviewStats(admin, all)" to suspend { service.getOverviewStats(admin, "all").shouldBeRight() },
+                        "getOverviewStats(admin, 365d)" to suspend { service.getOverviewStats(admin, "365d").shouldBeRight() },
+                        "getUserStats(admin, userId, all)" to
+                            suspend { service.getUserStats(admin, sampleUserId, "all").shouldBeRight() },
+                        "getUserStats(admin, userId, 365d)" to
+                            suspend { service.getUserStats(admin, sampleUserId, "365d").shouldBeRight() },
+                        "getWrappedStats(admin, 2025)" to suspend { service.getWrappedStats(admin, "2025").shouldBeRight() },
+                    )
+
+                println(String.format(Locale.US, "=== MRU-79 100k-Play PostgreSQL Cold Stats Benchmark (rebuild=%.1f ms) ===", rebuildMs))
+                val medians = mutableListOf<Pair<String, Double>>()
+                for ((label, call) in benchmarks) {
+                    val samples =
+                        List(BENCH_RUNS) {
+                            val start = System.nanoTime()
+                            call()
+                            (System.nanoTime() - start) / NANOS_PER_MS
+                        }.sorted()
+                    val median = samples[samples.size / 2]
+                    medians += label to median
+                    println(
+                        String.format(
+                            Locale.US,
+                            "  %-36s min=%5.2f ms  median=%5.2f ms  max=%5.2f ms",
+                            label,
+                            samples.first(),
+                            median,
+                            samples.last(),
+                        ),
+                    )
+                }
+                for ((_, median) in medians) {
+                    median shouldBeLessThan BENCH_LATENCY_BUDGET_MS
+                }
+            } finally {
+                benchHandle.close()
+            }
+        }
+
         include(repositoryContractSpec { requireHandle() })
         include(referenceSnapshotContractSpec { requireHandle() })
         include(statsCacheContractSpec { requireHandle() })
@@ -65,3 +204,137 @@ class PostgresRepositoryIntegrationTest :
         include(limitBoundaryContractSpec { requireHandle() })
         include(transactionRunnerContractSpec { requireHandle() })
     })
+
+private suspend fun seedBenchmarkTopology(
+    servers: ExposedMediaServerRepository,
+    users: ExposedUserRepository,
+    library: ExposedLibraryRepository,
+) {
+    for (s in 1..2) {
+        val serverId = "bench-srv-$s"
+        servers
+            .upsert(
+                MediaServerRecord(
+                    id = serverId,
+                    name = "Bench Server $s",
+                    serverType = if (s == 1) "PLEX" else "JELLYFIN",
+                    machineId = "bench-mach-$s",
+                    baseUrl = "http://bench-$s.local",
+                    createdAtMs = 1_000L,
+                    updatedAtMs = 1_000L,
+                ),
+            ).shouldBeRight()
+        library
+            .upsertSection(LibrarySectionRecord(serverId, "sec-movies", "Movies", "movie", updatedAtMs = 1_000L))
+            .shouldBeRight()
+        library
+            .upsertSection(LibrarySectionRecord(serverId, "sec-tv", "TV Shows", "show", updatedAtMs = 1_000L))
+            .shouldBeRight()
+    }
+    for (u in 0 until 10) {
+        val serverId = if (u < 5) "bench-srv-1" else "bench-srv-2"
+        users
+            .upsert(
+                UserRecord(
+                    id = "bench-u-$u",
+                    serverId = serverId,
+                    externalUserId = "ext-u-$u",
+                    username = "user$u",
+                    displayName = "User $u",
+                    createdAtMs = 1_000L,
+                    updatedAtMs = 1_000L,
+                ),
+            ).shouldBeRight()
+    }
+}
+
+private fun seedBenchmarkPlaysJdbc(handle: DatabaseHandle) {
+    val random = Random(20260415L)
+    val sql =
+        """
+        INSERT INTO playback_history (
+            id, server_id, user_id, rating_key, media_type, title, grandparent_title,
+            thumb_path, library_section_key, duration_ms, view_offset_ms, watched_duration_sec,
+            paused_duration_sec, completion_percent, is_watched, stream_decision, hw_transcode,
+            player_name, player_platform, player_product, started_at_ms, stopped_at_ms
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """.trimIndent()
+
+    handle.dataSource.connection.use { conn ->
+        conn.autoCommit = false
+        conn.prepareStatement(sql).use { stmt ->
+            for (i in 1..BENCH_PLAY_COUNT) {
+                val userIdx = random.nextInt(10)
+                val serverId = if (userIdx < 5) "bench-srv-1" else "bench-srv-2"
+                val userId = "bench-u-$userIdx"
+                val isMovie = random.nextInt(100) < 40
+                val mediaType = if (isMovie) "movie" else "episode"
+                val ratingKey: String
+                val title: String
+                val grandparentTitle: String?
+                val sectionKey: String
+                val durationMs: Long
+                if (isMovie) {
+                    val m = random.nextInt(500)
+                    ratingKey = "mov-$m"
+                    title = "Movie Title $m"
+                    grandparentTitle = null
+                    sectionKey = "sec-movies"
+                    durationMs = 7_200_000L
+                } else {
+                    val s = random.nextInt(150)
+                    val ep = random.nextInt(10)
+                    ratingKey = "ep-$s-$ep"
+                    title = "Episode $ep"
+                    grandparentTitle = "Show Series $s"
+                    sectionKey = "sec-tv"
+                    durationMs = 2_700_000L
+                }
+                val daysAgo = random.nextInt(BENCH_DAYS_SPAN).toLong()
+                val stoppedAtMs = BENCH_NOW_MS - daysAgo * BENCH_DAY_MS - random.nextInt(BENCH_DAY_MS.toInt()).toLong()
+                val watchedSec = 300 + random.nextInt(if (isMovie) 6_900 else 2_400)
+                val completion = ((watchedSec * 1_000.0 / durationMs) * 100.0).coerceIn(0.0, 100.0)
+                val isWatched = completion >= 85.0
+                val decisionRoll = random.nextInt(100)
+                val decision =
+                    when {
+                        decisionRoll < 65 -> "direct_play"
+                        decisionRoll < 80 -> "direct_stream"
+                        else -> "transcode"
+                    }
+                val hwTranscode = decision == "transcode" && random.nextInt(100) < 60
+                val platformIdx = random.nextInt(BENCH_PLATFORMS.size)
+                val clientIdx = random.nextInt(BENCH_CLIENTS.size)
+
+                stmt.setString(1, "bench-play-$i")
+                stmt.setString(2, serverId)
+                stmt.setString(3, userId)
+                stmt.setString(4, ratingKey)
+                stmt.setString(5, mediaType)
+                stmt.setString(6, title)
+                stmt.setString(7, grandparentTitle)
+                stmt.setString(8, "/library/metadata/$ratingKey/thumb")
+                stmt.setString(9, sectionKey)
+                stmt.setLong(10, durationMs)
+                stmt.setLong(11, watchedSec * 1_000L)
+                stmt.setInt(12, watchedSec)
+                stmt.setDouble(13, completion)
+                stmt.setBoolean(14, isWatched)
+                stmt.setString(15, decision)
+                stmt.setBoolean(16, hwTranscode)
+                stmt.setString(17, "Player $clientIdx")
+                stmt.setString(18, BENCH_PLATFORMS[platformIdx])
+                stmt.setString(19, BENCH_CLIENTS[clientIdx])
+                stmt.setLong(20, stoppedAtMs - watchedSec * 1_000L)
+                stmt.setLong(21, stoppedAtMs)
+                stmt.addBatch()
+
+                if (i % BENCH_BATCH_SIZE == 0) {
+                    stmt.executeBatch()
+                }
+            }
+            stmt.executeBatch()
+        }
+        conn.commit()
+    }
+}

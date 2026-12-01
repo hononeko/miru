@@ -238,3 +238,55 @@ object StreamTerminationAuditTable : Table("stream_termination_audit") {
 
     override val primaryKey = PrimaryKey(id)
 }
+
+object DailyPlaybackRollupsTable : Table("daily_playback_rollups") {
+    val utcDay = long("utc_day")
+    val serverId = text("server_id").references(MediaServersTable.id, onDelete = ReferenceOption.CASCADE)
+    val userId = text("user_id").references(UsersTable.id, onDelete = ReferenceOption.CASCADE)
+    val mediaType = text("media_type")
+    val streamDecision = text("stream_decision")
+    val hwTranscode = bool("hw_transcode").default(false)
+    val playCount = long("play_count").default(0L)
+    val watchDurationSec = long("watch_duration_sec").default(0L)
+    val completedPlays = long("completed_plays").default(0L)
+    val completionPercentBp = long("completion_percent_bp").default(0L)
+
+    override val primaryKey = PrimaryKey(utcDay, serverId, userId, mediaType, streamDecision, hwTranscode)
+}
+
+object DailyDimensionRollupsTable : Table("daily_dimension_rollups") {
+    val utcDay = long("utc_day")
+    val serverId = text("server_id").references(MediaServersTable.id, onDelete = ReferenceOption.CASCADE)
+    val userId = text("user_id").references(UsersTable.id, onDelete = ReferenceOption.CASCADE)
+    val librarySectionKey = text("library_section_key").default("")
+    val playerPlatform = text("player_platform")
+    val clientName = text("client_name")
+    val playCount = long("play_count").default(0L)
+    val watchDurationSec = long("watch_duration_sec").default(0L)
+
+    override val primaryKey = PrimaryKey(utcDay, serverId, userId, librarySectionKey, playerPlatform, clientName)
+}
+
+object MonthlyMediaRollupsTable : Table("monthly_media_rollups") {
+    val utcMonth = integer("utc_month")
+    val serverId = text("server_id").references(MediaServersTable.id, onDelete = ReferenceOption.CASCADE)
+    val userId = text("user_id").references(UsersTable.id, onDelete = ReferenceOption.CASCADE)
+    val mediaType = text("media_type")
+    val mediaKey = text("media_key")
+    val playCount = long("play_count").default(0L)
+    val watchDurationSec = long("watch_duration_sec").default(0L)
+
+    override val primaryKey = PrimaryKey(utcMonth, serverId, userId, mediaType, mediaKey)
+}
+
+object StatsRollupStateTable : Table("stats_rollup_state") {
+    val id = integer("id")
+    val rollupVersion = integer("rollup_version")
+    val historyRowCount = long("history_row_count").default(0L)
+    val historyMaxStoppedAtMs = long("history_max_stopped_at_ms").nullable()
+    val historySumWatchedSec = long("history_sum_watched_sec").default(0L)
+    val historySumCompletionBp = long("history_sum_completion_bp").default(0L)
+    val reconciledAtMs = long("reconciled_at_ms").default(0L)
+
+    override val primaryKey = PrimaryKey(id)
+}

@@ -9,7 +9,6 @@ import app.hononeko.miru.http.HistoryDetailResponse
 import app.hononeko.miru.http.HistoryListResponse
 import app.hononeko.miru.http.OverviewStatsResponse
 import app.hononeko.miru.http.UserStatsResponse
-import app.hononeko.miru.http.WrappedMonthStatDto
 import app.hononeko.miru.http.WrappedStatsResponse
 import app.hononeko.miru.http.toHistoryDetailResponse
 import app.hononeko.miru.http.toHistoryItemDto
@@ -18,6 +17,7 @@ import app.hononeko.miru.persistence.model.HistoryFilter
 import app.hononeko.miru.persistence.model.HistorySortDirection
 import app.hononeko.miru.persistence.model.HistorySortField
 import app.hononeko.miru.persistence.model.MediaServerRecord
+import app.hononeko.miru.persistence.model.TopMediaSortMetric
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
@@ -29,6 +29,8 @@ import arrow.core.Either
 import arrow.core.raise.Raise
 import arrow.core.raise.either
 import arrow.core.raise.ensure
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
@@ -42,6 +44,7 @@ private const val MIN_WRAPPED_YEAR = 1970
 private const val MAX_WRAPPED_YEAR = 2100
 
 private val HEATMAP_RANGE_DAYS = mapOf("7d" to 7, "30d" to 30)
+private val SHORT_DAILY_MEDIA_RANGES = setOf("7d", "30d", "90d")
 private val DAY_NAMES = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 private val VALID_MEDIA_TYPES = setOf("movie", "episode", "track", "clip", "live_tv")
 private val VALID_DECISIONS = setOf("direct_play", "direct_stream", "transcode")
@@ -52,6 +55,12 @@ enum class AnalyticsMetric(
     PLAYS("plays"),
     DURATION("duration"),
 }
+
+private fun AnalyticsMetric.toTopMediaSortMetric(): TopMediaSortMetric =
+    when (this) {
+        AnalyticsMetric.PLAYS -> TopMediaSortMetric.PLAYS
+        AnalyticsMetric.DURATION -> TopMediaSortMetric.DURATION
+    }
 
 data class HistoryQueryParams(
     val serverId: String? = null,
@@ -89,6 +98,22 @@ private data class ValidatedHistoryQuery(
 private data class StatsRange(
     val label: String,
     val fromMs: Long?,
+)
+
+private data class UserStatsQueryResults(
+    val daily: Either<MiruError.PersistenceError, app.hononeko.miru.persistence.model.DailyPlaybackStatsRollup>,
+    val dimensions: Either<MiruError.PersistenceError, app.hononeko.miru.persistence.model.DailyDimensionStatsRollup>,
+    val topMedia: Either<MiruError.PersistenceError, app.hononeko.miru.persistence.model.TopMediaStatsRollup>,
+    val rewatched: Either<MiruError.PersistenceError, List<app.hononeko.miru.persistence.model.RewatchedMediaRollupCandidate>>,
+    val dailyMedia: Either<MiruError.PersistenceError, DailyMediaAccumulator>?,
+    val sectionTitleResolver: (String, String) -> String?,
+)
+
+private data class WrappedStatsQueryResults(
+    val daily: Either<MiruError.PersistenceError, app.hononeko.miru.persistence.model.DailyPlaybackStatsRollup>,
+    val dimensions: Either<MiruError.PersistenceError, app.hononeko.miru.persistence.model.DailyDimensionStatsRollup>,
+    val topMedia: Either<MiruError.PersistenceError, app.hononeko.miru.persistence.model.TopMediaStatsRollup>,
+    val rewatched: Either<MiruError.PersistenceError, List<app.hononeko.miru.persistence.model.RewatchedMediaRollupCandidate>>,
 )
 
 class HistoryAndStatsService(
@@ -210,38 +235,80 @@ class HistoryAndStatsService(
                     emptyMap()
                 }
             val canonicalUserIdFor: (String) -> String = { uid -> allLinks[uid] ?: uid }
-            val accumulator =
-                CommonStatsAccumulator(
-                    includeDailyBreakdowns = true,
-                    canonicalUserIdFor = canonicalUserIdFor,
-                )
+            val sortMetric = metric.toTopMediaSortMetric()
 
-            playbackHistoryRepository
-                .forEachOverviewStatsRow(serverId = normalizedServerId, userIds = scopedUserIds, fromMs = range.fromMs) { row ->
-                    accumulator.record(row)
-                }.bind()
+            val (dailyPlaybackResult, topMediaResult, dailyMediaResult) =
+                coroutineScope {
+                    val dailyDeferred =
+                        async {
+                            playbackHistoryRepository.aggregateDailyPlaybackStats(
+                                serverId = normalizedServerId,
+                                userIds = scopedUserIds,
+                                fromMs = range.fromMs,
+                                includePerDayUsers = true,
+                            )
+                        }
+                    val topDeferred =
+                        async {
+                            playbackHistoryRepository.aggregateTopMediaStats(
+                                serverId = normalizedServerId,
+                                userIds = scopedUserIds,
+                                fromMs = range.fromMs,
+                                metric = sortMetric,
+                            )
+                        }
+                    val dailyMediaDeferred =
+                        if (range.label in SHORT_DAILY_MEDIA_RANGES) {
+                            async {
+                                val acc = DailyMediaAccumulator(canonicalUserIdFor)
+                                playbackHistoryRepository
+                                    .forEachDailyMediaPlay(
+                                        serverId = normalizedServerId,
+                                        userIds = scopedUserIds,
+                                        fromMs = range.fromMs,
+                                    ) { row -> acc.record(row) }
+                                    .map { acc }
+                            }
+                        } else {
+                            null
+                        }
+                    Triple(dailyDeferred.await(), topDeferred.await(), dailyMediaDeferred?.await())
+                }
+            val dailyPlayback = dailyPlaybackResult.bind()
+            val topMedia = topMediaResult.bind()
+            val dailyMedia = dailyMediaResult?.bind()
 
+            val rawActiveUserIds = dailyPlayback.dailyBuckets.mapNotNullTo(HashSet()) { it.userId }
+            val activeUserCount = rawActiveUserIds.mapTo(HashSet()) { canonicalUserIdFor(it) }.size
             val usersById =
                 ViewerIdentityResolver
                     .resolveOverviewViewerMap(
                         userRepository = userRepository,
                         authAccountRepository = authAccountRepository,
-                        rawUserIds = accumulator.rawActiveUserIds,
+                        rawUserIds = rawActiveUserIds,
                         serverId = normalizedServerId,
                         preloadedLinks = allLinks,
                     ).bind()
-            val common = accumulator.build(metric = metric, usersById = usersById)
+            val decisionSummary = summarizeDecisions(dailyPlayback.decisions, metric)
+            val playsPerDay =
+                buildDailyPlayStatsFromRollup(
+                    dailyBuckets = dailyPlayback.dailyBuckets,
+                    usersById = usersById,
+                    metric = metric,
+                    canonicalUserIdFor = canonicalUserIdFor,
+                    dailyMedia = dailyMedia,
+                )
 
             OverviewStatsResponse(
                 range = range.label,
                 fromMs = range.fromMs,
-                totalPlays = common.totalPlays,
-                totalWatchDurationSec = common.totalWatchDurationSec,
-                activeUsers = common.activeUsers,
-                playsPerDay = common.playsPerDay,
-                topMovies = common.topMovies,
-                topShows = common.topShows,
-                decisionBreakdown = common.decisionBreakdown,
+                totalPlays = decisionSummary.totalPlays,
+                totalWatchDurationSec = decisionSummary.totalWatchDurationSec,
+                activeUsers = activeUserCount,
+                playsPerDay = playsPerDay,
+                topMovies = buildTopMediaDtos(topMedia.topMovies),
+                topShows = buildTopMediaDtos(topMedia.topShows),
+                decisionBreakdown = decisionSummary.decisionBreakdown,
             )
         }
 
@@ -271,22 +338,20 @@ class HistoryAndStatsService(
 
             val range = parseRange(rangeRaw).bind()
             val metric = parseMetric(metricRaw).bind()
-            val commonAcc =
-                CommonStatsAccumulator(
-                    includeDailyBreakdowns = true,
-                    canonicalUserIdFor = { resolved.canonicalId },
-                )
-            val detailsAcc = RewatchAndBreakdownAccumulator(trackLibraries = true)
-
-            playbackHistoryRepository
-                .forEachStatsRow(
+            val userBundle =
+                fetchUserStatsBundle(
                     serverId = normalizedServerId,
-                    userIds = resolved.targetMediaUserIds,
-                    fromMs = range.fromMs,
-                ) { row ->
-                    commonAcc.record(row)
-                    detailsAcc.record(row)
-                }.bind()
+                    targetMediaUserIds = resolved.targetMediaUserIds,
+                    canonicalId = resolved.canonicalId,
+                    range = range,
+                    sortMetric = metric.toTopMediaSortMetric(),
+                )
+            val dailyPlayback = userBundle.daily.bind()
+            val dimensions = userBundle.dimensions.bind()
+            val topMedia = userBundle.topMedia.bind()
+            val mostRewatched = userBundle.rewatched.bind()
+            val dailyMedia = userBundle.dailyMedia?.bind()
+            val sectionTitleResolver = userBundle.sectionTitleResolver
 
             val canonicalViewerRecord =
                 resolved.primaryProfile
@@ -294,10 +359,18 @@ class HistoryAndStatsService(
                         id = resolved.canonicalId,
                         deactivatedAtMs = if (resolved.accountId != null) null else resolved.primaryProfile.deactivatedAtMs,
                     ).withShownName(resolved.primaryDisplayName)
-            val common = commonAcc.build(metric = metric, usersById = mapOf(resolved.canonicalId to canonicalViewerRecord))
-            val longestStreak = computeLongestStreakFromEpochDays(commonAcc.daily.distinctEpochDays())
-            val maxDailyPlays = common.playsPerDay.maxOfOrNull { it.playCount.toInt() } ?: 0
-            val sectionTitleResolver = loadLibrarySectionTitleResolver(normalizedServerId)
+            val decisionSummary = summarizeDecisions(dailyPlayback.decisions, metric)
+            val playsPerDay =
+                buildDailyPlayStatsFromRollup(
+                    dailyBuckets = dailyPlayback.dailyBuckets,
+                    usersById = mapOf(resolved.canonicalId to canonicalViewerRecord),
+                    metric = metric,
+                    fixedCanonicalUserId = resolved.canonicalId,
+                    dailyMedia = dailyMedia,
+                )
+            val epochDays = dailyPlayback.dailyBuckets.mapTo(HashSet()) { it.utcDay }
+            val longestStreak = computeLongestStreakFromEpochDays(epochDays)
+            val maxDailyPlays = playsPerDay.maxOfOrNull { it.playCount.toInt() } ?: 0
 
             UserStatsResponse(
                 userId = resolved.canonicalId,
@@ -306,22 +379,29 @@ class HistoryAndStatsService(
                 displayName = resolved.primaryDisplayName,
                 range = range.label,
                 fromMs = range.fromMs,
-                totalPlays = common.totalPlays,
-                totalWatchDurationSec = common.totalWatchDurationSec,
-                averageCompletionPercent = detailsAcc.averageCompletionPercent(),
-                completedPlays = detailsAcc.completedPlays,
+                totalPlays = decisionSummary.totalPlays,
+                totalWatchDurationSec = decisionSummary.totalWatchDurationSec,
+                averageCompletionPercent = decisionSummary.averageCompletionPercent,
+                completedPlays = decisionSummary.completedPlays,
                 longestBingeStreakDays = longestStreak,
                 maxDailyPlays = maxDailyPlays,
-                playsPerDay = common.playsPerDay,
-                topMovies = common.topMovies,
-                topShows = common.topShows,
-                mostRewatched = detailsAcc.buildMostRewatched(metric),
-                decisionBreakdown = common.decisionBreakdown,
-                topPlatforms = detailsAcc.buildTopPlatforms(common.totalPlays, common.totalWatchDurationSec, metric),
+                playsPerDay = playsPerDay,
+                topMovies = buildTopMediaDtos(topMedia.topMovies),
+                topShows = buildTopMediaDtos(topMedia.topShows),
+                mostRewatched = buildMostRewatchedDtos(mostRewatched),
+                decisionBreakdown = decisionSummary.decisionBreakdown,
+                topPlatforms =
+                    buildTopPlatformsFromRollup(
+                        platforms = dimensions.platforms,
+                        totalPlays = decisionSummary.totalPlays,
+                        totalWatchDurationSec = decisionSummary.totalWatchDurationSec,
+                        metric = metric,
+                    ),
                 libraryBreakdown =
-                    detailsAcc.buildLibraryBreakdown(
-                        totalPlays = common.totalPlays,
-                        totalWatchDurationSec = common.totalWatchDurationSec,
+                    buildLibraryBreakdownFromRollup(
+                        libraries = dimensions.libraries,
+                        totalPlays = decisionSummary.totalPlays,
+                        totalWatchDurationSec = decisionSummary.totalWatchDurationSec,
                         metric = metric,
                         sectionTitleResolver = sectionTitleResolver,
                     ),
@@ -493,29 +573,21 @@ class HistoryAndStatsService(
 
             val fromMs = LocalDate.of(year, 1, 1).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
             val toMs = LocalDate.of(year + 1, 1, 1).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli() - 1L
-            val commonAcc = CommonStatsAccumulator(includeDailyBreakdowns = false)
-            val detailsAcc = RewatchAndBreakdownAccumulator(trackClients = true)
-            val calendarAcc = WrappedCalendarAccumulator()
+            val wrappedBundle =
+                fetchWrappedStatsBundle(
+                    serverId = normalizedServerId,
+                    userIds = scopedUserIds,
+                    fromMs = fromMs,
+                    toMs = toMs,
+                    sortMetric = metric.toTopMediaSortMetric(),
+                )
+            val dailyPlayback = wrappedBundle.daily.bind()
+            val dimensions = wrappedBundle.dimensions.bind()
+            val topMedia = wrappedBundle.topMedia.bind()
+            val mostRewatched = wrappedBundle.rewatched.bind()
 
-            playbackHistoryRepository
-                .forEachStatsRow(serverId = normalizedServerId, userIds = scopedUserIds, fromMs = fromMs, toMs = toMs) { row ->
-                    val epochDay = commonAcc.record(row)
-                    detailsAcc.record(row)
-                    calendarAcc.record(row, epochDay)
-                }.bind()
-
-            val common = commonAcc.build(metric = metric)
-            val playsByMonth = calendarAcc.buildPlaysByMonth()
-            val peakMonthComparator =
-                when (metric) {
-                    AnalyticsMetric.PLAYS -> compareBy<WrappedMonthStatDto> { it.playCount }.thenBy { it.watchDurationSec }
-                    AnalyticsMetric.DURATION -> compareBy<WrappedMonthStatDto> { it.watchDurationSec }.thenBy { it.playCount }
-                }
-            val peakMonth =
-                playsByMonth
-                    .filter { it.playCount > 0L }
-                    .maxWithOrNull(peakMonthComparator)
-                    ?.monthName
+            val decisionSummary = summarizeDecisions(dailyPlayback.decisions, metric)
+            val calendar = summarizeWrappedCalendar(dailyPlayback.dailyBuckets, metric)
 
             WrappedStatsResponse(
                 year = year,
@@ -523,23 +595,35 @@ class HistoryAndStatsService(
                 accountId = resolvedViewer?.accountId,
                 username = resolvedViewer?.primaryProfile?.username,
                 displayName = resolvedViewer?.primaryDisplayName,
-                totalPlays = common.totalPlays,
-                totalWatchDurationSec = common.totalWatchDurationSec,
-                completedPlays = detailsAcc.completedPlays,
-                averageCompletionPercent = detailsAcc.averageCompletionPercent(),
-                longestBingeStreakDays = computeLongestStreakFromEpochDays(commonAcc.daily.distinctEpochDays()),
-                activeDaysCount = commonAcc.daily.activeDaysCount,
-                uniqueMoviesCount = commonAcc.uniqueMoviesCount,
-                uniqueShowsCount = calendarAcc.uniqueShowsCount,
-                peakMonth = peakMonth,
-                peakDayOfWeek = calendarAcc.peakDayOfWeek(metric),
-                topMovies = common.topMovies,
-                topShows = common.topShows,
-                mostRewatched = detailsAcc.buildMostRewatched(metric),
-                topPlatforms = detailsAcc.buildTopPlatforms(common.totalPlays, common.totalWatchDurationSec, metric),
-                topClients = detailsAcc.buildTopClients(common.totalPlays, common.totalWatchDurationSec, metric),
-                decisionBreakdown = common.decisionBreakdown,
-                playsByMonth = playsByMonth,
+                totalPlays = decisionSummary.totalPlays,
+                totalWatchDurationSec = decisionSummary.totalWatchDurationSec,
+                completedPlays = decisionSummary.completedPlays,
+                averageCompletionPercent = decisionSummary.averageCompletionPercent,
+                longestBingeStreakDays = calendar.longestBingeStreakDays,
+                activeDaysCount = calendar.activeDaysCount,
+                uniqueMoviesCount = topMedia.uniqueMoviesCount,
+                uniqueShowsCount = topMedia.uniqueShowsCount,
+                peakMonth = calendar.peakMonth,
+                peakDayOfWeek = calendar.peakDayOfWeek,
+                topMovies = buildTopMediaDtos(topMedia.topMovies),
+                topShows = buildTopMediaDtos(topMedia.topShows),
+                mostRewatched = buildMostRewatchedDtos(mostRewatched),
+                topPlatforms =
+                    buildTopPlatformsFromRollup(
+                        platforms = dimensions.platforms,
+                        totalPlays = decisionSummary.totalPlays,
+                        totalWatchDurationSec = decisionSummary.totalWatchDurationSec,
+                        metric = metric,
+                    ),
+                topClients =
+                    buildTopClientsFromRollup(
+                        clients = dimensions.clients,
+                        totalPlays = decisionSummary.totalPlays,
+                        totalWatchDurationSec = decisionSummary.totalWatchDurationSec,
+                        metric = metric,
+                    ),
+                decisionBreakdown = decisionSummary.decisionBreakdown,
+                playsByMonth = calendar.playsByMonth,
             )
         }
 
@@ -689,6 +773,134 @@ class HistoryAndStatsService(
                     serverId = serverId,
                 ).bind()
                 .targetMediaUserIds
+        }
+
+    private suspend fun fetchUserStatsBundle(
+        serverId: String?,
+        targetMediaUserIds: Set<String>,
+        canonicalId: String,
+        range: StatsRange,
+        sortMetric: TopMediaSortMetric,
+    ): UserStatsQueryResults =
+        coroutineScope {
+            val dailyDeferred =
+                async {
+                    playbackHistoryRepository.aggregateDailyPlaybackStats(
+                        serverId = serverId,
+                        userIds = targetMediaUserIds,
+                        fromMs = range.fromMs,
+                        includePerDayUsers = false,
+                    )
+                }
+            val dimDeferred =
+                async {
+                    playbackHistoryRepository.aggregateDailyDimensionStats(
+                        serverId = serverId,
+                        userIds = targetMediaUserIds,
+                        fromMs = range.fromMs,
+                        includeLibraries = true,
+                        includeClients = false,
+                    )
+                }
+            val topDeferred =
+                async {
+                    playbackHistoryRepository.aggregateTopMediaStats(
+                        serverId = serverId,
+                        userIds = targetMediaUserIds,
+                        fromMs = range.fromMs,
+                        metric = sortMetric,
+                    )
+                }
+            val rewatchDeferred =
+                async {
+                    playbackHistoryRepository.aggregateMostRewatched(
+                        serverId = serverId,
+                        userIds = targetMediaUserIds,
+                        fromMs = range.fromMs,
+                        metric = sortMetric,
+                    )
+                }
+            val dailyMediaDeferred =
+                if (range.label in SHORT_DAILY_MEDIA_RANGES) {
+                    async {
+                        val acc = DailyMediaAccumulator { canonicalId }
+                        playbackHistoryRepository
+                            .forEachDailyMediaPlay(
+                                serverId = serverId,
+                                userIds = targetMediaUserIds,
+                                fromMs = range.fromMs,
+                            ) { row -> acc.record(row) }
+                            .map { acc }
+                    }
+                } else {
+                    null
+                }
+            val sectionsDeferred = async { loadLibrarySectionTitleResolver(serverId) }
+            UserStatsQueryResults(
+                daily = dailyDeferred.await(),
+                dimensions = dimDeferred.await(),
+                topMedia = topDeferred.await(),
+                rewatched = rewatchDeferred.await(),
+                dailyMedia = dailyMediaDeferred?.await(),
+                sectionTitleResolver = sectionsDeferred.await(),
+            )
+        }
+
+    private suspend fun fetchWrappedStatsBundle(
+        serverId: String?,
+        userIds: Set<String>?,
+        fromMs: Long,
+        toMs: Long,
+        sortMetric: TopMediaSortMetric,
+    ): WrappedStatsQueryResults =
+        coroutineScope {
+            val dailyDeferred =
+                async {
+                    playbackHistoryRepository.aggregateDailyPlaybackStats(
+                        serverId = serverId,
+                        userIds = userIds,
+                        fromMs = fromMs,
+                        toMs = toMs,
+                        includePerDayUsers = false,
+                    )
+                }
+            val dimDeferred =
+                async {
+                    playbackHistoryRepository.aggregateDailyDimensionStats(
+                        serverId = serverId,
+                        userIds = userIds,
+                        fromMs = fromMs,
+                        toMs = toMs,
+                        includeLibraries = false,
+                        includeClients = true,
+                    )
+                }
+            val topDeferred =
+                async {
+                    playbackHistoryRepository.aggregateTopMediaStats(
+                        serverId = serverId,
+                        userIds = userIds,
+                        fromMs = fromMs,
+                        toMs = toMs,
+                        metric = sortMetric,
+                    )
+                }
+            val rewatchDeferred =
+                async {
+                    playbackHistoryRepository.aggregateMostRewatched(
+                        serverId = serverId,
+                        userIds = userIds,
+                        fromMs = fromMs,
+                        toMs = toMs,
+                        metric = sortMetric,
+                    )
+                }
+            WrappedStatsQueryResults(
+                daily = dailyDeferred.await(),
+                dimensions = dimDeferred.await(),
+                topMedia = topDeferred.await(),
+                rewatched = rewatchDeferred.await(),
+            )
         }
 
     private fun rollingWindowDay(range: StatsRange): Long? = range.fromMs?.let { utcEpochDay(clock()) }

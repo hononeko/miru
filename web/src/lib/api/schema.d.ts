@@ -2073,6 +2073,7 @@ export interface components {
             playCount: number;
             /** Format: int64 */
             watchDurationSec: number;
+            /** @description Top 10 titles played on this UTC day (populated for ranges up to 90d; empty for 365d and all). */
             media: components["schemas"]["DailyMediaPlayDto"][];
             users: components["schemas"]["DailyUserPlayDto"][];
         };

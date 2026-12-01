@@ -5986,6 +5986,7 @@ components:
           format: int64
         media:
           type: array
+          description: Top 10 titles played on this UTC day (populated for ranges up to 90d; empty for 365d and all).
           items:
             $ref: '#/components/schemas/DailyMediaPlayDto'
         users:

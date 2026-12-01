@@ -115,7 +115,7 @@
 		src={safeSrc}
 		{alt}
 		loading={eager ? 'eager' : 'lazy'}
-		decoding={eager ? 'sync' : 'async'}
+		decoding="async"
 		onload={() => {
 			if (safeSrc) markCachedImageUrl(safeSrc);
 		}}

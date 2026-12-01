@@ -10,6 +10,7 @@ import app.hononeko.miru.http.normalizedDisplayName
 import app.hononeko.miru.http.toDto
 import app.hononeko.miru.http.toResponse
 import app.hononeko.miru.persistence.model.MediaPlaySummary
+import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.ResolvedLibraryAccess
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
@@ -52,8 +53,28 @@ class MediaDetailsService(
             }
 
             val normalizedServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
+            if (!principal.isAdmin() && principal.linkedMediaUserIds.isEmpty()) {
+                raise(MiruError.Forbidden("Access to media '$ratingKey' is forbidden"))
+            }
+
             val preloadedAccess =
-                sectionAccessChecker.requireAnyLibraryAccess(principal = principal, ratingKey = ratingKey).bind()
+                when (val accessResult = sectionAccessChecker.requireAnyLibraryAccess(principal = principal, ratingKey = ratingKey)) {
+                    is Either.Right -> accessResult.value
+                    is Either.Left -> {
+                        if (accessResult.value is MiruError.Forbidden) {
+                            val archived =
+                                tryArchivedFallbackWithoutLiveAccess(
+                                    principal = principal,
+                                    ratingKey = ratingKey,
+                                    requestedServerId = normalizedServerId,
+                                ).bind()
+                            if (archived != null) {
+                                return@either archived
+                            }
+                        }
+                        raise(accessResult.value)
+                    }
+                }
             val fetched =
                 fetchDetailsAcrossServers(ratingKey = ratingKey, requestedServerId = normalizedServerId)
             val (resolvedServerId, details) =
@@ -121,6 +142,44 @@ class MediaDetailsService(
             )
         }
 
+    /**
+     * Serves a linked viewer's own archived watch stats when they have no current live library shares
+     * (e.g. revoked shares or missing access sync), without touching upstream servers or exposing an
+     * existence oracle for items they have not watched.
+     */
+    private suspend fun tryArchivedFallbackWithoutLiveAccess(
+        principal: MiruPrincipal,
+        ratingKey: String,
+        requestedServerId: String?,
+    ): Either<MiruError, MediaDetailsResponse?> =
+        either {
+            val allowedUserIds = principal.scopedMediaUserIds()
+            val latest =
+                playbackHistoryRepository
+                    .findLatestByRatingKey(
+                        ratingKey = ratingKey,
+                        allowedUserIds = allowedUserIds,
+                        serverId = requestedServerId,
+                    ).bind()
+                    ?: return@either null
+
+            val knownMissing =
+                libraryRepository
+                    .findMediaAvailability(setOf(latest.serverId to ratingKey))
+                    .bind()[latest.serverId to ratingKey] == false
+            if (!knownMissing) {
+                return@either null
+            }
+
+            buildArchivedResponse(
+                principal = principal,
+                ratingKey = ratingKey,
+                latest = latest,
+                allowedUserIds = allowedUserIds,
+                preloadedAccess = ResolvedLibraryAccess.EMPTY,
+            ).bind()
+        }
+
     private suspend fun buildArchivedFallback(
         principal: MiruPrincipal,
         ratingKey: String,
@@ -144,15 +203,23 @@ class MediaDetailsService(
                         ),
                     )
 
-            sectionAccessChecker
-                .requireAccessForKnownSection(
-                    principal = principal,
-                    ratingKey = ratingKey,
-                    sectionKey = latest.media.librarySectionKey,
-                    preloadedAccess = preloadedAccess,
-                    serverId = latest.serverId,
-                ).bind()
+            buildArchivedResponse(
+                principal = principal,
+                ratingKey = ratingKey,
+                latest = latest,
+                allowedUserIds = allowedUserIds,
+                preloadedAccess = preloadedAccess,
+            ).bind()
+        }
 
+    private suspend fun buildArchivedResponse(
+        principal: MiruPrincipal,
+        ratingKey: String,
+        latest: PlaybackHistoryRecord,
+        allowedUserIds: Set<String>?,
+        preloadedAccess: ResolvedLibraryAccess?,
+    ): Either<MiruError, MediaDetailsResponse> =
+        either {
             val playSummary =
                 playbackHistoryRepository
                     .summarizeByRatingKey(
@@ -180,10 +247,16 @@ class MediaDetailsService(
                 }
 
             val serverRecord = mediaServerRepository?.findById(latest.serverId)?.getOrNull()
+            val rawSectionKey = latest.media.librarySectionKey?.trim()?.takeIf { it.isNotEmpty() }
+            val canSeeSectionMeta =
+                rawSectionKey != null &&
+                    (principal.isAdmin() || preloadedAccess?.canAccess(latest.serverId, rawSectionKey) == true)
             val sectionTitle =
-                latest.media.librarySectionKey
-                    ?.takeIf { it.isNotBlank() }
-                    ?.let { libraryRepository.findSection(latest.serverId, it).getOrNull()?.title }
+                if (canSeeSectionMeta) {
+                    libraryRepository.findSection(latest.serverId, rawSectionKey).getOrNull()?.title
+                } else {
+                    null
+                }
 
             MediaDetailsResponse(
                 serverId = latest.serverId,
@@ -194,7 +267,7 @@ class MediaDetailsService(
                 title = latest.media.title,
                 year = latest.media.year,
                 durationMs = latest.media.durationMs.takeIf { it > 0L },
-                librarySectionKey = latest.media.librarySectionKey,
+                librarySectionKey = if (canSeeSectionMeta) rawSectionKey else null,
                 librarySectionTitle = sectionTitle,
                 parentTitle = latest.media.parentTitle,
                 grandparentTitle = latest.media.grandparentTitle,

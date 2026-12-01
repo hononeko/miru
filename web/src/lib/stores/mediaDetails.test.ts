@@ -151,6 +151,22 @@ describe('MediaDetailsModalStore', () => {
 		expect(transientErrStore.isOpen).toBe(true);
 		expect(transientErrStore.unavailable).toBeNull();
 		expect(transientErrStore.error).toBe('Plex server is temporarily unreachable');
+		expect(transientErrStore.errorRetryable).toBe(true);
+
+		// 403 Forbidden stays in the modal error view without marking it retryable
+		const forbiddenErrStore = new MediaDetailsModalStore(async () => {
+			throw new MiruApiError(403, {
+				type: 'https://miru.hononeko.app/errors/forbidden',
+				title: 'Forbidden',
+				status: 403,
+				detail: "Access to media '1003' is forbidden"
+			});
+		});
+		await forbiddenErrStore.open('1003');
+		expect(forbiddenErrStore.isOpen).toBe(true);
+		expect(forbiddenErrStore.unavailable).toBeNull();
+		expect(forbiddenErrStore.error).toBe("Access to media '1003' is forbidden");
+		expect(forbiddenErrStore.errorRetryable).toBe(false);
 
 		const genericErrStore = new MediaDetailsModalStore(async () => {
 			throw new Error('Network offline');
@@ -158,6 +174,7 @@ describe('MediaDetailsModalStore', () => {
 		await genericErrStore.open('100');
 		expect(genericErrStore.isOpen).toBe(true);
 		expect(genericErrStore.error).toBe('Network offline');
+		expect(genericErrStore.errorRetryable).toBe(true);
 	});
 
 	it('suppresses fetch and opens popover when mediaAvailable is false, and allows opt-in forceFetch for archived stats', async () => {
@@ -382,6 +399,18 @@ describe('MediaDetailsModalStore', () => {
 		await secondOpen;
 		expect(store.data?.year).toBe(2022);
 		expect(store.error).toBeNull();
+
+		// Identical background revalidation preserves the exact data object reference to avoid a post-load refresh stutter
+		store.close();
+		const identicalStore = new MediaDetailsModalStore(async (key) => ({
+			...makeDetails(key, 'Distraction Action'),
+			year: 2022
+		}));
+		const thirdOpen = identicalStore.open('ep-7', { serverId: 'srv-1' });
+		const cachedRef = identicalStore.data;
+		expect(cachedRef?.year).toBe(2022);
+		await thirdOpen;
+		expect(identicalStore.data).toBe(cachedRef);
 
 		// Failed background revalidation keeps cached snapshot visible without flashing an error
 		store.close();

@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { tick } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MediaDetailsResponse } from '$api/types';
 import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
@@ -243,17 +244,26 @@ describe('MediaDetailsModal', () => {
 		expect(historyLink.getAttribute('href')).toContain('q=Archived+Show');
 	});
 
-	it('shows Retry button in modal error view for transient failures', () => {
+	it('shows Retry button in modal error view for transient failures and hides it for non-retryable errors', () => {
 		mediaDetailsModal.isOpen = true;
 		mediaDetailsModal.loading = false;
 		mediaDetailsModal.ratingKey = '54321';
 		mediaDetailsModal.error = 'Plex server is temporarily unreachable';
+		mediaDetailsModal.errorRetryable = true;
 		mediaDetailsModal.data = null;
 
 		render(MediaDetailsModal);
 		expect(screen.getByText('Unable to load media details')).toBeTruthy();
 		expect(screen.getByText('Plex server is temporarily unreachable')).toBeTruthy();
 		expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+
+		cleanup();
+		mediaDetailsModal.error = "Access to media '1003' is forbidden";
+		mediaDetailsModal.errorRetryable = false;
+		render(MediaDetailsModal);
+		expect(screen.getByText("Access to media '1003' is forbidden")).toBeTruthy();
+		expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+		expect(screen.getByRole('button', { name: 'Close' })).toBeTruthy();
 	});
 
 	it('renders the hero poster eagerly and fades in uncached backdrop images on load', async () => {
@@ -266,10 +276,46 @@ describe('MediaDetailsModal', () => {
 
 		const poster = screen.getByRole('img', { name: 'Ozymandias' });
 		expect(poster.getAttribute('loading')).toBe('eager');
+		expect(poster.getAttribute('decoding')).toBe('async');
 
 		const backdrop = container.querySelector<HTMLImageElement>('img[aria-hidden="true"]')!;
 		expect(backdrop.className).toContain('opacity-0');
 		await fireEvent.load(backdrop);
 		expect(backdrop.className).toContain('opacity-25');
+	});
+
+	it('does not reset failed backdrop fallback or scroll position when same-item data revalidates', async () => {
+		mediaDetailsModal.isOpen = true;
+		mediaDetailsModal.loading = false;
+		mediaDetailsModal.error = null;
+		mediaDetailsModal.data = makeDetails();
+
+		const { container } = render(MediaDetailsModal);
+		const backdrop = () => container.querySelector<HTMLImageElement>('img[aria-hidden="true"]');
+		expect(backdrop()?.getAttribute('src')).toBe('/api/v1/media/54000/art?w=960');
+
+		// Primary art fails -> falls back to episode thumb
+		await fireEvent.error(backdrop()!);
+		expect(backdrop()?.getAttribute('src')).toBe('/api/v1/media/54321/thumb?w=960');
+
+		const body = container.querySelector<HTMLDivElement>('[data-modal-body]')!;
+		body.scrollTop = 180;
+
+		// Same-item SWR update (e.g. play count changed) must not reset fallback art or scrollTop
+		mediaDetailsModal.data = makeDetails({
+			playSummary: {
+				totalPlays: 3,
+				uniqueUsers: 1,
+				averageCompletionPercent: 100,
+				directPlay: 3,
+				directStream: 0,
+				transcode: 0,
+				totalWatchDurationSec: 90
+			}
+		});
+		await tick();
+
+		expect(backdrop()?.getAttribute('src')).toBe('/api/v1/media/54321/thumb?w=960');
+		expect(body.scrollTop).toBe(180);
 	});
 });

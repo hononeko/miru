@@ -118,6 +118,8 @@
 	let sortDir = $state<SortDirection>('desc');
 	let pageJumpInput = $state<string | number>('1');
 	let jumpDate = $state('');
+	let maxJumpDate = $state(formatLocalIsoDate());
+	let jumpDateInputEl: HTMLInputElement | undefined = $state();
 	let jumpingToDate = $state(false);
 	let jumpStatus = $state<string | null>(null);
 	let playbackLogEl: HTMLElement | undefined = $state();
@@ -293,6 +295,13 @@
 	const startDetailRequest = latestRequest();
 	const startJumpRequest = latestRequest();
 
+	function formatLocalIsoDate(date: Date = new Date()): string {
+		const year = date.getFullYear();
+		const month = String(date.getMonth() + 1).padStart(2, '0');
+		const day = String(date.getDate()).padStart(2, '0');
+		return `${year}-${month}-${day}`;
+	}
+
 	function parseLocalCalendarDate(dateStr: string): { startOfDayMs: number; endOfDayMs: number } | null {
 		const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr.trim());
 		if (!match) return null;
@@ -308,9 +317,9 @@
 	}
 
 	async function jumpToDate(dateStr: string) {
-		jumpDate = dateStr;
 		const trimmed = dateStr.trim();
 		if (!trimmed) {
+			jumpDate = '';
 			startJumpRequest();
 			jumpingToDate = false;
 			jumpStatus = null;
@@ -318,6 +327,18 @@
 		}
 		const bounds = parseLocalCalendarDate(trimmed);
 		if (!bounds) return;
+
+		const today = formatLocalIsoDate();
+		maxJumpDate = today;
+		if (trimmed > today) {
+			startJumpRequest();
+			jumpingToDate = false;
+			if (jumpDateInputEl) jumpDateInputEl.value = jumpDate;
+			jumpStatus = 'Select today or an earlier date';
+			return;
+		}
+
+		jumpDate = dateStr;
 
 		const isLatest = startJumpRequest();
 		const targetSortDir: SortDirection = sortBy === 'stopped_at' ? sortDir : 'desc';
@@ -803,9 +824,13 @@
 				</label>
 				<input
 					id="history-jump-date"
+					bind:this={jumpDateInputEl}
 					type="date"
+					max={maxJumpDate}
 					value={jumpDate}
 					aria-busy={jumpingToDate || undefined}
+					onfocus={() => (maxJumpDate = formatLocalIsoDate())}
+					onpointerdown={() => (maxJumpDate = formatLocalIsoDate())}
 					onchange={(e) => void jumpToDate(e.currentTarget.value)}
 					aria-label="Jump to date"
 					class="h-9 rounded-lg border border-input-border bg-surface px-2.5 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"

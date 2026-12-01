@@ -36,7 +36,6 @@
 	}: Props = $props();
 
 	let selectedTab = $state<TopWatchedTab | null>(null);
-	let animateTabPanel = $state(false);
 
 	const activeTab = $derived.by<TopWatchedTab>(() => {
 		if (selectedTab !== null) return selectedTab;
@@ -57,7 +56,6 @@
 
 	function handleTabChange(next: TopWatchedTab) {
 		if (next === activeTab) return;
-		animateTabPanel = true;
 		selectedTab = next;
 	}
 
@@ -102,76 +100,74 @@
 		/>
 	</div>
 
-	{#key activeTab}
-		<div
-			role="tabpanel"
-			id={`top-watched-panel-${activeTab}`}
-			aria-labelledby={`top-watched-tab-${activeTab}`}
-			class={cn('flex flex-1 flex-col', animateTabPanel && 'animate-panel-in')}
-		>
-			{#if visibleItems.length === 0}
-				<div
-					class="flex flex-1 items-center justify-center rounded-lg bg-elevated/50 py-8 text-xs text-fg-muted"
-				>
-					{emptyMessage}
-				</div>
-			{:else}
-				<ol class="flex flex-col gap-2">
-					{#each visibleItems as item, idx (`${activeTab}:${item.ratingKey}:${idx}`)}
-						{@const itemVal = metric === 'duration' ? item.watchDurationSec : item.playCount}
-						<li>
-							<button
-								type="button"
-								onclick={(e) => onselect({ ...item, kind: activeKind }, e.currentTarget)}
-								title={`View details for ${item.title}`}
-								class="group flex w-full cursor-pointer items-center gap-3 rounded-lg bg-elevated px-3 py-2 text-left transition-[background-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
+	<div
+		role="tabpanel"
+		id={`top-watched-panel-${activeTab}`}
+		aria-labelledby={`top-watched-tab-${activeTab}`}
+		class="flex flex-1 flex-col"
+	>
+		{#if visibleItems.length === 0}
+			<div
+				class="flex flex-1 items-center justify-center rounded-lg bg-elevated/50 py-8 text-xs text-fg-muted"
+			>
+				{emptyMessage}
+			</div>
+		{:else}
+			<ol class="flex flex-col gap-2">
+				{#each visibleItems as item, idx (idx)}
+					{@const itemVal = metric === 'duration' ? item.watchDurationSec : item.playCount}
+					<li>
+						<button
+							type="button"
+							onclick={(e) => onselect({ ...item, kind: activeKind }, e.currentTarget)}
+							title={`View details for ${item.title}`}
+							class="group flex w-full cursor-pointer items-center gap-3 rounded-lg bg-elevated px-3 py-2 text-left transition-[background-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
+						>
+							<span
+								class={cn(
+									'w-5 shrink-0 text-center font-mono text-xs font-bold tabular-nums',
+									idx === 0 ? 'text-primary-text' : 'text-fg-muted'
+								)}
 							>
-								<span
-									class={cn(
-										'w-5 shrink-0 text-center font-mono text-xs font-bold tabular-nums',
-										idx === 0 ? 'text-primary-text' : 'text-fg-muted'
-									)}
+								{String(idx + 1).padStart(2, '0')}
+							</span>
+							<div class="flex min-w-0 flex-1 flex-col gap-1">
+								<p
+									class="truncate font-heading text-xs font-semibold text-fg-primary transition-colors motion-reduce:transition-none group-hover:text-cyan-hi"
 								>
-									{String(idx + 1).padStart(2, '0')}
+									{item.title}
+								</p>
+								<p class="truncate font-mono text-xs text-fg-muted tabular-nums">
+									{metric === 'duration'
+										? formatCount(item.playCount, 'play', 'plays')
+										: formatDurationSec(item.watchDurationSec)}
+								</p>
+								<div class="mt-0.5 h-1 w-full overflow-hidden rounded-full bg-subtle">
+									<div
+										data-share-bar
+										class={cn(
+											'h-full w-full origin-left rounded-full transition-transform duration-500 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
+											idx === 0 ? 'bg-cyan' : 'bg-cyan/55'
+										)}
+										style:transform={statBarScale((itemVal / maxMetricValue) * 100)}
+									></div>
+								</div>
+							</div>
+							<div class="flex shrink-0 items-center gap-1.5">
+								<span class="font-mono text-xs font-semibold text-fg-primary tabular-nums">
+									{metric === 'duration'
+										? formatDurationSec(item.watchDurationSec)
+										: formatCount(item.playCount, 'play', 'plays')}
 								</span>
-								<div class="flex min-w-0 flex-1 flex-col gap-1">
-									<p
-										class="truncate font-heading text-xs font-semibold text-fg-primary transition-colors motion-reduce:transition-none group-hover:text-cyan-hi"
-									>
-										{item.title}
-									</p>
-									<p class="truncate font-mono text-xs text-fg-muted tabular-nums">
-										{metric === 'duration'
-											? formatCount(item.playCount, 'play', 'plays')
-											: formatDurationSec(item.watchDurationSec)}
-									</p>
-									<div class="mt-0.5 h-1 w-full overflow-hidden rounded-full bg-subtle">
-										<div
-											data-share-bar
-											class={cn(
-												'h-full w-full origin-left rounded-full transition-transform duration-500 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
-												idx === 0 ? 'bg-cyan' : 'bg-cyan/55'
-											)}
-											style:transform={statBarScale((itemVal / maxMetricValue) * 100)}
-										></div>
-									</div>
-								</div>
-								<div class="flex shrink-0 items-center gap-1.5">
-									<span class="font-mono text-xs font-semibold text-fg-primary tabular-nums">
-										{metric === 'duration'
-											? formatDurationSec(item.watchDurationSec)
-											: formatCount(item.playCount, 'play', 'plays')}
-									</span>
-									<ChevronRight
-										class="h-4 w-4 text-fg-muted transition-[color,transform] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0"
-										aria-hidden="true"
-									/>
-								</div>
-							</button>
-						</li>
-					{/each}
-				</ol>
-			{/if}
-		</div>
-	{/key}
+								<ChevronRight
+									class="h-4 w-4 text-fg-muted transition-[color,transform] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0"
+									aria-hidden="true"
+								/>
+							</div>
+						</button>
+					</li>
+				{/each}
+			</ol>
+		{/if}
+	</div>
 </div>

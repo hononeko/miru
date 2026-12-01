@@ -1,5 +1,8 @@
 <script lang="ts">
+	import { flip } from 'svelte/animate';
 	import type { HistoryItemDto } from '$api/types';
+	import { smoothResize } from '$lib/actions/smoothResize';
+	import { easeOutQuart, motionDuration, sweepIn, sweepOut } from '$lib/motion';
 	import { serversStore } from '$stores/servers.svelte';
 	import { cn } from '$lib/utils';
 	import PlayRow from './PlayRow.svelte';
@@ -10,6 +13,8 @@
 		error?: string | null;
 		analyticsHref: string;
 		showUser?: boolean;
+		/** Play IDs that just arrived from a finished live stream (drives sweepIn + handoff accent). */
+		arrivedIds?: ReadonlySet<string>;
 		class?: string;
 	};
 
@@ -19,8 +24,11 @@
 		error = null,
 		analyticsHref,
 		showUser = true,
+		arrivedIds,
 		class: className = ''
 	}: Props = $props();
+
+	const hasArrivals = $derived((arrivedIds?.size ?? 0) > 0);
 </script>
 
 <section class={cn('flex flex-col gap-3', className)}>
@@ -44,19 +52,29 @@
 		</div>
 	{:else}
 		<div
+			use:smoothResize
 			class={cn(
 				'grid grid-cols-1 gap-3 transition-opacity duration-150 xl:grid-cols-2',
 				loading && 'opacity-65'
 			)}
 		>
-			{#each items as item (item.id)}
-				<PlayRow
-					play={item}
-					{showUser}
-					showServer={serversStore.hasMultipleServers || serversStore.isDisconnected(item.serverId)}
-					showPoster
-					clickableCard
-				/>
+			{#each items as item, idx (item.id)}
+				{@const arrived = arrivedIds?.has(item.id) ?? false}
+				<div
+					data-arrived={arrived ? 'true' : undefined}
+					in:sweepIn={{ duration: arrived ? 260 : 0, delay: arrived ? Math.min(idx * 35, 105) : 0 }}
+					out:sweepOut={{ duration: hasArrivals ? 150 : 0 }}
+					animate:flip={{ duration: hasArrivals ? motionDuration(260) : 0, easing: easeOutQuart }}
+				>
+					<PlayRow
+						play={item}
+						{showUser}
+						showServer={serversStore.hasMultipleServers || serversStore.isDisconnected(item.serverId)}
+						showPoster
+						clickableCard
+						class={arrived ? 'miru-recent-arrived' : undefined}
+					/>
+				</div>
 			{/each}
 		</div>
 	{/if}

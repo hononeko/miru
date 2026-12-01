@@ -78,6 +78,8 @@ object UserPreferencesTable : Table("user_preferences") {
     val defaultStatsRange = text("default_stats_range").default("30d")
     val relativeTimestamps = bool("relative_timestamps").default(true)
     val analyticsMetric = text("analytics_metric").default("plays")
+    val motionPreference = text("motion_preference").default("system")
+    val smoothLiveProgress = bool("smooth_live_progress").default(false)
     val updatedAtMs = long("updated_at_ms")
 
     override val primaryKey = PrimaryKey(accountId)

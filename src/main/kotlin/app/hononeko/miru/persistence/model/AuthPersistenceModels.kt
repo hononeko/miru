@@ -207,6 +207,8 @@ data class UserPreferencesRecord(
     val defaultStatsRange: String = "30d",
     val relativeTimestamps: Boolean = true,
     val analyticsMetric: String = "plays",
+    val motionPreference: String = "system",
+    val smoothLiveProgress: Boolean = false,
     val updatedAtMs: Long,
 )
 

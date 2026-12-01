@@ -1,7 +1,7 @@
 <script lang="ts">
 	import type { AnalyticsMetricPreference, StatsRange, TopMediaStatDto } from '$api/types';
 	import { smoothResize } from '$lib/actions/smoothResize';
-	import { cn, formatCount, formatDurationSec, statBarWidth } from '$lib/utils';
+	import { cn, formatCount, formatDurationSec, statBarScale } from '$lib/utils';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 
 	export type TopWatchedItem = TopMediaStatDto & { kind: 'TV Show' | 'Movie' };
@@ -86,10 +86,10 @@
 								<div
 									data-share-bar
 									class={cn(
-										'h-full min-w-0.5 rounded-full transition-[width] duration-500 ease-[var(--ease-out-quart)]',
+										'h-full w-full origin-left rounded-full transition-transform duration-500 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
 										idx === 0 ? 'bg-cyan' : 'bg-cyan/55'
 									)}
-									style:width={statBarWidth((itemVal / maxMetricValue) * 100)}
+									style:transform={statBarScale((itemVal / maxMetricValue) * 100)}
 								></div>
 							</div>
 						</div>

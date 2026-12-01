@@ -80,6 +80,7 @@ describe('smoothResize action', () => {
 		);
 		expect(setCurrentTime).toBe(0);
 		expect(el.style.overflow).toBe('hidden');
+		expect(el.style.contain).toBe('layout style');
 
 		// Intermediate ResizeObserver frames during animation must not restart or double-collapse
 		currentHeight = 250;
@@ -91,6 +92,7 @@ describe('smoothResize action', () => {
 		hooks.finish?.();
 		expect(cancel).toHaveBeenCalledTimes(1);
 		expect(el.style.overflow).toBe('');
+		expect(el.style.contain).toBe('');
 
 		// Trailing observer frame right after finish is ignored while settling
 		currentHeight = 166;

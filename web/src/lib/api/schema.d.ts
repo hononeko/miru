@@ -1554,6 +1554,13 @@ export interface components {
              * @enum {string}
              */
             analyticsMetric: "plays" | "duration";
+            /**
+             * @default system
+             * @enum {string}
+             */
+            motionPreference: "system" | "full" | "reduced";
+            /** @default false */
+            smoothLiveProgress: boolean;
             /** Format: int64 */
             updatedAtMs?: number | null;
         };
@@ -1569,6 +1576,9 @@ export interface components {
             relativeTimestamps?: boolean;
             /** @enum {string} */
             analyticsMetric?: "plays" | "duration";
+            /** @enum {string} */
+            motionPreference?: "system" | "full" | "reduced";
+            smoothLiveProgress?: boolean;
         };
         AccountResponse: {
             id: string;

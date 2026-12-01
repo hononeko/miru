@@ -1310,6 +1310,8 @@ class AuthRoutesTest :
                                         defaultStatsRange = "7d",
                                         relativeTimestamps = false,
                                         analyticsMetric = "duration",
+                                        motionPreference = "reduced",
+                                        smoothLiveProgress = true,
                                     ),
                                 ),
                             )
@@ -1323,6 +1325,8 @@ class AuthRoutesTest :
                             defaultStatsRange = "7d",
                             relativeTimestamps = false,
                             analyticsMetric = "duration",
+                            motionPreference = "reduced",
+                            smoothLiveProgress = true,
                             updatedAtMs = 1_010_000L,
                         )
                     MiruJson.decodeFromString<UserPreferencesResponse>(updateViewer.bodyAsText()) shouldBe expectedViewer
@@ -1349,6 +1353,8 @@ class AuthRoutesTest :
                             defaultStatsRange = "30d",
                             relativeTimestamps = true,
                             analyticsMetric = "plays",
+                            motionPreference = "system",
+                            smoothLiveProgress = false,
                             updatedAtMs = null,
                         )
 
@@ -1366,6 +1372,7 @@ class AuthRoutesTest :
                                         defaultStatsRange = "1y",
                                         relativeTimestamps = true,
                                         analyticsMetric = "bytes",
+                                        motionPreference = "ludicrous",
                                     ),
                                 ),
                             )
@@ -1375,7 +1382,14 @@ class AuthRoutesTest :
                     problem.status shouldBe 400
                     val fieldErrors = problem.errors.shouldNotBeNull()
                     fieldErrors.keys shouldContainExactly
-                        setOf("theme", "timeFormat", "dateFormat", "defaultStatsRange", "analyticsMetric")
+                        setOf(
+                            "theme",
+                            "timeFormat",
+                            "dateFormat",
+                            "defaultStatsRange",
+                            "analyticsMetric",
+                            "motionPreference",
+                        )
                 }
             }
         }
@@ -1424,6 +1438,10 @@ class AuthRoutesTest :
                             """{"defaultStatsRange":"7d"}""" to { copy(defaultStatsRange = "7d") },
                             """{"relativeTimestamps":true}""" to { copy(relativeTimestamps = true) },
                             """{"analyticsMetric":"plays"}""" to { copy(analyticsMetric = "plays") },
+                            """{"motionPreference":"full"}""" to { copy(motionPreference = "full") },
+                            """{"smoothLiveProgress":true}""" to { copy(smoothLiveProgress = true) },
+                            """{"motionPreference":"reduced"}""" to { copy(motionPreference = "reduced") },
+                            """{"smoothLiveProgress":false}""" to { copy(smoothLiveProgress = false) },
                             "{}" to { this },
                             """{"theme":null}""" to { this },
                         )

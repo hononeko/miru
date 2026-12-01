@@ -49,12 +49,17 @@
 	let loadingRecent = $state(initialRecent === null);
 	let refreshingRecent = $state(false);
 	let recentError = $state<string | null>(null);
+	let recentArrivals = $state<ReadonlySet<string>>(new Set());
 	let plexStatus = $state<PlexConnectionStatus | null>(readRouteCache<PlexConnectionStatus>('live:plexStatus'));
 	let selectedServerId = $state<string | null>(null);
 	let terminateTarget = $state<ActiveStreamDto | null>(null);
 	let terminateSheetOpen = $state(false);
 	const terminations = new TerminationTracker();
 	let recentRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+	let recentArrivalsTimer: ReturnType<typeof setTimeout> | null = null;
+	let recentRetryTimer: ReturnType<typeof setTimeout> | null = null;
+	let recentBaselineScope: string | null = initialRecent !== null ? '__all__' : null;
+	let seenRecentIds = new Set<string>((initialRecent ?? []).map((item) => item.id));
 
 	function clearRecentRefreshTimer() {
 		if (recentRefreshTimer !== null) {
@@ -63,8 +68,27 @@
 		}
 	}
 
+	function clearRecentArrivals() {
+		if (recentArrivalsTimer !== null) {
+			clearTimeout(recentArrivalsTimer);
+			recentArrivalsTimer = null;
+		}
+		if (recentArrivals.size > 0) {
+			recentArrivals = new Set();
+		}
+	}
+
+	function clearRecentRetryTimer() {
+		if (recentRetryTimer !== null) {
+			clearTimeout(recentRetryTimer);
+			recentRetryTimer = null;
+		}
+	}
+
 	onDestroy(() => {
 		clearRecentRefreshTimer();
+		clearRecentArrivals();
+		clearRecentRetryTimer();
 		terminations.dispose();
 	});
 
@@ -95,22 +119,43 @@
 
 	const startRecentRequest = latestRequest();
 
-	async function loadRecentPlays(serverId: string | null) {
+	async function loadRecentPlays(
+		serverId: string | null,
+		options: { fromStreamStop?: boolean; allowRetry?: boolean } = {}
+	) {
+		const { fromStreamStop = false, allowRetry = false } = options;
 		const isLatest = startRecentRequest();
 		clearRecentRefreshTimer();
+		clearRecentRetryTimer();
 		if (authStore.isUnlinkedUser) {
+			clearRecentArrivals();
+			recentBaselineScope = null;
+			seenRecentIds = new Set();
 			recentPlays = [];
 			recentError = null;
 			loadingRecent = false;
 			refreshingRecent = false;
 			return;
 		}
+		const scopeKey = serverId ?? '__all__';
+		const scopeChanged = recentBaselineScope !== scopeKey;
+		if (scopeChanged) {
+			clearRecentArrivals();
+		}
+		const canAnimateArrival = fromStreamStop && !scopeChanged && hasLoadedRecent;
+		const previousTopId = recentPlays[0]?.id ?? null;
+		const previousSeen = canAnimateArrival ? new Set(seenRecentIds) : null;
+
 		const key = recentCacheKey(serverId);
 		const cached = readRouteCache<HistoryItemDto[]>(key);
-		if (cached) {
+		if (cached && !fromStreamStop) {
 			recentPlays = cached;
 			hasLoadedRecent = true;
 			loadingRecent = false;
+			if (scopeChanged) {
+				recentBaselineScope = scopeKey;
+				seenRecentIds = new Set(cached.map((item) => item.id));
+			}
 		} else if (!hasLoadedRecent) {
 			loadingRecent = true;
 		}
@@ -135,9 +180,31 @@
 				})
 			);
 			if (!isLatest()) return;
-			recentPlays = res.items;
+
+			const nextItems = res.items;
+			if (canAnimateArrival && previousSeen) {
+				const newlyArrived = nextItems.filter((item) => !previousSeen.has(item.id)).map((item) => item.id);
+				if (newlyArrived.length > 0) {
+					clearRecentArrivals();
+					recentArrivals = new Set(newlyArrived);
+					recentArrivalsTimer = setTimeout(() => {
+						recentArrivalsTimer = null;
+						recentArrivals = new Set();
+					}, 950);
+				} else if (allowRetry && (nextItems[0]?.id ?? null) === previousTopId) {
+					// If the backend history write finished just after the SSE stop snapshot, retry once.
+					recentRetryTimer = setTimeout(() => {
+						recentRetryTimer = null;
+						void loadRecentPlays(serverId, { fromStreamStop: true, allowRetry: false });
+					}, 550);
+				}
+			}
+
+			recentBaselineScope = scopeKey;
+			seenRecentIds = new Set(nextItems.map((item) => item.id));
+			recentPlays = nextItems;
 			hasLoadedRecent = true;
-			writeRouteCache(key, res.items);
+			writeRouteCache(key, nextItems);
 		} catch (e) {
 			if (!isLatest()) return;
 			recentError = e instanceof MiruApiError ? e.detail : 'Failed to load recent plays';
@@ -160,7 +227,7 @@
 		if (stoppedAny) {
 			untrack(() => {
 				if (authStore.isUnlinkedUser) return;
-				void loadRecentPlays(selectedServerId);
+				void loadRecentPlays(selectedServerId, { fromStreamStop: true, allowRetry: true });
 			});
 		}
 	});
@@ -436,6 +503,7 @@
 			error={recentError}
 			{analyticsHref}
 			showUser={authStore.isAdmin}
+			arrivedIds={recentArrivals}
 			class="mt-3 border-t border-border pt-6 sm:mt-4 sm:pt-7"
 		/>
 	{/if}

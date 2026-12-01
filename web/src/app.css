@@ -741,73 +741,191 @@
 		transform 240ms var(--ease-out-quart);
 }
 
+/* One-shot handoff accent when a finished live stream arrives in Recently Watched */
+@keyframes miru-recent-border-glow {
+	0% {
+		border-color: color-mix(in srgb, var(--cyan) 58%, var(--border));
+		box-shadow: 0 0 0 1px color-mix(in srgb, var(--cyan) 22%, transparent);
+	}
+	100% {
+		border-color: var(--border);
+		box-shadow: 0 0 0 0 transparent;
+	}
+}
+
+@keyframes miru-recent-sheen {
+	0% {
+		opacity: 0;
+		transform: translateX(-110%) skewX(-16deg);
+	}
+	20% {
+		opacity: 1;
+	}
+	100% {
+		opacity: 0;
+		transform: translateX(130%) skewX(-16deg);
+	}
+}
+
+.miru-recent-arrived {
+	position: relative;
+	overflow: hidden;
+	isolation: isolate;
+	animation: miru-recent-border-glow 720ms var(--ease-out-quart) both;
+}
+
+.miru-recent-arrived::after {
+	content: '';
+	position: absolute;
+	inset: 0;
+	pointer-events: none;
+	opacity: 0;
+	background: linear-gradient(
+		105deg,
+		transparent 24%,
+		color-mix(in srgb, var(--cyan) 16%, transparent) 50%,
+		transparent 76%
+	);
+	animation: miru-recent-sheen 520ms var(--ease-out-quart) 40ms both;
+}
+
+/* Explicit in-app Reduced Motion preference (overrides OS full motion) */
+:root[data-motion='reduced'] [class*='animate-fade-'],
+:root[data-motion='reduced'] [class*='animate-dialog-'],
+:root[data-motion='reduced'] [class*='animate-sheet-'],
+:root[data-motion='reduced'] [class*='animate-popover-'],
+:root[data-motion='reduced'] [class*='animate-panel-'],
+:root[data-motion='reduced'] [class*='animate-slide-from-'],
+:root[data-motion='reduced'] [class*='animate-segments-'],
+:root[data-motion='reduced'] [class*='animate-shake'],
+:root[data-motion='reduced'] [class*='animate-ping-ring'],
+:root[data-motion='reduced'] [class*='animate-logo-breathe'],
+:root[data-motion='reduced'] [class*='animate-icon-pop'],
+:root[data-motion='reduced'] [class*='animate-indeterminate'],
+:root[data-motion='reduced'] .animate-pulse {
+	animation: none !important;
+}
+
+:root[data-motion='reduced'] .miru-popover[data-state='open'] {
+	animation: miru-fade-in 100ms ease-out both !important;
+}
+
+:root[data-motion='reduced'] .miru-popover[data-state='closed'] {
+	animation: miru-fade-out 80ms ease-in both !important;
+}
+
+:root[data-motion='reduced'] .miru-collapse,
+:root[data-motion='reduced'] .miru-collapse[data-open='true'] {
+	transition: none !important;
+}
+
+:root[data-motion='reduced'] .miru-collapse-inner,
+:root[data-motion='reduced'] .miru-collapse[data-open='true'] > .miru-collapse-inner {
+	transform: none !important;
+	transition: opacity 100ms ease-out !important;
+}
+
+:root[data-motion='reduced'] [class*='animate-segments-'] {
+	animation: miru-fade-in 120ms ease-out both !important;
+}
+
+:root[data-motion='reduced'] [class*='animate-ping-ring'],
+:root[data-motion='reduced'] .btn-sheen::after,
+:root[data-motion='reduced'] .stream-progress-live::after,
+:root[data-motion='reduced'] .miru-recent-arrived::after {
+	animation: none !important;
+	display: none !important;
+}
+
+:root[data-motion='reduced'] .miru-recent-arrived {
+	animation: none !important;
+}
+
+:root[data-motion='reduced'] .miru-card-hover {
+	transition: none !important;
+}
+
+:root[data-motion='reduced'] .miru-card-hover:hover {
+	transform: none !important;
+}
+
+:root[data-motion='reduced'] .stream-card-live::before {
+	animation: none !important;
+	opacity: 0.45;
+}
+
+:root[data-motion='reduced'] .miru-logo-iris,
+:root[data-motion='reduced'] .miru-logo-glint {
+	transition: none !important;
+	transform: none !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
-	[class*='animate-fade-'],
-	[class*='animate-dialog-'],
-	[class*='animate-sheet-'],
-	[class*='animate-popover-'],
-	[class*='animate-panel-'],
-	[class*='animate-slide-from-'],
-	[class*='animate-segments-'],
-	[class*='animate-shake'],
-	[class*='animate-ping-ring'],
-	[class*='animate-logo-breathe'],
-	[class*='animate-icon-pop'],
-	[class*='animate-indeterminate'] {
+	:root:not([data-motion='full']) [class*='animate-fade-'],
+	:root:not([data-motion='full']) [class*='animate-dialog-'],
+	:root:not([data-motion='full']) [class*='animate-sheet-'],
+	:root:not([data-motion='full']) [class*='animate-popover-'],
+	:root:not([data-motion='full']) [class*='animate-panel-'],
+	:root:not([data-motion='full']) [class*='animate-slide-from-'],
+	:root:not([data-motion='full']) [class*='animate-segments-'],
+	:root:not([data-motion='full']) [class*='animate-shake'],
+	:root:not([data-motion='full']) [class*='animate-ping-ring'],
+	:root:not([data-motion='full']) [class*='animate-logo-breathe'],
+	:root:not([data-motion='full']) [class*='animate-icon-pop'],
+	:root:not([data-motion='full']) [class*='animate-indeterminate'] {
 		animation: none !important;
 	}
 
-	.miru-popover[data-state='open'] {
+	:root:not([data-motion='full']) .miru-popover[data-state='open'] {
 		animation: miru-fade-in 100ms ease-out both !important;
 	}
 
-	.miru-popover[data-state='closed'] {
+	:root:not([data-motion='full']) .miru-popover[data-state='closed'] {
 		animation: miru-fade-out 80ms ease-in both !important;
 	}
 
-	.miru-collapse,
-	.miru-collapse[data-open='true'] {
+	:root:not([data-motion='full']) .miru-collapse,
+	:root:not([data-motion='full']) .miru-collapse[data-open='true'] {
 		transition: none !important;
 	}
 
-	.miru-collapse-inner,
-	.miru-collapse[data-open='true'] > .miru-collapse-inner {
+	:root:not([data-motion='full']) .miru-collapse-inner,
+	:root:not([data-motion='full']) .miru-collapse[data-open='true'] > .miru-collapse-inner {
 		transform: none !important;
 		transition: opacity 100ms ease-out !important;
 	}
 
-	[class*='animate-segments-'] {
+	:root:not([data-motion='full']) [class*='animate-segments-'] {
 		animation: miru-fade-in 120ms ease-out both !important;
 	}
 
-	[class*='animate-ping-ring'] {
+	:root:not([data-motion='full']) [class*='animate-ping-ring'],
+	:root:not([data-motion='full']) .btn-sheen::after,
+	:root:not([data-motion='full']) .stream-progress-live::after,
+	:root:not([data-motion='full']) .miru-recent-arrived::after {
+		animation: none !important;
 		display: none !important;
 	}
 
-	.btn-sheen::after {
-		display: none !important;
+	:root:not([data-motion='full']) .miru-recent-arrived {
+		animation: none !important;
 	}
 
-	.miru-card-hover {
+	:root:not([data-motion='full']) .miru-card-hover {
 		transition: none !important;
 	}
 
-	.miru-card-hover:hover {
+	:root:not([data-motion='full']) .miru-card-hover:hover {
 		transform: none !important;
 	}
 
-	.stream-card-live::before {
+	:root:not([data-motion='full']) .stream-card-live::before {
 		animation: none !important;
 		opacity: 0.45;
 	}
 
-	.stream-progress-live::after {
-		animation: none !important;
-		display: none !important;
-	}
-
-	.miru-logo-iris,
-	.miru-logo-glint {
+	:root:not([data-motion='full']) .miru-logo-iris,
+	:root:not([data-motion='full']) .miru-logo-glint {
 		transition: none !important;
 		transform: none !important;
 	}

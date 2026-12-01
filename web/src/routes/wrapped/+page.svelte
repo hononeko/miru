@@ -18,7 +18,7 @@
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { serversStore } from '$stores/servers.svelte';
-	import { cn, formatCount, formatDurationSec, formatStatPercent, statBarWidth } from '$lib/utils';
+	import { cn, formatCount, formatDurationSec, formatStatPercent, statBarScale } from '$lib/utils';
 
 	const currentUtcYear = new Date().getUTCFullYear();
 	const years = [currentUtcYear, currentUtcYear - 1, currentUtcYear - 2];
@@ -303,11 +303,10 @@
 									<div class="h-1.5 w-full overflow-hidden rounded-full bg-subtle">
 										<div
 											class={cn(
-												'h-full rounded-full transition-[width] duration-500 ease-[var(--ease-out-quart)]',
-												idx === 0 ? 'bg-chart-1' : 'bg-chart-2',
-												plat.percent > 0 && 'min-w-0.5'
+												'h-full w-full origin-left rounded-full transition-transform duration-500 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
+												idx === 0 ? 'bg-chart-1' : 'bg-chart-2'
 											)}
-											style:width={statBarWidth(plat.percent)}
+											style:transform={statBarScale(plat.percent)}
 										></div>
 									</div>
 								</div>

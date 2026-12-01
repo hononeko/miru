@@ -7,7 +7,9 @@
 	import ServerBadge from './ServerBadge.svelte';
 	import { authStore } from '$stores/auth.svelte';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
+	import { preferencesStore } from '$stores/preferences.svelte';
 	import { serversStore } from '$stores/servers.svelte';
+	import { prefersReducedMotion } from '$lib/motion';
 	import {
 		cn,
 		formatBandwidthKbps,
@@ -32,11 +34,110 @@
 	const stateLower = $derived((stream.state || 'playing').toLowerCase());
 	const isPaused = $derived(stateLower === 'paused');
 	const isBuffering = $derived(stateLower === 'buffering');
+	const durationMs = $derived(stream.media.durationMs ?? 0);
+	const serverOffsetMs = $derived(stream.viewOffsetMs ?? 0);
 	const progressPct = $derived(Math.min(100, Math.max(0, stream.progressPercent ?? 0)));
+
+	let progressFillEl: HTMLDivElement | undefined = $state();
+	let smoothOffsetMs = $state<number | null>(null);
+
+	const smoothProgressActive = $derived.by(() => {
+		// Read motionPreference reactively so switching Reduced <-> Full toggles interpolation immediately.
+		void preferencesStore.prefs.motionPreference;
+		return (
+			preferencesStore.prefs.smoothLiveProgress &&
+			!isPaused &&
+			!isBuffering &&
+			!stale &&
+			durationMs > 0 &&
+			!prefersReducedMotion()
+		);
+	});
+
+	$effect(() => {
+		if (!smoothProgressActive) {
+			smoothOffsetMs = null;
+			return;
+		}
+		if (typeof requestAnimationFrame !== 'function' || typeof performance === 'undefined') {
+			smoothOffsetMs = null;
+			return;
+		}
+
+		const baseOffsetMs = serverOffsetMs;
+		const totalDurationMs = durationMs;
+		const anchorNow = performance.now();
+		let lastWholeSec = Math.floor(baseOffsetMs / 1000);
+		let rafId: number | null = null;
+		const MAX_EXTRAPOLATE_MS = 15_000;
+
+		const applyFrame = (now: number) => {
+			const elapsed = Math.min(Math.max(0, now - anchorNow), MAX_EXTRAPOLATE_MS);
+			const nextOffset = Math.min(totalDurationMs, baseOffsetMs + elapsed);
+			const scale = Math.min(1, Math.max(0, nextOffset / totalDurationMs));
+			if (progressFillEl) {
+				progressFillEl.style.transform = `scaleX(${scale.toFixed(5)})`;
+			}
+			const wholeSec = Math.floor(nextOffset / 1000);
+			if (wholeSec !== lastWholeSec) {
+				lastWholeSec = wholeSec;
+				smoothOffsetMs = nextOffset;
+			}
+		};
+
+		const tick = (now: number) => {
+			rafId = null;
+			if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+			applyFrame(now);
+			if (now - anchorNow < MAX_EXTRAPOLATE_MS) {
+				rafId = requestAnimationFrame(tick);
+			}
+		};
+
+		const schedule = () => {
+			if (rafId !== null) return;
+			if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+			rafId = requestAnimationFrame(tick);
+		};
+
+		const onVisibility = () => {
+			if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+				if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+					cancelAnimationFrame(rafId);
+					rafId = null;
+				}
+			} else {
+				applyFrame(performance.now());
+				schedule();
+			}
+		};
+
+		applyFrame(anchorNow);
+		schedule();
+		if (typeof document !== 'undefined') {
+			document.addEventListener('visibilitychange', onVisibility);
+		}
+
+		return () => {
+			if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+				cancelAnimationFrame(rafId);
+			}
+			if (typeof document !== 'undefined') {
+				document.removeEventListener('visibilitychange', onVisibility);
+			}
+		};
+	});
+
+	const displayedOffsetMs = $derived(smoothOffsetMs ?? serverOffsetMs);
+	const displayedProgressPct = $derived(
+		smoothOffsetMs !== null && durationMs > 0
+			? Math.min(100, Math.max(0, (smoothOffsetMs / durationMs) * 100))
+			: progressPct
+	);
 	const bufferPct = $derived.by(() => {
 		const tp = stream.technical.transcodeProgress;
-		if (tp == null || tp <= progressPct) return null;
-		return Math.min(100, Math.max(progressPct, tp));
+		if (tp == null || tp <= displayedProgressPct) return null;
+		return Math.min(100, Math.max(displayedProgressPct, tp));
 	});
 
 	const videoChain = $derived.by(() => {
@@ -57,7 +158,7 @@
 		return src || null;
 	});
 
-	const remainingMs = $derived(Math.max(0, (stream.media.durationMs ?? 0) - (stream.viewOffsetMs ?? 0)));
+	const remainingMs = $derived(Math.max(0, durationMs - displayedOffsetMs));
 	const remainingMin = $derived(Math.ceil(remainingMs / 60_000));
 	const locationUpper = $derived((stream.player.location ?? 'lan').toUpperCase());
 	const displayUser = $derived(stream.user.displayName || stream.user.username || 'Unknown');
@@ -231,25 +332,31 @@
 		<div class="relative h-1.5 w-full overflow-hidden rounded-full bg-subtle">
 			{#if bufferPct !== null}
 				<div
-					class="absolute inset-y-0 left-0 rounded-full bg-cyan/45 transition-[width] duration-500 ease-[var(--ease-out-quart)]"
-					style:width={`${bufferPct}%`}
+					data-buffer-bar
+					class="absolute inset-0 origin-left rounded-full bg-cyan/45 transition-transform duration-500 ease-[var(--ease-out-quart)] motion-reduce:transition-none"
+					style:transform={`scaleX(${(bufferPct / 100).toFixed(5)})`}
 				></div>
 			{/if}
 			<div
+				bind:this={progressFillEl}
+				data-progress-bar
 				class={cn(
-					'absolute inset-y-0 left-0 rounded-full transition-[width,background-color] duration-500 ease-[var(--ease-out-quart)]',
+					'absolute inset-0 origin-left rounded-full motion-reduce:transition-none',
+					smoothProgressActive
+						? 'transition-[background-color] duration-200'
+						: 'transition-[transform,background-color] duration-500 ease-[var(--ease-out-quart)]',
 					isPaused || stale ? 'bg-fg-muted' : 'stream-progress-live bg-primary'
 				)}
-				style:width={`${progressPct}%`}
+				style:transform={`scaleX(${(displayedProgressPct / 100).toFixed(5)})`}
 			></div>
 		</div>
 		<div class="flex flex-wrap items-center justify-between gap-2">
 			<div class="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-xs tabular-nums">
 				<span class="text-fg-secondary">
-					{formatClockMs(stream.viewOffsetMs)} / {formatClockMs(stream.media.durationMs)}
+					{formatClockMs(displayedOffsetMs)} / {formatClockMs(stream.media.durationMs)}
 				</span>
 				<span class="text-fg-muted">
-					{Math.round(progressPct)}%
+					{Math.round(displayedProgressPct)}%
 					{#if remainingMin > 0}
 						· {remainingMin}m left
 					{/if}

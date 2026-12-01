@@ -1,6 +1,7 @@
 import { cleanup, render, screen } from '@testing-library/svelte';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ActiveStreamDto } from '$api/types';
+import { DEFAULT_USER_PREFERENCES, preferencesStore } from '$stores/preferences.svelte';
 import { serversStore } from '$stores/servers.svelte';
 import StreamCard from './StreamCard.svelte';
 
@@ -167,5 +168,40 @@ describe('StreamCard layout with a long server name', () => {
 		expect(article?.className).not.toContain('miru-card-hover');
 		expect(container.textContent).not.toContain('Session plex-1');
 		expect(container.textContent).not.toContain('plex-1');
+	});
+
+	it('renders GPU-composited scaleX progress bars and interpolates smoothly only when smoothLiveProgress is enabled', () => {
+		const rafCallbacks: FrameRequestCallback[] = [];
+		const cancelSpy = vi.fn();
+		vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+			rafCallbacks.push(cb);
+			return rafCallbacks.length;
+		});
+		vi.stubGlobal('cancelAnimationFrame', cancelSpy);
+		vi.spyOn(performance, 'now').mockReturnValue(1_000);
+
+		// Default (smoothLiveProgress=false): uses scaleX from server progressPercent without scheduling rAF
+		preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES, smoothLiveProgress: false };
+		const { container, unmount } = render(StreamCard, { props: { stream: makeStream('playing') } });
+		const bar = container.querySelector<HTMLElement>('[data-progress-bar]');
+		expect(bar?.style.transform).toBe('scaleX(0.45000)');
+		expect(rafCallbacks).toHaveLength(0);
+		unmount();
+
+		// Enabled (smoothLiveProgress=true): advances scaleX smoothly via rAF on playing streams
+		preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES, smoothLiveProgress: true, motionPreference: 'full' };
+		const rendered = render(StreamCard, { props: { stream: makeStream('playing') } });
+		const smoothBar = rendered.container.querySelector<HTMLElement>('[data-progress-bar]');
+		expect(rafCallbacks.length).toBeGreaterThan(0);
+
+		// Simulate +5 seconds elapsed -> (1_200_000 + 5_000) / 2_600_000 = 0.46346
+		rafCallbacks[rafCallbacks.length - 1](6_000);
+		expect(smoothBar?.style.transform).toBe('scaleX(0.46346)');
+
+		rendered.unmount();
+		expect(cancelSpy).toHaveBeenCalled();
+		preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES };
+		delete document.documentElement.dataset.motion;
+		vi.restoreAllMocks();
 	});
 });

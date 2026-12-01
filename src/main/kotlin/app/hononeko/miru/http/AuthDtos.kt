@@ -189,6 +189,8 @@ data class UserPreferencesResponse(
     val defaultStatsRange: String,
     val relativeTimestamps: Boolean,
     val analyticsMetric: String = "plays",
+    val motionPreference: String = "system",
+    val smoothLiveProgress: Boolean = false,
     val updatedAtMs: Long? = null,
 )
 
@@ -201,6 +203,8 @@ data class UpdateUserPreferencesRequest(
     val defaultStatsRange: String? = null,
     val relativeTimestamps: Boolean? = null,
     val analyticsMetric: String? = null,
+    val motionPreference: String? = null,
+    val smoothLiveProgress: Boolean? = null,
 )
 
 internal fun MiruPrincipal.toResponse(
@@ -274,5 +278,7 @@ internal fun UserPreferencesRecord.toResponse(): UserPreferencesResponse =
         defaultStatsRange = defaultStatsRange,
         relativeTimestamps = relativeTimestamps,
         analyticsMetric = analyticsMetric,
+        motionPreference = motionPreference,
+        smoothLiveProgress = smoothLiveProgress,
         updatedAtMs = updatedAtMs,
     )

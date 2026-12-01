@@ -86,4 +86,20 @@ describe('RecentlyWatchedPanel', () => {
 		expect(container.querySelector('img')).toBeNull();
 		vi.restoreAllMocks();
 	});
+
+	it('marks only newly arrived plays with the sweepIn handoff accent class', () => {
+		const { container } = render(RecentlyWatchedPanel, {
+			props: {
+				items: [makePlay('h-new', 'Dune: Part Two'), makePlay('h-old', 'Akira')],
+				arrivedIds: new Set(['h-new']),
+				analyticsHref: '/history'
+			}
+		});
+
+		const arrivedWrappers = container.querySelectorAll('[data-arrived="true"]');
+		expect(arrivedWrappers).toHaveLength(1);
+		const rows = screen.getAllByTestId('play-row');
+		expect(rows[0].className).toContain('miru-recent-arrived');
+		expect(rows[1].className).not.toContain('miru-recent-arrived');
+	});
 });

@@ -13,6 +13,14 @@
 		if (csMeta) csMeta.setAttribute('content', mode === 'system' ? 'light dark' : mode);
 		var tcMeta = document.querySelector('meta[name="theme-color"]');
 		if (tcMeta) tcMeta.setAttribute('content', isDark ? '#030705' : '#F5F7F5');
+		var rawPrefs = localStorage.getItem('miru-user-preferences');
+		if (rawPrefs) {
+			var parsedPrefs = JSON.parse(rawPrefs);
+			var motion = parsedPrefs && parsedPrefs.motionPreference;
+			if (motion === 'full' || motion === 'reduced') {
+				document.documentElement.dataset.motion = motion;
+			}
+		}
 	} catch {
 		document.documentElement.classList.add('dark');
 	}

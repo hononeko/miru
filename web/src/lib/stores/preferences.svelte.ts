@@ -2,12 +2,14 @@ import { api, MiruApiError, unwrap } from '$api/client';
 import type {
 	AnalyticsMetricPreference,
 	DateFormatPreference,
+	MotionPreference,
 	StatsRange,
 	ThemePreference,
 	TimeFormatPreference,
 	UpdateUserPreferencesRequest,
 	UserPreferencesResponse
 } from '$api/types';
+import { applyMotionPreference } from '$lib/motion';
 import { themeStore, type ResolvedTheme } from './theme.svelte';
 
 export interface ThemeSyncTarget {
@@ -23,6 +25,7 @@ const ALLOWED_DATE_FORMATS = new Set<DateFormatPreference>(['iso', 'mdy', 'dmy']
 // Legacy saved 'all' preferences normalize to '30d' in the web app; /api/v1 still accepts 'all' for compatibility.
 const ALLOWED_STATS_RANGES = new Set<StatsRange>(['7d', '30d', '90d']);
 const ALLOWED_ANALYTICS_METRICS = new Set<AnalyticsMetricPreference>(['plays', 'duration']);
+const ALLOWED_MOTION_PREFERENCES = new Set<MotionPreference>(['system', 'full', 'reduced']);
 
 export const DEFAULT_USER_PREFERENCES: UserPreferencesResponse = {
 	theme: 'system',
@@ -31,6 +34,8 @@ export const DEFAULT_USER_PREFERENCES: UserPreferencesResponse = {
 	defaultStatsRange: '30d',
 	relativeTimestamps: true,
 	analyticsMetric: 'plays',
+	motionPreference: 'system',
+	smoothLiveProgress: false,
 	updatedAtMs: null
 };
 
@@ -57,6 +62,14 @@ export function normalizePreferences(raw: Partial<UserPreferencesResponse> | nul
 			raw?.analyticsMetric && ALLOWED_ANALYTICS_METRICS.has(raw.analyticsMetric)
 				? raw.analyticsMetric
 				: DEFAULT_USER_PREFERENCES.analyticsMetric,
+		motionPreference:
+			raw?.motionPreference && ALLOWED_MOTION_PREFERENCES.has(raw.motionPreference)
+				? raw.motionPreference
+				: DEFAULT_USER_PREFERENCES.motionPreference,
+		smoothLiveProgress:
+			typeof raw?.smoothLiveProgress === 'boolean'
+				? raw.smoothLiveProgress
+				: DEFAULT_USER_PREFERENCES.smoothLiveProgress,
 		updatedAtMs: typeof raw?.updatedAtMs === 'number' ? raw.updatedAtMs : null
 	};
 }
@@ -107,6 +120,7 @@ export class PreferencesStore {
 		if (cached) {
 			this.prefs = cached;
 			this.theme.set(cached.theme);
+			applyMotionPreference(cached.motionPreference);
 		}
 	}
 
@@ -143,6 +157,7 @@ export class PreferencesStore {
 				this.prefs = merged;
 				this.loadedAccountId = accountId;
 				writeCachedPreferences(merged);
+				applyMotionPreference(merged.motionPreference);
 				if (this.themeChangeSeq === startSeq) {
 					this.theme.set(merged.theme);
 				}
@@ -186,7 +201,9 @@ export class PreferencesStore {
 				dateFormat: this.prefs.dateFormat,
 				defaultStatsRange: this.prefs.defaultStatsRange,
 				relativeTimestamps: this.prefs.relativeTimestamps,
-				analyticsMetric: this.prefs.analyticsMetric
+				analyticsMetric: this.prefs.analyticsMetric,
+				motionPreference: this.prefs.motionPreference,
+				smoothLiveProgress: this.prefs.smoothLiveProgress
 			};
 			const res = unwrap(
 				await api.PUT('/api/v1/auth/me/preferences', {
@@ -198,6 +215,7 @@ export class PreferencesStore {
 				this.prefs = normalized;
 				writeCachedPreferences(normalized);
 				this.theme.set(normalized.theme);
+				applyMotionPreference(normalized.motionPreference);
 			}
 			return normalized;
 		} catch (e) {
@@ -225,7 +243,9 @@ export class PreferencesStore {
 				dateFormat: input.dateFormat,
 				defaultStatsRange: input.defaultStatsRange,
 				relativeTimestamps: input.relativeTimestamps,
-				analyticsMetric: input.analyticsMetric
+				analyticsMetric: input.analyticsMetric,
+				motionPreference: input.motionPreference,
+				smoothLiveProgress: input.smoothLiveProgress
 			};
 			const res = unwrap(
 				await api.PUT('/api/v1/auth/me/preferences', {
@@ -237,6 +257,7 @@ export class PreferencesStore {
 				this.prefs = normalized;
 				writeCachedPreferences(normalized);
 				this.theme.set(normalized.theme);
+				applyMotionPreference(normalized.motionPreference);
 			}
 			return normalized;
 		} catch (e) {

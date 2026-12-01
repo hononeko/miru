@@ -1,15 +1,20 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+	applyMotionPreference,
 	easeInQuad,
 	easeOutQuart,
 	motionDuration,
+	prefersReducedMotion,
 	quickScrollToElement,
 	streamCardIn,
-	streamCardOut
+	streamCardOut,
+	sweepIn,
+	sweepOut
 } from './motion';
 
 describe('motion helpers', () => {
 	afterEach(() => {
+		delete document.documentElement.dataset.motion;
 		vi.restoreAllMocks();
 	});
 
@@ -87,5 +92,35 @@ describe('motion helpers', () => {
 		expect(rafCb).toBeNull();
 
 		target.remove();
+	});
+
+	it('honors explicit data-motion overrides and generates compositor-friendly sweepIn/sweepOut CSS', () => {
+		const el = document.createElement('div');
+		vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: false } as MediaQueryList);
+
+		applyMotionPreference('reduced');
+		expect(document.documentElement.dataset.motion).toBe('reduced');
+		expect(prefersReducedMotion()).toBe(true);
+		const reducedSweep = sweepIn(el, { delay: 70 });
+		expect(reducedSweep.delay).toBe(0);
+		expect(reducedSweep.duration).toBe(100);
+		expect(reducedSweep.css?.(0.5, 0.5)).toBe('opacity: 0.5;');
+
+		vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: true } as MediaQueryList);
+		applyMotionPreference('full');
+		expect(document.documentElement.dataset.motion).toBe('full');
+		expect(prefersReducedMotion()).toBe(false);
+		const fullSweep = sweepIn(el, { delay: 35 });
+		expect(fullSweep.delay).toBe(35);
+		expect(fullSweep.duration).toBe(260);
+		expect(fullSweep.css?.(0, 1)).toContain('translateY(-10.00px)');
+
+		const fullSweepExit = sweepOut(el);
+		expect(fullSweepExit.duration).toBe(150);
+		expect(fullSweepExit.css?.(0, 1)).toContain('pointer-events: none');
+
+		applyMotionPreference('system');
+		expect(document.documentElement.dataset.motion).toBeUndefined();
+		expect(prefersReducedMotion()).toBe(true);
 	});
 });

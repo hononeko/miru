@@ -1,11 +1,18 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { WrappedHighlightsDto, WrappedStandoutPickDto } from '$api/types';
+import type {
+	WrappedHighlightsDto,
+	WrappedPatternDto,
+	WrappedPatternTheme,
+	WrappedStandoutPickDto
+} from '$api/types';
 import {
 	buildHighlightCards,
+	buildHighlightsAndPatternsDeck,
 	formatArrivalDeltaHours,
 	formatArrivalDeltaSec,
 	formatNightOwlTime,
 	formatStandoutReason,
+	getPatternThemeAccent,
 	getSupportedTimeZones,
 	resolveBrowserTimeZone,
 	resolveEffectiveTimeZone
@@ -231,5 +238,153 @@ describe('wrappedHighlights helpers', () => {
 		expect(sparse.map((c) => c.kind)).toEqual(['favoriteDecade', 'nightOwl']);
 		expect(sparse[0].metric).toBe('5 films · 2024');
 		expect(sparse[1].metric).toBe('Finished at 02:14');
+	});
+
+	it('maps all 8 seasonal/occasion themes and unthemed patterns to DESIGN.md-compliant accents', () => {
+		const themes: WrappedPatternTheme[] = [
+			'festive',
+			'halloween',
+			'valentines',
+			'new_year',
+			'spring',
+			'summer',
+			'autumn',
+			'winter'
+		];
+
+		for (const theme of themes) {
+			const accent = getPatternThemeAccent(theme);
+			expect(accent.theme).toBe(theme);
+			expect(accent.borderClass).toContain('border-');
+			expect(accent.iconWrapClass).toContain('bg-');
+			expect(accent.metricClass).toContain('text-');
+			// Status colors are sacred and must never be used for decorative seasonal themes
+			expect(accent.borderClass).not.toMatch(/direct-play|direct-stream|transcode/);
+			expect(accent.iconWrapClass).not.toMatch(/direct-play|direct-stream|transcode/);
+			expect(accent.metricClass).not.toMatch(/direct-play|direct-stream|transcode/);
+		}
+
+		expect(getPatternThemeAccent(null)).toEqual({
+			theme: null,
+			borderClass: 'border-border',
+			iconWrapClass: 'bg-elevated text-fg-secondary',
+			metricClass: 'text-fg-secondary'
+		});
+		expect(getPatternThemeAccent(undefined)).toEqual(getPatternThemeAccent(null));
+	});
+
+	it('builds the unified Highlights & Patterns deck from patterns, omits when empty, and falls back to legacy highlights only when patterns is absent', () => {
+		expect(buildHighlightsAndPatternsDeck(null)).toEqual([]);
+		expect(buildHighlightsAndPatternsDeck(undefined)).toEqual([]);
+
+		const patterns: WrappedPatternDto[] = [
+			{
+				id: 'seasonal:holiday_cozy_week',
+				kind: 'holiday_cozy_week',
+				family: 'seasonal',
+				theme: 'festive',
+				surpriseScore: 0.91,
+				headline: 'Holiday Cozy Week',
+				subtitle: 'You logged 18 hours between Dec 23 and Jan 1',
+				metricLabel: '18 hrs',
+				mediaRef: null
+			},
+			{
+				id: 'multi_year:long_time_no_see:m-1',
+				kind: 'long_time_no_see',
+				family: 'multi_year',
+				theme: null,
+				surpriseScore: 0.85,
+				headline: 'Long Time No See: Spirited Away',
+				subtitle: 'Returned to Spirited Away after last finishing it in 2022',
+				metricLabel: '4 years later',
+				mediaRef: {
+					serverId: 'srv-plex',
+					ratingKey: 'm-1',
+					mediaType: 'movie',
+					title: 'Spirited Away',
+					year: 2001,
+					mediaAvailable: true
+				}
+			}
+		];
+
+		const deckFromPatterns = buildHighlightsAndPatternsDeck({
+			patterns,
+			highlights: {
+				favoriteDecade: {
+					decade: 1990,
+					label: '1990s',
+					movieCount: 11,
+					totalDatedMovies: 20,
+					oldestYear: 1968,
+					newestYear: 2026
+				}
+			}
+		});
+		expect(deckFromPatterns).toHaveLength(2);
+		expect(deckFromPatterns[0]).toMatchObject({
+			id: 'seasonal:holiday_cozy_week',
+			headline: 'Holiday Cozy Week',
+			metricLabel: '18 hrs',
+			theme: 'festive',
+			mediaRef: null
+		});
+		expect(deckFromPatterns[1]).toMatchObject({
+			id: 'multi_year:long_time_no_see:m-1',
+			headline: 'Long Time No See: Spirited Away',
+			theme: null,
+			mediaRef: {
+				serverId: 'srv-plex',
+				ratingKey: 'm-1',
+				mediaType: 'movie',
+				title: 'Spirited Away',
+				year: 2001,
+				mediaAvailable: true
+			}
+		});
+
+		// Explicit empty patterns array omits the deck cleanly (no legacy fallback)
+		expect(
+			buildHighlightsAndPatternsDeck({
+				patterns: [],
+				highlights: {
+					favoriteDecade: {
+						decade: 1990,
+						label: '1990s',
+						movieCount: 11,
+						totalDatedMovies: 20,
+						oldestYear: 1968,
+						newestYear: 2026
+					}
+				}
+			})
+		).toEqual([]);
+
+		// Absent patterns (null/undefined) falls back gracefully to legacy highlights cards
+		const fallbackDeck = buildHighlightsAndPatternsDeck({
+			patterns: null,
+			highlights: {
+				favoriteDecade: {
+					decade: 1990,
+					label: '1990s',
+					movieCount: 11,
+					totalDatedMovies: 20,
+					oldestYear: 1968,
+					newestYear: 2026
+				}
+			}
+		});
+		expect(fallbackDeck).toEqual([
+			{
+				id: 'legacy:favoriteDecade',
+				headline: '1990s',
+				subtitle: 'Favorite Era',
+				metricLabel: '11 films · 1968–2026',
+				theme: null,
+				family: null,
+				mediaRef: null
+			}
+		]);
 	});
 });

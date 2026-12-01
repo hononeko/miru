@@ -1,7 +1,11 @@
 import type {
 	TimeFormatPreference,
 	WrappedHighlightsDto,
-	WrappedStandoutPickDto
+	WrappedPatternDto,
+	WrappedPatternFamily,
+	WrappedPatternTheme,
+	WrappedStandoutPickDto,
+	WrappedStatsResponse
 } from '$api/types';
 import { formatCount, formatDurationSec } from '$lib/utils';
 
@@ -274,4 +278,150 @@ export function buildHighlightCards(
 	}
 
 	return cards;
+}
+
+export interface WrappedDeckMediaRef {
+	serverId?: string | null;
+	ratingKey: string;
+	mediaType?: string | null;
+	title: string;
+	year?: number | null;
+	mediaAvailable?: boolean | null;
+}
+
+export interface WrappedDeckCard {
+	id: string;
+	headline: string;
+	subtitle: string;
+	metricLabel: string;
+	theme: WrappedPatternTheme | null;
+	family: WrappedPatternFamily | null;
+	mediaRef: WrappedDeckMediaRef | null;
+}
+
+export interface WrappedPatternThemeAccent {
+	theme: WrappedPatternTheme | null;
+	borderClass: string;
+	iconWrapClass: string;
+	metricClass: string;
+}
+
+const NEUTRAL_PATTERN_ACCENT: WrappedPatternThemeAccent = {
+	theme: null,
+	borderClass: 'border-border',
+	iconWrapClass: 'bg-elevated text-fg-secondary',
+	metricClass: 'text-fg-secondary'
+};
+
+const PATTERN_THEME_ACCENTS: Readonly<Record<WrappedPatternTheme, WrappedPatternThemeAccent>> = {
+	festive: {
+		theme: 'festive',
+		borderClass: 'border-cyan/35',
+		iconWrapClass: 'bg-cyan-soft text-cyan-hi',
+		metricClass: 'text-cyan-hi'
+	},
+	halloween: {
+		theme: 'halloween',
+		borderClass: 'border-primary/35',
+		iconWrapClass: 'bg-primary-soft text-primary-text',
+		metricClass: 'text-primary-text'
+	},
+	valentines: {
+		theme: 'valentines',
+		borderClass: 'border-chart-3/35',
+		iconWrapClass: 'bg-elevated text-chart-3',
+		metricClass: 'text-chart-3'
+	},
+	new_year: {
+		theme: 'new_year',
+		borderClass: 'border-warning/35',
+		iconWrapClass: 'bg-warning-soft text-warning',
+		metricClass: 'text-warning'
+	},
+	spring: {
+		theme: 'spring',
+		borderClass: 'border-cyan/30',
+		iconWrapClass: 'bg-cyan-soft text-cyan-hi',
+		metricClass: 'text-cyan-hi'
+	},
+	summer: {
+		theme: 'summer',
+		borderClass: 'border-warning/30',
+		iconWrapClass: 'bg-warning-soft text-warning',
+		metricClass: 'text-warning'
+	},
+	autumn: {
+		theme: 'autumn',
+		borderClass: 'border-primary/30',
+		iconWrapClass: 'bg-primary-soft text-primary-text',
+		metricClass: 'text-primary-text'
+	},
+	winter: {
+		theme: 'winter',
+		borderClass: 'border-chart-2/35',
+		iconWrapClass: 'bg-elevated text-chart-2',
+		metricClass: 'text-chart-2'
+	}
+};
+
+/**
+ * Resolves subtle, DESIGN.md-compliant ink and border tokens for a pattern's seasonal/occasion theme.
+ * All ink/surface pairings satisfy WCAG 2.2 AA (>= 4.5:1) in both light and dark themes.
+ */
+export function getPatternThemeAccent(
+	theme: WrappedPatternDto['theme'] | null | undefined
+): WrappedPatternThemeAccent {
+	if (!theme) return NEUTRAL_PATTERN_ACCENT;
+	return PATTERN_THEME_ACCENTS[theme] ?? NEUTRAL_PATTERN_ACCENT;
+}
+
+/**
+ * Builds the unified "Highlights & Patterns" deck for Personal Wrapped.
+ * - Prefers scored `wrapped.patterns` when present on the response.
+ * - Returns `[]` when `wrapped.patterns` is explicitly empty (`[]`), omitting the deck cleanly.
+ * - Falls back gracefully to legacy `wrapped.highlights` cards only when `wrapped.patterns` is absent (`null`/`undefined`).
+ */
+export function buildHighlightsAndPatternsDeck(
+	wrapped: Pick<WrappedStatsResponse, 'patterns' | 'highlights'> | null | undefined,
+	options: { timeFormat?: TimeFormatPreference } = {}
+): WrappedDeckCard[] {
+	if (!wrapped) return [];
+
+	if (Array.isArray(wrapped.patterns)) {
+		return wrapped.patterns.map((pattern) => ({
+			id: pattern.id,
+			headline: pattern.headline,
+			subtitle: pattern.subtitle,
+			metricLabel: pattern.metricLabel,
+			theme: pattern.theme ?? null,
+			family: pattern.family,
+			mediaRef: pattern.mediaRef
+				? {
+						serverId: pattern.mediaRef.serverId || null,
+						ratingKey: pattern.mediaRef.ratingKey,
+						mediaType: pattern.mediaRef.mediaType,
+						title: pattern.mediaRef.title,
+						year: pattern.mediaRef.year,
+						mediaAvailable: pattern.mediaRef.mediaAvailable
+					}
+				: null
+		}));
+	}
+
+	return buildHighlightCards(wrapped.highlights, options).map((card) => ({
+		id: `legacy:${card.kind}`,
+		headline: card.title,
+		subtitle: card.secondary ? `${card.label} · ${card.secondary}` : card.label,
+		metricLabel: card.metric,
+		theme: null,
+		family: null,
+		mediaRef: card.media
+			? {
+					ratingKey: card.media.ratingKey,
+					mediaType: 'movie',
+					title: card.media.title,
+					mediaAvailable: card.media.mediaAvailable
+				}
+			: null
+	}));
 }

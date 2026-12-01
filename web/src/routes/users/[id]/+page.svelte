@@ -69,9 +69,8 @@
 		id: string,
 		year: number,
 		selectedMetric: AnalyticsMetricPreference,
-		serverId: string | null,
 		tz: string | null
-	) => `user:wrapped:${id}:${year}:${selectedMetric}:${serverId ?? 'all'}:${tz ?? 'utc'}`;
+	) => `user:wrapped:${id}:${year}:${selectedMetric}:${tz ?? 'utc'}`;
 
 	let lastDefaultRange = preferencesStore.prefs.defaultStatsRange;
 	let range = $state<StatsRange>(lastDefaultRange);
@@ -439,14 +438,13 @@
 		id: string,
 		year: number,
 		selectedMetric: AnalyticsMetricPreference,
-		serverId: string | null,
 		preferredTimeZone: string | null
 	) {
 		if (!id || !authStore.isAdmin) return;
 		const isLatest = startWrappedRequest();
 		clearWrappedRefreshTimer();
 		const tz = resolveEffectiveTimeZone(preferredTimeZone);
-		const cacheKey = wrappedCacheKey(id, year, selectedMetric, serverId, tz);
+		const cacheKey = wrappedCacheKey(id, year, selectedMetric, tz);
 		const cached = readRouteCache<WrappedStatsResponse>(cacheKey);
 		if (cached) {
 			wrapped = cached;
@@ -473,7 +471,6 @@
 						query: {
 							userId: id,
 							metric: selectedMetric,
-							...(serverId ? { serverId } : {}),
 							...(tz ? { tz } : {})
 						}
 					}
@@ -522,10 +519,9 @@
 			const id = userId;
 			const year = wrappedYear;
 			const m = analyticsMetric;
-			const sid = selectedServerId;
 			const preferredTimeZone = preferencesStore.prefs.timeZone ?? null;
 			untrack(() => {
-				void loadWrapped(id, year, m, sid, preferredTimeZone);
+				void loadWrapped(id, year, m, preferredTimeZone);
 			});
 		}
 	});
@@ -843,7 +839,6 @@
 				onyearchange={(year) => (wrappedYear = year)}
 				subjectName={detail.user.displayName || detail.user.username || 'User'}
 				{analyticsMetric}
-				serverId={userServerId}
 				fullPageHref={wrappedFullPageHref}
 			/>
 

@@ -297,18 +297,22 @@ describe('User profile Most Rewatched card', () => {
 			expect(getSpy).toHaveBeenCalledWith('/api/v1/users/{id}/stats', {
 				params: { path: { id: 'u-1' }, query: { range: '30d', metric: 'plays', serverId: 'srv-jf' } }
 			});
-			const expectedTz = resolveBrowserTimeZone();
-			expect(getSpy).toHaveBeenCalledWith('/api/v1/stats/wrapped/{year}', {
-				params: {
-					path: { year: new Date().getUTCFullYear() },
-					query: {
-						userId: 'u-1',
-						metric: 'plays',
-						serverId: 'srv-jf',
-						...(expectedTz ? { tz: expectedTz } : {})
-					}
+		});
+		// Year in Review stays aggregated across all servers and never sends serverId
+		const expectedTz = resolveBrowserTimeZone();
+		const wrappedCalls = (getSpy.mock.calls as unknown as Array<[string, unknown]>).filter(
+			([url]) => url === '/api/v1/stats/wrapped/{year}'
+		);
+		expect(wrappedCalls).toHaveLength(1);
+		expect(wrappedCalls[0][1]).toEqual({
+			params: {
+				path: { year: new Date().getUTCFullYear() },
+				query: {
+					userId: 'u-1',
+					metric: 'plays',
+					...(expectedTz ? { tz: expectedTz } : {})
 				}
-			});
+			}
 		});
 	});
 });
@@ -813,7 +817,6 @@ describe('User profile flicker prevention (MRU-131)', () => {
 	it('keeps the page, UserNameEditor, and WrappedSection mounted with zero loading flashes when switching servers on a linked account where detail.user.id !== routeId', async () => {
 		const jfDetailDeferred = deferred<{ data: UserDetailResponse; response: Response }>();
 		const jfStatsDeferred = deferred<{ data: UserStatsResponse; response: Response }>();
-		const jfWrappedDeferred = deferred<{ data: WrappedStatsResponse; response: Response }>();
 
 		vi.spyOn(api, 'GET').mockImplementation(((url: string, opts?: { params?: { query?: Record<string, unknown> } }) => {
 			const sid = opts?.params?.query?.serverId;
@@ -832,7 +835,6 @@ describe('User profile flicker prevention (MRU-131)', () => {
 				});
 			}
 			if (url === '/api/v1/stats/wrapped/{year}') {
-				if (sid === 'srv-jf') return jfWrappedDeferred.promise;
 				return Promise.resolve({
 					data: { ...sampleWrapped, totalPlays: 42 },
 					response: new Response(null, { status: 200 })
@@ -846,7 +848,7 @@ describe('User profile flicker prevention (MRU-131)', () => {
 		const headingBefore = await screen.findByRole('heading', { level: 1, name: 'Vehkiya' });
 		expect(await screen.findByText(/42 plays across/)).toBeTruthy();
 
-		// Switch to Studio Jellyfin while all three responses are still in flight
+		// Switch to Studio Jellyfin while detail & stats responses are still in flight
 		await fireEvent.click(screen.getByRole('button', { name: /Studio Jellyfin/, pressed: false }));
 		await tick();
 
@@ -865,15 +867,12 @@ describe('User profile flicker prevention (MRU-131)', () => {
 			data: { ...sampleStats, range: '30d', totalPlays: 12 },
 			response: new Response(null, { status: 200 })
 		});
-		jfWrappedDeferred.resolve({
-			data: { ...sampleWrapped, totalPlays: 12 },
-			response: new Response(null, { status: 200 })
-		});
 
 		await waitFor(() => {
-			expect(screen.getByText(/12 plays across/)).toBeTruthy();
+			expect(screen.getByText('12')).toBeTruthy();
 		});
-		// UserNameEditor heading remained the exact same mounted DOM node (not remounted)
+		// Year in Review stays all-servers aggregated and UserNameEditor heading remained mounted
+		expect(screen.getByText(/42 plays across/)).toBeTruthy();
 		expect(screen.getByRole('heading', { level: 1, name: 'Vehkiya' })).toBe(headingBefore);
 	});
 

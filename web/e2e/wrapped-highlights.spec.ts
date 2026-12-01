@@ -59,15 +59,15 @@ async function wcagViolations(page: Page) {
 	}));
 }
 
-test.describe('Personal Wrapped Highlights & Standout Pick (MRU-144)', () => {
-	test('propagates ?tz= on Personal Wrapped, omits ?tz= on Server-wide, opens MediaDetailsModal, and passes 390x844 + WCAG 2.2 AA in light and dark themes', async ({
+test.describe('Personal Wrapped Highlights & Patterns Deck (MRU-149)', () => {
+	test('aggregates /wrapped across all servers, renders themed Highlights & Patterns deck + Standout Pick, opens MediaDetailsModal, and passes 390x844 + WCAG 2.2 AA in light and dark themes', async ({
 		browser,
 		wrappedEnv
 	}) => {
 		const { miru, adminCookie, aliceUserId } = wrappedEnv;
 		const year = new Date().getUTCFullYear();
 
-		// 1. Verify ?tz= propagation on real backend Personal vs Server-wide requests
+		// 1. Verify all-servers aggregation (no server filter bar, no serverId param) and ?tz= propagation on Personal vs Server-wide requests
 		const ctx = await browser.newContext({
 			timezoneId: 'America/New_York',
 			viewport: { width: 1280, height: 800 }
@@ -82,24 +82,29 @@ test.describe('Personal Wrapped Highlights & Standout Pick (MRU-144)', () => {
 			}
 		});
 
-		// Server-wide Wrapped (unlinked admin) must omit ?tz= and never render Personal highlights
+		// Server-wide Wrapped (unlinked admin) must omit ?tz= and ?serverId=, and never render Highlights & Patterns
 		await page.goto(`${miru.baseUrl}/wrapped`);
 		await page.getByRole('heading', { name: /Monthly Activity/ }).waitFor({ state: 'visible' });
 		const serverWideReq = observedWrappedUrls.find((u) => !u.searchParams.has('userId'));
 		expect(serverWideReq).toBeTruthy();
 		expect(serverWideReq?.searchParams.has('tz')).toBe(false);
-		await expect(page.getByRole('region', { name: 'Personal highlights' })).toHaveCount(0);
+		expect(serverWideReq?.searchParams.has('serverId')).toBe(false);
+		await expect(page.getByRole('button', { name: /All Servers/ })).toHaveCount(0);
+		await expect(page.getByRole('region', { name: 'Highlights & Patterns' })).toHaveCount(0);
 
-		// Personal Wrapped deep-link (?userId=alice) must include ?tz=America/New_York
+		// Personal Wrapped deep-link (?userId=alice) must include ?tz=America/New_York and omit ?serverId=
 		observedWrappedUrls.length = 0;
 		await page.goto(`${miru.baseUrl}/wrapped?userId=${encodeURIComponent(aliceUserId)}&year=${year}`);
 		await page.getByRole('heading', { name: 'Year in Review' }).waitFor({ state: 'visible' });
 		await expect
 			.poll(() => observedWrappedUrls.find((u) => u.searchParams.get('userId') === aliceUserId)?.searchParams.get('tz'))
 			.toBe('America/New_York');
+		expect(
+			observedWrappedUrls.find((u) => u.searchParams.get('userId') === aliceUserId)?.searchParams.has('serverId')
+		).toBe(false);
 		await ctx.close();
 
-		// 2. Verify full Personal Highlights + Standout Pick layout, click-to-modal, 0px overflow at 390x844, and WCAG 2.2 AA in both light and dark themes
+		// 2. Verify full Highlights & Patterns deck + Standout Pick layout, seasonal themes, click-to-modal, 0px overflow at 390x844, and WCAG 2.2 AA in both light and dark themes
 		for (const colorScheme of ['light', 'dark'] as const) {
 			const mobileCtx = await browser.newContext({
 				colorScheme,
@@ -131,65 +136,87 @@ test.describe('Personal Wrapped Highlights & Standout Pick (MRU-144)', () => {
 								pauseDurationSec: 30,
 								sessionCount: 1,
 								completionPercent: 99
-							},
-							instantWatch: {
-								ratingKey: '101',
-								title: 'Spirited Away',
-								year: 2001,
-								mediaAvailable: true,
-								arrivalDeltaSec: 10_800,
-								addedAtMs: Date.UTC(year, 10, 10, 12, 0, 0),
-								startedAtMs: Date.UTC(year, 10, 10, 15, 0, 0)
-							},
-							longestUnbroken: {
-								ratingKey: '101',
-								title: 'Spirited Away',
-								year: 2001,
-								mediaAvailable: true,
-								durationSec: 7_500,
-								watchDurationSec: 7_500,
-								pauseDurationSec: 0,
-								completionPercent: 100
-							},
-							movieMarathon: {
-								movieCount: 3,
-								windowStartMs: Date.UTC(year, 10, 14, 12, 0, 0),
-								windowEndMs: Date.UTC(year, 10, 15, 10, 0, 0),
-								totalWatchDurationSec: 21_600,
-								titles: ['Spirited Away', 'Princess Mononoke', 'Howl’s Moving Castle']
-							},
-							favoriteDecade: {
-								decade: 2000,
-								label: '2000s',
-								movieCount: 9,
-								totalDatedMovies: 15,
-								oldestYear: 1988,
-								newestYear: 2024
-							},
-							nightOwl: {
-								ratingKey: '101',
-								title: 'Spirited Away',
-								year: 2001,
-								mediaAvailable: true,
-								stoppedAtMs: Date.UTC(year, 10, 20, 7, 14, 0),
-								localTime: '02:14',
-								timeZone: 'America/New_York'
 							}
-						}
+						},
+						patterns: [
+							{
+								id: 'seasonal:holiday_cozy_week',
+								kind: 'holiday_cozy_week',
+								family: 'seasonal',
+								theme: 'festive',
+								surpriseScore: 0.94,
+								headline: 'Holiday Cozy Week',
+								subtitle: 'You logged 18 hours between Dec 23 and Jan 1',
+								metricLabel: '18 hrs',
+								mediaRef: null
+							},
+							{
+								id: 'seasonal:halloween_week_binge',
+								kind: 'halloween_week_binge',
+								family: 'seasonal',
+								theme: 'halloween',
+								surpriseScore: 0.89,
+								headline: 'Halloween Week Binge',
+								subtitle: 'Watched 4 late-October favorites back to back',
+								metricLabel: '4 films',
+								mediaRef: {
+									serverId: '',
+									ratingKey: '101',
+									mediaType: 'movie',
+									title: 'Spirited Away',
+									year: 2001,
+									mediaAvailable: true
+								}
+							},
+							{
+								id: 'seasonal:valentines_feature',
+								kind: 'valentines_day',
+								family: 'seasonal',
+								theme: 'valentines',
+								surpriseScore: 0.85,
+								headline: 'Valentine’s Double Feature',
+								subtitle: 'Watched Spirited Away on Valentine’s Day',
+								metricLabel: 'Feb 14',
+								mediaRef: null
+							},
+							{
+								id: 'seasonal:winter_peak',
+								kind: 'peak_season',
+								family: 'seasonal',
+								theme: 'winter',
+								surpriseScore: 0.8,
+								headline: 'Winter Peak',
+								subtitle: '48% of your watch time landed in Winter',
+								metricLabel: '48% in Winter',
+								mediaRef: null
+							},
+							{
+								id: 'multi_year:new_release_explorer',
+								kind: 'new_release_explorer',
+								family: 'multi_year',
+								theme: null,
+								surpriseScore: 0.74,
+								headline: 'New Release Explorer',
+								subtitle: '9 of 12 completed movies were first-time watches',
+								metricLabel: '75% first-time',
+								mediaRef: null
+							}
+						]
 					}
 				});
 			});
 
 			await mobilePage.goto(`${miru.baseUrl}/wrapped?userId=${encodeURIComponent(aliceUserId)}&year=${year}`);
-			const highlightsRegion = mobilePage.getByRole('region', { name: 'Personal highlights' });
-			await expect(highlightsRegion).toBeVisible();
-			await expect(highlightsRegion.getByText('Standout Pick')).toBeVisible();
-			await expect(highlightsRegion.getByText('Watched 3h after arrival · single sitting')).toBeVisible();
-			await expect(highlightsRegion.getByText('Most Anticipated')).toBeVisible();
-			await expect(highlightsRegion.getByText('Longest Unbroken')).toBeVisible();
-			await expect(highlightsRegion.getByText('Movie Marathon')).toBeVisible();
-			await expect(highlightsRegion.getByText('Favorite Era')).toBeVisible();
-			await expect(highlightsRegion.getByText('Night Owl Feature')).toBeVisible();
+			const deckRegion = mobilePage.getByRole('region', { name: 'Highlights & Patterns' });
+			await expect(deckRegion).toBeVisible();
+			await expect(deckRegion.getByRole('heading', { name: 'Highlights & Patterns' })).toBeVisible();
+			await expect(deckRegion.getByText('Standout Pick')).toBeVisible();
+			await expect(deckRegion.getByText('Watched 3h after arrival · single sitting')).toBeVisible();
+			await expect(deckRegion.getByText('Holiday Cozy Week')).toBeVisible();
+			await expect(deckRegion.getByText('Halloween Week Binge')).toBeVisible();
+			await expect(deckRegion.getByText('Valentine’s Double Feature')).toBeVisible();
+			await expect(deckRegion.getByText('Winter Peak')).toBeVisible();
+			await expect(deckRegion.getByText('New Release Explorer')).toBeVisible();
 
 			// 0px horizontal overflow at 390x844
 			const hasOverflow = await mobilePage.evaluate(
@@ -197,12 +224,12 @@ test.describe('Personal Wrapped Highlights & Standout Pick (MRU-144)', () => {
 			);
 			expect(hasOverflow).toBe(false);
 
-			// WCAG 2.2 AA audit
+			// WCAG 2.2 AA audit across all themed cards in light & dark modes
 			const violations = await wcagViolations(mobilePage);
 			expect(violations).toEqual([]);
 
-			// Clicking Standout Pick opens MediaDetailsModal
-			await highlightsRegion.getByRole('button', { name: /Spirited Away \(2001\)/ }).click();
+			// Clicking a mediaRef pattern card opens MediaDetailsModal
+			await deckRegion.getByRole('button', { name: /Halloween Week Binge/ }).click();
 			await expect(mobilePage.getByRole('dialog')).toBeVisible();
 			await mobilePage.keyboard.press('Escape');
 

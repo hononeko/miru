@@ -13,9 +13,93 @@ import java.time.LocalDate
 import java.time.Month
 import java.time.ZoneId
 import java.time.ZoneOffset
+import kotlin.math.ceil
+import kotlin.math.max
+import kotlin.math.min
 
 /** Increment whenever detector logic or payload semantics change to auto-invalidate persisted snapshots. */
-const val CURRENT_DETECTOR_VERSION = 4
+const val CURRENT_DETECTOR_VERSION = 5
+
+private const val MILLIS_PER_SECOND_DOUBLE = 1_000.0
+private const val MILLIS_PER_SECOND_LONG = 1_000L
+private const val DURATION_SANITIZER_MULTIPLIER = 1.25
+private const val LEGACY_MISSING_DURATION_CAP_SEC = 14_400L
+
+/**
+ * Caps implausibly inflated `watched_duration_sec` values caused by stalled/overnight stuck client sessions.
+ *
+ * - Non-positive inputs return `0L`.
+ * - When `durationMs > 0L`, caps to `ceil(durationMs / 1000.0 * 1.25)` (min `1L`) so brief rewinds and scene
+ *   replays are preserved while multi-hour stuck sessions are neutralized.
+ * - When `durationMs <= 0L` (legacy rows missing media runtime), caps to 4 hours (`14_400L`).
+ */
+internal fun sanitizedWatchedDurationSec(
+    watchedDurationSec: Int,
+    durationMs: Long,
+): Long {
+    if (watchedDurationSec <= 0) return 0L
+    val raw = watchedDurationSec.toLong()
+    val cap =
+        if (durationMs > 0L) {
+            ceil(durationMs.toDouble() / MILLIS_PER_SECOND_DOUBLE * DURATION_SANITIZER_MULTIPLIER)
+                .toLong()
+                .coerceAtLeast(1L)
+        } else {
+            LEGACY_MISSING_DURATION_CAP_SEC
+        }
+    return min(raw, cap)
+}
+
+/**
+ * Computes deduplicated watch seconds within a single local calendar day `[dayStartMs, dayEndMs)`.
+ *
+ * Each play's duration is first sanitized via [sanitizedWatchedDurationSec], then clamped to both the play's
+ * `[startedAtMs, stoppedAtMs]` wall-clock bounds and the local calendar day boundaries. Overlapping intervals
+ * (e.g., concurrent multi-device streams) are merged so a single calendar day can never exceed real elapsed
+ * wall-clock time or be inflated by stuck sessions or cross-midnight spillovers.
+ */
+internal fun mergedLocalDayWatchSec(
+    plays: List<PersonalPatternPlayRow>,
+    date: LocalDate,
+    zone: ZoneId,
+): Long {
+    if (plays.isEmpty()) return 0L
+    val dayStartMs = date.atStartOfDay(zone).toInstant().toEpochMilli()
+    val dayEndMs = date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+
+    val intervals = ArrayList<Pair<Long, Long>>(plays.size)
+    var sumOfSanitizedSec = 0L
+    for (play in plays) {
+        val sanitizedSec = sanitizedWatchedDurationSec(play.watchedDurationSec, play.durationMs)
+        if (sanitizedSec <= 0L) continue
+        val end = min(dayEndMs, play.stoppedAtMs)
+        val start = max(dayStartMs, max(play.startedAtMs, play.stoppedAtMs - sanitizedSec * MILLIS_PER_SECOND_LONG))
+        if (end > start) {
+            intervals += start to end
+            sumOfSanitizedSec += sanitizedSec
+        }
+    }
+    if (intervals.isEmpty()) return 0L
+
+    intervals.sortWith(compareBy<Pair<Long, Long>> { it.first }.thenBy { it.second })
+    var mergedSec = 0L
+    var curStart = intervals[0].first
+    var curEnd = intervals[0].second
+    for (i in 1 until intervals.size) {
+        val (nextStart, nextEnd) = intervals[i]
+        if (nextStart <= curEnd) {
+            if (nextEnd > curEnd) {
+                curEnd = nextEnd
+            }
+        } else {
+            mergedSec += (curEnd - curStart) / MILLIS_PER_SECOND_LONG
+            curStart = nextStart
+            curEnd = nextEnd
+        }
+    }
+    mergedSec += (curEnd - curStart) / MILLIS_PER_SECOND_LONG
+    return min(sumOfSanitizedSec, mergedSec)
+}
 
 enum class PatternFamily(
     val code: String,
@@ -276,7 +360,7 @@ internal fun aggregateCompletedTitles(
                 thumbPath = thumbPath,
                 plays = groupPlays,
                 effectiveCompletions = eff,
-                totalWatchDurationSec = groupPlays.sumOf { it.watchedDurationSec.coerceAtLeast(0).toLong() },
+                totalWatchDurationSec = groupPlays.sumOf { sanitizedWatchedDurationSec(it.watchedDurationSec, it.durationMs) },
                 totalPauseDurationSec = groupPlays.sumOf { it.pausedDurationSec.coerceAtLeast(0).toLong() },
                 maxDurationMs = groupPlays.maxOfOrNull { it.durationMs } ?: 0L,
                 maxCompletionPercent = groupPlays.maxOfOrNull { it.completionPercent } ?: 0.0,

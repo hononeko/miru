@@ -184,7 +184,7 @@ object MovieMarathonDetector : WrappedPatternDetector {
                 distinct.putIfAbsent(normalizeMovieKey(p.title, p.year), p)
             }
             if (distinct.size < MARATHON_MIN_MOVIES) continue
-            val totalWatchSec = distinct.values.sumOf { it.watchedDurationSec.coerceAtLeast(0).toLong() }
+            val totalWatchSec = distinct.values.sumOf { sanitizedWatchedDurationSec(it.watchedDurationSec, it.durationMs) }
             if (distinct.size > bestCount || (distinct.size == bestCount && totalWatchSec > bestWatchSec)) {
                 bestCount = distinct.size
                 bestWatchSec = totalWatchSec
@@ -247,7 +247,8 @@ object SeasonSpeedrunDetector : WrappedPatternDetector {
                     byEp.getOrPut(epNum) { ArrayList() } += p
                 }
                 if (byEp.size < SPEEDRUN_MIN_EPISODES) continue
-                val totalWatchedMs = byEp.values.flatten().sumOf { it.watchedDurationSec.coerceAtLeast(0).toLong() * MILLIS_PER_SECOND }
+                val totalWatchedMs =
+                    byEp.values.flatten().sumOf { sanitizedWatchedDurationSec(it.watchedDurationSec, it.durationMs) * MILLIS_PER_SECOND }
                 val totalDurationMs = byEp.values.sumOf { epPlays -> epPlays.maxOfOrNull { it.durationMs } ?: 0L }
                 if (totalDurationMs > 0L && totalWatchedMs.toDouble() / totalDurationMs.toDouble() < SPEEDRUN_MIN_REAL_WATCH_RATIO) {
                     continue
@@ -680,8 +681,8 @@ object DataStreamedDetector : WrappedPatternDetector {
     override fun detect(ctx: WrappedPatternContext): List<WrappedPatternCandidate> {
         var totalBytes = 0.0
         for (play in ctx.orderedPlays) {
-            val watchedSec = play.watchedDurationSec.coerceAtLeast(0)
-            if (watchedSec <= 0) continue
+            val watchedSec = sanitizedWatchedDurationSec(play.watchedDurationSec, play.durationMs)
+            if (watchedSec <= 0L) continue
             val kbps = play.bandwidthKbps
             val fileSize = play.fileSizeBytes
             totalBytes +=

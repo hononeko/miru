@@ -5716,6 +5716,7 @@ private fun FunSpecRootScope.unifiedViewerProfileTests(ctxProvider: () -> Contra
     }
 }
 
+@Suppress("LongMethod")
 private fun FunSpecRootScope.wrappedPatternsPersistenceTests(ctxProvider: () -> ContractContext) {
     context("Wrapped snapshots and pattern queries") {
         test("WrappedSnapshotRepository supports CRUD, upsert, and viewer-scoped/global deletion across SQLite and PostgreSQL") {
@@ -5818,7 +5819,13 @@ private fun FunSpecRootScope.wrappedPatternsPersistenceTests(ctxProvider: () -> 
                         completionPercent = 97.0,
                         isWatched = true,
                         streamTech = StreamTechRecord("direct_play", videoResolution = "4k", bandwidthKbps = 20_000),
-                        player = PlayerRecord(playerName = "Living Room Apple TV", playerPlatform = "tvOS", location = "lan"),
+                        player =
+                            PlayerRecord(
+                                playerName = "Living Room Apple TV",
+                                playerPlatform = "tvOS",
+                                playerProduct = "Plex for Apple TV",
+                                location = "lan",
+                            ),
                         startedAtMs = 10_000L,
                         stoppedAtMs = 20_000L,
                     ),
@@ -5833,6 +5840,7 @@ private fun FunSpecRootScope.wrappedPatternsPersistenceTests(ctxProvider: () -> 
             currentPlays.single().playerPlatform shouldBe "tvOS"
             currentPlays.single().playerName shouldBe "Living Room Apple TV"
             currentPlays.single().location shouldBe "lan"
+            currentPlays.single().playerProduct shouldBe "Plex for Apple TV"
 
             val priorPlays = ctx.history.listPersonalPriorHistoryForPatterns(setOf("u-pat"), beforeMs = 5_000L).shouldBeRight()
             priorPlays shouldHaveSize 1

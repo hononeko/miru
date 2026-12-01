@@ -183,7 +183,7 @@ object AllTimeMilestoneDetector : WrappedPatternDetector {
         var priorEpisodes = 0
         var priorWatchSec = 0L
         for (play in ctx.priorPlays) {
-            priorWatchSec += play.watchedDurationSec.coerceAtLeast(0).toLong()
+            priorWatchSec += sanitizedWatchedDurationSec(play.watchedDurationSec, play.durationMs)
             if (!play.isWatched) continue
             when {
                 play.mediaType.equals("movie", ignoreCase = true) -> priorMovies++
@@ -212,7 +212,7 @@ object AllTimeMilestoneDetector : WrappedPatternDetector {
         val recentPlays = ArrayList<PersonalPatternPlayRow>()
         for (play in allOrderedPlays) {
             if (play.stoppedAtMs < recentStartMs) {
-                priorWatchSec += play.watchedDurationSec.coerceAtLeast(0).toLong()
+                priorWatchSec += sanitizedWatchedDurationSec(play.watchedDurationSec, play.durationMs)
                 if (play.isWatched) {
                     when {
                         play.mediaType.equals("movie", ignoreCase = true) -> priorMovies++
@@ -250,7 +250,7 @@ object AllTimeMilestoneDetector : WrappedPatternDetector {
             val prevEpisodes = episodeCount
             val prevHours = (totalWatchSec / SECONDS_PER_HOUR).toInt()
 
-            totalWatchSec += play.watchedDurationSec.coerceAtLeast(0).toLong()
+            totalWatchSec += sanitizedWatchedDurationSec(play.watchedDurationSec, play.durationMs)
             val afterHours = (totalWatchSec / SECONDS_PER_HOUR).toInt()
             if (play.isWatched) {
                 when {
@@ -362,7 +362,7 @@ object RecordYearPaceDetector : WrappedPatternDetector {
         val zone = ctx.effectiveZone
         val priorSecByYear = HashMap<Int, Long>()
         for (play in ctx.priorPlays) {
-            val sec = play.watchedDurationSec.coerceAtLeast(0).toLong()
+            val sec = sanitizedWatchedDurationSec(play.watchedDurationSec, play.durationMs)
             if (sec <= 0L) continue
             val y = Instant.ofEpochMilli(play.stoppedAtMs).atZone(zone).year
             if (y < ctx.year) {
@@ -371,7 +371,8 @@ object RecordYearPaceDetector : WrappedPatternDetector {
         }
         if (priorSecByYear.size < RECORD_YEAR_MIN_PRIOR_YEARS) return emptyList()
 
-        val currentHours = ctx.orderedPlays.sumOf { it.watchedDurationSec.coerceAtLeast(0).toLong() } / SECONDS_PER_HOUR
+        val currentHours =
+            ctx.orderedPlays.sumOf { sanitizedWatchedDurationSec(it.watchedDurationSec, it.durationMs) } / SECONDS_PER_HOUR
         if (currentHours < RECORD_YEAR_MIN_HOURS) return emptyList()
 
         val bestPrior = priorSecByYear.entries.maxByOrNull { it.value } ?: return emptyList()
@@ -439,7 +440,7 @@ object BusiestSingleDayDetector : WrappedPatternDetector {
             byDate.entries
                 .mapNotNull { (date, plays) ->
                     if (plays.size < BUSIEST_DAY_MIN_PLAYS) return@mapNotNull null
-                    val totalSec = plays.sumOf { it.watchedDurationSec.coerceAtLeast(0).toLong() }
+                    val totalSec = mergedLocalDayWatchSec(plays, date, zone)
                     if (totalSec / SECONDS_PER_HOUR < BUSIEST_DAY_MIN_HOURS) return@mapNotNull null
                     Triple(date, totalSec, plays)
                 }.maxWithOrNull(
@@ -452,7 +453,7 @@ object BusiestSingleDayDetector : WrappedPatternDetector {
         val hours = totalSec / SECONDS_PER_HOUR
         val formattedHours = "%.1fh".format(Locale.US, hours)
         val dateLabel = date.format(SHORT_DATE_FORMATTER)
-        val rep = plays.maxByOrNull { it.watchedDurationSec } ?: plays.last()
+        val rep = plays.maxByOrNull { sanitizedWatchedDurationSec(it.watchedDurationSec, it.durationMs) } ?: plays.last()
         val score =
             (BUSIEST_DAY_BASE_SCORE + (hours - BUSIEST_DAY_MIN_HOURS) * BUSIEST_DAY_HOUR_BONUS)
                 .coerceAtMost(BUSIEST_DAY_MAX_SCORE)
@@ -614,7 +615,7 @@ object DeviceLoyaltyDetector : WrappedPatternDetector {
             val resolved =
                 PlayerPlatformNormalizer.resolvePlatform(
                     platform = play.playerPlatform,
-                    product = null,
+                    product = play.playerProduct,
                     title = play.playerName,
                 ) ?: play.playerName?.trim()?.takeIf { it.isNotEmpty() }
                     ?: continue
@@ -684,7 +685,7 @@ object AwayFromHomeDetector : WrappedPatternDetector {
         var wanPlays = 0
         for (play in ctx.orderedPlays) {
             if (play.location.equals("wan", ignoreCase = true)) {
-                wanSec += play.watchedDurationSec.coerceAtLeast(0).toLong()
+                wanSec += sanitizedWatchedDurationSec(play.watchedDurationSec, play.durationMs)
                 wanPlays++
             }
         }
@@ -728,7 +729,7 @@ internal fun detectWatchPaceVsUsual(
     var recentSec = 0L
     var priorSec = 0L
     for (play in orderedPlays) {
-        val sec = play.watchedDurationSec.coerceAtLeast(0).toLong()
+        val sec = sanitizedWatchedDurationSec(play.watchedDurationSec, play.durationMs)
         if (sec <= 0L) continue
         when {
             play.stoppedAtMs >= recentStartMs -> recentSec += sec
@@ -769,7 +770,7 @@ internal fun detectMovieVsShowMoodPhase(
     var recentMovieSec = 0L
     var recentShowSec = 0L
     for (play in plays30d) {
-        val sec = play.watchedDurationSec.coerceAtLeast(0).toLong()
+        val sec = sanitizedWatchedDurationSec(play.watchedDurationSec, play.durationMs)
         when {
             play.mediaType.equals("movie", ignoreCase = true) -> {
                 recentCount++
@@ -787,7 +788,7 @@ internal fun detectMovieVsShowMoodPhase(
     var baseMovieSec = 0L
     var baseShowSec = 0L
     for (play in plays12m) {
-        val sec = play.watchedDurationSec.coerceAtLeast(0).toLong()
+        val sec = sanitizedWatchedDurationSec(play.watchedDurationSec, play.durationMs)
         when {
             play.mediaType.equals("movie", ignoreCase = true) -> baseMovieSec += sec
             play.mediaType.equals("episode", ignoreCase = true) -> baseShowSec += sec

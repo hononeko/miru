@@ -22,7 +22,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /** Increment whenever Timely Personal Highlights detector logic or payload semantics change. */
-const val CURRENT_HIGHLIGHTS_DETECTOR_VERSION = 2
+const val CURRENT_HIGHLIGHTS_DETECTOR_VERSION = 3
 
 private const val MAX_HIGHLIGHT_CARDS = 3
 private const val EVERGREEN_MAX_PER_FAMILY = 1
@@ -531,7 +531,7 @@ private fun detectFestive(ctx: TimelyHighlightsContext): List<WrappedPatternCand
     }
 
     detectFestiveFavorites(ctx)?.let { candidates += it }
-    detectDecemberBingeDay(dated, ctx.today.year)?.let { candidates += it }
+    detectDecemberBingeDay(dated, ctx.today.year, ctx.effectiveZone)?.let { candidates += it }
 
     return candidates
 }
@@ -544,7 +544,7 @@ private fun detectDecemberWatchTimeLift(
     val otherSecByYear = HashMap<Int, Long>()
     for ((play, d) in dated) {
         if (d.year >= currentYear) continue
-        val sec = play.watchedDurationSec.coerceAtLeast(0).toLong()
+        val sec = sanitizedWatchedDurationSec(play.watchedDurationSec, play.durationMs)
         if (sec <= 0L) continue
         if (d.month == Month.DECEMBER) {
             decSecByYear[d.year] = (decSecByYear[d.year] ?: 0L) + sec
@@ -846,7 +846,7 @@ private fun detectSeasonWatchDelta(
     val incomingSecByYear = HashMap<Int, Long>()
     val prevSecByYear = HashMap<Int, Long>()
     for ((play, d) in dated) {
-        val sec = play.watchedDurationSec.coerceAtLeast(0).toLong()
+        val sec = sanitizedWatchedDurationSec(play.watchedDurationSec, play.durationMs)
         if (sec <= 0L) continue
         val (q, instanceYear) = quarterOfDate(d)
         if (q == mapping.incoming && instanceYear < currentInstanceYear) {
@@ -1273,7 +1273,7 @@ private fun detectSummerOnTheRoad(
         val (q, instanceYear) = quarterOfDate(d)
         if (q != mapping.incoming || instanceYear >= currentInstanceYear) continue
         if (play.location.equals("wan", ignoreCase = true)) {
-            wanSec += play.watchedDurationSec.coerceAtLeast(0).toLong()
+            wanSec += sanitizedWatchedDurationSec(play.watchedDurationSec, play.durationMs)
             wanPlays++
         }
     }
@@ -1306,7 +1306,7 @@ private fun detectSeriesSeasonReturns(
     var summerEpSec = 0L
     var summerTotalSec = 0L
     for ((play, d) in dated) {
-        val sec = play.watchedDurationSec.coerceAtLeast(0).toLong()
+        val sec = sanitizedWatchedDurationSec(play.watchedDurationSec, play.durationMs)
         if (sec <= 0L) continue
         val isMovie = play.mediaType.equals("movie", ignoreCase = true)
         val isEp = play.mediaType.equals("episode", ignoreCase = true)
@@ -1517,6 +1517,7 @@ private fun detectFestiveFavorites(ctx: TimelyHighlightsContext): WrappedPattern
 private fun detectDecemberBingeDay(
     dated: List<DatedPlay>,
     currentYear: Int,
+    zone: ZoneId,
 ): WrappedPatternCandidate? {
     val byDate = LinkedHashMap<LocalDate, MutableList<PersonalPatternPlayRow>>()
     for ((play, d) in dated) {
@@ -1527,7 +1528,7 @@ private fun detectDecemberBingeDay(
         byDate.entries
             .mapNotNull { (date, plays) ->
                 if (plays.size < DEC_BINGE_MIN_PLAYS) return@mapNotNull null
-                val totalSec = plays.sumOf { it.watchedDurationSec.coerceAtLeast(0).toLong() }
+                val totalSec = mergedLocalDayWatchSec(plays, date, zone)
                 if (totalSec / SECONDS_PER_HOUR < DEC_BINGE_MIN_HOURS) return@mapNotNull null
                 Triple(date, totalSec, plays)
             }.maxWithOrNull(
@@ -1539,7 +1540,7 @@ private fun detectDecemberBingeDay(
     val (date, totalSec, plays) = best
     val hours = "%.1fh".format(Locale.US, totalSec / SECONDS_PER_HOUR)
     val dateLabel = "${date.format(SHORT_DATE_FORMATTER)}, ${date.year}"
-    val rep = plays.maxByOrNull { it.watchedDurationSec } ?: plays.last()
+    val rep = plays.maxByOrNull { sanitizedWatchedDurationSec(it.watchedDurationSec, it.durationMs) } ?: plays.last()
     return WrappedPatternCandidate(
         id = "timely_festive_dec_binge:$date",
         kind = "timely_festive_dec_binge",
@@ -1777,7 +1778,7 @@ private fun detectBest24hMarathon(
             distinct.putIfAbsent(normalizeMovieKey(p.title, p.year), p)
         }
         if (distinct.size < MARATHON_MIN_MOVIES) continue
-        val watchSec = distinct.values.sumOf { it.watchedDurationSec.coerceAtLeast(0).toLong() }
+        val watchSec = distinct.values.sumOf { sanitizedWatchedDurationSec(it.watchedDurationSec, it.durationMs) }
         if (distinct.size > bestCount || (distinct.size == bestCount && watchSec > bestWatchSec)) {
             bestCount = distinct.size
             bestWatchSec = watchSec

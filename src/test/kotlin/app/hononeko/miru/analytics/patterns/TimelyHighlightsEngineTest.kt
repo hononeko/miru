@@ -151,9 +151,9 @@ class TimelyHighlightsEngineTest :
         test("FESTIVE window detects December ritual, December watch-time lift, and past Christmas watch") {
             val plays =
                 listOf(
-                    timelyPlay("rk-f1", "Elf", "2023-12-20T20:00:00Z", year = 2003, watchedSec = 18_000),
-                    timelyPlay("rk-f1", "Elf", "2024-12-18T20:00:00Z", year = 2003, watchedSec = 18_000),
-                    timelyPlay("rk-f2", "Home Alone", "2025-12-24T21:00:00Z", year = 1990, watchedSec = 18_000),
+                    timelyPlay("rk-f1", "Elf", "2023-12-20T20:00:00Z", year = 2003, watchedSec = 18_000, durationMs = 18_000_000L),
+                    timelyPlay("rk-f1", "Elf", "2024-12-18T20:00:00Z", year = 2003, watchedSec = 18_000, durationMs = 18_000_000L),
+                    timelyPlay("rk-f2", "Home Alone", "2025-12-24T21:00:00Z", year = 1990, watchedSec = 18_000, durationMs = 18_000_000L),
                     timelyPlay("rk-f3", "Spring Film", "2025-04-10T20:00:00Z", year = 2020, watchedSec = 3_600),
                     timelyPlay("rk-f4", "Summer Film", "2024-07-10T20:00:00Z", year = 2020, watchedSec = 3_600),
                 )

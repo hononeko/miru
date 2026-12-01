@@ -21,6 +21,8 @@ import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.http.PlexCredentialSource
 import app.hononeko.miru.persistence.DatabaseHandle
+import app.hononeko.miru.persistence.DatabaseTransactionRunner
+import app.hononeko.miru.persistence.ExposedTransactionRunner
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.findActiveStoredServer
 import app.hononeko.miru.persistence.repository.ExposedActiveSessionRepository
@@ -198,6 +200,7 @@ class PlexRuntimeManager(
     // Injected so the caller can wrap them, for example to invalidate cached stats when a play is recorded
     userRepository: UserRepository = ExposedUserRepository(databaseHandle),
     playbackHistoryRepository: PlaybackHistoryRepository = ExposedPlaybackHistoryRepository(databaseHandle),
+    transactionRunner: DatabaseTransactionRunner = ExposedTransactionRunner(databaseHandle),
 ) : RealtimeLifecycle,
     ManagedMediaServerRuntime {
     private data class ActivePipeline(
@@ -304,6 +307,7 @@ class PlexRuntimeManager(
             config = sessionConfig,
             clock = clock,
             idGenerator = idGenerator,
+            transactionRunner = transactionRunner,
         )
 
     override fun setOnReloadLibrarySync(callback: (suspend () -> Unit)?) {

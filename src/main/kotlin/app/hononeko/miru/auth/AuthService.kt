@@ -11,6 +11,7 @@ import app.hononeko.miru.http.UpdateProfileRequest
 import app.hononeko.miru.http.UpdateUserPreferencesRequest
 import app.hononeko.miru.http.UserPreferencesResponse
 import app.hononeko.miru.http.toResponse
+import app.hononeko.miru.persistence.DatabaseTransactionRunner
 import app.hononeko.miru.persistence.model.ApiKeyRecord
 import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.model.AuthSessionRecord
@@ -88,6 +89,7 @@ class AuthService(
     private val principalCacheTtlMs: Long = DEFAULT_PRINCIPAL_CACHE_TTL_MS,
     private val principalCacheMaxEntries: Int = DEFAULT_PRINCIPAL_CACHE_MAX_ENTRIES,
     principalCacheActive: () -> Boolean = { true },
+    private val transactionRunner: DatabaseTransactionRunner = DatabaseTransactionRunner.Noop,
 ) {
     private val principalCache =
         BoundedPrincipalCache(
@@ -511,16 +513,26 @@ class AuthService(
         get() = emailLinker?.enabled ?: (authConfig.oidcEnabled && authConfig.oidc.autoLinkByEmail)
 
     suspend fun listAccounts(): Either<MiruError, List<AccountWithLinks>> =
-        either {
+        transactionRunner.withReadTransaction("auth_list_accounts") {
             val accounts = accountRepository.findAll().bind()
+            if (accounts.isEmpty()) {
+                return@withReadTransaction emptyList()
+            }
+            val linksByMediaUser = accountRepository.findAllMediaUserLinks().bind()
+            val linksByAccountId = HashMap<String, MutableSet<String>>()
+            for ((mediaUserId, accountId) in linksByMediaUser) {
+                linksByAccountId.getOrPut(accountId) { linkedSetOf() }.add(mediaUserId)
+            }
             accounts.map { account ->
-                val links = accountRepository.findLinkedMediaUserIds(account.id).bind()
-                AccountWithLinks(account = account, linkedMediaUserIds = links)
+                AccountWithLinks(
+                    account = account,
+                    linkedMediaUserIds = linksByAccountId[account.id]?.toSet().orEmpty(),
+                )
             }
         }
 
     suspend fun listAccountResponses(): Either<MiruError, List<AccountResponse>> =
-        either {
+        transactionRunner.withReadTransaction("auth_list_account_responses") {
             val accounts = listAccounts().bind()
             val allLinkedIds = accounts.flatMapTo(HashSet()) { it.linkedMediaUserIds }
             val usersById =
@@ -568,37 +580,43 @@ class AuthService(
             val validated = validateCredentials(username, password, email).bind()
             val validatedDisplayName = validateOptionalDisplayName(displayName).bind()
             val normalizedLinks = linkedMediaUserIds.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
-            validateMediaUserLinks(normalizedLinks, excludingAccountId = null).bind()
+            // Hash password before opening the DB transaction so CPU-bound Argon2id never holds a DB connection.
+            val passwordHash = hashPassword(password)
 
-            val existing = accountRepository.findByNormalizedUsername(validated.usernameNormalized).bind()
-            ensure(existing == null) {
-                MiruError.Conflict("Username '${validated.username}' already exists")
-            }
+            transactionRunner
+                .withTransaction("auth_create_account") {
+                    validateMediaUserLinks(normalizedLinks, excludingAccountId = null).bind()
 
-            val now = clock()
-            val account =
-                AuthAccountRecord(
-                    id = idGenerator(),
-                    username = validated.username,
-                    usernameNormalized = validated.usernameNormalized,
-                    email = validated.email,
-                    passwordHash = hashPassword(password),
-                    role = role.name,
-                    disabled = false,
-                    displayName = validatedDisplayName,
-                    createdAtMs = now,
-                    updatedAtMs = now,
-                )
-            accountRepository.insert(account).bind()
-            val stored =
-                if (normalizedLinks.isNotEmpty()) {
-                    replaceLinksOrConflict(account.id, normalizedLinks, now).bind()
-                    // Linking can give the account the name of a media user it links.
-                    accountRepository.findById(account.id).bind() ?: account
-                } else {
-                    account
-                }
-            AccountWithLinks(account = stored, linkedMediaUserIds = normalizedLinks)
+                    val existing = accountRepository.findByNormalizedUsername(validated.usernameNormalized).bind()
+                    ensure(existing == null) {
+                        MiruError.Conflict("Username '${validated.username}' already exists")
+                    }
+
+                    val now = clock()
+                    val account =
+                        AuthAccountRecord(
+                            id = idGenerator(),
+                            username = validated.username,
+                            usernameNormalized = validated.usernameNormalized,
+                            email = validated.email,
+                            passwordHash = passwordHash,
+                            role = role.name,
+                            disabled = false,
+                            displayName = validatedDisplayName,
+                            createdAtMs = now,
+                            updatedAtMs = now,
+                        )
+                    accountRepository.insert(account).bind()
+                    val stored =
+                        if (normalizedLinks.isNotEmpty()) {
+                            replaceLinksOrConflict(account.id, normalizedLinks, now).bind()
+                            // Linking can give the account the name of a media user it links.
+                            accountRepository.findById(account.id).bind() ?: account
+                        } else {
+                            account
+                        }
+                    AccountWithLinks(account = stored, linkedMediaUserIds = normalizedLinks)
+                }.bind()
         }
 
     suspend fun changeOwnPassword(
@@ -638,22 +656,30 @@ class AuthService(
             }
 
             val newHash = hashPassword(newPassword)
-            val updated =
-                accountRepository
-                    .updatePasswordHash(account.id, newHash, clock())
-                    .bind()
-                    ?: raise(MiruError.NotFound(resource = "Account", id = account.id))
+            val (updated, loginResult) =
+                transactionRunner
+                    .withTransaction("auth_change_own_password") {
+                        val updatedAccount =
+                            accountRepository
+                                .updatePasswordHash(account.id, newHash, clock())
+                                .bind()
+                                ?: raise(MiruError.NotFound(resource = "Account", id = account.id))
 
-            sessionRepository.deleteByAccountId(account.id).bind()
+                        sessionRepository.deleteByAccountId(account.id).bind()
+
+                        val refreshedSession =
+                            if (principal.authSource == AuthSource.SESSION_COOKIE) {
+                                val linkedIds = accountRepository.findLinkedMediaUserIds(account.id).bind()
+                                issueSession(updatedAccount, linkedIds).bind()
+                            } else {
+                                null
+                            }
+                        updatedAccount to refreshedSession
+                    }.bind()
+
             principalCache.invalidateSessionsByAccountId(account.id)
             logger.info("Password changed for local account '{}'", updated.username)
-
-            if (principal.authSource == AuthSource.SESSION_COOKIE) {
-                val linkedIds = accountRepository.findLinkedMediaUserIds(account.id).bind()
-                issueSession(updated, linkedIds).bind()
-            } else {
-                null
-            }
+            loginResult
         }
 
     /** Sets or clears the caller's own display name or avatar; importing from a server is for admins. */
@@ -796,11 +822,7 @@ class AuthService(
             }
 
             val corePlan = validateAccountCorePlan(role, roleMode, disabled, password).bind()
-            val target =
-                accountRepository.findById(id).bind()
-                    ?: raise(MiruError.NotFound(resource = "Account", id = id))
-            val resolvedCore = resolveAccountCoreUpdate(id, actingAccountId, target, corePlan).bind()
-
+            // Resolve any external profile imports and hash passwords before opening the DB transaction.
             val profileMutations =
                 if (hasProfileChange) {
                     resolveProfileMutations(
@@ -815,42 +837,53 @@ class AuthService(
                 } else {
                     ProfileMutations(DisplayNameMutation.Keep, AvatarMutation.Keep)
                 }
-
-            val now = clock()
             val newPasswordHash = password?.let { hashPassword(it) }
-            var latest = target
-            if (hasCoreChange) {
-                latest =
-                    accountRepository
-                        .updateAccount(
-                            id = id,
-                            role = resolvedCore.nextRole.name,
-                            disabled = resolvedCore.nextDisabled,
-                            passwordHash = newPasswordHash,
-                            roleMode = resolvedCore.nextRoleMode?.name,
-                            updatedAtMs = now,
-                        ).bind()
-                        ?: raise(MiruError.NotFound(resource = "Account", id = id))
-            }
-            if (profileMutations.displayName != DisplayNameMutation.Keep || profileMutations.avatar != AvatarMutation.Keep) {
-                latest =
-                    accountRepository
-                        .updateProfile(
-                            id = id,
-                            displayName = profileMutations.displayName,
-                            avatar = profileMutations.avatar,
-                            updatedAtMs = now,
-                        ).bind()
-                        ?: raise(MiruError.NotFound(resource = "Account", id = id))
-            }
 
-            if (resolvedCore.nextDisabled || resolvedCore.roleDowngraded || newPasswordHash != null) {
-                sessionRepository.deleteByAccountId(id).bind()
-            }
+            val updatedWithLinks =
+                transactionRunner
+                    .withTransaction("auth_update_account") {
+                        val target =
+                            accountRepository.findById(id).bind()
+                                ?: raise(MiruError.NotFound(resource = "Account", id = id))
+                        val resolvedCore = resolveAccountCoreUpdate(id, actingAccountId, target, corePlan).bind()
+
+                        val now = clock()
+                        var latest = target
+                        if (hasCoreChange) {
+                            latest =
+                                accountRepository
+                                    .updateAccount(
+                                        id = id,
+                                        role = resolvedCore.nextRole.name,
+                                        disabled = resolvedCore.nextDisabled,
+                                        passwordHash = newPasswordHash,
+                                        roleMode = resolvedCore.nextRoleMode?.name,
+                                        updatedAtMs = now,
+                                    ).bind()
+                                    ?: raise(MiruError.NotFound(resource = "Account", id = id))
+                        }
+                        if (profileMutations.displayName != DisplayNameMutation.Keep || profileMutations.avatar != AvatarMutation.Keep) {
+                            latest =
+                                accountRepository
+                                    .updateProfile(
+                                        id = id,
+                                        displayName = profileMutations.displayName,
+                                        avatar = profileMutations.avatar,
+                                        updatedAtMs = now,
+                                    ).bind()
+                                    ?: raise(MiruError.NotFound(resource = "Account", id = id))
+                        }
+
+                        if (resolvedCore.nextDisabled || resolvedCore.roleDowngraded || newPasswordHash != null) {
+                            sessionRepository.deleteByAccountId(id).bind()
+                        }
+
+                        val links = accountRepository.findLinkedMediaUserIds(id).bind()
+                        AccountWithLinks(account = latest, linkedMediaUserIds = links)
+                    }.bind()
+
             principalCache.invalidateByAccountId(id)
-
-            val links = accountRepository.findLinkedMediaUserIds(id).bind()
-            AccountWithLinks(account = latest, linkedMediaUserIds = links)
+            updatedWithLinks
         }
 
     private fun validateAccountCorePlan(
@@ -1021,19 +1054,22 @@ class AuthService(
             ensure(id != actingAccountId) {
                 MiruError.Conflict("Cannot delete your own account")
             }
-            val target =
-                accountRepository.findById(id).bind()
-                    ?: raise(MiruError.NotFound(resource = "Account", id = id))
-            if (parseRole(target.role) == MiruRole.ADMIN && !target.disabled) {
-                val activeAdminCount = accountRepository.countActiveAdmins().bind()
-                ensure(activeAdminCount > 1L) {
-                    MiruError.Conflict("Cannot delete the last remaining active admin account")
-                }
-            }
-            val deleted = accountRepository.delete(id).bind()
-            ensure(deleted) {
-                MiruError.NotFound(resource = "Account", id = id)
-            }
+            transactionRunner
+                .withTransaction("auth_delete_account") {
+                    val target =
+                        accountRepository.findById(id).bind()
+                            ?: raise(MiruError.NotFound(resource = "Account", id = id))
+                    if (parseRole(target.role) == MiruRole.ADMIN && !target.disabled) {
+                        val activeAdminCount = accountRepository.countActiveAdmins().bind()
+                        ensure(activeAdminCount > 1L) {
+                            MiruError.Conflict("Cannot delete the last remaining active admin account")
+                        }
+                    }
+                    val deleted = accountRepository.delete(id).bind()
+                    ensure(deleted) {
+                        MiruError.NotFound(resource = "Account", id = id)
+                    }
+                }.bind()
             principalCache.invalidateByAccountId(id)
         }
 
@@ -1046,20 +1082,27 @@ class AuthService(
         mediaUserIds: Set<String>,
     ): Either<MiruError, AccountWithLinks> =
         either {
-            val account =
-                accountRepository.findById(accountId).bind()
-                    ?: raise(MiruError.NotFound(resource = "Account", id = accountId))
             val normalizedLinks = mediaUserIds.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
-            validateMediaUserLinks(normalizedLinks, excludingAccountId = accountId).bind()
-            val now = clock()
-            val manual = MediaUserLinkMode.MANUAL.name
-            replaceLinksOrConflict(accountId, normalizedLinks, now, linkMode = manual).bind()
+            val updated =
+                transactionRunner
+                    .withTransaction("auth_set_linked_media_users") {
+                        val account =
+                            accountRepository.findById(accountId).bind()
+                                ?: raise(MiruError.NotFound(resource = "Account", id = accountId))
+                        validateMediaUserLinks(normalizedLinks, excludingAccountId = accountId).bind()
+                        val now = clock()
+                        val manual = MediaUserLinkMode.MANUAL.name
+                        replaceLinksOrConflict(accountId, normalizedLinks, now, linkMode = manual).bind()
+                        // Linking can give the account the name of a media user it links, so return it as stored now.
+                        AccountWithLinks(
+                            account =
+                                accountRepository.findById(accountId).bind()
+                                    ?: account.copy(mediaUserLinkMode = manual, updatedAtMs = now),
+                            linkedMediaUserIds = normalizedLinks,
+                        )
+                    }.bind()
             principalCache.invalidateByAccountId(accountId)
-            // Linking can give the account the name of a media user it links, so return it as stored now.
-            AccountWithLinks(
-                account = accountRepository.findById(accountId).bind() ?: account.copy(mediaUserLinkMode = manual, updatedAtMs = now),
-                linkedMediaUserIds = normalizedLinks,
-            )
+            updated
         }
 
     /**
@@ -1258,9 +1301,10 @@ class AuthService(
     ): Either<MiruError, Unit> =
         either {
             if (mediaUserIds.isEmpty()) return@either
+            val usersById = userRepository.findByIds(mediaUserIds).bind().associateBy { it.id }
             val users =
                 mediaUserIds.map { mediaUserId ->
-                    userRepository.findById(mediaUserId).bind()
+                    usersById[mediaUserId]
                         ?: raise(MiruError.NotFound(resource = "MediaUser", id = mediaUserId))
                 }
             val sameServer = users.groupBy { it.serverId }.values.firstOrNull { it.size > 1 }

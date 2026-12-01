@@ -2,6 +2,7 @@ package app.hononeko.miru.persistence.repository
 
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.MediaServerRecord
+import app.hononeko.miru.persistence.runAfterTransactionCommit
 import arrow.core.Either
 
 /**
@@ -71,12 +72,15 @@ class CachingMediaServerRepository(
     override suspend fun countAllServerData(): Either<MiruError.PersistenceError, Map<String, ServerDataCounts>> =
         delegate.countAllServerData()
 
-    // Also on failure: a write that errored may still have committed before the error surfaced.
+    // Defer invalidation until after commit inside a write transaction; invalidate immediately on exception or outside a transaction.
     private suspend fun <T> invalidatingAfter(write: suspend () -> T): T =
         try {
-            write()
-        } finally {
+            val result = write()
+            runAfterTransactionCommit(snapshot::invalidate)
+            result
+        } catch (t: Throwable) {
             snapshot.invalidate()
+            throw t
         }
 
     override fun toString(): String = "CachingMediaServerRepository($snapshot)"

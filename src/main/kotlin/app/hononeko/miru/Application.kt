@@ -69,6 +69,8 @@ import app.hononeko.miru.metrics.MiruMetricsService
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.DatabaseReadinessCheck
+import app.hononeko.miru.persistence.DatabaseTransactionRunner
+import app.hononeko.miru.persistence.ExposedTransactionRunner
 import app.hononeko.miru.persistence.repository.ActiveSessionRepository
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.AuthSessionRepository
@@ -288,6 +290,7 @@ internal fun createServerRuntime(
             if (appConfig.leaderElection.enabled) INITIAL_FOLLOWER_STATE else LeadershipState.ALWAYS_LEADER,
         )
     val isLeader: () -> Boolean = { leadershipRef.get().isLeader }
+    val transactionRunner = ExposedTransactionRunner(databaseHandle)
     val statsCache = createStatsResultCache(appConfig, isCacheActive = isLeader)
     val mediaServerRepository =
         CachingMediaServerRepository(
@@ -308,6 +311,7 @@ internal fun createServerRuntime(
             userRepository = userRepository,
             emailLinker = emailLinker,
             principalCacheActive = isLeader,
+            transactionRunner = transactionRunner,
         )
     val wiring =
         createCoreServiceWiring(
@@ -323,6 +327,7 @@ internal fun createServerRuntime(
             onExpiredSessionsCleaned = { nowMs -> authService.evictExpiredSessions(nowMs) },
             onAccountProfileChanged = authService::invalidateAccount,
             isCacheActive = isLeader,
+            transactionRunner = transactionRunner,
         )
     val (oidcClient, oidcAuthService) =
         initOidcServices(appConfig, authService, accountRepository, emailLinker, wiring.webhookBundle.rail)
@@ -340,7 +345,13 @@ internal fun createServerRuntime(
         )
     val historyAndStatsService =
         createHistoryAndStatsService(
-            playbackHistoryRepository, userRepository, mediaServerRepository, accountRepository, statsCache, wiring.libraryRepository,
+            playbackHistoryRepository,
+            userRepository,
+            mediaServerRepository,
+            accountRepository,
+            statsCache,
+            wiring.libraryRepository,
+            transactionRunner,
         )
     attachAccountProfileAutoImporter(authService, accountRepository, userRepository, mediaServerRepository, emailLinker, wiring)
     val mergedLibrarySyncEvents =
@@ -496,7 +507,7 @@ internal fun buildMainServer(
     }
 }
 
-@Suppress("LongParameterList")
+@Suppress("LongParameterList", "LongMethod")
 internal fun createCoreServiceWiring(
     appConfig: AppConfig,
     appVersion: String,
@@ -510,10 +521,18 @@ internal fun createCoreServiceWiring(
     onExpiredSessionsCleaned: (Long) -> Unit = {},
     onAccountProfileChanged: (String) -> Unit = {},
     isCacheActive: () -> Boolean = { true },
+    transactionRunner: DatabaseTransactionRunner = ExposedTransactionRunner(databaseHandle),
 ): CoreServiceWiring {
     val libraryRepository = ExposedLibraryRepository(databaseHandle)
     val (plexRuntimeManager, jellyfinRuntimeManager, mediaServerRegistry) =
-        createMediaServerRuntimes(appConfig, databaseHandle, mediaServerRepository, userRepository, playbackHistoryRepository)
+        createMediaServerRuntimes(
+            appConfig,
+            databaseHandle,
+            mediaServerRepository,
+            userRepository,
+            playbackHistoryRepository,
+            transactionRunner,
+        )
     val sectionAccessChecker =
         MediaSectionAccessChecker(
             libraryRepository = libraryRepository,
@@ -554,6 +573,7 @@ internal fun createCoreServiceWiring(
             accountRepository,
             onAccountProfileChanged,
             libraryRepository,
+            transactionRunner,
         )
     val webhookBundle =
         createWebhookServices(
@@ -666,12 +686,14 @@ internal fun createMediaServerManagementService(
         },
     )
 
+@Suppress("LongParameterList")
 private fun createMediaServerRuntimes(
     appConfig: AppConfig,
     databaseHandle: DatabaseHandle,
     mediaServerRepository: MediaServerRepository,
     userRepository: UserRepository,
     playbackHistoryRepository: PlaybackHistoryRepository,
+    transactionRunner: DatabaseTransactionRunner = ExposedTransactionRunner(databaseHandle),
 ): Triple<PlexRuntimeManager, JellyfinRuntimeManager, MediaServerRegistry> {
     val plexRuntimeManager =
         PlexRuntimeManager(
@@ -681,6 +703,7 @@ private fun createMediaServerRuntimes(
             mediaServerRepository = mediaServerRepository,
             userRepository = userRepository,
             playbackHistoryRepository = playbackHistoryRepository,
+            transactionRunner = transactionRunner,
         )
     val jellyfinRuntimeManager =
         JellyfinRuntimeManager(
@@ -691,6 +714,7 @@ private fun createMediaServerRuntimes(
             encryptionKey = appConfig.plex.encryptionKey,
             userRepository = userRepository,
             playbackHistoryRepository = playbackHistoryRepository,
+            transactionRunner = transactionRunner,
         )
     val mediaServerRegistry =
         MediaServerRegistry(
@@ -956,6 +980,7 @@ private fun createStreamsAndUsersService(
     authAccountRepository: AuthAccountRepository? = null,
     onAccountProfileChanged: (String) -> Unit = {},
     libraryRepository: ExposedLibraryRepository? = null,
+    transactionRunner: DatabaseTransactionRunner = DatabaseTransactionRunner.Noop,
 ): StreamsAndUsersService =
     StreamsAndUsersService(
         activeSessionRepository = activeSessionRepository,
@@ -967,6 +992,7 @@ private fun createStreamsAndUsersService(
         authAccountRepository = authAccountRepository,
         onAccountProfileChanged = onAccountProfileChanged,
         libraryRepository = libraryRepository,
+        transactionRunner = transactionRunner,
     )
 
 @Suppress("LongParameterList")
@@ -1320,6 +1346,7 @@ private fun attachAccountProfileAutoImporter(
     ).attachTo(emailLinker)
 }
 
+@Suppress("LongParameterList")
 private fun initAuthService(
     appConfig: AppConfig,
     databaseHandle: DatabaseHandle,
@@ -1328,6 +1355,7 @@ private fun initAuthService(
     userRepository: UserRepository,
     emailLinker: EmailMediaUserLinker,
     principalCacheActive: () -> Boolean = { true },
+    transactionRunner: DatabaseTransactionRunner = ExposedTransactionRunner(databaseHandle),
 ): AuthService {
     val authService =
         AuthService(
@@ -1340,6 +1368,7 @@ private fun initAuthService(
             preferencesRepository = ExposedUserPreferencesRepository(databaseHandle),
             emailLinker = emailLinker,
             principalCacheActive = principalCacheActive,
+            transactionRunner = transactionRunner,
         )
     runBlocking {
         authService.bootstrapAdminIfConfigured()

@@ -26,9 +26,11 @@ describe('AppShell user avatars', () => {
 		vi.restoreAllMocks();
 		cleanup();
 		authStore.principal = null;
+		window.localStorage.removeItem('miru-sidebar-collapsed');
+		delete document.documentElement.dataset.sidebarCollapsed;
 	});
 
-	it('renders principal avatarUrl across desktop sidebar, tablet rail, and mobile header', () => {
+	it('renders principal avatarUrl across the unified sidebar and mobile bottom nav', () => {
 		authStore.principal = {
 			accountId: 'acc-1',
 			username: 'sergiu',
@@ -42,12 +44,10 @@ describe('AppShell user avatars', () => {
 		render(AppShell);
 
 		const imgs = Array.from(document.querySelectorAll('img'));
-		expect(imgs).toHaveLength(3);
+		expect(imgs).toHaveLength(2);
 		for (const img of imgs) {
 			expect(img.getAttribute('src')).toBe('/api/v1/users/u-1/avatar');
 		}
-		// Next to the visible name the avatar is decorative; on the tablet rail it is the only label
-		expect(screen.getAllByRole('img', { name: 'sergiu' })).toHaveLength(1);
 		expect(screen.getAllByRole('button', { name: /^sergiu Admin Open user preferences$/ })).toHaveLength(1);
 	});
 
@@ -67,16 +67,15 @@ describe('AppShell user avatars', () => {
 		render(AppShell);
 
 		const imgs = Array.from(document.querySelectorAll('img'));
-		expect(imgs).toHaveLength(3);
+		expect(imgs).toHaveLength(2);
 		expect(imgs.every((img) => img.getAttribute('src') === '/api/v1/users/acc-3/avatar?v=7')).toBe(true);
-		expect(screen.getAllByRole('img', { name: 'Elena K' })).toHaveLength(1);
 		expect(screen.getAllByText('Elena K').length).toBeGreaterThanOrEqual(1);
 		expect(screen.queryByText('elena.k')).toBeNull();
 		const titles = screen.getAllByRole('button', { name: /Open user preferences/ }).map((b) => b.getAttribute('title'));
-		expect(titles.filter((t) => t === 'Elena K')).toHaveLength(2);
+		expect(titles.filter((t) => t === 'Elena K')).toHaveLength(1);
 	});
 
-	it('renders initial fallback across desktop sidebar, tablet rail, and mobile bottom nav when avatarUrl is null', () => {
+	it('renders initial fallback across the unified sidebar and mobile bottom nav when avatarUrl is null', () => {
 		authStore.principal = {
 			accountId: 'acc-2',
 			username: 'alice',
@@ -91,7 +90,7 @@ describe('AppShell user avatars', () => {
 
 		expect(screen.queryByRole('img')).toBeNull();
 		const buttons = screen.getAllByRole('button', { name: /Open user preferences/ });
-		expect(buttons).toHaveLength(3);
+		expect(buttons).toHaveLength(2);
 		for (const button of buttons) {
 			expect(button.querySelector('span.rounded-full')?.textContent?.trim()).toBe('A');
 		}
@@ -512,15 +511,20 @@ describe('AppShell sign out', () => {
 		expect(screen.queryByText(/Wrapped/i)).toBeNull();
 	});
 
-	it('persists theme toggles from both sidebar and tablet rail through the preferences store', async () => {
+	it('persists theme toggles from both expanded and collapsed sidebar states through the preferences store', async () => {
 		const toggleSpy = vi.spyOn(preferencesStore, 'toggleTheme').mockResolvedValue(preferencesStore.prefs);
 		render(AppShell);
 
-		const toggleButtons = screen.getAllByRole('button', { name: 'Toggle color theme' });
-		expect(toggleButtons).toHaveLength(2);
-		await fireEvent.click(toggleButtons[0]);
-		await fireEvent.click(toggleButtons[1]);
+		const expandedToggle = screen.getByRole('button', { name: 'Toggle color theme' });
+		await fireEvent.click(expandedToggle);
+		expect(toggleSpy).toHaveBeenCalledTimes(1);
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Collapse sidebar' }));
+		const collapsedToggle = screen.getByRole('button', { name: 'Toggle color theme' });
+		await fireEvent.click(collapsedToggle);
 		expect(toggleSpy).toHaveBeenCalledTimes(2);
+		window.localStorage.removeItem('miru-sidebar-collapsed');
+		delete document.documentElement.dataset.sidebarCollapsed;
 	});
 
 	it('signs out once and goes to the login page when confirmed', async () => {
@@ -613,17 +617,6 @@ describe('AppShell mobile Manage sheet', () => {
 		// Divider separates Year in Review from Admin in desktop sidebar
 		expect(desktopAdmin.previousElementSibling?.tagName).toBe('DIV');
 		expect(desktopWrapped.nextElementSibling).toBe(desktopAdmin.previousElementSibling);
-
-		// Tablet rail includes Year in Review for ADMIN too
-		const tabletNav = screen.getByRole('navigation', { name: 'Tablet navigation' });
-		expect(within(tabletNav).getAllByRole('link').map((el) => el.textContent?.trim())).toEqual([
-			'Live',
-			'History',
-			'Users',
-			'Libraries',
-			'Year in Review',
-			'Admin'
-		]);
 
 		// Mobile bottom nav keeps 5 slots (Live, History, Libraries, Manage, Profile) without adding /wrapped
 		const mobileNav = screen.getByRole('navigation', { name: 'Mobile navigation' });
@@ -753,17 +746,23 @@ describe('AppShell admin update indicator', () => {
 
 		expect(getSpy).toHaveBeenCalledWith('/api/v1/admin/system/update');
 
-		// Desktop sidebar: Update pill on Admin link with version tooltip
+		// Desktop sidebar (expanded): Update pill on Admin link with version tooltip
 		const desktopNav = screen.getByRole('navigation', { name: 'Primary navigation' });
 		const desktopAdmin = within(desktopNav).getByRole('link', { name: /^Admin Update$/ });
 		expect(desktopAdmin.getAttribute('title')).toBe('Update available: v1.7.0');
 		expect(within(desktopAdmin).getByTestId('admin-update-badge').textContent?.trim()).toBe('Update');
 
-		// Tablet rail: update dot + sr-only label on Admin link
-		const tabletNav = screen.getByRole('navigation', { name: 'Tablet navigation' });
-		const tabletAdmin = within(tabletNav).getByRole('link', { name: /^Admin Update available: v1\.7\.0$/ });
-		expect(tabletAdmin.getAttribute('title')).toBe('Update available: v1.7.0');
-		expect(within(tabletAdmin).getByTestId('tablet-admin-update-dot')).toBeTruthy();
+		// Collapsed icon rail: update dot + accessible label + version tooltip on Admin link
+		await fireEvent.click(screen.getByRole('button', { name: 'Collapse sidebar' }));
+		const collapsedNav = screen.getByRole('navigation', { name: 'Primary navigation' });
+		const collapsedAdmin = within(collapsedNav).getByRole('link', { name: /^Admin — Update available: v1\.7\.0$/ });
+		expect(collapsedAdmin.getAttribute('title')).toBe('Update available: v1.7.0');
+		expect(within(collapsedAdmin).getByTestId('sidebar-admin-update-dot')).toBeTruthy();
+
+		// Expand back for clean state
+		await fireEvent.click(screen.getByRole('button', { name: 'Expand sidebar' }));
+		window.localStorage.removeItem('miru-sidebar-collapsed');
+		delete document.documentElement.dataset.sidebarCollapsed;
 
 		// Mobile bottom bar: update dot on Manage trigger + Update pill on Admin row inside Manage sheet
 		const mobileNav = screen.getByRole('navigation', { name: 'Mobile navigation' });
@@ -810,7 +809,7 @@ describe('AppShell admin update indicator', () => {
 		await tick();
 
 		expect(screen.queryByTestId('admin-update-badge')).toBeNull();
-		expect(screen.queryByTestId('tablet-admin-update-dot')).toBeNull();
+		expect(screen.queryByTestId('sidebar-admin-update-dot')).toBeNull();
 		expect(screen.queryByTestId('mobile-manage-update-dot')).toBeNull();
 	});
 
@@ -833,5 +832,351 @@ describe('AppShell admin update indicator', () => {
 
 		expect(getSpy).not.toHaveBeenCalledWith('/api/v1/admin/system/update');
 		expect(screen.queryByTestId('admin-update-badge')).toBeNull();
+	});
+});
+
+describe('AppShell collapsible sidebar (desktop & tablet)', () => {
+	function createViewportController(initialWidth: number) {
+		let currentWidth = initialWidth;
+		const listsByQuery = new Map<string, { target: EventTarget; mql: MediaQueryList }>();
+
+		const evaluate = (query: string): boolean => {
+			const minMatch = query.match(/\(min-width:\s*(\d+)px\)/);
+			const maxMatch = query.match(/\(max-width:\s*(\d+)px\)/);
+			if (minMatch && currentWidth < Number(minMatch[1])) return false;
+			if (maxMatch && currentWidth > Number(maxMatch[1])) return false;
+			return Boolean(minMatch || maxMatch);
+		};
+
+		vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => {
+			let entry = listsByQuery.get(query);
+			if (!entry) {
+				const target = new EventTarget();
+				const mql = {
+					media: query,
+					get matches() {
+						return evaluate(query);
+					},
+					onchange: null,
+					addEventListener: target.addEventListener.bind(target),
+					removeEventListener: target.removeEventListener.bind(target),
+					addListener: (listener: EventListenerOrEventListenerObject) => target.addEventListener('change', listener),
+					removeListener: (listener: EventListenerOrEventListenerObject) =>
+						target.removeEventListener('change', listener),
+					dispatchEvent: target.dispatchEvent.bind(target)
+				} as unknown as MediaQueryList;
+				entry = { target, mql };
+				listsByQuery.set(query, entry);
+			}
+			return entry.mql;
+		});
+
+		return {
+			async setWidth(nextWidth: number) {
+				currentWidth = nextWidth;
+				for (const [query, { target }] of listsByQuery) {
+					const event = Object.assign(new Event('change'), {
+						matches: evaluate(query),
+						media: query
+					});
+					target.dispatchEvent(event);
+				}
+				await tick();
+			}
+		};
+	}
+
+	const plex: MediaServerSummaryDto = {
+		id: 'srv-plex',
+		name: 'Home Plex',
+		serverType: 'plex',
+		configured: true,
+		reachable: true,
+		websocketEnabled: true,
+		websocketState: 'CONNECTED'
+	};
+	const jellyfin: MediaServerSummaryDto = {
+		id: 'srv-jf',
+		name: 'Studio Jellyfin',
+		serverType: 'jellyfin',
+		configured: true,
+		reachable: true,
+		websocketEnabled: true,
+		websocketState: 'CONNECTED'
+	};
+
+	beforeEach(() => {
+		window.localStorage.removeItem('miru-sidebar-collapsed');
+		delete document.documentElement.dataset.sidebarCollapsed;
+		vi.spyOn(api, 'GET').mockResolvedValue({ data: undefined, response: new Response(null, { status: 503 }) } as never);
+		authStore.authMode = 'local';
+		authStore.principal = {
+			accountId: 'acc-admin',
+			username: 'sergiu',
+			displayName: 'Sergiu',
+			role: 'ADMIN',
+			linkedMediaUserIds: ['u-1'],
+			authSource: 'SESSION_COOKIE',
+			avatarUrl: null
+		};
+	});
+
+	afterEach(() => {
+		vi.restoreAllMocks();
+		cleanup();
+		window.localStorage.removeItem('miru-sidebar-collapsed');
+		delete document.documentElement.dataset.sidebarCollapsed;
+		document.body.removeAttribute('data-scroll-locked');
+		serversStore.reset();
+		streamsStore.status = 'offline';
+		streamsStore.streams = [];
+		streamsStore.serverName = null;
+		preferencesStore.closeModal();
+		authStore.principal = null;
+		(page as unknown as { url: URL }).url = new URL('http://localhost/');
+	});
+
+	it('collapses and expands in-place on desktop, persisting to localStorage and keeping focus on the toggle', async () => {
+		createViewportController(1280);
+		render(AppShell);
+
+		const sidebar = screen.getByTestId('app-sidebar');
+		expect(sidebar.getAttribute('data-collapsed')).toBe('false');
+		expect(sidebar.getAttribute('data-overlay')).toBe('false');
+		expect(sidebar.className).toContain('w-60');
+
+		const collapseBtn = screen.getByRole('button', { name: 'Collapse sidebar' });
+		expect(collapseBtn.getAttribute('aria-expanded')).toBe('true');
+		expect(collapseBtn.getAttribute('title')).toBe('Collapse sidebar (Ctrl+B)');
+
+		await fireEvent.click(collapseBtn);
+		expect(sidebar.getAttribute('data-collapsed')).toBe('true');
+		expect(sidebar.className).toContain('w-[68px]');
+		expect(window.localStorage.getItem('miru-sidebar-collapsed')).toBe('true');
+		expect(document.documentElement.dataset.sidebarCollapsed).toBe('true');
+
+		const expandBtn = screen.getByRole('button', { name: 'Expand sidebar' });
+		expect(expandBtn.getAttribute('aria-expanded')).toBe('false');
+		expect(expandBtn.getAttribute('title')).toBe('Expand sidebar (Ctrl+B)');
+		expect(document.activeElement).toBe(expandBtn);
+
+		await fireEvent.click(expandBtn);
+		expect(sidebar.getAttribute('data-collapsed')).toBe('false');
+		expect(sidebar.className).toContain('w-60');
+		expect(window.localStorage.getItem('miru-sidebar-collapsed')).toBe('false');
+		expect(document.documentElement.dataset.sidebarCollapsed).toBeUndefined();
+		expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Collapse sidebar' }));
+	});
+
+	it('initializes desktop sidebar collapsed synchronously when persisted in localStorage', () => {
+		createViewportController(1280);
+		window.localStorage.setItem('miru-sidebar-collapsed', 'true');
+
+		render(AppShell);
+
+		const sidebar = screen.getByTestId('app-sidebar');
+		expect(sidebar.getAttribute('data-collapsed')).toBe('true');
+		expect(sidebar.className).toContain('w-[68px]');
+		expect(screen.getByRole('button', { name: 'Expand sidebar' })).toBeTruthy();
+	});
+
+	it('toggles desktop sidebar with Ctrl+B / Cmd+B and ignores editable controls and open dialogs', async () => {
+		createViewportController(1280);
+		render(AppShell);
+
+		const sidebar = screen.getByTestId('app-sidebar');
+		expect(sidebar.getAttribute('data-collapsed')).toBe('false');
+
+		// Ctrl+B collapses
+		await fireEvent.keyDown(window, { key: 'b', ctrlKey: true });
+		expect(sidebar.getAttribute('data-collapsed')).toBe('true');
+		expect(window.localStorage.getItem('miru-sidebar-collapsed')).toBe('true');
+
+		// Cmd+B (Meta+B) expands
+		await fireEvent.keyDown(window, { key: 'B', metaKey: true });
+		expect(sidebar.getAttribute('data-collapsed')).toBe('false');
+		expect(window.localStorage.getItem('miru-sidebar-collapsed')).toBe('false');
+
+		// Modifier combinations (Ctrl+Shift+B, Ctrl+Alt+B) are ignored
+		await fireEvent.keyDown(window, { key: 'b', ctrlKey: true, shiftKey: true });
+		await fireEvent.keyDown(window, { key: 'b', ctrlKey: true, altKey: true });
+		expect(sidebar.getAttribute('data-collapsed')).toBe('false');
+
+		// Editable elements guard: input, textarea, select, contenteditable
+		const input = document.createElement('input');
+		const textarea = document.createElement('textarea');
+		const select = document.createElement('select');
+		const editable = document.createElement('div');
+		editable.setAttribute('contenteditable', 'true');
+		document.body.append(input, textarea, select, editable);
+
+		try {
+			for (const el of [input, textarea, select, editable]) {
+				el.focus();
+				await fireEvent.keyDown(el, { key: 'b', ctrlKey: true });
+				expect(sidebar.getAttribute('data-collapsed')).toBe('false');
+			}
+		} finally {
+			input.remove();
+			textarea.remove();
+			select.remove();
+			editable.remove();
+		}
+
+		// Open dialog guard
+		const dialog = document.createElement('dialog');
+		dialog.setAttribute('open', '');
+		document.body.append(dialog);
+		try {
+			await fireEvent.keyDown(window, { key: 'b', ctrlKey: true });
+			expect(sidebar.getAttribute('data-collapsed')).toBe('false');
+		} finally {
+			dialog.remove();
+		}
+	});
+
+	it('renders collapsed icon-rail navigation with live stream badge, divider before Admin, and accessible tooltips', async () => {
+		createViewportController(1280);
+		window.localStorage.setItem('miru-sidebar-collapsed', 'true');
+		streamsStore.status = 'connected';
+		streamsStore.streams = [
+			{ sessionKey: 's1' } as never,
+			{ sessionKey: 's2' } as never
+		];
+
+		render(AppShell);
+
+		const nav = screen.getByRole('navigation', { name: 'Primary navigation' });
+		const liveLink = within(nav).getByRole('link', { name: 'Live 2' });
+		expect(liveLink.getAttribute('aria-current')).toBe('page');
+		expect(liveLink.getAttribute('title')).toBe('Live (2)');
+		expect(liveLink.className).toContain('bg-primary-soft');
+		expect(liveLink.className).toContain('text-primary-text');
+		expect(within(liveLink).getByTestId('collapsed-live-badge').textContent?.trim()).toBe('2');
+
+		const historyLink = within(nav).getByRole('link', { name: 'History' });
+		expect(historyLink.getAttribute('title')).toBe('History');
+		expect(historyLink.getAttribute('aria-current')).toBeNull();
+
+		const adminLink = within(nav).getByRole('link', { name: 'Admin' });
+		expect(adminLink.previousElementSibling?.tagName).toBe('DIV');
+	});
+
+	it('renders compact server status button with right-anchored popover and Danger Wash when degraded', async () => {
+		createViewportController(1280);
+		window.localStorage.setItem('miru-sidebar-collapsed', 'true');
+		streamsStore.status = 'connected';
+		serversStore.servers = [plex, jellyfin];
+		serversStore.loaded = true;
+
+		render(AppShell);
+
+		const trigger = screen.getByTestId('collapsed-server-status-trigger');
+		expect(trigger.getAttribute('data-degraded')).toBe('false');
+		expect(trigger.textContent?.trim()).toBe('2/2');
+		expect(trigger.getAttribute('aria-label')).toContain('2/2 servers up');
+
+		// Open popover and verify ServerStatusList + Live updates
+		await fireEvent.click(trigger);
+		const popover = await screen.findByTestId('collapsed-server-status-popover');
+		expect(within(popover).getByText('Home Plex')).toBeTruthy();
+		expect(within(popover).getByText('Studio Jellyfin')).toBeTruthy();
+		expect(within(popover).getByText('Live updates')).toBeTruthy();
+
+		// Degrade one server -> trigger shifts to Danger Wash with rose indicator
+		serversStore.servers = [plex, { ...jellyfin, reachable: false, websocketState: 'BACKOFF' }];
+		await tick();
+		expect(trigger.getAttribute('data-degraded')).toBe('true');
+		expect(trigger.className).toContain('bg-danger-soft');
+		expect(trigger.className).toContain('text-danger');
+		expect(trigger.querySelector('.bg-danger')).toBeTruthy();
+		expect(trigger.textContent?.trim()).toBe('1/2');
+
+		// Single-server mode offline -> still shifts to Danger Wash and displays single-server details inside popover
+		serversStore.servers = [{ ...plex, reachable: false, websocketState: 'BACKOFF' }];
+		await tick();
+		expect(trigger.getAttribute('data-degraded')).toBe('true');
+		expect(trigger.textContent?.trim()).toBe('');
+		expect(trigger.getAttribute('aria-label')).toContain('Home Plex: Offline');
+		expect(within(popover).getByText('Home Plex')).toBeTruthy();
+		expect(within(popover).getByText('Offline')).toBeTruthy();
+	});
+
+	it('defaults tablet (768-1023px) to collapsed rail and opens a left overlay drawer without overwriting desktop preference', async () => {
+		const viewport = createViewportController(800);
+		window.localStorage.setItem('miru-sidebar-collapsed', 'false');
+
+		render(AppShell);
+
+		const sidebar = screen.getByTestId('app-sidebar');
+		expect(sidebar.getAttribute('data-collapsed')).toBe('true');
+		expect(sidebar.getAttribute('data-overlay')).toBe('false');
+		expect(screen.queryByTestId('sidebar-backdrop')).toBeNull();
+
+		// Expand opens overlay drawer, locks scroll, focuses collapse button, and leaves desktop localStorage untouched
+		const expandBtn = screen.getByRole('button', { name: 'Expand sidebar' });
+		await fireEvent.click(expandBtn);
+		expect(sidebar.getAttribute('data-collapsed')).toBe('false');
+		expect(sidebar.getAttribute('data-overlay')).toBe('true');
+		expect(sidebar.className).toContain('fixed');
+		expect(sidebar.className).toContain('w-60');
+		expect(screen.getByTestId('sidebar-backdrop')).toBeTruthy();
+		expect(document.body.hasAttribute('data-scroll-locked')).toBe(true);
+		expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Collapse sidebar' }));
+		expect(window.localStorage.getItem('miru-sidebar-collapsed')).toBe('false');
+
+		// Dismiss via Escape restores focus to expand toggle and unlocks scroll
+		await fireEvent.keyDown(window, { key: 'Escape' });
+		expect(sidebar.getAttribute('data-collapsed')).toBe('true');
+		expect(sidebar.getAttribute('data-overlay')).toBe('false');
+		expect(screen.queryByTestId('sidebar-backdrop')).toBeNull();
+		expect(document.body.hasAttribute('data-scroll-locked')).toBe(false);
+		expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Expand sidebar' }));
+
+		// Re-open via Ctrl+B and dismiss via backdrop click
+		await fireEvent.keyDown(window, { key: 'b', ctrlKey: true });
+		expect(sidebar.getAttribute('data-overlay')).toBe('true');
+		expect(window.localStorage.getItem('miru-sidebar-collapsed')).toBe('false');
+		await fireEvent.click(screen.getByTestId('sidebar-backdrop'));
+		expect(sidebar.getAttribute('data-overlay')).toBe('false');
+
+		// Re-open and dismiss via collapse button (restores focus to expand toggle)
+		await fireEvent.click(screen.getByRole('button', { name: 'Expand sidebar' }));
+		expect(sidebar.getAttribute('data-overlay')).toBe('true');
+		await fireEvent.click(screen.getByRole('button', { name: 'Collapse sidebar' }));
+		expect(sidebar.getAttribute('data-overlay')).toBe('false');
+		expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Expand sidebar' }));
+
+		// Re-open and dismiss by clicking a navigation link
+		await fireEvent.click(screen.getByRole('button', { name: 'Expand sidebar' }));
+		expect(sidebar.getAttribute('data-overlay')).toBe('true');
+		await fireEvent.click(within(screen.getByRole('navigation', { name: 'Primary navigation' })).getByRole('link', { name: 'History' }));
+		expect(sidebar.getAttribute('data-overlay')).toBe('false');
+
+		// Re-open and resize across >= 1024px -> closes overlay and restores desktop expanded preference
+		await fireEvent.click(screen.getByRole('button', { name: 'Expand sidebar' }));
+		expect(sidebar.getAttribute('data-overlay')).toBe('true');
+		await viewport.setWidth(1280);
+		expect(sidebar.getAttribute('data-overlay')).toBe('false');
+		expect(sidebar.getAttribute('data-collapsed')).toBe('false');
+		expect(document.body.hasAttribute('data-scroll-locked')).toBe(false);
+
+		// On mobile (< 768px), Ctrl+B is ignored and does not mutate desktop preference
+		await viewport.setWidth(390);
+		await fireEvent.keyDown(window, { key: 'b', ctrlKey: true });
+		expect(window.localStorage.getItem('miru-sidebar-collapsed')).toBe('false');
+	});
+
+	it('opens UserPreferencesModal from the collapsed avatar button with principal title', async () => {
+		createViewportController(1280);
+		window.localStorage.setItem('miru-sidebar-collapsed', 'true');
+
+		render(AppShell);
+
+		const sidebar = screen.getByTestId('app-sidebar');
+		const avatarBtn = within(sidebar).getByRole('button', { name: 'Open user preferences' });
+		expect(avatarBtn.getAttribute('title')).toBe('Sergiu');
+		await fireEvent.click(avatarBtn);
+		expect(preferencesStore.modalOpen).toBe(true);
 	});
 });

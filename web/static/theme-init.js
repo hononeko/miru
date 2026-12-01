@@ -21,6 +21,9 @@
 				document.documentElement.dataset.motion = motion;
 			}
 		}
+		if (localStorage.getItem('miru-sidebar-collapsed') === 'true') {
+			document.documentElement.dataset.sidebarCollapsed = 'true';
+		}
 	} catch {
 		document.documentElement.classList.add('dark');
 	}

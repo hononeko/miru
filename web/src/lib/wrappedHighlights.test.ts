@@ -6,7 +6,9 @@ import {
 	formatArrivalDeltaSec,
 	formatNightOwlTime,
 	formatStandoutReason,
-	resolveBrowserTimeZone
+	getSupportedTimeZones,
+	resolveBrowserTimeZone,
+	resolveEffectiveTimeZone
 } from './wrappedHighlights';
 
 function makeStandoutPick(
@@ -53,6 +55,22 @@ describe('wrappedHighlights helpers', () => {
 			throw new Error('Intl unavailable');
 		});
 		expect(resolveBrowserTimeZone()).toBeNull();
+	});
+
+	it('prefers explicit profile timezone over browser timezone and builds supported timezone options safely', () => {
+		vi.spyOn(Intl, 'DateTimeFormat').mockReturnValue({
+			resolvedOptions: () => ({ timeZone: 'Europe/London' })
+		} as unknown as Intl.DateTimeFormat);
+
+		expect(resolveEffectiveTimeZone('Asia/Tokyo')).toBe('Asia/Tokyo');
+		expect(resolveEffectiveTimeZone('  America/Chicago  ')).toBe('America/Chicago');
+		expect(resolveEffectiveTimeZone(null)).toBe('Europe/London');
+		expect(resolveEffectiveTimeZone('   ')).toBe('Europe/London');
+
+		const zones = getSupportedTimeZones(['Europe/London', 'Etc/GMT+5']);
+		expect(zones).toContain('UTC');
+		expect(zones).toContain('Europe/London');
+		expect(zones).toContain('Etc/GMT+5');
 	});
 
 	it('formats arrival deltas cleanly across seconds, minutes, hours, and days', () => {

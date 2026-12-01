@@ -3628,7 +3628,7 @@ paths:
         - name: tz
           in: query
           required: false
-          description: Optional IANA time zone identifier (e.g. `America/New_York`, `UTC`) used exclusively to compute the Personal Wrapped `highlights.nightOwl` card (00:00–04:00 local finish time). Omitted when absent.
+          description: Optional IANA time zone identifier (e.g. `America/New_York`, `UTC`) used exclusively to compute the Personal Wrapped `highlights.nightOwl` card (00:00–04:00 local finish time). When omitted for the authenticated caller's own Personal Wrapped, falls back to the caller's saved `user_preferences.timeZone` if configured; otherwise the `nightOwl` highlight is omitted.
           schema:
             type: string
       responses:
@@ -4816,6 +4816,10 @@ components:
         smoothLiveProgress:
           type: boolean
           default: false
+        timeZone:
+          type: string
+          nullable: true
+          description: Optional IANA time zone identifier (e.g. `America/New_York`, `UTC`). Omitted / `null` when using browser auto-detection.
         updatedAtMs:
           type: integer
           format: int64
@@ -4846,6 +4850,13 @@ components:
           enum: [system, full, reduced]
         smoothLiveProgress:
           type: boolean
+        timeZone:
+          type: string
+          nullable: true
+          description: >-
+            Optional IANA time zone identifier (e.g. `America/New_York`, `UTC`). Omit or send `null`
+            to keep the existing value; send an empty or blank string (`""`) to clear back to `null`
+            (browser auto-detection); non-blank values are trimmed and validated against IANA `ZoneId`.
 
     AccountResponse:
       type: object

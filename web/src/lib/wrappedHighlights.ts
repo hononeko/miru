@@ -42,6 +42,88 @@ export function resolveBrowserTimeZone(): string | null {
 	}
 }
 
+/**
+ * Resolves the effective IANA timezone for Personal Wrapped requests:
+ * explicit Profile timezone preference takes precedence over browser auto-detection.
+ */
+export function resolveEffectiveTimeZone(preferredTimeZone?: string | null): string | null {
+	const preferred = typeof preferredTimeZone === 'string' ? preferredTimeZone.trim() : '';
+	if (preferred.length > 0) return preferred;
+	return resolveBrowserTimeZone();
+}
+
+const FALLBACK_IANA_TIME_ZONES: ReadonlyArray<string> = [
+	'UTC',
+	'Pacific/Honolulu',
+	'America/Anchorage',
+	'America/Los_Angeles',
+	'America/Denver',
+	'America/Phoenix',
+	'America/Chicago',
+	'America/New_York',
+	'America/Halifax',
+	'America/Sao_Paulo',
+	'Atlantic/Reykjavik',
+	'Europe/London',
+	'Europe/Dublin',
+	'Europe/Lisbon',
+	'Europe/Paris',
+	'Europe/Berlin',
+	'Europe/Amsterdam',
+	'Europe/Madrid',
+	'Europe/Rome',
+	'Europe/Stockholm',
+	'Europe/Warsaw',
+	'Europe/Athens',
+	'Europe/Helsinki',
+	'Europe/Istanbul',
+	'Africa/Johannesburg',
+	'Asia/Dubai',
+	'Asia/Kolkata',
+	'Asia/Bangkok',
+	'Asia/Singapore',
+	'Asia/Hong_Kong',
+	'Asia/Shanghai',
+	'Asia/Seoul',
+	'Asia/Tokyo',
+	'Australia/Perth',
+	'Australia/Adelaide',
+	'Australia/Sydney',
+	'Pacific/Auckland'
+];
+
+/**
+ * Returns a sorted list of supported IANA time zone identifiers using `Intl.supportedValuesOf('timeZone')`
+ * when available, falling back to a curated list in older runtimes. Always includes any non-empty
+ * entries from `extraZones` (such as the browser's detected zone or a saved preference) and `UTC`.
+ */
+export function getSupportedTimeZones(
+	extraZones: ReadonlyArray<string | null | undefined> = []
+): string[] {
+	let base: string[];
+	try {
+		const intlWithSupported = Intl as typeof Intl & {
+			supportedValuesOf?: (key: string) => string[];
+		};
+		const values =
+			typeof intlWithSupported.supportedValuesOf === 'function'
+				? intlWithSupported.supportedValuesOf('timeZone')
+				: [];
+		base = values.length > 0 ? [...values] : [...FALLBACK_IANA_TIME_ZONES];
+	} catch {
+		base = [...FALLBACK_IANA_TIME_ZONES];
+	}
+	const set = new Set<string>(base);
+	set.add('UTC');
+	for (const zone of extraZones) {
+		const trimmed = typeof zone === 'string' ? zone.trim() : '';
+		if (trimmed.length > 0) {
+			set.add(trimmed);
+		}
+	}
+	return Array.from(set).sort((a, b) => a.localeCompare(b));
+}
+
 export function formatArrivalDeltaSec(deltaSec: number): string {
 	const safeSec = Math.max(0, Math.round(deltaSec));
 	if (safeSec < 60) return 'under 1m';

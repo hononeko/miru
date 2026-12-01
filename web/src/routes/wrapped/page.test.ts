@@ -671,4 +671,52 @@ describe('Year in Review (/wrapped)', () => {
 		expect(screen.queryByText('Standout Pick')).toBeNull();
 		expect(screen.queryByText('Favorite Era')).toBeNull();
 	});
+
+	it('uses explicit Profile timezone preference over browser timezone for Personal Wrapped requests', async () => {
+		vi.spyOn(Intl, 'DateTimeFormat').mockReturnValue({
+			resolvedOptions: () => ({ timeZone: 'Europe/London' })
+		} as unknown as Intl.DateTimeFormat);
+
+		preferencesStore.prefs = {
+			...preferencesStore.prefs,
+			timeZone: 'Asia/Tokyo'
+		};
+
+		const getSpy = vi.spyOn(api, 'GET').mockResolvedValue({
+			data: makeWrapped(currentYear, 12),
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		render(WrappedPage);
+
+		await waitFor(() => {
+			expect(getSpy).toHaveBeenCalledWith('/api/v1/stats/wrapped/{year}', {
+				params: {
+					path: { year: currentYear },
+					query: {
+						metric: 'plays',
+						tz: 'Asia/Tokyo'
+					}
+				}
+			});
+		});
+
+		// Clearing the preference falls back to browser timezone and refetches under a new cache key
+		preferencesStore.prefs = {
+			...preferencesStore.prefs,
+			timeZone: null
+		};
+
+		await waitFor(() => {
+			expect(getSpy).toHaveBeenLastCalledWith('/api/v1/stats/wrapped/{year}', {
+				params: {
+					path: { year: currentYear },
+					query: {
+						metric: 'plays',
+						tz: 'Europe/London'
+					}
+				}
+			});
+		});
+	});
 });

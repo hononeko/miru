@@ -1,5 +1,6 @@
 package app.hononeko.miru.service
 
+import app.hononeko.miru.auth.AuthSource
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.http.ClientStatsResponse
@@ -25,6 +26,7 @@ import app.hononeko.miru.persistence.repository.DEFAULT_WATCHED_THRESHOLD_PERCEN
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
+import app.hononeko.miru.persistence.repository.UserPreferencesRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.service.ViewerIdentityResolver.withShownName
 import arrow.core.Either
@@ -130,6 +132,7 @@ class HistoryAndStatsService(
     private val libraryRepository: LibraryRepository? = null,
     private val transactionRunner: DatabaseTransactionRunner = DatabaseTransactionRunner.Noop,
     private val watchedThresholdPercent: Int = DEFAULT_WATCHED_THRESHOLD_PERCENT,
+    private val userPreferencesRepository: UserPreferencesRepository? = null,
 ) {
     suspend fun queryHistory(
         principal: MiruPrincipal,
@@ -583,7 +586,6 @@ class HistoryAndStatsService(
                         ),
                     )
             val metric = parseMetric(metricRaw).bind()
-            val timeZone = parseTimeZone(tzRaw).bind()
             val normalizedServerId = normalizeOptionalId(serverId)
             val trimmedUserId = userId?.trim()?.takeIf { it.isNotEmpty() }
             val resolvedViewer =
@@ -599,6 +601,13 @@ class HistoryAndStatsService(
                 } else {
                     null
                 }
+            val timeZone =
+                resolveWrappedTimeZone(
+                    principal = principal,
+                    tzRaw = tzRaw,
+                    viewerId = trimmedUserId,
+                    resolvedViewerAccountId = resolvedViewer?.accountId,
+                ).bind()
             val scopedUserIds =
                 when {
                     resolvedViewer != null -> resolvedViewer.targetMediaUserIds
@@ -790,9 +799,14 @@ class HistoryAndStatsService(
             val year =
                 yearRaw?.trim()?.toIntOrNull()?.takeIf { it in MIN_WRAPPED_YEAR..MAX_WRAPPED_YEAR }
                     ?: raise(MiruError.ValidationError("Invalid wrapped year"))
-            val timeZone = parseTimeZone(tzRaw).bind()
             val normalizedServerId = normalizeOptionalId(serverId)
             val viewerId = userId?.trim()?.takeIf { it.isNotEmpty() }
+            val timeZone =
+                resolveWrappedTimeZone(
+                    principal = principal,
+                    tzRaw = tzRaw,
+                    viewerId = viewerId,
+                ).bind()
             StatsCacheKey(
                 generation = generation,
                 endpoint = StatsCacheEndpoint.Wrapped,
@@ -1203,6 +1217,37 @@ class HistoryAndStatsService(
                         ),
                     )
             }
+        }
+
+    private suspend fun resolveWrappedTimeZone(
+        principal: MiruPrincipal,
+        tzRaw: String?,
+        viewerId: String?,
+        resolvedViewerAccountId: String? = null,
+    ): Either<MiruError, ZoneId?> =
+        either {
+            val explicit = parseTimeZone(tzRaw).bind()
+            if (explicit != null) return@either explicit
+
+            val isOwnPersonalWrapped =
+                when {
+                    viewerId == null -> !principal.isAdmin()
+                    resolvedViewerAccountId != null -> resolvedViewerAccountId == principal.accountId
+                    else -> viewerId == principal.accountId || viewerId in principal.linkedMediaUserIds
+                }
+            if (!isOwnPersonalWrapped || principal.authSource == AuthSource.DEV_BYPASS) {
+                return@either null
+            }
+
+            val repo = userPreferencesRepository ?: return@either null
+            val storedTz =
+                repo
+                    .findByAccountId(principal.accountId)
+                    .bind()
+                    ?.timeZone
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+            storedTz?.let { runCatching { ZoneId.of(it) }.getOrNull() }
         }
 
     private fun parseTimeZone(tzRaw: String?): Either<MiruError.ValidationError, ZoneId?> =

@@ -317,6 +317,7 @@ internal fun createServerRuntime(
     }
     val accountRepository = ExposedAuthAccountRepository(databaseHandle).invalidatingStats(statsCache)
     val sessionRepository = ExposedAuthSessionRepository(databaseHandle)
+    val userPreferencesRepository = ExposedUserPreferencesRepository(databaseHandle)
     val emailLinker = EmailMediaUserLinker(accountRepository, userRepository, appConfig.auth)
     val authService =
         initAuthService(
@@ -328,6 +329,7 @@ internal fun createServerRuntime(
             emailLinker = emailLinker,
             principalCacheActive = isLeader,
             transactionRunner = transactionRunner,
+            userPreferencesRepository = userPreferencesRepository,
         )
     val wiring =
         createCoreServiceWiring(
@@ -369,6 +371,7 @@ internal fun createServerRuntime(
             wiring.libraryRepository,
             transactionRunner,
             watchedThresholdPercent = appConfig.session.watchedThresholdPercent,
+            userPreferencesRepository = userPreferencesRepository,
         )
     attachAccountProfileAutoImporter(authService, accountRepository, userRepository, mediaServerRepository, emailLinker, wiring)
     val mergedLibrarySyncEvents =
@@ -1376,6 +1379,7 @@ private fun initAuthService(
     emailLinker: EmailMediaUserLinker,
     principalCacheActive: () -> Boolean = { true },
     transactionRunner: DatabaseTransactionRunner = ExposedTransactionRunner(databaseHandle),
+    userPreferencesRepository: ExposedUserPreferencesRepository = ExposedUserPreferencesRepository(databaseHandle),
 ): AuthService {
     val authService =
         AuthService(
@@ -1385,7 +1389,7 @@ private fun initAuthService(
             userRepository = userRepository,
             passwordHasher = Argon2idPasswordHasher(),
             authConfig = appConfig.auth,
-            preferencesRepository = ExposedUserPreferencesRepository(databaseHandle),
+            preferencesRepository = userPreferencesRepository,
             emailLinker = emailLinker,
             principalCacheActive = principalCacheActive,
             transactionRunner = transactionRunner,

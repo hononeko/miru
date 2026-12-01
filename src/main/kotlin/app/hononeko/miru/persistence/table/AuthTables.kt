@@ -80,6 +80,7 @@ object UserPreferencesTable : Table("user_preferences") {
     val analyticsMetric = text("analytics_metric").default("plays")
     val motionPreference = text("motion_preference").default("system")
     val smoothLiveProgress = bool("smooth_live_progress").default(false)
+    val timeZone = text("time_zone").nullable()
     val updatedAtMs = long("updated_at_ms")
 
     override val primaryKey = PrimaryKey(accountId)

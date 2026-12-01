@@ -1561,6 +1561,8 @@ export interface components {
             motionPreference: "system" | "full" | "reduced";
             /** @default false */
             smoothLiveProgress: boolean;
+            /** @description Optional IANA time zone identifier (e.g. `America/New_York`, `UTC`). Omitted / `null` when using browser auto-detection. */
+            timeZone?: string | null;
             /** Format: int64 */
             updatedAtMs?: number | null;
         };
@@ -1579,6 +1581,8 @@ export interface components {
             /** @enum {string} */
             motionPreference?: "system" | "full" | "reduced";
             smoothLiveProgress?: boolean;
+            /** @description Optional IANA time zone identifier (e.g. `America/New_York`, `UTC`). Omit or send `null` to keep the existing value; send an empty or blank string (`""`) to clear back to `null` (browser auto-detection); non-blank values are trimmed and validated against IANA `ZoneId`. */
+            timeZone?: string | null;
         };
         AccountResponse: {
             id: string;
@@ -7024,7 +7028,7 @@ export interface operations {
                 userId?: string;
                 /** @description Whether annual show rankings, platform/client shares, peak periods, and monthly activity are calculated by plays or duration. Top Movies and Most Rewatched are always ranked by play count (with watch duration as tie-breaker). */
                 metric?: "plays" | "duration";
-                /** @description Optional IANA time zone identifier (e.g. `America/New_York`, `UTC`) used exclusively to compute the Personal Wrapped `highlights.nightOwl` card (00:00–04:00 local finish time). Omitted when absent. */
+                /** @description Optional IANA time zone identifier (e.g. `America/New_York`, `UTC`) used exclusively to compute the Personal Wrapped `highlights.nightOwl` card (00:00–04:00 local finish time). When omitted for the authenticated caller's own Personal Wrapped, falls back to the caller's saved `user_preferences.timeZone` if configured; otherwise the `nightOwl` highlight is omitted. */
                 tz?: string;
             };
             header?: never;

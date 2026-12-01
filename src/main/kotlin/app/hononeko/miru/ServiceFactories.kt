@@ -9,6 +9,7 @@ import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
+import app.hononeko.miru.persistence.repository.UserPreferencesRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.service.HistoryAndStatsService
 import app.hononeko.miru.service.StatsResultCache
@@ -34,6 +35,7 @@ internal fun createTautulliCompatService(
         authAccountRepository = authAccountRepository,
     )
 
+@Suppress("LongParameterList")
 internal fun createHistoryAndStatsService(
     playbackHistoryRepository: PlaybackHistoryRepository,
     userRepository: UserRepository,
@@ -43,6 +45,7 @@ internal fun createHistoryAndStatsService(
     libraryRepository: LibraryRepository? = null,
     transactionRunner: DatabaseTransactionRunner = DatabaseTransactionRunner.Noop,
     watchedThresholdPercent: Int = app.hononeko.miru.persistence.repository.DEFAULT_WATCHED_THRESHOLD_PERCENT,
+    userPreferencesRepository: UserPreferencesRepository? = null,
 ): HistoryAndStatsService =
     HistoryAndStatsService(
         playbackHistoryRepository = playbackHistoryRepository,
@@ -53,6 +56,7 @@ internal fun createHistoryAndStatsService(
         libraryRepository = libraryRepository,
         transactionRunner = transactionRunner,
         watchedThresholdPercent = watchedThresholdPercent,
+        userPreferencesRepository = userPreferencesRepository,
     )
 
 internal fun createTautulliImporterService(

@@ -199,6 +199,22 @@ Refuse to render settings that would deploy a pod that cannot start or that woul
 {{- fail "strategy.rollingUpdate cannot be set when strategy.type is Recreate." -}}
 {{- end -}}
 {{- end -}}
+{{- $grafanaOperator := ((.Values.metrics).grafanaOperator) | default dict -}}
+{{- if and .Values.metrics.enabled (get $grafanaOperator "enabled" | default false) -}}
+{{- $instanceSelector := (get $grafanaOperator "instanceSelector") | default dict -}}
+{{- $matchLabels := (get $instanceSelector "matchLabels") | default dict -}}
+{{- $matchExpressions := (get $instanceSelector "matchExpressions") | default list -}}
+{{- if and (empty $matchLabels) (empty $matchExpressions) -}}
+{{- fail "metrics.grafanaOperator.instanceSelector must specify matchLabels or matchExpressions when metrics.grafanaOperator.enabled is true (spec.instanceSelector is immutable once created)." -}}
+{{- end -}}
+{{- $folderFields := list -}}
+{{- if (get $grafanaOperator "folder") }}{{ $folderFields = append $folderFields "folder" }}{{ end -}}
+{{- if (get $grafanaOperator "folderRef") }}{{ $folderFields = append $folderFields "folderRef" }}{{ end -}}
+{{- if (get $grafanaOperator "folderUID") }}{{ $folderFields = append $folderFields "folderUID" }}{{ end -}}
+{{- if gt (len $folderFields) 1 -}}
+{{- fail (printf "metrics.grafanaOperator.folder, folderRef, and folderUID are mutually exclusive, got: %s." (join ", " $folderFields)) -}}
+{{- end -}}
+{{- end -}}
 {{- end }}
 
 {{/*

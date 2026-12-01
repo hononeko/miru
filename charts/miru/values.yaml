@@ -332,11 +332,44 @@ metrics:
     interval: 30s
     scrapeTimeout: 10s
   grafanaDashboard:
+    # -- Create a ConfigMap for the Grafana dashboard sidecar (e.g. kube-prometheus-stack).
     enabled: false
     namespace: ""
     labels:
       grafana_dashboard: "1"
     annotations: {}
+  # -- Grafana Operator (grafana.integreatly.org/v1beta1) GrafanaDashboard custom resource.
+  # Can be enabled independently of (or alongside) metrics.grafanaDashboard during migrations.
+  grafanaOperator:
+    enabled: false
+    # -- Namespace for the GrafanaDashboard CR (defaults to the release namespace).
+    namespace: ""
+    labels: {}
+    annotations: {}
+    # -- Label selector matching target Grafana CR instance(s). Required (non-empty matchLabels or matchExpressions) when enabled; immutable once created.
+    # Example:
+    #   matchLabels:
+    #     dashboards: grafana
+    instanceSelector: {}
+    # -- Allow the operator to match Grafana instances outside this resource's namespace (cannot be disabled in-place once enabled).
+    allowCrossNamespaceImport: false
+    # -- Target Grafana folder title (set at most one of folder, folderRef, or folderUID).
+    folder: ""
+    # -- Name of a GrafanaFolder CR in the same namespace as the GrafanaDashboard (set at most one of folder, folderRef, or folderUID).
+    folderRef: ""
+    # -- UID of an existing Grafana folder (works across namespaces; set at most one of folder, folderRef, or folderUID).
+    folderUID: ""
+    # -- How often the operator reconciles the dashboard (defaults to operator setting, typically 10m). Example: "30m".
+    resyncPeriod: ""
+    # -- Optional dashboard UID override (immutable once set; defaults to "miru-plex-telemetry" from the JSON).
+    uid: ""
+    # -- Pause Grafana Operator reconciliation for this dashboard.
+    suspend: false
+    # -- Optional template variable default overrides (Grafana Operator v5+ with spec.variables support).
+    # Example:
+    #   - name: datasource
+    #     value: prometheus-uid
+    variables: []
 
 # -- Automated stream guardrails.
 guardrails:

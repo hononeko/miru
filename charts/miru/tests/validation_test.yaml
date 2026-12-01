@@ -106,3 +106,134 @@ tests:
     asserts:
       - template: templates/deployment.yaml
         failedTemplate: {}
+
+  - it: rejects metrics.grafanaOperator.enabled=true with empty instanceSelector
+    set:
+      metrics:
+        enabled: true
+        grafanaOperator:
+          enabled: true
+    asserts:
+      - template: templates/deployment.yaml
+        failedTemplate:
+          errorMessage: "metrics.grafanaOperator.instanceSelector must specify matchLabels or matchExpressions when metrics.grafanaOperator.enabled is true (spec.instanceSelector is immutable once created)."
+
+  - it: rejects metrics.grafanaOperator.enabled=true with empty matchLabels and matchExpressions
+    set:
+      metrics:
+        enabled: true
+        grafanaOperator:
+          enabled: true
+          instanceSelector:
+            matchLabels: {}
+            matchExpressions: []
+    asserts:
+      - template: templates/deployment.yaml
+        failedTemplate:
+          errorMessage: "metrics.grafanaOperator.instanceSelector must specify matchLabels or matchExpressions when metrics.grafanaOperator.enabled is true (spec.instanceSelector is immutable once created)."
+
+  - it: rejects simultaneous metrics.grafanaOperator.folder and folderRef
+    set:
+      metrics:
+        enabled: true
+        grafanaOperator:
+          enabled: true
+          instanceSelector:
+            matchLabels:
+              dashboards: grafana
+          folder: Media
+          folderRef: media-folder
+    asserts:
+      - template: templates/deployment.yaml
+        failedTemplate:
+          errorMessage: "metrics.grafanaOperator.folder, folderRef, and folderUID are mutually exclusive, got: folder, folderRef."
+
+  - it: rejects simultaneous metrics.grafanaOperator.folderRef and folderUID
+    set:
+      metrics:
+        enabled: true
+        grafanaOperator:
+          enabled: true
+          instanceSelector:
+            matchLabels:
+              dashboards: grafana
+          folderRef: media-folder
+          folderUID: media-folder-uid
+    asserts:
+      - template: templates/deployment.yaml
+        failedTemplate:
+          errorMessage: "metrics.grafanaOperator.folder, folderRef, and folderUID are mutually exclusive, got: folderRef, folderUID."
+
+  - it: rejects simultaneous metrics.grafanaOperator.folder, folderRef, and folderUID
+    set:
+      metrics:
+        enabled: true
+        grafanaOperator:
+          enabled: true
+          instanceSelector:
+            matchLabels:
+              dashboards: grafana
+          folder: Media
+          folderRef: media-folder
+          folderUID: media-folder-uid
+    asserts:
+      - template: templates/deployment.yaml
+        failedTemplate:
+          errorMessage: "metrics.grafanaOperator.folder, folderRef, and folderUID are mutually exclusive, got: folder, folderRef, folderUID."
+
+  - it: rejects invalid metrics.grafanaOperator.resyncPeriod
+    set:
+      metrics:
+        enabled: true
+        grafanaOperator:
+          enabled: true
+          instanceSelector:
+            matchLabels:
+              dashboards: grafana
+          resyncPeriod: not-a-duration
+    asserts:
+      - template: templates/deployment.yaml
+        failedTemplate: {}
+
+  - it: rejects invalid metrics.grafanaOperator.uid characters
+    set:
+      metrics:
+        enabled: true
+        grafanaOperator:
+          enabled: true
+          instanceSelector:
+            matchLabels:
+              dashboards: grafana
+          uid: "invalid uid!"
+    asserts:
+      - template: templates/deployment.yaml
+        failedTemplate: {}
+
+  - it: rejects metrics.grafanaOperator.uid longer than 40 characters
+    set:
+      metrics:
+        enabled: true
+        grafanaOperator:
+          enabled: true
+          instanceSelector:
+            matchLabels:
+              dashboards: grafana
+          uid: "abcdefghijklmnopqrstuvwxyz0123456789abcde"
+    asserts:
+      - template: templates/deployment.yaml
+        failedTemplate: {}
+
+  - it: rejects invalid metrics.grafanaOperator.variables entry missing value
+    set:
+      metrics:
+        enabled: true
+        grafanaOperator:
+          enabled: true
+          instanceSelector:
+            matchLabels:
+              dashboards: grafana
+          variables:
+            - name: datasource
+    asserts:
+      - template: templates/deployment.yaml
+        failedTemplate: {}

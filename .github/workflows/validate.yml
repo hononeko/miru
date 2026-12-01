@@ -82,7 +82,7 @@ jobs:
         if: inputs.run-helm
         run: |
           set -euo pipefail
-          # HTTPRoute and ServiceMonitor schemas from datreeio/CRDs-catalog, pinned to a commit (2026-11-11).
+          # HTTPRoute, ServiceMonitor, and GrafanaDashboard schemas from datreeio/CRDs-catalog, pinned to a commit (2026-11-11).
           crds='https://raw.githubusercontent.com/datreeio/CRDs-catalog/89c736bdde38b5fecd0f8436ec5f3aa3679a3b86/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
           manifests="$RUNNER_TEMP/helm-manifests.yaml"
           : > "$manifests"
@@ -141,6 +141,30 @@ jobs:
             --set metrics.serviceMonitor.namespace=monitoring \
             --set metrics.grafanaDashboard.enabled=true
 
+          # Grafana Operator GrafanaDashboard: in-namespace with allowCrossNamespaceImport + coexistence with sidecar ConfigMap.
+          check "${secret[@]}" \
+            --set metrics.enabled=true \
+            --set metrics.grafanaDashboard.enabled=true \
+            --set metrics.grafanaOperator.enabled=true \
+            --set metrics.grafanaOperator.instanceSelector.matchLabels.dashboards=grafana \
+            --set metrics.grafanaOperator.allowCrossNamespaceImport=true \
+            --set metrics.grafanaOperator.folderUID=media-folder-uid \
+            --set metrics.grafanaOperator.resyncPeriod=30m \
+            --set metrics.grafanaOperator.uid=miru-prod \
+            --set metrics.grafanaOperator.suspend=true \
+            --set 'metrics.grafanaOperator.variables[0].name=datasource' \
+            --set 'metrics.grafanaOperator.variables[0].value=prometheus-prod'
+
+          # Grafana Operator GrafanaDashboard: cross-namespace (monitoring) with matchExpressions + folderRef.
+          check "${secret[@]}" \
+            --set metrics.enabled=true \
+            --set metrics.grafanaOperator.enabled=true \
+            --set metrics.grafanaOperator.namespace=monitoring \
+            --set 'metrics.grafanaOperator.instanceSelector.matchExpressions[0].key=dashboards' \
+            --set 'metrics.grafanaOperator.instanceSelector.matchExpressions[0].operator=In' \
+            --set 'metrics.grafanaOperator.instanceSelector.matchExpressions[0].values[0]=grafana' \
+            --set metrics.grafanaOperator.folderRef=media-folder
+
           check "${secret[@]}" \
             --set image.digest=sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef \
             --set service.type=NodePort \
@@ -160,7 +184,9 @@ jobs:
           check "${secret[@]}" \
             --set "fullnameOverride=$long_fullname" \
             --set metrics.enabled=true \
-            --set metrics.grafanaDashboard.enabled=true
+            --set metrics.grafanaDashboard.enabled=true \
+            --set metrics.grafanaOperator.enabled=true \
+            --set metrics.grafanaOperator.instanceSelector.matchLabels.dashboards=grafana
 
           # StatefulSet + VCT + dataSourceRef (also verifies Deployment strategy.type=RollingUpdate is ignored).
           check "${secret[@]}" \
@@ -243,6 +269,31 @@ jobs:
             --set persistence.existingClaim=miru-existing-pvc \
             --set persistence.dataSource.kind=VolumeSnapshot \
             --set persistence.dataSource.name=miru-snap
+          expect_failure "${secret[@]}" \
+            --set metrics.enabled=true \
+            --set metrics.grafanaOperator.enabled=true
+          expect_failure "${secret[@]}" \
+            --set metrics.enabled=true \
+            --set metrics.grafanaOperator.enabled=true \
+            --set metrics.grafanaOperator.instanceSelector.matchLabels.dashboards=grafana \
+            --set metrics.grafanaOperator.folder=Media \
+            --set metrics.grafanaOperator.folderRef=media-folder
+          expect_failure "${secret[@]}" \
+            --set metrics.enabled=true \
+            --set metrics.grafanaOperator.enabled=true \
+            --set metrics.grafanaOperator.instanceSelector.matchLabels.dashboards=grafana \
+            --set metrics.grafanaOperator.folderRef=media-folder \
+            --set metrics.grafanaOperator.folderUID=media-folder-uid
+          expect_failure "${secret[@]}" \
+            --set metrics.enabled=true \
+            --set metrics.grafanaOperator.enabled=true \
+            --set metrics.grafanaOperator.instanceSelector.matchLabels.dashboards=grafana \
+            --set metrics.grafanaOperator.resyncPeriod=not-a-duration
+          expect_failure "${secret[@]}" \
+            --set metrics.enabled=true \
+            --set metrics.grafanaOperator.enabled=true \
+            --set metrics.grafanaOperator.instanceSelector.matchLabels.dashboards=grafana \
+            --set 'metrics.grafanaOperator.uid=invalid uid!'
 
       - name: Run Helm unit tests
         if: inputs.run-helm

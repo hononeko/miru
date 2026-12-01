@@ -1,0 +1,283 @@
+suite: Grafana Operator GrafanaDashboard rendering
+templates:
+  - templates/grafanadashboard.yaml
+  - templates/grafana-dashboard-configmap.yaml
+  - templates/deployment.yaml
+  - templates/configmap.yaml
+  - templates/secret.yaml
+set:
+  auth.sessionSecret: unittest-session-secret-0123456789abcdef
+tests:
+  - it: does not render GrafanaDashboard by default
+    asserts:
+      - template: templates/grafanadashboard.yaml
+        hasDocuments:
+          count: 0
+
+  - it: does not render GrafanaDashboard when metrics.enabled is false
+    set:
+      metrics:
+        enabled: false
+        grafanaOperator:
+          enabled: true
+          instanceSelector:
+            matchLabels:
+              dashboards: grafana
+    asserts:
+      - template: templates/grafanadashboard.yaml
+        hasDocuments:
+          count: 0
+
+  - it: renders GrafanaDashboard with matchLabels, inline JSON, and omitted optional fields
+    set:
+      metrics:
+        enabled: true
+        grafanaOperator:
+          enabled: true
+          instanceSelector:
+            matchLabels:
+              dashboards: grafana
+    asserts:
+      - template: templates/grafanadashboard.yaml
+        hasDocuments:
+          count: 1
+      - template: templates/grafanadashboard.yaml
+        isAPIVersion:
+          of: grafana.integreatly.org/v1beta1
+      - template: templates/grafanadashboard.yaml
+        isKind:
+          of: GrafanaDashboard
+      - template: templates/grafanadashboard.yaml
+        equal:
+          path: metadata.name
+          value: RELEASE-NAME-miru
+      - template: templates/grafanadashboard.yaml
+        isNull:
+          path: metadata.namespace
+      - template: templates/grafanadashboard.yaml
+        equal:
+          path: metadata.labels["app.kubernetes.io/name"]
+          value: miru
+      - template: templates/grafanadashboard.yaml
+        equal:
+          path: metadata.labels["app.kubernetes.io/instance"]
+          value: RELEASE-NAME
+      - template: templates/grafanadashboard.yaml
+        isNull:
+          path: metadata.labels.grafana_dashboard
+      - template: templates/grafanadashboard.yaml
+        isNull:
+          path: metadata.annotations
+      - template: templates/grafanadashboard.yaml
+        equal:
+          path: spec.instanceSelector
+          value:
+            matchLabels:
+              dashboards: grafana
+      - template: templates/grafanadashboard.yaml
+        isNull:
+          path: spec.allowCrossNamespaceImport
+      - template: templates/grafanadashboard.yaml
+        isNull:
+          path: spec.folder
+      - template: templates/grafanadashboard.yaml
+        isNull:
+          path: spec.folderRef
+      - template: templates/grafanadashboard.yaml
+        isNull:
+          path: spec.folderUID
+      - template: templates/grafanadashboard.yaml
+        isNull:
+          path: spec.resyncPeriod
+      - template: templates/grafanadashboard.yaml
+        isNull:
+          path: spec.uid
+      - template: templates/grafanadashboard.yaml
+        isNull:
+          path: spec.suspend
+      - template: templates/grafanadashboard.yaml
+        isNull:
+          path: spec.variables
+      - template: templates/grafanadashboard.yaml
+        matchRegex:
+          path: spec.json
+          pattern: '"uid":\s*"miru-plex-telemetry"'
+      - template: templates/grafana-dashboard-configmap.yaml
+        hasDocuments:
+          count: 0
+
+  - it: supports instanceSelector.matchExpressions and folder title
+    set:
+      metrics:
+        enabled: true
+        grafanaOperator:
+          enabled: true
+          folder: Media
+          instanceSelector:
+            matchExpressions:
+              - key: dashboards
+                operator: In
+                values:
+                  - grafana
+    asserts:
+      - template: templates/grafanadashboard.yaml
+        equal:
+          path: spec.instanceSelector
+          value:
+            matchExpressions:
+              - key: dashboards
+                operator: In
+                values:
+                  - grafana
+      - template: templates/grafanadashboard.yaml
+        equal:
+          path: spec.folder
+          value: Media
+      - template: templates/grafanadashboard.yaml
+        isNull:
+          path: spec.folderRef
+      - template: templates/grafanadashboard.yaml
+        isNull:
+          path: spec.folderUID
+
+  - it: renders in-namespace CR with allowCrossNamespaceImport, folderUID, labels, annotations, resyncPeriod, uid, suspend, and variables
+    set:
+      metrics:
+        enabled: true
+        grafanaOperator:
+          enabled: true
+          labels:
+            team: media
+          annotations:
+            example.com/owner: homelab
+          instanceSelector:
+            matchLabels:
+              dashboards: grafana
+          allowCrossNamespaceImport: true
+          folderUID: media-folder-uid
+          resyncPeriod: 30m
+          uid: miru-prod
+          suspend: true
+          variables:
+            - name: datasource
+              value: prometheus-prod
+    asserts:
+      - template: templates/grafanadashboard.yaml
+        isNull:
+          path: metadata.namespace
+      - template: templates/grafanadashboard.yaml
+        equal:
+          path: metadata.labels.team
+          value: media
+      - template: templates/grafanadashboard.yaml
+        equal:
+          path: metadata.annotations["example.com/owner"]
+          value: homelab
+      - template: templates/grafanadashboard.yaml
+        equal:
+          path: spec.allowCrossNamespaceImport
+          value: true
+      - template: templates/grafanadashboard.yaml
+        equal:
+          path: spec.folderUID
+          value: media-folder-uid
+      - template: templates/grafanadashboard.yaml
+        isNull:
+          path: spec.folder
+      - template: templates/grafanadashboard.yaml
+        isNull:
+          path: spec.folderRef
+      - template: templates/grafanadashboard.yaml
+        equal:
+          path: spec.resyncPeriod
+          value: 30m
+      - template: templates/grafanadashboard.yaml
+        equal:
+          path: spec.uid
+          value: miru-prod
+      - template: templates/grafanadashboard.yaml
+        equal:
+          path: spec.suspend
+          value: true
+      - template: templates/grafanadashboard.yaml
+        equal:
+          path: spec.variables
+          value:
+            - name: datasource
+              value: prometheus-prod
+
+  - it: renders cross-namespace CR in monitoring namespace with folderRef
+    set:
+      metrics:
+        enabled: true
+        grafanaOperator:
+          enabled: true
+          namespace: monitoring
+          folderRef: media-folder
+          instanceSelector:
+            matchLabels:
+              dashboards: grafana
+    asserts:
+      - template: templates/grafanadashboard.yaml
+        equal:
+          path: metadata.namespace
+          value: monitoring
+      - template: templates/grafanadashboard.yaml
+        equal:
+          path: spec.folderRef
+          value: media-folder
+      - template: templates/grafanadashboard.yaml
+        isNull:
+          path: spec.folder
+      - template: templates/grafanadashboard.yaml
+        isNull:
+          path: spec.folderUID
+      - template: templates/grafanadashboard.yaml
+        isNull:
+          path: spec.allowCrossNamespaceImport
+
+  - it: coexists cleanly with metrics.grafanaDashboard sidecar ConfigMap
+    set:
+      metrics:
+        enabled: true
+        grafanaDashboard:
+          enabled: true
+        grafanaOperator:
+          enabled: true
+          instanceSelector:
+            matchLabels:
+              dashboards: grafana
+    asserts:
+      - template: templates/grafanadashboard.yaml
+        hasDocuments:
+          count: 1
+      - template: templates/grafanadashboard.yaml
+        isNull:
+          path: metadata.labels.grafana_dashboard
+      - template: templates/grafana-dashboard-configmap.yaml
+        hasDocuments:
+          count: 1
+      - template: templates/grafana-dashboard-configmap.yaml
+        equal:
+          path: metadata.labels.grafana_dashboard
+          value: "1"
+
+  - it: keeps metadata.name <= 63 chars with a 63-character fullnameOverride
+    set:
+      fullnameOverride: miru-release-with-a-very-long-name-that-reaches-63-characters01
+      metrics:
+        enabled: true
+        grafanaOperator:
+          enabled: true
+          instanceSelector:
+            matchLabels:
+              dashboards: grafana
+    asserts:
+      - template: templates/grafanadashboard.yaml
+        equal:
+          path: metadata.name
+          value: miru-release-with-a-very-long-name-that-reaches-63-characters01
+      - template: templates/grafanadashboard.yaml
+        matchRegex:
+          path: metadata.name
+          pattern: ^.{1,63}$

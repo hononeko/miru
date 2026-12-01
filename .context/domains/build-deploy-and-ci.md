@@ -39,8 +39,8 @@ publishing RCs (`main.yml`) or releases (`cd.yml`) to `oci://ghcr.io/hononeko/ch
 | `charts/miru/templates/pvc.yaml` | Persistent volume for SQLite `/data` under `Deployment` (supports `dataSourceRef`; omitted on PostgreSQL or `StatefulSet`) |
 | `charts/miru/templates/ingress.yaml`, `charts/miru/templates/httproute.yaml` | Optional Ingress or Gateway API `HTTPRoute` |
 | `charts/miru/templates/networkpolicy.yaml` | Optional default-deny ingress/egress `NetworkPolicy` |
-| `charts/miru/templates/servicemonitor.yaml`, `charts/miru/templates/grafana-dashboard-configmap.yaml` | Optional Prometheus Operator `ServiceMonitor` + Grafana dashboard ConfigMap from `charts/miru/files/miru-dashboard.json` |
-| `charts/miru/tests` | `helm-unittest` suites (`deployment_test.yaml`, `image_test.yaml`, `statefulset_test.yaml`, `validation_test.yaml`) run in `validate.yml` |
+| `charts/miru/templates/servicemonitor.yaml`, `charts/miru/templates/grafana-dashboard-configmap.yaml`, `charts/miru/templates/grafanadashboard.yaml` | Optional Prometheus Operator `ServiceMonitor`, Grafana sidecar dashboard `ConfigMap`, and Grafana Operator `GrafanaDashboard` (`grafana.integreatly.org/v1beta1`) from `charts/miru/files/miru-dashboard.json` |
+| `charts/miru/tests` | `helm-unittest` suites (`deployment_test.yaml`, `grafanadashboard_test.yaml`, `image_test.yaml`, `statefulset_test.yaml`, `validation_test.yaml`) run in `validate.yml` |
 
 ## GitHub Actions Workflows & Composite Actions (`.github/`)
 

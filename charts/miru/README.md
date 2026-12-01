@@ -8,6 +8,7 @@ Helm chart for deploying [Miru](https://github.com/hononeko/miru) on Kubernetes 
 - Helm 3.14+ (tested with Helm 4)
 - Optional: Gateway API CRDs (`gateway.networking.k8s.io/v1`) when `httpRoute.enabled=true`
 - Optional: Prometheus Operator CRDs (`monitoring.coreos.com/v1`) when `metrics.serviceMonitor.enabled=true`
+- Optional: Grafana Operator CRDs (`grafana.integreatly.org/v1beta1`) when `metrics.grafanaOperator.enabled=true`
 
 ## Quick Start (SQLite)
 
@@ -179,7 +180,7 @@ networkPolicy:
 
 ### 5. Prometheus & Grafana
 
-Enable Prometheus metrics on dedicated internal port `9090`, a `ServiceMonitor`, and the Grafana sidecar dashboard `ConfigMap`:
+Enable Prometheus metrics on dedicated internal port `9090`, a `ServiceMonitor`, and the Grafana sidecar dashboard `ConfigMap` (e.g. `kube-prometheus-stack`):
 
 ```yaml
 metrics:
@@ -193,6 +194,51 @@ metrics:
 ```
 
 The metrics port is served by a separate `ClusterIP` Service, `<release>-metrics`, so `/metrics` stays inside the cluster even when `service.type` is `LoadBalancer` or `NodePort`. When `metrics.serviceMonitor.namespace` is set, the `ServiceMonitor` gets a `namespaceSelector` for the release namespace.
+
+#### Grafana Operator (`GrafanaDashboard`)
+
+If you run [Grafana Operator](https://grafana.github.io/grafana-operator/) (`grafana.integreatly.org/v1beta1`), enable `metrics.grafanaOperator` instead of (or alongside, during migrations) `metrics.grafanaDashboard`. Miru embeds `miru-dashboard.json` inline in `spec.json` and uses a native Prometheus datasource template variable (`${datasource}`), so it works with zero datasource config out of the box (use `variables` on Grafana Operator v5+ to pin a specific datasource UID in multi-Prometheus clusters).
+
+- **CR in Miru's namespace** (requires Grafana Operator watching Miru's namespace; use `folderUID` or `folder` across namespaces):
+
+```yaml
+metrics:
+  enabled: true
+  serviceMonitor:
+    enabled: true
+    namespace: monitoring
+  grafanaOperator:
+    enabled: true
+    instanceSelector:
+      matchLabels:
+        dashboards: grafana
+    allowCrossNamespaceImport: true
+    # Optional: set at most one of folder, folderRef, or folderUID
+    folderUID: media-folder-uid
+    # Optional: override reconciliation interval (defaults to operator setting, typically 10m)
+    resyncPeriod: 30m
+    # Optional: pin default template variable values (Grafana Operator v5+)
+    # variables:
+    #   - name: datasource
+    #     value: prometheus-prod
+```
+
+- **CR in the Grafana namespace** (works with namespace-scoped Grafana Operator and supports `folderRef` targeting a `GrafanaFolder` CR in the same namespace):
+
+```yaml
+metrics:
+  enabled: true
+  grafanaOperator:
+    enabled: true
+    namespace: monitoring
+    instanceSelector:
+      matchLabels:
+        dashboards: grafana
+    folderRef: media-folder
+```
+
+> [!NOTE]
+> Grafana Operator treats `spec.instanceSelector` and `spec.uid` as immutable once set, and `spec.allowCrossNamespaceImport` cannot be turned back to `false` in place once enabled—changing those fields later requires recreating the `GrafanaDashboard` CR.
 
 ### 6. Single Sign-On (OIDC)
 
@@ -389,6 +435,9 @@ Both `values.schema.json` and the chart's `miru.validate` helper reject unsafe o
 - `persistence.dataSource` and `persistence.dataSourceRef` cannot be set simultaneously.
 - Neither `persistence.dataSource` nor `persistence.dataSourceRef` may be set alongside `persistence.existingClaim`.
 - When `persistence.dataSourceRef` or `persistence.dataSource` is non-empty, both `kind` and `name` are required.
+- `metrics.grafanaOperator.instanceSelector` must specify non-empty `matchLabels` or `matchExpressions` when `metrics.enabled` and `metrics.grafanaOperator.enabled` are `true`.
+- At most one of `metrics.grafanaOperator.folder`, `metrics.grafanaOperator.folderRef`, or `metrics.grafanaOperator.folderUID` may be set.
+- `metrics.grafanaOperator.resyncPeriod` must be a valid Go duration (e.g. `10m`, `1h30m`), and `metrics.grafanaOperator.uid` must be at most 40 alphanumeric/`-`/`_` characters.
 
 ## Storage
 

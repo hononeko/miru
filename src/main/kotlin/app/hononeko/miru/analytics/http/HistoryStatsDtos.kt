@@ -1,5 +1,6 @@
 package app.hononeko.miru.analytics.http
 
+import app.hononeko.miru.adapter.PlayerPlatformNormalizer
 import app.hononeko.miru.http.buildThumbUrl
 import app.hononeko.miru.http.normalizedDisplayName
 import app.hononeko.miru.persistence.model.MediaServerRecord
@@ -505,7 +506,12 @@ internal fun PlaybackHistoryRecord.toHistoryItemDto(
         hwTranscode = streamTech.hwTranscode,
         videoResolution = streamTech.videoResolution,
         playerName = player.playerName,
-        playerPlatform = player.playerPlatform,
+        playerPlatform =
+            PlayerPlatformNormalizer.resolvePlatform(
+                platform = player.playerPlatform,
+                product = player.playerProduct,
+                title = player.playerName,
+            ),
         playerProduct = player.playerProduct,
         startedAtMs = startedAtMs,
         stoppedAtMs = stoppedAtMs,
@@ -566,7 +572,12 @@ internal fun PlaybackHistoryRecord.toHistoryDetailResponse(
         player =
             HistoryPlayerDto(
                 playerName = player.playerName,
-                playerPlatform = player.playerPlatform,
+                playerPlatform =
+                    PlayerPlatformNormalizer.resolvePlatform(
+                        platform = player.playerPlatform,
+                        product = player.playerProduct,
+                        title = player.playerName,
+                    ),
                 playerProduct = player.playerProduct,
                 playerMachineId = player.playerMachineId,
                 ipAddress = player.ipAddress,

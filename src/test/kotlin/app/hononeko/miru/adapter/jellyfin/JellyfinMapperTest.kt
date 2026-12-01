@@ -500,8 +500,10 @@ class JellyfinMapperTest :
 
             mappedPlatform(client = "Plezy", deviceName = "Living Room Apple TV") shouldBe "tvOS"
             mappedPlatform(client = "Plezy", deviceName = "MacBook Pro") shouldBe "macOS"
-            mappedPlatform(client = "Jellyfin Web", deviceName = "Chrome") shouldBe "Web"
+            mappedPlatform(client = "Jellyfin Web", deviceName = "Chrome") shouldBe "Chrome"
+            mappedPlatform(client = "Jellyfin Web", deviceName = "Living Room") shouldBe "Web"
             mappedPlatform(client = "Jellyfin Android TV", deviceName = "SHIELD") shouldBe "Android TV"
+            mappedPlatform(client = "Findroid", deviceName = "SHIELD Android TV") shouldBe "Android TV"
             mappedPlatform(client = "Findroid", deviceName = "Pixel 9") shouldBe "Android"
             mappedPlatform(client = "Swiftfin", deviceName = "Living Room Apple TV") shouldBe "tvOS"
             mappedPlatform(client = "Swiftfin", deviceName = "Bedroom iPad") shouldBe "iOS"

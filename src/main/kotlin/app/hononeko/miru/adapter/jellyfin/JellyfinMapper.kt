@@ -620,6 +620,7 @@ private fun mapStreamPlayer(
         platform =
             PlayerPlatformNormalizer.resolvePlatform(
                 platform = null,
+                device = session.deviceName,
                 product = session.client,
                 title = session.deviceName,
             ) ?: session.client?.trim()?.takeIf { it.isNotEmpty() },

@@ -1,5 +1,6 @@
 package app.hononeko.miru.service
 
+import app.hononeko.miru.adapter.PlayerPlatformNormalizer
 import app.hononeko.miru.adapter.StreamTechnicalInfo
 import app.hononeko.miru.analytics.http.DecisionBreakdownDto
 import app.hononeko.miru.analytics.http.LibraryBreakdownDto
@@ -236,7 +237,12 @@ class StreamsAndUsersService(
             player =
                 StreamPlayerDto(
                     name = session.player.playerName,
-                    platform = session.player.playerPlatform,
+                    platform =
+                        PlayerPlatformNormalizer.resolvePlatform(
+                            platform = session.player.playerPlatform,
+                            product = session.player.playerProduct,
+                            title = session.player.playerName,
+                        ),
                     product = session.player.playerProduct,
                     machineId = session.player.playerMachineId,
                     ipAddress = session.player.ipAddress,
@@ -575,7 +581,12 @@ class StreamsAndUsersService(
             hwTranscode = streamTech.hwTranscode,
             videoResolution = streamTech.videoResolution,
             playerName = player.playerName,
-            playerPlatform = player.playerPlatform,
+            playerPlatform =
+                PlayerPlatformNormalizer.resolvePlatform(
+                    platform = player.playerPlatform,
+                    product = player.playerProduct,
+                    title = player.playerName,
+                ),
             playerProduct = player.playerProduct,
             location = player.location,
             startedAtMs = startedAtMs,

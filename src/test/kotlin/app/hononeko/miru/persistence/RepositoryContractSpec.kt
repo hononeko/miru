@@ -4255,7 +4255,7 @@ private fun FunSpecRootScope.historyAndStatsServiceTests(ctxProvider: () -> Cont
             aliceStats.longestBingeStreakDays shouldBe 2
             aliceStats.maxDailyPlays shouldBe 1
             aliceStats.mostRewatched.shouldBeEmpty()
-            aliceStats.topPlatforms.map { it.platform } shouldContainExactly listOf("Apple TV", "Web")
+            aliceStats.topPlatforms.map { it.platform } shouldContainExactly listOf("tvOS", "Web")
             aliceStats.libraryBreakdown.map { it.librarySectionKey } shouldContainExactly listOf("sec-movies", "sec-tv")
         }
     }
@@ -4523,7 +4523,7 @@ private fun FunSpecRootScope.advancedAnalyticsServiceTests(ctxProvider: () -> Co
             clients.players.first().name shouldBe "Plex for Apple TV"
             clients.players.first().playCount shouldBe 2L
             clients.players.first().percent shouldBe 50.0
-            clients.platforms.first().name shouldBe "Apple TV"
+            clients.platforms.first().name shouldBe "tvOS"
             clients.videoCodecs.any { it.name == "HEVC" } shouldBe true
             clients.transcodeReasons.map { it.name }.toSet() shouldBe
                 setOf("Video Transcode", "Audio Transcode", "Container Remux")

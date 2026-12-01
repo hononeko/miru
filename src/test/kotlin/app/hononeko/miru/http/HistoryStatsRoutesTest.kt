@@ -671,7 +671,7 @@ class HistoryStatsRoutesTest :
                     aliceStats.topMovies shouldHaveSize 2
                     aliceStats.topShows shouldHaveSize 1
                     aliceStats.topPlatforms.map { it.platform to it.playCount } shouldContainExactly
-                        listOf("Web" to 2L, "tvOS" to 1L)
+                        listOf("Chrome" to 2L, "tvOS" to 1L)
                     aliceStats.libraryBreakdown.map { it.librarySectionKey to it.playCount } shouldContainExactly
                         listOf("sec-movies" to 2L, "sec-anime" to 1L)
 
@@ -2356,6 +2356,130 @@ class HistoryStatsRoutesTest :
                         )
                     clientStats.platforms.map { it.name to it.playCount } shouldContainExactly
                         listOf("macOS" to 7L, "iOS" to 4L)
+
+                    // History list & detail DTOs normalize legacy Flutter/Android TV platform labels consistently
+                    val historyList =
+                        MiruJson.decodeFromString<HistoryListResponse>(
+                            client.get("/api/v1/history?pageSize=25") {
+                                cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    historyList.items.first { it.id == "h-short-1" }.playerPlatform shouldBe "iOS"
+                    historyList.items.first { it.id == "h-rewatch-1" }.playerPlatform shouldBe "macOS"
+
+                    val detail =
+                        MiruJson.decodeFromString<HistoryDetailResponse>(
+                            client.get("/api/v1/history/h-short-1") {
+                                cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    detail.player.playerPlatform shouldBe "iOS"
+                }
+            }
+        }
+
+        test("distinguishes Android TV from Android across history list, play detail, and client stats") {
+            createHistoryHarness().use { harness ->
+                val adminLogin = harness.authService.setupInitialAdmin("admin", "Admin-strong-password-123").shouldBeRight()
+                harness.serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-1",
+                            name = "Main Plex",
+                            serverType = "PLEX",
+                            machineId = "mach-atv-1",
+                            baseUrl = "http://plex:32400",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                harness.userRepo
+                    .upsert(
+                        UserRecord(
+                            id = "u-1",
+                            serverId = "srv-1",
+                            externalUserId = "ext-1",
+                            username = "alice",
+                            displayName = "Alice",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                harness.historyRepo
+                    .insert(
+                        historyMovieRecord(
+                            id = "h-atv-1",
+                            userId = "u-1",
+                            ratingKey = "mov-atv",
+                            title = "Dune",
+                            year = 2021,
+                            thumbPath = null,
+                            watchedDurationSec = 5_400,
+                            pausedDurationSec = 0,
+                            completionPercent = 98.0,
+                            streamTech = StreamTechRecord(streamDecision = "direct_play", hwTranscode = false),
+                            player =
+                                PlayerRecord(
+                                    playerName = "SHIELD Android TV",
+                                    playerPlatform = "Android",
+                                    playerProduct = "Plex for Android (TV)",
+                                ),
+                            startedAt = "2026-04-01T20:00:00Z",
+                            stoppedAt = "2026-04-01T21:30:00Z",
+                        ),
+                    ).shouldBeRight()
+                harness.historyRepo
+                    .insert(
+                        historyMovieRecord(
+                            id = "h-phone-1",
+                            userId = "u-1",
+                            ratingKey = "mov-phone",
+                            title = "Arrival",
+                            year = 2016,
+                            thumbPath = null,
+                            watchedDurationSec = 3_600,
+                            pausedDurationSec = 0,
+                            completionPercent = 95.0,
+                            streamTech = StreamTechRecord(streamDecision = "direct_play", hwTranscode = false),
+                            player =
+                                PlayerRecord(
+                                    playerName = "Pixel 9",
+                                    playerPlatform = "Android",
+                                    playerProduct = "Plex for Android (Mobile)",
+                                ),
+                            startedAt = "2026-04-02T20:00:00Z",
+                            stoppedAt = "2026-04-02T21:00:00Z",
+                        ),
+                    ).shouldBeRight()
+
+                testApplication {
+                    setupApp(harness)
+
+                    val clientStats =
+                        MiruJson.decodeFromString<ClientStatsResponse>(
+                            client.get("/api/v1/stats/clients?range=all") {
+                                cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    clientStats.platforms.map { it.name to it.playCount } shouldContainExactly
+                        listOf("Android TV" to 1L, "Android" to 1L)
+
+                    val historyList =
+                        MiruJson.decodeFromString<HistoryListResponse>(
+                            client.get("/api/v1/history?pageSize=25") {
+                                cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    historyList.items.first { it.id == "h-atv-1" }.playerPlatform shouldBe "Android TV"
+                    historyList.items.first { it.id == "h-phone-1" }.playerPlatform shouldBe "Android"
+
+                    val atvDetail =
+                        MiruJson.decodeFromString<HistoryDetailResponse>(
+                            client.get("/api/v1/history/h-atv-1") {
+                                cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    atvDetail.player.playerPlatform shouldBe "Android TV"
                 }
             }
         }

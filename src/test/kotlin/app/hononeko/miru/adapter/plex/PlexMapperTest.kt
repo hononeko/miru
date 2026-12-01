@@ -612,6 +612,13 @@ class PlexMapperTest :
             mappedPlatform(
                 """{"machineIdentifier":"m5","product":"Plezy","platform":"Generic","title":"Living Room"}""",
             ).shouldBeNull()
+            mappedPlatform(
+                """{"machineIdentifier":"m6","product":"Plex for Android (TV)","platform":"Android",""" +
+                    """"device":"SHIELD Android TV","title":"SHIELD"}""",
+            ) shouldBe "Android TV"
+            mappedPlatform(
+                """{"machineIdentifier":"m7","product":"Plexamp","platform":"Android","device":"Pixel 9","title":"Pixel 9"}""",
+            ) shouldBe "Android"
         }
 
         test("mapLibraryItem parses genres, directors, top-10 cast, and studio from Plex metadata") {

@@ -118,7 +118,8 @@ describe('Year in Review (/wrapped)', () => {
 			}
 		});
 		expect(screen.queryByRole('radiogroup', { name: 'Year in Review scope' })).toBeNull();
-		expect(screen.getByText('Apple TV')).toBeTruthy();
+		expect(screen.getByRole('heading', { name: `Monthly Activity (${currentYear})` })).toBeTruthy();
+		expect(screen.queryByRole('heading', { name: /Top Platforms/ })).toBeNull();
 		expect(screen.getByRole('heading', { name: `Top Movies (${currentYear})` })).toBeTruthy();
 		expect(screen.getByRole('heading', { name: `Top Shows (${currentYear})` })).toBeTruthy();
 		expect(screen.getByRole('heading', { name: `Most Rewatched (${currentYear})` })).toBeTruthy();

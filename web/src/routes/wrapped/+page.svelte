@@ -20,7 +20,7 @@
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { serversStore } from '$stores/servers.svelte';
-	import { cn, formatCount, formatDurationSec, formatStatPercent, statBarScale } from '$lib/utils';
+	import { cn, formatCount, formatDurationSec, formatStatPercent } from '$lib/utils';
 	import {
 		buildDuplicateTitleSet,
 		formatMediaTitleWithYear,
@@ -550,59 +550,24 @@
 				</section>
 			{/if}
 
-			<!-- Monthly Activity + Top Platforms -->
-			<section class="grid grid-cols-1 gap-4 lg:grid-cols-12">
-				<div class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs lg:col-span-7 dark:shadow-none">
-					<div class="flex items-center justify-between gap-2">
-						<h2 class="font-heading text-sm font-semibold text-fg-primary">
-							Monthly Activity ({wrapped.year})
-						</h2>
-						{#if wrapped.peakMonth}
-							<Tag tone="neutral">Peak: {wrapped.peakMonth}</Tag>
-						{/if}
-					</div>
-					<BarChart
-						points={monthBars}
-						heightClass="h-44"
-						formatTick={formatMonthTick}
-						ariaLabel={analyticsMetric === 'duration'
-							? `Monthly watch time for ${wrapped.year}`
-							: `Monthly plays for ${wrapped.year}`}
-					/>
-				</div>
-
-				<div use:smoothResize class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs lg:col-span-5 dark:shadow-none">
+			<!-- Monthly Activity -->
+			<section class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none">
+				<div class="flex items-center justify-between gap-2">
 					<h2 class="font-heading text-sm font-semibold text-fg-primary">
-						Top Platforms ({wrapped.year})
+						Monthly Activity ({wrapped.year})
 					</h2>
-					{#if wrapped.topPlatforms.length === 0}
-						<EmptyState compact title={`No platform activity recorded for ${wrapped.year}`} />
-					{:else}
-						<div class="flex flex-col gap-2.5">
-							{#each wrapped.topPlatforms.slice(0, 5) as plat, idx (plat.platform)}
-								<div class="flex flex-col gap-1">
-									<div class="flex items-center justify-between gap-2 text-xs">
-										<span class="truncate font-medium text-fg-primary">{plat.platform}</span>
-										<span class="shrink-0 font-mono text-xs text-fg-secondary tabular-nums">
-											{analyticsMetric === 'duration'
-												? formatDurationSec(plat.watchDurationSec)
-												: formatCount(plat.playCount, 'play', 'plays')} · {formatStatPercent(plat.percent, 0)}
-										</span>
-									</div>
-									<div class="h-1.5 w-full overflow-hidden rounded-full bg-subtle">
-										<div
-											class={cn(
-												'h-full w-full origin-left rounded-full transition-transform duration-500 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
-												idx === 0 ? 'bg-chart-1' : 'bg-chart-2'
-											)}
-											style:transform={statBarScale(plat.percent)}
-										></div>
-									</div>
-								</div>
-							{/each}
-						</div>
+					{#if wrapped.peakMonth}
+						<Tag tone="neutral">Peak: {wrapped.peakMonth}</Tag>
 					{/if}
 				</div>
+				<BarChart
+					points={monthBars}
+					heightClass="h-44"
+					formatTick={formatMonthTick}
+					ariaLabel={analyticsMetric === 'duration'
+						? `Monthly watch time for ${wrapped.year}`
+						: `Monthly plays for ${wrapped.year}`}
+				/>
 			</section>
 
 			<!-- Top Movies, Top Shows & Most Rewatched -->

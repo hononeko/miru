@@ -1,6 +1,6 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
-	import { onMount } from 'svelte';
+	import { onMount, tick } from 'svelte';
 	import { page } from '$app/state';
 	import { Popover } from 'bits-ui';
 	import { api } from '$api/client';
@@ -12,6 +12,8 @@
 	import Sparkles from '@lucide/svelte/icons/sparkles';
 	import Check from '@lucide/svelte/icons/check';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
+	import PanelLeftClose from '@lucide/svelte/icons/panel-left-close';
+	import PanelLeftOpen from '@lucide/svelte/icons/panel-left-open';
 	import Sun from '@lucide/svelte/icons/sun';
 	import Moon from '@lucide/svelte/icons/moon';
 	import LogOut from '@lucide/svelte/icons/log-out';
@@ -31,9 +33,11 @@
 	import { streamsStore } from '$stores/streams.svelte';
 	import { themeStore } from '$stores/theme.svelte';
 	import { cn } from '$lib/utils';
+	import { hasOpenDialog, isEditableElement } from '$lib/actions/searchShortcut';
 	import { describeLiveConnection } from '$lib/liveConnection';
+	import { lockPageScroll } from '$lib/scrollLock';
 	import { getServerStatus } from '$lib/serverStatus';
-	import { MOBILE_VIEWPORT_QUERY, useMediaQuery } from '$lib/viewport';
+	import { MOBILE_VIEWPORT_QUERY, TABLET_VIEWPORT_QUERY, useMediaQuery } from '$lib/viewport';
 
 	type Props = {
 		children?: Snippet;
@@ -42,13 +46,84 @@
 	let { children }: Props = $props();
 
 	const signOutTitleId = 'sidebar-sign-out-title';
+	const SIDEBAR_COLLAPSED_STORAGE_KEY = 'miru-sidebar-collapsed';
+
+	function readDesktopCollapsed(): boolean {
+		if (typeof window === 'undefined') return false;
+		try {
+			return window.localStorage.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY) === 'true';
+		} catch {
+			return false;
+		}
+	}
+
+	function writeDesktopCollapsed(collapsed: boolean): void {
+		if (typeof document !== 'undefined') {
+			if (collapsed) {
+				document.documentElement.dataset.sidebarCollapsed = 'true';
+			} else {
+				delete document.documentElement.dataset.sidebarCollapsed;
+			}
+		}
+		if (typeof window === 'undefined') return;
+		try {
+			window.localStorage.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, collapsed ? 'true' : 'false');
+		} catch {
+			// Ignore storage quota or private-mode failures
+		}
+	}
 
 	let serverVersion = $state<string | null>(null);
 	let updateAvailable = $state(false);
 	let availableUpdateVersion = $state<string | null>(null);
 	let signOutOpen = $state(false);
+	let collapsedStatusOpen = $state(false);
 	let manageSheetOpen = $state(false);
+	let desktopCollapsed = $state(readDesktopCollapsed());
+	let tabletExpanded = $state(false);
+	let collapseToggleBtn = $state<HTMLButtonElement | null>(null);
+	let expandToggleBtn = $state<HTMLButtonElement | null>(null);
 	const isMobileViewport = useMediaQuery(MOBILE_VIEWPORT_QUERY);
+	const isTabletViewport = useMediaQuery(TABLET_VIEWPORT_QUERY);
+	const isTablet = $derived(isTabletViewport.current);
+	const isTabletOverlay = $derived(isTablet && tabletExpanded);
+	const isCollapsed = $derived(isTablet ? !tabletExpanded : desktopCollapsed);
+
+	async function openTabletDrawer() {
+		tabletExpanded = true;
+		await tick();
+		collapseToggleBtn?.focus();
+	}
+
+	async function closeTabletDrawer(options: { restoreFocus?: boolean } = {}) {
+		tabletExpanded = false;
+		if (options.restoreFocus) {
+			await tick();
+			expandToggleBtn?.focus();
+		}
+	}
+
+	async function toggleDesktopSidebar(options: { preserveToggleFocus?: boolean } = {}) {
+		const next = !desktopCollapsed;
+		desktopCollapsed = next;
+		writeDesktopCollapsed(next);
+		if (options.preserveToggleFocus) {
+			await tick();
+			(next ? expandToggleBtn : collapseToggleBtn)?.focus();
+		}
+	}
+
+	function handleSidebarToggleClick() {
+		if (isTablet) {
+			if (tabletExpanded) {
+				void closeTabletDrawer({ restoreFocus: true });
+			} else {
+				void openTabletDrawer();
+			}
+		} else {
+			void toggleDesktopSidebar({ preserveToggleFocus: true });
+		}
+	}
 
 	onMount(() => {
 		if (typeof window === 'undefined') return;
@@ -60,6 +135,46 @@
 				}
 			})
 			.catch(() => {});
+
+		const onKeyDown = (event: KeyboardEvent) => {
+			if (event.defaultPrevented) return;
+			if (event.key === 'Escape' && isTabletOverlay) {
+				if (signOutOpen || preferencesStore.modalOpen || hasOpenDialog()) return;
+				event.preventDefault();
+				void closeTabletDrawer({ restoreFocus: true });
+				return;
+			}
+			if (
+				(event.ctrlKey || event.metaKey) &&
+				!event.altKey &&
+				!event.shiftKey &&
+				event.key.toLowerCase() === 'b'
+			) {
+				if (isMobileViewport.current) return;
+				if (
+					isEditableElement(event.target) ||
+					isEditableElement(document.activeElement) ||
+					hasOpenDialog()
+				) {
+					return;
+				}
+				event.preventDefault();
+				if (isTablet) {
+					if (tabletExpanded) {
+						void closeTabletDrawer({ restoreFocus: true });
+					} else {
+						void openTabletDrawer();
+					}
+				} else {
+					void toggleDesktopSidebar();
+				}
+			}
+		};
+
+		window.addEventListener('keydown', onKeyDown);
+		return () => {
+			window.removeEventListener('keydown', onKeyDown);
+		};
 	});
 
 	$effect(() => {
@@ -149,6 +264,8 @@
 		if (nextPathname !== lastPathname) {
 			lastPathname = nextPathname;
 			manageSheetOpen = false;
+			tabletExpanded = false;
+			collapsedStatusOpen = false;
 		}
 	});
 
@@ -159,6 +276,36 @@
 			manageSheetOpen = false;
 		}
 		wasMobileViewport = mobileNow;
+	});
+
+	$effect(() => {
+		if (!isTablet && tabletExpanded) {
+			tabletExpanded = false;
+		}
+	});
+
+	$effect(() => {
+		if (typeof document === 'undefined') return;
+		if (desktopCollapsed) {
+			document.documentElement.dataset.sidebarCollapsed = 'true';
+		} else {
+			delete document.documentElement.dataset.sidebarCollapsed;
+		}
+	});
+
+	$effect(() => {
+		if (!isTabletOverlay) return;
+		return lockPageScroll();
+	});
+
+	$effect(() => {
+		if (isCollapsed) {
+			if (!authStore.loggingOut && signOutOpen) {
+				signOutOpen = false;
+			}
+		} else if (collapsedStatusOpen) {
+			collapsedStatusOpen = false;
+		}
 	});
 
 	$effect(() => {
@@ -239,10 +386,71 @@
 			mobileLabel: connectionShortLabel
 		};
 	});
+
+	const collapsedStatus = $derived.by(() => {
+		if (serversStore.hasMultipleServers) {
+			const statuses = serversStore.configuredServers.map((server) => ({
+				server,
+				status: getServerStatus(server, { stale: serversStore.stale })
+			}));
+			const allUnknown =
+				serversStore.stale ||
+				(statuses.length > 0 && statuses.every(({ status }) => status.kind === 'unknown'));
+			const upCount = statuses.filter(
+				({ status }) => status.kind !== 'offline' && status.kind !== 'unknown'
+			).length;
+			const degraded =
+				(!allUnknown && upCount < statuses.length) ||
+				streamsStore.status === 'offline' ||
+				serversStore.allOffline;
+			const reconnecting =
+				!degraded &&
+				(statuses.some(({ status }) => status.kind === 'reconnecting') ||
+					streamsStore.status === 'reconnecting' ||
+					streamsStore.status === 'connecting');
+			const compactCount = allUnknown ? `?/${statuses.length}` : `${upCount}/${statuses.length}`;
+			const ariaLabel = allUnknown
+				? `${compactCount} server status unknown. Live updates: ${liveUpdatesDisplay.label}`
+				: `${compactCount} servers up. Live updates: ${liveUpdatesDisplay.label}. ${statuses
+						.map(({ server, status }) => `${server.name} ${status.label}`)
+						.join(', ')}`;
+			return {
+				compactCount,
+				degraded,
+				dotClass: degraded
+					? 'bg-danger'
+					: reconnecting
+						? 'bg-warning animate-pulse motion-reduce:animate-none'
+						: allUnknown
+							? 'bg-fg-muted'
+							: liveUpdatesDisplay.dotClass,
+				ariaLabel,
+				title: `Media servers (${compactCount}) · Live updates: ${liveUpdatesDisplay.label}`
+			};
+		}
+
+		const degraded = singleServerDisplay.tone === 'danger';
+		return {
+			compactCount: null,
+			degraded,
+			dotClass: singleServerDisplay.dotClass,
+			ariaLabel: singleServerDisplay.srDescription
+				? `${singleServerDisplay.name}: ${singleServerDisplay.label}. ${singleServerDisplay.srDescription}`
+				: `${singleServerDisplay.name}: ${singleServerDisplay.label}`,
+			title: singleServerDisplay.title
+		};
+	});
+
 	const principalLabel = $derived(authStore.principal?.displayName || authStore.principal?.username || 'Guest');
 
 	function handleSignOutOpenChange(open: boolean) {
 		if (!authStore.loggingOut) signOutOpen = open;
+	}
+
+	function handleNavLinkClick() {
+		if (isTabletOverlay) {
+			void closeTabletDrawer({ restoreFocus: false });
+		}
 	}
 </script>
 
@@ -254,270 +462,425 @@
 	Skip to content
 </a>
 <div class="flex min-h-dvh w-full bg-canvas text-fg-primary">
-	<!-- EXPANDED DESKTOP SIDEBAR (lg: >=1024px) -->
+	<!-- TABLET OVERLAY BACKDROP & LAYOUT SPACER (md: 768px..1023px when expanded) -->
+	{#if isTabletOverlay}
+		<div
+			aria-hidden="true"
+			data-testid="sidebar-backdrop"
+			onclick={() => void closeTabletDrawer({ restoreFocus: false })}
+			class="animate-fade-in fixed inset-0 z-40 hidden bg-black/50 backdrop-blur-[2px] md:block lg:hidden"
+		></div>
+		<div aria-hidden="true" class="hidden w-[68px] shrink-0 md:block lg:hidden"></div>
+	{/if}
+
+	<!-- UNIFIED COLLAPSIBLE SIDEBAR (md+: >=768px) -->
 	<aside
-		class="hidden lg:flex lg:w-60 lg:shrink-0 lg:flex-col lg:justify-between border-r border-border bg-surface p-4 sticky top-0 h-dvh"
+		data-testid="app-sidebar"
+		data-collapsed={isCollapsed ? 'true' : 'false'}
+		data-overlay={isTabletOverlay ? 'true' : 'false'}
+		class={cn(
+			'hidden md:flex shrink-0 flex-col justify-between overflow-x-hidden border-r bg-surface',
+			isTabletOverlay
+				? 'animate-drawer-in fixed inset-y-0 left-0 z-50 h-dvh w-60 border-border-strong p-4 shadow-xl'
+				: cn(
+						'sticky top-0 h-dvh border-border transition-[width] duration-[220ms] ease-[var(--ease-out-quart)] motion-reduce:transition-none',
+						isCollapsed ? 'w-[68px] items-center px-2 py-4' : 'w-60 p-4'
+					)
+		)}
 	>
-		<div class="flex flex-col gap-4">
-			<div class="flex items-center justify-between px-1">
-				<a href="/" class="group flex items-center gap-2.5">
-					<MiruLogo size={30} />
-					<span class="font-display text-xl font-bold tracking-wide text-fg-primary">Miru</span>
-				</a>
+		{#if isCollapsed}
+			<div class="flex w-full flex-col items-center gap-3">
+				<div class="flex flex-col items-center gap-2">
+					<a
+						href="/"
+						aria-label="Miru Home"
+						title="Miru"
+						class="group inline-flex h-9 w-9 items-center justify-center rounded-lg transition-colors hover:bg-elevated"
+					>
+						<MiruLogo size={28} />
+					</a>
+					<button
+						bind:this={expandToggleBtn}
+						type="button"
+						onclick={handleSidebarToggleClick}
+						aria-label="Expand sidebar"
+						aria-expanded="false"
+						title="Expand sidebar (Ctrl+B)"
+						data-testid="sidebar-toggle"
+						class="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-fg-muted transition-[background-color,color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-elevated hover:text-fg-primary active:scale-90 motion-reduce:transition-none motion-reduce:active:scale-100"
+					>
+						<PanelLeftOpen aria-hidden="true" class="h-4 w-4" />
+					</button>
+				</div>
+
+				<div class="h-px w-8 bg-border"></div>
+
+				<nav
+					aria-label="Primary navigation"
+					data-sveltekit-preload-code="viewport"
+					class="flex w-full flex-col items-center gap-1"
+				>
+					{#each navItems as item}
+						{@const active = isActive(item.href, page.url.pathname)}
+						{@const Icon = item.icon}
+						{@const collapsedTitle =
+							item.updateAvailable && updateTitle
+								? updateTitle
+								: item.badge
+									? `${item.label} (${item.badge})`
+									: item.label}
+						{@const collapsedAriaLabel =
+							item.updateAvailable && updateTitle
+								? `${item.label} — ${updateTitle}`
+								: item.badge
+									? `${item.label} ${item.badge}`
+									: item.label}
+						{#if item.href === '/admin'}
+							<div class="my-1 h-px w-8 bg-border"></div>
+						{/if}
+						<a
+							href={item.href}
+							aria-current={active ? 'page' : undefined}
+							aria-label={collapsedAriaLabel}
+							title={collapsedTitle}
+							class={cn(
+								'group relative flex h-10 w-10 items-center justify-center rounded-lg transition-[background-color,color,transform] duration-150 ease-[var(--ease-out-quart)] active:scale-95 motion-reduce:transition-none motion-reduce:active:scale-100',
+								active
+									? 'bg-primary-soft text-primary-text'
+									: 'text-fg-muted hover:bg-elevated hover:text-fg-primary'
+							)}
+						>
+							<Icon aria-hidden="true" class="h-4 w-4 shrink-0" />
+							{#if item.badge}
+								<span
+									aria-hidden="true"
+									data-testid="collapsed-live-badge"
+									class="absolute -top-1 -right-1 flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-cyan px-1 font-mono text-xs leading-none font-bold text-cyan-fg ring-2 ring-surface tabular-nums"
+								>
+									{item.badge}
+								</span>
+							{:else if item.updateAvailable}
+								<span
+									aria-hidden="true"
+									data-testid="sidebar-admin-update-dot"
+									class="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-primary ring-2 ring-surface"
+								></span>
+							{/if}
+						</a>
+					{/each}
+				</nav>
 			</div>
 
-			<div class="h-px bg-border"></div>
-
-			<nav aria-label="Primary navigation" data-sveltekit-preload-code="viewport" class="flex flex-col gap-1">
-				{#each navItems as item}
-					{@const active = isActive(item.href, page.url.pathname)}
-					{@const Icon = item.icon}
-					{#if item.href === '/admin'}
-						<div class="my-1.5 h-px bg-border"></div>
-					{/if}
-					<a
-						href={item.href}
-						aria-current={active ? 'page' : undefined}
-						title={item.updateAvailable ? updateTitle : undefined}
+			<div class="flex flex-col items-center gap-2">
+				<Popover.Root bind:open={collapsedStatusOpen}>
+					<Popover.Trigger
+						type="button"
+						aria-label={collapsedStatus.ariaLabel}
+						title={collapsedStatus.title}
+						data-testid="collapsed-server-status-trigger"
+						data-degraded={collapsedStatus.degraded ? 'true' : 'false'}
 						class={cn(
-							'group flex items-center justify-between rounded-lg px-3 py-2 font-heading text-[13px] transition-[background-color,color,transform] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.985] motion-reduce:active:scale-100',
-							active
-								? 'bg-primary-soft font-semibold text-fg-primary'
-								: 'font-medium text-fg-secondary hover:bg-elevated hover:text-fg-primary'
+							'inline-flex h-9 cursor-pointer items-center justify-center gap-1 rounded-lg border transition-[border-color,background-color,color,transform] duration-150 active:scale-95 motion-reduce:transition-none motion-reduce:active:scale-100 data-[state=open]:border-border-strong',
+							collapsedStatus.compactCount ? 'min-w-10 px-1.5' : 'w-9',
+							collapsedStatus.degraded
+								? 'border-danger/40 bg-danger-soft text-danger hover:border-danger/60'
+								: 'border-border bg-elevated text-fg-secondary hover:border-border-strong hover:text-fg-primary'
 						)}
 					>
-						<span class="flex items-center gap-2.5">
-							<Icon
-								class={cn(
-									'h-4 w-4 transition-colors duration-150',
-									active ? 'text-primary-text' : 'text-fg-muted group-hover:text-fg-primary'
-								)}
-							/>
-							{item.label}
-						</span>
-						{#if item.badge}
-							<span class="rounded-full bg-cyan px-2 py-0.5 font-mono text-xs font-semibold text-cyan-fg tabular-nums">
-								{item.badge}
-							</span>
-						{:else if item.updateAvailable}
-							<span
-								data-testid="admin-update-badge"
-								class="rounded-full bg-primary px-2 py-0.5 font-heading text-xs font-semibold text-primary-fg"
-							>
-								Update
+						<span aria-hidden="true" class={cn('h-2 w-2 shrink-0 rounded-full', collapsedStatus.dotClass)}></span>
+						{#if collapsedStatus.compactCount}
+							<span aria-hidden="true" class="font-mono text-xs leading-none font-semibold tabular-nums">
+								{collapsedStatus.compactCount}
 							</span>
 						{/if}
-					</a>
-				{/each}
-			</nav>
-		</div>
+					</Popover.Trigger>
+					<Popover.Portal>
+						<Popover.Content
+							side="right"
+							align="end"
+							sideOffset={10}
+							collisionPadding={12}
+							aria-label="Server and live connection status"
+							data-testid="collapsed-server-status-popover"
+							class="miru-popover z-50 w-64 max-w-[calc(100vw-1.5rem)] rounded-xl border border-border-strong bg-surface p-3 text-fg-primary shadow-xl outline-none"
+						>
+							<Popover.Arrow class="text-border-strong" width={10} height={5} />
+							{#if serversStore.hasMultipleServers}
+								<div class="flex flex-col gap-2">
+									<p class="font-heading text-xs font-semibold text-fg-muted">
+										Media servers
+									</p>
+									<ServerStatusList servers={serversStore.configuredServers} stale={serversStore.stale} />
+									<div
+										class="mt-0.5 flex items-center justify-between gap-2 border-t border-border pt-2"
+										title={liveUpdatesDisplay.title}
+										data-testid="collapsed-live-connection-status"
+										data-status={streamsStore.status}
+									>
+										<span class="flex min-w-0 items-center gap-2 font-heading text-xs font-semibold text-fg-primary">
+											<span class={cn('h-2 w-2 shrink-0 rounded-full', liveUpdatesDisplay.dotClass)}></span>
+											<span class="truncate">Live updates</span>
+										</span>
+										<span class={cn('shrink-0 font-heading text-xs font-semibold', liveUpdatesDisplay.textClass)}>
+											{liveUpdatesDisplay.label}
+										</span>
+									</div>
+								</div>
+							{:else}
+								<div
+									class="flex flex-col gap-1.5"
+									data-testid="collapsed-live-connection-status"
+									data-status={streamsStore.status}
+									data-server-id={singleServer?.id}
+									data-server-status={singleServerStatus?.kind}
+								>
+									<div class="flex items-center justify-between gap-2">
+										<span class="flex min-w-0 items-center gap-2 font-heading text-xs font-semibold text-fg-primary">
+											<span aria-hidden="true" class={cn('h-2 w-2 shrink-0 rounded-full', singleServerDisplay.dotClass)}></span>
+											<span class="truncate">{singleServerDisplay.name}</span>
+										</span>
+										<span class={cn('shrink-0 font-heading text-xs font-semibold', singleServerDisplay.textClass)}>
+											{singleServerDisplay.label}
+										</span>
+									</div>
+									{#if singleServerDisplay.srDescription}
+										<p class="text-xs text-fg-muted">{singleServerDisplay.srDescription}</p>
+									{/if}
+								</div>
+							{/if}
+							{#if serverVersion}
+								<p class="mt-2 border-t border-border pt-2 text-center font-mono text-xs text-fg-muted tabular-nums">
+									Miru v{serverVersion}
+								</p>
+							{/if}
+						</Popover.Content>
+					</Popover.Portal>
+				</Popover.Root>
 
-		<div class="flex flex-col gap-2.5">
-			{#if serversStore.hasMultipleServers}
-				<div class="flex flex-col rounded-lg border border-border bg-canvas" data-testid="sidebar-server-status">
-					<div class="flex flex-col gap-2 px-3 pt-2 pb-2.5">
-						<p class="font-heading text-xs font-semibold text-fg-muted">
-							Media servers
-						</p>
-						<ServerStatusList servers={serversStore.configuredServers} stale={serversStore.stale} />
-					</div>
-					<div
-						class="flex items-center justify-between gap-2 border-t border-border px-3 py-2"
-						title={liveUpdatesDisplay.title}
-						data-testid="live-connection-status"
-						data-status={streamsStore.status}
-					>
-						<span class="flex min-w-0 items-center gap-2 font-heading text-xs font-semibold text-fg-primary">
-							<span class={cn('h-2 w-2 shrink-0 rounded-full', liveUpdatesDisplay.dotClass)}></span>
-							<span class="truncate">Live updates</span>
-						</span>
-						<span class={cn('shrink-0 font-heading text-xs font-semibold', liveUpdatesDisplay.textClass)}>
-							{liveUpdatesDisplay.label}
-						</span>
-					</div>
-				</div>
-			{:else}
-				<div
-					class="flex items-center justify-between gap-2 rounded-lg border border-border bg-canvas px-3 py-2"
-					title={singleServerDisplay.title}
-					data-testid="live-connection-status"
-					data-status={streamsStore.status}
-					data-server-id={singleServer?.id}
-					data-server-status={singleServerStatus?.kind}
+				<button
+					type="button"
+					onclick={() => void preferencesStore.toggleTheme()}
+					aria-label="Toggle color theme"
+					title={themeStore.resolved === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+					class="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg text-fg-secondary transition-[background-color,color,transform] duration-150 hover:bg-elevated hover:text-fg-primary active:scale-90 motion-reduce:transition-none motion-reduce:active:scale-100"
 				>
-					<span class="flex min-w-0 items-center gap-2 font-heading text-xs font-semibold text-fg-primary">
-						<span aria-hidden="true" class={cn('h-2 w-2 shrink-0 rounded-full', singleServerDisplay.dotClass)}></span>
-						<span class="truncate">
-							{singleServerDisplay.name}
-						</span>
-					</span>
-					<span class={cn('shrink-0 font-heading text-xs font-semibold', singleServerDisplay.textClass)}>
-						{singleServerDisplay.label}
-						{#if singleServerDisplay.srDescription}
-							<span class="sr-only">: {singleServerDisplay.srDescription}</span>
+					{#key themeStore.resolved}
+						{#if themeStore.resolved === 'dark'}
+							<Sun class="animate-icon-pop h-4 w-4" />
+						{:else}
+							<Moon class="animate-icon-pop h-4 w-4" />
 						{/if}
-					</span>
-				</div>
-			{/if}
+					{/key}
+				</button>
 
-			<div class="flex items-center justify-between gap-1 rounded-lg border border-border bg-elevated px-2 py-1.5">
 				<button
 					type="button"
 					onclick={() => preferencesStore.openModal()}
-					class="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md px-1 py-0.5 text-left transition-colors hover:bg-surface"
+					aria-label="Open user preferences"
+					title={authStore.principal ? principalLabel : 'User preferences'}
+					class="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-full ring-2 ring-border transition-transform duration-150 ease-[var(--ease-out-quart)] hover:scale-105 hover:ring-border-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:hover:scale-100"
 				>
-					<!-- The visible name and role start the button's name (WCAG 2.5.3); the avatar repeats the name -->
 					<ProxiedImage
 						src={authStore.principal?.avatarUrl}
 						alt=""
 						fallbackLabel={principalLabel}
 						variant="avatar"
-						class="h-7 w-7 text-xs"
+						class="h-9 w-9 text-xs"
 					/>
-					<div class="min-w-0">
-						<p class="truncate font-heading text-xs font-semibold text-fg-primary">
-							{principalLabel}
-						</p>
-						<p class="text-xs text-fg-muted">
-							{authStore.principal?.role === 'ADMIN' ? 'Admin' : 'User'}
-						</p>
-					</div>
-					<span class="sr-only">Open user preferences</span>
 				</button>
-				<div class="flex shrink-0 items-center gap-1">
+			</div>
+		{:else}
+			<div class="flex min-w-[207px] flex-col gap-4">
+				<div class="flex items-center justify-between gap-2 px-1">
+					<a href="/" onclick={handleNavLinkClick} class="group flex min-w-0 items-center gap-2.5 whitespace-nowrap">
+						<MiruLogo size={30} class="shrink-0" />
+						<span class="font-display text-xl font-bold tracking-wide text-fg-primary">Miru</span>
+					</a>
+					<button
+						bind:this={collapseToggleBtn}
+						type="button"
+						onclick={handleSidebarToggleClick}
+						aria-label="Collapse sidebar"
+						aria-expanded="true"
+						title="Collapse sidebar (Ctrl+B)"
+						data-testid="sidebar-toggle"
+						class="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-fg-muted transition-[background-color,color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-elevated hover:text-fg-primary active:scale-90 motion-reduce:transition-none motion-reduce:active:scale-100"
+					>
+						<PanelLeftClose aria-hidden="true" class="h-4 w-4" />
+					</button>
+				</div>
+
+				<div class="h-px bg-border"></div>
+
+				<nav aria-label="Primary navigation" data-sveltekit-preload-code="viewport" class="flex flex-col gap-1">
+					{#each navItems as item}
+						{@const active = isActive(item.href, page.url.pathname)}
+						{@const Icon = item.icon}
+						{#if item.href === '/admin'}
+							<div class="my-1.5 h-px bg-border"></div>
+						{/if}
+						<a
+							href={item.href}
+							onclick={handleNavLinkClick}
+							aria-current={active ? 'page' : undefined}
+							title={item.updateAvailable ? updateTitle : undefined}
+							class={cn(
+								'group flex items-center justify-between gap-2 whitespace-nowrap rounded-lg px-3 py-2 font-heading text-[13px] transition-[background-color,color,transform] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.985] motion-reduce:active:scale-100',
+								active
+									? 'bg-primary-soft font-semibold text-fg-primary'
+									: 'font-medium text-fg-secondary hover:bg-elevated hover:text-fg-primary'
+							)}
+						>
+							<span class="flex min-w-0 items-center gap-2.5">
+								<Icon
+									class={cn(
+										'h-4 w-4 shrink-0 transition-colors duration-150',
+										active ? 'text-primary-text' : 'text-fg-muted group-hover:text-fg-primary'
+									)}
+								/>
+								<span class="truncate">{item.label}</span>
+							</span>
+							{#if item.badge}
+								<span class="shrink-0 rounded-full bg-cyan px-2 py-0.5 font-mono text-xs font-semibold text-cyan-fg tabular-nums">
+									{item.badge}
+								</span>
+							{:else if item.updateAvailable}
+								<span
+									data-testid="admin-update-badge"
+									class="shrink-0 rounded-full bg-primary px-2 py-0.5 font-heading text-xs font-semibold text-primary-fg"
+								>
+									Update
+								</span>
+							{/if}
+						</a>
+					{/each}
+				</nav>
+			</div>
+
+			<div class="flex min-w-[207px] flex-col gap-2.5">
+				{#if serversStore.hasMultipleServers}
+					<div class="flex flex-col rounded-lg border border-border bg-canvas" data-testid="sidebar-server-status">
+						<div class="flex flex-col gap-2 px-3 pt-2 pb-2.5">
+							<p class="whitespace-nowrap font-heading text-xs font-semibold text-fg-muted">
+								Media servers
+							</p>
+							<ServerStatusList servers={serversStore.configuredServers} stale={serversStore.stale} />
+						</div>
+						<div
+							class="flex items-center justify-between gap-2 whitespace-nowrap border-t border-border px-3 py-2"
+							title={liveUpdatesDisplay.title}
+							data-testid="live-connection-status"
+							data-status={streamsStore.status}
+						>
+							<span class="flex min-w-0 items-center gap-2 font-heading text-xs font-semibold text-fg-primary">
+								<span class={cn('h-2 w-2 shrink-0 rounded-full', liveUpdatesDisplay.dotClass)}></span>
+								<span class="truncate">Live updates</span>
+							</span>
+							<span class={cn('shrink-0 font-heading text-xs font-semibold', liveUpdatesDisplay.textClass)}>
+								{liveUpdatesDisplay.label}
+							</span>
+						</div>
+					</div>
+				{:else}
+					<div
+						class="flex items-center justify-between gap-2 whitespace-nowrap rounded-lg border border-border bg-canvas px-3 py-2"
+						title={singleServerDisplay.title}
+						data-testid="live-connection-status"
+						data-status={streamsStore.status}
+						data-server-id={singleServer?.id}
+						data-server-status={singleServerStatus?.kind}
+					>
+						<span class="flex min-w-0 items-center gap-2 font-heading text-xs font-semibold text-fg-primary">
+							<span aria-hidden="true" class={cn('h-2 w-2 shrink-0 rounded-full', singleServerDisplay.dotClass)}></span>
+							<span class="truncate">
+								{singleServerDisplay.name}
+							</span>
+						</span>
+						<span class={cn('shrink-0 font-heading text-xs font-semibold', singleServerDisplay.textClass)}>
+							{singleServerDisplay.label}
+							{#if singleServerDisplay.srDescription}
+								<span class="sr-only">: {singleServerDisplay.srDescription}</span>
+							{/if}
+						</span>
+					</div>
+				{/if}
+
+				<div class="flex items-center justify-between gap-1 rounded-lg border border-border bg-elevated px-2 py-1.5">
 					<button
 						type="button"
-						onclick={() => void preferencesStore.toggleTheme()}
-						aria-label="Toggle color theme"
-						class="inline-flex h-7 w-7 items-center justify-center rounded-md text-fg-secondary transition-[background-color,color,transform] duration-150 hover:bg-surface hover:text-fg-primary active:scale-90 motion-reduce:active:scale-100 cursor-pointer"
+						onclick={() => preferencesStore.openModal()}
+						class="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md px-1 py-0.5 text-left transition-colors hover:bg-surface"
 					>
-						{#key themeStore.resolved}
-							{#if themeStore.resolved === 'dark'}
-								<Sun class="animate-icon-pop h-3.5 w-3.5" />
-							{:else}
-								<Moon class="animate-icon-pop h-3.5 w-3.5" />
-							{/if}
-						{/key}
+						<!-- The visible name and role start the button's name (WCAG 2.5.3); the avatar repeats the name -->
+						<ProxiedImage
+							src={authStore.principal?.avatarUrl}
+							alt=""
+							fallbackLabel={principalLabel}
+							variant="avatar"
+							class="h-7 w-7 text-xs"
+						/>
+						<div class="min-w-0">
+							<p class="truncate font-heading text-xs font-semibold text-fg-primary">
+								{principalLabel}
+							</p>
+							<p class="text-xs text-fg-muted">
+								{authStore.principal?.role === 'ADMIN' ? 'Admin' : 'User'}
+							</p>
+						</div>
+						<span class="sr-only">Open user preferences</span>
 					</button>
-					{#if authStore.authMode !== 'none' && authStore.authenticated}
-						<Popover.Root bind:open={() => signOutOpen, handleSignOutOpenChange}>
-							<Popover.Trigger
-								type="button"
-								aria-label="Sign out"
-								class="inline-flex h-7 w-7 items-center justify-center rounded-md text-fg-secondary transition-[background-color,color,transform] duration-150 hover:bg-danger-soft hover:text-danger active:scale-90 motion-reduce:active:scale-100 cursor-pointer data-[state=open]:bg-danger-soft data-[state=open]:text-danger"
-							>
-								<LogOut class="h-3.5 w-3.5" />
-							</Popover.Trigger>
-							<Popover.Portal>
-								<Popover.Content
-									side="top"
-									align="end"
-									sideOffset={8}
-									collisionPadding={12}
-									aria-labelledby={signOutTitleId}
-									class="miru-popover z-50 w-60 max-w-[calc(100vw-1.5rem)] rounded-xl border border-border-strong bg-surface p-3 text-fg-primary shadow-xl outline-none"
+					<div class="flex shrink-0 items-center gap-1">
+						<button
+							type="button"
+							onclick={() => void preferencesStore.toggleTheme()}
+							aria-label="Toggle color theme"
+							class="inline-flex h-7 w-7 items-center justify-center rounded-md text-fg-secondary transition-[background-color,color,transform] duration-150 hover:bg-surface hover:text-fg-primary active:scale-90 motion-reduce:active:scale-100 cursor-pointer"
+						>
+							{#key themeStore.resolved}
+								{#if themeStore.resolved === 'dark'}
+									<Sun class="animate-icon-pop h-3.5 w-3.5" />
+								{:else}
+									<Moon class="animate-icon-pop h-3.5 w-3.5" />
+								{/if}
+							{/key}
+						</button>
+						{#if authStore.authMode !== 'none' && authStore.authenticated}
+							<Popover.Root bind:open={() => signOutOpen, handleSignOutOpenChange}>
+								<Popover.Trigger
+									type="button"
+									aria-label="Sign out"
+									class="inline-flex h-7 w-7 items-center justify-center rounded-md text-fg-secondary transition-[background-color,color,transform] duration-150 hover:bg-danger-soft hover:text-danger active:scale-90 motion-reduce:active:scale-100 cursor-pointer data-[state=open]:bg-danger-soft data-[state=open]:text-danger"
 								>
-									<Popover.Arrow class="text-border-strong" width={10} height={5} />
-									<SignOutConfirmation
-										titleId={signOutTitleId}
-										oncancel={() => handleSignOutOpenChange(false)}
-										onsignedout={() => (signOutOpen = false)}
-									/>
-								</Popover.Content>
-							</Popover.Portal>
-						</Popover.Root>
-					{/if}
-				</div>
-			</div>
-			{#if serverVersion}
-				<p class="px-1 text-center font-mono text-xs text-fg-muted tabular-nums">
-					Miru v{serverVersion}
-				</p>
-			{/if}
-		</div>
-	</aside>
-
-	<!-- MEDIUM TABLET NAVIGATION RAIL (md: 768px..1023px) -->
-	<aside
-		class="hidden md:flex lg:hidden w-20 shrink-0 flex-col items-center justify-between border-r border-border bg-surface py-4 px-2 sticky top-0 h-dvh"
-	>
-		<div class="flex w-full flex-col items-center gap-4">
-			<a href="/" aria-label="Miru Home" class="group">
-				<MiruLogo size={32} />
-			</a>
-			<div class="h-px w-10 bg-border"></div>
-			<nav aria-label="Tablet navigation" data-sveltekit-preload-code="viewport" class="flex w-full flex-col items-center gap-2">
-				{#each navItems as item}
-					{@const active = isActive(item.href, page.url.pathname)}
-					{@const Icon = item.icon}
-					<a
-						href={item.href}
-						aria-current={active ? 'page' : undefined}
-						title={item.updateAvailable ? updateTitle : undefined}
-						class="group flex w-full flex-col items-center gap-1 py-0.5"
-					>
-						<span
-							class={cn(
-								'relative flex h-8 w-14 items-center justify-center rounded-full transition-[background-color,color,transform] duration-200 ease-[var(--ease-out-quart)] group-active:scale-95 motion-reduce:group-active:scale-100',
-								active ? 'bg-primary-soft text-primary-text' : 'text-fg-muted hover:bg-elevated hover:text-fg-primary'
-							)}
-						>
-							<Icon class="h-4 w-4" />
-							{#if item.updateAvailable}
-								<span
-									aria-hidden="true"
-									data-testid="tablet-admin-update-dot"
-									class="absolute top-1 right-2.5 h-2 w-2 rounded-full bg-primary ring-2 ring-surface"
-								></span>
-							{/if}
-						</span>
-						<span
-							class={cn(
-								'text-center font-heading text-xs leading-tight',
-								active ? 'font-semibold text-fg-primary' : 'font-medium text-fg-muted'
-							)}
-						>
-							{item.label}
-						</span>
-						{#if item.updateAvailable && updateTitle}
-							<span class="sr-only">{updateTitle}</span>
+									<LogOut class="h-3.5 w-3.5" />
+								</Popover.Trigger>
+								<Popover.Portal>
+									<Popover.Content
+										side="top"
+										align="end"
+										sideOffset={8}
+										collisionPadding={12}
+										aria-labelledby={signOutTitleId}
+										class="miru-popover z-50 w-60 max-w-[calc(100vw-1.5rem)] rounded-xl border border-border-strong bg-surface p-3 text-fg-primary shadow-xl outline-none"
+									>
+										<Popover.Arrow class="text-border-strong" width={10} height={5} />
+										<SignOutConfirmation
+											titleId={signOutTitleId}
+											oncancel={() => handleSignOutOpenChange(false)}
+											onsignedout={() => (signOutOpen = false)}
+										/>
+									</Popover.Content>
+								</Popover.Portal>
+							</Popover.Root>
 						{/if}
-					</a>
-				{/each}
-			</nav>
-		</div>
-
-		<div class="flex flex-col items-center gap-2">
-			<button
-				type="button"
-				onclick={() => void preferencesStore.toggleTheme()}
-				aria-label="Toggle color theme"
-				class="inline-flex h-10 w-10 items-center justify-center rounded-full text-fg-secondary transition-[background-color,color,transform] duration-150 hover:bg-elevated hover:text-fg-primary active:scale-90 motion-reduce:active:scale-100 cursor-pointer"
-			>
-				{#key themeStore.resolved}
-					{#if themeStore.resolved === 'dark'}
-						<Sun class="animate-icon-pop h-4 w-4" />
-					{:else}
-						<Moon class="animate-icon-pop h-4 w-4" />
-					{/if}
-				{/key}
-			</button>
-			<button
-				type="button"
-				onclick={() => preferencesStore.openModal()}
-				aria-label="Open user preferences"
-				title={authStore.principal ? principalLabel : 'User preferences'}
-				class="inline-flex cursor-pointer items-center justify-center rounded-full ring-2 ring-border transition-transform duration-150 ease-[var(--ease-out-quart)] hover:scale-105 hover:ring-border-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:hover:scale-100"
-			>
-				<ProxiedImage
-					src={authStore.principal?.avatarUrl}
-					alt={principalLabel}
-					fallbackLabel={principalLabel}
-					variant="avatar"
-					class="h-9 w-9 text-xs"
-				/>
-			</button>
-		</div>
+					</div>
+				</div>
+				{#if serverVersion}
+					<p class="whitespace-nowrap px-1 text-center font-mono text-xs text-fg-muted tabular-nums">
+						Miru v{serverVersion}
+					</p>
+				{/if}
+			</div>
+		{/if}
 	</aside>
 
 	<!-- MAIN CONTENT COLUMN (Mobile Top Bar + Page Body + Mobile M3 Bottom Nav) -->

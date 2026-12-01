@@ -251,6 +251,7 @@
 	--animate-sheet-down: miru-sheet-down 150ms cubic-bezier(0.4, 0, 1, 1) forwards;
 	--animate-sheet-left: miru-sheet-left 230ms var(--ease-out-quart) backwards;
 	--animate-sheet-right: miru-sheet-right 150ms cubic-bezier(0.4, 0, 1, 1) forwards;
+	--animate-drawer-in: miru-drawer-in 220ms var(--ease-out-quart) backwards;
 	--animate-popover-in: miru-popover-in 160ms var(--ease-out-quart) backwards;
 	--animate-panel-in: miru-panel-in 180ms var(--ease-out-quart) both;
 	--animate-slide-from-left: miru-slide-from-left 180ms var(--ease-out-quart) both;
@@ -413,6 +414,15 @@
 	to {
 		opacity: 0.2;
 		transform: translateX(24px);
+	}
+}
+
+@keyframes miru-drawer-in {
+	from {
+		transform: translateX(-100%);
+	}
+	to {
+		transform: translateX(0);
 	}
 }
 
@@ -816,6 +826,7 @@
 :root[data-motion='reduced'] [class*='animate-fade-'],
 :root[data-motion='reduced'] [class*='animate-dialog-'],
 :root[data-motion='reduced'] [class*='animate-sheet-'],
+:root[data-motion='reduced'] [class*='animate-drawer-'],
 :root[data-motion='reduced'] [class*='animate-popover-'],
 :root[data-motion='reduced'] [class*='animate-panel-'],
 :root[data-motion='reduced'] [class*='animate-slide-from-'],
@@ -887,6 +898,7 @@
 	:root:not([data-motion='full']) [class*='animate-fade-'],
 	:root:not([data-motion='full']) [class*='animate-dialog-'],
 	:root:not([data-motion='full']) [class*='animate-sheet-'],
+	:root:not([data-motion='full']) [class*='animate-drawer-'],
 	:root:not([data-motion='full']) [class*='animate-popover-'],
 	:root:not([data-motion='full']) [class*='animate-panel-'],
 	:root:not([data-motion='full']) [class*='animate-slide-from-'],

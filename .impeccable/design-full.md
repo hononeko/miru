@@ -250,9 +250,9 @@ In code the pine family is still named `--accent-cyan` / `cyan`; it is pine gree
 ## Layout
 
 The app shell changes with width:
-- **Phone (under 768px):** a sticky header with the logo, server status, live status and user menu; content; and a bottom tab bar.
-- **Tablet (768–1023px):** an icon-and-label rail on the left.
-- **Desktop (1024px and up):** a 240px sidebar with navigation, media server status and the user card.
+- **Phone (under 768px):** a sticky header with the logo, live status and multi-server status popover; content; and a bottom tab bar (with a `Manage` sheet for admins and `Profile` for user preferences).
+- **Tablet (768–1023px):** a 68px compact icon rail on the left that expands on demand as a 240px left-anchored overlay drawer over `<main>` (`Ctrl+B` / `Cmd+B` or the header toggle), keeping page width intact and dismissing cleanly via collapse toggle, backdrop click, `Escape`, route change, or viewport resize without modifying the desktop preference.
+- **Desktop (1024px and up):** a unified 240px sidebar with navigation, media server status and the user card that collapses smoothly in-place to the 68px icon rail (`Ctrl+B` / `Cmd+B` or the header toggle, persisted in `localStorage` under `miru-sidebar-collapsed`).
 
 Content sits in a `<main>` capped at 1440px, with 16px, 24px and 32px gutters on phone, tablet and desktop. Sections stack with a 20px gap; cards in a grid sit 12–16px apart.
 
@@ -320,9 +320,9 @@ Two distinct primitives so state never reads as static metadata:
 - **Semantics:** defaults to `role="radiogroup"` (`aria-checked`) for filters and time ranges (`7d / 30d / 90d` on Live Activity and user defaults; `all` remains available on user profiles), and supports `role="tablist"` (`aria-selected`) when switching panels, with Arrow / Home / End keyboard navigation.
 
 ### Navigation
-- **Active item:** desktop links sit on Tabby Wash with primary text (`Ink Spruce` / `Lichen`) and a Tabby Ink icon; the tablet rail and phone tab bar place the Tabby Ink icon inside a Tabby Wash pill over a bold primary label.
-- **Inactive items:** desktop links use Moss Grey turning primary on a raised background on hover; tablet and phone inactive labels use muted text.
-- **Destinations:** admins see Live (with a live-stream count badge when streams are playing), History, Users, Libraries and Admin; viewers see Live, History, Libraries and **Wrapped** (Year in Review). Desktop also shows media server status and the user card.
+- **Active item:** expanded links sit on Tabby Wash with primary text (`Ink Spruce` / `Lichen`) and a Tabby Ink icon; the collapsed 68px icon rail centers a Tabby Ink icon inside a Tabby Wash tile (with a compact corner stream-count badge on Live and update dot on Admin); the phone tab bar places the Tabby Ink icon inside a Tabby Wash pill over a bold primary label.
+- **Inactive items:** expanded links use Moss Grey turning primary on a raised background on hover; collapsed rail icons and phone inactive labels use muted text.
+- **Destinations:** admins see Live (with a live-stream count badge when streams are playing), History, Users, Libraries, Year in Review and Admin; viewers see Live, History, Libraries and **Year in Review** (`/wrapped`). Expanded desktop/tablet also shows media server status and the user card; the collapsed rail exposes server and live connection status through a compact right-anchored status popover button (shifting to Danger Wash with a rose indicator when degraded) above the theme toggle and user avatar.
 
 ### Page headers
 Consistent top chrome via `PageHeader`: an optional `BackLink` (`← Users`, 24px min height, Pine Ink), the Wordmark `<h1>` with inline badges, a concise subtitle carrying counts or context, and one right-aligned actions slot for page-level controls.

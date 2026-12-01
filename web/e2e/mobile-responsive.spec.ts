@@ -74,6 +74,7 @@ test.describe('Responsive mobile viewport: bottom navigation, compact cards & us
 		// Mobile bottom nav keeps 5 slots (Live, History, Libraries, Manage, Profile) and folds Users + Admin into Manage sheet
 		await expect(mobileNav.getByRole('link', { name: 'Users' })).toHaveCount(0);
 		await expect(mobileNav.getByRole('link', { name: 'Admin' })).toHaveCount(0);
+		await expect(mobileNav.getByRole('link', { name: 'Year in Review' })).toHaveCount(0);
 		const manageBtn = mobileNav.getByRole('button', { name: 'Manage' });
 		await expect(manageBtn).toBeVisible();
 
@@ -127,6 +128,22 @@ test.describe('Responsive mobile viewport: bottom navigation, compact cards & us
 		await expect(prefsDialog).toBeVisible();
 		await expect(prefsDialog.getByRole('heading', { name: E2E_ADMIN_USERNAME })).toBeVisible();
 		await expect(prefsDialog).toContainText('Admin');
+
+		// Open Year in Review directly from the Profile sheet on mobile without horizontal overflow
+		const wrappedLink = prefsDialog.getByRole('link', { name: /Year in Review/ });
+		await expect(wrappedLink).toBeVisible();
+		await wrappedLink.click();
+		await expect(prefsDialog).not.toBeVisible();
+		await expect(page).toHaveURL(`${miru.baseUrl}/wrapped`);
+		await expect(page.getByRole('heading', { name: 'Year in Review' })).toBeVisible();
+		const wrappedHasOverflow = await page.evaluate(
+			() => document.documentElement.scrollWidth > document.documentElement.clientWidth
+		);
+		expect(wrappedHasOverflow).toBe(false);
+
+		// Re-open Profile sheet to test preferences and sign-out
+		await userMenuBtn.click();
+		await expect(prefsDialog).toBeVisible();
 
 		// Update Theme to Light & Time Format to 12-hour, save, and verify persistence across reload
 		await prefsDialog.getByRole('radiogroup', { name: 'Color theme' }).getByRole('radio', { name: 'Light' }).click();

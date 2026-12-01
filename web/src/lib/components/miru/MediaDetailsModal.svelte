@@ -43,6 +43,7 @@
 	// Backdrop candidates that failed to load, so the hero falls back to the next one.
 	let failedBackdrops = $state<string[]>([]);
 	let loadedBackdropSrc = $state<string | null>(null);
+	let lastResetItemKey: string | null = null;
 
 	const data = $derived(mediaDetailsModal.data);
 	const isArchived = $derived(Boolean(data?.removedFromServer));
@@ -58,7 +59,13 @@
 	});
 
 	$effect(() => {
-		void data?.ratingKey;
+		if (!mediaDetailsModal.isOpen) {
+			lastResetItemKey = null;
+			return;
+		}
+		const itemKey = data ? `${data.serverId ?? ''}:${data.ratingKey}` : null;
+		if (!itemKey || itemKey === lastResetItemKey) return;
+		lastResetItemKey = itemKey;
 		failedBackdrops = [];
 		if (modalBodyEl) {
 			modalBodyEl.scrollTop = 0;
@@ -331,7 +338,7 @@
 				<p class="mt-1 text-xs text-fg-secondary">{mediaDetailsModal.error}</p>
 			</div>
 			<div class="flex items-center gap-2">
-				{#if mediaDetailsModal.ratingKey}
+				{#if mediaDetailsModal.ratingKey && mediaDetailsModal.errorRetryable}
 					<Button
 						variant="secondary"
 						size="sm"
@@ -348,7 +355,7 @@
 						Retry
 					</Button>
 				{/if}
-				<Button variant="ghost" size="sm" onclick={() => mediaDetailsModal.close()}>Close</Button>
+				<Button variant={mediaDetailsModal.errorRetryable ? 'ghost' : 'secondary'} size="sm" onclick={() => mediaDetailsModal.close()}>Close</Button>
 			</div>
 		</div>
 	{:else if data}
@@ -387,6 +394,7 @@
 						src={currentSrc}
 						alt=""
 						aria-hidden="true"
+						decoding="async"
 						onload={(e) => handleBackdropLoad(e.currentTarget as HTMLImageElement, currentSrc, currentBackdrop)}
 						onerror={() => {
 							evictCachedImageUrl(currentSrc);
@@ -396,7 +404,7 @@
 							}
 						}}
 						class={cn(
-							'pointer-events-none absolute inset-0 h-full w-full object-cover blur-[1px]',
+							'pointer-events-none absolute inset-0 h-full w-full transform-gpu object-cover blur-[1px]',
 							!backdropCached && 'transition-opacity duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
 							backdropReady ? 'opacity-25' : 'opacity-0'
 						)}
@@ -457,7 +465,7 @@
 						{#if data.genres.length > 0 || (data.series?.genres?.length ?? 0) > 0}
 							{@const displayGenres = data.genres.length > 0 ? data.genres : (data.series?.genres ?? [])}
 							<div class="flex flex-wrap gap-1.5 pt-0.5">
-								{#each displayGenres.slice(0, 6) as genre}
+								{#each displayGenres.slice(0, 6) as genre (genre)}
 									<Tag tone="neutral">{genre}</Tag>
 								{/each}
 							</div>
@@ -693,7 +701,7 @@
 								</h3>
 							</div>
 							<dl class="grid grid-cols-2 gap-x-3 gap-y-2 text-xs">
-								{#each technicalItems as spec}
+								{#each technicalItems as spec (spec.label)}
 									<div>
 										<dt class="text-xs font-medium text-fg-muted">
 											{spec.label}
@@ -710,7 +718,7 @@
 										<Subtitles class="h-3 w-3" /> Subtitles
 									</span>
 									<div class="mt-1.5 flex flex-wrap gap-1">
-										{#each data.technical.subtitleLanguages as lang}
+										{#each data.technical.subtitleLanguages as lang, idx (`${lang}-${idx}`)}
 											<Tag tone="neutral">{lang}</Tag>
 										{/each}
 									</div>

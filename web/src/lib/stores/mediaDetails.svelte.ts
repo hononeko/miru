@@ -39,11 +39,15 @@ export interface MediaDetailsModalStoreOptions {
 	useRouteCache?: boolean;
 }
 
-const DEFAULT_LOADING_REVEAL_DELAY_MS = 120;
+const DEFAULT_LOADING_REVEAL_DELAY_MS = 180;
 const DEFAULT_REFRESH_DIM_DELAY_MS = 150;
 
 function mediaDetailsCacheKey(ratingKey: string, serverId: string | null, preferSeries: boolean): string {
 	return `media:details:${serverId ?? 'default'}:${preferSeries ? 'series' : 'item'}:${ratingKey}`;
+}
+
+function areMediaDetailsEqual(a: MediaDetailsResponse, b: MediaDetailsResponse): boolean {
+	return JSON.stringify(a) === JSON.stringify(b);
 }
 
 async function defaultFetchMediaDetails(
@@ -68,7 +72,8 @@ export class MediaDetailsModalStore {
 	loading = $state(false);
 	refreshing = $state(false);
 	error = $state<string | null>(null);
-	data = $state<MediaDetailsResponse | null>(null);
+	errorRetryable = $state(true);
+	data = $state.raw<MediaDetailsResponse | null>(null);
 	unavailable = $state<MediaUnavailableState | null>(null);
 
 	private requestToken = 0;
@@ -145,6 +150,7 @@ export class MediaDetailsModalStore {
 			this.loading = false;
 			this.refreshing = false;
 			this.error = null;
+			this.errorRetryable = true;
 			this.data = null;
 			this.unavailable = {
 				ratingKey: trimmed,
@@ -172,6 +178,7 @@ export class MediaDetailsModalStore {
 			this.serverId = cached.serverId?.trim() || requestedServerId;
 			this.data = cached;
 			this.error = null;
+			this.errorRetryable = true;
 			this.loading = false;
 			this.refreshing = false;
 			this.isOpen = true;
@@ -181,6 +188,7 @@ export class MediaDetailsModalStore {
 			this.loading = true;
 			this.refreshing = false;
 			this.error = null;
+			this.errorRetryable = true;
 
 			if (!wasOpen) {
 				this.data = null;
@@ -229,10 +237,20 @@ export class MediaDetailsModalStore {
 			}
 			this.clearTimers();
 			this.missingKeys.delete(key);
-			this.ratingKey = resolvedResponse.ratingKey;
-			this.serverId = resolvedResponse.serverId?.trim() || resolvedServerId;
-			this.data = resolvedResponse;
+			const nextServerId = resolvedResponse.serverId?.trim() || resolvedServerId;
+			const unchangedCached =
+				cached !== null &&
+				this.data === cached &&
+				this.ratingKey === resolvedResponse.ratingKey &&
+				this.serverId === nextServerId &&
+				areMediaDetailsEqual(cached, resolvedResponse);
+			if (!unchangedCached) {
+				this.ratingKey = resolvedResponse.ratingKey;
+				this.serverId = nextServerId;
+				this.data = resolvedResponse;
+			}
 			this.error = null;
+			this.errorRetryable = true;
 			this.loading = false;
 			this.refreshing = false;
 			this.isOpen = true;
@@ -246,6 +264,7 @@ export class MediaDetailsModalStore {
 				this.loading = false;
 				this.refreshing = false;
 				this.error = null;
+				this.errorRetryable = true;
 				this.data = null;
 				this.unavailable = {
 					ratingKey: trimmed,
@@ -258,8 +277,9 @@ export class MediaDetailsModalStore {
 				};
 				return;
 			}
-			if (cached) {
-				// Background SWR revalidation failed — keep the cached snapshot visible.
+			const isAuthOrForbidden = err instanceof MiruApiError && (err.status === 401 || err.status === 403);
+			if (cached && !isAuthOrForbidden) {
+				// Background SWR revalidation failed transiently — keep the cached snapshot visible.
 				this.loading = false;
 				this.refreshing = false;
 				return;
@@ -267,10 +287,13 @@ export class MediaDetailsModalStore {
 			this.data = null;
 			if (err instanceof MiruApiError) {
 				this.error = err.detail;
+				this.errorRetryable = err.status >= 500 || err.status === 408 || err.status === 429;
 			} else if (err instanceof Error && err.message.trim().length > 0) {
 				this.error = err.message;
+				this.errorRetryable = true;
 			} else {
 				this.error = 'Failed to load media details';
+				this.errorRetryable = true;
 			}
 			this.loading = false;
 			this.refreshing = false;
@@ -289,6 +312,7 @@ export class MediaDetailsModalStore {
 		this.loading = false;
 		this.refreshing = false;
 		this.error = null;
+		this.errorRetryable = true;
 		this.unavailable = null;
 	}
 

@@ -2427,7 +2427,7 @@ private fun buildHistorySqlFilter(scope: StatsQueryScope): SqlFilterClause {
     return SqlFilterClause(whereSql, params)
 }
 
-private fun appendHistoryScopeClauses(
+internal fun appendHistoryScopeClauses(
     clauses: MutableList<String>,
     params: MutableList<Any>,
     scope: StatsQueryScope,
@@ -2465,7 +2465,7 @@ private fun appendUserFilter(
     }
 }
 
-private fun bindParams(
+internal fun bindParams(
     stmt: PreparedStatement,
     params: List<Any>,
     startIndex: Int,

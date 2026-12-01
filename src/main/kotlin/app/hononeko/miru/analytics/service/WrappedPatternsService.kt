@@ -1,0 +1,278 @@
+package app.hononeko.miru.analytics.service
+
+import app.hononeko.miru.MiruJson
+import app.hononeko.miru.analytics.http.WrappedPatternDto
+import app.hononeko.miru.analytics.http.WrappedPatternMediaRefDto
+import app.hononeko.miru.analytics.patterns.CURRENT_DETECTOR_VERSION
+import app.hononeko.miru.analytics.patterns.WrappedPatternCandidate
+import app.hononeko.miru.analytics.patterns.WrappedPatternContext
+import app.hononeko.miru.analytics.patterns.WrappedPatternEngine
+import app.hononeko.miru.analytics.persistence.AnalyticsQueryRepository
+import app.hononeko.miru.analytics.persistence.WrappedSnapshotRecord
+import app.hononeko.miru.analytics.persistence.WrappedSnapshotRepository
+import app.hononeko.miru.analytics.rollup.DEFAULT_WATCHED_THRESHOLD_PERCENT
+import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.http.buildThumbUrl
+import app.hononeko.miru.persistence.model.DailyUserRollupBucket
+import app.hononeko.miru.persistence.repository.AuthAccountRepository
+import app.hononeko.miru.persistence.repository.UserPreferencesRepository
+import arrow.core.Either
+import arrow.core.raise.either
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.ZoneOffset
+
+private const val CURRENT_YEAR_SNAPSHOT_TTL_MS = 24L * 60L * 60L * 1_000L
+
+fun accountViewerScopeKey(accountId: String): String = "account:$accountId"
+
+fun resolveViewerScopeKey(
+    accountId: String?,
+    scopedUserIds: Set<String>,
+): String =
+    if (!accountId.isNullOrBlank()) {
+        accountViewerScopeKey(accountId)
+    } else {
+        "users:${scopedUserIds.sorted().joinToString(",")}"
+    }
+
+@Serializable
+internal data class StoredWrappedPatternMediaRef(
+    val serverId: String,
+    val ratingKey: String,
+    val mediaType: String,
+    val title: String,
+    val year: Int? = null,
+    val thumbPath: String? = null,
+)
+
+@Serializable
+internal data class StoredWrappedPattern(
+    val id: String,
+    val kind: String,
+    val family: String,
+    val theme: String? = null,
+    val surpriseScore: Double,
+    val headline: String,
+    val subtitle: String,
+    val metricLabel: String,
+    val mediaRef: StoredWrappedPatternMediaRef? = null,
+) {
+    fun toDto(mediaAvailability: Map<Pair<String?, String>, Boolean>): WrappedPatternDto =
+        WrappedPatternDto(
+            id = id,
+            kind = kind,
+            family = family,
+            theme = theme,
+            surpriseScore = surpriseScore,
+            headline = headline,
+            subtitle = subtitle,
+            metricLabel = metricLabel,
+            mediaRef =
+                mediaRef?.let { ref ->
+                    val lookupKey = ref.serverId.ifBlank { null } to ref.ratingKey
+                    WrappedPatternMediaRefDto(
+                        serverId = ref.serverId,
+                        ratingKey = ref.ratingKey,
+                        mediaType = ref.mediaType,
+                        title = ref.title,
+                        year = ref.year,
+                        thumbUrl = buildThumbUrl(ref.ratingKey, ref.thumbPath),
+                        mediaAvailable = mediaAvailability[lookupKey],
+                    )
+                },
+        )
+}
+
+@Serializable
+internal data class WrappedPatternsSnapshotPayload(
+    val patterns: List<StoredWrappedPattern>,
+)
+
+/**
+ * Computes, persists, caches, and refreshes Personal Wrapped Highlights & Patterns snapshots.
+ *
+ * Caching rules:
+ * - Past years (`year < currentYear`) are frozen once computed when `detectorVersion == CURRENT_DETECTOR_VERSION`.
+ * - Current year (`year == currentYear`) serves from snapshot while `nowMs - computedAtMs < 24h`,
+ *   otherwise recomputes and upserts (lazy-materialize on first visit, plus nightly cron refresh).
+ */
+class WrappedPatternsService(
+    private val analyticsQueryRepository: AnalyticsQueryRepository,
+    private val wrappedSnapshotRepository: WrappedSnapshotRepository? = null,
+    private val authAccountRepository: AuthAccountRepository? = null,
+    private val userPreferencesRepository: UserPreferencesRepository? = null,
+    private val patternEngine: WrappedPatternEngine = WrappedPatternEngine(),
+    private val clock: () -> Long = System::currentTimeMillis,
+    private val watchedThresholdPercent: Int = DEFAULT_WATCHED_THRESHOLD_PERCENT,
+) {
+    @Suppress("LongParameterList")
+    internal suspend fun getOrComputePatterns(
+        viewerScopeKey: String,
+        userIds: Set<String>,
+        year: Int,
+        timeZone: ZoneId?,
+        dailyBuckets: List<DailyUserRollupBucket> = emptyList(),
+        forceRefresh: Boolean = false,
+    ): Either<MiruError.PersistenceError, List<StoredWrappedPattern>> =
+        either {
+            if (userIds.isEmpty()) return@either emptyList()
+            val nowMs = clock()
+            val currentYear = Instant.ofEpochMilli(nowMs).atZone(ZoneOffset.UTC).year
+            val tzKey = timeZone?.id.orEmpty()
+
+            if (!forceRefresh && wrappedSnapshotRepository != null) {
+                val cached = wrappedSnapshotRepository.find(viewerScopeKey, year, tzKey).bind()
+                if (cached != null && isSnapshotUsable(cached, year, currentYear, nowMs)) {
+                    val decoded =
+                        runCatching {
+                            MiruJson.decodeFromString<WrappedPatternsSnapshotPayload>(cached.payloadJson)
+                        }.getOrNull()
+                    if (decoded != null) {
+                        return@either decoded.patterns
+                    }
+                }
+            }
+
+            val fromMs = LocalDate.of(year, 1, 1).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+            val toMs = LocalDate.of(year + 1, 1, 1).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli() - 1L
+            val plays = analyticsQueryRepository.listPersonalPlaysForPatterns(userIds, fromMs, toMs).bind()
+            val priorPlays =
+                if (plays.isNotEmpty()) {
+                    analyticsQueryRepository.listPersonalPriorHistoryForPatterns(userIds, fromMs).bind()
+                } else {
+                    emptyList()
+                }
+            val candidateBuckets = WrappedPatternEngine.candidateBulkImportDayBuckets(plays)
+            val bulkDays =
+                if (candidateBuckets.isNotEmpty()) {
+                    analyticsQueryRepository.findBulkImportedMovieDays(candidateBuckets).bind()
+                } else {
+                    emptySet()
+                }
+
+            val evaluated =
+                patternEngine.evaluate(
+                    WrappedPatternContext(
+                        year = year,
+                        timeZone = timeZone,
+                        plays = plays,
+                        priorPlays = priorPlays,
+                        dailyBuckets = dailyBuckets,
+                        bulkImportedDays = bulkDays,
+                        watchedThresholdPercent = watchedThresholdPercent,
+                    ),
+                )
+            val stored = evaluated.map { it.toStored() }
+
+            if (wrappedSnapshotRepository != null) {
+                val payloadJson = MiruJson.encodeToString(WrappedPatternsSnapshotPayload(patterns = stored))
+                wrappedSnapshotRepository
+                    .upsert(
+                        WrappedSnapshotRecord(
+                            viewerScopeKey = viewerScopeKey,
+                            utcYear = year,
+                            timeZoneId = tzKey,
+                            detectorVersion = CURRENT_DETECTOR_VERSION,
+                            payloadJson = payloadJson,
+                            computedAtMs = nowMs,
+                            sourcePlayCount = plays.size.toLong(),
+                            sourceMaxStoppedAtMs = plays.maxOfOrNull { it.stoppedAtMs },
+                        ),
+                    ).bind()
+            }
+            stored
+        }
+
+    /**
+     * Nightly job action: refreshes current-year Personal Wrapped snapshots for every account that has
+     * linked media users with current-year plays, using each account's stored `user_preferences.time_zone`.
+     */
+    suspend fun refreshCurrentYearSnapshots(): Either<MiruError, String> =
+        either {
+            val accountRepo = authAccountRepository ?: return@either "No active accounts to refresh"
+            val nowMs = clock()
+            val currentYear = Instant.ofEpochMilli(nowMs).atZone(ZoneOffset.UTC).year
+            val fromMs = LocalDate.of(currentYear, 1, 1).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+            val toMs = LocalDate.of(currentYear + 1, 1, 1).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli() - 1L
+
+            val activeUserIds = analyticsQueryRepository.findActiveUserIdsInWindow(fromMs, toMs).bind()
+            if (activeUserIds.isEmpty()) {
+                return@either "No active accounts to refresh"
+            }
+
+            val allLinks = accountRepo.findAllMediaUserLinks().bind()
+            val usersByAccount = LinkedHashMap<String, MutableSet<String>>()
+            for ((mediaUserId, accountId) in allLinks) {
+                usersByAccount.getOrPut(accountId) { LinkedHashSet() } += mediaUserId
+            }
+
+            val activeAccounts =
+                usersByAccount.entries
+                    .filter { (_, linkedIds) -> linkedIds.any { it in activeUserIds } }
+                    .sortedBy { it.key }
+
+            if (activeAccounts.isEmpty()) {
+                return@either "No active accounts to refresh"
+            }
+
+            var refreshed = 0
+            for ((accountId, linkedIds) in activeAccounts) {
+                val storedTz =
+                    userPreferencesRepository
+                        ?.findByAccountId(accountId)
+                        ?.bind()
+                        ?.timeZone
+                        ?.trim()
+                        ?.takeIf { it.isNotEmpty() }
+                val timeZone = storedTz?.let { runCatching { ZoneId.of(it) }.getOrNull() }
+                getOrComputePatterns(
+                    viewerScopeKey = accountViewerScopeKey(accountId),
+                    userIds = linkedIds,
+                    year = currentYear,
+                    timeZone = timeZone,
+                    forceRefresh = true,
+                ).bind()
+                refreshed++
+            }
+            val noun = if (refreshed == 1) "snapshot" else "snapshots"
+            "Refreshed $refreshed personal wrapped $noun"
+        }
+
+    private fun isSnapshotUsable(
+        snapshot: WrappedSnapshotRecord,
+        year: Int,
+        currentYear: Int,
+        nowMs: Long,
+    ): Boolean {
+        if (snapshot.detectorVersion != CURRENT_DETECTOR_VERSION) return false
+        if (year < currentYear) return true
+        return (nowMs - snapshot.computedAtMs) in 0L until CURRENT_YEAR_SNAPSHOT_TTL_MS
+    }
+}
+
+private fun WrappedPatternCandidate.toStored(): StoredWrappedPattern =
+    StoredWrappedPattern(
+        id = id,
+        kind = kind,
+        family = family.code,
+        theme = theme?.code,
+        surpriseScore = surpriseScore,
+        headline = headline,
+        subtitle = subtitle,
+        metricLabel = metricLabel,
+        mediaRef =
+            mediaRef?.let { ref ->
+                StoredWrappedPatternMediaRef(
+                    serverId = ref.serverId,
+                    ratingKey = ref.ratingKey,
+                    mediaType = ref.mediaType,
+                    title = ref.title,
+                    year = ref.year,
+                    thumbPath = ref.thumbPath,
+                )
+            },
+    )

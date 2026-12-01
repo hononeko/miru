@@ -13,11 +13,13 @@ object BuiltInScheduledJobs {
     const val LIBRARY_DEEP_SCAN = "library_deep_scan"
     const val LIBRARY_ACCESS_SYNC = "library_access_sync"
     const val USER_SYNC = "user_sync"
+    const val WRAPPED_PATTERNS_REFRESH = "wrapped_patterns_refresh"
 }
 
 internal fun createBuiltInScheduledJobDefinitions(
     sessionCleanupService: SessionCleanupService?,
     mediaServerRegistry: MediaServerRegistry?,
+    refreshWrappedPatterns: (suspend () -> Either<MiruError, String>)? = null,
 ): List<ScheduledJobDefinition> =
     buildList {
         if (sessionCleanupService != null) {
@@ -75,6 +77,21 @@ internal fun createBuiltInScheduledJobDefinitions(
                     defaultCron = "15 * * * *",
                     supportsManualRun = true,
                     action = { mediaServerRegistry.runUserSyncAll() },
+                ),
+            )
+        }
+        if (refreshWrappedPatterns != null) {
+            add(
+                ScheduledJobDefinition(
+                    id = BuiltInScheduledJobs.WRAPPED_PATTERNS_REFRESH,
+                    name = "Wrapped Patterns Refresh",
+                    description =
+                        "Refreshes current-year Personal Wrapped pattern snapshots for active accounts " +
+                            "using their configured time zones.",
+                    category = "analytics",
+                    defaultCron = "0 3 * * *",
+                    supportsManualRun = true,
+                    action = refreshWrappedPatterns,
                 ),
             )
         }

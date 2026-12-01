@@ -12,11 +12,14 @@ import app.hononeko.miru.analytics.rollup.normalizeClientKey
 import app.hononeko.miru.analytics.rollup.normalizeMovieKey
 import app.hononeko.miru.analytics.rollup.normalizePlatformKey
 import app.hononeko.miru.analytics.rollup.normalizeShowTitle
+import app.hononeko.miru.analytics.rollup.queryActiveUserIdsInWindow
 import app.hononeko.miru.analytics.rollup.queryBulkImportedMovieDays
 import app.hononeko.miru.analytics.rollup.queryDailyDimensionRollup
 import app.hononeko.miru.analytics.rollup.queryDailyPlaybackRollup
 import app.hononeko.miru.analytics.rollup.queryMostRewatched
 import app.hononeko.miru.analytics.rollup.queryPersonalMoviePlaysForHighlights
+import app.hononeko.miru.analytics.rollup.queryPersonalPlaysForPatterns
+import app.hononeko.miru.analytics.rollup.queryPersonalPriorHistoryForPatterns
 import app.hononeko.miru.analytics.rollup.queryTopMediaRollup
 import app.hononeko.miru.analytics.rollup.rewatchedCandidateComparator
 import app.hononeko.miru.analytics.rollup.rollupUtcDay
@@ -37,7 +40,9 @@ import app.hononeko.miru.persistence.model.HourlyPlayBucket
 import app.hononeko.miru.persistence.model.MovieImportDayBucket
 import app.hononeko.miru.persistence.model.OverviewStatsRow
 import app.hononeko.miru.persistence.model.PersonalMoviePlayRow
+import app.hononeko.miru.persistence.model.PersonalPatternPlayRow
 import app.hononeko.miru.persistence.model.PlaybackHistoryStatsRow
+import app.hononeko.miru.persistence.model.PriorMediaPlayRow
 import app.hononeko.miru.persistence.model.RewatchedMediaRollupCandidate
 import app.hononeko.miru.persistence.model.TopMediaRankingStrategy
 import app.hononeko.miru.persistence.model.TopMediaRollupCandidate
@@ -456,6 +461,25 @@ interface AnalyticsQueryRepository {
         buckets: Set<MovieImportDayBucket>,
         threshold: Int = BULK_IMPORT_MOVIE_DAY_THRESHOLD,
     ): Either<MiruError.PersistenceError, Set<MovieImportDayBucket>> = Either.Right(emptySet())
+
+    /** All personal plays across linked servers in `[fromMs, toMs]` for the Wrapped Patterns engine. */
+    suspend fun listPersonalPlaysForPatterns(
+        userIds: Set<String>,
+        fromMs: Long,
+        toMs: Long,
+    ): Either<MiruError.PersistenceError, List<PersonalPatternPlayRow>> = Either.Right(emptyList())
+
+    /** Lightweight prior-year plays (`stopped_at_ms < beforeMs`) for multi-year Wrapped pattern detectors. */
+    suspend fun listPersonalPriorHistoryForPatterns(
+        userIds: Set<String>,
+        beforeMs: Long,
+    ): Either<MiruError.PersistenceError, List<PriorMediaPlayRow>> = Either.Right(emptyList())
+
+    /** Distinct `user_id` values with at least one play in `[fromMs, toMs]`. */
+    suspend fun findActiveUserIdsInWindow(
+        fromMs: Long,
+        toMs: Long,
+    ): Either<MiruError.PersistenceError, Set<String>> = Either.Right(emptySet())
 }
 
 class ExposedAnalyticsQueryRepository(
@@ -817,6 +841,50 @@ class ExposedAnalyticsQueryRepository(
                 tx = this,
                 buckets = buckets,
                 threshold = threshold,
+            )
+        }
+    }
+
+    override suspend fun listPersonalPlaysForPatterns(
+        userIds: Set<String>,
+        fromMs: Long,
+        toMs: Long,
+    ): Either<MiruError.PersistenceError, List<PersonalPatternPlayRow>> {
+        if (userIds.isEmpty() || fromMs > toMs) return Either.Right(emptyList())
+        return readDatabase.exposedReadQuery("playback_history_list_personal_plays_for_patterns") {
+            queryPersonalPlaysForPatterns(
+                tx = this,
+                userIds = userIds,
+                fromMs = fromMs,
+                toMs = toMs,
+            )
+        }
+    }
+
+    override suspend fun listPersonalPriorHistoryForPatterns(
+        userIds: Set<String>,
+        beforeMs: Long,
+    ): Either<MiruError.PersistenceError, List<PriorMediaPlayRow>> {
+        if (userIds.isEmpty()) return Either.Right(emptyList())
+        return readDatabase.exposedReadQuery("playback_history_list_personal_prior_history_for_patterns") {
+            queryPersonalPriorHistoryForPatterns(
+                tx = this,
+                userIds = userIds,
+                beforeMs = beforeMs,
+            )
+        }
+    }
+
+    override suspend fun findActiveUserIdsInWindow(
+        fromMs: Long,
+        toMs: Long,
+    ): Either<MiruError.PersistenceError, Set<String>> {
+        if (fromMs > toMs) return Either.Right(emptySet())
+        return readDatabase.exposedReadQuery("playback_history_find_active_user_ids_in_window") {
+            queryActiveUserIdsInWindow(
+                tx = this,
+                fromMs = fromMs,
+                toMs = toMs,
             )
         }
     }

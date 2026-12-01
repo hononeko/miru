@@ -6655,6 +6655,15 @@ components:
           description: >-
             Personal Year in Review highlights and confidence-gated Standout Pick. Omitted on
             server-wide Wrapped or when no highlight qualifies.
+        patterns:
+          type: array
+          nullable: true
+          items:
+            $ref: '#/components/schemas/WrappedPatternDto'
+          description: >-
+            Surprise-scored Personal Wrapped Highlights & Patterns cards aggregated across all
+            linked servers. Omitted on server-wide Wrapped, when filtered by `serverId`, or when
+            no patterns qualify.
 
     WrappedStandoutPickDto:
       type: object
@@ -6872,6 +6881,68 @@ components:
         nightOwl:
           allOf:
             - $ref: '#/components/schemas/WrappedNightOwlDto'
+          nullable: true
+
+    WrappedPatternMediaRefDto:
+      type: object
+      required:
+        - serverId
+        - ratingKey
+        - mediaType
+        - title
+      properties:
+        serverId:
+          type: string
+        ratingKey:
+          type: string
+        mediaType:
+          type: string
+        title:
+          type: string
+        year:
+          type: integer
+          nullable: true
+        thumbUrl:
+          type: string
+          nullable: true
+        mediaAvailable:
+          type: boolean
+          nullable: true
+
+    WrappedPatternDto:
+      type: object
+      required:
+        - id
+        - kind
+        - family
+        - surpriseScore
+        - headline
+        - subtitle
+        - metricLabel
+      properties:
+        id:
+          type: string
+        kind:
+          type: string
+        family:
+          type: string
+          enum: [multi_year, seasonal, habits, library_era, telemetry, fallback]
+        theme:
+          type: string
+          enum: [festive, halloween, valentines, new_year, spring, summer, autumn, winter]
+          nullable: true
+        surpriseScore:
+          type: number
+          format: double
+        headline:
+          type: string
+        subtitle:
+          type: string
+        metricLabel:
+          type: string
+        mediaRef:
+          allOf:
+            - $ref: '#/components/schemas/WrappedPatternMediaRefDto'
           nullable: true
 
     UserStatsResponse:

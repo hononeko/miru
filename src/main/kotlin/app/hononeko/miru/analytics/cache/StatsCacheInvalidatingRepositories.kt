@@ -103,6 +103,7 @@ class StatsInvalidatingUserRepository(
 class StatsInvalidatingMediaServerRepository(
     private val delegate: MediaServerRepository,
     private val invalidate: () -> Unit,
+    private val onServerDeleted: suspend () -> Unit = {},
 ) : MediaServerRepository by delegate {
     override suspend fun upsert(server: MediaServerRecord): Either<MiruError.PersistenceError, MediaServerRecord> =
         invalidatingAfter(invalidate) { delegate.upsert(server) }
@@ -131,7 +132,13 @@ class StatsInvalidatingMediaServerRepository(
         invalidatingAfter(invalidate) { delegate.clearCredentials(id, updatedAtMs) }
 
     override suspend fun delete(id: String): Either<MiruError.PersistenceError, Boolean> =
-        invalidatingAfter(invalidate) { delegate.delete(id) }
+        invalidatingAfter(invalidate) {
+            val result = delegate.delete(id)
+            if (result.getOrNull() == true) {
+                onServerDeleted()
+            }
+            result
+        }
 }
 
 /**
@@ -141,12 +148,19 @@ class StatsInvalidatingMediaServerRepository(
 class StatsInvalidatingAuthAccountRepository(
     private val delegate: AuthAccountRepository,
     private val invalidate: () -> Unit,
+    private val onAccountLinksChanged: suspend (String) -> Unit = {},
 ) : AuthAccountRepository by delegate {
     override suspend fun insert(account: AuthAccountRecord): Either<MiruError.PersistenceError, AuthAccountRecord> =
         invalidatingAfter(invalidate) { delegate.insert(account) }
 
     override suspend fun delete(id: String): Either<MiruError.PersistenceError, Boolean> =
-        invalidatingAfter(invalidate) { delegate.delete(id) }
+        invalidatingAfter(invalidate) {
+            val result = delegate.delete(id)
+            if (result.getOrNull() == true) {
+                onAccountLinksChanged(id)
+            }
+            result
+        }
 
     override suspend fun replaceLinkedMediaUserIds(
         accountId: String,
@@ -154,14 +168,26 @@ class StatsInvalidatingAuthAccountRepository(
         createdAtMs: Long,
         linkMode: String?,
     ): Either<MiruError.PersistenceError, Unit> =
-        invalidatingAfter(invalidate) { delegate.replaceLinkedMediaUserIds(accountId, mediaUserIds, createdAtMs, linkMode) }
+        invalidatingAfter(invalidate) {
+            val result = delegate.replaceLinkedMediaUserIds(accountId, mediaUserIds, createdAtMs, linkMode)
+            if (result.isRight()) {
+                onAccountLinksChanged(accountId)
+            }
+            result
+        }
 
     override suspend fun replaceLinkedMediaUserIdsIfAuto(
         accountId: String,
         mediaUserIds: Set<String>,
         createdAtMs: Long,
     ): Either<MiruError.PersistenceError, Boolean> =
-        invalidatingAfter(invalidate) { delegate.replaceLinkedMediaUserIdsIfAuto(accountId, mediaUserIds, createdAtMs) }
+        invalidatingAfter(invalidate) {
+            val result = delegate.replaceLinkedMediaUserIdsIfAuto(accountId, mediaUserIds, createdAtMs)
+            if (result.getOrNull() == true) {
+                onAccountLinksChanged(accountId)
+            }
+            result
+        }
 
     override suspend fun updateProfile(
         id: String,
@@ -184,11 +210,15 @@ fun PlaybackHistoryRepository.invalidatingStats(cache: StatsResultCache): Playba
 
 fun UserRepository.invalidatingStats(cache: StatsResultCache): UserRepository = StatsInvalidatingUserRepository(this, cache::invalidate)
 
-fun MediaServerRepository.invalidatingStats(cache: StatsResultCache): MediaServerRepository =
-    StatsInvalidatingMediaServerRepository(this, cache::invalidate)
+fun MediaServerRepository.invalidatingStats(
+    cache: StatsResultCache,
+    onServerDeleted: suspend () -> Unit = {},
+): MediaServerRepository = StatsInvalidatingMediaServerRepository(this, cache::invalidate, onServerDeleted)
 
-fun AuthAccountRepository.invalidatingStats(cache: StatsResultCache): AuthAccountRepository =
-    StatsInvalidatingAuthAccountRepository(this, cache::invalidate)
+fun AuthAccountRepository.invalidatingStats(
+    cache: StatsResultCache,
+    onAccountLinksChanged: suspend (String) -> Unit = {},
+): AuthAccountRepository = StatsInvalidatingAuthAccountRepository(this, cache::invalidate, onAccountLinksChanged)
 
 // After the write (and strictly after commit when inside a write transaction), never before: a stats read
 // starting in between would cache the old rows under the new generation. On exception, invalidate immediately

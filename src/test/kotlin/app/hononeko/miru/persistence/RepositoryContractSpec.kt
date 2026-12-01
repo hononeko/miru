@@ -91,6 +91,8 @@ import app.hononeko.miru.persistence.repository.UserPreferencesRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.persistence.repository.WebhookDeliveryRepository
 import app.hononeko.miru.persistence.repository.WebhookTargetRepository
+import app.hononeko.miru.analytics.persistence.ExposedWrappedSnapshotRepository
+import app.hononeko.miru.analytics.persistence.WrappedSnapshotRecord
 import app.hononeko.miru.analytics.service.HistoryQueryParams
 import app.hononeko.miru.analytics.service.HistoryQueryService
 import app.hononeko.miru.analytics.service.StatsOverviewService
@@ -203,6 +205,7 @@ fun repositoryContractSpec(handleProvider: () -> DatabaseHandle): TestFactory =
         authAccountNameTests { ctx }
         authAccountProfileTests { ctx }
         unifiedViewerProfileTests { ctx }
+        wrappedPatternsPersistenceTests { ctx }
         userDetailParityTests { ctx.handle }
         authSessionTests { ctx }
         authSessionContextTests { ctx }
@@ -5702,6 +5705,130 @@ private fun FunSpecRootScope.unifiedViewerProfileTests(ctxProvider: () -> Contra
             raw.getValue("u-elena-plex").displayName shouldBe "Elena P"
             raw.getValue("u-elena-plex").avatarUrl shouldBe "/api/v1/users/u-elena-plex/avatar"
             raw.getValue("u-elena-jelly").avatarUrl.shouldBeNull()
+        }
+    }
+}
+
+private fun FunSpecRootScope.wrappedPatternsPersistenceTests(ctxProvider: () -> ContractContext) {
+    context("Wrapped snapshots and pattern queries") {
+        test("WrappedSnapshotRepository supports CRUD, upsert, and viewer-scoped/global deletion across SQLite and PostgreSQL") {
+            val ctx = ctxProvider()
+            val snapshots = ExposedWrappedSnapshotRepository(ctx.handle)
+
+            snapshots.find("account:a1", 2024, "").shouldBeRight().shouldBeNull()
+
+            val snap1 =
+                WrappedSnapshotRecord(
+                    viewerScopeKey = "account:a1",
+                    utcYear = 2024,
+                    timeZoneId = "",
+                    detectorVersion = 1,
+                    payloadJson = """{"patterns":[]}""",
+                    computedAtMs = 10_000L,
+                    sourcePlayCount = 12L,
+                    sourceMaxStoppedAtMs = 9_500L,
+                )
+            snapshots.upsert(snap1).shouldBeRight() shouldBe snap1
+            snapshots.find("account:a1", 2024, "").shouldBeRight() shouldBe snap1
+
+            val updatedSnap1 = snap1.copy(detectorVersion = 2, computedAtMs = 20_000L, sourcePlayCount = 15L)
+            snapshots.upsert(updatedSnap1).shouldBeRight() shouldBe updatedSnap1
+            snapshots.find("account:a1", 2024, "").shouldBeRight() shouldBe updatedSnap1
+
+            val snap1Tz = snap1.copy(timeZoneId = "America/New_York", utcYear = 2025)
+            val snap2 = snap1.copy(viewerScopeKey = "account:a2", utcYear = 2024)
+            val snap3 = snap1.copy(viewerScopeKey = "account:a3", utcYear = 2024)
+            snapshots.upsert(snap1Tz).shouldBeRight()
+            snapshots.upsert(snap2).shouldBeRight()
+            snapshots.upsert(snap3).shouldBeRight()
+
+            snapshots.deleteByViewerScopeKey("account:a1").shouldBeRight() shouldBe 2
+            snapshots.find("account:a1", 2024, "").shouldBeRight().shouldBeNull()
+            snapshots.find("account:a1", 2025, "America/New_York").shouldBeRight().shouldBeNull()
+            snapshots.find("account:a2", 2024, "").shouldBeRight() shouldBe snap2
+
+            snapshots.deleteByViewerScopeKeys(emptyList()).shouldBeRight() shouldBe 0
+            snapshots.deleteByViewerScopeKeys(listOf("account:a2")).shouldBeRight() shouldBe 1
+            snapshots.find("account:a2", 2024, "").shouldBeRight().shouldBeNull()
+            snapshots.find("account:a3", 2024, "").shouldBeRight() shouldBe snap3
+
+            snapshots.deleteAll().shouldBeRight() shouldBe 1
+            snapshots.find("account:a3", 2024, "").shouldBeRight().shouldBeNull()
+        }
+
+        test("pattern data queries join media_items_cache and return prior history and active users across SQLite and PostgreSQL") {
+            val ctx = ctxProvider()
+            ctx.servers
+                .upsert(MediaServerRecord("srv-pat", "Plex", "PLEX", "mach-pat", "http://plex.pat", createdAtMs = 1L, updatedAtMs = 1L))
+                .shouldBeRight()
+            ctx.users
+                .upsert(UserRecord("u-pat", "srv-pat", "ext-pat", "pat", createdAtMs = 1L, updatedAtMs = 1L))
+                .shouldBeRight()
+            ctx.library
+                .upsertSection(LibrarySectionRecord("srv-pat", "sec-m", "Movies", "movie", updatedAtMs = 1L))
+                .shouldBeRight()
+            ctx.library
+                .upsertMediaItems(
+                    listOf(
+                        MediaItemCacheRecord(
+                            serverId = "srv-pat",
+                            ratingKey = "rk-pat-1",
+                            sectionKey = "sec-m",
+                            mediaType = "movie",
+                            title = "Cached Film",
+                            tech = MediaItemTechRecord(fileSizeBytes = 8_000_000_000L),
+                            addedAtMs = 5_000L,
+                            updatedAtMs = 5_000L,
+                        ),
+                    ),
+                ).shouldBeRight()
+            ctx.history
+                .insert(
+                    PlaybackHistoryRecord(
+                        id = "pat-prior",
+                        serverId = "srv-pat",
+                        userId = "u-pat",
+                        media = MediaMetadataRecord("rk-pat-0", "movie", "Old Film", year = 2010, durationMs = 7_200_000L),
+                        viewOffsetMs = 7_000_000L,
+                        watchedDurationSec = 7_000,
+                        completionPercent = 97.0,
+                        isWatched = true,
+                        streamTech = StreamTechRecord("direct_play", bandwidthKbps = 10_000),
+                        player = PlayerRecord(playerName = "Web"),
+                        startedAtMs = 1_000L,
+                        stoppedAtMs = 2_000L,
+                    ),
+                ).shouldBeRight()
+            ctx.history
+                .insert(
+                    PlaybackHistoryRecord(
+                        id = "pat-curr",
+                        serverId = "srv-pat",
+                        userId = "u-pat",
+                        media = MediaMetadataRecord("rk-pat-1", "movie", "Cached Film", year = 2020, durationMs = 7_200_000L),
+                        viewOffsetMs = 7_000_000L,
+                        watchedDurationSec = 7_000,
+                        completionPercent = 97.0,
+                        isWatched = true,
+                        streamTech = StreamTechRecord("direct_play", bandwidthKbps = 20_000),
+                        player = PlayerRecord(playerName = "Web"),
+                        startedAtMs = 10_000L,
+                        stoppedAtMs = 20_000L,
+                    ),
+                ).shouldBeRight()
+
+            val currentPlays = ctx.history.listPersonalPlaysForPatterns(setOf("u-pat"), fromMs = 5_000L, toMs = 30_000L).shouldBeRight()
+            currentPlays shouldHaveSize 1
+            currentPlays.single().addedAtMs shouldBe 5_000L
+            currentPlays.single().fileSizeBytes shouldBe 8_000_000_000L
+            currentPlays.single().bandwidthKbps shouldBe 20_000
+
+            val priorPlays = ctx.history.listPersonalPriorHistoryForPatterns(setOf("u-pat"), beforeMs = 5_000L).shouldBeRight()
+            priorPlays shouldHaveSize 1
+            priorPlays.single().title shouldBe "Old Film"
+
+            val activeUsers = ctx.history.findActiveUserIdsInWindow(fromMs = 5_000L, toMs = 30_000L).shouldBeRight()
+            activeUsers shouldContainExactly setOf("u-pat")
         }
     }
 }

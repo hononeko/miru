@@ -34,6 +34,11 @@
 		topMoviesCardHeading,
 		topMoviesModeCaption
 	} from '$lib/wrappedRanking';
+	import {
+		buildHighlightCards,
+		formatStandoutReason,
+		resolveBrowserTimeZone
+	} from '$lib/wrappedHighlights';
 
 	type AdminWrappedScope = 'personal' | 'server';
 
@@ -55,8 +60,9 @@
 		year: number,
 		metric: AnalyticsMetricPreference,
 		serverId: string | null,
-		scopeKey: string
-	) => `wrapped:${year}:${metric}:${serverId ?? 'all'}:${scopeKey}`;
+		scopeKey: string,
+		tz: string | null
+	) => `wrapped:${year}:${metric}:${serverId ?? 'all'}:${scopeKey}:${tz ?? 'utc'}`;
 
 	const initialMetric: AnalyticsMetricPreference =
 		preferencesStore.prefs.analyticsMetric === 'duration' ? 'duration' : 'plays';
@@ -71,8 +77,9 @@
 				? `self:${authStore.principal?.accountId ?? initialLinkedIds[0]}`
 				: 'server'
 			: 'self';
+	const initialTz = initialScopeKey === 'server' ? null : resolveBrowserTimeZone();
 	const initialWrapped = readRouteCache<WrappedStatsResponse>(
-		wrappedCacheKey(initialYear, initialMetric, null, initialScopeKey)
+		wrappedCacheKey(initialYear, initialMetric, null, initialScopeKey, initialTz)
 	);
 
 	let selectedYear = $state<number>(initialYear);
@@ -202,6 +209,26 @@
 	const showDuplicateTitles = $derived(buildDuplicateTitleSet(visibleTopShows));
 	const topShowsHasViewers = $derived(showsHaveViewerReach(visibleTopShows));
 
+	const personalHighlights = $derived(!isServerWideView ? (wrapped?.highlights ?? null) : null);
+	const standoutPick = $derived(personalHighlights?.standoutPick ?? null);
+	const highlightCards = $derived(
+		buildHighlightCards(personalHighlights, { timeFormat: preferencesStore.prefs.timeFormat })
+	);
+	const highlightGridClass = $derived.by(() => {
+		switch (highlightCards.length) {
+			case 1:
+				return 'grid-cols-1';
+			case 2:
+				return 'grid-cols-1 sm:grid-cols-2';
+			case 3:
+				return 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3';
+			case 4:
+				return 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-4';
+			default:
+				return 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5';
+		}
+	});
+
 	const peakActivitySubtitle = $derived.by(() => {
 		if (!wrapped) return '';
 		return formatPeakActivitySubtitle(wrapped);
@@ -242,7 +269,8 @@
 	) {
 		const isLatest = startWrappedRequest();
 		clearRefreshTimer();
-		const key = wrappedCacheKey(year, metric, serverId, scopeKey);
+		const tz = scopeKey === 'server' ? null : resolveBrowserTimeZone();
+		const key = wrappedCacheKey(year, metric, serverId, scopeKey, tz);
 		const cached = readRouteCache<WrappedStatsResponse>(key);
 		if (cached) {
 			wrapped = cached;
@@ -268,7 +296,8 @@
 						query: {
 							metric,
 							...(targetUserId ? { userId: targetUserId } : {}),
-							...(serverId ? { serverId } : {})
+							...(serverId ? { serverId } : {}),
+							...(tz ? { tz } : {})
 						}
 					}
 				})
@@ -417,6 +446,91 @@
 					subtitle={peakActivitySubtitle}
 				/>
 			</section>
+
+			<!-- Personal Highlights & Confidence-Gated Standout Pick -->
+			{#if standoutPick || highlightCards.length > 0}
+				<section aria-label="Personal highlights" class="flex flex-col gap-3">
+					{#if standoutPick}
+						<div use:smoothResize class="flex flex-col gap-2.5 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none">
+							<div class="flex flex-wrap items-center gap-2">
+								<Tag tone="primary">Standout Pick</Tag>
+								<Tag tone="neutral" class="whitespace-normal leading-snug">
+									{formatStandoutReason(standoutPick)}
+								</Tag>
+							</div>
+							<button
+								type="button"
+								onclick={(e) => openMedia(standoutPick, false, e.currentTarget)}
+								class="group flex w-full cursor-pointer items-center justify-between gap-3 rounded-lg bg-elevated px-3 py-2.5 text-left transition-[background-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
+							>
+								<div class="min-w-0">
+									<p class="truncate font-heading text-sm font-semibold text-fg-primary group-hover:text-cyan-hi">
+										{standoutPick.year ? `${standoutPick.title} (${standoutPick.year})` : standoutPick.title}
+									</p>
+									<p class="mt-0.5 font-mono text-xs text-fg-muted tabular-nums">
+										{formatDurationSec(standoutPick.watchDurationSec)} · {formatStatPercent(standoutPick.completionPercent, 0)} completed
+									</p>
+								</div>
+								<ChevronRight
+									class="h-4 w-4 shrink-0 text-fg-muted transition-[color,transform] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0"
+									aria-hidden="true"
+								/>
+							</button>
+						</div>
+					{/if}
+
+					{#if highlightCards.length > 0}
+						<div class={cn('grid gap-3 lg:gap-4', highlightGridClass)}>
+							{#each highlightCards as card (card.kind)}
+								{#if card.media}
+									<button
+										type="button"
+										onclick={(e) => openMedia(card.media!, false, e.currentTarget)}
+										class="group flex min-w-0 cursor-pointer flex-col justify-between gap-2 rounded-xl border border-border bg-surface p-4 text-left shadow-xs transition-[background-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-elevated/60 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 dark:shadow-none"
+									>
+										<div class="flex items-center justify-between gap-2">
+											<span class="font-heading text-xs font-semibold text-fg-muted">
+												{card.label}
+											</span>
+											<ChevronRight
+												class="h-4 w-4 shrink-0 text-fg-muted transition-[color,transform] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0"
+												aria-hidden="true"
+											/>
+										</div>
+										<div class="min-w-0">
+											<p class="truncate font-heading text-sm font-semibold text-fg-primary group-hover:text-cyan-hi">
+												{card.title}
+											</p>
+											<p class="mt-0.5 font-mono text-xs text-fg-secondary tabular-nums">
+												{card.metric}
+											</p>
+										</div>
+									</button>
+								{:else}
+									<div class="flex min-w-0 flex-col justify-between gap-2 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none">
+										<span class="font-heading text-xs font-semibold text-fg-muted">
+											{card.label}
+										</span>
+										<div class="min-w-0">
+											<p class="truncate font-heading text-sm font-semibold text-fg-primary">
+												{card.title}
+											</p>
+											<p class="mt-0.5 font-mono text-xs text-fg-secondary tabular-nums">
+												{card.metric}
+											</p>
+											{#if card.secondary}
+												<p class="mt-0.5 truncate text-xs text-fg-muted">
+													{card.secondary}
+												</p>
+											{/if}
+										</div>
+									</div>
+								{/if}
+							{/each}
+						</div>
+					{/if}
+				</section>
+			{/if}
 
 			<!-- Monthly Activity + Top Platforms -->
 			<section class="grid grid-cols-1 gap-4 lg:grid-cols-12">

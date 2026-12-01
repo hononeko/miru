@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { WrappedStatsResponse } from '$api/types';
+import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 import WrappedSection from './WrappedSection.svelte';
 
 function makeWrapped(overrides: Partial<WrappedStatsResponse> = {}): WrappedStatsResponse {
@@ -128,5 +129,69 @@ describe('WrappedSection', () => {
 		expect(screen.getByText('6x')).toBeTruthy();
 		expect(screen.queryByText('9x')).toBeNull();
 		expect(screen.getByText('3 viewers rewatched · 3 rewatches · 12h 0m')).toBeTruthy();
+	});
+
+	it('renders compact Standout Pick and highlights preview in the card and summary sheet, and opens MediaDetailsModal on click', async () => {
+		const openSpy = vi.spyOn(mediaDetailsModal, 'open').mockResolvedValue(undefined);
+		const wrapped = makeWrapped({
+			topMoviesRankingMode: 'longest',
+			highlights: {
+				standoutPick: {
+					ratingKey: 'm-standout',
+					title: 'Past Lives',
+					year: 2023,
+					mediaAvailable: true,
+					reasonCode: 'scene_replay',
+					watchDurationSec: 6_360,
+					pauseDurationSec: 0,
+					sessionCount: 1,
+					completionPercent: 100
+				},
+				instantWatch: {
+					ratingKey: 'm-iw',
+					title: 'Dune: Part Two',
+					year: 2024,
+					mediaAvailable: true,
+					arrivalDeltaSec: 7_200,
+					addedAtMs: 1_710_000_000_000,
+					startedAtMs: 1_710_007_200_000
+				},
+				favoriteDecade: {
+					decade: 1990,
+					label: '1990s',
+					movieCount: 8,
+					totalDatedMovies: 15,
+					oldestYear: 1982,
+					newestYear: 2025
+				}
+			}
+		});
+
+		render(WrappedSection, {
+			wrapped,
+			year: 2026,
+			years: [2026, 2025],
+			onyearchange: vi.fn(),
+			subjectName: 'Alice',
+			analyticsMetric: 'plays',
+			serverId: 'srv-1'
+		});
+
+		expect(screen.getByText('Standout Pick')).toBeTruthy();
+		expect(screen.getByText('Watched + replayed favorite scenes')).toBeTruthy();
+		expect(screen.getByText('Past Lives (2023)')).toBeTruthy();
+		expect(screen.getByText('Most Anticipated')).toBeTruthy();
+		expect(screen.getByText('Dune: Part Two')).toBeTruthy();
+		expect(screen.getByText('Favorite Era')).toBeTruthy();
+		expect(screen.getByText('1990s')).toBeTruthy();
+
+		await fireEvent.click(screen.getByRole('button', { name: /Past Lives/ }));
+		expect(openSpy).toHaveBeenCalledWith(
+			'm-standout',
+			expect.objectContaining({ serverId: 'srv-1', title: 'Past Lives' })
+		);
+
+		await fireEvent.click(screen.getByRole('button', { name: /Open Summary/ }));
+		expect(screen.getByRole('heading', { name: 'Highlights (2026)' })).toBeTruthy();
 	});
 });

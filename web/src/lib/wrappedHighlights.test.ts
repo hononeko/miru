@@ -1,0 +1,217 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { WrappedHighlightsDto, WrappedStandoutPickDto } from '$api/types';
+import {
+	buildHighlightCards,
+	formatArrivalDeltaHours,
+	formatArrivalDeltaSec,
+	formatNightOwlTime,
+	formatStandoutReason,
+	resolveBrowserTimeZone
+} from './wrappedHighlights';
+
+function makeStandoutPick(
+	overrides: Partial<WrappedStandoutPickDto> = {}
+): WrappedStandoutPickDto {
+	return {
+		ratingKey: 'm-standout',
+		title: 'Past Lives',
+		year: 2023,
+		thumbUrl: null,
+		mediaAvailable: true,
+		reasonCode: 'instant_watch',
+		watchDurationSec: 6_360,
+		arrivalDeltaHours: 3.1,
+		pauseDurationSec: 45,
+		sessionCount: 1,
+		completionPercent: 98,
+		...overrides
+	};
+}
+
+describe('wrappedHighlights helpers', () => {
+	afterEach(() => {
+		vi.restoreAllMocks();
+	});
+
+	it('resolves browser IANA timezone safely and returns null when empty or throwing', () => {
+		const dtfSpy = vi.spyOn(Intl, 'DateTimeFormat').mockReturnValue({
+			resolvedOptions: () => ({ timeZone: 'America/New_York' })
+		} as unknown as Intl.DateTimeFormat);
+		expect(resolveBrowserTimeZone()).toBe('America/New_York');
+
+		dtfSpy.mockReturnValue({
+			resolvedOptions: () => ({ timeZone: '   ' })
+		} as unknown as Intl.DateTimeFormat);
+		expect(resolveBrowserTimeZone()).toBeNull();
+
+		dtfSpy.mockReturnValue({
+			resolvedOptions: () => ({ timeZone: undefined })
+		} as unknown as Intl.DateTimeFormat);
+		expect(resolveBrowserTimeZone()).toBeNull();
+
+		dtfSpy.mockImplementation(() => {
+			throw new Error('Intl unavailable');
+		});
+		expect(resolveBrowserTimeZone()).toBeNull();
+	});
+
+	it('formats arrival deltas cleanly across seconds, minutes, hours, and days', () => {
+		expect(formatArrivalDeltaSec(30)).toBe('under 1m');
+		expect(formatArrivalDeltaSec(900)).toBe('15m');
+		expect(formatArrivalDeltaSec(10_800)).toBe('3h');
+		expect(formatArrivalDeltaSec(172_800)).toBe('2d');
+		expect(formatArrivalDeltaHours(3.2)).toBe('3h');
+	});
+
+	it('formats factual Standout Pick reason chips for every reasonCode without fabricating rankings', () => {
+		expect(
+			formatStandoutReason(
+				makeStandoutPick({ reasonCode: 'instant_watch', arrivalDeltaHours: 3.0, sessionCount: 1 })
+			)
+		).toBe('Watched 3h after arrival · single sitting');
+
+		expect(
+			formatStandoutReason(
+				makeStandoutPick({ reasonCode: 'instant_watch', arrivalDeltaHours: 5.0, sessionCount: 2 })
+			)
+		).toBe('Watched 5h after arrival');
+
+		expect(
+			formatStandoutReason(
+				makeStandoutPick({ reasonCode: 'instant_watch', arrivalDeltaHours: null, sessionCount: 1 })
+			)
+		).toBe('Watched right after arrival · single sitting');
+
+		expect(
+			formatStandoutReason(makeStandoutPick({ reasonCode: 'scene_replay' }))
+		).toBe('Watched + replayed favorite scenes');
+
+		expect(
+			formatStandoutReason(
+				makeStandoutPick({ reasonCode: 'unbroken_watch', watchDurationSec: 10_800, sessionCount: 1 })
+			)
+		).toBe('Single sitting · 3h 0m');
+
+		expect(
+			formatStandoutReason(
+				makeStandoutPick({ reasonCode: 'unbroken_watch', watchDurationSec: 7_200, sessionCount: 2 })
+			)
+		).toBe('Unbroken watch · 2h 0m');
+	});
+
+	it('formats Night Owl HH:mm local finish times in 12h and 24h formats', () => {
+		expect(formatNightOwlTime('02:14', '12h')).toBe('2:14 AM');
+		expect(formatNightOwlTime('00:05', '12h')).toBe('12:05 AM');
+		expect(formatNightOwlTime('23:45', '12h')).toBe('11:45 PM');
+		expect(formatNightOwlTime('02:14', '24h')).toBe('02:14');
+		expect(formatNightOwlTime('invalid', '12h')).toBe('invalid');
+	});
+
+	it('builds only populated highlight cards in canonical order and returns empty for null/empty highlights', () => {
+		expect(buildHighlightCards(null)).toEqual([]);
+		expect(buildHighlightCards(undefined)).toEqual([]);
+		expect(buildHighlightCards({})).toEqual([]);
+
+		const full: WrappedHighlightsDto = {
+			standoutPick: makeStandoutPick(),
+			instantWatch: {
+				ratingKey: 'm-iw',
+				title: 'Dune: Part Two',
+				year: 2024,
+				mediaAvailable: true,
+				arrivalDeltaSec: 10_800,
+				addedAtMs: 1_710_000_000_000,
+				startedAtMs: 1_710_010_800_000
+			},
+			longestUnbroken: {
+				ratingKey: 'm-lu',
+				title: 'Oppenheimer',
+				year: 2023,
+				mediaAvailable: true,
+				durationSec: 10_800,
+				watchDurationSec: 10_800,
+				pauseDurationSec: 0,
+				completionPercent: 100
+			},
+			movieMarathon: {
+				movieCount: 3,
+				windowStartMs: Date.UTC(2026, 10, 14, 12, 0, 0),
+				windowEndMs: Date.UTC(2026, 10, 15, 10, 0, 0),
+				totalWatchDurationSec: 21_600,
+				titles: ['Alien', 'Aliens', 'Prometheus', 'Covenant']
+			},
+			favoriteDecade: {
+				decade: 1990,
+				label: '1990s',
+				movieCount: 11,
+				totalDatedMovies: 24,
+				oldestYear: 1968,
+				newestYear: 2026
+			},
+			nightOwl: {
+				ratingKey: 'm-no',
+				title: 'Blade Runner',
+				year: 1982,
+				mediaAvailable: false,
+				stoppedAtMs: Date.UTC(2026, 10, 20, 2, 14, 0),
+				localTime: '02:14',
+				timeZone: 'America/New_York'
+			}
+		};
+
+		const cards = buildHighlightCards(full, { timeFormat: '12h' });
+		expect(cards.map((c) => c.kind)).toEqual([
+			'instantWatch',
+			'longestUnbroken',
+			'movieMarathon',
+			'favoriteDecade',
+			'nightOwl'
+		]);
+		expect(cards[0]).toMatchObject({
+			label: 'Most Anticipated',
+			title: 'Dune: Part Two',
+			metric: 'Watched 3h after arrival',
+			media: { ratingKey: 'm-iw', title: 'Dune: Part Two', mediaAvailable: true }
+		});
+		expect(cards[1]).toMatchObject({
+			label: 'Longest Unbroken',
+			title: 'Oppenheimer',
+			metric: '3h 0m · single sitting',
+			media: { ratingKey: 'm-lu', title: 'Oppenheimer', mediaAvailable: true }
+		});
+		expect(cards[2]).toMatchObject({
+			label: 'Movie Marathon',
+			title: '3 movies in 24h',
+			secondary: 'Alien, Aliens, Prometheus +1'
+		});
+		expect(cards[2].media).toBeUndefined();
+		expect(cards[3]).toMatchObject({
+			label: 'Favorite Era',
+			title: '1990s',
+			metric: '11 films · 1968–2026'
+		});
+		expect(cards[3].media).toBeUndefined();
+		expect(cards[4]).toMatchObject({
+			label: 'Night Owl Feature',
+			title: 'Blade Runner',
+			metric: 'Finished at 2:14 AM',
+			media: { ratingKey: 'm-no', title: 'Blade Runner', mediaAvailable: false }
+		});
+
+		// Partial highlights: only populated cards returned
+		const sparse = buildHighlightCards({
+			favoriteDecade: {
+				decade: 2020,
+				label: '2020s',
+				movieCount: 5,
+				totalDatedMovies: 5,
+				oldestYear: 2024,
+				newestYear: 2024
+			},
+			nightOwl: full.nightOwl
+		}, { timeFormat: '24h' });
+		expect(sparse.map((c) => c.kind)).toEqual(['favoriteDecade', 'nightOwl']);
+		expect(sparse[0].metric).toBe('5 films · 2024');
+		expect(sparse[1].metric).toBe('Finished at 02:14');
+	});
+});

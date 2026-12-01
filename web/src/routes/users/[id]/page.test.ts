@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '$api/client';
 import type { UserDetailResponse, UserStatsResponse, WrappedStatsResponse } from '$api/types';
 import { clearRouteCache } from '$lib/routeCache';
+import { resolveBrowserTimeZone } from '$lib/wrappedHighlights';
 import { authStore } from '$stores/auth.svelte';
 import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 import { serversStore } from '$stores/servers.svelte';
@@ -296,10 +297,16 @@ describe('User profile Most Rewatched card', () => {
 			expect(getSpy).toHaveBeenCalledWith('/api/v1/users/{id}/stats', {
 				params: { path: { id: 'u-1' }, query: { range: '30d', metric: 'plays', serverId: 'srv-jf' } }
 			});
+			const expectedTz = resolveBrowserTimeZone();
 			expect(getSpy).toHaveBeenCalledWith('/api/v1/stats/wrapped/{year}', {
 				params: {
 					path: { year: new Date().getUTCFullYear() },
-					query: { userId: 'u-1', metric: 'plays', serverId: 'srv-jf' }
+					query: {
+						userId: 'u-1',
+						metric: 'plays',
+						serverId: 'srv-jf',
+						...(expectedTz ? { tz: expectedTz } : {})
+					}
 				}
 			});
 		});

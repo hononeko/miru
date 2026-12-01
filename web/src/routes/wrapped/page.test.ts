@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '$api/client';
 import type { WrappedStatsResponse } from '$api/types';
 import { clearRouteCache } from '$lib/routeCache';
+import { resolveBrowserTimeZone } from '$lib/wrappedHighlights';
 import { authStore } from '$stores/auth.svelte';
 import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 import { preferencesStore } from '$stores/preferences.svelte';
@@ -109,10 +110,11 @@ describe('Year in Review (/wrapped)', () => {
 		render(WrappedPage);
 
 		await waitFor(() => expect(screen.getAllByText('Spirited Away').length).toBeGreaterThanOrEqual(1));
+		const expectedTz = resolveBrowserTimeZone();
 		expect(getSpy).toHaveBeenCalledWith('/api/v1/stats/wrapped/{year}', {
 			params: {
 				path: { year: currentYear },
-				query: { metric: 'plays' }
+				query: { metric: 'plays', ...(expectedTz ? { tz: expectedTz } : {}) }
 			}
 		});
 		expect(screen.queryByRole('radiogroup', { name: 'Year in Review scope' })).toBeNull();
@@ -133,7 +135,7 @@ describe('Year in Review (/wrapped)', () => {
 			expect(getSpy).toHaveBeenCalledWith('/api/v1/stats/wrapped/{year}', {
 				params: {
 					path: { year: currentYear - 1 },
-					query: { metric: 'plays' }
+					query: { metric: 'plays', ...(expectedTz ? { tz: expectedTz } : {}) }
 				}
 			})
 		);
@@ -173,15 +175,16 @@ describe('Year in Review (/wrapped)', () => {
 		expect(within(scopeGroup).getByRole('radio', { name: 'Server-wide' }).getAttribute('aria-checked')).toBe('false');
 
 		await waitFor(() => expect(screen.getAllByText('Personal Favorite').length).toBeGreaterThanOrEqual(1));
+		const expectedTz = resolveBrowserTimeZone();
 		expect(screen.getByText(`Your ${currentYear} playback highlights, monthly cadence, and top titles`)).toBeTruthy();
 		expect(getSpy).toHaveBeenCalledWith('/api/v1/stats/wrapped/{year}', {
 			params: {
 				path: { year: currentYear },
-				query: { metric: 'plays', userId: 'acc-admin' }
+				query: { metric: 'plays', userId: 'acc-admin', ...(expectedTz ? { tz: expectedTz } : {}) }
 			}
 		});
 
-		// Switch to Server-wide: omits userId and updates subtitle + movie list
+		// Switch to Server-wide: omits userId and tz, and updates subtitle + movie list
 		await fireEvent.click(within(scopeGroup).getByRole('radio', { name: 'Server-wide' }));
 		await waitFor(() => expect(screen.getAllByText('Server Blockbuster').length).toBeGreaterThanOrEqual(1));
 		expect(screen.getByText(`Server-wide ${currentYear} playback highlights, monthly cadence, and top titles`)).toBeTruthy();
@@ -245,10 +248,11 @@ describe('Year in Review (/wrapped)', () => {
 		render(WrappedPage);
 
 		await waitFor(() => expect(screen.getAllByText('Akira').length).toBeGreaterThanOrEqual(1));
+		const expectedTz = resolveBrowserTimeZone();
 		expect(getSpy).toHaveBeenCalledWith('/api/v1/stats/wrapped/{year}', {
 			params: {
 				path: { year: targetYear },
-				query: { metric: 'plays', userId: 'u-bob' }
+				query: { metric: 'plays', userId: 'u-bob', ...(expectedTz ? { tz: expectedTz } : {}) }
 			}
 		});
 		expect(screen.queryByRole('radiogroup', { name: 'Year in Review scope' })).toBeNull();
@@ -269,10 +273,11 @@ describe('Year in Review (/wrapped)', () => {
 		render(WrappedPage);
 
 		await waitFor(() => expect(screen.getAllByText('Spirited Away').length).toBeGreaterThanOrEqual(1));
+		const expectedTz = resolveBrowserTimeZone();
 		expect(getSpy).toHaveBeenCalledWith('/api/v1/stats/wrapped/{year}', {
 			params: {
 				path: { year: currentYear },
-				query: { metric: 'plays' }
+				query: { metric: 'plays', ...(expectedTz ? { tz: expectedTz } : {}) }
 			}
 		});
 		expect(screen.queryByRole('link', { name: /User profile/ })).toBeNull();
@@ -470,5 +475,200 @@ describe('Year in Review (/wrapped)', () => {
 		expect(screen.getByText('2 viewers rewatched · 4 rewatches · 15h 0m')).toBeTruthy();
 		expect(screen.getByText('3x')).toBeTruthy();
 		expect(screen.getByText('1 viewer · 2 rewatches · 6h 0m')).toBeTruthy();
+	});
+
+	it('gracefully omits ?tz= on Personal Wrapped when Intl timezone is unavailable', async () => {
+		vi.spyOn(Intl, 'DateTimeFormat').mockReturnValue({
+			resolvedOptions: () => ({ timeZone: '' })
+		} as unknown as Intl.DateTimeFormat);
+		const getSpy = vi.spyOn(api, 'GET').mockResolvedValue({
+			data: makeWrapped(currentYear, 8),
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		render(WrappedPage);
+
+		await waitFor(() => expect(screen.getAllByText('Spirited Away').length).toBeGreaterThanOrEqual(1));
+		expect(getSpy).toHaveBeenCalledWith('/api/v1/stats/wrapped/{year}', {
+			params: {
+				path: { year: currentYear },
+				query: { metric: 'plays' }
+			}
+		});
+	});
+
+	it('renders Standout Pick with factual reason pill and populated Personal Highlights strip, opening MediaDetailsModal on click', async () => {
+		const openSpy = vi.spyOn(mediaDetailsModal, 'open').mockResolvedValue(undefined);
+		preferencesStore.prefs = { ...preferencesStore.prefs, timeFormat: '12h' };
+		vi.spyOn(api, 'GET').mockResolvedValue({
+			data: makeWrapped(currentYear, 12, {
+				topMoviesRankingMode: 'longest',
+				highlights: {
+					standoutPick: {
+						ratingKey: 'm-standout',
+						title: 'Past Lives',
+						year: 2023,
+						thumbUrl: null,
+						mediaAvailable: true,
+						reasonCode: 'instant_watch',
+						watchDurationSec: 6_360,
+						arrivalDeltaHours: 3.0,
+						pauseDurationSec: 30,
+						sessionCount: 1,
+						completionPercent: 98
+					},
+					instantWatch: {
+						ratingKey: 'm-iw',
+						title: 'Dune: Part Two',
+						year: 2024,
+						mediaAvailable: true,
+						arrivalDeltaSec: 10_800,
+						addedAtMs: 1_710_000_000_000,
+						startedAtMs: 1_710_010_800_000
+					},
+					longestUnbroken: {
+						ratingKey: 'm-lu',
+						title: 'Oppenheimer',
+						year: 2023,
+						mediaAvailable: true,
+						durationSec: 10_800,
+						watchDurationSec: 10_800,
+						pauseDurationSec: 0,
+						completionPercent: 100
+					},
+					movieMarathon: {
+						movieCount: 3,
+						windowStartMs: Date.UTC(currentYear, 10, 14, 12, 0, 0),
+						windowEndMs: Date.UTC(currentYear, 10, 15, 10, 0, 0),
+						totalWatchDurationSec: 21_600,
+						titles: ['Alien', 'Aliens', 'Prometheus']
+					},
+					favoriteDecade: {
+						decade: 1990,
+						label: '1990s',
+						movieCount: 11,
+						totalDatedMovies: 20,
+						oldestYear: 1968,
+						newestYear: 2026
+					},
+					nightOwl: {
+						ratingKey: 'm-no',
+						title: 'Blade Runner',
+						year: 1982,
+						mediaAvailable: true,
+						stoppedAtMs: Date.UTC(currentYear, 10, 20, 2, 14, 0),
+						localTime: '02:14',
+						timeZone: 'America/New_York'
+					}
+				}
+			}),
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		render(WrappedPage);
+
+		const section = await screen.findByRole('region', { name: 'Personal highlights' });
+		expect(within(section).getByText('Standout Pick')).toBeTruthy();
+		expect(within(section).getByText('Watched 3h after arrival · single sitting')).toBeTruthy();
+		expect(within(section).getByText('Past Lives (2023)')).toBeTruthy();
+		expect(within(section).getByText('Most Anticipated')).toBeTruthy();
+		expect(within(section).getByText('Dune: Part Two')).toBeTruthy();
+		expect(within(section).getByText('Watched 3h after arrival')).toBeTruthy();
+		expect(within(section).getByText('Longest Unbroken')).toBeTruthy();
+		expect(within(section).getByText('Oppenheimer')).toBeTruthy();
+		expect(within(section).getByText('3h 0m · single sitting')).toBeTruthy();
+		expect(within(section).getByText('Movie Marathon')).toBeTruthy();
+		expect(within(section).getByText('3 movies in 24h')).toBeTruthy();
+		expect(within(section).getByText('Favorite Era')).toBeTruthy();
+		expect(within(section).getByText('1990s')).toBeTruthy();
+		expect(within(section).getByText('11 films · 1968–2026')).toBeTruthy();
+		expect(within(section).getByText('Night Owl Feature')).toBeTruthy();
+		expect(within(section).getByText('Blade Runner')).toBeTruthy();
+		expect(within(section).getByText('Finished at 2:14 AM')).toBeTruthy();
+
+		// Clicking Standout Pick opens MediaDetailsModal
+		await fireEvent.click(within(section).getByRole('button', { name: /Past Lives/ }));
+		expect(openSpy).toHaveBeenCalledWith(
+			'm-standout',
+			expect.objectContaining({ title: 'Past Lives', mediaAvailable: true })
+		);
+
+		// Clicking a media-backed highlight card also opens MediaDetailsModal
+		await fireEvent.click(within(section).getByRole('button', { name: /Blade Runner/ }));
+		expect(openSpy).toHaveBeenCalledWith(
+			'm-no',
+			expect.objectContaining({ title: 'Blade Runner', mediaAvailable: true })
+		);
+	});
+
+	it('renders only populated sparse highlight cards, abstains cleanly when standoutPick is null, and hides highlights on Server-wide Wrapped', async () => {
+		vi.spyOn(api, 'GET').mockResolvedValue({
+			data: makeWrapped(currentYear, 10, {
+				topMoviesRankingMode: 'longest',
+				highlights: {
+					standoutPick: null,
+					favoriteDecade: {
+						decade: 2010,
+						label: '2010s',
+						movieCount: 6,
+						totalDatedMovies: 10,
+						oldestYear: 1999,
+						newestYear: 2024
+					}
+				}
+			}),
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		render(WrappedPage);
+
+		const section = await screen.findByRole('region', { name: 'Personal highlights' });
+		expect(within(section).queryByText('Standout Pick')).toBeNull();
+		expect(within(section).getByText('Favorite Era')).toBeTruthy();
+		expect(within(section).getByText('2010s')).toBeTruthy();
+		expect(within(section).queryByText('Most Anticipated')).toBeNull();
+		expect(within(section).queryByText('Longest Unbroken')).toBeNull();
+		expect(within(section).queryByText('Movie Marathon')).toBeNull();
+		expect(within(section).queryByText('Night Owl Feature')).toBeNull();
+
+		// Server-wide Wrapped never renders Personal Highlights even if highlights is present
+		cleanup();
+		clearRouteCache();
+		authStore.principal = {
+			...authStore.principal!,
+			role: 'ADMIN',
+			linkedMediaUserIds: []
+		};
+		vi.spyOn(api, 'GET').mockResolvedValue({
+			data: makeWrapped(currentYear, 40, {
+				highlights: {
+					standoutPick: {
+						ratingKey: 'm-standout',
+						title: 'Past Lives',
+						year: 2023,
+						reasonCode: 'scene_replay',
+						watchDurationSec: 6_360,
+						pauseDurationSec: 0,
+						sessionCount: 1,
+						completionPercent: 100
+					},
+					favoriteDecade: {
+						decade: 1990,
+						label: '1990s',
+						movieCount: 11,
+						totalDatedMovies: 20,
+						oldestYear: 1968,
+						newestYear: 2026
+					}
+				}
+			}),
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		render(WrappedPage);
+		await waitFor(() => expect(screen.getAllByText('Spirited Away').length).toBeGreaterThanOrEqual(1));
+		expect(screen.queryByRole('region', { name: 'Personal highlights' })).toBeNull();
+		expect(screen.queryByText('Standout Pick')).toBeNull();
+		expect(screen.queryByText('Favorite Era')).toBeNull();
 	});
 });

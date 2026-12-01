@@ -368,6 +368,31 @@ data class WrappedHighlightsDto(
 )
 
 @Serializable
+data class WrappedPatternMediaRefDto(
+    val serverId: String,
+    val ratingKey: String,
+    val mediaType: String,
+    val title: String,
+    val year: Int? = null,
+    val thumbUrl: String? = null,
+    /** Whether the media item is currently present in the synced server library (`null` when unknown). */
+    val mediaAvailable: Boolean? = null,
+)
+
+@Serializable
+data class WrappedPatternDto(
+    val id: String,
+    val kind: String,
+    val family: String,
+    val theme: String? = null,
+    val surpriseScore: Double,
+    val headline: String,
+    val subtitle: String,
+    val metricLabel: String,
+    val mediaRef: WrappedPatternMediaRefDto? = null,
+)
+
+@Serializable
 data class WrappedStatsResponse(
     val year: Int,
     val userId: String? = null,
@@ -395,6 +420,8 @@ data class WrappedStatsResponse(
     val topMoviesRankingMode: String? = null,
     /** Personal Year in Review highlights and confidence-gated Standout Pick (omitted on server-wide Wrapped). */
     val highlights: WrappedHighlightsDto? = null,
+    /** Surprise-scored Personal Wrapped patterns (all-servers Personal Wrapped only; omitted when server-filtered or server-wide). */
+    val patterns: List<WrappedPatternDto>? = null,
 )
 
 @Serializable

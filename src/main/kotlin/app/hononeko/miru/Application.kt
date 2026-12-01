@@ -43,7 +43,11 @@ import app.hononeko.miru.analytics.cache.StatsCacheListener
 import app.hononeko.miru.analytics.cache.StatsResultCache
 import app.hononeko.miru.analytics.cache.invalidatingStats
 import app.hononeko.miru.analytics.http.historyStatsRoutes
+import app.hononeko.miru.analytics.persistence.ExposedWrappedSnapshotRepository
 import app.hononeko.miru.analytics.service.AnalyticsServices
+import app.hononeko.miru.analytics.service.WrappedPatternsService
+import app.hononeko.miru.analytics.service.accountViewerScopeKey
+import arrow.core.Either
 import app.hononeko.miru.http.installRequestBodyLimit
 import app.hononeko.miru.http.installRequestLogging
 import app.hononeko.miru.http.installSecurityHeaders
@@ -301,9 +305,14 @@ internal fun createServerRuntime(
     val isLeader: () -> Boolean = { leadershipRef.get().isLeader }
     val transactionRunner = ExposedTransactionRunner(databaseHandle)
     val statsCache = createStatsResultCache(appConfig, isCacheActive = isLeader)
+    val wrappedSnapshotRepository = ExposedWrappedSnapshotRepository(databaseHandle)
     val mediaServerRepository =
         CachingMediaServerRepository(
-            delegate = ExposedMediaServerRepository(databaseHandle).invalidatingStats(statsCache),
+            delegate =
+                ExposedMediaServerRepository(databaseHandle).invalidatingStats(
+                    cache = statsCache,
+                    onServerDeleted = { wrappedSnapshotRepository.deleteAll() },
+                ),
             isCacheActive = isLeader,
         )
     val userRepository = ExposedUserRepository(databaseHandle).invalidatingStats(statsCache)
@@ -323,9 +332,23 @@ internal fun createServerRuntime(
     if (!appConfig.leaderElection.enabled) {
         runBlocking { reconcileRollups("startup") }
     }
-    val accountRepository = ExposedAuthAccountRepository(databaseHandle).invalidatingStats(statsCache)
+    val accountRepository =
+        ExposedAuthAccountRepository(databaseHandle).invalidatingStats(
+            cache = statsCache,
+            onAccountLinksChanged = { accountId ->
+                wrappedSnapshotRepository.deleteByViewerScopeKey(accountViewerScopeKey(accountId))
+            },
+        )
     val sessionRepository = ExposedAuthSessionRepository(databaseHandle)
     val userPreferencesRepository = ExposedUserPreferencesRepository(databaseHandle)
+    val wrappedPatternsService =
+        WrappedPatternsService(
+            analyticsQueryRepository = playbackHistoryRepository,
+            wrappedSnapshotRepository = wrappedSnapshotRepository,
+            authAccountRepository = accountRepository,
+            userPreferencesRepository = userPreferencesRepository,
+            watchedThresholdPercent = appConfig.session.watchedThresholdPercent,
+        )
     val emailLinker = EmailMediaUserLinker(accountRepository, userRepository, appConfig.auth)
     val authService =
         initAuthService(
@@ -354,11 +377,19 @@ internal fun createServerRuntime(
             onAccountProfileChanged = authService::invalidateAccount,
             isCacheActive = isLeader,
             transactionRunner = transactionRunner,
+            refreshWrappedPatterns = { wrappedPatternsService.refreshCurrentYearSnapshots() },
         )
     val (oidcClient, oidcAuthService) =
         initOidcServices(appConfig, authService, accountRepository, emailLinker, wiring.webhookBundle.rail)
     val tautulliImporterService =
-        createTautulliImporterService(mediaServerRepository, userRepository, playbackHistoryRepository, appConfig, accountRepository) {
+        createTautulliImporterService(
+            mediaServerRepository = mediaServerRepository,
+            userRepository = userRepository,
+            playbackHistoryRepository = playbackHistoryRepository,
+            appConfig = appConfig,
+            authAccountRepository = accountRepository,
+            wrappedSnapshotRepository = wrappedSnapshotRepository,
+        ) {
             authService.invalidateAccount(it)
         }
     val tautulliImportJobManager =
@@ -380,6 +411,8 @@ internal fun createServerRuntime(
             transactionRunner = transactionRunner,
             watchedThresholdPercent = appConfig.session.watchedThresholdPercent,
             userPreferencesRepository = userPreferencesRepository,
+            wrappedSnapshotRepository = wrappedSnapshotRepository,
+            wrappedPatternsService = wrappedPatternsService,
         )
     attachAccountProfileAutoImporter(authService, accountRepository, userRepository, mediaServerRepository, emailLinker, wiring)
     val mergedLibrarySyncEvents =
@@ -552,6 +585,7 @@ internal fun createCoreServiceWiring(
     onAccountProfileChanged: (String) -> Unit = {},
     isCacheActive: () -> Boolean = { true },
     transactionRunner: DatabaseTransactionRunner = ExposedTransactionRunner(databaseHandle),
+    refreshWrappedPatterns: (suspend () -> Either<MiruError, String>)? = null,
 ): CoreServiceWiring {
     val libraryRepository = ExposedLibraryRepository(databaseHandle)
     val (plexRuntimeManager, jellyfinRuntimeManager, mediaServerRegistry) =
@@ -651,6 +685,7 @@ internal fun createCoreServiceWiring(
             additionalRuntimes = listOf(jellyfinRuntimeManager),
             onExpiredSessionsCleaned = onExpiredSessionsCleaned,
             scheduledJobRepository = ExposedScheduledJobRepository(databaseHandle),
+            refreshWrappedPatterns = refreshWrappedPatterns,
         ) {
             emailLinker.relinkAll().onLeft { error ->
                 logger.warn("Linking SSO accounts by email after the user sync failed: {}", error.message)
@@ -1101,6 +1136,7 @@ internal fun createSyncServices(
     additionalRuntimes: List<ManagedMediaServerRuntime> = emptyList(),
     onExpiredSessionsCleaned: (Long) -> Unit = {},
     scheduledJobRepository: ScheduledJobRepository? = null,
+    refreshWrappedPatterns: (suspend () -> Either<MiruError, String>)? = null,
     afterUserSync: suspend () -> Unit = {},
 ): SyncServices {
     val webhookEmitter: WebhookEmitter = webhookRail ?: WebhookEmitter.Noop
@@ -1229,6 +1265,7 @@ internal fun createSyncServices(
                     createBuiltInScheduledJobDefinitions(
                         sessionCleanupService = sessionCleanupService,
                         mediaServerRegistry = mediaServerRegistry,
+                        refreshWrappedPatterns = refreshWrappedPatterns,
                     ),
                 scope = scheduledJobScope,
             )

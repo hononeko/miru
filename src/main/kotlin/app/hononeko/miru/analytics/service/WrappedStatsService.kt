@@ -5,6 +5,7 @@ import app.hononeko.miru.analytics.cache.StatsCacheKey
 import app.hononeko.miru.analytics.cache.StatsResultCache
 import app.hononeko.miru.analytics.http.WrappedStatsResponse
 import app.hononeko.miru.analytics.persistence.AnalyticsQueryRepository
+import app.hononeko.miru.analytics.persistence.WrappedSnapshotRepository
 import app.hononeko.miru.analytics.rollup.DEFAULT_WATCHED_THRESHOLD_PERCENT
 import app.hononeko.miru.auth.AuthSource
 import app.hononeko.miru.auth.MiruPrincipal
@@ -40,6 +41,7 @@ private data class WrappedStatsQueryResults(
     val personalMoviePlays: Either<MiruError.PersistenceError, List<PersonalMoviePlayRow>>?,
 )
 
+@Suppress("LongParameterList")
 class WrappedStatsService(
     private val analyticsQueryRepository: AnalyticsQueryRepository,
     private val userRepository: UserRepository,
@@ -49,7 +51,19 @@ class WrappedStatsService(
     libraryRepository: LibraryRepository? = null,
     private val watchedThresholdPercent: Int = DEFAULT_WATCHED_THRESHOLD_PERCENT,
     private val userPreferencesRepository: UserPreferencesRepository? = null,
+    wrappedSnapshotRepository: WrappedSnapshotRepository? = null,
+    private val wrappedPatternsService: WrappedPatternsService =
+        WrappedPatternsService(
+            analyticsQueryRepository = analyticsQueryRepository,
+            wrappedSnapshotRepository = wrappedSnapshotRepository,
+            authAccountRepository = authAccountRepository,
+            userPreferencesRepository = userPreferencesRepository,
+            clock = clock,
+            watchedThresholdPercent = watchedThresholdPercent,
+        ),
 ) {
+    suspend fun refreshCurrentYearPatternSnapshots(): Either<MiruError, String> =
+        wrappedPatternsService.refreshCurrentYearSnapshots()
     private val scopeSupport =
         AnalyticsScopeSupport(
             userRepository = userRepository,
@@ -98,7 +112,7 @@ class WrappedStatsService(
             )
         }
 
-    @Suppress("LongParameterList")
+    @Suppress("LongParameterList", "LongMethod")
     private suspend fun computeWrappedStats(
         principal: MiruPrincipal,
         yearRaw: String?,
@@ -182,6 +196,22 @@ class WrappedStatsService(
                     null
                 }
 
+            val storedPatterns =
+                if (scopedUserIds != null && normalizedServerId == null) {
+                    val resolvedAccountId = resolvedViewer?.accountId ?: if (!principal.isAdmin()) principal.accountId else null
+                    val scopeKey = resolveViewerScopeKey(resolvedAccountId, scopedUserIds)
+                    wrappedPatternsService
+                        .getOrComputePatterns(
+                            viewerScopeKey = scopeKey,
+                            userIds = scopedUserIds,
+                            year = year,
+                            timeZone = timeZone,
+                            dailyBuckets = dailyPlayback.dailyBuckets,
+                        ).bind()
+                } else {
+                    null
+                }
+
             val decisionSummary = summarizeDecisions(dailyPlayback.decisions, metric)
             val calendar = summarizeWrappedCalendar(dailyPlayback.dailyBuckets, metric)
             val availabilityKeys = HashSet<Pair<String?, String>>()
@@ -189,7 +219,16 @@ class WrappedStatsService(
             topMedia.topShows.forEach { availabilityKeys += (it.serverId ?: normalizedServerId) to it.ratingKey }
             mostRewatched.forEach { availabilityKeys += (it.serverId ?: normalizedServerId) to it.ratingKey }
             highlightsResult?.referencedMediaKeys(normalizedServerId)?.forEach { availabilityKeys += it }
+            storedPatterns?.forEach { pattern ->
+                pattern.mediaRef?.let { ref ->
+                    availabilityKeys += (ref.serverId.ifBlank { null }) to ref.ratingKey
+                }
+            }
             val mediaAvailability = scopeSupport.resolveMediaAvailability(availabilityKeys)
+            val patternDtos =
+                storedPatterns
+                    ?.map { it.toDto(mediaAvailability) }
+                    ?.takeIf { it.isNotEmpty() }
 
             val includeViewerCounts = scopedUserIds == null && principal.isAdmin()
             WrappedStatsResponse(
@@ -229,6 +268,7 @@ class WrappedStatsService(
                 playsByMonth = calendar.playsByMonth,
                 topMoviesRankingMode = topMedia.topMoviesRankingMode?.code,
                 highlights = highlightsResult?.toDto(mediaAvailability, normalizedServerId),
+                patterns = patternDtos,
             )
         }
 

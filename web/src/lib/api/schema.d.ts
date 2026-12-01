@@ -2340,6 +2340,8 @@ export interface components {
             topMoviesRankingMode?: "viewers" | "watches" | "longest" | null;
             /** @description Personal Year in Review highlights and confidence-gated Standout Pick. Omitted on server-wide Wrapped or when no highlight qualifies. */
             highlights?: components["schemas"]["WrappedHighlightsDto"] | null;
+            /** @description Surprise-scored Personal Wrapped Highlights & Patterns cards aggregated across all linked servers. Omitted on server-wide Wrapped, when filtered by `serverId`, or when no patterns qualify. */
+            patterns?: components["schemas"]["WrappedPatternDto"][] | null;
         };
         WrappedStandoutPickDto: {
             ratingKey: string;
@@ -2424,6 +2426,29 @@ export interface components {
             movieMarathon?: components["schemas"]["WrappedMovieMarathonDto"] | null;
             favoriteDecade?: components["schemas"]["WrappedFavoriteDecadeDto"] | null;
             nightOwl?: components["schemas"]["WrappedNightOwlDto"] | null;
+        };
+        WrappedPatternMediaRefDto: {
+            serverId: string;
+            ratingKey: string;
+            mediaType: string;
+            title: string;
+            year?: number | null;
+            thumbUrl?: string | null;
+            mediaAvailable?: boolean | null;
+        };
+        WrappedPatternDto: {
+            id: string;
+            kind: string;
+            /** @enum {string} */
+            family: "multi_year" | "seasonal" | "habits" | "library_era" | "telemetry" | "fallback";
+            /** @enum {string|null} */
+            theme?: "festive" | "halloween" | "valentines" | "new_year" | "spring" | "summer" | "autumn" | "winter" | null;
+            /** Format: double */
+            surpriseScore: number;
+            headline: string;
+            subtitle: string;
+            metricLabel: string;
+            mediaRef?: components["schemas"]["WrappedPatternMediaRefDto"] | null;
         };
         UserStatsResponse: {
             userId: string;

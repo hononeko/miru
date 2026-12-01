@@ -161,3 +161,42 @@ data class MovieImportDayBucket(
     val sectionKey: String,
     val utcAddedDay: Long,
 )
+
+/** Full projection of a personal play across all media types for the Wrapped Patterns engine. */
+data class PersonalPatternPlayRow(
+    val serverId: String,
+    val ratingKey: String,
+    val mediaType: String,
+    val title: String,
+    val parentTitle: String?,
+    val grandparentTitle: String?,
+    val parentIndex: Int?,
+    val mediaIndex: Int?,
+    val year: Int?,
+    val thumbPath: String?,
+    val durationMs: Long,
+    val watchedDurationSec: Int,
+    val pausedDurationSec: Int,
+    val completionPercent: Double,
+    val isWatched: Boolean,
+    val bandwidthKbps: Int?,
+    val startedAtMs: Long,
+    val stoppedAtMs: Long,
+    val addedAtMs: Long? = null,
+    val cachedSectionKey: String? = null,
+    val fileSizeBytes: Long? = null,
+)
+
+/** Lightweight prior-year play projection for multi-year pattern detectors (rituals, rewatches, slow burn, discovery). */
+data class PriorMediaPlayRow(
+    val mediaType: String,
+    val title: String,
+    val grandparentTitle: String?,
+    val year: Int?,
+    val parentIndex: Int?,
+    val mediaIndex: Int?,
+    val durationMs: Long,
+    val watchedDurationSec: Int,
+    val isWatched: Boolean,
+    val stoppedAtMs: Long,
+)

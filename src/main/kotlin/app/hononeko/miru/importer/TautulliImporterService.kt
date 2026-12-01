@@ -44,9 +44,12 @@ class TautulliImporterService(
     private val authAccountRepository: AuthAccountRepository? = null,
     /** Called after the import named an account, which signed-in sessions of that account cache. */
     private val onAccountProfileChanged: (accountId: String) -> Unit = {},
+    /** Called after a non-dry-run import commits new plays (e.g. to invalidate persisted Wrapped snapshots). */
+    private val onHistoryImported: suspend () -> Unit = {},
 ) {
     private val logger = LoggerFactory.getLogger(TautulliImporterService::class.java)
 
+    @Suppress("LongMethod")
     suspend fun import(
         file: Path,
         options: TautulliImportOptions = TautulliImportOptions(watchedThresholdPercent = defaultWatchedThresholdPercent),
@@ -158,6 +161,10 @@ class TautulliImporterService(
                 if (batchState.buffer.isNotEmpty()) {
                     flushBatch(options.dryRun, batchState).bind()
                     emitImportingProgress()
+                }
+
+                if (!options.dryRun && batchState.importedCount > 0) {
+                    onHistoryImported()
                 }
 
                 logger.info(

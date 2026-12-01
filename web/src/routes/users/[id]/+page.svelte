@@ -26,6 +26,7 @@
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import ServerFilterBar from '$components/miru/ServerFilterBar.svelte';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
+	import { smoothResize } from '$lib/actions/smoothResize';
 	import { latestRequest } from '$lib/latestRequest';
 	import { readRouteCache, writeRouteCache } from '$lib/routeCache';
 	import { authStore } from '$stores/auth.svelte';
@@ -488,7 +489,7 @@
 					class="lg:col-span-2"
 				/>
 
-				<div class="flex flex-col justify-between gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none">
+				<div use:smoothResize class="flex flex-col justify-between gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none">
 					<div class="flex flex-col gap-3">
 						<div class="flex items-center justify-between gap-2">
 							<h2 class="font-heading text-sm font-semibold text-fg-primary">Most Rewatched</h2>
@@ -532,7 +533,7 @@
 					</div>
 				</div>
 
-				<div class="flex flex-col justify-between gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none">
+				<div use:smoothResize class="flex flex-col justify-between gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none">
 					<div class="flex flex-col gap-3">
 						<h2 class="font-heading text-sm font-semibold text-fg-primary">Top Platforms</h2>
 						{#if stats.topPlatforms.length === 0}
@@ -583,7 +584,7 @@
 			/>
 
 			<!-- Recent Plays -->
-			<section class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none">
+			<section use:smoothResize class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none">
 				<div class="flex items-center justify-between">
 					<h2 class="font-heading text-sm font-semibold text-fg-primary">Recent Plays</h2>
 					<a
@@ -606,6 +607,7 @@
 									linkedProfiles.length > 1 ||
 									serversStore.isDisconnected(play.serverId)}
 								inset
+								clickableCard
 							/>
 						{/each}
 					</div>

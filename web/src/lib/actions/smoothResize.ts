@@ -24,11 +24,31 @@ export interface SmoothResizeOptions {
 export const smoothResize: Action<HTMLElement, SmoothResizeOptions | undefined> = (node, initialOptions) => {
 	let options = initialOptions ?? {};
 	let lastHeight: number | null = null;
+	let lastWidth: number | null = null;
 	let activeAnim: Animation | null = null;
 	let animating = false;
 	let settling = false;
 	let settleRaf: number | null = null;
 	let savedOverflow = '';
+
+	function readSize(entry?: ResizeObserverEntry): { height: number; width: number | null } {
+		const box = entry?.borderBoxSize?.[0];
+		if (box && typeof box.blockSize === 'number' && box.blockSize > 0) {
+			return {
+				height: box.blockSize,
+				width: typeof box.inlineSize === 'number' ? box.inlineSize : null
+			};
+		}
+		const rect = node.getBoundingClientRect();
+		return {
+			height: rect.height,
+			width: typeof rect.width === 'number' ? rect.width : null
+		};
+	}
+
+	function didWidthChange(nextWidth: number | null): boolean {
+		return lastWidth !== null && nextWidth !== null && Math.abs(nextWidth - lastWidth) >= 1;
+	}
 
 	function clearSettleRaf() {
 		if (settleRaf !== null && typeof cancelAnimationFrame === 'function') {
@@ -49,7 +69,7 @@ export const smoothResize: Action<HTMLElement, SmoothResizeOptions | undefined> 
 		settling = false;
 	}
 
-	function runResize(fromHeight: number, toHeight: number) {
+	function runResize(fromHeight: number, toHeight: number, isCatchup = false) {
 		savedOverflow = node.style.overflow;
 		node.style.overflow = 'hidden';
 		animating = true;
@@ -78,7 +98,23 @@ export const smoothResize: Action<HTMLElement, SmoothResizeOptions | undefined> 
 			anim.cancel();
 			node.style.overflow = savedOverflow;
 			animating = false;
-			const settledHeight = node.getBoundingClientRect().height;
+			const { height: settledHeight, width: settledWidth } = readSize();
+			const widthChanged = didWidthChange(settledWidth);
+			if (settledWidth !== null) lastWidth = settledWidth;
+			const threshold = options.threshold ?? 2;
+
+			// If content changed while the animation was in flight (and width didn't), catch up smoothly once.
+			if (
+				!widthChanged &&
+				!isCatchup &&
+				options.enabled !== false &&
+				Math.abs(settledHeight - toHeight) >= threshold &&
+				!prefersReducedMotion()
+			) {
+				runResize(toHeight, settledHeight, true);
+				return;
+			}
+
 			lastHeight = settledHeight;
 			settling = true;
 
@@ -86,14 +122,17 @@ export const smoothResize: Action<HTMLElement, SmoothResizeOptions | undefined> 
 				settleRaf = requestAnimationFrame(() => {
 					settleRaf = null;
 					settling = false;
-					const finalHeight = node.getBoundingClientRect().height;
-					const threshold = options.threshold ?? 2;
+					const { height: finalHeight, width: finalWidth } = readSize();
+					const rafWidthChanged = didWidthChange(finalWidth);
+					if (finalWidth !== null) lastWidth = finalWidth;
 					if (
+						!rafWidthChanged &&
+						options.enabled !== false &&
 						lastHeight !== null &&
 						Math.abs(finalHeight - lastHeight) >= threshold &&
 						!prefersReducedMotion()
 					) {
-						runResize(lastHeight, finalHeight);
+						runResize(lastHeight, finalHeight, true);
 					} else {
 						lastHeight = finalHeight;
 					}
@@ -117,17 +156,17 @@ export const smoothResize: Action<HTMLElement, SmoothResizeOptions | undefined> 
 
 	const observer = new ResizeObserver((entries) => {
 		if (animating || settling) return;
-		const entryHeight = entries[0]?.borderBoxSize?.[0]?.blockSize;
-		const nextHeight =
-			typeof entryHeight === 'number' && entryHeight > 0
-				? entryHeight
-				: node.getBoundingClientRect().height;
+		const { height: nextHeight, width: nextWidth } = readSize(entries[0]);
 		if (lastHeight === null) {
 			lastHeight = nextHeight;
+			lastWidth = nextWidth;
 			return;
 		}
+		const widthChanged = didWidthChange(nextWidth);
+		if (nextWidth !== null) lastWidth = nextWidth;
 		const threshold = options.threshold ?? 2;
 		if (
+			widthChanged ||
 			options.enabled === false ||
 			Math.abs(nextHeight - lastHeight) < threshold ||
 			prefersReducedMotion()
@@ -145,7 +184,9 @@ export const smoothResize: Action<HTMLElement, SmoothResizeOptions | undefined> 
 			options = next ?? {};
 			if (options.enabled === false) {
 				cancelActive();
-				lastHeight = node.getBoundingClientRect().height;
+				const { height, width } = readSize();
+				lastHeight = height;
+				if (width !== null) lastWidth = width;
 			}
 		},
 		destroy() {

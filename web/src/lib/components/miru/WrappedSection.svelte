@@ -11,6 +11,7 @@
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import Sheet from '$components/ui/Sheet.svelte';
 	import Tag from '$components/ui/Tag.svelte';
+	import { smoothResize } from '$lib/actions/smoothResize';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { formatCount, formatDurationSec, formatStatPercent } from '$lib/utils';
 
@@ -85,7 +86,7 @@
 	}
 </script>
 
-<section class="flex flex-col gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none">
+<section use:smoothResize class="flex flex-col gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none">
 	<div class="flex flex-wrap items-center justify-between gap-3">
 		<div class="flex items-center gap-2.5">
 			<div class="flex h-9 w-9 items-center justify-center rounded-lg bg-cyan-soft text-cyan-hi">
@@ -244,14 +245,14 @@
 						<button
 							type="button"
 							onclick={() => void openMediaFromSheet(movie.ratingKey)}
-							class="group flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg bg-elevated px-3 py-2 text-left text-xs transition-colors hover:bg-subtle/70"
+							class="group flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg bg-elevated px-3 py-2 text-left text-xs transition-[background-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.99] motion-reduce:active:scale-100"
 						>
 							<span class="truncate font-medium text-fg-primary group-hover:text-cyan-hi">
 								{idx + 1}. {movie.title}
 							</span>
 							<span class="flex shrink-0 items-center gap-1.5 font-mono text-xs text-fg-secondary tabular-nums">
 								{formatCount(movie.playCount, 'play', 'plays')} · {formatDurationSec(movie.watchDurationSec)}
-								<ChevronRight class="h-3.5 w-3.5 text-fg-muted group-hover:text-cyan-hi" aria-hidden="true" />
+								<ChevronRight class="h-3.5 w-3.5 text-fg-muted transition-[color,transform] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:group-hover:translate-x-0" aria-hidden="true" />
 							</span>
 						</button>
 					{/each}
@@ -265,14 +266,14 @@
 						<button
 							type="button"
 							onclick={() => void openMediaFromSheet(show.ratingKey, true)}
-							class="group flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg bg-elevated px-3 py-2 text-left text-xs transition-colors hover:bg-subtle/70"
+							class="group flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg bg-elevated px-3 py-2 text-left text-xs transition-[background-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.99] motion-reduce:active:scale-100"
 						>
 							<span class="truncate font-medium text-fg-primary group-hover:text-cyan-hi">
 								{idx + 1}. {show.title}
 							</span>
 							<span class="flex shrink-0 items-center gap-1.5 font-mono text-xs text-fg-secondary tabular-nums">
 								{formatCount(show.playCount, 'play', 'plays')} · {formatDurationSec(show.watchDurationSec)}
-								<ChevronRight class="h-3.5 w-3.5 text-fg-muted group-hover:text-cyan-hi" aria-hidden="true" />
+								<ChevronRight class="h-3.5 w-3.5 text-fg-muted transition-[color,transform] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:group-hover:translate-x-0" aria-hidden="true" />
 							</span>
 						</button>
 					{/each}
@@ -288,14 +289,14 @@
 						<button
 							type="button"
 							onclick={() => void openMediaFromSheet(item.ratingKey, item.mediaType === 'show')}
-							class="group flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg bg-elevated px-3 py-2 text-left text-xs transition-colors hover:bg-subtle/70"
+							class="group flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg bg-elevated px-3 py-2 text-left text-xs transition-[background-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.99] motion-reduce:active:scale-100"
 						>
 							<span class="truncate font-medium text-fg-primary group-hover:text-cyan-hi">
 								{item.grandparentTitle ? `${item.grandparentTitle} · ${item.title}` : item.title}
 							</span>
 							<span class="flex shrink-0 items-center gap-1.5">
 								<Tag tone="neutral" mono>{item.playCount}x</Tag>
-								<ChevronRight class="h-3.5 w-3.5 text-fg-muted group-hover:text-cyan-hi" aria-hidden="true" />
+								<ChevronRight class="h-3.5 w-3.5 text-fg-muted transition-[color,transform] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:group-hover:translate-x-0" aria-hidden="true" />
 							</span>
 						</button>
 					{/each}

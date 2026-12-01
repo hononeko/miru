@@ -345,12 +345,12 @@
 						'animate-fade-up flex items-start justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-xs',
 						notice.overdue
 							? 'border-warning/40 bg-warning-soft'
-							: 'border-direct-play/40 bg-direct-play-soft'
+							: 'border-success/40 bg-success-soft'
 					)}
 				>
 					<div class="flex items-start gap-2.5">
 						<NoticeIcon
-							class={cn('mt-0.5 h-4 w-4 shrink-0', notice.overdue ? 'text-warning' : 'text-direct-play')}
+							class={cn('mt-0.5 h-4 w-4 shrink-0', notice.overdue ? 'text-warning' : 'text-success')}
 						/>
 						<div>
 							<p class="font-heading font-semibold text-fg-primary">

@@ -262,7 +262,7 @@
 		<ChevronDown
 			aria-hidden="true"
 			class={cn(
-				'h-3.5 w-3.5 shrink-0 text-fg-muted transition-transform duration-150 motion-reduce:transition-none',
+				'h-3.5 w-3.5 shrink-0 text-fg-muted transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
 				pickerOpen && 'rotate-180'
 			)}
 		/>

@@ -62,7 +62,7 @@
 			{visibleSummary}
 		</span>
 		<ChevronDown
-			class="h-3 w-3 shrink-0 text-fg-muted transition-transform duration-150 group-data-[state=open]:rotate-180 motion-reduce:transition-none"
+			class="h-3 w-3 shrink-0 text-fg-muted transition-transform duration-200 ease-[var(--ease-out-quart)] group-data-[state=open]:rotate-180 motion-reduce:transition-none"
 			aria-hidden="true"
 		/>
 	</Popover.Trigger>

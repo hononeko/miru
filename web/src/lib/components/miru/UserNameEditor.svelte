@@ -112,7 +112,7 @@
 </script>
 
 {#if editing}
-	<form class="flex basis-full flex-col gap-1.5" onsubmit={handleSubmit}>
+	<form class="animate-panel-in flex basis-full flex-col gap-1.5" onsubmit={handleSubmit}>
 		<label for="user-display-name" class="sr-only">Name</label>
 		<div class="flex flex-wrap items-center gap-2">
 			<input
@@ -166,12 +166,12 @@
 			aria-label="Edit name"
 			title="Edit name"
 			onclick={() => void startEditing()}
-			class="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary"
+			class="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-[background-color,color,transform] duration-150 hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-95 motion-reduce:active:scale-100"
 		>
 			<Pencil class="h-3.5 w-3.5" />
 		</button>
 	{/if}
 	{#if message}
-		<p role="status" class="basis-full text-xs text-success">{message}</p>
+		<p role="status" class="animate-fade-in basis-full text-xs text-success">{message}</p>
 	{/if}
 {/if}

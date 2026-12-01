@@ -278,7 +278,7 @@ describe('User profile Most Rewatched card', () => {
 			expect(screen.getAllByText('JELLYFIN · Studio Jellyfin · Disconnected').length).toBeGreaterThanOrEqual(2);
 		});
 
-		await fireEvent.click(screen.getByRole('button', { name: /Studio Jellyfin/ }));
+		await fireEvent.click(screen.getByRole('button', { name: /Studio Jellyfin/, pressed: false }));
 		await waitFor(() => {
 			expect(getSpy).toHaveBeenCalledWith('/api/v1/users/{id}', {
 				params: { path: { id: 'u-1' }, query: { serverId: 'srv-jf' } }

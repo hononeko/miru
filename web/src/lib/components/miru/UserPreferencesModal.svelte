@@ -19,6 +19,7 @@
 	import { themeStore } from '$stores/theme.svelte';
 	import { modalDialog } from '$lib/actions/modalDialog';
 	import { sheetDrag } from '$lib/actions/sheetDrag';
+	import { smoothResize } from '$lib/actions/smoothResize';
 	import type {
 		AnalyticsMetricPreference,
 		DateFormatPreference,
@@ -576,22 +577,24 @@
 		{/if}
 	</div>
 
-	{#if confirmingSignOut}
-		<div
-			bind:this={signOutBarEl}
-			role="group"
-			aria-labelledby={signOutTitleId}
-			aria-describedby={hasUnsavedChanges ? `${signOutTitleId}-description` : undefined}
-			class="animate-fade-in shrink-0 border-b border-border bg-elevated/70 px-5 py-3.5"
-		>
-			<SignOutConfirmation
-				titleId={signOutTitleId}
-				description={hasUnsavedChanges ? 'Your unsaved changes will be lost.' : undefined}
-				oncancel={() => void cancelSignOut()}
-				onsignedout={handleCancel}
-			/>
-		</div>
-	{/if}
+	<div use:smoothResize={{ duration: 200 }} class="shrink-0">
+		{#if confirmingSignOut}
+			<div
+				bind:this={signOutBarEl}
+				role="group"
+				aria-labelledby={signOutTitleId}
+				aria-describedby={hasUnsavedChanges ? `${signOutTitleId}-description` : undefined}
+				class="animate-fade-in border-b border-border bg-elevated/70 px-5 py-3.5"
+			>
+				<SignOutConfirmation
+					titleId={signOutTitleId}
+					description={hasUnsavedChanges ? 'Your unsaved changes will be lost.' : undefined}
+					oncancel={() => void cancelSignOut()}
+					onsignedout={handleCancel}
+				/>
+			</div>
+		{/if}
+	</div>
 
 	{#if canEditProfile}
 		{@const avatarPanelExpanded = !confirmingSignOut && avatarPanelOpen}
@@ -836,7 +839,7 @@
 					>
 						<span
 							class={cn(
-								'inline-block h-4 w-4 rounded-full shadow transition-transform duration-200 ease-[var(--ease-out-quart)]',
+								'inline-block h-4 w-4 rounded-full shadow transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
 								draft.relativeTimestamps ? 'translate-x-5.5 bg-switch-knob-on' : 'translate-x-1 bg-white'
 							)}
 						></span>
@@ -889,7 +892,7 @@
 						</div>
 					{/if}
 					{#if passwordSuccess}
-						<div role="status" class="rounded-xl border border-direct-play/50 bg-direct-play-soft px-3.5 py-2.5 text-xs text-direct-play">
+						<div role="status" class="animate-fade-in rounded-xl border border-success/50 bg-success-soft px-3.5 py-2.5 text-xs text-success">
 							{passwordSuccess}
 						</div>
 					{/if}

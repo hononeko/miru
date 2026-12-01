@@ -34,9 +34,11 @@ import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
 import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
 import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
+import app.hononeko.miru.persistence.repository.ExposedUserPreferencesRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
 import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
 import app.hononeko.miru.service.HistoryAndStatsService
+import app.hononeko.miru.service.StatsResultCache
 import arrow.core.Either
 import arrow.core.right
 import io.kotest.assertions.arrow.core.shouldBeRight
@@ -51,6 +53,8 @@ import io.kotest.matchers.shouldBe
 import io.ktor.client.request.cookie
 import io.ktor.client.request.get
 import io.ktor.client.request.header
+import io.ktor.client.request.put
+import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
@@ -89,6 +93,7 @@ private fun createHistoryHarness(authMode: AuthMode = AuthMode.LOCAL): HistoryTe
     val accountRepo = ExposedAuthAccountRepository(handle)
     val serverRepo = ExposedMediaServerRepository(handle)
     val libraryRepo = ExposedLibraryRepository(handle)
+    val preferencesRepo = ExposedUserPreferencesRepository(handle)
     val authConfig =
         AuthConfig(
             mode = authMode,
@@ -102,6 +107,7 @@ private fun createHistoryHarness(authMode: AuthMode = AuthMode.LOCAL): HistoryTe
             userRepository = userRepo,
             passwordHasher = Argon2idPasswordHasher(Argon2Params(memoryKb = 1024, iterations = 1, parallelism = 1)),
             authConfig = authConfig,
+            preferencesRepository = preferencesRepo,
             clock = { FIXED_NOW_MS },
         )
     val historyService =
@@ -111,7 +117,9 @@ private fun createHistoryHarness(authMode: AuthMode = AuthMode.LOCAL): HistoryTe
             clock = { FIXED_NOW_MS },
             mediaServerRepository = serverRepo,
             authAccountRepository = accountRepo,
+            statsCache = StatsResultCache(),
             libraryRepository = libraryRepo,
+            userPreferencesRepository = preferencesRepo,
         )
     val appConfig =
         AppConfig(
@@ -2588,6 +2596,90 @@ class HistoryStatsRoutesTest :
                             }.bodyAsText(),
                         )
                     personalUtc.highlights.shouldNotBeNull().nightOwl.shouldBeNull()
+
+                    // 6. Caller's saved user_preferences.timeZone acts as fallback when ?tz= is omitted
+                    val aliceAccount =
+                        harness.authService
+                            .createAccount(
+                                username = "alice",
+                                password = "Alice-password-123",
+                                role = MiruRole.USER,
+                                linkedMediaUserIds = setOf("u-alice"),
+                            ).shouldBeRight()
+                    val aliceLogin = harness.authService.login("alice", "Alice-password-123").shouldBeRight()
+
+                    // Without saved timezone and without ?tz= -> nightOwl omitted
+                    val aliceUnset =
+                        MiruJson.decodeFromString<WrappedStatsResponse>(
+                            client.get("/api/v1/stats/wrapped/2026") {
+                                cookie(SESSION_COOKIE_NAME, aliceLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    aliceUnset.highlights.shouldNotBeNull().nightOwl.shouldBeNull()
+
+                    // Save America/New_York in profile preferences -> fallback computes nightOwl (02:30)
+                    val setPrefResp =
+                        client.put("/api/v1/auth/me/preferences") {
+                            cookie(SESSION_COOKIE_NAME, aliceLogin.signedToken)
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"timeZone":"America/New_York"}""")
+                        }
+                    setPrefResp.status shouldBe HttpStatusCode.OK
+
+                    val aliceFallback =
+                        MiruJson.decodeFromString<WrappedStatsResponse>(
+                            client.get("/api/v1/stats/wrapped/2026") {
+                                cookie(SESSION_COOKIE_NAME, aliceLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    aliceFallback.highlights.shouldNotBeNull().nightOwl.shouldNotBeNull().let { no ->
+                        no.ratingKey shouldBe "mov-instant"
+                        no.localTime shouldBe "02:30"
+                        no.timeZone shouldBe "America/New_York"
+                    }
+
+                    // Explicit ?tz=UTC overrides saved preference
+                    val aliceOverride =
+                        MiruJson.decodeFromString<WrappedStatsResponse>(
+                            client.get("/api/v1/stats/wrapped/2026?tz=UTC") {
+                                cookie(SESSION_COOKIE_NAME, aliceLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    aliceOverride.highlights.shouldNotBeNull().nightOwl.shouldBeNull()
+
+                    // Clearing preference via "" restores unset behavior (and bypasses cached NY entry)
+                    val clearPrefResp =
+                        client.put("/api/v1/auth/me/preferences") {
+                            cookie(SESSION_COOKIE_NAME, aliceLogin.signedToken)
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"timeZone":""}""")
+                        }
+                    clearPrefResp.status shouldBe HttpStatusCode.OK
+
+                    val aliceCleared =
+                        MiruJson.decodeFromString<WrappedStatsResponse>(
+                            client.get("/api/v1/stats/wrapped/2026") {
+                                cookie(SESSION_COOKIE_NAME, aliceLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    aliceCleared.highlights.shouldNotBeNull().nightOwl.shouldBeNull()
+
+                    // Admin's own saved preference does NOT apply when inspecting another user (?userId=u-alice)
+                    val adminPrefResp =
+                        client.put("/api/v1/auth/me/preferences") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"timeZone":"America/New_York"}""")
+                        }
+                    adminPrefResp.status shouldBe HttpStatusCode.OK
+
+                    val adminViewingAlice =
+                        MiruJson.decodeFromString<WrappedStatsResponse>(
+                            client.get("/api/v1/stats/wrapped/2026?userId=${aliceAccount.account.id}") {
+                                cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    adminViewingAlice.highlights.shouldNotBeNull().nightOwl.shouldBeNull()
                 }
             }
         }

@@ -37,6 +37,7 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.slf4j.LoggerFactory
 import java.sql.SQLException
+import java.time.ZoneId
 import java.util.UUID
 
 data class LoginResult(
@@ -1257,6 +1258,7 @@ class AuthService(
                             analyticsMetric = validated.analyticsMetric,
                             motionPreference = validated.motionPreference,
                             smoothLiveProgress = validated.smoothLiveProgress,
+                            timeZone = validated.timeZone,
                             updatedAtMs = now,
                         )
                     return@either preferencesRepository.upsert(record).bind().toResponse()
@@ -1619,6 +1621,19 @@ class AuthService(
             if (motionPreference !in ALLOWED_MOTION_PREFERENCES) {
                 errors["motionPreference"] = "must be one of: ${ALLOWED_MOTION_PREFERENCES.joinToString(", ")}"
             }
+            val timeZone =
+                when {
+                    request.timeZone == null -> current.timeZone
+                    request.timeZone.isBlank() -> null
+                    else -> {
+                        val trimmed = request.timeZone.trim()
+                        runCatching { ZoneId.of(trimmed).id }.getOrElse {
+                            errors["timeZone"] =
+                                "must be a valid IANA time zone identifier (e.g. America/New_York, UTC)"
+                            null
+                        }
+                    }
+                }
 
             ensure(errors.isEmpty()) {
                 MiruError.ValidationError(
@@ -1636,6 +1651,7 @@ class AuthService(
                 analyticsMetric = analyticsMetric,
                 motionPreference = motionPreference,
                 smoothLiveProgress = request.smoothLiveProgress ?: current.smoothLiveProgress,
+                timeZone = timeZone,
             )
         }
 
@@ -1649,6 +1665,7 @@ class AuthService(
             analyticsMetric = DEFAULT_ANALYTICS_METRIC,
             motionPreference = DEFAULT_MOTION_PREFERENCE,
             smoothLiveProgress = DEFAULT_SMOOTH_LIVE_PROGRESS,
+            timeZone = null,
             updatedAtMs = null,
         )
 

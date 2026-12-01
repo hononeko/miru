@@ -37,7 +37,7 @@
 	import {
 		buildHighlightCards,
 		formatStandoutReason,
-		resolveBrowserTimeZone
+		resolveEffectiveTimeZone
 	} from '$lib/wrappedHighlights';
 
 	type AdminWrappedScope = 'personal' | 'server';
@@ -77,7 +77,10 @@
 				? `self:${authStore.principal?.accountId ?? initialLinkedIds[0]}`
 				: 'server'
 			: 'self';
-	const initialTz = initialScopeKey === 'server' ? null : resolveBrowserTimeZone();
+	const initialTz =
+		initialScopeKey === 'server'
+			? null
+			: resolveEffectiveTimeZone(preferencesStore.prefs.timeZone);
 	const initialWrapped = readRouteCache<WrappedStatsResponse>(
 		wrappedCacheKey(initialYear, initialMetric, null, initialScopeKey, initialTz)
 	);
@@ -265,11 +268,12 @@
 		metric: AnalyticsMetricPreference,
 		serverId: string | null,
 		targetUserId: string | null,
-		scopeKey: string
+		scopeKey: string,
+		preferredTimeZone: string | null
 	) {
 		const isLatest = startWrappedRequest();
 		clearRefreshTimer();
-		const tz = scopeKey === 'server' ? null : resolveBrowserTimeZone();
+		const tz = scopeKey === 'server' ? null : resolveEffectiveTimeZone(preferredTimeZone);
 		const key = wrappedCacheKey(year, metric, serverId, scopeKey, tz);
 		const cached = readRouteCache<WrappedStatsResponse>(key);
 		if (cached) {
@@ -354,8 +358,9 @@
 		const year = selectedYear;
 		const metric = analyticsMetric;
 		const serverId = selectedServerId;
+		const preferredTimeZone = preferencesStore.prefs.timeZone ?? null;
 		untrack(() => {
-			void loadWrapped(year, metric, serverId, targetUserId, scopeKey);
+			void loadWrapped(year, metric, serverId, targetUserId, scopeKey, preferredTimeZone);
 		});
 	});
 </script>

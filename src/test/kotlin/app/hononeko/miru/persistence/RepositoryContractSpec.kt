@@ -4120,6 +4120,7 @@ private fun FunSpecRootScope.userPreferencesTests(ctxProvider: () -> ContractCon
                     analyticsMetric = "duration",
                     motionPreference = "reduced",
                     smoothLiveProgress = true,
+                    timeZone = "America/New_York",
                     updatedAtMs = 2_000L,
                 )
             ctx.userPreferences.upsert(initial).shouldBeRight() shouldBe initial
@@ -4135,6 +4136,7 @@ private fun FunSpecRootScope.userPreferencesTests(ctxProvider: () -> ContractCon
                     analyticsMetric = "plays",
                     motionPreference = "full",
                     smoothLiveProgress = false,
+                    timeZone = null,
                     updatedAtMs = 5_000L,
                 )
             ctx.userPreferences.upsert(updated).shouldBeRight() shouldBe updated

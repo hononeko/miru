@@ -24,6 +24,7 @@
 	import SignOutConfirmation from '$components/miru/SignOutConfirmation.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import { cn, formatPreferencePreview, validatePassword } from '$lib/utils';
+	import { getSupportedTimeZones, resolveBrowserTimeZone } from '$lib/wrappedHighlights';
 	import { getWrappedSeasonYear, isWrappedSeason } from '$lib/wrappedSeason';
 	import { authStore } from '$stores/auth.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
@@ -32,7 +33,9 @@
 	type DisplayPreferencesDraft = Pick<
 		UpdateUserPreferencesRequest,
 		'timeFormat' | 'dateFormat' | 'defaultStatsRange' | 'relativeTimestamps' | 'analyticsMetric'
-	>;
+	> & {
+		timeZone: string;
+	};
 
 	const signOutTitleId = 'profile-sign-out-title';
 
@@ -68,9 +71,15 @@
 			dateFormat: preferencesStore.prefs.dateFormat,
 			defaultStatsRange: preferencesStore.prefs.defaultStatsRange,
 			relativeTimestamps: preferencesStore.prefs.relativeTimestamps,
-			analyticsMetric: preferencesStore.prefs.analyticsMetric
+			analyticsMetric: preferencesStore.prefs.analyticsMetric,
+			timeZone: preferencesStore.prefs.timeZone ?? ''
 		};
 	}
+
+	const detectedBrowserTimeZone = resolveBrowserTimeZone();
+	const autoTimeZoneLabel = detectedBrowserTimeZone
+		? `Auto (Browser — ${detectedBrowserTimeZone})`
+		: 'Auto (Browser)';
 
 	// Identity & Account state
 	let profileDisplayName = $state(ownDisplayName(authStore.principal));
@@ -90,6 +99,9 @@
 
 	// Preferences state
 	let draft = $state<DisplayPreferencesDraft>(clonePrefs());
+	const timeZoneOptions = $derived(
+		getSupportedTimeZones([detectedBrowserTimeZone, preferencesStore.prefs.timeZone, draft.timeZone])
+	);
 	let dirtyPrefs = $state(false);
 	let previewSampleMs = $state(Date.now());
 	let savingPreferences = $state(false);
@@ -148,7 +160,8 @@
 			draft.dateFormat !== preferencesStore.prefs.dateFormat ||
 			draft.defaultStatsRange !== preferencesStore.prefs.defaultStatsRange ||
 			draft.relativeTimestamps !== preferencesStore.prefs.relativeTimestamps ||
-			draft.analyticsMetric !== preferencesStore.prefs.analyticsMetric
+			draft.analyticsMetric !== preferencesStore.prefs.analyticsMetric ||
+			draft.timeZone !== (preferencesStore.prefs.timeZone ?? '')
 	);
 
 	const hasUnsavedChanges = $derived(
@@ -208,7 +221,8 @@
 			p.dateFormat,
 			p.defaultStatsRange,
 			p.relativeTimestamps,
-			p.analyticsMetric
+			p.analyticsMetric,
+			p.timeZone ?? ''
 		]);
 		if (key !== lastPrefsKey) {
 			lastPrefsKey = key;
@@ -614,6 +628,27 @@
 							</select>
 						</label>
 					</div>
+
+					<label class="flex flex-col gap-1.5">
+						<span class="text-xs font-medium text-fg-secondary">Timezone</span>
+						<select
+							value={draft.timeZone}
+							onchange={(e) => {
+								draft.timeZone = (e.currentTarget as HTMLSelectElement).value;
+								markPrefsDirty();
+							}}
+							aria-label="Timezone"
+							class="h-[38px] w-full rounded-lg border border-input-border bg-canvas px-3 font-mono text-xs font-medium text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+						>
+							<option value="">{autoTimeZoneLabel}</option>
+							{#each timeZoneOptions as tz (tz)}
+								<option value={tz}>{tz}</option>
+							{/each}
+						</select>
+						<p class="text-xs text-fg-muted">
+							Used for Year in Review local-time highlights; overrides browser detection when set.
+						</p>
+					</label>
 
 					<div class="flex items-center justify-between gap-3 py-0.5">
 						<div class="min-w-0">

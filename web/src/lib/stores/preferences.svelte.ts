@@ -36,6 +36,7 @@ export const DEFAULT_USER_PREFERENCES: UserPreferencesResponse = {
 	analyticsMetric: 'plays',
 	motionPreference: 'system',
 	smoothLiveProgress: false,
+	timeZone: null,
 	updatedAtMs: null
 };
 
@@ -70,6 +71,10 @@ export function normalizePreferences(raw: Partial<UserPreferencesResponse> | nul
 			typeof raw?.smoothLiveProgress === 'boolean'
 				? raw.smoothLiveProgress
 				: DEFAULT_USER_PREFERENCES.smoothLiveProgress,
+		timeZone:
+			typeof raw?.timeZone === 'string' && raw.timeZone.trim().length > 0
+				? raw.timeZone.trim()
+				: null,
 		updatedAtMs: typeof raw?.updatedAtMs === 'number' ? raw.updatedAtMs : null
 	};
 }
@@ -245,7 +250,10 @@ export class PreferencesStore {
 				relativeTimestamps: input.relativeTimestamps,
 				analyticsMetric: input.analyticsMetric,
 				motionPreference: input.motionPreference,
-				smoothLiveProgress: input.smoothLiveProgress
+				smoothLiveProgress: input.smoothLiveProgress,
+				...(input.timeZone !== undefined && input.timeZone !== null
+					? { timeZone: input.timeZone }
+					: {})
 			};
 			const res = unwrap(
 				await api.PUT('/api/v1/auth/me/preferences', {

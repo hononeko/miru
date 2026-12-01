@@ -1312,6 +1312,7 @@ class AuthRoutesTest :
                                         analyticsMetric = "duration",
                                         motionPreference = "reduced",
                                         smoothLiveProgress = true,
+                                        timeZone = "America/New_York",
                                     ),
                                 ),
                             )
@@ -1327,6 +1328,7 @@ class AuthRoutesTest :
                             analyticsMetric = "duration",
                             motionPreference = "reduced",
                             smoothLiveProgress = true,
+                            timeZone = "America/New_York",
                             updatedAtMs = 1_010_000L,
                         )
                     MiruJson.decodeFromString<UserPreferencesResponse>(updateViewer.bodyAsText()) shouldBe expectedViewer
@@ -1373,6 +1375,7 @@ class AuthRoutesTest :
                                         relativeTimestamps = true,
                                         analyticsMetric = "bytes",
                                         motionPreference = "ludicrous",
+                                        timeZone = "Mars/Olympus_Mons",
                                     ),
                                 ),
                             )
@@ -1389,6 +1392,7 @@ class AuthRoutesTest :
                             "defaultStatsRange",
                             "analyticsMetric",
                             "motionPreference",
+                            "timeZone",
                         )
                 }
             }
@@ -1442,8 +1446,14 @@ class AuthRoutesTest :
                             """{"smoothLiveProgress":true}""" to { copy(smoothLiveProgress = true) },
                             """{"motionPreference":"reduced"}""" to { copy(motionPreference = "reduced") },
                             """{"smoothLiveProgress":false}""" to { copy(smoothLiveProgress = false) },
+                            """{"timeZone":"America/New_York"}""" to { copy(timeZone = "America/New_York") },
                             "{}" to { this },
                             """{"theme":null}""" to { this },
+                            """{"timeZone":null}""" to { this },
+                            """{"timeZone":"  Europe/Helsinki  "}""" to { copy(timeZone = "Europe/Helsinki") },
+                            """{"timeZone":""}""" to { copy(timeZone = null) },
+                            """{"timeZone":"UTC"}""" to { copy(timeZone = "UTC") },
+                            """{"timeZone":"   "}""" to { copy(timeZone = null) },
                         )
                     changes.fold(stored) { before, (body, change) ->
                         val after = put(body)

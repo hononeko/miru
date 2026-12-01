@@ -52,9 +52,15 @@ describe('PreferencesStore', () => {
 			relativeTimestamps: 'yes' as never,
 			analyticsMetric: 'bandwidth' as never,
 			motionPreference: 'warp' as never,
-			smoothLiveProgress: 'yes' as never
+			smoothLiveProgress: 'yes' as never,
+			timeZone: '   '
 		});
 		expect(normalized).toEqual(DEFAULT_USER_PREFERENCES);
+
+		const trimmedTz = normalizePreferences({
+			timeZone: '  America/New_York  '
+		});
+		expect(trimmedTz.timeZone).toBe('America/New_York');
 
 		const legacyAll = normalizePreferences({
 			defaultStatsRange: 'all'
@@ -72,6 +78,7 @@ describe('PreferencesStore', () => {
 			analyticsMetric: 'duration',
 			motionPreference: 'reduced',
 			smoothLiveProgress: true,
+			timeZone: 'Europe/Helsinki',
 			updatedAtMs: 1234
 		};
 		localStorage.setItem('miru-user-preferences', JSON.stringify(cached));
@@ -97,6 +104,7 @@ describe('PreferencesStore', () => {
 			analyticsMetric: 'duration',
 			motionPreference: 'full',
 			smoothLiveProgress: true,
+			timeZone: 'America/New_York',
 			updatedAtMs: 5_000
 		};
 		const getSpy = vi.spyOn(api, 'GET').mockResolvedValueOnce({
@@ -121,6 +129,7 @@ describe('PreferencesStore', () => {
 			analyticsMetric: 'plays',
 			motionPreference: 'system',
 			smoothLiveProgress: false,
+			timeZone: null,
 			updatedAtMs: 9_000
 		};
 		const putSpy = vi.spyOn(api, 'PUT').mockResolvedValueOnce({
@@ -136,7 +145,8 @@ describe('PreferencesStore', () => {
 			relativeTimestamps: true,
 			analyticsMetric: 'plays',
 			motionPreference: 'system',
-			smoothLiveProgress: false
+			smoothLiveProgress: false,
+			timeZone: ''
 		});
 		expect(putSpy).toHaveBeenCalledWith('/api/v1/auth/me/preferences', {
 			body: {
@@ -147,7 +157,8 @@ describe('PreferencesStore', () => {
 				relativeTimestamps: true,
 				analyticsMetric: 'plays',
 				motionPreference: 'system',
-				smoothLiveProgress: false
+				smoothLiveProgress: false,
+				timeZone: ''
 			}
 		});
 		expect(result).toEqual(savedPrefs);

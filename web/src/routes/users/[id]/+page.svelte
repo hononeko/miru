@@ -51,7 +51,7 @@
 		statBarScale
 	} from '$lib/utils';
 	import { formatRewatchedMeta, rewatchBadgeCount } from '$lib/wrappedRanking';
-	import { resolveBrowserTimeZone } from '$lib/wrappedHighlights';
+	import { resolveEffectiveTimeZone } from '$lib/wrappedHighlights';
 
 	interface UserProfileSnapshot {
 		detail: UserDetailResponse;
@@ -439,12 +439,13 @@
 		id: string,
 		year: number,
 		selectedMetric: AnalyticsMetricPreference,
-		serverId: string | null
+		serverId: string | null,
+		preferredTimeZone: string | null
 	) {
 		if (!id || !authStore.isAdmin) return;
 		const isLatest = startWrappedRequest();
 		clearWrappedRefreshTimer();
-		const tz = resolveBrowserTimeZone();
+		const tz = resolveEffectiveTimeZone(preferredTimeZone);
 		const cacheKey = wrappedCacheKey(id, year, selectedMetric, serverId, tz);
 		const cached = readRouteCache<WrappedStatsResponse>(cacheKey);
 		if (cached) {
@@ -522,8 +523,9 @@
 			const year = wrappedYear;
 			const m = analyticsMetric;
 			const sid = selectedServerId;
+			const preferredTimeZone = preferencesStore.prefs.timeZone ?? null;
 			untrack(() => {
-				void loadWrapped(id, year, m, sid);
+				void loadWrapped(id, year, m, sid, preferredTimeZone);
 			});
 		}
 	});

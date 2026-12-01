@@ -301,9 +301,12 @@ describe('Profile page (/profile)', () => {
 		const previewRow = within(section).getByText('Preview').parentElement!;
 		expect(previewRow.textContent).toContain('ago');
 
-		// Edit all 5 Display & Analytics fields on /profile
+		// Edit all 6 Display & Analytics fields on /profile (including explicit Timezone)
 		await fireEvent.click(within(section).getByRole('radio', { name: '12-hour' }));
 		await fireEvent.change(within(section).getByLabelText('Date layout'), { target: { value: 'mdy' } });
+		await fireEvent.change(within(section).getByLabelText('Timezone'), {
+			target: { value: 'America/New_York' }
+		});
 		await fireEvent.click(within(section).getByRole('switch', { name: 'Relative Timestamps' }));
 		expect(previewRow.textContent).not.toContain('ago');
 		await fireEvent.click(within(section).getByRole('radio', { name: '90d' }));
@@ -334,7 +337,8 @@ describe('Profile page (/profile)', () => {
 					relativeTimestamps: false,
 					analyticsMetric: 'duration',
 					motionPreference: 'full',
-					smoothLiveProgress: true
+					smoothLiveProgress: true,
+					timeZone: 'America/New_York'
 				}
 			});
 			expect(within(section).getByRole('status').textContent).toContain('Preferences saved');
@@ -343,6 +347,19 @@ describe('Profile page (/profile)', () => {
 		expect(preferencesStore.prefs.theme).toBe('light');
 		expect(preferencesStore.prefs.motionPreference).toBe('full');
 		expect(preferencesStore.prefs.smoothLiveProgress).toBe(true);
+		expect(preferencesStore.prefs.timeZone).toBe('America/New_York');
+
+		// Switching Timezone back to Auto sends timeZone: "" to clear server value back to null
+		await fireEvent.change(within(section).getByLabelText('Timezone'), { target: { value: '' } });
+		await fireEvent.click(within(section).getByRole('button', { name: 'Save Preferences' }));
+		await waitFor(() => {
+			expect(putSpy).toHaveBeenLastCalledWith('/api/v1/auth/me/preferences', {
+				body: expect.objectContaining({
+					timeZone: ''
+				})
+			});
+		});
+		expect(preferencesStore.prefs.timeZone).toBeNull();
 	});
 
 	it('validates and submits Change Password for LOCAL accounts and shows calm SSO password notice for OIDC accounts', async () => {

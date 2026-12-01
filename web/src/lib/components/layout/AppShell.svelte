@@ -43,6 +43,8 @@
 	const signOutTitleId = 'sidebar-sign-out-title';
 
 	let serverVersion = $state<string | null>(null);
+	let updateAvailable = $state(false);
+	let availableUpdateVersion = $state<string | null>(null);
 	let signOutOpen = $state(false);
 	let manageSheetOpen = $state(false);
 	const isMobileViewport = useMediaQuery(MOBILE_VIEWPORT_QUERY);
@@ -59,9 +61,43 @@
 			.catch(() => {});
 	});
 
+	$effect(() => {
+		if (typeof window === 'undefined' || !authStore.isAdmin) {
+			updateAvailable = false;
+			availableUpdateVersion = null;
+			return;
+		}
+		let cancelled = false;
+		void api
+			.GET('/api/v1/admin/system/update')
+			.then((res) => {
+				if (cancelled || !res.data) return;
+				updateAvailable = Boolean(res.data.updateAvailable);
+				availableUpdateVersion = res.data.updateAvailable ? (res.data.latestRelease?.version ?? null) : null;
+			})
+			.catch(() => {});
+		return () => {
+			cancelled = true;
+		};
+	});
+
+	const updateTitle = $derived(
+		updateAvailable
+			? availableUpdateVersion
+				? `Update available: v${availableUpdateVersion}`
+				: 'Update available'
+			: undefined
+	);
+
 	const navItems = $derived.by(() => {
 		const liveBadge = connection.live && streamsStore.totalCount > 0 ? String(streamsStore.totalCount) : null;
-		const items = [
+		const items: Array<{
+			href: string;
+			label: string;
+			icon: typeof Radio;
+			badge: string | null;
+			updateAvailable?: boolean;
+		}> = [
 			{ href: '/', label: 'Live', icon: Radio, badge: liveBadge },
 			{ href: '/history', label: 'History', icon: History, badge: null }
 		];
@@ -70,7 +106,7 @@
 		}
 		items.push({ href: '/libraries', label: 'Libraries', icon: Library, badge: null });
 		if (authStore.isAdmin) {
-			items.push({ href: '/admin', label: 'Admin', icon: ShieldCheck, badge: null });
+			items.push({ href: '/admin', label: 'Admin', icon: ShieldCheck, badge: null, updateAvailable });
 		} else {
 			items.push({ href: '/wrapped', label: 'Year in Review', icon: Sparkles, badge: null });
 		}
@@ -240,6 +276,7 @@
 					<a
 						href={item.href}
 						aria-current={active ? 'page' : undefined}
+						title={item.updateAvailable ? updateTitle : undefined}
 						class={cn(
 							'group flex items-center justify-between rounded-lg px-3 py-2 font-heading text-[13px] transition-[background-color,color,transform] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.985] motion-reduce:active:scale-100',
 							active
@@ -259,6 +296,13 @@
 						{#if item.badge}
 							<span class="rounded-full bg-cyan px-2 py-0.5 font-mono text-xs font-semibold text-cyan-fg tabular-nums">
 								{item.badge}
+							</span>
+						{:else if item.updateAvailable}
+							<span
+								data-testid="admin-update-badge"
+								class="rounded-full bg-primary px-2 py-0.5 font-heading text-xs font-semibold text-primary-fg"
+							>
+								Update
 							</span>
 						{/if}
 					</a>
@@ -407,15 +451,23 @@
 					<a
 						href={item.href}
 						aria-current={active ? 'page' : undefined}
+						title={item.updateAvailable ? updateTitle : undefined}
 						class="group flex w-full flex-col items-center gap-1 py-0.5"
 					>
 						<span
 							class={cn(
-								'flex h-8 w-14 items-center justify-center rounded-full transition-[background-color,color,transform] duration-200 ease-[var(--ease-out-quart)] group-active:scale-95 motion-reduce:group-active:scale-100',
+								'relative flex h-8 w-14 items-center justify-center rounded-full transition-[background-color,color,transform] duration-200 ease-[var(--ease-out-quart)] group-active:scale-95 motion-reduce:group-active:scale-100',
 								active ? 'bg-primary-soft text-primary-text' : 'text-fg-muted hover:bg-elevated hover:text-fg-primary'
 							)}
 						>
 							<Icon class="h-4 w-4" />
+							{#if item.updateAvailable}
+								<span
+									aria-hidden="true"
+									data-testid="tablet-admin-update-dot"
+									class="absolute top-1 right-2.5 h-2 w-2 rounded-full bg-primary ring-2 ring-surface"
+								></span>
+							{/if}
 						</span>
 						<span
 							class={cn(
@@ -425,6 +477,9 @@
 						>
 							{item.label}
 						</span>
+						{#if item.updateAvailable && updateTitle}
+							<span class="sr-only">{updateTitle}</span>
+						{/if}
 					</a>
 				{/each}
 			</nav>
@@ -555,6 +610,7 @@
 					onclick={() => (manageSheetOpen = true)}
 					aria-haspopup="dialog"
 					aria-expanded={manageSheetOpen}
+					title={updateTitle}
 					data-testid="mobile-manage-trigger"
 					data-active={manageActive ? 'true' : 'false'}
 					class="group flex min-h-[48px] min-w-0 flex-1 cursor-pointer flex-col items-center justify-center gap-1 [-webkit-tap-highlight-color:transparent]"
@@ -566,6 +622,13 @@
 						)}
 					>
 						<ShieldCheck class="h-4 w-4" />
+						{#if updateAvailable}
+							<span
+								aria-hidden="true"
+								data-testid="mobile-manage-update-dot"
+								class="absolute top-0.5 right-2 h-2 w-2 rounded-full bg-primary ring-2 ring-surface sm:right-3"
+							></span>
+						{/if}
 					</span>
 					<span
 						class={cn(
@@ -575,6 +638,9 @@
 					>
 						Manage
 					</span>
+					{#if updateAvailable && updateTitle}
+						<span class="sr-only">{updateTitle}</span>
+					{/if}
 				</button>
 			{/if}
 			<button
@@ -624,9 +690,11 @@
 			{#each manageNavItems as item}
 				{@const active = isActive(item.href, page.url.pathname)}
 				{@const Icon = item.icon}
+				{@const showUpdate = item.href === '/admin' && updateAvailable}
 				<a
 					href={item.href}
 					aria-current={active ? 'page' : undefined}
+					title={showUpdate ? updateTitle : undefined}
 					onclick={() => (manageSheetOpen = false)}
 					class={cn(
 						'group flex min-h-[56px] items-center justify-between gap-3 rounded-xl border px-3.5 py-3 transition-[background-color,border-color,transform] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent]',
@@ -653,11 +721,21 @@
 							</span>
 						</span>
 					</span>
-					{#if active}
-						<Check aria-hidden="true" class="h-4 w-4 shrink-0 text-primary-text" />
-					{:else}
-						<ChevronRight aria-hidden="true" class="h-4 w-4 shrink-0 text-fg-muted" />
-					{/if}
+					<span class="flex shrink-0 items-center gap-2">
+						{#if showUpdate}
+							<span
+								data-testid="manage-sheet-admin-update-badge"
+								class="rounded-full bg-primary px-2 py-0.5 font-heading text-xs font-semibold text-primary-fg"
+							>
+								Update
+							</span>
+						{/if}
+						{#if active}
+							<Check aria-hidden="true" class="h-4 w-4 shrink-0 text-primary-text" />
+						{:else}
+							<ChevronRight aria-hidden="true" class="h-4 w-4 shrink-0 text-fg-muted" />
+						{/if}
+					</span>
 				</a>
 			{/each}
 		</nav>

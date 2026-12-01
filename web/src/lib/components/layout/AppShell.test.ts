@@ -681,3 +681,133 @@ describe('AppShell mobile Manage sheet', () => {
 		]);
 	});
 });
+
+describe('AppShell admin update indicator', () => {
+	afterEach(() => {
+		vi.restoreAllMocks();
+		cleanup();
+		authStore.principal = null;
+	});
+
+	it('shows an Update badge/dot on Admin navigation items across desktop, tablet, and mobile Manage when an update is available', async () => {
+		const getSpy = vi.spyOn(api, 'GET').mockImplementation((path: string) => {
+			if (path === '/api/v1/admin/system/update') {
+				return Promise.resolve({
+					data: {
+						currentVersion: '1.6.0',
+						updateAvailable: true,
+						latestRelease: {
+							version: '1.7.0',
+							tagName: 'v1.7.0',
+							name: 'Miru v1.7.0',
+							body: '',
+							htmlUrl: 'https://github.com/hononeko/miru/releases/tag/v1.7.0',
+							publishedAtMs: 1_700_000_000_000
+						},
+						checkedAtMs: 1_700_000_000_000
+					},
+					response: new Response(null, { status: 200 })
+				} as never);
+			}
+			return Promise.resolve({ data: undefined, response: new Response(null, { status: 503 }) } as never);
+		});
+
+		authStore.principal = {
+			accountId: 'acc-admin',
+			username: 'sergiu',
+			role: 'ADMIN',
+			linkedMediaUserIds: ['u-1'],
+			authSource: 'SESSION_COOKIE',
+			avatarUrl: null
+		};
+
+		render(AppShell);
+
+		await waitFor(() => {
+			expect(screen.getByTestId('admin-update-badge')).toBeTruthy();
+		});
+
+		expect(getSpy).toHaveBeenCalledWith('/api/v1/admin/system/update');
+
+		// Desktop sidebar: Update pill on Admin link with version tooltip
+		const desktopNav = screen.getByRole('navigation', { name: 'Primary navigation' });
+		const desktopAdmin = within(desktopNav).getByRole('link', { name: /^Admin Update$/ });
+		expect(desktopAdmin.getAttribute('title')).toBe('Update available: v1.7.0');
+		expect(within(desktopAdmin).getByTestId('admin-update-badge').textContent?.trim()).toBe('Update');
+
+		// Tablet rail: update dot + sr-only label on Admin link
+		const tabletNav = screen.getByRole('navigation', { name: 'Tablet navigation' });
+		const tabletAdmin = within(tabletNav).getByRole('link', { name: /^Admin Update available: v1\.7\.0$/ });
+		expect(tabletAdmin.getAttribute('title')).toBe('Update available: v1.7.0');
+		expect(within(tabletAdmin).getByTestId('tablet-admin-update-dot')).toBeTruthy();
+
+		// Mobile bottom bar: update dot on Manage trigger + Update pill on Admin row inside Manage sheet
+		const mobileNav = screen.getByRole('navigation', { name: 'Mobile navigation' });
+		const manageBtn = within(mobileNav).getByRole('button', { name: /^Manage Update available: v1\.7\.0$/ });
+		expect(manageBtn.getAttribute('title')).toBe('Update available: v1.7.0');
+		expect(within(manageBtn).getByTestId('mobile-manage-update-dot')).toBeTruthy();
+
+		await fireEvent.click(manageBtn);
+		const dialog = await screen.findByRole('dialog');
+		const manageNav = within(dialog).getByRole('navigation', { name: 'Manage navigation' });
+		const manageAdmin = within(manageNav).getByRole('link', { name: /Admin.*Update/ });
+		expect(manageAdmin.getAttribute('title')).toBe('Update available: v1.7.0');
+		expect(within(manageAdmin).getByTestId('manage-sheet-admin-update-badge').textContent?.trim()).toBe('Update');
+		const manageUsers = within(manageNav).getByRole('link', { name: /Users/ });
+		expect(within(manageUsers).queryByTestId('manage-sheet-admin-update-badge')).toBeNull();
+	});
+
+	it('hides the update indicator when Miru is already up to date', async () => {
+		vi.spyOn(api, 'GET').mockImplementation((path: string) => {
+			if (path === '/api/v1/admin/system/update') {
+				return Promise.resolve({
+					data: {
+						currentVersion: '1.7.0',
+						updateAvailable: false,
+						latestRelease: null,
+						checkedAtMs: 1_700_000_000_000
+					},
+					response: new Response(null, { status: 200 })
+				} as never);
+			}
+			return Promise.resolve({ data: undefined, response: new Response(null, { status: 503 }) } as never);
+		});
+
+		authStore.principal = {
+			accountId: 'acc-admin',
+			username: 'sergiu',
+			role: 'ADMIN',
+			linkedMediaUserIds: [],
+			authSource: 'SESSION_COOKIE',
+			avatarUrl: null
+		};
+
+		render(AppShell);
+		await tick();
+
+		expect(screen.queryByTestId('admin-update-badge')).toBeNull();
+		expect(screen.queryByTestId('tablet-admin-update-dot')).toBeNull();
+		expect(screen.queryByTestId('mobile-manage-update-dot')).toBeNull();
+	});
+
+	it('does not query the admin update endpoint for non-admin users', async () => {
+		const getSpy = vi
+			.spyOn(api, 'GET')
+			.mockResolvedValue({ data: undefined, response: new Response(null, { status: 503 }) } as never);
+
+		authStore.principal = {
+			accountId: 'acc-user',
+			username: 'viewer',
+			role: 'USER',
+			linkedMediaUserIds: ['u-2'],
+			authSource: 'SESSION_COOKIE',
+			avatarUrl: null
+		};
+
+		render(AppShell);
+		await tick();
+
+		expect(getSpy).not.toHaveBeenCalledWith('/api/v1/admin/system/update');
+		expect(screen.queryByTestId('admin-update-badge')).toBeNull();
+	});
+});

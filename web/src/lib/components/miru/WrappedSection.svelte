@@ -14,6 +14,7 @@
 	import Tag from '$components/ui/Tag.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
+	import { preferencesStore } from '$stores/preferences.svelte';
 	import { serversStore } from '$stores/servers.svelte';
 	import { cn, formatCount, formatDurationSec, formatStatPercent } from '$lib/utils';
 	import {
@@ -28,6 +29,7 @@
 		topMoviesCardHeading,
 		topMoviesModeCaption
 	} from '$lib/wrappedRanking';
+	import { buildHighlightCards, formatStandoutReason } from '$lib/wrappedHighlights';
 
 	type Props = {
 		wrapped: WrappedStatsResponse | null;
@@ -84,6 +86,11 @@
 	});
 
 	const topMoviesMode = $derived(resolveTopMoviesRankingMode(wrapped));
+	const standoutPick = $derived(wrapped?.highlights?.standoutPick ?? null);
+	const highlightCards = $derived(
+		buildHighlightCards(wrapped?.highlights, { timeFormat: preferencesStore.prefs.timeFormat })
+	);
+	const previewHighlightCards = $derived(highlightCards.slice(0, 3));
 	const sheetTopMovies = $derived((wrapped?.topMovies ?? []).slice(0, 3));
 	const sheetTopShows = $derived((wrapped?.topShows ?? []).slice(0, 3));
 	const sheetMovieDuplicates = $derived(buildDuplicateTitleSet(sheetTopMovies));
@@ -153,6 +160,20 @@
 			ariaLabel: `${m.monthName} ${wrapped?.year ?? year}: ${formatCount(m.playCount, 'play', 'plays')}, ${formatDurationSec(m.watchDurationSec)}`
 		}))
 	);
+
+	function openMediaInline(
+		item: { ratingKey: string; title: string; grandparentTitle?: string | null; mediaAvailable?: boolean | null },
+		anchorEl?: HTMLElement | null
+	) {
+		const sid = serverId?.trim();
+		void mediaDetailsModal.open(item.ratingKey, {
+			...(sid ? { serverId: sid } : {}),
+			mediaAvailable: item.mediaAvailable,
+			title: item.grandparentTitle ? `${item.grandparentTitle} · ${item.title}` : item.title,
+			serverName: sid ? serversStore.byId(sid)?.name : null,
+			anchorEl: anchorEl ?? null
+		});
+	}
 
 	async function openMediaFromSheet(
 		item: { ratingKey: string; title: string; grandparentTitle?: string | null; mediaAvailable?: boolean | null },
@@ -282,6 +303,64 @@
 				</p>
 			</div>
 		</div>
+
+		{#if standoutPick || previewHighlightCards.length > 0}
+			<div class={cn('flex flex-col gap-2 transition-opacity duration-150 motion-reduce:transition-none', refreshing && 'opacity-65')}>
+				{#if standoutPick}
+					<button
+						type="button"
+						onclick={(e) => openMediaInline(standoutPick, e.currentTarget)}
+						class="group flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg bg-elevated px-3 py-2 text-left transition-[background-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
+					>
+						<div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+							<Tag tone="primary">Standout Pick</Tag>
+							<span class="truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-cyan-hi">
+								{standoutPick.year ? `${standoutPick.title} (${standoutPick.year})` : standoutPick.title}
+							</span>
+							<Tag tone="neutral" class="whitespace-normal leading-snug">
+								{formatStandoutReason(standoutPick)}
+							</Tag>
+						</div>
+						<ChevronRight
+							class="h-4 w-4 shrink-0 text-fg-muted transition-[color,transform] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0"
+							aria-hidden="true"
+						/>
+					</button>
+				{/if}
+
+				{#if previewHighlightCards.length > 0}
+					<div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
+						{#each previewHighlightCards as card (card.kind)}
+							{#if card.media}
+								<button
+									type="button"
+									onclick={(e) => openMediaInline(card.media!, e.currentTarget)}
+									class="group flex min-w-0 cursor-pointer items-center justify-between gap-2 rounded-lg bg-elevated px-3 py-2 text-left transition-[background-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
+								>
+									<div class="min-w-0">
+										<span class="block font-heading text-xs font-semibold text-fg-muted">{card.label}</span>
+										<p class="truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-cyan-hi">
+											{card.title}
+										</p>
+										<p class="truncate font-mono text-xs text-fg-secondary tabular-nums">{card.metric}</p>
+									</div>
+									<ChevronRight
+										class="h-3.5 w-3.5 shrink-0 text-fg-muted transition-[color,transform] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0"
+										aria-hidden="true"
+									/>
+								</button>
+							{:else}
+								<div class="min-w-0 rounded-lg bg-elevated px-3 py-2">
+									<span class="block font-heading text-xs font-semibold text-fg-muted">{card.label}</span>
+									<p class="truncate font-heading text-xs font-semibold text-fg-primary">{card.title}</p>
+									<p class="truncate font-mono text-xs text-fg-secondary tabular-nums">{card.metric}</p>
+								</div>
+							{/if}
+						{/each}
+					</div>
+				{/if}
+			</div>
+		{/if}
 	{/if}
 </section>
 
@@ -335,6 +414,63 @@
 						: `Monthly plays for ${wrapped.year}`}
 				/>
 			</div>
+
+			{#if standoutPick}
+				<div class="flex flex-col gap-1.5">
+					<div class="flex flex-wrap items-center gap-1.5">
+						<Tag tone="primary">Standout Pick</Tag>
+						<Tag tone="neutral" class="whitespace-normal leading-snug">
+							{formatStandoutReason(standoutPick)}
+						</Tag>
+					</div>
+					<button
+						type="button"
+						onclick={() => void openMediaFromSheet(standoutPick)}
+						class="group flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg bg-elevated px-3 py-2 text-left text-xs transition-[background-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100"
+					>
+						<div class="min-w-0">
+							<p class="truncate font-medium text-fg-primary group-hover:text-cyan-hi">
+								{standoutPick.year ? `${standoutPick.title} (${standoutPick.year})` : standoutPick.title}
+							</p>
+							<p class="font-mono text-xs text-fg-muted tabular-nums">
+								{formatDurationSec(standoutPick.watchDurationSec)} · {formatStatPercent(standoutPick.completionPercent, 0)} completed
+							</p>
+						</div>
+						<ChevronRight class="h-3.5 w-3.5 shrink-0 text-fg-muted transition-[color,transform] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0" aria-hidden="true" />
+					</button>
+				</div>
+			{/if}
+
+			{#if highlightCards.length > 0}
+				<div class="flex flex-col gap-1.5">
+					<h3 class="font-heading text-xs font-semibold text-fg-primary">Highlights ({wrapped.year})</h3>
+					{#each highlightCards as card (card.kind)}
+						{#if card.media}
+							<button
+								type="button"
+								onclick={() => void openMediaFromSheet(card.media!)}
+								class="group flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg bg-elevated px-3 py-2 text-left text-xs transition-[background-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100"
+							>
+								<div class="min-w-0">
+									<span class="block font-heading text-xs font-semibold text-fg-muted">{card.label}</span>
+									<p class="truncate font-medium text-fg-primary group-hover:text-cyan-hi">{card.title}</p>
+									<p class="font-mono text-xs text-fg-secondary tabular-nums">{card.metric}</p>
+								</div>
+								<ChevronRight class="h-3.5 w-3.5 shrink-0 text-fg-muted transition-[color,transform] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0" aria-hidden="true" />
+							</button>
+						{:else}
+							<div class="rounded-lg bg-elevated px-3 py-2 text-xs">
+								<span class="block font-heading text-xs font-semibold text-fg-muted">{card.label}</span>
+								<p class="truncate font-medium text-fg-primary">{card.title}</p>
+								<p class="font-mono text-xs text-fg-secondary tabular-nums">{card.metric}</p>
+								{#if card.secondary}
+									<p class="truncate text-xs text-fg-muted">{card.secondary}</p>
+								{/if}
+							</div>
+						{/if}
+					{/each}
+				</div>
+			{/if}
 
 			{#if sheetTopMovies.length > 0}
 				<div class="flex flex-col gap-1.5">

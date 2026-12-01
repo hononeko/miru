@@ -51,6 +51,7 @@
 		statBarScale
 	} from '$lib/utils';
 	import { formatRewatchedMeta, rewatchBadgeCount } from '$lib/wrappedRanking';
+	import { resolveBrowserTimeZone } from '$lib/wrappedHighlights';
 
 	interface UserProfileSnapshot {
 		detail: UserDetailResponse;
@@ -68,8 +69,9 @@
 		id: string,
 		year: number,
 		selectedMetric: AnalyticsMetricPreference,
-		serverId: string | null
-	) => `user:wrapped:${id}:${year}:${selectedMetric}:${serverId ?? 'all'}`;
+		serverId: string | null,
+		tz: string | null
+	) => `user:wrapped:${id}:${year}:${selectedMetric}:${serverId ?? 'all'}:${tz ?? 'utc'}`;
 
 	let lastDefaultRange = preferencesStore.prefs.defaultStatsRange;
 	let range = $state<StatsRange>(lastDefaultRange);
@@ -442,7 +444,8 @@
 		if (!id || !authStore.isAdmin) return;
 		const isLatest = startWrappedRequest();
 		clearWrappedRefreshTimer();
-		const cacheKey = wrappedCacheKey(id, year, selectedMetric, serverId);
+		const tz = resolveBrowserTimeZone();
+		const cacheKey = wrappedCacheKey(id, year, selectedMetric, serverId, tz);
 		const cached = readRouteCache<WrappedStatsResponse>(cacheKey);
 		if (cached) {
 			wrapped = cached;
@@ -469,7 +472,8 @@
 						query: {
 							userId: id,
 							metric: selectedMetric,
-							...(serverId ? { serverId } : {})
+							...(serverId ? { serverId } : {}),
+							...(tz ? { tz } : {})
 						}
 					}
 				})

@@ -20,6 +20,8 @@ import app.hononeko.miru.miruModule
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.model.LibrarySectionRecord
+import app.hononeko.miru.persistence.model.LibrarySnapshotRecord
+import app.hononeko.miru.persistence.model.MediaItemCacheRecord
 import app.hononeko.miru.persistence.model.MediaMetadataRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
@@ -892,7 +894,7 @@ class MediaDetailsRoutesTest :
                     archivedEp.playSummary.uniqueUsers shouldBe 2
                     archivedEp.seriesPlaySummary.shouldNotBeNull().totalPlays shouldBe 3L
 
-                    // Alice (USER with section 2 only) gets RBAC-scoped archived episode
+                    // Alice (USER with section 2 only) gets RBAC-scoped archived episode with section metadata
                     val aliceEp =
                         MiruJson.decodeFromString<MediaDetailsResponse>(
                             client
@@ -901,13 +903,25 @@ class MediaDetailsRoutesTest :
                                 .bodyAsText(),
                         )
                     aliceEp.removedFromServer shouldBe true
+                    aliceEp.librarySectionKey shouldBe "2"
+                    aliceEp.librarySectionTitle shouldBe "TV Shows"
                     aliceEp.playSummary.totalPlays shouldBe 1L
                     aliceEp.seriesPlaySummary.shouldNotBeNull().totalPlays shouldBe 1L
 
-                    // Alice is forbidden from unshared section 1 even for archived movie she previously watched
-                    client
-                        .get("/api/v1/media/del-mov-1") { cookie(SESSION_COOKIE_NAME, aliceLogin.signedToken) }
-                        .status shouldBe HttpStatusCode.Forbidden
+                    // Alice gets her own archived watch stats even when the deleted movie belonged to a now-unshared
+                    // section, without leaking the unshared section's key or title
+                    val aliceArchivedMov =
+                        MiruJson.decodeFromString<MediaDetailsResponse>(
+                            client
+                                .get("/api/v1/media/del-mov-1") { cookie(SESSION_COOKIE_NAME, aliceLogin.signedToken) }
+                                .also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    aliceArchivedMov.removedFromServer shouldBe true
+                    aliceArchivedMov.title shouldBe "Archived Movie"
+                    aliceArchivedMov.librarySectionKey.shouldBeNull()
+                    aliceArchivedMov.librarySectionTitle.shouldBeNull()
+                    aliceArchivedMov.playSummary.totalPlays shouldBe 1L
 
                     // Alice cannot see Bob-only deleted episode (returns 404 without leaking Bob's history)
                     client
@@ -930,6 +944,275 @@ class MediaDetailsRoutesTest :
                     client
                         .get("/api/v1/media/del-ep-upstream-401") { cookie(SESSION_COOKIE_NAME, admin.signedToken) }
                         .status shouldBe HttpStatusCode.BadGateway
+                }
+            }
+        }
+
+        test(
+            "serves a linked USER's own archived stats when librarySectionKey is null/deleted or live shares are empty",
+        ) {
+            var plexCalls = 0
+            createHarness(
+                plexHandler = { path ->
+                    plexCalls += 1
+                    val jsonHeaders = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+                    when (path) {
+                        "/library/metadata/12345" -> respond(PlexFixtures.movieMetadataDetailsJson, HttpStatusCode.OK, jsonHeaders)
+                        else -> respond("missing", HttpStatusCode.NotFound)
+                    }
+                },
+            ).use { harness ->
+                harness.authService.setupInitialAdmin("admin", "Admin-strong-password-123").shouldBeRight()
+                seedUsersAndServer(harness)
+                harness.libraryRepo
+                    .upsertSection(
+                        LibrarySectionRecord(
+                            serverId = "srv-1",
+                            sectionKey = "1",
+                            title = "Movies",
+                            sectionType = "movie",
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                harness.libraryRepo
+                    .upsertSection(
+                        LibrarySectionRecord(
+                            serverId = "srv-1",
+                            sectionKey = "2",
+                            title = "TV Shows",
+                            sectionType = "show",
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                // Mark both sections deep-synced and cache live movie 12345 so removed items resolve mediaAvailable = false.
+                harness.libraryRepo
+                    .insertSnapshot(
+                        LibrarySnapshotRecord(
+                            id = "snap-1",
+                            serverId = "srv-1",
+                            sectionKey = "1",
+                            capturedAtMs = 2_000L,
+                            itemCount = 1,
+                            childCount = 0,
+                            leafCount = 1,
+                            totalSizeBytes = 0L,
+                            totalDurationMs = 0L,
+                        ),
+                    ).shouldBeRight()
+                harness.libraryRepo
+                    .insertSnapshot(
+                        LibrarySnapshotRecord(
+                            id = "snap-2",
+                            serverId = "srv-1",
+                            sectionKey = "2",
+                            capturedAtMs = 2_000L,
+                            itemCount = 0,
+                            childCount = 0,
+                            leafCount = 0,
+                            totalSizeBytes = 0L,
+                            totalDurationMs = 0L,
+                        ),
+                    ).shouldBeRight()
+                harness.libraryRepo
+                    .upsertMediaItems(
+                        listOf(
+                            MediaItemCacheRecord(
+                                serverId = "srv-1",
+                                ratingKey = "12345",
+                                sectionKey = "1",
+                                mediaType = "movie",
+                                title = "Spirited Away",
+                                addedAtMs = 1_000L,
+                                updatedAtMs = 2_000L,
+                            ),
+                        ),
+                    ).shouldBeRight()
+
+                // Alice has section-scoped access (section 2 only, allLibraries = false); Bob has NO current live library shares.
+                harness.libraryRepo
+                    .replaceUserLibraryAccess(
+                        serverId = "srv-1",
+                        records =
+                            listOf(
+                                UserLibraryAccessRecord(
+                                    serverId = "srv-1",
+                                    externalUserId = "101",
+                                    allLibraries = false,
+                                    sectionKeys = setOf("2"),
+                                    updatedAtMs = 1_000L,
+                                ),
+                            ),
+                    ).shouldBeRight()
+
+                listOf(
+                    historyItem(
+                        id = "h-null-sec",
+                        userId = "u-alice",
+                        ratingKey = "1003",
+                        mediaType = "episode",
+                        title = "A Hard Day's Night",
+                        parentTitle = "Season 1",
+                        grandparentTitle = "Grey's Anatomy",
+                        parentIndex = 1,
+                        mediaIndex = 1,
+                        year = 2005,
+                        librarySectionKey = null,
+                        durationMs = 2_580_000L,
+                        watchedDurationSec = 2_580,
+                        completionPercent = 100.0,
+                        streamDecision = "direct_play",
+                        startedAtMs = 10_000L,
+                        stoppedAtMs = 20_000L,
+                    ),
+                    historyItem(
+                        id = "h-deleted-sec",
+                        userId = "u-alice",
+                        ratingKey = "1004",
+                        mediaType = "episode",
+                        title = "The First Cut Is the Deepest",
+                        parentTitle = "Season 1",
+                        grandparentTitle = "Grey's Anatomy",
+                        parentIndex = 1,
+                        mediaIndex = 2,
+                        year = 2005,
+                        librarySectionKey = "99",
+                        durationMs = 2_580_000L,
+                        watchedDurationSec = 2_580,
+                        completionPercent = 100.0,
+                        streamDecision = "direct_play",
+                        startedAtMs = 30_000L,
+                        stoppedAtMs = 40_000L,
+                    ),
+                    historyItem(
+                        id = "h-bob-archived",
+                        userId = "u-bob",
+                        ratingKey = "bob-del-1",
+                        mediaType = "movie",
+                        title = "Bob's Removed Film",
+                        year = 2010,
+                        librarySectionKey = "1",
+                        durationMs = 5_400_000L,
+                        watchedDurationSec = 5_400,
+                        completionPercent = 100.0,
+                        streamDecision = "direct_play",
+                        startedAtMs = 50_000L,
+                        stoppedAtMs = 60_000L,
+                    ),
+                    historyItem(
+                        id = "h-bob-live",
+                        userId = "u-bob",
+                        ratingKey = "12345",
+                        mediaType = "movie",
+                        title = "Spirited Away",
+                        year = 2001,
+                        librarySectionKey = "1",
+                        durationMs = 7_500_000L,
+                        watchedDurationSec = 7_500,
+                        completionPercent = 100.0,
+                        streamDecision = "direct_play",
+                        startedAtMs = 70_000L,
+                        stoppedAtMs = 80_000L,
+                    ),
+                ).forEach { harness.historyRepo.insert(it).shouldBeRight() }
+
+                val aliceAccount =
+                    harness.authService
+                        .createAccount(
+                            username = "alice-scoped",
+                            password = "Alice-strong-password-123",
+                            role = MiruRole.USER,
+                            linkedMediaUserIds = setOf("u-alice"),
+                        ).shouldBeRight()
+                val aliceLogin =
+                    harness.authService.login(aliceAccount.account.username, "Alice-strong-password-123").shouldBeRight()
+
+                val bobAccount =
+                    harness.authService
+                        .createAccount(
+                            username = "bob-no-shares",
+                            password = "Bob-strong-password-123",
+                            role = MiruRole.USER,
+                            linkedMediaUserIds = setOf("u-bob"),
+                        ).shouldBeRight()
+                val bobLogin =
+                    harness.authService.login(bobAccount.account.username, "Bob-strong-password-123").shouldBeRight()
+
+                val unlinkedAccount =
+                    harness.authService
+                        .createAccount(
+                            username = "unlinked-archived",
+                            password = "Unlinked-strong-password-123",
+                            role = MiruRole.USER,
+                            linkedMediaUserIds = emptySet(),
+                        ).shouldBeRight()
+                val unlinkedLogin =
+                    harness.authService.login(unlinkedAccount.account.username, "Unlinked-strong-password-123").shouldBeRight()
+
+                testApplication {
+                    setupApp(harness)
+
+                    // Section-scoped Alice gets archived stats when librarySectionKey is null (e.g. Tautulli import)
+                    val nullSecEp =
+                        MiruJson.decodeFromString<MediaDetailsResponse>(
+                            client
+                                .get("/api/v1/media/1003") { cookie(SESSION_COOKIE_NAME, aliceLogin.signedToken) }
+                                .also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    nullSecEp.removedFromServer shouldBe true
+                    nullSecEp.title shouldBe "A Hard Day's Night"
+                    nullSecEp.grandparentTitle shouldBe "Grey's Anatomy"
+                    nullSecEp.librarySectionKey.shouldBeNull()
+                    nullSecEp.librarySectionTitle.shouldBeNull()
+                    nullSecEp.playSummary.totalPlays shouldBe 1L
+                    nullSecEp.seriesPlaySummary.shouldNotBeNull().totalPlays shouldBe 2L
+
+                    // Section-scoped Alice gets archived stats when librarySectionKey points to a deleted/unknown section
+                    val deletedSecEp =
+                        MiruJson.decodeFromString<MediaDetailsResponse>(
+                            client
+                                .get("/api/v1/media/1004") { cookie(SESSION_COOKIE_NAME, aliceLogin.signedToken) }
+                                .also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    deletedSecEp.removedFromServer shouldBe true
+                    deletedSecEp.librarySectionKey.shouldBeNull()
+                    deletedSecEp.librarySectionTitle.shouldBeNull()
+                    deletedSecEp.seriesPlaySummary.shouldNotBeNull().totalPlays shouldBe 2L
+
+                    // Linked USER Bob with NO active live shares can still view his own known-missing archived stats
+                    // without triggering any upstream Plex requests
+                    val callsBeforeBob = plexCalls
+                    val bobArchived =
+                        MiruJson.decodeFromString<MediaDetailsResponse>(
+                            client
+                                .get("/api/v1/media/bob-del-1") { cookie(SESSION_COOKIE_NAME, bobLogin.signedToken) }
+                                .also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    bobArchived.removedFromServer shouldBe true
+                    bobArchived.title shouldBe "Bob's Removed Film"
+                    bobArchived.librarySectionKey.shouldBeNull()
+                    bobArchived.librarySectionTitle.shouldBeNull()
+                    bobArchived.playSummary.totalPlays shouldBe 1L
+
+                    // Bob with NO live shares still gets 403 for live items (even ones he watched), other users'
+                    // deleted items, and unwatched keys (no existence oracle) — all with 0 upstream calls
+                    client
+                        .get("/api/v1/media/12345") { cookie(SESSION_COOKIE_NAME, bobLogin.signedToken) }
+                        .status shouldBe HttpStatusCode.Forbidden
+                    client
+                        .get("/api/v1/media/1003") { cookie(SESSION_COOKIE_NAME, bobLogin.signedToken) }
+                        .status shouldBe HttpStatusCode.Forbidden
+                    client
+                        .get("/api/v1/media/never-watched-404") { cookie(SESSION_COOKIE_NAME, bobLogin.signedToken) }
+                        .status shouldBe HttpStatusCode.Forbidden
+
+                    // Unlinked USER fails closed with 403 on deleted items too, with 0 upstream calls
+                    client
+                        .get("/api/v1/media/1003") { cookie(SESSION_COOKIE_NAME, unlinkedLogin.signedToken) }
+                        .status shouldBe HttpStatusCode.Forbidden
+                    plexCalls shouldBe callsBeforeBob
                 }
             }
         }

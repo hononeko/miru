@@ -7,6 +7,7 @@
 	import { authStore } from '$stores/auth.svelte';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
+	import { serversStore } from '$stores/servers.svelte';
 	import { MOBILE_VIEWPORT_QUERY, useMediaQuery } from '$lib/viewport';
 	import {
 		cn,
@@ -386,7 +387,10 @@
 												close();
 												void mediaDetailsModal.open(item.ratingKey, {
 													preferSeries: item.mediaType === 'show',
-													...(selectedServerId ? { serverId: selectedServerId } : {})
+													...(selectedServerId ? { serverId: selectedServerId } : {}),
+													mediaAvailable: item.mediaAvailable,
+													title: item.title,
+													serverName: selectedServerId ? serversStore.byId(selectedServerId)?.name : null
 												});
 											}}
 											class="group flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg bg-elevated px-2.5 py-1.5 text-left transition-colors hover:bg-subtle/80"

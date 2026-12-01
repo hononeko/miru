@@ -490,11 +490,24 @@
 	}
 
 	/** The sheet closes first: its focus trap and dismiss handling do not work around a dialog on top of it. */
-	async function openMediaFromDetail(ratingKey: string, serverId?: string | null) {
+	async function openMediaFromDetail(
+		ratingKey: string,
+		meta?: {
+			serverId?: string | null;
+			mediaAvailable?: boolean | null;
+			title?: string | null;
+			serverName?: string | null;
+		}
+	) {
 		detailOpen = false;
 		await tick();
-		const sid = serverId?.trim();
-		void mediaDetailsModal.open(ratingKey, sid ? { serverId: sid } : undefined);
+		const sid = meta?.serverId?.trim();
+		void mediaDetailsModal.open(ratingKey, {
+			...(sid ? { serverId: sid } : {}),
+			mediaAvailable: meta?.mediaAvailable,
+			title: meta?.title,
+			serverName: meta?.serverName
+		});
 	}
 
 	onMount(() => {
@@ -959,7 +972,13 @@
 										onclick={(e) => {
 											e.stopPropagation();
 											const sid = item.serverId?.trim();
-											void mediaDetailsModal.open(item.ratingKey, sid ? { serverId: sid } : undefined);
+											void mediaDetailsModal.open(item.ratingKey, {
+												...(sid ? { serverId: sid } : {}),
+												mediaAvailable: item.mediaAvailable,
+												title: titles.primary,
+												serverName: item.serverName,
+												anchorEl: e.currentTarget
+											});
 										}}
 										class="inline-flex min-h-6 max-w-full cursor-pointer items-center text-left text-fg-primary hover:text-cyan-hi hover:underline"
 									>
@@ -1136,7 +1155,7 @@
 	{:else if detail}
 		<PlayDetailContent
 			{detail}
-			onopenMedia={(ratingKey, serverId) => void openMediaFromDetail(ratingKey, serverId)}
+			onopenMedia={(ratingKey, meta) => void openMediaFromDetail(ratingKey, meta)}
 		/>
 	{/if}
 </Sheet>

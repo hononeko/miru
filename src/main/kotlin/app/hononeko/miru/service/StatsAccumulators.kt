@@ -173,19 +173,30 @@ internal fun summarizeDecisions(
     )
 }
 
-internal fun buildTopMediaDtos(candidates: List<TopMediaRollupCandidate>): List<TopMediaStatDto> =
+internal fun buildTopMediaDtos(
+    candidates: List<TopMediaRollupCandidate>,
+    availability: Map<Pair<String?, String>, Boolean> = emptyMap(),
+    fallbackServerId: String? = null,
+): List<TopMediaStatDto> =
     candidates.map { candidate ->
+        val effectiveServerId = candidate.serverId ?: fallbackServerId
         TopMediaStatDto(
             ratingKey = candidate.ratingKey,
             title = candidate.title,
             playCount = candidate.playCount,
             watchDurationSec = candidate.watchDurationSec,
             thumbUrl = buildThumbUrl(candidate.ratingKey, candidate.thumbPath),
+            mediaAvailable = availability[effectiveServerId to candidate.ratingKey],
         )
     }
 
-internal fun buildMostRewatchedDtos(candidates: List<RewatchedMediaRollupCandidate>): List<RewatchedMediaStatDto> =
+internal fun buildMostRewatchedDtos(
+    candidates: List<RewatchedMediaRollupCandidate>,
+    availability: Map<Pair<String?, String>, Boolean> = emptyMap(),
+    fallbackServerId: String? = null,
+): List<RewatchedMediaStatDto> =
     candidates.map { candidate ->
+        val effectiveServerId = candidate.serverId ?: fallbackServerId
         RewatchedMediaStatDto(
             ratingKey = candidate.ratingKey,
             mediaType = candidate.mediaType,
@@ -194,6 +205,7 @@ internal fun buildMostRewatchedDtos(candidates: List<RewatchedMediaRollupCandida
             playCount = candidate.playCount,
             watchDurationSec = candidate.watchDurationSec,
             thumbUrl = buildThumbUrl(candidate.ratingKey, candidate.thumbPath),
+            mediaAvailable = availability[effectiveServerId to candidate.ratingKey],
         )
     }
 

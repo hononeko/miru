@@ -182,7 +182,10 @@ describe('User profile Most Rewatched card', () => {
 		expect(btn.querySelector('svg')).toBeTruthy();
 
 		await fireEvent.click(btn);
-		expect(openSpy).toHaveBeenCalledWith('rk-ep', { serverId: 'srv-1' });
+		expect(openSpy).toHaveBeenCalledWith(
+			'rk-ep',
+			expect.objectContaining({ serverId: 'srv-1', title: 'Severance · Pilot' })
+		);
 		expect(screen.getByRole('link', { name: /View full history/ }).getAttribute('href')).toBe('/history?userId=u-1');
 	});
 

@@ -19,6 +19,7 @@ import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.miruModule
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle
+import app.hononeko.miru.persistence.model.LibrarySectionRecord
 import app.hononeko.miru.persistence.model.MediaMetadataRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
@@ -132,6 +133,7 @@ private fun createHarness(
             mediaServerAdapter = adapter,
             playbackHistoryRepository = historyRepo,
             libraryRepository = libraryRepo,
+            mediaServerRepository = ExposedMediaServerRepository(handle),
             userRepository = userRepo,
             authAccountRepository = accountRepo,
         )
@@ -293,6 +295,7 @@ private fun historyItem(
     parentIndex: Int? = null,
     mediaIndex: Int? = null,
     year: Int? = null,
+    librarySectionKey: String? = null,
     durationMs: Long,
     watchedDurationSec: Int,
     completionPercent: Double,
@@ -314,6 +317,7 @@ private fun historyItem(
                 parentIndex = parentIndex,
                 mediaIndex = mediaIndex,
                 year = year,
+                librarySectionKey = librarySectionKey,
                 durationMs = durationMs,
             ),
         viewOffsetMs = durationMs,
@@ -673,6 +677,259 @@ class MediaDetailsRoutesTest :
                             .also { it.status shouldBe HttpStatusCode.OK }
                             .bodyAsText()
                     MiruJson.parseToJsonElement(clearedBody).jsonObject.containsKey("externalUrl") shouldBe false
+                }
+            }
+        }
+
+        test("falls back to archived history on upstream 404, respecting RBAC and not hiding transient errors") {
+            createHarness(
+                plexHandler = { path ->
+                    when (path) {
+                        "/library/metadata/del-ep-upstream-500" ->
+                            respond("upstream failure", HttpStatusCode.InternalServerError)
+                        "/library/metadata/del-ep-upstream-401" ->
+                            respond("unauthorized", HttpStatusCode.Unauthorized)
+                        else -> respond("missing", HttpStatusCode.NotFound)
+                    }
+                },
+            ).use { harness ->
+                val admin = harness.authService.setupInitialAdmin("admin", "Admin-strong-password-123").shouldBeRight()
+                seedUsersAndServer(harness)
+                harness.libraryRepo
+                    .upsertSection(
+                        LibrarySectionRecord(
+                            serverId = "srv-1",
+                            sectionKey = "1",
+                            title = "Movies",
+                            sectionType = "movie",
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                harness.libraryRepo
+                    .upsertSection(
+                        LibrarySectionRecord(
+                            serverId = "srv-1",
+                            sectionKey = "2",
+                            title = "TV Shows",
+                            sectionType = "show",
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                harness.libraryRepo
+                    .replaceUserLibraryAccess(
+                        serverId = "srv-1",
+                        records =
+                            listOf(
+                                UserLibraryAccessRecord(
+                                    serverId = "srv-1",
+                                    externalUserId = "101",
+                                    allLibraries = false,
+                                    sectionKeys = setOf("2"),
+                                    updatedAtMs = 1_000L,
+                                ),
+                            ),
+                    ).shouldBeRight()
+
+                listOf(
+                    historyItem(
+                        id = "h-del-mov",
+                        userId = "u-alice",
+                        ratingKey = "del-mov-1",
+                        mediaType = "movie",
+                        title = "Archived Movie",
+                        year = 1999,
+                        librarySectionKey = "1",
+                        durationMs = 6_000_000L,
+                        watchedDurationSec = 5_800,
+                        completionPercent = 96.0,
+                        streamDecision = "direct_play",
+                        startedAtMs = 10_000L,
+                        stoppedAtMs = 20_000L,
+                    ),
+                    historyItem(
+                        id = "h-del-ep-alice",
+                        userId = "u-alice",
+                        ratingKey = "del-ep-1",
+                        mediaType = "episode",
+                        title = "Lost Pilot",
+                        parentTitle = "Season 1",
+                        grandparentTitle = "Archived Show",
+                        parentIndex = 1,
+                        mediaIndex = 1,
+                        year = 2020,
+                        librarySectionKey = "2",
+                        durationMs = 2_400_000L,
+                        watchedDurationSec = 2_400,
+                        completionPercent = 100.0,
+                        streamDecision = "direct_play",
+                        startedAtMs = 30_000L,
+                        stoppedAtMs = 40_000L,
+                    ),
+                    historyItem(
+                        id = "h-del-ep-bob",
+                        userId = "u-bob",
+                        ratingKey = "del-ep-1",
+                        mediaType = "episode",
+                        title = "Lost Pilot",
+                        parentTitle = "Season 1",
+                        grandparentTitle = "Archived Show",
+                        parentIndex = 1,
+                        mediaIndex = 1,
+                        year = 2020,
+                        librarySectionKey = "2",
+                        durationMs = 2_400_000L,
+                        watchedDurationSec = 1_200,
+                        completionPercent = 50.0,
+                        streamDecision = "transcode",
+                        startedAtMs = 50_000L,
+                        stoppedAtMs = 60_000L,
+                    ),
+                    historyItem(
+                        id = "h-del-ep-bob-only",
+                        userId = "u-bob",
+                        ratingKey = "del-ep-bob-only",
+                        mediaType = "episode",
+                        title = "Bob Only Episode",
+                        parentTitle = "Season 1",
+                        grandparentTitle = "Archived Show",
+                        parentIndex = 1,
+                        mediaIndex = 2,
+                        year = 2020,
+                        librarySectionKey = "2",
+                        durationMs = 2_400_000L,
+                        watchedDurationSec = 2_400,
+                        completionPercent = 100.0,
+                        streamDecision = "direct_stream",
+                        startedAtMs = 70_000L,
+                        stoppedAtMs = 80_000L,
+                    ),
+                    historyItem(
+                        id = "h-err-500",
+                        userId = "u-alice",
+                        ratingKey = "del-ep-upstream-500",
+                        mediaType = "movie",
+                        title = "Upstream 500 Item",
+                        librarySectionKey = "1",
+                        durationMs = 3_000_000L,
+                        watchedDurationSec = 3_000,
+                        completionPercent = 100.0,
+                        streamDecision = "direct_play",
+                        startedAtMs = 90_000L,
+                        stoppedAtMs = 100_000L,
+                    ),
+                    historyItem(
+                        id = "h-err-401",
+                        userId = "u-alice",
+                        ratingKey = "del-ep-upstream-401",
+                        mediaType = "movie",
+                        title = "Upstream 401 Item",
+                        librarySectionKey = "1",
+                        durationMs = 3_000_000L,
+                        watchedDurationSec = 3_000,
+                        completionPercent = 100.0,
+                        streamDecision = "direct_play",
+                        startedAtMs = 110_000L,
+                        stoppedAtMs = 120_000L,
+                    ),
+                ).forEach { harness.historyRepo.insert(it).shouldBeRight() }
+
+                val aliceAccount =
+                    harness.authService
+                        .createAccount(
+                            username = "alice-archived",
+                            password = "Alice-strong-password-123",
+                            role = MiruRole.USER,
+                            linkedMediaUserIds = setOf("u-alice"),
+                        ).shouldBeRight()
+                val aliceLogin =
+                    harness.authService.login(aliceAccount.account.username, "Alice-strong-password-123").shouldBeRight()
+
+                testApplication {
+                    setupApp(harness)
+
+                    // Admin gets archived movie fallback with removedFromServer=true and null live-only fields
+                    val archivedMovie =
+                        MiruJson.decodeFromString<MediaDetailsResponse>(
+                            client
+                                .get("/api/v1/media/del-mov-1") { cookie(SESSION_COOKIE_NAME, admin.signedToken) }
+                                .also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    archivedMovie.removedFromServer shouldBe true
+                    archivedMovie.title shouldBe "Archived Movie"
+                    archivedMovie.mediaType shouldBe "movie"
+                    archivedMovie.year shouldBe 1999
+                    archivedMovie.durationMs shouldBe 6_000_000L
+                    archivedMovie.serverId shouldBe "srv-1"
+                    archivedMovie.serverName shouldBe "Main Plex"
+                    archivedMovie.serverType shouldBe "plex"
+                    archivedMovie.librarySectionKey shouldBe "1"
+                    archivedMovie.librarySectionTitle shouldBe "Movies"
+                    archivedMovie.thumbUrl.shouldBeNull()
+                    archivedMovie.artUrl.shouldBeNull()
+                    archivedMovie.externalUrl.shouldBeNull()
+                    archivedMovie.technical.shouldBeNull()
+                    archivedMovie.summary.shouldBeNull()
+                    archivedMovie.series.shouldBeNull()
+                    archivedMovie.season.shouldBeNull()
+                    archivedMovie.playSummary.totalPlays shouldBe 1L
+                    archivedMovie.seriesPlaySummary.shouldBeNull()
+
+                    // Admin gets archived episode fallback including seriesPlaySummary
+                    val archivedEp =
+                        MiruJson.decodeFromString<MediaDetailsResponse>(
+                            client
+                                .get("/api/v1/media/del-ep-1") { cookie(SESSION_COOKIE_NAME, admin.signedToken) }
+                                .also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    archivedEp.removedFromServer shouldBe true
+                    archivedEp.grandparentTitle shouldBe "Archived Show"
+                    archivedEp.parentTitle shouldBe "Season 1"
+                    archivedEp.parentIndex shouldBe 1
+                    archivedEp.mediaIndex shouldBe 1
+                    archivedEp.playSummary.totalPlays shouldBe 2L
+                    archivedEp.playSummary.uniqueUsers shouldBe 2
+                    archivedEp.seriesPlaySummary.shouldNotBeNull().totalPlays shouldBe 3L
+
+                    // Alice (USER with section 2 only) gets RBAC-scoped archived episode
+                    val aliceEp =
+                        MiruJson.decodeFromString<MediaDetailsResponse>(
+                            client
+                                .get("/api/v1/media/del-ep-1") { cookie(SESSION_COOKIE_NAME, aliceLogin.signedToken) }
+                                .also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    aliceEp.removedFromServer shouldBe true
+                    aliceEp.playSummary.totalPlays shouldBe 1L
+                    aliceEp.seriesPlaySummary.shouldNotBeNull().totalPlays shouldBe 1L
+
+                    // Alice is forbidden from unshared section 1 even for archived movie she previously watched
+                    client
+                        .get("/api/v1/media/del-mov-1") { cookie(SESSION_COOKIE_NAME, aliceLogin.signedToken) }
+                        .status shouldBe HttpStatusCode.Forbidden
+
+                    // Alice cannot see Bob-only deleted episode (returns 404 without leaking Bob's history)
+                    client
+                        .get("/api/v1/media/del-ep-bob-only") { cookie(SESSION_COOKIE_NAME, aliceLogin.signedToken) }
+                        .status shouldBe HttpStatusCode.NotFound
+
+                    // Bare 404 with no playback history returns human-readable Problem Details
+                    val bare404 =
+                        client.get("/api/v1/media/never-watched-404") {
+                            cookie(SESSION_COOKIE_NAME, admin.signedToken)
+                        }
+                    bare404.status shouldBe HttpStatusCode.NotFound
+                    val bareProblem = MiruJson.decodeFromString<ProblemDetails>(bare404.bodyAsText())
+                    bareProblem.detail shouldBe "This media item is no longer available on the server."
+
+                    // Transient upstream 500 and auth 401 do NOT fall back to archived history
+                    client
+                        .get("/api/v1/media/del-ep-upstream-500") { cookie(SESSION_COOKIE_NAME, admin.signedToken) }
+                        .status shouldBe HttpStatusCode.BadGateway
+                    client
+                        .get("/api/v1/media/del-ep-upstream-401") { cookie(SESSION_COOKIE_NAME, admin.signedToken) }
+                        .status shouldBe HttpStatusCode.BadGateway
                 }
             }
         }

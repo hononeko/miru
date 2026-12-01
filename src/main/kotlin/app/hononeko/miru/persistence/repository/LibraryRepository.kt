@@ -196,6 +196,19 @@ interface LibraryRepository {
     ): Either<MiruError.PersistenceError, Pair<Long, Long>> = Either.Right(0L to 0L)
 
     /**
+     * Batch availability check against `media_items_cache` for `(serverId, ratingKey)` pairs.
+     *
+     * Returns a map containing:
+     * - `true` when `rating_key` or `grandparent_rating_key` exists in `media_items_cache` for the server (or any
+     *   server when `serverId` is `null`),
+     * - `false` when the relevant server(s) have completed a deep library sync and the key is absent,
+     * - no entry (`null` on lookup) when sync completeness cannot be established, avoiding false positives.
+     */
+    suspend fun findMediaAvailability(
+        keys: Set<Pair<String?, String>>,
+    ): Either<MiruError.PersistenceError, Map<Pair<String?, String>, Boolean>> = Either.Right(emptyMap())
+
+    /**
      * Compacts snapshots older than the UTC day containing [olderThanMs] down to the latest snapshot per
      * `(server_id, section_key, utc_day)`, returning the number of deleted rows.
      */
@@ -1095,6 +1108,192 @@ class ExposedLibraryRepository(
                 }
             } ?: (0L to 0L)
         }
+
+    override suspend fun findMediaAvailability(
+        keys: Set<Pair<String?, String>>,
+    ): Either<MiruError.PersistenceError, Map<Pair<String?, String>, Boolean>> {
+        val validKeys = keys.filter { (_, ratingKey) -> ratingKey.isNotBlank() }
+        if (validKeys.isEmpty()) return Either.Right(emptyMap())
+
+        return readDatabase.exposedReadQuery("library_find_media_availability") {
+            val result = HashMap<Pair<String?, String>, Boolean>(validKeys.size)
+            val scopedByServer = linkedMapOf<String, LinkedHashSet<String>>()
+            val unscopedRatingKeys = linkedSetOf<String>()
+
+            for ((serverId, ratingKey) in validKeys) {
+                val normalizedServer = serverId?.trim()?.takeIf { it.isNotEmpty() }
+                if (normalizedServer != null) {
+                    scopedByServer.getOrPut(normalizedServer) { linkedSetOf() } += ratingKey
+                } else {
+                    unscopedRatingKeys += ratingKey
+                }
+            }
+
+            val missingScopedByServer = linkedMapOf<String, Set<String>>()
+            for ((serverId, ratingKeys) in scopedByServer) {
+                val found = findPresentKeysInServerCache(serverId, ratingKeys)
+                for (rk in found) {
+                    result[serverId to rk] = true
+                }
+                val missing = ratingKeys - found
+                if (missing.isNotEmpty()) {
+                    missingScopedByServer[serverId] = missing
+                }
+            }
+
+            val missingUnscoped =
+                if (unscopedRatingKeys.isNotEmpty()) {
+                    val found = findPresentKeysInAnyServerCache(unscopedRatingKeys)
+                    for (rk in found) {
+                        result[null to rk] = true
+                    }
+                    unscopedRatingKeys - found
+                } else {
+                    emptySet()
+                }
+
+            if (missingScopedByServer.isNotEmpty()) {
+                val syncedServers = resolveDeepSyncedServers(missingScopedByServer.keys)
+                for ((serverId, missingKeys) in missingScopedByServer) {
+                    if (serverId in syncedServers) {
+                        for (rk in missingKeys) {
+                            result[serverId to rk] = false
+                        }
+                    }
+                }
+            }
+
+            if (missingUnscoped.isNotEmpty() && areAllKnownServersDeepSynced()) {
+                for (rk in missingUnscoped) {
+                    result[null to rk] = false
+                }
+            }
+
+            result
+        }
+    }
+
+    private fun findPresentKeysInServerCache(
+        serverId: String,
+        ratingKeys: Set<String>,
+    ): Set<String> {
+        val found = HashSet<String>(ratingKeys.size)
+        ratingKeys.chunked(BATCH_SIZE).forEach { chunk ->
+            MediaItemsCacheTable
+                .select(MediaItemsCacheTable.ratingKey)
+                .where {
+                    (MediaItemsCacheTable.serverId eq serverId) and (MediaItemsCacheTable.ratingKey inList chunk)
+                }.forEach { row -> found += row[MediaItemsCacheTable.ratingKey] }
+        }
+        val remaining = ratingKeys - found
+        if (remaining.isNotEmpty()) {
+            remaining.chunked(BATCH_SIZE).forEach { chunk ->
+                MediaItemsCacheTable
+                    .select(MediaItemsCacheTable.grandparentRatingKey)
+                    .where {
+                        (MediaItemsCacheTable.serverId eq serverId) and (MediaItemsCacheTable.grandparentRatingKey inList chunk)
+                    }.forEach { row ->
+                        row[MediaItemsCacheTable.grandparentRatingKey]?.let { found += it }
+                    }
+            }
+        }
+        return found
+    }
+
+    private fun findPresentKeysInAnyServerCache(ratingKeys: Set<String>): Set<String> {
+        val found = HashSet<String>(ratingKeys.size)
+        ratingKeys.chunked(BATCH_SIZE).forEach { chunk ->
+            MediaItemsCacheTable
+                .select(MediaItemsCacheTable.ratingKey)
+                .where { MediaItemsCacheTable.ratingKey inList chunk }
+                .forEach { row -> found += row[MediaItemsCacheTable.ratingKey] }
+        }
+        val remaining = ratingKeys - found
+        if (remaining.isNotEmpty()) {
+            remaining.chunked(BATCH_SIZE).forEach { chunk ->
+                MediaItemsCacheTable
+                    .select(MediaItemsCacheTable.grandparentRatingKey)
+                    .where { MediaItemsCacheTable.grandparentRatingKey inList chunk }
+                    .forEach { row ->
+                        row[MediaItemsCacheTable.grandparentRatingKey]?.let { found += it }
+                    }
+            }
+        }
+        return found
+    }
+
+    /**
+     * A server has an authoritative `media_items_cache` when:
+     * - it has known `library_sections` and every section has at least one row in `library_snapshots` or
+     *   `media_items_cache` (fast-count syncs write only `library_sections`, never snapshots or cache rows), OR
+     * - it has no `library_sections` rows yet (e.g. minimal fixtures) but does have cached items or snapshots.
+     */
+    private fun resolveDeepSyncedServers(serverIds: Set<String>): Set<String> {
+        if (serverIds.isEmpty()) return emptySet()
+        val sectionsByServer = HashMap<String, HashSet<String>>()
+        LibrarySectionsTable
+            .select(LibrarySectionsTable.serverId, LibrarySectionsTable.sectionKey)
+            .where { LibrarySectionsTable.serverId inList serverIds }
+            .forEach { row ->
+                sectionsByServer
+                    .getOrPut(row[LibrarySectionsTable.serverId]) { HashSet() }
+                    .add(row[LibrarySectionsTable.sectionKey])
+            }
+
+        val syncedSections = loadSyncedSectionPairs(serverIds)
+        val serversWithSyncedData = syncedSections.mapTo(HashSet()) { it.first }
+        val result = HashSet<String>()
+        for (serverId in serverIds) {
+            val sections = sectionsByServer[serverId]
+            val isSynced =
+                if (sections.isNullOrEmpty()) {
+                    serverId in serversWithSyncedData
+                } else {
+                    sections.all { sectionKey -> (serverId to sectionKey) in syncedSections }
+                }
+            if (isSynced) {
+                result += serverId
+            }
+        }
+        return result
+    }
+
+    private fun areAllKnownServersDeepSynced(): Boolean {
+        val sectionsByServer = HashMap<String, HashSet<String>>()
+        LibrarySectionsTable
+            .select(LibrarySectionsTable.serverId, LibrarySectionsTable.sectionKey)
+            .forEach { row ->
+                sectionsByServer
+                    .getOrPut(row[LibrarySectionsTable.serverId]) { HashSet() }
+                    .add(row[LibrarySectionsTable.sectionKey])
+            }
+
+        val syncedSections = loadSyncedSectionPairs(serverIds = null)
+        if (syncedSections.isEmpty()) return false
+        if (sectionsByServer.isEmpty()) return true
+        return sectionsByServer.all { (serverId, sections) ->
+            sections.all { sectionKey -> (serverId to sectionKey) in syncedSections }
+        }
+    }
+
+    private fun loadSyncedSectionPairs(serverIds: Set<String>?): Set<Pair<String, String>> {
+        val pairs = HashSet<Pair<String, String>>()
+        LibrarySnapshotsTable
+            .select(LibrarySnapshotsTable.serverId, LibrarySnapshotsTable.sectionKey)
+            .withDistinct()
+            .let { query -> if (serverIds != null) query.where { LibrarySnapshotsTable.serverId inList serverIds } else query }
+            .forEach { row ->
+                pairs += row[LibrarySnapshotsTable.serverId] to row[LibrarySnapshotsTable.sectionKey]
+            }
+        MediaItemsCacheTable
+            .select(MediaItemsCacheTable.serverId, MediaItemsCacheTable.sectionKey)
+            .withDistinct()
+            .let { query -> if (serverIds != null) query.where { MediaItemsCacheTable.serverId inList serverIds } else query }
+            .forEach { row ->
+                pairs += row[MediaItemsCacheTable.serverId] to row[MediaItemsCacheTable.sectionKey]
+            }
+        return pairs
+    }
 
     override suspend fun compactSnapshots(olderThanMs: Long): Either<MiruError.PersistenceError, Int> {
         if (olderThanMs <= Long.MIN_VALUE + MILLIS_PER_DAY) return Either.Right(0)

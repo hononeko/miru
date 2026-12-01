@@ -639,8 +639,14 @@
 								{#each stats.mostRewatched.slice(0, 4) as item, idx (item.ratingKey)}
 									<button
 										type="button"
-										onclick={() => {
-											void mediaDetailsModal.open(item.ratingKey, userServerId ? { serverId: userServerId } : undefined);
+										onclick={(e) => {
+											void mediaDetailsModal.open(item.ratingKey, {
+												...(userServerId ? { serverId: userServerId } : {}),
+												mediaAvailable: item.mediaAvailable,
+												title: item.grandparentTitle ? `${item.grandparentTitle} · ${item.title}` : item.title,
+												serverName: userServerId ? serversStore.byId(userServerId)?.name : null,
+												anchorEl: e.currentTarget
+											});
 										}}
 										class="group flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg bg-elevated px-3 py-2 text-left transition-[background-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:active:scale-100"
 									>

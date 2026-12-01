@@ -12,6 +12,7 @@
 	import History from '@lucide/svelte/icons/history';
 	import ExternalLink from '@lucide/svelte/icons/external-link';
 	import AlertCircle from '@lucide/svelte/icons/alert-circle';
+	import Archive from '@lucide/svelte/icons/archive';
 	import X from '@lucide/svelte/icons/x';
 	import Tag from '$components/ui/Tag.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
@@ -39,6 +40,7 @@
 	let failedBackdrops = $state<string[]>([]);
 
 	const data = $derived(mediaDetailsModal.data);
+	const isArchived = $derived(Boolean(data?.removedFromServer));
 
 	$effect(() => {
 		const el = dialogEl;
@@ -146,7 +148,7 @@
 	const historyHref = $derived.by(() => {
 		if (!data) return '/history';
 		const params = new URLSearchParams();
-		params.set('q', data.series?.title ?? data.title);
+		params.set('q', data.series?.title ?? data.grandparentTitle ?? data.title);
 		const sid = data.serverId?.trim();
 		if (sid && (serversStore.servers.length > 1 || serversStore.isDisconnected(sid))) {
 			params.set('serverId', sid);
@@ -154,7 +156,7 @@
 		return `/history?${params.toString()}`;
 	});
 
-	const safeExternalUrl = $derived(safeHttpUrl(data?.externalUrl));
+	const safeExternalUrl = $derived(isArchived ? null : safeHttpUrl(data?.externalUrl));
 
 	const openExternalLabel = $derived.by(() => {
 		const type = data?.serverType?.trim().toLowerCase();
@@ -319,18 +321,23 @@
 				></div>
 
 				<div class="relative flex flex-col gap-4 p-5 pt-7 sm:flex-row sm:items-end sm:gap-5 sm:p-6 sm:pt-7 md:pt-6">
-					<ProxiedImage
-						src={heroPosterSrc}
-						serverId={data.serverId}
-						alt={data.title}
-						fallbackLabel={data.title}
-						variant="poster"
-						class="h-32 w-[86px] shrink-0 sm:h-40 sm:w-[108px]"
-					/>
+					{#if !isArchived}
+						<ProxiedImage
+							src={heroPosterSrc}
+							serverId={data.serverId}
+							alt={data.title}
+							fallbackLabel={data.title}
+							variant="poster"
+							class="h-32 w-[86px] shrink-0 sm:h-40 sm:w-[108px]"
+						/>
+					{/if}
 
 					<div class="flex min-w-0 flex-1 flex-col gap-2 pr-8">
 						<div class="flex flex-wrap items-center gap-1.5">
 							<Tag tone="neutral">{formatMediaTypeLabel(data.mediaType)}</Tag>
+							{#if isArchived}
+								<Tag tone="neutral">Removed from server</Tag>
+							{/if}
 							{#if serversStore.hasMultipleServers || serversStore.isDisconnected(data.serverId)}
 								<ServerBadge
 									serverId={data.serverId}
@@ -340,6 +347,9 @@
 							{/if}
 							{#if episodeCode}
 								<Tag tone="neutral" mono={episodeCode.mono}>{episodeCode.text}</Tag>
+							{/if}
+							{#if isArchived && data.librarySectionTitle}
+								<Tag tone="neutral">{data.librarySectionTitle}</Tag>
 							{/if}
 							{#if data.contentRating ?? data.series?.contentRating}
 								<Tag tone="neutral">{data.contentRating ?? data.series?.contentRating}</Tag>
@@ -371,18 +381,36 @@
 
 			<!-- Main Details Content -->
 			<div class="flex flex-col gap-4 p-5 sm:p-6">
-				<!-- Synopsis -->
-				<section class="flex flex-col gap-1.5">
-					<h3 class="font-heading text-xs font-semibold text-fg-muted">
-						Synopsis
-					</h3>
-					<p class="text-xs leading-relaxed text-fg-secondary sm:text-sm">
-						{data.summary || 'No synopsis available for this item.'}
-					</p>
-				</section>
+				{#if isArchived}
+					<div
+						role="status"
+						data-testid="media-details-archived-banner"
+						class="flex items-start gap-3 rounded-xl border border-border-strong bg-elevated px-4 py-3 text-xs text-fg-secondary"
+					>
+						<Archive class="mt-0.5 h-4 w-4 shrink-0 text-fg-muted" aria-hidden="true" />
+						<div class="min-w-0">
+							<p class="font-heading font-semibold text-fg-primary">Removed from server</p>
+							<p class="mt-0.5 leading-relaxed">
+								{data.serverName
+									? `This item is no longer in ${data.serverName}'s library, so live metadata and artwork aren't available. Miru's recorded watch history is shown below.`
+									: "This item is no longer on the media server, so live metadata and artwork aren't available. Miru's recorded watch history is shown below."}
+							</p>
+						</div>
+					</div>
+				{:else}
+					<!-- Synopsis -->
+					<section class="flex flex-col gap-1.5">
+						<h3 class="font-heading text-xs font-semibold text-fg-muted">
+							Synopsis
+						</h3>
+						<p class="text-xs leading-relaxed text-fg-secondary sm:text-sm">
+							{data.summary || 'No synopsis available for this item.'}
+						</p>
+					</section>
+				{/if}
 
 				<!-- Dedicated Series Overview + Season Details Cards -->
-				{#if data.series || data.season}
+				{#if !isArchived && (data.series || data.season)}
 					<div class="grid grid-cols-1 gap-3.5 md:grid-cols-2">
 						{#if data.series}
 							<section class="flex flex-col gap-3 rounded-xl bg-elevated p-4">
@@ -529,7 +557,7 @@
 							</section>
 						{/if}
 					</div>
-				{:else}
+				{:else if !isArchived}
 					<!-- Credits & Library strip for standalone movies / items -->
 					<section class="grid grid-cols-2 gap-3 rounded-xl bg-elevated p-4 sm:grid-cols-4">
 						<div>

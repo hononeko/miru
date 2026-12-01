@@ -11,7 +11,7 @@
 		range: StatsRange;
 		metric: AnalyticsMetricPreference;
 		loading?: boolean;
-		onselect: (item: TopWatchedItem) => void;
+		onselect: (item: TopWatchedItem, anchorEl?: HTMLElement | null) => void;
 		class?: string;
 	};
 
@@ -59,7 +59,7 @@
 				<li>
 					<button
 						type="button"
-						onclick={() => onselect(item)}
+						onclick={(e) => onselect(item, e.currentTarget)}
 						title={`View details for ${item.title}`}
 						class="group flex w-full cursor-pointer items-center gap-3 rounded-xl border border-border/70 bg-elevated/75 px-3 py-2 text-left transition-[background-color,border-color,box-shadow,transform] duration-150 ease-[var(--ease-out-quart)] hover:border-cyan/60 hover:bg-subtle/70 hover:shadow-xs active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring dark:hover:shadow-none motion-reduce:active:scale-100"
 					>

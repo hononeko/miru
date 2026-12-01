@@ -100,11 +100,19 @@
 		}))
 	);
 
-	function openMedia(ratingKey: string, preferSeries = false) {
+	function openMedia(
+		item: { ratingKey: string; title: string; grandparentTitle?: string | null; mediaAvailable?: boolean | null },
+		preferSeries = false,
+		anchorEl?: HTMLElement | null
+	) {
 		const sid = selectedServerId?.trim();
-		void mediaDetailsModal.open(ratingKey, {
+		void mediaDetailsModal.open(item.ratingKey, {
 			...(preferSeries ? { preferSeries: true } : {}),
-			...(sid ? { serverId: sid } : {})
+			...(sid ? { serverId: sid } : {}),
+			mediaAvailable: item.mediaAvailable,
+			title: item.grandparentTitle ? `${item.grandparentTitle} · ${item.title}` : item.title,
+			serverName: sid ? serversStore.byId(sid)?.name : null,
+			anchorEl: anchorEl ?? null
 		});
 	}
 
@@ -330,7 +338,7 @@
 								{#each wrapped.topMovies.slice(0, 5) as movie, idx (movie.ratingKey)}
 									<button
 										type="button"
-										onclick={() => openMedia(movie.ratingKey)}
+										onclick={(e) => openMedia(movie, false, e.currentTarget)}
 										class="group flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg bg-elevated px-3 py-2 text-left transition-[background-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:active:scale-100"
 									>
 										<div class="flex min-w-0 items-center gap-2.5">
@@ -367,7 +375,7 @@
 								{#each wrapped.topShows.slice(0, 5) as show, idx (show.ratingKey || show.title)}
 									<button
 										type="button"
-										onclick={() => openMedia(show.ratingKey, true)}
+										onclick={(e) => openMedia(show, true, e.currentTarget)}
 										class="group flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg bg-elevated px-3 py-2 text-left transition-[background-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:active:scale-100"
 									>
 										<div class="flex min-w-0 items-center gap-2.5">
@@ -404,7 +412,7 @@
 								{#each wrapped.mostRewatched.slice(0, 5) as item, idx (item.ratingKey)}
 									<button
 										type="button"
-										onclick={() => openMedia(item.ratingKey, item.mediaType === 'show')}
+										onclick={(e) => openMedia(item, item.mediaType === 'show', e.currentTarget)}
 										class="group flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg bg-elevated px-3 py-2 text-left transition-[background-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:active:scale-100"
 									>
 										<div class="flex min-w-0 items-center gap-2.5">

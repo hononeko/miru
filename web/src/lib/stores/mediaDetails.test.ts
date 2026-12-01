@@ -36,7 +36,8 @@ function makeDetails(ratingKey: string, title: string): MediaDetailsResponse {
 			directStream: 0,
 			transcode: 0,
 			totalWatchDurationSec: 5400
-		}
+		},
+		removedFromServer: false
 	};
 }
 
@@ -87,27 +88,117 @@ describe('MediaDetailsModalStore', () => {
 		expect(store.error).toBeNull();
 	});
 
-	it('captures MiruApiError detail and generic Error messages', async () => {
+	it('opens non-retryable popover with 0 fetches on bare 404 and caches the miss in-session, while keeping modal error for 503/network', async () => {
+		let calls = 0;
 		const apiErrStore = new MediaDetailsModalStore(async () => {
+			calls++;
 			throw new MiruApiError(404, {
 				type: 'https://miru.hononeko.app/errors/not-found',
 				title: 'Not Found',
 				status: 404,
-				detail: "Media '999' was not found"
+				detail: 'This media item is no longer available on the server.'
 			});
 		});
 
-		await apiErrStore.open('999');
-		expect(apiErrStore.isOpen).toBe(true);
+		await apiErrStore.open('999', { serverId: 'srv-1', title: 'Missing Film', serverName: 'Main Plex' });
+		expect(calls).toBe(1);
+		expect(apiErrStore.isOpen).toBe(false);
 		expect(apiErrStore.loading).toBe(false);
 		expect(apiErrStore.data).toBeNull();
-		expect(apiErrStore.error).toBe("Media '999' was not found");
+		expect(apiErrStore.error).toBeNull();
+		expect(apiErrStore.unavailable).toEqual({
+			ratingKey: '999',
+			serverId: 'srv-1',
+			title: 'Missing Film',
+			serverName: 'Main Plex',
+			anchorEl: null,
+			preferSeries: false,
+			canViewRecordedStats: false
+		});
+
+		// Second click on the same (serverId, ratingKey) hits the in-session 404 cache with 0 network calls
+		apiErrStore.dismissUnavailable();
+		expect(apiErrStore.unavailable).toBeNull();
+		await apiErrStore.open('999', { serverId: 'srv-1', title: 'Missing Film', serverName: 'Main Plex' });
+		expect(calls).toBe(1);
+		expect(apiErrStore.isOpen).toBe(false);
+		expect(apiErrStore.unavailable?.canViewRecordedStats).toBe(false);
+
+		// Clearing the cache allows a fresh fetch again
+		apiErrStore.clearMissingCache();
+		await apiErrStore.open('999', { serverId: 'srv-1' });
+		expect(calls).toBe(2);
+
+		// Transient 503 and generic network errors stay in the modal error view (so Retry works)
+		const transientErrStore = new MediaDetailsModalStore(async () => {
+			throw new MiruApiError(503, {
+				type: 'https://miru.hononeko.app/errors/service-unavailable',
+				title: 'Service Unavailable',
+				status: 503,
+				detail: 'Plex server is temporarily unreachable'
+			});
+		});
+		await transientErrStore.open('503-rk');
+		expect(transientErrStore.isOpen).toBe(true);
+		expect(transientErrStore.unavailable).toBeNull();
+		expect(transientErrStore.error).toBe('Plex server is temporarily unreachable');
 
 		const genericErrStore = new MediaDetailsModalStore(async () => {
 			throw new Error('Network offline');
 		});
 		await genericErrStore.open('100');
+		expect(genericErrStore.isOpen).toBe(true);
 		expect(genericErrStore.error).toBe('Network offline');
+	});
+
+	it('suppresses fetch and opens popover when mediaAvailable is false, and allows opt-in forceFetch for archived stats', async () => {
+		let calls = 0;
+		const store = new MediaDetailsModalStore(async (key) => {
+			calls++;
+			return {
+				...makeDetails(key, 'Deleted Movie'),
+				mediaType: 'movie',
+				thumbUrl: null,
+				artUrl: null,
+				series: null,
+				season: null,
+				removedFromServer: true
+			};
+		});
+
+		const anchor = document.createElement('button');
+		await store.open('del-1', {
+			serverId: 'srv-1',
+			mediaAvailable: false,
+			title: 'Deleted Movie',
+			serverName: 'Main Plex',
+			anchorEl: anchor
+		});
+		expect(calls).toBe(0);
+		expect(store.isOpen).toBe(false);
+		expect(store.unavailable).toEqual({
+			ratingKey: 'del-1',
+			serverId: 'srv-1',
+			title: 'Deleted Movie',
+			serverName: 'Main Plex',
+			anchorEl: anchor,
+			preferSeries: false,
+			canViewRecordedStats: true
+		});
+
+		// Opt-in forceFetch fetches archived Miru stats into the modal and dismisses the popover
+		await store.open('del-1', {
+			serverId: 'srv-1',
+			mediaAvailable: false,
+			title: 'Deleted Movie',
+			serverName: 'Main Plex',
+			forceFetch: true
+		});
+		expect(calls).toBe(1);
+		expect(store.unavailable).toBeNull();
+		expect(store.isOpen).toBe(true);
+		expect(store.data?.removedFromServer).toBe(true);
+		expect(store.data?.title).toBe('Deleted Movie');
 	});
 
 	it('prevents stale responses or errors from overwriting newer requests or closed state', async () => {

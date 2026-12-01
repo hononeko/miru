@@ -74,7 +74,7 @@ describe('PlayRow', () => {
 		const img = container.querySelector('img');
 		expect(img?.getAttribute('src')).toBe('/api/v1/media/201/thumb?serverId=srv-1');
 		await fireEvent.click(screen.getByRole('button', { name: 'View media details for Severance' }));
-		expect(openSpy).toHaveBeenCalledWith('201', { serverId: 'srv-1' });
+		expect(openSpy).toHaveBeenCalledWith('201', expect.objectContaining({ serverId: 'srv-1' }));
 
 		// Fallback poster when thumbUrl is absent
 		rerender({
@@ -96,7 +96,7 @@ describe('PlayRow', () => {
 		expect(row.tagName).toBe('BUTTON');
 		expect(row.querySelectorAll('button')).toHaveLength(0);
 		await fireEvent.click(row);
-		expect(openSpy).toHaveBeenCalledWith('201', { serverId: 'srv-1' });
+		expect(openSpy).toHaveBeenCalledWith('201', expect.objectContaining({ serverId: 'srv-1' }));
 		vi.restoreAllMocks();
 	});
 });

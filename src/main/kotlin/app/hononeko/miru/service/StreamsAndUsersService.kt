@@ -73,6 +73,7 @@ class StreamsAndUsersService(
         val userSessions: List<ActiveSessionRecord>,
         val breakdown: List<UserPlaybackBreakdownRow>,
         val recentPlays: List<PlaybackHistoryRecord>,
+        val recentPlaysAvailability: Map<Pair<String?, String>, Boolean>,
         val sectionTitlesByKey: Map<String, String>,
     )
 
@@ -397,6 +398,16 @@ class StreamsAndUsersService(
                                     serverId = normalizedServerId,
                                     limit = RECENT_PLAYS_LIMIT,
                                 ).bind()
+                        val recentPlaysAvailability =
+                            if (recentPlays.isEmpty()) {
+                                emptyMap()
+                            } else {
+                                libraryRepository
+                                    ?.findMediaAvailability(
+                                        recentPlays.mapTo(HashSet(recentPlays.size)) { it.serverId to it.media.ratingKey },
+                                    )?.getOrNull()
+                                    .orEmpty()
+                            }
                         val scopedServerIds =
                             if (normalizedServerId != null) {
                                 setOf(normalizedServerId)
@@ -410,6 +421,7 @@ class StreamsAndUsersService(
                             userSessions = userSessions,
                             breakdown = breakdown,
                             recentPlays = recentPlays,
+                            recentPlaysAvailability = recentPlaysAvailability,
                             sectionTitlesByKey = sectionTitlesByKey,
                         )
                     }.bind()
@@ -453,7 +465,13 @@ class StreamsAndUsersService(
                 activeStreams = activeStreams,
                 totalPlays = totalPlays,
                 totalWatchDurationSec = totalWatchDurationSec,
-                recentPlays = dbSnapshot.recentPlays.map { it.toRecentPlayDto(serversById[it.serverId]) },
+                recentPlays =
+                    dbSnapshot.recentPlays.map { play ->
+                        play.toRecentPlayDto(
+                            server = serversById[play.serverId],
+                            mediaAvailable = dbSnapshot.recentPlaysAvailability[play.serverId to play.media.ratingKey],
+                        )
+                    },
                 topClients = aggregateUsage(dbSnapshot.breakdown) { it.clientName ?: UNKNOWN_LABEL },
                 topPlatforms = aggregateUsage(dbSnapshot.breakdown) { it.playerPlatform ?: UNKNOWN_LABEL },
                 decisionBreakdown = computeDecisionBreakdown(dbSnapshot.breakdown, totalPlays),
@@ -525,7 +543,10 @@ class StreamsAndUsersService(
             .orEmpty()
             .associateBy { it.id }
 
-    private fun PlaybackHistoryRecord.toRecentPlayDto(server: MediaServerRecord? = null): UserRecentPlayDto =
+    private fun PlaybackHistoryRecord.toRecentPlayDto(
+        server: MediaServerRecord? = null,
+        mediaAvailable: Boolean? = null,
+    ): UserRecentPlayDto =
         UserRecentPlayDto(
             id = id,
             serverId = serverId,
@@ -556,6 +577,7 @@ class StreamsAndUsersService(
             location = player.location,
             startedAtMs = startedAtMs,
             stoppedAtMs = stoppedAtMs,
+            mediaAvailable = mediaAvailable,
         )
 
     private fun aggregateUsage(

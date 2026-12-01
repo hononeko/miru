@@ -6,6 +6,7 @@
 	import { authStore } from '$stores/auth.svelte';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
+	import { serversStore } from '$stores/servers.svelte';
 	import {
 		cn,
 		formatCalendarDate,
@@ -494,10 +495,14 @@
 							{#each selectedDay.media as item (`${item.mediaType}:${item.ratingKey}:${item.title}`)}
 								<button
 									type="button"
-									onclick={() =>
+									onclick={(e) =>
 										void mediaDetailsModal.open(item.ratingKey, {
 											preferSeries: item.mediaType === 'show',
-											...(selectedServerId ? { serverId: selectedServerId } : {})
+											...(selectedServerId ? { serverId: selectedServerId } : {}),
+											mediaAvailable: item.mediaAvailable,
+											title: item.title,
+											serverName: selectedServerId ? serversStore.byId(selectedServerId)?.name : null,
+											anchorEl: e.currentTarget
 										})}
 									class="group flex min-h-9 w-full cursor-pointer items-center justify-between gap-2 py-1.5 text-left transition-colors hover:text-cyan-hi"
 								>

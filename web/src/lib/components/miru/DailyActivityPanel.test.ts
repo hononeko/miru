@@ -150,7 +150,10 @@ describe('DailyActivityPanel', () => {
 
 		// Tapping played media opens media details modal with server context
 		await fireEvent.click(within(updatedDetail).getByRole('button', { name: /Severance/ }));
-		expect(openSpy).toHaveBeenCalledWith('rk-peak', { preferSeries: true, serverId: 'srv-plex' });
+		expect(openSpy).toHaveBeenCalledWith(
+			'rk-peak',
+			expect.objectContaining({ preferSeries: true, serverId: 'srv-plex' })
+		);
 
 		// Paging back works smoothly
 		await fireEvent.click(prevBtn);

@@ -108,6 +108,8 @@ data class MediaDetailsResponse(
     val season: SeasonDetailsDto? = null,
     val playSummary: MediaPlaySummaryDto,
     val seriesPlaySummary: MediaPlaySummaryDto? = null,
+    /** True when the item is no longer on the media server and details were reconstructed from Miru playback history. */
+    val removedFromServer: Boolean = false,
 )
 
 internal fun MediaTechnicalSpecs.toDto(): MediaTechnicalSpecsDto =

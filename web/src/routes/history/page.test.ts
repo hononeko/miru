@@ -816,7 +816,7 @@ describe('History Activity Overview & Playback Log layout', () => {
 			expect(screen.getByText('Played Media')).toBeTruthy();
 		});
 		await fireEvent.click(screen.getByRole('button', { name: /Archer \(2009\)/ }));
-		expect(openSpy).toHaveBeenCalledWith('rk-archer', { preferSeries: true });
+		expect(openSpy).toHaveBeenCalledWith('rk-archer', expect.objectContaining({ preferSeries: true }));
 
 		// Viewing Heatmap sits below Top Players & Apps inside analytics, above Playback Log
 		const playersHeading = screen.getByRole('heading', { name: 'Top Players & Apps' });
@@ -1195,10 +1195,10 @@ describe('History Activity Overview & Playback Log layout', () => {
 		expect(screen.queryByText('Overflow Sixth')).toBeNull();
 
 		await fireEvent.click(showBtn);
-		expect(openSpy).toHaveBeenCalledWith('rk-sev', { preferSeries: true });
+		expect(openSpy).toHaveBeenCalledWith('rk-sev', expect.objectContaining({ preferSeries: true }));
 
 		const movieBtn = screen.getByRole('button', { name: /Dune/ });
 		await fireEvent.click(movieBtn);
-		expect(openSpy).toHaveBeenCalledWith('rk-dune', { preferSeries: false });
+		expect(openSpy).toHaveBeenCalledWith('rk-dune', expect.objectContaining({ preferSeries: false }));
 	});
 });

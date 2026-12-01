@@ -191,6 +191,8 @@ data class UserRecentPlayDto(
     val location: String? = null,
     val startedAtMs: Long,
     val stoppedAtMs: Long,
+    /** Whether the media item is currently present in the synced server library (`null` when unknown). */
+    val mediaAvailable: Boolean? = null,
 )
 
 @Serializable

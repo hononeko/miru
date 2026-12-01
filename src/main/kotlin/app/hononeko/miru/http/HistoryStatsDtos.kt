@@ -81,6 +81,8 @@ data class HistoryItemDto(
     val playerProduct: String? = null,
     val startedAtMs: Long,
     val stoppedAtMs: Long,
+    /** Whether the media item is currently present in the synced server library (`null` when unknown). */
+    val mediaAvailable: Boolean? = null,
 )
 
 @Serializable
@@ -105,6 +107,8 @@ data class HistoryMediaDto(
     val thumbUrl: String? = null,
     val librarySectionKey: String? = null,
     val durationMs: Long,
+    /** Whether the media item is currently present in the synced server library (`null` when unknown). */
+    val mediaAvailable: Boolean? = null,
 )
 
 @Serializable
@@ -167,6 +171,8 @@ data class DailyMediaPlayDto(
     val playCount: Long,
     val watchDurationSec: Long,
     val users: List<String> = emptyList(),
+    /** Whether the media item is currently present in the synced server library (`null` when unknown). */
+    val mediaAvailable: Boolean? = null,
 )
 
 @Serializable
@@ -196,6 +202,8 @@ data class TopMediaStatDto(
     val playCount: Long,
     val watchDurationSec: Long,
     val thumbUrl: String? = null,
+    /** Whether the media item is currently present in the synced server library (`null` when unknown). */
+    val mediaAvailable: Boolean? = null,
 )
 
 @Serializable
@@ -237,6 +245,8 @@ data class RewatchedMediaStatDto(
     val playCount: Long,
     val watchDurationSec: Long,
     val thumbUrl: String? = null,
+    /** Whether the media item is currently present in the synced server library (`null` when unknown). */
+    val mediaAvailable: Boolean? = null,
 )
 
 @Serializable
@@ -360,6 +370,7 @@ data class UserStatsResponse(
 internal fun PlaybackHistoryRecord.toHistoryItemDto(
     user: UserRecord?,
     server: MediaServerRecord? = null,
+    mediaAvailable: Boolean? = null,
 ): HistoryItemDto =
     HistoryItemDto(
         id = id,
@@ -394,11 +405,13 @@ internal fun PlaybackHistoryRecord.toHistoryItemDto(
         playerProduct = player.playerProduct,
         startedAtMs = startedAtMs,
         stoppedAtMs = stoppedAtMs,
+        mediaAvailable = mediaAvailable,
     )
 
 internal fun PlaybackHistoryRecord.toHistoryDetailResponse(
     user: UserRecord?,
     server: MediaServerRecord? = null,
+    mediaAvailable: Boolean? = null,
 ): HistoryDetailResponse =
     HistoryDetailResponse(
         id = id,
@@ -423,6 +436,7 @@ internal fun PlaybackHistoryRecord.toHistoryDetailResponse(
                 thumbUrl = buildThumbUrl(media.ratingKey, media.thumbPath),
                 librarySectionKey = media.librarySectionKey,
                 durationMs = media.durationMs,
+                mediaAvailable = mediaAvailable,
             ),
         viewOffsetMs = viewOffsetMs,
         watchedDurationSec = watchedDurationSec,

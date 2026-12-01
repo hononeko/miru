@@ -75,7 +75,10 @@ describe('RecentlyWatchedPanel', () => {
 		expect(screen.getAllByText(/Alice/).length).toBe(2);
 
 		await fireEvent.click(firstRow);
-		expect(openSpy).toHaveBeenCalledWith('rk-h-1', { serverId: 'srv-1' });
+		expect(openSpy).toHaveBeenCalledWith(
+			'rk-h-1',
+			expect.objectContaining({ serverId: 'srv-1' })
+		);
 
 		rerender({
 			items: [{ ...makePlay('h-1', 'Spirited Away'), thumbUrl: null }],

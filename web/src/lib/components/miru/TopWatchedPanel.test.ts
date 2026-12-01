@@ -124,6 +124,6 @@ describe('TopWatchedPanel', () => {
 
 		await fireEvent.click(buttons[1]);
 		expect(onselect).toHaveBeenCalledTimes(1);
-		expect(onselect).toHaveBeenCalledWith(sampleItems[1]);
+		expect(onselect).toHaveBeenCalledWith(sampleItems[1], buttons[1]);
 	});
 });

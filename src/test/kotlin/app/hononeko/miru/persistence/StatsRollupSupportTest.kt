@@ -9,17 +9,23 @@ import app.hononeko.miru.service.buildDailyPlayStatsFromRollup
 import app.hononeko.miru.persistence.repository.MILLIS_PER_UTC_DAY
 import app.hononeko.miru.persistence.repository.averageCompletionPercentFromBp
 import app.hononeko.miru.persistence.repository.completionPercentToBp
+import app.hononeko.miru.persistence.repository.effectiveCompletions
+import app.hononeko.miru.persistence.repository.effectiveCompletionsDivisor
+import app.hononeko.miru.persistence.repository.hybridSublinearWeight
 import app.hononeko.miru.persistence.repository.normalizeClientKey
 import app.hononeko.miru.persistence.repository.normalizeLibrarySectionKey
+import app.hononeko.miru.persistence.repository.normalizeMovieKey
 import app.hononeko.miru.persistence.repository.normalizePlatformKey
 import app.hononeko.miru.persistence.repository.normalizeShowKey
 import app.hononeko.miru.persistence.repository.normalizeShowTitle
+import app.hononeko.miru.persistence.repository.parseMovieKey
 import app.hononeko.miru.persistence.repository.rollupUtcMonth
 import app.hononeko.miru.persistence.repository.rollupUtcYear
 import app.hononeko.miru.persistence.repository.splitRangeByUtcDay
 import app.hononeko.miru.persistence.repository.splitRangeByUtcMonth
 import app.hononeko.miru.persistence.repository.utcMonthEndMs
 import app.hononeko.miru.persistence.repository.utcMonthStartMs
+import app.hononeko.miru.persistence.repository.watchRatioToBp
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.nulls.shouldBeNull
@@ -395,5 +401,39 @@ class StatsRollupSupportTest :
                 handle.close()
                 dir.toFile().deleteRecursively()
             }
+        }
+
+        test("computes watchRatioToBp, effectiveCompletions, hybridSublinearWeight, and movie key normalization accurately") {
+            // Normal watch ratio clamped to 0..10_000 bp
+            watchRatioToBp(watchedDurationSec = 3_600, durationMs = 7_200_000L, isWatched = false) shouldBe 5_000L
+            watchRatioToBp(watchedDurationSec = 10_000, durationMs = 7_200_000L, isWatched = true) shouldBe 10_000L
+            // Legacy Tautulli row with missing durationMs or watchedDurationSec
+            watchRatioToBp(watchedDurationSec = 0, durationMs = 0L, isWatched = true) shouldBe 10_000L
+            watchRatioToBp(watchedDurationSec = 0, durationMs = 0L, isWatched = false) shouldBe 0L
+
+            effectiveCompletionsDivisor(85) shouldBe 8_500L
+            effectiveCompletionsDivisor(95) shouldBe 8_500L
+            effectiveCompletionsDivisor(70) shouldBe 7_000L
+
+            // Aborted play -> E = 0
+            effectiveCompletions(completedPlays = 0L, watchRatioBp = 4_000L) shouldBe 0L
+            // Two-sitting split (50% + 50%) -> E = 1
+            effectiveCompletions(completedPlays = 1L, watchRatioBp = 10_000L) shouldBe 1L
+            // Full watch + 3m scrub marked watched -> E = 1
+            effectiveCompletions(completedPlays = 2L, watchRatioBp = 10_300L) shouldBe 1L
+            // Two genuine watches -> E = 2
+            effectiveCompletions(completedPlays = 2L, watchRatioBp = 17_000L) shouldBe 2L
+
+            hybridSublinearWeight(-1.0) shouldBe 0.0
+            hybridSublinearWeight(0.0) shouldBe 0.0
+            hybridSublinearWeight(0.5) shouldBe 0.5
+            hybridSublinearWeight(1.0) shouldBe 1.0
+            hybridSublinearWeight(4.0) shouldBe 2.0
+
+            val keyWithYear = normalizeMovieKey("  Amélie  ", 2001)
+            parseMovieKey(keyWithYear) shouldBe ("amélie" to 2001)
+            val keyNoYear = normalizeMovieKey("  Dune ", null)
+            parseMovieKey(keyNoYear) shouldBe ("dune" to null)
+            normalizeMovieKey("Dune", 0) shouldBe "dune"
         }
     })

@@ -4564,7 +4564,7 @@ private suspend fun seedHistoryForServiceTests(ctx: ContractContext) {
                         title = "Dune",
                         thumbPath = "/library/metadata/mov-10/thumb",
                         librarySectionKey = "sec-movies",
-                        durationMs = 7_200_000L,
+                        durationMs = 1_800_000L,
                     ),
                 player = PlayerRecord(playerPlatform = "Apple TV", playerProduct = "Plex for Apple TV"),
             ),

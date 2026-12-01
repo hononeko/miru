@@ -2105,6 +2105,15 @@ export interface components {
             thumbUrl?: string | null;
             /** @description Whether the media item is present in Miru's synced library cache (`false` when known removed after a completed library sync; `null`/omitted when unknown). */
             mediaAvailable?: boolean | null;
+            /**
+             * Format: int64
+             * @description Effective completed watches (`E`) accounting for watched status and accumulated watch ratio.
+             */
+            completedPlayCount?: number | null;
+            /** @description Distinct canonical viewers who completed the item (populated only on admin server-wide Wrapped responses; omitted on scoped user requests). */
+            uniqueViewers?: number | null;
+            /** @description Release year of the media item when available. */
+            year?: number | null;
         };
         PlatformStatDto: {
             platform: string;
@@ -2143,6 +2152,18 @@ export interface components {
             thumbUrl?: string | null;
             /** @description Whether the media item is present in Miru's synced library cache (`false` when known removed after a completed library sync; `null`/omitted when unknown). */
             mediaAvailable?: boolean | null;
+            /**
+             * Format: int64
+             * @description Total effective completed watches (`SUM(E_u)`) across rewatching viewers (`E_u >= 2`).
+             */
+            completedPlayCount?: number | null;
+            /**
+             * Format: int64
+             * @description Total repeat completions (`SUM(E_u - 1)`) across rewatching viewers (`E_u >= 2`).
+             */
+            rewatchCount?: number | null;
+            /** @description Distinct canonical viewers who completed the item at least twice (populated only on admin server-wide responses; omitted on scoped user requests). */
+            uniqueRewatchers?: number | null;
         };
         HeatmapCellDto: {
             /**
@@ -2240,6 +2261,11 @@ export interface components {
             topClients: components["schemas"]["ClientBreakdownItemDto"][];
             decisionBreakdown: components["schemas"]["DecisionBreakdownDto"];
             playsByMonth: components["schemas"]["WrappedMonthStatDto"][];
+            /**
+             * @description Ranking mode used to order `topMovies`: `viewers` (server-wide multi-user canonical reach), `watches` (effective completions), or `longest` (watch duration when no movie exceeds 1 effective completion).
+             * @enum {string|null}
+             */
+            topMoviesRankingMode?: "viewers" | "watches" | "longest" | null;
         };
         UserStatsResponse: {
             userId: string;

@@ -17,9 +17,11 @@ import app.hononeko.miru.persistence.model.HistoryFilter
 import app.hononeko.miru.persistence.model.HistorySortDirection
 import app.hononeko.miru.persistence.model.HistorySortField
 import app.hononeko.miru.persistence.model.MediaServerRecord
+import app.hononeko.miru.persistence.model.TopMediaRankingStrategy
 import app.hononeko.miru.persistence.model.TopMediaSortMetric
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
+import app.hononeko.miru.persistence.repository.DEFAULT_WATCHED_THRESHOLD_PERCENT
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
@@ -125,6 +127,7 @@ class HistoryAndStatsService(
     private val statsCache: StatsResultCache? = null,
     private val libraryRepository: LibraryRepository? = null,
     private val transactionRunner: DatabaseTransactionRunner = DatabaseTransactionRunner.Noop,
+    private val watchedThresholdPercent: Int = DEFAULT_WATCHED_THRESHOLD_PERCENT,
 ) {
     suspend fun queryHistory(
         principal: MiruPrincipal,
@@ -264,6 +267,7 @@ class HistoryAndStatsService(
                                 userIds = scopedUserIds,
                                 fromMs = range.fromMs,
                                 metric = sortMetric,
+                                watchedThresholdPercent = watchedThresholdPercent,
                             )
                         }
                     val dailyMediaDeferred =
@@ -620,6 +624,7 @@ class HistoryAndStatsService(
             mostRewatched.forEach { availabilityKeys += (it.serverId ?: normalizedServerId) to it.ratingKey }
             val mediaAvailability = resolveMediaAvailability(availabilityKeys)
 
+            val includeViewerCounts = scopedUserIds == null && principal.isAdmin()
             WrappedStatsResponse(
                 year = year,
                 userId = resolvedViewer?.canonicalId,
@@ -636,9 +641,9 @@ class HistoryAndStatsService(
                 uniqueShowsCount = topMedia.uniqueShowsCount,
                 peakMonth = calendar.peakMonth,
                 peakDayOfWeek = calendar.peakDayOfWeek,
-                topMovies = buildTopMediaDtos(topMedia.topMovies, mediaAvailability, normalizedServerId),
-                topShows = buildTopMediaDtos(topMedia.topShows, mediaAvailability, normalizedServerId),
-                mostRewatched = buildMostRewatchedDtos(mostRewatched, mediaAvailability, normalizedServerId),
+                topMovies = buildTopMediaDtos(topMedia.topMovies, mediaAvailability, normalizedServerId, includeViewerCounts),
+                topShows = buildTopMediaDtos(topMedia.topShows, mediaAvailability, normalizedServerId, includeViewerCounts),
+                mostRewatched = buildMostRewatchedDtos(mostRewatched, mediaAvailability, normalizedServerId, includeViewerCounts),
                 topPlatforms =
                     buildTopPlatformsFromRollup(
                         platforms = dimensions.platforms,
@@ -655,6 +660,7 @@ class HistoryAndStatsService(
                     ),
                 decisionBreakdown = decisionSummary.decisionBreakdown,
                 playsByMonth = calendar.playsByMonth,
+                topMoviesRankingMode = topMedia.topMoviesRankingMode?.code,
             )
         }
 
@@ -840,6 +846,7 @@ class HistoryAndStatsService(
                         userIds = targetMediaUserIds,
                         fromMs = range.fromMs,
                         metric = sortMetric,
+                        watchedThresholdPercent = watchedThresholdPercent,
                     )
                 }
             val rewatchDeferred =
@@ -849,6 +856,7 @@ class HistoryAndStatsService(
                         userIds = targetMediaUserIds,
                         fromMs = range.fromMs,
                         metric = sortMetric,
+                        watchedThresholdPercent = watchedThresholdPercent,
                     )
                 }
             val dailyMediaDeferred =
@@ -916,6 +924,8 @@ class HistoryAndStatsService(
                         metric = sortMetric,
                         movieMetric = TopMediaSortMetric.PLAYS,
                         showMetric = sortMetric,
+                        rankingStrategy = TopMediaRankingStrategy.WRAPPED,
+                        watchedThresholdPercent = watchedThresholdPercent,
                     )
                 }
             val rewatchDeferred =
@@ -926,6 +936,7 @@ class HistoryAndStatsService(
                         fromMs = fromMs,
                         toMs = toMs,
                         metric = TopMediaSortMetric.PLAYS,
+                        watchedThresholdPercent = watchedThresholdPercent,
                     )
                 }
             WrappedStatsQueryResults(

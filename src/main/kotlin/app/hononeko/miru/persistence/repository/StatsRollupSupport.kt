@@ -34,15 +34,26 @@ import java.time.LocalDate
 import java.time.ZoneOffset
 import java.util.TreeMap
 import kotlin.math.roundToLong
+import kotlin.math.sqrt
 
-internal const val STATS_ROLLUP_VERSION = 2
+internal const val STATS_ROLLUP_VERSION = 3
 internal const val STATS_ROLLUP_STATE_ID = 1
+internal const val DEFAULT_WATCHED_THRESHOLD_PERCENT = 85
+internal const val WATCH_RATIO_BP_MAX = 10_000L
+internal const val EFFECTIVE_COMPLETIONS_OFFSET_BP = 1_000L
+internal const val MAX_EFFECTIVE_COMPLETIONS_DIVISOR_BP = 8_500L
+internal const val MOVIE_KEY_YEAR_SEPARATOR = '\u001F'
 internal const val MILLIS_PER_UTC_DAY = 86_400_000L
 internal const val MONTHS_PER_YEAR = 12
 internal const val ROLLUP_DIM_PLATFORM = "platform"
 internal const val ROLLUP_DIM_CLIENT = "client"
 internal const val ROLLUP_DIM_LIBRARY = "library"
 private const val COMPLETION_BP_SCALE = 100.0
+private const val WATCH_RATIO_BP_SCALE = 10_000.0
+private const val MILLIS_PER_SECOND_DOUBLE = 1_000.0
+private const val MIN_WATCHED_THRESHOLD_PERCENT = 1
+private const val MAX_WATCHED_THRESHOLD_PERCENT = 100
+private const val BP_PER_PERCENT = 100L
 private const val ROLLUP_UPSERT_BATCH_SIZE = 500
 private const val REBUILD_STREAM_BATCH_SIZE = 1_000
 private const val REBUILD_FLUSH_THRESHOLD = 25_000
@@ -75,6 +86,66 @@ internal fun averageCompletionPercentFromBp(
     } else {
         (sumBp.toDouble() / totalPlays).roundToLong() / COMPLETION_BP_SCALE
     }
+
+internal fun watchRatioToBp(
+    watchedDurationSec: Int,
+    durationMs: Long,
+    isWatched: Boolean,
+): Long =
+    when {
+        durationMs > 0L && watchedDurationSec > 0 ->
+            ((watchedDurationSec.toDouble() * MILLIS_PER_SECOND_DOUBLE / durationMs.toDouble()) * WATCH_RATIO_BP_SCALE)
+                .roundToLong()
+                .coerceIn(0L, WATCH_RATIO_BP_MAX)
+        isWatched -> WATCH_RATIO_BP_MAX
+        else -> 0L
+    }
+
+internal fun effectiveCompletionsDivisor(watchedThresholdPercent: Int = DEFAULT_WATCHED_THRESHOLD_PERCENT): Long {
+    val clamped = watchedThresholdPercent.coerceIn(MIN_WATCHED_THRESHOLD_PERCENT, MAX_WATCHED_THRESHOLD_PERCENT)
+    return minOf(MAX_EFFECTIVE_COMPLETIONS_DIVISOR_BP, clamped.toLong() * BP_PER_PERCENT)
+}
+
+internal fun effectiveCompletions(
+    completedPlays: Long,
+    watchRatioBp: Long,
+    watchedThresholdPercent: Int = DEFAULT_WATCHED_THRESHOLD_PERCENT,
+): Long {
+    if (completedPlays <= 0L || watchRatioBp <= 0L) return 0L
+    val divisor = effectiveCompletionsDivisor(watchedThresholdPercent)
+    val fromRatio = (watchRatioBp + EFFECTIVE_COMPLETIONS_OFFSET_BP) / divisor
+    return minOf(completedPlays, fromRatio).coerceAtLeast(0L)
+}
+
+internal fun hybridSublinearWeight(value: Double): Double =
+    when {
+        value <= 0.0 -> 0.0
+        value <= 1.0 -> value
+        else -> sqrt(value)
+    }
+
+internal fun normalizeMovieKey(
+    title: String,
+    year: Int?,
+): String {
+    val normalizedTitle = title.trim().lowercase()
+    return if (year != null && year > 0) {
+        "$normalizedTitle$MOVIE_KEY_YEAR_SEPARATOR$year"
+    } else {
+        normalizedTitle
+    }
+}
+
+internal fun parseMovieKey(mediaKey: String): Pair<String, Int?> {
+    val sepIdx = mediaKey.lastIndexOf(MOVIE_KEY_YEAR_SEPARATOR)
+    return if (sepIdx >= 0) {
+        val title = mediaKey.substring(0, sepIdx)
+        val year = mediaKey.substring(sepIdx + 1).toIntOrNull()?.takeIf { it > 0 }
+        title to year
+    } else {
+        mediaKey to null
+    }
+}
 
 internal fun normalizeShowTitle(
     grandparentTitle: String?,
@@ -395,13 +466,23 @@ internal class CountDurationDelta(
     fun isZero(): Boolean = playCount == 0L && watchDurationSec == 0L
 }
 
+internal class MediaRollupDelta(
+    var playCount: Long = 0L,
+    var watchDurationSec: Long = 0L,
+    var completedPlays: Long = 0L,
+    var watchRatioBp: Long = 0L,
+) {
+    fun isZero(): Boolean =
+        playCount == 0L && watchDurationSec == 0L && completedPlays == 0L && watchRatioBp == 0L
+}
+
 internal class StatsRollupDeltaBatch {
     private val dailyPlayback = TreeMap<DailyPlaybackKey, CountDurationDelta>()
     private val monthlyDecision = TreeMap<MonthlyDecisionKey, DecisionDelta>()
     private val monthlyDimension = TreeMap<MonthlyDimensionKey, CountDurationDelta>()
-    private val monthlyMedia = TreeMap<MonthlyMediaKey, CountDurationDelta>()
-    private val serverMonthlyMedia = TreeMap<ServerMonthlyMediaKey, CountDurationDelta>()
-    private val yearlyMedia = TreeMap<YearlyMediaKey, CountDurationDelta>()
+    private val monthlyMedia = TreeMap<MonthlyMediaKey, MediaRollupDelta>()
+    private val serverMonthlyMedia = TreeMap<ServerMonthlyMediaKey, MediaRollupDelta>()
+    private val yearlyMedia = TreeMap<YearlyMediaKey, MediaRollupDelta>()
 
     val entryCount: Int
         get() =
@@ -420,10 +501,11 @@ internal class StatsRollupDeltaBatch {
             serverId = record.serverId,
             userId = record.userId,
             mediaType = record.media.mediaType,
-            ratingKey = record.media.ratingKey,
             title = record.media.title,
             grandparentTitle = record.media.grandparentTitle,
+            year = record.media.year,
             librarySectionKey = record.media.librarySectionKey,
+            durationMs = record.media.durationMs,
             watchedDurationSec = record.watchedDurationSec,
             completionPercent = record.completionPercent,
             isWatched = record.isWatched,
@@ -442,10 +524,11 @@ internal class StatsRollupDeltaBatch {
         serverId: String,
         userId: String,
         mediaType: String,
-        ratingKey: String,
         title: String,
         grandparentTitle: String?,
+        year: Int?,
         librarySectionKey: String?,
+        durationMs: Long,
         watchedDurationSec: Int,
         completionPercent: Double,
         isWatched: Boolean,
@@ -518,10 +601,11 @@ internal class StatsRollupDeltaBatch {
         if (normalizedMediaType == "movie" || normalizedMediaType == "episode") {
             val mediaKey =
                 if (normalizedMediaType == "movie") {
-                    ratingKey
+                    normalizeMovieKey(title, year)
                 } else {
                     normalizeShowKey(grandparentTitle, title)
                 }
+            val watchRatioBpDelta = watchRatioToBp(watchedDurationSec, durationMs, isWatched) * factor
             val monthlyKey =
                 MonthlyMediaKey(
                     utcMonth = utcMonth,
@@ -530,9 +614,11 @@ internal class StatsRollupDeltaBatch {
                     mediaType = normalizedMediaType,
                     mediaKey = mediaKey,
                 )
-            val monthlyDelta = monthlyMedia.getOrPut(monthlyKey) { CountDurationDelta() }
+            val monthlyDelta = monthlyMedia.getOrPut(monthlyKey) { MediaRollupDelta() }
             monthlyDelta.playCount += factor
             monthlyDelta.watchDurationSec += duration
+            monthlyDelta.completedPlays += completedDelta
+            monthlyDelta.watchRatioBp += watchRatioBpDelta
 
             val serverMonthlyKey =
                 ServerMonthlyMediaKey(
@@ -541,9 +627,11 @@ internal class StatsRollupDeltaBatch {
                     mediaType = normalizedMediaType,
                     mediaKey = mediaKey,
                 )
-            val serverMonthlyDelta = serverMonthlyMedia.getOrPut(serverMonthlyKey) { CountDurationDelta() }
+            val serverMonthlyDelta = serverMonthlyMedia.getOrPut(serverMonthlyKey) { MediaRollupDelta() }
             serverMonthlyDelta.playCount += factor
             serverMonthlyDelta.watchDurationSec += duration
+            serverMonthlyDelta.completedPlays += completedDelta
+            serverMonthlyDelta.watchRatioBp += watchRatioBpDelta
 
             val yearlyKey =
                 YearlyMediaKey(
@@ -552,9 +640,11 @@ internal class StatsRollupDeltaBatch {
                     mediaType = normalizedMediaType,
                     mediaKey = mediaKey,
                 )
-            val yearlyDelta = yearlyMedia.getOrPut(yearlyKey) { CountDurationDelta() }
+            val yearlyDelta = yearlyMedia.getOrPut(yearlyKey) { MediaRollupDelta() }
             yearlyDelta.playCount += factor
             yearlyDelta.watchDurationSec += duration
+            yearlyDelta.completedPlays += completedDelta
+            yearlyDelta.watchRatioBp += watchRatioBpDelta
         }
     }
 
@@ -750,8 +840,8 @@ internal class StatsRollupDeltaBatch {
     }
 
     private fun applyMonthlyMediaDeltas() {
-        val positive = ArrayList<Pair<MonthlyMediaKey, CountDurationDelta>>()
-        val nonPositive = ArrayList<Pair<MonthlyMediaKey, CountDurationDelta>>()
+        val positive = ArrayList<Pair<MonthlyMediaKey, MediaRollupDelta>>()
+        val nonPositive = ArrayList<Pair<MonthlyMediaKey, MediaRollupDelta>>()
         for ((key, delta) in monthlyMedia) {
             if (delta.isZero()) continue
             if (delta.playCount > 0L) positive += key to delta else nonPositive += key to delta
@@ -769,6 +859,10 @@ internal class StatsRollupDeltaBatch {
                         MonthlyMediaRollupsTable.playCount + insertValue(MonthlyMediaRollupsTable.playCount)
                     it[MonthlyMediaRollupsTable.watchDurationSec] =
                         MonthlyMediaRollupsTable.watchDurationSec + insertValue(MonthlyMediaRollupsTable.watchDurationSec)
+                    it[MonthlyMediaRollupsTable.completedPlays] =
+                        MonthlyMediaRollupsTable.completedPlays + insertValue(MonthlyMediaRollupsTable.completedPlays)
+                    it[MonthlyMediaRollupsTable.watchRatioBp] =
+                        MonthlyMediaRollupsTable.watchRatioBp + insertValue(MonthlyMediaRollupsTable.watchRatioBp)
                 },
                 shouldReturnGeneratedValues = false,
             ) { (key, delta) ->
@@ -779,6 +873,8 @@ internal class StatsRollupDeltaBatch {
                 this[MonthlyMediaRollupsTable.mediaKey] = key.mediaKey
                 this[MonthlyMediaRollupsTable.playCount] = delta.playCount
                 this[MonthlyMediaRollupsTable.watchDurationSec] = delta.watchDurationSec
+                this[MonthlyMediaRollupsTable.completedPlays] = delta.completedPlays
+                this[MonthlyMediaRollupsTable.watchRatioBp] = delta.watchRatioBp
             }
         }
         for ((key, delta) in nonPositive) {
@@ -791,6 +887,8 @@ internal class StatsRollupDeltaBatch {
             MonthlyMediaRollupsTable.update({ pkCond }) {
                 it[playCount] = playCount + delta.playCount
                 it[watchDurationSec] = watchDurationSec + delta.watchDurationSec
+                it[completedPlays] = completedPlays + delta.completedPlays
+                it[watchRatioBp] = watchRatioBp + delta.watchRatioBp
             }
             if (delta.playCount < 0L) {
                 MonthlyMediaRollupsTable.deleteWhere { pkCond and (MonthlyMediaRollupsTable.playCount lessEq 0L) }
@@ -799,8 +897,8 @@ internal class StatsRollupDeltaBatch {
     }
 
     private fun applyServerMonthlyMediaDeltas() {
-        val positive = ArrayList<Pair<ServerMonthlyMediaKey, CountDurationDelta>>()
-        val nonPositive = ArrayList<Pair<ServerMonthlyMediaKey, CountDurationDelta>>()
+        val positive = ArrayList<Pair<ServerMonthlyMediaKey, MediaRollupDelta>>()
+        val nonPositive = ArrayList<Pair<ServerMonthlyMediaKey, MediaRollupDelta>>()
         for ((key, delta) in serverMonthlyMedia) {
             if (delta.isZero()) continue
             if (delta.playCount > 0L) positive += key to delta else nonPositive += key to delta
@@ -817,6 +915,10 @@ internal class StatsRollupDeltaBatch {
                         ServerMonthlyMediaRollupsTable.playCount + insertValue(ServerMonthlyMediaRollupsTable.playCount)
                     it[ServerMonthlyMediaRollupsTable.watchDurationSec] =
                         ServerMonthlyMediaRollupsTable.watchDurationSec + insertValue(ServerMonthlyMediaRollupsTable.watchDurationSec)
+                    it[ServerMonthlyMediaRollupsTable.completedPlays] =
+                        ServerMonthlyMediaRollupsTable.completedPlays + insertValue(ServerMonthlyMediaRollupsTable.completedPlays)
+                    it[ServerMonthlyMediaRollupsTable.watchRatioBp] =
+                        ServerMonthlyMediaRollupsTable.watchRatioBp + insertValue(ServerMonthlyMediaRollupsTable.watchRatioBp)
                 },
                 shouldReturnGeneratedValues = false,
             ) { (key, delta) ->
@@ -826,6 +928,8 @@ internal class StatsRollupDeltaBatch {
                 this[ServerMonthlyMediaRollupsTable.mediaKey] = key.mediaKey
                 this[ServerMonthlyMediaRollupsTable.playCount] = delta.playCount
                 this[ServerMonthlyMediaRollupsTable.watchDurationSec] = delta.watchDurationSec
+                this[ServerMonthlyMediaRollupsTable.completedPlays] = delta.completedPlays
+                this[ServerMonthlyMediaRollupsTable.watchRatioBp] = delta.watchRatioBp
             }
         }
         for ((key, delta) in nonPositive) {
@@ -837,6 +941,8 @@ internal class StatsRollupDeltaBatch {
             ServerMonthlyMediaRollupsTable.update({ pkCond }) {
                 it[playCount] = playCount + delta.playCount
                 it[watchDurationSec] = watchDurationSec + delta.watchDurationSec
+                it[completedPlays] = completedPlays + delta.completedPlays
+                it[watchRatioBp] = watchRatioBp + delta.watchRatioBp
             }
             if (delta.playCount < 0L) {
                 ServerMonthlyMediaRollupsTable.deleteWhere { pkCond and (ServerMonthlyMediaRollupsTable.playCount lessEq 0L) }
@@ -845,8 +951,8 @@ internal class StatsRollupDeltaBatch {
     }
 
     private fun applyYearlyMediaDeltas() {
-        val positive = ArrayList<Pair<YearlyMediaKey, CountDurationDelta>>()
-        val nonPositive = ArrayList<Pair<YearlyMediaKey, CountDurationDelta>>()
+        val positive = ArrayList<Pair<YearlyMediaKey, MediaRollupDelta>>()
+        val nonPositive = ArrayList<Pair<YearlyMediaKey, MediaRollupDelta>>()
         for ((key, delta) in yearlyMedia) {
             if (delta.isZero()) continue
             if (delta.playCount > 0L) positive += key to delta else nonPositive += key to delta
@@ -863,6 +969,10 @@ internal class StatsRollupDeltaBatch {
                         YearlyMediaRollupsTable.playCount + insertValue(YearlyMediaRollupsTable.playCount)
                     it[YearlyMediaRollupsTable.watchDurationSec] =
                         YearlyMediaRollupsTable.watchDurationSec + insertValue(YearlyMediaRollupsTable.watchDurationSec)
+                    it[YearlyMediaRollupsTable.completedPlays] =
+                        YearlyMediaRollupsTable.completedPlays + insertValue(YearlyMediaRollupsTable.completedPlays)
+                    it[YearlyMediaRollupsTable.watchRatioBp] =
+                        YearlyMediaRollupsTable.watchRatioBp + insertValue(YearlyMediaRollupsTable.watchRatioBp)
                 },
                 shouldReturnGeneratedValues = false,
             ) { (key, delta) ->
@@ -872,6 +982,8 @@ internal class StatsRollupDeltaBatch {
                 this[YearlyMediaRollupsTable.mediaKey] = key.mediaKey
                 this[YearlyMediaRollupsTable.playCount] = delta.playCount
                 this[YearlyMediaRollupsTable.watchDurationSec] = delta.watchDurationSec
+                this[YearlyMediaRollupsTable.completedPlays] = delta.completedPlays
+                this[YearlyMediaRollupsTable.watchRatioBp] = delta.watchRatioBp
             }
         }
         for ((key, delta) in nonPositive) {
@@ -883,6 +995,8 @@ internal class StatsRollupDeltaBatch {
             YearlyMediaRollupsTable.update({ pkCond }) {
                 it[playCount] = playCount + delta.playCount
                 it[watchDurationSec] = watchDurationSec + delta.watchDurationSec
+                it[completedPlays] = completedPlays + delta.completedPlays
+                it[watchRatioBp] = watchRatioBp + delta.watchRatioBp
             }
             if (delta.playCount < 0L) {
                 YearlyMediaRollupsTable.deleteWhere { pkCond and (YearlyMediaRollupsTable.playCount lessEq 0L) }
@@ -1066,8 +1180,42 @@ private fun isStatsRollupStateInSync(): Boolean {
     val dailyCountExpr = DailyPlaybackRollupsTable.playCount.sum()
     val dailyWatchedExpr = DailyPlaybackRollupsTable.watchDurationSec.sum()
     val dailyRow = DailyPlaybackRollupsTable.select(dailyCountExpr, dailyWatchedExpr).single()
-    return (dailyRow[dailyCountExpr] ?: 0L) == historyCount &&
-        (dailyRow[dailyWatchedExpr] ?: 0L) == historySumWatched
+    if ((dailyRow[dailyCountExpr] ?: 0L) != historyCount ||
+        (dailyRow[dailyWatchedExpr] ?: 0L) != historySumWatched
+    ) {
+        return false
+    }
+
+    return areMediaRollupTablesInSync()
+}
+
+private fun areMediaRollupTablesInSync(): Boolean {
+    val mmPlays = MonthlyMediaRollupsTable.playCount.sum()
+    val mmCompleted = MonthlyMediaRollupsTable.completedPlays.sum()
+    val mmRatioBp = MonthlyMediaRollupsTable.watchRatioBp.sum()
+    val mmRow = MonthlyMediaRollupsTable.select(mmPlays, mmCompleted, mmRatioBp).single()
+    val mmPlayTotal = mmRow[mmPlays] ?: 0L
+    val mmCompletedTotal = mmRow[mmCompleted] ?: 0L
+    val mmRatioTotal = mmRow[mmRatioBp] ?: 0L
+
+    val smPlays = ServerMonthlyMediaRollupsTable.playCount.sum()
+    val smCompleted = ServerMonthlyMediaRollupsTable.completedPlays.sum()
+    val smRatioBp = ServerMonthlyMediaRollupsTable.watchRatioBp.sum()
+    val smRow = ServerMonthlyMediaRollupsTable.select(smPlays, smCompleted, smRatioBp).single()
+    if ((smRow[smPlays] ?: 0L) != mmPlayTotal ||
+        (smRow[smCompleted] ?: 0L) != mmCompletedTotal ||
+        (smRow[smRatioBp] ?: 0L) != mmRatioTotal
+    ) {
+        return false
+    }
+
+    val ymPlays = YearlyMediaRollupsTable.playCount.sum()
+    val ymCompleted = YearlyMediaRollupsTable.completedPlays.sum()
+    val ymRatioBp = YearlyMediaRollupsTable.watchRatioBp.sum()
+    val ymRow = YearlyMediaRollupsTable.select(ymPlays, ymCompleted, ymRatioBp).single()
+    return (ymRow[ymPlays] ?: 0L) == mmPlayTotal &&
+        (ymRow[ymCompleted] ?: 0L) == mmCompletedTotal &&
+        (ymRow[ymRatioBp] ?: 0L) == mmRatioTotal
 }
 
 internal fun reconcileStatsRollupsInTransaction(nowMs: Long): Boolean {
@@ -1097,10 +1245,11 @@ internal fun reconcileStatsRollupsInTransaction(nowMs: Long): Boolean {
                     PlaybackHistoryTable.serverId,
                     PlaybackHistoryTable.userId,
                     PlaybackHistoryTable.mediaType,
-                    PlaybackHistoryTable.ratingKey,
                     PlaybackHistoryTable.title,
                     PlaybackHistoryTable.grandparentTitle,
+                    PlaybackHistoryTable.year,
                     PlaybackHistoryTable.librarySectionKey,
+                    PlaybackHistoryTable.durationMs,
                     PlaybackHistoryTable.watchedDurationSec,
                     PlaybackHistoryTable.completionPercent,
                     PlaybackHistoryTable.isWatched,
@@ -1126,10 +1275,11 @@ internal fun reconcileStatsRollupsInTransaction(nowMs: Long): Boolean {
                 serverId = row[PlaybackHistoryTable.serverId],
                 userId = row[PlaybackHistoryTable.userId],
                 mediaType = row[PlaybackHistoryTable.mediaType],
-                ratingKey = row[PlaybackHistoryTable.ratingKey],
                 title = row[PlaybackHistoryTable.title],
                 grandparentTitle = row[PlaybackHistoryTable.grandparentTitle],
+                year = row[PlaybackHistoryTable.year],
                 librarySectionKey = row[PlaybackHistoryTable.librarySectionKey],
+                durationMs = row[PlaybackHistoryTable.durationMs],
                 watchedDurationSec = watchedSec,
                 completionPercent = completionPercent,
                 isWatched = row[PlaybackHistoryTable.isWatched],

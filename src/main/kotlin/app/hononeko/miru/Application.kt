@@ -368,6 +368,7 @@ internal fun createServerRuntime(
             statsCache,
             wiring.libraryRepository,
             transactionRunner,
+            watchedThresholdPercent = appConfig.session.watchedThresholdPercent,
         )
     attachAccountProfileAutoImporter(authService, accountRepository, userRepository, mediaServerRepository, emailLinker, wiring)
     val mergedLibrarySyncEvents =

@@ -26,9 +26,11 @@ import app.hononeko.miru.persistence.model.PlaybackHistoryStatsRow
 import app.hononeko.miru.persistence.model.RewatchedMediaRollupCandidate
 import app.hononeko.miru.persistence.model.SessionFinalizationOutcome
 import app.hononeko.miru.persistence.model.SessionFinalizationRequest
+import app.hononeko.miru.persistence.model.TopMediaRankingStrategy
 import app.hononeko.miru.persistence.model.TopMediaRollupCandidate
 import app.hononeko.miru.persistence.model.TopMediaSortMetric
 import app.hononeko.miru.persistence.model.TopMediaStatsRollup
+import app.hononeko.miru.persistence.model.TopMoviesRankingMode
 import app.hononeko.miru.persistence.model.UserPlaybackBreakdownRow
 import app.hononeko.miru.persistence.model.UserPlaybackSummary
 import app.hononeko.miru.persistence.model.buildFinalizedHistoryRecord
@@ -418,7 +420,11 @@ interface PlaybackHistoryRepository {
         }
     }
 
+    /** Loads `media_user_id -> account_id` links for canonical viewer grouping in raw-row fallback queries. */
+    suspend fun loadCanonicalViewerLinks(): Either<MiruError.PersistenceError, Map<String, String>> = Either.Right(emptyMap())
+
     /** Top movies, top shows, and unique movie/show counts across the stats window. */
+    @Suppress("LongParameterList")
     suspend fun aggregateTopMediaStats(
         serverId: String? = null,
         userIds: Set<String>? = null,
@@ -428,79 +434,71 @@ interface PlaybackHistoryRepository {
         limit: Int = 10,
         movieMetric: TopMediaSortMetric = metric,
         showMetric: TopMediaSortMetric = metric,
-    ): Either<MiruError.PersistenceError, TopMediaStatsRollup> {
-        val movies = HashMap<String, RawMovieRollupBucket>()
-        val shows = HashMap<String, RawShowRollupBucket>()
-        return forEachStatsRow(serverId = serverId, userIds = userIds, fromMs = fromMs, toMs = toMs) { row ->
-            val watchSec = row.watchedDurationSec.toLong()
-            if (row.mediaType.equals("movie", ignoreCase = true)) {
-                val bucket = movies.getOrPut(row.ratingKey) { RawMovieRollupBucket(row.ratingKey, row.title, row.serverId) }
-                bucket.title = row.title
-                bucket.serverId = row.serverId
-                bucket.playCount++
-                bucket.watchDurationSec += watchSec
-                if (!row.thumbPath.isNullOrBlank()) {
-                    bucket.thumbPath = row.thumbPath
+        rankingStrategy: TopMediaRankingStrategy = TopMediaRankingStrategy.OVERVIEW,
+        watchedThresholdPercent: Int = DEFAULT_WATCHED_THRESHOLD_PERCENT,
+    ): Either<MiruError.PersistenceError, TopMediaStatsRollup> =
+        either {
+            val isServerWideWrapped = rankingStrategy == TopMediaRankingStrategy.WRAPPED && userIds == null
+            val viewerLinks = if (isServerWideWrapped) loadCanonicalViewerLinks().bind() else emptyMap()
+            val movies = HashMap<String, RawMovieRollupBucket>()
+            val shows = HashMap<String, RawShowRollupBucket>()
+            val distinctMovieViewers = HashSet<String>()
+
+            forEachStatsRow(serverId = serverId, userIds = userIds, fromMs = fromMs, toMs = toMs) { row ->
+                val watchSec = row.watchedDurationSec.toLong()
+                val completed = if (row.isWatched) 1L else 0L
+                val ratioBp = watchRatioToBp(row.watchedDurationSec, row.durationMs, row.isWatched)
+                val viewerKey = if (isServerWideWrapped) viewerLinks[row.userId] ?: row.userId else "__personal__"
+                if (row.mediaType.equals("movie", ignoreCase = true)) {
+                    val movieKey = normalizeMovieKey(row.title, row.year)
+                    if (isServerWideWrapped) distinctMovieViewers += viewerKey
+                    val bucket = movies.getOrPut(movieKey) { RawMovieRollupBucket(row.ratingKey, row.title, row.year, row.serverId) }
+                    bucket.ratingKey = row.ratingKey
+                    bucket.title = row.title
+                    bucket.year = row.year
+                    bucket.serverId = row.serverId
+                    bucket.playCount++
+                    bucket.watchDurationSec += watchSec
+                    bucket.completedPlays += completed
+                    bucket.watchRatioBp += ratioBp
+                    bucket.addViewer(viewerKey, watchSec, completed, ratioBp)
+                    if (!row.thumbPath.isNullOrBlank()) {
+                        bucket.thumbPath = row.thumbPath
+                    }
+                } else if (row.mediaType.equals("episode", ignoreCase = true)) {
+                    val showTitle = normalizeShowTitle(row.grandparentTitle, row.title)
+                    val showKey = showTitle.lowercase()
+                    val bucket = shows.getOrPut(showKey) { RawShowRollupBucket(showTitle, row.ratingKey, row.serverId) }
+                    bucket.title = showTitle
+                    bucket.lastRatingKey = row.ratingKey
+                    bucket.lastServerId = row.serverId
+                    bucket.playCount++
+                    bucket.watchDurationSec += watchSec
+                    bucket.completedPlays += completed
+                    bucket.watchRatioBp += ratioBp
+                    bucket.addViewer(viewerKey, watchSec, completed, ratioBp)
+                    if (!row.thumbPath.isNullOrBlank()) {
+                        bucket.latestThumbRatingKey = row.ratingKey
+                        bucket.latestThumbServerId = row.serverId
+                        bucket.latestThumbPath = row.thumbPath
+                    }
                 }
-            } else if (row.mediaType.equals("episode", ignoreCase = true)) {
-                val showTitle = normalizeShowTitle(row.grandparentTitle, row.title)
-                val showKey = showTitle.lowercase()
-                val bucket = shows.getOrPut(showKey) { RawShowRollupBucket(showTitle, row.ratingKey, row.serverId) }
-                bucket.title = showTitle
-                bucket.lastRatingKey = row.ratingKey
-                bucket.lastServerId = row.serverId
-                bucket.playCount++
-                bucket.watchDurationSec += watchSec
-                if (!row.thumbPath.isNullOrBlank()) {
-                    bucket.latestThumbRatingKey = row.ratingKey
-                    bucket.latestThumbServerId = row.serverId
-                    bucket.latestThumbPath = row.thumbPath
-                }
-            }
-        }.map {
-            val movieComp = topCandidateComparator(movieMetric)
-            val showComp = topCandidateComparator(showMetric)
-            TopMediaStatsRollup(
-                uniqueMoviesCount = movies.size,
-                uniqueShowsCount = shows.size,
-                topMovies =
-                    movies.values
-                        .map { bucket ->
-                            TopMediaRollupCandidate(
-                                ratingKey = bucket.ratingKey,
-                                title = bucket.title,
-                                playCount = bucket.playCount,
-                                watchDurationSec = bucket.watchDurationSec,
-                                thumbPath = bucket.thumbPath,
-                                serverId = bucket.serverId,
-                            )
-                        }.sortedWith(movieComp)
-                        .take(limit.coerceAtLeast(0)),
-                topShows =
-                    shows.values
-                        .map { bucket ->
-                            val rk = bucket.latestThumbRatingKey ?: bucket.lastRatingKey
-                            val sid =
-                                if (bucket.latestThumbRatingKey != null) {
-                                    bucket.latestThumbServerId ?: bucket.lastServerId
-                                } else {
-                                    bucket.lastServerId
-                                }
-                            TopMediaRollupCandidate(
-                                ratingKey = rk,
-                                title = bucket.title,
-                                playCount = bucket.playCount,
-                                watchDurationSec = bucket.watchDurationSec,
-                                thumbPath = bucket.latestThumbPath,
-                                serverId = sid,
-                            )
-                        }.sortedWith(showComp)
-                        .take(limit.coerceAtLeast(0)),
+            }.bind()
+
+            buildRawTopMediaStatsRollup(
+                movies = movies,
+                shows = shows,
+                distinctMovieViewers = distinctMovieViewers,
+                movieMetric = movieMetric,
+                showMetric = showMetric,
+                rankingStrategy = rankingStrategy,
+                isServerWide = userIds == null,
+                watchedThresholdPercent = watchedThresholdPercent,
+                limit = limit.coerceAtLeast(0),
             )
         }
-    }
 
-    /** Most rewatched items (`playCount >= 2`) across the stats window. */
+    /** Most rewatched items (per-canonical-viewer `E >= 2`) across the stats window. */
     suspend fun aggregateMostRewatched(
         serverId: String? = null,
         userIds: Set<String>? = null,
@@ -508,42 +506,74 @@ interface PlaybackHistoryRepository {
         toMs: Long? = null,
         metric: TopMediaSortMetric = TopMediaSortMetric.PLAYS,
         limit: Int = 10,
-    ): Either<MiruError.PersistenceError, List<RewatchedMediaRollupCandidate>> {
-        val buckets = HashMap<String, RawRewatchedRollupBucket>()
-        return forEachStatsRow(serverId = serverId, userIds = userIds, fromMs = fromMs, toMs = toMs) { row ->
-            val bucket =
-                buckets.getOrPut(row.ratingKey) {
-                    RawRewatchedRollupBucket(row.ratingKey, row.mediaType, row.title, row.grandparentTitle, row.serverId)
+        watchedThresholdPercent: Int = DEFAULT_WATCHED_THRESHOLD_PERCENT,
+    ): Either<MiruError.PersistenceError, List<RewatchedMediaRollupCandidate>> =
+        either {
+            val safeLimit = limit.coerceAtLeast(0)
+            if (safeLimit == 0) return@either emptyList()
+            val isPersonal = userIds != null
+            val viewerLinks = if (isPersonal) emptyMap() else loadCanonicalViewerLinks().bind()
+            val buckets = HashMap<String, RawRewatchedRollupBucket>()
+
+            forEachStatsRow(serverId = serverId, userIds = userIds, fromMs = fromMs, toMs = toMs) { row ->
+                val isMovie = row.mediaType.equals("movie", ignoreCase = true)
+                val bucketKey = if (isMovie) "movie:${normalizeMovieKey(row.title, row.year)}" else "other:${row.ratingKey}"
+                val bucket =
+                    buckets.getOrPut(bucketKey) {
+                        RawRewatchedRollupBucket(row.ratingKey, row.mediaType, row.title, row.grandparentTitle, row.serverId)
+                    }
+                bucket.ratingKey = row.ratingKey
+                bucket.mediaType = row.mediaType
+                bucket.title = row.title
+                bucket.grandparentTitle = row.grandparentTitle
+                bucket.serverId = row.serverId
+                if (!row.thumbPath.isNullOrBlank()) {
+                    bucket.thumbPath = row.thumbPath
                 }
-            bucket.mediaType = row.mediaType
-            bucket.title = row.title
-            bucket.grandparentTitle = row.grandparentTitle
-            bucket.serverId = row.serverId
-            bucket.playCount++
-            bucket.watchDurationSec += row.watchedDurationSec.toLong()
-            if (!row.thumbPath.isNullOrBlank()) {
-                bucket.thumbPath = row.thumbPath
-            }
-        }.map {
+                val viewerKey = if (isPersonal) "__personal__" else viewerLinks[row.userId] ?: row.userId
+                val ratioBp = watchRatioToBp(row.watchedDurationSec, row.durationMs, row.isWatched)
+                bucket.addViewerPlay(
+                    viewerKey = viewerKey,
+                    watchSec = row.watchedDurationSec.toLong(),
+                    completed = if (row.isWatched) 1L else 0L,
+                    ratioBp = ratioBp,
+                )
+            }.bind()
+
             buckets.values
-                .asSequence()
-                .filter { bucket -> bucket.playCount >= 2L }
-                .map { bucket ->
+                .mapNotNull { bucket ->
+                    var totalPlays = 0L
+                    var totalWatchSec = 0L
+                    var totalCompletedE = 0L
+                    var totalRewatches = 0L
+                    var uniqueRewatchers = 0
+                    for (vals in bucket.viewers.values) {
+                        val viewerE = effectiveCompletions(vals[2], vals[3], watchedThresholdPercent)
+                        if (viewerE >= 2L) {
+                            totalPlays += vals[0]
+                            totalWatchSec += vals[1]
+                            totalCompletedE += viewerE
+                            totalRewatches += viewerE - 1L
+                            uniqueRewatchers++
+                        }
+                    }
+                    if (uniqueRewatchers == 0) return@mapNotNull null
                     RewatchedMediaRollupCandidate(
                         ratingKey = bucket.ratingKey,
                         mediaType = bucket.mediaType,
                         title = bucket.title,
                         grandparentTitle = bucket.grandparentTitle,
-                        playCount = bucket.playCount,
-                        watchDurationSec = bucket.watchDurationSec,
+                        playCount = totalPlays,
+                        watchDurationSec = totalWatchSec,
                         thumbPath = bucket.thumbPath,
                         serverId = bucket.serverId,
+                        completedPlayCount = totalCompletedE,
+                        rewatchCount = totalRewatches,
+                        uniqueRewatchers = if (isPersonal) null else uniqueRewatchers,
                     )
                 }.sortedWith(rewatchedCandidateComparator(metric))
-                .take(limit.coerceAtLeast(0))
-                .toList()
+                .take(safeLimit)
         }
-    }
 
     /** Streams plays needed to compute short-range (`7d`/`30d`/`90d`) per-day top media breakdowns. */
     suspend fun forEachDailyMediaPlay(
@@ -570,14 +600,33 @@ interface PlaybackHistoryRepository {
         }
 }
 
+private const val RAW_SECONDS_PER_HOUR = 3_600.0
+
 private class RawMovieRollupBucket(
-    val ratingKey: String,
+    var ratingKey: String,
     var title: String,
+    var year: Int?,
     var serverId: String,
 ) {
     var thumbPath: String? = null
     var playCount: Long = 0L
     var watchDurationSec: Long = 0L
+    var completedPlays: Long = 0L
+    var watchRatioBp: Long = 0L
+    val viewers = HashMap<String, LongArray>()
+
+    fun addViewer(
+        viewerKey: String,
+        watchSec: Long,
+        completed: Long,
+        ratioBp: Long,
+    ) {
+        val arr = viewers.getOrPut(viewerKey) { LongArray(4) }
+        arr[0] += 1L
+        arr[1] += watchSec
+        arr[2] += completed
+        arr[3] += ratioBp
+    }
 }
 
 private class RawShowRollupBucket(
@@ -590,19 +639,295 @@ private class RawShowRollupBucket(
     var latestThumbPath: String? = null
     var playCount: Long = 0L
     var watchDurationSec: Long = 0L
+    var completedPlays: Long = 0L
+    var watchRatioBp: Long = 0L
+    val viewers = HashMap<String, LongArray>()
+
+    fun addViewer(
+        viewerKey: String,
+        watchSec: Long,
+        completed: Long,
+        ratioBp: Long,
+    ) {
+        val arr = viewers.getOrPut(viewerKey) { LongArray(4) }
+        arr[0] += 1L
+        arr[1] += watchSec
+        arr[2] += completed
+        arr[3] += ratioBp
+    }
 }
 
 private class RawRewatchedRollupBucket(
-    val ratingKey: String,
+    var ratingKey: String,
     var mediaType: String,
     var title: String,
     var grandparentTitle: String?,
     var serverId: String,
 ) {
     var thumbPath: String? = null
-    var playCount: Long = 0L
-    var watchDurationSec: Long = 0L
+    val viewers = HashMap<String, LongArray>()
+
+    fun addViewerPlay(
+        viewerKey: String,
+        watchSec: Long,
+        completed: Long,
+        ratioBp: Long,
+    ) {
+        val arr = viewers.getOrPut(viewerKey) { LongArray(4) }
+        arr[0] += 1L
+        arr[1] += watchSec
+        arr[2] += completed
+        arr[3] += ratioBp
+    }
 }
+
+private data class RawRankedTopMedia(
+    val candidate: TopMediaRollupCandidate,
+    val effectiveCompletions: Long,
+    val watchRatioBp: Long,
+    val hybridScore: Double = 0.0,
+)
+
+@Suppress("LongParameterList")
+private fun buildRawTopMediaStatsRollup(
+    movies: Map<String, RawMovieRollupBucket>,
+    shows: Map<String, RawShowRollupBucket>,
+    distinctMovieViewers: Set<String>,
+    movieMetric: TopMediaSortMetric,
+    showMetric: TopMediaSortMetric,
+    rankingStrategy: TopMediaRankingStrategy,
+    isServerWide: Boolean,
+    watchedThresholdPercent: Int,
+    limit: Int,
+): TopMediaStatsRollup {
+    if (rankingStrategy == TopMediaRankingStrategy.OVERVIEW) {
+        return buildRawOverviewTopMedia(movies, shows, movieMetric, showMetric, watchedThresholdPercent, limit)
+    }
+    val (movieMode, topMovies) = buildRawWrappedMovies(movies, distinctMovieViewers, isServerWide, watchedThresholdPercent, limit)
+    val topShows = buildRawWrappedShows(shows, showMetric, isServerWide, watchedThresholdPercent, limit)
+    return TopMediaStatsRollup(
+        uniqueMoviesCount = movies.size,
+        uniqueShowsCount = shows.size,
+        topMovies = topMovies,
+        topShows = topShows,
+        topMoviesRankingMode = movieMode,
+    )
+}
+
+@Suppress("LongParameterList")
+private fun buildRawOverviewTopMedia(
+    movies: Map<String, RawMovieRollupBucket>,
+    shows: Map<String, RawShowRollupBucket>,
+    movieMetric: TopMediaSortMetric,
+    showMetric: TopMediaSortMetric,
+    watchedThresholdPercent: Int,
+    limit: Int,
+): TopMediaStatsRollup {
+    val topMovies =
+        movies.values
+            .map { bucket ->
+                TopMediaRollupCandidate(
+                    ratingKey = bucket.ratingKey,
+                    title = bucket.title,
+                    playCount = bucket.playCount,
+                    watchDurationSec = bucket.watchDurationSec,
+                    thumbPath = bucket.thumbPath,
+                    serverId = bucket.serverId,
+                    completedPlayCount = effectiveCompletions(bucket.completedPlays, bucket.watchRatioBp, watchedThresholdPercent),
+                    year = bucket.year,
+                )
+            }.sortedWith(topCandidateComparator(movieMetric))
+            .take(limit)
+    val topShows =
+        shows.values
+            .map { bucket ->
+                val rk = bucket.latestThumbRatingKey ?: bucket.lastRatingKey
+                val sid =
+                    if (bucket.latestThumbRatingKey != null) {
+                        bucket.latestThumbServerId ?: bucket.lastServerId
+                    } else {
+                        bucket.lastServerId
+                    }
+                TopMediaRollupCandidate(
+                    ratingKey = rk,
+                    title = bucket.title,
+                    playCount = bucket.playCount,
+                    watchDurationSec = bucket.watchDurationSec,
+                    thumbPath = bucket.latestThumbPath,
+                    serverId = sid,
+                    completedPlayCount = effectiveCompletions(bucket.completedPlays, bucket.watchRatioBp, watchedThresholdPercent),
+                )
+            }.sortedWith(topCandidateComparator(showMetric))
+            .take(limit)
+    return TopMediaStatsRollup(
+        uniqueMoviesCount = movies.size,
+        uniqueShowsCount = shows.size,
+        topMovies = topMovies,
+        topShows = topShows,
+    )
+}
+
+private fun buildRawWrappedMovies(
+    movies: Map<String, RawMovieRollupBucket>,
+    distinctMovieViewers: Set<String>,
+    isServerWide: Boolean,
+    watchedThresholdPercent: Int,
+    limit: Int,
+): Pair<TopMoviesRankingMode?, List<TopMediaRollupCandidate>> {
+    val rankedMovies =
+        movies.values.map { bucket ->
+            var totalE = 0L
+            var uniqueCompleted = 0
+            if (isServerWide) {
+                for (vals in bucket.viewers.values) {
+                    val viewerE = effectiveCompletions(vals[2], vals[3], watchedThresholdPercent)
+                    totalE += viewerE
+                    if (viewerE >= 1L) uniqueCompleted++
+                }
+            } else {
+                totalE = effectiveCompletions(bucket.completedPlays, bucket.watchRatioBp, watchedThresholdPercent)
+            }
+            RawRankedTopMedia(
+                candidate =
+                    TopMediaRollupCandidate(
+                        ratingKey = bucket.ratingKey,
+                        title = bucket.title,
+                        playCount = bucket.playCount,
+                        watchDurationSec = bucket.watchDurationSec,
+                        thumbPath = bucket.thumbPath,
+                        serverId = bucket.serverId,
+                        completedPlayCount = totalE,
+                        uniqueViewers = if (isServerWide) uniqueCompleted else null,
+                        year = bucket.year,
+                    ),
+                effectiveCompletions = totalE,
+                watchRatioBp = bucket.watchRatioBp,
+            )
+        }
+    val movieMode =
+        when {
+            rankedMovies.isEmpty() -> null
+            isServerWide && distinctMovieViewers.size > 1 -> TopMoviesRankingMode.VIEWERS
+            else -> {
+                val maxE = rankedMovies.maxOfOrNull { it.effectiveCompletions } ?: 0L
+                if (maxE <= 1L) TopMoviesRankingMode.LONGEST else TopMoviesRankingMode.WATCHES
+            }
+        }
+    val movieComp =
+        when (movieMode ?: TopMoviesRankingMode.WATCHES) {
+            TopMoviesRankingMode.VIEWERS ->
+                compareByDescending<RawRankedTopMedia> { it.candidate.uniqueViewers ?: 0 }
+                    .thenByDescending { it.effectiveCompletions }
+                    .thenByDescending { it.watchRatioBp }
+                    .thenByDescending { it.candidate.watchDurationSec }
+                    .thenByDescending { it.candidate.playCount }
+                    .thenBy { it.candidate.title.lowercase() }
+            TopMoviesRankingMode.LONGEST ->
+                compareByDescending<RawRankedTopMedia> { it.effectiveCompletions }
+                    .thenByDescending { it.candidate.watchDurationSec }
+                    .thenByDescending { it.watchRatioBp }
+                    .thenByDescending { it.candidate.playCount }
+                    .thenBy { it.candidate.title.lowercase() }
+            TopMoviesRankingMode.WATCHES ->
+                compareByDescending<RawRankedTopMedia> { it.effectiveCompletions }
+                    .thenByDescending { it.watchRatioBp }
+                    .thenByDescending { it.candidate.watchDurationSec }
+                    .thenByDescending { it.candidate.playCount }
+                    .thenBy { it.candidate.title.lowercase() }
+        }
+    return movieMode to rankedMovies.sortedWith(movieComp).take(limit).map { it.candidate }
+}
+
+private fun buildRawWrappedShows(
+    shows: Map<String, RawShowRollupBucket>,
+    showMetric: TopMediaSortMetric,
+    isServerWide: Boolean,
+    watchedThresholdPercent: Int,
+    limit: Int,
+): List<TopMediaRollupCandidate> {
+    val rankedShows =
+        shows.values.map { bucket ->
+            var totalE = 0L
+            var uniqueCompleted = 0
+            var hybridScore = 0.0
+            if (isServerWide) {
+                for (vals in bucket.viewers.values) {
+                    val viewerE = effectiveCompletions(vals[2], vals[3], watchedThresholdPercent)
+                    totalE += viewerE
+                    if (viewerE >= 1L) {
+                        uniqueCompleted++
+                        val weightInput =
+                            when (showMetric) {
+                                TopMediaSortMetric.PLAYS -> viewerE.toDouble()
+                                TopMediaSortMetric.DURATION -> vals[1].toDouble() / RAW_SECONDS_PER_HOUR
+                            }
+                        hybridScore += hybridSublinearWeight(weightInput)
+                    }
+                }
+            } else {
+                totalE = effectiveCompletions(bucket.completedPlays, bucket.watchRatioBp, watchedThresholdPercent)
+            }
+            val rk = bucket.latestThumbRatingKey ?: bucket.lastRatingKey
+            val sid = if (bucket.latestThumbRatingKey != null) bucket.latestThumbServerId ?: bucket.lastServerId else bucket.lastServerId
+            RawRankedTopMedia(
+                candidate =
+                    TopMediaRollupCandidate(
+                        ratingKey = rk,
+                        title = bucket.title,
+                        playCount = bucket.playCount,
+                        watchDurationSec = bucket.watchDurationSec,
+                        thumbPath = bucket.latestThumbPath,
+                        serverId = sid,
+                        completedPlayCount = totalE,
+                        uniqueViewers = if (isServerWide) uniqueCompleted else null,
+                    ),
+                effectiveCompletions = totalE,
+                watchRatioBp = bucket.watchRatioBp,
+                hybridScore = hybridScore,
+            )
+        }
+    val showComp = rawWrappedShowComparator(isServerWide, showMetric)
+    return rankedShows.sortedWith(showComp).take(limit).map { it.candidate }
+}
+
+private fun rawWrappedShowComparator(
+    isServerWide: Boolean,
+    showMetric: TopMediaSortMetric,
+): Comparator<RawRankedTopMedia> =
+    if (isServerWide) {
+        when (showMetric) {
+            TopMediaSortMetric.PLAYS ->
+                compareByDescending<RawRankedTopMedia> { it.hybridScore }
+                    .thenByDescending { it.effectiveCompletions }
+                    .thenByDescending { it.watchRatioBp }
+                    .thenByDescending { it.candidate.watchDurationSec }
+                    .thenByDescending { it.candidate.playCount }
+                    .thenBy { it.candidate.title.lowercase() }
+            TopMediaSortMetric.DURATION ->
+                compareByDescending<RawRankedTopMedia> { it.hybridScore }
+                    .thenByDescending { it.candidate.watchDurationSec }
+                    .thenByDescending { it.effectiveCompletions }
+                    .thenByDescending { it.watchRatioBp }
+                    .thenByDescending { it.candidate.playCount }
+                    .thenBy { it.candidate.title.lowercase() }
+        }
+    } else {
+        when (showMetric) {
+            TopMediaSortMetric.PLAYS ->
+                compareByDescending<RawRankedTopMedia> { it.effectiveCompletions }
+                    .thenByDescending { it.watchRatioBp }
+                    .thenByDescending { it.candidate.watchDurationSec }
+                    .thenByDescending { it.candidate.playCount }
+                    .thenBy { it.candidate.title.lowercase() }
+            TopMediaSortMetric.DURATION ->
+                compareByDescending<RawRankedTopMedia> { if (it.effectiveCompletions > 0L) 1 else 0 }
+                    .thenByDescending { it.candidate.watchDurationSec }
+                    .thenByDescending { it.effectiveCompletions }
+                    .thenByDescending { it.watchRatioBp }
+                    .thenByDescending { it.candidate.playCount }
+                    .thenBy { it.candidate.title.lowercase() }
+        }
+    }
 
 @Suppress("TooManyFunctions")
 class ExposedPlaybackHistoryRepository(
@@ -932,6 +1257,8 @@ class ExposedPlaybackHistoryRepository(
                     PlaybackHistoryTable.container,
                     PlaybackHistoryTable.transcodeContainer,
                     PlaybackHistoryTable.subtitleDecision,
+                    PlaybackHistoryTable.durationMs,
+                    PlaybackHistoryTable.year,
                 ).where { condition }
                 .orderBy(PlaybackHistoryTable.stoppedAtMs to SortOrder.ASC, PlaybackHistoryTable.id to SortOrder.ASC)
                 .fetchSize(STATS_STREAM_FETCH_SIZE)
@@ -1256,6 +1583,13 @@ class ExposedPlaybackHistoryRepository(
         }
     }
 
+    override suspend fun loadCanonicalViewerLinks(): Either<MiruError.PersistenceError, Map<String, String>> =
+        readDatabase.exposedReadQuery("playback_history_load_canonical_viewer_links") {
+            AuthAccountMediaUsersTable
+                .select(AuthAccountMediaUsersTable.mediaUserId, AuthAccountMediaUsersTable.accountId)
+                .associate { it[AuthAccountMediaUsersTable.mediaUserId] to it[AuthAccountMediaUsersTable.accountId] }
+        }
+
     override suspend fun aggregateTopMediaStats(
         serverId: String?,
         userIds: Set<String>?,
@@ -1265,6 +1599,8 @@ class ExposedPlaybackHistoryRepository(
         limit: Int,
         movieMetric: TopMediaSortMetric,
         showMetric: TopMediaSortMetric,
+        rankingStrategy: TopMediaRankingStrategy,
+        watchedThresholdPercent: Int,
     ): Either<MiruError.PersistenceError, TopMediaStatsRollup> {
         if (userIds != null && userIds.isEmpty()) {
             return Either.Right(TopMediaStatsRollup.EMPTY)
@@ -1276,6 +1612,8 @@ class ExposedPlaybackHistoryRepository(
                 movieMetric = movieMetric,
                 showMetric = showMetric,
                 limit = limit,
+                rankingStrategy = rankingStrategy,
+                watchedThresholdPercent = watchedThresholdPercent,
             )
         }
     }
@@ -1287,6 +1625,7 @@ class ExposedPlaybackHistoryRepository(
         toMs: Long?,
         metric: TopMediaSortMetric,
         limit: Int,
+        watchedThresholdPercent: Int,
     ): Either<MiruError.PersistenceError, List<RewatchedMediaRollupCandidate>> {
         if (userIds != null && userIds.isEmpty()) {
             return Either.Right(emptyList())
@@ -1297,6 +1636,7 @@ class ExposedPlaybackHistoryRepository(
                 scope = StatsQueryScope(serverId = serverId, userIds = userIds, fromMs = fromMs, toMs = toMs),
                 metric = metric,
                 limit = limit,
+                watchedThresholdPercent = watchedThresholdPercent,
             )
         }
     }

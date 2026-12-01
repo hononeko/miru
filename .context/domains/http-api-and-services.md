@@ -21,6 +21,7 @@ mounted in `Application.kt` (`miruModule` / `registerAuthenticatedRoutes`). Addi
 | `MediaDetailsRoutes.kt` | `/api/v1/media/{ratingKey}` | Auth (section-scoped via `MediaSectionAccessChecker`) | `MediaDetailsService`, `MediaDetailsDtos.kt` |
 | `ArtworkRoutes.kt` | `/api/v1/media/{ratingKey}/{thumb,art}`, `/api/v1/users/{id}/avatar` | Auth (section/user-scoped) | `ArtworkProxyService` |
 | `WebhookRoutes.kt` | `/api/v1/admin/webhooks*` | `ADMIN` | `WebhookService`, `WebhookDtos.kt` |
+| `ScheduledJobRoutes.kt` | `/api/v1/admin/jobs*` | `ADMIN` (`PATCH`/`POST` also `leaderOnly`) | `ScheduledJobService`, `ScheduledJobDtos.kt` |
 | `AdminImportRoutes.kt` | `/api/v1/admin/imports/tautulli*` (multipart `/tautulli`, chunked `/uploads*` & `/jobs/{jobId}`) | `ADMIN` | `TautulliImporterService`, `TautulliImportJobManager` (legacy 256 MiB multipart + 8 MiB chunked compressed staging up to 1 GiB + async polling) |
 | `TautulliCompatRoutes.kt` | `/api/v2` (opt-in `ENABLE_TAUTULLI_COMPAT_API`) | `ADMIN` API key (`apikey` query or `X-Api-Key`) | `TautulliCompatService`, `TautulliCompatJson.kt`; Kometa & Seerr compat envelope, see `docs/tautulli-api.md` |
 | `StaticWebRoutes.kt` | `/{path...}` (when `STATIC_WEB_DIR` has `index.html`) | Public (SPA shell fallback, reserves `api`/`healthz`/`readyz`) | Precompressed `.br`/`.gz` negotiation + immutable asset caching |

@@ -43,6 +43,7 @@ class PlexUserSyncService(
     /** Runs after each successful sync, while the sync lock is held (e.g. to relink accounts by email). */
     private val onUsersSynced: suspend () -> Unit = {},
     private val webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
+    private val enablePeriodicLoop: Boolean = true,
 ) : RealtimeLifecycle {
     init {
         require(syncInterval.isPositive()) { "syncInterval must be positive" }
@@ -214,6 +215,7 @@ class PlexUserSyncService(
 
     private suspend fun runLoop() {
         runSafeSync("initial user sync")
+        if (!enablePeriodicLoop) return
         while (true) {
             delay(syncInterval)
             runSafeSync("periodic user sync")

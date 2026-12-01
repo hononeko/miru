@@ -49,6 +49,7 @@ import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
+@Suppress("LongParameterList")
 class LibraryStatsCollector(
     private val adapter: MediaServerAdapter,
     private val serverIdProvider: suspend () -> Either<MiruError, String>,
@@ -65,6 +66,7 @@ class LibraryStatsCollector(
     private val incrementalMaxPages: Int = DEFAULT_INCREMENTAL_MAX_PAGES,
     private val snapshotRetentionDays: Int = DEFAULT_SNAPSHOT_RETENTION_DAYS,
     private val compactionInterval: Duration = DEFAULT_COMPACTION_INTERVAL,
+    private val enablePeriodicLoop: Boolean = true,
 ) : RealtimeLifecycle,
     LibrarySyncTrigger {
     init {
@@ -875,17 +877,19 @@ class LibraryStatsCollector(
                 debounceTimeline(dirtySections, timelineSignals)
             }
 
-            launch(CoroutineName("library-periodic-deep-scan")) {
-                while (true) {
-                    delay(deepScanInterval)
-                    deepScanSignals.send(Unit)
+            if (enablePeriodicLoop) {
+                launch(CoroutineName("library-periodic-deep-scan")) {
+                    while (true) {
+                        delay(deepScanInterval)
+                        deepScanSignals.send(Unit)
+                    }
                 }
-            }
 
-            launch(CoroutineName("library-periodic-access-sync")) {
-                while (true) {
-                    delay(accessSyncInterval)
-                    accessSyncSignals.send(Unit)
+                launch(CoroutineName("library-periodic-access-sync")) {
+                    while (true) {
+                        delay(accessSyncInterval)
+                        accessSyncSignals.send(Unit)
+                    }
                 }
             }
 

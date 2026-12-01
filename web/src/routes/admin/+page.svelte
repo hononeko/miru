@@ -4,6 +4,7 @@
 	import { goto } from '$app/navigation';
 	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
 	import ArrowUpCircle from '@lucide/svelte/icons/arrow-up-circle';
+	import CalendarClock from '@lucide/svelte/icons/calendar-clock';
 	import Check from '@lucide/svelte/icons/check';
 	import CheckCircle2 from '@lucide/svelte/icons/check-circle-2';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
@@ -81,6 +82,7 @@
 	import ActionMenu, { type ActionMenuItem } from '$components/ui/ActionMenu.svelte';
 	import ConfirmDestructiveButton from '$components/ui/ConfirmDestructiveButton.svelte';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
+	import ScheduledTasksPanel from '$components/miru/ScheduledTasksPanel.svelte';
 	import WebhooksPanel from '$components/miru/WebhooksPanel.svelte';
 	import { authStore } from '$stores/auth.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
@@ -99,7 +101,7 @@
 		type ApiKeyExpiryPreset
 	} from '$lib/utils';
 
-	type AdminSectionId = 'servers' | 'api-keys' | 'guardrails' | 'webhooks' | 'import';
+	type AdminSectionId = 'servers' | 'api-keys' | 'guardrails' | 'webhooks' | 'tasks' | 'import';
 	type WizardStep = 'starting' | 'waiting' | 'expired' | 'discovering' | 'select' | 'saving' | 'done';
 	type JellyfinWizardStep = 'url' | 'starting' | 'waiting' | 'expired' | 'error' | 'done';
 
@@ -108,6 +110,7 @@
 		{ value: 'api-keys', label: 'API Keys', icon: KeyRound },
 		{ value: 'guardrails', label: 'Guardrails', icon: ShieldAlert },
 		{ value: 'webhooks', label: 'Webhooks', icon: Webhook },
+		{ value: 'tasks', label: 'Tasks', icon: CalendarClock },
 		{ value: 'import', label: 'Import', icon: Upload }
 	];
 
@@ -141,10 +144,13 @@
 	let activeSection = $state<AdminSectionId>(initialSection);
 	let animateTabPanel = $state(false);
 	let webhooksMounted = $state(initialSection === 'webhooks');
+	let tasksMounted = $state(initialSection === 'tasks');
 
 	$effect(() => {
 		if (activeSection === 'webhooks') {
 			webhooksMounted = true;
+		} else if (activeSection === 'tasks') {
+			tasksMounted = true;
 		}
 	});
 
@@ -155,6 +161,8 @@
 		activeSection = section;
 		if (section === 'webhooks') {
 			webhooksMounted = true;
+		} else if (section === 'tasks') {
+			tasksMounted = true;
 		}
 		if (typeof window === 'undefined') return;
 		const nextUrl = `${window.location.pathname}#${section}`;
@@ -1435,7 +1443,7 @@
 		/>
 	</div>
 
-	{#if activeSection !== 'webhooks'}
+	{#if activeSection !== 'webhooks' && activeSection !== 'tasks'}
 	{#key activeSection}
 	<div
 		role="tabpanel"
@@ -2341,6 +2349,23 @@
 		>
 			<!-- Outbound Webhooks -->
 			<WebhooksPanel servers={adminServers} />
+		</div>
+	{/if}
+
+	{#if tasksMounted}
+		<div
+			role="tabpanel"
+			id="admin-panel-tasks"
+			aria-labelledby="admin-tab-tasks"
+			hidden={activeSection !== 'tasks'}
+			class={activeSection === 'tasks'
+				? animateTabPanel
+					? 'animate-panel-in flex flex-col gap-5'
+					: 'flex flex-col gap-5'
+				: 'hidden'}
+		>
+			<!-- Scheduled Tasks -->
+			<ScheduledTasksPanel />
 		</div>
 	{/if}
 </div>

@@ -106,6 +106,8 @@ internal suspend fun assertQueryIndexesBuildOverExistingRows(config: DatabaseCon
             cols.size shouldBe 4
             cols.takeLast(2) shouldContainExactly listOf("stopped_at_ms DESC", "id DESC")
         }
+        indexColumns(handle, "idx_scheduled_job_runs_job_started") shouldContainExactly
+            listOf("job_id ASC", "started_at_ms DESC")
 
         val library = ExposedLibraryRepository(handle)
         library.findSectionKeysByRatingKey("rk-1").shouldBeRight() shouldBe setOf("srv-1" to "sec-1")

@@ -221,6 +221,9 @@ private fun buildSyncShutdownTasks(
     syncServices.sessionCleanupService?.let { cleanup ->
         tasks += NamedShutdownTask("auth-session-cleanup") { cleanup.stop() }
     }
+    syncServices.scheduledJobService?.let { scheduler ->
+        tasks += NamedShutdownTask("scheduled-jobs") { scheduler.stop() }
+    }
     return tasks
 }
 
@@ -251,6 +254,7 @@ internal fun startLeaderBackgroundWorkers(
     syncServices.webhookRail?.start()
     syncServices.webhookSourceRunner?.start()
     syncServices.sessionCleanupService?.start()
+    syncServices.scheduledJobService?.start()
     tautulliImportJobManager?.start()
 }
 
@@ -380,6 +384,7 @@ internal fun Application.registerLifecycleHandlers(
             syncServices.webhookRail?.start()
             syncServices.webhookSourceRunner?.start()
             syncServices.sessionCleanupService?.start()
+            syncServices.scheduledJobService?.start()
             metricsRuntime?.service?.start()
         }
     }
@@ -416,6 +421,7 @@ internal fun Application.registerLifecycleHandlers(
         syncServices.guardrailScope?.cancel()
         syncServices.webhookScope?.cancel()
         syncServices.sessionCleanupScope?.cancel()
+        syncServices.scheduledJobScope?.cancel()
         metricsRuntime?.scope?.cancel()
         metricsRuntime?.dedicatedServer?.let { metricsServer ->
             runCatching { metricsServer.stop(METRICS_SERVER_STOP_GRACE_MS, METRICS_SERVER_STOP_TIMEOUT_MS) }
@@ -510,6 +516,7 @@ internal fun cleanupOnStartupFailure(
     syncServices.guardrailScope?.cancel()
     syncServices.webhookScope?.cancel()
     syncServices.sessionCleanupScope?.cancel()
+    syncServices.scheduledJobScope?.cancel()
     metricsRuntime?.scope?.cancel()
     metricsRuntime?.dedicatedServer?.let { metricsServer ->
         runCatching { metricsServer.stop(METRICS_SERVER_STOP_GRACE_MS, METRICS_SERVER_STOP_TIMEOUT_MS) }

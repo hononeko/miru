@@ -1,0 +1,254 @@
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { api } from '$api/client';
+import type { ScheduledJobDto, ScheduledJobRunDto } from '$api/types';
+import ScheduledTasksPanel from './ScheduledTasksPanel.svelte';
+
+function makeJobs(): ScheduledJobDto[] {
+	return [
+		{
+			id: 'session_cleanup',
+			name: 'Auth Session Cleanup',
+			description: 'Removes expired authentication sessions from the database.',
+			category: 'maintenance',
+			enabled: true,
+			cronExpression: '0 * * * *',
+			defaultCronExpression: '0 * * * *',
+			isRunning: false,
+			supportsManualRun: true,
+			lastRunAtMs: 1_700_000_000_000,
+			lastStatus: 'SUCCEEDED',
+			lastDurationMs: 145,
+			lastSummary: 'Removed 3 expired sessions',
+			lastError: null,
+			nextRunAtMs: 1_700_003_600_000
+		},
+		{
+			id: 'library_deep_scan',
+			name: 'Library Deep Scan',
+			description: 'Scans all configured media server libraries.',
+			category: 'library',
+			enabled: false,
+			cronExpression: '0 4 * * *',
+			defaultCronExpression: '0 4 * * *',
+			isRunning: false,
+			supportsManualRun: true,
+			lastRunAtMs: 1_699_990_000_000,
+			lastStatus: 'FAILED',
+			lastDurationMs: 4200,
+			lastSummary: null,
+			lastError: 'Upstream server unreachable',
+			nextRunAtMs: null
+		}
+	];
+}
+
+function makeRuns(): ScheduledJobRunDto[] {
+	return [
+		{
+			id: 'run-2',
+			jobId: 'session_cleanup',
+			triggerType: 'MANUAL',
+			startedAtMs: 1_700_000_000_000,
+			finishedAtMs: 1_700_000_000_145,
+			durationMs: 145,
+			status: 'SUCCEEDED',
+			summary: 'Removed 3 expired sessions',
+			errorDetail: null
+		},
+		{
+			id: 'run-1',
+			jobId: 'session_cleanup',
+			triggerType: 'CRON',
+			startedAtMs: 1_699_996_400_000,
+			finishedAtMs: 1_699_996_402_500,
+			durationMs: 2500,
+			status: 'FAILED',
+			summary: null,
+			errorDetail: 'Database busy'
+		}
+	];
+}
+
+describe('ScheduledTasksPanel', () => {
+	let getSpy: ReturnType<typeof vi.spyOn>;
+	let patchSpy: ReturnType<typeof vi.spyOn>;
+	let postSpy: ReturnType<typeof vi.spyOn>;
+
+	beforeEach(() => {
+		getSpy = vi.spyOn(api, 'GET');
+		patchSpy = vi.spyOn(api, 'PATCH');
+		postSpy = vi.spyOn(api, 'POST');
+	});
+
+	afterEach(() => {
+		cleanup();
+		vi.restoreAllMocks();
+	});
+
+	it('renders scheduled jobs with status badges, human schedule, cron expression, and summary/error', async () => {
+		getSpy.mockResolvedValue({
+			data: { jobs: makeJobs() },
+			error: undefined,
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		render(ScheduledTasksPanel);
+
+		await waitFor(() => expect(screen.getByText('Auth Session Cleanup')).toBeTruthy());
+		expect(screen.getByText('Library Deep Scan')).toBeTruthy();
+		expect(screen.getByText('Every hour (UTC)')).toBeTruthy();
+		expect(screen.getByText('0 * * * *')).toBeTruthy();
+		expect(screen.getByText('Daily at 04:00 UTC')).toBeTruthy();
+		expect(screen.getByText('Removed 3 expired sessions')).toBeTruthy();
+		expect(screen.getByText('Upstream server unreachable')).toBeTruthy();
+		expect(screen.getByText('Succeeded')).toBeTruthy();
+		expect(screen.getByText('Paused')).toBeTruthy();
+	});
+
+	it('toggles job enabled state via PATCH /api/v1/admin/jobs/{id}', async () => {
+		const initialJobs = makeJobs();
+		getSpy.mockResolvedValue({
+			data: { jobs: initialJobs },
+			error: undefined,
+			response: new Response(null, { status: 200 })
+		} as never);
+		patchSpy.mockResolvedValue({
+			data: { ...initialJobs[0], enabled: false, nextRunAtMs: null },
+			error: undefined,
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		render(ScheduledTasksPanel);
+
+		await waitFor(() => expect(screen.getByText('Auth Session Cleanup')).toBeTruthy());
+		const toggle = screen.getByRole('switch', { name: 'Enable Auth Session Cleanup' });
+		expect(toggle.getAttribute('aria-checked')).toBe('true');
+
+		await fireEvent.click(toggle);
+
+		await waitFor(() => expect(patchSpy).toHaveBeenCalledTimes(1));
+		expect(patchSpy).toHaveBeenCalledWith('/api/v1/admin/jobs/{id}', {
+			params: { path: { id: 'session_cleanup' } },
+			body: { enabled: false }
+		});
+		await waitFor(() => expect(screen.getByRole('status').textContent).toContain('disabled'));
+	});
+
+	it('triggers a manual run via POST /api/v1/admin/jobs/{id}/run and refreshes jobs', async () => {
+		const initialJobs = makeJobs();
+		getSpy.mockResolvedValue({
+			data: { jobs: initialJobs },
+			error: undefined,
+			response: new Response(null, { status: 200 })
+		} as never);
+		postSpy.mockResolvedValue({
+			data: {
+				id: 'run-new',
+				jobId: 'session_cleanup',
+				triggerType: 'MANUAL',
+				startedAtMs: 1_700_001_000_000,
+				finishedAtMs: 1_700_001_000_080,
+				durationMs: 80,
+				status: 'SUCCEEDED',
+				summary: 'Removed 1 expired session',
+				errorDetail: null
+			},
+			error: undefined,
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		render(ScheduledTasksPanel);
+
+		await waitFor(() => expect(screen.getByText('Auth Session Cleanup')).toBeTruthy());
+		const listItems = screen.getAllByRole('listitem');
+		const runButton = within(listItems[0]).getByRole('button', { name: /Run Now/i });
+		await fireEvent.click(runButton);
+
+		await waitFor(() => expect(postSpy).toHaveBeenCalledTimes(1));
+		expect(postSpy).toHaveBeenCalledWith('/api/v1/admin/jobs/{id}/run', {
+			params: { path: { id: 'session_cleanup' } }
+		});
+		await waitFor(() =>
+			expect(screen.getByRole('status').textContent).toContain('Removed 1 expired session')
+		);
+		expect(getSpy).toHaveBeenCalledTimes(2);
+	});
+
+	it('opens the schedule editor sheet, saves a custom cron expression, and supports reset to default', async () => {
+		const initialJobs = makeJobs();
+		getSpy.mockResolvedValue({
+			data: { jobs: initialJobs },
+			error: undefined,
+			response: new Response(null, { status: 200 })
+		} as never);
+		patchSpy.mockResolvedValueOnce({
+			data: { ...initialJobs[0], cronExpression: '*/15 * * * *' },
+			error: undefined,
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		render(ScheduledTasksPanel);
+
+		await waitFor(() => expect(screen.getByText('Auth Session Cleanup')).toBeTruthy());
+		await fireEvent.click(screen.getByRole('button', { name: 'Edit schedule for Auth Session Cleanup' }));
+
+		const input = await screen.findByLabelText('Cron expression (UTC)');
+		await fireEvent.input(input, { target: { value: '*/15 * * * *' } });
+		expect(screen.getByText('Every 15 minutes (UTC)')).toBeTruthy();
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Save schedule' }));
+
+		await waitFor(() => expect(patchSpy).toHaveBeenCalledTimes(1));
+		expect(patchSpy).toHaveBeenCalledWith('/api/v1/admin/jobs/{id}', {
+			params: { path: { id: 'session_cleanup' } },
+			body: { cronExpression: '*/15 * * * *' }
+		});
+		await waitFor(() => expect(screen.getByText('Custom schedule')).toBeTruthy());
+	});
+
+	it('opens the run history sheet and displays recent runs', async () => {
+		getSpy.mockImplementation(((path: string) => {
+			if (path === '/api/v1/admin/jobs') {
+				return Promise.resolve({
+					data: { jobs: makeJobs() },
+					error: undefined,
+					response: new Response(null, { status: 200 })
+				});
+			}
+			return Promise.resolve({
+				data: { runs: makeRuns() },
+				error: undefined,
+				response: new Response(null, { status: 200 })
+			});
+		}) as never);
+
+		render(ScheduledTasksPanel);
+
+		await waitFor(() => expect(screen.getByText('Auth Session Cleanup')).toBeTruthy());
+		await fireEvent.click(screen.getByRole('button', { name: 'View run history for Auth Session Cleanup' }));
+
+		await waitFor(() => expect(screen.getByText('Database busy')).toBeTruthy());
+		expect(screen.getByText('Manual')).toBeTruthy();
+		expect(screen.getByText('Scheduled')).toBeTruthy();
+		expect(screen.getByText('145ms')).toBeTruthy();
+		expect(screen.getByText('2.5s')).toBeTruthy();
+	});
+
+	it('shows an error alert when loading scheduled tasks fails', async () => {
+		getSpy.mockResolvedValue({
+			data: undefined,
+			error: {
+				type: 'https://miru.hononeko.app/errors/internal',
+				title: 'Internal Server Error',
+				status: 500,
+				detail: 'Scheduler storage unavailable'
+			},
+			response: new Response(null, { status: 500 })
+		} as never);
+
+		render(ScheduledTasksPanel);
+
+		await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Scheduler storage unavailable'));
+	});
+});

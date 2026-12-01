@@ -2412,6 +2412,208 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
 
+  /api/v1/admin/jobs:
+    get:
+      tags: [Admin, System]
+      operationId: listScheduledJobs
+      summary: List all registered scheduled background jobs and their latest status (admin only)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Registered scheduled jobs
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScheduledJobsResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/admin/jobs/{id}:
+    patch:
+      tags: [Admin, System]
+      operationId: updateScheduledJob
+      summary: Enable/disable a scheduled job or update its cron expression (admin only, leader only)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateScheduledJobRequest'
+      responses:
+        '200':
+          description: Updated scheduled job state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScheduledJobDto'
+        '400':
+          description: Invalid cron expression or request payload
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Scheduled job not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          description: Standby follower cannot mutate scheduled jobs
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/admin/jobs/{id}/run:
+    post:
+      tags: [Admin, System]
+      operationId: triggerScheduledJobRun
+      summary: Trigger an immediate manual run of a scheduled job (admin only, leader only)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Completed manual run result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScheduledJobRunDto'
+        '400':
+          description: Job does not support manual runs
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Scheduled job not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Scheduled job is already running
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          description: Standby follower cannot trigger scheduled jobs
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/admin/jobs/{id}/runs:
+    get:
+      tags: [Admin, System]
+      operationId: listScheduledJobRuns
+      summary: List recent execution history for a scheduled job (admin only)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+      responses:
+        '200':
+          description: Recent job runs ordered newest first
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScheduledJobRunsResponse'
+        '400':
+          description: Invalid limit query parameter
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Scheduled job not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
   /api/v1/admin/servers:
     get:
       tags: [Admin, Servers]
@@ -8431,3 +8633,128 @@ components:
           type: integer
         offset:
           type: integer
+
+    ScheduledJobRunStatus:
+      type: string
+      enum: [RUNNING, SUCCEEDED, FAILED, CANCELLED]
+
+    ScheduledJobTriggerType:
+      type: string
+      enum: [CRON, MANUAL, STARTUP]
+
+    ScheduledJobDto:
+      type: object
+      required:
+        - id
+        - name
+        - description
+        - category
+        - enabled
+        - cronExpression
+        - defaultCronExpression
+        - isRunning
+        - supportsManualRun
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+        category:
+          type: string
+        enabled:
+          type: boolean
+        cronExpression:
+          type: string
+        defaultCronExpression:
+          type: string
+        isRunning:
+          type: boolean
+        supportsManualRun:
+          type: boolean
+        lastRunAtMs:
+          type: integer
+          format: int64
+          nullable: true
+        lastStatus:
+          $ref: '#/components/schemas/ScheduledJobRunStatus'
+          nullable: true
+        lastDurationMs:
+          type: integer
+          format: int64
+          nullable: true
+        lastSummary:
+          type: string
+          nullable: true
+        lastError:
+          type: string
+          nullable: true
+        nextRunAtMs:
+          type: integer
+          format: int64
+          nullable: true
+
+    ScheduledJobsResponse:
+      type: object
+      required: [jobs]
+      properties:
+        jobs:
+          type: array
+          items:
+            $ref: '#/components/schemas/ScheduledJobDto'
+
+    ScheduledJobRunDto:
+      type: object
+      required:
+        - id
+        - jobId
+        - triggerType
+        - startedAtMs
+        - status
+      properties:
+        id:
+          type: string
+        jobId:
+          type: string
+        triggerType:
+          $ref: '#/components/schemas/ScheduledJobTriggerType'
+        startedAtMs:
+          type: integer
+          format: int64
+        finishedAtMs:
+          type: integer
+          format: int64
+          nullable: true
+        durationMs:
+          type: integer
+          format: int64
+          nullable: true
+        status:
+          $ref: '#/components/schemas/ScheduledJobRunStatus'
+        summary:
+          type: string
+          nullable: true
+        errorDetail:
+          type: string
+          nullable: true
+
+    ScheduledJobRunsResponse:
+      type: object
+      required: [runs]
+      properties:
+        runs:
+          type: array
+          items:
+            $ref: '#/components/schemas/ScheduledJobRunDto'
+
+    UpdateScheduledJobRequest:
+      type: object
+      properties:
+        enabled:
+          type: boolean
+          nullable: true
+        cronExpression:
+          type: string
+          nullable: true
+          description: 5-field UTC cron expression override; empty string resets to the job default.

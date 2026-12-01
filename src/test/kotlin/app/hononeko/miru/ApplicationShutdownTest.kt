@@ -231,6 +231,7 @@ class ApplicationShutdownTest :
                         "webhook-rail",
                         "webhook-dispatcher",
                         "auth-session-cleanup",
+                        "scheduled-jobs",
                         "metrics-service",
                     )
 

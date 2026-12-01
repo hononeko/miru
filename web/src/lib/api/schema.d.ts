@@ -1230,6 +1230,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/stats/highlights/current": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Retrieve calendar-gated Timely Personal Highlights for the authenticated viewer
+         * @description Returns up to 3 timely holiday, astronomical season-start, or evergreen rolling personal highlight cards aggregated across all linked media servers, along with Year in Review spotlight season flags. Strictly personal — returns empty `patterns` for unlinked accounts or when `AUTH_MODE=NONE`.
+         */
+        get: operations["getCurrentPersonalHighlights"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/stats/wrapped/{year}": {
         parameters: {
             query?: never;
@@ -2449,6 +2469,18 @@ export interface components {
             subtitle: string;
             metricLabel: string;
             mediaRef?: components["schemas"]["WrappedPatternMediaRefDto"] | null;
+        };
+        PersonalHighlightsResponse: {
+            /** @enum {string} */
+            window: "halloween" | "festive" | "new_year" | "valentines" | "spring" | "summer" | "autumn" | "winter" | "evergreen";
+            title: string;
+            /** @enum {string|null} */
+            theme?: "festive" | "halloween" | "valentines" | "new_year" | "spring" | "summer" | "autumn" | "winter" | null;
+            isYearInReviewSeason: boolean;
+            yearInReviewYear: number;
+            patterns: components["schemas"]["WrappedPatternDto"][];
+            /** Format: int64 */
+            computedAtMs: number;
         };
         UserStatsResponse: {
             userId: string;
@@ -7398,6 +7430,47 @@ export interface operations {
             };
             /** @description Forbidden access to target media user */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    getCurrentPersonalHighlights: {
+        parameters: {
+            query?: {
+                /** @description Optional IANA time zone identifier (e.g. `America/New_York`, `UTC`) overriding `user_preferences.timeZone` for calendar window and hemisphere resolution. */
+                tz?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current calendar-gated Timely Personal Highlights */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PersonalHighlightsResponse"];
+                };
+            };
+            /** @description Invalid tz parameter */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };

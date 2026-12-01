@@ -344,3 +344,16 @@ object WrappedInsightsSnapshotsTable : Table("wrapped_insights_snapshots") {
 
     override val primaryKey = PrimaryKey(viewerScopeKey, utcYear, timeZoneId)
 }
+
+object PersonalHighlightsSnapshotsTable : Table("personal_highlights_snapshots") {
+    val viewerScopeKey = text("viewer_scope_key")
+    val windowKey = text("window_key")
+    val timeZoneId = text("time_zone_id")
+    val detectorVersion = integer("detector_version")
+    val payloadJson = text("payload_json")
+    val computedAtMs = long("computed_at_ms")
+    val sourcePlayCount = long("source_play_count")
+    val sourceMaxStoppedAtMs = long("source_max_stopped_at_ms").nullable()
+
+    override val primaryKey = PrimaryKey(viewerScopeKey, windowKey, timeZoneId)
+}

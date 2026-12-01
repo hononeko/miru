@@ -91,7 +91,9 @@ import app.hononeko.miru.persistence.repository.UserPreferencesRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.persistence.repository.WebhookDeliveryRepository
 import app.hononeko.miru.persistence.repository.WebhookTargetRepository
+import app.hononeko.miru.analytics.persistence.ExposedPersonalHighlightsSnapshotRepository
 import app.hononeko.miru.analytics.persistence.ExposedWrappedSnapshotRepository
+import app.hononeko.miru.analytics.persistence.PersonalHighlightsSnapshotRecord
 import app.hononeko.miru.analytics.persistence.WrappedSnapshotRecord
 import app.hononeko.miru.analytics.service.HistoryQueryParams
 import app.hononeko.miru.analytics.service.HistoryQueryService
@@ -206,6 +208,7 @@ fun repositoryContractSpec(handleProvider: () -> DatabaseHandle): TestFactory =
         authAccountProfileTests { ctx }
         unifiedViewerProfileTests { ctx }
         wrappedPatternsPersistenceTests { ctx }
+        personalHighlightsPersistenceTests { ctx }
         enrichedMetadataPersistenceTests { ctx }
         userDetailParityTests { ctx.handle }
         authSessionTests { ctx }
@@ -5954,6 +5957,55 @@ private fun FunSpecRootScope.enrichedMetadataPersistenceTests(ctxProvider: () ->
             ctx.library.countItemsNeedingMetadataEnrichment("srv-meta").shouldBeRight() shouldBe 0L
             ctx.library.findServerIdsNeedingMetadataEnrichment().shouldBeRight() shouldBe emptySet()
             ctx.library.findEnrichedMetadata(emptySet()).shouldBeRight() shouldBe emptyMap()
+        }
+    }
+}
+
+private fun FunSpecRootScope.personalHighlightsPersistenceTests(ctxProvider: () -> ContractContext) {
+    context("Personal highlights snapshots") {
+        test("PersonalHighlightsSnapshotRepository supports CRUD, upsert, and viewer-scoped/global deletion across SQLite and PostgreSQL") {
+            val ctx = ctxProvider()
+            val snapshots = ExposedPersonalHighlightsSnapshotRepository(ctx.handle)
+
+            snapshots.find("account:h1", "2026:halloween", "").shouldBeRight().shouldBeNull()
+
+            val snap1 =
+                PersonalHighlightsSnapshotRecord(
+                    viewerScopeKey = "account:h1",
+                    windowKey = "2026:halloween",
+                    timeZoneId = "",
+                    detectorVersion = 1,
+                    payloadJson = """{"window":"halloween","title":"Spooky Season","theme":"halloween","patterns":[]}""",
+                    computedAtMs = 10_000L,
+                    sourcePlayCount = 8L,
+                    sourceMaxStoppedAtMs = 9_500L,
+                )
+            snapshots.upsert(snap1).shouldBeRight() shouldBe snap1
+            snapshots.find("account:h1", "2026:halloween", "").shouldBeRight() shouldBe snap1
+
+            val updatedSnap1 = snap1.copy(detectorVersion = 2, computedAtMs = 20_000L, sourcePlayCount = 10L)
+            snapshots.upsert(updatedSnap1).shouldBeRight() shouldBe updatedSnap1
+            snapshots.find("account:h1", "2026:halloween", "").shouldBeRight() shouldBe updatedSnap1
+
+            val snap1Tz = snap1.copy(timeZoneId = "America/New_York", windowKey = "2026-05:evergreen")
+            val snap2 = snap1.copy(viewerScopeKey = "account:h2", windowKey = "2026:halloween")
+            val snap3 = snap1.copy(viewerScopeKey = "account:h3", windowKey = "2026:halloween")
+            snapshots.upsert(snap1Tz).shouldBeRight()
+            snapshots.upsert(snap2).shouldBeRight()
+            snapshots.upsert(snap3).shouldBeRight()
+
+            snapshots.deleteByViewerScopeKey("account:h1").shouldBeRight() shouldBe 2
+            snapshots.find("account:h1", "2026:halloween", "").shouldBeRight().shouldBeNull()
+            snapshots.find("account:h1", "2026-05:evergreen", "America/New_York").shouldBeRight().shouldBeNull()
+            snapshots.find("account:h2", "2026:halloween", "").shouldBeRight() shouldBe snap2
+
+            snapshots.deleteByViewerScopeKeys(emptyList()).shouldBeRight() shouldBe 0
+            snapshots.deleteByViewerScopeKeys(listOf("account:h2")).shouldBeRight() shouldBe 1
+            snapshots.find("account:h2", "2026:halloween", "").shouldBeRight().shouldBeNull()
+            snapshots.find("account:h3", "2026:halloween", "").shouldBeRight() shouldBe snap3
+
+            snapshots.deleteAll().shouldBeRight() shouldBe 1
+            snapshots.find("account:h3", "2026:halloween", "").shouldBeRight().shouldBeNull()
         }
     }
 }

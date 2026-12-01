@@ -393,6 +393,17 @@ data class WrappedPatternDto(
 )
 
 @Serializable
+data class PersonalHighlightsResponse(
+    val window: String,
+    val title: String,
+    val theme: String? = null,
+    val isYearInReviewSeason: Boolean,
+    val yearInReviewYear: Int,
+    val patterns: List<WrappedPatternDto>,
+    val computedAtMs: Long,
+)
+
+@Serializable
 data class WrappedStatsResponse(
     val year: Int,
     val userId: String? = null,

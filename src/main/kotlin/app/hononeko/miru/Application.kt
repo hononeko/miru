@@ -43,8 +43,10 @@ import app.hononeko.miru.analytics.cache.StatsCacheListener
 import app.hononeko.miru.analytics.cache.StatsResultCache
 import app.hononeko.miru.analytics.cache.invalidatingStats
 import app.hononeko.miru.analytics.http.historyStatsRoutes
+import app.hononeko.miru.analytics.persistence.ExposedPersonalHighlightsSnapshotRepository
 import app.hononeko.miru.analytics.persistence.ExposedWrappedSnapshotRepository
 import app.hononeko.miru.analytics.service.AnalyticsServices
+import app.hononeko.miru.analytics.service.PersonalHighlightsService
 import app.hononeko.miru.analytics.service.WrappedPatternsService
 import app.hononeko.miru.analytics.service.accountViewerScopeKey
 import arrow.core.Either
@@ -307,12 +309,16 @@ internal fun createServerRuntime(
     val transactionRunner = ExposedTransactionRunner(databaseHandle)
     val statsCache = createStatsResultCache(appConfig, isCacheActive = isLeader)
     val wrappedSnapshotRepository = ExposedWrappedSnapshotRepository(databaseHandle)
+    val personalHighlightsSnapshotRepository = ExposedPersonalHighlightsSnapshotRepository(databaseHandle)
     val mediaServerRepository =
         CachingMediaServerRepository(
             delegate =
                 ExposedMediaServerRepository(databaseHandle).invalidatingStats(
                     cache = statsCache,
-                    onServerDeleted = { wrappedSnapshotRepository.deleteAll() },
+                    onServerDeleted = {
+                        wrappedSnapshotRepository.deleteAll()
+                        personalHighlightsSnapshotRepository.deleteAll()
+                    },
                 ),
             isCacheActive = isLeader,
         )
@@ -337,18 +343,30 @@ internal fun createServerRuntime(
         ExposedAuthAccountRepository(databaseHandle).invalidatingStats(
             cache = statsCache,
             onAccountLinksChanged = { accountId ->
-                wrappedSnapshotRepository.deleteByViewerScopeKey(accountViewerScopeKey(accountId))
+                val scopeKey = accountViewerScopeKey(accountId)
+                wrappedSnapshotRepository.deleteByViewerScopeKey(scopeKey)
+                personalHighlightsSnapshotRepository.deleteByViewerScopeKey(scopeKey)
             },
         )
     val sessionRepository = ExposedAuthSessionRepository(databaseHandle)
     val userPreferencesRepository = ExposedUserPreferencesRepository(databaseHandle)
+    val libraryRepository = ExposedLibraryRepository(databaseHandle)
     val wrappedPatternsService =
         WrappedPatternsService(
             analyticsQueryRepository = playbackHistoryRepository,
             wrappedSnapshotRepository = wrappedSnapshotRepository,
             authAccountRepository = accountRepository,
             userPreferencesRepository = userPreferencesRepository,
-            libraryRepository = ExposedLibraryRepository(databaseHandle),
+            libraryRepository = libraryRepository,
+            watchedThresholdPercent = appConfig.session.watchedThresholdPercent,
+        )
+    val personalHighlightsService =
+        PersonalHighlightsService(
+            analyticsQueryRepository = playbackHistoryRepository,
+            snapshotRepository = personalHighlightsSnapshotRepository,
+            authAccountRepository = accountRepository,
+            userPreferencesRepository = userPreferencesRepository,
+            libraryRepository = libraryRepository,
             watchedThresholdPercent = appConfig.session.watchedThresholdPercent,
         )
     val emailLinker = EmailMediaUserLinker(accountRepository, userRepository, appConfig.auth)
@@ -380,6 +398,7 @@ internal fun createServerRuntime(
             isCacheActive = isLeader,
             transactionRunner = transactionRunner,
             refreshWrappedPatterns = { wrappedPatternsService.refreshCurrentYearSnapshots() },
+            refreshPersonalHighlights = { personalHighlightsService.refreshCurrentSnapshots() },
         )
     val (oidcClient, oidcAuthService) =
         initOidcServices(appConfig, authService, accountRepository, emailLinker, wiring.webhookBundle.rail)
@@ -391,6 +410,7 @@ internal fun createServerRuntime(
             appConfig = appConfig,
             authAccountRepository = accountRepository,
             wrappedSnapshotRepository = wrappedSnapshotRepository,
+            personalHighlightsSnapshotRepository = personalHighlightsSnapshotRepository,
         ) {
             authService.invalidateAccount(it)
         }
@@ -415,6 +435,8 @@ internal fun createServerRuntime(
             userPreferencesRepository = userPreferencesRepository,
             wrappedSnapshotRepository = wrappedSnapshotRepository,
             wrappedPatternsService = wrappedPatternsService,
+            personalHighlightsSnapshotRepository = personalHighlightsSnapshotRepository,
+            personalHighlightsService = personalHighlightsService,
         )
     attachAccountProfileAutoImporter(authService, accountRepository, userRepository, mediaServerRepository, emailLinker, wiring)
     val mergedLibrarySyncEvents =
@@ -588,6 +610,7 @@ internal fun createCoreServiceWiring(
     isCacheActive: () -> Boolean = { true },
     transactionRunner: DatabaseTransactionRunner = ExposedTransactionRunner(databaseHandle),
     refreshWrappedPatterns: (suspend () -> Either<MiruError, String>)? = null,
+    refreshPersonalHighlights: (suspend () -> Either<MiruError, String>)? = null,
 ): CoreServiceWiring {
     val libraryRepository = ExposedLibraryRepository(databaseHandle)
     val (plexRuntimeManager, jellyfinRuntimeManager, mediaServerRegistry) =
@@ -688,6 +711,7 @@ internal fun createCoreServiceWiring(
             onExpiredSessionsCleaned = onExpiredSessionsCleaned,
             scheduledJobRepository = ExposedScheduledJobRepository(databaseHandle),
             refreshWrappedPatterns = refreshWrappedPatterns,
+            refreshPersonalHighlights = refreshPersonalHighlights,
         ) {
             emailLinker.relinkAll().onLeft { error ->
                 logger.warn("Linking SSO accounts by email after the user sync failed: {}", error.message)
@@ -1139,6 +1163,7 @@ internal fun createSyncServices(
     onExpiredSessionsCleaned: (Long) -> Unit = {},
     scheduledJobRepository: ScheduledJobRepository? = null,
     refreshWrappedPatterns: (suspend () -> Either<MiruError, String>)? = null,
+    refreshPersonalHighlights: (suspend () -> Either<MiruError, String>)? = null,
     afterUserSync: suspend () -> Unit = {},
 ): SyncServices {
     val webhookEmitter: WebhookEmitter = webhookRail ?: WebhookEmitter.Noop
@@ -1269,6 +1294,7 @@ internal fun createSyncServices(
                         sessionCleanupService = sessionCleanupService,
                         mediaServerRegistry = mediaServerRegistry,
                         refreshWrappedPatterns = refreshWrappedPatterns,
+                        refreshPersonalHighlights = refreshPersonalHighlights,
                     ),
                 scope = scheduledJobScope,
             )

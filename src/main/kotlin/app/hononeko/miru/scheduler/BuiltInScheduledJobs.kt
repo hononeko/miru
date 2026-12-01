@@ -15,12 +15,14 @@ object BuiltInScheduledJobs {
     const val LIBRARY_ACCESS_SYNC = "library_access_sync"
     const val USER_SYNC = "user_sync"
     const val WRAPPED_PATTERNS_REFRESH = "wrapped_patterns_refresh"
+    const val PERSONAL_HIGHLIGHTS_REFRESH = "personal_highlights_refresh"
 }
 
 internal fun createBuiltInScheduledJobDefinitions(
     sessionCleanupService: SessionCleanupService?,
     mediaServerRegistry: MediaServerRegistry?,
     refreshWrappedPatterns: (suspend () -> Either<MiruError, String>)? = null,
+    refreshPersonalHighlights: (suspend () -> Either<MiruError, String>)? = null,
 ): List<ScheduledJobDefinition> =
     buildList {
         if (sessionCleanupService != null) {
@@ -106,6 +108,21 @@ internal fun createBuiltInScheduledJobDefinitions(
                     defaultCron = "0 3 * * *",
                     supportsManualRun = true,
                     action = refreshWrappedPatterns,
+                ),
+            )
+        }
+        if (refreshPersonalHighlights != null) {
+            add(
+                ScheduledJobDefinition(
+                    id = BuiltInScheduledJobs.PERSONAL_HIGHLIGHTS_REFRESH,
+                    name = "Personal Highlights Refresh",
+                    description =
+                        "Refreshes calendar-gated Timely Personal Highlights snapshots for active accounts " +
+                            "using their configured time zones.",
+                    category = "analytics",
+                    defaultCron = "15 3 * * *",
+                    supportsManualRun = true,
+                    action = refreshPersonalHighlights,
                 ),
             )
         }

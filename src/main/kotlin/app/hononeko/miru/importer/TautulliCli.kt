@@ -1,5 +1,6 @@
 package app.hononeko.miru.importer
 
+import app.hononeko.miru.analytics.persistence.ExposedPersonalHighlightsSnapshotRepository
 import app.hononeko.miru.analytics.persistence.ExposedWrappedSnapshotRepository
 import app.hononeko.miru.config.AppConfigLoader
 import app.hononeko.miru.persistence.DatabaseFactory
@@ -82,6 +83,7 @@ object TautulliCli {
                 env["PLEX_URL"]?.trim()?.trimEnd('/')?.takeIf { it.isNotBlank() }
                     ?: "http://localhost:32400"
             val wrappedSnapshotRepository = ExposedWrappedSnapshotRepository(handle)
+            val personalHighlightsSnapshotRepository = ExposedPersonalHighlightsSnapshotRepository(handle)
             val importer =
                 TautulliImporterService(
                     mediaServerRepository = ExposedMediaServerRepository(handle),
@@ -89,7 +91,10 @@ object TautulliCli {
                     playbackHistoryRepository = ExposedPlaybackHistoryRepository(handle),
                     fallbackBaseUrl = fallbackBaseUrl,
                     defaultWatchedThresholdPercent = config.session.watchedThresholdPercent,
-                    onHistoryImported = { wrappedSnapshotRepository.deleteAll() },
+                    onHistoryImported = {
+                        wrappedSnapshotRepository.deleteAll()
+                        personalHighlightsSnapshotRepository.deleteAll()
+                    },
                 )
 
             val reportResult =

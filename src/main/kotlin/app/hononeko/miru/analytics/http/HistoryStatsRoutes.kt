@@ -3,6 +3,7 @@ package app.hononeko.miru.analytics.http
 import app.hononeko.miru.analytics.service.AnalyticsServices
 import app.hononeko.miru.analytics.service.HistoryQueryParams
 import app.hononeko.miru.analytics.service.HistoryQueryService
+import app.hononeko.miru.analytics.service.PersonalHighlightsService
 import app.hononeko.miru.analytics.service.StatsOverviewService
 import app.hononeko.miru.analytics.service.WrappedStatsService
 import app.hononeko.miru.auth.AuthService
@@ -23,7 +24,11 @@ fun Route.historyStatsRoutes(
     authenticated(authService = authService, authMode = authMode) {
         route("/api/v1") {
             registerHistoryRoutes(analyticsServices.history)
-            registerStatsRoutes(analyticsServices.statsOverview, analyticsServices.wrapped)
+            registerStatsRoutes(
+                analyticsServices.statsOverview,
+                analyticsServices.wrapped,
+                analyticsServices.personalHighlights,
+            )
         }
     }
 }
@@ -71,6 +76,7 @@ private fun Route.registerHistoryRoutes(historyQueryService: HistoryQueryService
 private fun Route.registerStatsRoutes(
     statsOverviewService: StatsOverviewService,
     wrappedStatsService: WrappedStatsService,
+    personalHighlightsService: PersonalHighlightsService,
 ) {
     get("/stats/overview") {
         val result =
@@ -117,6 +123,19 @@ private fun Route.registerStatsRoutes(
                         userId = qp["userId"],
                         metricRaw = qp["metric"],
                         serverId = qp["serverId"],
+                    ).bind()
+            }
+        call.respondEither(result)
+    }
+
+    get("/stats/highlights/current") {
+        val result =
+            either {
+                val principal = call.requireMiruPrincipal().bind()
+                personalHighlightsService
+                    .getCurrentHighlights(
+                        principal = principal,
+                        tzRaw = call.request.queryParameters["tz"],
                     ).bind()
             }
         call.respondEither(result)

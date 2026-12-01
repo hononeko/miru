@@ -763,6 +763,20 @@
 				/>
 			</section>
 
+			<!-- Highlights / Year in Review (Wrapped) Section -->
+			<WrappedSection
+				{wrapped}
+				loading={loadingWrapped}
+				refreshing={refreshingWrapped && !refreshing}
+				error={wrappedError}
+				year={wrappedYear}
+				years={availableYears}
+				onyearchange={(year) => (wrappedYear = year)}
+				subjectName={detail.user.displayName || detail.user.username || 'User'}
+				{analyticsMetric}
+				fullPageHref={wrappedFullPageHref}
+			/>
+
 			<!-- Daily Activity + Most Rewatched + Players & OS -->
 			<section class="grid grid-cols-1 gap-4 lg:grid-cols-2">
 				<DailyActivityPanel
@@ -868,20 +882,6 @@
 					{/if}
 				</div>
 			</section>
-
-			<!-- Year in Review (Wrapped) Section -->
-			<WrappedSection
-				{wrapped}
-				loading={loadingWrapped}
-				refreshing={refreshingWrapped && !refreshing}
-				error={wrappedError}
-				year={wrappedYear}
-				years={availableYears}
-				onyearchange={(year) => (wrappedYear = year)}
-				subjectName={detail.user.displayName || detail.user.username || 'User'}
-				{analyticsMetric}
-				fullPageHref={wrappedFullPageHref}
-			/>
 
 			<!-- Recent Plays -->
 			<section use:smoothResize class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none">

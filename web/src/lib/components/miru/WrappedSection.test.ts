@@ -40,6 +40,7 @@ function makeWrapped(overrides: Partial<WrappedStatsResponse> = {}): WrappedStat
 
 describe('WrappedSection', () => {
 	afterEach(() => {
+		vi.useRealTimers();
 		cleanup();
 	});
 
@@ -277,5 +278,60 @@ describe('WrappedSection', () => {
 
 		expect(screen.getByText('1990s')).toBeTruthy();
 		expect(screen.getByText('Favorite Era')).toBeTruthy();
+	});
+
+	it('titles the section Highlights outside Dec 1–Jan 7, Year in Review during Dec 1–Jan 7, and renders eyebrows + mini-posters', () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date(2026, 6, 15)); // Jul 15 (off-season)
+
+		const wrapped = makeWrapped({
+			patterns: [
+				{
+					id: 'habits:director',
+					kind: 'director_obsession',
+					family: 'habits',
+					theme: null,
+					eyebrow: 'Director Spotlight',
+					surpriseScore: 0.9,
+					headline: 'Denis Villeneuve Run',
+					subtitle: 'Watched 4 films directed by Denis Villeneuve',
+					metricLabel: '4 films',
+					mediaRef: {
+						serverId: 'srv-plex',
+						ratingKey: 'm-dune',
+						mediaType: 'movie',
+						title: 'Dune',
+						year: 2021,
+						thumbPath: '/library/metadata/m-dune/thumb/1',
+						mediaAvailable: true
+					}
+				}
+			]
+		});
+
+		const { container } = render(WrappedSection, {
+			wrapped,
+			year: 2025,
+			years: [2025, 2024],
+			onyearchange: vi.fn(),
+			subjectName: 'Alice',
+			analyticsMetric: 'plays'
+		});
+
+		expect(screen.getByRole('heading', { name: 'Highlights' })).toBeTruthy();
+		expect(screen.getByText('Director Spotlight')).toBeTruthy();
+		expect(container.querySelector('img[src="/api/v1/media/m-dune/thumb?serverId=srv-plex"]')).toBeTruthy();
+
+		cleanup();
+		vi.setSystemTime(new Date(2026, 11, 15)); // Dec 15 (Year in Review season)
+		render(WrappedSection, {
+			wrapped,
+			year: 2026,
+			years: [2026, 2025],
+			onyearchange: vi.fn(),
+			subjectName: 'Alice',
+			analyticsMetric: 'plays'
+		});
+		expect(screen.getByRole('heading', { name: 'Year in Review' })).toBeTruthy();
 	});
 });

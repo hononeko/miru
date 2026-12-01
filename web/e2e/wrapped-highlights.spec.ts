@@ -1,5 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test as base, type Page } from '@playwright/test';
+import { startMockJellyfinServer, type MockJellyfinServer } from './helpers/mock-jellyfin';
 import { startMockPlexServer, type MockPlexServer } from './helpers/mock-plex';
 import { E2E_ADMIN_PASSWORD, E2E_ADMIN_USERNAME, startMiruServer, type MiruServer } from './helpers/miru-server';
 import { createTautulliFixture, type TautulliFixture } from './helpers/tautulli-fixture';
@@ -9,38 +10,72 @@ const WCAG_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
 interface WrappedEnv {
 	miru: MiruServer;
 	adminCookie: { name: string; value: string };
+	viewerCookie: { name: string; value: string };
 	aliceUserId: string;
+	plexServerId: string;
 }
 
 const test = base.extend<Record<string, never>, { wrappedEnv: WrappedEnv }>({
 	wrappedEnv: [
 		async ({}, use) => {
 			const mockPlex: MockPlexServer = await startMockPlexServer({ serverName: 'Home Plex' });
-			const miru: MiruServer = await startMiruServer({ mockPlex });
+			const mockJellyfin: MockJellyfinServer = await startMockJellyfinServer({ serverName: 'Studio Jellyfin' });
+			const miru: MiruServer = await startMiruServer({ mockPlex, mockJellyfin });
 			let fixture: TautulliFixture | undefined;
 
 			try {
-				await mockPlex.waitForWsClient();
+				await Promise.all([mockPlex.waitForWsClient(), mockJellyfin.waitForWsClient()]);
 				fixture = createTautulliFixture();
 				const rawCookie = await miru.apiLogin(E2E_ADMIN_USERNAME, E2E_ADMIN_PASSWORD);
-				await miru.waitForUsers(rawCookie, 2);
-				await miru.waitForLibraries(rawCookie, 2);
+				await miru.waitForUsers(rawCookie, 4);
+				await miru.apiTriggerLibrarySync(rawCookie, true);
+				await miru.waitForLibraries(rawCookie, 4);
 				await miru.apiImportTautulli(rawCookie, fixture.filePath, false);
 
-				const usersRes = await fetch(`${miru.baseUrl}/api/v1/users`, {
+				const usersRes = await fetch(`${miru.baseUrl}/api/v1/users?merged=false`, {
 					headers: { Cookie: rawCookie }
 				});
 				const usersJson = (await usersRes.json()) as {
-					users: Array<{ id: string; username: string }>;
+					users: Array<{ id: string; username: string; serverType?: string }>;
 				};
-				const alice = usersJson.users.find((u) => u.username === 'alice');
-				if (!alice) throw new Error('Expected alice media user in E2E fixture');
+				const aliceUsers = usersJson.users.filter((u) => u.username === 'alice');
+				const plexAlice = aliceUsers.find((u) => u.serverType?.toLowerCase() === 'plex') ?? aliceUsers[0];
+				if (!plexAlice || aliceUsers.length < 2) {
+					throw new Error(`Expected alice media users on both servers, got ${aliceUsers.length}`);
+				}
+
+				await miru.apiCreateAccount(rawCookie, {
+					username: 'alice_highlights_e2e',
+					password: 'ViewerPassword123!',
+					role: 'USER',
+					linkedMediaUserIds: aliceUsers.map((u) => u.id)
+				});
+				const rawViewerCookie = await miru.apiLogin('alice_highlights_e2e', 'ViewerPassword123!');
+				const [viewerName, viewerValue] = rawViewerCookie.split(/=(.*)/s);
+
+				const serversRes = await fetch(`${miru.baseUrl}/api/v1/servers`, {
+					headers: { Cookie: rawCookie }
+				});
+				const serversJson = (await serversRes.json()) as {
+					servers: Array<{ id: string; type?: string; name?: string }>;
+				};
+				const plexServer = serversJson.servers.find(
+					(s) => s.type?.toLowerCase() === 'plex' || s.name === 'Home Plex'
+				);
+				if (!plexServer) throw new Error('Expected Plex server in E2E fixture');
 
 				const [name, value] = rawCookie.split(/=(.*)/s);
-				await use({ miru, adminCookie: { name, value }, aliceUserId: alice.id });
+				await use({
+					miru,
+					adminCookie: { name, value },
+					viewerCookie: { name: viewerName, value: viewerValue },
+					aliceUserId: plexAlice.id,
+					plexServerId: plexServer.id
+				});
 			} finally {
 				fixture?.cleanup();
 				await miru.stop();
+				await mockJellyfin.stop();
 				await mockPlex.stop();
 			}
 		},
@@ -241,20 +276,7 @@ test.describe('Personal Wrapped Highlights & Patterns Deck (MRU-149)', () => {
 		browser,
 		wrappedEnv
 	}) => {
-		const { miru, adminCookie, aliceUserId } = wrappedEnv;
-
-		// Link a viewer account to alice so /profile fetches /api/v1/stats/highlights/current
-		const viewerUsername = 'alice_highlights_e2e';
-		const viewerPassword = 'ViewerPassword123!';
-		const rawAdminCookie = `${adminCookie.name}=${adminCookie.value}`;
-		await miru.apiCreateAccount(rawAdminCookie, {
-			username: viewerUsername,
-			password: viewerPassword,
-			role: 'USER',
-			linkedMediaUserIds: [aliceUserId]
-		});
-		const rawViewerCookie = await miru.apiLogin(viewerUsername, viewerPassword);
-		const [viewerCookieName, viewerCookieValue] = rawViewerCookie.split(/=(.*)/s);
+		const { miru, viewerCookie } = wrappedEnv;
 
 		for (const colorScheme of ['light', 'dark'] as const) {
 			const mobileCtx = await browser.newContext({
@@ -263,7 +285,7 @@ test.describe('Personal Wrapped Highlights & Patterns Deck (MRU-149)', () => {
 				timezoneId: 'America/New_York',
 				viewport: { width: 390, height: 844 }
 			});
-			await mobileCtx.addCookies([{ name: viewerCookieName, value: viewerCookieValue, url: miru.baseUrl }]);
+			await mobileCtx.addCookies([{ ...viewerCookie, url: miru.baseUrl }]);
 			const mobilePage = await mobileCtx.newPage();
 
 			await mobilePage.route('**/api/v1/stats/highlights/current*', async (route) => {
@@ -335,6 +357,136 @@ test.describe('Personal Wrapped Highlights & Patterns Deck (MRU-149)', () => {
 			await mobilePage.keyboard.press('Escape');
 
 			await mobileCtx.close();
+		}
+	});
+
+	test('renders Option 1 Dashboard Personal Highlights peek below Recently Watched, hides on single-server filter, persists per-window dismiss across reload, opens MediaDetailsModal, and passes 390x844 + WCAG 2.2 AA in light and dark themes', async ({
+		browser,
+		wrappedEnv
+	}) => {
+		const { miru, viewerCookie, plexServerId } = wrappedEnv;
+
+		for (const colorScheme of ['light', 'dark'] as const) {
+			const ctx = await browser.newContext({
+				colorScheme,
+				reducedMotion: 'reduce',
+				timezoneId: 'America/New_York',
+				viewport: { width: 390, height: 844 }
+			});
+			await ctx.addCookies([{ ...viewerCookie, url: miru.baseUrl }]);
+			const page = await ctx.newPage();
+
+			let activeWindowKey = '2026-10:halloween';
+			await page.route('**/api/v1/stats/highlights/current*', async (route) => {
+				const response = await route.fetch();
+				expect(response.status()).toBe(200);
+				await route.fulfill({
+					response,
+					json: {
+						window: 'halloween',
+						windowKey: activeWindowKey,
+						title: 'Spooky Season',
+						theme: 'halloween',
+						isYearInReviewSeason: false,
+						yearInReviewYear: 2025,
+						computedAtMs: Date.now(),
+						patterns: [
+							{
+								id: 'seasonal:halloween_ritual',
+								kind: 'timely_halloween_ritual',
+								family: 'seasonal',
+								theme: 'halloween',
+								eyebrow: 'October Ritual',
+								surpriseScore: 0.92,
+								headline: 'October Thriller Streak',
+								subtitle: 'Watched 4 late-October favorites back to back',
+								metricLabel: '4 films',
+								mediaRef: {
+									serverId: plexServerId,
+									ratingKey: '101',
+									mediaType: 'movie',
+									title: 'Spirited Away',
+									year: 2001,
+									thumbUrl: '/api/v1/media/101/thumb',
+									thumbPath: '/library/metadata/101/thumb/1',
+									mediaAvailable: true
+								}
+							},
+							{
+								id: 'habits:all_time_milestone',
+								kind: 'all_time_milestone',
+								family: 'habits',
+								theme: null,
+								eyebrow: 'Milestone',
+								surpriseScore: 0.85,
+								headline: '500 Plays Reached',
+								subtitle: 'Crossed 500 completed plays across your servers',
+								metricLabel: '500 plays',
+								mediaRef: null
+							}
+						]
+					}
+				});
+			});
+
+			await page.goto(`${miru.baseUrl}/`);
+			const recentHeading = page.getByRole('heading', { name: 'Recently Watched' });
+			const peek = page.getByTestId('personal-highlights-peek');
+			await expect(recentHeading).toBeVisible();
+			await expect(peek).toBeVisible();
+
+			// Dashboard peek renders below Recently Watched
+			const recentBox = await recentHeading.boundingBox();
+			const peekBox = await peek.boundingBox();
+			expect(recentBox).toBeTruthy();
+			expect(peekBox).toBeTruthy();
+			expect(peekBox!.y).toBeGreaterThan(recentBox!.y);
+
+			// Eyebrows, mini-poster, and per-kind icon render cleanly
+			await expect(peek.getByText('October Ritual')).toBeVisible();
+			await expect(peek.getByText('Milestone')).toBeVisible();
+			await expect(
+				peek.locator(`img[src="/api/v1/media/101/thumb?serverId=${encodeURIComponent(plexServerId)}"]`)
+			).toBeVisible();
+			await expect(peek.locator('[data-pattern-icon="trophy"]')).toBeVisible();
+
+			// 0px horizontal overflow at 390x844
+			const hasOverflow = await page.evaluate(
+				() => document.documentElement.scrollWidth > document.documentElement.clientWidth
+			);
+			expect(hasOverflow).toBe(false);
+
+			// WCAG 2.2 AA audit in light & dark themes
+			const violations = await wcagViolations(page);
+			expect(violations).toEqual([]);
+
+			// Clicking mediaRef card opens MediaDetailsModal
+			await peek.getByRole('button', { name: /October Thriller Streak/ }).click();
+			await expect(page.getByRole('dialog')).toBeVisible();
+			await page.keyboard.press('Escape');
+			await expect(page.getByRole('dialog')).toBeHidden();
+
+			// Single-server filter hides Dashboard peek cleanly (mobile ServerFilterBar opens a listbox)
+			const serverFilterGroup = page.getByRole('group', { name: 'Filter by media server' });
+			await serverFilterGroup.getByRole('button').click();
+			await page.getByRole('option', { name: /Studio Jellyfin/ }).click();
+			await expect(peek).toHaveCount(0);
+			await serverFilterGroup.getByRole('button').click();
+			await page.getByRole('option', { name: /All Servers/ }).click();
+			await expect(peek).toBeVisible();
+
+			// Per-window dismiss persists across reload and reappears on a new windowKey
+			await peek.getByRole('button', { name: 'Dismiss highlights' }).click();
+			await expect(peek).toHaveCount(0);
+			await page.reload();
+			await expect(page.getByRole('heading', { name: 'Recently Watched' })).toBeVisible();
+			await expect(page.getByTestId('personal-highlights-peek')).toHaveCount(0);
+
+			activeWindowKey = '2026-12:festive';
+			await page.reload();
+			await expect(page.getByTestId('personal-highlights-peek')).toBeVisible();
+
+			await ctx.close();
 		}
 	});
 });

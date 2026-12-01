@@ -30,8 +30,8 @@ import app.hononeko.miru.persistence.repository.ExposedStreamTerminationAuditRep
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
 import app.hononeko.miru.persistence.repository.ExposedWebhookDeliveryRepository
 import app.hononeko.miru.persistence.repository.ExposedWebhookTargetRepository
-import app.hononeko.miru.service.HistoryAndStatsService
-import app.hononeko.miru.service.HistoryQueryParams
+import app.hononeko.miru.analytics.service.HistoryQueryParams
+import app.hononeko.miru.analytics.service.HistoryQueryService
 import app.hononeko.miru.service.LibraryQueryService
 import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
@@ -126,7 +126,7 @@ private fun FunSpecRootScope.historyPagingLimitTests(ctxProvider: () -> LimitCon
         test("pages history at the smallest and largest page sizes and offsets the API accepts") {
             val ctx = ctxProvider()
             ctx.seedPlays()
-            val service = HistoryAndStatsService(playbackHistoryRepository = ctx.history, userRepository = ctx.users)
+            val service = HistoryQueryService(playbackHistoryRepository = ctx.history, userRepository = ctx.users)
             val admin = MiruPrincipal(accountId = "acc-admin", username = "admin", role = MiruRole.ADMIN)
 
             suspend fun page(

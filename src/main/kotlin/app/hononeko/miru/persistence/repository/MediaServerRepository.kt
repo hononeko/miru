@@ -1,5 +1,7 @@
 package app.hononeko.miru.persistence.repository
 
+import app.hononeko.miru.analytics.rollup.applyRollupStateAfterServerDelete
+import app.hononeko.miru.analytics.rollup.snapshotServerRollupTotalsBeforeDelete
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.exposedQuery

@@ -1,12 +1,14 @@
-package app.hononeko.miru.service
+package app.hononeko.miru.analytics.service
 
-import app.hononeko.miru.http.ClientBreakdownItemDto
-import app.hononeko.miru.http.DecisionBreakdownDto
-import app.hononeko.miru.http.LibraryBreakdownDto
-import app.hononeko.miru.http.PlatformStatDto
-import app.hononeko.miru.http.RewatchedMediaStatDto
-import app.hononeko.miru.http.TopMediaStatDto
-import app.hononeko.miru.http.WrappedMonthStatDto
+import app.hononeko.miru.analytics.http.ClientBreakdownItemDto
+import app.hononeko.miru.analytics.http.DecisionBreakdownDto
+import app.hononeko.miru.analytics.http.LibraryBreakdownDto
+import app.hononeko.miru.analytics.http.PlatformStatDto
+import app.hononeko.miru.analytics.http.RewatchedMediaStatDto
+import app.hononeko.miru.analytics.http.TopMediaStatDto
+import app.hononeko.miru.analytics.http.WrappedMonthStatDto
+import app.hononeko.miru.analytics.rollup.averageCompletionPercentFromBp
+import app.hononeko.miru.analytics.rollup.normalizePlatformKey
 import app.hononeko.miru.http.buildThumbUrl
 import app.hononeko.miru.library.LibraryNormalizer
 import app.hononeko.miru.persistence.model.ClientStatsGroup
@@ -16,8 +18,6 @@ import app.hononeko.miru.persistence.model.DecisionRollupBucket
 import app.hononeko.miru.persistence.model.DimensionCountDuration
 import app.hononeko.miru.persistence.model.RewatchedMediaRollupCandidate
 import app.hononeko.miru.persistence.model.TopMediaRollupCandidate
-import app.hononeko.miru.persistence.repository.averageCompletionPercentFromBp
-import app.hononeko.miru.persistence.repository.normalizePlatformKey
 import java.time.LocalDate
 import kotlin.math.roundToLong
 

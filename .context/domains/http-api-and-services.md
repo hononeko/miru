@@ -1,10 +1,10 @@
 # Domain: HTTP API, Services, Webhooks & Importers
 
-Scope: `http/`, `service/`, `webhook/`, `importer/`, and the OpenAPI contract. All routes are
+Scope: `http/`, `service/`, `analytics/` (`http/`, `service/`, `cache/`), `webhook/`, `importer/`, and the OpenAPI contract. All routes are
 mounted in `Application.kt` (`miruModule` / `registerAuthenticatedRoutes`). Adding an endpoint:
 `flows/add-api-endpoint.md`.
 
-## HTTP Route Modules (`src/main/kotlin/app/hononeko/miru/http/`)
+## HTTP Route Modules (`src/main/kotlin/app/hononeko/miru/http/` & `src/main/kotlin/app/hononeko/miru/analytics/http/`)
 
 | Route File | URL Prefix / Paths | Auth Tier | Backing Service / DTOs |
 |---|---|---|---|
@@ -16,7 +16,7 @@ mounted in `Application.kt` (`miruModule` / `registerAuthenticatedRoutes`). Addi
 | `JellyfinQuickConnectRoutes.kt` | `/api/v1/admin/jellyfin/*` | `ADMIN` | `JellyfinQuickConnectService`, `JellyfinQuickConnectDtos.kt` |
 | `StreamsAndUsersRoutes.kt` | `/api/v1/streams`, `/api/v1/streams/events` (SSE), `/api/v1/users`, `/api/v1/users/{id}` (`GET`/`PATCH`) | Auth (`USER` scoped to linked IDs), `ADMIN` (`GET /users`, `PATCH /users/{id}`) | `StreamsAndUsersService`, `SessionEventFrames.kt` (encode-once fan-out), `ServerStatusFrames.kt` (`server_status` push), `StreamsAndUsersDtos.kt` |
 | `StreamControlRoutes.kt` | `/api/v1/streams/{sessionId}/terminate`, `/api/v1/admin/guardrails/*` | `ADMIN` | `StreamControlService`, `StreamControlDtos.kt` |
-| `HistoryStatsRoutes.kt` | `/api/v1/history*`, `/api/v1/stats/{overview,heatmap,clients,wrapped/{year}}`, `/api/v1/users/{id}/stats` | Auth (`USER` scoped to linked IDs) | `HistoryAndStatsService`, `HistoryStatsDtos.kt` |
+| `analytics/http/HistoryStatsRoutes.kt` | `/api/v1/history*`, `/api/v1/stats/{overview,heatmap,clients,wrapped/{year}}`, `/api/v1/users/{id}/stats` | Auth (`USER` scoped to linked IDs) | `AnalyticsServices` (`HistoryQueryService`, `StatsOverviewService`, `WrappedStatsService`), `HistoryStatsDtos.kt` |
 | `LibraryRoutes.kt` | `/api/v1/libraries*`, `/api/v1/libraries/recent`, `/api/v1/libraries/hygiene`, `/api/v1/libraries/sync` | Auth (section-scoped), `ADMIN` (`POST /sync`, `GET /hygiene`, `GET /{id}/stale`) | `LibraryQueryService`, `LibrarySyncTrigger`, `LibraryDtos.kt` |
 | `MediaDetailsRoutes.kt` | `/api/v1/media/{ratingKey}` | Auth (section-scoped via `MediaSectionAccessChecker`) | `MediaDetailsService`, `MediaDetailsDtos.kt` |
 | `ArtworkRoutes.kt` | `/api/v1/media/{ratingKey}/{thumb,art}`, `/api/v1/users/{id}/avatar` | Auth (section/user-scoped) | `ArtworkProxyService` |
@@ -25,16 +25,16 @@ mounted in `Application.kt` (`miruModule` / `registerAuthenticatedRoutes`). Addi
 | `TautulliCompatRoutes.kt` | `/api/v2` (opt-in `ENABLE_TAUTULLI_COMPAT_API`) | `ADMIN` API key (`apikey` query or `X-Api-Key`) | `TautulliCompatService`, `TautulliCompatJson.kt`; Kometa & Seerr compat envelope, see `docs/tautulli-api.md` |
 | `StaticWebRoutes.kt` | `/{path...}` (when `STATIC_WEB_DIR` has `index.html`) | Public (SPA shell fallback, reserves `api`/`healthz`/`readyz`) | Precompressed `.br`/`.gz` negotiation + immutable asset caching |
 
-Exact path for route modules: `src/main/kotlin/app/hononeko/miru/http/<File>.kt`.
+Exact paths for route modules: `src/main/kotlin/app/hononeko/miru/http/<File>.kt` (shared DTO helpers in `HttpDtoSupport.kt`) and `src/main/kotlin/app/hononeko/miru/analytics/http/<File>.kt`.
 
-## Services (`src/main/kotlin/app/hononeko/miru/service/`)
+## Services (`src/main/kotlin/app/hononeko/miru/service/` & `src/main/kotlin/app/hononeko/miru/analytics/`)
 
 | File | Responsibility |
 |---|---|
 | `StreamsAndUsersService.kt` | Active stream list/DTO mapping (joins live technical info), user directory, user detail, admin alias updates |
 | `ViewerIdentityResolver.kt` | Unified person/account identity & display-name resolution across linked media-server profiles |
-| `HistoryAndStatsService.kt` | Paginated history, overview KPIs, SQL-pushed heatmap & clients/codecs, Wrapped, unified per-user stats (`DailyStatsAggregator.kt`, `StatsAccumulators.kt`, `WrappedHighlightsCalculator.kt`) |
-| `StatsResultCache.kt`, `StatsCacheInvalidatingRepositories.kt` | In-memory stats result cache with write-through repository wrappers that invalidate affected cache entries on plays/user/account mutations; bypassed on followers (`isCacheActive = isLeader`) and cleared on leadership handoff |
+| `src/main/kotlin/app/hononeko/miru/analytics/service` | `HistoryQueryService.kt` (paginated history & detail), `StatsOverviewService.kt` (overview KPIs, SQL-pushed heatmap, clients/codecs, unified per-user stats), `WrappedStatsService.kt` (Year in Review, highlights, timezone fallback), `AnalyticsScopeSupport.kt`, `DailyStatsAggregator.kt`, `StatsAccumulators.kt`, `WrappedHighlightsCalculator.kt` |
+| `src/main/kotlin/app/hononeko/miru/analytics/cache` | `StatsResultCache.kt`, `StatsCacheInvalidatingRepositories.kt` — in-memory stats result cache with write-through repository wrappers that invalidate affected cache entries on plays/user/account mutations; bypassed on followers (`isCacheActive = isLeader`) and cleared on leadership handoff |
 | `LibraryQueryService.kt` | Library sections, growth snapshots, per-section & cross-library recently added, global hygiene summary & per-section stale-media report (`ADMIN`) |
 | `MediaDetailsService.kt` | Live upstream metadata + series/season context merged with RBAC-scoped play summaries |
 | `StreamControlService.kt` | Manual stream termination, guardrail rule CRUD, termination audit log, emits `WebhookEvent.StreamTerminated` via `WebhookEmitter` |

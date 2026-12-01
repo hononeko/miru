@@ -35,9 +35,10 @@ import app.hononeko.miru.persistence.repository.ExposedUserRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.UserRepository
-import app.hononeko.miru.service.HistoryAndStatsService
-import app.hononeko.miru.service.StatsResultCache
-import app.hononeko.miru.service.invalidatingStats
+import app.hononeko.miru.analytics.cache.StatsResultCache
+import app.hononeko.miru.analytics.cache.invalidatingStats
+import app.hononeko.miru.analytics.service.StatsOverviewService
+import app.hononeko.miru.analytics.service.WrappedStatsService
 import app.hononeko.miru.session.ReconcileTrigger
 import app.hononeko.miru.session.SessionStateEngine
 import arrow.core.Either
@@ -117,12 +118,19 @@ private class StatsCacheEnv(
     val users: UserRepository = ExposedUserRepository(handle).invalidatingStats(cache)
     val servers: MediaServerRepository = ExposedMediaServerRepository(handle).invalidatingStats(cache)
     val accounts: AuthAccountRepository = ExposedAuthAccountRepository(handle).invalidatingStats(cache)
-    val service =
-        HistoryAndStatsService(
-            playbackHistoryRepository = history,
+    val overview =
+        StatsOverviewService(
+            analyticsQueryRepository = history,
             userRepository = users,
             clock = { nowMs },
-            mediaServerRepository = servers,
+            authAccountRepository = accounts,
+            statsCache = cache,
+        )
+    val wrapped =
+        WrappedStatsService(
+            analyticsQueryRepository = history,
+            userRepository = users,
+            clock = { nowMs },
             authAccountRepository = accounts,
             statsCache = cache,
         )
@@ -318,7 +326,7 @@ private fun createStatsCacheTautulliDb(path: Path): Path {
     return path
 }
 
-/** [HistoryAndStatsService] with its stats cache over real repositories, for SQLite and PostgreSQL alike. */
+/** [StatsOverviewService] and [WrappedStatsService] with their stats cache over real repositories, for SQLite and PostgreSQL alike. */
 fun statsCacheContractSpec(handleProvider: () -> DatabaseHandle): TestFactory =
     funSpec {
         lateinit var env: StatsCacheEnv
@@ -354,17 +362,18 @@ private fun FunSpecRootScope.statsCacheHitTests(envProvider: () -> StatsCacheEnv
             env.seedPlay("p-1", "u-alice", "2026-04-09T20:00:00Z")
             env.seedPlay("p-2", "u-bob", "2026-04-08T20:00:00Z")
             env.seedPlay("p-3", "u-alice", "2025-12-01T20:00:00Z")
-            val service = env.service
+            val overview = env.overview
+            val wrapped = env.wrapped
 
             val calls: List<Pair<String, suspend () -> Either<MiruError, Any>>> =
                 listOf(
-                    "overview 30d" to { service.getOverviewStats(ADMIN, "30d") },
-                    "overview all by duration" to { service.getOverviewStats(ADMIN, "all", metricRaw = "duration") },
-                    "user" to { service.getUserStats(ADMIN, "u-alice", "all") },
-                    "heatmap" to { service.getHeatmapStats(ADMIN, "7d") },
-                    "clients" to { service.getClientStats(ADMIN, "30d", userId = "u-alice") },
-                    "wrapped" to { service.getWrappedStats(ADMIN, "2026") },
-                    "wrapped for a viewer" to { service.getWrappedStats(ADMIN, "2025", userId = "u-alice") },
+                    "overview 30d" to { overview.getOverviewStats(ADMIN, "30d") },
+                    "overview all by duration" to { overview.getOverviewStats(ADMIN, "all", metricRaw = "duration") },
+                    "user" to { overview.getUserStats(ADMIN, "u-alice", "all") },
+                    "heatmap" to { overview.getHeatmapStats(ADMIN, "7d") },
+                    "clients" to { overview.getClientStats(ADMIN, "30d", userId = "u-alice") },
+                    "wrapped" to { wrapped.getWrappedStats(ADMIN, "2026") },
+                    "wrapped for a viewer" to { wrapped.getWrappedStats(ADMIN, "2025", userId = "u-alice") },
                 )
             for ((name, call) in calls) {
                 val (cold, coldReads) = env.reads { call().shouldBeRight() }
@@ -376,8 +385,8 @@ private fun FunSpecRootScope.statsCacheHitTests(envProvider: () -> StatsCacheEnv
                 }
             }
 
-            env.service.getOverviewStats(ADMIN, "30d").shouldBeRight().totalPlays shouldBe 2L
-            env.service.getWrappedStats(ADMIN, "2025", userId = "u-alice").shouldBeRight().totalPlays shouldBe 1L
+            env.overview.getOverviewStats(ADMIN, "30d").shouldBeRight().totalPlays shouldBe 2L
+            env.wrapped.getWrappedStats(ADMIN, "2025", userId = "u-alice").shouldBeRight().totalPlays shouldBe 1L
         }
     }
 }
@@ -397,7 +406,7 @@ private fun FunSpecRootScope.statsCachePlayWriteTests(envProvider: () -> StatsCa
                     config = SessionConfig(minPlayDurationSeconds = 120, resumeMergeWindowSeconds = 120),
                     clock = { engineNowMs },
                 )
-            val overview = suspend { env.service.getOverviewStats(ADMIN, "all").shouldBeRight() }
+            val overview = suspend { env.overview.getOverviewStats(ADMIN, "all").shouldBeRight() }
 
             overview().totalPlays shouldBe 0L
             env.reads { overview() }.second shouldBe 0
@@ -455,13 +464,13 @@ private fun FunSpecRootScope.statsCachePlayWriteTests(envProvider: () -> StatsCa
             env.seedUser("u-jelly", serverId = "srv-2")
             env.seedPlay("p-1", "u-alice", "2026-04-09T20:00:00Z")
             env.seedPlay("p-2", "u-jelly", "2026-04-09T21:00:00Z", serverId = "srv-2")
-            env.service.getOverviewStats(ADMIN, "all").shouldBeRight().totalPlays shouldBe 2L
-            env.service.getUserStats(ADMIN, "u-jelly", "all").shouldBeRight().totalPlays shouldBe 1L
+            env.overview.getOverviewStats(ADMIN, "all").shouldBeRight().totalPlays shouldBe 2L
+            env.overview.getUserStats(ADMIN, "u-jelly", "all").shouldBeRight().totalPlays shouldBe 1L
 
             env.servers.delete("srv-2").shouldBeRight() shouldBe true
 
-            env.service.getOverviewStats(ADMIN, "all").shouldBeRight().totalPlays shouldBe 1L
-            env.service
+            env.overview.getOverviewStats(ADMIN, "all").shouldBeRight().totalPlays shouldBe 1L
+            env.overview
                 .getUserStats(ADMIN, "u-jelly", "all")
                 .shouldBeLeft()
                 .shouldBeInstanceOf<MiruError.NotFound>()
@@ -481,9 +490,9 @@ private fun FunSpecRootScope.statsCacheViewerWriteTests(envProvider: () -> Stats
             env.seedPlay("p-1", "u-alice", "2026-04-09T20:00:00Z")
             env.seedPlay("p-2", "u-alice-jf", "2026-04-09T21:00:00Z", serverId = "srv-2")
             env.seedPlay("p-3", "u-bob", "2026-04-09T22:00:00Z")
-            val aliceStats = suspend { env.service.getUserStats(ADMIN, "u-alice", "all").shouldBeRight() }
+            val aliceStats = suspend { env.overview.getUserStats(ADMIN, "u-alice", "all").shouldBeRight() }
             val viewersOnApril9 = suspend {
-                env.service
+                env.overview
                     .getOverviewStats(ADMIN, "30d")
                     .shouldBeRight()
                     .playsPerDay
@@ -514,7 +523,7 @@ private fun FunSpecRootScope.statsCacheViewerWriteTests(envProvider: () -> Stats
             // Linking moved the alias to the account, which had no name of its own.
             linked.displayName shouldBe "Grandma"
             viewersOnApril9() shouldContainExactly listOf("Bob", "Grandma")
-            env.service.getOverviewStats(ADMIN, "all").shouldBeRight().activeUsers shouldBe 2
+            env.overview.getOverviewStats(ADMIN, "all").shouldBeRight().activeUsers shouldBe 2
 
             env.accounts
                 .updateProfile("acc-alice", displayName = DisplayNameMutation.Set("Ally"), updatedAtMs = 3_000L)
@@ -530,7 +539,7 @@ private fun FunSpecRootScope.statsCacheViewerWriteTests(envProvider: () -> Stats
             val unlinked = aliceStats()
             unlinked.userId shouldBe "u-alice"
             unlinked.displayName shouldBe "Alice L."
-            env.service.getOverviewStats(ADMIN, "all").shouldBeRight().activeUsers shouldBe 3
+            env.overview.getOverviewStats(ADMIN, "all").shouldBeRight().activeUsers shouldBe 3
         }
     }
 }
@@ -720,26 +729,26 @@ private fun FunSpecRootScope.statsCacheClockTests(envProvider: () -> StatsCacheE
             env.seedUser("u-alice")
             env.nowMs = Instant.parse("2026-04-10T23:59:00Z").toEpochMilli()
             env.seedPlay("p-1", "u-alice", "2026-04-03T23:59:30Z")
-            val service = env.service
+            val overview = env.overview
 
-            service.getOverviewStats(ADMIN, "7d").shouldBeRight().totalPlays shouldBe 1L
-            service.getHeatmapStats(ADMIN, "7d").shouldBeRight().cells.last().date shouldBe "2026-04-10"
-            service.getOverviewStats(ADMIN, "all").shouldBeRight().totalPlays shouldBe 1L
-            env.reads { service.getOverviewStats(ADMIN, "7d").shouldBeRight() }.second shouldBe 0
+            overview.getOverviewStats(ADMIN, "7d").shouldBeRight().totalPlays shouldBe 1L
+            overview.getHeatmapStats(ADMIN, "7d").shouldBeRight().cells.last().date shouldBe "2026-04-10"
+            overview.getOverviewStats(ADMIN, "all").shouldBeRight().totalPlays shouldBe 1L
+            env.reads { overview.getOverviewStats(ADMIN, "7d").shouldBeRight() }.second shouldBe 0
 
             env.nowMs = Instant.parse("2026-04-11T00:00:30Z").toEpochMilli()
-            val (rolled, rolledReads) = env.reads { service.getOverviewStats(ADMIN, "7d").shouldBeRight() }
+            val (rolled, rolledReads) = env.reads { overview.getOverviewStats(ADMIN, "7d").shouldBeRight() }
             rolledReads shouldBeGreaterThan 0
             rolled.totalPlays shouldBe 0L
-            val (heatmap, heatmapReads) = env.reads { service.getHeatmapStats(ADMIN, "7d").shouldBeRight() }
+            val (heatmap, heatmapReads) = env.reads { overview.getHeatmapStats(ADMIN, "7d").shouldBeRight() }
             heatmapReads shouldBeGreaterThan 0
             heatmap.cells.last().date shouldBe "2026-04-11"
             // A fixed period does not depend on the day, so it is still cached
-            env.reads { service.getOverviewStats(ADMIN, "all").shouldBeRight() }.second shouldBe 0
+            env.reads { overview.getOverviewStats(ADMIN, "all").shouldBeRight() }.second shouldBe 0
 
             // Until its time to live runs out
             env.nowMs += 5 * 60 * 1000L
-            env.reads { service.getOverviewStats(ADMIN, "all").shouldBeRight() }.second shouldBeGreaterThan 0
+            env.reads { overview.getOverviewStats(ADMIN, "all").shouldBeRight() }.second shouldBeGreaterThan 0
         }
     }
 }
@@ -754,43 +763,44 @@ private fun FunSpecRootScope.statsCacheIsolationTests(envProvider: () -> StatsCa
             env.seedPlay("p-1", "u-alice", "2026-04-09T20:00:00Z")
             env.seedPlay("p-2", "u-alice", "2026-04-08T20:00:00Z")
             env.seedPlay("p-3", "u-bob", "2026-04-09T21:00:00Z")
-            val service = env.service
+            val overview = env.overview
+            val wrapped = env.wrapped
             val alice = restricted("acc-alice", "u-alice")
             val bob = restricted("acc-bob", "u-bob")
             val unlinked = restricted("acc-carol")
 
-            service.getOverviewStats(ADMIN, "all").shouldBeRight().totalPlays shouldBe 3L
-            service.getHeatmapStats(ADMIN, "7d").shouldBeRight().totalPlays shouldBe 3L
-            service.getClientStats(ADMIN, "30d").shouldBeRight().totalPlays shouldBe 3L
-            service.getWrappedStats(ADMIN, "2026").shouldBeRight().totalPlays shouldBe 3L
-            service.getUserStats(ADMIN, "u-bob", "all").shouldBeRight().totalPlays shouldBe 1L
-            service.getWrappedStats(ADMIN, "2026", userId = "u-bob").shouldBeRight().totalPlays shouldBe 1L
+            overview.getOverviewStats(ADMIN, "all").shouldBeRight().totalPlays shouldBe 3L
+            overview.getHeatmapStats(ADMIN, "7d").shouldBeRight().totalPlays shouldBe 3L
+            overview.getClientStats(ADMIN, "30d").shouldBeRight().totalPlays shouldBe 3L
+            wrapped.getWrappedStats(ADMIN, "2026").shouldBeRight().totalPlays shouldBe 3L
+            overview.getUserStats(ADMIN, "u-bob", "all").shouldBeRight().totalPlays shouldBe 1L
+            wrapped.getWrappedStats(ADMIN, "2026", userId = "u-bob").shouldBeRight().totalPlays shouldBe 1L
 
             for (round in 1..2) {
                 withClue("round $round") {
-                    service.getOverviewStats(alice, "all").shouldBeRight().totalPlays shouldBe 2L
-                    service.getOverviewStats(bob, "all").shouldBeRight().totalPlays shouldBe 1L
-                    service.getOverviewStats(unlinked, "all").shouldBeRight().totalPlays shouldBe 0L
-                    service.getHeatmapStats(alice, "7d").shouldBeRight().totalPlays shouldBe 2L
-                    service.getClientStats(bob, "30d").shouldBeRight().totalPlays shouldBe 1L
-                    service.getWrappedStats(alice, "2026").shouldBeRight().totalPlays shouldBe 2L
-                    service.getWrappedStats(unlinked, "2026").shouldBeRight().totalPlays shouldBe 0L
+                    overview.getOverviewStats(alice, "all").shouldBeRight().totalPlays shouldBe 2L
+                    overview.getOverviewStats(bob, "all").shouldBeRight().totalPlays shouldBe 1L
+                    overview.getOverviewStats(unlinked, "all").shouldBeRight().totalPlays shouldBe 0L
+                    overview.getHeatmapStats(alice, "7d").shouldBeRight().totalPlays shouldBe 2L
+                    overview.getClientStats(bob, "30d").shouldBeRight().totalPlays shouldBe 1L
+                    wrapped.getWrappedStats(alice, "2026").shouldBeRight().totalPlays shouldBe 2L
+                    wrapped.getWrappedStats(unlinked, "2026").shouldBeRight().totalPlays shouldBe 0L
 
-                    service.getUserStats(alice, "u-bob", "all").shouldBeLeft().shouldBeInstanceOf<MiruError.Forbidden>()
-                    service.getHeatmapStats(alice, "7d", userId = "u-bob").shouldBeLeft().shouldBeInstanceOf<MiruError.Forbidden>()
-                    service.getClientStats(alice, "30d", userId = "u-bob").shouldBeLeft().shouldBeInstanceOf<MiruError.Forbidden>()
-                    service
+                    overview.getUserStats(alice, "u-bob", "all").shouldBeLeft().shouldBeInstanceOf<MiruError.Forbidden>()
+                    overview.getHeatmapStats(alice, "7d", userId = "u-bob").shouldBeLeft().shouldBeInstanceOf<MiruError.Forbidden>()
+                    overview.getClientStats(alice, "30d", userId = "u-bob").shouldBeLeft().shouldBeInstanceOf<MiruError.Forbidden>()
+                    wrapped
                         .getWrappedStats(alice, "2026", userId = "u-bob")
                         .shouldBeLeft()
                         .shouldBeInstanceOf<MiruError.Forbidden>()
-                    service.getUserStats(unlinked, "u-alice", "all").shouldBeLeft().shouldBeInstanceOf<MiruError.Forbidden>()
+                    overview.getUserStats(unlinked, "u-alice", "all").shouldBeLeft().shouldBeInstanceOf<MiruError.Forbidden>()
                 }
             }
-            env.reads { service.getOverviewStats(alice, "all").shouldBeRight() }.second shouldBe 0
+            env.reads { overview.getOverviewStats(alice, "all").shouldBeRight() }.second shouldBe 0
 
             // A viewer's own stats are the same whoever asks, so the admin's copy may serve them
-            val adminView = service.getUserStats(ADMIN, "u-alice", "all").shouldBeRight()
-            val (ownView, ownReads) = env.reads { service.getUserStats(alice, "u-alice", "all").shouldBeRight() }
+            val adminView = overview.getUserStats(ADMIN, "u-alice", "all").shouldBeRight()
+            val (ownView, ownReads) = env.reads { overview.getUserStats(alice, "u-alice", "all").shouldBeRight() }
             ownReads shouldBe 0
             ownView shouldBe adminView
         }
@@ -804,7 +814,7 @@ private fun FunSpecRootScope.statsCacheConcurrencyTests(envProvider: () -> Stats
             env.seedServer("srv-1")
             env.seedUser("u-alice")
             env.seedPlay("p-1", "u-alice", "2026-04-09T20:00:00Z")
-            val scansPerRequest = env.reads { env.service.getOverviewStats(ADMIN, "365d").shouldBeRight() }.second
+            val scansPerRequest = env.reads { env.overview.getOverviewStats(ADMIN, "365d").shouldBeRight() }.second
             scansPerRequest shouldBeGreaterThan 0
 
             val release = CompletableDeferred<Unit>()
@@ -814,7 +824,7 @@ private fun FunSpecRootScope.statsCacheConcurrencyTests(envProvider: () -> Stats
                     coroutineScope {
                         val callers =
                             (1..CONCURRENT_CALLERS).map {
-                                async(Dispatchers.Default) { env.service.getOverviewStats(ADMIN, "all") }
+                                async(Dispatchers.Default) { env.overview.getOverviewStats(ADMIN, "all") }
                             }
                         withTimeout(GATE_TIMEOUT_MS) { env.gate.reached.await() }
                         // Let the other callers queue behind the running scan before it finishes

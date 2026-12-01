@@ -1,12 +1,13 @@
-package app.hononeko.miru.service
+package app.hononeko.miru.analytics.cache
 
 import app.hononeko.miru.MiruJson
+import app.hononeko.miru.analytics.http.ClientStatsResponse
+import app.hononeko.miru.analytics.http.HeatmapStatsResponse
+import app.hononeko.miru.analytics.http.OverviewStatsResponse
+import app.hononeko.miru.analytics.http.UserStatsResponse
+import app.hononeko.miru.analytics.http.WrappedStatsResponse
+import app.hononeko.miru.analytics.service.AnalyticsMetric
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.http.ClientStatsResponse
-import app.hononeko.miru.http.HeatmapStatsResponse
-import app.hononeko.miru.http.OverviewStatsResponse
-import app.hononeko.miru.http.UserStatsResponse
-import app.hononeko.miru.http.WrappedStatsResponse
 import arrow.core.Either
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred

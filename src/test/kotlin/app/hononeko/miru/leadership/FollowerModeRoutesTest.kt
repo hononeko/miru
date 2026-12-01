@@ -24,12 +24,16 @@ import app.hononeko.miru.config.PlexConfig
 import app.hononeko.miru.config.ServerConfig
 import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.createCoreServiceWiring
-import app.hononeko.miru.createHistoryAndStatsService
+import app.hononeko.miru.analytics.cache.StatsCacheEndpoint
+import app.hononeko.miru.analytics.cache.StatsCacheKey
+import app.hononeko.miru.analytics.cache.StatsResultCache
+import app.hononeko.miru.analytics.http.DecisionBreakdownDto
+import app.hononeko.miru.analytics.http.OverviewStatsResponse
+import app.hononeko.miru.analytics.service.AnalyticsMetric
+import app.hononeko.miru.createAnalyticsServices
 import app.hononeko.miru.createMediaServerManagementService
 import app.hononeko.miru.createTautulliImporterService
-import app.hononeko.miru.http.DecisionBreakdownDto
 import app.hononeko.miru.http.JellyfinQuickConnectStartRequest
-import app.hononeko.miru.http.OverviewStatsResponse
 import app.hononeko.miru.http.PlexSelectServerRequest
 import app.hononeko.miru.http.ProblemDetails
 import app.hononeko.miru.importer.CreateTautulliUploadRequest
@@ -56,10 +60,6 @@ import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
 import app.hononeko.miru.persistence.repository.ExposedWebhookTargetRepository
-import app.hononeko.miru.service.AnalyticsMetric
-import app.hononeko.miru.service.StatsCacheEndpoint
-import app.hononeko.miru.service.StatsCacheKey
-import app.hononeko.miru.service.StatsResultCache
 import app.hononeko.miru.session.LiveActiveSessionRepository
 import app.hononeko.miru.session.SessionStateEngine
 import io.kotest.assertions.arrow.core.shouldBeLeft
@@ -442,8 +442,8 @@ class FollowerModeRoutesTest :
                             streamsAndUsersService = wiring.streamsAndUsersService,
                             streamControlService = wiring.streamControlService,
                             sessionEvents = wiring.mediaServerRegistry.sessionEvents,
-                            historyAndStatsService =
-                                createHistoryAndStatsService(
+                            analyticsServices =
+                                createAnalyticsServices(
                                     historyRepo,
                                     userRepo,
                                     serverRepo,

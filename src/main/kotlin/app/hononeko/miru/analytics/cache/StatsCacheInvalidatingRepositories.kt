@@ -1,4 +1,4 @@
-package app.hononeko.miru.service
+package app.hononeko.miru.analytics.cache
 
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.AuthAccountRecord

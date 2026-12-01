@@ -91,8 +91,10 @@ import app.hononeko.miru.persistence.repository.UserPreferencesRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.persistence.repository.WebhookDeliveryRepository
 import app.hononeko.miru.persistence.repository.WebhookTargetRepository
-import app.hononeko.miru.service.HistoryAndStatsService
-import app.hononeko.miru.service.HistoryQueryParams
+import app.hononeko.miru.analytics.service.HistoryQueryParams
+import app.hononeko.miru.analytics.service.HistoryQueryService
+import app.hononeko.miru.analytics.service.StatsOverviewService
+import app.hononeko.miru.createAnalyticsServices
 import app.hononeko.miru.service.LibraryQueryService
 import app.hononeko.miru.service.StreamsAndUsersService
 import app.hononeko.miru.service.ViewerIdentityResolver
@@ -4154,7 +4156,7 @@ private fun FunSpecRootScope.historyAndStatsServiceTests(ctxProvider: () -> Cont
             val ctx = ctxProvider()
             val nowMs = Instant.parse("2026-04-10T12:00:00Z").toEpochMilli()
             val service =
-                HistoryAndStatsService(
+                createAnalyticsServices(
                     playbackHistoryRepository = ctx.history,
                     userRepository = ctx.users,
                     clock = { nowMs },
@@ -4173,18 +4175,18 @@ private fun FunSpecRootScope.historyAndStatsServiceTests(ctxProvider: () -> Cont
             ctx.users.upsert(sampleUser(id = "u-bob", serverId = "srv-1", externalUserId = "2", username = "bob")).shouldBeRight()
 
             // Empty dataset behavior
-            val emptyHistory = service.queryHistory(admin, HistoryQueryParams()).shouldBeRight()
+            val emptyHistory = service.history.queryHistory(admin, HistoryQueryParams()).shouldBeRight()
             emptyHistory.totalCount shouldBe 0L
             emptyHistory.totalPages shouldBe 0
             emptyHistory.items.shouldBeEmpty()
 
-            val emptyOverview = service.getOverviewStats(admin, "30d").shouldBeRight()
+            val emptyOverview = service.statsOverview.getOverviewStats(admin, "30d").shouldBeRight()
             emptyOverview.totalPlays shouldBe 0L
             emptyOverview.activeUsers shouldBe 0
             emptyOverview.playsPerDay.shouldBeEmpty()
             emptyOverview.decisionBreakdown.directPlayPercent shouldBe 0.0
 
-            val emptyUserStats = service.getUserStats(userAlice, "u-alice", "all").shouldBeRight()
+            val emptyUserStats = service.statsOverview.getUserStats(userAlice, "u-alice", "all").shouldBeRight()
             emptyUserStats.totalPlays shouldBe 0L
             emptyUserStats.topPlatforms.shouldBeEmpty()
             emptyUserStats.libraryBreakdown.shouldBeEmpty()
@@ -4194,7 +4196,7 @@ private fun FunSpecRootScope.historyAndStatsServiceTests(ctxProvider: () -> Cont
 
             // Pagination + filtering + username/thumbUrl enrichment
             val page1 =
-                service
+                service.history
                     .queryHistory(
                         admin,
                         HistoryQueryParams(page = 1, pageSize = 2, sortBy = "stopped_at", sortDir = "desc"),
@@ -4206,13 +4208,13 @@ private fun FunSpecRootScope.historyAndStatsServiceTests(ctxProvider: () -> Cont
             page1.items[0].thumbUrl shouldBe "/api/v1/media/ep-10/thumb"
 
             // RBAC scoping for non-admin
-            val aliceHistory = service.queryHistory(userAlice, HistoryQueryParams()).shouldBeRight()
+            val aliceHistory = service.history.queryHistory(userAlice, HistoryQueryParams()).shouldBeRight()
             aliceHistory.totalCount shouldBe 2L
             aliceHistory.items.map { it.id } shouldContainExactly listOf("p-2", "p-1")
-            service.queryHistory(userAlice, HistoryQueryParams(userId = "u-bob")).shouldBeLeft()
+            service.history.queryHistory(userAlice, HistoryQueryParams(userId = "u-bob")).shouldBeLeft()
 
             // Date-range aggregation on overview (7d vs 30d vs all)
-            val stats7d = service.getOverviewStats(admin, "7d").shouldBeRight()
+            val stats7d = service.statsOverview.getOverviewStats(admin, "7d").shouldBeRight()
             stats7d.totalPlays shouldBe 2L
             stats7d.activeUsers shouldBe 1
             stats7d.playsPerDay.map { it.date to it.playCount } shouldContainExactly
@@ -4222,7 +4224,7 @@ private fun FunSpecRootScope.historyAndStatsServiceTests(ctxProvider: () -> Cont
             stats7d.decisionBreakdown.hwTranscode shouldBe 1L
             stats7d.decisionBreakdown.directPlayPercent shouldBe 50.0
 
-            val stats30d = service.getOverviewStats(admin, null).shouldBeRight()
+            val stats30d = service.statsOverview.getOverviewStats(admin, null).shouldBeRight()
             stats30d.range shouldBe "30d"
             stats30d.totalPlays shouldBe 3L
             stats30d.activeUsers shouldBe 2
@@ -4231,11 +4233,11 @@ private fun FunSpecRootScope.historyAndStatsServiceTests(ctxProvider: () -> Cont
             stats30d.topMovies.first().thumbUrl shouldBe "/api/v1/media/mov-10/thumb"
             stats30d.topShows.first().title shouldBe "Severance"
 
-            val statsAll = service.getOverviewStats(admin, "all").shouldBeRight()
+            val statsAll = service.statsOverview.getOverviewStats(admin, "all").shouldBeRight()
             statsAll.totalPlays shouldBe 4L
 
             // Per-user stats
-            val aliceStats = service.getUserStats(userAlice, "u-alice", "30d").shouldBeRight()
+            val aliceStats = service.statsOverview.getUserStats(userAlice, "u-alice", "30d").shouldBeRight()
             aliceStats.totalPlays shouldBe 2L
             aliceStats.totalWatchDurationSec shouldBe 3_000L
             aliceStats.averageCompletionPercent shouldBe 91.5
@@ -4255,7 +4257,7 @@ private fun FunSpecRootScope.streamConversionTests(ctxProvider: () -> ContractCo
             val ctx = ctxProvider()
             val nowMs = Instant.parse("2026-04-10T12:00:00Z").toEpochMilli()
             val admin = MiruPrincipal(accountId = "acc-admin", username = "admin", role = MiruRole.ADMIN)
-            val service = HistoryAndStatsService(playbackHistoryRepository = ctx.history, userRepository = ctx.users, clock = { nowMs })
+            val service = StatsOverviewService(analyticsQueryRepository = ctx.history, userRepository = ctx.users, clock = { nowMs })
             ctx.servers.upsert(sampleServer(id = "srv-1")).shouldBeRight()
             ctx.users.upsert(sampleUser(id = "u-1", serverId = "srv-1", externalUserId = "1", username = "alice")).shouldBeRight()
 
@@ -4387,7 +4389,7 @@ private fun FunSpecRootScope.tinyPositivePercentTests(ctxProvider: () -> Contrac
             val ctx = ctxProvider()
             val nowMs = Instant.parse("2026-04-10T12:00:00Z").toEpochMilli()
             val admin = MiruPrincipal(accountId = "acc-admin", username = "admin", role = MiruRole.ADMIN)
-            val service = HistoryAndStatsService(playbackHistoryRepository = ctx.history, userRepository = ctx.users, clock = { nowMs })
+            val service = StatsOverviewService(analyticsQueryRepository = ctx.history, userRepository = ctx.users, clock = { nowMs })
             ctx.servers.upsert(sampleServer(id = "srv-tiny")).shouldBeRight()
             ctx.users.upsert(sampleUser(id = "u-tiny", serverId = "srv-tiny", externalUserId = "1", username = "alice")).shouldBeRight()
 
@@ -4414,7 +4416,7 @@ private fun FunSpecRootScope.advancedAnalyticsServiceTests(ctxProvider: () -> Co
             val ctx = ctxProvider()
             val nowMs = Instant.parse("2026-04-10T12:00:00Z").toEpochMilli()
             val service =
-                HistoryAndStatsService(
+                createAnalyticsServices(
                     playbackHistoryRepository = ctx.history,
                     userRepository = ctx.users,
                     clock = { nowMs },
@@ -4464,7 +4466,7 @@ private fun FunSpecRootScope.advancedAnalyticsServiceTests(ctxProvider: () -> Co
                     ),
                 ).shouldBeRight()
 
-            val aliceStatsWithRewatch = service.getUserStats(userAlice, "u-alice", "30d").shouldBeRight()
+            val aliceStatsWithRewatch = service.statsOverview.getUserStats(userAlice, "u-alice", "30d").shouldBeRight()
             aliceStatsWithRewatch.totalPlays shouldBe 3L
             aliceStatsWithRewatch.longestBingeStreakDays shouldBe 2
             aliceStatsWithRewatch.maxDailyPlays shouldBe 2
@@ -4476,7 +4478,7 @@ private fun FunSpecRootScope.advancedAnalyticsServiceTests(ctxProvider: () -> Co
             }
 
             // Heatmap stats
-            val heatmap = service.getHeatmapStats(admin, "30d").shouldBeRight()
+            val heatmap = service.statsOverview.getHeatmapStats(admin, "30d").shouldBeRight()
             heatmap.range shouldBe "30d"
             heatmap.fromMs shouldBe Instant.parse("2026-03-12T00:00:00Z").toEpochMilli()
             heatmap.cells shouldHaveSize 30 * 24
@@ -4496,16 +4498,16 @@ private fun FunSpecRootScope.advancedAnalyticsServiceTests(ctxProvider: () -> Co
             heatmap.peakDayName shouldBe "Thu"
             heatmap.peakHour shouldBe 22
 
-            val weekHeatmap = service.getHeatmapStats(admin, null).shouldBeRight()
+            val weekHeatmap = service.statsOverview.getHeatmapStats(admin, null).shouldBeRight()
             weekHeatmap.range shouldBe "7d"
             weekHeatmap.cells.map { it.date }.distinct() shouldContainExactly
                 (4..10).map { "2026-04-" + it.toString().padStart(2, '0') }
             listOf("90d", "365d", "all").forEach { range ->
-                service.getHeatmapStats(admin, range).shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
+                service.statsOverview.getHeatmapStats(admin, range).shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
             }
 
             // Client & codec breakdown stats (plays vs duration metric)
-            val clients = service.getClientStats(admin, "90d").shouldBeRight()
+            val clients = service.statsOverview.getClientStats(admin, "90d").shouldBeRight()
             clients.totalPlays shouldBe 4L
             clients.transcodeOrRemuxPlays shouldBe 3L
             clients.players.first().name shouldBe "Plex for Apple TV"
@@ -4516,13 +4518,13 @@ private fun FunSpecRootScope.advancedAnalyticsServiceTests(ctxProvider: () -> Co
             clients.transcodeReasons.map { it.name }.toSet() shouldBe
                 setOf("Video Transcode", "Audio Transcode", "Container Remux")
 
-            val clientsByDuration = service.getClientStats(admin, "90d", metricRaw = "duration").shouldBeRight()
+            val clientsByDuration = service.statsOverview.getClientStats(admin, "90d", metricRaw = "duration").shouldBeRight()
             clientsByDuration.players.first().name shouldBe "Plex for Apple TV"
             clientsByDuration.players.first().watchDurationSec shouldBe 9_000L
             clientsByDuration.players.first().percent shouldBe 73.77
 
             // Wrapped annual summary
-            val wrapped2026 = service.getWrappedStats(userAlice, "2026", userId = "u-alice", metricRaw = "duration").shouldBeRight()
+            val wrapped2026 = service.wrapped.getWrappedStats(userAlice, "2026", userId = "u-alice", metricRaw = "duration").shouldBeRight()
             wrapped2026.year shouldBe 2026
             wrapped2026.userId shouldBe "u-alice"
             wrapped2026.totalPlays shouldBe 3L
@@ -5607,7 +5609,6 @@ private fun FunSpecRootScope.unifiedViewerProfileTests(ctxProvider: () -> Contra
     context("Unified viewer profile") {
         test("history, the users list, and user detail show the account's own display name and avatar across servers") {
             val ctx = ctxProvider()
-            val nowMs = Instant.parse("2026-04-10T12:00:00Z").toEpochMilli()
             val admin = MiruPrincipal(accountId = "acc-admin", username = "admin", role = MiruRole.ADMIN)
             ctx.servers.upsert(sampleServer(id = "srv-plex", name = "Plex")).shouldBeRight()
             ctx.servers.upsert(sampleServer(id = "srv-jelly", name = "Jellyfin")).shouldBeRight()
@@ -5635,10 +5636,9 @@ private fun FunSpecRootScope.unifiedViewerProfileTests(ctxProvider: () -> Contra
                 .shouldBeRight()
 
             val history =
-                HistoryAndStatsService(
+                HistoryQueryService(
                     playbackHistoryRepository = ctx.history,
                     userRepository = ctx.users,
-                    clock = { nowMs },
                     mediaServerRepository = ctx.servers,
                     authAccountRepository = ctx.authAccounts,
                 )

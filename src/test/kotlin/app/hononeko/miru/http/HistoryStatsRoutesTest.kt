@@ -1,6 +1,17 @@
 package app.hononeko.miru.http
 
 import app.hononeko.miru.MiruJson
+import app.hononeko.miru.analytics.cache.StatsResultCache
+import app.hononeko.miru.analytics.http.ClientStatsResponse
+import app.hononeko.miru.analytics.http.HeatmapStatsResponse
+import app.hononeko.miru.analytics.http.HistoryDetailResponse
+import app.hononeko.miru.analytics.http.HistoryListResponse
+import app.hononeko.miru.analytics.http.OverviewStatsResponse
+import app.hononeko.miru.analytics.http.UserStatsResponse
+import app.hononeko.miru.analytics.http.WrappedStatsResponse
+import app.hononeko.miru.analytics.service.AnalyticsServices
+import app.hononeko.miru.analytics.service.StatsOverviewService
+import app.hononeko.miru.createAnalyticsServices
 import app.hononeko.miru.auth.Argon2Params
 import app.hononeko.miru.auth.Argon2idPasswordHasher
 import app.hononeko.miru.auth.AuthService
@@ -37,8 +48,6 @@ import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.ExposedUserPreferencesRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
 import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
-import app.hononeko.miru.service.HistoryAndStatsService
-import app.hononeko.miru.service.StatsResultCache
 import arrow.core.Either
 import arrow.core.right
 import io.kotest.assertions.arrow.core.shouldBeRight
@@ -73,7 +82,7 @@ private class HistoryTestHarness(
     val historyRepo: ExposedPlaybackHistoryRepository,
     val libraryRepo: ExposedLibraryRepository,
     val authService: AuthService,
-    val historyService: HistoryAndStatsService,
+    val analyticsServices: AnalyticsServices,
     val appConfig: AppConfig,
 ) : AutoCloseable {
     override fun close() {
@@ -110,13 +119,13 @@ private fun createHistoryHarness(authMode: AuthMode = AuthMode.LOCAL): HistoryTe
             preferencesRepository = preferencesRepo,
             clock = { FIXED_NOW_MS },
         )
-    val historyService =
-        HistoryAndStatsService(
+    val analyticsServices =
+        createAnalyticsServices(
             playbackHistoryRepository = historyRepo,
             userRepository = userRepo,
             clock = { FIXED_NOW_MS },
             mediaServerRepository = serverRepo,
-            authAccountRepository = accountRepo,
+            accountRepository = accountRepo,
             statsCache = StatsResultCache(),
             libraryRepository = libraryRepo,
             userPreferencesRepository = preferencesRepo,
@@ -137,7 +146,7 @@ private fun createHistoryHarness(authMode: AuthMode = AuthMode.LOCAL): HistoryTe
         historyRepo = historyRepo,
         libraryRepo = libraryRepo,
         authService = authService,
-        historyService = historyService,
+        analyticsServices = analyticsServices,
         appConfig = appConfig,
     )
 }
@@ -147,7 +156,7 @@ private fun ApplicationTestBuilder.setupApp(harness: HistoryTestHarness) {
         miruModule(
             config = harness.appConfig,
             authService = harness.authService,
-            historyAndStatsService = harness.historyService,
+            analyticsServices = harness.analyticsServices,
         )
     }
 }
@@ -947,7 +956,10 @@ class HistoryStatsRoutesTest :
                 }
                 val admin = MiruPrincipal(accountId = "acc-admin", username = "admin", role = MiruRole.ADMIN)
 
-                val stats = harness.historyService.getUserStats(principal = admin, userId = "u-alice", rangeRaw = "all").shouldBeRight()
+                val stats =
+                    harness.analyticsServices.statsOverview
+                        .getUserStats(principal = admin, userId = "u-alice", rangeRaw = "all")
+                        .shouldBeRight()
                 val unknown = stats.libraryBreakdown.filter { it.librarySectionKey == null }
                 unknown.map { it.playCount } shouldContainExactly listOf(2L)
                 MiruJson.encodeToString(unknown.single()).contains("librarySectionKey") shouldBe false
@@ -982,7 +994,7 @@ class HistoryStatsRoutesTest :
                             return (outside + inside).right()
                         }
                     }
-                val service = HistoryAndStatsService(unfiltered, harness.userRepo, clock = { FIXED_NOW_MS })
+                val service = StatsOverviewService(unfiltered, harness.userRepo, clock = { FIXED_NOW_MS })
                 val admin = MiruPrincipal(accountId = "acc-admin", username = "admin", role = MiruRole.ADMIN)
 
                 val heatmap = service.getHeatmapStats(principal = admin, rangeRaw = "7d").shouldBeRight()

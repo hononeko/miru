@@ -27,7 +27,7 @@ import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
 import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
-import app.hononeko.miru.service.StatsResultCache
+import app.hononeko.miru.analytics.cache.StatsResultCache
 import app.hononeko.miru.service.StreamsAndUsersService
 import app.hononeko.miru.session.SessionEvent
 import io.kotest.assertions.arrow.core.shouldBeRight
@@ -500,8 +500,8 @@ class ApplicationShutdownTest :
                         oidcAuthService = null,
                         tautulliImporterService =
                             createTautulliImporterService(mediaServerRepo, userRepo, playbackHistoryRepo, appConfig, accountRepo) {},
-                        historyAndStatsService =
-                            createHistoryAndStatsService(
+                        analyticsServices =
+                            createAnalyticsServices(
                                 playbackHistoryRepo,
                                 userRepo,
                                 mediaServerRepo,

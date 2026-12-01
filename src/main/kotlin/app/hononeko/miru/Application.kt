@@ -39,7 +39,11 @@ import app.hononeko.miru.http.authRoutes
 import app.hononeko.miru.http.createDedicatedMetricsServer
 import app.hononeko.miru.http.findPayloadTooLargeCause
 import app.hononeko.miru.http.healthRoutes
-import app.hononeko.miru.http.historyStatsRoutes
+import app.hononeko.miru.analytics.cache.StatsCacheListener
+import app.hononeko.miru.analytics.cache.StatsResultCache
+import app.hononeko.miru.analytics.cache.invalidatingStats
+import app.hononeko.miru.analytics.http.historyStatsRoutes
+import app.hononeko.miru.analytics.service.AnalyticsServices
 import app.hononeko.miru.http.installRequestBodyLimit
 import app.hononeko.miru.http.installRequestLogging
 import app.hononeko.miru.http.installSecurityHeaders
@@ -92,7 +96,6 @@ import app.hononeko.miru.persistence.repository.ExposedWebhookTargetRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.UserRepository
-import app.hononeko.miru.service.HistoryAndStatsService
 import app.hononeko.miru.service.LibraryQueryService
 import app.hononeko.miru.service.LibrarySyncTrigger
 import app.hononeko.miru.service.MediaDetailsService
@@ -100,16 +103,13 @@ import app.hononeko.miru.service.MediaSectionAccessChecker
 import app.hononeko.miru.service.MediaServerManagementService
 import app.hononeko.miru.service.PlexUserSyncService
 import app.hononeko.miru.service.ReleaseCheckService
-import app.hononeko.miru.service.StatsCacheListener
 import app.hononeko.miru.service.createReleaseCheckHttpClient
-import app.hononeko.miru.service.StatsResultCache
 import app.hononeko.miru.service.StreamControlService
 import app.hononeko.miru.service.StreamGuardrailRunner
 import app.hononeko.miru.service.StreamsAndUsersService
 import app.hononeko.miru.service.TautulliCompatService
 import app.hononeko.miru.service.WebhookService
 import app.hononeko.miru.session.LiveActiveSessionRepository
-import app.hononeko.miru.service.invalidatingStats
 import app.hononeko.miru.session.SessionEvent
 import app.hononeko.miru.webhook.DefaultWebhookContextResolver
 import app.hononeko.miru.webhook.RealtimeConnectionWebhookSource
@@ -361,15 +361,15 @@ internal fun createServerRuntime(
             watchedThresholdPercent = appConfig.session.watchedThresholdPercent,
             webhookEmitter = wiring.webhookBundle.rail,
         )
-    val historyAndStatsService =
-        createHistoryAndStatsService(
-            playbackHistoryRepository,
-            userRepository,
-            mediaServerRepository,
-            accountRepository,
-            statsCache,
-            wiring.libraryRepository,
-            transactionRunner,
+    val analyticsServices =
+        createAnalyticsServices(
+            playbackHistoryRepository = playbackHistoryRepository,
+            userRepository = userRepository,
+            mediaServerRepository = mediaServerRepository,
+            accountRepository = accountRepository,
+            statsCache = statsCache,
+            libraryRepository = wiring.libraryRepository,
+            transactionRunner = transactionRunner,
             watchedThresholdPercent = appConfig.session.watchedThresholdPercent,
             userPreferencesRepository = userPreferencesRepository,
         )
@@ -430,7 +430,7 @@ internal fun createServerRuntime(
             oidcClient = oidcClient,
             oidcAuthService = oidcAuthService,
             tautulliImporterService = tautulliImporterService,
-            historyAndStatsService = historyAndStatsService,
+            analyticsServices = analyticsServices,
             metricsRuntime = metricsRuntime,
             mediaServerManagementService = mediaServerManagementService,
             tautulliImportJobManager = tautulliImportJobManager,
@@ -461,7 +461,7 @@ internal fun buildMainServer(
     oidcClient: OidcClient?,
     oidcAuthService: OidcAuthService?,
     tautulliImporterService: TautulliImporterService,
-    historyAndStatsService: HistoryAndStatsService,
+    analyticsServices: AnalyticsServices,
     metricsRuntime: MetricsRuntime?,
     mediaServerManagementService: MediaServerManagementService,
     tautulliImportJobManager: TautulliImportJobManager? = null,
@@ -508,7 +508,7 @@ internal fun buildMainServer(
             webhookService = wiring.webhookBundle.service,
             sessionEvents = wiring.mediaServerRegistry.sessionEvents,
             sseKeepaliveInterval = DEFAULT_SSE_KEEPALIVE_INTERVAL,
-            historyAndStatsService = historyAndStatsService,
+            analyticsServices = analyticsServices,
             libraryQueryService = wiring.libraryQueryService,
             librarySyncTrigger = wiring.syncServices.compositeLibrarySyncTrigger,
             mediaDetailsService = wiring.mediaDetailsService,
@@ -1440,7 +1440,7 @@ fun Application.miruModule(
     webhookService: WebhookService? = null,
     sessionEvents: SharedFlow<SessionEvent>? = null,
     sseKeepaliveInterval: Duration = DEFAULT_SSE_KEEPALIVE_INTERVAL,
-    historyAndStatsService: HistoryAndStatsService? = null,
+    analyticsServices: AnalyticsServices? = null,
     libraryQueryService: LibraryQueryService? = null,
     librarySyncTrigger: LibrarySyncTrigger? = null,
     mediaDetailsService: MediaDetailsService? = null,
@@ -1536,7 +1536,7 @@ fun Application.miruModule(
                 webhookService = webhookService,
                 sessionEvents = sessionEvents,
                 sseKeepaliveInterval = sseKeepaliveInterval,
-                historyAndStatsService = historyAndStatsService,
+                analyticsServices = analyticsServices,
                 libraryQueryService = libraryQueryService,
                 librarySyncTrigger = librarySyncTrigger,
                 mediaDetailsService = mediaDetailsService,
@@ -1575,7 +1575,7 @@ private fun io.ktor.server.routing.Routing.registerAuthenticatedRoutes(
     webhookService: WebhookService?,
     sessionEvents: SharedFlow<SessionEvent>?,
     sseKeepaliveInterval: Duration,
-    historyAndStatsService: HistoryAndStatsService?,
+    analyticsServices: AnalyticsServices?,
     libraryQueryService: LibraryQueryService?,
     librarySyncTrigger: LibrarySyncTrigger?,
     mediaDetailsService: MediaDetailsService?,
@@ -1669,9 +1669,9 @@ private fun io.ktor.server.routing.Routing.registerAuthenticatedRoutes(
             authMode = config.auth.mode,
         )
     }
-    if (historyAndStatsService != null) {
+    if (analyticsServices != null) {
         historyStatsRoutes(
-            historyAndStatsService = historyAndStatsService,
+            analyticsServices = analyticsServices,
             authService = authService,
             authMode = config.auth.mode,
         )

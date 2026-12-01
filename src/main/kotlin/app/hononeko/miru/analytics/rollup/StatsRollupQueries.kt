@@ -1,6 +1,6 @@
 @file:Suppress("TooManyFunctions")
 
-package app.hononeko.miru.persistence.repository
+package app.hononeko.miru.analytics.rollup
 
 import app.hononeko.miru.persistence.model.DailyDimensionStatsRollup
 import app.hononeko.miru.persistence.model.DailyPlaybackStatsRollup

@@ -12,7 +12,8 @@ PostgreSQL, and dual-DB repository tests. Adding a schema change: `flows/add-db-
 | Readiness probe | `src/main/kotlin/app/hononeko/miru/persistence/DatabaseReadinessCheck.kt` | Executes lightweight connectivity probe for `/readyz` |
 | Caching & snapshots | `src/main/kotlin/app/hononeko/miru/persistence/repository/ReferenceTableSnapshot.kt`, `CachingMediaServerRepository.kt`, `CachingWebhookTargetRepository.kt` | In-memory write-through snapshot wrappers for `media_servers` and `webhook_targets` to avoid repeated hot-path DB reads; bypassed on followers (`isCacheActive = isLeader`) and cleared on leadership handoff |
 | Row mappers | `src/main/kotlin/app/hononeko/miru/persistence/repository/RowMappers.kt` | Shared Exposed `ResultRow` -> persistence model mappers |
-| Stats rollups | `src/main/kotlin/app/hononeko/miru/persistence/repository/StatsRollupSupport.kt`, `StatsRollupQueries.kt` | Write-through delta batching (sorted PK order), rollback drift check & atomic rebuild, boundary-split daily/monthly/yearly rollup & rewatch queries |
+| Stats rollups | `src/main/kotlin/app/hononeko/miru/analytics/rollup/StatsRollupSupport.kt`, `StatsRollupQueries.kt` | Write-through delta batching (sorted PK order), rollback drift check & atomic rebuild, boundary-split daily/monthly/yearly rollup & rewatch queries |
+| Analytics queries | `src/main/kotlin/app/hononeko/miru/analytics/persistence/AnalyticsQueryRepository.kt` | `AnalyticsQueryRepository` + `ExposedAnalyticsQueryRepository` for SQL-pushed overview, heatmap, clients, wrapped, rewatch, and highlights queries (delegated by `ExposedPlaybackHistoryRepository`) |
 | Models | `src/main/kotlin/app/hononeko/miru/persistence/model` | `PersistenceModels.kt` (servers, users, sessions, history, libraries, filters), `AnalyticsPersistenceModels.kt` (SQL pushdown & rollup aggregations), `AuthPersistenceModels.kt`, `GuardrailPersistenceModels.kt`, `WebhookPersistenceModels.kt` |
 
 ## Tables & Repositories

@@ -1,36 +1,40 @@
-package app.hononeko.miru.http
+package app.hononeko.miru.analytics.http
 
+import app.hononeko.miru.analytics.service.AnalyticsServices
+import app.hononeko.miru.analytics.service.HistoryQueryParams
+import app.hononeko.miru.analytics.service.HistoryQueryService
+import app.hononeko.miru.analytics.service.StatsOverviewService
+import app.hononeko.miru.analytics.service.WrappedStatsService
 import app.hononeko.miru.auth.AuthService
 import app.hononeko.miru.auth.authenticated
 import app.hononeko.miru.auth.requireMiruPrincipal
 import app.hononeko.miru.config.AuthMode
-import app.hononeko.miru.service.HistoryAndStatsService
-import app.hononeko.miru.service.HistoryQueryParams
+import app.hononeko.miru.http.respondEither
 import arrow.core.raise.either
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.get
 import io.ktor.server.routing.route
 
 fun Route.historyStatsRoutes(
-    historyAndStatsService: HistoryAndStatsService,
+    analyticsServices: AnalyticsServices,
     authService: AuthService,
     authMode: AuthMode,
 ) {
     authenticated(authService = authService, authMode = authMode) {
         route("/api/v1") {
-            registerHistoryRoutes(historyAndStatsService)
-            registerStatsRoutes(historyAndStatsService)
+            registerHistoryRoutes(analyticsServices.history)
+            registerStatsRoutes(analyticsServices.statsOverview, analyticsServices.wrapped)
         }
     }
 }
 
-private fun Route.registerHistoryRoutes(historyAndStatsService: HistoryAndStatsService) {
+private fun Route.registerHistoryRoutes(historyQueryService: HistoryQueryService) {
     get("/history") {
         val result =
             either {
                 val principal = call.requireMiruPrincipal().bind()
                 val qp = call.request.queryParameters
-                historyAndStatsService
+                historyQueryService
                     .queryHistory(
                         principal = principal,
                         params =
@@ -58,19 +62,22 @@ private fun Route.registerHistoryRoutes(historyAndStatsService: HistoryAndStatsS
             either {
                 val principal = call.requireMiruPrincipal().bind()
                 val id = call.parameters["id"].orEmpty()
-                historyAndStatsService.getHistoryDetail(principal = principal, id = id).bind()
+                historyQueryService.getHistoryDetail(principal = principal, id = id).bind()
             }
         call.respondEither(result)
     }
 }
 
-private fun Route.registerStatsRoutes(historyAndStatsService: HistoryAndStatsService) {
+private fun Route.registerStatsRoutes(
+    statsOverviewService: StatsOverviewService,
+    wrappedStatsService: WrappedStatsService,
+) {
     get("/stats/overview") {
         val result =
             either {
                 val principal = call.requireMiruPrincipal().bind()
                 val qp = call.request.queryParameters
-                historyAndStatsService
+                statsOverviewService
                     .getOverviewStats(
                         principal = principal,
                         rangeRaw = qp["range"],
@@ -86,7 +93,7 @@ private fun Route.registerStatsRoutes(historyAndStatsService: HistoryAndStatsSer
             either {
                 val principal = call.requireMiruPrincipal().bind()
                 val qp = call.request.queryParameters
-                historyAndStatsService
+                statsOverviewService
                     .getHeatmapStats(
                         principal = principal,
                         rangeRaw = qp["range"],
@@ -103,7 +110,7 @@ private fun Route.registerStatsRoutes(historyAndStatsService: HistoryAndStatsSer
             either {
                 val principal = call.requireMiruPrincipal().bind()
                 val qp = call.request.queryParameters
-                historyAndStatsService
+                statsOverviewService
                     .getClientStats(
                         principal = principal,
                         rangeRaw = qp["range"],
@@ -121,7 +128,7 @@ private fun Route.registerStatsRoutes(historyAndStatsService: HistoryAndStatsSer
                 val principal = call.requireMiruPrincipal().bind()
                 val year = call.parameters["year"]
                 val qp = call.request.queryParameters
-                historyAndStatsService
+                wrappedStatsService
                     .getWrappedStats(
                         principal = principal,
                         yearRaw = year,
@@ -140,7 +147,7 @@ private fun Route.registerStatsRoutes(historyAndStatsService: HistoryAndStatsSer
                 val principal = call.requireMiruPrincipal().bind()
                 val userId = call.parameters["id"].orEmpty()
                 val qp = call.request.queryParameters
-                historyAndStatsService
+                statsOverviewService
                     .getUserStats(
                         principal = principal,
                         userId = userId,

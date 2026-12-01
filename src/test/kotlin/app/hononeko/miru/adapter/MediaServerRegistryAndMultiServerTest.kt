@@ -19,7 +19,7 @@ import app.hononeko.miru.config.ServerConfig
 import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.http.ActiveStreamsResponse
 import app.hononeko.miru.http.AdminServersResponse
-import app.hononeko.miru.http.HistoryListResponse
+import app.hononeko.miru.analytics.http.HistoryListResponse
 import app.hononeko.miru.http.LibraryListResponse
 import app.hononeko.miru.http.MediaDetailsResponse
 import app.hononeko.miru.http.MediaServersResponse
@@ -46,7 +46,7 @@ import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.ExposedStreamTerminationAuditRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
-import app.hononeko.miru.service.HistoryAndStatsService
+import app.hononeko.miru.createAnalyticsServices
 import app.hononeko.miru.service.LibraryQueryService
 import app.hononeko.miru.service.MediaDetailsService
 import app.hononeko.miru.service.MediaSectionAccessChecker
@@ -366,7 +366,7 @@ class MediaServerRegistryAndMultiServerTest :
                         { h.registry.currentDefaultServerName() },
                         h.serverRepo,
                     )
-                val historyStats = HistoryAndStatsService(h.historyRepo, h.userRepo, mediaServerRepository = h.serverRepo)
+                val analyticsServices = createAnalyticsServices(h.historyRepo, h.userRepo, mediaServerRepository = h.serverRepo)
                 val libQuery = LibraryQueryService(h.libraryRepo, mediaServerRepository = h.serverRepo)
                 val detailsService =
                     MediaDetailsService(
@@ -404,7 +404,7 @@ class MediaServerRegistryAndMultiServerTest :
                             config = h.appConfig,
                             authService = h.authService,
                             streamsAndUsersService = streamsUsers,
-                            historyAndStatsService = historyStats,
+                            analyticsServices = analyticsServices,
                             libraryQueryService = libQuery,
                             mediaDetailsService = detailsService,
                             artworkProxyService = artworkService,

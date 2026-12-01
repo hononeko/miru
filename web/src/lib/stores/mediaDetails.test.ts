@@ -1,6 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MiruApiError } from '$api/client';
 import type { MediaDetailsResponse } from '$api/types';
+import { clearRouteCache } from '$lib/routeCache';
+import { authStore } from './auth.svelte';
 import { MediaDetailsModalStore } from './mediaDetails.svelte';
 
 function makeDetails(ratingKey: string, title: string): MediaDetailsResponse {
@@ -52,6 +54,13 @@ function deferred<T>() {
 }
 
 describe('MediaDetailsModalStore', () => {
+	afterEach(() => {
+		vi.useRealTimers();
+		clearRouteCache();
+		authStore.principal = null;
+		authStore.authMode = 'local';
+	});
+
 	it('starts closed with empty state and ignores blank ratingKey', async () => {
 		let calls = 0;
 		const store = new MediaDetailsModalStore(async (key) => {
@@ -299,5 +308,203 @@ describe('MediaDetailsModalStore', () => {
 		});
 		await movieStore.open('12345', { preferSeries: true });
 		expect(movieCalls).toEqual(['12345']);
+	});
+
+	it('delays opening the loading sheet on cold fetches so fast responses open directly to content and slow fetches reveal after 120ms', async () => {
+		vi.useFakeTimers();
+
+		// Fast cold fetch (< 120ms): stays closed during fetch, opens directly once data resolves
+		const fast = deferred<MediaDetailsResponse>();
+		const fastStore = new MediaDetailsModalStore(() => fast.promise, { loadingRevealDelayMs: 120 });
+		const fastPending = fastStore.open('rk-fast');
+		expect(fastStore.loading).toBe(true);
+		expect(fastStore.isOpen).toBe(false);
+
+		vi.advanceTimersByTime(60);
+		expect(fastStore.isOpen).toBe(false);
+
+		fast.resolve(makeDetails('rk-fast', 'Fast Episode'));
+		await fastPending;
+		expect(fastStore.isOpen).toBe(true);
+		expect(fastStore.loading).toBe(false);
+		expect(fastStore.data?.title).toBe('Fast Episode');
+
+		// Slow cold fetch (>= 120ms): reveals loading sheet at 120ms
+		const slow = deferred<MediaDetailsResponse>();
+		const slowStore = new MediaDetailsModalStore(() => slow.promise, { loadingRevealDelayMs: 120 });
+		const slowPending = slowStore.open('rk-slow');
+		expect(slowStore.isOpen).toBe(false);
+
+		vi.advanceTimersByTime(120);
+		expect(slowStore.isOpen).toBe(true);
+		expect(slowStore.loading).toBe(true);
+		expect(slowStore.data).toBeNull();
+
+		slow.resolve(makeDetails('rk-slow', 'Slow Episode'));
+		await slowPending;
+		expect(slowStore.isOpen).toBe(true);
+		expect(slowStore.loading).toBe(false);
+		expect(slowStore.data?.title).toBe('Slow Episode');
+
+		// Closing before 120ms cancels the reveal timer so the sheet never pops open
+		const cancelled = deferred<MediaDetailsResponse>();
+		const cancelStore = new MediaDetailsModalStore(() => cancelled.promise, { loadingRevealDelayMs: 120 });
+		const cancelPending = cancelStore.open('rk-cancel');
+		cancelStore.close();
+		vi.advanceTimersByTime(200);
+		expect(cancelStore.isOpen).toBe(false);
+		cancelled.resolve(makeDetails('rk-cancel', 'Cancelled'));
+		await cancelPending;
+		expect(cancelStore.isOpen).toBe(false);
+	});
+
+	it('hydrates repeat opens synchronously from routeCache and revalidates in the background', async () => {
+		authStore.authMode = 'none';
+		let calls = 0;
+		const revalidation = deferred<MediaDetailsResponse>();
+		const store = new MediaDetailsModalStore(async (key) => {
+			calls++;
+			if (calls === 1) return makeDetails(key, 'Distraction Action');
+			return revalidation.promise;
+		});
+
+		await store.open('ep-7', { serverId: 'srv-1' });
+		expect(store.data?.title).toBe('Distraction Action');
+		store.close();
+
+		// Second open hits cache immediately on frame 0 without entering loading state
+		const secondOpen = store.open('ep-7', { serverId: 'srv-1' });
+		expect(store.isOpen).toBe(true);
+		expect(store.loading).toBe(false);
+		expect(store.data?.title).toBe('Distraction Action');
+
+		revalidation.resolve({ ...makeDetails('ep-7', 'Distraction Action'), year: 2022 });
+		await secondOpen;
+		expect(store.data?.year).toBe(2022);
+		expect(store.error).toBeNull();
+
+		// Failed background revalidation keeps cached snapshot visible without flashing an error
+		store.close();
+		const failingStore = new MediaDetailsModalStore(async () => {
+			throw new Error('Temporary blip');
+		});
+		await failingStore.open('ep-7', { serverId: 'srv-1' });
+		expect(failingStore.isOpen).toBe(true);
+		expect(failingStore.data?.title).toBe('Distraction Action');
+		expect(failingStore.error).toBeNull();
+	});
+
+	it('preserves existing data without height collapse when navigating to another item while open', async () => {
+		vi.useFakeTimers();
+		const nextItem = deferred<MediaDetailsResponse>();
+		let calls = 0;
+		const store = new MediaDetailsModalStore(
+			async (key) => {
+				calls++;
+				if (calls === 1) return makeDetails(key, 'Episode 7');
+				return nextItem.promise;
+			},
+			{ useRouteCache: false, refreshDimDelayMs: 150 }
+		);
+
+		await store.open('ep-7');
+		expect(store.isOpen).toBe(true);
+		expect(store.data?.title).toBe('Episode 7');
+
+		const navPromise = store.open('series-1');
+		expect(store.isOpen).toBe(true);
+		expect(store.loading).toBe(true);
+		expect(store.refreshing).toBe(false);
+		expect(store.data?.title).toBe('Episode 7');
+
+		vi.advanceTimersByTime(150);
+		expect(store.refreshing).toBe(true);
+
+		nextItem.resolve({ ...makeDetails('series-1', 'Archer'), mediaType: 'show', season: undefined });
+		await navPromise;
+		expect(store.loading).toBe(false);
+		expect(store.refreshing).toBe(false);
+		expect(store.data?.title).toBe('Archer');
+	});
+
+	it('handles fast/slow 404s and stale routeCache snapshots cleanly without leaving the loading modal open', async () => {
+		vi.useFakeTimers();
+		authStore.authMode = 'none';
+
+		const notFoundError = () =>
+			new MiruApiError(404, {
+				type: 'https://miru.hononeko.app/errors/not-found',
+				title: 'Not Found',
+				status: 404,
+				detail: 'This media item is no longer available on the server.'
+			});
+
+		// Fast 404 (< 120ms): cancels reveal timer so the dialog never flashes open
+		const fastMissing = deferred<MediaDetailsResponse>();
+		const fastStore = new MediaDetailsModalStore(() => fastMissing.promise, { loadingRevealDelayMs: 120 });
+		const fastPending = fastStore.open('gone-fast', { serverId: 'srv-1', title: 'Gone Fast' });
+		expect(fastStore.isOpen).toBe(false);
+		fastMissing.reject(notFoundError());
+		await fastPending;
+		vi.advanceTimersByTime(200);
+		expect(fastStore.isOpen).toBe(false);
+		expect(fastStore.loading).toBe(false);
+		expect(fastStore.unavailable?.ratingKey).toBe('gone-fast');
+
+		// Slow 404 (>= 120ms): closes the revealed loading sheet and transitions to unavailable popover
+		const slowMissing = deferred<MediaDetailsResponse>();
+		const slowStore = new MediaDetailsModalStore(() => slowMissing.promise, { loadingRevealDelayMs: 120 });
+		const slowPending = slowStore.open('gone-slow', { serverId: 'srv-1', title: 'Gone Slow' });
+		vi.advanceTimersByTime(120);
+		expect(slowStore.isOpen).toBe(true);
+		expect(slowStore.loading).toBe(true);
+		slowMissing.reject(notFoundError());
+		await slowPending;
+		expect(slowStore.isOpen).toBe(false);
+		expect(slowStore.loading).toBe(false);
+		expect(slowStore.data).toBeNull();
+		expect(slowStore.unavailable?.ratingKey).toBe('gone-slow');
+
+		// Stale live routeCache entry + background 404 revalidation closes modal and opens popover
+		let revalCalls = 0;
+		const revalStore = new MediaDetailsModalStore(async (key) => {
+			revalCalls++;
+			if (revalCalls === 1) return makeDetails(key, 'Recently Deleted');
+			throw notFoundError();
+		});
+		await revalStore.open('stale-1', { serverId: 'srv-1', title: 'Recently Deleted' });
+		expect(revalStore.isOpen).toBe(true);
+		revalStore.close();
+
+		await revalStore.open('stale-1', { serverId: 'srv-1', title: 'Recently Deleted' });
+		expect(revalStore.isOpen).toBe(false);
+		expect(revalStore.data).toBeNull();
+		expect(revalStore.unavailable?.ratingKey).toBe('stale-1');
+
+		// forceFetch after deletion does not flash a stale non-archived routeCache snapshot
+		const archivedDeferred = deferred<MediaDetailsResponse>();
+		let liveCalls = 0;
+		const archivedStore = new MediaDetailsModalStore(
+			async (key) => {
+				liveCalls++;
+				if (liveCalls === 1) return makeDetails(key, 'Soon Archived');
+				return archivedDeferred.promise;
+			},
+			{ loadingRevealDelayMs: 120 }
+		);
+		await archivedStore.open('arch-1', { serverId: 'srv-1' });
+		archivedStore.close();
+
+		const archivedPending = archivedStore.open('arch-1', {
+			serverId: 'srv-1',
+			title: 'Soon Archived',
+			forceFetch: true
+		});
+		expect(archivedStore.data).toBeNull();
+		expect(archivedStore.loading).toBe(true);
+		archivedDeferred.resolve({ ...makeDetails('arch-1', 'Soon Archived'), removedFromServer: true });
+		await archivedPending;
+		expect(archivedStore.isOpen).toBe(true);
+		expect(archivedStore.data?.removedFromServer).toBe(true);
 	});
 });

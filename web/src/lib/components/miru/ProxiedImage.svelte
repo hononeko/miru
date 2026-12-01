@@ -8,6 +8,8 @@
 		alt: string;
 		fallbackLabel?: string;
 		variant?: 'poster' | 'avatar';
+		/** Load immediately (e.g. inside an opening modal whose poster is likely already cached). */
+		eager?: boolean;
 		class?: string;
 	};
 
@@ -17,6 +19,7 @@
 		alt,
 		fallbackLabel = '',
 		variant = 'poster',
+		eager = false,
 		class: className = ''
 	}: Props = $props();
 
@@ -111,8 +114,8 @@
 	<img
 		src={safeSrc}
 		{alt}
-		loading="lazy"
-		decoding="async"
+		loading={eager ? 'eager' : 'lazy'}
+		decoding={eager ? 'sync' : 'async'}
 		onload={() => {
 			if (safeSrc) markCachedImageUrl(safeSrc);
 		}}

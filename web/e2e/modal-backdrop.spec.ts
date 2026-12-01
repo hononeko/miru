@@ -377,6 +377,44 @@ test.describe('Modals block the page behind them', () => {
 					await expect(dialog).not.toBeVisible();
 				}
 			});
+
+			test('media details keeps a stable sheet height on slow mobile loads instead of jumping when data arrives', async ({
+				page,
+				backdropEnv
+			}) => {
+				test.skip(device.name !== 'phone touch', 'Mobile bottom-sheet height stability check');
+				await openHistory(page, backdropEnv);
+
+				let releaseResponse!: () => void;
+				const gate = new Promise<void>((resolve) => {
+					releaseResponse = resolve;
+				});
+				await page.route('**/api/v1/media/*', async (route) => {
+					if (route.request().url().includes('/thumb') || route.request().url().includes('/art')) {
+						await route.continue();
+						return;
+					}
+					await gate;
+					await route.continue();
+				});
+
+				await page
+					.getByRole('button', { name: 'Spirited Away' })
+					.filter({ visible: true })
+					.first()
+					.click();
+
+				const dialog = page.locator('dialog.media-details-dialog');
+				await expect(dialog).toBeVisible();
+				const loadingBox = (await dialog.boundingBox())!;
+				expect(loadingBox.height).toBeGreaterThan(device.viewport.height * 0.8);
+
+				releaseResponse();
+				await expect(dialog.getByRole('heading', { name: 'Spirited Away' })).toBeVisible();
+				const loadedBox = (await dialog.boundingBox())!;
+				expect(Math.abs(loadedBox.height - loadingBox.height)).toBeLessThanOrEqual(2);
+				expect(Math.abs(loadedBox.y - loadingBox.y)).toBeLessThanOrEqual(2);
+			});
 		});
 	}
 });

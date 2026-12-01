@@ -294,4 +294,35 @@ describe('PreferencesStore', () => {
 		expect(store.prefs.theme).toBe('light');
 		expect(themeSpy.set).not.toHaveBeenCalledWith('system');
 	});
+
+	it('preserves saved timeZone when toggling theme via setTheme (including AUTH_MODE=none stateless responses)', async () => {
+		const themeSpy = { resolved: 'dark' as const, set: vi.fn() };
+		const store = new PreferencesStore(themeSpy);
+
+		const putSpy = vi.spyOn(api, 'PUT').mockImplementation((async (_url: string, init: { body: UserPreferencesResponse }) => ({
+			data: {
+				...DEFAULT_USER_PREFERENCES,
+				...init.body,
+				timeZone: init.body.timeZone ?? null,
+				updatedAtMs: 30_000
+			},
+			response: jsonResponse(200)
+		})) as never);
+
+		await store.save({
+			...DEFAULT_USER_PREFERENCES,
+			theme: 'dark',
+			timeZone: 'Europe/Berlin'
+		});
+		expect(store.prefs.timeZone).toBe('Europe/Berlin');
+
+		await store.toggleTheme();
+		expect(putSpy).toHaveBeenLastCalledWith('/api/v1/auth/me/preferences', {
+			body: expect.objectContaining({
+				theme: 'light',
+				timeZone: 'Europe/Berlin'
+			})
+		});
+		expect(store.prefs.timeZone).toBe('Europe/Berlin');
+	});
 });

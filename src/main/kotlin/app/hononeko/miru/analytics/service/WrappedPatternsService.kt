@@ -26,6 +26,7 @@ import arrow.core.raise.either
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import java.time.Instant
+import java.time.Month
 import java.time.ZoneId
 import java.time.ZoneOffset
 
@@ -134,11 +135,12 @@ class WrappedPatternsService(
             val nowMs = clock()
             val effectiveZone = timeZone ?: ZoneOffset.UTC
             val currentYear = Instant.ofEpochMilli(nowMs).atZone(effectiveZone).year
+            val (fromMs, toMs) = localYearBoundsMs(year, effectiveZone)
             val tzKey = timeZone?.id.orEmpty()
 
             if (!forceRefresh && wrappedSnapshotRepository != null) {
                 val cached = wrappedSnapshotRepository.find(viewerScopeKey, year, tzKey).bind()
-                if (cached != null && isSnapshotUsable(cached, year, currentYear, nowMs)) {
+                if (cached != null && isSnapshotUsable(cached, year, currentYear, yearEndMs = toMs, nowMs = nowMs)) {
                     val decoded =
                         runCatching {
                             MiruJson.decodeFromString<WrappedPatternsSnapshotPayload>(cached.payloadJson)
@@ -149,7 +151,6 @@ class WrappedPatternsService(
                 }
             }
 
-            val (fromMs, toMs) = localYearBoundsMs(year, effectiveZone)
             val plays = analyticsQueryRepository.listPersonalPlaysForPatterns(userIds, fromMs, toMs).bind()
             val priorPlays =
                 if (plays.isNotEmpty()) {
@@ -211,9 +212,14 @@ class WrappedPatternsService(
         either {
             val accountRepo = authAccountRepository ?: return@either "No active accounts to refresh"
             val nowMs = clock()
-            val utcYear = Instant.ofEpochMilli(nowMs).atZone(ZoneOffset.UTC).year
-            val (utcFromMs, utcToMs) = localYearBoundsMs(utcYear, ZoneOffset.UTC)
-            val discoveryFromMs = utcFromMs - MAX_TIME_ZONE_OFFSET_MARGIN_MS
+            val utcZdt = Instant.ofEpochMilli(nowMs).atZone(ZoneOffset.UTC)
+            val utcYear = utcZdt.year
+            val utcToMs = localYearBoundsMs(utcYear, ZoneOffset.UTC).second
+            // On Jan 1 UTC, western timezones (UTC-1..UTC-12) are still in utcYear - 1; include the full prior year
+            // so accounts whose last play was earlier in utcYear - 1 are still discovered and refreshed.
+            val discoveryStartYear =
+                if (utcZdt.month == Month.JANUARY && utcZdt.dayOfMonth == 1) utcYear - 1 else utcYear
+            val discoveryFromMs = localYearBoundsMs(discoveryStartYear, ZoneOffset.UTC).first - MAX_TIME_ZONE_OFFSET_MARGIN_MS
             val discoveryToMs = utcToMs + MAX_TIME_ZONE_OFFSET_MARGIN_MS
 
             val activeUserIds = analyticsQueryRepository.findActiveUserIdsInWindow(discoveryFromMs, discoveryToMs).bind()
@@ -305,10 +311,11 @@ class WrappedPatternsService(
         snapshot: WrappedSnapshotRecord,
         year: Int,
         currentYear: Int,
+        yearEndMs: Long,
         nowMs: Long,
     ): Boolean {
         if (snapshot.detectorVersion != CURRENT_DETECTOR_VERSION) return false
-        if (year < currentYear) return true
+        if (year < currentYear) return snapshot.computedAtMs > yearEndMs
         return (nowMs - snapshot.computedAtMs) in 0L until CURRENT_YEAR_SNAPSHOT_TTL_MS
     }
 }

@@ -77,11 +77,27 @@
 	const dateFormat = $derived(preferencesStore.prefs.dateFormat);
 	const timeFormat = $derived(preferencesStore.prefs.timeFormat);
 	const heatmapTimeZone = $derived(heatmap?.timeZone ?? 'UTC');
-	const tzLabel = $derived(formatHeatmapZoneLabel(heatmapTimeZone, heatmap?.fromMs ?? Date.now()));
+	const tzAnchorMs = $derived.by(() => {
+		const cells = heatmap?.cells;
+		if (cells) {
+			for (let i = cells.length - 1; i >= 0; i--) {
+				const ms = cells[i].toMs ?? cells[i].fromMs;
+				if (typeof ms === 'number') return ms;
+			}
+		}
+		return heatmap?.fromMs ?? Date.now();
+	});
+	const tzLabel = $derived(formatHeatmapZoneLabel(heatmapTimeZone, tzAnchorMs));
 	const days = $derived(groupHeatmapDays(heatmap?.cells ?? []));
 
-	function cellZoneLabel(cell: Pick<HeatmapCellDto, 'fromMs'> | null | undefined): string {
-		return formatHeatmapZoneLabel(heatmapTimeZone, cell?.fromMs ?? heatmap?.fromMs ?? Date.now());
+	function cellZoneLabel(
+		cell: Pick<HeatmapCellDto, 'fromMs' | 'toMs'> | null | undefined,
+		fallbackCells?: ReadonlyArray<Pick<HeatmapCellDto, 'fromMs' | 'toMs'>>
+	): string {
+		const fallbackCell = fallbackCells?.find((c) => typeof c.fromMs === 'number' || typeof c.toMs === 'number');
+		const atMs =
+			cell?.fromMs ?? cell?.toMs ?? fallbackCell?.fromMs ?? fallbackCell?.toMs ?? tzAnchorMs;
+		return formatHeatmapZoneLabel(heatmapTimeZone, atMs);
 	}
 
 	// 0 = newest 7 days; increases when paging back into older weeks in 30d mode
@@ -131,7 +147,8 @@
 
 	function blockDescription(day: HeatmapDayRow, block: HeatmapHourBlock, blockCells: HeatmapCellDto[]): string {
 		const { plays, durationSec } = blockTotals(blockCells);
-		const blockTz = cellZoneLabel(blockCells[0]);
+		const validBlockCell = blockCells.find((c) => typeof c.fromMs === 'number' || typeof c.toMs === 'number');
+		const blockTz = cellZoneLabel(validBlockCell, day.cells);
 		const rangeText = formatFourHourBlockRange(block, timeFormat, blockTz);
 		return `${day.dayName} ${formatCalendarDate(day.date, dateFormat)} ${rangeText}: ${formatCount(plays, 'play', 'plays')}, ${formatDurationSec(durationSec)}`;
 	}
@@ -216,11 +233,14 @@
 		openBlockSheet(day, block, heatmap.peakHour);
 	}
 
-	const sheetTitle = $derived(
-		openBlock
-			? `${openBlock.day.dayName} ${formatCalendarDate(openBlock.day.date, dateFormat)} · ${formatFourHourBlockRange(openBlock.block, timeFormat, cellZoneLabel(openBlock.cells[0]))}`
-			: ''
-	);
+	const sheetTitle = $derived.by(() => {
+		if (!openBlock) return '';
+		const validBlockCell = openBlock.cells.find(
+			(c) => typeof c.fromMs === 'number' || typeof c.toMs === 'number'
+		);
+		const blockTz = cellZoneLabel(validBlockCell, openBlock.day.cells);
+		return `${openBlock.day.dayName} ${formatCalendarDate(openBlock.day.date, dateFormat)} · ${formatFourHourBlockRange(openBlock.block, timeFormat, blockTz)}`;
+	});
 	const sheetDescription = $derived.by(() => {
 		if (!openBlock) return undefined;
 		const { plays, durationSec } = blockTotals(openBlock.cells);
@@ -437,7 +457,7 @@
 				<div class="flex flex-col gap-2.5">
 					<div class="flex items-center justify-between gap-2">
 						<span class="font-mono text-xs font-semibold text-fg-primary tabular-nums">
-							{formatHourSlot(cell.hour, timeFormat, cellZoneLabel(cell))}
+							{formatHourSlot(cell.hour, timeFormat, cellZoneLabel(cell, openBlock.cells))}
 						</span>
 						<span class="font-mono text-xs text-fg-secondary tabular-nums">
 							{formatCount(cell.playCount, 'play', 'plays')} · {formatDurationSec(cell.watchDurationSec)}

@@ -214,7 +214,8 @@ export class PreferencesStore {
 				analyticsMetric: this.prefs.analyticsMetric,
 				motionPreference: this.prefs.motionPreference,
 				smoothLiveProgress: this.prefs.smoothLiveProgress,
-				showDashboardHighlights: this.prefs.showDashboardHighlights
+				showDashboardHighlights: this.prefs.showDashboardHighlights,
+				...(this.prefs.timeZone !== null ? { timeZone: this.prefs.timeZone } : {})
 			};
 			const res = unwrap(
 				await api.PUT('/api/v1/auth/me/preferences', {

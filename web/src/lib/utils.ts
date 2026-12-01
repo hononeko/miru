@@ -101,17 +101,7 @@ export function getZonedDateTimeParts(
 	};
 }
 
-/**
- * Returns a short, human-readable timezone label (e.g. `UTC`, `CET`, `EST`, `GMT+2`, `GMT+5:30`)
- * for `timeZone` (or the browser's local timezone when omitted/blank) at `atMs`.
- */
-export function formatTimeZoneShortLabel(
-	timeZone?: string | null,
-	atMs = Date.now()
-): string {
-	const tz = normalizeTimeZoneId(timeZone);
-	if (tz && UTC_ZONE_IDS.has(tz.toLowerCase())) return 'UTC';
-	const cacheKey = tz ?? '__local__';
+function getShortTzFormatter(cacheKey: string, tz: string | null): Intl.DateTimeFormat | null {
 	let formatter = shortTzFormatterCache.get(cacheKey);
 	if (formatter === undefined) {
 		try {
@@ -124,6 +114,22 @@ export function formatTimeZoneShortLabel(
 		}
 		shortTzFormatterCache.set(cacheKey, formatter);
 	}
+	return formatter;
+}
+
+/**
+ * Returns a short, human-readable timezone label (e.g. `UTC`, `CET`, `EST`, `GMT+2`, `GMT+5:30`)
+ * for `timeZone` (or the browser's local timezone when omitted, blank, or unsupported) at `atMs`.
+ */
+export function formatTimeZoneShortLabel(
+	timeZone?: string | null,
+	atMs = Date.now()
+): string {
+	const tz = normalizeTimeZoneId(timeZone);
+	if (tz && UTC_ZONE_IDS.has(tz.toLowerCase())) return 'UTC';
+	// If `tz` is unsupported by Intl, fall back to browser-local so the label matches `getZonedDateTimeParts`.
+	const formatter =
+		(tz ? getShortTzFormatter(tz, tz) : null) ?? getShortTzFormatter('__local__', null);
 	if (formatter) {
 		try {
 			const label = formatter
@@ -135,10 +141,10 @@ export function formatTimeZoneShortLabel(
 				return label;
 			}
 		} catch {
-			// Fall through to zone identifier fallback
+			// Fall through to Local fallback
 		}
 	}
-	return tz ?? 'Local';
+	return 'Local';
 }
 
 /** Formats `timestampMs` as an ISO-8601 calendar date (`YYYY-MM-DD`) in `timeZone` (or browser local). */
@@ -150,11 +156,23 @@ export function formatIsoDateInTimeZone(
 	return `${parts.year}-${pad2(parts.month)}-${pad2(parts.day)}`;
 }
 
-/** Resolves the UTC epoch ms corresponding to `YYYY-MM-DD 00:00:00.000` in `timeZone`. */
+function calendarDateKey(year: number, month: number, day: number): number {
+	return year * 10_000 + month * 100 + day;
+}
+
+function zonedDateKey(timestampMs: number, timeZone: string): number {
+	const parts = getZonedDateTimeParts(timestampMs, timeZone);
+	return calendarDateKey(parts.year, parts.month, parts.day);
+}
+
+/** Resolves the earliest UTC epoch ms whose local calendar date in `timeZone` is `>= YYYY-MM-DD`. */
 function zonedMidnightMs(year: number, month: number, day: number, timeZone: string): number {
+	const targetKey = calendarDateKey(year, month, day);
 	const targetUtcMs = Date.UTC(year, month - 1, day, 0, 0, 0, 0);
+
+	// Fast path: 1–2 offset steps, accepted only when verified as the exact first millisecond of targetKey.
 	let guess = targetUtcMs;
-	for (let i = 0; i < 3; i++) {
+	for (let i = 0; i < 2; i++) {
 		const parts = getZonedDateTimeParts(guess, timeZone);
 		const shownAsUtc = Date.UTC(
 			parts.year,
@@ -164,11 +182,29 @@ function zonedMidnightMs(year: number, month: number, day: number, timeZone: str
 			parts.minute,
 			parts.second
 		);
-		const delta = targetUtcMs - shownAsUtc;
-		if (delta === 0) break;
-		guess += delta;
+		guess += targetUtcMs - shownAsUtc;
+		if (
+			zonedDateKey(guess, timeZone) === targetKey &&
+			zonedDateKey(guess - 1, timeZone) < targetKey
+		) {
+			return guess;
+		}
 	}
-	return guess;
+
+	// Exact fallback for midnight DST transitions (spring-forward gaps, fall-back overlaps, skipped days):
+	// binary search in 1-second steps over ±16h for the earliest instant with local date >= targetKey.
+	const SEARCH_WINDOW_SEC = 16 * 3_600;
+	let lo = Math.floor(targetUtcMs / 1000) - SEARCH_WINDOW_SEC;
+	let hi = Math.floor(targetUtcMs / 1000) + SEARCH_WINDOW_SEC;
+	while (lo < hi) {
+		const mid = Math.floor((lo + hi) / 2);
+		if (zonedDateKey(mid * 1000, timeZone) >= targetKey) {
+			hi = mid;
+		} else {
+			lo = mid + 1;
+		}
+	}
+	return lo * 1000;
 }
 
 /**
@@ -195,9 +231,10 @@ export function zonedDateBoundsMs(
 	}
 	const tz = normalizeTimeZoneId(timeZone);
 	if (!tz || !getZonedPartsFormatter(tz)) {
-		const start = new Date(year, month - 1, day, 0, 0, 0, 0);
-		const end = new Date(year, month - 1, day, 23, 59, 59, 999);
-		return { startOfDayMs: start.getTime(), endOfDayMs: end.getTime() };
+		const startOfDayMs = new Date(year, month - 1, day, 0, 0, 0, 0).getTime();
+		const nextDayStartMs = new Date(year, month - 1, day + 1, 0, 0, 0, 0).getTime();
+		if (nextDayStartMs <= startOfDayMs) return null;
+		return { startOfDayMs, endOfDayMs: nextDayStartMs - 1 };
 	}
 	const startOfDayMs = zonedMidnightMs(year, month, day, tz);
 	const nextUtc = new Date(Date.UTC(year, month - 1, day + 1));
@@ -207,6 +244,7 @@ export function zonedDateBoundsMs(
 		nextUtc.getUTCDate(),
 		tz
 	);
+	if (nextDayStartMs <= startOfDayMs) return null;
 	return { startOfDayMs, endOfDayMs: nextDayStartMs - 1 };
 }
 

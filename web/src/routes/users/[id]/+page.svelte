@@ -85,8 +85,11 @@
 	let refreshing = $state(false);
 	let error = $state<string | null>(null);
 
-	const defaultWrappedYear = getDefaultWrappedYear(new Date(), preferencesStore.prefs.timeZone);
-	let wrappedYear = $state<number>(defaultWrappedYear);
+	const defaultWrappedYear = $derived(
+		getDefaultWrappedYear(new Date(), preferencesStore.prefs.timeZone)
+	);
+	let lastDefaultWrappedYear = untrack(() => defaultWrappedYear);
+	let wrappedYear = $state<number>(lastDefaultWrappedYear);
 	let wrapped = $state<WrappedStatsResponse | null>(null);
 	let loadingWrapped = $state(false);
 	let refreshingWrapped = $state(false);
@@ -138,6 +141,17 @@
 		if (nextDefault !== lastDefaultRange) {
 			lastDefaultRange = nextDefault;
 			range = nextDefault;
+		}
+	});
+
+	$effect(() => {
+		const nextDefaultYear = defaultWrappedYear;
+		if (nextDefaultYear !== lastDefaultWrappedYear) {
+			const prevDefault = lastDefaultWrappedYear;
+			lastDefaultWrappedYear = nextDefaultYear;
+			if (wrappedYear === prevDefault) {
+				wrappedYear = nextDefaultYear;
+			}
 		}
 	});
 

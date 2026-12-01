@@ -130,6 +130,11 @@
 	let jumpStatus = $state<string | null>(null);
 	let playbackLogEl: HTMLElement | undefined = $state();
 
+	$effect(() => {
+		void preferencesStore.prefs.timeZone;
+		maxJumpDate = formatLocalIsoDate();
+	});
+
 	// Detail drawer / mobile bottom sheet
 	let selectedId = $state<string | null>(null);
 	let detailOpen = $state(false);
@@ -260,7 +265,7 @@
 		return `${formatDateTime(ms, preferencesStore.prefs)} ${tzLabel}`;
 	}
 
-	/** One local hour (or DST 2h overlap of the same local hour) reads as a date and hour slot; any other window as its two ends. */
+	/** One local hour (or 90m/2h DST fall-back overlap of the same local hour) reads as a date and hour slot; any other window as its two ends. */
 	function formatTimeWindow(from: string | null, to: string | null): string {
 		if (from && to) {
 			const startMs = Date.parse(from);
@@ -269,11 +274,12 @@
 			const startParts = getZonedDateTimeParts(startMs, tz);
 			const endParts = getZonedDateTimeParts(endMs, tz);
 			const spanMs = endMs - startMs;
+			const startSubMs = ((startMs % 1000) + 1000) % 1000;
 			const isSingleLocalHour =
 				startParts.minute === 0 &&
 				startParts.second === 0 &&
-				startMs % 1000 === 0 &&
-				(spanMs === 3_600_000 - 1 || spanMs === 7_200_000 - 1) &&
+				startSubMs === 0 &&
+				(spanMs === 3_600_000 - 1 || spanMs === 5_400_000 - 1 || spanMs === 7_200_000 - 1) &&
 				startParts.year === endParts.year &&
 				startParts.month === endParts.month &&
 				startParts.day === endParts.day &&

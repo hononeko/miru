@@ -7,7 +7,7 @@ import { resolveBrowserTimeZone } from '$lib/wrappedHighlights';
 import { getDefaultWrappedYear } from '$lib/wrappedSeason';
 import { authStore } from '$stores/auth.svelte';
 import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
-import { preferencesStore } from '$stores/preferences.svelte';
+import { DEFAULT_USER_PREFERENCES, preferencesStore } from '$stores/preferences.svelte';
 import { serversStore } from '$stores/servers.svelte';
 import WrappedPage from './+page.svelte';
 
@@ -869,6 +869,50 @@ describe('Year in Review (/wrapped)', () => {
 			expect(screen.getByRole('radio', { name: '2025' })).toBeTruthy();
 		} finally {
 			vi.useRealTimers();
+		}
+	});
+
+	it('updates default selected year reactively when profile timezone loads across the Dec 1 season boundary', async () => {
+		vi.useFakeTimers({ toFake: ['Date'] });
+		try {
+			// 2026-11-30T23:30:00Z is Nov 30 in UTC (default 2025) and Dec 1 in Asia/Tokyo (default 2026)
+			vi.setSystemTime(new Date('2026-11-30T23:30:00.000Z'));
+			preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES, timeZone: 'UTC' };
+
+			const getSpy = vi.spyOn(api, 'GET').mockImplementation((async (_url: string, opts?: { params?: { path?: { year?: number } } }) => {
+				const year = opts?.params?.path?.year ?? 2025;
+				return {
+					data: makeWrapped(year, 10),
+					response: new Response(null, { status: 200 })
+				};
+			}) as never);
+
+			render(WrappedPage);
+
+			await waitFor(() => {
+				expect(getSpy).toHaveBeenCalledWith('/api/v1/stats/wrapped/{year}', {
+					params: {
+						path: { year: 2025 },
+						query: expect.objectContaining({ tz: 'UTC' })
+					}
+				});
+			});
+			expect(screen.queryByRole('radio', { name: '2026' })).toBeNull();
+
+			// Async preferences load sets Asia/Tokyo: defaultWrappedYear flips to 2026 and fetches 2026 automatically
+			preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES, timeZone: 'Asia/Tokyo' };
+			await waitFor(() => {
+				expect(getSpy).toHaveBeenLastCalledWith('/api/v1/stats/wrapped/{year}', {
+					params: {
+						path: { year: 2026 },
+						query: expect.objectContaining({ tz: 'Asia/Tokyo' })
+					}
+				});
+			});
+			expect(screen.getByRole('radio', { name: '2026' }).getAttribute('aria-checked')).toBe('true');
+		} finally {
+			vi.useRealTimers();
+			preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES };
 		}
 	});
 });

@@ -92,22 +92,24 @@ class WrappedStatsService(
                     ?: raise(MiruError.ValidationError("Invalid wrapped year"))
             val normalizedServerId = normalizeOptionalId(serverId)
             val viewerId = userId?.trim()?.takeIf { it.isNotEmpty() }
+            val resolvedViewer =
+                if (viewerId != null) {
+                    scopeSupport.resolveViewer(principal, viewerId, normalizedServerId).bind()
+                } else {
+                    null
+                }
             val timeZone =
                 resolveWrappedTimeZone(
                     principal = principal,
                     tzRaw = tzRaw,
                     viewerId = viewerId,
+                    resolvedViewerAccountId = resolvedViewer?.accountId,
                 ).bind()
             StatsCacheKey(
                 generation = generation,
                 endpoint = StatsCacheEndpoint.Wrapped,
                 serverId = normalizedServerId,
-                scopedUserIds =
-                    if (viewerId != null) {
-                        scopeSupport.resolveViewerScope(principal, viewerId, normalizedServerId).bind()
-                    } else {
-                        principal.scopedMediaUserIds()
-                    },
+                scopedUserIds = resolvedViewer?.targetMediaUserIds ?: principal.scopedMediaUserIds(),
                 viewerId = viewerId,
                 period = year.toString(),
                 metric = parseMetric(metricRaw).bind(),
@@ -174,7 +176,7 @@ class WrappedStatsService(
                     fromMs = fromMs,
                     toMs = toMs,
                     sortMetric = metric.toTopMediaSortMetric(),
-                    includeLocalStreakPlays = timeZone != null,
+                    includeLocalStreakPlays = useLocalCalendar,
                     localCalendarZone = effectiveZone.takeIf { useLocalCalendar },
                 )
             val dailyPlayback = wrappedBundle.daily.bind()

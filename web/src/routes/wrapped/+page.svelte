@@ -57,14 +57,17 @@
 		return parsed >= 1970 && parsed <= 2100 ? parsed : null;
 	}
 
-	const defaultWrappedYear = getDefaultWrappedYear(new Date(), preferencesStore.prefs.timeZone);
+	const defaultWrappedYear = $derived(
+		getDefaultWrappedYear(new Date(), preferencesStore.prefs.timeZone)
+	);
+	let lastDefaultWrappedYear = untrack(() => defaultWrappedYear);
 	const wrappedCacheKey = buildWrappedCacheKey;
 
 	const initialMetric: AnalyticsMetricPreference =
 		preferencesStore.prefs.analyticsMetric === 'duration' ? 'duration' : 'plays';
 	const initialQueryUserId = authStore.isAdmin ? (page.url.searchParams.get('userId')?.trim() || null) : null;
 	const initialQueryYear = parseQueryYear(page.url.searchParams.get('year'));
-	const initialYear = initialQueryYear ?? defaultWrappedYear;
+	const initialYear = initialQueryYear ?? lastDefaultWrappedYear;
 	const initialLinkedIds = authStore.principal?.linkedMediaUserIds ?? [];
 	const initialScopeKey = initialQueryUserId
 		? `user:${initialQueryUserId}`
@@ -117,6 +120,17 @@
 			lastAppliedQueryYear = nextQueryYear;
 			if (nextQueryYear !== null) {
 				selectedYear = nextQueryYear;
+			}
+		}
+	});
+
+	$effect(() => {
+		const nextDefaultYear = defaultWrappedYear;
+		if (nextDefaultYear !== lastDefaultWrappedYear) {
+			const prevDefault = lastDefaultWrappedYear;
+			lastDefaultWrappedYear = nextDefaultYear;
+			if (queryYear === null && selectedYear === prevDefault) {
+				selectedYear = nextDefaultYear;
 			}
 		}
 	});

@@ -79,7 +79,17 @@
 	const dateFormat = $derived(preferencesStore.prefs.dateFormat);
 	const timeFormat = $derived(preferencesStore.prefs.timeFormat);
 	const heatmapTimeZone = $derived(heatmap?.timeZone ?? 'UTC');
-	const tzLabel = $derived(formatHeatmapZoneLabel(heatmapTimeZone, heatmap?.fromMs ?? Date.now()));
+	const tzAnchorMs = $derived.by(() => {
+		const cells = heatmap?.cells;
+		if (cells) {
+			for (let i = cells.length - 1; i >= 0; i--) {
+				const ms = cells[i].toMs ?? cells[i].fromMs;
+				if (typeof ms === 'number') return ms;
+			}
+		}
+		return heatmap?.fromMs ?? Date.now();
+	});
+	const tzLabel = $derived(formatHeatmapZoneLabel(heatmapTimeZone, tzAnchorMs));
 
 	let popoverCell = $state<HeatmapCellDto | null>(null);
 	let popoverAnchor = $state<PopoverAnchorTarget | null>(null);
@@ -90,16 +100,25 @@
 
 	const days = $derived(groupHeatmapDays(heatmap?.cells ?? []));
 
-	function cellZoneLabel(cell: Pick<HeatmapCellDto, 'fromMs'> | null | undefined): string {
-		return formatHeatmapZoneLabel(heatmapTimeZone, cell?.fromMs ?? heatmap?.fromMs ?? Date.now());
+	function cellZoneLabel(
+		cell: Pick<HeatmapCellDto, 'date' | 'fromMs' | 'toMs'> | null | undefined,
+		fallbackCells?: ReadonlyArray<Pick<HeatmapCellDto, 'fromMs' | 'toMs'>>
+	): string {
+		const directMs = cell?.fromMs ?? cell?.toMs;
+		if (typeof directMs === 'number') {
+			return formatHeatmapZoneLabel(heatmapTimeZone, directMs);
+		}
+		const dayCells = fallbackCells ?? (cell ? days.find((d) => d.date === cell.date)?.cells : undefined);
+		const fallbackCell = dayCells?.find((c) => typeof c.fromMs === 'number' || typeof c.toMs === 'number');
+		const atMs = fallbackCell?.fromMs ?? fallbackCell?.toMs ?? tzAnchorMs;
+		return formatHeatmapZoneLabel(heatmapTimeZone, atMs);
 	}
 
 	const peakTzLabel = $derived.by(() => {
 		if (!heatmap?.peakDate || heatmap.peakHour == null) return tzLabel;
-		const peakCell = days
-			.find((d) => d.date === heatmap.peakDate)
-			?.cells.find((c) => c.hour === heatmap.peakHour);
-		return cellZoneLabel(peakCell);
+		const peakDay = days.find((d) => d.date === heatmap.peakDate);
+		const peakCell = peakDay?.cells.find((c) => c.hour === heatmap.peakHour);
+		return cellZoneLabel(peakCell, peakDay?.cells);
 	});
 
 	$effect(() => {
@@ -286,7 +305,7 @@
 											? isSameCell(activeCell, cell)
 											: row === 0 && cell.hour === 0}
 										{@const isPopoverCell = isSameCell(popoverCell, cell)}
-										{@const desc = heatmapCellDescription(cell, dateFormat, timeFormat, cellZoneLabel(cell))}
+										{@const desc = heatmapCellDescription(cell, dateFormat, timeFormat, cellZoneLabel(cell, day.cells))}
 										<button
 											type="button"
 											data-row={row}

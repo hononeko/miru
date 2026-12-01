@@ -3110,6 +3110,16 @@ class HistoryStatsRoutesTest :
                     serverWideTokyo.playsByMonth.first { it.month == 6 }.playCount shouldBe 1L
                     serverWideTokyo.playsByMonth.first { it.month == 12 }.playCount shouldBe 0L
                     serverWideTokyo.highlights.shouldBeNull()
+
+                    // 7. History from/to accepts ISO-8601 timestamps with explicit numeric timezone offsets
+                    val offsetHistoryRes =
+                        client.get("/api/v1/history?from=2026-11-21T00:00:00%2B01:00&to=2026-11-21T00:59:59.999%2B01:00") {
+                            cookie(SESSION_COOKIE_NAME, aliceLogin.signedToken)
+                        }
+                    offsetHistoryRes.status shouldBe HttpStatusCode.OK
+                    val offsetHistory = MiruJson.decodeFromString<HistoryListResponse>(offsetHistoryRes.bodyAsText())
+                    offsetHistory.totalCount shouldBe 1L
+                    offsetHistory.items.map { it.id } shouldContainExactly listOf("tz-h1")
                 }
             }
         }
@@ -3135,5 +3145,110 @@ class HistoryStatsRoutesTest :
                 )
             fallOverlap.first shouldBe Instant.parse("2026-10-25T00:00:00Z").toEpochMilli()
             fallOverlap.second shouldBe Instant.parse("2026-10-25T01:59:59.999Z").toEpochMilli()
+        }
+
+        test("localHourBoundsMs handles 30m/45m/midnight DST transitions and skipped calendar days accurately") {
+            // Australia/Lord_Howe: 30-min fall-back on 2026-04-05 (02:00 +11:00 -> 01:30 +10:30 at 2026-04-04T15:00Z)
+            val lordHowe = ZoneId.of("Australia/Lord_Howe")
+            val lordHoweFall =
+                app.hononeko.miru.analytics.service.localHourBoundsMs(
+                    LocalDate.of(2026, 4, 5),
+                    1,
+                    lordHowe,
+                )
+            lordHoweFall.first shouldBe Instant.parse("2026-04-04T14:00:00Z").toEpochMilli()
+            lordHoweFall.second shouldBe Instant.parse("2026-04-04T15:29:59.999Z").toEpochMilli()
+
+            // Australia/Lord_Howe: 30-min spring-forward on 2026-10-04 (02:00 +10:30 -> 02:30 +11:00 at 2026-10-03T15:30Z)
+            val lordHoweSpring =
+                app.hononeko.miru.analytics.service.localHourBoundsMs(
+                    LocalDate.of(2026, 10, 4),
+                    2,
+                    lordHowe,
+                )
+            lordHoweSpring.first shouldBe Instant.parse("2026-10-03T15:30:00Z").toEpochMilli()
+            lordHoweSpring.second shouldBe Instant.parse("2026-10-03T15:59:59.999Z").toEpochMilli()
+
+            // Pacific/Chatham: spring-forward on 2026-09-27 (02:45 +12:45 -> 03:45 +13:45 at 2026-09-26T14:00Z)
+            val chatham = ZoneId.of("Pacific/Chatham")
+            val chathamHour2 =
+                app.hononeko.miru.analytics.service.localHourBoundsMs(
+                    LocalDate.of(2026, 9, 27),
+                    2,
+                    chatham,
+                )
+            chathamHour2.first shouldBe Instant.parse("2026-09-26T13:15:00Z").toEpochMilli()
+            chathamHour2.second shouldBe Instant.parse("2026-09-26T13:59:59.999Z").toEpochMilli()
+            val chathamHour3 =
+                app.hononeko.miru.analytics.service.localHourBoundsMs(
+                    LocalDate.of(2026, 9, 27),
+                    3,
+                    chatham,
+                )
+            chathamHour3.first shouldBe Instant.parse("2026-09-26T14:00:00Z").toEpochMilli()
+            chathamHour3.second shouldBe Instant.parse("2026-09-26T14:14:59.999Z").toEpochMilli()
+
+            // America/Havana: midnight spring-forward (2026-03-08 00:00 -> 01:00) and fall-back (2026-11-01 01:00 -> 00:00)
+            val havana = ZoneId.of("America/Havana")
+            val havanaGap =
+                app.hononeko.miru.analytics.service.localHourBoundsMs(
+                    LocalDate.of(2026, 3, 8),
+                    0,
+                    havana,
+                )
+            havanaGap.first.shouldBeNull()
+            havanaGap.second.shouldBeNull()
+            val havanaOverlap =
+                app.hononeko.miru.analytics.service.localHourBoundsMs(
+                    LocalDate.of(2026, 11, 1),
+                    0,
+                    havana,
+                )
+            havanaOverlap.first shouldBe Instant.parse("2026-11-01T04:00:00Z").toEpochMilli()
+            havanaOverlap.second shouldBe Instant.parse("2026-11-01T05:59:59.999Z").toEpochMilli()
+
+            // America/Santiago: end-of-day fall-back on 2026-04-04 (24:00 -03:00 -> 23:00 -04:00)
+            val santiago = ZoneId.of("America/Santiago")
+            val santiagoHour23 =
+                app.hononeko.miru.analytics.service.localHourBoundsMs(
+                    LocalDate.of(2026, 4, 4),
+                    23,
+                    santiago,
+                )
+            santiagoHour23.first shouldBe Instant.parse("2026-04-05T02:00:00Z").toEpochMilli()
+            santiagoHour23.second shouldBe Instant.parse("2026-04-05T03:59:59.999Z").toEpochMilli()
+
+            // Pacific/Apia: skipped calendar day 2011-12-30 (date line jump)
+            val apiaSkipped =
+                app.hononeko.miru.analytics.service.localHourBoundsMs(
+                    LocalDate.of(2011, 12, 30),
+                    12,
+                    ZoneId.of("Pacific/Apia"),
+                )
+            apiaSkipped.first.shouldBeNull()
+            apiaSkipped.second.shouldBeNull()
+        }
+
+        test("isWholeHourZoneInWindow rejects transitions occurring mid-UTC-hour even between whole-hour offsets") {
+            // Antarctica/Casey transitioned from +08:00 to +11:00 at 2020-10-03T16:01:00Z (not aligned to :00 UTC)
+            app.hononeko.miru.analytics.service.isWholeHourZoneInWindow(
+                zone = ZoneId.of("Antarctica/Casey"),
+                fromMs = Instant.parse("2020-10-03T00:00:00Z").toEpochMilli(),
+                toMs = Instant.parse("2020-10-04T00:00:00Z").toEpochMilli(),
+            ) shouldBe false
+
+            // Europe/Berlin transitions at 01:00:00Z (aligned to :00 UTC with whole-hour offsets)
+            app.hononeko.miru.analytics.service.isWholeHourZoneInWindow(
+                zone = ZoneId.of("Europe/Berlin"),
+                fromMs = Instant.parse("2026-10-24T00:00:00Z").toEpochMilli(),
+                toMs = Instant.parse("2026-10-26T00:00:00Z").toEpochMilli(),
+            ) shouldBe true
+
+            // Fractional-hour offsets return false
+            app.hononeko.miru.analytics.service.isWholeHourZoneInWindow(
+                zone = ZoneId.of("Australia/Lord_Howe"),
+                fromMs = Instant.parse("2026-04-04T00:00:00Z").toEpochMilli(),
+                toMs = Instant.parse("2026-04-06T00:00:00Z").toEpochMilli(),
+            ) shouldBe false
         }
     })

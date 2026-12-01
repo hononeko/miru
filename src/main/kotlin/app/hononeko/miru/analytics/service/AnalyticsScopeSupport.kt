@@ -12,6 +12,7 @@ import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.UserPreferencesRepository
 import app.hononeko.miru.persistence.repository.UserRepository
+import app.hononeko.miru.service.ResolvedViewer
 import app.hononeko.miru.service.ViewerIdentityResolver
 import arrow.core.Either
 import arrow.core.raise.Raise
@@ -168,7 +169,8 @@ internal fun isWholeHourZoneInWindow(
     while (whole && transition != null && !transition.instant.isAfter(end)) {
         whole =
             transition.offsetBefore.totalSeconds % SECONDS_PER_HOUR == 0L &&
-            transition.offsetAfter.totalSeconds % SECONDS_PER_HOUR == 0L
+            transition.offsetAfter.totalSeconds % SECONDS_PER_HOUR == 0L &&
+            transition.instant.epochSecond % SECONDS_PER_HOUR == 0L
         transition = rules.nextTransition(transition.instant)
     }
     return whole
@@ -176,9 +178,9 @@ internal fun isWholeHourZoneInWindow(
 
 /**
  * Computes the inclusive UTC epoch ms bounds for a single local `(date, hour)` cell in [zone].
- * - Normal hour: exact 1-hour span (`3_599_999` ms).
- * - DST spring-forward gap: `null to null` (no real instants occur in that local hour).
- * - DST fall-back overlap: 2-hour span covering both occurrences of that local hour.
+ * Intersects `[date hour:00, date (hour+1):00)` against each constant-offset segment of [date]
+ * so 30-minute/45-minute/60-minute/midnight DST gaps and overlaps (e.g. `Australia/Lord_Howe`,
+ * `Pacific/Chatham`, `America/Havana`, `America/Santiago`) and skipped calendar days are exact.
  */
 internal fun localHourBoundsMs(
     date: LocalDate,
@@ -186,11 +188,36 @@ internal fun localHourBoundsMs(
     zone: ZoneId,
 ): Pair<Long?, Long?> {
     val localStart = LocalDateTime.of(date, LocalTime.of(hour, 0))
-    val validOffsets = zone.rules.getValidOffsets(localStart)
-    if (validOffsets.isEmpty()) return null to null
-    val startMs = localStart.toInstant(validOffsets.first()).toEpochMilli()
-    val endMs = localStart.plusHours(1).toInstant(validOffsets.last()).toEpochMilli() - 1L
-    return startMs to endMs
+    val localEnd = localStart.plusHours(1)
+    val dayStart = date.atStartOfDay(zone).toInstant()
+    val dayEnd = date.plusDays(1).atStartOfDay(zone).toInstant()
+    val rules = zone.rules
+
+    var minStart: Instant? = null
+    var maxEnd: Instant? = null
+    var segStart = dayStart
+    while (segStart.isBefore(dayEnd)) {
+        val nextTransition = rules.nextTransition(segStart)
+        val segEnd =
+            if (nextTransition != null && nextTransition.instant.isBefore(dayEnd)) {
+                nextTransition.instant
+            } else {
+                dayEnd
+            }
+        val offset = rules.getOffset(segStart)
+        val lo = maxOf(localStart.toInstant(offset), segStart)
+        val hi = minOf(localEnd.toInstant(offset), segEnd)
+        if (lo.isBefore(hi)) {
+            if (minStart == null || lo.isBefore(minStart)) minStart = lo
+            if (maxEnd == null || hi.isAfter(maxEnd)) maxEnd = hi
+        }
+        segStart = segEnd
+    }
+    return if (minStart != null && maxEnd != null) {
+        minStart.toEpochMilli() to (maxEnd.toEpochMilli() - 1L)
+    } else {
+        null to null
+    }
 }
 
 /**
@@ -309,11 +336,11 @@ internal class AnalyticsScopeSupport(
             }
         }
 
-    suspend fun resolveViewerScope(
+    suspend fun resolveViewer(
         principal: MiruPrincipal,
         viewerId: String,
         serverId: String?,
-    ): Either<MiruError, Set<String>> =
+    ): Either<MiruError, ResolvedViewer> =
         either {
             ViewerIdentityResolver.requireTargetViewerAccess(principal, viewerId).bind()
             ViewerIdentityResolver
@@ -323,8 +350,14 @@ internal class AnalyticsScopeSupport(
                     targetId = viewerId,
                     serverId = serverId,
                 ).bind()
-                .targetMediaUserIds
         }
+
+    suspend fun resolveViewerScope(
+        principal: MiruPrincipal,
+        viewerId: String,
+        serverId: String?,
+    ): Either<MiruError, Set<String>> =
+        resolveViewer(principal, viewerId, serverId).map { it.targetMediaUserIds }
 
     suspend fun resolveMediaAvailability(
         keys: Set<Pair<String?, String>>,

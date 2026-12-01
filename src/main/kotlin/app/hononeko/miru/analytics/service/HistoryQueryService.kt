@@ -22,7 +22,7 @@ import app.hononeko.miru.service.ViewerIdentityResolver.withShownName
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
-import java.time.Instant
+import java.time.OffsetDateTime
 
 private const val DEFAULT_PAGE_SIZE = 50
 private const val MAX_PAGE_SIZE = 100
@@ -308,7 +308,7 @@ class HistoryQueryService(
         fieldErrors: MutableMap<String, String>,
     ): Long? {
         val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        return runCatching { Instant.parse(trimmed).toEpochMilli() }.getOrElse {
+        return runCatching { OffsetDateTime.parse(trimmed).toInstant().toEpochMilli() }.getOrElse {
             fieldErrors[field] = "Must be a valid ISO-8601 timestamp"
             null
         }

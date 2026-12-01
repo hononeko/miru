@@ -1429,4 +1429,56 @@ describe('History Activity Overview & Playback Log layout', () => {
 			expect(mixedSegments.map((el) => el.style.width)).toEqual(['99.4%', '0.6%']);
 		});
 	});
+
+	it('updates jump-to-date max reactively when profile timezone changes and formats 90-minute DST overlap windows', async () => {
+		vi.useFakeTimers({ toFake: ['Date'] });
+		try {
+			// 2026-11-20T23:30:00Z is 2026-11-20 in America/Los_Angeles and 2026-11-21 in Asia/Tokyo
+			vi.setSystemTime(new Date('2026-11-20T23:30:00.000Z'));
+			preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES, timeZone: 'America/Los_Angeles' };
+			// 90-minute Australia/Lord_Howe DST fall-back overlap for 2026-04-05 01:00..01:59
+			pageState.url = new URL(
+				'http://localhost/history?from=2026-04-04T14:00:00.000Z&to=2026-04-04T15:29:59.999Z'
+			);
+			vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+				if (url === '/api/v1/stats/overview') {
+					return { data: EMPTY_OVERVIEW, response: new Response(null, { status: 200 }) };
+				}
+				if (url === '/api/v1/stats/clients') {
+					return { data: EMPTY_CLIENTS, response: new Response(null, { status: 200 }) };
+				}
+				if (url === '/api/v1/stats/heatmap') {
+					return { data: EMPTY_HEATMAP, response: new Response(null, { status: 200 }) };
+				}
+				if (url === '/api/v1/users') {
+					return { data: { users: [] }, response: new Response(null, { status: 200 }) };
+				}
+				return {
+					data: { items: [], page: 1, pageSize: 25, totalCount: 0, totalPages: 0 },
+					response: new Response(null, { status: 200 })
+				};
+			}) as never);
+
+			render(HistoryPage);
+
+			const dateInput = (await screen.findByLabelText('Jump to date')) as HTMLInputElement;
+			expect(dateInput.max).toBe('2026-11-20');
+
+			// Switching profile timezone to Asia/Tokyo updates maxJumpDate reactively without requiring focus
+			preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES, timeZone: 'Asia/Tokyo' };
+			await waitFor(() => {
+				expect(dateInput.max).toBe('2026-11-21');
+			});
+
+			// Switching to Australia/Lord_Howe formats the 90-minute DST overlap as a single local hour slot
+			preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES, timeZone: 'Australia/Lord_Howe' };
+			await waitFor(() => {
+				const chip = screen.getByTestId('history-time-window');
+				expect(chip.textContent).toContain('2026-04-05 · 01:00–01:59');
+			});
+		} finally {
+			vi.useRealTimers();
+			preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES };
+		}
+	});
 });

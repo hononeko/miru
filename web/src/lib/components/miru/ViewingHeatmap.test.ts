@@ -514,4 +514,116 @@ describe('ViewingHeatmap mobile / compact view', () => {
 		});
 		preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES };
 	});
+
+	it('anchors the grid timezone label to the newest day across a DST fall-back and handles midnight DST gap cells on mobile', async () => {
+		preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES, timeZone: 'Europe/Berlin', timeFormat: '24h' };
+		try {
+			// 30d window crossing Europe/Berlin Oct 25 fall-back: Oct 12 is CEST (+02), Nov 10 is CET (+01)
+			const oct12Start = Date.UTC(2026, 9, 11, 22, 0, 0); // 2026-10-12 00:00 CEST
+			const nov10Start = Date.UTC(2026, 10, 9, 23, 0, 0); // 2026-11-10 00:00 CET
+			const dstCells: HeatmapCellDto[] = [
+				...Array.from({ length: 24 }, (_, hour) => ({
+					date: '2026-10-12',
+					dayOfWeek: 0,
+					dayName: 'Mon',
+					hour,
+					playCount: hour === 20 ? 2 : 0,
+					watchDurationSec: hour === 20 ? 3_600 : 0,
+					fromMs: oct12Start + hour * 3_600_000,
+					toMs: oct12Start + (hour + 1) * 3_600_000 - 1
+				})),
+				...Array.from({ length: 24 }, (_, hour) => ({
+					date: '2026-11-10',
+					dayOfWeek: 1,
+					dayName: 'Tue',
+					hour,
+					playCount: hour === 21 ? 4 : 0,
+					watchDurationSec: hour === 21 ? 7_200 : 0,
+					fromMs: nov10Start + hour * 3_600_000,
+					toMs: nov10Start + (hour + 1) * 3_600_000 - 1
+				}))
+			];
+			const dstHeatmap: HeatmapStatsResponse = {
+				range: '30d',
+				fromMs: oct12Start,
+				timeZone: 'Europe/Berlin',
+				totalPlays: 6,
+				totalWatchDurationSec: 10_800,
+				maxCellPlays: 4,
+				maxCellWatchDurationSec: 7_200,
+				peakDate: '2026-11-10',
+				peakDayName: 'Tue',
+				peakHour: 21,
+				cells: dstCells
+			};
+
+			render(ViewingHeatmap, {
+				props: {
+					heatmap: dstHeatmap,
+					range: '30d',
+					metric: 'plays',
+					onchangeRange: vi.fn()
+				}
+			});
+
+			// Subtitle uses newest day's standard time label (CET / GMT+1), NOT stale 30-day-old CEST / GMT+2
+			expect(screen.getByText(/^(CET|GMT\+1) · intensity by play count$/)).toBeTruthy();
+			// October cell still keeps its own CEST / GMT+2 label
+			expect(
+				screen.getByRole('button', { name: /Mon 2026-10-12 20:00–20:59 (CEST|GMT\+2): 2 plays/ })
+			).toBeTruthy();
+
+			// Mobile view with a midnight DST spring-forward gap cell (America/Havana 2026-03-08 hour 0 has null bounds)
+			cleanup();
+			mockCompactViewport(true);
+			const havanaDayStart = Date.UTC(2026, 2, 8, 5, 0, 0); // 2026-03-08 01:00 CDT (-04)
+			const havanaCells: HeatmapCellDto[] = Array.from({ length: 24 }, (_, hour) => ({
+				date: '2026-03-08',
+				dayOfWeek: 6,
+				dayName: 'Sun',
+				hour,
+				playCount: hour === 1 ? 3 : 0,
+				watchDurationSec: hour === 1 ? 5_400 : 0,
+				fromMs: hour === 0 ? null : havanaDayStart + (hour - 1) * 3_600_000,
+				toMs: hour === 0 ? null : havanaDayStart + hour * 3_600_000 - 1
+			}));
+			const havanaHeatmap: HeatmapStatsResponse = {
+				range: '7d',
+				fromMs: Date.UTC(2026, 2, 2, 5, 0, 0), // Earlier day in CST (-05)
+				timeZone: 'America/Havana',
+				totalPlays: 3,
+				totalWatchDurationSec: 5_400,
+				maxCellPlays: 3,
+				maxCellWatchDurationSec: 5_400,
+				peakDate: '2026-03-08',
+				peakDayName: 'Sun',
+				peakHour: 1,
+				cells: havanaCells
+			};
+			vi.spyOn(api, 'GET').mockResolvedValue({
+				data: { items: [], page: 1, pageSize: 5, totalCount: 0, totalPages: 0 },
+				response: new Response(null, { status: 200 })
+			} as never);
+
+			render(ViewingHeatmap, {
+				props: {
+					heatmap: havanaHeatmap,
+					range: '7d',
+					metric: 'plays',
+					onchangeRange: vi.fn()
+				}
+			});
+
+			// Block 00:00–03:59 picks the valid hour 1 cell (CDT / GMT-4), NOT stale CST / GMT-5 from fromMs
+			const blockBtn = screen.getByRole('button', {
+				name: /Sun 2026-03-08 00:00–03:59 (CDT|GMT-4): 3 plays/
+			});
+			await fireEvent.click(blockBtn);
+			expect(
+				await screen.findByText(/Sun 2026-03-08 · 00:00–03:59 (CDT|GMT-4)/)
+			).toBeTruthy();
+		} finally {
+			preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES };
+		}
+	});
 });

@@ -17,7 +17,8 @@
 		formatCount,
 		formatDurationSec,
 		getCalendarDateAxisParts,
-		mediaUserLabel
+		mediaUserLabel,
+		zonedDateBoundsMs
 	} from '$lib/utils';
 
 	type Props = {
@@ -86,13 +87,10 @@
 		return String(Math.round(value));
 	}
 
+	const effectiveTimeZone = $derived(timeZone ?? preferencesStore.prefs.timeZone ?? undefined);
+
 	const dailyDays = $derived(
-		fillDailyPlaySeries(
-			playsPerDay,
-			range,
-			Date.now(),
-			timeZone ?? preferencesStore.prefs.timeZone ?? undefined
-		)
+		fillDailyPlaySeries(playsPerDay, range, Date.now(), effectiveTimeZone)
 	);
 
 	const dailyUserLegend = $derived.by<ViewerLegendEntry[]>(() => {
@@ -212,8 +210,14 @@
 
 	function dayHistoryHref(isoDate: string): string {
 		const params = new URLSearchParams();
-		params.set('from', `${isoDate}T00:00:00.000Z`);
-		params.set('to', `${isoDate}T23:59:59.999Z`);
+		const bounds = zonedDateBoundsMs(isoDate, effectiveTimeZone ?? 'UTC');
+		if (bounds) {
+			params.set('from', new Date(bounds.startOfDayMs).toISOString());
+			params.set('to', new Date(bounds.endOfDayMs).toISOString());
+		} else {
+			params.set('from', `${isoDate}T00:00:00.000Z`);
+			params.set('to', `${isoDate}T23:59:59.999Z`);
+		}
 		if (selectedServerId) params.set('serverId', selectedServerId);
 		if (userId) params.set('userId', userId);
 		return `/history?${params.toString()}`;
@@ -249,6 +253,7 @@
 			{highlightedViewer}
 			{selectedServerId}
 			{userId}
+			timeZone={effectiveTimeZone ?? null}
 			{loading}
 			formatTick={formatAxisTick}
 			onToggleByViewer={toggleByViewer}

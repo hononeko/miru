@@ -41,6 +41,7 @@
 		getPatternThemeAccent,
 		resolveEffectiveTimeZone
 	} from '$lib/wrappedHighlights';
+	import { getDefaultWrappedYear, getWrappedYearOptions } from '$lib/wrappedSeason';
 
 	type AdminWrappedScope = 'personal' | 'server';
 
@@ -57,14 +58,14 @@
 		return parsed >= 1970 && parsed <= 2100 ? parsed : null;
 	}
 
-	const currentUtcYear = new Date().getUTCFullYear();
+	const defaultWrappedYear = getDefaultWrappedYear();
 	const wrappedCacheKey = buildWrappedCacheKey;
 
 	const initialMetric: AnalyticsMetricPreference =
 		preferencesStore.prefs.analyticsMetric === 'duration' ? 'duration' : 'plays';
 	const initialQueryUserId = authStore.isAdmin ? (page.url.searchParams.get('userId')?.trim() || null) : null;
 	const initialQueryYear = parseQueryYear(page.url.searchParams.get('year'));
-	const initialYear = initialQueryYear ?? currentUtcYear;
+	const initialYear = initialQueryYear ?? defaultWrappedYear;
 	const initialLinkedIds = authStore.principal?.linkedMediaUserIds ?? [];
 	const initialScopeKey = initialQueryUserId
 		? `user:${initialQueryUserId}`
@@ -124,12 +125,9 @@
 		}
 	});
 
-	const yearOptions = $derived.by<ReadonlyArray<SegmentOption<number>>>(() => {
-		const set = new Set<number>([currentUtcYear, currentUtcYear - 1, currentUtcYear - 2, selectedYear]);
-		return Array.from(set)
-			.sort((a, b) => b - a)
-			.map((y) => ({ value: y, label: String(y) }));
-	});
+	const yearOptions = $derived.by<ReadonlyArray<SegmentOption<number>>>(() =>
+		getWrappedYearOptions(selectedYear).map((y) => ({ value: y, label: String(y) }))
+	);
 
 	const hasLinkedMediaUsers = $derived(
 		(authStore.principal?.linkedMediaUserIds?.length ?? 0) > 0

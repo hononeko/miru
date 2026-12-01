@@ -52,6 +52,7 @@
 	} from '$lib/utils';
 	import { formatRewatchedMeta, rewatchBadgeCount } from '$lib/wrappedRanking';
 	import { resolveEffectiveTimeZone } from '$lib/wrappedHighlights';
+	import { getDefaultWrappedYear, getWrappedYearOptions } from '$lib/wrappedSeason';
 
 	interface UserProfileSnapshot {
 		detail: UserDetailResponse;
@@ -81,8 +82,8 @@
 	let refreshing = $state(false);
 	let error = $state<string | null>(null);
 
-	const currentUtcYear = new Date().getUTCFullYear();
-	let wrappedYear = $state<number>(currentUtcYear);
+	const defaultWrappedYear = getDefaultWrappedYear();
+	let wrappedYear = $state<number>(defaultWrappedYear);
 	let wrapped = $state<WrappedStatsResponse | null>(null);
 	let loadingWrapped = $state(false);
 	let refreshingWrapped = $state(false);
@@ -184,10 +185,10 @@
 	});
 
 	const availableYears = $derived.by(() => {
-		const years = new Set<number>([currentUtcYear, currentUtcYear - 1, currentUtcYear - 2]);
+		const years = new Set<number>(getWrappedYearOptions(wrappedYear));
 		for (const play of detail?.recentPlays ?? []) {
 			const y = new Date(play.stoppedAtMs).getUTCFullYear();
-			if (y >= 1970 && y <= 2100) years.add(y);
+			if (y >= 1970 && y <= defaultWrappedYear) years.add(y);
 		}
 		return Array.from(years).sort((a, b) => b - a);
 	});

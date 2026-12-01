@@ -94,6 +94,8 @@ export type WrappedPatternDto = Schemas['WrappedPatternDto'];
 export type WrappedPatternFamily = WrappedPatternDto['family'];
 export type WrappedPatternTheme = NonNullable<WrappedPatternDto['theme']>;
 export type WrappedStatsResponse = Schemas['WrappedStatsResponse'];
+export type PersonalHighlightsResponse = Schemas['PersonalHighlightsResponse'];
+export type PersonalHighlightsWindow = PersonalHighlightsResponse['window'];
 export type OverviewStatsResponse = Schemas['OverviewStatsResponse'];
 export type UserStatsResponse = Schemas['UserStatsResponse'];
 

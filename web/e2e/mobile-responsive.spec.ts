@@ -136,10 +136,10 @@ test.describe('Responsive mobile viewport: bottom navigation, compact cards & us
 		expect(profileHasOverflow).toBe(false);
 
 		// Open Year in Review directly from the Profile page on mobile without horizontal overflow
-		const wrappedLink = page.getByRole('link', { name: /Year in Review/ });
+		const wrappedLink = page.getByRole('link', { name: /Years? in Review/ });
 		await expect(wrappedLink).toBeVisible();
 		await wrappedLink.click();
-		await expect(page).toHaveURL(`${miru.baseUrl}/wrapped`);
+		await expect(page).toHaveURL(new RegExp(`/wrapped(\\?year=\\d{4})?$`));
 		await expect(page.getByRole('heading', { name: 'Year in Review' })).toBeVisible();
 		// Mobile Profile tab stays visually highlighted on /wrapped
 		await expect(profileLink).toHaveAttribute('data-active', 'true');

@@ -156,14 +156,13 @@ test.describe('Users & RBAC isolation (ADMIN vs scoped USER vs unlinked USER)', 
 		await expect(page.locator('table thead th', { hasText: /^User$/i })).toHaveCount(0);
 		await expect(page.getByRole('group', { name: 'Filter by media server' })).toHaveCount(0);
 		await expect(page.locator('table tbody')).not.toContainText(/\bbob\b/);
-		// Scoped USER can visit /profile and sees Year in Review with personal subtitle
+		// Scoped USER can visit /profile and sees Timely Highlights or Year in Review link
 		await page.goto(`${miru.baseUrl}/profile`);
 		await expect(page).toHaveURL(`${miru.baseUrl}/profile`);
 		await expect(page.getByRole('heading', { name: 'Profile', exact: true })).toBeVisible();
-		await expect(page.locator('main')).toContainText('View your annual playback highlights');
-		await expect(page.locator('main').getByRole('link', { name: /Year in Review/ })).toHaveAttribute(
+		await expect(page.locator('main').getByRole('link', { name: /Years? in Review/ })).toHaveAttribute(
 			'href',
-			'/wrapped'
+			/^\/wrapped(\?year=\d{4})?$/
 		);
 	});
 
@@ -200,6 +199,6 @@ test.describe('Users & RBAC isolation (ADMIN vs scoped USER vs unlinked USER)', 
 		await expect(page.getByRole('heading', { name: 'Identity & Account' })).toBeVisible();
 		await expect(page.getByRole('heading', { name: 'Display & Analytics' })).toBeVisible();
 		await expect(page.getByRole('heading', { name: 'Security & Session' })).toBeVisible();
-		await expect(page.locator('main').getByRole('link', { name: /Year in Review/ })).toHaveCount(0);
+		await expect(page.locator('main').getByRole('link', { name: /Years? in Review/ })).toHaveCount(0);
 	});
 });

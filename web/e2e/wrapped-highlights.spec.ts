@@ -236,4 +236,105 @@ test.describe('Personal Wrapped Highlights & Patterns Deck (MRU-149)', () => {
 			await mobileCtx.close();
 		}
 	});
+
+	test('renders calendar-gated Timely Personal Highlights on /profile with 0px overflow and WCAG 2.2 AA in light and dark themes', async ({
+		browser,
+		wrappedEnv
+	}) => {
+		const { miru, adminCookie, aliceUserId } = wrappedEnv;
+
+		// Link a viewer account to alice so /profile fetches /api/v1/stats/highlights/current
+		const viewerUsername = 'alice_highlights_e2e';
+		const viewerPassword = 'ViewerPassword123!';
+		const rawAdminCookie = `${adminCookie.name}=${adminCookie.value}`;
+		await miru.apiCreateAccount(rawAdminCookie, {
+			username: viewerUsername,
+			password: viewerPassword,
+			role: 'USER',
+			linkedMediaUserIds: [aliceUserId]
+		});
+		const rawViewerCookie = await miru.apiLogin(viewerUsername, viewerPassword);
+		const [viewerCookieName, viewerCookieValue] = rawViewerCookie.split(/=(.*)/s);
+
+		for (const colorScheme of ['light', 'dark'] as const) {
+			const mobileCtx = await browser.newContext({
+				colorScheme,
+				reducedMotion: 'reduce',
+				timezoneId: 'America/New_York',
+				viewport: { width: 390, height: 844 }
+			});
+			await mobileCtx.addCookies([{ name: viewerCookieName, value: viewerCookieValue, url: miru.baseUrl }]);
+			const mobilePage = await mobileCtx.newPage();
+
+			await mobilePage.route('**/api/v1/stats/highlights/current*', async (route) => {
+				const response = await route.fetch();
+				expect(response.status()).toBe(200);
+				await route.fulfill({
+					response,
+					json: {
+						window: 'halloween',
+						title: 'Spooky Season',
+						theme: 'halloween',
+						isYearInReviewSeason: false,
+						yearInReviewYear: 2025,
+						computedAtMs: Date.now(),
+						patterns: [
+							{
+								id: 'seasonal:halloween_week_binge',
+								kind: 'halloween_week_binge',
+								family: 'seasonal',
+								theme: 'halloween',
+								surpriseScore: 0.91,
+								headline: 'October Thriller Streak',
+								subtitle: 'Watched 4 late-October favorites back to back',
+								metricLabel: '4 films',
+								mediaRef: {
+									serverId: '',
+									ratingKey: '101',
+									mediaType: 'movie',
+									title: 'Spirited Away',
+									year: 2001,
+									mediaAvailable: true
+								}
+							},
+							{
+								id: 'habits:night_owl',
+								kind: 'night_owl',
+								family: 'habits',
+								theme: null,
+								surpriseScore: 0.78,
+								headline: 'Night Owl Sessions',
+								subtitle: 'Most recent sessions wrapped up after midnight',
+								metricLabel: '1:10 AM avg',
+								mediaRef: null
+							}
+						]
+					}
+				});
+			});
+
+			await mobilePage.goto(`${miru.baseUrl}/profile`);
+			const highlightsRegion = mobilePage.getByRole('region', { name: 'Spooky Season' });
+			await expect(highlightsRegion).toBeVisible();
+			await expect(highlightsRegion.getByText('October Thriller Streak')).toBeVisible();
+			await expect(highlightsRegion.getByText('Night Owl Sessions')).toBeVisible();
+			await expect(
+				highlightsRegion.getByRole('link', { name: /Past Years in Review/ })
+			).toHaveAttribute('href', '/wrapped');
+
+			const hasOverflow = await mobilePage.evaluate(
+				() => document.documentElement.scrollWidth > document.documentElement.clientWidth
+			);
+			expect(hasOverflow).toBe(false);
+
+			const violations = await wcagViolations(mobilePage);
+			expect(violations).toEqual([]);
+
+			await highlightsRegion.getByRole('button', { name: /October Thriller Streak/ }).click();
+			await expect(mobilePage.getByRole('dialog')).toBeVisible();
+			await mobilePage.keyboard.press('Escape');
+
+			await mobileCtx.close();
+		}
+	});
 });

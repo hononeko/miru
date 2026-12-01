@@ -67,9 +67,10 @@ describe('Profile page (/profile)', () => {
 		expect(userLink.getAttribute('href')).toBe('/wrapped');
 		expect(userLink.textContent).toContain('View your annual playback highlights');
 		expect(userLink.querySelector('.miru-seasonal-sparkle')).toBeNull();
+		expect(userLink.querySelector('.miru-seasonal-shimmer')).toBeNull();
 		expect(userLink.querySelector('[data-badge="tag"]')).toBeNull();
 
-		// In-season (Dec 15): applies subtle seasonal accent + year tag
+		// In-season (Dec 15): applies calm pine seasonal accent, soft shimmer badge, and year tag
 		cleanup();
 		vi.setSystemTime(new Date(2026, 11, 15));
 		authStore.principal = { ...linkedUserPrincipal, role: 'ADMIN', linkedMediaUserIds: ['u-plex'] };
@@ -78,6 +79,8 @@ describe('Profile page (/profile)', () => {
 		expect(seasonalLink.textContent).toContain('View your annual playback highlights');
 		expect(seasonalLink.textContent).toContain('2026');
 		expect(seasonalLink.querySelector('.miru-seasonal-sparkle')).toBeTruthy();
+		expect(seasonalLink.querySelector('.miru-seasonal-shimmer')).toBeTruthy();
+		expect(seasonalLink.querySelector('[data-badge="tag"]')?.className).toContain('text-cyan-hi');
 
 		// Unlinked ADMIN sees server-wide subtitle
 		cleanup();

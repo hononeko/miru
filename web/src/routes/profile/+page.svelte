@@ -494,8 +494,8 @@
 			<span class="flex min-w-0 items-center gap-3.5">
 				<span
 					class={cn(
-						'flex h-10 w-10 shrink-0 items-center justify-center rounded-lg',
-						wrappedSeason ? 'bg-primary-soft text-primary-text' : 'bg-cyan-soft text-cyan-hi'
+						'flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-cyan-soft text-cyan-hi',
+						wrappedSeason && 'miru-seasonal-shimmer border border-cyan/25'
 					)}
 				>
 					<Sparkles
@@ -507,7 +507,7 @@
 					<span class="flex flex-wrap items-center gap-2 font-heading text-sm font-semibold text-fg-primary">
 						<span>Year in Review</span>
 						{#if wrappedSeason}
-							<Tag tone="primary" mono>{wrappedSeasonYear}</Tag>
+							<Tag tone="cyan" mono>{wrappedSeasonYear}</Tag>
 						{/if}
 					</span>
 					<span class="text-xs text-fg-secondary">

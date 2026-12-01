@@ -21,6 +21,19 @@
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { serversStore } from '$stores/servers.svelte';
 	import { cn, formatCount, formatDurationSec, formatStatPercent, statBarScale } from '$lib/utils';
+	import {
+		buildDuplicateTitleSet,
+		formatMediaTitleWithYear,
+		formatPeakActivitySubtitle,
+		formatRewatchedMeta,
+		formatTopMovieMeta,
+		formatTopShowMeta,
+		resolveTopMoviesRankingMode,
+		rewatchBadgeCount,
+		showsHaveViewerReach,
+		topMoviesCardHeading,
+		topMoviesModeCaption
+	} from '$lib/wrappedRanking';
 
 	type AdminWrappedScope = 'personal' | 'server';
 
@@ -182,24 +195,16 @@
 		return parts.length > 0 ? parts.join(' · ') : '—';
 	});
 
-	const hasRewatchedMovie = $derived(
-		(wrapped?.topMovies ?? []).some((movie) => movie.playCount > 1)
-	);
+	const topMoviesMode = $derived(resolveTopMoviesRankingMode(wrapped));
+	const visibleTopMovies = $derived((wrapped?.topMovies ?? []).slice(0, 5));
+	const visibleTopShows = $derived((wrapped?.topShows ?? []).slice(0, 5));
+	const movieDuplicateTitles = $derived(buildDuplicateTitleSet(visibleTopMovies));
+	const showDuplicateTitles = $derived(buildDuplicateTitleSet(visibleTopShows));
+	const topShowsHasViewers = $derived(showsHaveViewerReach(visibleTopShows));
 
 	const peakActivitySubtitle = $derived.by(() => {
 		if (!wrapped) return '';
-		const topMovie = wrapped.topMovies[0];
-		const topShow = wrapped.topShows[0];
-		if (topMovie?.title && topMovie.playCount > 1) {
-			return `Top movie: ${topMovie.title}`;
-		}
-		if (topShow?.title) {
-			return `Top show: ${topShow.title}`;
-		}
-		if (wrapped.uniqueMoviesCount > 0) {
-			return `${formatCount(wrapped.uniqueMoviesCount, 'movie', 'movies')} watched`;
-		}
-		return `${wrapped.year} peak cadence`;
+		return formatPeakActivitySubtitle(wrapped);
 	});
 
 	const monthBars = $derived.by<BarPoint[]>(() =>
@@ -472,36 +477,39 @@
 			{#if wrapped.topMovies.length > 0 || wrapped.topShows.length > 0 || wrapped.mostRewatched.length > 0}
 				<section class="grid grid-cols-1 gap-4 lg:grid-cols-3">
 					<div use:smoothResize class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none">
-						<div class="flex items-baseline justify-between gap-2">
+						<div class="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
 							<h2 class="font-heading text-sm font-semibold text-fg-primary">
-								Top Movies ({wrapped.year})
+								{topMoviesCardHeading(wrapped.year, topMoviesMode)}
 							</h2>
-							{#if wrapped.topMovies.length > 0}
+							{#if visibleTopMovies.length > 0}
 								<span class="text-xs text-fg-muted">
-									{hasRewatchedMovie ? 'By plays' : 'Watched once'}
+									{topMoviesModeCaption(topMoviesMode)}
 								</span>
 							{/if}
 						</div>
-						{#if wrapped.topMovies.length === 0}
+						{#if visibleTopMovies.length === 0}
 							<EmptyState compact title="No movies watched this year" />
 						{:else}
 							<div class="flex flex-col gap-2">
-								{#each wrapped.topMovies.slice(0, 5) as movie, idx (movie.ratingKey)}
+								{#each visibleTopMovies as movie, idx (movie.ratingKey)}
+									{@const movieLabel = formatMediaTitleWithYear(movie, movieDuplicateTitles)}
 									<button
 										type="button"
 										onclick={(e) => openMedia(movie, false, e.currentTarget)}
 										class="group flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg bg-elevated px-3 py-2 text-left transition-[background-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
 									>
 										<div class="flex min-w-0 items-center gap-2.5">
-											<span class="font-mono text-xs font-bold text-fg-secondary tabular-nums">
-												{String(idx + 1).padStart(2, '0')}
-											</span>
+											{#if topMoviesMode !== 'longest'}
+												<span class="font-mono text-xs font-bold text-fg-secondary tabular-nums">
+													{String(idx + 1).padStart(2, '0')}
+												</span>
+											{/if}
 											<div class="min-w-0">
 												<p class="truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-cyan-hi">
-													{movie.title}
+													{movieLabel}
 												</p>
 												<p class="font-mono text-xs text-fg-muted tabular-nums">
-													{formatCount(movie.playCount, 'play', 'plays')} · {formatDurationSec(movie.watchDurationSec)}
+													{formatTopMovieMeta(movie, topMoviesMode)}
 												</p>
 											</div>
 										</div>
@@ -516,14 +524,20 @@
 					</div>
 
 					<div use:smoothResize class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none">
-						<h2 class="font-heading text-sm font-semibold text-fg-primary">
-							Top Shows ({wrapped.year})
-						</h2>
-						{#if wrapped.topShows.length === 0}
+						<div class="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
+							<h2 class="font-heading text-sm font-semibold text-fg-primary">
+								Top Shows ({wrapped.year})
+							</h2>
+							{#if topShowsHasViewers}
+								<span class="text-xs text-fg-muted">Balanced by viewers &amp; activity</span>
+							{/if}
+						</div>
+						{#if visibleTopShows.length === 0}
 							<EmptyState compact title="No shows watched this year" />
 						{:else}
 							<div class="flex flex-col gap-2">
-								{#each wrapped.topShows.slice(0, 5) as show, idx (show.ratingKey || show.title)}
+								{#each visibleTopShows as show, idx (show.ratingKey || show.title)}
+									{@const showLabel = formatMediaTitleWithYear(show, showDuplicateTitles)}
 									<button
 										type="button"
 										onclick={(e) => openMedia(show, true, e.currentTarget)}
@@ -535,10 +549,10 @@
 											</span>
 											<div class="min-w-0">
 												<p class="truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-cyan-hi">
-													{show.title}
+													{showLabel}
 												</p>
 												<p class="font-mono text-xs text-fg-muted tabular-nums">
-													{formatCount(show.playCount, 'play', 'plays')} · {formatDurationSec(show.watchDurationSec)}
+													{formatTopShowMeta(show)}
 												</p>
 											</div>
 										</div>
@@ -575,12 +589,12 @@
 													{item.grandparentTitle ? `${item.grandparentTitle} · ${item.title}` : item.title}
 												</p>
 												<p class="font-mono text-xs text-fg-muted tabular-nums">
-													{formatCount(item.playCount, 'play', 'plays')} · {formatDurationSec(item.watchDurationSec)}
+													{formatRewatchedMeta(item)}
 												</p>
 											</div>
 										</div>
 										<div class="flex shrink-0 items-center gap-1.5">
-											<Tag tone="neutral" mono>{item.playCount}x</Tag>
+											<Tag tone="neutral" mono>{rewatchBadgeCount(item)}x</Tag>
 											<ChevronRight
 												class="h-4 w-4 shrink-0 text-fg-muted transition-[color,transform] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0"
 												aria-hidden="true"

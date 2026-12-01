@@ -304,41 +304,171 @@ describe('Year in Review (/wrapped)', () => {
 		expect(screen.queryByRole('heading', { name: `Monthly Activity (${currentYear})` })).toBeNull();
 	});
 
-	it('shows "By plays" caption and Top movie subtitle when movies were rewatched, and "Watched once" with Top show subtitle when every movie has 1 play', async () => {
+	it('shows "By watches" with Top movie subtitle when movies were rewatched, and reframes as Longest Films without #01 emphasis when topMoviesRankingMode is longest', async () => {
 		vi.spyOn(api, 'GET').mockResolvedValue({
 			data: makeWrapped(currentYear, 12, {
-				topMovies: [{ ratingKey: 'm-1', title: 'Spirited Away', playCount: 3, watchDurationSec: 21_600 }],
-				topShows: [{ ratingKey: 's-1', title: 'Severance', playCount: 9, watchDurationSec: 32_400 }]
+				topMoviesRankingMode: 'watches',
+				topMovies: [{ ratingKey: 'm-1', title: 'Spirited Away', playCount: 5, completedPlayCount: 3, watchDurationSec: 21_600 }],
+				topShows: [{ ratingKey: 's-1', title: 'Severance', playCount: 9, completedPlayCount: 8, watchDurationSec: 32_400 }],
+				mostRewatched: [
+					{
+						ratingKey: 'm-1',
+						mediaType: 'movie',
+						title: 'Spirited Away',
+						playCount: 5,
+						completedPlayCount: 3,
+						rewatchCount: 2,
+						uniqueRewatchers: null,
+						watchDurationSec: 21_600
+					}
+				]
 			}),
 			response: new Response(null, { status: 200 })
 		} as never);
 
 		render(WrappedPage);
-		await waitFor(() => expect(screen.getByText('By plays')).toBeTruthy());
+		await waitFor(() => expect(screen.getByText('By watches')).toBeTruthy());
+		expect(screen.getByRole('heading', { name: `Top Movies (${currentYear})` })).toBeTruthy();
 		expect(screen.getByText('Top movie: Spirited Away')).toBeTruthy();
+		expect(screen.getAllByText('3 watches · 6h 0m').length).toBeGreaterThanOrEqual(2);
+		expect(screen.getByText('3x')).toBeTruthy();
+		expect(screen.queryByText('5x')).toBeNull();
 
 		cleanup();
 		clearRouteCache();
 
 		vi.spyOn(api, 'GET').mockResolvedValue({
 			data: makeWrapped(currentYear, 12, {
+				topMoviesRankingMode: 'longest',
 				uniqueMoviesCount: 4,
 				topMovies: [
-					{ ratingKey: 'm-epic', title: 'Three Hour Epic', playCount: 1, watchDurationSec: 10_800 },
-					{ ratingKey: 'm-indie', title: 'Indie Film', playCount: 1, watchDurationSec: 5_400 }
+					{ ratingKey: 'm-epic', title: 'Three Hour Epic', playCount: 1, completedPlayCount: 1, watchDurationSec: 10_800 },
+					{ ratingKey: 'm-indie', title: 'Indie Film', playCount: 1, completedPlayCount: 1, watchDurationSec: 5_400 }
 				],
-				topShows: [{ ratingKey: 's-1', title: 'Severance', playCount: 8, watchDurationSec: 28_800 }],
+				topShows: [{ ratingKey: 's-1', title: 'Severance', playCount: 8, completedPlayCount: 8, watchDurationSec: 28_800 }],
 				mostRewatched: []
 			}),
 			response: new Response(null, { status: 200 })
 		} as never);
 
 		render(WrappedPage);
-		await waitFor(() => expect(screen.getByText('Watched once')).toBeTruthy());
+		await waitFor(() =>
+			expect(screen.getByRole('heading', { name: `Longest Films (${currentYear})` })).toBeTruthy()
+		);
+		expect(screen.getByText('No movies rewatched this year')).toBeTruthy();
 		expect(screen.getByText('Top show: Severance')).toBeTruthy();
 		expect(screen.queryByText('Top movie: Three Hour Epic')).toBeNull();
-		// Top Movies list itself remains visible
-		expect(screen.getByText('Three Hour Epic')).toBeTruthy();
+		const epicBtn = screen.getByRole('button', { name: /Three Hour Epic/ });
+		expect(within(epicBtn).queryByText('01')).toBeNull();
+		expect(within(epicBtn).getByText('3h 0m · 1 watch')).toBeTruthy();
 		expect(screen.getByText('Indie Film')).toBeTruthy();
+
+		// When no shows exist either, KPI subtitle falls back to Longest film instead of Top movie
+		cleanup();
+		clearRouteCache();
+
+		vi.spyOn(api, 'GET').mockResolvedValue({
+			data: makeWrapped(currentYear, 4, {
+				topMoviesRankingMode: 'longest',
+				uniqueMoviesCount: 2,
+				uniqueShowsCount: 0,
+				topMovies: [
+					{ ratingKey: 'm-epic', title: 'Three Hour Epic', playCount: 1, completedPlayCount: 1, watchDurationSec: 10_800 }
+				],
+				topShows: [],
+				mostRewatched: []
+			}),
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		render(WrappedPage);
+		await waitFor(() => expect(screen.getByText('Longest film: Three Hour Epic')).toBeTruthy());
+		expect(screen.queryByText('Top movie: Three Hour Epic')).toBeNull();
+	});
+
+	it('renders canonical viewers, duplicate-title years, Hybrid 3b Top Shows context, and true rewatch counts on Server-wide Wrapped', async () => {
+		authStore.principal = {
+			...authStore.principal!,
+			accountId: 'acc-admin',
+			username: 'admin',
+			role: 'ADMIN',
+			linkedMediaUserIds: []
+		};
+		vi.spyOn(api, 'GET').mockResolvedValue({
+			data: makeWrapped(currentYear, 95, {
+				topMoviesRankingMode: 'viewers',
+				topMovies: [
+					{
+						ratingKey: 'm-dune-2021',
+						title: 'Dune',
+						year: 2021,
+						playCount: 8,
+						completedPlayCount: 6,
+						uniqueViewers: 5,
+						watchDurationSec: 54_000
+					},
+					{
+						ratingKey: 'm-dune-1984',
+						title: 'Dune',
+						year: 1984,
+						playCount: 3,
+						completedPlayCount: 2,
+						uniqueViewers: 2,
+						watchDurationSec: 16_200
+					}
+				],
+				topShows: [
+					{
+						ratingKey: 's-1',
+						title: 'Severance',
+						playCount: 30,
+						completedPlayCount: 24,
+						uniqueViewers: 6,
+						watchDurationSec: 86_400
+					}
+				],
+				mostRewatched: [
+					{
+						ratingKey: 'm-dune-2021',
+						mediaType: 'movie',
+						title: 'Dune',
+						playCount: 10,
+						completedPlayCount: 6,
+						rewatchCount: 4,
+						uniqueRewatchers: 2,
+						watchDurationSec: 54_000
+					},
+					{
+						ratingKey: 'm-akira',
+						mediaType: 'movie',
+						title: 'Akira',
+						playCount: 5,
+						completedPlayCount: 3,
+						rewatchCount: 2,
+						uniqueRewatchers: 1,
+						watchDurationSec: 21_600
+					}
+				]
+			}),
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		render(WrappedPage);
+
+		await waitFor(() => expect(screen.getByText('By viewers')).toBeTruthy());
+		expect(screen.getByText('Top movie: Dune (2021)')).toBeTruthy();
+		expect(screen.getByText('Dune (2021)')).toBeTruthy();
+		expect(screen.getByText('Dune (1984)')).toBeTruthy();
+		expect(screen.getByText('5 viewers · 6 watches · 15h 0m')).toBeTruthy();
+		expect(screen.getByText('2 viewers · 2 watches · 4h 30m')).toBeTruthy();
+
+		expect(screen.getByText('Balanced by viewers & activity')).toBeTruthy();
+		expect(screen.getByText('6 viewers · 24 plays · 24h 0m')).toBeTruthy();
+
+		expect(screen.getByText('6x')).toBeTruthy();
+		expect(screen.queryByText('10x')).toBeNull();
+		expect(screen.getByText('2 viewers rewatched · 4 rewatches · 15h 0m')).toBeTruthy();
+		expect(screen.getByText('3x')).toBeTruthy();
+		expect(screen.getByText('1 viewer · 2 rewatches · 6h 0m')).toBeTruthy();
 	});
 });

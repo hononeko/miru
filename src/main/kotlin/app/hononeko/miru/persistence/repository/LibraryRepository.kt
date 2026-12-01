@@ -176,6 +176,30 @@ interface LibraryRepository {
         serverId: String,
         sectionKey: String,
     ): Either<MiruError.PersistenceError, Set<String>> = Either.Right(emptySet())
+
+    /** Subset of [ratingKeys] already cached for ([serverId], [sectionKey]), avoiding full section key scans. */
+    suspend fun findExistingRatingKeys(
+        serverId: String,
+        sectionKey: String,
+        ratingKeys: Set<String>,
+    ): Either<MiruError.PersistenceError, Set<String>> =
+        if (ratingKeys.isEmpty()) {
+            Either.Right(emptySet())
+        } else {
+            findCachedRatingKeys(serverId, sectionKey).map { cached -> cached.intersect(ratingKeys) }
+        }
+
+    /** Aggregate `(totalSizeBytes, totalDurationMs)` across cached items for ([serverId], [sectionKey]). */
+    suspend fun summarizeCachedSectionMedia(
+        serverId: String,
+        sectionKey: String,
+    ): Either<MiruError.PersistenceError, Pair<Long, Long>> = Either.Right(0L to 0L)
+
+    /**
+     * Compacts snapshots older than the UTC day containing [olderThanMs] down to the latest snapshot per
+     * `(server_id, section_key, utc_day)`, returning the number of deleted rows.
+     */
+    suspend fun compactSnapshots(olderThanMs: Long): Either<MiruError.PersistenceError, Int> = Either.Right(0)
 }
 
 class ExposedLibraryRepository(
@@ -1021,6 +1045,100 @@ class ExposedLibraryRepository(
                     (MediaItemsCacheTable.serverId eq serverId) and (MediaItemsCacheTable.sectionKey eq sectionKey)
                 }.mapTo(linkedSetOf()) { it[MediaItemsCacheTable.ratingKey] }
         }
+
+    override suspend fun findExistingRatingKeys(
+        serverId: String,
+        sectionKey: String,
+        ratingKeys: Set<String>,
+    ): Either<MiruError.PersistenceError, Set<String>> {
+        if (ratingKeys.isEmpty()) return Either.Right(emptySet())
+        return readDatabase.exposedReadQuery("library_find_existing_rating_keys") {
+            val existing = linkedSetOf<String>()
+            ratingKeys.chunked(BATCH_SIZE).forEach { chunk ->
+                MediaItemsCacheTable
+                    .select(MediaItemsCacheTable.ratingKey)
+                    .where {
+                        (MediaItemsCacheTable.serverId eq serverId) and
+                            (MediaItemsCacheTable.sectionKey eq sectionKey) and
+                            (MediaItemsCacheTable.ratingKey inList chunk)
+                    }.forEach { row ->
+                        existing += row[MediaItemsCacheTable.ratingKey]
+                    }
+            }
+            existing
+        }
+    }
+
+    override suspend fun summarizeCachedSectionMedia(
+        serverId: String,
+        sectionKey: String,
+    ): Either<MiruError.PersistenceError, Pair<Long, Long>> =
+        readDatabase.exposedReadQuery("library_summarize_cached_section_media") {
+            val sql =
+                """
+                SELECT
+                    COALESCE(SUM(CASE WHEN file_size_bytes > 0 THEN file_size_bytes ELSE 0 END), 0) AS total_size_bytes,
+                    COALESCE(SUM(CASE WHEN duration_ms > 0 THEN duration_ms ELSE 0 END), 0) AS total_duration_ms
+                FROM media_items_cache
+                WHERE server_id = ? AND section_key = ?
+                """.trimIndent()
+            val args =
+                listOf<Pair<IColumnType<*>, Any?>>(
+                    TextColumnType() to serverId,
+                    TextColumnType() to sectionKey,
+                )
+            exec(sql, args = args, explicitStatementType = StatementType.SELECT) { rs ->
+                if (rs.next()) {
+                    rs.getLong("total_size_bytes") to rs.getLong("total_duration_ms")
+                } else {
+                    0L to 0L
+                }
+            } ?: (0L to 0L)
+        }
+
+    override suspend fun compactSnapshots(olderThanMs: Long): Either<MiruError.PersistenceError, Int> {
+        if (olderThanMs <= Long.MIN_VALUE + MILLIS_PER_DAY) return Either.Right(0)
+        val alignedCutoffMs = Math.floorDiv(olderThanMs, MILLIS_PER_DAY) * MILLIS_PER_DAY
+        return database.exposedQuery("library_compact_snapshots") {
+            val utcDayExpr =
+                "((captured_at_ms - (((captured_at_ms % $MILLIS_PER_DAY) + $MILLIS_PER_DAY) % $MILLIS_PER_DAY))" +
+                    " / $MILLIS_PER_DAY)"
+            val selectSql =
+                """
+                SELECT id
+                FROM (
+                    SELECT
+                        id,
+                        ROW_NUMBER() OVER (
+                            PARTITION BY server_id, section_key, $utcDayExpr
+                            ORDER BY captured_at_ms DESC, id DESC
+                        ) AS row_num
+                    FROM library_snapshots
+                    WHERE captured_at_ms < ?
+                ) ranked
+                WHERE row_num > 1
+                """.trimIndent()
+            val idsToDelete =
+                exec(
+                    selectSql,
+                    args = listOf(LongColumnType() to alignedCutoffMs),
+                    explicitStatementType = StatementType.SELECT,
+                ) { rs ->
+                    val ids = mutableListOf<String>()
+                    while (rs.next()) {
+                        ids += rs.getString("id")
+                    }
+                    ids
+                }.orEmpty()
+            if (idsToDelete.isEmpty()) return@exposedQuery 0
+
+            var deleted = 0
+            idsToDelete.chunked(BATCH_SIZE).forEach { chunk ->
+                deleted += LibrarySnapshotsTable.deleteWhere { LibrarySnapshotsTable.id inList chunk }
+            }
+            deleted
+        }
+    }
 
     private companion object {
         const val BATCH_SIZE = 500

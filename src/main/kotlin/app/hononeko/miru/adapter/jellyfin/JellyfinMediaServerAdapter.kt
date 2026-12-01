@@ -216,6 +216,38 @@ class JellyfinMediaServerAdapter(
         size: Int,
         mediaTypeCode: Int?,
     ): Either<MiruError, LibraryItemsPage> =
+        fetchLibraryItemsPage(
+            sectionKey = sectionKey,
+            start = start,
+            size = size,
+            mediaTypeCode = mediaTypeCode,
+            sortBy = null,
+            sortOrder = null,
+        )
+
+    override suspend fun fetchRecentLibraryItems(
+        sectionKey: String,
+        start: Int,
+        size: Int,
+        mediaTypeCode: Int?,
+    ): Either<MiruError, LibraryItemsPage> =
+        fetchLibraryItemsPage(
+            sectionKey = sectionKey,
+            start = start,
+            size = size,
+            mediaTypeCode = mediaTypeCode,
+            sortBy = "DateCreated",
+            sortOrder = "Descending",
+        )
+
+    private suspend fun fetchLibraryItemsPage(
+        sectionKey: String,
+        start: Int,
+        size: Int,
+        mediaTypeCode: Int?,
+        sortBy: String?,
+        sortOrder: String?,
+    ): Either<MiruError, LibraryItemsPage> =
         either {
             validateId(sectionKey, "sectionKey").bind()
             ensure(start >= 0) {
@@ -244,6 +276,12 @@ class JellyfinMediaServerAdapter(
                     parameter("Limit", size)
                     parameter("Fields", ITEM_QUERY_FIELDS)
                     parameter("IncludeItemTypes", includeTypes)
+                    if (sortBy != null) {
+                        parameter("SortBy", sortBy)
+                    }
+                    if (sortOrder != null) {
+                        parameter("SortOrder", sortOrder)
+                    }
                 }.bind()
 
             JellyfinMapper.mapLibraryItemsPage(

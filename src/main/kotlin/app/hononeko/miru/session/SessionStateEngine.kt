@@ -64,9 +64,11 @@ class SessionStateEngine(
     private val clock: () -> Long = System::currentTimeMillis,
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
     private val transactionRunner: DatabaseTransactionRunner = DatabaseTransactionRunner.Noop,
+    private val userLastSeenThrottleMs: Long = DEFAULT_USER_LAST_SEEN_THROTTLE_MS,
 ) : ActiveSessionsSink {
     init {
         require(missedPollsThreshold >= 1) { "missedPollsThreshold must be >= 1" }
+        require(userLastSeenThrottleMs >= 0L) { "userLastSeenThrottleMs must be >= 0" }
     }
 
     private data class TrackedSession(
@@ -79,6 +81,7 @@ class SessionStateEngine(
     private class WorkingState(
         val tracked: LinkedHashMap<ActiveSessionKey, TrackedSession>,
         val liveTechByKey: LinkedHashMap<ActiveSessionKey, StreamTechnicalInfo>,
+        val lastPersistedUserSeenMs: HashMap<String, Long>,
         var recovered: Boolean,
         var sessionSetChanged: Boolean = false,
     )
@@ -87,6 +90,7 @@ class SessionStateEngine(
     private val mutex = Mutex()
     private val tracked = linkedMapOf<ActiveSessionKey, TrackedSession>()
     private val liveTechByKey = linkedMapOf<ActiveSessionKey, StreamTechnicalInfo>()
+    private val lastPersistedUserSeenMs = hashMapOf<String, Long>()
     private var recovered = false
 
     // Bumped under the mutex after every change to which sessions exist, so a reader can tell whether the sessions
@@ -131,6 +135,7 @@ class SessionStateEngine(
         mutex.withLock {
             tracked.clear()
             liveTechByKey.clear()
+            lastPersistedUserSeenMs.clear()
             recovered = false
             sessionSetVersion.incrementAndGet()
         }
@@ -170,6 +175,7 @@ class SessionStateEngine(
                                 ensureRecovered(serverId, working)
                                 val nowMs = clock()
                                 val events = mutableListOf<SessionEvent>()
+                                val pendingSessionUpserts = linkedMapOf<ActiveSessionKey, ActiveSessionRecord>()
 
                                 val incomingKeys = HashSet<ActiveSessionKey>(snapshots.size)
                                 val incomingSessionKeys = HashSet<String>(snapshots.size)
@@ -186,9 +192,9 @@ class SessionStateEngine(
                                     val existing = working.tracked[key]
                                     val event =
                                         if (existing == null) {
-                                            handleNewSnapshot(serverId, key, snapshot, nowMs, working)
+                                            handleNewSnapshot(serverId, key, snapshot, nowMs, working, pendingSessionUpserts)
                                         } else {
-                                            handleOngoingSnapshot(serverId, existing, snapshot, nowMs, working)
+                                            handleOngoingSnapshot(serverId, existing, snapshot, nowMs, working, pendingSessionUpserts)
                                         }
                                     if (event != null) {
                                         events += event
@@ -198,10 +204,23 @@ class SessionStateEngine(
                                 for ((key, prev) in working.tracked.entries.toList()) {
                                     if (key in incomingKeys) continue
                                     val reportedStopped = stopped.any { it.matches(key.sessionKey, key.ratingKey) }
-                                    val event = handleMissingSession(serverId, prev, incomingSessionKeys, reportedStopped, nowMs, working)
+                                    val event =
+                                        handleMissingSession(
+                                            serverId = serverId,
+                                            prev = prev,
+                                            incomingSessionKeys = incomingSessionKeys,
+                                            reportedStopped = reportedStopped,
+                                            nowMs = nowMs,
+                                            working = working,
+                                            pendingSessionUpserts = pendingSessionUpserts,
+                                        )
                                     if (event != null) {
                                         events += event
                                     }
+                                }
+
+                                if (pendingSessionUpserts.isNotEmpty()) {
+                                    activeSessionRepository.upsertBatch(pendingSessionUpserts.values.toList()).bind()
                                 }
 
                                 events.toList()
@@ -295,6 +314,7 @@ class SessionStateEngine(
         WorkingState(
             tracked = LinkedHashMap(tracked),
             liveTechByKey = LinkedHashMap(liveTechByKey),
+            lastPersistedUserSeenMs = HashMap(lastPersistedUserSeenMs),
             recovered = recovered,
         )
 
@@ -303,6 +323,8 @@ class SessionStateEngine(
         tracked.putAll(working.tracked)
         liveTechByKey.clear()
         liveTechByKey.putAll(working.liveTechByKey)
+        lastPersistedUserSeenMs.clear()
+        lastPersistedUserSeenMs.putAll(working.lastPersistedUserSeenMs)
         recovered = working.recovered
         if (working.sessionSetChanged) {
             sessionSetVersion.incrementAndGet()
@@ -336,12 +358,14 @@ class SessionStateEngine(
         snapshot: ActiveStreamSnapshot,
         nowMs: Long,
         working: WorkingState,
+        pendingSessionUpserts: MutableMap<ActiveSessionKey, ActiveSessionRecord>,
     ): SessionEvent? {
         if (snapshot.state == PlaybackState.STOPPED) {
             return null
         }
 
         val userId = resolveUserId(serverId, snapshot.user, nowMs)
+        working.lastPersistedUserSeenMs[userId] = nowMs
         val record =
             buildActiveSessionRecord(
                 serverId = serverId,
@@ -353,7 +377,7 @@ class SessionStateEngine(
                 pausedDurationSec = 0,
                 fallbackDurationMs = 0L,
             )
-        activeSessionRepository.upsert(record).bind()
+        pendingSessionUpserts[key] = record
         working.tracked[key] = TrackedSession(record = record, pausedDurationMs = 0L, fromCrashRecovery = false)
         working.liveTechByKey[key] = snapshot.technical
         working.sessionSetChanged = true
@@ -372,10 +396,12 @@ class SessionStateEngine(
         snapshot: ActiveStreamSnapshot,
         nowMs: Long,
         working: WorkingState,
+        pendingSessionUpserts: MutableMap<ActiveSessionKey, ActiveSessionRecord>,
     ): SessionEvent? {
         val totalPausedMs = accumulatePauseDurationMs(prev, nowMs)
 
         if (snapshot.state == PlaybackState.STOPPED) {
+            pendingSessionUpserts.remove(prev.record.key)
             val effectiveViewOffsetMs =
                 if (snapshot.viewOffsetMs > 0L) snapshot.viewOffsetMs else prev.record.viewOffsetMs
             val stoppedRecord =
@@ -397,7 +423,11 @@ class SessionStateEngine(
             )
         }
 
-        userRepository.updateLastSeen(prev.record.userId, lastSeenAtMs = nowMs).bind()
+        val lastPersisted = working.lastPersistedUserSeenMs[prev.record.userId]
+        if (lastPersisted == null || nowMs - lastPersisted >= userLastSeenThrottleMs) {
+            userRepository.updateLastSeen(prev.record.userId, lastSeenAtMs = nowMs).bind()
+            working.lastPersistedUserSeenMs[prev.record.userId] = nowMs
+        }
 
         val updated =
             buildActiveSessionRecord(
@@ -410,7 +440,7 @@ class SessionStateEngine(
                 pausedDurationSec = (totalPausedMs / MILLIS_PER_SECOND).toInt(),
                 fallbackDurationMs = prev.record.media.durationMs,
             )
-        activeSessionRepository.upsert(updated).bind()
+        pendingSessionUpserts[prev.record.key] = updated
         working.tracked[prev.record.key] =
             TrackedSession(
                 record = updated,
@@ -431,6 +461,7 @@ class SessionStateEngine(
         )
     }
 
+    @Suppress("LongParameterList")
     private suspend fun Raise<MiruError>.handleMissingSession(
         serverId: String,
         prev: TrackedSession,
@@ -438,6 +469,7 @@ class SessionStateEngine(
         reportedStopped: Boolean,
         nowMs: Long,
         working: WorkingState,
+        pendingSessionUpserts: MutableMap<ActiveSessionKey, ActiveSessionRecord>,
     ): SessionEvent? {
         if (prev.fromCrashRecovery) {
             return finalizeSession(
@@ -486,7 +518,7 @@ class SessionStateEngine(
         }
 
         val updated = prev.record.copy(missedPolls = nextMissedPolls)
-        activeSessionRepository.upsert(updated).bind()
+        pendingSessionUpserts[prev.record.key] = updated
         working.tracked[prev.record.key] = prev.copy(record = updated)
         return null
     }
@@ -541,6 +573,14 @@ class SessionStateEngine(
                 ).bind()
 
         removeTrackedSession(record.key, working)
+
+        if (outcome != SessionFinalizationOutcome.AlreadyFinalized && reason != StopReason.CRASH_RECOVERY) {
+            val lastPersisted = working.lastPersistedUserSeenMs[record.userId] ?: Long.MIN_VALUE
+            if (stoppedAtMs > lastPersisted) {
+                userRepository.updateLastSeen(record.userId, lastSeenAtMs = stoppedAtMs).bind()
+                working.lastPersistedUserSeenMs[record.userId] = stoppedAtMs
+            }
+        }
 
         return when (outcome) {
             SessionFinalizationOutcome.AlreadyFinalized -> {
@@ -769,6 +809,7 @@ class SessionStateEngine(
 
     companion object {
         const val DEFAULT_MISSED_POLLS_THRESHOLD = 2
+        const val DEFAULT_USER_LAST_SEEN_THROTTLE_MS = 60_000L
         private const val LOCAL_OWNER_EXTERNAL_ID = "1"
     }
 }

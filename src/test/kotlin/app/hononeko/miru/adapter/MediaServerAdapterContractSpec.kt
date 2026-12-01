@@ -34,6 +34,8 @@ object MediaServerAdapterContractSpec {
 
         fun assertAuthHeader(request: HttpRequestData)
 
+        fun assertRecentItemsQueryParams(request: HttpRequestData)
+
         fun createHealthyAdapter(): Pair<MediaServerAdapter, () -> List<HttpRequestData>>
 
         fun createEmptySessionsAdapter(): MediaServerAdapter
@@ -182,6 +184,34 @@ object MediaServerAdapterContractSpec {
             adapter.fetchLibraryItems(harness.showsSectionKey, start = 0, size = 10, mediaTypeCode = -2)
                 .shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
             recorded().size shouldBe callsBeforeValidation
+        }
+
+        test("[$label] fetchRecentLibraryItems sends newest-first sort query parameters and validates pagination inputs") {
+            val (adapter, recorded) = harness.createHealthyAdapter()
+
+            val recentPage =
+                adapter
+                    .fetchRecentLibraryItems(harness.showsSectionKey, start = 5, size = 2, mediaTypeCode = 4)
+                    .shouldBeRight()
+            recentPage.totalSize shouldBe 25
+            recentPage.offset shouldBe 5
+            recentPage.items shouldHaveSize 1
+            recentPage.items.single().mediaType shouldBe MediaType.EPISODE
+
+            val request = recorded().last()
+            harness.assertAuthHeader(request)
+            harness.assertRecentItemsQueryParams(request)
+
+            val callsBeforeBad = recorded().size
+            adapter.fetchRecentLibraryItems("", start = 0, size = 10)
+                .shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
+            adapter.fetchRecentLibraryItems(harness.showsSectionKey, start = -1, size = 10)
+                .shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
+            adapter.fetchRecentLibraryItems(harness.showsSectionKey, start = 0, size = 0)
+                .shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
+            adapter.fetchRecentLibraryItems(harness.showsSectionKey, start = 0, size = 10, mediaTypeCode = 0)
+                .shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
+            recorded().size shouldBe callsBeforeBad
         }
     }
 

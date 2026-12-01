@@ -8,10 +8,13 @@ import app.hononeko.miru.persistence.model.ActiveSessionKey
 import app.hononeko.miru.persistence.model.ActiveSessionRecord
 import app.hononeko.miru.persistence.table.ActiveSessionsTable
 import arrow.core.Either
+import arrow.core.raise.either
 import org.jetbrains.exposed.v1.core.SortOrder
 import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.eq
+import org.jetbrains.exposed.v1.core.statements.UpdateBuilder
 import org.jetbrains.exposed.v1.jdbc.Database
+import org.jetbrains.exposed.v1.jdbc.batchUpsert
 import org.jetbrains.exposed.v1.jdbc.deleteWhere
 import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.selectAll
@@ -19,6 +22,13 @@ import org.jetbrains.exposed.v1.jdbc.upsert
 
 interface ActiveSessionRepository {
     suspend fun upsert(session: ActiveSessionRecord): Either<MiruError.PersistenceError, Unit>
+
+    suspend fun upsertBatch(sessions: List<ActiveSessionRecord>): Either<MiruError.PersistenceError, Unit> =
+        either {
+            for (session in sessions) {
+                upsert(session).bind()
+            }
+        }
 
     suspend fun findByKey(key: ActiveSessionKey): Either<MiruError.PersistenceError, ActiveSessionRecord?>
 
@@ -50,49 +60,74 @@ class ExposedActiveSessionRepository(
                     ActiveSessionsTable.serverId,
                     ActiveSessionsTable.sessionKey,
                     ActiveSessionsTable.ratingKey,
-                ) {
-                    it[serverId] = session.serverId
-                    it[sessionKey] = session.sessionKey
-                    it[ratingKey] = session.media.ratingKey
-                    it[sessionId] = session.sessionId
-                    it[userId] = session.userId
-                    it[mediaType] = session.media.mediaType
-                    it[title] = session.media.title
-                    it[parentTitle] = session.media.parentTitle
-                    it[grandparentTitle] = session.media.grandparentTitle
-                    it[parentIndex] = session.media.parentIndex
-                    it[mediaIndex] = session.media.mediaIndex
-                    it[year] = session.media.year
-                    it[thumbPath] = session.media.thumbPath
-                    it[librarySectionKey] = session.media.librarySectionKey
-                    it[durationMs] = session.media.durationMs
-                    it[viewOffsetMs] = session.viewOffsetMs
-                    it[state] = session.state
-                    it[streamDecision] = session.streamTech.streamDecision
-                    it[videoDecision] = session.streamTech.videoDecision
-                    it[audioDecision] = session.streamTech.audioDecision
-                    it[hwTranscode] = session.streamTech.hwTranscode
-                    it[videoCodec] = session.streamTech.videoCodec
-                    it[audioCodec] = session.streamTech.audioCodec
-                    it[videoResolution] = session.streamTech.videoResolution
-                    it[bandwidthKbps] = session.streamTech.bandwidthKbps
-                    it[transcodeVideoCodec] = session.streamTech.transcodeVideoCodec
-                    it[transcodeAudioCodec] = session.streamTech.transcodeAudioCodec
-                    it[container] = session.streamTech.container
-                    it[transcodeContainer] = session.streamTech.transcodeContainer
-                    it[subtitleDecision] = session.streamTech.subtitleDecision
-                    it[playerName] = session.player.playerName
-                    it[playerPlatform] = session.player.playerPlatform
-                    it[playerProduct] = session.player.playerProduct
-                    it[playerMachineId] = session.player.playerMachineId
-                    it[ipAddress] = session.player.ipAddress
-                    it[location] = session.player.location
-                    it[startedAtMs] = session.startedAtMs
-                    it[lastSeenAtMs] = session.lastSeenAtMs
-                    it[pausedDurationSec] = session.pausedDurationSec
-                    it[missedPolls] = session.missedPolls
+                ) { statement ->
+                    applySessionColumns(statement, session)
                 }
             }.map { }
+
+    override suspend fun upsertBatch(sessions: List<ActiveSessionRecord>): Either<MiruError.PersistenceError, Unit> {
+        if (sessions.isEmpty()) return Either.Right(Unit)
+        return database
+            .exposedQuery("active_session_upsert_batch") {
+                sessions.chunked(BATCH_SIZE).forEach { chunk ->
+                    ActiveSessionsTable.batchUpsert(
+                        data = chunk,
+                        ActiveSessionsTable.serverId,
+                        ActiveSessionsTable.sessionKey,
+                        ActiveSessionsTable.ratingKey,
+                        shouldReturnGeneratedValues = false,
+                    ) { session ->
+                        applySessionColumns(this, session)
+                    }
+                }
+            }.map { }
+    }
+
+    private fun applySessionColumns(
+        statement: UpdateBuilder<*>,
+        session: ActiveSessionRecord,
+    ) {
+        statement[ActiveSessionsTable.serverId] = session.serverId
+        statement[ActiveSessionsTable.sessionKey] = session.sessionKey
+        statement[ActiveSessionsTable.ratingKey] = session.media.ratingKey
+        statement[ActiveSessionsTable.sessionId] = session.sessionId
+        statement[ActiveSessionsTable.userId] = session.userId
+        statement[ActiveSessionsTable.mediaType] = session.media.mediaType
+        statement[ActiveSessionsTable.title] = session.media.title
+        statement[ActiveSessionsTable.parentTitle] = session.media.parentTitle
+        statement[ActiveSessionsTable.grandparentTitle] = session.media.grandparentTitle
+        statement[ActiveSessionsTable.parentIndex] = session.media.parentIndex
+        statement[ActiveSessionsTable.mediaIndex] = session.media.mediaIndex
+        statement[ActiveSessionsTable.year] = session.media.year
+        statement[ActiveSessionsTable.thumbPath] = session.media.thumbPath
+        statement[ActiveSessionsTable.librarySectionKey] = session.media.librarySectionKey
+        statement[ActiveSessionsTable.durationMs] = session.media.durationMs
+        statement[ActiveSessionsTable.viewOffsetMs] = session.viewOffsetMs
+        statement[ActiveSessionsTable.state] = session.state
+        statement[ActiveSessionsTable.streamDecision] = session.streamTech.streamDecision
+        statement[ActiveSessionsTable.videoDecision] = session.streamTech.videoDecision
+        statement[ActiveSessionsTable.audioDecision] = session.streamTech.audioDecision
+        statement[ActiveSessionsTable.hwTranscode] = session.streamTech.hwTranscode
+        statement[ActiveSessionsTable.videoCodec] = session.streamTech.videoCodec
+        statement[ActiveSessionsTable.audioCodec] = session.streamTech.audioCodec
+        statement[ActiveSessionsTable.videoResolution] = session.streamTech.videoResolution
+        statement[ActiveSessionsTable.bandwidthKbps] = session.streamTech.bandwidthKbps
+        statement[ActiveSessionsTable.transcodeVideoCodec] = session.streamTech.transcodeVideoCodec
+        statement[ActiveSessionsTable.transcodeAudioCodec] = session.streamTech.transcodeAudioCodec
+        statement[ActiveSessionsTable.container] = session.streamTech.container
+        statement[ActiveSessionsTable.transcodeContainer] = session.streamTech.transcodeContainer
+        statement[ActiveSessionsTable.subtitleDecision] = session.streamTech.subtitleDecision
+        statement[ActiveSessionsTable.playerName] = session.player.playerName
+        statement[ActiveSessionsTable.playerPlatform] = session.player.playerPlatform
+        statement[ActiveSessionsTable.playerProduct] = session.player.playerProduct
+        statement[ActiveSessionsTable.playerMachineId] = session.player.playerMachineId
+        statement[ActiveSessionsTable.ipAddress] = session.player.ipAddress
+        statement[ActiveSessionsTable.location] = session.player.location
+        statement[ActiveSessionsTable.startedAtMs] = session.startedAtMs
+        statement[ActiveSessionsTable.lastSeenAtMs] = session.lastSeenAtMs
+        statement[ActiveSessionsTable.pausedDurationSec] = session.pausedDurationSec
+        statement[ActiveSessionsTable.missedPolls] = session.missedPolls
+    }
 
     override suspend fun findByKey(key: ActiveSessionKey): Either<MiruError.PersistenceError, ActiveSessionRecord?> =
         readDatabase.exposedReadQuery("active_session_find_by_key") {
@@ -173,4 +208,8 @@ class ExposedActiveSessionRepository(
             }
             deleted
         }
+
+    private companion object {
+        const val BATCH_SIZE = 500
+    }
 }

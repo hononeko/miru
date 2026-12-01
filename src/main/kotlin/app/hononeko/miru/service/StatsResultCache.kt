@@ -84,6 +84,8 @@ data class StatsCacheKey<T : Any>(
     val metric: AnalyticsMetric,
     /** The UTC day a rolling window ends on, so it moves on at midnight without a write; null for fixed periods. */
     val utcDay: Long?,
+    /** Optional IANA time zone ID (e.g. Wrapped `?tz=`), keeping timezone-dependent payloads isolated. */
+    val timeZoneId: String? = null,
 )
 
 fun interface StatsCacheListener {

@@ -12,8 +12,10 @@ import app.hononeko.miru.persistence.model.DailyPlaybackStatsRollup
 import app.hononeko.miru.persistence.model.HistoryFilter
 import app.hononeko.miru.persistence.model.HourlyPlayBucket
 import app.hononeko.miru.persistence.model.LibrarySectionRecord
+import app.hononeko.miru.persistence.model.MediaItemCacheRecord
 import app.hononeko.miru.persistence.model.MediaMetadataRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
+import app.hononeko.miru.persistence.model.MovieImportDayBucket
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.PlayerRecord
 import app.hononeko.miru.persistence.model.RewatchedMediaRollupCandidate
@@ -32,6 +34,7 @@ import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
 import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.STATS_ROLLUP_VERSION
+import app.hononeko.miru.persistence.repository.rollupUtcDay
 import app.hononeko.miru.service.HistoryAndStatsService
 import app.hononeko.miru.service.utcEpochDay
 import app.hononeko.miru.service.utcHourOfDay
@@ -1197,4 +1200,86 @@ private suspend fun assertMru140RankingParity(handle: DatabaseHandle) {
                 .aggregateMostRewatched(userIds = uids, fromMs = partialFrom, toMs = partialTo)
                 .shouldBeRight()
     }
+
+    // Dual-DB parity for MRU-143 Personal Wrapped highlights queries (listPersonalMoviePlaysForHighlights & findBulkImportedMovieDays)
+    val libraries = ExposedLibraryRepository(handle)
+    val yearFrom = Instant.parse("2026-01-01T00:00:00Z").toEpochMilli()
+    val yearTo = Instant.parse("2026-12-31T23:59:59.999Z").toEpochMilli()
+    val normalAddedMs = Instant.parse("2026-06-14T10:00:00Z").toEpochMilli()
+    val bulkAddedMs = Instant.parse("2026-02-01T08:00:00Z").toEpochMilli()
+
+    libraries
+        .upsertSection(
+            LibrarySectionRecord(
+                serverId = "srv-plex",
+                sectionKey = "sec-movies",
+                title = "Movies",
+                sectionType = "movie",
+                itemCount = 25,
+                lastSyncedAtMs = yearTo,
+                updatedAtMs = yearTo,
+            ),
+        ).shouldBeRight()
+    val cacheItems =
+        buildList {
+            add(
+                MediaItemCacheRecord(
+                    serverId = "srv-plex",
+                    ratingKey = "rk-amelie-plex",
+                    sectionKey = "sec-movies",
+                    mediaType = "movie",
+                    title = "Amélie",
+                    addedAtMs = normalAddedMs,
+                    updatedAtMs = yearTo,
+                ),
+            )
+            // 21 movies added on bulkAddedMs UTC day -> exceeds threshold (20)
+            for (i in 1..21) {
+                add(
+                    MediaItemCacheRecord(
+                        serverId = "srv-plex",
+                        ratingKey = "rk-bulk-$i",
+                        sectionKey = "sec-movies",
+                        mediaType = "movie",
+                        title = "Bulk Movie $i",
+                        addedAtMs = bulkAddedMs + i * 1_000L,
+                        updatedAtMs = yearTo,
+                    ),
+                )
+            }
+        }
+    libraries.upsertMediaItems(cacheItems).shouldBeRight()
+
+    // Alice has movie plays on srv-plex (cached with addedAtMs) and srv-jf (not in cache -> addedAtMs == null)
+    val aliceMoviePlays =
+        history
+            .listPersonalMoviePlaysForHighlights(
+                userIds = setOf("u-alice-plex", "u-alice-jf"),
+                fromMs = yearFrom,
+                toMs = yearTo,
+            ).shouldBeRight()
+    aliceMoviePlays shouldHaveSize 2
+    aliceMoviePlays.first { it.serverId == "srv-plex" }.let { plexRow ->
+        plexRow.ratingKey shouldBe "rk-amelie-plex"
+        plexRow.addedAtMs shouldBe normalAddedMs
+        plexRow.cachedSectionKey shouldBe "sec-movies"
+    }
+    aliceMoviePlays.first { it.serverId == "srv-jf" }.let { jfRow ->
+        jfRow.addedAtMs shouldBe null
+        jfRow.cachedSectionKey shouldBe null
+    }
+    // Server filter restricts to srv-plex only
+    history
+        .listPersonalMoviePlaysForHighlights(
+            serverId = "srv-plex",
+            userIds = setOf("u-alice-plex", "u-alice-jf"),
+            fromMs = yearFrom,
+            toMs = yearTo,
+        ).shouldBeRight() shouldHaveSize 1
+
+    // Bulk-import day check: bulkBucket (>20 movies) flagged, normalBucket (1 movie) not flagged
+    val normalBucket = MovieImportDayBucket("srv-plex", "sec-movies", rollupUtcDay(normalAddedMs))
+    val bulkBucket = MovieImportDayBucket("srv-plex", "sec-movies", rollupUtcDay(bulkAddedMs))
+    history.findBulkImportedMovieDays(setOf(normalBucket, bulkBucket)).shouldBeRight() shouldBe setOf(bulkBucket)
+    history.findBulkImportedMovieDays(emptySet()).shouldBeRight() shouldBe emptySet()
 }

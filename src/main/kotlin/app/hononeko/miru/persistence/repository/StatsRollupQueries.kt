@@ -7,6 +7,8 @@ import app.hononeko.miru.persistence.model.DailyPlaybackStatsRollup
 import app.hononeko.miru.persistence.model.DailyUserRollupBucket
 import app.hononeko.miru.persistence.model.DecisionRollupBucket
 import app.hononeko.miru.persistence.model.DimensionCountDuration
+import app.hononeko.miru.persistence.model.MovieImportDayBucket
+import app.hononeko.miru.persistence.model.PersonalMoviePlayRow
 import app.hononeko.miru.persistence.model.RewatchedMediaRollupCandidate
 import app.hononeko.miru.persistence.model.TopMediaRankingStrategy
 import app.hononeko.miru.persistence.model.TopMediaRollupCandidate
@@ -2562,3 +2564,139 @@ internal fun rewatchedCandidateComparator(metric: TopMediaSortMetric): Comparato
                 .thenByDescending { it.playCount }
                 .thenBy { it.title.lowercase() }
     }
+
+internal const val BULK_IMPORT_MOVIE_DAY_THRESHOLD = 20
+
+private const val COL_SERVER_ID = 1
+private const val COL_RATING_KEY = 2
+private const val COL_TITLE = 3
+private const val COL_YEAR = 4
+private const val COL_THUMB_PATH = 5
+private const val COL_DURATION_MS = 6
+private const val COL_WATCHED_DURATION_SEC = 7
+private const val COL_PAUSED_DURATION_SEC = 8
+private const val COL_COMPLETION_PERCENT = 9
+private const val COL_IS_WATCHED = 10
+private const val COL_STARTED_AT_MS = 11
+private const val COL_STOPPED_AT_MS = 12
+private const val COL_ADDED_AT_MS = 13
+private const val COL_CACHED_SECTION_KEY = 14
+
+private const val BULK_PARAM_SERVER_ID = 1
+private const val BULK_PARAM_SECTION_KEY = 2
+private const val BULK_PARAM_DAY_START_MS = 3
+private const val BULK_PARAM_DAY_END_MS = 4
+
+/**
+ * Fetches personal movie plays for Wrapped highlights, left-joining `media_items_cache` for library arrival timestamps.
+ * Bounded to a single canonical viewer's [userIds] and `[fromMs, toMs]` window via existing indexes.
+ */
+internal fun queryPersonalMoviePlaysForHighlights(
+    tx: JdbcTransaction,
+    serverId: String?,
+    userIds: Set<String>,
+    fromMs: Long,
+    toMs: Long,
+): List<PersonalMoviePlayRow> {
+    if (userIds.isEmpty() || fromMs > toMs) return emptyList()
+    val jdbc = tx.connection.connection as Connection
+    val clauses = mutableListOf<String>()
+    val params = mutableListOf<Any>()
+    appendHistoryScopeClauses(
+        clauses = clauses,
+        params = params,
+        scope = StatsQueryScope(serverId = serverId, userIds = userIds, fromMs = fromMs, toMs = toMs),
+        prefix = "ph.",
+    )
+    clauses += "LOWER(ph.media_type) = 'movie'"
+    val whereSql = "WHERE ${clauses.joinToString(" AND ")}"
+    val sql =
+        """
+        SELECT ph.server_id,
+               ph.rating_key,
+               ph.title,
+               ph.year,
+               ph.thumb_path,
+               ph.duration_ms,
+               ph.watched_duration_sec,
+               ph.paused_duration_sec,
+               ph.completion_percent,
+               ph.is_watched,
+               ph.started_at_ms,
+               ph.stopped_at_ms,
+               mic.added_at_ms,
+               mic.section_key
+        FROM playback_history ph
+        LEFT JOIN media_items_cache mic
+               ON mic.server_id = ph.server_id
+              AND mic.rating_key = ph.rating_key
+        $whereSql
+        ORDER BY ph.stopped_at_ms ASC, ph.id ASC
+        """.trimIndent()
+    val rows = ArrayList<PersonalMoviePlayRow>()
+    jdbc.prepareStatement(sql).use { stmt ->
+        bindParams(stmt, params, startIndex = 1)
+        stmt.executeQuery().use { rs ->
+            while (rs.next()) {
+                rows +=
+                    PersonalMoviePlayRow(
+                        serverId = rs.getString(COL_SERVER_ID),
+                        ratingKey = rs.getString(COL_RATING_KEY),
+                        title = rs.getString(COL_TITLE),
+                        year = rs.getObject(COL_YEAR)?.let { (it as Number).toInt() },
+                        thumbPath = rs.getString(COL_THUMB_PATH),
+                        durationMs = rs.getLong(COL_DURATION_MS),
+                        watchedDurationSec = rs.getInt(COL_WATCHED_DURATION_SEC),
+                        pausedDurationSec = rs.getInt(COL_PAUSED_DURATION_SEC),
+                        completionPercent = rs.getDouble(COL_COMPLETION_PERCENT),
+                        isWatched = rs.getBoolean(COL_IS_WATCHED),
+                        startedAtMs = rs.getLong(COL_STARTED_AT_MS),
+                        stoppedAtMs = rs.getLong(COL_STOPPED_AT_MS),
+                        addedAtMs = rs.getObject(COL_ADDED_AT_MS)?.let { (it as Number).toLong() },
+                        cachedSectionKey = rs.getString(COL_CACHED_SECTION_KEY),
+                    )
+            }
+        }
+    }
+    return rows
+}
+
+/**
+ * Identifies `(serverId, sectionKey, utcAddedDay)` buckets whose cached movie count in `media_items_cache`
+ * exceeds [threshold], protecting `instantWatch` from NAS/library migrations. Uses `idx_media_items_cache_section_added`.
+ */
+internal fun queryBulkImportedMovieDays(
+    tx: JdbcTransaction,
+    buckets: Set<MovieImportDayBucket>,
+    threshold: Int = BULK_IMPORT_MOVIE_DAY_THRESHOLD,
+): Set<MovieImportDayBucket> {
+    if (buckets.isEmpty()) return emptySet()
+    val jdbc = tx.connection.connection as Connection
+    val sql =
+        """
+        SELECT COUNT(*)
+        FROM media_items_cache
+        WHERE server_id = ?
+          AND section_key = ?
+          AND added_at_ms >= ?
+          AND added_at_ms <= ?
+          AND LOWER(media_type) = 'movie'
+        """.trimIndent()
+    val bulkDays = HashSet<MovieImportDayBucket>()
+    jdbc.prepareStatement(sql).use { stmt ->
+        for (bucket in buckets) {
+            val dayStartMs = bucket.utcAddedDay * MILLIS_PER_UTC_DAY
+            val dayEndMs = (bucket.utcAddedDay + 1L) * MILLIS_PER_UTC_DAY - 1L
+            stmt.setString(BULK_PARAM_SERVER_ID, bucket.serverId)
+            stmt.setString(BULK_PARAM_SECTION_KEY, bucket.sectionKey)
+            stmt.setLong(BULK_PARAM_DAY_START_MS, dayStartMs)
+            stmt.setLong(BULK_PARAM_DAY_END_MS, dayEndMs)
+            stmt.executeQuery().use { rs ->
+                if (rs.next() && rs.getLong(1) > threshold.toLong()) {
+                    bulkDays += bucket
+                }
+            }
+        }
+    }
+    return bulkDays
+}

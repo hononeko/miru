@@ -136,3 +136,28 @@ data class DailyMediaPlayRow(
     val stoppedAtMs: Long,
     val serverId: String? = null,
 )
+
+/** Projection of a single personal movie play joined with optional library arrival metadata for Wrapped highlights. */
+data class PersonalMoviePlayRow(
+    val serverId: String,
+    val ratingKey: String,
+    val title: String,
+    val year: Int?,
+    val thumbPath: String?,
+    val durationMs: Long,
+    val watchedDurationSec: Int,
+    val pausedDurationSec: Int,
+    val completionPercent: Double,
+    val isWatched: Boolean,
+    val startedAtMs: Long,
+    val stoppedAtMs: Long,
+    val addedAtMs: Long? = null,
+    val cachedSectionKey: String? = null,
+)
+
+/** Bucket key `(serverId, sectionKey, utcAddedDay)` for checking bulk-imported movie days in `media_items_cache`. */
+data class MovieImportDayBucket(
+    val serverId: String,
+    val sectionKey: String,
+    val utcAddedDay: Long,
+)

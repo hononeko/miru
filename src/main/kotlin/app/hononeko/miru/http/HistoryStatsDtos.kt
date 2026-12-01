@@ -318,6 +318,94 @@ data class WrappedMonthStatDto(
 )
 
 @Serializable
+data class WrappedStandoutPickDto(
+    val ratingKey: String,
+    val title: String,
+    val year: Int? = null,
+    val thumbUrl: String? = null,
+    /** Whether the media item is currently present in the synced server library (`null` when unknown). */
+    val mediaAvailable: Boolean? = null,
+    /** Primary behavioral separator: `"instant_watch"`, `"scene_replay"`, or `"unbroken_watch"`. */
+    val reasonCode: String,
+    val watchDurationSec: Long,
+    /** Hours between library addition and playback start when a valid bulk-guarded arrival delta exists. */
+    val arrivalDeltaHours: Double? = null,
+    val pauseDurationSec: Long,
+    val sessionCount: Int,
+    val completionPercent: Double,
+)
+
+@Serializable
+data class WrappedInstantWatchDto(
+    val ratingKey: String,
+    val title: String,
+    val year: Int? = null,
+    val thumbUrl: String? = null,
+    /** Whether the media item is currently present in the synced server library (`null` when unknown). */
+    val mediaAvailable: Boolean? = null,
+    val arrivalDeltaSec: Long,
+    val addedAtMs: Long,
+    val startedAtMs: Long,
+)
+
+@Serializable
+data class WrappedLongestUnbrokenDto(
+    val ratingKey: String,
+    val title: String,
+    val year: Int? = null,
+    val thumbUrl: String? = null,
+    /** Whether the media item is currently present in the synced server library (`null` when unknown). */
+    val mediaAvailable: Boolean? = null,
+    val durationSec: Long,
+    val watchDurationSec: Long,
+    val pauseDurationSec: Long,
+    val completionPercent: Double,
+)
+
+@Serializable
+data class WrappedMovieMarathonDto(
+    val movieCount: Int,
+    val windowStartMs: Long,
+    val windowEndMs: Long,
+    val totalWatchDurationSec: Long,
+    val titles: List<String>,
+)
+
+@Serializable
+data class WrappedFavoriteDecadeDto(
+    val decade: Int,
+    val label: String,
+    val movieCount: Int,
+    val totalDatedMovies: Int,
+    val oldestYear: Int,
+    val newestYear: Int,
+)
+
+@Serializable
+data class WrappedNightOwlDto(
+    val ratingKey: String,
+    val title: String,
+    val year: Int? = null,
+    val thumbUrl: String? = null,
+    /** Whether the media item is currently present in the synced server library (`null` when unknown). */
+    val mediaAvailable: Boolean? = null,
+    val stoppedAtMs: Long,
+    /** Local finish time formatted as `HH:mm` in [timeZone]. */
+    val localTime: String,
+    val timeZone: String,
+)
+
+@Serializable
+data class WrappedHighlightsDto(
+    val standoutPick: WrappedStandoutPickDto? = null,
+    val instantWatch: WrappedInstantWatchDto? = null,
+    val longestUnbroken: WrappedLongestUnbrokenDto? = null,
+    val movieMarathon: WrappedMovieMarathonDto? = null,
+    val favoriteDecade: WrappedFavoriteDecadeDto? = null,
+    val nightOwl: WrappedNightOwlDto? = null,
+)
+
+@Serializable
 data class WrappedStatsResponse(
     val year: Int,
     val userId: String? = null,
@@ -343,6 +431,8 @@ data class WrappedStatsResponse(
     val playsByMonth: List<WrappedMonthStatDto>,
     /** Ranking mode used to order `topMovies`: `"viewers"`, `"watches"`, or `"longest"`. */
     val topMoviesRankingMode: String? = null,
+    /** Personal Year in Review highlights and confidence-gated Standout Pick (omitted on server-wide Wrapped). */
+    val highlights: WrappedHighlightsDto? = null,
 )
 
 @Serializable

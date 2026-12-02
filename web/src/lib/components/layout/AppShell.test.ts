@@ -742,6 +742,72 @@ describe('AppShell mobile Manage sheet', () => {
 		expect(within(manageNav).getByRole('link', { name: /Admin/ }).getAttribute('aria-current')).toBeNull();
 	});
 
+	it('renders direct Admin section shortcuts in the Manage hub sheet, highlights the active section, and closes on tap', async () => {
+		authStore.principal = {
+			accountId: 'acc-admin',
+			username: 'sergiu',
+			role: 'ADMIN',
+			linkedMediaUserIds: ['u-1'],
+			authSource: 'SESSION_COOKIE',
+			avatarUrl: null
+		};
+		(page as unknown as { url: URL }).url = new URL('http://localhost/admin#webhooks');
+
+		render(AppShell);
+
+		const mobileNav = screen.getByRole('navigation', { name: 'Mobile navigation' });
+		const manageBtn = within(mobileNav).getByRole('button', { name: 'Manage' });
+		await fireEvent.click(manageBtn);
+
+		const dialog = await screen.findByRole('dialog');
+		const shortcuts = within(dialog).getByTestId('manage-sheet-admin-shortcuts');
+		expect(within(shortcuts).getAllByRole('link').map((el) => el.getAttribute('href'))).toEqual([
+			'/admin#servers',
+			'/admin#api-keys',
+			'/admin#guardrails',
+			'/admin#webhooks',
+			'/admin#tasks',
+			'/admin#import'
+		]);
+
+		const webhooksLink = within(shortcuts).getByRole('link', { name: 'Webhooks' });
+		const serversLink = within(shortcuts).getByRole('link', { name: 'Servers' });
+		expect(webhooksLink.getAttribute('aria-current')).toBe('location');
+		expect(serversLink.getAttribute('aria-current')).toBeNull();
+
+		await fireEvent.click(serversLink);
+		await waitFor(() => {
+			expect(screen.queryByRole('dialog')).toBeNull();
+		});
+	});
+
+	it('keeps the mobile Profile fallback avatar neutral while inactive and switches to active styling on /profile', () => {
+		authStore.principal = {
+			accountId: 'acc-user',
+			username: 'viewer',
+			role: 'USER',
+			linkedMediaUserIds: ['u-2'],
+			authSource: 'SESSION_COOKIE',
+			avatarUrl: null
+		};
+		(page as unknown as { url: URL }).url = new URL('http://localhost/');
+
+		render(AppShell);
+		const inactiveAvatar = screen
+			.getByTestId('mobile-profile-link')
+			.querySelector('span.rounded-full span.rounded-full')!;
+		expect(inactiveAvatar.className).toContain('bg-elevated');
+		expect(inactiveAvatar.className).not.toContain('bg-primary-soft');
+
+		cleanup();
+		(page as unknown as { url: URL }).url = new URL('http://localhost/profile');
+		render(AppShell);
+		const activeAvatar = screen
+			.getByTestId('mobile-profile-link')
+			.querySelector('span.rounded-full span.rounded-full')!;
+		expect(activeAvatar.className).toContain('bg-primary-soft');
+	});
+
 	it('gives regular USER accounts a 4-tab mobile bottom bar (excluding Year in Review) while keeping seasonal Year in Review in desktop nav', () => {
 		vi.useFakeTimers();
 		vi.setSystemTime(new Date(2026, 11, 10));
@@ -903,9 +969,12 @@ describe('AppShell admin update indicator', () => {
 		const manageNav = within(dialog).getByRole('navigation', { name: 'Manage navigation' });
 		const manageAdmin = within(manageNav).getByRole('link', { name: /Admin.*Update/ });
 		expect(manageAdmin.getAttribute('title')).toBe('Update available: v1.7.0');
+		expect(manageAdmin.textContent).toContain('Miru v1.7.0 available');
 		expect(within(manageAdmin).getByTestId('manage-sheet-admin-update-badge').textContent?.trim()).toBe('Update');
 		const manageUsers = within(manageNav).getByRole('link', { name: /Users/ });
 		expect(within(manageUsers).queryByTestId('manage-sheet-admin-update-badge')).toBeNull();
+		const footer = within(dialog).getByTestId('manage-sheet-footer');
+		expect(footer.textContent).toContain('v1.7.0 available');
 	});
 
 	it('hides the update indicator when Miru is already up to date', async () => {

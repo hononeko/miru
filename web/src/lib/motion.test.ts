@@ -5,6 +5,7 @@ import {
 	easeOutQuart,
 	logEventIn,
 	logEventOut,
+	modalBanner,
 	motionDuration,
 	prefersReducedMotion,
 	quickScrollToElement,
@@ -164,5 +165,32 @@ describe('motion helpers', () => {
 		expect(reducedExit.duration).toBe(80);
 		expect(reducedExit.css?.(0.5, 0.5)).toBe('opacity: 0.5; pointer-events: none;');
 		expect(logEventOut(el, { duration: 0 }).duration).toBe(0);
+	});
+
+	it('scales vertical margins alongside height, padding, and borders in modalBanner to prevent first/last-frame snaps', () => {
+		const el = document.createElement('div');
+		vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: false } as MediaQueryList);
+		vi.spyOn(el, 'getBoundingClientRect').mockReturnValue({ height: 200 } as DOMRect);
+		vi.spyOn(window, 'getComputedStyle').mockReturnValue({
+			height: '200px',
+			paddingTop: '14px',
+			paddingBottom: '8px',
+			marginTop: '14px',
+			marginBottom: '6px',
+			borderTopWidth: '1px',
+			borderBottomWidth: '0px'
+		} as CSSStyleDeclaration);
+
+		const anim = modalBanner(el, { duration: 220, slideY: 0 });
+		expect(anim.duration).toBe(220);
+		expect(anim.css?.(0, 1)).toBe(
+			'overflow: hidden; min-height: 0; height: 0.00px; padding-top: 0.00px; padding-bottom: 0.00px; margin-top: 0.00px; margin-bottom: 0.00px; border-top-width: 0.00px; border-bottom-width: 0.00px; opacity: 0;'
+		);
+		expect(anim.css?.(1, 0)).toContain('height: 200.00px;');
+		expect(anim.css?.(1, 0)).toContain('margin-top: 14.00px;');
+		expect(anim.css?.(1, 0)).toContain('margin-bottom: 6.00px;');
+
+		const withSlide = modalBanner(el);
+		expect(withSlide.css?.(0, 1)).toContain('transform: translateY(-6.00px);');
 	});
 });

@@ -81,7 +81,7 @@
 					skipCloseFocus = false;
 				}
 			}}
-			class="miru-popover z-50 min-w-44 rounded-xl border border-border-strong bg-surface p-1 text-fg-primary shadow-xl outline-none"
+			class="miru-popover z-40 min-w-44 rounded-xl border border-border-strong bg-surface p-1 text-fg-primary shadow-xl outline-none"
 		>
 			{#each items as item (item.id)}
 				{@const Icon = item.icon}

@@ -201,11 +201,14 @@ export function stepSlide(
 
 export interface ModalBannerOptions {
 	duration?: number;
+	/** Optional vertical slide offset in pixels (default 6; set 0 for inline disclosures with a top border). */
+	slideY?: number;
 }
 
 /**
- * Calm slide-from-above reveal for error and success banners inside modals and sheets;
- * opacity-only under reduced motion.
+ * Smooth height/margin/padding disclosure for banners and inline panels;
+ * scales vertical margins alongside height/padding/borders so neither the first
+ * nor final frame snaps, and falls back to opacity-only under reduced motion.
  */
 export function modalBanner(
 	node: Element,
@@ -226,14 +229,17 @@ export function modalBanner(
 		node.getBoundingClientRect().height || node.scrollHeight || parseFloat(style.height) || 0;
 	const paddingTop = parseFloat(style.paddingTop) || 0;
 	const paddingBottom = parseFloat(style.paddingBottom) || 0;
+	const marginTop = parseFloat(style.marginTop) || 0;
+	const marginBottom = parseFloat(style.marginBottom) || 0;
 	const borderTopWidth = parseFloat(style.borderTopWidth) || 0;
 	const borderBottomWidth = parseFloat(style.borderBottomWidth) || 0;
+	const slideY = options.slideY ?? 6;
 	return {
 		delay: 0,
 		duration: requested,
 		easing: easeOutQuart,
 		css: (t, u) =>
-			`overflow: hidden; height: ${(t * height).toFixed(2)}px; padding-top: ${(t * paddingTop).toFixed(2)}px; padding-bottom: ${(t * paddingBottom).toFixed(2)}px; border-top-width: ${(t * borderTopWidth).toFixed(2)}px; border-bottom-width: ${(t * borderBottomWidth).toFixed(2)}px; opacity: ${t}; transform: translateY(${(-u * 8).toFixed(2)}px);`
+			`overflow: hidden; min-height: 0; height: ${(t * height).toFixed(2)}px; padding-top: ${(t * paddingTop).toFixed(2)}px; padding-bottom: ${(t * paddingBottom).toFixed(2)}px; margin-top: ${(t * marginTop).toFixed(2)}px; margin-bottom: ${(t * marginBottom).toFixed(2)}px; border-top-width: ${(t * borderTopWidth).toFixed(2)}px; border-bottom-width: ${(t * borderBottomWidth).toFixed(2)}px; opacity: ${t};${slideY !== 0 ? ` transform: translateY(${(-u * slideY).toFixed(2)}px);` : ''}`
 	};
 }
 

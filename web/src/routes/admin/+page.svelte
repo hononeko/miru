@@ -3,6 +3,7 @@
 	import { flip } from 'svelte/animate';
 	import { goto } from '$app/navigation';
 	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
+	import ArrowLeft from '@lucide/svelte/icons/arrow-left';
 	import ArrowUpCircle from '@lucide/svelte/icons/arrow-up-circle';
 	import CalendarClock from '@lucide/svelte/icons/calendar-clock';
 	import Check from '@lucide/svelte/icons/check';
@@ -59,6 +60,8 @@
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import Button, { buttonVariants } from '$components/ui/Button.svelte';
+	import Modal from '$components/ui/Modal.svelte';
+	import Select from '$components/ui/Select.svelte';
 	import Sheet from '$components/ui/Sheet.svelte';
 	import PageHeader from '$components/ui/PageHeader.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
@@ -75,7 +78,7 @@
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import { jellyfinQuickConnectTarget, jellyfinQuickConnectUrl } from '$lib/jellyfin';
 	import { createLogArrivalsTracker } from '$lib/logArrivals.svelte';
-	import { easeOutQuart, logEventIn, logEventOut, motionDuration } from '$lib/motion';
+	import { easeOutQuart, logEventIn, logEventOut, modalBanner, motionDuration } from '$lib/motion';
 	import {
 		createMiruQuery,
 		invalidateMiruQueries,
@@ -357,14 +360,28 @@
 	const canPrevAuditPage = $derived(auditOffset > 0);
 	const canNextAuditPage = $derived(auditOffset + AUDIT_PAGE_SIZE < auditTotalCount);
 
-	// Guardrail Edit Sheet
+	// Inline Guardrail Editor
 	let editRuleTarget = $state<GuardrailRuleDto | null>(null);
-	let editRuleOpen = $state(false);
 	let editRuleMode = $state<GuardrailMode>('DISABLED');
 	let editRuleThreshold = $state<number>(30);
 	let editRuleMessage = $state('');
 	let editRuleSubmitting = $state(false);
 	let editRuleError = $state<string | null>(null);
+	let guardrailNotice = $state<string | null>(null);
+
+	const editRuleDirty = $derived.by(() => {
+		if (!editRuleTarget) return false;
+		const thresholdChanged =
+			editRuleTarget.ruleType !== 'TRANSCODE_4K' &&
+			Number(editRuleThreshold) !==
+				(editRuleTarget.threshold ??
+					(editRuleTarget.ruleType === 'PAUSED_TIMEOUT' ? 30 : 2));
+		return (
+			editRuleMode !== editRuleTarget.mode ||
+			thresholdChanged ||
+			editRuleMessage.trim() !== editRuleTarget.message.trim()
+		);
+	});
 
 	// Newly created API key one-time reveal
 	let createdRawKey = $state<string | null>(null);
@@ -411,7 +428,7 @@
 		return items;
 	}
 
-	// Create API Key Sheet
+	// Create API Key Modal
 	let createKeyOpen = $state(false);
 	let newKeyName = $state('');
 	let newKeyRole = $state<MiruRole>('USER');
@@ -419,6 +436,31 @@
 	let newKeyCustomDate = $state('');
 	let createKeyError = $state<string | null>(null);
 	let keySubmitting = $state(false);
+
+	const newKeyRoleDescription = $derived(
+		newKeyRole === 'ADMIN'
+			? 'Full administrative access including server settings, guardrails, webhooks, and accounts.'
+			: 'Read-only access to playback history, library stats, and user endpoints.'
+	);
+
+	const newKeyExpiryPreview = $derived.by(() => {
+		if (newKeyExpiryPreset === 'never') {
+			return { text: 'Never expires — revoke manually at any time.', timestamp: null as string | null };
+		}
+		if (newKeyExpiryPreset === 'custom' && !newKeyCustomDate) {
+			return { text: 'Pick a future calendar date in your configured timezone.', timestamp: null as string | null };
+		}
+		const resolved = resolveApiKeyExpiresAtMs(
+			newKeyExpiryPreset,
+			newKeyCustomDate,
+			Date.now(),
+			preferencesStore.prefs.timeZone
+		);
+		if (resolved === null || Number.isNaN(resolved)) {
+			return { text: 'Choose a future date.', timestamp: null as string | null };
+		}
+		return { text: 'Expires', timestamp: formatTimestamp(resolved, preferencesStore.prefs) };
+	});
 
 	// Tautulli Data Import
 	const TAUTULLI_SLIM_DB_COMMAND =
@@ -616,10 +658,25 @@
 		cliCmdCopied = await copyToClipboard(TAUTULLI_CLI_IMPORT_COMMAND);
 	}
 
-	// Plex PIN OAuth Wizard Sheet
+	// Plex PIN OAuth Wizard Modal
 	let plexWizardOpen = $state(false);
+	let plexWizardReconnecting = $state(false);
 	let wizardStep = $state<WizardStep>('starting');
 	let wizardError = $state<string | null>(null);
+
+	const PLEX_WIZARD_STEPS: ReadonlyArray<{ step: 1 | 2 | 3; label: string; shortLabel: string }> = [
+		{ step: 1, label: 'Authorize', shortLabel: 'Sign In' },
+		{ step: 2, label: 'Select Server', shortLabel: 'Server' },
+		{ step: 3, label: 'Connected', shortLabel: 'Done' }
+	];
+
+	const plexWizardStepIndex = $derived<1 | 2 | 3>(
+		wizardStep === 'done'
+			? 3
+			: wizardStep === 'discovering' || wizardStep === 'select' || wizardStep === 'saving'
+				? 2
+				: 1
+	);
 	let oauthPinId = $state<number | null>(null);
 	let oauthAuthUrl = $state<string>('');
 	let oauthExpiresAtMs = $state<number>(0);
@@ -645,9 +702,26 @@
 		}
 	}
 
-	// Jellyfin Quick Connect Wizard Sheet
+	// Jellyfin Quick Connect Wizard Modal
 	let jellyfinWizardOpen = $state(false);
+	let jellyfinWizardReconnecting = $state(false);
 	let jellyfinWizardStep = $state<JellyfinWizardStep>('url');
+
+	const JELLYFIN_WIZARD_STEPS: ReadonlyArray<{ step: 1 | 2 | 3; label: string; shortLabel: string }> = [
+		{ step: 1, label: 'Server URL', shortLabel: 'URL' },
+		{ step: 2, label: 'Approve Code', shortLabel: 'Approve' },
+		{ step: 3, label: 'Connected', shortLabel: 'Done' }
+	];
+
+	const jellyfinWizardStepIndex = $derived<1 | 2 | 3>(
+		jellyfinWizardStep === 'done'
+			? 3
+			: jellyfinWizardStep === 'waiting' ||
+				  jellyfinWizardStep === 'expired' ||
+				  jellyfinWizardStep === 'error'
+				? 2
+				: 1
+	);
 	let jellyfinUrlInput = $state('');
 	let jellyfinExternalUrlInput = $state('');
 	let jellyfinWizardError = $state<string | null>(null);
@@ -786,13 +860,44 @@
 	}
 
 	function openEditGuardrail(rule: GuardrailRuleDto) {
+		if (editRuleTarget?.ruleType === rule.ruleType) {
+			closeEditGuardrail();
+			return;
+		}
 		editRuleTarget = rule;
 		editRuleMode = rule.mode;
 		editRuleThreshold =
 			rule.threshold ?? (rule.ruleType === 'PAUSED_TIMEOUT' ? 30 : rule.ruleType === 'CONCURRENT_STREAMS' ? 2 : 0);
 		editRuleMessage = rule.message;
 		editRuleError = null;
-		editRuleOpen = true;
+	}
+
+	function closeEditGuardrail(restoreFocus = false) {
+		if (editRuleSubmitting) return;
+		const closingRuleType = editRuleTarget?.ruleType ?? null;
+		editRuleTarget = null;
+		editRuleError = null;
+		if (restoreFocus && closingRuleType && typeof document !== 'undefined') {
+			document.getElementById(`guardrail-toggle-${closingRuleType}`)?.focus();
+		}
+	}
+
+	function guardrailShortcuts(node: HTMLFormElement) {
+		function onKeydown(e: KeyboardEvent) {
+			if (e.key === 'Escape' && !editRuleSubmitting) {
+				e.preventDefault();
+				closeEditGuardrail(true);
+			} else if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !editRuleSubmitting) {
+				e.preventDefault();
+				node.requestSubmit();
+			}
+		}
+		node.addEventListener('keydown', onKeydown);
+		return {
+			destroy() {
+				node.removeEventListener('keydown', onKeydown);
+			}
+		};
 	}
 
 	async function handleSaveGuardrail(e: SubmitEvent) {
@@ -819,7 +924,8 @@
 						}
 					: prev
 			);
-			editRuleOpen = false;
+			guardrailNotice = `Updated ${guardrailTitle(updated.ruleType)} (${guardrailModeLabel(updated.mode)}).`;
+			editRuleTarget = null;
 		} catch (err) {
 			editRuleError = err instanceof MiruApiError ? err.detail : 'Failed to update guardrail rule';
 		} finally {
@@ -854,8 +960,11 @@
 		}
 	}
 
-	async function startPlexOAuthWizard() {
+	async function startPlexOAuthWizard(reconnecting?: boolean) {
 		stopOAuthTimers();
+		if (typeof reconnecting === 'boolean') {
+			plexWizardReconnecting = reconnecting;
+		}
 		plexWizardOpen = true;
 		wizardStep = 'starting';
 		wizardError = null;
@@ -1002,8 +1111,9 @@
 		}
 	}
 
-	function openJellyfinWizard() {
+	function openJellyfinWizard(reconnecting = false) {
 		stopJellyfinTimers();
+		jellyfinWizardReconnecting = reconnecting;
 		jellyfinUrlInput = jellyfinStatus?.baseUrl ?? '';
 		jellyfinExternalUrlInput = jellyfinStatus?.externalUrl ?? '';
 		jellyfinWizardError = null;
@@ -1587,7 +1697,7 @@
 										<Tag tone="cyan">Env managed</Tag>
 									{/if}
 									{#if srv.serverType === 'plex' && !secondaryHistorical}
-										<Button variant={srv.configured ? 'outline' : 'secondary'} size="sm" onclick={startPlexOAuthWizard}>
+										<Button variant={srv.configured ? 'outline' : 'secondary'} size="sm" onclick={() => startPlexOAuthWizard(srv.configured)}>
 											<Link2 class="h-3.5 w-3.5" />
 											{srv.configured ? 'Reconnect Plex' : 'Connect with Plex'}
 										</Button>
@@ -1599,7 +1709,7 @@
 											title={jellyfinStatus && !jellyfinStatus.encryptionKeyConfigured
 												? 'MIRU_ENCRYPTION_KEY must be configured (>= 32 characters)'
 												: undefined}
-											onclick={openJellyfinWizard}
+											onclick={() => openJellyfinWizard(srv.configured)}
 										>
 											<Link2 class="h-3.5 w-3.5" />
 											{srv.configured ? 'Reconnect Jellyfin' : 'Connect Jellyfin'}
@@ -1658,7 +1768,7 @@
 									{/if}
 								</div>
 								<div class="flex shrink-0 items-center gap-1.5">
-									<Button variant={plexStatus.configured ? 'outline' : 'secondary'} size="sm" onclick={startPlexOAuthWizard}>
+									<Button variant={plexStatus.configured ? 'outline' : 'secondary'} size="sm" onclick={() => startPlexOAuthWizard(plexStatus.configured)}>
 										<Link2 class="h-3.5 w-3.5" />
 										{plexStatus.configured ? 'Reconnect Plex' : 'Connect with Plex'}
 									</Button>
@@ -1718,7 +1828,7 @@
 											title={!jellyfinStatus.encryptionKeyConfigured
 												? 'MIRU_ENCRYPTION_KEY must be configured (>= 32 characters)'
 												: undefined}
-											onclick={openJellyfinWizard}
+											onclick={() => openJellyfinWizard(jellyfinStatus.configured)}
 										>
 											<Link2 class="h-3.5 w-3.5" />
 											{jellyfinStatus.configured ? 'Reconnect Jellyfin' : 'Connect Jellyfin'}
@@ -1785,19 +1895,19 @@
 				</div>
 
 				{#if createdRawKey}
-					<div class="flex flex-wrap items-center justify-between gap-3 border-b border-border bg-success-soft px-4 py-3.5">
+					<div class="flex flex-col gap-3 border-b border-border bg-success-soft px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
 						<div class="min-w-0 flex-1">
-							<p class="font-heading text-xs font-semibold text-success">
+							<p class="font-heading text-xs font-semibold text-success text-pretty">
 								New API Key Created — Copy now, it will not be shown again
 							</p>
-							<p class="mt-1 break-all font-mono text-xs font-semibold text-fg-primary">
+							<p class="mt-2 break-all select-all rounded-lg border border-success/25 bg-surface/85 px-3 py-2 font-mono text-xs font-semibold text-fg-primary">
 								{createdRawKey}
 							</p>
 						</div>
-						<div class="flex shrink-0 items-center gap-1.5">
-							<Button variant="outline" size="sm" onclick={copyKey}>
+						<div class="flex shrink-0 items-center gap-2">
+							<Button variant="outline" size="sm" onclick={copyKey} class="flex-1 sm:flex-none">
 								{#if copied}
-									<Check class="h-3.5 w-3.5" /> Copied
+									<Check class="h-3.5 w-3.5 text-success" /> Copied
 								{:else}
 									<Copy class="h-3.5 w-3.5" /> Copy Key
 								{/if}
@@ -1880,6 +1990,23 @@
 					<Tag tone="neutral" class="self-start shrink-0">Evaluated on stream updates</Tag>
 				</div>
 
+				{#if guardrailNotice}
+					<div
+						role="status"
+						class="flex items-start justify-between gap-3 border-b border-border bg-success-soft px-4 py-2.5 text-xs text-success"
+					>
+						<p class="leading-relaxed">{guardrailNotice}</p>
+						<button
+							type="button"
+							aria-label="Dismiss guardrail notice"
+							onclick={() => (guardrailNotice = null)}
+							class="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded text-success/80 hover:text-success focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+						>
+							<X class="h-3.5 w-3.5" />
+						</button>
+					</div>
+				{/if}
+
 				{#if guardrailError}
 					<div role="alert" class="border-b border-border bg-danger-soft px-4 py-2.5 text-xs text-danger">
 						{guardrailError}
@@ -1889,38 +2016,197 @@
 				{#if guardrails.length > 0}
 					<div class="divide-y divide-border">
 						{#each guardrails as rule (rule.ruleType)}
-							<div class="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
-								<div class="min-w-0 flex-1 space-y-1.5">
-									<div class="flex flex-wrap items-center gap-1.5">
-										<h3 class="font-heading text-sm font-semibold text-fg-primary">
-											{guardrailTitle(rule.ruleType)}
-										</h3>
-										<StatusBadge tone={guardrailModeTone(rule.mode)}>
-											{guardrailModeLabel(rule.mode)}
-										</StatusBadge>
-										<Tag tone="neutral">{guardrailThresholdLabel(rule)}</Tag>
-										{#if rule.isOverridden}
-											<Tag tone="neutral">Configured</Tag>
-										{/if}
+							{@const isEditing = editRuleTarget?.ruleType === rule.ruleType}
+							{@const hasThreshold = rule.ruleType !== 'TRANSCODE_4K'}
+							<div
+								class={cn(
+									'px-4 py-3.5 transition-colors duration-150 motion-reduce:transition-none',
+									isEditing && 'bg-elevated/40'
+								)}
+							>
+								<div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+									<div class="min-w-0 flex-1 space-y-1.5">
+										<div class="flex flex-wrap items-center gap-1.5">
+											<h3 class="font-heading text-sm font-semibold text-fg-primary">
+												{guardrailTitle(rule.ruleType)}
+											</h3>
+											<StatusBadge tone={guardrailModeTone(rule.mode)}>
+												{guardrailModeLabel(rule.mode)}
+											</StatusBadge>
+											<Tag tone="neutral">{guardrailThresholdLabel(rule)}</Tag>
+											{#if rule.isOverridden}
+												<Tag tone="neutral">Configured</Tag>
+											{/if}
+										</div>
+										<p class="text-xs text-fg-secondary text-pretty" title={rule.message}>
+											&ldquo;{rule.message}&rdquo;
+										</p>
+										<p class="text-xs text-fg-muted">
+											{#if rule.updatedAtMs}
+												Updated <Timestamp at={rule.updatedAtMs} />{rule.updatedBy ? ` · ${rule.updatedBy}` : ''}
+											{:else}
+												Environment default
+											{/if}
+										</p>
 									</div>
-									<p class="text-xs text-fg-secondary text-pretty" title={rule.message}>
-										&ldquo;{rule.message}&rdquo;
-									</p>
-									<p class="text-xs text-fg-muted">
-										{#if rule.updatedAtMs}
-											Updated <Timestamp at={rule.updatedAtMs} />{rule.updatedBy ? ` · ${rule.updatedBy}` : ''}
-										{:else}
-											Environment default
-										{/if}
-									</p>
+
+									<div class="flex shrink-0 items-center">
+										<Button
+											id={`guardrail-toggle-${rule.ruleType}`}
+											variant={isEditing ? 'secondary' : 'outline'}
+											size="sm"
+											aria-expanded={isEditing}
+											aria-controls={`guardrail-editor-${rule.ruleType}`}
+											disabled={editRuleSubmitting && !isEditing}
+											onclick={() => openEditGuardrail(rule)}
+										>
+											{#if isEditing}
+												<X class="h-3.5 w-3.5" />
+												Close
+											{:else}
+												<SlidersHorizontal class="h-3.5 w-3.5" />
+												Configure
+											{/if}
+										</Button>
+									</div>
 								</div>
 
-								<div class="flex shrink-0 items-center">
-									<Button variant="outline" size="sm" onclick={() => openEditGuardrail(rule)}>
-										<SlidersHorizontal class="h-3.5 w-3.5" />
-										Configure
-									</Button>
-								</div>
+								{#if isEditing && editRuleTarget}
+									<div
+										id={`guardrail-editor-${rule.ruleType}`}
+										transition:modalBanner={{ duration: 220, slideY: 0 }}
+										class="mt-3.5 border-t border-border/80 pt-3.5"
+									>
+										<form
+											aria-label={`Configure ${guardrailTitle(rule.ruleType)}`}
+											onsubmit={handleSaveGuardrail}
+											use:guardrailShortcuts
+											class="flex flex-col gap-3.5"
+										>
+											{#if editRuleError}
+												<div role="alert" class="rounded-lg border border-danger/50 bg-danger-soft px-3 py-2 text-xs text-danger">
+													{editRuleError}
+												</div>
+											{/if}
+
+											<div
+												class={cn(
+													'grid grid-cols-1 gap-4',
+													hasThreshold && 'md:grid-cols-[minmax(0,1.15fr)_minmax(0,0.85fr)]'
+												)}
+											>
+												<div class="flex flex-col gap-1.5">
+													<span class="font-heading text-xs font-semibold text-fg-primary">Rule Mode</span>
+													<div class={cn(!hasThreshold && 'max-w-md')}>
+														<SegmentedControl
+															options={GUARDRAIL_MODE_OPTIONS}
+															value={editRuleMode}
+															onchange={(mode) => (editRuleMode = mode)}
+															label="Guardrail rule mode"
+															fullWidth
+														/>
+													</div>
+													<span
+														class={cn(
+															'text-xs',
+															editRuleMode === 'ENFORCE' ? 'font-medium text-danger' : 'text-fg-muted'
+														)}
+													>
+														{guardrailModeDescription(editRuleMode)}
+													</span>
+												</div>
+
+												{#if rule.ruleType === 'PAUSED_TIMEOUT'}
+													<label class="flex flex-col gap-1.5">
+														<span class="font-heading text-xs font-semibold text-fg-primary">
+															Paused Threshold (minutes)
+														</span>
+														<input
+															type="number"
+															min={1}
+															max={1440}
+															required
+															bind:value={editRuleThreshold}
+															class="h-9 rounded-lg border border-input-border bg-canvas px-3 py-1.5 font-mono text-sm tabular-nums text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+														/>
+														<span class="text-xs text-fg-muted">
+															Continuous paused minutes before triggering (1–1440; resets when resumed).
+														</span>
+													</label>
+												{:else if rule.ruleType === 'CONCURRENT_STREAMS'}
+													<label class="flex flex-col gap-1.5">
+														<span class="font-heading text-xs font-semibold text-fg-primary">
+															Max Concurrent Streams Per User
+														</span>
+														<input
+															type="number"
+															min={1}
+															max={50}
+															required
+															bind:value={editRuleThreshold}
+															class="h-9 rounded-lg border border-input-border bg-canvas px-3 py-1.5 font-mono text-sm tabular-nums text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+														/>
+														<span class="text-xs text-fg-muted">
+															Oldest active streams are kept; newest excess streams are targeted (1–50).
+														</span>
+													</label>
+												{/if}
+											</div>
+
+											<div class="flex flex-col gap-1">
+												<div class="flex items-center justify-between gap-2">
+													<label for="guardrail-message-input" class="font-heading text-xs font-semibold text-fg-primary">
+														Viewer Message
+													</label>
+													<button
+														type="button"
+														onclick={() => {
+															if (editRuleTarget) editRuleMessage = editRuleTarget.defaultMessage;
+														}}
+														class="inline-flex min-h-6 cursor-pointer items-center font-heading text-xs font-medium text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+													>
+														Reset to default
+													</button>
+												</div>
+												<textarea
+													id="guardrail-message-input"
+													rows={2}
+													maxlength={500}
+													bind:value={editRuleMessage}
+													class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+												></textarea>
+												<span class="text-xs text-fg-muted">
+													Shown to the viewer on termination (<span class="font-mono tabular-nums">{editRuleMessage.length}/500</span>).
+												</span>
+											</div>
+
+											<div class="flex flex-wrap items-center justify-between gap-2 border-t border-border/70 pt-3">
+												<span class="inline-flex items-center gap-1.5 text-xs text-fg-muted">
+													{#if editRuleDirty}
+														<span aria-hidden="true" class="h-1.5 w-1.5 shrink-0 rounded-full bg-primary"></span>
+														<span class="font-medium text-fg-secondary">Unsaved changes</span>
+													{:else}
+														No unsaved changes
+													{/if}
+												</span>
+												<div class="flex items-center gap-2">
+													<Button
+														type="button"
+														variant="ghost"
+														size="sm"
+														disabled={editRuleSubmitting}
+														onclick={() => closeEditGuardrail(true)}
+													>
+														Cancel
+													</Button>
+													<Button type="submit" variant="primary" size="sm" disabled={editRuleSubmitting}>
+														{editRuleSubmitting ? 'Saving…' : 'Save Guardrail Rule'}
+													</Button>
+												</div>
+											</div>
+										</form>
+									</div>
+								{/if}
 							</div>
 						{/each}
 					</div>
@@ -2364,153 +2650,207 @@
 	{/if}
 </div>
 
-<!-- Plex PIN OAuth Wizard Sheet -->
-<Sheet
+{#snippet wizardStepBar(steps: ReadonlyArray<{ step: 1 | 2 | 3; label: string; shortLabel: string }>, currentStep: 1 | 2 | 3, label: string)}
+	<ol aria-label={label} class="flex items-center gap-1.5 sm:gap-2">
+		{#each steps as item, idx (item.step)}
+			{@const active = currentStep === item.step}
+			{@const completed = currentStep > item.step}
+			<li
+				aria-current={active ? 'step' : undefined}
+				class={cn(
+					'inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 py-1 font-heading text-xs font-semibold',
+					active
+						? 'bg-elevated text-fg-primary ring-1 ring-border-strong'
+						: completed
+							? 'text-fg-primary'
+							: 'text-fg-muted'
+				)}
+			>
+				<span
+					class={cn(
+						'inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full font-mono text-xs tabular-nums',
+						active
+							? 'bg-primary text-primary-fg'
+							: completed
+								? 'bg-success-soft text-success'
+								: 'bg-elevated text-fg-muted'
+					)}
+				>
+					{#if completed}
+						<Check class="h-3 w-3" />
+					{:else}
+						{item.step}
+					{/if}
+				</span>
+				<span class="sm:hidden">{item.shortLabel}</span>
+				<span class="hidden sm:inline">{item.label}</span>
+			</li>
+			{#if idx < steps.length - 1}
+				<li aria-hidden="true" class="h-px flex-1 bg-border"></li>
+			{/if}
+		{/each}
+	</ol>
+{/snippet}
+
+<!-- Plex PIN OAuth Wizard Modal -->
+<Modal
 	bind:open={plexWizardOpen}
 	onOpenChange={handleWizardOpenChange}
-	title="Connect Plex Media Server"
+	size="lg"
+	busy={wizardStep === 'saving'}
+	title={plexWizardReconnecting ? 'Reconnect Plex Media Server' : 'Connect Plex Media Server'}
 	description="Sign in with Plex PIN OAuth to auto-retrieve credentials and discover servers"
 >
-	<div class="flex flex-col gap-4">
+	{#snippet headerExtra()}
+		{@render wizardStepBar(PLEX_WIZARD_STEPS, plexWizardStepIndex, 'Plex connection steps')}
+	{/snippet}
+
+	{#snippet banner()}
 		{#if wizardError}
-			<div role="alert" class="rounded-xl border border-danger/50 bg-danger-soft px-3.5 py-2.5 text-xs text-danger">
+			<div
+				transition:modalBanner={{ duration: 220 }}
+				role="alert"
+				class="shrink-0 border-b border-danger/35 bg-danger-soft px-5 py-2.5 text-xs text-danger"
+			>
 				{wizardError}
 			</div>
 		{/if}
+	{/snippet}
 
-		{#if wizardStep === 'starting' || wizardStep === 'discovering' || wizardStep === 'saving'}
-			<div class="flex flex-col items-center justify-center gap-3 py-8 text-center">
-				<Loader2 class="h-6 w-6 animate-spin text-fg-secondary" />
+	{#if wizardStep === 'starting' || wizardStep === 'discovering' || wizardStep === 'saving'}
+		<div class="flex flex-col items-center justify-center gap-3 py-10 text-center">
+			<Loader2 class="h-6 w-6 animate-spin text-fg-secondary motion-reduce:animate-none" />
+			<div class="space-y-1">
 				<p class="font-heading text-sm font-semibold text-fg-primary">
 					{#if wizardStep === 'starting'}
 						Creating Plex OAuth PIN…
 					{:else if wizardStep === 'discovering'}
 						Discovering Plex servers…
 					{:else}
-						Saving encrypted credentials & reloading…
+						Saving encrypted credentials &amp; reloading…
+					{/if}
+				</p>
+				<p class="text-xs text-fg-muted">
+					{#if wizardStep === 'starting'}
+						Preparing a temporary authorization link with plex.tv.
+					{:else if wizardStep === 'discovering'}
+						Checking accessible Plex Media Servers and connection endpoints.
+					{:else}
+						Applying server configuration and starting live telemetry.
 					{/if}
 				</p>
 			</div>
-		{:else if wizardStep === 'waiting'}
-			<div class="flex flex-col gap-3 rounded-xl bg-elevated p-4">
-				<div class="flex items-center justify-between gap-2">
-					<span class="inline-flex items-center gap-2 font-heading text-xs font-semibold text-fg-primary">
-						<Loader2 class="h-3.5 w-3.5 animate-spin text-cyan-hi" />
-						Waiting for Plex authorization…
-					</span>
-					<Tag tone="cyan" mono>{remainingCountdown}</Tag>
-				</div>
-				<p class="text-xs text-fg-secondary">
-					Open the Plex sign-in page below to authorize Miru with your Plex account, or copy the link to sign in on another device:
+		</div>
+	{:else if wizardStep === 'waiting'}
+		<div class="flex flex-col gap-3.5 rounded-xl bg-elevated p-4">
+			<div class="flex items-center justify-between gap-2">
+				<span class="inline-flex items-center gap-2 font-heading text-xs font-semibold text-fg-primary">
+					<Loader2 class="h-3.5 w-3.5 animate-spin text-cyan-hi motion-reduce:animate-none" />
+					Waiting for Plex authorization…
+				</span>
+				<Tag tone="cyan" mono>{remainingCountdown}</Tag>
+			</div>
+			<p class="text-xs leading-relaxed text-fg-secondary text-pretty">
+				Open the Plex sign-in page below to authorize Miru with your Plex account, or copy the link to sign in on another device.
+			</p>
+			<div class="flex flex-col gap-2 sm:flex-row">
+				<a
+					href={oauthAuthUrl}
+					target="_blank"
+					rel="noopener noreferrer"
+					class={buttonVariants({ variant: 'primary', size: 'md', class: 'w-full sm:w-auto sm:flex-1' })}
+				>
+					<ExternalLink class="h-3.5 w-3.5" />
+					Open app.plex.tv Sign-In
+				</a>
+				<Button variant="outline" size="md" onclick={copyAuthUrl} class="w-full shrink-0 sm:w-auto">
+					{#if authUrlCopied}
+						<Check class="h-3.5 w-3.5 text-success" /> Link Copied
+					{:else}
+						<Copy class="h-3.5 w-3.5" /> Copy Sign-In URL
+					{/if}
+				</Button>
+			</div>
+			<p class="break-all rounded-lg border border-border/70 bg-canvas px-3 py-2 font-mono text-xs text-fg-muted">
+				{oauthAuthUrl}
+			</p>
+		</div>
+	{:else if wizardStep === 'expired'}
+		<div class="flex flex-col items-center gap-3 rounded-xl bg-elevated px-5 py-6 text-center">
+			<AlertTriangle class="h-6 w-6 text-warning" />
+			<div class="max-w-sm">
+				<p class="font-heading text-sm font-semibold text-fg-primary">Plex Sign-In Expired or Interrupted</p>
+				<p class="mt-1 text-xs text-fg-secondary text-pretty">
+					Start a fresh PIN session to authorize Miru with your Plex account.
 				</p>
+			</div>
+		</div>
+	{:else if wizardStep === 'select'}
+		{#if discoveredServers.length === 0}
+			<div class="flex flex-col items-center gap-3 rounded-xl bg-elevated px-5 py-6 text-center">
+				<p class="font-heading text-sm font-semibold text-fg-primary">No Plex Servers Found</p>
+				<p class="max-w-sm text-xs text-fg-secondary text-pretty">
+					This Plex account does not have any accessible Plex Media Server resources.
+				</p>
+			</div>
+		{:else}
+			<div class="flex flex-col gap-4">
 				<div class="flex flex-col gap-2">
-					<a
-						href={oauthAuthUrl}
-						target="_blank"
-						rel="noopener noreferrer"
-						class={buttonVariants({ variant: 'primary', size: 'md', class: 'w-full' })}
-					>
-						<ExternalLink class="h-3.5 w-3.5" />
-						Open app.plex.tv Sign-In
-					</a>
-					<Button variant="outline" size="sm" onclick={copyAuthUrl} class="w-full">
-						{#if authUrlCopied}
-							<Check class="h-3.5 w-3.5 text-success" /> Link Copied
-						{:else}
-							<Copy class="h-3.5 w-3.5" /> Copy Fallback Sign-In URL
-						{/if}
-					</Button>
-				</div>
-				<p class="break-all rounded-lg bg-canvas px-2.5 py-2 font-mono text-xs text-fg-muted">
-					{oauthAuthUrl}
-				</p>
-			</div>
-			<Button variant="ghost" size="md" onclick={() => handleWizardOpenChange(false)} class="w-full">
-				Cancel
-			</Button>
-		{:else if wizardStep === 'expired'}
-			<div class="flex flex-col items-center gap-3 rounded-xl bg-elevated p-5 text-center">
-				<AlertTriangle class="h-6 w-6 text-warning" />
-				<div>
-					<p class="font-heading text-sm font-semibold text-fg-primary">Plex Sign-In Expired or Interrupted</p>
-					<p class="mt-1 text-xs text-fg-secondary">
-						Start a fresh PIN session to authorize Miru with your Plex account.
-					</p>
-				</div>
-				<div class="flex w-full gap-2">
-					<Button variant="outline" size="md" onclick={() => handleWizardOpenChange(false)} class="flex-1">
-						Close
-					</Button>
-					<Button variant="primary" size="md" onclick={startPlexOAuthWizard} class="flex-1">
-						<RefreshCw class="h-3.5 w-3.5" />
-						Retry
-					</Button>
-				</div>
-			</div>
-		{:else if wizardStep === 'select'}
-			{#if discoveredServers.length === 0}
-				<div class="flex flex-col items-center gap-3 rounded-xl bg-elevated p-5 text-center">
-					<p class="font-heading text-sm font-semibold text-fg-primary">No Plex Servers Found</p>
-					<p class="text-xs text-fg-secondary">
-						This Plex account does not have any accessible Plex Media Server resources.
-					</p>
-					<Button variant="primary" size="md" onclick={startPlexOAuthWizard} class="w-full">
-						Try Another Account
-					</Button>
-				</div>
-			{:else}
-				<div class="flex flex-col gap-3">
-					<div class="flex flex-col gap-2">
-						<span class="font-heading text-xs font-semibold text-fg-primary">1. Select Plex Server</span>
-						{#each discoveredServers as srv (srv.machineId)}
-							{@const active = srv.machineId === selectedMachineId}
-							<button
-								type="button"
-								onclick={() => chooseServer(srv)}
-								class={`flex flex-col gap-1 rounded-xl border p-3 text-left transition-colors cursor-pointer ${
-									active ? 'border-cyan bg-cyan-soft/70 ring-1 ring-cyan' : 'border-transparent bg-elevated hover:border-border-strong'
-								}`}
-							>
-								<div class="flex items-center justify-between gap-2">
-									<span class="font-heading text-sm font-semibold text-fg-primary">{srv.name}</span>
-									<div class="flex items-center gap-1">
-										{#if srv.owned}
-											<Tag tone="neutral">Owned</Tag>
-										{/if}
-										<StatusBadge tone={srv.presence ? 'success' : 'neutral'}>
-											{srv.presence ? 'Online' : 'Offline'}
-										</StatusBadge>
-									</div>
+					<span class="font-heading text-xs font-semibold text-fg-primary">1. Select Plex Server</span>
+					{#each discoveredServers as srv (srv.machineId)}
+						{@const active = srv.machineId === selectedMachineId}
+						<button
+							type="button"
+							onclick={() => chooseServer(srv)}
+							class={cn(
+								'flex cursor-pointer flex-col gap-1 rounded-xl border p-3 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
+								active
+									? 'border-cyan bg-cyan-soft/70 ring-1 ring-cyan'
+									: 'border-transparent bg-elevated hover:border-border-strong'
+							)}
+						>
+							<div class="flex items-center justify-between gap-2">
+								<span class="font-heading text-sm font-semibold text-fg-primary">{srv.name}</span>
+								<div class="flex items-center gap-1">
+									{#if srv.owned}
+										<Tag tone="neutral">Owned</Tag>
+									{/if}
+									<StatusBadge tone={srv.presence ? 'success' : 'neutral'}>
+										{srv.presence ? 'Online' : 'Offline'}
+									</StatusBadge>
 								</div>
-								<p class="font-mono text-xs text-fg-muted">
-									{[srv.platform, srv.productVersion ? `v${srv.productVersion}` : null, srv.machineId]
-										.filter(Boolean)
-										.join(' · ')}
-								</p>
-							</button>
-						{/each}
-					</div>
+							</div>
+							<p class="font-mono text-xs text-fg-muted">
+								{[srv.platform, srv.productVersion ? `v${srv.productVersion}` : null, srv.machineId]
+									.filter(Boolean)
+									.join(' · ')}
+							</p>
+						</button>
+					{/each}
+				</div>
 
-					{#if selectedServer}
-						<div class="flex flex-col gap-2">
-							<span class="font-heading text-xs font-semibold text-fg-primary">2. Choose Connection URI</span>
+				{#if selectedServer}
+					<div class="flex flex-col gap-2.5 border-t border-border pt-4">
+						<span class="font-heading text-xs font-semibold text-fg-primary">2. Choose Connection URI</span>
+						<div class="flex flex-col gap-1.5">
 							{#each selectedServer.connections as conn (conn.uri)}
 								{@const checked = selectedConnectionUri === conn.uri}
 								<label
-									class={`flex cursor-pointer items-center justify-between gap-2 rounded-lg border px-3 py-2.5 text-xs ${
-										checked ? 'border-cyan bg-cyan-soft/50' : 'border-transparent bg-elevated'
-									}`}
+									class={cn(
+										'flex cursor-pointer items-center justify-between gap-2 rounded-lg border px-3 py-2.5 text-xs transition-colors',
+										checked ? 'border-cyan bg-cyan-soft/50' : 'border-transparent bg-elevated hover:border-border-strong'
+									)}
 								>
-									<div class="flex min-w-0 items-center gap-2">
+									<div class="flex min-w-0 items-center gap-2.5">
 										<input
 											type="radio"
 											name="plex-connection-uri"
 											value={conn.uri}
 											checked={checked}
 											onchange={() => (selectedConnectionUri = conn.uri)}
-											class="accent-cyan"
+											class="shrink-0 accent-cyan"
 										/>
-										<span class="truncate font-mono text-xs text-fg-primary">{conn.uri}</span>
+										<span class="truncate font-mono text-xs text-fg-primary" title={conn.uri}>{conn.uri}</span>
 									</div>
 									<div class="flex shrink-0 items-center gap-1">
 										<Tag tone={conn.local ? 'cyan' : conn.relay ? 'warning' : 'neutral'}>
@@ -2520,281 +2860,395 @@
 									</div>
 								</label>
 							{/each}
-
-							<label class="mt-1 flex flex-col gap-1">
-								<span class="font-heading text-xs font-semibold text-fg-secondary">
-									Or enter custom connection URI
-								</span>
-								<input
-									type="url"
-									bind:value={selectedConnectionUri}
-									placeholder="http://192.168.1.50:32400"
-									class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-xs text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
-								/>
-							</label>
-
-							<label class="mt-1 flex flex-col gap-1">
-								<span class="font-heading text-xs font-semibold text-fg-primary">
-									External URL <span class="font-normal text-fg-muted">(optional)</span>
-								</span>
-								<input
-									type="url"
-									bind:value={plexExternalUrlInput}
-									placeholder="https://plex.example.com"
-									class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-xs text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
-								/>
-								<span class="text-xs text-fg-muted">
-									Browser-reachable URL (e.g. <code class="font-mono">https://plex.example.com</code> or <code class="font-mono">https://app.plex.tv</code>) for &ldquo;Open in Plex&rdquo; links and webhooks. Leave blank to keep any existing external URL.
-								</span>
-							</label>
 						</div>
-					{/if}
 
+						<label class="mt-1 flex flex-col gap-1">
+							<span class="font-heading text-xs font-semibold text-fg-secondary">
+								Or enter custom connection URI
+							</span>
+							<input
+								type="url"
+								bind:value={selectedConnectionUri}
+								placeholder="http://192.168.1.50:32400"
+								class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-xs text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+							/>
+						</label>
+
+						<label class="mt-1 flex flex-col gap-1">
+							<span class="font-heading text-xs font-semibold text-fg-primary">
+								External URL <span class="font-normal text-fg-muted">(optional)</span>
+							</span>
+							<input
+								type="url"
+								bind:value={plexExternalUrlInput}
+								placeholder="https://plex.example.com"
+								class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-xs text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+							/>
+							<span class="text-xs text-fg-muted text-pretty">
+								Browser-reachable URL (e.g. <code class="font-mono">https://plex.example.com</code> or <code class="font-mono">https://app.plex.tv</code>) for &ldquo;Open in Plex&rdquo; links and webhooks. Leave blank to keep any existing external URL.
+							</span>
+						</label>
+					</div>
+				{/if}
+			</div>
+		{/if}
+	{:else if wizardStep === 'done' && selectResult}
+		<div class="flex flex-col items-center gap-3 rounded-xl bg-success-soft px-5 py-6 text-center">
+			<CheckCircle2 class="h-8 w-8 text-success" />
+			<div class="max-w-md">
+				<p class="font-heading text-sm font-semibold text-fg-primary">
+					{selectResult.serverName} Saved
+				</p>
+				<p class="mt-1 font-mono text-xs text-fg-secondary">{selectResult.baseUrl}</p>
+				<p class="mt-2 text-xs text-fg-secondary text-pretty">
+					{#if selectResult.envOverrideActive}
+						Encrypted credentials were saved to the database, but static environment variables remain active.
+					{:else if selectResult.hotReloaded}
+						Miru hot-reloaded the live Plex pipeline without restarting.
+					{:else}
+						Credentials saved.
+					{/if}
+				</p>
+			</div>
+		</div>
+	{/if}
+
+	{#snippet footer()}
+		{#if wizardStep === 'waiting'}
+			<span class="text-xs text-fg-muted">Checking plex.tv automatically…</span>
+			<Button variant="ghost" size="sm" onclick={() => handleWizardOpenChange(false)} class="ml-auto">
+				Cancel
+			</Button>
+		{:else if wizardStep === 'expired'}
+			<div class="ml-auto flex items-center gap-2">
+				<Button variant="ghost" size="sm" onclick={() => handleWizardOpenChange(false)}>
+					Close
+				</Button>
+				<Button variant="primary" size="sm" onclick={() => startPlexOAuthWizard()}>
+					<RefreshCw class="h-3.5 w-3.5" />
+					Retry
+				</Button>
+			</div>
+		{:else if wizardStep === 'select'}
+			{#if discoveredServers.length === 0}
+				<div class="ml-auto flex items-center gap-2">
+					<Button variant="ghost" size="sm" onclick={() => handleWizardOpenChange(false)}>
+						Close
+					</Button>
+					<Button variant="primary" size="sm" onclick={() => startPlexOAuthWizard()}>
+						Try Another Account
+					</Button>
+				</div>
+			{:else}
+				<span class="truncate text-xs text-fg-muted">
+					{selectedServer ? `Selected: ${selectedServer.name}` : 'Select a Plex server'}
+				</span>
+				<div class="ml-auto flex items-center gap-2">
+					<Button variant="ghost" size="sm" onclick={() => handleWizardOpenChange(false)}>
+						Cancel
+					</Button>
 					<Button
 						variant="primary"
-						size="lg"
+						size="sm"
 						disabled={!selectedMachineId || !selectedConnectionUri.trim()}
 						onclick={handleConfirmServerSelection}
-						class="mt-1 w-full"
 					>
-						Save & Connect Server
+						Save &amp; Connect Server
 					</Button>
 				</div>
 			{/if}
-		{:else if wizardStep === 'done' && selectResult}
-			<div class="flex flex-col items-center gap-3 rounded-xl bg-success-soft p-5 text-center">
-				<CheckCircle2 class="h-7 w-7 text-success" />
-				<div>
-					<p class="font-heading text-sm font-semibold text-fg-primary">
-						{selectResult.serverName} Saved
-					</p>
-					<p class="mt-1 font-mono text-xs text-fg-secondary">{selectResult.baseUrl}</p>
-					<p class="mt-2 text-xs text-fg-secondary">
-						{#if selectResult.envOverrideActive}
-							Encrypted credentials were saved to the database, but static environment variables remain active.
-						{:else if selectResult.hotReloaded}
-							Miru hot-reloaded the live Plex pipeline without restarting.
-						{:else}
-							Credentials saved.
-						{/if}
-					</p>
-				</div>
-				<Button variant="primary" size="md" onclick={() => handleWizardOpenChange(false)} class="w-full">
-					Done
-				</Button>
-			</div>
+		{:else if wizardStep === 'done'}
+			<span class="text-xs text-fg-muted">Live telemetry ready</span>
+			<Button variant="primary" size="sm" onclick={() => handleWizardOpenChange(false)} class="ml-auto">
+				Done
+			</Button>
+		{:else}
+			<span class="text-xs text-fg-muted">Please wait…</span>
+			<Button
+				variant="ghost"
+				size="sm"
+				disabled={wizardStep === 'saving'}
+				onclick={() => handleWizardOpenChange(false)}
+				class="ml-auto"
+			>
+				Cancel
+			</Button>
 		{/if}
-	</div>
-</Sheet>
+	{/snippet}
+</Modal>
 
-<!-- Jellyfin Quick Connect Wizard Sheet -->
-<Sheet
+<!-- Jellyfin Quick Connect Wizard Modal -->
+<Modal
 	bind:open={jellyfinWizardOpen}
 	onOpenChange={handleJellyfinWizardOpenChange}
-	title="Connect Jellyfin Server"
-	description="Connect your Jellyfin server with Quick Connect — requires a Jellyfin administrator account"
+	size="lg"
+	busy={jellyfinWizardStep === 'starting'}
+	onsubmit={jellyfinWizardStep === 'url' ? startJellyfinQuickConnect : undefined}
+	autoFocusSelector={jellyfinWizardStep === 'url' ? '#jellyfin-server-url-input' : undefined}
+	title={jellyfinWizardReconnecting ? 'Reconnect Jellyfin Server' : 'Connect Jellyfin Server'}
+	description="Pair your Jellyfin server with Quick Connect — requires a Jellyfin administrator account"
 >
-	<div class="flex flex-col gap-4">
+	{#snippet headerExtra()}
+		{@render wizardStepBar(JELLYFIN_WIZARD_STEPS, jellyfinWizardStepIndex, 'Jellyfin connection steps')}
+	{/snippet}
+
+	{#snippet banner()}
 		{#if jellyfinWizardError && jellyfinWizardStep !== 'expired' && jellyfinWizardStep !== 'error'}
-			<div role="alert" class="rounded-xl border border-danger/50 bg-danger-soft px-3.5 py-2.5 text-xs text-danger">
+			<div
+				transition:modalBanner={{ duration: 220 }}
+				role="alert"
+				class="shrink-0 border-b border-danger/35 bg-danger-soft px-5 py-2.5 text-xs text-danger"
+			>
 				{jellyfinWizardError}
 			</div>
 		{/if}
+	{/snippet}
 
-		{#if jellyfinWizardStep === 'url'}
-			<form onsubmit={startJellyfinQuickConnect} class="flex flex-col gap-3.5">
-				<label class="flex flex-col gap-1">
-					<span class="font-heading text-xs font-semibold text-fg-primary">Jellyfin Server URL</span>
-					<input
-						type="url"
-						required
-						placeholder="http://192.168.1.50:8096"
-						bind:value={jellyfinUrlInput}
-						class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
-					/>
-					<span class="text-xs text-fg-muted">
-						Enter the base URL Miru should use to reach your Jellyfin server (<code class="font-mono">http://</code> or <code class="font-mono">https://</code>).
+	{#if jellyfinWizardStep === 'url'}
+		<div class="flex flex-col gap-4">
+			<label class="flex flex-col gap-1">
+				<span class="font-heading text-xs font-semibold text-fg-primary">Jellyfin Server URL</span>
+				<input
+					id="jellyfin-server-url-input"
+					type="url"
+					required
+					placeholder="http://192.168.1.50:8096"
+					bind:value={jellyfinUrlInput}
+					class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+				/>
+				<span class="text-xs text-fg-muted text-pretty">
+					Enter the base URL Miru should use to reach your Jellyfin server (<code class="font-mono">http://</code> or <code class="font-mono">https://</code>).
+				</span>
+			</label>
+			<label class="flex flex-col gap-1">
+				<span class="font-heading text-xs font-semibold text-fg-primary">
+					External URL <span class="font-normal text-fg-muted">(optional)</span>
+				</span>
+				<input
+					type="url"
+					placeholder="https://jellyfin.example.com"
+					bind:value={jellyfinExternalUrlInput}
+					class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+				/>
+				<span class="text-xs text-fg-muted text-pretty">
+					Optional browser-reachable URL for Docker or Kubernetes setups where Miru connects via an internal address. Used for the Quick Connect link below, &ldquo;Open in Jellyfin&rdquo; links, and webhooks.
+				</span>
+			</label>
+		</div>
+	{:else if jellyfinWizardStep === 'starting'}
+		<div class="flex flex-col items-center justify-center gap-3 py-10 text-center">
+			<Loader2 class="h-6 w-6 animate-spin text-fg-secondary motion-reduce:animate-none" />
+			<p class="font-heading text-sm font-semibold text-fg-primary">
+				Connecting to Jellyfin &amp; generating Quick Connect code…
+			</p>
+		</div>
+	{:else if jellyfinWizardStep === 'waiting'}
+		<div class="flex flex-col gap-3.5 rounded-xl bg-elevated p-4">
+			<div class="flex items-center justify-between gap-2">
+				<div class="min-w-0">
+					<p class="truncate font-heading text-sm font-semibold text-fg-primary">
+						{jellyfinServerName}
+						{#if jellyfinServerVersion}
+							<span class="ml-1 font-mono text-xs font-normal text-fg-muted">v{jellyfinServerVersion}</span>
+						{/if}
+					</p>
+					<span class="mt-0.5 inline-flex items-center gap-1.5 text-xs text-fg-secondary">
+						<Loader2 class="h-3 w-3 animate-spin text-cyan-hi motion-reduce:animate-none" />
+						Waiting for administrator approval…
 					</span>
-				</label>
-				<label class="flex flex-col gap-1">
-					<span class="font-heading text-xs font-semibold text-fg-primary">
-						External URL <span class="font-normal text-fg-muted">(optional)</span>
-					</span>
-					<input
-						type="url"
-						placeholder="https://jellyfin.example.com"
-						bind:value={jellyfinExternalUrlInput}
-						class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
-					/>
-					<span class="text-xs text-fg-muted">
-						Optional browser-reachable URL for Docker or Kubernetes setups where Miru connects via an internal address. Used for the Quick Connect link below, &ldquo;Open in Jellyfin&rdquo; links, and webhooks.
-					</span>
-				</label>
-				<div class="flex gap-2">
-					<Button type="button" variant="outline" size="md" onclick={() => handleJellyfinWizardOpenChange(false)} class="flex-1">
-						Cancel
-					</Button>
-					<Button type="submit" variant="primary" size="md" class="flex-1">
-						<Link2 class="h-3.5 w-3.5" />
-						Connect
-					</Button>
 				</div>
-			</form>
-		{:else if jellyfinWizardStep === 'starting'}
-			<div class="flex flex-col items-center justify-center gap-3 py-8 text-center">
-				<Loader2 class="h-6 w-6 animate-spin text-fg-secondary" />
-				<p class="font-heading text-sm font-semibold text-fg-primary">
-					Connecting to Jellyfin &amp; generating Quick Connect code…
+				<Tag tone="cyan" mono>{remainingJellyfinCountdown}</Tag>
+			</div>
+
+			<div class="flex flex-col items-center gap-2.5 rounded-xl border border-border bg-canvas px-4 py-5 text-center">
+				<span class="font-heading text-xs font-semibold text-fg-muted">Quick Connect code</span>
+				<p
+					data-testid="jellyfin-qc-code"
+					class="select-all font-mono text-3xl font-bold tracking-[0.28em] tabular-nums text-cyan-hi sm:text-4xl"
+				>
+					{jellyfinCode}
 				</p>
+				<Button variant="outline" size="sm" onclick={copyJellyfinCode}>
+					{#if jellyfinCodeCopied}
+						<Check class="h-3.5 w-3.5 text-success" /> Code Copied
+					{:else}
+						<Copy class="h-3.5 w-3.5" /> Copy Code
+					{/if}
+				</Button>
+			</div>
+
+			{#if jellyfinQuickConnectHref}
+				<div class="flex flex-col gap-1">
+					<a
+						href={jellyfinQuickConnectHref}
+						target="_blank"
+						rel="noopener noreferrer"
+						class={buttonVariants({ variant: 'primary', size: 'md', class: 'w-full' })}
+					>
+						<ExternalLink class="h-3.5 w-3.5" />
+						Open Jellyfin Quick Connect
+					</a>
+					<p class="truncate text-center font-mono text-xs text-fg-muted" title={jellyfinQuickConnectTargetUrl}>
+						{jellyfinQuickConnectTargetUrl}
+					</p>
+				</div>
+			{/if}
+
+			<p class="text-xs leading-relaxed text-fg-secondary text-pretty">
+				Approve the code in Jellyfin while signed in as an administrator. The Quick Connect page usually has the
+				code filled in; if not, paste it{jellyfinCodeCopied ? ' from your clipboard' : ''}. You can also open your
+				profile → Quick Connect in Jellyfin yourself.
+			</p>
+		</div>
+	{:else if jellyfinWizardStep === 'expired'}
+		<div class="flex flex-col items-center gap-3 rounded-xl bg-elevated px-5 py-6 text-center">
+			<AlertTriangle class="h-6 w-6 text-warning" />
+			<div class="max-w-sm">
+				<p class="font-heading text-sm font-semibold text-fg-primary">Quick Connect Code Expired</p>
+				<p role="alert" class="mt-1 text-xs text-fg-secondary text-pretty">
+					{jellyfinWizardError ?? 'Quick Connect code expired. Start again to generate a new code.'}
+				</p>
+			</div>
+		</div>
+	{:else if jellyfinWizardStep === 'error'}
+		<div class="flex flex-col items-center gap-3 rounded-xl bg-danger-soft px-5 py-6 text-center">
+			<AlertTriangle class="h-6 w-6 text-danger" />
+			<div class="max-w-sm">
+				<p class="font-heading text-sm font-semibold text-fg-primary">Jellyfin Authorization Failed</p>
+				<p role="alert" class="mt-1 text-xs text-danger text-pretty">
+					{jellyfinWizardError ?? 'Failed to connect Jellyfin server.'}
+				</p>
+			</div>
+		</div>
+	{:else if jellyfinWizardStep === 'done' && jellyfinConnectResult}
+		<div class="flex flex-col items-center gap-3 rounded-xl bg-success-soft px-5 py-6 text-center">
+			<CheckCircle2 class="h-8 w-8 text-success" />
+			<div class="max-w-md">
+				<p class="font-heading text-sm font-semibold text-fg-primary">
+					{jellyfinConnectResult.serverName ?? jellyfinServerName} Connected
+				</p>
+				<p class="mt-1 font-mono text-xs text-fg-secondary">
+					{jellyfinConnectResult.baseUrl ?? jellyfinUrlInput}
+					{#if jellyfinConnectResult.serverVersion ?? jellyfinServerVersion}
+						· v{jellyfinConnectResult.serverVersion ?? jellyfinServerVersion}
+					{/if}
+				</p>
+				<p class="mt-2 text-xs text-fg-secondary text-pretty">
+					{#if jellyfinConnectResult.envOverrideActive}
+						Encrypted credentials were saved to the database, but static environment variables remain active.
+					{:else if jellyfinConnectResult.hotReloaded}
+						Miru hot-reloaded the live Jellyfin pipeline without restarting.
+					{:else}
+						Credentials saved.
+					{/if}
+				</p>
+			</div>
+		</div>
+	{/if}
+
+	{#snippet footer()}
+		{#if jellyfinWizardStep === 'url'}
+			<span class="text-xs text-fg-muted">Requires a Jellyfin admin account</span>
+			<div class="ml-auto flex items-center gap-2">
+				<Button type="button" variant="ghost" size="sm" onclick={() => handleJellyfinWizardOpenChange(false)}>
+					Cancel
+				</Button>
+				<Button type="submit" variant="primary" size="sm">
+					<Link2 class="h-3.5 w-3.5" />
+					Connect
+				</Button>
 			</div>
 		{:else if jellyfinWizardStep === 'waiting'}
-			<div class="flex flex-col gap-3 rounded-xl bg-elevated p-4">
-				<div class="flex items-center justify-between gap-2">
-					<div class="min-w-0">
-						<p class="truncate font-heading text-xs font-semibold text-fg-primary">
-							{jellyfinServerName}
-							{#if jellyfinServerVersion}
-								<span class="ml-1 font-mono text-xs font-normal text-fg-muted">v{jellyfinServerVersion}</span>
-							{/if}
-						</p>
-						<span class="mt-0.5 inline-flex items-center gap-1.5 text-xs text-fg-secondary">
-							<Loader2 class="h-3 w-3 animate-spin text-cyan-hi" />
-							Waiting for administrator approval…
-						</span>
-					</div>
-					<Tag tone="cyan" mono>{remainingJellyfinCountdown}</Tag>
-				</div>
-
-				<div class="flex flex-col items-center gap-2 rounded-xl bg-surface px-4 py-4 text-center">
-					<span class="font-heading text-xs font-semibold text-fg-muted">Quick Connect code</span>
-					<p
-						data-testid="jellyfin-qc-code"
-						class="select-all font-mono text-3xl font-bold tracking-[0.28em] text-cyan-hi"
-					>
-						{jellyfinCode}
-					</p>
-					<Button variant="outline" size="sm" onclick={copyJellyfinCode}>
-						{#if jellyfinCodeCopied}
-							<Check class="h-3.5 w-3.5 text-success" /> Code Copied
-						{:else}
-							<Copy class="h-3.5 w-3.5" /> Copy Code
-						{/if}
-					</Button>
-				</div>
-
-				{#if jellyfinQuickConnectHref}
-					<div class="flex flex-col gap-1">
-						<a
-							href={jellyfinQuickConnectHref}
-							target="_blank"
-							rel="noopener noreferrer"
-							class={buttonVariants({ variant: 'primary', size: 'md', class: 'w-full' })}
-						>
-							<ExternalLink class="h-3.5 w-3.5" />
-							Open Jellyfin Quick Connect
-						</a>
-						<p class="truncate text-center font-mono text-xs text-fg-muted" title={jellyfinQuickConnectTargetUrl}>
-							{jellyfinQuickConnectTargetUrl}
-						</p>
-					</div>
-				{/if}
-
-				<p class="text-xs text-fg-secondary">
-					Approve the code in Jellyfin while signed in as an administrator. The Quick Connect page usually has the
-					code filled in; if not, paste it{jellyfinCodeCopied ? ' from your clipboard' : ''}. You can also open your
-					profile → Quick Connect in Jellyfin yourself.
-				</p>
-			</div>
-			<Button variant="ghost" size="md" onclick={() => handleJellyfinWizardOpenChange(false)} class="w-full">
+			<Button
+				type="button"
+				variant="outline"
+				size="sm"
+				onclick={() => {
+					stopJellyfinTimers();
+					jellyfinWizardError = null;
+					jellyfinWizardStep = 'url';
+				}}
+			>
+				<ArrowLeft class="h-3.5 w-3.5" />
+				Change URL
+			</Button>
+			<Button type="button" variant="ghost" size="sm" onclick={() => handleJellyfinWizardOpenChange(false)} class="ml-auto">
 				Cancel
 			</Button>
 		{:else if jellyfinWizardStep === 'expired'}
-			<div class="flex flex-col items-center gap-3 rounded-xl bg-elevated p-5 text-center">
-				<AlertTriangle class="h-6 w-6 text-warning" />
-				<div>
-					<p class="font-heading text-sm font-semibold text-fg-primary">Quick Connect Code Expired</p>
-					<p role="alert" class="mt-1 text-xs text-fg-secondary">
-						{jellyfinWizardError ?? 'Quick Connect code expired. Start again to generate a new code.'}
-					</p>
-				</div>
-				<div class="flex w-full gap-2">
-					<Button variant="outline" size="md" onclick={() => handleJellyfinWizardOpenChange(false)} class="flex-1">
-						Close
-					</Button>
-					<Button variant="primary" size="md" onclick={() => startJellyfinQuickConnect()} class="flex-1">
-						<RefreshCw class="h-3.5 w-3.5" />
-						Try Again
-					</Button>
-				</div>
-			</div>
-		{:else if jellyfinWizardStep === 'error'}
-			<div class="flex flex-col items-center gap-3 rounded-xl bg-danger-soft p-5 text-center">
-				<AlertTriangle class="h-6 w-6 text-danger" />
-				<div>
-					<p class="font-heading text-sm font-semibold text-fg-primary">Jellyfin Authorization Failed</p>
-					<p role="alert" class="mt-1 text-xs text-danger">
-						{jellyfinWizardError ?? 'Failed to connect Jellyfin server.'}
-					</p>
-				</div>
-				<div class="flex w-full gap-2">
-					<Button variant="outline" size="md" onclick={() => handleJellyfinWizardOpenChange(false)} class="flex-1">
-						Close
-					</Button>
-					<Button variant="primary" size="md" onclick={() => { jellyfinWizardError = null; jellyfinWizardStep = 'url'; }} class="flex-1">
-						<RefreshCw class="h-3.5 w-3.5" />
-						Try Again
-					</Button>
-				</div>
-			</div>
-		{:else if jellyfinWizardStep === 'done' && jellyfinConnectResult}
-			<div class="flex flex-col items-center gap-3 rounded-xl bg-success-soft p-5 text-center">
-				<CheckCircle2 class="h-7 w-7 text-success" />
-				<div>
-					<p class="font-heading text-sm font-semibold text-fg-primary">
-						{jellyfinConnectResult.serverName ?? jellyfinServerName} Connected
-					</p>
-					<p class="mt-1 font-mono text-xs text-fg-secondary">
-						{jellyfinConnectResult.baseUrl ?? jellyfinUrlInput}
-						{#if jellyfinConnectResult.serverVersion ?? jellyfinServerVersion}
-							· v{jellyfinConnectResult.serverVersion ?? jellyfinServerVersion}
-						{/if}
-					</p>
-					<p class="mt-2 text-xs text-fg-secondary">
-						{#if jellyfinConnectResult.envOverrideActive}
-							Encrypted credentials were saved to the database, but static environment variables remain active.
-						{:else if jellyfinConnectResult.hotReloaded}
-							Miru hot-reloaded the live Jellyfin pipeline without restarting.
-						{:else}
-							Credentials saved.
-						{/if}
-					</p>
-				</div>
-				<Button variant="primary" size="md" onclick={() => handleJellyfinWizardOpenChange(false)} class="w-full">
-					Done
+			<div class="ml-auto flex items-center gap-2">
+				<Button type="button" variant="ghost" size="sm" onclick={() => handleJellyfinWizardOpenChange(false)}>
+					Close
+				</Button>
+				<Button type="button" variant="primary" size="sm" onclick={() => startJellyfinQuickConnect()}>
+					<RefreshCw class="h-3.5 w-3.5" />
+					Try Again
 				</Button>
 			</div>
+		{:else if jellyfinWizardStep === 'error'}
+			<div class="ml-auto flex items-center gap-2">
+				<Button type="button" variant="ghost" size="sm" onclick={() => handleJellyfinWizardOpenChange(false)}>
+					Close
+				</Button>
+				<Button
+					type="button"
+					variant="primary"
+					size="sm"
+					onclick={() => {
+						jellyfinWizardError = null;
+						jellyfinWizardStep = 'url';
+					}}
+				>
+					<RefreshCw class="h-3.5 w-3.5" />
+					Try Again
+				</Button>
+			</div>
+		{:else if jellyfinWizardStep === 'done'}
+			<span class="text-xs text-fg-muted">Live telemetry ready</span>
+			<Button type="button" variant="primary" size="sm" onclick={() => handleJellyfinWizardOpenChange(false)} class="ml-auto">
+				Done
+			</Button>
+		{:else}
+			<span class="text-xs text-fg-muted">Please wait…</span>
+			<Button type="button" variant="ghost" size="sm" disabled class="ml-auto">
+				Cancel
+			</Button>
 		{/if}
-	</div>
-</Sheet>
+	{/snippet}
+</Modal>
 
-<!-- Create API Key Sheet -->
-<Sheet
+<!-- Create API Key Modal -->
+<Modal
 	bind:open={createKeyOpen}
 	onOpenChange={(v) => {
+		if (keySubmitting) return;
 		createKeyOpen = v;
 		if (!v) createKeyError = null;
 	}}
+	size="md"
+	busy={keySubmitting}
+	onsubmit={handleCreateKey}
+	autoFocusSelector="#new-api-key-name-input"
 	title="Create API Key"
+	description="Authenticate scripts, widgets, or integrations like Kometa and Seerr"
 >
-	<form onsubmit={handleCreateKey} class="flex flex-col gap-3.5">
+	{#snippet banner()}
 		{#if createKeyError}
-			<div role="alert" class="rounded-lg border border-danger/50 bg-danger-soft px-3 py-2 text-xs text-danger">
+			<div
+				transition:modalBanner={{ duration: 220 }}
+				role="alert"
+				class="shrink-0 border-b border-danger/35 bg-danger-soft px-5 py-2.5 text-xs text-danger"
+			>
 				{createKeyError}
 			</div>
 		{/if}
+	{/snippet}
+
+	<div class="flex flex-col gap-4">
 		<label class="flex flex-col gap-1">
 			<span class="font-heading text-xs font-semibold text-fg-primary">Key Name</span>
 			<input
+				id="new-api-key-name-input"
 				type="text"
 				required
 				placeholder="e.g. Homepage Widget"
@@ -2802,6 +3256,7 @@
 				class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 			/>
 		</label>
+
 		<div class="flex flex-col gap-1.5">
 			<span class="font-heading text-xs font-semibold text-fg-primary">Role</span>
 			<SegmentedControl
@@ -2811,18 +3266,27 @@
 				label="API key role"
 				fullWidth
 			/>
+			<span class="text-xs text-fg-muted text-pretty">{newKeyRoleDescription}</span>
 		</div>
-		<label class="flex flex-col gap-1">
-			<span class="font-heading text-xs font-semibold text-fg-primary">Expiration</span>
-			<select
+
+		<div class="flex flex-col gap-1">
+			<label for="new-api-key-expiry" class="font-heading text-xs font-semibold text-fg-primary">
+				Expiration
+			</label>
+			<Select
+				id="new-api-key-expiry"
+				options={API_KEY_EXPIRY_PRESETS}
 				bind:value={newKeyExpiryPreset}
-				class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
-			>
-				{#each API_KEY_EXPIRY_PRESETS as preset}
-					<option value={preset.value}>{preset.label}</option>
-				{/each}
-			</select>
-		</label>
+			/>
+			<span class="text-xs text-fg-muted">
+				{#if newKeyExpiryPreview.timestamp}
+					{newKeyExpiryPreview.text} <span class="font-mono tabular-nums">{newKeyExpiryPreview.timestamp}</span>.
+				{:else}
+					{newKeyExpiryPreview.text}
+				{/if}
+			</span>
+		</div>
+
 		{#if newKeyExpiryPreset === 'custom'}
 			<label class="flex flex-col gap-1">
 				<span class="font-heading text-xs font-semibold text-fg-primary">Custom Expiration Date</span>
@@ -2834,114 +3298,29 @@
 				/>
 			</label>
 		{/if}
-		<Button type="submit" variant="primary" size="lg" disabled={keySubmitting} class="mt-2 w-full">
-			{keySubmitting ? 'Generating…' : 'Generate API Key'}
-		</Button>
-	</form>
-</Sheet>
+	</div>
 
-<!-- Configure Guardrail Rule Sheet -->
-<Sheet
-	bind:open={editRuleOpen}
-	onOpenChange={(v) => {
-		editRuleOpen = v;
-		if (!v) editRuleError = null;
-	}}
-	title={editRuleTarget ? `Configure ${guardrailTitle(editRuleTarget.ruleType)}` : 'Configure Guardrail'}
-	description="Adjust enforcement mode, threshold, and message displayed to viewers"
->
-	{#if editRuleTarget}
-		<form onsubmit={handleSaveGuardrail} class="flex flex-col gap-3.5">
-			{#if editRuleError}
-				<div role="alert" class="rounded-lg border border-danger/50 bg-danger-soft px-3 py-2 text-xs text-danger">
-					{editRuleError}
-				</div>
-			{/if}
-
-			<div class="flex flex-col gap-1.5">
-				<span class="font-heading text-xs font-semibold text-fg-primary">Rule Mode</span>
-				<SegmentedControl
-					options={GUARDRAIL_MODE_OPTIONS}
-					value={editRuleMode}
-					onchange={(mode) => (editRuleMode = mode)}
-					label="Guardrail rule mode"
-					fullWidth
-				/>
-				<span class="text-xs text-fg-muted">{guardrailModeDescription(editRuleMode)}</span>
-			</div>
-
-			{#if editRuleTarget.ruleType === 'PAUSED_TIMEOUT'}
-				<label class="flex flex-col gap-1">
-					<span class="font-heading text-xs font-semibold text-fg-primary">
-						Paused Threshold (minutes)
-					</span>
-					<input
-						type="number"
-						min={1}
-						max={1440}
-						required
-						bind:value={editRuleThreshold}
-						class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
-					/>
-					<span class="text-xs text-fg-muted">
-						Continuous paused minutes before triggering (1–1440; resets when resumed).
-					</span>
-				</label>
-			{:else if editRuleTarget.ruleType === 'CONCURRENT_STREAMS'}
-				<label class="flex flex-col gap-1">
-					<span class="font-heading text-xs font-semibold text-fg-primary">
-						Max Concurrent Streams Per User
-					</span>
-					<input
-						type="number"
-						min={1}
-						max={50}
-						required
-						bind:value={editRuleThreshold}
-						class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
-					/>
-					<span class="text-xs text-fg-muted">
-						Oldest active streams are kept; newest excess streams are targeted (1–50).
-					</span>
-				</label>
-			{/if}
-
-			<div class="flex flex-col gap-1">
-				<div class="flex items-center justify-between gap-2">
-					<label for="guardrail-message-input" class="font-heading text-xs font-semibold text-fg-primary">
-						Viewer Message
-					</label>
-					<button
-						type="button"
-						onclick={() => {
-							if (editRuleTarget) editRuleMessage = editRuleTarget.defaultMessage;
-						}}
-						class="inline-flex min-h-6 cursor-pointer items-center font-heading text-xs font-medium text-cyan-hi hover:underline"
-					>
-						Reset to default
-					</button>
-				</div>
-				<textarea
-					id="guardrail-message-input"
-					rows={3}
-					maxlength={500}
-					bind:value={editRuleMessage}
-					class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
-				></textarea>
-				<span class="text-xs text-fg-muted">
-					Shown to the viewer on termination ({editRuleMessage.length}/500).
-				</span>
-			</div>
-
-			<Button type="submit" variant="primary" size="lg" disabled={editRuleSubmitting} class="mt-2 w-full">
-				{editRuleSubmitting ? 'Saving…' : 'Save Guardrail Rule'}
+	{#snippet footer()}
+		<span class="text-xs text-fg-muted">Raw key is shown once after creation</span>
+		<div class="ml-auto flex items-center gap-2">
+			<Button
+				type="button"
+				variant="ghost"
+				size="sm"
+				disabled={keySubmitting}
+				onclick={() => (createKeyOpen = false)}
+			>
+				Cancel
 			</Button>
-		</form>
-	{/if}
-</Sheet>
+			<Button type="submit" variant="primary" size="sm" disabled={keySubmitting}>
+				{keySubmitting ? 'Generating…' : 'Generate API Key'}
+			</Button>
+		</div>
+	{/snippet}
+</Modal>
 
-<!-- Edit Server External URL Sheet -->
-<Sheet
+<!-- Edit Server External URL Modal -->
+<Modal
 	bind:open={editExternalUrlOpen}
 	onOpenChange={(v) => {
 		if (editExternalUrlSubmitting) return;
@@ -2951,21 +3330,33 @@
 			editExternalUrlTarget = null;
 		}
 	}}
+	size="md"
+	busy={editExternalUrlSubmitting}
+	onsubmit={handleSaveExternalUrl}
+	autoFocusSelector="#edit-external-url-input"
 	title={`Edit External URL · ${editExternalUrlTarget?.name ?? ''}`}
 	description="Configure the browser-reachable URL used for media links and webhooks"
 >
-	{#if editExternalUrlTarget}
-		<form onsubmit={handleSaveExternalUrl} class="flex flex-col gap-3.5">
-			{#if editExternalUrlError}
-				<div role="alert" class="rounded-lg border border-danger/50 bg-danger-soft px-3 py-2 text-xs text-danger">
-					{editExternalUrlError}
-				</div>
-			{/if}
+	{#snippet banner()}
+		{#if editExternalUrlError}
+			<div
+				transition:modalBanner={{ duration: 220 }}
+				role="alert"
+				class="shrink-0 border-b border-danger/35 bg-danger-soft px-5 py-2.5 text-xs text-danger"
+			>
+				{editExternalUrlError}
+			</div>
+		{/if}
+	{/snippet}
 
+	{#if editExternalUrlTarget}
+		<div class="flex flex-col gap-4">
 			{#if editExternalUrlTarget.baseUrl}
 				<div class="rounded-xl bg-elevated px-3.5 py-2.5 text-xs">
 					<span class="font-heading font-semibold text-fg-secondary">Internal URL</span>
-					<p class="mt-0.5 truncate font-mono text-fg-muted">{editExternalUrlTarget.baseUrl}</p>
+					<p class="mt-0.5 truncate font-mono text-fg-muted" title={editExternalUrlTarget.baseUrl}>
+						{editExternalUrlTarget.baseUrl}
+					</p>
 				</div>
 			{/if}
 
@@ -2974,6 +3365,7 @@
 					External URL <span class="font-normal text-fg-muted">(optional)</span>
 				</span>
 				<input
+					id="edit-external-url-input"
 					type="url"
 					placeholder={editExternalUrlTarget.serverType === 'plex'
 						? 'https://plex.example.com'
@@ -2981,7 +3373,7 @@
 					bind:value={editExternalUrlInput}
 					class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 				/>
-				<span class="text-xs text-fg-muted">
+				<span class="text-xs text-fg-muted text-pretty">
 					{#if editExternalUrlTarget.serverType === 'plex'}
 						Browser-reachable URL (e.g. <code class="font-mono">https://plex.example.com</code> or <code class="font-mono">https://app.plex.tv</code>). Leave blank to clear.
 					{:else}
@@ -2989,96 +3381,111 @@
 					{/if}
 				</span>
 			</label>
-
-			<div class="flex flex-wrap items-center justify-end gap-2 pt-1">
-				<Button
-					variant="ghost"
-					size="md"
-					disabled={editExternalUrlSubmitting}
-					onclick={() => (editExternalUrlOpen = false)}
-				>
-					Cancel
-				</Button>
-				{#if editExternalUrlTarget.externalUrl}
-					<Button
-						variant="outline"
-						size="md"
-						disabled={editExternalUrlSubmitting}
-						onclick={() => submitExternalUrlUpdate(null)}
-					>
-						Clear URL
-					</Button>
-				{/if}
-				<Button type="submit" variant="primary" size="md" disabled={editExternalUrlSubmitting}>
-					{editExternalUrlSubmitting ? 'Saving…' : 'Save External URL'}
-				</Button>
-			</div>
-		</form>
+		</div>
 	{/if}
-</Sheet>
 
-<!-- Disconnect Server Confirmation Sheet -->
-<Sheet
+	{#snippet footer()}
+		{#if editExternalUrlTarget?.externalUrl}
+			<Button
+				type="button"
+				variant="outline"
+				size="sm"
+				disabled={editExternalUrlSubmitting}
+				onclick={() => submitExternalUrlUpdate(null)}
+			>
+				Clear URL
+			</Button>
+		{/if}
+		<div class="ml-auto flex items-center gap-2">
+			<Button
+				type="button"
+				variant="ghost"
+				size="sm"
+				disabled={editExternalUrlSubmitting}
+				onclick={() => (editExternalUrlOpen = false)}
+			>
+				Cancel
+			</Button>
+			<Button type="submit" variant="primary" size="sm" disabled={editExternalUrlSubmitting}>
+				{editExternalUrlSubmitting ? 'Saving…' : 'Save External URL'}
+			</Button>
+		</div>
+	{/snippet}
+</Modal>
+
+<!-- Disconnect Server Confirmation Modal -->
+<Modal
 	bind:open={disconnectOpen}
 	onOpenChange={(v) => {
 		if (disconnectSubmitting) return;
 		disconnectOpen = v;
 		if (!v) disconnectError = null;
 	}}
+	size="sm"
+	busy={disconnectSubmitting}
 	title={`Disconnect · ${disconnectTarget?.name ?? ''}`}
 	description="Stop live monitoring while keeping playback history, users, and libraries"
 >
+	{#snippet banner()}
+		{#if disconnectError}
+			<div
+				transition:modalBanner={{ duration: 220 }}
+				role="alert"
+				class="shrink-0 border-b border-danger/35 bg-danger-soft px-5 py-2.5 text-xs text-danger"
+			>
+				{disconnectError}
+			</div>
+		{/if}
+	{/snippet}
+
 	{#if disconnectTarget}
-		<div class="flex flex-col gap-3.5 text-xs text-fg-secondary">
-			{#if disconnectError}
-				<div role="alert" class="rounded-lg border border-danger/50 bg-danger-soft px-3 py-2 text-xs text-danger">
-					{disconnectError}
-				</div>
-			{/if}
-
-			<div class="rounded-xl bg-elevated p-3.5 leading-relaxed">
-				<p class="font-heading font-semibold text-fg-primary">What happens when you disconnect:</p>
-				<ul class="mt-2 list-disc space-y-1 pl-4">
-					<li>Miru stops WebSocket updates, polling, library/user sync, and guardrails for this server immediately.</li>
-					<li>Any active streams close into playback history if they meet the minimum play duration.</li>
-					<li>
-						<strong>Playback history, users, and libraries are kept</strong> and remain visible as disconnected. Reconnecting this server later continues its history.
-					</li>
-					<li>
-						{#if disconnectTarget.serverType === 'jellyfin'}
-							Miru will also revoke its API key on Jellyfin (or show manual cleanup instructions if unreachable).
-						{:else}
-							Stored credentials are deleted from Miru; to revoke Plex authorization, remove Miru under Settings → Authorized Devices in Plex.
-						{/if}
-					</li>
-				</ul>
-			</div>
-
-			<div class="flex items-center justify-end gap-2 pt-1">
-				<Button
-					variant="ghost"
-					size="md"
-					disabled={disconnectSubmitting}
-					onclick={() => (disconnectOpen = false)}
-				>
-					Cancel
-				</Button>
-				<Button
-					variant="destructive"
-					size="md"
-					disabled={disconnectSubmitting}
-					onclick={handleConfirmDisconnect}
-				>
-					<Unplug class="h-3.5 w-3.5" />
-					{disconnectSubmitting ? 'Disconnecting…' : 'Disconnect Server'}
-				</Button>
-			</div>
+		<div class="rounded-xl bg-elevated p-4 text-xs leading-relaxed text-fg-secondary">
+			<p class="font-heading font-semibold text-fg-primary">What happens when you disconnect:</p>
+			<ul class="mt-2 list-disc space-y-1.5 pl-4">
+				<li>Miru stops WebSocket updates, polling, library/user sync, and guardrails for this server immediately.</li>
+				<li>Any active streams close into playback history if they meet the minimum play duration.</li>
+				<li>
+					<strong class="text-fg-primary">Playback history, users, and libraries are kept</strong> and remain visible as disconnected. Reconnecting this server later continues its history.
+				</li>
+				<li>
+					{#if disconnectTarget.serverType === 'jellyfin'}
+						Miru will also revoke its API key on Jellyfin (or show manual cleanup instructions if unreachable).
+					{:else}
+						Stored credentials are deleted from Miru; to revoke Plex authorization, remove Miru under Settings → Authorized Devices in Plex.
+					{/if}
+				</li>
+			</ul>
 		</div>
 	{/if}
-</Sheet>
 
-<!-- Remove Disconnected Server Confirmation Sheet -->
-<Sheet
+	{#snippet footer()}
+		<span></span>
+		<div class="flex items-center gap-2">
+			<Button
+				type="button"
+				variant="ghost"
+				size="sm"
+				disabled={disconnectSubmitting}
+				onclick={() => (disconnectOpen = false)}
+			>
+				Cancel
+			</Button>
+			<Button
+				type="button"
+				variant="destructive"
+				size="sm"
+				disabled={disconnectSubmitting}
+				onclick={handleConfirmDisconnect}
+			>
+				<Unplug class="h-3.5 w-3.5" />
+				{disconnectSubmitting ? 'Disconnecting…' : 'Disconnect Server'}
+			</Button>
+		</div>
+	{/snippet}
+</Modal>
+
+<!-- Remove Disconnected Server Confirmation Modal -->
+<Modal
 	bind:open={removeOpen}
 	onOpenChange={(v) => {
 		if (removeSubmitting) return;
@@ -3088,24 +3495,34 @@
 			removeConfirmName = '';
 		}
 	}}
+	size="sm"
+	busy={removeSubmitting}
+	onsubmit={handleConfirmRemove}
+	autoFocusSelector="#remove-server-confirm-input"
 	title={`Remove Server & Data · ${removeTarget?.name ?? ''}`}
 	description="Permanently delete this disconnected server and all of its stored history"
 >
+	{#snippet banner()}
+		{#if removeError}
+			<div
+				transition:modalBanner={{ duration: 220 }}
+				role="alert"
+				class="shrink-0 border-b border-danger/35 bg-danger-soft px-5 py-2.5 text-xs text-danger"
+			>
+				{removeError}
+			</div>
+		{/if}
+	{/snippet}
+
 	{#if removeTarget}
 		{@const summary = removeTarget.dataSummary}
-		<form onsubmit={handleConfirmRemove} class="flex flex-col gap-3.5 text-xs text-fg-secondary">
-			{#if removeError}
-				<div role="alert" class="rounded-lg border border-danger/50 bg-danger-soft px-3 py-2 text-xs text-danger">
-					{removeError}
-				</div>
-			{/if}
-
-			<div class="rounded-xl bg-danger-soft p-3.5 leading-relaxed">
+		<div class="flex flex-col gap-4 text-xs text-fg-secondary">
+			<div class="rounded-xl border border-danger/30 bg-danger-soft/75 p-4 leading-relaxed">
 				<p class="font-heading font-semibold text-danger">This permanently deletes all data for {removeTarget.name}:</p>
 				<ul class="mt-2 list-disc space-y-1 pl-4 text-fg-primary">
-					<li><strong>{(summary?.plays ?? 0).toLocaleString()}</strong> playback history plays</li>
-					<li><strong>{(summary?.users ?? 0).toLocaleString()}</strong> synced media users &amp; account links</li>
-					<li><strong>{(summary?.libraries ?? 0).toLocaleString()}</strong> library sections, snapshots, and cached items</li>
+					<li><strong class="font-mono tabular-nums">{(summary?.plays ?? 0).toLocaleString()}</strong> playback history plays</li>
+					<li><strong class="font-mono tabular-nums">{(summary?.users ?? 0).toLocaleString()}</strong> synced media users &amp; account links</li>
+					<li><strong class="font-mono tabular-nums">{(summary?.libraries ?? 0).toLocaleString()}</strong> library sections, snapshots, and cached items</li>
 				</ul>
 			</div>
 
@@ -3114,6 +3531,7 @@
 					Type <code class="rounded bg-elevated px-1.5 py-0.5 font-mono text-danger">{removeTarget.name}</code> to confirm
 				</span>
 				<input
+					id="remove-server-confirm-input"
 					type="text"
 					autocomplete="off"
 					placeholder={removeTarget.name}
@@ -3121,29 +3539,33 @@
 					class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 				/>
 			</label>
-
-			<div class="flex items-center justify-end gap-2 pt-1">
-				<Button
-					variant="ghost"
-					size="md"
-					disabled={removeSubmitting}
-					onclick={() => (removeOpen = false)}
-				>
-					Cancel
-				</Button>
-				<Button
-					type="submit"
-					variant="destructive"
-					size="md"
-					disabled={!canConfirmRemove || removeSubmitting}
-				>
-					<Trash2 class="h-3.5 w-3.5" />
-					{removeSubmitting ? 'Removing…' : 'Remove Server & Data'}
-				</Button>
-			</div>
-		</form>
+		</div>
 	{/if}
-</Sheet>
+
+	{#snippet footer()}
+		<span></span>
+		<div class="flex items-center gap-2">
+			<Button
+				type="button"
+				variant="ghost"
+				size="sm"
+				disabled={removeSubmitting}
+				onclick={() => (removeOpen = false)}
+			>
+				Cancel
+			</Button>
+			<Button
+				type="submit"
+				variant="destructive"
+				size="sm"
+				disabled={!canConfirmRemove || removeSubmitting}
+			>
+				<Trash2 class="h-3.5 w-3.5" />
+				{removeSubmitting ? 'Removing…' : 'Remove Server & Data'}
+			</Button>
+		</div>
+	{/snippet}
+</Modal>
 
 {#snippet renderReleaseInline(spans: ReleaseNoteInline[])}
 	{#each spans as span}

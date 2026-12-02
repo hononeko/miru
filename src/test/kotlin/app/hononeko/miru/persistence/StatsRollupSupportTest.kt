@@ -478,7 +478,7 @@ class StatsRollupSupportTest :
             normalizeMovieKey("Dune", 0) shouldBe "dune"
         }
 
-        test("reconcileStatsRollupsInTransaction handles chunked JDBC batch inserts, multi-flush streaming, and empty media batches") {
+        test("reconcileStatsRollupsInTransaction handles chunked Exposed batch inserts, multi-flush streaming, and empty media batches") {
             val dir = Files.createTempDirectory("miru-rollup-multiflush-")
             val dbPath = dir.resolve("multiflush.db").toString()
             val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dbPath)).shouldBeRight()

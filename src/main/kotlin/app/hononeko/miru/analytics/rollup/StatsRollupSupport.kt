@@ -20,17 +20,16 @@ import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.lessEq
 import org.jetbrains.exposed.v1.core.max
 import org.jetbrains.exposed.v1.core.plus
+import org.jetbrains.exposed.v1.core.statements.UpdateBuilder
 import org.jetbrains.exposed.v1.core.sum
+import org.jetbrains.exposed.v1.jdbc.batchInsert
 import org.jetbrains.exposed.v1.jdbc.batchUpsert
 import org.jetbrains.exposed.v1.jdbc.deleteAll
 import org.jetbrains.exposed.v1.jdbc.deleteWhere
 import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.selectAll
-import org.jetbrains.exposed.v1.jdbc.transactions.TransactionManager
 import org.jetbrains.exposed.v1.jdbc.update
 import org.jetbrains.exposed.v1.jdbc.upsert
-import java.sql.Connection
-import java.sql.PreparedStatement
 import java.time.LocalDate
 import java.time.ZoneOffset
 import kotlin.math.roundToLong
@@ -59,58 +58,6 @@ private const val BP_PER_PERCENT = 100L
 private const val ROLLUP_UPSERT_BATCH_SIZE = 1_024
 private const val REBUILD_STREAM_FETCH_SIZE = 5_000
 internal const val REBUILD_FLUSH_THRESHOLD = 250_000
-
-private const val SQL_REBUILD_SELECT_HISTORY =
-    "SELECT server_id, user_id, media_type, title, grandparent_title, year, library_section_key, " +
-        "duration_ms, watched_duration_sec, completion_percent, is_watched, stream_decision, " +
-        "hw_transcode, player_platform, player_product, player_name, stopped_at_ms " +
-        "FROM playback_history"
-
-private const val SQL_INSERT_DAILY_PLAYBACK =
-    "INSERT INTO daily_playback_rollups (utc_day, server_id, user_id, play_count, watch_duration_sec) " +
-        "VALUES (?, ?, ?, ?, ?)"
-private const val SQL_INSERT_MONTHLY_DECISION =
-    "INSERT INTO monthly_decision_rollups " +
-        "(utc_month, server_id, user_id, stream_decision, hw_transcode, play_count, " +
-        "watch_duration_sec, completed_plays, completion_percent_bp) " +
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
-private const val SQL_INSERT_MONTHLY_DIMENSION =
-    "INSERT INTO monthly_dimension_rollups " +
-        "(utc_month, server_id, user_id, dimension_type, dimension_key, play_count, watch_duration_sec) " +
-        "VALUES (?, ?, ?, ?, ?, ?, ?)"
-private const val SQL_INSERT_MONTHLY_MEDIA =
-    "INSERT INTO monthly_media_rollups " +
-        "(utc_month, server_id, user_id, media_type, media_key, play_count, " +
-        "watch_duration_sec, completed_plays, watch_ratio_bp) " +
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
-private const val SQL_INSERT_SERVER_MONTHLY_MEDIA =
-    "INSERT INTO server_monthly_media_rollups " +
-        "(utc_month, server_id, media_type, media_key, play_count, " +
-        "watch_duration_sec, completed_plays, watch_ratio_bp) " +
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
-private const val SQL_INSERT_YEARLY_MEDIA =
-    "INSERT INTO yearly_media_rollups " +
-        "(utc_year, server_id, media_type, media_key, play_count, " +
-        "watch_duration_sec, completed_plays, watch_ratio_bp) " +
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
-
-private const val HIST_COL_SERVER_ID = 1
-private const val HIST_COL_USER_ID = 2
-private const val HIST_COL_MEDIA_TYPE = 3
-private const val HIST_COL_TITLE = 4
-private const val HIST_COL_GRANDPARENT_TITLE = 5
-private const val HIST_COL_YEAR = 6
-private const val HIST_COL_LIBRARY_SECTION_KEY = 7
-private const val HIST_COL_DURATION_MS = 8
-private const val HIST_COL_WATCHED_SEC = 9
-private const val HIST_COL_COMPLETION_PERCENT = 10
-private const val HIST_COL_IS_WATCHED = 11
-private const val HIST_COL_STREAM_DECISION = 12
-private const val HIST_COL_HW_TRANSCODE = 13
-private const val HIST_COL_PLAYER_PLATFORM = 14
-private const val HIST_COL_PLAYER_PRODUCT = 15
-private const val HIST_COL_PLAYER_NAME = 16
-private const val HIST_COL_STOPPED_AT_MS = 17
 
 internal fun rollupUtcDay(stoppedAtMs: Long): Long = Math.floorDiv(stoppedAtMs, MILLIS_PER_UTC_DAY)
 
@@ -799,18 +746,15 @@ internal class StatsRollupDeltaBatch {
      * Applies accumulated deltas in strict composite-PK order, deleting any row whose `play_count <= 0`.
      *
      * When [insertOnly] is `true` (e.g. the first flush of a full rebuild after clearing all rollup tables),
-     * positive deltas are written with a single reusable JDBC [PreparedStatement] batch per table so
-     * PostgreSQL `reWriteBatchedInserts` and SQLite execute without Exposed per-row map allocations or
-     * `ON CONFLICT` overhead.
+     * positive deltas are written via Exposed `batchInsert` without `ON CONFLICT` overhead.
      */
     fun applyToDatabase(insertOnly: Boolean = false) {
-        val jdbc = if (insertOnly) TransactionManager.current().connection.connection as Connection else null
-        applyDailyPlaybackDeltas(jdbc)
-        applyMonthlyDecisionDeltas(jdbc)
-        applyMonthlyDimensionDeltas(jdbc)
-        applyMonthlyMediaDeltas(jdbc)
-        applyServerMonthlyMediaDeltas(jdbc)
-        applyYearlyMediaDeltas(jdbc)
+        applyDailyPlaybackDeltas(insertOnly)
+        applyMonthlyDecisionDeltas(insertOnly)
+        applyMonthlyDimensionDeltas(insertOnly)
+        applyMonthlyMediaDeltas(insertOnly)
+        applyServerMonthlyMediaDeltas(insertOnly)
+        applyYearlyMediaDeltas(insertOnly)
     }
 
     private fun <K : Comparable<K>, V> partitionSorted(
@@ -829,42 +773,26 @@ internal class StatsRollupDeltaBatch {
         return positive to nonPositive
     }
 
-    private inline fun <T> executeJdbcBatchInsert(
-        jdbc: Connection,
-        sql: String,
-        rows: List<T>,
-        bind: (PreparedStatement, T) -> Unit,
+    private fun populateDailyPlayback(
+        stmt: UpdateBuilder<*>,
+        key: DailyPlaybackKey,
+        delta: CountDurationDelta,
     ) {
-        if (rows.isEmpty()) return
-        jdbc.prepareStatement(sql).use { stmt ->
-            var pending = 0
-            for (row in rows) {
-                bind(stmt, row)
-                stmt.addBatch()
-                pending++
-                if (pending >= ROLLUP_UPSERT_BATCH_SIZE) {
-                    stmt.executeBatch()
-                    pending = 0
-                }
-            }
-            if (pending > 0) {
-                stmt.executeBatch()
-            }
-        }
+        stmt[DailyPlaybackRollupsTable.utcDay] = key.utcDay
+        stmt[DailyPlaybackRollupsTable.serverId] = key.serverId
+        stmt[DailyPlaybackRollupsTable.userId] = key.userId
+        stmt[DailyPlaybackRollupsTable.playCount] = delta.playCount
+        stmt[DailyPlaybackRollupsTable.watchDurationSec] = delta.watchDurationSec
     }
 
-    private fun applyDailyPlaybackDeltas(insertOnlyJdbc: Connection?) {
+    private fun applyDailyPlaybackDeltas(insertOnly: Boolean) {
         val (positive, nonPositive) = partitionSorted(dailyPlayback, CountDurationDelta::isZero) { it.playCount > 0L }
-        if (insertOnlyJdbc != null) {
-            executeJdbcBatchInsert(insertOnlyJdbc, SQL_INSERT_DAILY_PLAYBACK, positive) { stmt, (key, delta) ->
-                stmt.setLong(1, key.utcDay)
-                stmt.setString(2, key.serverId)
-                stmt.setString(3, key.userId)
-                stmt.setLong(4, delta.playCount)
-                stmt.setLong(5, delta.watchDurationSec)
-            }
-        } else {
-            for (chunk in positive.chunked(ROLLUP_UPSERT_BATCH_SIZE)) {
+        for (chunk in positive.chunked(ROLLUP_UPSERT_BATCH_SIZE)) {
+            if (insertOnly) {
+                DailyPlaybackRollupsTable.batchInsert(data = chunk, shouldReturnGeneratedValues = false) { (key, delta) ->
+                    populateDailyPlayback(this, key, delta)
+                }
+            } else {
                 DailyPlaybackRollupsTable.batchUpsert(
                     data = chunk,
                     DailyPlaybackRollupsTable.utcDay,
@@ -878,11 +806,7 @@ internal class StatsRollupDeltaBatch {
                     },
                     shouldReturnGeneratedValues = false,
                 ) { (key, delta) ->
-                    this[DailyPlaybackRollupsTable.utcDay] = key.utcDay
-                    this[DailyPlaybackRollupsTable.serverId] = key.serverId
-                    this[DailyPlaybackRollupsTable.userId] = key.userId
-                    this[DailyPlaybackRollupsTable.playCount] = delta.playCount
-                    this[DailyPlaybackRollupsTable.watchDurationSec] = delta.watchDurationSec
+                    populateDailyPlayback(this, key, delta)
                 }
             }
         }
@@ -901,22 +825,30 @@ internal class StatsRollupDeltaBatch {
         }
     }
 
-    private fun applyMonthlyDecisionDeltas(insertOnlyJdbc: Connection?) {
+    private fun populateMonthlyDecision(
+        stmt: UpdateBuilder<*>,
+        key: MonthlyDecisionKey,
+        delta: DecisionDelta,
+    ) {
+        stmt[MonthlyDecisionRollupsTable.utcMonth] = key.utcMonth
+        stmt[MonthlyDecisionRollupsTable.serverId] = key.serverId
+        stmt[MonthlyDecisionRollupsTable.userId] = key.userId
+        stmt[MonthlyDecisionRollupsTable.streamDecision] = key.streamDecision
+        stmt[MonthlyDecisionRollupsTable.hwTranscode] = key.hwTranscode
+        stmt[MonthlyDecisionRollupsTable.playCount] = delta.playCount
+        stmt[MonthlyDecisionRollupsTable.watchDurationSec] = delta.watchDurationSec
+        stmt[MonthlyDecisionRollupsTable.completedPlays] = delta.completedPlays
+        stmt[MonthlyDecisionRollupsTable.completionPercentBp] = delta.completionPercentBp
+    }
+
+    private fun applyMonthlyDecisionDeltas(insertOnly: Boolean) {
         val (positive, nonPositive) = partitionSorted(monthlyDecision, DecisionDelta::isZero) { it.playCount > 0L }
-        if (insertOnlyJdbc != null) {
-            executeJdbcBatchInsert(insertOnlyJdbc, SQL_INSERT_MONTHLY_DECISION, positive) { stmt, (key, delta) ->
-                stmt.setInt(1, key.utcMonth)
-                stmt.setString(2, key.serverId)
-                stmt.setString(3, key.userId)
-                stmt.setString(4, key.streamDecision)
-                stmt.setBoolean(5, key.hwTranscode)
-                stmt.setLong(6, delta.playCount)
-                stmt.setLong(7, delta.watchDurationSec)
-                stmt.setLong(8, delta.completedPlays)
-                stmt.setLong(9, delta.completionPercentBp)
-            }
-        } else {
-            for (chunk in positive.chunked(ROLLUP_UPSERT_BATCH_SIZE)) {
+        for (chunk in positive.chunked(ROLLUP_UPSERT_BATCH_SIZE)) {
+            if (insertOnly) {
+                MonthlyDecisionRollupsTable.batchInsert(data = chunk, shouldReturnGeneratedValues = false) { (key, delta) ->
+                    populateMonthlyDecision(this, key, delta)
+                }
+            } else {
                 MonthlyDecisionRollupsTable.batchUpsert(
                     data = chunk,
                     MonthlyDecisionRollupsTable.utcMonth,
@@ -936,15 +868,7 @@ internal class StatsRollupDeltaBatch {
                     },
                     shouldReturnGeneratedValues = false,
                 ) { (key, delta) ->
-                    this[MonthlyDecisionRollupsTable.utcMonth] = key.utcMonth
-                    this[MonthlyDecisionRollupsTable.serverId] = key.serverId
-                    this[MonthlyDecisionRollupsTable.userId] = key.userId
-                    this[MonthlyDecisionRollupsTable.streamDecision] = key.streamDecision
-                    this[MonthlyDecisionRollupsTable.hwTranscode] = key.hwTranscode
-                    this[MonthlyDecisionRollupsTable.playCount] = delta.playCount
-                    this[MonthlyDecisionRollupsTable.watchDurationSec] = delta.watchDurationSec
-                    this[MonthlyDecisionRollupsTable.completedPlays] = delta.completedPlays
-                    this[MonthlyDecisionRollupsTable.completionPercentBp] = delta.completionPercentBp
+                    populateMonthlyDecision(this, key, delta)
                 }
             }
         }
@@ -967,20 +891,28 @@ internal class StatsRollupDeltaBatch {
         }
     }
 
-    private fun applyMonthlyDimensionDeltas(insertOnlyJdbc: Connection?) {
+    private fun populateMonthlyDimension(
+        stmt: UpdateBuilder<*>,
+        key: MonthlyDimensionKey,
+        delta: CountDurationDelta,
+    ) {
+        stmt[MonthlyDimensionRollupsTable.utcMonth] = key.utcMonth
+        stmt[MonthlyDimensionRollupsTable.serverId] = key.serverId
+        stmt[MonthlyDimensionRollupsTable.userId] = key.userId
+        stmt[MonthlyDimensionRollupsTable.dimensionType] = key.dimensionType
+        stmt[MonthlyDimensionRollupsTable.dimensionKey] = key.dimensionKey
+        stmt[MonthlyDimensionRollupsTable.playCount] = delta.playCount
+        stmt[MonthlyDimensionRollupsTable.watchDurationSec] = delta.watchDurationSec
+    }
+
+    private fun applyMonthlyDimensionDeltas(insertOnly: Boolean) {
         val (positive, nonPositive) = partitionSorted(monthlyDimension, CountDurationDelta::isZero) { it.playCount > 0L }
-        if (insertOnlyJdbc != null) {
-            executeJdbcBatchInsert(insertOnlyJdbc, SQL_INSERT_MONTHLY_DIMENSION, positive) { stmt, (key, delta) ->
-                stmt.setInt(1, key.utcMonth)
-                stmt.setString(2, key.serverId)
-                stmt.setString(3, key.userId)
-                stmt.setString(4, key.dimensionType)
-                stmt.setString(5, key.dimensionKey)
-                stmt.setLong(6, delta.playCount)
-                stmt.setLong(7, delta.watchDurationSec)
-            }
-        } else {
-            for (chunk in positive.chunked(ROLLUP_UPSERT_BATCH_SIZE)) {
+        for (chunk in positive.chunked(ROLLUP_UPSERT_BATCH_SIZE)) {
+            if (insertOnly) {
+                MonthlyDimensionRollupsTable.batchInsert(data = chunk, shouldReturnGeneratedValues = false) { (key, delta) ->
+                    populateMonthlyDimension(this, key, delta)
+                }
+            } else {
                 MonthlyDimensionRollupsTable.batchUpsert(
                     data = chunk,
                     MonthlyDimensionRollupsTable.utcMonth,
@@ -996,13 +928,7 @@ internal class StatsRollupDeltaBatch {
                     },
                     shouldReturnGeneratedValues = false,
                 ) { (key, delta) ->
-                    this[MonthlyDimensionRollupsTable.utcMonth] = key.utcMonth
-                    this[MonthlyDimensionRollupsTable.serverId] = key.serverId
-                    this[MonthlyDimensionRollupsTable.userId] = key.userId
-                    this[MonthlyDimensionRollupsTable.dimensionType] = key.dimensionType
-                    this[MonthlyDimensionRollupsTable.dimensionKey] = key.dimensionKey
-                    this[MonthlyDimensionRollupsTable.playCount] = delta.playCount
-                    this[MonthlyDimensionRollupsTable.watchDurationSec] = delta.watchDurationSec
+                    populateMonthlyDimension(this, key, delta)
                 }
             }
         }
@@ -1023,22 +949,30 @@ internal class StatsRollupDeltaBatch {
         }
     }
 
-    private fun applyMonthlyMediaDeltas(insertOnlyJdbc: Connection?) {
+    private fun populateMonthlyMedia(
+        stmt: UpdateBuilder<*>,
+        key: MonthlyMediaKey,
+        delta: MediaRollupDelta,
+    ) {
+        stmt[MonthlyMediaRollupsTable.utcMonth] = key.utcMonth
+        stmt[MonthlyMediaRollupsTable.serverId] = key.serverId
+        stmt[MonthlyMediaRollupsTable.userId] = key.userId
+        stmt[MonthlyMediaRollupsTable.mediaType] = key.mediaType
+        stmt[MonthlyMediaRollupsTable.mediaKey] = key.mediaKey
+        stmt[MonthlyMediaRollupsTable.playCount] = delta.playCount
+        stmt[MonthlyMediaRollupsTable.watchDurationSec] = delta.watchDurationSec
+        stmt[MonthlyMediaRollupsTable.completedPlays] = delta.completedPlays
+        stmt[MonthlyMediaRollupsTable.watchRatioBp] = delta.watchRatioBp
+    }
+
+    private fun applyMonthlyMediaDeltas(insertOnly: Boolean) {
         val (positive, nonPositive) = partitionSorted(monthlyMedia, MediaRollupDelta::isZero) { it.playCount > 0L }
-        if (insertOnlyJdbc != null) {
-            executeJdbcBatchInsert(insertOnlyJdbc, SQL_INSERT_MONTHLY_MEDIA, positive) { stmt, (key, delta) ->
-                stmt.setInt(1, key.utcMonth)
-                stmt.setString(2, key.serverId)
-                stmt.setString(3, key.userId)
-                stmt.setString(4, key.mediaType)
-                stmt.setString(5, key.mediaKey)
-                stmt.setLong(6, delta.playCount)
-                stmt.setLong(7, delta.watchDurationSec)
-                stmt.setLong(8, delta.completedPlays)
-                stmt.setLong(9, delta.watchRatioBp)
-            }
-        } else {
-            for (chunk in positive.chunked(ROLLUP_UPSERT_BATCH_SIZE)) {
+        for (chunk in positive.chunked(ROLLUP_UPSERT_BATCH_SIZE)) {
+            if (insertOnly) {
+                MonthlyMediaRollupsTable.batchInsert(data = chunk, shouldReturnGeneratedValues = false) { (key, delta) ->
+                    populateMonthlyMedia(this, key, delta)
+                }
+            } else {
                 MonthlyMediaRollupsTable.batchUpsert(
                     data = chunk,
                     MonthlyMediaRollupsTable.utcMonth,
@@ -1058,15 +992,7 @@ internal class StatsRollupDeltaBatch {
                     },
                     shouldReturnGeneratedValues = false,
                 ) { (key, delta) ->
-                    this[MonthlyMediaRollupsTable.utcMonth] = key.utcMonth
-                    this[MonthlyMediaRollupsTable.serverId] = key.serverId
-                    this[MonthlyMediaRollupsTable.userId] = key.userId
-                    this[MonthlyMediaRollupsTable.mediaType] = key.mediaType
-                    this[MonthlyMediaRollupsTable.mediaKey] = key.mediaKey
-                    this[MonthlyMediaRollupsTable.playCount] = delta.playCount
-                    this[MonthlyMediaRollupsTable.watchDurationSec] = delta.watchDurationSec
-                    this[MonthlyMediaRollupsTable.completedPlays] = delta.completedPlays
-                    this[MonthlyMediaRollupsTable.watchRatioBp] = delta.watchRatioBp
+                    populateMonthlyMedia(this, key, delta)
                 }
             }
         }
@@ -1089,21 +1015,29 @@ internal class StatsRollupDeltaBatch {
         }
     }
 
-    private fun applyServerMonthlyMediaDeltas(insertOnlyJdbc: Connection?) {
+    private fun populateServerMonthlyMedia(
+        stmt: UpdateBuilder<*>,
+        key: ServerMonthlyMediaKey,
+        delta: MediaRollupDelta,
+    ) {
+        stmt[ServerMonthlyMediaRollupsTable.utcMonth] = key.utcMonth
+        stmt[ServerMonthlyMediaRollupsTable.serverId] = key.serverId
+        stmt[ServerMonthlyMediaRollupsTable.mediaType] = key.mediaType
+        stmt[ServerMonthlyMediaRollupsTable.mediaKey] = key.mediaKey
+        stmt[ServerMonthlyMediaRollupsTable.playCount] = delta.playCount
+        stmt[ServerMonthlyMediaRollupsTable.watchDurationSec] = delta.watchDurationSec
+        stmt[ServerMonthlyMediaRollupsTable.completedPlays] = delta.completedPlays
+        stmt[ServerMonthlyMediaRollupsTable.watchRatioBp] = delta.watchRatioBp
+    }
+
+    private fun applyServerMonthlyMediaDeltas(insertOnly: Boolean) {
         val (positive, nonPositive) = partitionSorted(serverMonthlyMedia, MediaRollupDelta::isZero) { it.playCount > 0L }
-        if (insertOnlyJdbc != null) {
-            executeJdbcBatchInsert(insertOnlyJdbc, SQL_INSERT_SERVER_MONTHLY_MEDIA, positive) { stmt, (key, delta) ->
-                stmt.setInt(1, key.utcMonth)
-                stmt.setString(2, key.serverId)
-                stmt.setString(3, key.mediaType)
-                stmt.setString(4, key.mediaKey)
-                stmt.setLong(5, delta.playCount)
-                stmt.setLong(6, delta.watchDurationSec)
-                stmt.setLong(7, delta.completedPlays)
-                stmt.setLong(8, delta.watchRatioBp)
-            }
-        } else {
-            for (chunk in positive.chunked(ROLLUP_UPSERT_BATCH_SIZE)) {
+        for (chunk in positive.chunked(ROLLUP_UPSERT_BATCH_SIZE)) {
+            if (insertOnly) {
+                ServerMonthlyMediaRollupsTable.batchInsert(data = chunk, shouldReturnGeneratedValues = false) { (key, delta) ->
+                    populateServerMonthlyMedia(this, key, delta)
+                }
+            } else {
                 ServerMonthlyMediaRollupsTable.batchUpsert(
                     data = chunk,
                     ServerMonthlyMediaRollupsTable.utcMonth,
@@ -1122,14 +1056,7 @@ internal class StatsRollupDeltaBatch {
                     },
                     shouldReturnGeneratedValues = false,
                 ) { (key, delta) ->
-                    this[ServerMonthlyMediaRollupsTable.utcMonth] = key.utcMonth
-                    this[ServerMonthlyMediaRollupsTable.serverId] = key.serverId
-                    this[ServerMonthlyMediaRollupsTable.mediaType] = key.mediaType
-                    this[ServerMonthlyMediaRollupsTable.mediaKey] = key.mediaKey
-                    this[ServerMonthlyMediaRollupsTable.playCount] = delta.playCount
-                    this[ServerMonthlyMediaRollupsTable.watchDurationSec] = delta.watchDurationSec
-                    this[ServerMonthlyMediaRollupsTable.completedPlays] = delta.completedPlays
-                    this[ServerMonthlyMediaRollupsTable.watchRatioBp] = delta.watchRatioBp
+                    populateServerMonthlyMedia(this, key, delta)
                 }
             }
         }
@@ -1151,21 +1078,29 @@ internal class StatsRollupDeltaBatch {
         }
     }
 
-    private fun applyYearlyMediaDeltas(insertOnlyJdbc: Connection?) {
+    private fun populateYearlyMedia(
+        stmt: UpdateBuilder<*>,
+        key: YearlyMediaKey,
+        delta: MediaRollupDelta,
+    ) {
+        stmt[YearlyMediaRollupsTable.utcYear] = key.utcYear
+        stmt[YearlyMediaRollupsTable.serverId] = key.serverId
+        stmt[YearlyMediaRollupsTable.mediaType] = key.mediaType
+        stmt[YearlyMediaRollupsTable.mediaKey] = key.mediaKey
+        stmt[YearlyMediaRollupsTable.playCount] = delta.playCount
+        stmt[YearlyMediaRollupsTable.watchDurationSec] = delta.watchDurationSec
+        stmt[YearlyMediaRollupsTable.completedPlays] = delta.completedPlays
+        stmt[YearlyMediaRollupsTable.watchRatioBp] = delta.watchRatioBp
+    }
+
+    private fun applyYearlyMediaDeltas(insertOnly: Boolean) {
         val (positive, nonPositive) = partitionSorted(yearlyMedia, MediaRollupDelta::isZero) { it.playCount > 0L }
-        if (insertOnlyJdbc != null) {
-            executeJdbcBatchInsert(insertOnlyJdbc, SQL_INSERT_YEARLY_MEDIA, positive) { stmt, (key, delta) ->
-                stmt.setInt(1, key.utcYear)
-                stmt.setString(2, key.serverId)
-                stmt.setString(3, key.mediaType)
-                stmt.setString(4, key.mediaKey)
-                stmt.setLong(5, delta.playCount)
-                stmt.setLong(6, delta.watchDurationSec)
-                stmt.setLong(7, delta.completedPlays)
-                stmt.setLong(8, delta.watchRatioBp)
-            }
-        } else {
-            for (chunk in positive.chunked(ROLLUP_UPSERT_BATCH_SIZE)) {
+        for (chunk in positive.chunked(ROLLUP_UPSERT_BATCH_SIZE)) {
+            if (insertOnly) {
+                YearlyMediaRollupsTable.batchInsert(data = chunk, shouldReturnGeneratedValues = false) { (key, delta) ->
+                    populateYearlyMedia(this, key, delta)
+                }
+            } else {
                 YearlyMediaRollupsTable.batchUpsert(
                     data = chunk,
                     YearlyMediaRollupsTable.utcYear,
@@ -1184,14 +1119,7 @@ internal class StatsRollupDeltaBatch {
                     },
                     shouldReturnGeneratedValues = false,
                 ) { (key, delta) ->
-                    this[YearlyMediaRollupsTable.utcYear] = key.utcYear
-                    this[YearlyMediaRollupsTable.serverId] = key.serverId
-                    this[YearlyMediaRollupsTable.mediaType] = key.mediaType
-                    this[YearlyMediaRollupsTable.mediaKey] = key.mediaKey
-                    this[YearlyMediaRollupsTable.playCount] = delta.playCount
-                    this[YearlyMediaRollupsTable.watchDurationSec] = delta.watchDurationSec
-                    this[YearlyMediaRollupsTable.completedPlays] = delta.completedPlays
-                    this[YearlyMediaRollupsTable.watchRatioBp] = delta.watchRatioBp
+                    populateYearlyMedia(this, key, delta)
                 }
             }
         }
@@ -1449,50 +1377,64 @@ internal fun reconcileStatsRollupsInTransaction(
     var rebuiltSumCompletionBp = 0L
     var hasFlushed = false
 
-    val jdbc = TransactionManager.current().connection.connection as Connection
-    jdbc.prepareStatement(SQL_REBUILD_SELECT_HISTORY).use { stmt ->
-        stmt.fetchSize = REBUILD_STREAM_FETCH_SIZE
-        stmt.executeQuery().use { rs ->
-            while (rs.next()) {
-                val rawYear = rs.getInt(HIST_COL_YEAR)
-                val year = if (rs.wasNull()) null else rawYear
-                val watchedSec = rs.getInt(HIST_COL_WATCHED_SEC)
-                val completionPercent = rs.getDouble(HIST_COL_COMPLETION_PERCENT)
-                val stoppedAtMs = rs.getLong(HIST_COL_STOPPED_AT_MS)
-                batch.addRow(
-                    serverId = rs.getString(HIST_COL_SERVER_ID),
-                    userId = rs.getString(HIST_COL_USER_ID),
-                    mediaType = rs.getString(HIST_COL_MEDIA_TYPE),
-                    title = rs.getString(HIST_COL_TITLE),
-                    grandparentTitle = rs.getString(HIST_COL_GRANDPARENT_TITLE),
-                    year = year,
-                    librarySectionKey = rs.getString(HIST_COL_LIBRARY_SECTION_KEY),
-                    durationMs = rs.getLong(HIST_COL_DURATION_MS),
-                    watchedDurationSec = watchedSec,
-                    completionPercent = completionPercent,
-                    isWatched = rs.getBoolean(HIST_COL_IS_WATCHED),
-                    streamDecision = rs.getString(HIST_COL_STREAM_DECISION),
-                    hwTranscode = rs.getBoolean(HIST_COL_HW_TRANSCODE),
-                    playerPlatform = rs.getString(HIST_COL_PLAYER_PLATFORM),
-                    playerProduct = rs.getString(HIST_COL_PLAYER_PRODUCT),
-                    playerName = rs.getString(HIST_COL_PLAYER_NAME),
-                    stoppedAtMs = stoppedAtMs,
-                    sign = 1,
-                )
-                rebuiltCount++
-                val currentMax = rebuiltMaxStopped
-                if (currentMax == null || stoppedAtMs > currentMax) {
-                    rebuiltMaxStopped = stoppedAtMs
-                }
-                rebuiltSumWatched += watchedSec.toLong()
-                rebuiltSumCompletionBp += completionPercentToBp(completionPercent)
+    val query =
+        PlaybackHistoryTable
+            .select(
+                PlaybackHistoryTable.serverId,
+                PlaybackHistoryTable.userId,
+                PlaybackHistoryTable.mediaType,
+                PlaybackHistoryTable.title,
+                PlaybackHistoryTable.grandparentTitle,
+                PlaybackHistoryTable.year,
+                PlaybackHistoryTable.librarySectionKey,
+                PlaybackHistoryTable.durationMs,
+                PlaybackHistoryTable.watchedDurationSec,
+                PlaybackHistoryTable.completionPercent,
+                PlaybackHistoryTable.isWatched,
+                PlaybackHistoryTable.streamDecision,
+                PlaybackHistoryTable.hwTranscode,
+                PlaybackHistoryTable.playerPlatform,
+                PlaybackHistoryTable.playerProduct,
+                PlaybackHistoryTable.playerName,
+                PlaybackHistoryTable.stoppedAtMs,
+            ).fetchSize(REBUILD_STREAM_FETCH_SIZE)
 
-                if (batch.entryCount >= flushThreshold) {
-                    batch.applyToDatabase(insertOnly = !hasFlushed)
-                    hasFlushed = true
-                    batch.clear()
-                }
-            }
+    for (row in query) {
+        val watchedSec = row[PlaybackHistoryTable.watchedDurationSec]
+        val completionPercent = row[PlaybackHistoryTable.completionPercent]
+        val stoppedAtMs = row[PlaybackHistoryTable.stoppedAtMs]
+        batch.addRow(
+            serverId = row[PlaybackHistoryTable.serverId],
+            userId = row[PlaybackHistoryTable.userId],
+            mediaType = row[PlaybackHistoryTable.mediaType],
+            title = row[PlaybackHistoryTable.title],
+            grandparentTitle = row[PlaybackHistoryTable.grandparentTitle],
+            year = row[PlaybackHistoryTable.year],
+            librarySectionKey = row[PlaybackHistoryTable.librarySectionKey],
+            durationMs = row[PlaybackHistoryTable.durationMs],
+            watchedDurationSec = watchedSec,
+            completionPercent = completionPercent,
+            isWatched = row[PlaybackHistoryTable.isWatched],
+            streamDecision = row[PlaybackHistoryTable.streamDecision],
+            hwTranscode = row[PlaybackHistoryTable.hwTranscode],
+            playerPlatform = row[PlaybackHistoryTable.playerPlatform],
+            playerProduct = row[PlaybackHistoryTable.playerProduct],
+            playerName = row[PlaybackHistoryTable.playerName],
+            stoppedAtMs = stoppedAtMs,
+            sign = 1,
+        )
+        rebuiltCount++
+        val currentMax = rebuiltMaxStopped
+        if (currentMax == null || stoppedAtMs > currentMax) {
+            rebuiltMaxStopped = stoppedAtMs
+        }
+        rebuiltSumWatched += watchedSec.toLong()
+        rebuiltSumCompletionBp += completionPercentToBp(completionPercent)
+
+        if (batch.entryCount >= flushThreshold) {
+            batch.applyToDatabase(insertOnly = !hasFlushed)
+            hasFlushed = true
+            batch.clear()
         }
     }
 

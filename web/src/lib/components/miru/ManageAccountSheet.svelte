@@ -33,6 +33,7 @@
 		suggestUsernameFromMediaUser
 	} from '$lib/accounts';
 	import { smoothResize } from '$lib/actions/smoothResize';
+	import { modalBanner } from '$lib/motion';
 	import { authStore } from '$stores/auth.svelte';
 	import { serversStore } from '$stores/servers.svelte';
 	import { cn, validatePassword } from '$lib/utils';
@@ -554,13 +555,21 @@
 	{#if target}
 		<form onsubmit={handleSave} class="flex flex-col gap-4">
 			{#if formError}
-				<div role="alert" class="animate-fade-in rounded-lg border border-danger/50 bg-danger-soft px-3 py-2 text-xs text-danger">
+				<div
+					transition:modalBanner={{ duration: 220 }}
+					role="alert"
+					class="rounded-lg border border-danger/50 bg-danger-soft px-3 py-2 text-xs text-danger"
+				>
 					{formError}
 				</div>
 			{/if}
 
 			{#if profileNotice}
-				<p role="status" class="animate-fade-in rounded-lg border border-success/40 bg-success-soft px-3 py-2 text-xs text-success">
+				<p
+					transition:modalBanner={{ duration: 220 }}
+					role="status"
+					class="rounded-lg border border-success/40 bg-success-soft px-3 py-2 text-xs text-success"
+				>
 					{profileNotice}
 				</p>
 			{/if}

@@ -104,6 +104,27 @@ data class UpdateWebhookTargetRequest(
             "serverScope=$serverScope, serverIds=$serverIds)"
 }
 
+@Suppress("LongParameterList")
+@Serializable
+data class TestWebhookDraftRequest(
+    val targetId: String? = null,
+    val name: String? = null,
+    val url: String? = null,
+    val signingSecret: String? = null,
+    val clearSigningSecret: Boolean = false,
+    val authHeaderName: String? = null,
+    val authHeaderValue: String? = null,
+    val clearAuthHeader: Boolean = false,
+    val serverScope: WebhookServerScope = WebhookServerScope.ALL,
+    val serverIds: List<String> = emptyList(),
+) {
+    override fun toString(): String =
+        "TestWebhookDraftRequest(targetId=$targetId, name=$name, url=${url?.let { WebhookUrlSafety.redactUrl(it) }}, " +
+            "signingSecret=${if (signingSecret != null) "***" else "null"}, clearSigningSecret=$clearSigningSecret, " +
+            "authHeaderName=$authHeaderName, authHeaderValue=${if (authHeaderValue != null) "***" else "null"}, " +
+            "clearAuthHeader=$clearAuthHeader, serverScope=$serverScope, serverIds=$serverIds)"
+}
+
 @Serializable
 data class WebhookDeliveryDto(
     val id: String,

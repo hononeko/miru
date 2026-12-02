@@ -307,14 +307,16 @@
 		padding-right: var(--scroll-lock-gutter, 0px);
 	}
 
-	/* Auto-hiding page scrollbar on desktop fine-pointer devices; touch devices keep native OS overlay
-	   scrollbars and forced-colors keeps the OS high-contrast scrollbar. PageScrollbar renders the thumb. */
+	/* Auto-hiding page & container scrollbars on desktop fine-pointer devices; touch devices keep native OS
+	   overlay scrollbars and forced-colors keeps the OS high-contrast scrollbar. PageScrollbar / OverlayScrollbar render the thumb. */
 	@media (hover: hover) and (pointer: fine) and (forced-colors: none) {
-		html {
+		html,
+		.miru-overlay-scroll {
 			scrollbar-width: none;
 		}
 
-		html::-webkit-scrollbar {
+		html::-webkit-scrollbar,
+		.miru-overlay-scroll::-webkit-scrollbar {
 			display: none;
 		}
 	}

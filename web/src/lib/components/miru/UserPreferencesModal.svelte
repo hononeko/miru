@@ -12,7 +12,7 @@
 	import { themeStore } from '$stores/theme.svelte';
 	import { modalDialog } from '$lib/actions/modalDialog';
 	import { sheetDrag } from '$lib/actions/sheetDrag';
-	import { applyMotionPreference } from '$lib/motion';
+	import { applyMotionPreference, modalBanner } from '$lib/motion';
 	import type { MotionPreference, ThemePreference, UpdateUserPreferencesRequest } from '$api/types';
 	import { cn } from '$lib/utils';
 
@@ -192,7 +192,11 @@
 		<form onsubmit={handleSave} class="flex min-h-0 flex-auto flex-col">
 			<div data-modal-body class="flex min-h-0 flex-col gap-4 overflow-y-auto overscroll-contain px-5 py-4">
 				{#if saveError}
-					<div role="alert" class="rounded-lg border border-danger/50 bg-danger-soft px-3.5 py-2.5 text-xs text-danger">
+					<div
+						transition:modalBanner={{ duration: 220 }}
+						role="alert"
+						class="rounded-lg border border-danger/50 bg-danger-soft px-3.5 py-2.5 text-xs text-danger"
+					>
 						{saveError}
 					</div>
 				{/if}

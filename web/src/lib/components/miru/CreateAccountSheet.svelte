@@ -6,6 +6,7 @@
 	import Sheet from '$components/ui/Sheet.svelte';
 	import ServerBadge from './ServerBadge.svelte';
 	import { suggestUsernameFromMediaUser } from '$lib/accounts';
+	import { modalBanner } from '$lib/motion';
 	import { validatePassword } from '$lib/utils';
 
 	type Props = {
@@ -121,7 +122,11 @@
 >
 	<form onsubmit={handleSubmit} class="flex flex-col gap-3.5">
 		{#if error}
-			<div role="alert" class="rounded-lg border border-danger/50 bg-danger-soft px-3 py-2 text-xs text-danger">
+			<div
+				transition:modalBanner={{ duration: 220 }}
+				role="alert"
+				class="rounded-lg border border-danger/50 bg-danger-soft px-3 py-2 text-xs text-danger"
+			>
 				{error}
 			</div>
 		{/if}

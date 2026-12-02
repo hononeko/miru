@@ -2024,6 +2024,53 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
 
+  /api/v1/admin/webhooks/test:
+    post:
+      tags: [Admin]
+      operationId: testDraftWebhook
+      summary: Synchronously dispatch a synthetic webhook.test event to an unsaved draft destination (single attempt, not persisted)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TestWebhookDraftRequest'
+      responses:
+        '200':
+          description: Synchronous draft test delivery outcome
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookDeliveryDto'
+        '400':
+          description: Validation error (invalid URL, signing secret, or auth header)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Referenced webhook targetId not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
   /api/v1/admin/webhooks/{id}/test:
     post:
       tags: [Admin]
@@ -8927,6 +8974,49 @@ components:
             $ref: '#/components/schemas/WebhookTargetDto'
         encryptionKeyConfigured:
           type: boolean
+
+    TestWebhookDraftRequest:
+      type: object
+      properties:
+        targetId:
+          type: string
+          nullable: true
+          description: Optional existing target ID to inherit stored URL, signing secret, or auth header when testing unsaved edits.
+        name:
+          type: string
+          maxLength: 100
+          nullable: true
+        url:
+          type: string
+          maxLength: 2048
+          nullable: true
+          description: Destination URL (required when targetId is omitted).
+        signingSecret:
+          type: string
+          maxLength: 512
+          nullable: true
+        clearSigningSecret:
+          type: boolean
+          default: false
+        authHeaderName:
+          type: string
+          maxLength: 128
+          nullable: true
+        authHeaderValue:
+          type: string
+          maxLength: 2048
+          nullable: true
+        clearAuthHeader:
+          type: boolean
+          default: false
+        serverScope:
+          $ref: '#/components/schemas/WebhookServerScope'
+          default: ALL
+        serverIds:
+          type: array
+          items:
+            type: string
+          default: []
 
     CreateWebhookTargetRequest:
       type: object

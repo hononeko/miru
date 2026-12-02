@@ -4,6 +4,7 @@ import app.hononeko.miru.auth.CredentialCrypto
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.http.CreateWebhookTargetRequest
+import app.hononeko.miru.http.TestWebhookDraftRequest
 import app.hononeko.miru.http.UpdateWebhookTargetRequest
 import app.hononeko.miru.http.WebhookDeliveriesResponse
 import app.hononeko.miru.http.WebhookDeliveryDto
@@ -232,6 +233,132 @@ class WebhookService(
             delivery.toDto()
         }
 
+    suspend fun testDraft(
+        principal: MiruPrincipal,
+        request: TestWebhookDraftRequest,
+    ): Either<MiruError, WebhookDeliveryDto> =
+        either {
+            principal.requireAdmin().bind()
+            val existing =
+                request.targetId?.trim()?.takeIf { it.isNotEmpty() }?.let { tid ->
+                    targetRepository.findById(tid).bind()
+                        ?: raise(MiruError.NotFound(resource = "Webhook target", id = tid))
+                }
+            val rawUrl =
+                request.url
+                    ?: existing?.url
+                    ?: raise(
+                        MiruError.ValidationError(
+                            message = "Destination URL is required",
+                            fieldErrors = mapOf("url" to "is required when targetId is not provided"),
+                        ),
+                    )
+            val validUrl = WebhookUrlSafety.validateUrl(rawUrl).bind()
+            val validSecret = resolveDraftTestSigningSecret(existing, request).bind()
+            val (validAuthName, validAuthValue) = resolveDraftTestAuthHeader(existing, request).bind()
+            val targetName =
+                request.name?.trim()?.takeIf { it.isNotEmpty() }?.take(MAX_TARGET_NAME_LENGTH)
+                    ?: existing?.name
+                    ?: "Draft Webhook"
+            val testServer =
+                if (request.serverScope == WebhookServerScope.SELECTED) {
+                    request.serverIds.firstNotNullOfOrNull { sid -> serverInfoByIdProvider(sid) }
+                        ?: serverInfoProvider()
+                } else {
+                    serverInfoProvider()
+                }
+            val payload =
+                buildTestWebhookPayload(
+                    server = testServer,
+                    nowMs = clock(),
+                    eventId = idGenerator(),
+                )
+            val delivery =
+                dispatcher
+                    .dispatchDraftTest(
+                        url = validUrl,
+                        targetName = targetName,
+                        signingSecret = validSecret,
+                        authHeaderName = validAuthName,
+                        authHeaderValue = validAuthValue,
+                        payload = payload,
+                    ).bind()
+            logger.info(
+                "Dispatched draft test webhook {} {} {}",
+                kv("event", "webhook_draft_test_dispatched"),
+                kv("actor", principal.username),
+                kv("status", delivery.status.name),
+            )
+            delivery.toDto()
+        }
+
+    private fun resolveDraftTestSigningSecret(
+        existing: WebhookTargetRecord?,
+        request: TestWebhookDraftRequest,
+    ): Either<MiruError, String?> =
+        either {
+            val newSecret = request.signingSecret?.takeIf { it.isNotEmpty() }
+            ensure(!(request.clearSigningSecret && newSecret != null)) {
+                MiruError.ValidationError(
+                    message = "Cannot both set and clear signingSecret",
+                    fieldErrors = mapOf("signingSecret" to "cannot be provided when clearSigningSecret is true"),
+                )
+            }
+            when {
+                request.clearSigningSecret -> null
+                newSecret != null -> validateOptionalSigningSecret(newSecret).bind()
+                else -> existing?.encryptedSigningSecret?.let { CredentialCrypto.decrypt(it, encryptionKey).bind() }
+            }
+        }
+
+    private fun resolveDraftTestAuthHeader(
+        existing: WebhookTargetRecord?,
+        request: TestWebhookDraftRequest,
+    ): Either<MiruError, Pair<String?, String?>> =
+        either {
+            val requestedName = request.authHeaderName?.trim()?.takeIf { it.isNotEmpty() }
+            val requestedValue = request.authHeaderValue?.takeIf { it.isNotEmpty() }
+            ensure(!(request.clearAuthHeader && (requestedName != null || requestedValue != null))) {
+                MiruError.ValidationError(
+                    message = "Cannot both set and clear auth header",
+                    fieldErrors = mapOf("authHeaderName" to "cannot be provided when clearAuthHeader is true"),
+                )
+            }
+            if (request.clearAuthHeader) {
+                return@either null to null
+            }
+            if (requestedName == null && requestedValue == null) {
+                val existingValue =
+                    existing?.encryptedAuthHeaderValue?.let { CredentialCrypto.decrypt(it, encryptionKey).bind() }
+                return@either existing?.authHeaderName to existingValue
+            }
+            val effectiveName =
+                if (requestedName != null) {
+                    WebhookUrlSafety.validateAuthHeaderName(requestedName).bind()
+                } else {
+                    existing?.authHeaderName
+                        ?: raise(
+                            MiruError.ValidationError(
+                                message = "Auth header name is required when auth header value is set",
+                                fieldErrors = mapOf("authHeaderName" to "is required when authHeaderValue is provided"),
+                            ),
+                        )
+                }
+            val effectiveValue =
+                if (requestedValue != null) {
+                    validateAuthHeaderValue(requestedValue).bind()
+                } else {
+                    existing?.encryptedAuthHeaderValue?.let { CredentialCrypto.decrypt(it, encryptionKey).bind() }
+                        ?: raise(
+                            MiruError.ValidationError(
+                                message = "Auth header value is required when auth header name is set",
+                                fieldErrors = mapOf("authHeaderValue" to "is required when authHeaderName is provided"),
+                            ),
+                        )
+                }
+            effectiveName to effectiveValue
+        }
+
     suspend fun listDeliveries(
         principal: MiruPrincipal,
         filter: WebhookDeliveryFilter,
@@ -355,7 +482,7 @@ class WebhookService(
             }
         }
 
-    private fun encryptOptionalSigningSecret(rawSecret: String?): Either<MiruError, String?> =
+    private fun validateOptionalSigningSecret(rawSecret: String?): Either<MiruError.ValidationError, String?> =
         either {
             val secret = rawSecret?.takeIf { it.isNotEmpty() } ?: return@either null
             ensure(secret.isNotBlank() && secret.length <= MAX_SIGNING_SECRET_LENGTH && secret.none(::isControlChar)) {
@@ -365,13 +492,19 @@ class WebhookService(
                         mapOf("signingSecret" to "must be 1..$MAX_SIGNING_SECRET_LENGTH characters without control characters"),
                 )
             }
+            secret
+        }
+
+    private fun encryptOptionalSigningSecret(rawSecret: String?): Either<MiruError, String?> =
+        either {
+            val secret = validateOptionalSigningSecret(rawSecret).bind() ?: return@either null
             encryptSecretField(secret, fieldName = "signingSecret").bind()
         }
 
-    private fun resolveCreateAuthHeader(
+    private fun validateOptionalAuthHeader(
         rawName: String?,
         rawValue: String?,
-    ): Either<MiruError, Pair<String?, String?>> =
+    ): Either<MiruError.ValidationError, Pair<String?, String?>> =
         either {
             val cleanName = rawName?.trim()?.takeIf { it.isNotEmpty() }
             val cleanValue = rawValue?.takeIf { it.isNotEmpty() }
@@ -392,6 +525,18 @@ class WebhookService(
             }
             val validName = WebhookUrlSafety.validateAuthHeaderName(cleanName).bind()
             val validValue = validateAuthHeaderValue(cleanValue).bind()
+            validName to validValue
+        }
+
+    private fun resolveCreateAuthHeader(
+        rawName: String?,
+        rawValue: String?,
+    ): Either<MiruError, Pair<String?, String?>> =
+        either {
+            val (validName, validValue) = validateOptionalAuthHeader(rawName, rawValue).bind()
+            if (validName == null || validValue == null) {
+                return@either null to null
+            }
             val encryptedValue = encryptSecretField(validValue, fieldName = "authHeaderValue").bind()
             validName to encryptedValue
         }

@@ -703,6 +703,23 @@ export interface paths {
         patch: operations["updateWebhook"];
         trace?: never;
     };
+    "/api/v1/admin/webhooks/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Synchronously dispatch a synthetic webhook.test event to an unsaved draft destination (single attempt, not persisted) */
+        post: operations["testDraftWebhook"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/webhooks/{id}/test": {
         parameters: {
             query?: never;
@@ -3267,6 +3284,24 @@ export interface components {
             targets: components["schemas"]["WebhookTargetDto"][];
             encryptionKeyConfigured: boolean;
         };
+        TestWebhookDraftRequest: {
+            /** @description Optional existing target ID to inherit stored URL, signing secret, or auth header when testing unsaved edits. */
+            targetId?: string | null;
+            name?: string | null;
+            /** @description Destination URL (required when targetId is omitted). */
+            url?: string | null;
+            signingSecret?: string | null;
+            /** @default false */
+            clearSigningSecret: boolean;
+            authHeaderName?: string | null;
+            authHeaderValue?: string | null;
+            /** @default false */
+            clearAuthHeader: boolean;
+            /** @default ALL */
+            serverScope: components["schemas"]["WebhookServerScope"];
+            /** @default [] */
+            serverIds: string[];
+        };
         CreateWebhookTargetRequest: {
             name: string;
             url: string;
@@ -5773,6 +5808,66 @@ export interface operations {
                 };
             };
             413: components["responses"]["PayloadTooLarge"];
+        };
+    };
+    testDraftWebhook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TestWebhookDraftRequest"];
+            };
+        };
+        responses: {
+            /** @description Synchronous draft test delivery outcome */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebhookDeliveryDto"];
+                };
+            };
+            /** @description Validation error (invalid URL, signing secret, or auth header) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Referenced webhook targetId not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
         };
     };
     testWebhook: {

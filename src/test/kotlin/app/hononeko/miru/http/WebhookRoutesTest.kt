@@ -1015,4 +1015,184 @@ class WebhookRoutesTest :
                 }
             }
         }
+
+        test("POST /api/v1/admin/webhooks/test dispatches draft webhook without persisting target or delivery") {
+            createWebhookRoutesHarness().use { h ->
+                val adminLogin = h.authService.setupInitialAdmin("admin", "AdminPass1234").shouldBeRight()
+                h.authService
+                    .createAccount(username = "viewer", password = "ViewerPass1234", role = MiruRole.USER)
+                    .shouldBeRight()
+                val viewerLogin = h.authService.login("viewer", "ViewerPass1234").shouldBeRight()
+
+                val draftReq =
+                    TestWebhookDraftRequest(
+                        name = "Draft Notifier",
+                        url = "http://notifier.media.svc.cluster.local:8080/hook?token=secret-draft-token",
+                        signingSecret = "draft-hmac-secret",
+                        authHeaderName = "Authorization",
+                        authHeaderValue = "Bearer draft-bearer-secret",
+                        serverScope = WebhookServerScope.ALL,
+                    )
+                draftReq.toString() shouldNotContain "draft-hmac-secret"
+                draftReq.toString() shouldNotContain "draft-bearer-secret"
+                draftReq.toString() shouldNotContain "secret-draft-token"
+
+                testApplication {
+                    application {
+                        miruModule(
+                            config = h.appConfig,
+                            authService = h.authService,
+                            webhookService = h.webhookService,
+                        )
+                    }
+
+                    // 401 unauthenticated, 403 non-admin
+                    client
+                        .post("/api/v1/admin/webhooks/test") {
+                            contentType(ContentType.Application.Json)
+                            setBody(MiruJson.encodeToString(TestWebhookDraftRequest.serializer(), draftReq))
+                        }.status shouldBe HttpStatusCode.Unauthorized
+                    client
+                        .post("/api/v1/admin/webhooks/test") {
+                            cookie(SESSION_COOKIE_NAME, viewerLogin.signedToken)
+                            contentType(ContentType.Application.Json)
+                            setBody(MiruJson.encodeToString(TestWebhookDraftRequest.serializer(), draftReq))
+                        }.status shouldBe HttpStatusCode.Forbidden
+
+                    // 200 happy path
+                    val testRes =
+                        client.post("/api/v1/admin/webhooks/test") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            contentType(ContentType.Application.Json)
+                            setBody(MiruJson.encodeToString(TestWebhookDraftRequest.serializer(), draftReq))
+                        }
+                    testRes.status shouldBe HttpStatusCode.OK
+                    val delivery = MiruJson.decodeFromString<WebhookDeliveryDto>(testRes.bodyAsText())
+                    delivery.status shouldBe WebhookDeliveryStatus.DELIVERED
+                    delivery.targetId shouldBe "draft"
+                    delivery.targetName shouldBe "Draft Notifier"
+                    delivery.eventType shouldBe "webhook.test"
+                    delivery.httpStatus shouldBe 200
+                    delivery.attemptCount shouldBe 1
+                    delivery.errorMessage.shouldBeNull()
+
+                    h.capturedUrls shouldContainExactly
+                        listOf("http://notifier.media.svc.cluster.local:8080/hook?token=secret-draft-token")
+                    h.capturedAuthHeaders shouldContainExactly listOf("Bearer draft-bearer-secret")
+                    h.capturedBodies shouldHaveSize 1
+                    h.capturedBodies.first() shouldContain "\"webhook.test\""
+
+                    // Neither target nor delivery log row is persisted
+                    h.targetRepo.findAll().shouldBeRight().shouldBeEmpty()
+                    h.deliveryRepo.query(WebhookDeliveryFilter()).shouldBeRight().items.shouldBeEmpty()
+
+                    // 400 validation errors: bad URL, unpaired auth header, control char in secret
+                    val badUrlRes =
+                        client.post("/api/v1/admin/webhooks/test") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            contentType(ContentType.Application.Json)
+                            setBody(
+                                MiruJson.encodeToString(
+                                    TestWebhookDraftRequest.serializer(),
+                                    TestWebhookDraftRequest(url = "ftp://example.com/hook"),
+                                ),
+                            )
+                        }
+                    badUrlRes.status shouldBe HttpStatusCode.BadRequest
+
+                    val unpairedHeaderRes =
+                        client.post("/api/v1/admin/webhooks/test") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            contentType(ContentType.Application.Json)
+                            setBody(
+                                MiruJson.encodeToString(
+                                    TestWebhookDraftRequest.serializer(),
+                                    TestWebhookDraftRequest(
+                                        url = "http://192.168.1.50/hook",
+                                        authHeaderName = "X-Api-Key",
+                                    ),
+                                ),
+                            )
+                        }
+                    unpairedHeaderRes.status shouldBe HttpStatusCode.BadRequest
+
+                    val badSecretRes =
+                        client.post("/api/v1/admin/webhooks/test") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            contentType(ContentType.Application.Json)
+                            setBody(
+                                MiruJson.encodeToString(
+                                    TestWebhookDraftRequest.serializer(),
+                                    TestWebhookDraftRequest(
+                                        url = "http://192.168.1.50/hook",
+                                        signingSecret = "bad\nsecret",
+                                    ),
+                                ),
+                            )
+                        }
+                    badSecretRes.status shouldBe HttpStatusCode.BadRequest
+
+                    // Editing an existing target: targetId + edited URL sends to the NEW URL while inheriting stored credentials
+                    val createdRes =
+                        client.post("/api/v1/admin/webhooks") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            contentType(ContentType.Application.Json)
+                            setBody(
+                                MiruJson.encodeToString(
+                                    CreateWebhookTargetRequest.serializer(),
+                                    CreateWebhookTargetRequest(
+                                        name = "Existing Hook",
+                                        url = "http://192.168.1.50:8080/old",
+                                        subscribedEvents = listOf("transcode.started"),
+                                        signingSecret = "stored-hmac-secret",
+                                        authHeaderName = "Authorization",
+                                        authHeaderValue = "Bearer stored-token",
+                                    ),
+                                ),
+                            )
+                        }
+                    createdRes.status shouldBe HttpStatusCode.Created
+                    val existing = MiruJson.decodeFromString<WebhookTargetDto>(createdRes.bodyAsText())
+
+                    val editedDraftRes =
+                        client.post("/api/v1/admin/webhooks/test") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            contentType(ContentType.Application.Json)
+                            setBody(
+                                MiruJson.encodeToString(
+                                    TestWebhookDraftRequest.serializer(),
+                                    TestWebhookDraftRequest(
+                                        targetId = existing.id,
+                                        url = "http://192.168.1.50:8080/new-edited",
+                                    ),
+                                ),
+                            )
+                        }
+                    editedDraftRes.status shouldBe HttpStatusCode.OK
+                    val editedDelivery = MiruJson.decodeFromString<WebhookDeliveryDto>(editedDraftRes.bodyAsText())
+                    editedDelivery.status shouldBe WebhookDeliveryStatus.DELIVERED
+                    h.capturedUrls.last() shouldBe "http://192.168.1.50:8080/new-edited"
+                    h.capturedAuthHeaders.last() shouldBe "Bearer stored-token"
+                    // Stored target URL in DB remains unchanged
+                    h.targetRepo.findById(existing.id).shouldBeRight()?.url shouldBe "http://192.168.1.50:8080/old"
+
+                    // Unknown targetId returns 404
+                    val missingTargetRes =
+                        client.post("/api/v1/admin/webhooks/test") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            contentType(ContentType.Application.Json)
+                            setBody(
+                                MiruJson.encodeToString(
+                                    TestWebhookDraftRequest.serializer(),
+                                    TestWebhookDraftRequest(
+                                        targetId = "non-existent-id",
+                                        url = "http://192.168.1.50:8080/new-edited",
+                                    ),
+                                ),
+                            )
+                        }
+                    missingTargetRes.status shouldBe HttpStatusCode.NotFound
+                }
+            }
+        }
     })

@@ -172,6 +172,71 @@ let cancelActiveScroll: (() => void) | null = null;
 
 const SCROLL_CANCEL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ']);
 
+export interface StepSlideOptions {
+	direction?: 1 | -1;
+	duration?: number;
+}
+
+/**
+ * Calm directional cross-slide for stepped composer transitions;
+ * opacity-only under reduced motion.
+ */
+export function stepSlide(
+	_node: Element,
+	options: StepSlideOptions = {}
+): TransitionConfig {
+	const reduced = prefersReducedMotion();
+	const direction = options.direction ?? 1;
+	const requested = options.duration ?? 200;
+	return {
+		delay: 0,
+		duration: reduced ? Math.min(requested, 90) : requested,
+		easing: easeOutQuart,
+		css: (t, u) =>
+			reduced
+				? `opacity: ${t};`
+				: `opacity: ${t}; transform: translateX(${(u * 14 * direction).toFixed(2)}px);`
+	};
+}
+
+export interface ModalBannerOptions {
+	duration?: number;
+}
+
+/**
+ * Calm slide-from-above reveal for error and success banners inside modals and sheets;
+ * opacity-only under reduced motion.
+ */
+export function modalBanner(
+	node: Element,
+	options: ModalBannerOptions = {}
+): TransitionConfig {
+	const reduced = prefersReducedMotion();
+	const requested = options.duration ?? 220;
+	if (reduced) {
+		return {
+			delay: 0,
+			duration: Math.min(requested, 90),
+			easing: easeOutQuart,
+			css: (t) => `opacity: ${t};`
+		};
+	}
+	const style = getComputedStyle(node);
+	const height =
+		node.getBoundingClientRect().height || node.scrollHeight || parseFloat(style.height) || 0;
+	const paddingTop = parseFloat(style.paddingTop) || 0;
+	const paddingBottom = parseFloat(style.paddingBottom) || 0;
+	const borderTopWidth = parseFloat(style.borderTopWidth) || 0;
+	const borderBottomWidth = parseFloat(style.borderBottomWidth) || 0;
+	return {
+		delay: 0,
+		duration: requested,
+		easing: easeOutQuart,
+		css: (t, u) =>
+			`overflow: hidden; height: ${(t * height).toFixed(2)}px; padding-top: ${(t * paddingTop).toFixed(2)}px; padding-bottom: ${(t * paddingBottom).toFixed(2)}px; border-top-width: ${(t * borderTopWidth).toFixed(2)}px; border-bottom-width: ${(t * borderBottomWidth).toFixed(2)}px; opacity: ${t}; transform: translateY(${(-u * 8).toFixed(2)}px);`
+	};
+}
+
 export interface QuickScrollOptions {
 	/** Scroll animation duration in milliseconds (default 320). */
 	duration?: number;

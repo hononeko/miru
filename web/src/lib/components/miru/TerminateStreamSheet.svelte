@@ -9,6 +9,7 @@
 	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import { serversStore } from '$stores/servers.svelte';
+	import { modalBanner } from '$lib/motion';
 	import { cn, formatMediaTitle, getDecisionMeta } from '$lib/utils';
 
 	type Props = {
@@ -121,6 +122,7 @@
 		<form onsubmit={handleSubmit} class="flex flex-col gap-4">
 			{#if error}
 				<div
+					transition:modalBanner={{ duration: 220 }}
 					role="alert"
 					class="rounded-xl border border-danger/50 bg-danger-soft px-3.5 py-2.5 text-xs text-danger"
 				>

@@ -160,6 +160,64 @@ class WebhookDispatcher(
             deliverInternal(target = target, payload = payload, maxAttempts = 1)
         }
 
+    /**
+     * Executes a single synchronous test delivery for an unsaved webhook draft without persisting
+     * a delivery log row.
+     */
+    @Suppress("LongParameterList")
+    suspend fun dispatchDraftTest(
+        url: String,
+        targetName: String,
+        signingSecret: String?,
+        authHeaderName: String?,
+        authHeaderValue: String?,
+        payload: WebhookPayload,
+    ): Either<MiruError, WebhookDeliveryRecord> =
+        either {
+            val deliveryId = idGenerator()
+            val createdAtMs = clock()
+            val draftTarget =
+                WebhookTargetRecord(
+                    id = "draft",
+                    name = targetName,
+                    url = url,
+                    enabled = true,
+                    subscribedEvents = emptyList(),
+                    createdAtMs = createdAtMs,
+                    updatedAtMs = createdAtMs,
+                )
+            val decrypted =
+                DecryptedSecrets(
+                    signingSecret = signingSecret,
+                    authHeaderName = authHeaderName,
+                    authHeaderValue = authHeaderValue,
+                )
+            val bodyString = MiruJson.encodeToString(payload)
+            val signatureHeader =
+                signingSecret?.let { WebhookUrlSafety.signPayload(it, bodyString.toByteArray(Charsets.UTF_8)) }
+            val result =
+                executeSingleAttempt(
+                    target = draftTarget,
+                    deliveryId = deliveryId,
+                    eventType = payload.event,
+                    bodyString = bodyString,
+                    signatureHeader = signatureHeader,
+                    decrypted = decrypted,
+                )
+            buildDeliveryRecord(
+                deliveryId = deliveryId,
+                target = draftTarget,
+                payload = payload,
+                status = if (result.succeeded) WebhookDeliveryStatus.DELIVERED else WebhookDeliveryStatus.FAILED,
+                attemptCount = 1,
+                httpStatus = result.httpStatus,
+                durationMs = result.durationMs,
+                errorMessage = if (result.succeeded) null else result.errorMessage,
+                createdAtMs = createdAtMs,
+                completedAtMs = clock(),
+            )
+        }
+
     private suspend fun runWorker() {
         while (true) {
             // A slot before a job, so that jobs wait in the bounded queue and not in coroutines

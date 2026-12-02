@@ -52,6 +52,16 @@ fun Route.webhookRoutes(
                 call.respondEither(result, successStatus = HttpStatusCode.Created)
             }
 
+            post("/test") {
+                val request = call.receive<TestWebhookDraftRequest>()
+                val result =
+                    either {
+                        val principal = call.requireMiruPrincipal().bind()
+                        webhookService.testDraft(principal, request).bind()
+                    }
+                call.respondEither(result)
+            }
+
             get("/deliveries") {
                 val filter =
                     parseDeliveryFilter(call.request.queryParameters).fold(

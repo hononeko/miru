@@ -117,6 +117,9 @@ describe('WebhooksPanel', () => {
 		expect(screen.getByText('Signed')).toBeTruthy();
 		expect(screen.getByText('Auth header: Authorization')).toBeTruthy();
 		expect(screen.getByText('4K only')).toBeTruthy();
+		// Unsubscribed thresholds are hidden on the webhook card
+		expect(screen.queryByText(/Concurrent > 3/i)).toBeNull();
+		expect(screen.queryByText(/Buffering >/i)).toBeNull();
 		expect(screen.getAllByText('Delivered').length).toBeGreaterThanOrEqual(2);
 		expect(screen.getAllByText('Failed').length).toBeGreaterThanOrEqual(2);
 		expect(screen.getByText('HTTP 200')).toBeTruthy();
@@ -135,14 +138,21 @@ describe('WebhooksPanel', () => {
 		expect(screen.getByText('HTTP 502: bad gateway from upstream receiver')).toBeTruthy();
 	});
 
-	it('creates a new webhook target through the sheet', async () => {
+	it('creates a new webhook target through the 3-step composer', async () => {
 		const postSpy = vi.spyOn(api, 'POST').mockResolvedValueOnce({
 			data: {
 				id: 'wh-2',
 				name: 'Alert Receiver',
 				url: 'http://192.168.1.50:9000/hook',
 				enabled: true,
-				subscribedEvents: ['transcode.started', 'stream.terminated'],
+				subscribedEvents: [
+					'transcode.started',
+					'stream.concurrent_limit',
+					'stream.buffering_spike',
+					'bandwidth.threshold',
+					'stream.terminated',
+					'guardrail.warned'
+				],
 				hasSigningSecret: true,
 				authHeaderName: null,
 				hasAuthHeader: false,
@@ -170,12 +180,30 @@ describe('WebhooksPanel', () => {
 			expect(screen.getByRole('heading', { name: 'Add Outbound Webhook' })).toBeTruthy()
 		);
 
+		// Step 1: Destination (Enabled uses role="switch")
+		const enabledSwitch = screen.getByRole('switch', { name: /Enabled/i });
+		expect(enabledSwitch.getAttribute('aria-checked')).toBe('true');
 		await fireEvent.input(screen.getByLabelText('Target Name'), {
 			target: { value: 'Alert Receiver' }
 		});
 		await fireEvent.input(screen.getByLabelText('Destination URL'), {
 			target: { value: 'http://192.168.1.50:9000/hook' }
 		});
+		await fireEvent.click(screen.getByRole('button', { name: /Continue/i }));
+
+		// Step 2: Events (starts from scratch; Quick pick toggles composable bundles)
+		await waitFor(() => expect(screen.getByLabelText('Search webhook events')).toBeTruthy());
+		const streamAlertsPick = screen.getByRole('button', { name: /Stream Alerts/i });
+		expect(streamAlertsPick.getAttribute('aria-pressed')).toBe('false');
+		await fireEvent.click(streamAlertsPick);
+		expect(streamAlertsPick.getAttribute('aria-pressed')).toBe('true');
+		await fireEvent.click(screen.getByRole('button', { name: /Continue/i }));
+
+		// Step 3: Delivery & Auth
+		await waitFor(() =>
+			expect(screen.getByRole('button', { name: /Authentication & Signing/i })).toBeTruthy()
+		);
+		await fireEvent.click(screen.getByRole('button', { name: /Authentication & Signing/i }));
 		await fireEvent.input(screen.getByLabelText(/HMAC Signing Secret/i), {
 			target: { value: 'my-hmac-secret' }
 		});
@@ -192,6 +220,7 @@ describe('WebhooksPanel', () => {
 				})
 			});
 			expect(screen.getByRole('heading', { name: 'Alert Receiver' })).toBeTruthy();
+			expect(screen.getByRole('status').textContent).toContain("Created webhook 'Alert Receiver'.");
 		});
 	});
 
@@ -292,11 +321,15 @@ describe('WebhooksPanel', () => {
 			expect(screen.getByRole('heading', { name: /Edit Webhook/i })).toBeTruthy()
 		);
 
+		// Compact 3-tab Edit: switch to Destination to edit Target Name, then Delivery & Auth to clear secret
+		const editTabs = screen.getByRole('radiogroup', { name: 'Edit webhook sections' });
+		await fireEvent.click(within(editTabs).getByRole('radio', { name: 'Destination' }));
 		await fireEvent.input(screen.getByLabelText('Target Name'), {
 			target: { value: 'Media Notifier Updated' }
 		});
+		await fireEvent.click(within(editTabs).getByRole('radio', { name: 'Delivery & Auth' }));
 		await fireEvent.click(screen.getByLabelText('Clear existing signing secret'));
-		await fireEvent.click(screen.getByRole('button', { name: 'Save Webhook Changes' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
 
 		await waitFor(() => {
 			expect(patchSpy).toHaveBeenCalledWith('/api/v1/admin/webhooks/{id}', {
@@ -308,6 +341,7 @@ describe('WebhooksPanel', () => {
 				})
 			});
 			expect(screen.getByRole('heading', { name: 'Media Notifier Updated' })).toBeTruthy();
+			expect(screen.getByRole('status').textContent).toContain("Saved changes to 'Media Notifier Updated'.");
 		});
 
 		await fireEvent.click(screen.getByRole('button', { name: 'More actions for Media Notifier Updated' }));
@@ -383,11 +417,7 @@ describe('WebhooksPanel', () => {
 		});
 
 		await fireEvent.click(screen.getByRole('button', { name: /Add Webhook/i }));
-		await waitFor(() => expect(screen.getByRole('button', { name: /Playback Lifecycle/i })).toBeTruthy());
-		// Playback Lifecycle starts collapsed because no playback events are selected by default
-		expect(screen.queryByText('Playback Watched')).toBeNull();
-		await fireEvent.click(screen.getByRole('button', { name: /Playback Lifecycle/i }));
-		await waitFor(() => expect(screen.getByText('Playback Watched')).toBeTruthy());
+		await waitFor(() => expect(screen.getByRole('heading', { name: 'Add Outbound Webhook' })).toBeTruthy());
 
 		await fireEvent.input(screen.getByLabelText('Target Name'), {
 			target: { value: 'Watched Receiver' }
@@ -395,7 +425,22 @@ describe('WebhooksPanel', () => {
 		await fireEvent.input(screen.getByLabelText('Destination URL'), {
 			target: { value: 'http://192.168.1.50:9000/watched' }
 		});
+		await fireEvent.click(screen.getByRole('button', { name: /Continue/i }));
+
+		// Filter to Playback Lifecycle in the event picker; pressing Enter in search does NOT submit or advance
+		await waitFor(() => expect(screen.getByLabelText('Search webhook events')).toBeTruthy());
+		const searchInput = screen.getByLabelText('Search webhook events');
+		await fireEvent.input(searchInput, {
+			target: { value: 'playback.watched' }
+		});
+		const enterEvent = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+		searchInput.dispatchEvent(enterEvent);
+		expect(enterEvent.defaultPrevented).toBe(true);
+		expect(screen.getByLabelText('Search webhook events')).toBeTruthy();
+		expect(postSpy).not.toHaveBeenCalled();
+
 		await fireEvent.click(screen.getByLabelText(/Playback Watched/i));
+		await fireEvent.click(screen.getByRole('button', { name: /Continue/i }));
 		await fireEvent.click(screen.getByRole('button', { name: 'Create Webhook' }));
 
 		await waitFor(() => {
@@ -485,14 +530,27 @@ describe('WebhooksPanel', () => {
 
 		const scopeGroup = screen.getByRole('radiogroup', { name: 'Webhook server scope' });
 		await fireEvent.click(within(scopeGroup).getByRole('radio', { name: 'Selected servers' }));
-		await fireEvent.click(screen.getByRole('button', { name: 'Create Webhook' }));
+		await fireEvent.click(screen.getByRole('button', { name: /Continue/i }));
 
 		await waitFor(() => {
 			expect(screen.getByRole('alert').textContent).toContain('Select at least one media server');
 		});
 		expect(postSpy).not.toHaveBeenCalled();
 
-		await fireEvent.click(screen.getByLabelText(/Homelab Plex/i));
+		const serverGroup = screen.getByRole('group', { name: 'Media servers' });
+		expect(within(serverGroup).queryAllByRole('checkbox')).toHaveLength(0);
+		const plexCard = within(serverGroup).getByRole('button', { name: /Homelab Plex/i });
+		expect(plexCard.getAttribute('aria-pressed')).toBe('false');
+		await fireEvent.click(plexCard);
+		expect(plexCard.getAttribute('aria-pressed')).toBe('true');
+		await fireEvent.click(plexCard);
+		expect(plexCard.getAttribute('aria-pressed')).toBe('false');
+		await fireEvent.click(plexCard);
+		expect(plexCard.getAttribute('aria-pressed')).toBe('true');
+		await fireEvent.click(screen.getByRole('button', { name: /Continue/i }));
+		await waitFor(() => expect(screen.getByLabelText('Search webhook events')).toBeTruthy());
+		await fireEvent.click(screen.getByRole('button', { name: /Stream Alerts/i }));
+		await fireEvent.click(screen.getByRole('button', { name: /Continue/i }));
 		await fireEvent.click(screen.getByRole('button', { name: 'Create Webhook' }));
 
 		await waitFor(() => {
@@ -505,14 +563,16 @@ describe('WebhooksPanel', () => {
 			});
 		});
 
-		// Edit Jellyfin Alerts back to All servers
+		// Edit Jellyfin Alerts back to All servers via Destination tab
 		const editButtons = screen.getAllByRole('button', { name: /^Edit$/i });
 		await fireEvent.click(editButtons[1]);
 		await waitFor(() => expect(screen.getByRole('heading', { name: /Edit Webhook · Jellyfin Alerts/i })).toBeTruthy());
 
+		const editTabs = screen.getByRole('radiogroup', { name: 'Edit webhook sections' });
+		await fireEvent.click(within(editTabs).getByRole('radio', { name: 'Destination' }));
 		const editScopeGroup = screen.getByRole('radiogroup', { name: 'Webhook server scope' });
 		await fireEvent.click(within(editScopeGroup).getByRole('radio', { name: 'All servers' }));
-		await fireEvent.click(screen.getByRole('button', { name: 'Save Webhook Changes' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
 
 		await waitFor(() => {
 			expect(patchSpy).toHaveBeenCalledWith('/api/v1/admin/webhooks/{id}', {
@@ -582,7 +642,7 @@ describe('WebhooksPanel', () => {
 		});
 
 		await fireEvent.click(screen.getByRole('button', { name: /Add Webhook/i }));
-		await waitFor(() => expect(screen.getByText('Playback Lifecycle')).toBeTruthy());
+		await waitFor(() => expect(screen.getByRole('heading', { name: 'Add Outbound Webhook' })).toBeTruthy());
 
 		await fireEvent.input(screen.getByLabelText('Target Name'), {
 			target: { value: 'HA Automations' }
@@ -590,16 +650,30 @@ describe('WebhooksPanel', () => {
 		await fireEvent.input(screen.getByLabelText('Destination URL'), {
 			target: { value: 'http://192.168.1.50:9000/ha' }
 		});
+		// Step 2 starts from scratch automatically, so inline threshold controls start hidden
+		await fireEvent.click(screen.getByRole('button', { name: /Continue/i }));
 
-		// Select all events in the first group (Playback Lifecycle)
-		const selectAllButtons = screen.getAllByRole('button', { name: 'Select all' });
-		await fireEvent.click(selectAllButtons[0]);
-		await fireEvent.click(screen.getByLabelText(/Bandwidth Threshold/i));
+		await waitFor(() => expect(screen.getByLabelText('Search webhook events')).toBeTruthy());
+
+		// Inline thresholds are hidden while their events are unchecked
+		expect(screen.queryByLabelText(/Software Transcodes Only/i)).toBeNull();
+		expect(screen.queryByLabelText(/Bandwidth Limit \(Mbps\)/i)).toBeNull();
+
+		// Select all events in Playback Lifecycle via the desktop category nav
+		const categoryNav = screen.getAllByRole('navigation', { name: 'Webhook event categories' })[1];
+		await fireEvent.click(within(categoryNav).getByRole('button', { name: /Playback Lifecycle/i }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Select all' }));
+
+		// Switch to Streams & Bandwidth, check Transcode Started and Bandwidth Threshold to reveal inline rules
+		await fireEvent.click(within(categoryNav).getByRole('button', { name: /Streams & Bandwidth/i }));
+		await fireEvent.click(screen.getByLabelText(/Transcode Started/i));
 		await fireEvent.click(screen.getByLabelText(/Software Transcodes Only/i));
-		await fireEvent.input(screen.getByLabelText('Bandwidth Limit (Mbps)'), {
+		await fireEvent.click(screen.getByLabelText(/Bandwidth Threshold/i));
+		await fireEvent.input(screen.getByLabelText(/Bandwidth Limit \(Mbps\)/i), {
 			target: { value: '120' }
 		});
 
+		await fireEvent.click(screen.getByRole('button', { name: /Continue/i }));
 		await fireEvent.click(screen.getByRole('button', { name: 'Create Webhook' }));
 
 		await waitFor(() => {
@@ -810,5 +884,407 @@ describe('WebhooksPanel', () => {
 		});
 		expect(deliveriesSection().querySelectorAll('[data-arrived="true"]')).toHaveLength(0);
 		expect(deliveriesSection().querySelectorAll('[data-updated="true"]')).toHaveLength(0);
+	});
+
+	it('pre-fills events from a recipe, filters via Selected rail, and sends a draft test on Step 3 without creating', async () => {
+		const postSpy = vi.spyOn(api, 'POST').mockResolvedValueOnce({
+			data: {
+				id: 'del-draft',
+				targetId: 'draft',
+				targetName: 'Outage Monitor',
+				eventId: 'evt-draft',
+				eventType: 'webhook.test',
+				status: 'DELIVERED',
+				attemptCount: 1,
+				httpStatus: 200,
+				durationMs: 22,
+				errorMessage: null,
+				createdAtMs: Date.now(),
+				completedAtMs: Date.now() + 22
+			},
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		render(WebhooksPanel, { props: { servers: makeServers() } });
+		await waitFor(() => expect(screen.getByRole('button', { name: /Add Webhook/i })).toBeTruthy());
+
+		await fireEvent.click(screen.getByRole('button', { name: /Add Webhook/i }));
+		await waitFor(() => expect(screen.getByRole('heading', { name: 'Add Outbound Webhook' })).toBeTruthy());
+
+		await fireEvent.input(screen.getByLabelText('Target Name'), {
+			target: { value: 'Outage Monitor' }
+		});
+		await fireEvent.input(screen.getByLabelText('Destination URL'), {
+			target: { value: 'http://192.168.1.50:9000/health' }
+		});
+		await fireEvent.click(screen.getByRole('button', { name: /Continue/i }));
+
+		// Step 2: Quick pick Server Health, then inspect via Selected filter
+		await waitFor(() =>
+			expect(screen.getAllByRole('button', { name: /Server Health/i }).length).toBeGreaterThanOrEqual(1)
+		);
+		await fireEvent.click(screen.getAllByRole('button', { name: /Server Health/i })[0]);
+		const categoryNav = screen.getAllByRole('navigation', { name: 'Webhook event categories' })[1];
+		await fireEvent.click(within(categoryNav).getByRole('button', { name: /Selected/i }));
+		expect(screen.getByText('Server Unreachable')).toBeTruthy();
+		expect(screen.queryByText('Playback Started')).toBeNull();
+
+		// Unchecking inside Selected keeps the row anchored in place until category switch
+		const unreachableCheckbox = screen.getByLabelText(/Server Unreachable/i) as HTMLInputElement;
+		expect(unreachableCheckbox.checked).toBe(true);
+		await fireEvent.click(unreachableCheckbox);
+		expect(screen.getByText('Server Unreachable')).toBeTruthy();
+		expect((screen.getByLabelText(/Server Unreachable/i) as HTMLInputElement).checked).toBe(false);
+
+		// User can immediately undo in place without hunting for it
+		await fireEvent.click(screen.getByLabelText(/Server Unreachable/i));
+		expect((screen.getByLabelText(/Server Unreachable/i) as HTMLInputElement).checked).toBe(true);
+
+		// Unchecking again, then switching away and back refreshes the Selected list
+		await fireEvent.click(screen.getByLabelText(/Server Unreachable/i));
+		await fireEvent.click(within(categoryNav).getByRole('button', { name: /All Events/i }));
+		await fireEvent.click(within(categoryNav).getByRole('button', { name: /Selected/i }));
+		expect(screen.queryByText('Server Unreachable')).toBeNull();
+
+		await fireEvent.click(screen.getByRole('button', { name: /Continue/i }));
+
+		// Step 3: Send Test tests the draft endpoint without calling POST /api/v1/admin/webhooks
+		await waitFor(() => expect(screen.getByRole('button', { name: /Send Test/i })).toBeTruthy());
+		await fireEvent.click(screen.getByRole('button', { name: /Send Test/i }));
+
+		await waitFor(() => {
+			expect(postSpy).toHaveBeenCalledTimes(1);
+			expect(postSpy).toHaveBeenCalledWith('/api/v1/admin/webhooks/test', {
+				body: expect.objectContaining({
+					name: 'Outage Monitor',
+					url: 'http://192.168.1.50:9000/health',
+					serverScope: 'ALL'
+				})
+			});
+			const status = screen.getByRole('status');
+			expect(status.textContent).toContain('Test Delivered');
+			expect(status.textContent).toContain('HTTP 200');
+			expect(status.textContent).toContain('22ms');
+		});
+
+		// Dialog stays open so user can review and decide to create
+		expect(screen.getByRole('heading', { name: 'Add Outbound Webhook' })).toBeTruthy();
+	});
+
+	it('opens Edit on Events tab by default with inline thresholds and supports in-editor Send Test', async () => {
+		const postSpy = vi.spyOn(api, 'POST').mockResolvedValueOnce({
+			data: {
+				id: 'del-edit-test',
+				targetId: 'wh-1',
+				targetName: 'Media Notifier',
+				eventId: 'evt-edit-test',
+				eventType: 'webhook.test',
+				status: 'DELIVERED',
+				attemptCount: 1,
+				httpStatus: 204,
+				durationMs: 17,
+				errorMessage: null,
+				createdAtMs: Date.now(),
+				completedAtMs: Date.now() + 17
+			},
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		render(WebhooksPanel, { props: { servers: makeServers() } });
+		await waitFor(() => expect(screen.getByRole('button', { name: /^Edit$/i })).toBeTruthy());
+
+		await fireEvent.click(screen.getByRole('button', { name: /^Edit$/i }));
+		await waitFor(() =>
+			expect(screen.getByRole('heading', { name: /Edit Webhook · Media Notifier/i })).toBeTruthy()
+		);
+
+		// Opens on Events tab with inline transcode.started rules immediately visible
+		const fourKCheckbox = screen.getByLabelText(/4K Video Transcodes Only/i) as HTMLInputElement;
+		expect(fourKCheckbox.checked).toBe(true);
+
+		// Send Test inside the Edit composer
+		await fireEvent.click(screen.getByRole('button', { name: /Send Test/i }));
+
+		await waitFor(() => {
+			expect(postSpy).toHaveBeenCalledWith('/api/v1/admin/webhooks/{id}/test', {
+				params: { path: { id: 'wh-1' } }
+			});
+			const statuses = screen.getAllByRole('status');
+			expect(statuses.some((el) => el.textContent?.includes('HTTP 204') && el.textContent?.includes('17ms'))).toBe(
+				true
+			);
+		});
+
+		// Edit composer remains open after Send Test
+		expect(screen.getByRole('heading', { name: /Edit Webhook · Media Notifier/i })).toBeTruthy();
+
+		// Editing the Destination URL (unlocked via Replace URL) switches button to "Test Unsaved Draft" and posts to /test
+		postSpy.mockResolvedValueOnce({
+			data: {
+				id: 'del-edit-draft',
+				targetId: 'draft',
+				targetName: 'Media Notifier',
+				eventId: 'evt-edit-draft',
+				eventType: 'webhook.test',
+				status: 'DELIVERED',
+				attemptCount: 1,
+				httpStatus: 202,
+				durationMs: 11,
+				errorMessage: null,
+				createdAtMs: Date.now(),
+				completedAtMs: Date.now() + 11
+			},
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		const editTabs = screen.getByRole('radiogroup', { name: 'Edit webhook sections' });
+		await fireEvent.click(within(editTabs).getByRole('radio', { name: 'Destination' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Replace URL' }));
+		await fireEvent.input(screen.getByLabelText(/Destination URL/i), {
+			target: { value: 'http://192.168.1.99:9099/updated-hook' }
+		});
+		await fireEvent.click(screen.getByRole('button', { name: /Test Unsaved Draft/i }));
+
+		await waitFor(() => {
+			expect(postSpy).toHaveBeenCalledWith('/api/v1/admin/webhooks/test', {
+				body: expect.objectContaining({
+					targetId: 'wh-1',
+					url: 'http://192.168.1.99:9099/updated-hook'
+				})
+			});
+			const statuses = screen.getAllByRole('status');
+			expect(statuses.some((el) => el.textContent?.includes('HTTP 202') && el.textContent?.includes('11ms'))).toBe(
+				true
+			);
+		});
+	});
+
+	it('blocks non-digit keys like "-" and "e" in Cooldown and rejects empty or out-of-range values instead of defaulting to 0', async () => {
+		const patchSpy = vi.spyOn(api, 'PATCH');
+
+		render(WebhooksPanel, { props: { servers: makeServers() } });
+		await waitFor(() => expect(screen.getByRole('button', { name: /^Edit$/i })).toBeTruthy());
+
+		await fireEvent.click(screen.getByRole('button', { name: /^Edit$/i }));
+		await waitFor(() =>
+			expect(screen.getByRole('heading', { name: /Edit Webhook · Media Notifier/i })).toBeTruthy()
+		);
+
+		const editTabs = screen.getByRole('radiogroup', { name: 'Edit webhook sections' });
+		await fireEvent.click(within(editTabs).getByRole('radio', { name: 'Delivery & Auth' }));
+
+		const cooldownInput = screen.getByLabelText(/Cooldown \(sec\)/i) as HTMLInputElement;
+
+		// '-' and 'e' keydowns are prevented
+		const minusEvent = new KeyboardEvent('keydown', { key: '-', bubbles: true, cancelable: true });
+		cooldownInput.dispatchEvent(minusEvent);
+		expect(minusEvent.defaultPrevented).toBe(true);
+
+		const expEvent = new KeyboardEvent('keydown', { key: 'e', bubbles: true, cancelable: true });
+		cooldownInput.dispatchEvent(expEvent);
+		expect(expEvent.defaultPrevented).toBe(true);
+
+		// Clearing Cooldown shows an inline validation error and never submits 0
+		await fireEvent.input(cooldownInput, { target: { value: '' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+		await waitFor(() => {
+			expect(screen.getByRole('alert').textContent).toContain('Cooldown (sec) must be a whole number between 0 and 86400');
+		});
+		expect(patchSpy).not.toHaveBeenCalled();
+
+		// Out-of-range value is also rejected client-side
+		await fireEvent.input(cooldownInput, { target: { value: '99999' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+		await waitFor(() => {
+			expect(screen.getByRole('alert').textContent).toContain('Cooldown (sec) must be a whole number between 0 and 86400');
+		});
+		expect(patchSpy).not.toHaveBeenCalled();
+	});
+
+	it('locks redacted ?*** URLs behind Replace URL toggle, supports Keep existing URL, and rejects literal ?***', async () => {
+		const patchSpy = vi.spyOn(api, 'PATCH');
+
+		render(WebhooksPanel, { props: { servers: makeServers() } });
+		await waitFor(() => expect(screen.getByRole('button', { name: /^Edit$/i })).toBeTruthy());
+
+		await fireEvent.click(screen.getByRole('button', { name: /^Edit$/i }));
+		await waitFor(() =>
+			expect(screen.getByRole('heading', { name: /Edit Webhook · Media Notifier/i })).toBeTruthy()
+		);
+
+		const editTabs = screen.getByRole('radiogroup', { name: 'Edit webhook sections' });
+		await fireEvent.click(within(editTabs).getByRole('radio', { name: 'Destination' }));
+
+		// Redacted URL starts locked read-only
+		expect(screen.queryByLabelText('Destination URL')).toBeNull();
+		expect(screen.getByRole('button', { name: 'Replace URL' })).toBeTruthy();
+
+		// Unlock and submit literal ?*** -> rejected client-side
+		await fireEvent.click(screen.getByRole('button', { name: 'Replace URL' }));
+		const urlInput = screen.getByLabelText('Destination URL') as HTMLInputElement;
+		expect(urlInput.value).toBe('');
+		await fireEvent.input(urlInput, { target: { value: 'http://192.168.1.99:9099/events?***' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+		await waitFor(() => {
+			expect(screen.getByRole('alert').textContent).toContain("without redacted '?***' placeholders");
+		});
+		expect(patchSpy).not.toHaveBeenCalled();
+
+		// Keep existing URL re-locks the URL
+		await fireEvent.click(screen.getByRole('button', { name: 'Keep existing URL' }));
+		expect(screen.queryByLabelText('Destination URL')).toBeNull();
+		expect(screen.getByRole('button', { name: 'Replace URL' })).toBeTruthy();
+	});
+
+	it('restores Header Name when unchecking Clear existing auth header and validates partial custom auth headers', async () => {
+		const postSpy = vi.spyOn(api, 'POST');
+
+		render(WebhooksPanel, { props: { servers: makeServers() } });
+		await waitFor(() => expect(screen.getByRole('button', { name: /^Edit$/i })).toBeTruthy());
+
+		// Edit mode: unchecking Clear existing auth header restores Header Name
+		await fireEvent.click(screen.getByRole('button', { name: /^Edit$/i }));
+		await waitFor(() =>
+			expect(screen.getByRole('heading', { name: /Edit Webhook · Media Notifier/i })).toBeTruthy()
+		);
+		const editTabs = screen.getByRole('radiogroup', { name: 'Edit webhook sections' });
+		await fireEvent.click(within(editTabs).getByRole('radio', { name: 'Delivery & Auth' }));
+
+		const headerNameInput = screen.getByLabelText(/Header Name/i) as HTMLInputElement;
+		expect(headerNameInput.value).toBe('Authorization');
+
+		const clearAuthCheckbox = screen.getByLabelText('Clear existing auth header');
+		await fireEvent.click(clearAuthCheckbox);
+		expect(headerNameInput.value).toBe('');
+		expect(headerNameInput.disabled).toBe(true);
+
+		await fireEvent.click(clearAuthCheckbox);
+		expect(headerNameInput.value).toBe('Authorization');
+		expect(headerNameInput.disabled).toBe(false);
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+		await waitFor(() => expect(screen.queryByRole('heading', { name: /Edit Webhook/i })).toBeNull());
+
+		// Create mode: partial custom auth header (name without value) is rejected
+		await fireEvent.click(screen.getByRole('button', { name: /Add Webhook/i }));
+		await waitFor(() => expect(screen.getByRole('heading', { name: 'Add Outbound Webhook' })).toBeTruthy());
+		await fireEvent.input(screen.getByLabelText('Target Name'), { target: { value: 'Partial Header Test' } });
+		await fireEvent.input(screen.getByLabelText('Destination URL'), {
+			target: { value: 'http://192.168.1.50:9000/hook' }
+		});
+		await fireEvent.click(screen.getByRole('button', { name: /Continue/i }));
+		await fireEvent.click(screen.getByRole('button', { name: /Stream Alerts/i }));
+		await fireEvent.click(screen.getByRole('button', { name: /Continue/i }));
+
+		await fireEvent.click(screen.getByRole('button', { name: /Authentication & Signing/i }));
+		await fireEvent.input(screen.getByLabelText(/Header Name/i), { target: { value: 'X-Api-Key' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Create Webhook' }));
+
+		await waitFor(() => {
+			expect(screen.getByRole('alert').textContent).toContain('Enter a header value for the custom auth header');
+		});
+		expect(postSpy).not.toHaveBeenCalled();
+	});
+
+	it('prompts before discarding unsaved edits when closing the Edit modal', async () => {
+		render(WebhooksPanel, { props: { servers: makeServers() } });
+		await waitFor(() => expect(screen.getByRole('button', { name: /^Edit$/i })).toBeTruthy());
+
+		await fireEvent.click(screen.getByRole('button', { name: /^Edit$/i }));
+		await waitFor(() =>
+			expect(screen.getByRole('heading', { name: /Edit Webhook · Media Notifier/i })).toBeTruthy()
+		);
+
+		const editTabs = screen.getByRole('radiogroup', { name: 'Edit webhook sections' });
+		await fireEvent.click(within(editTabs).getByRole('radio', { name: 'Destination' }));
+		await fireEvent.input(screen.getByLabelText('Target Name'), {
+			target: { value: 'Dirty Name' }
+		});
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+		await waitFor(() => expect(screen.getByText('Discard unsaved changes to this webhook?')).toBeTruthy());
+
+		// Keep editing dismisses the guard without closing
+		await fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }));
+		await waitFor(() => expect(screen.queryByText('Discard unsaved changes to this webhook?')).toBeNull());
+		expect(screen.getByRole('heading', { name: /Edit Webhook · Media Notifier/i })).toBeTruthy();
+
+		// Discard closes the modal
+		await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+		await waitFor(() => expect(screen.getByText('Discard unsaved changes to this webhook?')).toBeTruthy());
+		await fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+		await waitFor(() => expect(screen.queryByRole('heading', { name: /Edit Webhook/i })).toBeNull());
+	});
+
+	it('auto-dismisses inline Test Delivered after 6s, keeps Test Failed until 10s, and resets the timer on re-test', async () => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
+		try {
+			const deliveredPayload: WebhookDeliveryDto = {
+				id: 'del-auto-1',
+				targetId: 'wh-1',
+				targetName: 'Media Notifier',
+				eventId: 'evt-auto-1',
+				eventType: 'webhook.test',
+				status: 'DELIVERED',
+				attemptCount: 1,
+				httpStatus: 204,
+				durationMs: 15,
+				errorMessage: null,
+				createdAtMs: Date.now(),
+				completedAtMs: Date.now()
+			};
+			const failedPayload: WebhookDeliveryDto = {
+				...deliveredPayload,
+				id: 'del-auto-2',
+				eventId: 'evt-auto-2',
+				status: 'FAILED',
+				httpStatus: 503,
+				errorMessage: 'Upstream unavailable'
+			};
+
+			vi.spyOn(api, 'POST')
+				.mockResolvedValueOnce({ data: deliveredPayload, response: new Response(null, { status: 200 }) } as never)
+				.mockResolvedValueOnce({ data: deliveredPayload, response: new Response(null, { status: 200 }) } as never)
+				.mockResolvedValueOnce({ data: failedPayload, response: new Response(null, { status: 200 }) } as never);
+
+			render(WebhooksPanel);
+			await waitFor(() =>
+				expect(screen.getByRole('button', { name: 'More actions for Media Notifier' })).toBeTruthy()
+			);
+
+			const triggerSendTest = async () => {
+				await fireEvent.click(screen.getByRole('button', { name: 'More actions for Media Notifier' }));
+				const menu = await waitFor(() => screen.getByRole('menu'));
+				await fireEvent.click(within(menu).getByRole('menuitem', { name: /Send Test/i }));
+			};
+
+			// First Test Delivered appears
+			await triggerSendTest();
+			await waitFor(() => expect(screen.getByText('Test Delivered')).toBeTruthy());
+
+			// Advance 4s, re-test -> timer resets so it is still visible after another 4s (8s total)
+			await vi.advanceTimersByTimeAsync(4_000);
+			expect(screen.getByText('Test Delivered')).toBeTruthy();
+
+			await triggerSendTest();
+			await vi.advanceTimersByTimeAsync(4_000);
+			expect(screen.getByText('Test Delivered')).toBeTruthy();
+
+			// Advance remaining 2.5s -> folds/fades away
+			await vi.advanceTimersByTimeAsync(2_500);
+			await waitFor(() => expect(screen.queryByText('Test Delivered')).toBeNull());
+
+			// Test Failed stays visible at 6.5s, then dismisses after 10s
+			await triggerSendTest();
+			await waitFor(() => expect(screen.getByText('Test Failed')).toBeTruthy());
+
+			await vi.advanceTimersByTimeAsync(6_500);
+			expect(screen.getByText('Test Failed')).toBeTruthy();
+
+			await vi.advanceTimersByTimeAsync(4_000);
+			await waitFor(() => expect(screen.queryByText('Test Failed')).toBeNull());
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });

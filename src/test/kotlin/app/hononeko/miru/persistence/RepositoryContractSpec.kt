@@ -776,6 +776,16 @@ private fun FunSpecRootScope.activeSessionTests(ctxProvider: () -> ContractConte
             ctx.sessions.findByKey(s2.key).shouldBeRight() shouldBe updatedS2
             ctx.sessions.findByKey(s3.key).shouldBeRight() shouldBe s3
             ctx.sessions.findByKey(s4.key).shouldBeRight() shouldBe s4
+
+            // Single-element batch and duplicate composite PKs (last-write-wins for PG reWriteBatchedInserts safety)
+            val s4Single = s4.copy(viewOffsetMs = 55_000L, lastSeenAtMs = 9_500L)
+            ctx.sessions.upsertBatch(listOf(s4Single)).shouldBeRight()
+            ctx.sessions.findByKey(s4.key).shouldBeRight() shouldBe s4Single
+
+            val dupEarlier = updatedS1.copy(viewOffsetMs = 100_000L, lastSeenAtMs = 10_000L)
+            val dupLatest = updatedS1.copy(viewOffsetMs = 120_000L, lastSeenAtMs = 11_000L)
+            ctx.sessions.upsertBatch(listOf(dupEarlier, dupLatest)).shouldBeRight()
+            ctx.sessions.findByKey(s1.key).shouldBeRight() shouldBe dupLatest
         }
     }
 }
@@ -1806,8 +1816,11 @@ private fun FunSpecRootScope.libraryTests(ctxProvider: () -> ContractContext) {
             ctx.library.upsertMediaItems(items).shouldBeRight() shouldBe 5
             ctx.library
                 .upsertMediaItems(
-                    listOf(items[1].copy(title = "Movie 2 Remastered", updatedAtMs = 9_999L)),
-                ).shouldBeRight() shouldBe 1
+                    listOf(
+                        items[1].copy(title = "Movie 2 Draft", updatedAtMs = 8_000L),
+                        items[1].copy(title = "Movie 2 Remastered", updatedAtMs = 9_999L),
+                    ),
+                ).shouldBeRight() shouldBe 2
             ctx.library.findRecentlyAdded("srv-1", sectionKey = "sec-1", limit = 2).shouldBeRight()
                 .map { it.ratingKey } shouldContainExactly listOf("item-3", "item-2")
 

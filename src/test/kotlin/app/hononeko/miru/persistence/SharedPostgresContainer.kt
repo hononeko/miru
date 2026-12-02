@@ -27,6 +27,12 @@ object SharedPostgresContainer {
                 "synchronous_commit=off",
                 "-c",
                 "full_page_writes=off",
+                "-c",
+                "shared_buffers=256MB",
+                "-c",
+                "work_mem=64MB",
+                "-c",
+                "maintenance_work_mem=256MB",
             )
             .also { pg ->
                 pg.start()

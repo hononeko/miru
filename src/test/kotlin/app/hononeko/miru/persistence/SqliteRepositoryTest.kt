@@ -100,6 +100,25 @@ class SqliteRepositoryTest :
             DatabaseReadinessCheck(ephemeral.dataSource).check().shouldBeLeft()
         }
 
+        test("buildHikariConfig configures PostgreSQL pool with reWriteBatchedInserts enabled") {
+            val hikari =
+                DatabaseFactory.buildHikariConfig(
+                    DatabaseConfig.Postgres(
+                        url = "jdbc:postgresql://db.local:5432/miru",
+                        user = "miru",
+                        password = "secret",
+                        maxPoolSize = 8,
+                    ),
+                )
+            hikari.poolName shouldBe "miru-postgres"
+            hikari.driverClassName shouldBe "org.postgresql.Driver"
+            hikari.jdbcUrl shouldBe "jdbc:postgresql://db.local:5432/miru"
+            hikari.username shouldBe "miru"
+            hikari.password shouldBe "secret"
+            hikari.maximumPoolSize shouldBe 8
+            hikari.dataSourceProperties.getProperty("reWriteBatchedInserts") shouldBe "true"
+        }
+
         test("V8 marks existing SSO accounts AUTO only when their links are all email matches") {
             val dir = Files.createTempDirectory("miru-sqlite-link-mode-")
             try {

@@ -67,9 +67,19 @@ class ExposedActiveSessionRepository(
 
     override suspend fun upsertBatch(sessions: List<ActiveSessionRecord>): Either<MiruError.PersistenceError, Unit> {
         if (sessions.isEmpty()) return Either.Right(Unit)
+        // Deduplicate by composite PK (last-write-wins) for PostgreSQL reWriteBatchedInserts ON CONFLICT safety.
+        val deduplicated =
+            if (sessions.size <= 1) {
+                sessions
+            } else {
+                LinkedHashMap<ActiveSessionKey, ActiveSessionRecord>(sessions.size)
+                    .apply { sessions.forEach { put(it.key, it) } }
+                    .values
+                    .toList()
+            }
         return database
             .exposedQuery("active_session_upsert_batch") {
-                sessions.chunked(BATCH_SIZE).forEach { chunk ->
+                deduplicated.chunked(BATCH_SIZE).forEach { chunk ->
                     ActiveSessionsTable.batchUpsert(
                         data = chunk,
                         ActiveSessionsTable.serverId,

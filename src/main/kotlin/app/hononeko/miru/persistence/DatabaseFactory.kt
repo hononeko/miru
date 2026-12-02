@@ -137,7 +137,7 @@ object DatabaseFactory {
         }
     }
 
-    private fun buildHikariConfig(config: DatabaseConfig): HikariConfig =
+    internal fun buildHikariConfig(config: DatabaseConfig): HikariConfig =
         when (config) {
             is DatabaseConfig.Sqlite -> {
                 require(config.path.isNotBlank()) { "SQLite path must not be blank" }
@@ -164,6 +164,7 @@ object DatabaseFactory {
                     username = config.user
                     password = config.password
                     maximumPoolSize = config.maxPoolSize
+                    addDataSourceProperty("reWriteBatchedInserts", "true")
                 }
             }
         }

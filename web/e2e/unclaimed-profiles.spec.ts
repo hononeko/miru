@@ -110,7 +110,7 @@ test.describe.serial('Unclaimed profiles E2E (cross-server linking, activate, me
 		const mergeCard = page.getByTestId('user-card').filter({ hasText: 'Merge Me' }).first();
 		await expect(mergeCard).toBeVisible();
 		await mergeCard.getByRole('button', { name: /Manage/ }).click();
-		const mergeDialog = page.getByRole('dialog');
+		const mergeDialog = page.getByRole('dialog', { name: /Manage Unclaimed Profile/i });
 		await mergeDialog
 			.getByRole('tablist', { name: 'Manage account sections' })
 			.getByRole('tab', { name: 'Promote & Danger' })

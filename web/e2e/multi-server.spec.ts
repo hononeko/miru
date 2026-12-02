@@ -303,6 +303,10 @@ test.describe.serial('Multi-server Plex + Jellyfin E2E (live SSE, artwork proxy,
 		await expect(jfOnlyCard).toBeVisible();
 		await jfOnlyCard.getByRole('button', { name: /Manage/ }).click();
 		const linkDialog = page.getByRole('dialog');
+		await linkDialog
+			.getByRole('tablist', { name: 'Manage account sections' })
+			.getByRole('tab', { name: /Media Links/i })
+			.click();
 		await expect(linkDialog).toContainText('JELLYFIN');
 		await expect(linkDialog).toContainText('PLEX');
 		await page.keyboard.press('Escape');

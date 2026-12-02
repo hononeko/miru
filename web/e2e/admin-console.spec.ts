@@ -127,12 +127,12 @@ test.describe('Admin console: Plex PIN OAuth, Tautulli import, local accounts & 
 		// Password validation check inside Create Account sheet
 		await createSheet.getByLabel('Username').fill('e2e_member');
 		await createSheet.getByLabel('Email (optional)').fill('member@example.test');
-		await createSheet.getByLabel('Password').fill('alllowercaseonly');
+		await createSheet.getByLabel('Password', { exact: true }).fill('alllowercaseonly');
 		await createSheet.getByRole('button', { name: 'Create Account' }).click();
 		await expect(createSheet.getByRole('alert')).toContainText(/uppercase|digit|character/i);
 
 		// Valid password creates the account
-		await createSheet.getByLabel('Password').fill('MemberPass1234!');
+		await createSheet.getByLabel('Password', { exact: true }).fill('MemberPass1234!');
 		await createSheet.getByRole('radiogroup', { name: 'Account role' }).getByRole('radio', { name: 'User' }).click();
 		await createSheet.getByRole('button', { name: 'Create Account' }).click();
 		await expect(createSheet).not.toBeVisible();

@@ -830,66 +830,74 @@
 						<div class="flex items-start justify-between gap-3">
 							<div class="flex min-w-0 flex-1 items-start gap-3">
 								{#if target.hasCustomAvatar}
-									<Popover.Root
-										bind:open={() => removeAvatarOpen, handleRemoveAvatarOpenChange}
-									>
-										<Popover.Trigger
-											type="button"
-											disabled={avatarBusy}
-											aria-label="Remove Avatar"
-											title="Remove avatar"
-											class="group relative mt-0.5 h-10 w-10 shrink-0 cursor-pointer rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-60"
+									<div class="relative mt-0.5 h-10 w-10 shrink-0">
+										<ProxiedImage
+											src={target.avatarUrl}
+											alt=""
+											fallbackLabel={targetLabel}
+											variant="avatar"
+											class="h-10 w-10 text-sm"
+										/>
+										<Popover.Root
+											bind:open={() => removeAvatarOpen, handleRemoveAvatarOpenChange}
 										>
-											<ProxiedImage
-												src={target.avatarUrl}
-												alt=""
-												fallbackLabel={targetLabel}
-												variant="avatar"
-												class="h-10 w-10 text-sm"
-											/>
-											<span
-												aria-hidden="true"
+											<Popover.Trigger
+												type="button"
+												disabled={avatarBusy}
+												aria-label="Remove Avatar"
+												title="Remove avatar"
 												class={cn(
-													'pointer-events-none absolute inset-0 flex items-center justify-center rounded-full bg-danger/75 text-danger-fg transition-opacity duration-150 motion-reduce:transition-none',
+													'group absolute inset-0 flex cursor-pointer items-center justify-center rounded-full text-danger-fg transition-[background-color] duration-150 motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-60',
 													removeAvatarOpen
-														? 'opacity-100'
-														: 'opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100'
+														? 'bg-danger/75'
+														: 'bg-transparent hover:bg-danger/75 focus-visible:bg-danger/75'
 												)}
 											>
-												<Trash2 class="h-4 w-4" />
-											</span>
-											<span
-												aria-hidden="true"
-												class="pointer-events-none absolute -right-0.5 -bottom-0.5 hidden h-4 w-4 items-center justify-center rounded-full border border-border-strong bg-surface text-danger shadow-xs [@media(hover:none)]:inline-flex"
-											>
-												<Trash2 class="h-2.5 w-2.5" />
-											</span>
-										</Popover.Trigger>
-										<Popover.Portal>
-											<Popover.Content
-												side="bottom"
-												align="start"
-												sideOffset={8}
-												collisionPadding={12}
-												aria-labelledby="manage-account-remove-avatar-title"
-												aria-describedby="manage-account-remove-avatar-title-description"
-												class="miru-popover z-[60] w-68 max-w-[calc(100vw-1.5rem)] rounded-xl border border-border-strong bg-surface p-3 text-fg-primary shadow-xl outline-none"
-											>
-												<Popover.Arrow class="text-border-strong" width={10} height={5} />
-												<Confirmation
-													titleId="manage-account-remove-avatar-title"
-													title="Remove custom avatar?"
-													description="Removes the saved custom avatar and reverts to initials."
-													confirmLabel="Remove"
-													busyLabel="Removing…"
-													busy={avatarBusy}
-													error={removeAvatarError}
-													oncancel={() => handleRemoveAvatarOpenChange(false)}
-													onconfirm={() => void handleRemoveAvatar()}
+												<Trash2
+													aria-hidden="true"
+													class={cn(
+														'h-4 w-4 transition-opacity duration-150 motion-reduce:transition-none',
+														removeAvatarOpen
+															? 'opacity-100'
+															: 'opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100'
+													)}
 												/>
-											</Popover.Content>
-										</Popover.Portal>
-									</Popover.Root>
+												<span
+													aria-hidden="true"
+													class={cn(
+														'pointer-events-none absolute -right-0.5 -bottom-0.5 hidden h-4 w-4 items-center justify-center rounded-full border border-border-strong bg-surface text-danger shadow-xs',
+														!removeAvatarOpen && '[@media(hover:none)]:inline-flex'
+													)}
+												>
+													<Trash2 class="h-2.5 w-2.5" />
+												</span>
+											</Popover.Trigger>
+											<Popover.Portal>
+												<Popover.Content
+													side="bottom"
+													align="start"
+													sideOffset={8}
+													collisionPadding={12}
+													aria-labelledby="manage-account-remove-avatar-title"
+													aria-describedby="manage-account-remove-avatar-title-description"
+													class="miru-popover z-[60] w-68 max-w-[calc(100vw-1.5rem)] rounded-xl border border-border-strong bg-surface p-3 text-fg-primary shadow-xl outline-none"
+												>
+													<Popover.Arrow class="text-border-strong" width={10} height={5} />
+													<Confirmation
+														titleId="manage-account-remove-avatar-title"
+														title="Remove custom avatar?"
+														description="Removes the saved custom avatar and reverts to initials."
+														confirmLabel="Remove"
+														busyLabel="Removing…"
+														busy={avatarBusy}
+														error={removeAvatarError}
+														oncancel={() => handleRemoveAvatarOpenChange(false)}
+														onconfirm={() => void handleRemoveAvatar()}
+													/>
+												</Popover.Content>
+											</Popover.Portal>
+										</Popover.Root>
+									</div>
 								{:else}
 									<ProxiedImage
 										src={target.avatarUrl}

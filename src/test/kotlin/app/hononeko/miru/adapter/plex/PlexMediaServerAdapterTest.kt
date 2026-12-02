@@ -576,6 +576,69 @@ class PlexMediaServerAdapterTest :
             recoveredSession.user.username shouldBe "kerrlab"
         }
 
+        test("fetchUsers reuses cached owner and never falls back to local id 1 or poisons cache when plex.tv /api/v2/user fails") {
+            var plexTvUserUp = true
+            val (warmAdapter, _) =
+                adapterWithMock(plexTvBaseUrl = TEST_PLEX_TV_URL) { request ->
+                    when {
+                        request.url.host == "plex.tv" && request.url.encodedPath == "/api/v2/user" ->
+                            if (plexTvUserUp) {
+                                respondJson(PlexFixtures.plexTvUserJson)
+                            } else {
+                                respond("plex.tv timeout", HttpStatusCode.GatewayTimeout)
+                            }
+                        request.url.host == "plex.tv" && request.url.encodedPath == "/api/users" ->
+                            respondXml(PlexFixtures.plexTvUsersXml)
+                        request.url.host == "plex.tv" && request.url.encodedPath == "/api/servers/abc123machine/shared_servers" ->
+                            respondXml(PlexFixtures.sharedServersXml)
+                        request.url.encodedPath == "/" -> respondJson(PlexFixtures.serverRootJson)
+                        request.url.encodedPath == "/accounts" -> respondJson(PlexFixtures.accountsJson)
+                        request.url.encodedPath == "/status/sessions" -> respondJson(PlexFixtures.localOwnerSessionJson)
+                        else -> error("Unexpected path: ${request.url}")
+                    }
+                }
+
+            // Warm the owner cache with a healthy sync.
+            warmAdapter.fetchUsers().shouldBeRight().map { it.externalId } shouldBe listOf("99887766", "2002", "3003")
+
+            // Transient /api/v2/user failure must reuse the cached owner (never emit "1" or poison the cache).
+            plexTvUserUp = false
+            val degradedUsers = warmAdapter.fetchUsers().shouldBeRight()
+            degradedUsers.map { it.externalId } shouldBe listOf("99887766", "2002", "3003")
+            degradedUsers.first { it.isAdmin }.email shouldBe "alex@kerrlab.app"
+
+            val liveSession = warmAdapter.fetchActiveSessions().shouldBeRight().single()
+            liveSession.user.externalId shouldBe "99887766"
+
+            // Cold start with /api/v2/user failing must omit local id "1" from both user sync and library access, then recover.
+            var coldPlexTvUserUp = false
+            val (coldAdapter, _) =
+                adapterWithMock(plexTvBaseUrl = TEST_PLEX_TV_URL) { request ->
+                    when {
+                        request.url.host == "plex.tv" && request.url.encodedPath == "/api/v2/user" ->
+                            if (coldPlexTvUserUp) {
+                                respondJson(PlexFixtures.plexTvUserJson)
+                            } else {
+                                respond("plex.tv unavailable", HttpStatusCode.ServiceUnavailable)
+                            }
+                        request.url.host == "plex.tv" && request.url.encodedPath == "/api/users" ->
+                            respondXml(PlexFixtures.plexTvUsersXml)
+                        request.url.host == "plex.tv" && request.url.encodedPath == "/api/servers/abc123machine/shared_servers" ->
+                            respondXml(PlexFixtures.sharedServersXml)
+                        request.url.encodedPath == "/" -> respondJson(PlexFixtures.serverRootJson)
+                        request.url.encodedPath == "/accounts" -> respondJson(PlexFixtures.accountsJson)
+                        else -> error("Unexpected path: ${request.url}")
+                    }
+                }
+
+            coldAdapter.fetchUsers().shouldBeRight().map { it.externalId } shouldBe listOf("2002", "3003")
+            coldAdapter.fetchUserLibraryAccess().shouldBeRight().map { it.externalUserId } shouldBe listOf("2002", "3003")
+
+            coldPlexTvUserUp = true
+            coldAdapter.fetchUsers().shouldBeRight().map { it.externalId } shouldBe listOf("99887766", "2002", "3003")
+            coldAdapter.fetchUserLibraryAccess().shouldBeRight().map { it.externalUserId } shouldBe listOf("99887766", "2002", "3003")
+        }
+
         test("fetches library sections, Size=0 counts with optional type, and paginated items") {
             val (adapter, requests) =
                 adapterWithMock { request ->

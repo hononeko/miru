@@ -249,10 +249,19 @@ class PlexMediaServerAdapter(
                 }
 
             val resolvedOwner = PlexMapper.resolveOwnerUser(accounts, plexTvUser)
-            if (resolvedOwner != null) {
+            val effectiveFallbackOwner =
                 ownerMutex.withLock {
-                    cachedOwner = resolvedOwner
+                    if (resolvedOwner != null && (normalizedPlexTvBaseUrl == null || resolvedOwner.externalId != LOCAL_OWNER_USER_ID)) {
+                        cachedOwner = resolvedOwner
+                    }
+                    cachedOwner?.takeIf { normalizedPlexTvBaseUrl == null || it.externalId != LOCAL_OWNER_USER_ID }
                 }
+            if (normalizedPlexTvBaseUrl != null && plexTvUser == null && effectiveFallbackOwner == null) {
+                logger.warn(
+                    "Skipping local Plex owner account (id={}) during user sync: " +
+                        "plex.tv owner lookup failed and no cached owner is available",
+                    LOCAL_OWNER_USER_ID,
+                )
             }
 
             MediaUserRoster(
@@ -262,6 +271,8 @@ class PlexMediaServerAdapter(
                         plexTvUser = plexTvUser,
                         plexTvFriends = plexTvFriends,
                         sharedUserIds = sharedUserIds,
+                        fallbackOwner = effectiveFallbackOwner,
+                        allowLocalOwnerFallback = normalizedPlexTvBaseUrl == null,
                     ),
                 complete = plexTvFriends != null,
             )
@@ -271,7 +282,10 @@ class PlexMediaServerAdapter(
         either {
             val accessByUserId = linkedMapOf<String, MediaUserLibraryAccess>()
             val owner = resolveOwnerBestEffort()
-            val ownerId = owner?.externalId?.trim()?.takeIf { it.isNotEmpty() }
+            val ownerId =
+                owner?.externalId
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() && (normalizedPlexTvBaseUrl == null || it != LOCAL_OWNER_USER_ID) }
             if (ownerId != null) {
                 accessByUserId[ownerId] =
                     MediaUserLibraryAccess(

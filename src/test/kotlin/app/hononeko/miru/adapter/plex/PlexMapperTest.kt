@@ -387,6 +387,51 @@ class PlexMapperTest :
             PlexMapper.mapUsers(accounts = accounts).map { it.externalId } shouldBe listOf("1", "2002", "3003", "4004", "5005")
         }
 
+        test("reuses fallbackOwner and omits local id 1 when allowLocalOwnerFallback is false") {
+            val accounts =
+                listOf(
+                    PlexAccountDto(id = 1L, name = "kerrlab", thumb = "https://plex.tv/users/local-owner/avatar"),
+                    PlexAccountDto(id = 2002L, name = "yuki"),
+                )
+            val cachedOwner =
+                MediaUser(
+                    externalId = "99887766",
+                    username = "kerrlab",
+                    displayName = "Alex Kerr",
+                    email = "alex@kerrlab.app",
+                    thumbUrl = null,
+                    isAdmin = true,
+                )
+
+            val withFallback =
+                PlexMapper.mapUsers(
+                    accounts = accounts,
+                    plexTvUser = null,
+                    fallbackOwner = cachedOwner,
+                    allowLocalOwnerFallback = false,
+                )
+            withFallback.map { it.externalId } shouldBe listOf("99887766", "2002")
+            withFallback.first().thumbUrl shouldBe "https://plex.tv/users/local-owner/avatar"
+
+            val withoutLocalAccount =
+                PlexMapper.mapUsers(
+                    accounts = listOf(PlexAccountDto(id = 2002L, name = "yuki")),
+                    plexTvUser = null,
+                    fallbackOwner = cachedOwner,
+                    allowLocalOwnerFallback = false,
+                )
+            withoutLocalAccount.map { it.externalId } shouldBe listOf("2002", "99887766")
+
+            val withoutFallback =
+                PlexMapper.mapUsers(
+                    accounts = accounts,
+                    plexTvUser = null,
+                    fallbackOwner = null,
+                    allowLocalOwnerFallback = false,
+                )
+            withoutFallback.map { it.externalId } shouldBe listOf("2002")
+        }
+
         test("adds plex.tv roster friends who are not in /accounts yet and keeps their merged identity") {
             val accounts = listOf(PlexAccountDto(id = 1L, name = "kerrlab"))
             val roster =

@@ -2,7 +2,7 @@
 
 Lightweight, security-hardened media server telemetry, live stream monitor, playback history tracker, and library analytics engine for Plex and Jellyfin.
 
-Built with **Kotlin 2.4 / JDK 25**, **Ktor 3**, **Arrow-kt**, and dual **SQLite / PostgreSQL** persistence — bundling a decoupled SvelteKit 2 + Svelte 5 PWA and OpenAPI 3.1 API into a **73.5 MiB** shell-less Distroless container.
+Built with **Kotlin 2.4 / JDK 25**, **Ktor 3**, **Arrow-kt**, and dual **SQLite / PostgreSQL** persistence — bundling a decoupled SvelteKit 3 + Svelte 5 PWA and OpenAPI 3.1 API into a **76.1 MiB** shell-less Distroless container.
 
 ## Screenshots
 
@@ -23,17 +23,18 @@ Benchmarked side-by-side against **Tautulli v2.19.1** on a shared **10,000-play*
 
 | Metric | Miru (SQLite) | Miru (PostgreSQL 17) | Tautulli (SQLite) |
 | :--- | :---: | :---: | :---: |
-| **Live UI update latency** *(start/pause/stop)* | **`526–532 ms`** *(WS + SSE)* | — | `9.5 s` *(10 s poll)* |
-| **30s live traffic** *(3 active streams)* | **`1 SSE connection / 9.3 KiB`** | — | `3 reqs / 64.7 KiB` |
-| **Cold-load transfer** *(browser, uncached)* | **`337.0 KiB`** *(Brotli `.br`)* | — | `504.2 KiB` *(gzip)* |
-| **History p.1 (`c=10`, p50 / p99)** | `4.4 / 11.2 ms` (`2,057 req/s`) | **`3.7 / 12.5 ms`** (`2,354 req/s`) | `40.6 / 1,092.3 ms` (`173 req/s`) |
-| **30d stats (`c=10`, p50)** *(cached)* | `2.8 ms` (`3,253 req/s`) | **`2.7 ms`** (`3,390 req/s`) | `350.2 ms` (`27 req/s`) |
-| **All-time stats (`c=10`, p50)** *(cached)* | **`23.2 ms`** (`419 req/s`) | `24.4 ms` (`405 req/s`) | `1,032.0 ms` (`9 req/s`) |
-| **Cached artwork (`c=10`, p50)** | **`0.81 ms`** (`9,632 req/s`) | — | `6.39 ms` (`1,550 req/s`) |
-| **Cold start / 10k Tautulli import** | **`1.02 s`** / **`808 ms`** | `1.09 s` / `1.96 s` | `1.27 s` / — |
-| **Image size (`amd64`, compressed / unpacked)** | `73.5 MiB` / **`187.4 MiB`** | `73.5 MiB` / **`187.4 MiB`** *(+ PG)* | **`72.8 MiB`** / `296.1 MiB` |
+| **Live UI update latency** *(start/pause/stop)* | **`529–533 ms`** *(WS + SSE)* | — | `9.5 s` *(10 s poll)* |
+| **30s live traffic** *(3 active streams)* | **`1 SSE connection / 9.6 KiB`** | — | `3 reqs / 64.7 KiB` |
+| **Cold-load transfer** *(browser, uncached)* | **`438.6 KiB`** *(38 reqs, `.br` + 6 posters)* | — | `503.3 KiB` *(52 reqs, gzip)* |
+| **History p.1 (`c=10`, p50 / p99)** | **`3.6 / 10.8 ms`** (`2,392 req/s`) | `4.7 / 15.6 ms` (`1,882 req/s`) | `43.5 / 1,115.0 ms` (`162 req/s`) |
+| **30d stats (`c=10`, p50)** *(cached)* | **`2.9 ms`** (`3,102 req/s`) | `3.1 ms` (`3,032 req/s`) | `365.3 ms` (`27 req/s`) |
+| **All-time stats (`c=10`, p50)** *(cached)* | `7.3 ms` (`1,339 req/s`) | **`7.1 ms`** (`1,332 req/s`) | `1,045.5 ms` (`9 req/s`) |
+| **User stats (`c=10`, p50)** *(cached)* | **`3.0 ms`** (`3,078 req/s`) | `3.0 ms` (`3,052 req/s`) | `7.1` / `8.6 ms` (`1,310` / `1,018 req/s`) |
+| **Cached artwork (`c=10`, p50)** | **`0.93 ms`** (`9,101 req/s`) | — | `27.93 ms` (`391 req/s`) |
+| **Cold start / 10k Tautulli import** | **`1.16 s`** / **`1.39 s`** | `1.22 s` / `2.88 s` | `1.30 s` / — |
+| **Image size (`amd64`, compressed / unpacked)** | `76.1 MiB` / **`192.9 MiB`** | `76.1 MiB` / **`192.9 MiB`** *(+ PG)* | **`72.8 MiB`** / `296.1 MiB` |
 
-Miru delivers **18× faster live UI updates** with **6.9× less live traffic**, a **33% smaller cold-load wire transfer**, **14×–126× higher concurrent query throughput** on PostgreSQL (with API gzip active, and stats served from Miru's in-memory stats cache), **6.2× higher concurrent cached artwork throughput**, **20% faster cold startup**, and a **37% smaller unpacked Distroless image**. Tautulli keeps a smaller RAM footprint (`82 MiB` vs Miru's `171–198 MiB` JVM working set). See [`docs/benchmarks.md`](docs/benchmarks.md) for full methodology and trade-offs.
+Miru delivers **18× faster live UI updates** with **6.7× less live traffic**, **27% fewer cold-load requests** and **12.9% smaller cold-load wire transfer**, **12×–146× higher concurrent query throughput** (with API gzip active, and stats served from Miru's in-memory stats cache), **faster cold startup**, and a **35% smaller unpacked Distroless image**. Tautulli keeps a smaller RAM footprint (`82 MiB` vs Miru's `172–192 MiB` JVM working set). See [`docs/benchmarks.md`](docs/benchmarks.md) for full methodology and trade-offs.
 
 ## Security
 

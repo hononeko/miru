@@ -395,13 +395,18 @@ private fun Route.adminAccountRoutes(
                                 role = request.role,
                                 linkedMediaUserIds = request.linkedMediaUserIds,
                                 displayName = request.displayName,
+                                profileImport = profileImport,
                             ).bind()
                     authService.toAccountResponse(created).bind()
                 }
             call.respondEither(result, HttpStatusCode.Created)
         }
 
-        adminUnclaimedAccountRoutes(authService = authService, leadershipState = leadershipState)
+        adminUnclaimedAccountRoutes(
+            authService = authService,
+            leadershipState = leadershipState,
+            profileImport = profileImport,
+        )
 
         patch("/{id}") {
             val targetId = call.parameters["id"].orEmpty()
@@ -458,13 +463,14 @@ private fun Route.adminAccountRoutes(
             call.respondEither(result)
         }
 
-        adminAccountLifecycleAndLinkRoutes(authService)
+        adminAccountLifecycleAndLinkRoutes(authService = authService, profileImport = profileImport)
     }
 }
 
 private fun Route.adminUnclaimedAccountRoutes(
     authService: AuthService,
     leadershipState: LeadershipState,
+    profileImport: ProfileImportSources?,
 ) {
     leaderOnly(
         leadershipState = leadershipState,
@@ -479,6 +485,7 @@ private fun Route.adminUnclaimedAccountRoutes(
                             .createUnclaimedProfile(
                                 displayName = request.displayName,
                                 linkedMediaUserIds = request.linkedMediaUserIds,
+                                profileImport = profileImport,
                             ).bind()
                     authService.toAccountResponse(created).bind()
                 }
@@ -515,6 +522,7 @@ private fun Route.adminUnclaimedAccountRoutes(
                                 sourceId = sourceId,
                                 targetAccountId = request.targetAccountId,
                                 replaceConflictingServerLinks = request.replaceConflictingServerLinks,
+                                profileImport = profileImport,
                             ).bind()
                     authService.toAccountResponse(merged).bind()
                 }
@@ -523,7 +531,10 @@ private fun Route.adminUnclaimedAccountRoutes(
     }
 }
 
-private fun Route.adminAccountLifecycleAndLinkRoutes(authService: AuthService) {
+private fun Route.adminAccountLifecycleAndLinkRoutes(
+    authService: AuthService,
+    profileImport: ProfileImportSources?,
+) {
     delete("/{id}") {
         val targetId = call.parameters["id"].orEmpty()
         val result: Either<MiruError, Unit> =
@@ -547,6 +558,7 @@ private fun Route.adminAccountLifecycleAndLinkRoutes(authService: AuthService) {
                         .setLinkedMediaUsers(
                             accountId = targetId,
                             mediaUserIds = request.linkedMediaUserIds,
+                            profileImport = profileImport,
                         ).bind()
                 authService.toAccountResponse(updated).bind()
             }
@@ -563,6 +575,7 @@ private fun Route.adminAccountLifecycleAndLinkRoutes(authService: AuthService) {
                         .setMediaUserLinkMode(
                             accountId = targetId,
                             mode = request.mode,
+                            profileImport = profileImport,
                         ).bind()
                 authService.toAccountResponse(updated).bind()
             }

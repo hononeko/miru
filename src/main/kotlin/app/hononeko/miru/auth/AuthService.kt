@@ -27,7 +27,6 @@ import app.hononeko.miru.persistence.repository.AuthSessionRepository
 import app.hononeko.miru.persistence.repository.UserPreferencesRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.service.ViewerIdentityResolver
-import app.hononeko.miru.service.ViewerIdentityResolver.avatarProxyUrl
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
@@ -513,9 +512,7 @@ class AuthService(
                 }
 
             val resolvedDisplayName = ViewerIdentityResolver.resolveDisplayName(principal.displayName, orderedProfiles)
-            val avatarUrl =
-                ViewerIdentityResolver.accountAvatarUrl(principal.accountId, principal.avatarUpdatedAtMs)
-                    ?: orderedProfiles.firstNotNullOfOrNull { it.avatarProxyUrl() }
+            val avatarUrl = ViewerIdentityResolver.accountAvatarUrl(principal.accountId, principal.avatarUpdatedAtMs)
 
             principal.toResponse(
                 avatarUrl = avatarUrl,
@@ -552,38 +549,13 @@ class AuthService(
 
     suspend fun listAccountResponses(): Either<MiruError, List<AccountResponse>> =
         transactionRunner.withReadTransaction("auth_list_account_responses") {
-            val accounts = listAccounts().bind()
-            val allLinkedIds = accounts.flatMapTo(HashSet()) { it.linkedMediaUserIds }
-            val usersById =
-                if (allLinkedIds.isEmpty()) {
-                    emptyMap()
-                } else {
-                    userRepository.findByIds(allLinkedIds).bind().associateBy { it.id }
-                }
-            accounts.map { toAccountResponse(it, preloadedUsersById = usersById).bind() }
+            listAccounts().bind().map { toAccountResponse(it).bind() }
         }
 
-    suspend fun toAccountResponse(
-        accountWithLinks: AccountWithLinks,
-        preloadedUsersById: Map<String, UserRecord>? = null,
-    ): Either<MiruError, AccountResponse> =
+    fun toAccountResponse(accountWithLinks: AccountWithLinks): Either<MiruError, AccountResponse> =
         either {
             val account = accountWithLinks.account
-            val avatarUrl =
-                ViewerIdentityResolver.accountAvatarUrl(account.id, account.avatarUpdatedAtMs)
-                    ?: if (accountWithLinks.linkedMediaUserIds.isNotEmpty()) {
-                    val linkedUsers =
-                        if (preloadedUsersById != null) {
-                            accountWithLinks.linkedMediaUserIds.mapNotNull { preloadedUsersById[it] }
-                        } else {
-                            userRepository.findByIds(accountWithLinks.linkedMediaUserIds).bind()
-                        }
-                    linkedUsers
-                        .sortedWith(ViewerIdentityResolver.stableProfileComparator)
-                        .firstNotNullOfOrNull { it.avatarProxyUrl() }
-                } else {
-                    null
-                }
+            val avatarUrl = ViewerIdentityResolver.accountAvatarUrl(account.id, account.avatarUpdatedAtMs)
             accountWithLinks.toResponse(avatarUrl = avatarUrl)
         }
 
@@ -594,6 +566,7 @@ class AuthService(
         role: MiruRole = MiruRole.USER,
         linkedMediaUserIds: Set<String> = emptySet(),
         displayName: String? = null,
+        profileImport: ProfileImportSources? = null,
     ): Either<MiruError, AccountWithLinks> =
         either {
             val validated = validateCredentials(username, password, email).bind()
@@ -602,40 +575,42 @@ class AuthService(
             // Hash password before opening the DB transaction so CPU-bound Argon2id never holds a DB connection.
             val passwordHash = hashPassword(password)
 
-            transactionRunner
-                .withTransaction("auth_create_account") {
-                    validateMediaUserLinks(normalizedLinks, excludingAccountId = null).bind()
+            val created =
+                transactionRunner
+                    .withTransaction("auth_create_account") {
+                        validateMediaUserLinks(normalizedLinks, excludingAccountId = null).bind()
 
-                    val existing = accountRepository.findByNormalizedUsername(validated.usernameNormalized).bind()
-                    ensure(existing == null) {
-                        MiruError.Conflict("Username '${validated.username}' already exists")
-                    }
-
-                    val now = clock()
-                    val account =
-                        AuthAccountRecord(
-                            id = idGenerator(),
-                            username = validated.username,
-                            usernameNormalized = validated.usernameNormalized,
-                            email = validated.email,
-                            passwordHash = passwordHash,
-                            role = role.name,
-                            disabled = false,
-                            displayName = validatedDisplayName,
-                            createdAtMs = now,
-                            updatedAtMs = now,
-                        )
-                    accountRepository.insert(account).bind()
-                    val stored =
-                        if (normalizedLinks.isNotEmpty()) {
-                            replaceLinksOrConflict(account.id, normalizedLinks, now).bind()
-                            // Linking can give the account the name of a media user it links.
-                            accountRepository.findById(account.id).bind() ?: account
-                        } else {
-                            account
+                        val existing = accountRepository.findByNormalizedUsername(validated.usernameNormalized).bind()
+                        ensure(existing == null) {
+                            MiruError.Conflict("Username '${validated.username}' already exists")
                         }
-                    AccountWithLinks(account = stored, linkedMediaUserIds = normalizedLinks)
-                }.bind()
+
+                        val now = clock()
+                        val account =
+                            AuthAccountRecord(
+                                id = idGenerator(),
+                                username = validated.username,
+                                usernameNormalized = validated.usernameNormalized,
+                                email = validated.email,
+                                passwordHash = passwordHash,
+                                role = role.name,
+                                disabled = false,
+                                displayName = validatedDisplayName,
+                                createdAtMs = now,
+                                updatedAtMs = now,
+                            )
+                        accountRepository.insert(account).bind()
+                        val stored =
+                            if (normalizedLinks.isNotEmpty()) {
+                                replaceLinksOrConflict(account.id, normalizedLinks, now).bind()
+                                // Linking can give the account the name of a media user it links.
+                                accountRepository.findById(account.id).bind() ?: account
+                            } else {
+                                account
+                            }
+                        AccountWithLinks(account = stored, linkedMediaUserIds = normalizedLinks)
+                    }.bind()
+            autoImportAvatarBestEffort(created, profileImport)
         }
 
     /**
@@ -645,6 +620,7 @@ class AuthService(
     suspend fun createUnclaimedProfile(
         displayName: String,
         linkedMediaUserIds: Collection<String>,
+        profileImport: ProfileImportSources? = null,
     ): Either<MiruError, AccountWithLinks> =
         either {
             val validatedDisplayName = validateExplicitDisplayName(displayName).bind()
@@ -656,36 +632,38 @@ class AuthService(
                 )
             }
 
-            transactionRunner
-                .withTransaction("auth_create_unclaimed_profile") {
-                    validateMediaUserLinks(normalizedLinks, excludingAccountId = null).bind()
+            val created =
+                transactionRunner
+                    .withTransaction("auth_create_unclaimed_profile") {
+                        validateMediaUserLinks(normalizedLinks, excludingAccountId = null).bind()
 
-                    val now = clock()
-                    val id = idGenerator()
-                    val syntheticUsername = nextSyntheticUnclaimedUsername(id).bind()
-                    val account =
-                        AuthAccountRecord(
-                            id = id,
-                            username = syntheticUsername,
-                            usernameNormalized = syntheticUsername.lowercase(),
-                            email = null,
-                            passwordHash = "",
-                            role = MiruRole.USER.name,
-                            disabled = true,
-                            authProvider = PROVIDER_UNCLAIMED,
-                            externalSubject = null,
-                            mediaUserLinkMode = MediaUserLinkMode.MANUAL.name,
-                            roleMode = RoleMode.MANUAL.name,
-                            emailVerified = null,
-                            displayName = validatedDisplayName,
-                            createdAtMs = now,
-                            updatedAtMs = now,
-                        )
-                    accountRepository.insert(account).bind()
-                    replaceLinksOrConflict(account.id, normalizedLinks, now).bind()
-                    val stored = accountRepository.findById(account.id).bind() ?: account
-                    AccountWithLinks(account = stored, linkedMediaUserIds = normalizedLinks)
-                }.bind()
+                        val now = clock()
+                        val id = idGenerator()
+                        val syntheticUsername = nextSyntheticUnclaimedUsername(id).bind()
+                        val account =
+                            AuthAccountRecord(
+                                id = id,
+                                username = syntheticUsername,
+                                usernameNormalized = syntheticUsername.lowercase(),
+                                email = null,
+                                passwordHash = "",
+                                role = MiruRole.USER.name,
+                                disabled = true,
+                                authProvider = PROVIDER_UNCLAIMED,
+                                externalSubject = null,
+                                mediaUserLinkMode = MediaUserLinkMode.MANUAL.name,
+                                roleMode = RoleMode.MANUAL.name,
+                                emailVerified = null,
+                                displayName = validatedDisplayName,
+                                createdAtMs = now,
+                                updatedAtMs = now,
+                            )
+                        accountRepository.insert(account).bind()
+                        replaceLinksOrConflict(account.id, normalizedLinks, now).bind()
+                        val stored = accountRepository.findById(account.id).bind() ?: account
+                        AccountWithLinks(account = stored, linkedMediaUserIds = normalizedLinks)
+                    }.bind()
+            autoImportAvatarBestEffort(created, profileImport)
         }
 
     private suspend fun nextSyntheticUnclaimedUsername(accountId: String): Either<MiruError, String> =
@@ -788,6 +766,7 @@ class AuthService(
         sourceId: String,
         targetAccountId: String,
         replaceConflictingServerLinks: Boolean = false,
+        profileImport: ProfileImportSources? = null,
     ): Either<MiruError, AccountWithLinks> =
         either {
             val trimmedTargetId = targetAccountId.trim()
@@ -804,7 +783,7 @@ class AuthService(
                 )
             }
 
-            val merged =
+            val (merged, hadTargetPreviousLinks) =
                 transactionRunner
                     .withTransaction("auth_merge_unclaimed_profile") {
                         val source =
@@ -875,13 +854,13 @@ class AuthService(
                         accountRepository.delete(source.id).bind()
 
                         val updatedTarget = accountRepository.findById(target.id).bind() ?: target
-                        AccountWithLinks(account = updatedTarget, linkedMediaUserIds = mergedLinks)
+                        AccountWithLinks(account = updatedTarget, linkedMediaUserIds = mergedLinks) to targetLinks.isNotEmpty()
                     }.bind()
 
             principalCache.invalidateByAccountId(sourceId)
             principalCache.invalidateByAccountId(trimmedTargetId)
             logger.info("Merged unclaimed profile '{}' into account '{}'", sourceId, merged.account.username)
-            merged
+            if (!hadTargetPreviousLinks) autoImportAvatarBestEffort(merged, profileImport) else merged
         }
 
     private suspend fun computeMergedMediaUserLinks(
@@ -1398,15 +1377,17 @@ class AuthService(
     suspend fun setLinkedMediaUsers(
         accountId: String,
         mediaUserIds: Set<String>,
+        profileImport: ProfileImportSources? = null,
     ): Either<MiruError, AccountWithLinks> =
         either {
             val normalizedLinks = mediaUserIds.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
-            val updated =
+            val (updated, hadPreviousLinks) =
                 transactionRunner
                     .withTransaction("auth_set_linked_media_users") {
                         val account =
                             accountRepository.findById(accountId).bind()
                                 ?: raise(MiruError.NotFound(resource = "Account", id = accountId))
+                        val previousLinks = accountRepository.findLinkedMediaUserIds(accountId).bind()
                         validateMediaUserLinks(normalizedLinks, excludingAccountId = accountId).bind()
                         val now = clock()
                         val manual = MediaUserLinkMode.MANUAL.name
@@ -1417,10 +1398,10 @@ class AuthService(
                                 accountRepository.findById(accountId).bind()
                                     ?: account.copy(mediaUserLinkMode = manual, updatedAtMs = now),
                             linkedMediaUserIds = normalizedLinks,
-                        )
+                        ) to previousLinks.isNotEmpty()
                     }.bind()
             principalCache.invalidateByAccountId(accountId)
-            updated
+            if (!hadPreviousLinks) autoImportAvatarBestEffort(updated, profileImport) else updated
         }
 
     /**
@@ -1431,6 +1412,7 @@ class AuthService(
     suspend fun setMediaUserLinkMode(
         accountId: String,
         mode: MediaUserLinkMode,
+        profileImport: ProfileImportSources? = null,
     ): Either<MiruError, AccountWithLinks> =
         either {
             val account =
@@ -1439,6 +1421,7 @@ class AuthService(
             ensure(mode == MediaUserLinkMode.MANUAL || account.authProvider.equals(PROVIDER_OIDC, ignoreCase = true)) {
                 MiruError.Conflict("Automatic media user linking by email is only available for SSO accounts")
             }
+            val hadPreviousLinks = accountRepository.findLinkedMediaUserIds(accountId).bind().isNotEmpty()
             val updated =
                 accountRepository.updateMediaUserLinkMode(accountId, mode.name, clock()).bind()
                     ?: raise(MiruError.NotFound(resource = "Account", id = accountId))
@@ -1451,8 +1434,52 @@ class AuthService(
                 }
             // Reload so any media-user alias moved onto the account during AUTO relinking is returned.
             val reloaded = accountRepository.findById(accountId).bind() ?: updated
-            AccountWithLinks(account = reloaded, linkedMediaUserIds = links)
+            val result = AccountWithLinks(account = reloaded, linkedMediaUserIds = links)
+            if (mode == MediaUserLinkMode.AUTO && !hadPreviousLinks) {
+                autoImportAvatarBestEffort(result, profileImport)
+            } else {
+                result
+            }
         }
+
+    /**
+     * Best-effort one-time avatar import when an account without an avatar is first linked to media user(s).
+     * Never fails the linking call if the upstream media server is unreachable or has no avatar.
+     */
+    private suspend fun autoImportAvatarBestEffort(
+        accountWithLinks: AccountWithLinks,
+        profileImport: ProfileImportSources?,
+    ): AccountWithLinks {
+        val artworkProxy = profileImport?.artworkProxyService ?: return accountWithLinks
+        if (accountWithLinks.account.hasCustomAvatar || accountWithLinks.linkedMediaUserIds.isEmpty()) {
+            return accountWithLinks
+        }
+        val candidate =
+            userRepository
+                .findByIds(accountWithLinks.linkedMediaUserIds)
+                .getOrNull()
+                ?.filter { !it.thumbUrl.isNullOrBlank() }
+                ?.minWithOrNull(ViewerIdentityResolver.stableProfileComparator)
+                ?: return accountWithLinks
+
+        return importProfileFromServer(
+            accountId = accountWithLinks.account.id,
+            serverId = candidate.serverId,
+            importDisplayName = false,
+            importAvatar = true,
+            profileImport = ProfileImportSources(artworkProxyService = artworkProxy),
+        ).fold(
+            ifLeft = { err ->
+                logger.warn(
+                    "Could not auto-import avatar on initial link for account '{}': {}",
+                    accountWithLinks.account.id,
+                    err.message,
+                )
+                accountWithLinks
+            },
+            ifRight = { it },
+        )
+    }
 
     suspend fun listApiKeys(accountId: String? = null): Either<MiruError, List<ApiKeyRecord>> =
         apiKeyRepository.findAll(accountId)

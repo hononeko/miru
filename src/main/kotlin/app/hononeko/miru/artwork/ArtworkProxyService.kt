@@ -308,28 +308,16 @@ class ArtworkProxyService(
             val account =
                 accounts.findById(trimmedUserId).bind()
                     ?: raise(MiruError.NotFound(resource = "User", id = trimmedUserId))
-            val storedAvatar = accounts.findAvatarById(account.id).bind()
-            if (storedAvatar != null) {
-                return@either CachedArtwork(
-                    bytes = storedAvatar.bytes,
-                    contentType = storedAvatar.contentType,
-                    etag = "\"${BoundedArtworkCache.sha256Hex(storedAvatar.bytes).take(AVATAR_ETAG_HEX_LEN)}\"",
-                    cachedAtMs = storedAvatar.updatedAtMs,
-                    expiresAtMs = Long.MAX_VALUE,
-                )
-            }
-
-            val linkedIds = accounts.findLinkedMediaUserIds(account.id).bind()
-            val profiles =
-                if (linkedIds.isEmpty()) {
-                    emptyList()
-                } else {
-                    userRepository.findByIds(linkedIds).bind().sortedWith(ViewerIdentityResolver.stableProfileComparator)
-                }
-            val selectedUser =
-                profiles.firstOrNull { !it.thumbUrl.isNullOrBlank() }
+            val storedAvatar =
+                accounts.findAvatarById(account.id).bind()
                     ?: raise(MiruError.NotFound(resource = "User avatar", id = trimmedUserId))
-            fetchMediaUserAvatar(user = selectedUser, requestId = trimmedUserId).bind()
+            CachedArtwork(
+                bytes = storedAvatar.bytes,
+                contentType = storedAvatar.contentType,
+                etag = "\"${BoundedArtworkCache.sha256Hex(storedAvatar.bytes).take(AVATAR_ETAG_HEX_LEN)}\"",
+                cachedAtMs = storedAvatar.updatedAtMs,
+                expiresAtMs = Long.MAX_VALUE,
+            )
         }
 
     /**

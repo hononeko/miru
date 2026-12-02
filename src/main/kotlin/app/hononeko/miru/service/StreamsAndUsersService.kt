@@ -38,7 +38,6 @@ import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.UserRepository
-import app.hononeko.miru.service.ViewerIdentityResolver.avatarProxyUrl
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
@@ -220,7 +219,7 @@ class StreamsAndUsersService(
                     id = session.userId,
                     username = user?.username,
                     displayName = identity?.displayName ?: user?.shownName,
-                    avatarUrl = identity?.avatarUrl ?: user?.avatarProxyUrl(),
+                    avatarUrl = identity?.avatarUrl,
                 ),
             media =
                 StreamMediaDto(
@@ -450,7 +449,8 @@ class StreamsAndUsersService(
                             ResolvedMediaUserIdentity(
                                 user = streamUser,
                                 displayName = resolved.primaryDisplayName,
-                                avatarUrl = resolved.avatarUrl ?: streamUser.avatarProxyUrl(),
+                                avatarUrl = resolved.avatarUrl,
+                                accountId = resolved.accountId,
                             ),
                         liveTech = liveTechByKey[session.key],
                         server = serversById[session.serverId],

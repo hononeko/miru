@@ -26,7 +26,7 @@
 	import Tag from '$components/ui/Tag.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import { modalBanner, stepSlide } from '$lib/motion';
-	import { cn } from '$lib/utils';
+	import { cn, shouldAutoFocusInput } from '$lib/utils';
 	import WebhookEventPicker, { type EventPickerInvalidField } from './WebhookEventPicker.svelte';
 	import {
 		SERVER_SCOPE_OPTIONS,
@@ -120,6 +120,7 @@
 
 	// DOM & component refs
 	let bodyScrollEl: HTMLDivElement | undefined = $state();
+	let dialogContentEl: HTMLDivElement | null = $state(null);
 	let nameInputEl: HTMLInputElement | undefined = $state();
 	let urlInputEl: HTMLInputElement | undefined = $state();
 	let serverGridEl: HTMLDivElement | undefined = $state();
@@ -531,8 +532,10 @@
 		}
 		createStep = target;
 		await tick();
-		if (target === 1) nameInputEl?.focus();
-		else if (target === 3) cooldownInputEl?.focus();
+		if (shouldAutoFocusInput()) {
+			if (target === 1) nameInputEl?.focus();
+			else if (target === 3) cooldownInputEl?.focus();
+		}
 	}
 
 	function goNext() {
@@ -1173,14 +1176,20 @@
 			class="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] data-[state=open]:animate-fade-in data-[state=closed]:animate-fade-out"
 		/>
 		<Dialog.Content
+			bind:ref={dialogContentEl}
 			onkeydown={handleFormKeydown}
 			onOpenAutoFocus={(e) => {
+				if (!shouldAutoFocusInput()) {
+					e.preventDefault();
+					dialogContentEl?.focus({ preventScroll: true });
+					return;
+				}
 				if (!isEdit && nameInputEl) {
 					e.preventDefault();
 					nameInputEl.focus();
 				}
 			}}
-			class="fixed inset-x-0 bottom-0 z-50 flex max-h-[92dvh] flex-col overflow-hidden rounded-t-2xl border-t border-border-strong bg-surface shadow-2xl focus:outline-none data-[state=open]:animate-sheet-up data-[state=closed]:animate-sheet-down md:inset-auto md:top-1/2 md:left-1/2 md:h-[min(780px,88dvh)] md:w-[min(940px,calc(100vw-2rem))] md:-translate-x-1/2 md:-translate-y-1/2 md:rounded-2xl md:border md:data-[state=open]:animate-fade-in md:data-[state=closed]:animate-fade-out safe-pb"
+			class="fixed inset-x-0 bottom-0 z-50 flex h-[92dvh] max-h-[92dvh] flex-col overflow-hidden rounded-t-2xl border-t border-border-strong bg-surface shadow-2xl focus:outline-none data-[state=open]:animate-sheet-up data-[state=closed]:animate-sheet-down md:inset-auto md:top-1/2 md:left-1/2 md:h-[min(780px,88dvh)] md:w-[min(940px,calc(100vw-2rem))] md:-translate-x-1/2 md:-translate-y-1/2 md:rounded-2xl md:border md:data-[state=open]:animate-fade-in md:data-[state=closed]:animate-fade-out safe-pb"
 		>
 			<form
 				onsubmit={handleFormSubmit}

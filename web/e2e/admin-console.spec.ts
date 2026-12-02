@@ -127,12 +127,12 @@ test.describe('Admin console: Plex PIN OAuth, Tautulli import, local accounts & 
 		// Password validation check inside Create Account sheet
 		await createSheet.getByLabel('Username').fill('e2e_member');
 		await createSheet.getByLabel('Email (optional)').fill('member@example.test');
-		await createSheet.getByLabel('Password').fill('alllowercaseonly');
+		await createSheet.getByLabel('Password', { exact: true }).fill('alllowercaseonly');
 		await createSheet.getByRole('button', { name: 'Create Account' }).click();
 		await expect(createSheet.getByRole('alert')).toContainText(/uppercase|digit|character/i);
 
 		// Valid password creates the account
-		await createSheet.getByLabel('Password').fill('MemberPass1234!');
+		await createSheet.getByLabel('Password', { exact: true }).fill('MemberPass1234!');
 		await createSheet.getByRole('radiogroup', { name: 'Account role' }).getByRole('radio', { name: 'User' }).click();
 		await createSheet.getByRole('button', { name: 'Create Account' }).click();
 		await expect(createSheet).not.toBeVisible();
@@ -141,11 +141,15 @@ test.describe('Admin console: Plex PIN OAuth, Tautulli import, local accounts & 
 		await expect(memberUnlinkedCard).toBeVisible();
 		await expect(memberUnlinkedCard).toContainText('Needs media server link');
 
-		// Link Alice Admin media user to e2e_member inside the consolidated Manage Account sheet
+		// Link Alice Admin media user to e2e_member inside the consolidated Manage Account modal
 		await memberUnlinkedCard.getByRole('button', { name: /Manage/ }).click();
 		const manageSheet = page.getByRole('dialog');
 		await expect(manageSheet).toContainText('Manage Account · e2e_member');
-		await manageSheet.locator('label').filter({ hasText: 'Alice Admin' }).locator('input[type="checkbox"]').check();
+		await manageSheet
+			.getByRole('tablist', { name: 'Manage account sections' })
+			.getByRole('tab', { name: /Media Links/i })
+			.click();
+		await manageSheet.locator('button[aria-pressed]').filter({ hasText: 'Alice Admin' }).click();
 		await manageSheet.getByRole('button', { name: 'Save Account Changes' }).click();
 		await expect(manageSheet).not.toBeVisible();
 
@@ -154,9 +158,13 @@ test.describe('Admin console: Plex PIN OAuth, Tautulli import, local accounts & 
 		await expect(aliceLinkedCard).toContainText('@e2e_member');
 		await expect(aliceLinkedCard).toContainText('User');
 
-		// Delete e2e_member account from Manage Account sheet, which asks first and restores focus on cancel
+		// Delete e2e_member account from Manage Account modal (Access & Security tab), which asks first and restores focus on cancel
 		await aliceLinkedCard.getByRole('button', { name: /Manage/ }).click();
 		await expect(manageSheet).toContainText('Manage Account · e2e_member');
+		await manageSheet
+			.getByRole('tablist', { name: 'Manage account sections' })
+			.getByRole('tab', { name: 'Access & Security' })
+			.click();
 		const deleteBtn = manageSheet.getByRole('button', { name: 'Delete' });
 		const deleteConfirmation = page.getByRole('dialog', { name: "Delete account 'e2e_member'?" });
 		await deleteBtn.click();

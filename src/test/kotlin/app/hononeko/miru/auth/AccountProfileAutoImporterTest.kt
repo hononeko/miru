@@ -186,6 +186,35 @@ class AccountProfileAutoImporterTest :
                 // Once the account has its own avatar, later matches leave it alone
                 importer.importMissing("elena").shouldBeRight() shouldBe false
                 importer.importMissing("missing").shouldBeRight() shouldBe false
+
+                // If Elena removes her avatar and later gains another server link, the removed avatar is not resurrected
+                authService.deleteAccountAvatar("elena").shouldBeRight()
+                accounts.findById("elena").shouldBeRight().shouldNotBeNull().hasCustomAvatar shouldBe false
+                servers
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-plex-2",
+                            name = "srv-plex-2",
+                            serverType = "PLEX",
+                            machineId = "machine-srv-plex-2",
+                            baseUrl = "http://srv-plex-2.local",
+                            createdAtMs = 3_000L,
+                            updatedAtMs = 3_000L,
+                        ),
+                    ).shouldBeRight()
+                users
+                    .upsert(
+                        mediaUser(
+                            id = "u-elena-plex-2",
+                            serverId = "srv-plex-2",
+                            email = "elena@example.com",
+                            displayName = "Elena P2",
+                            thumbUrl = "https://plex.tv/users/9/avatar",
+                        ),
+                    ).shouldBeRight()
+                linker.relinkAll().shouldBeRight() shouldBe 1
+                scope.coroutineContext.job.children.forEach { it.join() }
+                accounts.findById("elena").shouldBeRight().shouldNotBeNull().hasCustomAvatar shouldBe false
             } finally {
                 scope.cancel()
                 avatarClient.close()

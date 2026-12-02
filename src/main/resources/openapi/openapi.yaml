@@ -5212,8 +5212,8 @@ components:
           type: string
           nullable: true
           description: >-
-            Same-origin URL of the account's own avatar (versioned with `?v=`), else of its first linked
-            media user's avatar; null when there is none.
+            Same-origin URL of the account's own uploaded or imported avatar (versioned with `?v=`);
+            null when unset.
         avatarSourceServerId:
           type: string
           nullable: true
@@ -5428,8 +5428,8 @@ components:
           type: string
           nullable: true
           description: >-
-            Same-origin URL of the account's own avatar (versioned with `?v=`), else of its first linked
-            media user's avatar; null when there is none.
+            Same-origin URL of the account's own uploaded or imported avatar (versioned with `?v=`);
+            null when unset.
         avatarSourceServerId:
           type: string
           nullable: true

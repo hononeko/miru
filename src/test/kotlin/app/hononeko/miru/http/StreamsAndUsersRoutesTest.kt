@@ -1310,7 +1310,7 @@ class StreamsAndUsersRoutesTest :
                     val elenaSummary = mergedResp.users.first { it.id == elenaAcc.account.id }
                     elenaSummary.accountId shouldBe elenaAcc.account.id
                     elenaSummary.displayName shouldBe "Elena"
-                    elenaSummary.avatarUrl shouldBe "/api/v1/users/u-plex-elena/avatar"
+                    elenaSummary.avatarUrl.shouldBeNull()
                     elenaSummary.isStreaming shouldBe true
                     elenaSummary.activeStreamCount shouldBe 1
                     elenaSummary.lastSeenAtMs shouldBe 9_000L
@@ -1350,6 +1350,7 @@ class StreamsAndUsersRoutesTest :
                         detail.totalPlays shouldBe 2L
                         detail.totalWatchDurationSec shouldBe 3_600L
                         detail.activeStreams shouldHaveSize 1
+                        detail.activeStreams.single().user.avatarUrl.shouldBeNull()
                         detail.recentPlays.map { it.id to it.serverType } shouldContainExactly
                             listOf("h-jf-1" to "jellyfin", "h-plex-1" to "plex")
                         detail.decisionBreakdown.directPlay shouldBe 1L
@@ -1357,6 +1358,14 @@ class StreamsAndUsersRoutesTest :
                         detail.decisionBreakdown.hwTranscode shouldBe 1L
                         detail.libraryBreakdown.map { it.librarySectionKey } shouldContainExactly listOf("sec-jf", "sec-p")
                     }
+
+                    // Active streams for a linked account without its own avatar do not fall back to media-server avatars
+                    val activeStreamsResp =
+                        MiruJson.decodeFromString<ActiveStreamsResponse>(
+                            client.get("/api/v1/streams") { cookie(SESSION_COOKIE_NAME, adminLogin.signedToken) }.bodyAsText(),
+                        )
+                    activeStreamsResp.streams shouldHaveSize 1
+                    activeStreamsResp.streams.single().user.avatarUrl.shouldBeNull()
 
                     // 5. Narrowing detail by serverId restricts streams, plays, and breakdowns
                     val plexOnlyDetail =

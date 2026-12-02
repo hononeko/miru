@@ -195,6 +195,8 @@ describe('Multi-server Admin & Users views', () => {
 		await waitFor(() => {
 			expect(screen.getByRole('heading', { name: 'Manage Account · alice-viewer' })).toBeTruthy();
 		});
+		const manageTabs = screen.getByRole('tablist', { name: 'Manage account sections' });
+		await fireEvent.click(within(manageTabs).getByRole('tab', { name: /Media Links/i }));
 		expect(screen.getAllByText('PLEX · Home Plex').length).toBeGreaterThanOrEqual(1);
 		expect(screen.getAllByText('JELLYFIN · Studio Jellyfin').length).toBeGreaterThanOrEqual(1);
 	});
@@ -209,26 +211,26 @@ describe('Multi-server Admin & Users views', () => {
 		await fireEvent.click(within(screen.getByTestId('account-only-card')).getByRole('button', { name: /Manage/ }));
 		await waitFor(() => expect(screen.getByRole('heading', { name: 'Manage Account · alice-viewer' })).toBeTruthy());
 
-		const box = (externalId: string) =>
+		const card = (externalId: string) =>
 			screen
-				.getAllByRole('checkbox')
-				.find((c) => c.closest('label')?.textContent?.includes(`(#${externalId})`)) as HTMLInputElement;
+				.getAllByRole('button')
+				.find((b) => b.hasAttribute('aria-pressed') && b.textContent?.includes(`#${externalId}`)) as HTMLButtonElement;
 		const save = () => screen.getByRole('button', { name: 'Save Account Changes' }) as HTMLButtonElement;
 
-		// Linked to two Plex users from before the rule: flagged, and saving is blocked until one is dropped
+		// Linked to two Plex users from before the rule: auto-opens Media Links tab, flagged, and saving is blocked until one is dropped
 		expect(screen.getByRole('alert').textContent).toContain('Alice and Bob');
 		expect(save().disabled).toBe(true);
-		await fireEvent.click(box('11'));
+		await fireEvent.click(card('11'));
 		await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
 		expect(save().disabled).toBe(false);
 
 		// Picking another Plex user replaces Alice; a user on Jellyfin is added alongside
-		await fireEvent.click(box('11'));
-		expect(box('10').checked).toBe(false);
-		expect(box('11').checked).toBe(true);
-		await fireEvent.click(box('jf-10'));
-		expect(box('11').checked).toBe(true);
-		expect(box('jf-10').checked).toBe(true);
+		await fireEvent.click(card('11'));
+		expect(card('10').getAttribute('aria-pressed')).toBe('false');
+		expect(card('11').getAttribute('aria-pressed')).toBe('true');
+		await fireEvent.click(card('jf-10'));
+		expect(card('11').getAttribute('aria-pressed')).toBe('true');
+		expect(card('jf-10').getAttribute('aria-pressed')).toBe('true');
 
 		await fireEvent.click(save());
 		await waitFor(() => expect(put).toHaveBeenCalledTimes(1));

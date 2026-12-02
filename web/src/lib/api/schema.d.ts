@@ -1655,7 +1655,7 @@ export interface components {
              * @example LOCAL
              */
             authProvider?: string;
-            /** @description Same-origin URL of the account's own avatar (versioned with `?v=`), else of its first linked media user's avatar; null when there is none. */
+            /** @description Same-origin URL of the account's own uploaded or imported avatar (versioned with `?v=`); null when unset. */
             avatarUrl?: string | null;
             /** @description The media server the account's own avatar was imported from; null when uploaded or unset. */
             avatarSourceServerId?: string | null;
@@ -1774,7 +1774,7 @@ export interface components {
             mediaUserLinkMode: components["schemas"]["MediaUserLinkMode"];
             /** @description Whether the identity provider marked `email` as verified at the account's last SSO sign-in; null when not recorded (local accounts, and SSO accounts that have not signed in since). */
             emailVerified?: boolean | null;
-            /** @description Same-origin URL of the account's own avatar (versioned with `?v=`), else of its first linked media user's avatar; null when there is none. */
+            /** @description Same-origin URL of the account's own uploaded or imported avatar (versioned with `?v=`); null when unset. */
             avatarUrl?: string | null;
             /** @description The media server the account's own avatar was imported from; null when uploaded or unset. */
             avatarSourceServerId?: string | null;

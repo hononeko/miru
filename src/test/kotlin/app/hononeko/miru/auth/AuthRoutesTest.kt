@@ -1172,13 +1172,21 @@ class AuthRoutesTest :
                         ),
                     ).shouldBeRight()
 
-                harness.authService
-                    .createAccount(
-                        username = "alice",
-                        password = "Alice-strong-password-123",
-                        role = MiruRole.USER,
-                        linkedMediaUserIds = setOf("media-no-thumb", "media-with-thumb"),
-                    ).shouldBeRight()
+                val aliceCreated =
+                    harness.authService
+                        .createAccount(
+                            username = "alice",
+                            password = "Alice-strong-password-123",
+                            role = MiruRole.USER,
+                            linkedMediaUserIds = setOf("media-no-thumb", "media-with-thumb"),
+                        ).shouldBeRight()
+                val aliceWithAvatar =
+                    harness.authService
+                        .uploadAccountAvatar(
+                            id = aliceCreated.account.id,
+                            bytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D),
+                            declaredContentType = "image/png",
+                        ).shouldBeRight()
                 harness.authService
                     .createAccount(
                         username = "bob",
@@ -1190,7 +1198,7 @@ class AuthRoutesTest :
                 testApplication {
                     setupAuthApp(harness)
 
-                    // User with linked user having thumbUrl gets proxy avatarUrl (never raw Plex URL/token)
+                    // Account with its own avatar gets its versioned proxy avatarUrl (never raw Plex URL/token)
                     val aliceLogin =
                         client.post("/api/v1/auth/login") {
                             contentType(ContentType.Application.Json)
@@ -1201,7 +1209,7 @@ class AuthRoutesTest :
                     aliceLoginBody shouldNotContain "plex.tv"
                     aliceLoginBody shouldNotContain "secret-hash"
                     MiruJson.decodeFromString<PrincipalResponse>(aliceLoginBody).avatarUrl shouldBe
-                        "/api/v1/users/media-with-thumb/avatar"
+                        "/api/v1/users/${aliceCreated.account.id}/avatar?v=${aliceWithAvatar.account.avatarUpdatedAtMs}"
 
                     val aliceCookie = extractCookieValue(aliceLogin.headers[HttpHeaders.SetCookie]).shouldNotBeNull()
                     val aliceMe =
@@ -1212,7 +1220,7 @@ class AuthRoutesTest :
                     val aliceMeBody = aliceMe.bodyAsText()
                     aliceMeBody shouldNotContain "plex.tv"
                     MiruJson.decodeFromString<PrincipalResponse>(aliceMeBody).avatarUrl shouldBe
-                        "/api/v1/users/media-with-thumb/avatar"
+                        "/api/v1/users/${aliceCreated.account.id}/avatar?v=${aliceWithAvatar.account.avatarUpdatedAtMs}"
 
                     // User whose linked user has no thumbUrl gets null avatarUrl
                     val bobLogin =

@@ -73,22 +73,89 @@ describe('Miru telemetry formatters', () => {
 		expect(getDecisionMeta('direct_play', false)).toEqual({
 			label: 'Direct Play',
 			shortLabel: 'Direct Play',
-			tone: 'direct-play'
+			tone: 'direct-play',
+			kind: 'direct_play'
 		});
 		expect(getDecisionMeta('direct_stream', false)).toEqual({
 			label: 'Direct Stream',
 			shortLabel: 'Direct Stream',
-			tone: 'direct-stream'
+			tone: 'direct-stream',
+			kind: 'direct_stream'
 		});
 		expect(getDecisionMeta('transcode', true)).toEqual({
 			label: 'HW Transcode',
 			shortLabel: 'HW Transcode',
-			tone: 'hw-transcode'
+			tone: 'hw-transcode',
+			kind: 'hw_transcode'
 		});
 		expect(getDecisionMeta('transcode', false)).toEqual({
 			label: 'SW Transcode',
 			shortLabel: 'SW Transcode',
-			tone: 'sw-transcode'
+			tone: 'sw-transcode',
+			kind: 'sw_transcode'
+		});
+		// Video copied/direct-streamed + audio transcoded -> Direct Stream
+		expect(
+			getDecisionMeta('transcode', false, {
+				videoDecision: 'direct_stream',
+				audioDecision: 'transcode',
+				mediaType: 'movie'
+			})
+		).toEqual({
+			label: 'Direct Stream',
+			shortLabel: 'Direct Stream',
+			tone: 'direct-stream',
+			kind: 'direct_stream'
+		});
+		expect(
+			getDecisionMeta('transcode', true, {
+				videoDecision: 'copy',
+				audioDecision: 'transcode',
+				mediaType: 'episode'
+			})
+		).toEqual({
+			label: 'Direct Stream',
+			shortLabel: 'Direct Stream',
+			tone: 'direct-stream',
+			kind: 'direct_stream'
+		});
+		// Audio-only media (tracks) -> Audio Transcode with calm tone
+		expect(
+			getDecisionMeta('transcode', false, {
+				videoDecision: null,
+				audioDecision: 'transcode',
+				mediaType: 'track'
+			})
+		).toEqual({
+			label: 'Audio Transcode',
+			shortLabel: 'Audio Transcode',
+			tone: 'direct-stream',
+			kind: 'audio_transcode'
+		});
+		expect(
+			getDecisionMeta('transcode', false, {
+				videoDecision: null,
+				audioDecision: null,
+				mediaType: 'track'
+			})
+		).toEqual({
+			label: 'Audio Transcode',
+			shortLabel: 'Audio Transcode',
+			tone: 'direct-stream',
+			kind: 'audio_transcode'
+		});
+		// Video SW transcode stays SW Transcode
+		expect(
+			getDecisionMeta('transcode', false, {
+				videoDecision: 'transcode',
+				audioDecision: 'copy',
+				mediaType: 'movie'
+			})
+		).toEqual({
+			label: 'SW Transcode',
+			shortLabel: 'SW Transcode',
+			tone: 'sw-transcode',
+			kind: 'sw_transcode'
 		});
 
 		expect(formatStreamDecision('direct_play')).toBe('Direct Play');

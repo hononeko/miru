@@ -38,6 +38,8 @@ import app.hononeko.miru.persistence.model.DailyPlaybackStatsRollup
 import app.hononeko.miru.persistence.model.DailyUserRollupBucket
 import app.hononeko.miru.persistence.model.DecisionRollupBucket
 import app.hononeko.miru.persistence.model.DimensionCountDuration
+import app.hononeko.miru.persistence.model.EffectiveStreamDecision
+import app.hononeko.miru.persistence.model.classifyStreamDecision
 import app.hononeko.miru.persistence.model.HourlyPlayBucket
 import app.hononeko.miru.persistence.model.MovieImportDayBucket
 import app.hononeko.miru.persistence.model.OverviewStatsRow
@@ -210,7 +212,18 @@ interface AnalyticsQueryRepository {
         val daily = HashMap<Pair<Long, String?>, LongArray>()
         return forEachStatsRow(serverId = serverId, userIds = userIds, fromMs = fromMs, toMs = toMs) { row ->
             val watchSec = row.watchedDurationSec.toLong()
-            val dArr = decisions.getOrPut(row.streamDecision.lowercase() to row.hwTranscode) { LongArray(4) }
+            val effective =
+                classifyStreamDecision(
+                    streamDecision = row.streamDecision,
+                    videoDecision = row.videoDecision,
+                    audioDecision = row.audioDecision,
+                    hwTranscode = row.hwTranscode,
+                    mediaType = row.mediaType,
+                )
+            val dArr =
+                decisions.getOrPut(effective.rollupKey to (effective == EffectiveStreamDecision.HW_TRANSCODE)) {
+                    LongArray(4)
+                }
             dArr[0] += 1L
             dArr[1] += watchSec
             if (row.isWatched) dArr[2] += 1L

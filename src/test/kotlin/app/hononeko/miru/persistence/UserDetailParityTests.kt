@@ -15,6 +15,7 @@ import app.hononeko.miru.http.UserUsageStatDto
 import app.hononeko.miru.http.buildThumbUrl
 import app.hononeko.miru.http.normalizedDisplayName
 import app.hononeko.miru.persistence.model.AuthAccountRecord
+import app.hononeko.miru.persistence.model.EffectiveStreamDecision
 import app.hononeko.miru.persistence.model.HistoryFilter
 import app.hononeko.miru.persistence.model.HistoryPage
 import app.hononeko.miru.persistence.model.MediaMetadataRecord
@@ -23,6 +24,7 @@ import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.PlayerRecord
 import app.hononeko.miru.persistence.model.StreamTechRecord
 import app.hononeko.miru.persistence.model.UserRecord
+import app.hononeko.miru.persistence.model.classifyStreamDecision
 import app.hononeko.miru.persistence.repository.ExposedActiveSessionRepository
 import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
 import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
@@ -348,13 +350,30 @@ private fun legacyDecisionBreakdown(history: List<PlaybackHistoryRecord>): Decis
     var directStream = 0L
     var transcode = 0L
     var hwTranscode = 0L
+    var audioTranscode = 0L
     for (record in history) {
-        when (record.streamTech.streamDecision.lowercase()) {
-            "direct_play" -> directPlay += 1L
-            "direct_stream" -> directStream += 1L
-            "transcode" -> transcode += 1L
+        when (
+            classifyStreamDecision(
+                streamDecision = record.streamTech.streamDecision,
+                videoDecision = record.streamTech.videoDecision,
+                audioDecision = record.streamTech.audioDecision,
+                hwTranscode = record.streamTech.hwTranscode,
+                mediaType = record.media.mediaType,
+            )
+        ) {
+            EffectiveStreamDecision.DIRECT_PLAY -> directPlay += 1L
+            EffectiveStreamDecision.DIRECT_STREAM -> directStream += 1L
+            EffectiveStreamDecision.AUDIO_TRANSCODE -> {
+                transcode += 1L
+                audioTranscode += 1L
+            }
+            EffectiveStreamDecision.HW_TRANSCODE -> {
+                transcode += 1L
+                hwTranscode += 1L
+            }
+            EffectiveStreamDecision.SW_TRANSCODE -> transcode += 1L
+            EffectiveStreamDecision.UNKNOWN -> Unit
         }
-        if (record.streamTech.hwTranscode) hwTranscode += 1L
     }
     val total = history.size.toLong()
     return DecisionBreakdownDto(
@@ -367,6 +386,8 @@ private fun legacyDecisionBreakdown(history: List<PlaybackHistoryRecord>): Decis
         directStreamPercent = computeStatsPercent(directStream, total),
         transcodePercent = computeStatsPercent(transcode, total),
         hwTranscodePercent = computeStatsPercent(hwTranscode, total),
+        audioTranscode = audioTranscode,
+        audioTranscodePercent = computeStatsPercent(audioTranscode, total),
     )
 }
 
@@ -409,6 +430,8 @@ private fun PlaybackHistoryRecord.toLegacyRecentPlayDto(server: MediaServerRecor
         completionPercent = completionPercent,
         isWatched = isWatched,
         streamDecision = streamTech.streamDecision,
+        videoDecision = streamTech.videoDecision,
+        audioDecision = streamTech.audioDecision,
         hwTranscode = streamTech.hwTranscode,
         videoResolution = streamTech.videoResolution,
         playerName = player.playerName,
@@ -534,6 +557,13 @@ private fun randomParityPlay(
         streamTech =
             StreamTechRecord(
                 streamDecision = PARITY_DECISIONS.random(random),
+                videoDecision =
+                    if (mediaType == "track") {
+                        null
+                    } else {
+                        listOf(null, "direct_play", "direct_stream", "copy", "transcode").random(random)
+                    },
+                audioDecision = listOf(null, "direct_play", "direct_stream", "transcode").random(random),
                 hwTranscode = random.nextInt(3) == 0,
                 videoResolution = listOf(null, "1080", "4k").random(random),
             ),

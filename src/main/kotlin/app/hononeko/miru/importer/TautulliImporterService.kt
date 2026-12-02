@@ -640,7 +640,10 @@ class TautulliImporterService(
         val videoDecision = normalizeDecisionOrNull(raw.videoDecision)
         val audioDecision = normalizeDecisionOrNull(raw.audioDecision)
         val streamDecision = resolveStreamDecision(raw.transcodeDecision, videoDecision, audioDecision)
-        val hwTranscode = raw.transcodeHwDecoding == 1 || raw.transcodeHwEncoding == 1
+        val isVideoTranscode =
+            videoDecision == "transcode" ||
+                (videoDecision == null && audioDecision != "transcode" && streamDecision == "transcode")
+        val hwTranscode = isVideoTranscode && (raw.transcodeHwDecoding == 1 || raw.transcodeHwEncoding == 1)
         return StreamTechRecord(
             streamDecision = streamDecision,
             videoDecision = videoDecision,

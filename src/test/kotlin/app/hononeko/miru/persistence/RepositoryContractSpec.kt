@@ -1206,12 +1206,98 @@ private fun FunSpecRootScope.playbackHistorySummaryTests(ctxProvider: () -> Cont
                         watchDurationSec = 550L,
                         playerProduct = null,
                         playerName = "Web",
+                        mediaType = "movie",
+                        videoDecision = null,
+                        audioDecision = null,
                     ),
                 )
             ctx.history.summarizeUserPlaybackBreakdown(setOf("u-1"), serverId = "srv-other").shouldBeRight().shouldBeEmpty()
             ctx.history.summarizeUserPlaybackBreakdown(emptySet()).shouldBeRight().shouldBeEmpty()
             ctx.history.listRecentByUser("u-1", limit = 1).shouldBeRight().map { it.id } shouldContainExactly listOf("hist-2")
             ctx.history.listRecentByUser("u-1", limit = 0).shouldBeRight() shouldHaveSize 0
+        }
+
+        test("filters, summarizes, and rolls up video-copy audio transcodes as direct_stream and track transcodes as audio_transcode") {
+            val ctx = ctxProvider()
+            ctx.servers.upsert(sampleServer(id = "srv-1")).shouldBeRight()
+            ctx.users.upsert(sampleUser(id = "u-1", serverId = "srv-1", externalUserId = "1", username = "alice")).shouldBeRight()
+
+            // Anchor in mid-month so we can test both full-month rollup queries and partial-month raw queries
+            val jan15Ms = 1_768_435_200_000L // 2026-01-15T00:00:00Z
+            fun rec(
+                id: String,
+                mediaType: String,
+                ratingKey: String,
+                tech: StreamTechRecord,
+                offsetMs: Long,
+            ): PlaybackHistoryRecord =
+                sampleHistory(
+                    id = id,
+                    serverId = "srv-1",
+                    userId = "u-1",
+                    ratingKey = ratingKey,
+                    startedAtMs = jan15Ms + offsetMs - 60_000L,
+                    stoppedAtMs = jan15Ms + offsetMs,
+                ).copy(
+                    media =
+                        MediaMetadataRecord(
+                            ratingKey = ratingKey,
+                            mediaType = mediaType,
+                            title = "Item $id",
+                            durationMs = 3_600_000L,
+                        ),
+                    streamTech = tech,
+                )
+
+            val records =
+                listOf(
+                    rec("dp", "movie", "rk-1", StreamTechRecord("direct_play", "direct_play", "direct_play", false), 1_000L),
+                    rec("ds-remux", "movie", "rk-1", StreamTechRecord("direct_stream", "direct_stream", "direct_stream", false), 2_000L),
+                    rec("ds-audio", "movie", "rk-1", StreamTechRecord("transcode", "direct_stream", "transcode", false), 3_000L),
+                    rec("ds-copy-audio", "episode", "rk-2", StreamTechRecord("transcode", "copy", "transcode", true), 4_000L),
+                    rec("track-audio", "track", "rk-3", StreamTechRecord("transcode", null, "transcode", false), 5_000L),
+                    rec("vid-hw", "movie", "rk-1", StreamTechRecord("transcode", "transcode", "transcode", true), 6_000L),
+                    rec("vid-sw", "movie", "rk-1", StreamTechRecord("transcode", "transcode", "copy", false), 7_000L),
+                    rec("legacy-tc", "movie", "rk-4", StreamTechRecord("transcode", null, null, false), 8_000L),
+                )
+            records.forEach { ctx.history.insert(it).shouldBeRight() }
+
+            // History filter: direct_stream includes pure remux + video-copy audio-only transcodes
+            ctx.history
+                .query(HistoryFilter(streamDecision = "direct_stream"))
+                .shouldBeRight()
+                .items
+                .map { it.id }
+                .toSet() shouldBe setOf("ds-remux", "ds-audio", "ds-copy-audio")
+
+            // History filter: transcode excludes video-copy audio-only transcodes, includes track + video HW/SW + legacy
+            ctx.history
+                .query(HistoryFilter(streamDecision = "transcode"))
+                .shouldBeRight()
+                .items
+                .map { it.id }
+                .toSet() shouldBe setOf("track-audio", "vid-hw", "vid-sw", "legacy-tc")
+
+            // Media summary on rk-1: 1 direct_play, 2 direct_stream (ds-remux + ds-audio), 2 transcode (vid-hw + vid-sw)
+            val summary = ctx.history.summarizeByRatingKey(ratingKey = "rk-1", serverId = "srv-1").shouldBeRight()
+            summary.directPlayCount shouldBe 1L
+            summary.directStreamCount shouldBe 2L
+            summary.transcodeCount shouldBe 2L
+
+            // Full-month rollup query (fromMs=null, toMs=null) matches partial-month raw query (fromMs=jan15Ms)
+            val fullRollup = ctx.history.aggregateDailyPlaybackStats(serverId = "srv-1").shouldBeRight()
+            val partialRollup =
+                ctx.history
+                    .aggregateDailyPlaybackStats(serverId = "srv-1", fromMs = jan15Ms)
+                    .shouldBeRight()
+            for (rollup in listOf(fullRollup, partialRollup)) {
+                val countsByKey = rollup.decisions.associate { (it.streamDecision to it.hwTranscode) to it.playCount }
+                countsByKey["direct_play" to false] shouldBe 1L
+                countsByKey["direct_stream" to false] shouldBe 3L
+                countsByKey["audio_transcode" to false] shouldBe 1L
+                countsByKey["transcode" to true] shouldBe 1L
+                countsByKey["transcode" to false] shouldBe 2L
+            }
         }
     }
 }

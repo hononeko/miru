@@ -2064,6 +2064,8 @@ export interface components {
             completionPercent: number;
             isWatched: boolean;
             streamDecision: string;
+            videoDecision?: string | null;
+            audioDecision?: string | null;
             hwTranscode: boolean;
             videoResolution?: string | null;
             playerName?: string | null;
@@ -2091,14 +2093,19 @@ export interface components {
             directStream: number;
             /**
              * Format: int64
-             * @description All transcoded plays, hardware-accelerated or not
+             * @description Video transcodes and audio-only track transcodes (excludes video direct-stream with audio-only transcode)
              */
             transcode: number;
             /**
              * Format: int64
-             * @description Plays that used hardware-accelerated transcoding
+             * @description Plays that used hardware-accelerated video transcoding
              */
             hwTranscode: number;
+            /**
+             * Format: int64
+             * @description Audio-only media (track) plays that transcoded audio
+             */
+            audioTranscode?: number;
             /**
              * Format: int64
              * @description All plays, including any with another decision
@@ -2112,6 +2119,8 @@ export interface components {
             transcodePercent: number;
             /** Format: double */
             hwTranscodePercent: number;
+            /** Format: double */
+            audioTranscodePercent?: number;
         };
         LibraryBreakdownDto: {
             /** @description Absent for plays whose library section is not known */
@@ -2172,6 +2181,8 @@ export interface components {
             completionPercent: number;
             isWatched: boolean;
             streamDecision: string;
+            videoDecision?: string | null;
+            audioDecision?: string | null;
             hwTranscode: boolean;
             videoResolution?: string | null;
             playerName?: string | null;

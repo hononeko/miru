@@ -9,7 +9,9 @@ import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.library.LibrarySyncSummary
 import app.hononeko.miru.persistence.model.ActiveSessionKey
 import app.hononeko.miru.persistence.model.ActiveSessionRecord
+import app.hononeko.miru.persistence.model.EffectiveStreamDecision
 import app.hononeko.miru.persistence.model.LibrarySectionRecord
+import app.hononeko.miru.persistence.model.classifyStreamDecision
 import app.hononeko.miru.session.SessionEvent
 import arrow.core.Either
 import io.micrometer.core.instrument.Counter
@@ -231,7 +233,14 @@ class MiruMetricsService(
                     val history = event.historyRecord
                     if (history != null && !event.mergedIntoHistory) {
                         val server = resolveServerLabelLocked(history.serverId)
-                        val decision = normalizeDecision(history.streamTech.streamDecision)
+                        val decision =
+                            classifyStreamDecision(
+                                streamDecision = history.streamTech.streamDecision,
+                                videoDecision = history.streamTech.videoDecision,
+                                audioDecision = history.streamTech.audioDecision,
+                                hwTranscode = history.streamTech.hwTranscode,
+                                mediaType = history.media.mediaType,
+                            ).metricDecision
                         val mediaType = normalizeMediaType(history.media.mediaType)
                         Counter
                             .builder(METRIC_PLAYS_COMPLETED_TOTAL)
@@ -331,10 +340,18 @@ class MiruMetricsService(
 
         for (session in trackedSessions.values) {
             val server = resolveServerLabelLocked(session.serverId)
-            val decision = normalizeDecision(session.streamTech.streamDecision)
+            val effective =
+                classifyStreamDecision(
+                    streamDecision = session.streamTech.streamDecision,
+                    videoDecision = session.streamTech.videoDecision,
+                    audioDecision = session.streamTech.audioDecision,
+                    hwTranscode = session.streamTech.hwTranscode,
+                    mediaType = session.media.mediaType,
+                )
+            val decision = effective.metricDecision
             val location = normalizeLocation(session.player.location)
             val mediaType = normalizeMediaType(session.media.mediaType)
-            val hwTranscode = session.streamTech.hwTranscode.toString()
+            val hwTranscode = (effective == EffectiveStreamDecision.HW_TRANSCODE).toString()
 
             val streamKey =
                 ActiveStreamSeriesKey(

@@ -11,6 +11,7 @@ import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.escapeLikePattern
 import app.hononeko.miru.persistence.exposedQuery
 import app.hononeko.miru.persistence.exposedReadQuery
+import app.hononeko.miru.persistence.model.EffectiveStreamDecision
 import app.hononeko.miru.persistence.model.HistoryFilter
 import app.hononeko.miru.persistence.model.HistoryPage
 import app.hononeko.miru.persistence.model.HistorySortDirection
@@ -23,6 +24,7 @@ import app.hononeko.miru.persistence.model.SessionFinalizationRequest
 import app.hononeko.miru.persistence.model.UserPlaybackBreakdownRow
 import app.hononeko.miru.persistence.model.UserPlaybackSummary
 import app.hononeko.miru.persistence.model.buildFinalizedHistoryRecord
+import app.hononeko.miru.persistence.model.classifyStreamDecision
 import app.hononeko.miru.persistence.model.mergeHistoryCandidate
 import app.hononeko.miru.persistence.table.ActiveSessionsTable
 import app.hononeko.miru.persistence.table.AuthAccountMediaUsersTable
@@ -52,6 +54,8 @@ import org.jetbrains.exposed.v1.core.less
 import org.jetbrains.exposed.v1.core.lessEq
 import org.jetbrains.exposed.v1.core.like
 import org.jetbrains.exposed.v1.core.lowerCase
+import org.jetbrains.exposed.v1.core.neq
+import org.jetbrains.exposed.v1.core.notInList
 import org.jetbrains.exposed.v1.core.or
 import org.jetbrains.exposed.v1.core.statements.UpdateBuilder
 import org.jetbrains.exposed.v1.core.sum
@@ -70,6 +74,7 @@ private const val WATCH_TIME_KEY_CHUNK_SIZE = 500
 private const val STATS_STREAM_FETCH_SIZE = 500
 private const val COMPLETION_ROUNDING_SCALE = 100.0
 private const val MILLIS_PER_SECOND = 1_000L
+private val DIRECT_STREAM_TRACK_FILTER_VALUES = listOf("direct_play", "directplay", "direct_stream", "directstream", "copy")
 
 @Suppress("TooManyFunctions")
 interface PlaybackHistoryRepository : AnalyticsQueryRepository {
@@ -789,9 +794,13 @@ class ExposedPlaybackHistoryRepository(
             PlaybackHistoryTable
                 .select(
                     PlaybackHistoryTable.userId,
+                    PlaybackHistoryTable.mediaType,
                     PlaybackHistoryTable.watchedDurationSec,
                     PlaybackHistoryTable.completionPercent,
                     PlaybackHistoryTable.streamDecision,
+                    PlaybackHistoryTable.videoDecision,
+                    PlaybackHistoryTable.audioDecision,
+                    PlaybackHistoryTable.hwTranscode,
                     PlaybackHistoryTable.stoppedAtMs,
                 ).where { condition }
                 .orderBy(PlaybackHistoryTable.stoppedAtMs to SortOrder.DESC, PlaybackHistoryTable.id to SortOrder.ASC)
@@ -806,10 +815,22 @@ class ExposedPlaybackHistoryRepository(
                     uniqueUsers += uid
                     totalWatchDurationSec += row[PlaybackHistoryTable.watchedDurationSec].toLong()
                     completionSum += row[PlaybackHistoryTable.completionPercent]
-                    when (row[PlaybackHistoryTable.streamDecision].lowercase()) {
-                        "direct_play" -> directPlayCount++
-                        "direct_stream" -> directStreamCount++
-                        "transcode" -> transcodeCount++
+                    when (
+                        classifyStreamDecision(
+                            streamDecision = row[PlaybackHistoryTable.streamDecision],
+                            videoDecision = row[PlaybackHistoryTable.videoDecision],
+                            audioDecision = row[PlaybackHistoryTable.audioDecision],
+                            hwTranscode = row[PlaybackHistoryTable.hwTranscode],
+                            mediaType = row[PlaybackHistoryTable.mediaType],
+                        )
+                    ) {
+                        EffectiveStreamDecision.DIRECT_PLAY -> directPlayCount++
+                        EffectiveStreamDecision.DIRECT_STREAM -> directStreamCount++
+                        EffectiveStreamDecision.AUDIO_TRANSCODE,
+                        EffectiveStreamDecision.HW_TRANSCODE,
+                        EffectiveStreamDecision.SW_TRANSCODE,
+                        -> transcodeCount++
+                        EffectiveStreamDecision.UNKNOWN -> Unit
                     }
                 }
 
@@ -933,7 +954,10 @@ class ExposedPlaybackHistoryRepository(
                     PlaybackHistoryTable.playerProduct,
                     PlaybackHistoryTable.playerName,
                     PlaybackHistoryTable.playerPlatform,
+                    PlaybackHistoryTable.mediaType,
                     PlaybackHistoryTable.streamDecision,
+                    PlaybackHistoryTable.videoDecision,
+                    PlaybackHistoryTable.audioDecision,
                     PlaybackHistoryTable.hwTranscode,
                     PlaybackHistoryTable.librarySectionKey,
                     playCountExpr,
@@ -943,7 +967,10 @@ class ExposedPlaybackHistoryRepository(
                     PlaybackHistoryTable.playerProduct,
                     PlaybackHistoryTable.playerName,
                     PlaybackHistoryTable.playerPlatform,
+                    PlaybackHistoryTable.mediaType,
                     PlaybackHistoryTable.streamDecision,
+                    PlaybackHistoryTable.videoDecision,
+                    PlaybackHistoryTable.audioDecision,
                     PlaybackHistoryTable.hwTranscode,
                     PlaybackHistoryTable.librarySectionKey,
                 ).map { row ->
@@ -959,6 +986,9 @@ class ExposedPlaybackHistoryRepository(
                         watchDurationSec = row[watchDurationExpr] ?: 0L,
                         playerProduct = product,
                         playerName = playerName,
+                        mediaType = row[PlaybackHistoryTable.mediaType],
+                        videoDecision = row[PlaybackHistoryTable.videoDecision],
+                        audioDecision = row[PlaybackHistoryTable.audioDecision],
                     )
                 }
         }
@@ -974,7 +1004,7 @@ class ExposedPlaybackHistoryRepository(
         filter.userIds?.takeIf { it.isNotEmpty() }?.let { predicates += PlaybackHistoryTable.userId inList it }
         filter.mediaType?.let { predicates += PlaybackHistoryTable.mediaType eq it }
         filter.librarySectionKey?.let { predicates += PlaybackHistoryTable.librarySectionKey eq it }
-        filter.streamDecision?.let { predicates += PlaybackHistoryTable.streamDecision eq it }
+        filter.streamDecision?.let { predicates += buildStreamDecisionCondition(it) }
         filter.fromMs?.let { predicates += PlaybackHistoryTable.stoppedAtMs greaterEq it }
         filter.toMs?.let { predicates += PlaybackHistoryTable.stoppedAtMs lessEq it }
         filter.ratingKeys?.let { predicates += PlaybackHistoryTable.ratingKey inList it }
@@ -996,6 +1026,36 @@ class ExposedPlaybackHistoryRepository(
             predicates.reduce { acc, next -> acc and next }
         }
     }
+
+    private fun buildStreamDecisionCondition(decision: String): Op<Boolean> =
+        when (decision.trim().lowercase()) {
+            "direct_stream" -> {
+                val videoCopiedOrNonTrackNull =
+                    (
+                        PlaybackHistoryTable.videoDecision.isNotNull() and
+                            (PlaybackHistoryTable.videoDecision.lowerCase() inList DIRECT_STREAM_TRACK_FILTER_VALUES)
+                    ) or
+                        (PlaybackHistoryTable.videoDecision.isNull() and (PlaybackHistoryTable.mediaType.lowerCase() neq "track"))
+                val audioOnlyVideoDirectStream =
+                    (PlaybackHistoryTable.streamDecision eq "transcode") and
+                        PlaybackHistoryTable.audioDecision.isNotNull() and
+                        (PlaybackHistoryTable.audioDecision.lowerCase() eq "transcode") and
+                        videoCopiedOrNonTrackNull
+                (PlaybackHistoryTable.streamDecision eq "direct_stream") or audioOnlyVideoDirectStream
+            }
+            "transcode" -> {
+                val notVideoCopyAudioOnly =
+                    PlaybackHistoryTable.audioDecision.isNull() or
+                        (PlaybackHistoryTable.audioDecision.lowerCase() neq "transcode") or
+                        (
+                            PlaybackHistoryTable.videoDecision.isNotNull() and
+                                (PlaybackHistoryTable.videoDecision.lowerCase() notInList DIRECT_STREAM_TRACK_FILTER_VALUES)
+                        ) or
+                        (PlaybackHistoryTable.videoDecision.isNull() and (PlaybackHistoryTable.mediaType.lowerCase() eq "track"))
+                (PlaybackHistoryTable.streamDecision eq "transcode") and notVideoCopyAudioOnly
+            }
+            else -> PlaybackHistoryTable.streamDecision eq decision
+        }
 
     private fun populateInsert(
         stmt: UpdateBuilder<*>,

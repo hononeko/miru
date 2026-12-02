@@ -634,6 +634,41 @@ describe('User profile name', () => {
 			expect(screen.getAllByText('No plays yet').length).toBeGreaterThanOrEqual(5);
 		});
 		expect(emptyRender.container.textContent).not.toContain('0.0%');
+
+		// Audio-only track transcodes are broken out separately instead of being lumped into SW transcodes
+		cleanup();
+		const audioOnlyStats: UserStatsResponse = {
+			...sampleStats,
+			totalPlays: 10,
+			decisionBreakdown: {
+				directPlay: 7,
+				directStream: 0,
+				transcode: 3,
+				hwTranscode: 1,
+				audioTranscode: 2,
+				total: 10,
+				directPlayPercent: 70,
+				directStreamPercent: 0,
+				transcodePercent: 30,
+				hwTranscodePercent: 10,
+				audioTranscodePercent: 20
+			}
+		};
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/users/{id}') {
+				return { data: sampleDetail, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/users/{id}/stats') {
+				return { data: audioOnlyStats, response: new Response(null, { status: 200 }) };
+			}
+			return { data: sampleWrapped, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		render(UserProfilePage);
+		await waitFor(() => {
+			expect(screen.getByText('1 HW · 2 Audio')).toBeTruthy();
+		});
+		expect(screen.queryByText(/SW/)).toBeNull();
 	});
 
 	it('shows Miru account role badge and Manage button when linked, or Connect Account when media-only', async () => {

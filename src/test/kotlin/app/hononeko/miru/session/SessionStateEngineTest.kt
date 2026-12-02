@@ -23,6 +23,7 @@ import app.hononeko.miru.persistence.DatabaseTransactionRunner
 import app.hononeko.miru.persistence.ExposedTransactionRunner
 import app.hononeko.miru.persistence.model.ActiveSessionKey
 import app.hononeko.miru.persistence.model.ActiveSessionRecord
+import app.hononeko.miru.persistence.model.EffectiveStreamDecision
 import app.hononeko.miru.persistence.model.HistoryFilter
 import app.hononeko.miru.persistence.model.MediaMetadataRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
@@ -31,6 +32,7 @@ import app.hononeko.miru.persistence.model.SessionFinalizationOutcome
 import app.hononeko.miru.persistence.model.SessionFinalizationRequest
 import app.hononeko.miru.persistence.model.StreamTechRecord
 import app.hononeko.miru.persistence.model.UserRecord
+import app.hononeko.miru.persistence.model.classifyStreamDecision
 import app.hononeko.miru.persistence.repository.ActiveSessionRepository
 import app.hononeko.miru.persistence.repository.ExposedActiveSessionRepository
 import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
@@ -984,15 +986,87 @@ class SessionStateEngineTest :
 
         test("a merged history row keeps the more converted segment's stream details") {
             val transcode = StreamTechRecord(streamDecision = "transcode", videoDecision = "transcode", subtitleDecision = "burn")
+            val audioOnly = StreamTechRecord(streamDecision = "transcode", videoDecision = "direct_stream", audioDecision = "transcode")
             val remux = StreamTechRecord(streamDecision = "direct_stream", videoDecision = "copy")
             val directPlay = StreamTechRecord(streamDecision = "direct_play")
 
             moreConverted(earlier = transcode, later = directPlay) shouldBe transcode
+            moreConverted(earlier = transcode, later = audioOnly) shouldBe transcode
+            moreConverted(earlier = audioOnly, later = transcode) shouldBe transcode
+            moreConverted(earlier = audioOnly, later = remux) shouldBe audioOnly
+            moreConverted(earlier = remux, later = audioOnly) shouldBe audioOnly
             moreConverted(earlier = remux, later = transcode) shouldBe transcode
             moreConverted(earlier = directPlay, later = remux) shouldBe remux
             // A tie keeps the later segment's details.
             val laterTranscode = transcode.copy(subtitleDecision = null)
             moreConverted(earlier = transcode, later = laterTranscode) shouldBe laterTranscode
+        }
+
+        test("classifyStreamDecision maps video-copy audio transcode to direct stream and track transcode to audio transcode") {
+            classifyStreamDecision("direct_play") shouldBe EffectiveStreamDecision.DIRECT_PLAY
+            classifyStreamDecision("direct_stream") shouldBe EffectiveStreamDecision.DIRECT_STREAM
+            classifyStreamDecision("copy") shouldBe EffectiveStreamDecision.DIRECT_STREAM
+            classifyStreamDecision("") shouldBe EffectiveStreamDecision.UNKNOWN
+            classifyStreamDecision("weird") shouldBe EffectiveStreamDecision.UNKNOWN
+
+            classifyStreamDecision(
+                streamDecision = "transcode",
+                videoDecision = "direct_stream",
+                audioDecision = "transcode",
+                hwTranscode = false,
+                mediaType = "movie",
+            ) shouldBe EffectiveStreamDecision.DIRECT_STREAM
+            classifyStreamDecision(
+                streamDecision = "transcode",
+                videoDecision = "copy",
+                audioDecision = "transcode",
+                hwTranscode = true,
+                mediaType = "episode",
+            ) shouldBe EffectiveStreamDecision.DIRECT_STREAM
+            classifyStreamDecision(
+                streamDecision = "transcode",
+                videoDecision = "direct_play",
+                audioDecision = "transcode",
+                hwTranscode = false,
+                mediaType = "movie",
+            ) shouldBe EffectiveStreamDecision.DIRECT_STREAM
+            classifyStreamDecision(
+                streamDecision = "transcode",
+                videoDecision = null,
+                audioDecision = "transcode",
+                hwTranscode = false,
+                mediaType = "movie",
+            ) shouldBe EffectiveStreamDecision.DIRECT_STREAM
+
+            classifyStreamDecision(
+                streamDecision = "transcode",
+                videoDecision = null,
+                audioDecision = "transcode",
+                hwTranscode = false,
+                mediaType = "track",
+            ) shouldBe EffectiveStreamDecision.AUDIO_TRANSCODE
+            classifyStreamDecision(
+                streamDecision = "transcode",
+                videoDecision = null,
+                audioDecision = null,
+                hwTranscode = false,
+                mediaType = "track",
+            ) shouldBe EffectiveStreamDecision.AUDIO_TRANSCODE
+
+            classifyStreamDecision(
+                streamDecision = "transcode",
+                videoDecision = "transcode",
+                audioDecision = "transcode",
+                hwTranscode = true,
+                mediaType = "movie",
+            ) shouldBe EffectiveStreamDecision.HW_TRANSCODE
+            classifyStreamDecision(
+                streamDecision = "transcode",
+                videoDecision = "transcode",
+                audioDecision = "copy",
+                hwTranscode = false,
+                mediaType = "movie",
+            ) shouldBe EffectiveStreamDecision.SW_TRANSCODE
         }
 
         test("retains mid-session transcode conversion details in history even if playback later switches to direct play") {

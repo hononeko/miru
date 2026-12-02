@@ -1,7 +1,7 @@
 <script lang="ts">
 	import type { ActiveStreamDto } from '$api/types';
 	import { smoothResize } from '$lib/actions/smoothResize';
-	import { cn, formatBandwidthKbps, formatCount, formatStatPercent, statBarWidth } from '$lib/utils';
+	import { cn, formatBandwidthKbps, formatCount, formatStatPercent, getDecisionMeta, statBarWidth } from '$lib/utils';
 	import Gauge from '@lucide/svelte/icons/gauge';
 	import Radio from '@lucide/svelte/icons/radio';
 
@@ -49,20 +49,29 @@
 		let dpKbps = 0;
 		let dsCount = 0;
 		let dsKbps = 0;
+		let audioCount = 0;
+		let audioKbps = 0;
 		let hwCount = 0;
 		let hwKbps = 0;
 		let swCount = 0;
 		let swKbps = 0;
 		for (const s of streams) {
 			const bw = s.technical.bandwidthKbps ?? 0;
-			const dec = s.technical.streamDecision.toLowerCase();
-			if (dec === 'direct_play') {
+			const kind = getDecisionMeta(s.technical.streamDecision, s.technical.hwTranscode, {
+				videoDecision: s.technical.videoDecision,
+				audioDecision: s.technical.audioDecision,
+				mediaType: s.media.mediaType
+			}).kind;
+			if (kind === 'direct_play') {
 				dpCount++;
 				dpKbps += bw;
-			} else if (dec === 'direct_stream') {
+			} else if (kind === 'direct_stream') {
 				dsCount++;
 				dsKbps += bw;
-			} else if (s.technical.hwTranscode) {
+			} else if (kind === 'audio_transcode') {
+				audioCount++;
+				audioKbps += bw;
+			} else if (kind === 'hw_transcode') {
 				hwCount++;
 				hwKbps += bw;
 			} else {
@@ -77,6 +86,7 @@
 		return [
 			{ label: 'Direct Play', count: dpCount, kbps: dpKbps, pct: sharePct(dpCount, dpKbps), barClass: 'bg-direct-play' },
 			{ label: 'Direct Stream', count: dsCount, kbps: dsKbps, pct: sharePct(dsCount, dsKbps), barClass: 'bg-direct-stream' },
+			{ label: 'Audio Transcode', count: audioCount, kbps: audioKbps, pct: sharePct(audioCount, audioKbps), barClass: 'bg-direct-stream' },
 			{ label: 'HW Transcode', count: hwCount, kbps: hwKbps, pct: sharePct(hwCount, hwKbps), barClass: 'bg-hw-transcode' },
 			{ label: 'SW Transcode', count: swCount, kbps: swKbps, pct: sharePct(swCount, swKbps), barClass: 'bg-sw-transcode' }
 		].filter((row) => row.count > 0);

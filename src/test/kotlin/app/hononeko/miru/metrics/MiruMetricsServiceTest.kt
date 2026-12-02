@@ -556,6 +556,70 @@ class MiruMetricsServiceTest :
             }
         }
 
+        test("classifies video-copy audio-only transcodes as direct_stream and track audio transcodes without hw_transcode") {
+            val service = MiruMetricsService(serverNameByIdProvider = { "Home Plex" })
+            try {
+                val audioOnlyMovie =
+                    sessionRecord(
+                        sessionKey = "s-audio-movie",
+                        ratingKey = "rk-audio-movie",
+                        mediaType = "movie",
+                        decision = "transcode",
+                        hwTranscode = false,
+                    ).let {
+                        it.copy(
+                            streamTech =
+                                it.streamTech.copy(
+                                    videoDecision = "direct_stream",
+                                    audioDecision = "transcode",
+                                ),
+                        )
+                    }
+                val audioTrack =
+                    sessionRecord(
+                        sessionKey = "s-track",
+                        ratingKey = "rk-track",
+                        mediaType = "track",
+                        decision = "transcode",
+                        hwTranscode = false,
+                    ).let {
+                        it.copy(
+                            streamTech =
+                                it.streamTech.copy(
+                                    videoDecision = null,
+                                    audioDecision = "transcode",
+                                ),
+                        )
+                    }
+
+                service.handleSessionEvent(SessionEvent.SessionStarted("srv-1", audioOnlyMovie.key, 1_000L, audioOnlyMovie))
+                service.handleSessionEvent(SessionEvent.SessionStarted("srv-1", audioTrack.key, 1_000L, audioTrack))
+
+                val activeOut = service.scrape()
+                activeOut shouldContain
+                    """miru_active_streams{decision="direct_stream",hw_transcode="false",location="lan",media_type="movie",server="Home Plex"} 1.0"""
+                activeOut shouldContain
+                    """miru_active_streams{decision="transcode",hw_transcode="false",location="lan",media_type="track",server="Home Plex"} 1.0"""
+
+                service.handleSessionEvent(
+                    SessionEvent.SessionStopped(
+                        serverId = "srv-1",
+                        key = audioOnlyMovie.key,
+                        session = audioOnlyMovie,
+                        reason = StopReason.EXPLICIT_STOP,
+                        historyRecord = historyFrom(audioOnlyMovie),
+                        mergedIntoHistory = false,
+                        timestampMs = 2_000L,
+                    ),
+                )
+                val stoppedOut = service.scrape()
+                stoppedOut shouldContain
+                    """miru_plays_completed_total{decision="direct_stream",media_type="movie",server="Home Plex"} 1.0"""
+            } finally {
+                service.close()
+            }
+        }
+
         test("Grafana dashboard JSON matches Helm chart copy and references only metrics exposed by MiruMetricsService") {
             val dashboardFile = File("docs/grafana/miru-dashboard.json")
             val chartDashboardFile = File("charts/miru/files/miru-dashboard.json")

@@ -531,24 +531,92 @@ export function formatFullUtc(timestampMs: number | null | undefined): string {
 	return new Date(timestampMs).toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
 }
 
+export interface DecisionMetaContext {
+	videoDecision?: string | null;
+	audioDecision?: string | null;
+	mediaType?: string | null;
+}
+
+export type EffectiveDecisionKind =
+	| 'direct_play'
+	| 'direct_stream'
+	| 'audio_transcode'
+	| 'hw_transcode'
+	| 'sw_transcode';
+
 export interface DecisionBadgeMeta {
 	label: string;
 	shortLabel: string;
 	tone: 'direct-play' | 'direct-stream' | 'hw-transcode' | 'sw-transcode';
+	kind: EffectiveDecisionKind;
 }
 
-export function getDecisionMeta(decision: string | null | undefined, hwTranscode = false): DecisionBadgeMeta {
+const DIRECT_STREAM_TRACK_DECISIONS = new Set([
+	'direct_play',
+	'directplay',
+	'direct_stream',
+	'directstream',
+	'copy'
+]);
+
+export function getDecisionMeta(
+	decision: string | null | undefined,
+	hwTranscode = false,
+	context?: DecisionMetaContext
+): DecisionBadgeMeta {
 	const norm = (decision ?? '').trim().toLowerCase();
 	if (norm === 'direct_play' || norm === 'directplay') {
-		return { label: 'Direct Play', shortLabel: 'Direct Play', tone: 'direct-play' };
+		return { label: 'Direct Play', shortLabel: 'Direct Play', tone: 'direct-play', kind: 'direct_play' };
 	}
 	if (norm === 'direct_stream' || norm === 'directstream' || norm === 'copy') {
-		return { label: 'Direct Stream', shortLabel: 'Direct Stream', tone: 'direct-stream' };
+		return { label: 'Direct Stream', shortLabel: 'Direct Stream', tone: 'direct-stream', kind: 'direct_stream' };
 	}
+
+	const normVideo = (context?.videoDecision ?? '').trim().toLowerCase() || null;
+	const normAudio = (context?.audioDecision ?? '').trim().toLowerCase() || null;
+	const mediaType = (context?.mediaType ?? '').trim().toLowerCase() || null;
+	const isTrack = mediaType === 'track';
+
+	if (normAudio === 'transcode') {
+		if (normVideo !== null && DIRECT_STREAM_TRACK_DECISIONS.has(normVideo)) {
+			return {
+				label: 'Direct Stream',
+				shortLabel: 'Direct Stream',
+				tone: 'direct-stream',
+				kind: 'direct_stream'
+			};
+		}
+		if (normVideo === null) {
+			if (isTrack || mediaType === null) {
+				return {
+					label: 'Audio Transcode',
+					shortLabel: 'Audio Transcode',
+					tone: 'direct-stream',
+					kind: 'audio_transcode'
+				};
+			}
+			return {
+				label: 'Direct Stream',
+				shortLabel: 'Direct Stream',
+				tone: 'direct-stream',
+				kind: 'direct_stream'
+			};
+		}
+	}
+
+	if (isTrack && normVideo !== 'transcode') {
+		return {
+			label: 'Audio Transcode',
+			shortLabel: 'Audio Transcode',
+			tone: 'direct-stream',
+			kind: 'audio_transcode'
+		};
+	}
+
 	if (hwTranscode) {
-		return { label: 'HW Transcode', shortLabel: 'HW Transcode', tone: 'hw-transcode' };
+		return { label: 'HW Transcode', shortLabel: 'HW Transcode', tone: 'hw-transcode', kind: 'hw_transcode' };
 	}
-	return { label: 'SW Transcode', shortLabel: 'SW Transcode', tone: 'sw-transcode' };
+	return { label: 'SW Transcode', shortLabel: 'SW Transcode', tone: 'sw-transcode', kind: 'sw_transcode' };
 }
 
 /**
@@ -889,4 +957,13 @@ export function buildPaginationItems(currentPage: number, totalPages: number): P
 		return [1, 'ellipsis', total - 4, total - 3, total - 2, total - 1, total];
 	}
 	return [1, 'ellipsis', current - 1, current, current + 1, 'ellipsis', total];
+}
+
+/**
+ * Returns false on coarse-pointer (touch) primary inputs so opening a modal or
+ * advancing a wizard step doesn't immediately pop the mobile virtual keyboard.
+ */
+export function shouldAutoFocusInput(): boolean {
+	if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return true;
+	return !window.matchMedia('(pointer: coarse)').matches;
 }

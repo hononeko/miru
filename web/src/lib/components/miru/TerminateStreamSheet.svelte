@@ -61,7 +61,13 @@
 
 	const titles = $derived(stream ? formatMediaTitle(stream.media) : null);
 	const decision = $derived(
-		stream ? getDecisionMeta(stream.technical.streamDecision, stream.technical.hwTranscode) : null
+		stream
+			? getDecisionMeta(stream.technical.streamDecision, stream.technical.hwTranscode, {
+					videoDecision: stream.technical.videoDecision,
+					audioDecision: stream.technical.audioDecision,
+					mediaType: stream.media.mediaType
+				})
+			: null
 	);
 	const displayUser = $derived(
 		stream ? stream.user.displayName || stream.user.username || 'Unknown' : ''

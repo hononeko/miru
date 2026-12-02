@@ -170,8 +170,7 @@ jobs:
 
           run_validate=false
           if [ "$run_lint" = "true" ] || [ "$run_docker_lint" = "true" ] || [ "$run_helm" = "true" ] \
-            || [ "$run_docs_check" = "true" ] || [ "$run_backend" = "true" ] || [ "$run_frontend" = "true" ] \
-            || [ "$run_e2e" = "true" ] || [ "$build_artifacts" = "true" ]; then
+            || [ "$run_docs_check" = "true" ] || [ "$run_backend" = "true" ] || [ "$run_frontend" = "true" ]; then
             run_validate=true
           fi
 
@@ -189,6 +188,14 @@ jobs:
             echo "rc_tags=$rc_tags"
           } >> "$GITHUB_OUTPUT"
 
+  artifacts:
+    name: Build Artifacts
+    needs: plan
+    if: needs.plan.outputs.build_artifacts == 'true'
+    uses: ./.github/workflows/artifacts.yml
+    permissions:
+      contents: read
+
   validate:
     name: Build & Code Verification
     needs: plan
@@ -201,15 +208,21 @@ jobs:
       run-docs-check: ${{ needs.plan.outputs.run_docs_check == 'true' }}
       run-backend: ${{ needs.plan.outputs.run_backend == 'true' }}
       run-frontend: ${{ needs.plan.outputs.run_frontend == 'true' }}
-      run-e2e: ${{ needs.plan.outputs.run_e2e == 'true' }}
-      build-artifacts: ${{ needs.plan.outputs.build_artifacts == 'true' }}
+    permissions:
+      contents: read
+
+  e2e:
+    name: E2E (Playwright)
+    needs: [plan, artifacts]
+    if: needs.plan.outputs.run_e2e == 'true'
+    uses: ./.github/workflows/e2e.yml
     permissions:
       contents: read
 
   image:
     name: Image Build & Smoke Test
-    needs: [plan, validate, version]
-    if: ${{ !cancelled() && needs.plan.outputs.build_rc == 'true' && needs.validate.result == 'success' }}
+    needs: [plan, artifacts, version]
+    if: ${{ !cancelled() && needs.plan.outputs.build_rc == 'true' && needs.artifacts.result == 'success' }}
     uses: ./.github/workflows/image.yml
     with:
       push: true
@@ -222,8 +235,13 @@ jobs:
 
   release-candidate:
     name: Publish Release Candidate
-    needs: [plan, version, image]
-    if: needs.plan.outputs.build_rc == 'true'
+    needs: [plan, version, validate, e2e, image]
+    if: >-
+      ${{ !cancelled()
+      && needs.plan.outputs.build_rc == 'true'
+      && (needs.plan.outputs.run_validate != 'true' || needs.validate.result == 'success')
+      && (needs.plan.outputs.run_e2e != 'true' || needs.e2e.result == 'success')
+      && needs.image.result == 'success' }}
     runs-on: ubuntu-26.04
     permissions:
       contents: read

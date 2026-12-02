@@ -8,8 +8,8 @@ name: Continuous Delivery & Release
 #    blocking Trivy CVE scan, attests provenance, tags the image, publishes and attests the Helm
 #    chart, stamps docker-compose.yml, generates SHA256SUMS, and creates the GitHub Release with all
 #    assets and verification commands.
-# 3. `prune` deletes release candidate images and charts up to this version plus aged untagged
-#    orphan container manifests.
+# 3. `prune-images` and `prune-charts` run in parallel to delete release candidate images and charts
+#    up to this version plus aged untagged orphan container manifests.
 on:
   workflow_dispatch:
     inputs:
@@ -494,8 +494,8 @@ jobs:
               echo "::warning::Failed to delete superseded draft release $DRAFT_ID"
           fi
 
-  prune:
-    name: Prune Release Candidates
+  prune-images:
+    name: Prune Release Candidate Images
     needs: [version, plan, promote]
     if: ${{ !cancelled() && needs.version.outputs.version_type != 'none' && (inputs.dry_run || needs.promote.result == 'success') }}
     runs-on: ubuntu-26.04
@@ -576,6 +576,14 @@ jobs:
           validate: true
           dry-run: ${{ inputs.dry_run }}
 
+  prune-charts:
+    name: Prune Release Candidate Charts
+    needs: [version, plan, promote]
+    if: ${{ !cancelled() && needs.version.outputs.version_type != 'none' && (inputs.dry_run || needs.promote.result == 'success') }}
+    runs-on: ubuntu-26.04
+    permissions:
+      packages: write
+    steps:
       # Release candidate charts have no commit tag, so they are selected by version: every X.Y.Z-rc.N up to this
       # release. An RC of a lower version comes from a commit before a later commit raised the bump; a higher one, from
       # a commit merged after this release started, is kept.

@@ -65,6 +65,18 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # Under prebuilt: true, only the jre-build (jlink) stage is expensive and reusable across
+      # commits; exporting mode=max on every main push otherwise uploads ~210 MiB/arch of single-use
+      # JAR layers (~38s) and saturates the 10 GiB cache quota. Write to the BuildKit GHA cache only
+      # when Dockerfile changes (marker miss) or on non-prebuilt builds, and keep reads enabled always.
+      - name: Check BuildKit Dockerfile cache marker
+        id: buildkit-warm
+        if: inputs.prebuilt && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/buildkit-warm-${{ matrix.arch }}.marker
+          key: buildkit-dockerfile-warm-v1-${{ matrix.arch }}-${{ hashFiles('Dockerfile') }}
+
       - name: Build container image
         id: build
         uses: hononeko/actions/build-image@v1
@@ -78,7 +90,14 @@ jobs:
             WEB_STAGE=${{ inputs.prebuilt && 'prebuilt-web' || 'web-build' }}
             BACKEND_STAGE=${{ inputs.prebuilt && 'prebuilt-backend' || 'build' }}
           cache-scope: miru-${{ matrix.arch }}
+          cache-write: ${{ inputs.prebuilt && steps.buildkit-warm.outputs.cache-hit == 'true' && 'false' || 'auto' }}
           digest-artifact: digests-${{ matrix.arch }}
+
+      - name: Mark BuildKit Dockerfile cache warm
+        if: inputs.prebuilt && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.buildkit-warm.outputs.cache-hit != 'true'
+        env:
+          MARKER: ${{ runner.temp }}/buildkit-warm-${{ matrix.arch }}.marker
+        run: date -u +"%Y-%m-%dT%H:%M:%SZ" > "$MARKER"
 
       - name: Smoke test /healthz
         uses: hononeko/actions/smoke-test@v1
@@ -97,8 +116,9 @@ jobs:
             SQLITE_PATH=/data/miru.db
 
       # Trivy's built-in cache archives >1 GiB of DB/fanal blobs into GitHub Actions cache and
-      # still re-downloads the vuln DB when stale; skipping cache + limiting to vuln scanning
-      # cuts scan time from ~25-30s to ~7-8s and saves ~4 GiB of cache quota.
+      # still re-downloads the vuln DB when stale, so cache stays disabled. miru-all.jar is
+      # platform-independent JVM bytecode, so scan os+library on amd64 and os-only on arm64
+      # (avoiding a redundant ~1 GiB trivy-java-db download on arm64).
       - name: Scan image for CVEs (Trivy)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
@@ -107,7 +127,7 @@ jobs:
           format: table
           exit-code: "1"
           ignore-unfixed: true
-          vuln-type: os,library
+          vuln-type: ${{ matrix.arch == 'amd64' && 'os,library' || 'os' }}
           scanners: vuln
           severity: CRITICAL,HIGH
           cache: "false"

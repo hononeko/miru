@@ -32,6 +32,13 @@ jobs:
         with:
           pr-number: ${{ github.event.pull_request.number }}
 
+  artifacts:
+    name: "Snapshot: Build Artifacts"
+    needs: plan
+    uses: ./.github/workflows/artifacts.yml
+    permissions:
+      contents: read
+
   validate:
     name: "Snapshot: Build & Code Verification"
     needs: plan
@@ -39,9 +46,16 @@ jobs:
     permissions:
       contents: read
 
+  e2e:
+    name: "Snapshot: E2E (Playwright)"
+    needs: [plan, artifacts]
+    uses: ./.github/workflows/e2e.yml
+    permissions:
+      contents: read
+
   image:
     name: "Snapshot: Image Build & Smoke Test"
-    needs: [plan, validate]
+    needs: [plan, artifacts]
     uses: ./.github/workflows/image.yml
     with:
       push: true
@@ -54,7 +68,7 @@ jobs:
 
   publish:
     name: "Snapshot: Publish"
-    needs: [plan, image]
+    needs: [plan, validate, e2e, image]
     runs-on: ubuntu-26.04
     permissions:
       contents: read

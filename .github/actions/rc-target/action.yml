@@ -49,6 +49,7 @@ runs:
           charts/miru
           .github/actions/publish-chart
           .github/actions/rc-target
+          .github/workflows/artifacts.yml
           .github/workflows/image.yml
           .github/workflows/main.yml
           .github/workflows/validate.yml

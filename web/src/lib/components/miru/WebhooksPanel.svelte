@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onDestroy, onMount } from 'svelte';
+	import { onDestroy } from 'svelte';
 	import { flip } from 'svelte/animate';
 	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
 	import CheckCircle2 from '@lucide/svelte/icons/check-circle-2';
@@ -31,11 +31,10 @@
 	import ConfirmDialog from '$components/ui/ConfirmDialog.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import Sheet from '$components/ui/Sheet.svelte';
-	import { latestRequest } from '$lib/latestRequest';
 	import { createLogArrivalsTracker } from '$lib/logArrivals.svelte';
 	import { easeOutQuart, logEventIn, logEventOut, motionDuration } from '$lib/motion';
+	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
-	import { readRouteCache, writeRouteCache } from '$lib/routeCache';
 	import { cn } from '$lib/utils';
 
 	type ScopeableServer = {
@@ -248,8 +247,6 @@
 	]);
 
 	const DELIVERY_PAGE_SIZE = 20;
-	const WEBHOOKS_TARGETS_CACHE_KEY = 'admin:webhooks:targets';
-	const WEBHOOKS_DELIVERIES_CACHE_KEY = 'admin:webhooks:deliveries:default';
 
 	interface CachedWebhookTargets {
 		targets: WebhookTargetDto[];
@@ -261,42 +258,142 @@
 		totalCount: number;
 	}
 
-	const cachedTargets = readRouteCache<CachedWebhookTargets>(WEBHOOKS_TARGETS_CACHE_KEY);
-	const cachedDeliveries = readRouteCache<CachedWebhookDeliveries>(WEBHOOKS_DELIVERIES_CACHE_KEY);
+	let mutationError = $state<string | null>(null);
+	let deliveryStatusFilter = $state<'ALL' | WebhookDeliveryStatus>('ALL');
+	let loadedDeliveryStatusFilter = $state<'ALL' | WebhookDeliveryStatus>('ALL');
+	const DELIVERY_STATUS_OPTIONS: ReadonlyArray<SegmentOption<'ALL' | WebhookDeliveryStatus>> = [
+		{ value: 'ALL', label: 'All' },
+		{ value: 'DELIVERED', label: 'Delivered' },
+		{ value: 'RETRYING', label: 'Retrying' },
+		{ value: 'FAILED', label: 'Failed' }
+	];
+	let deliveryTargetFilter = $state<string>('ALL');
+	let loadedDeliveryTargetFilter = $state<string>('ALL');
+	let deliveryOffset = $state(0);
+	let expandedErrorIds = $state<Record<string, boolean>>({});
+	let expandedEventGroups = $state<Record<string, boolean>>({});
+	const deliveryArrivals = createLogArrivalsTracker();
 
-	let targets = $state<WebhookTargetDto[]>(cachedTargets?.targets ?? []);
-	let fetchedServers = $state<Array<ScopeableServer & { id: string }>>([]);
-	let encryptionKeyConfigured = $state(cachedTargets?.encryptionKeyConfigured ?? true);
-	let loadingTargets = $state(cachedTargets === null);
-	let refreshingTargets = $state(false);
-	let hasLoadedTargets = $state(cachedTargets !== null);
-	let panelError = $state<string | null>(null);
-	const startTargetsRequest = latestRequest();
-	let targetsRefreshTimer: ReturnType<typeof setTimeout> | null = null;
-	let deliveriesRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+	let nextDeliveryAnimate = false;
+	let nextExplicitArrivedIds: ReadonlyArray<string> | undefined = undefined;
 
-	function clearTargetsRefreshTimer() {
-		if (targetsRefreshTimer !== null) {
-			clearTimeout(targetsRefreshTimer);
-			targetsRefreshTimer = null;
-		}
+	function deliveryScopeKey(statusFilter: 'ALL' | WebhookDeliveryStatus, targetFilter: string): string {
+		return `${statusFilter}:${targetFilter}`;
 	}
 
-	function clearDeliveriesRefreshTimer() {
-		if (deliveriesRefreshTimer !== null) {
-			clearTimeout(deliveriesRefreshTimer);
-			deliveriesRefreshTimer = null;
-		}
+	function deliveryFingerprint(item: WebhookDeliveryDto): string {
+		return `${item.status}:${item.attemptCount}`;
 	}
+
+	const targetsQuery = createMiruQuery<CachedWebhookTargets>(() => ({
+		key: queryKeys.adminWebhooksTargets(),
+		fallbackError: 'Failed to load outbound webhooks',
+		fetcher: (signal) =>
+			api
+				.GET('/api/v1/admin/webhooks', { signal })
+				.then(unwrap)
+				.then((res) => ({
+					targets: res.targets,
+					encryptionKeyConfigured: res.encryptionKeyConfigured
+				}))
+	}));
+
+	const deliveriesQuery = createMiruQuery<CachedWebhookDeliveries>(() => {
+		const statusFilter = deliveryStatusFilter;
+		const targetFilter = deliveryTargetFilter;
+		const offset = deliveryOffset;
+		const isDefault = statusFilter === 'ALL' && targetFilter === 'ALL' && offset === 0;
+		return {
+			key: queryKeys.adminWebhooksDeliveries(statusFilter, targetFilter, offset),
+			cache: isDefault,
+			keepPreviousData: true,
+			fallbackError: 'Failed to load webhook deliveries',
+			fetcher: (signal) =>
+				api
+					.GET('/api/v1/admin/webhooks/deliveries', {
+						params: {
+							query: {
+								status: statusFilter === 'ALL' ? undefined : statusFilter,
+								targetId: targetFilter === 'ALL' ? undefined : targetFilter,
+								limit: DELIVERY_PAGE_SIZE,
+								offset
+							}
+						},
+						signal
+					})
+					.then(unwrap)
+					.then((data) => ({
+						items: data.items,
+						totalCount: data.totalCount
+					})),
+			onSuccess: (data) => {
+				const animate = nextDeliveryAnimate;
+				const explicitArrivedIds = nextExplicitArrivedIds;
+				nextDeliveryAnimate = false;
+				nextExplicitArrivedIds = undefined;
+				deliveryArrivals.commit(data.items, {
+					scopeKey: deliveryScopeKey(statusFilter, targetFilter),
+					offset,
+					getId: (d) => d.id,
+					getFingerprint: deliveryFingerprint,
+					animate,
+					explicitArrivedIds
+				});
+				loadedDeliveryStatusFilter = statusFilter;
+				loadedDeliveryTargetFilter = targetFilter;
+			}
+		};
+	});
+
+	if (deliveriesQuery.data !== null) {
+		deliveryArrivals.commit(deliveriesQuery.data.items, {
+			scopeKey: deliveryScopeKey('ALL', 'ALL'),
+			offset: 0,
+			getId: (d) => d.id,
+			getFingerprint: deliveryFingerprint,
+			animate: false
+		});
+	}
+
+	const serversQuery = createMiruQuery<Array<ScopeableServer & { id: string }>>(() => ({
+		key: propServers === undefined ? queryKeys.adminWebhooksServers() : null,
+		enabled: propServers === undefined,
+		cache: false,
+		fetcher: (signal) =>
+			api
+				.GET('/api/v1/servers', { signal })
+				.then(unwrap)
+				.then((res) =>
+					Array.isArray(res?.servers)
+						? res.servers
+								.filter((srv) => Boolean(srv.id && srv.id.trim()))
+								.map((srv) => ({
+									id: srv.id,
+									name: srv.name,
+									serverType: srv.serverType,
+									configured: srv.configured
+								}))
+						: []
+				)
+	}));
 
 	onDestroy(() => {
-		clearTargetsRefreshTimer();
-		clearDeliveriesRefreshTimer();
 		deliveryArrivals.dispose();
 	});
 
+	const targets = $derived(targetsQuery.data?.targets ?? []);
+	const encryptionKeyConfigured = $derived(targetsQuery.data?.encryptionKeyConfigured ?? true);
+	const loadingTargets = $derived(targetsQuery.loading);
+	const refreshingTargets = $derived(targetsQuery.refreshing);
+	const hasLoadedTargets = $derived(targetsQuery.hasLoaded);
+	const deliveries = $derived(deliveriesQuery.data?.items ?? []);
+	const deliveryTotalCount = $derived(deliveriesQuery.data?.totalCount ?? 0);
+	const loadingDeliveries = $derived(deliveriesQuery.fetching);
+	const refreshingDeliveries = $derived(deliveriesQuery.refreshing);
+	const panelError = $derived(mutationError ?? targetsQuery.error ?? deliveriesQuery.error);
+
 	const availableServers = $derived.by(() => {
-		const source = propServers ?? fetchedServers;
+		const source = propServers ?? (serversQuery.data ?? []);
 		return source.filter((srv): srv is ScopeableServer & { id: string } => Boolean(srv.id && srv.id.trim()));
 	});
 
@@ -311,42 +408,29 @@
 		return serverType;
 	}
 
-	let deliveries = $state<WebhookDeliveryDto[]>(cachedDeliveries?.items ?? []);
-	let deliveryTotalCount = $state(cachedDeliveries?.totalCount ?? 0);
-	let deliveryStatusFilter = $state<'ALL' | WebhookDeliveryStatus>('ALL');
-	let loadedDeliveryStatusFilter = $state<'ALL' | WebhookDeliveryStatus>('ALL');
-	const DELIVERY_STATUS_OPTIONS: ReadonlyArray<SegmentOption<'ALL' | WebhookDeliveryStatus>> = [
-		{ value: 'ALL', label: 'All' },
-		{ value: 'DELIVERED', label: 'Delivered' },
-		{ value: 'RETRYING', label: 'Retrying' },
-		{ value: 'FAILED', label: 'Failed' }
-	];
-	let deliveryTargetFilter = $state<string>('ALL');
-	let loadedDeliveryTargetFilter = $state<string>('ALL');
-	let deliveryOffset = $state(0);
-	let loadingDeliveries = $state(false);
-	let refreshingDeliveries = $state(false);
-	let expandedErrorIds = $state<Record<string, boolean>>({});
-	let expandedEventGroups = $state<Record<string, boolean>>({});
-	const startDeliveriesRequest = latestRequest();
-	const deliveryArrivals = createLogArrivalsTracker();
-
-	function deliveryScopeKey(statusFilter: 'ALL' | WebhookDeliveryStatus, targetFilter: string): string {
-		return `${statusFilter}:${targetFilter}`;
-	}
-
-	function deliveryFingerprint(item: WebhookDeliveryDto): string {
-		return `${item.status}:${item.attemptCount}`;
-	}
-
-	if (cachedDeliveries) {
-		deliveryArrivals.commit(cachedDeliveries.items, {
-			scopeKey: deliveryScopeKey('ALL', 'ALL'),
-			offset: 0,
-			getId: (d) => d.id,
-			getFingerprint: deliveryFingerprint,
-			animate: false
-		});
+	function loadDeliveries(
+		statusFilter: 'ALL' | WebhookDeliveryStatus = deliveryStatusFilter,
+		targetFilter: string = deliveryTargetFilter,
+		offset: number = deliveryOffset,
+		options: { animate?: boolean; explicitArrivedIds?: ReadonlyArray<string> } = {}
+	) {
+		const { animate = false, explicitArrivedIds } = options;
+		const sameKey =
+			statusFilter === deliveryStatusFilter &&
+			targetFilter === deliveryTargetFilter &&
+			offset === deliveryOffset;
+		if (!animate || !sameKey) {
+			deliveryArrivals.clear();
+		}
+		nextDeliveryAnimate = animate;
+		nextExplicitArrivedIds = explicitArrivedIds;
+		if (sameKey) {
+			return deliveriesQuery.refetch();
+		}
+		deliveryStatusFilter = statusFilter;
+		deliveryTargetFilter = targetFilter;
+		deliveryOffset = offset;
+		return Promise.resolve(null);
 	}
 
 	// Per-target transient states
@@ -419,135 +503,6 @@
 	let formClearAuthHeader = $state(false);
 	let formSubmitting = $state(false);
 	let formError = $state<string | null>(null);
-
-	async function loadTargets() {
-		const isLatest = startTargetsRequest();
-		clearTargetsRefreshTimer();
-		loadingTargets = !hasLoadedTargets;
-		if (hasLoadedTargets) {
-			targetsRefreshTimer = setTimeout(() => {
-				if (isLatest()) refreshingTargets = true;
-			}, 150);
-		}
-		panelError = null;
-		try {
-			const res = unwrap(await api.GET('/api/v1/admin/webhooks'));
-			if (!isLatest()) return;
-			targets = res.targets;
-			encryptionKeyConfigured = res.encryptionKeyConfigured;
-			hasLoadedTargets = true;
-			writeRouteCache<CachedWebhookTargets>(WEBHOOKS_TARGETS_CACHE_KEY, {
-				targets: res.targets,
-				encryptionKeyConfigured: res.encryptionKeyConfigured
-			});
-		} catch (e) {
-			if (!isLatest()) return;
-			panelError = e instanceof MiruApiError ? e.detail : 'Failed to load outbound webhooks';
-		} finally {
-			if (isLatest()) {
-				clearTargetsRefreshTimer();
-				loadingTargets = false;
-				refreshingTargets = false;
-			}
-		}
-	}
-
-	async function loadDeliveries(
-		statusFilter: 'ALL' | WebhookDeliveryStatus = deliveryStatusFilter,
-		targetFilter: string = deliveryTargetFilter,
-		offset: number = deliveryOffset,
-		options: { animate?: boolean; explicitArrivedIds?: ReadonlyArray<string> } = {}
-	) {
-		const { animate = false, explicitArrivedIds } = options;
-		const isLatest = startDeliveriesRequest();
-		clearDeliveriesRefreshTimer();
-		if (
-			!animate ||
-			statusFilter !== deliveryStatusFilter ||
-			targetFilter !== deliveryTargetFilter ||
-			offset !== deliveryOffset
-		) {
-			deliveryArrivals.clear();
-		}
-		deliveryStatusFilter = statusFilter;
-		deliveryTargetFilter = targetFilter;
-		deliveryOffset = offset;
-		loadingDeliveries = true;
-		if (deliveries.length > 0) {
-			deliveriesRefreshTimer = setTimeout(() => {
-				if (isLatest()) refreshingDeliveries = true;
-			}, 150);
-		}
-		try {
-			const data = unwrap(
-				await api.GET('/api/v1/admin/webhooks/deliveries', {
-					params: {
-						query: {
-							status: statusFilter === 'ALL' ? undefined : statusFilter,
-							targetId: targetFilter === 'ALL' ? undefined : targetFilter,
-							limit: DELIVERY_PAGE_SIZE,
-							offset
-						}
-					}
-				})
-			);
-			if (!isLatest()) return;
-			deliveryArrivals.commit(data.items, {
-				scopeKey: deliveryScopeKey(statusFilter, targetFilter),
-				offset,
-				getId: (d) => d.id,
-				getFingerprint: deliveryFingerprint,
-				animate,
-				explicitArrivedIds
-			});
-			deliveries = data.items;
-			deliveryTotalCount = data.totalCount;
-			loadedDeliveryStatusFilter = statusFilter;
-			loadedDeliveryTargetFilter = targetFilter;
-			if (statusFilter === 'ALL' && targetFilter === 'ALL' && offset === 0) {
-				writeRouteCache<CachedWebhookDeliveries>(WEBHOOKS_DELIVERIES_CACHE_KEY, {
-					items: data.items,
-					totalCount: data.totalCount
-				});
-			}
-		} catch (e) {
-			if (!isLatest()) return;
-			panelError = e instanceof MiruApiError ? e.detail : 'Failed to load webhook deliveries';
-		} finally {
-			if (isLatest()) {
-				clearDeliveriesRefreshTimer();
-				loadingDeliveries = false;
-				refreshingDeliveries = false;
-			}
-		}
-	}
-
-	async function loadServers() {
-		if (propServers !== undefined) return;
-		try {
-			const res = unwrap(await api.GET('/api/v1/servers'));
-			fetchedServers = Array.isArray(res?.servers)
-				? res.servers
-						.filter((srv) => Boolean(srv.id && srv.id.trim()))
-						.map((srv) => ({
-							id: srv.id,
-							name: srv.name,
-							serverType: srv.serverType,
-							configured: srv.configured
-						}))
-				: [];
-		} catch {
-			fetchedServers = [];
-		}
-	}
-
-	async function refreshAll() {
-		await Promise.all([loadTargets(), loadDeliveries(deliveryStatusFilter, deliveryTargetFilter, 0), loadServers()]);
-	}
-
-	onMount(() => {
-		void refreshAll();
-	});
 
 	function initExpandedEventGroups(selectedEvents: ReadonlyArray<WebhookEventType>) {
 		const next: Record<string, boolean> = {};
@@ -714,7 +669,10 @@
 						}
 					})
 				);
-				targets = targets.map((t) => (t.id === saved.id ? saved : t));
+				targetsQuery.setData((prev) => ({
+					targets: (prev?.targets ?? []).map((t) => (t.id === saved.id ? saved : t)),
+					encryptionKeyConfigured: prev?.encryptionKeyConfigured ?? true
+				}));
 			} else {
 				const created = unwrap(
 					await api.POST('/api/v1/admin/webhooks', {
@@ -739,7 +697,10 @@
 						}
 					})
 				);
-				targets = [...targets, created];
+				targetsQuery.setData((prev) => ({
+					targets: [...(prev?.targets ?? []), created],
+					encryptionKeyConfigured: prev?.encryptionKeyConfigured ?? true
+				}));
 			}
 			sheetOpen = false;
 		} catch (err) {
@@ -752,7 +713,7 @@
 	async function handleToggleEnabled(target: WebhookTargetDto) {
 		if (togglingTargetId === target.id) return;
 		togglingTargetId = target.id;
-		panelError = null;
+		mutationError = null;
 		try {
 			const updated = unwrap(
 				await api.PATCH('/api/v1/admin/webhooks/{id}', {
@@ -760,9 +721,12 @@
 					body: { enabled: !target.enabled }
 				})
 			);
-			targets = targets.map((t) => (t.id === updated.id ? updated : t));
+			targetsQuery.setData((prev) => ({
+				targets: (prev?.targets ?? []).map((t) => (t.id === updated.id ? updated : t)),
+				encryptionKeyConfigured: prev?.encryptionKeyConfigured ?? true
+			}));
 		} catch (err) {
-			panelError = err instanceof MiruApiError ? err.detail : 'Failed to toggle webhook target';
+			mutationError = err instanceof MiruApiError ? err.detail : 'Failed to toggle webhook target';
 		} finally {
 			togglingTargetId = null;
 		}
@@ -771,7 +735,7 @@
 	async function handleSendTest(target: WebhookTargetDto) {
 		if (testingTargetId === target.id) return;
 		testingTargetId = target.id;
-		panelError = null;
+		mutationError = null;
 		try {
 			const delivery = unwrap(
 				await api.POST('/api/v1/admin/webhooks/{id}/test', {
@@ -788,7 +752,7 @@
 				explicitArrivedIds: wasLaterPage ? (delivery?.id ? [delivery.id] : []) : undefined
 			});
 		} catch (err) {
-			panelError = err instanceof MiruApiError ? err.detail : 'Failed to dispatch test webhook';
+			mutationError = err instanceof MiruApiError ? err.detail : 'Failed to dispatch test webhook';
 		} finally {
 			testingTargetId = null;
 		}
@@ -804,7 +768,10 @@
 		} catch (err) {
 			return err instanceof MiruApiError ? err.detail : 'Failed to delete webhook target';
 		}
-		targets = targets.filter((t) => t.id !== id);
+		targetsQuery.setData((prev) => ({
+			targets: (prev?.targets ?? []).filter((t) => t.id !== id),
+			encryptionKeyConfigured: prev?.encryptionKeyConfigured ?? true
+		}));
 		const nextFilter = deliveryTargetFilter === id ? 'ALL' : deliveryTargetFilter;
 		await loadDeliveries(deliveryStatusFilter, nextFilter, 0);
 		return null;
@@ -1173,7 +1140,7 @@
 						<Button
 							variant="outline"
 							size="sm"
-							disabled={!canPrevPage || loadingDeliveries}
+							disabled={!canPrevPage || refreshingDeliveries}
 							onclick={() =>
 								void loadDeliveries(
 									deliveryStatusFilter,
@@ -1186,7 +1153,7 @@
 						<Button
 							variant="outline"
 							size="sm"
-							disabled={!canNextPage || loadingDeliveries}
+							disabled={!canNextPage || refreshingDeliveries}
 							onclick={() =>
 								void loadDeliveries(
 									deliveryStatusFilter,

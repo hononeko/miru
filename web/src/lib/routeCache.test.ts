@@ -1,14 +1,19 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PrincipalResponse } from '$api/types';
 import { authStore } from '$stores/auth.svelte';
 import {
 	ROUTE_CACHE_MAX_ENTRIES,
 	ROUTE_CACHE_TTL_MS,
+	activeRouteCacheScope,
 	clearRouteCache,
+	deleteRouteCacheKey,
 	evictCachedImageUrl,
+	invalidateRouteCachePrefix,
 	isCachedImageUrl,
 	markCachedImageUrl,
+	onRouteCacheClear,
 	readRouteCache,
+	readRouteCacheEntry,
 	writeRouteCache
 } from './routeCache';
 
@@ -81,5 +86,71 @@ describe('routeCache', () => {
 		clearRouteCache();
 		expect(isCachedImageUrl('/api/v1/media/m-1/thumb')).toBe(false);
 		expect(readRouteCache<number>(`k-${ROUTE_CACHE_MAX_ENTRIES + 4}`, 1_000)).toBeNull();
+	});
+
+	it('exposes activeRouteCacheScope across LOCAL, OIDC, NONE, unlinked, and logged-out states', () => {
+		const localAdmin = makePrincipal('acc-local');
+		authStore.authMode = 'local';
+		authStore.principal = localAdmin;
+		expect(activeRouteCacheScope()).toBe(authStore.principal);
+
+		const oidcViewer: PrincipalResponse = {
+			...makePrincipal('acc-oidc', 'USER', ['u-1']),
+			authProvider: 'OIDC'
+		};
+		authStore.authMode = 'oidc';
+		authStore.principal = oidcViewer;
+		expect(activeRouteCacheScope()).toBe(authStore.principal);
+
+		authStore.principal = makePrincipal('acc-unlinked', 'USER', []);
+		expect(activeRouteCacheScope()).toBeNull();
+
+		authStore.principal = null;
+		expect(activeRouteCacheScope()).toBeNull();
+
+		authStore.authMode = 'none';
+		const noneScope = activeRouteCacheScope();
+		expect(noneScope).not.toBeNull();
+		expect(typeof noneScope).toBe('object');
+		expect(activeRouteCacheScope()).toBe(noneScope);
+	});
+
+	it('returns entry timestamps, supports key deletion, prefix invalidation, and clear listeners', () => {
+		writeRouteCache('users:all', ['alice'], 5_000);
+		writeRouteCache('users:srv-1', ['bob'], 5_100);
+		writeRouteCache('history:users:all', ['alice'], 5_200);
+		writeRouteCache('libraries:all', ['movies'], 5_300);
+
+		expect(readRouteCacheEntry<string[]>('users:all', 5_500)).toEqual({
+			value: ['alice'],
+			writtenAtMs: 5_000
+		});
+		expect(readRouteCacheEntry<string[]>('users:all', 5_000 + ROUTE_CACHE_TTL_MS + 1)).toBeNull();
+
+		expect(deleteRouteCacheKey('users:srv-1')).toBe(true);
+		expect(deleteRouteCacheKey('users:srv-1')).toBe(false);
+		expect(readRouteCache('users:srv-1', 5_500)).toBeNull();
+
+		writeRouteCache('users:all', ['alice'], 5_000);
+		writeRouteCache('users:srv-2', ['carol'], 5_100);
+		expect(invalidateRouteCachePrefix('users:')).toBe(2);
+		expect(readRouteCache('users:all', 5_500)).toBeNull();
+		expect(readRouteCache('users:srv-2', 5_500)).toBeNull();
+		expect(readRouteCache('history:users:all', 5_500)).toEqual(['alice']);
+		expect(readRouteCache('libraries:all', 5_500)).toEqual(['movies']);
+
+		const listenerA = vi.fn();
+		const listenerB = vi.fn();
+		const unsubA = onRouteCacheClear(listenerA);
+		const unsubB = onRouteCacheClear(listenerB);
+		clearRouteCache();
+		expect(listenerA).toHaveBeenCalledTimes(1);
+		expect(listenerB).toHaveBeenCalledTimes(1);
+
+		unsubA();
+		clearRouteCache();
+		expect(listenerA).toHaveBeenCalledTimes(1);
+		expect(listenerB).toHaveBeenCalledTimes(2);
+		unsubB();
 	});
 });

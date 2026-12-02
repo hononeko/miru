@@ -50,3 +50,15 @@ export function getWrappedYearOptions(
 	}
 	return Array.from(set).sort((a, b) => b - a);
 }
+
+/**
+ * Returns true when `year` is strictly before the current calendar year in `timeZone`
+ * (immutable historical Wrapped year that can safely use an opt-in `staleTimeMs`).
+ */
+export function isCompletedWrappedYear(
+	year: number,
+	now: Date = new Date(),
+	timeZone?: string | null
+): boolean {
+	return year < getZonedDateTimeParts(now.getTime(), timeZone).year;
+}

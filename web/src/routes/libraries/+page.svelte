@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { onDestroy, onMount } from 'svelte';
 	import Archive from '@lucide/svelte/icons/archive';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 	import Clock from '@lucide/svelte/icons/clock';
@@ -33,9 +32,12 @@
 	import ServerFilterBar from '$components/miru/ServerFilterBar.svelte';
 	import UnlinkedUserEmptyState from '$components/miru/UnlinkedUserEmptyState.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
-	import { latestRequest } from '$lib/latestRequest';
+	import {
+		createMiruQuery,
+		invalidateMiruQueries,
+		queryKeys
+	} from '$lib/query/createMiruQuery.svelte';
 	import { groupRecentMediaItems } from '$lib/recentMedia';
-	import { readRouteCache, writeRouteCache } from '$lib/routeCache';
 	import { authStore } from '$stores/auth.svelte';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { serversStore } from '$stores/servers.svelte';
@@ -61,45 +63,97 @@
 	const RECENT_LIMIT = 12;
 	const RECENT_COLLAPSED_COUNT = 6;
 
-	const librariesCacheKey = (serverId: string | null) => `libraries:${serverId ?? 'all'}`;
-	const recentCacheKey = (serverId: string | null) => `libraries:recent:${serverId ?? 'all'}`;
-	const hygieneCacheKey = (serverId: string | null) => `libraries:hygiene:${serverId ?? 'all'}`;
-
-	const initialLibraries = readRouteCache<LibrarySectionResponse[]>(librariesCacheKey(null));
-	const initialRecent = readRouteCache<RecentMediaItemResponse[]>(recentCacheKey(null));
-	const initialHygiene = authStore.isAdmin
-		? readRouteCache<LibraryHygieneSummaryResponse>(hygieneCacheKey(null))
-		: null;
-
-	let libraries = $state<LibrarySectionResponse[]>(initialLibraries ?? []);
-	let recentItems = $state<RecentMediaItemResponse[]>(initialRecent ?? []);
-	let hygiene = $state<LibraryHygieneSummaryResponse | null>(initialHygiene);
 	let selectedServerId = $state<string | null>(null);
-	let loadedServerId = $state<string | null>(null);
 	let sortBy = $state<LibrarySortMode>('size');
 	let groupByServer = $state(false);
 	let animateGrouping = $state(false);
 	let showAllRecent = $state(false);
-	let loadingList = $state(initialLibraries === null);
-	let loadingHygiene = $state(authStore.isAdmin && initialHygiene === null);
-	let hasLoaded = $state(initialLibraries !== null);
-	let refreshing = $state(false);
 	let syncing = $state(false);
 	let syncNotice = $state<string | null>(null);
-	let error = $state<string | null>(null);
-	let plexStatus = $state<PlexConnectionStatus | null>(readRouteCache<PlexConnectionStatus>('live:plexStatus'));
+	let syncError = $state<string | null>(null);
 
-	const startLibrariesRequest = latestRequest();
-	let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+	const plexStatusQuery = createMiruQuery<PlexConnectionStatus>(() => ({
+		key: queryKeys.livePlexStatus(),
+		enabled: authStore.isAdmin,
+		fetcher: (signal) => api.GET('/api/v1/admin/plex/status', { signal }).then(unwrap)
+	}));
 
-	function clearRefreshTimer() {
-		if (refreshTimer !== null) {
-			clearTimeout(refreshTimer);
-			refreshTimer = null;
-		}
-	}
+	const librariesQuery = createMiruQuery<LibrarySectionResponse[]>(() => {
+		const sid = selectedServerId;
+		return {
+			key: queryKeys.libraries(sid),
+			enabled: !authStore.isUnlinkedUser,
+			keepPreviousData: true,
+			fallbackError: 'Failed to load library sections',
+			fetcher: (signal) =>
+				api
+					.GET('/api/v1/libraries', {
+						...(sid ? { params: { query: { serverId: sid } } } : {}),
+						signal
+					})
+					.then(unwrap)
+					.then((res) => res.libraries)
+		};
+	});
 
-	onDestroy(clearRefreshTimer);
+	const recentQuery = createMiruQuery<RecentMediaItemResponse[]>(() => {
+		const sid = selectedServerId;
+		return {
+			key: queryKeys.librariesRecent(sid),
+			enabled: !authStore.isUnlinkedUser,
+			keepPreviousData: true,
+			fetcher: (signal) =>
+				api
+					.GET('/api/v1/libraries/recent', {
+						params: {
+							query: {
+								limit: RECENT_LIMIT,
+								...(sid ? { serverId: sid } : {})
+							}
+						},
+						signal
+					})
+					.then(unwrap)
+					.then((res) => res.items)
+		};
+	});
+
+	const hygieneQuery = createMiruQuery<LibraryHygieneSummaryResponse>(() => {
+		const sid = selectedServerId;
+		return {
+			key: queryKeys.librariesHygiene(sid),
+			enabled: authStore.isAdmin && !authStore.isUnlinkedUser,
+			keepPreviousData: false,
+			clearOnError: true,
+			fetcher: (signal) =>
+				api
+					.GET('/api/v1/libraries/hygiene', {
+						params: {
+							query: {
+								...(sid ? { serverId: sid } : {})
+							}
+						},
+						signal
+					})
+					.then(unwrap)
+		};
+	});
+
+	const plexStatus = $derived(plexStatusQuery.data);
+	const libraries = $derived(librariesQuery.data ?? []);
+	const recentItems = $derived(recentQuery.data ?? []);
+	const hygiene = $derived(authStore.isAdmin ? hygieneQuery.data : null);
+	const loadingList = $derived(librariesQuery.loading);
+	const loadingHygiene = $derived(authStore.isAdmin && hygieneQuery.loading);
+	const hasLoaded = $derived(librariesQuery.hasLoaded);
+	const refreshing = $derived(librariesQuery.refreshing);
+	const error = $derived(syncError ?? librariesQuery.error);
+	const loadedServerId = $derived.by(() => {
+		const dk = librariesQuery.dataKey;
+		if (!dk || !dk.startsWith('libraries:')) return null;
+		const seg = dk.slice('libraries:'.length);
+		return seg === 'all' ? null : seg;
+	});
 
 	function libraryKey(lib: Pick<LibrarySectionResponse, 'serverId' | 'sectionKey'>): string {
 		return `${lib.serverId}:${lib.sectionKey}`;
@@ -154,147 +208,11 @@
 		}
 	}
 
-	$effect(() => {
-		if (authStore.isAdmin) {
-			void api
-				.GET('/api/v1/admin/plex/status')
-				.then((res) => {
-					if (res.data) {
-						plexStatus = res.data;
-						writeRouteCache('live:plexStatus', res.data);
-					}
-				})
-				.catch(() => {});
-		}
-	});
-
-	async function loadLibraries(serverFilter: string | null = selectedServerId) {
-		const isLatest = startLibrariesRequest();
-		clearRefreshTimer();
-		if (authStore.isUnlinkedUser) {
-			libraries = [];
-			recentItems = [];
-			hygiene = null;
-			error = null;
-			loadingList = false;
-			loadingHygiene = false;
-			refreshing = false;
-			hasLoaded = true;
-			return;
-		}
-
-		const libKey = librariesCacheKey(serverFilter);
-		const recKey = recentCacheKey(serverFilter);
-		const hygKey = hygieneCacheKey(serverFilter);
-		const cachedLibs = readRouteCache<LibrarySectionResponse[]>(libKey);
-		const cachedRecent = readRouteCache<RecentMediaItemResponse[]>(recKey);
-		const cachedHygiene = authStore.isAdmin ? readRouteCache<LibraryHygieneSummaryResponse>(hygKey) : null;
-
-		if (serverFilter !== loadedServerId) {
-			if (cachedLibs) {
-				libraries = cachedLibs;
-				loadedServerId = serverFilter;
-				hasLoaded = true;
-				loadingList = false;
-			} else if (!hasLoaded) {
-				loadingList = true;
-			}
-			if (cachedRecent) {
-				recentItems = cachedRecent;
-			}
-			if (authStore.isAdmin) {
-				hygiene = cachedHygiene;
-				loadingHygiene = cachedHygiene === null;
-			} else {
-				hygiene = null;
-				loadingHygiene = false;
-			}
-		} else if (!hasLoaded) {
-			loadingList = true;
-		}
-
-		error = null;
-		if (hasLoaded) {
-			refreshTimer = setTimeout(() => {
-				if (isLatest()) refreshing = true;
-			}, 150);
-		}
-
-		const recentPromise = api
-			.GET('/api/v1/libraries/recent', {
-				params: {
-					query: {
-						limit: RECENT_LIMIT,
-						...(serverFilter ? { serverId: serverFilter } : {})
-					}
-				}
-			})
-			.then((res) => {
-				if (!isLatest()) return;
-				const parsed = unwrap(res);
-				recentItems = parsed.items;
-				writeRouteCache(recKey, parsed.items);
-			})
-			.catch(() => {
-				if (!isLatest()) return;
-				if (!cachedRecent) recentItems = [];
-			});
-
-		const hygienePromise = authStore.isAdmin
-			? api
-					.GET('/api/v1/libraries/hygiene', {
-						params: {
-							query: {
-								...(serverFilter ? { serverId: serverFilter } : {})
-							}
-						}
-					})
-					.then((res) => {
-						if (!isLatest()) return;
-						const parsed = unwrap(res);
-						hygiene = parsed;
-						writeRouteCache(hygKey, parsed);
-					})
-					.catch(() => {
-						if (!isLatest()) return;
-						if (!cachedHygiene) hygiene = null;
-					})
-					.finally(() => {
-						if (isLatest()) loadingHygiene = false;
-					})
-			: Promise.resolve();
-
-		try {
-			const res = unwrap(
-				await api.GET(
-					'/api/v1/libraries',
-					serverFilter ? { params: { query: { serverId: serverFilter } } } : undefined
-				)
-			);
-			if (!isLatest()) return;
-			libraries = res.libraries;
-			loadedServerId = serverFilter;
-			hasLoaded = true;
-			writeRouteCache(libKey, res.libraries);
-		} catch (e) {
-			if (!isLatest()) return;
-			error = e instanceof MiruApiError ? e.detail : 'Failed to load library sections';
-		} finally {
-			if (isLatest()) {
-				clearRefreshTimer();
-				loadingList = false;
-				refreshing = false;
-			}
-		}
-
-		await Promise.allSettled([recentPromise, hygienePromise]);
-	}
-
 	async function triggerSync() {
 		if (syncing) return;
 		syncing = true;
 		syncNotice = null;
-		error = null;
+		syncError = null;
 		try {
 			const summary = unwrap(
 				await api.POST('/api/v1/libraries/sync', {
@@ -307,22 +225,17 @@
 				})
 			);
 			syncNotice = `Synced ${formatCount(summary.syncedSections, 'section', 'sections')} (${formatCount(summary.totalItemsSynced, 'item', 'items')})`;
-			await loadLibraries(selectedServerId);
+			await invalidateMiruQueries('libraries:');
 		} catch (e) {
-			error = e instanceof MiruApiError ? e.detail : 'Library sync failed';
+			syncError = e instanceof MiruApiError ? e.detail : 'Library sync failed';
 		} finally {
 			syncing = false;
 		}
 	}
 
-	onMount(() => {
-		void loadLibraries(selectedServerId);
-	});
-
 	$effect(() => {
 		if (selectedServerId && serversStore.loaded && !serversStore.byId(selectedServerId)) {
 			selectedServerId = null;
-			void loadLibraries(null);
 		}
 	});
 
@@ -648,7 +561,7 @@
 			if (serverId === selectedServerId) return;
 			selectedServerId = serverId;
 			showAllRecent = false;
-			void loadLibraries(serverId);
+			syncError = null;
 		}}
 	/>
 
@@ -730,7 +643,7 @@
 						label: 'Show all servers',
 						onclick: () => {
 							selectedServerId = null;
-							void loadLibraries(null);
+							syncError = null;
 						}
 					}}
 				/>

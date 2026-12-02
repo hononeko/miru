@@ -141,7 +141,8 @@ describe('PersonalHighlightsPeek', () => {
 
 		const region = await screen.findByRole('region', { name: 'Spooky Season' });
 		expect(getSpy).toHaveBeenCalledWith('/api/v1/stats/highlights/current', {
-			params: { query: { tz: 'America/New_York' } }
+			params: { query: { tz: 'America/New_York' } },
+			signal: expect.any(AbortSignal)
 		});
 		expect(within(region).getByRole('link', { name: /View in Profile/ }).getAttribute('href')).toBe(
 			'/profile'

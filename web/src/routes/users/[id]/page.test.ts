@@ -342,13 +342,15 @@ describe('User profile Most Rewatched card', () => {
 		await fireEvent.click(screen.getByRole('button', { name: /Studio Jellyfin/, pressed: false }));
 		await waitFor(() => {
 			expect(getSpy).toHaveBeenCalledWith('/api/v1/users/{id}', {
-				params: { path: { id: 'u-1' }, query: { serverId: 'srv-jf' } }
+				params: { path: { id: 'u-1' }, query: { serverId: 'srv-jf' } },
+				signal: expect.any(AbortSignal)
 			});
 			expect(getSpy).toHaveBeenCalledWith('/api/v1/users/{id}/stats', {
 				params: {
 					path: { id: 'u-1' },
 					query: { range: '30d', metric: 'plays', serverId: 'srv-jf', ...(expectedTz ? { tz: expectedTz } : {}) }
-				}
+				},
+				signal: expect.any(AbortSignal)
 			});
 		});
 		// Year in Review stays aggregated across all servers and never sends serverId
@@ -364,7 +366,8 @@ describe('User profile Most Rewatched card', () => {
 					metric: 'plays',
 					...(expectedTz ? { tz: expectedTz } : {})
 				}
-			}
+			},
+			signal: expect.any(AbortSignal)
 		});
 	});
 });
@@ -1189,7 +1192,8 @@ describe('User profile flicker prevention (MRU-131)', () => {
 					params: {
 						path: { year: 2025 },
 						query: expect.objectContaining({ tz: 'UTC' })
-					}
+					},
+					signal: expect.any(AbortSignal)
 				});
 			});
 			expect(screen.queryByRole('radio', { name: '2026' })).toBeNull();
@@ -1201,10 +1205,12 @@ describe('User profile flicker prevention (MRU-131)', () => {
 					params: {
 						path: { year: 2026 },
 						query: expect.objectContaining({ tz: 'Asia/Tokyo' })
-					}
+					},
+					signal: expect.any(AbortSignal)
 				});
 			});
-			expect(screen.getByRole('radio', { name: '2026' }).getAttribute('aria-checked')).toBe('true');
+			const radio2026 = await screen.findByRole('radio', { name: '2026' });
+			expect(radio2026.getAttribute('aria-checked')).toBe('true');
 		} finally {
 			vi.useRealTimers();
 			preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES };

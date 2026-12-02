@@ -271,7 +271,8 @@ describe('ViewingHeatmap cell popover', () => {
 		const from = '2026-11-20T21:00:00.000Z';
 		const to = '2026-11-20T21:59:59.999Z';
 		expect(getSpy).toHaveBeenCalledWith('/api/v1/history', {
-			params: { query: { from, to, serverId: 'srv-plex', page: 1, pageSize: 5 } }
+			params: { query: { from, to, serverId: 'srv-plex', page: 1, pageSize: 5 } },
+			signal: expect.any(AbortSignal)
 		});
 		const content = await screen.findByTestId('heatmap-cell-popover');
 		expect(peakCell().getAttribute('aria-expanded')).toBe('true');
@@ -320,7 +321,8 @@ describe('ViewingHeatmap cell popover', () => {
 		);
 		// No server filter on the dashboard means none on the request
 		expect(getSpy.mock.calls[0][1]).toEqual({
-			params: { query: expect.objectContaining({ serverId: undefined }) }
+			params: { query: expect.objectContaining({ serverId: undefined }) },
+			signal: expect.any(AbortSignal)
 		});
 	});
 
@@ -424,7 +426,8 @@ describe('ViewingHeatmap mobile / compact view', () => {
 					page: 1,
 					pageSize: 5
 				}
-			}
+			},
+			signal: expect.any(AbortSignal)
 		});
 
 		// Switching to an empty hour in the same block shows empty copy without fetching
@@ -502,7 +505,8 @@ describe('ViewingHeatmap mobile / compact view', () => {
 						from: '2026-11-20T23:00:00.000Z',
 						to: '2026-11-20T23:59:59.999Z'
 					})
-				}
+				},
+				signal: expect.any(AbortSignal)
 			})
 		);
 

@@ -117,7 +117,8 @@ describe('Year in Review (/wrapped)', () => {
 			params: {
 				path: { year: currentYear },
 				query: { metric: 'plays', ...(expectedTz ? { tz: expectedTz } : {}) }
-			}
+			},
+			signal: expect.any(AbortSignal)
 		});
 		expect(screen.queryByRole('radiogroup', { name: 'Year in Review scope' })).toBeNull();
 		expect(screen.getByRole('heading', { name: `Monthly Activity (${currentYear})` })).toBeTruthy();
@@ -139,7 +140,8 @@ describe('Year in Review (/wrapped)', () => {
 				params: {
 					path: { year: currentYear - 1 },
 					query: { metric: 'plays', ...(expectedTz ? { tz: expectedTz } : {}) }
-				}
+				},
+				signal: expect.any(AbortSignal)
 			})
 		);
 	});
@@ -184,7 +186,8 @@ describe('Year in Review (/wrapped)', () => {
 			params: {
 				path: { year: currentYear },
 				query: { metric: 'plays', userId: 'acc-admin', ...(expectedTz ? { tz: expectedTz } : {}) }
-			}
+			},
+			signal: expect.any(AbortSignal)
 		});
 
 		// Switch to Server-wide: omits userId while keeping tz for the year boundary, and updates subtitle + movie list
@@ -195,7 +198,8 @@ describe('Year in Review (/wrapped)', () => {
 			params: {
 				path: { year: currentYear },
 				query: { metric: 'plays', ...(expectedTz ? { tz: expectedTz } : {}) }
-			}
+			},
+			signal: expect.any(AbortSignal)
 		});
 
 		// Switching back to My Review immediately restores cached personal payload without mixing scopes
@@ -225,7 +229,8 @@ describe('Year in Review (/wrapped)', () => {
 			params: {
 				path: { year: currentYear },
 				query: { metric: 'plays', ...(expectedTz ? { tz: expectedTz } : {}) }
-			}
+			},
+			signal: expect.any(AbortSignal)
 		});
 	});
 
@@ -257,7 +262,8 @@ describe('Year in Review (/wrapped)', () => {
 			params: {
 				path: { year: targetYear },
 				query: { metric: 'plays', userId: 'u-bob', ...(expectedTz ? { tz: expectedTz } : {}) }
-			}
+			},
+			signal: expect.any(AbortSignal)
 		});
 		expect(screen.queryByRole('radiogroup', { name: 'Year in Review scope' })).toBeNull();
 		expect(screen.getByText('Bob Viewer')).toBeTruthy();
@@ -282,7 +288,8 @@ describe('Year in Review (/wrapped)', () => {
 			params: {
 				path: { year: currentYear },
 				query: { metric: 'plays', ...(expectedTz ? { tz: expectedTz } : {}) }
-			}
+			},
+			signal: expect.any(AbortSignal)
 		});
 		expect(screen.queryByRole('link', { name: /User profile/ })).toBeNull();
 	});
@@ -498,7 +505,8 @@ describe('Year in Review (/wrapped)', () => {
 			params: {
 				path: { year: currentYear },
 				query: { metric: 'plays', ...(expectedTz ? { tz: expectedTz } : {}) }
-			}
+			},
+			signal: expect.any(AbortSignal)
 		});
 	});
 
@@ -801,7 +809,8 @@ describe('Year in Review (/wrapped)', () => {
 						metric: 'plays',
 						tz: 'Asia/Tokyo'
 					}
-				}
+				},
+				signal: expect.any(AbortSignal)
 			});
 		});
 
@@ -819,7 +828,8 @@ describe('Year in Review (/wrapped)', () => {
 						metric: 'plays',
 						tz: 'Europe/London'
 					}
-				}
+				},
+				signal: expect.any(AbortSignal)
 			});
 		});
 	});
@@ -843,7 +853,8 @@ describe('Year in Review (/wrapped)', () => {
 					params: {
 						path: { year: 2025 },
 						query: expect.objectContaining({ metric: 'plays' })
-					}
+					},
+					signal: expect.any(AbortSignal)
 				});
 			});
 			expect(screen.getByRole('radio', { name: '2025' })).toBeTruthy();
@@ -862,7 +873,8 @@ describe('Year in Review (/wrapped)', () => {
 					params: {
 						path: { year: 2026 },
 						query: expect.objectContaining({ metric: 'plays' })
-					}
+					},
+					signal: expect.any(AbortSignal)
 				});
 			});
 			expect(screen.getByRole('radio', { name: '2026' })).toBeTruthy();
@@ -894,7 +906,8 @@ describe('Year in Review (/wrapped)', () => {
 					params: {
 						path: { year: 2025 },
 						query: expect.objectContaining({ tz: 'UTC' })
-					}
+					},
+					signal: expect.any(AbortSignal)
 				});
 			});
 			expect(screen.queryByRole('radio', { name: '2026' })).toBeNull();
@@ -906,7 +919,8 @@ describe('Year in Review (/wrapped)', () => {
 					params: {
 						path: { year: 2026 },
 						query: expect.objectContaining({ tz: 'Asia/Tokyo' })
-					}
+					},
+					signal: expect.any(AbortSignal)
 				});
 			});
 			expect(screen.getByRole('radio', { name: '2026' }).getAttribute('aria-checked')).toBe('true');
@@ -914,5 +928,37 @@ describe('Year in Review (/wrapped)', () => {
 			vi.useRealTimers();
 			preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES };
 		}
+	});
+
+	it('skips redundant backend fetches on repeat visits to completed past years while revalidating the current year', async () => {
+		const pastYear = currentYear - 1;
+		const getSpy = vi.spyOn(api, 'GET').mockImplementation((async (_url: string, opts?: { params?: { path?: { year?: number } } }) => {
+			const year = opts?.params?.path?.year ?? currentYear;
+			return {
+				data: makeWrapped(year, 12),
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
+
+		// Completed past year: second visit within session reuses cache without extra GET
+		pageState.url = new URL(`http://localhost/wrapped?year=${pastYear}`);
+		render(WrappedPage);
+		await waitFor(() => expect(screen.getAllByText('Spirited Away').length).toBeGreaterThanOrEqual(1));
+		expect(getSpy).toHaveBeenCalledTimes(1);
+
+		cleanup();
+		render(WrappedPage);
+		expect(screen.getAllByText('Spirited Away').length).toBeGreaterThanOrEqual(1);
+		expect(getSpy).toHaveBeenCalledTimes(1);
+
+		// Current in-progress year: second visit still revalidates in background (staleTimeMs = 0)
+		cleanup();
+		pageState.url = new URL(`http://localhost/wrapped?year=${currentYear}`);
+		render(WrappedPage);
+		await waitFor(() => expect(getSpy).toHaveBeenCalledTimes(2));
+
+		cleanup();
+		render(WrappedPage);
+		await waitFor(() => expect(getSpy).toHaveBeenCalledTimes(3));
 	});
 });

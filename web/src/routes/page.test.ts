@@ -417,7 +417,8 @@ describe('Live Activity page', () => {
 						sortDir: 'desc',
 						serverId: 'srv-jf'
 					}
-				}
+				},
+				signal: expect.any(AbortSignal)
 			});
 		});
 

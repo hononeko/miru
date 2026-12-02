@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { onDestroy, untrack } from 'svelte';
 	import { page } from '$app/state';
 	import Lock from '@lucide/svelte/icons/lock';
 	import BackLink from '$components/ui/BackLink.svelte';
@@ -10,8 +9,7 @@
 	import LibrarySectionDetail from '$components/miru/LibrarySectionDetail.svelte';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import UnlinkedUserEmptyState from '$components/miru/UnlinkedUserEmptyState.svelte';
-	import { latestRequest } from '$lib/latestRequest';
-	import { readRouteCache, writeRouteCache } from '$lib/routeCache';
+	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
 	import { authStore } from '$stores/auth.svelte';
 	import { serversStore } from '$stores/servers.svelte';
 	import { cn, formatBytes, formatCount } from '$lib/utils';
@@ -21,8 +19,12 @@
 		recentItems: RecentMediaItemResponse[];
 	}
 
-	const sectionCacheKey = (key: string, serverId: string | null) =>
-		`library:${serverId ?? 'default'}:${key}`;
+	function sameSectionKey(prevKey: string, nextKey: string): boolean {
+		// libraries:section:<serverId>:<sectionKey>
+		const prevIdx = prevKey.lastIndexOf(':');
+		const nextIdx = nextKey.lastIndexOf(':');
+		return prevIdx >= 0 && nextIdx >= 0 && prevKey.slice(prevIdx + 1) === nextKey.slice(nextIdx + 1);
+	}
 
 	const sectionKey = $derived(page.params.key ?? '');
 	const requestedServerId = $derived(page.url.searchParams.get('serverId')?.trim() || null);
@@ -30,108 +32,52 @@
 		page.url.searchParams.get('tab') === 'hygiene' ? 'hygiene' : 'overview'
 	);
 
-	let stats = $state<LibraryStatsResponse | null>(null);
-	let recentItems = $state<RecentMediaItemResponse[]>([]);
-	let loading = $state(true);
-	let refreshing = $state(false);
-	let accessDenied = $state(false);
-	let error = $state<string | null>(null);
-
-	const startSectionRequest = latestRequest();
-	let refreshTimer: ReturnType<typeof setTimeout> | null = null;
-
-	function clearRefreshTimer() {
-		if (refreshTimer !== null) {
-			clearTimeout(refreshTimer);
-			refreshTimer = null;
-		}
-	}
-
-	onDestroy(clearRefreshTimer);
-
-	async function loadSection(key: string, serverId: string | null) {
-		if (!key) return;
-		const isLatest = startSectionRequest();
-		clearRefreshTimer();
-		if (authStore.isUnlinkedUser) {
-			stats = null;
-			recentItems = [];
-			loading = false;
-			refreshing = false;
-			accessDenied = false;
-			error = null;
-			return;
-		}
-		const cacheKey = sectionCacheKey(key, serverId);
-		const cached = readRouteCache<LibrarySectionSnapshot>(cacheKey);
-		if (cached) {
-			stats = cached.stats;
-			recentItems = cached.recentItems;
-			loading = false;
-		} else {
-			loading = stats === null || stats.section.sectionKey !== key;
-		}
-		if (stats !== null && stats.section.sectionKey === key) {
-			refreshTimer = setTimeout(() => {
-				if (isLatest()) refreshing = true;
-			}, 150);
-		}
-		accessDenied = false;
-		error = null;
-		try {
-			const [sRes, rRes] = await Promise.all([
-				api.GET('/api/v1/libraries/{id}/stats', {
-					params: {
-						path: { id: key },
-						...(serverId ? { query: { serverId } } : {})
-					}
-				}),
-				api.GET('/api/v1/libraries/{id}/recent', {
-					params: {
-						path: { id: key },
-						query: {
-							limit: 12,
-							...(serverId ? { serverId } : {})
-						}
-					}
-				})
-			]);
-			if (!isLatest()) return;
-			const nextStats = unwrap(sRes);
-			const nextRecent = unwrap(rRes).items;
-			stats = nextStats;
-			recentItems = nextRecent;
-			writeRouteCache<LibrarySectionSnapshot>(cacheKey, {
-				stats: nextStats,
-				recentItems: nextRecent
-			});
-		} catch (e) {
-			if (!isLatest()) return;
-			stats = null;
-			recentItems = [];
-			if (e instanceof MiruApiError && (e.status === 403 || e.status === 404)) {
-				accessDenied = true;
-				error = e.detail;
-			} else {
-				error = e instanceof MiruApiError ? e.detail : 'Failed to load library section';
-			}
-		} finally {
-			if (isLatest()) {
-				clearRefreshTimer();
-				loading = false;
-				refreshing = false;
-			}
-		}
-	}
-
-	$effect(() => {
+	const sectionQuery = createMiruQuery<LibrarySectionSnapshot>(() => {
 		const key = sectionKey;
 		const sid = requestedServerId;
-		void authStore.isUnlinkedUser;
-		untrack(() => {
-			void loadSection(key, sid);
-		});
+		return {
+			key: key ? queryKeys.librarySection(key, sid) : null,
+			enabled: !authStore.isUnlinkedUser && Boolean(key),
+			keepPreviousData: sameSectionKey,
+			clearOnError: true,
+			fallbackError: 'Failed to load library section',
+			fetcher: async (signal) => {
+				const [sRes, rRes] = await Promise.all([
+					api.GET('/api/v1/libraries/{id}/stats', {
+						params: {
+							path: { id: key },
+							...(sid ? { query: { serverId: sid } } : {})
+						},
+						signal
+					}),
+					api.GET('/api/v1/libraries/{id}/recent', {
+						params: {
+							path: { id: key },
+							query: {
+								limit: 12,
+								...(sid ? { serverId: sid } : {})
+							}
+						},
+						signal
+					})
+				]);
+				return {
+					stats: unwrap(sRes),
+					recentItems: unwrap(rRes).items
+				};
+			}
+		};
 	});
+
+	const stats = $derived(sectionQuery.data?.stats ?? null);
+	const recentItems = $derived(sectionQuery.data?.recentItems ?? []);
+	const loading = $derived(sectionQuery.loading);
+	const refreshing = $derived(sectionQuery.refreshing);
+	const error = $derived(sectionQuery.error);
+	const accessDenied = $derived(
+		sectionQuery.errorObject instanceof MiruApiError &&
+			(sectionQuery.errorObject.status === 403 || sectionQuery.errorObject.status === 404)
+	);
 </script>
 
 <svelte:head>

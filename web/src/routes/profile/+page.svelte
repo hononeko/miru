@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { tick, untrack } from 'svelte';
+	import { tick } from 'svelte';
 	import Camera from '@lucide/svelte/icons/camera';
 	import Check from '@lucide/svelte/icons/check';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
@@ -30,11 +30,14 @@
 	import SignOutConfirmation from '$components/miru/SignOutConfirmation.svelte';
 	import WrappedPatternIcon from '$components/miru/WrappedPatternIcon.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
-	import { latestRequest } from '$lib/latestRequest';
-	import { readRouteCache, writeRouteCache } from '$lib/routeCache';
+	import {
+		createMiruQuery,
+		invalidateMiruQueries,
+		queryKeys
+	} from '$lib/query/createMiruQuery.svelte';
+	import { ROUTE_CACHE_TTL_MS } from '$lib/routeCache';
 	import { cn, formatPreferencePreview, validatePassword } from '$lib/utils';
 	import {
-		buildPersonalHighlightsCacheKey,
 		clearDismissedHighlightsWindowKey,
 		formatPatternEyebrow,
 		getPatternThemeAccent,
@@ -117,44 +120,34 @@
 
 	const wrappedSeason = $derived(isWrappedSeason(new Date(), preferencesStore.prefs.timeZone));
 	const wrappedSeasonYear = $derived(getWrappedSeasonYear(new Date(), preferencesStore.prefs.timeZone));
-	const startHighlightsRequest = latestRequest();
+	const highlightsScopeKey = $derived(resolvePersonalHighlightsScopeKey(authStore));
+	const effectiveTimeZone = $derived(resolveEffectiveTimeZone(preferencesStore.prefs.timeZone));
 
-	function readInitialHighlights(): PersonalHighlightsResponse | null {
-		const scopeKey = resolvePersonalHighlightsScopeKey(authStore);
-		if (!scopeKey) return null;
-		const tz = resolveEffectiveTimeZone(preferencesStore.prefs.timeZone);
-		return readRouteCache<PersonalHighlightsResponse>(
-			buildPersonalHighlightsCacheKey(scopeKey, tz)
-		);
-	}
+	const highlightsQuery = createMiruQuery<PersonalHighlightsResponse>(() => {
+		const scopeKey = highlightsScopeKey;
+		const tz = effectiveTimeZone;
+		return {
+			key: scopeKey ? queryKeys.personalHighlights(scopeKey, tz) : null,
+			enabled: !authStore.loading && scopeKey !== null,
+			staleTimeMs: ROUTE_CACHE_TTL_MS,
+			clearOnError: true,
+			fetcher: (signal) =>
+				api
+					.GET('/api/v1/stats/highlights/current', {
+						params: {
+							query: {
+								...(tz ? { tz } : {})
+							}
+						},
+						signal
+					})
+					.then(unwrap)
+		};
+	});
 
-	let highlights = $state<PersonalHighlightsResponse | null>(readInitialHighlights());
+	const highlights = $derived(highlightsQuery.data);
 	let dismissedWindowKey = $state<string | null>(readDismissedHighlightsWindowKey());
 	let restoredHighlightsWindowKey = $state<string | null>(null);
-
-	async function loadPersonalHighlights(cacheKey: string, tz: string | null) {
-		const isLatest = startHighlightsRequest();
-		try {
-			const res = unwrap(
-				await api.GET('/api/v1/stats/highlights/current', {
-					params: {
-						query: {
-							...(tz ? { tz } : {})
-						}
-					}
-				})
-			);
-			if (isLatest()) {
-				writeRouteCache(cacheKey, res);
-				highlights = res;
-			}
-		} catch {
-			// Non-blocking: silently fall back to the compact Year in Review link card.
-			if (isLatest()) {
-				highlights = null;
-			}
-		}
-	}
 
 	function openPatternMedia(
 		mediaRef: HighlightPatternCardMediaRef,
@@ -341,26 +334,6 @@
 			: 'Manage your identity, display preferences, and account security.'
 	);
 
-	// Fetch or reuse cached calendar-gated Timely Personal Highlights for the Profile spotlight card.
-	$effect(() => {
-		if (authStore.loading) return;
-		const scopeKey = resolvePersonalHighlightsScopeKey(authStore);
-		if (!scopeKey) {
-			highlights = null;
-			return;
-		}
-		const tz = resolveEffectiveTimeZone(preferencesStore.prefs.timeZone);
-		const cacheKey = buildPersonalHighlightsCacheKey(scopeKey, tz);
-		const cached = readRouteCache<PersonalHighlightsResponse>(cacheKey);
-		if (cached) {
-			highlights = cached;
-			return;
-		}
-		untrack(() => {
-			void loadPersonalHighlights(cacheKey, tz);
-		});
-	});
-
 	// Keep dismissedWindowKey synced and clear any stale restore confirmation when the active highlights window changes.
 	let lastHighlightsWindowKey: string | null = null;
 	$effect(() => {
@@ -465,6 +438,7 @@
 		avatarBusy = true;
 		try {
 			const updated = await uploadBinaryAvatar<PrincipalResponse>('/api/v1/auth/me/avatar', file);
+			void invalidateMiruQueries('users:', 'user:', 'history:users:');
 			authStore.setPrincipal(updated);
 			avatarSuccess = 'Avatar updated.';
 			avatarPanelOpen = false;
@@ -521,6 +495,7 @@
 		avatarBusy = true;
 		try {
 			const updated = unwrap(await api.DELETE('/api/v1/auth/me/avatar'));
+			void invalidateMiruQueries('users:', 'user:', 'history:users:');
 			authStore.setPrincipal(updated);
 			avatarSuccess = 'Custom avatar removed.';
 			avatarPanelOpen = false;
@@ -555,6 +530,7 @@
 						body: { clearDisplayName: true }
 					})
 				);
+				void invalidateMiruQueries('users:', 'user:', 'history:users:');
 				authStore.setPrincipal(updated);
 				profileDisplayName = ownDisplayName(updated);
 				displayNameDirty = false;
@@ -565,6 +541,7 @@
 						body: { displayName: trimmed }
 					})
 				);
+				void invalidateMiruQueries('users:', 'user:', 'history:users:');
 				authStore.setPrincipal(updated);
 				profileDisplayName = ownDisplayName(updated);
 				displayNameDirty = false;
@@ -600,6 +577,7 @@
 					body: { clearDisplayName: true }
 				})
 			);
+			void invalidateMiruQueries('users:', 'user:', 'history:users:');
 			authStore.setPrincipal(updated);
 			profileDisplayName = ownDisplayName(updated);
 			displayNameDirty = false;

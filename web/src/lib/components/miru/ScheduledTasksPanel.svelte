@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
 	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
 	import CalendarClock from '@lucide/svelte/icons/calendar-clock';
 	import CheckCircle2 from '@lucide/svelte/icons/check-circle-2';
@@ -19,14 +18,11 @@
 	import Tag from '$components/ui/Tag.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
 	import type { BadgeTone } from '$components/ui/badgeTones';
-	import { latestRequest } from '$lib/latestRequest';
+	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { cn, formatTimeZoneShortLabel } from '$lib/utils';
 
-	let jobs = $state<ScheduledJobDto[]>([]);
-	let loading = $state(true);
-	let refreshing = $state(false);
-	let error = $state<string | null>(null);
+	let actionError = $state<string | null>(null);
 	let notice = $state<string | null>(null);
 	let runningIds = $state<Record<string, boolean>>({});
 	let togglingIds = $state<Record<string, boolean>>({});
@@ -41,12 +37,44 @@
 	// Run history sheet state
 	let historyTarget = $state<ScheduledJobDto | null>(null);
 	let historyOpen = $state(false);
-	let historyRuns = $state<ScheduledJobRunDto[]>([]);
-	let historyLoading = $state(false);
-	let historyError = $state<string | null>(null);
 
-	const jobsRequestGuard = latestRequest();
-	const historyRequestGuard = latestRequest();
+	const jobsQuery = createMiruQuery<ScheduledJobDto[]>(() => ({
+		key: queryKeys.adminJobs(),
+		fallbackError: 'Failed to load scheduled tasks.',
+		fetcher: (signal) =>
+			api
+				.GET('/api/v1/admin/jobs', { signal })
+				.then(unwrap)
+				.then((res) => res.jobs)
+	}));
+
+	const historyQuery = createMiruQuery<ScheduledJobRunDto[]>(() => {
+		const targetId = historyTarget?.id ?? null;
+		return {
+			key: historyOpen && targetId ? queryKeys.adminJobRuns(targetId) : null,
+			enabled: historyOpen && targetId !== null,
+			cache: false,
+			keepPreviousData: false,
+			fallbackError: 'Failed to load run history.',
+			fetcher: (signal) =>
+				api
+					.GET('/api/v1/admin/jobs/{id}/runs', {
+						params: { path: { id: targetId! }, query: { limit: 30 } },
+						signal
+					})
+					.then(unwrap)
+					.then((res) => res.runs)
+		};
+	});
+
+	const jobs = $derived(jobsQuery.data ?? []);
+	const loading = $derived(jobsQuery.loading);
+	const refreshing = $derived(jobsQuery.refreshing);
+	const error = $derived(actionError ?? jobsQuery.error);
+
+	const historyRuns = $derived(historyQuery.data ?? []);
+	const historyLoading = $derived(historyQuery.loading);
+	const historyError = $derived(historyQuery.error);
 
 	function describeCron(cron: string): string {
 		const parts = cron.trim().split(/\s+/);
@@ -139,33 +167,10 @@
 		}
 	}
 
-	async function loadJobs(silent = false) {
-		const isLatest = jobsRequestGuard();
-		if (silent) {
-			refreshing = true;
-		} else {
-			loading = true;
-		}
-		error = null;
-		try {
-			const res = unwrap(await api.GET('/api/v1/admin/jobs'));
-			if (!isLatest()) return;
-			jobs = res.jobs;
-		} catch (err) {
-			if (!isLatest()) return;
-			error = err instanceof MiruApiError ? err.detail : 'Failed to load scheduled tasks.';
-		} finally {
-			if (isLatest()) {
-				loading = false;
-				refreshing = false;
-			}
-		}
-	}
-
 	async function toggleJob(job: ScheduledJobDto) {
 		if (togglingIds[job.id]) return;
 		togglingIds = { ...togglingIds, [job.id]: true };
-		error = null;
+		actionError = null;
 		notice = null;
 		try {
 			const updated = unwrap(
@@ -174,10 +179,10 @@
 					body: { enabled: !job.enabled }
 				})
 			);
-			jobs = jobs.map((item) => (item.id === updated.id ? updated : item));
+			jobsQuery.setData((prev) => (prev ?? []).map((item) => (item.id === updated.id ? updated : item)));
 			notice = `${updated.name} ${updated.enabled ? 'enabled' : 'disabled'}.`;
 		} catch (err) {
-			error = err instanceof MiruApiError ? err.detail : `Failed to update ${job.name}.`;
+			actionError = err instanceof MiruApiError ? err.detail : `Failed to update ${job.name}.`;
 		} finally {
 			const next = { ...togglingIds };
 			delete next[job.id];
@@ -188,7 +193,7 @@
 	async function triggerRun(job: ScheduledJobDto) {
 		if (runningIds[job.id] || job.isRunning || !job.supportsManualRun) return;
 		runningIds = { ...runningIds, [job.id]: true };
-		error = null;
+		actionError = null;
 		notice = null;
 		try {
 			const run = unwrap(
@@ -197,16 +202,16 @@
 				})
 			);
 			if (run.status === 'FAILED') {
-				error = `${job.name} failed: ${run.errorDetail ?? 'Unknown error'}`;
+				actionError = `${job.name} failed: ${run.errorDetail ?? 'Unknown error'}`;
 			} else {
 				notice = run.summary ? `${job.name}: ${run.summary}` : `${job.name} completed.`;
 			}
-			await loadJobs(true);
+			await jobsQuery.refetch();
 			if (historyOpen && historyTarget?.id === job.id) {
-				await loadRunHistory(job);
+				await historyQuery.refetch();
 			}
 		} catch (err) {
-			error = err instanceof MiruApiError ? err.detail : `Failed to run ${job.name}.`;
+			actionError = err instanceof MiruApiError ? err.detail : `Failed to run ${job.name}.`;
 		} finally {
 			const next = { ...runningIds };
 			delete next[job.id];
@@ -239,7 +244,7 @@
 					body: { cronExpression: trimmed }
 				})
 			);
-			jobs = jobs.map((item) => (item.id === updated.id ? updated : item));
+			jobsQuery.setData((prev) => (prev ?? []).map((item) => (item.id === updated.id ? updated : item)));
 			notice = `Updated schedule for ${updated.name}.`;
 			scheduleOpen = false;
 			scheduleTarget = null;
@@ -262,7 +267,7 @@
 					body: { cronExpression: '' }
 				})
 			);
-			jobs = jobs.map((item) => (item.id === updated.id ? updated : item));
+			jobsQuery.setData((prev) => (prev ?? []).map((item) => (item.id === updated.id ? updated : item)));
 			notice = `Reset ${updated.name} schedule to default (${updated.defaultCronExpression}).`;
 			scheduleOpen = false;
 			scheduleTarget = null;
@@ -273,39 +278,10 @@
 		}
 	}
 
-	async function loadRunHistory(job: ScheduledJobDto) {
-		const isLatest = historyRequestGuard();
-		historyLoading = true;
-		historyError = null;
-		try {
-			const res = unwrap(
-				await api.GET('/api/v1/admin/jobs/{id}/runs', {
-					params: { path: { id: job.id }, query: { limit: 30 } }
-				})
-			);
-			if (!isLatest()) return;
-			historyRuns = res.runs;
-		} catch (err) {
-			if (!isLatest()) return;
-			historyError = err instanceof MiruApiError ? err.detail : 'Failed to load run history.';
-		} finally {
-			if (isLatest()) {
-				historyLoading = false;
-			}
-		}
-	}
-
 	function openRunHistory(job: ScheduledJobDto) {
 		historyTarget = job;
-		historyRuns = [];
-		historyError = null;
 		historyOpen = true;
-		void loadRunHistory(job);
 	}
-
-	onMount(() => {
-		void loadJobs();
-	});
 </script>
 
 <section aria-labelledby="scheduled-tasks-heading" class="overflow-hidden rounded-xl border border-border bg-surface shadow-xs dark:shadow-none">
@@ -324,8 +300,11 @@
 		<Button
 			variant="outline"
 			size="sm"
-			disabled={loading || refreshing}
-			onclick={() => loadJobs(true)}
+			disabled={jobsQuery.fetching}
+			onclick={() => {
+				actionError = null;
+				void jobsQuery.refetch();
+			}}
 			class="self-start shrink-0"
 		>
 			<RefreshCw aria-hidden="true" class={cn('h-3.5 w-3.5', refreshing && 'animate-spin motion-reduce:animate-none')} />
@@ -634,7 +613,6 @@
 		historyOpen = open;
 		if (!open) {
 			historyTarget = null;
-			historyError = null;
 		}
 	}}
 	title={historyTarget ? `Run History · ${historyTarget.name}` : 'Run History'}

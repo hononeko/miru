@@ -1,8 +1,8 @@
 <script lang="ts">
-	import { onDestroy, untrack } from 'svelte';
+	import { untrack } from 'svelte';
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
-	import { api, MiruApiError, unwrap } from '$api/client';
+	import { api, unwrap } from '$api/client';
 	import type {
 		AccountResponse,
 		AnalyticsMetricPreference,
@@ -37,8 +37,13 @@
 	import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
 	import X from '@lucide/svelte/icons/x';
 	import { smoothResize } from '$lib/actions/smoothResize';
-	import { latestRequest } from '$lib/latestRequest';
-	import { readRouteCache, writeRouteCache } from '$lib/routeCache';
+	import {
+		createMiruQuery,
+		invalidateMiruQueries,
+		queryKeys,
+		setMiruQueryData
+	} from '$lib/query/createMiruQuery.svelte';
+	import { ROUTE_CACHE_TTL_MS } from '$lib/routeCache';
 	import { authStore } from '$stores/auth.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
@@ -54,54 +59,30 @@
 	} from '$lib/utils';
 	import { formatRewatchedMeta, rewatchBadgeCount } from '$lib/wrappedRanking';
 	import { resolveEffectiveTimeZone } from '$lib/wrappedHighlights';
-	import { getDefaultWrappedYear, getWrappedYearOptions } from '$lib/wrappedSeason';
+	import { getDefaultWrappedYear, getWrappedYearOptions, isCompletedWrappedYear } from '$lib/wrappedSeason';
 
-	interface UserProfileSnapshot {
-		detail: UserDetailResponse;
-		stats: UserStatsResponse;
+	interface AccountsCacheSnapshot {
+		accounts: AccountResponse[];
+		emailLinkingEnabled: boolean;
+		unmergedMediaUsers: UserSummaryDto[];
 	}
 
-	const profileCacheKey = (
-		id: string,
-		selectedRange: StatsRange,
-		selectedMetric: AnalyticsMetricPreference,
-		serverId: string | null,
-		tz: string | null
-	) => `user:${id}:${selectedRange}:${selectedMetric}:${serverId ?? 'all'}:${tz ?? 'utc'}`;
-
-	const wrappedCacheKey = (
-		id: string,
-		year: number,
-		selectedMetric: AnalyticsMetricPreference,
-		tz: string | null
-	) => `user:wrapped:${id}:${year}:${selectedMetric}:${tz ?? 'utc'}`;
+	function sameUserKeySegment(prevKey: string, nextKey: string): boolean {
+		const prevParts = prevKey.split(':');
+		const nextParts = nextKey.split(':');
+		return prevParts[0] === nextParts[0] && prevParts[1] === nextParts[1] && prevParts[2] === nextParts[2];
+	}
 
 	let lastDefaultRange = preferencesStore.prefs.defaultStatsRange;
 	let range = $state<StatsRange>(lastDefaultRange);
 	let selectedServerId = $state<string | null>(null);
-	let detail = $state<UserDetailResponse | null>(null);
-	let stats = $state<UserStatsResponse | null>(null);
-	let loading = $state(true);
-	let refreshing = $state(false);
-	let error = $state<string | null>(null);
 
 	const defaultWrappedYear = $derived(
 		getDefaultWrappedYear(new Date(), preferencesStore.prefs.timeZone)
 	);
 	let lastDefaultWrappedYear = untrack(() => defaultWrappedYear);
 	let wrappedYear = $state<number>(lastDefaultWrappedYear);
-	let wrapped = $state<WrappedStatsResponse | null>(null);
-	let loadingWrapped = $state(false);
-	let refreshingWrapped = $state(false);
-	let wrappedError = $state<string | null>(null);
 
-	let loadedRouteUserId: string | null = null;
-	let loadedServerId: string | null = null;
-	let loadedWrappedUserId: string | null = null;
-
-	let accounts = $state<AccountResponse[]>([]);
-	let emailLinkingEnabled = $state(false);
-	let unmergedMediaUsers = $state<UserSummaryDto[]>([]);
 	let actionNotice = $state<string | null>(null);
 	let manageOpen = $state(false);
 	let manageAccount = $state<AccountResponse | null>(null);
@@ -110,31 +91,6 @@
 	let linkSheetOpen = $state(false);
 
 	const accountsEnabled = $derived(authStore.isAdmin && authStore.authMode !== 'none');
-
-	const startProfileRequest = latestRequest();
-	const startWrappedRequest = latestRequest();
-	const startAccountsRequest = latestRequest();
-	let refreshTimer: ReturnType<typeof setTimeout> | null = null;
-	let wrappedRefreshTimer: ReturnType<typeof setTimeout> | null = null;
-
-	function clearRefreshTimer() {
-		if (refreshTimer !== null) {
-			clearTimeout(refreshTimer);
-			refreshTimer = null;
-		}
-	}
-
-	function clearWrappedRefreshTimer() {
-		if (wrappedRefreshTimer !== null) {
-			clearTimeout(wrappedRefreshTimer);
-			wrappedRefreshTimer = null;
-		}
-	}
-
-	onDestroy(() => {
-		clearRefreshTimer();
-		clearWrappedRefreshTimer();
-	});
 
 	$effect(() => {
 		const nextDefault = preferencesStore.prefs.defaultStatsRange;
@@ -155,7 +111,145 @@
 		}
 	});
 
+	$effect(() => {
+		if (!authStore.loading && !authStore.isAdmin) {
+			void goto('/');
+		}
+	});
+
+	$effect(() => {
+		if (selectedServerId && serversStore.loaded && !serversStore.byId(selectedServerId)) {
+			selectedServerId = null;
+		}
+	});
+
 	const userId = $derived(page.params.id ?? '');
+	const analyticsMetric = $derived<AnalyticsMetricPreference>(
+		preferencesStore.prefs.analyticsMetric
+	);
+	const effectiveTimeZone = $derived(resolveEffectiveTimeZone(preferencesStore.prefs.timeZone));
+
+	const detailQuery = createMiruQuery<UserDetailResponse>(() => {
+		const id = userId;
+		const sid = selectedServerId;
+		return {
+			key: id ? queryKeys.userDetail(id, sid) : null,
+			enabled: !authStore.loading && authStore.isAdmin && Boolean(id),
+			keepPreviousData: sameUserKeySegment,
+			fallbackError: 'Failed to load user profile',
+			fetcher: (signal) =>
+				api
+					.GET('/api/v1/users/{id}', {
+						params: {
+							path: { id },
+							...(sid ? { query: { serverId: sid } } : {})
+						},
+						signal
+					})
+					.then(unwrap)
+		};
+	});
+
+	const statsQuery = createMiruQuery<UserStatsResponse>(() => {
+		const id = userId;
+		const r = range;
+		const m = analyticsMetric;
+		const sid = selectedServerId;
+		const tz = effectiveTimeZone;
+		return {
+			key: id ? queryKeys.userStats(id, r, m, sid, tz) : null,
+			enabled: !authStore.loading && authStore.isAdmin && Boolean(id),
+			keepPreviousData: sameUserKeySegment,
+			fallbackError: 'Failed to load user profile',
+			fetcher: (signal) =>
+				api
+					.GET('/api/v1/users/{id}/stats', {
+						params: {
+							path: { id },
+							query: {
+								range: r,
+								metric: m,
+								...(sid ? { serverId: sid } : {}),
+								...(tz ? { tz } : {})
+							}
+						},
+						signal
+					})
+					.then(unwrap)
+		};
+	});
+
+	const wrappedQuery = createMiruQuery<WrappedStatsResponse>(() => {
+		const id = userId;
+		const year = wrappedYear;
+		const m = analyticsMetric;
+		const tz = effectiveTimeZone;
+		const completed = isCompletedWrappedYear(year, new Date(), preferencesStore.prefs.timeZone);
+		return {
+			key: id ? queryKeys.userWrapped(id, year, m, tz) : null,
+			enabled: !authStore.loading && authStore.isAdmin && Boolean(id),
+			staleTimeMs: completed ? ROUTE_CACHE_TTL_MS : 0,
+			keepPreviousData: sameUserKeySegment,
+			clearOnError: true,
+			fallbackError: 'Failed to load Year in Review',
+			fetcher: (signal) =>
+				api
+					.GET('/api/v1/stats/wrapped/{year}', {
+						params: {
+							path: { year },
+							query: {
+								userId: id,
+								metric: m,
+								...(tz ? { tz } : {})
+							}
+						},
+						signal
+					})
+					.then(unwrap)
+		};
+	});
+
+	const accountsMetaQuery = createMiruQuery<AccountsCacheSnapshot>(() => ({
+		key: queryKeys.usersAccountsMeta(),
+		enabled: accountsEnabled && Boolean(userId),
+		fetcher: async (signal): Promise<AccountsCacheSnapshot> => {
+			const [accRes, unmergedRes] = await Promise.all([
+				api.GET('/api/v1/admin/accounts', { signal }),
+				api.GET('/api/v1/users', { params: { query: { merged: false } }, signal })
+			]);
+			const prev = accountsMetaQuery.data;
+			return {
+				accounts:
+					accRes?.data && Array.isArray(accRes.data.accounts)
+						? accRes.data.accounts
+						: (prev?.accounts ?? []),
+				emailLinkingEnabled:
+					accRes?.data && Array.isArray(accRes.data.accounts)
+						? (accRes.data.emailLinkingEnabled ?? false)
+						: (prev?.emailLinkingEnabled ?? false),
+				unmergedMediaUsers:
+					unmergedRes?.data && Array.isArray(unmergedRes.data.users)
+						? unmergedRes.data.users
+						: (prev?.unmergedMediaUsers ?? [])
+			};
+		}
+	}));
+
+	const detail = $derived(detailQuery.data);
+	const stats = $derived(statsQuery.data);
+	const loading = $derived(detailQuery.loading || statsQuery.loading);
+	const refreshing = $derived(detailQuery.refreshing || statsQuery.refreshing);
+	const error = $derived(detailQuery.error ?? statsQuery.error);
+
+	const wrapped = $derived(wrappedQuery.data);
+	const loadingWrapped = $derived(wrappedQuery.loading);
+	const refreshingWrapped = $derived(wrappedQuery.refreshing);
+	const wrappedError = $derived(wrappedQuery.error);
+
+	const accounts = $derived(accountsMetaQuery.data?.accounts ?? []);
+	const emailLinkingEnabled = $derived(accountsMetaQuery.data?.emailLinkingEnabled ?? false);
+	const unmergedMediaUsers = $derived(accountsMetaQuery.data?.unmergedMediaUsers ?? []);
+
 	const linkedProfiles = $derived.by<LinkedUserProfileDto[]>(() => {
 		if (!detail) return [];
 		if (detail.user.linkedProfiles && detail.user.linkedProfiles.length > 0) {
@@ -184,9 +278,6 @@
 	const userServerId = $derived(
 		selectedServerId ?? (linkedProfiles.length <= 1 ? detail?.user.serverId?.trim() || null : null)
 	);
-	const analyticsMetric = $derived<AnalyticsMetricPreference>(
-		preferencesStore.prefs.analyticsMetric
-	);
 	const displayedRange = $derived<StatsRange>(
 		stats?.range === '7d' || stats?.range === '30d' || stats?.range === '90d' || stats?.range === 'all'
 			? stats.range
@@ -200,8 +291,6 @@
 		const qs = params.toString();
 		return qs ? `/history?${qs}` : '/history';
 	});
-
-	const effectiveTimeZone = $derived(resolveEffectiveTimeZone(preferencesStore.prefs.timeZone));
 
 	const availableYears = $derived.by(() => {
 		const years = new Set<number>(getWrappedYearOptions(wrappedYear, new Date(), preferencesStore.prefs.timeZone));
@@ -240,311 +329,50 @@
 			: null
 	);
 
-	async function loadAccountsMeta() {
-		if (!accountsEnabled) return;
-		const isLatest = startAccountsRequest();
-		try {
-			const [accRes, unmergedRes] = await Promise.all([
-				api.GET('/api/v1/admin/accounts'),
-				api.GET('/api/v1/users', { params: { query: { merged: false } } })
-			]);
-			if (!isLatest()) return;
-			if (accRes?.data && Array.isArray(accRes.data.accounts)) {
-				accounts = accRes.data.accounts;
-				emailLinkingEnabled = accRes.data.emailLinkingEnabled ?? false;
-			}
-			if (unmergedRes?.data && Array.isArray(unmergedRes.data.users)) {
-				unmergedMediaUsers = unmergedRes.data.users;
-			}
-		} catch {
-			// Keep user profile usable even if admin accounts metadata is unavailable
-		}
-	}
-
-	$effect(() => {
-		if (accountsEnabled && userId) {
-			untrack(() => {
-				void loadAccountsMeta();
-			});
-		}
-	});
-
 	function openManageAccount(acc: AccountResponse, preselectMediaUserId: string | null = null) {
 		manageAccount = acc;
 		managePreselectMediaUserId = preselectMediaUserId;
 		manageOpen = true;
 	}
 
-	async function refreshProfileAndAccounts() {
-		await Promise.all([
-			loadProfile(userId, range, analyticsMetric, selectedServerId, { forceDetail: true }),
-			loadAccountsMeta()
-		]);
-	}
-
 	async function handleAccountUpdated(updated: AccountResponse, notice: string) {
-		accounts = accounts.map((a) => (a.id === updated.id ? updated : a));
+		setMiruQueryData<AccountsCacheSnapshot>(queryKeys.usersAccountsMeta(), (prev) =>
+			prev
+				? {
+						...prev,
+						accounts: prev.accounts.map((a) => (a.id === updated.id ? updated : a))
+					}
+				: null
+		);
 		if (manageAccount?.id === updated.id) manageAccount = updated;
 		actionNotice = notice;
-		await refreshProfileAndAccounts();
+		await invalidateMiruQueries('users:', 'user:', 'history:users:');
 	}
 
 	async function handleAccountCreated(created: AccountResponse, linkedLabel?: string) {
 		actionNotice = linkedLabel
 			? `Created account '${created.username}' and linked it to ${linkedLabel}.`
 			: `Created account '${created.username}'.`;
-		await refreshProfileAndAccounts();
+		await invalidateMiruQueries('users:', 'user:', 'history:users:');
 	}
 
 	async function handleAccountDeleted(_deleted: AccountResponse, notice: string) {
 		actionNotice = notice;
-		await refreshProfileAndAccounts();
-	}
-
-	async function loadProfile(
-		id: string,
-		selectedRange: StatsRange,
-		selectedMetric: AnalyticsMetricPreference,
-		serverId: string | null,
-		options: { forceDetail?: boolean } = {}
-	) {
-		if (!id) return;
-		const isLatest = startProfileRequest();
-		clearRefreshTimer();
-		if (!authStore.isAdmin) {
-			loading = false;
-			refreshing = false;
-			return;
-		}
-
-		const tz = resolveEffectiveTimeZone(preferencesStore.prefs.timeZone);
-		const cacheKey = profileCacheKey(id, selectedRange, selectedMetric, serverId, tz);
-		const cached = options.forceDetail ? null : readRouteCache<UserProfileSnapshot>(cacheKey);
-		const sameProfileAndServer =
-			!options.forceDetail &&
-			loadedRouteUserId === id &&
-			loadedServerId === serverId &&
-			detail !== null;
-
-		if (cached) {
-			if (!sameProfileAndServer) {
-				detail = cached.detail;
-			}
-			stats = cached.stats;
-			loadedRouteUserId = id;
-			loadedServerId = serverId;
-			loading = false;
-		} else if (!detail || loadedRouteUserId !== id) {
-			detail = null;
-			stats = null;
-			loadedRouteUserId = null;
-			loadedServerId = null;
-			loading = true;
-		}
-
-		if (detail !== null && cached === null) {
-			refreshTimer = setTimeout(() => {
-				if (isLatest()) refreshing = true;
-			}, 150);
-		}
-		error = null;
-		const statsQuery = {
-			range: selectedRange,
-			metric: selectedMetric,
-			...(serverId ? { serverId } : {}),
-			...(tz ? { tz } : {})
-		};
-		try {
-			if (sameProfileAndServer && detail !== null) {
-				const sRes = await api.GET('/api/v1/users/{id}/stats', {
-					params: {
-						path: { id },
-						query: statsQuery
-					}
-				});
-				if (!isLatest()) return;
-				const nextStats = unwrap(sRes);
-				stats = nextStats;
-				writeRouteCache<UserProfileSnapshot>(cacheKey, {
-					detail,
-					stats: nextStats
-				});
-			} else {
-				const [dRes, sRes] = await Promise.all([
-					api.GET('/api/v1/users/{id}', {
-						params: {
-							path: { id },
-							...(serverId ? { query: { serverId } } : {})
-						}
-					}),
-					api.GET('/api/v1/users/{id}/stats', {
-						params: {
-							path: { id },
-							query: statsQuery
-						}
-					})
-				]);
-				if (!isLatest()) return;
-				const nextDetail = unwrap(dRes);
-				const nextStats = unwrap(sRes);
-				detail = nextDetail;
-				stats = nextStats;
-				loadedRouteUserId = id;
-				loadedServerId = serverId;
-				writeRouteCache<UserProfileSnapshot>(cacheKey, {
-					detail: nextDetail,
-					stats: nextStats
-				});
-			}
-		} catch (e) {
-			if (!isLatest()) return;
-			error = e instanceof MiruApiError ? e.detail : 'Failed to load user profile';
-		} finally {
-			if (isLatest()) {
-				clearRefreshTimer();
-				loading = false;
-				refreshing = false;
-			}
-		}
-	}
-
-	/** Reloads the profile for the server filter after a name was saved; the stats stay as they are. */
-	async function refreshDetail() {
-		const id = userId;
-		const serverId = selectedServerId;
-		try {
-			const refreshed = unwrap(
-				await api.GET('/api/v1/users/{id}', {
-					params: {
-						path: { id },
-						...(serverId ? { query: { serverId } } : {})
-					}
-				})
-			);
-			if (id === userId && serverId === selectedServerId) {
-				detail = refreshed;
-				if (stats) {
-					writeRouteCache<UserProfileSnapshot>(
-						profileCacheKey(id, displayedRange, analyticsMetric, serverId, effectiveTimeZone),
-						{ detail: refreshed, stats }
-					);
-				}
-			}
-		} catch {
-			// The editor already said whether the name was saved; the profile shown is just a moment older.
-		}
+		await invalidateMiruQueries('users:', 'user:', 'history:users:');
 	}
 
 	function handleNameSaved(saved: UserDetailResponse) {
 		// The saved person is the whole of them; with a server picked, the page shows only that server's part.
 		if (selectedServerId) {
-			void refreshDetail();
+			void invalidateMiruQueries('users:', `user:detail:${userId}:`, 'history:users:');
 		} else {
-			detail = saved;
-			if (stats) {
-				writeRouteCache<UserProfileSnapshot>(
-					profileCacheKey(userId, displayedRange, analyticsMetric, selectedServerId, effectiveTimeZone),
-					{ detail: saved, stats }
-				);
-			}
+			detailQuery.setData(saved);
+			void invalidateMiruQueries('users:', 'history:users:');
 		}
 		if (authStore.principal?.accountId && saved.user.accountId === authStore.principal.accountId) {
 			void authStore.refreshPrincipal();
 		}
 	}
-
-	async function loadWrapped(
-		id: string,
-		year: number,
-		selectedMetric: AnalyticsMetricPreference,
-		preferredTimeZone: string | null
-	) {
-		if (!id || !authStore.isAdmin) return;
-		const isLatest = startWrappedRequest();
-		clearWrappedRefreshTimer();
-		const tz = resolveEffectiveTimeZone(preferredTimeZone);
-		const cacheKey = wrappedCacheKey(id, year, selectedMetric, tz);
-		const cached = readRouteCache<WrappedStatsResponse>(cacheKey);
-		if (cached) {
-			wrapped = cached;
-			loadedWrappedUserId = id;
-			loadingWrapped = false;
-		} else if (!wrapped || loadedWrappedUserId !== id) {
-			wrapped = null;
-			loadedWrappedUserId = null;
-			loadingWrapped = true;
-		} else {
-			loadingWrapped = false;
-		}
-		if (wrapped !== null && cached === null) {
-			wrappedRefreshTimer = setTimeout(() => {
-				if (isLatest()) refreshingWrapped = true;
-			}, 150);
-		}
-		wrappedError = null;
-		try {
-			const res = unwrap(
-				await api.GET('/api/v1/stats/wrapped/{year}', {
-					params: {
-						path: { year },
-						query: {
-							userId: id,
-							metric: selectedMetric,
-							...(tz ? { tz } : {})
-						}
-					}
-				})
-			);
-			if (!isLatest()) return;
-			wrapped = res;
-			loadedWrappedUserId = id;
-			writeRouteCache(cacheKey, res);
-		} catch (e) {
-			if (!isLatest()) return;
-			wrapped = null;
-			loadedWrappedUserId = null;
-			wrappedError = e instanceof MiruApiError ? e.detail : 'Failed to load Year in Review';
-		} finally {
-			if (isLatest()) {
-				clearWrappedRefreshTimer();
-				loadingWrapped = false;
-				refreshingWrapped = false;
-			}
-		}
-	}
-
-	$effect(() => {
-		if (selectedServerId && serversStore.loaded && !serversStore.byId(selectedServerId)) {
-			selectedServerId = null;
-		}
-	});
-
-	$effect(() => {
-		if (!authStore.loading && !authStore.isAdmin) {
-			void goto('/');
-			return;
-		}
-		const id = userId;
-		const r = range;
-		const m = analyticsMetric;
-		const sid = selectedServerId;
-		void effectiveTimeZone;
-		untrack(() => {
-			void loadProfile(id, r, m, sid);
-		});
-	});
-
-	$effect(() => {
-		if (!authStore.loading && authStore.isAdmin && userId) {
-			const id = userId;
-			const year = wrappedYear;
-			const m = analyticsMetric;
-			const preferredTimeZone = preferencesStore.prefs.timeZone ?? null;
-			untrack(() => {
-				void loadWrapped(id, year, m, preferredTimeZone);
-			});
-		}
-	});
 
 	const activeHeaderStream = $derived(detail?.activeStreams[0] ?? null);
 	const activeHeaderBadge = $derived(

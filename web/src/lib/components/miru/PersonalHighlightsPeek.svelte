@@ -5,13 +5,11 @@
 </script>
 
 <script lang="ts">
-	import { untrack } from 'svelte';
 	import { api, unwrap } from '$api/client';
 	import type { PersonalHighlightsResponse } from '$api/types';
-	import { latestRequest } from '$lib/latestRequest';
-	import { readRouteCache, writeRouteCache } from '$lib/routeCache';
+	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
+	import { ROUTE_CACHE_TTL_MS } from '$lib/routeCache';
 	import {
-		buildPersonalHighlightsCacheKey,
 		readDismissedHighlightsWindowKey,
 		resolveEffectiveTimeZone,
 		resolvePersonalHighlightsScopeKey,
@@ -27,64 +25,39 @@
 
 	let { selectedServerId = null, class: className = '' }: Props = $props();
 
-	const startHighlightsRequest = latestRequest();
-
-	function readInitialHighlights(): PersonalHighlightsResponse | null {
-		const scopeKey = resolvePersonalHighlightsScopeKey(authStore);
-		if (!scopeKey) return null;
-		const tz = resolveEffectiveTimeZone(preferencesStore.prefs.timeZone);
-		return readRouteCache<PersonalHighlightsResponse>(
-			buildPersonalHighlightsCacheKey(scopeKey, tz)
-		);
-	}
-
-	let highlights = $state<PersonalHighlightsResponse | null>(readInitialHighlights());
 	let dismissedWindowKey = $state<string | null>(readDismissedHighlightsWindowKey());
 	let ContentComponent = $state.raw(cachedContentComponent);
 
-	async function loadPersonalHighlights(cacheKey: string, tz: string | null) {
-		const isLatest = startHighlightsRequest();
-		try {
-			const res = unwrap(
-				await api.GET('/api/v1/stats/highlights/current', {
-					params: {
-						query: {
-							...(tz ? { tz } : {})
-						}
-					}
-				})
-			);
-			if (isLatest()) {
-				writeRouteCache(cacheKey, res);
-				highlights = res;
-			}
-		} catch {
-			// Quiet on Live Activity: never render an error banner.
-			if (isLatest()) {
-				highlights = null;
-			}
-		}
-	}
+	const highlightsScopeKey = $derived(resolvePersonalHighlightsScopeKey(authStore));
+	const effectiveTimeZone = $derived(resolveEffectiveTimeZone(preferencesStore.prefs.timeZone));
 
-	$effect(() => {
-		if (authStore.loading) return;
-		const scopeKey = resolvePersonalHighlightsScopeKey(authStore);
-		if (!scopeKey || selectedServerId !== null || !preferencesStore.prefs.showDashboardHighlights) {
-			if (!scopeKey) highlights = null;
-			return;
-		}
-		const tz = resolveEffectiveTimeZone(preferencesStore.prefs.timeZone);
-		const cacheKey = buildPersonalHighlightsCacheKey(scopeKey, tz);
-		const cached = readRouteCache<PersonalHighlightsResponse>(cacheKey);
-		if (cached) {
-			highlights = cached;
-			return;
-		}
-		untrack(() => {
-			void loadPersonalHighlights(cacheKey, tz);
-		});
+	const highlightsQuery = createMiruQuery<PersonalHighlightsResponse>(() => {
+		const scopeKey = highlightsScopeKey;
+		const tz = effectiveTimeZone;
+		return {
+			key: scopeKey ? queryKeys.personalHighlights(scopeKey, tz) : null,
+			enabled:
+				!authStore.loading &&
+				scopeKey !== null &&
+				selectedServerId === null &&
+				preferencesStore.prefs.showDashboardHighlights,
+			staleTimeMs: ROUTE_CACHE_TTL_MS,
+			clearOnError: true,
+			fetcher: (signal) =>
+				api
+					.GET('/api/v1/stats/highlights/current', {
+						params: {
+							query: {
+								...(tz ? { tz } : {})
+							}
+						},
+						signal
+					})
+					.then(unwrap)
+		};
 	});
 
+	const highlights = $derived(highlightsQuery.data);
 	const displayedPatterns = $derived((highlights?.patterns ?? []).slice(0, 3));
 	const effectiveWindowKey = $derived(
 		highlights ? highlights.windowKey?.trim() || highlights.window : null
@@ -95,7 +68,7 @@
 	const isVisible = $derived(
 		preferencesStore.prefs.showDashboardHighlights &&
 			selectedServerId === null &&
-			resolvePersonalHighlightsScopeKey(authStore) !== null &&
+			highlightsScopeKey !== null &&
 			highlights !== null &&
 			displayedPatterns.length > 0 &&
 			!isDismissed

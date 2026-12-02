@@ -1,8 +1,8 @@
 <script lang="ts">
-	import { onDestroy, untrack } from 'svelte';
+	import { untrack } from 'svelte';
 	import { page } from '$app/state';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
-	import { api, MiruApiError, unwrap } from '$api/client';
+	import { api, unwrap } from '$api/client';
 	import type { AnalyticsMetricPreference, WrappedStatsResponse } from '$api/types';
 	import BarChart, { type BarPoint } from '$components/miru/BarChart.svelte';
 	import HighlightPatternCard from '$components/miru/HighlightPatternCard.svelte';
@@ -14,8 +14,8 @@
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
-	import { latestRequest } from '$lib/latestRequest';
-	import { readRouteCache, writeRouteCache } from '$lib/routeCache';
+	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
+	import { ROUTE_CACHE_TTL_MS } from '$lib/routeCache';
 	import { authStore } from '$stores/auth.svelte';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
@@ -36,11 +36,10 @@
 	} from '$lib/wrappedRanking';
 	import {
 		buildHighlightsAndPatternsDeck,
-		buildWrappedCacheKey,
 		formatStandoutReason,
 		resolveEffectiveTimeZone
 	} from '$lib/wrappedHighlights';
-	import { getDefaultWrappedYear, getWrappedYearOptions } from '$lib/wrappedSeason';
+	import { getDefaultWrappedYear, getWrappedYearOptions, isCompletedWrappedYear } from '$lib/wrappedSeason';
 
 	type AdminWrappedScope = 'personal' | 'server';
 
@@ -57,50 +56,21 @@
 		return parsed >= 1970 && parsed <= 2100 ? parsed : null;
 	}
 
+	function wrappedScopeFromKey(key: string): string {
+		// wrapped:<year>:<metric>:<scopeKey>:<tz> (scopeKey may contain ':', e.g. 'self:acc-1')
+		const parts = key.split(':');
+		return parts.slice(3, -1).join(':');
+	}
+
 	const defaultWrappedYear = $derived(
 		getDefaultWrappedYear(new Date(), preferencesStore.prefs.timeZone)
 	);
 	let lastDefaultWrappedYear = untrack(() => defaultWrappedYear);
-	const wrappedCacheKey = buildWrappedCacheKey;
 
-	const initialMetric: AnalyticsMetricPreference =
-		preferencesStore.prefs.analyticsMetric === 'duration' ? 'duration' : 'plays';
-	const initialQueryUserId = authStore.isAdmin ? (page.url.searchParams.get('userId')?.trim() || null) : null;
 	const initialQueryYear = parseQueryYear(page.url.searchParams.get('year'));
-	const initialYear = initialQueryYear ?? lastDefaultWrappedYear;
-	const initialLinkedIds = authStore.principal?.linkedMediaUserIds ?? [];
-	const initialScopeKey = initialQueryUserId
-		? `user:${initialQueryUserId}`
-		: authStore.isAdmin
-			? initialLinkedIds.length > 0
-				? `self:${authStore.principal?.accountId ?? initialLinkedIds[0]}`
-				: 'server'
-			: 'self';
-	const initialTz = resolveEffectiveTimeZone(preferencesStore.prefs.timeZone);
-	const initialWrapped = readRouteCache<WrappedStatsResponse>(
-		wrappedCacheKey(initialYear, initialMetric, initialScopeKey, initialTz)
-	);
-
-	let selectedYear = $state<number>(initialYear);
+	let selectedYear = $state<number>(initialQueryYear ?? lastDefaultWrappedYear);
 	let lastAppliedQueryYear = initialQueryYear;
 	let adminScope = $state<AdminWrappedScope>('personal');
-	let wrapped = $state<WrappedStatsResponse | null>(initialWrapped);
-	let loading = $state(initialWrapped === null);
-	let refreshing = $state(false);
-	let error = $state<string | null>(null);
-	let lastLoadedScopeKey: string | null = initialWrapped ? initialScopeKey : null;
-
-	const startWrappedRequest = latestRequest();
-	let refreshTimer: ReturnType<typeof setTimeout> | null = null;
-
-	function clearRefreshTimer() {
-		if (refreshTimer !== null) {
-			clearTimeout(refreshTimer);
-			refreshTimer = null;
-		}
-	}
-
-	onDestroy(clearRefreshTimer);
 
 	const analyticsMetric = $derived<AnalyticsMetricPreference>(
 		preferencesStore.prefs.analyticsMetric === 'duration' ? 'duration' : 'plays'
@@ -150,6 +120,59 @@
 	const isServerWideView = $derived(
 		!deepLinkUserId && authStore.isAdmin && (!hasLinkedMediaUsers || adminScope === 'server')
 	);
+
+	const wrappedTarget = $derived.by<{ targetUserId: string | null; scopeKey: string }>(() => {
+		if (deepLinkUserId) {
+			return { targetUserId: deepLinkUserId, scopeKey: `user:${deepLinkUserId}` };
+		}
+		if (authStore.isAdmin) {
+			if (hasLinkedMediaUsers && adminScope === 'personal') {
+				const targetUserId =
+					authStore.principal?.accountId ?? authStore.principal?.linkedMediaUserIds?.[0] ?? null;
+				return {
+					targetUserId,
+					scopeKey: targetUserId ? `self:${targetUserId}` : 'server'
+				};
+			}
+			return { targetUserId: null, scopeKey: 'server' };
+		}
+		return { targetUserId: null, scopeKey: 'self' };
+	});
+
+	const wrappedQuery = createMiruQuery<WrappedStatsResponse>(() => {
+		const year = selectedYear;
+		const metric = analyticsMetric;
+		const { targetUserId, scopeKey } = wrappedTarget;
+		const tz = resolveEffectiveTimeZone(preferencesStore.prefs.timeZone);
+		const completed = isCompletedWrappedYear(year, new Date(), preferencesStore.prefs.timeZone);
+		return {
+			key: queryKeys.wrapped(year, metric, scopeKey, tz),
+			enabled: !authStore.loading && !authStore.isUnlinkedUser,
+			staleTimeMs: completed ? ROUTE_CACHE_TTL_MS : 0,
+			keepPreviousData: (prev, next) => wrappedScopeFromKey(prev) === wrappedScopeFromKey(next),
+			clearOnError: true,
+			fallbackError: 'Failed to load Year in Review',
+			fetcher: (signal) =>
+				api
+					.GET('/api/v1/stats/wrapped/{year}', {
+						params: {
+							path: { year },
+							query: {
+								metric,
+								...(targetUserId ? { userId: targetUserId } : {}),
+								...(tz ? { tz } : {})
+							}
+						},
+						signal
+					})
+					.then(unwrap)
+		};
+	});
+
+	const wrapped = $derived(wrappedQuery.data);
+	const loading = $derived(wrappedQuery.loading);
+	const refreshing = $derived(wrappedQuery.refreshing);
+	const error = $derived(wrappedQuery.error);
 
 	const deepLinkSubjectName = $derived.by(() => {
 		if (!deepLinkUserId || !wrapped) return null;
@@ -273,98 +296,6 @@
 			anchorEl: anchorEl ?? null
 		});
 	}
-
-	async function loadWrapped(
-		year: number,
-		metric: AnalyticsMetricPreference,
-		targetUserId: string | null,
-		scopeKey: string,
-		preferredTimeZone: string | null
-	) {
-		const isLatest = startWrappedRequest();
-		clearRefreshTimer();
-		const tz = resolveEffectiveTimeZone(preferredTimeZone);
-		const key = wrappedCacheKey(year, metric, scopeKey, tz);
-		const cached = readRouteCache<WrappedStatsResponse>(key);
-		if (cached) {
-			wrapped = cached;
-			lastLoadedScopeKey = scopeKey;
-			loading = false;
-		} else if (scopeKey !== lastLoadedScopeKey) {
-			wrapped = null;
-			loading = true;
-		} else {
-			loading = wrapped === null;
-		}
-		if (wrapped !== null) {
-			refreshTimer = setTimeout(() => {
-				if (isLatest()) refreshing = true;
-			}, 150);
-		}
-		error = null;
-		try {
-			const res = unwrap(
-				await api.GET('/api/v1/stats/wrapped/{year}', {
-					params: {
-						path: { year },
-						query: {
-							metric,
-							...(targetUserId ? { userId: targetUserId } : {}),
-							...(tz ? { tz } : {})
-						}
-					}
-				})
-			);
-			if (isLatest()) {
-				wrapped = res;
-				lastLoadedScopeKey = scopeKey;
-				writeRouteCache(key, res);
-			}
-		} catch (e) {
-			if (isLatest()) {
-				wrapped = null;
-				lastLoadedScopeKey = null;
-				error = e instanceof MiruApiError ? e.detail : 'Failed to load Year in Review';
-			}
-		} finally {
-			if (isLatest()) {
-				clearRefreshTimer();
-				loading = false;
-				refreshing = false;
-			}
-		}
-	}
-
-	$effect(() => {
-		if (authStore.loading || authStore.isUnlinkedUser) {
-			loading = false;
-			return;
-		}
-		// Regular viewers are always scoped server-side to their linked media users.
-		// Admins can inspect a specific user via ?userId=, toggle My Review vs Server-wide when linked,
-		// or view Server-wide directly when unlinked.
-		let targetUserId: string | null = null;
-		let scopeKey = 'self';
-		if (deepLinkUserId) {
-			targetUserId = deepLinkUserId;
-			scopeKey = `user:${deepLinkUserId}`;
-		} else if (authStore.isAdmin) {
-			if (hasLinkedMediaUsers && adminScope === 'personal') {
-				targetUserId =
-					authStore.principal?.accountId ?? authStore.principal?.linkedMediaUserIds?.[0] ?? null;
-				scopeKey = targetUserId ? `self:${targetUserId}` : 'server';
-			} else {
-				targetUserId = null;
-				scopeKey = 'server';
-			}
-		}
-		const year = selectedYear;
-		const metric = analyticsMetric;
-		const preferredTimeZone = preferencesStore.prefs.timeZone ?? null;
-		untrack(() => {
-			void loadWrapped(year, metric, targetUserId, scopeKey, preferredTimeZone);
-		});
-	});
 </script>
 
 <svelte:head>

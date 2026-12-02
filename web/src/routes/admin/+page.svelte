@@ -74,10 +74,14 @@
 	} from '$lib/tautulliUpload';
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import { jellyfinQuickConnectTarget, jellyfinQuickConnectUrl } from '$lib/jellyfin';
-	import { latestRequest } from '$lib/latestRequest';
 	import { createLogArrivalsTracker } from '$lib/logArrivals.svelte';
 	import { easeOutQuart, logEventIn, logEventOut, motionDuration } from '$lib/motion';
-	import { clearRouteCache, readRouteCache, writeRouteCache } from '$lib/routeCache';
+	import {
+		createMiruQuery,
+		invalidateMiruQueries,
+		queryKeys
+	} from '$lib/query/createMiruQuery.svelte';
+	import { clearRouteCache } from '$lib/routeCache';
 	import { parseReleaseNotes, type ReleaseNoteInline } from '$lib/releaseNotes';
 	import ActionMenu, { type ActionMenuItem } from '$components/ui/ActionMenu.svelte';
 	import ConfirmDestructiveButton from '$components/ui/ConfirmDestructiveButton.svelte';
@@ -177,38 +181,18 @@
 		jellyfinStatus: JellyfinConnectionStatus | null;
 		adminServers: AdminServerStatusDto[];
 		guardrails: GuardrailRuleDto[];
-		auditEntries: TerminationAuditEntryDto[];
-		auditTotalCount: number;
-		loadedAuditSourceFilter: 'ALL' | TerminationAuditSource;
-		systemUpdate: SystemUpdateStatusResponse | null;
+		guardrailError: string | null;
 	}
 
-	const ADMIN_CACHE_KEY = 'admin:console';
-	const cachedAdmin = readRouteCache<AdminConsoleSnapshot>(ADMIN_CACHE_KEY);
+	interface AdminAuditSnapshot {
+		items: TerminationAuditEntryDto[];
+		totalCount: number;
+		sourceFilter: 'ALL' | TerminationAuditSource;
+	}
 
-	let apiKeys = $state<ApiKeyResponse[]>(cachedAdmin?.apiKeys ?? []);
-	let health = $state<HealthResponse | null>(cachedAdmin?.health ?? null);
-	let readiness = $state<ReadinessResponse | null>(cachedAdmin?.readiness ?? null);
-	let systemUpdate = $state<SystemUpdateStatusResponse | null>(cachedAdmin?.systemUpdate ?? null);
+	const legacyAccountsRedirect = isLegacyAccountsUrl();
+
 	let releaseNotesOpen = $state(false);
-	const latestRelease = $derived(systemUpdate?.updateAvailable ? (systemUpdate.latestRelease ?? null) : null);
-	const releaseNotesBlocks = $derived(latestRelease ? parseReleaseNotes(latestRelease.body) : []);
-	const releaseSheetDescription = $derived.by(() => {
-		if (!latestRelease) return undefined;
-		const installed = health?.version ?? systemUpdate?.currentVersion;
-		const parts: string[] = [];
-		if (installed) parts.push(`Installed v${installed}`);
-		if (latestRelease.publishedAtMs != null) {
-			parts.push(`Released ${formatTimestamp(latestRelease.publishedAtMs, preferencesStore.prefs)}`);
-		}
-		return parts.length > 0 ? parts.join(' · ') : undefined;
-	});
-	const releaseGitHubHref = $derived(
-		safeHttpUrl(latestRelease?.htmlUrl) ?? 'https://github.com/hononeko/miru/releases'
-	);
-	let plexStatus = $state<PlexConnectionStatus | null>(cachedAdmin?.plexStatus ?? null);
-	let jellyfinStatus = $state<JellyfinConnectionStatus | null>(cachedAdmin?.jellyfinStatus ?? null);
-	let adminServers = $state<AdminServerStatusDto[]>(cachedAdmin?.adminServers ?? []);
 	let serverNotice = $state<string | null>(null);
 	let editExternalUrlTarget = $state<AdminServerStatusDto | null>(null);
 	let editExternalUrlOpen = $state(false);
@@ -224,13 +208,8 @@
 	let removeConfirmName = $state('');
 	let removeSubmitting = $state(false);
 	let removeError = $state<string | null>(null);
-	let guardrails = $state<GuardrailRuleDto[]>(cachedAdmin?.guardrails ?? []);
-	let auditEntries = $state<TerminationAuditEntryDto[]>(cachedAdmin?.auditEntries ?? []);
-	let auditTotalCount = $state(cachedAdmin?.auditTotalCount ?? 0);
 	let auditSourceFilter = $state<'ALL' | TerminationAuditSource>('ALL');
-	let loadedAuditSourceFilter = $state<'ALL' | TerminationAuditSource>(
-		cachedAdmin?.loadedAuditSourceFilter ?? 'ALL'
-	);
+	let loadedAuditSourceFilter = $state<'ALL' | TerminationAuditSource>('ALL');
 	const AUDIT_PAGE_SIZE = 20;
 	const AUDIT_SOURCE_OPTIONS: ReadonlyArray<SegmentOption<'ALL' | TerminationAuditSource>> = [
 		{ value: 'ALL', label: 'All' },
@@ -247,32 +226,134 @@
 		{ value: 'ADMIN', label: 'Admin' }
 	];
 	let auditOffset = $state(0);
-	let auditLoading = $state(false);
-	let auditRefreshing = $state(false);
-	let auditRefreshTimer: ReturnType<typeof setTimeout> | null = null;
 	const auditArrivals = createLogArrivalsTracker();
-	if (cachedAdmin) {
-		auditArrivals.commit(cachedAdmin.auditEntries, {
-			scopeKey: cachedAdmin.loadedAuditSourceFilter,
+	let nextAuditAnimate = false;
+
+	const adminConsoleQuery = createMiruQuery<AdminConsoleSnapshot>(() => ({
+		key: queryKeys.adminConsole(),
+		enabled: !legacyAccountsRedirect,
+		fallbackError: 'Failed to load admin console',
+		fetcher: async (signal) => {
+			const [keyRes, healthRes, readyRes, plexRes, jellyfinRes, srvRes, guardrailsRes] =
+				await Promise.all([
+					api.GET('/api/v1/admin/api-keys', { signal }),
+					api.GET('/healthz', { signal }),
+					api.GET('/readyz', { signal }),
+					api.GET('/api/v1/admin/plex/status', { signal }),
+					api.GET('/api/v1/admin/jellyfin/status', { signal }).catch(() => ({ data: undefined })),
+					api.GET('/api/v1/admin/servers', { signal }).catch(() => ({ data: undefined })),
+					api.GET('/api/v1/admin/guardrails', { signal })
+				]);
+			let nextGuardrailError: string | null = null;
+			let nextGuardrails: GuardrailRuleDto[] = [];
+			if (guardrailsRes.data) {
+				nextGuardrails = guardrailsRes.data.rules;
+			} else if (guardrailsRes.error) {
+				nextGuardrailError = new MiruApiError(guardrailsRes.response.status, guardrailsRes.error).detail;
+			}
+			return {
+				apiKeys: unwrap(keyRes).apiKeys,
+				health: healthRes.data ?? null,
+				readiness: readyRes.data ?? null,
+				plexStatus: plexRes.data ?? null,
+				jellyfinStatus: jellyfinRes?.data ?? null,
+				adminServers: Array.isArray(srvRes?.data?.servers) ? srvRes.data.servers : [],
+				guardrails: nextGuardrails,
+				guardrailError: nextGuardrailError
+			};
+		}
+	}));
+
+	const auditQuery = createMiruQuery<AdminAuditSnapshot>(() => {
+		const sourceFilter = auditSourceFilter;
+		const offset = auditOffset;
+		const isDefault = sourceFilter === 'ALL' && offset === 0;
+		return {
+			key: queryKeys.adminAudit(sourceFilter, offset),
+			enabled: !legacyAccountsRedirect,
+			cache: isDefault,
+			keepPreviousData: true,
+			fallbackError: 'Failed to load termination audit log',
+			fetcher: (signal) =>
+				api
+					.GET('/api/v1/admin/guardrails/audit', {
+						params: {
+							query: {
+								source: sourceFilter === 'ALL' ? undefined : sourceFilter,
+								limit: AUDIT_PAGE_SIZE,
+								offset
+							}
+						},
+						signal
+					})
+					.then(unwrap)
+					.then((data) => ({
+						items: data.items,
+						totalCount: data.totalCount,
+						sourceFilter
+					})),
+			onSuccess: (data) => {
+				const animate = nextAuditAnimate;
+				nextAuditAnimate = false;
+				auditArrivals.commit(data.items, {
+					scopeKey: data.sourceFilter,
+					offset,
+					getId: (entry) => entry.id,
+					animate
+				});
+				loadedAuditSourceFilter = data.sourceFilter;
+			}
+		};
+	});
+
+	if (auditQuery.data !== null) {
+		loadedAuditSourceFilter = auditQuery.data.sourceFilter;
+		auditArrivals.commit(auditQuery.data.items, {
+			scopeKey: auditQuery.data.sourceFilter,
 			offset: 0,
 			getId: (entry) => entry.id,
 			animate: false
 		});
 	}
 
-	function clearAuditRefreshTimer() {
-		if (auditRefreshTimer !== null) {
-			clearTimeout(auditRefreshTimer);
-			auditRefreshTimer = null;
-		}
-	}
+	const systemUpdateQuery = createMiruQuery<SystemUpdateStatusResponse | null>(() => ({
+		key: queryKeys.adminSystemUpdate(),
+		enabled: !legacyAccountsRedirect,
+		fetcher: (signal) =>
+			api.GET('/api/v1/admin/system/update', { signal }).then((res) => res.data ?? null)
+	}));
 
-	let guardrailError = $state<string | null>(null);
-	let loading = $state(cachedAdmin === null);
-	let hasLoaded = $state(cachedAdmin !== null);
-	let error = $state<string | null>(null);
-	const startAdminLoadRequest = latestRequest();
-	const startAuditRequest = latestRequest();
+	const apiKeys = $derived(adminConsoleQuery.data?.apiKeys ?? []);
+	const health = $derived(adminConsoleQuery.data?.health ?? null);
+	const readiness = $derived(adminConsoleQuery.data?.readiness ?? null);
+	const systemUpdate = $derived(systemUpdateQuery.data ?? null);
+	const latestRelease = $derived(systemUpdate?.updateAvailable ? (systemUpdate.latestRelease ?? null) : null);
+	const releaseNotesBlocks = $derived(latestRelease ? parseReleaseNotes(latestRelease.body) : []);
+	const releaseSheetDescription = $derived.by(() => {
+		if (!latestRelease) return undefined;
+		const installed = health?.version ?? systemUpdate?.currentVersion;
+		const parts: string[] = [];
+		if (installed) parts.push(`Installed v${installed}`);
+		if (latestRelease.publishedAtMs != null) {
+			parts.push(`Released ${formatTimestamp(latestRelease.publishedAtMs, preferencesStore.prefs)}`);
+		}
+		return parts.length > 0 ? parts.join(' · ') : undefined;
+	});
+	const releaseGitHubHref = $derived(
+		safeHttpUrl(latestRelease?.htmlUrl) ?? 'https://github.com/hononeko/miru/releases'
+	);
+	const plexStatus = $derived(adminConsoleQuery.data?.plexStatus ?? null);
+	const jellyfinStatus = $derived(adminConsoleQuery.data?.jellyfinStatus ?? null);
+	const adminServers = $derived(adminConsoleQuery.data?.adminServers ?? []);
+	const guardrails = $derived(adminConsoleQuery.data?.guardrails ?? []);
+	const auditEntries = $derived(auditQuery.data?.items ?? []);
+	const auditTotalCount = $derived(auditQuery.data?.totalCount ?? 0);
+	const auditLoading = $derived(auditQuery.fetching);
+	const auditRefreshing = $derived(auditQuery.refreshing);
+	const guardrailError = $derived(auditQuery.error ?? adminConsoleQuery.data?.guardrailError ?? null);
+	const loading = $derived(adminConsoleQuery.loading);
+	const hasLoaded = $derived(adminConsoleQuery.hasLoaded);
+	const error = $derived(adminConsoleQuery.error);
 	const canPrevAuditPage = $derived(auditOffset > 0);
 	const canNextAuditPage = $derived(auditOffset + AUDIT_PAGE_SIZE < auditTotalCount);
 
@@ -457,7 +538,15 @@
 			if (!dryRun) {
 				stagedUploadId = null;
 				stagedUploadFile = null;
-				await loadAll();
+				await invalidateMiruQueries(
+					'history:',
+					'users:',
+					'user:',
+					'wrapped:',
+					'highlights:',
+					'live:recent:',
+					'admin:console'
+				);
 			}
 		} catch (err) {
 			if (err instanceof Error && err.name === 'AbortError') {
@@ -591,143 +680,32 @@
 	onDestroy(() => {
 		stopOAuthTimers();
 		stopJellyfinTimers();
-		clearAuditRefreshTimer();
 		auditArrivals.dispose();
 		importAbortController?.abort();
 		clearStagedUpload();
 	});
-	function cacheAdminSnapshot() {
-		writeRouteCache<AdminConsoleSnapshot>(ADMIN_CACHE_KEY, {
-			apiKeys,
-			health,
-			readiness,
-			plexStatus,
-			jellyfinStatus,
-			adminServers,
-			guardrails,
-			auditEntries,
-			auditTotalCount,
-			loadedAuditSourceFilter,
-			systemUpdate
-		});
-	}
 
 	async function loadAll() {
-		const isLatest = startAdminLoadRequest();
-		const requestedAuditSource = auditSourceFilter;
-		const requestedAuditOffset = auditOffset;
-		loading = !hasLoaded;
-		error = null;
-		guardrailError = null;
-		try {
-			const [keyRes, healthRes, readyRes, plexRes, jellyfinRes, srvRes, guardrailsRes, auditRes] = await Promise.all([
-				api.GET('/api/v1/admin/api-keys'),
-				api.GET('/healthz'),
-				api.GET('/readyz'),
-				api.GET('/api/v1/admin/plex/status'),
-				api.GET('/api/v1/admin/jellyfin/status').catch(() => ({ data: undefined })),
-				api.GET('/api/v1/admin/servers').catch(() => ({ data: undefined })),
-				api.GET('/api/v1/admin/guardrails'),
-				api.GET('/api/v1/admin/guardrails/audit', {
-					params: {
-						query: {
-							source: requestedAuditSource === 'ALL' ? undefined : requestedAuditSource,
-							limit: AUDIT_PAGE_SIZE,
-							offset: requestedAuditOffset
-						}
-					}
-				})
-			]);
-			if (!isLatest()) return;
-			apiKeys = unwrap(keyRes).apiKeys;
-			health = healthRes.data ?? null;
-			readiness = readyRes.data ?? null;
-			plexStatus = plexRes.data ?? null;
-			jellyfinStatus = jellyfinRes?.data ?? null;
-			adminServers = Array.isArray(srvRes?.data?.servers) ? srvRes.data.servers : [];
-			if (guardrailsRes.data) {
-				guardrails = guardrailsRes.data.rules;
-			} else if (guardrailsRes.error) {
-				guardrailError = new MiruApiError(guardrailsRes.response.status, guardrailsRes.error).detail;
-			}
-			if (auditRes.data) {
-				auditArrivals.commit(auditRes.data.items, {
-					scopeKey: requestedAuditSource,
-					offset: requestedAuditOffset,
-					getId: (entry) => entry.id,
-					animate: false
-				});
-				auditEntries = auditRes.data.items;
-				auditTotalCount = auditRes.data.totalCount;
-				loadedAuditSourceFilter = requestedAuditSource;
-			}
-			hasLoaded = true;
-			cacheAdminSnapshot();
-		} catch (e) {
-			if (!isLatest()) return;
-			error = e instanceof MiruApiError ? e.detail : 'Failed to load admin console';
-		} finally {
-			if (isLatest()) {
-				loading = false;
-			}
-		}
+		await Promise.all([adminConsoleQuery.refetch(), auditQuery.refetch()]);
 	}
 
-	async function loadAudit(
+	function loadAudit(
 		sourceFilter: 'ALL' | TerminationAuditSource = auditSourceFilter,
 		offset: number = 0,
 		options: { animate?: boolean } = {}
 	) {
 		const { animate = false } = options;
-		const isLatest = startAuditRequest();
-		clearAuditRefreshTimer();
-		if (!animate || sourceFilter !== auditSourceFilter || offset !== auditOffset) {
+		const sameKey = sourceFilter === auditSourceFilter && offset === auditOffset;
+		if (!animate || !sameKey) {
 			auditArrivals.clear();
+		}
+		nextAuditAnimate = animate;
+		if (sameKey) {
+			return auditQuery.refetch();
 		}
 		auditSourceFilter = sourceFilter;
 		auditOffset = offset;
-		auditLoading = true;
-		if (auditEntries.length > 0) {
-			auditRefreshTimer = setTimeout(() => {
-				if (isLatest()) auditRefreshing = true;
-			}, 150);
-		}
-		guardrailError = null;
-		try {
-			const data = unwrap(
-				await api.GET('/api/v1/admin/guardrails/audit', {
-					params: {
-						query: {
-							source: sourceFilter === 'ALL' ? undefined : sourceFilter,
-							limit: AUDIT_PAGE_SIZE,
-							offset
-						}
-					}
-				})
-			);
-			if (!isLatest()) return;
-			auditArrivals.commit(data.items, {
-				scopeKey: sourceFilter,
-				offset,
-				getId: (entry) => entry.id,
-				animate
-			});
-			auditEntries = data.items;
-			auditTotalCount = data.totalCount;
-			loadedAuditSourceFilter = sourceFilter;
-			if (sourceFilter === 'ALL' && offset === 0) {
-				cacheAdminSnapshot();
-			}
-		} catch (e) {
-			if (!isLatest()) return;
-			guardrailError = e instanceof MiruApiError ? e.detail : 'Failed to load termination audit log';
-		} finally {
-			if (isLatest()) {
-				clearAuditRefreshTimer();
-				auditLoading = false;
-				auditRefreshing = false;
-			}
-		}
+		return Promise.resolve(null);
 	}
 
 	function guardrailTitle(ruleType: GuardrailRuleType): string {
@@ -833,7 +811,14 @@
 					}
 				})
 			);
-			guardrails = guardrails.map((r) => (r.ruleType === updated.ruleType ? updated : r));
+			adminConsoleQuery.setData((prev) =>
+				prev
+					? {
+							...prev,
+							guardrails: prev.guardrails.map((r) => (r.ruleType === updated.ruleType ? updated : r))
+						}
+					: prev
+			);
 			editRuleOpen = false;
 		} catch (err) {
 			editRuleError = err instanceof MiruApiError ? err.detail : 'Failed to update guardrail rule';
@@ -847,16 +832,6 @@
 			void goto('/users', { replaceState: true });
 			return;
 		}
-		void loadAll();
-		void api
-			.GET('/api/v1/admin/system/update')
-			.then((res) => {
-				if (res.data) {
-					systemUpdate = res.data;
-					if (hasLoaded) cacheAdminSnapshot();
-				}
-			})
-			.catch(() => {});
 		const syncSection = () => {
 			if (isLegacyAccountsUrl()) {
 				void goto('/users', { replaceState: true });
@@ -986,7 +961,10 @@
 			);
 			wizardStep = 'done';
 			void streamsStore.refresh();
-			await Promise.all([serversStore.refresh(true), loadAll()]);
+			await Promise.all([
+				serversStore.refresh(true),
+				invalidateMiruQueries('live:plexStatus', 'libraries:', 'admin:console')
+			]);
 		} catch (err) {
 			wizardError = err instanceof MiruApiError ? err.detail : 'Failed to save Plex server selection';
 			wizardStep = 'select';
@@ -1127,7 +1105,11 @@
 			if (poll.status === 'AUTHORIZED') {
 				stopJellyfinTimers();
 				jellyfinConnectResult = poll;
-				await Promise.all([serversStore.refresh(true), streamsStore.refresh(), loadAll()]);
+				await Promise.all([
+					serversStore.refresh(true),
+					streamsStore.refresh(),
+					invalidateMiruQueries('live:plexStatus', 'libraries:', 'admin:console')
+				]);
 				jellyfinWizardStep = 'done';
 			} else if (poll.status === 'EXPIRED') {
 				stopJellyfinTimers();
@@ -1295,7 +1277,11 @@
 			disconnectOpen = false;
 			disconnectTarget = null;
 			clearRouteCache();
-			await Promise.all([serversStore.refresh(true), streamsStore.refresh(), loadAll()]);
+			await Promise.all([
+				serversStore.refresh(true),
+				streamsStore.refresh(),
+				invalidateMiruQueries('live:plexStatus', 'libraries:', 'admin:console', 'admin:audit:')
+			]);
 		} catch (err) {
 			disconnectError = err instanceof MiruApiError ? err.detail : 'Failed to disconnect server';
 		} finally {
@@ -1336,7 +1322,11 @@
 			removeTarget = null;
 			removeConfirmName = '';
 			clearRouteCache();
-			await Promise.all([serversStore.refresh(true), streamsStore.refresh(), loadAll()]);
+			await Promise.all([
+				serversStore.refresh(true),
+				streamsStore.refresh(),
+				invalidateMiruQueries('live:plexStatus', 'libraries:', 'admin:console', 'admin:audit:')
+			]);
 		} catch (err) {
 			removeError = err instanceof MiruApiError ? err.detail : 'Failed to remove server';
 		} finally {
@@ -1347,7 +1337,6 @@
 	async function handleCreateKey(e: SubmitEvent) {
 		e.preventDefault();
 		createKeyError = null;
-		error = null;
 		const expiresAtMs = resolveApiKeyExpiresAtMs(
 			newKeyExpiryPreset,
 			newKeyCustomDate,
@@ -2051,7 +2040,7 @@
 								<Button
 									variant="outline"
 									size="sm"
-									disabled={!canPrevAuditPage || auditLoading}
+									disabled={!canPrevAuditPage || auditRefreshing}
 									onclick={() => void loadAudit(auditSourceFilter, Math.max(0, auditOffset - AUDIT_PAGE_SIZE))}
 								>
 									Previous
@@ -2059,7 +2048,7 @@
 								<Button
 									variant="outline"
 									size="sm"
-									disabled={!canNextAuditPage || auditLoading}
+									disabled={!canNextAuditPage || auditRefreshing}
 									onclick={() => void loadAudit(auditSourceFilter, auditOffset + AUDIT_PAGE_SIZE)}
 								>
 									Next

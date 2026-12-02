@@ -1,6 +1,5 @@
 <script lang="ts">
-	import { onDestroy, untrack } from 'svelte';
-	import { api, MiruApiError, unwrap } from '$api/client';
+	import { api, unwrap } from '$api/client';
 	import type {
 		AnalyticsMetricPreference,
 		ClientStatsResponse,
@@ -11,8 +10,7 @@
 	} from '$api/types';
 	import RangeTabs from '$components/ui/RangeTabs.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
-	import { latestRequest } from '$lib/latestRequest';
-	import { readRouteCache, writeRouteCache } from '$lib/routeCache';
+	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
 	import { resolveEffectiveTimeZone } from '$lib/wrappedHighlights';
 	import { authStore } from '$stores/auth.svelte';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
@@ -41,56 +39,9 @@
 		return r === 'all' ? '30d' : r;
 	}
 
-	const overviewKey = (
-		r: StatsRange,
-		m: AnalyticsMetricPreference,
-		sid: string | null,
-		tz: string | null
-	) => `history:overview:${r}:${m}:${sid ?? 'all'}:${tz ?? 'utc'}`;
-	const clientsKey = (r: StatsRange, m: AnalyticsMetricPreference, sid: string | null) =>
-		`history:clients:${r}:${m}:${sid ?? 'all'}`;
-	const heatmapKey = (
-		hr: HeatmapRange,
-		m: AnalyticsMetricPreference,
-		sid: string | null,
-		tz: string | null
-	) => `history:heatmap:${hr}:${m}:${sid ?? 'all'}:${tz ?? 'utc'}`;
-
 	let lastDefaultRange = normalizeRange(preferencesStore.prefs.defaultStatsRange);
 	let range = $state<StatsRange>(lastDefaultRange);
 	let heatmapRange = $state<HeatmapRange>('7d');
-
-	const initialServerId = untrack(() => selectedServerId);
-	const initialMetric = untrack(() => preferencesStore.prefs.analyticsMetric);
-	const initialTz = untrack(() => resolveEffectiveTimeZone(preferencesStore.prefs.timeZone));
-	const initialOverview = readRouteCache<OverviewStatsResponse>(
-		overviewKey(lastDefaultRange, initialMetric, initialServerId, initialTz)
-	);
-	const initialClients = readRouteCache<ClientStatsResponse>(
-		clientsKey(lastDefaultRange, initialMetric, initialServerId)
-	);
-	const initialHeatmap = readRouteCache<HeatmapStatsResponse>(
-		heatmapKey('7d', initialMetric, initialServerId, initialTz)
-	);
-
-	let overview = $state<OverviewStatsResponse | null>(initialOverview);
-	let heatmap = $state<HeatmapStatsResponse | null>(initialHeatmap);
-	let clientStats = $state<ClientStatsResponse | null>(initialClients);
-	let loadingStats = $state(initialOverview === null || initialClients === null);
-	let refreshingStats = $state(false);
-	let loadingHeatmap = $state(initialHeatmap === null);
-	let statsError = $state<string | null>(null);
-
-	let statsRefreshTimer: ReturnType<typeof setTimeout> | null = null;
-
-	function clearStatsRefreshTimer() {
-		if (statsRefreshTimer !== null) {
-			clearTimeout(statsRefreshTimer);
-			statsRefreshTimer = null;
-		}
-	}
-
-	onDestroy(clearStatsRefreshTimer);
 
 	$effect(() => {
 		const nextDefault = normalizeRange(preferencesStore.prefs.defaultStatsRange);
@@ -105,6 +56,89 @@
 	);
 	const effectiveTimeZone = $derived(resolveEffectiveTimeZone(preferencesStore.prefs.timeZone));
 
+	const overviewQuery = createMiruQuery<OverviewStatsResponse>(() => {
+		const r = range;
+		const m = analyticsMetric;
+		const sid = selectedServerId;
+		const tz = effectiveTimeZone;
+		return {
+			key: queryKeys.historyOverview(r, m, sid, tz),
+			enabled: !authStore.isUnlinkedUser,
+			fallbackError: 'Failed to load overview stats',
+			fetcher: (signal) =>
+				api
+					.GET('/api/v1/stats/overview', {
+						params: {
+							query: {
+								range: r,
+								metric: m,
+								...(sid ? { serverId: sid } : {}),
+								...(tz ? { tz } : {})
+							}
+						},
+						signal
+					})
+					.then(unwrap)
+		};
+	});
+
+	const clientsQuery = createMiruQuery<ClientStatsResponse>(() => {
+		const r = range;
+		const m = analyticsMetric;
+		const sid = selectedServerId;
+		return {
+			key: queryKeys.historyClients(r, m, sid),
+			enabled: !authStore.isUnlinkedUser,
+			fallbackError: 'Failed to load overview stats',
+			fetcher: (signal) =>
+				api
+					.GET('/api/v1/stats/clients', {
+						params: {
+							query: {
+								range: r,
+								metric: m,
+								...(sid ? { serverId: sid } : {})
+							}
+						},
+						signal
+					})
+					.then(unwrap)
+		};
+	});
+
+	const heatmapQuery = createMiruQuery<HeatmapStatsResponse>(() => {
+		const hr = heatmapRange;
+		const m = analyticsMetric;
+		const sid = selectedServerId;
+		const tz = effectiveTimeZone;
+		return {
+			key: queryKeys.historyHeatmap(hr, m, sid, tz),
+			enabled: !authStore.isUnlinkedUser,
+			fetcher: (signal) =>
+				api
+					.GET('/api/v1/stats/heatmap', {
+						params: {
+							query: {
+								range: hr,
+								metric: m,
+								...(sid ? { serverId: sid } : {}),
+								...(tz ? { tz } : {})
+							}
+						},
+						signal
+					})
+					.then(unwrap)
+		};
+	});
+
+	const overview = $derived(overviewQuery.data);
+	const clientStats = $derived(clientsQuery.data);
+	const heatmap = $derived(heatmapQuery.data);
+	const loadingStats = $derived(overviewQuery.loading || clientsQuery.loading);
+	const refreshingStats = $derived(overviewQuery.refreshing || clientsQuery.refreshing);
+	const loadingHeatmap = $derived(heatmapQuery.loading);
+	const statsError = $derived(overviewQuery.error ?? clientsQuery.error);
+
 	const decisionSegments = $derived.by(() => {
 		const breakdown = overview?.decisionBreakdown;
 		if (!breakdown || !overview || overview.totalPlays <= 0) return [];
@@ -113,137 +147,6 @@
 			{ key: 'direct-stream', colorClass: 'bg-direct-stream', percent: breakdown.directStreamPercent },
 			{ key: 'transcode', colorClass: 'bg-hw-transcode', percent: breakdown.transcodePercent }
 		].filter((segment) => segment.percent > 0);
-	});
-
-	const startOverviewRequest = latestRequest();
-	const startHeatmapRequest = latestRequest();
-
-	async function loadOverview(
-		selectedRange: StatsRange,
-		selectedMetric: AnalyticsMetricPreference,
-		serverId: string | null,
-		tz: string | null
-	) {
-		const isLatest = startOverviewRequest();
-		clearStatsRefreshTimer();
-		if (authStore.isUnlinkedUser) {
-			overview = null;
-			clientStats = null;
-			statsError = null;
-			loadingStats = false;
-			refreshingStats = false;
-			return;
-		}
-		const oKey = overviewKey(selectedRange, selectedMetric, serverId, tz);
-		const cKey = clientsKey(selectedRange, selectedMetric, serverId);
-		const cachedOverview = readRouteCache<OverviewStatsResponse>(oKey);
-		const cachedClients = readRouteCache<ClientStatsResponse>(cKey);
-		if (cachedOverview) overview = cachedOverview;
-		if (cachedClients) clientStats = cachedClients;
-
-		const hasBothCached = cachedOverview !== null && cachedClients !== null;
-		loadingStats = !hasBothCached;
-		statsError = null;
-		if (overview !== null) {
-			statsRefreshTimer = setTimeout(() => {
-				if (isLatest()) refreshingStats = true;
-			}, 150);
-		}
-		const clientsQuery = {
-			range: selectedRange,
-			metric: selectedMetric,
-			...(serverId ? { serverId } : {})
-		};
-		const overviewQuery = {
-			...clientsQuery,
-			...(tz ? { tz } : {})
-		};
-		try {
-			const [overviewRes, clientsRes] = await Promise.all([
-				api.GET('/api/v1/stats/overview', { params: { query: overviewQuery } }),
-				api.GET('/api/v1/stats/clients', { params: { query: clientsQuery } })
-			]);
-			if (!isLatest()) return;
-			overview = unwrap(overviewRes);
-			clientStats = unwrap(clientsRes);
-			writeRouteCache(oKey, overview);
-			writeRouteCache(cKey, clientStats);
-		} catch (e) {
-			if (!isLatest()) return;
-			statsError = e instanceof MiruApiError ? e.detail : 'Failed to load overview stats';
-		} finally {
-			if (isLatest()) {
-				clearStatsRefreshTimer();
-				loadingStats = false;
-				refreshingStats = false;
-			}
-		}
-	}
-
-	async function loadHeatmap(
-		selectedHeatmapRange: HeatmapRange,
-		selectedMetric: AnalyticsMetricPreference,
-		serverId: string | null,
-		tz: string | null
-	) {
-		const isLatest = startHeatmapRequest();
-		if (authStore.isUnlinkedUser) {
-			heatmap = null;
-			loadingHeatmap = false;
-			return;
-		}
-		const hKey = heatmapKey(selectedHeatmapRange, selectedMetric, serverId, tz);
-		const cachedHeatmap = readRouteCache<HeatmapStatsResponse>(hKey);
-		if (cachedHeatmap) {
-			heatmap = cachedHeatmap;
-			loadingHeatmap = false;
-		} else {
-			loadingHeatmap = true;
-		}
-		try {
-			const res = unwrap(
-				await api.GET('/api/v1/stats/heatmap', {
-					params: {
-						query: {
-							range: selectedHeatmapRange,
-							metric: selectedMetric,
-							...(serverId ? { serverId } : {}),
-							...(tz ? { tz } : {})
-						}
-					}
-				})
-			);
-			if (isLatest()) {
-				heatmap = res;
-				writeRouteCache(hKey, res);
-			}
-		} catch {
-			// Keep previous heatmap state if overview already reports error
-		} finally {
-			if (isLatest()) loadingHeatmap = false;
-		}
-	}
-
-	$effect(() => {
-		void authStore.isUnlinkedUser;
-		const r = range;
-		const m = analyticsMetric;
-		const sid = selectedServerId;
-		const tz = effectiveTimeZone;
-		untrack(() => {
-			void loadOverview(r, m, sid, tz);
-		});
-	});
-
-	$effect(() => {
-		void authStore.isUnlinkedUser;
-		const hr = heatmapRange;
-		const m = analyticsMetric;
-		const sid = selectedServerId;
-		const tz = effectiveTimeZone;
-		untrack(() => {
-			void loadHeatmap(hr, m, sid, tz);
-		});
 	});
 </script>
 

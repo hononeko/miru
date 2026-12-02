@@ -108,10 +108,12 @@ internal fun summarizeDecisions(
     var directStream = 0L
     var transcode = 0L
     var hwTranscode = 0L
+    var audioTranscode = 0L
     var directPlayDurationSec = 0L
     var directStreamDurationSec = 0L
     var transcodeDurationSec = 0L
     var hwTranscodeDurationSec = 0L
+    var audioTranscodeDurationSec = 0L
 
     for (bucket in decisions) {
         totalPlays += bucket.playCount
@@ -127,14 +129,20 @@ internal fun summarizeDecisions(
                 directStream += bucket.playCount
                 directStreamDurationSec += bucket.watchDurationSec
             }
+            "audio_transcode" -> {
+                transcode += bucket.playCount
+                transcodeDurationSec += bucket.watchDurationSec
+                audioTranscode += bucket.playCount
+                audioTranscodeDurationSec += bucket.watchDurationSec
+            }
             "transcode" -> {
                 transcode += bucket.playCount
                 transcodeDurationSec += bucket.watchDurationSec
+                if (bucket.hwTranscode) {
+                    hwTranscode += bucket.playCount
+                    hwTranscodeDurationSec += bucket.watchDurationSec
+                }
             }
-        }
-        if (bucket.hwTranscode) {
-            hwTranscode += bucket.playCount
-            hwTranscodeDurationSec += bucket.watchDurationSec
         }
     }
 
@@ -146,11 +154,13 @@ internal fun summarizeDecisions(
                     directStream = directStream,
                     transcode = transcode,
                     hwTranscode = hwTranscode,
+                    audioTranscode = audioTranscode,
                     total = totalPlays,
                     directPlayPercent = computeStatsPercent(directPlay, totalPlays),
                     directStreamPercent = computeStatsPercent(directStream, totalPlays),
                     transcodePercent = computeStatsPercent(transcode, totalPlays),
                     hwTranscodePercent = computeStatsPercent(hwTranscode, totalPlays),
+                    audioTranscodePercent = computeStatsPercent(audioTranscode, totalPlays),
                 )
             AnalyticsMetric.DURATION ->
                 DecisionBreakdownDto(
@@ -158,11 +168,13 @@ internal fun summarizeDecisions(
                     directStream = directStream,
                     transcode = transcode,
                     hwTranscode = hwTranscode,
+                    audioTranscode = audioTranscode,
                     total = totalPlays,
                     directPlayPercent = computeStatsPercent(directPlayDurationSec, totalWatchDurationSec),
                     directStreamPercent = computeStatsPercent(directStreamDurationSec, totalWatchDurationSec),
                     transcodePercent = computeStatsPercent(transcodeDurationSec, totalWatchDurationSec),
                     hwTranscodePercent = computeStatsPercent(hwTranscodeDurationSec, totalWatchDurationSec),
+                    audioTranscodePercent = computeStatsPercent(audioTranscodeDurationSec, totalWatchDurationSec),
                 )
         }
 

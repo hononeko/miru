@@ -536,9 +536,12 @@ private fun mapStreamTechnicalInfo(
     val audioDecision = parseStreamDecision(ts?.audioDecision ?: audioStream?.decision)
     val overallDecision = resolveOverallDecision(ts, selectedPart, videoDecision, audioDecision)
 
+    val isVideoTranscode =
+        videoDecision == StreamDecision.TRANSCODE ||
+            (videoDecision == null && audioDecision != StreamDecision.TRANSCODE && overallDecision == StreamDecision.TRANSCODE)
     val isHwTranscode =
         ts != null &&
-            overallDecision == StreamDecision.TRANSCODE &&
+            isVideoTranscode &&
             (
                 !ts.transcodeHwEncoding.isNullOrBlank() ||
                     ts.transcodeHwFullPipeline == true ||

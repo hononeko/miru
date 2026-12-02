@@ -128,6 +128,56 @@ describe('LiveSummaryCard', () => {
 		expect(delivery.textContent).toContain('1 stream · 4.0 Mbps');
 	});
 
+	it('groups video-copy audio-only transcodes under Direct Stream and music transcodes under Audio Transcode', () => {
+		const streams = [
+			makeStream({
+				sessionKey: 's-ds-audio',
+				technical: {
+					streamDecision: 'transcode',
+					videoDecision: 'direct_stream',
+					audioDecision: 'transcode',
+					hwTranscode: false,
+					bandwidthKbps: 8_000,
+					throttled: false
+				}
+			}),
+			makeStream({
+				sessionKey: 's-track-audio',
+				media: {
+					ratingKey: 'rk-track',
+					mediaType: 'track',
+					title: 'Resonance',
+					durationMs: 210_000
+				},
+				technical: {
+					streamDecision: 'transcode',
+					videoDecision: null,
+					audioDecision: 'transcode',
+					hwTranscode: false,
+					bandwidthKbps: 320,
+					throttled: false
+				}
+			})
+		];
+
+		render(LiveSummaryCard, {
+			props: {
+				streams,
+				totalCount: 2,
+				totalBandwidthKbps: 8_320,
+				lanBandwidthKbps: 8_320,
+				wanBandwidthKbps: 0
+			}
+		});
+
+		const delivery = screen.getByTestId('live-delivery-breakdown');
+		expect(delivery.textContent).toContain('Direct Stream');
+		expect(delivery.textContent).toContain('1 stream · 8.0 Mbps');
+		expect(delivery.textContent).toContain('Audio Transcode');
+		expect(delivery.textContent).toContain('1 stream · 320 kbps');
+		expect(delivery.textContent).not.toContain('SW Transcode');
+	});
+
 	it('marks the summary as stale with Last seen and dashed border when live updates stop', () => {
 		render(LiveSummaryCard, {
 			props: {

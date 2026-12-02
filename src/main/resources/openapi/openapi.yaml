@@ -6085,6 +6085,12 @@ components:
           type: boolean
         streamDecision:
           type: string
+        videoDecision:
+          type: string
+          nullable: true
+        audioDecision:
+          type: string
+          nullable: true
         hwTranscode:
           type: boolean
         videoResolution:
@@ -6150,11 +6156,15 @@ components:
         transcode:
           type: integer
           format: int64
-          description: All transcoded plays, hardware-accelerated or not
+          description: Video transcodes and audio-only track transcodes (excludes video direct-stream with audio-only transcode)
         hwTranscode:
           type: integer
           format: int64
-          description: Plays that used hardware-accelerated transcoding
+          description: Plays that used hardware-accelerated video transcoding
+        audioTranscode:
+          type: integer
+          format: int64
+          description: Audio-only media (track) plays that transcoded audio
         total:
           type: integer
           format: int64
@@ -6169,6 +6179,9 @@ components:
           type: number
           format: double
         hwTranscodePercent:
+          type: number
+          format: double
+        audioTranscodePercent:
           type: number
           format: double
 
@@ -6329,6 +6342,12 @@ components:
           type: boolean
         streamDecision:
           type: string
+        videoDecision:
+          type: string
+          nullable: true
+        audioDecision:
+          type: string
+          nullable: true
         hwTranscode:
           type: boolean
         videoResolution:

@@ -18,6 +18,8 @@
 		completionPercent: number;
 		isWatched: boolean;
 		streamDecision: string;
+		videoDecision?: string | null;
+		audioDecision?: string | null;
 		hwTranscode: boolean;
 		playerName?: string | null;
 		playerProduct?: string | null;
@@ -73,7 +75,13 @@
 	}: Props = $props();
 
 	const titles = $derived(formatMediaTitle(play));
-	const decision = $derived(getDecisionMeta(play.streamDecision, play.hwTranscode));
+	const decision = $derived(
+		getDecisionMeta(play.streamDecision, play.hwTranscode, {
+			videoDecision: play.videoDecision,
+			audioDecision: play.audioDecision,
+			mediaType: play.mediaType
+		})
+	);
 	const who = $derived(
 		showUser ? mediaUserLabel(play.displayName || play.username || play.userId || 'Unknown', play.userDeactivated) : null
 	);

@@ -93,6 +93,33 @@ describe('PlayDetailContent', () => {
 		expect(container.textContent).not.toContain('REMUX');
 	});
 
+	it('shows Direct Stream and Hardware Accel No when only audio is transcoded on video media', () => {
+		render(PlayDetailContent, {
+			props: {
+				detail: makeDetail({
+					streamTech: {
+						streamDecision: 'transcode',
+						videoDecision: 'direct_stream',
+						audioDecision: 'transcode',
+						hwTranscode: false,
+						videoCodec: 'hevc',
+						audioCodec: 'truehd',
+						transcodeAudioCodec: 'aac',
+						videoResolution: '4k',
+						bandwidthKbps: 20_000
+					}
+				}),
+				onopenMedia: () => {}
+			}
+		});
+
+		expect(screen.getByText('Direct Stream')).toBeTruthy();
+		expect(screen.queryByText('SW Transcode')).toBeNull();
+		expect(screen.getByText('4K · HEVC · Direct Stream')).toBeTruthy();
+		expect(screen.getByText('TRUEHD → AAC · Transcode')).toBeTruthy();
+		expect(screen.getByText('No')).toBeTruthy();
+	});
+
 	it('falls back to username and then userId when displayName is absent', () => {
 		render(PlayDetailContent, {
 			props: {

@@ -945,7 +945,11 @@
 					{:else}
 						{#each items as item (item.id)}
 							{@const titles = formatMediaTitle(item)}
-							{@const dec = getDecisionMeta(item.streamDecision, item.hwTranscode)}
+							{@const dec = getDecisionMeta(item.streamDecision, item.hwTranscode, {
+								videoDecision: item.videoDecision,
+								audioDecision: item.audioDecision,
+								mediaType: item.mediaType
+							})}
 							{@const selected = selectedId === item.id && detailOpen}
 							<tr
 								onclick={() => openDetail(item.id)}

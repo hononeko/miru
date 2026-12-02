@@ -3,7 +3,9 @@
 package app.hononeko.miru.analytics.rollup
 
 import app.hononeko.miru.adapter.PlayerPlatformNormalizer
+import app.hononeko.miru.persistence.model.EffectiveStreamDecision
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
+import app.hononeko.miru.persistence.model.classifyStreamDecision
 import app.hononeko.miru.persistence.table.DailyPlaybackRollupsTable
 import app.hononeko.miru.persistence.table.MonthlyDecisionRollupsTable
 import app.hononeko.miru.persistence.table.MonthlyDimensionRollupsTable
@@ -35,7 +37,7 @@ import java.time.ZoneOffset
 import kotlin.math.roundToLong
 import kotlin.math.sqrt
 
-internal const val STATS_ROLLUP_VERSION = 5
+internal const val STATS_ROLLUP_VERSION = 6
 internal const val STATS_ROLLUP_STATE_ID = 1
 internal const val DEFAULT_WATCHED_THRESHOLD_PERCENT = 85
 internal const val WATCH_RATIO_BP_MAX = 10_000L
@@ -556,6 +558,8 @@ internal class StatsRollupDeltaBatch {
             completionPercent = record.completionPercent,
             isWatched = record.isWatched,
             streamDecision = record.streamTech.streamDecision,
+            videoDecision = record.streamTech.videoDecision,
+            audioDecision = record.streamTech.audioDecision,
             hwTranscode = record.streamTech.hwTranscode,
             playerPlatform = record.player.playerPlatform,
             playerProduct = record.player.playerProduct,
@@ -585,6 +589,8 @@ internal class StatsRollupDeltaBatch {
         playerName: String?,
         stoppedAtMs: Long,
         sign: Int = 1,
+        videoDecision: String? = null,
+        audioDecision: String? = null,
     ) {
         val factor = sign.toLong()
         val utcDay = rollupUtcDay(stoppedAtMs)
@@ -593,12 +599,12 @@ internal class StatsRollupDeltaBatch {
         val utcMonth = utcYear * MONTHS_PER_YEAR + (date.monthValue - 1)
         val duration = watchedDurationSec.toLong() * factor
         val normalizedMediaType = mediaType.lowercase()
-        val normalizedDecision = streamDecision.lowercase()
+        val effectiveDecision =
+            classifyStreamDecision(streamDecision, videoDecision, audioDecision, hwTranscode, normalizedMediaType)
         val completedDelta = if (isWatched) factor else 0L
         val completionBpDelta = completionPercentToBp(completionPercent) * factor
 
-        val playbackKey = DailyPlaybackKey(utcDay = utcDay, serverId = serverId, userId = userId)
-        val playbackDelta = dailyPlayback.getOrPut(playbackKey) { CountDurationDelta() }
+        val playbackDelta = dailyPlayback.getOrPut(DailyPlaybackKey(utcDay, serverId, userId)) { CountDurationDelta() }
         playbackDelta.playCount += factor
         playbackDelta.watchDurationSec += duration
 
@@ -607,8 +613,8 @@ internal class StatsRollupDeltaBatch {
                 utcMonth = utcMonth,
                 serverId = serverId,
                 userId = userId,
-                streamDecision = normalizedDecision,
-                hwTranscode = hwTranscode,
+                streamDecision = effectiveDecision.rollupKey,
+                hwTranscode = effectiveDecision == EffectiveStreamDecision.HW_TRANSCODE,
             )
         val decisionDelta = monthlyDecision.getOrPut(decisionKey) { DecisionDelta() }
         decisionDelta.playCount += factor
@@ -616,98 +622,82 @@ internal class StatsRollupDeltaBatch {
         decisionDelta.completedPlays += completedDelta
         decisionDelta.completionPercentBp += completionBpDelta
 
-        val resolvedPlatform =
-            PlayerPlatformNormalizer.resolvePlatform(
-                platform = playerPlatform,
-                product = playerProduct,
-                title = playerName,
-            )
-        val clientKey = normalizeClientKey(playerProduct, playerName)
-        addDimensionDelta(
-            utcMonth = utcMonth,
-            serverId = serverId,
-            userId = userId,
-            dimensionType = ROLLUP_DIM_PLATFORM,
-            dimensionKey = formatPlatformKey(resolvedPlatform, playerProduct),
-            factor = factor,
-            duration = duration,
-        )
-        addDimensionDelta(
-            utcMonth = utcMonth,
-            serverId = serverId,
-            userId = userId,
-            dimensionType = ROLLUP_DIM_CLIENT,
-            dimensionKey = clientKey,
-            factor = factor,
-            duration = duration,
-        )
-        addDimensionDelta(
-            utcMonth = utcMonth,
-            serverId = serverId,
-            userId = userId,
-            dimensionType = ROLLUP_DIM_PLAYER_PLATFORM,
-            dimensionKey = formatPlayerPlatformKey(clientKey, resolvedPlatform),
-            factor = factor,
-            duration = duration,
-        )
-        addDimensionDelta(
-            utcMonth = utcMonth,
-            serverId = serverId,
-            userId = userId,
-            dimensionType = ROLLUP_DIM_LIBRARY,
-            dimensionKey = normalizeLibrarySectionKey(librarySectionKey),
-            factor = factor,
-            duration = duration,
-        )
+        addDimensionsForRow(utcMonth, serverId, userId, playerPlatform, playerProduct, playerName, librarySectionKey, factor, duration)
 
         if (normalizedMediaType == "movie" || normalizedMediaType == "episode") {
             val mediaKey =
-                if (normalizedMediaType == "movie") {
-                    normalizeMovieKey(title, year)
-                } else {
-                    normalizeShowKey(grandparentTitle, title)
-                }
+                if (normalizedMediaType == "movie") normalizeMovieKey(title, year) else normalizeShowKey(grandparentTitle, title)
             val watchRatioBpDelta = watchRatioToBp(watchedDurationSec, durationMs, isWatched) * factor
-            val monthlyKey =
-                MonthlyMediaKey(
-                    utcMonth = utcMonth,
-                    serverId = serverId,
-                    userId = userId,
-                    mediaType = normalizedMediaType,
-                    mediaKey = mediaKey,
-                )
-            val monthlyDelta = monthlyMedia.getOrPut(monthlyKey) { MediaRollupDelta() }
-            monthlyDelta.playCount += factor
-            monthlyDelta.watchDurationSec += duration
-            monthlyDelta.completedPlays += completedDelta
-            monthlyDelta.watchRatioBp += watchRatioBpDelta
-
-            val serverMonthlyKey =
-                ServerMonthlyMediaKey(
-                    utcMonth = utcMonth,
-                    serverId = serverId,
-                    mediaType = normalizedMediaType,
-                    mediaKey = mediaKey,
-                )
-            val serverMonthlyDelta = serverMonthlyMedia.getOrPut(serverMonthlyKey) { MediaRollupDelta() }
-            serverMonthlyDelta.playCount += factor
-            serverMonthlyDelta.watchDurationSec += duration
-            serverMonthlyDelta.completedPlays += completedDelta
-            serverMonthlyDelta.watchRatioBp += watchRatioBpDelta
-
-            val yearlyKey =
-                YearlyMediaKey(
-                    utcYear = utcYear,
-                    serverId = serverId,
-                    mediaType = normalizedMediaType,
-                    mediaKey = mediaKey,
-                )
-            val yearlyDelta = yearlyMedia.getOrPut(yearlyKey) { MediaRollupDelta() }
-            yearlyDelta.playCount += factor
-            yearlyDelta.watchDurationSec += duration
-            yearlyDelta.completedPlays += completedDelta
-            yearlyDelta.watchRatioBp += watchRatioBpDelta
+            addMediaRollupDeltas(
+                utcMonth = utcMonth,
+                utcYear = utcYear,
+                serverId = serverId,
+                userId = userId,
+                mediaType = normalizedMediaType,
+                mediaKey = mediaKey,
+                factor = factor,
+                duration = duration,
+                completedDelta = completedDelta,
+                watchRatioBpDelta = watchRatioBpDelta,
+            )
         }
+    }
+
+    @Suppress("LongParameterList")
+    private fun addDimensionsForRow(
+        utcMonth: Int,
+        serverId: String,
+        userId: String,
+        playerPlatform: String?,
+        playerProduct: String?,
+        playerName: String?,
+        librarySectionKey: String?,
+        factor: Long,
+        duration: Long,
+    ) {
+        val resolvedPlatform =
+            PlayerPlatformNormalizer.resolvePlatform(platform = playerPlatform, product = playerProduct, title = playerName)
+        val clientKey = normalizeClientKey(playerProduct, playerName)
+        val platformKey = formatPlatformKey(resolvedPlatform, playerProduct)
+        val playerPlatformKey = formatPlayerPlatformKey(clientKey, resolvedPlatform)
+        val libraryKey = normalizeLibrarySectionKey(librarySectionKey)
+        addDimensionDelta(utcMonth, serverId, userId, ROLLUP_DIM_PLATFORM, platformKey, factor, duration)
+        addDimensionDelta(utcMonth, serverId, userId, ROLLUP_DIM_CLIENT, clientKey, factor, duration)
+        addDimensionDelta(utcMonth, serverId, userId, ROLLUP_DIM_PLAYER_PLATFORM, playerPlatformKey, factor, duration)
+        addDimensionDelta(utcMonth, serverId, userId, ROLLUP_DIM_LIBRARY, libraryKey, factor, duration)
+    }
+
+    @Suppress("LongParameterList")
+    private fun addMediaRollupDeltas(
+        utcMonth: Int,
+        utcYear: Int,
+        serverId: String,
+        userId: String,
+        mediaType: String,
+        mediaKey: String,
+        factor: Long,
+        duration: Long,
+        completedDelta: Long,
+        watchRatioBpDelta: Long,
+    ) {
+        val monthlyDelta = monthlyMedia.getOrPut(MonthlyMediaKey(utcMonth, serverId, userId, mediaType, mediaKey)) { MediaRollupDelta() }
+        monthlyDelta.playCount += factor
+        monthlyDelta.watchDurationSec += duration
+        monthlyDelta.completedPlays += completedDelta
+        monthlyDelta.watchRatioBp += watchRatioBpDelta
+
+        val serverMonthlyDelta =
+            serverMonthlyMedia.getOrPut(ServerMonthlyMediaKey(utcMonth, serverId, mediaType, mediaKey)) { MediaRollupDelta() }
+        serverMonthlyDelta.playCount += factor
+        serverMonthlyDelta.watchDurationSec += duration
+        serverMonthlyDelta.completedPlays += completedDelta
+        serverMonthlyDelta.watchRatioBp += watchRatioBpDelta
+
+        val yearlyDelta = yearlyMedia.getOrPut(YearlyMediaKey(utcYear, serverId, mediaType, mediaKey)) { MediaRollupDelta() }
+        yearlyDelta.playCount += factor
+        yearlyDelta.watchDurationSec += duration
+        yearlyDelta.completedPlays += completedDelta
+        yearlyDelta.watchRatioBp += watchRatioBpDelta
     }
 
     @Suppress("LongParameterList")
@@ -1392,6 +1382,8 @@ internal fun reconcileStatsRollupsInTransaction(
                 PlaybackHistoryTable.completionPercent,
                 PlaybackHistoryTable.isWatched,
                 PlaybackHistoryTable.streamDecision,
+                PlaybackHistoryTable.videoDecision,
+                PlaybackHistoryTable.audioDecision,
                 PlaybackHistoryTable.hwTranscode,
                 PlaybackHistoryTable.playerPlatform,
                 PlaybackHistoryTable.playerProduct,
@@ -1422,6 +1414,8 @@ internal fun reconcileStatsRollupsInTransaction(
             playerName = row[PlaybackHistoryTable.playerName],
             stoppedAtMs = stoppedAtMs,
             sign = 1,
+            videoDecision = row[PlaybackHistoryTable.videoDecision],
+            audioDecision = row[PlaybackHistoryTable.audioDecision],
         )
         rebuiltCount++
         val currentMax = rebuiltMaxStopped

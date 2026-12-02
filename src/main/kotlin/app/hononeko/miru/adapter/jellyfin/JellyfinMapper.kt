@@ -659,10 +659,13 @@ private fun mapStreamTechnicalInfo(
             else -> StreamDecision.TRANSCODE
         }
 
+    val isVideoTranscode =
+        videoDecision == StreamDecision.TRANSCODE ||
+            (videoDecision == null && audioDecision != StreamDecision.TRANSCODE && overallDecision == StreamDecision.TRANSCODE)
     val hwAccel = transcoding?.hardwareAccelerationType?.trim()?.takeIf {
         it.isNotEmpty() && !it.equals("none", ignoreCase = true)
     }
-    val isHwTranscode = overallDecision == StreamDecision.TRANSCODE && hwAccel != null
+    val isHwTranscode = isVideoTranscode && hwAccel != null
     val srcVideoCodec = videoStream?.codec?.trim()?.takeIf { it.isNotEmpty() }
     val srcAudioCodec = audioStream?.codec?.trim()?.takeIf { it.isNotEmpty() }
     val srcContainer = mediaSource?.container?.trim()?.takeIf { it.isNotEmpty() }

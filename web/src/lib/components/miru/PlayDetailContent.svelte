@@ -41,7 +41,13 @@
 			serverName: detail.serverName
 		});
 	}
-	const decision = $derived(getDecisionMeta(detail.streamTech.streamDecision, detail.streamTech.hwTranscode));
+	const decision = $derived(
+		getDecisionMeta(detail.streamTech.streamDecision, detail.streamTech.hwTranscode, {
+			videoDecision: detail.streamTech.videoDecision,
+			audioDecision: detail.streamTech.audioDecision,
+			mediaType: detail.media.mediaType
+		})
+	);
 	const pct = $derived(Math.min(100, Math.max(0, detail.completionPercent)));
 	const userLabel = $derived(
 		mediaUserLabel(detail.displayName || detail.username || detail.userId, detail.userDeactivated)
@@ -203,7 +209,7 @@
 			<div class="flex items-center justify-between gap-2">
 				<dt class="text-fg-muted">Hardware Accel</dt>
 				<dd class="text-xs font-medium text-fg-primary">
-					{detail.streamTech.hwTranscode ? 'Enabled (HW)' : 'No'}
+					{decision.kind === 'hw_transcode' ? 'Enabled (HW)' : 'No'}
 				</dd>
 			</div>
 			<div class="flex items-center justify-between gap-2">

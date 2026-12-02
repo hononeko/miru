@@ -185,6 +185,8 @@ data class UserRecentPlayDto(
     val completionPercent: Double,
     val isWatched: Boolean,
     val streamDecision: String,
+    val videoDecision: String? = null,
+    val audioDecision: String? = null,
     val hwTranscode: Boolean,
     val videoResolution: String? = null,
     val playerName: String? = null,

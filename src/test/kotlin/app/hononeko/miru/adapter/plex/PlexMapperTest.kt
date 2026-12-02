@@ -162,6 +162,24 @@ class PlexMapperTest :
             tech.transcodeVideoCodec shouldBe null
         }
 
+        test("never marks audio-only transcode as HW transcode even when Plex reports transcodeHwRequested") {
+            val response = MiruJson.decodeFromString<PlexSessionsResponse>(PlexFixtures.episodeSwTranscodeJson)
+            val metadata = response.mediaContainer.metadata.orEmpty().single()
+            metadata.transcodeSession =
+                metadata.transcodeSession?.copy(
+                    videoDecision = "copy",
+                    audioDecision = "transcode",
+                    transcodeHwRequested = true,
+                    transcodeHwFullPipeline = null,
+                    transcodeHwEncoding = null,
+                )
+            val tech = PlexMapper.mapSession(metadata).technical
+            tech.decision shouldBe StreamDecision.TRANSCODE
+            tech.videoDecision shouldBe StreamDecision.DIRECT_STREAM
+            tech.audioDecision shouldBe StreamDecision.TRANSCODE
+            tech.isHwTranscode shouldBe false
+        }
+
         test("maps Plexamp music track and Live TV with missing duration and Media") {
             val trackResponse = MiruJson.decodeFromString<PlexSessionsResponse>(PlexFixtures.musicTrackJson)
             val track = PlexMapper.mapSessions(trackResponse.mediaContainer).single()

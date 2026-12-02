@@ -30,7 +30,13 @@
 	let { stream, class: className = '', onTerminate, terminating = false, stale = false }: Props = $props();
 
 	const titles = $derived(formatMediaTitle(stream.media));
-	const decision = $derived(getDecisionMeta(stream.technical.streamDecision, stream.technical.hwTranscode));
+	const decision = $derived(
+		getDecisionMeta(stream.technical.streamDecision, stream.technical.hwTranscode, {
+			videoDecision: stream.technical.videoDecision,
+			audioDecision: stream.technical.audioDecision,
+			mediaType: stream.media.mediaType
+		})
+	);
 	const stateLower = $derived((stream.state || 'playing').toLowerCase());
 	const isPaused = $derived(stateLower === 'paused');
 	const isBuffering = $derived(stateLower === 'buffering');

@@ -37,6 +37,8 @@ data class HistoryItemDto(
     val completionPercent: Double,
     val isWatched: Boolean,
     val streamDecision: String,
+    val videoDecision: String? = null,
+    val audioDecision: String? = null,
     val hwTranscode: Boolean,
     val videoResolution: String? = null,
     val playerName: String? = null,
@@ -188,6 +190,8 @@ data class DecisionBreakdownDto(
     val directStreamPercent: Double,
     val transcodePercent: Double,
     val hwTranscodePercent: Double,
+    val audioTranscode: Long = 0L,
+    val audioTranscodePercent: Double = 0.0,
 )
 
 @Serializable
@@ -535,6 +539,8 @@ internal fun PlaybackHistoryRecord.toHistoryItemDto(
         completionPercent = completionPercent,
         isWatched = isWatched,
         streamDecision = streamTech.streamDecision,
+        videoDecision = streamTech.videoDecision,
+        audioDecision = streamTech.audioDecision,
         hwTranscode = streamTech.hwTranscode,
         videoResolution = streamTech.videoResolution,
         playerName = player.playerName,

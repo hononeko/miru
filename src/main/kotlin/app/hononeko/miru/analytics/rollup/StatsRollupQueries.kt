@@ -7,6 +7,7 @@ import app.hononeko.miru.persistence.model.DailyPlaybackStatsRollup
 import app.hononeko.miru.persistence.model.DailyUserRollupBucket
 import app.hononeko.miru.persistence.model.DecisionRollupBucket
 import app.hononeko.miru.persistence.model.DimensionCountDuration
+import app.hononeko.miru.persistence.model.EffectiveStreamDecision
 import app.hononeko.miru.persistence.model.MovieImportDayBucket
 import app.hononeko.miru.persistence.model.PersonalMoviePlayRow
 import app.hononeko.miru.persistence.model.RewatchedMediaRollupCandidate
@@ -15,6 +16,7 @@ import app.hononeko.miru.persistence.model.TopMediaRollupCandidate
 import app.hononeko.miru.persistence.model.TopMediaSortMetric
 import app.hononeko.miru.persistence.model.TopMediaStatsRollup
 import app.hononeko.miru.persistence.model.TopMoviesRankingMode
+import app.hononeko.miru.persistence.model.classifyStreamDecision
 import app.hononeko.miru.persistence.table.PlaybackHistoryTable
 import org.jetbrains.exposed.v1.core.Op
 import org.jetbrains.exposed.v1.core.SortOrder
@@ -191,19 +193,28 @@ private fun foldPartialDecisionsSql(
 ) {
     val filter = buildHistorySqlFilter(scope.copy(fromMs = partial.fromMs, toMs = partial.toMs))
     val sql =
-        "SELECT stream_decision, hw_transcode, watched_duration_sec, is_watched, completion_percent " +
+        "SELECT stream_decision, video_decision, audio_decision, hw_transcode, media_type, " +
+            "watched_duration_sec, is_watched, completion_percent " +
             "FROM playback_history ${filter.whereSql}"
     jdbc.prepareStatement(sql).use { stmt ->
         bindParams(stmt, filter.params, startIndex = 1)
         stmt.executeQuery().use { rs ->
             while (rs.next()) {
-                val watchSec = rs.getInt(3).toLong()
-                val completed = if (rs.getBoolean(4)) 1L else 0L
-                val bp = completionPercentToBp(rs.getDouble(5))
+                val effective =
+                    classifyStreamDecision(
+                        streamDecision = rs.getString(1),
+                        videoDecision = rs.getString(2),
+                        audioDecision = rs.getString(3),
+                        hwTranscode = rs.getBoolean(4),
+                        mediaType = rs.getString(5),
+                    )
+                val watchSec = rs.getInt(6).toLong()
+                val completed = if (rs.getBoolean(7)) 1L else 0L
+                val bp = completionPercentToBp(rs.getDouble(8))
                 addDecisionCounts(
                     target = decisions,
-                    decision = rs.getString(1).lowercase(),
-                    hwTranscode = rs.getBoolean(2),
+                    decision = effective.rollupKey,
+                    hwTranscode = effective == EffectiveStreamDecision.HW_TRANSCODE,
                     plays = 1L,
                     watchSec = watchSec,
                     completed = completed,

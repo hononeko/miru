@@ -247,6 +247,29 @@ class JellyfinMapperTest :
             partialSession.technical.videoDecision shouldBe StreamDecision.DIRECT_STREAM
             partialSession.technical.audioDecision shouldBe StreamDecision.TRANSCODE
             partialSession.technical.isHwTranscode shouldBe false
+
+            // Audio-only transcode must never be marked HW transcode even if Jellyfin echoes a server HW accel type
+            val audioOnlyWithHwType =
+                JellyfinMapper.mapSession(
+                    session =
+                        JellyfinSessionDto(
+                            id = "s-audio-hw",
+                            playState = JellyfinPlayStateDto(playMethod = "Transcode", mediaSourceId = "ms-b"),
+                            transcodingInfo =
+                                JellyfinTranscodingInfoDto(
+                                    isVideoDirect = true,
+                                    isAudioDirect = false,
+                                    videoCodec = "hevc",
+                                    audioCodec = "aac",
+                                    container = "ts",
+                                    hardwareAccelerationType = "vaapi",
+                                ),
+                        ),
+                    item = partialTranscodeItem,
+                )
+            audioOnlyWithHwType.technical.videoDecision shouldBe StreamDecision.DIRECT_STREAM
+            audioOnlyWithHwType.technical.audioDecision shouldBe StreamDecision.TRANSCODE
+            audioOnlyWithHwType.technical.isHwTranscode shouldBe false
             partialSession.technical.transcodeVideoCodec.shouldBeNull()
             partialSession.technical.transcodeAudioCodec shouldBe "opus"
             partialSession.technical.transcodeContainer shouldBe "ts"

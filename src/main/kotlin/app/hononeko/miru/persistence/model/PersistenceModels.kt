@@ -177,14 +177,91 @@ sealed interface SessionFinalizationOutcome {
 }
 
 private const val COMPLETION_PERCENT_SCALE = 100.0
-private val STREAM_CONVERSION_RANK = mapOf("direct_play" to 0, "direct_stream" to 1, "transcode" to 2)
+private const val CONVERSION_RANK_DIRECT_PLAY = 0
+private const val CONVERSION_RANK_DIRECT_STREAM = 1
+private const val CONVERSION_RANK_AUDIO_TRANSCODE = 2
+private const val CONVERSION_RANK_VIDEO_TRANSCODE = 3
+
+private val DIRECT_PLAY_DECISION_VALUES = setOf("direct_play", "directplay")
+private val DIRECT_STREAM_DECISION_VALUES = setOf("direct_stream", "directstream", "copy")
+private val DIRECT_STREAM_TRACK_DECISION_VALUES = DIRECT_PLAY_DECISION_VALUES + DIRECT_STREAM_DECISION_VALUES
+
+/**
+ * Effective delivery tier derived from raw `stream_decision` plus per-track `video_decision`, `audio_decision`,
+ * `hw_transcode`, and `media_type`.
+ *
+ * Video-copy + audio-only transcodes are classified as [DIRECT_STREAM] (remux + lightweight audio conversion),
+ * audio-only media (`track`) transcodes are classified as [AUDIO_TRANSCODE], and [HW_TRANSCODE] / [SW_TRANSCODE]
+ * are reserved for video (or unknown-track legacy) transcodes.
+ */
+enum class EffectiveStreamDecision(
+    val rollupKey: String,
+    val metricDecision: String,
+) {
+    DIRECT_PLAY(rollupKey = "direct_play", metricDecision = "direct_play"),
+    DIRECT_STREAM(rollupKey = "direct_stream", metricDecision = "direct_stream"),
+    AUDIO_TRANSCODE(rollupKey = "audio_transcode", metricDecision = "transcode"),
+    HW_TRANSCODE(rollupKey = "transcode", metricDecision = "transcode"),
+    SW_TRANSCODE(rollupKey = "transcode", metricDecision = "transcode"),
+    UNKNOWN(rollupKey = "unknown", metricDecision = "unknown"),
+}
+
+fun classifyStreamDecision(
+    streamDecision: String?,
+    videoDecision: String? = null,
+    audioDecision: String? = null,
+    hwTranscode: Boolean = false,
+    mediaType: String? = null,
+): EffectiveStreamDecision {
+    val normStream = streamDecision?.trim()?.lowercase().orEmpty()
+    if (normStream in DIRECT_PLAY_DECISION_VALUES) return EffectiveStreamDecision.DIRECT_PLAY
+    if (normStream in DIRECT_STREAM_DECISION_VALUES) return EffectiveStreamDecision.DIRECT_STREAM
+    if (normStream != "transcode") return EffectiveStreamDecision.UNKNOWN
+
+    val normVideo = videoDecision?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+    val normAudio = audioDecision?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+    val isTrack = mediaType?.trim()?.equals("track", ignoreCase = true) == true
+
+    if (normAudio == "transcode") {
+        if (normVideo != null && normVideo in DIRECT_STREAM_TRACK_DECISION_VALUES) {
+            return EffectiveStreamDecision.DIRECT_STREAM
+        }
+        if (normVideo == null) {
+            return if (isTrack || mediaType.isNullOrBlank()) {
+                EffectiveStreamDecision.AUDIO_TRANSCODE
+            } else {
+                EffectiveStreamDecision.DIRECT_STREAM
+            }
+        }
+    }
+
+    if (isTrack && normVideo != "transcode") {
+        return EffectiveStreamDecision.AUDIO_TRANSCODE
+    }
+
+    return if (hwTranscode) EffectiveStreamDecision.HW_TRANSCODE else EffectiveStreamDecision.SW_TRANSCODE
+}
+
+private fun streamConversionRank(tech: StreamTechRecord): Int {
+    val normStream = tech.streamDecision.trim().lowercase()
+    if (normStream in DIRECT_PLAY_DECISION_VALUES) return CONVERSION_RANK_DIRECT_PLAY
+    if (normStream in DIRECT_STREAM_DECISION_VALUES) return CONVERSION_RANK_DIRECT_STREAM
+    val normVideo = tech.videoDecision?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+    val normAudio = tech.audioDecision?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+    return when {
+        normVideo == "transcode" -> CONVERSION_RANK_VIDEO_TRANSCODE
+        normAudio == "transcode" && (normVideo == null || normVideo in DIRECT_STREAM_TRACK_DECISION_VALUES) ->
+            CONVERSION_RANK_AUDIO_TRANSCODE
+        else -> CONVERSION_RANK_VIDEO_TRANSCODE
+    }
+}
 
 fun moreConvertedStreamTech(
     earlier: StreamTechRecord,
     later: StreamTechRecord,
 ): StreamTechRecord {
-    val earlierRank = STREAM_CONVERSION_RANK[earlier.streamDecision.lowercase()] ?: 0
-    val laterRank = STREAM_CONVERSION_RANK[later.streamDecision.lowercase()] ?: 0
+    val earlierRank = streamConversionRank(earlier)
+    val laterRank = streamConversionRank(later)
     return if (earlierRank > laterRank) earlier else later
 }
 
@@ -321,6 +398,9 @@ data class UserPlaybackBreakdownRow(
     val watchDurationSec: Long,
     val playerProduct: String? = null,
     val playerName: String? = null,
+    val mediaType: String? = null,
+    val videoDecision: String? = null,
+    val audioDecision: String? = null,
 )
 
 data class MediaPlaySummary(

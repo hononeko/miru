@@ -27,9 +27,11 @@ import app.hononeko.miru.persistence.DatabaseTransactionRunner
 import app.hononeko.miru.persistence.model.ActiveSessionKey
 import app.hononeko.miru.persistence.model.ActiveSessionRecord
 import app.hononeko.miru.persistence.model.DisplayNameMutation
+import app.hononeko.miru.persistence.model.EffectiveStreamDecision
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.UserPlaybackBreakdownRow
+import app.hononeko.miru.persistence.model.classifyStreamDecision
 import app.hononeko.miru.persistence.repository.ActiveSessionRepository
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
@@ -578,6 +580,8 @@ class StreamsAndUsersService(
             completionPercent = completionPercent,
             isWatched = isWatched,
             streamDecision = streamTech.streamDecision,
+            videoDecision = streamTech.videoDecision,
+            audioDecision = streamTech.audioDecision,
             hwTranscode = streamTech.hwTranscode,
             videoResolution = streamTech.videoResolution,
             playerName = player.playerName,
@@ -623,13 +627,30 @@ class StreamsAndUsersService(
         var directStream = 0L
         var transcode = 0L
         var hwTranscode = 0L
+        var audioTranscode = 0L
         for (row in breakdown) {
-            when (row.streamDecision.lowercase()) {
-                "direct_play" -> directPlay += row.playCount
-                "direct_stream" -> directStream += row.playCount
-                "transcode" -> transcode += row.playCount
+            when (
+                classifyStreamDecision(
+                    streamDecision = row.streamDecision,
+                    videoDecision = row.videoDecision,
+                    audioDecision = row.audioDecision,
+                    hwTranscode = row.hwTranscode,
+                    mediaType = row.mediaType,
+                )
+            ) {
+                EffectiveStreamDecision.DIRECT_PLAY -> directPlay += row.playCount
+                EffectiveStreamDecision.DIRECT_STREAM -> directStream += row.playCount
+                EffectiveStreamDecision.AUDIO_TRANSCODE -> {
+                    transcode += row.playCount
+                    audioTranscode += row.playCount
+                }
+                EffectiveStreamDecision.HW_TRANSCODE -> {
+                    transcode += row.playCount
+                    hwTranscode += row.playCount
+                }
+                EffectiveStreamDecision.SW_TRANSCODE -> transcode += row.playCount
+                EffectiveStreamDecision.UNKNOWN -> Unit
             }
-            if (row.hwTranscode) hwTranscode += row.playCount
         }
         return DecisionBreakdownDto(
             directPlay = directPlay,
@@ -641,6 +662,8 @@ class StreamsAndUsersService(
             directStreamPercent = computeStatsPercent(directStream, total),
             transcodePercent = computeStatsPercent(transcode, total),
             hwTranscodePercent = computeStatsPercent(hwTranscode, total),
+            audioTranscode = audioTranscode,
+            audioTranscodePercent = computeStatsPercent(audioTranscode, total),
         )
     }
 

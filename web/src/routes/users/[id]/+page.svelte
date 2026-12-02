@@ -384,21 +384,27 @@
 		const total = stats.decisionBreakdown.total;
 		const transcode = stats.decisionBreakdown.transcode;
 		const hw = stats.decisionBreakdown.hwTranscode;
-		const sw = Math.max(0, transcode - hw);
+		const audio = stats.decisionBreakdown.audioTranscode ?? 0;
+		const sw = Math.max(0, transcode - hw - audio);
 		if (total === 0) {
 			return { value: '—', subtitle: 'No plays yet' };
 		}
 		if (transcode === 0) {
 			return { value: 'None', subtitle: `0 of ${formatCount(total, 'play', 'plays')}` };
 		}
-		let subtitle: string;
-		if (hw > 0 && sw > 0) {
-			subtitle = `${hw.toLocaleString()} HW · ${sw.toLocaleString()} SW`;
-		} else if (hw > 0) {
-			subtitle = formatCount(hw, 'HW transcode', 'HW transcodes');
-		} else {
-			subtitle = formatCount(sw, 'SW transcode', 'SW transcodes');
-		}
+		const parts = [
+			hw > 0 ? { short: `${hw.toLocaleString()} HW`, solo: formatCount(hw, 'HW transcode', 'HW transcodes') } : null,
+			sw > 0 ? { short: `${sw.toLocaleString()} SW`, solo: formatCount(sw, 'SW transcode', 'SW transcodes') } : null,
+			audio > 0
+				? { short: `${audio.toLocaleString()} Audio`, solo: formatCount(audio, 'Audio transcode', 'Audio transcodes') }
+				: null
+		].filter((part): part is { short: string; solo: string } => part !== null);
+		const subtitle =
+			parts.length === 1
+				? parts[0].solo
+				: parts.length > 1
+					? parts.map((part) => part.short).join(' · ')
+					: formatCount(transcode, 'transcode', 'transcodes');
 		return {
 			value: formatStatPercent(stats.decisionBreakdown.transcodePercent),
 			subtitle

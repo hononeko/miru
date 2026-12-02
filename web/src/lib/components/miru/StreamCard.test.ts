@@ -162,6 +162,47 @@ describe('StreamCard layout with a long server name', () => {
 		}
 	});
 
+	it('renders Direct Stream for video-copy audio-only transcode and Audio Transcode for music tracks', () => {
+		serversStore.reset();
+		const movieAudioTranscode = makeStream('playing');
+		movieAudioTranscode.technical = {
+			...movieAudioTranscode.technical,
+			streamDecision: 'transcode',
+			videoDecision: 'direct_stream',
+			audioDecision: 'transcode',
+			hwTranscode: false,
+			audioCodec: 'truehd',
+			transcodeAudioCodec: 'aac'
+		};
+		const { unmount } = render(StreamCard, { props: { stream: movieAudioTranscode } });
+		expect(screen.getByText('Direct Stream')).toBeTruthy();
+		expect(screen.queryByText('SW Transcode')).toBeNull();
+		expect(screen.getByText('TRUEHD → AAC')).toBeTruthy();
+		unmount();
+
+		const trackTranscode = makeStream('playing');
+		trackTranscode.media = {
+			...trackTranscode.media,
+			mediaType: 'track',
+			title: 'Resonance',
+			grandparentTitle: 'HOME',
+			parentTitle: 'Odyssey'
+		};
+		trackTranscode.technical = {
+			streamDecision: 'transcode',
+			videoDecision: null,
+			audioDecision: 'transcode',
+			hwTranscode: false,
+			audioCodec: 'flac',
+			transcodeAudioCodec: 'opus',
+			bandwidthKbps: 320,
+			throttled: false
+		};
+		render(StreamCard, { props: { stream: trackTranscode } });
+		expect(screen.getByText('Audio Transcode')).toBeTruthy();
+		expect(screen.queryByText('SW Transcode')).toBeNull();
+	});
+
 	it('omits the raw Session ID from the stream card footer and does not apply hover-lift to the non-clickable card', () => {
 		const { container } = render(StreamCard, { props: { stream: makeStream('playing') } });
 		const article = container.querySelector('article');

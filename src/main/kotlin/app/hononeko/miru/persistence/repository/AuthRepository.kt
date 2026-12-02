@@ -12,6 +12,7 @@ import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.model.AuthSessionRecord
 import app.hononeko.miru.persistence.model.AvatarMutation
 import app.hononeko.miru.persistence.model.DisplayNameMutation
+import app.hononeko.miru.persistence.model.PROVIDER_UNCLAIMED
 import app.hononeko.miru.persistence.model.SessionAuthContext
 import app.hononeko.miru.persistence.model.UserPreferencesRecord
 import app.hononeko.miru.persistence.table.ApiKeysTable
@@ -31,6 +32,7 @@ import org.jetbrains.exposed.v1.core.isNotNull
 import org.jetbrains.exposed.v1.core.isNull
 import org.jetbrains.exposed.v1.core.lessEq
 import org.jetbrains.exposed.v1.core.longParam
+import org.jetbrains.exposed.v1.core.neq
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.deleteWhere
 import org.jetbrains.exposed.v1.jdbc.insert
@@ -84,9 +86,28 @@ interface AuthAccountRepository {
 
     suspend fun count(): Either<MiruError.PersistenceError, Long>
 
+    /** Counts accounts that can sign in (`auth_provider != 'UNCLAIMED'`). */
+    suspend fun countLoginAccounts(): Either<MiruError.PersistenceError, Long>
+
     suspend fun countAdmins(): Either<MiruError.PersistenceError, Long>
 
     suspend fun countActiveAdmins(): Either<MiruError.PersistenceError, Long>
+
+    /**
+     * Atomically promotes an `UNCLAIMED` profile in-place to a `LOCAL` login account, preserving its ID,
+     * display name, avatar, and linked media users. Returns `null` if the row does not exist or is no
+     * longer `UNCLAIMED`.
+     */
+    @Suppress("LongParameterList")
+    suspend fun activateUnclaimedAccount(
+        id: String,
+        username: String,
+        usernameNormalized: String,
+        email: String?,
+        passwordHash: String,
+        role: String,
+        updatedAtMs: Long,
+    ): Either<MiruError.PersistenceError, AuthAccountRecord?>
 
     suspend fun updatePasswordHash(
         id: String,
@@ -378,11 +399,19 @@ class ExposedAuthAccountRepository(
             AuthAccountsTable.selectAll().count()
         }
 
+    override suspend fun countLoginAccounts(): Either<MiruError.PersistenceError, Long> =
+        readDatabase.exposedReadQuery("auth_account_count_login_accounts") {
+            AuthAccountsTable
+                .selectAll()
+                .where { AuthAccountsTable.authProvider neq PROVIDER_UNCLAIMED }
+                .count()
+        }
+
     override suspend fun countAdmins(): Either<MiruError.PersistenceError, Long> =
         readDatabase.exposedReadQuery("auth_account_count_admins") {
             AuthAccountsTable
                 .selectAll()
-                .where { AuthAccountsTable.role eq "ADMIN" }
+                .where { (AuthAccountsTable.role eq "ADMIN") and (AuthAccountsTable.authProvider neq PROVIDER_UNCLAIMED) }
                 .count()
         }
 
@@ -390,8 +419,37 @@ class ExposedAuthAccountRepository(
         readDatabase.exposedReadQuery("auth_account_count_active_admins") {
             AuthAccountsTable
                 .selectAll()
-                .where { (AuthAccountsTable.role eq "ADMIN") and (AuthAccountsTable.disabled eq false) }
-                .count()
+                .where {
+                    (AuthAccountsTable.role eq "ADMIN") and
+                        (AuthAccountsTable.disabled eq false) and
+                        (AuthAccountsTable.authProvider neq PROVIDER_UNCLAIMED)
+                }.count()
+        }
+
+    override suspend fun activateUnclaimedAccount(
+        id: String,
+        username: String,
+        usernameNormalized: String,
+        email: String?,
+        passwordHash: String,
+        role: String,
+        updatedAtMs: Long,
+    ): Either<MiruError.PersistenceError, AuthAccountRecord?> =
+        database.exposedQuery("auth_account_activate_unclaimed") {
+            val updated =
+                AuthAccountsTable.update({
+                    (AuthAccountsTable.id eq id) and (AuthAccountsTable.authProvider eq PROVIDER_UNCLAIMED)
+                }) {
+                    it[AuthAccountsTable.username] = username
+                    it[AuthAccountsTable.usernameNormalized] = usernameNormalized
+                    it[AuthAccountsTable.email] = email
+                    it[AuthAccountsTable.passwordHash] = passwordHash
+                    it[AuthAccountsTable.role] = role
+                    it[AuthAccountsTable.disabled] = false
+                    it[AuthAccountsTable.authProvider] = "LOCAL"
+                    it[AuthAccountsTable.updatedAtMs] = updatedAtMs
+                }
+            if (updated <= 0) null else findAccountByIdInTx(id)
         }
 
     override suspend fun updatePasswordHash(

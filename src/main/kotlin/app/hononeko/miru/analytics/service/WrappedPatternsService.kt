@@ -18,6 +18,7 @@ import app.hononeko.miru.http.buildThumbUrl
 import app.hononeko.miru.persistence.model.DailyUserRollupBucket
 import app.hononeko.miru.persistence.model.PersonalPatternPlayRow
 import app.hononeko.miru.persistence.model.PriorMediaPlayRow
+import app.hononeko.miru.persistence.model.isUnclaimed
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.UserPreferencesRepository
@@ -227,10 +228,22 @@ class WrappedPatternsService(
                 return@either "No active accounts to refresh"
             }
 
+            val loginAccountIds =
+                accountRepo
+                    .findAll()
+                    .bind()
+                    .filterNot { it.isUnclaimed() }
+                    .mapTo(HashSet()) { it.id }
+            if (loginAccountIds.isEmpty()) {
+                return@either "No active accounts to refresh"
+            }
+
             val allLinks = accountRepo.findAllMediaUserLinks().bind()
             val usersByAccount = LinkedHashMap<String, MutableSet<String>>()
             for ((mediaUserId, accountId) in allLinks) {
-                usersByAccount.getOrPut(accountId) { LinkedHashSet() } += mediaUserId
+                if (accountId in loginAccountIds) {
+                    usersByAccount.getOrPut(accountId) { LinkedHashSet() } += mediaUserId
+                }
             }
 
             val activeAccounts =

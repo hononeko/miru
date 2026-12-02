@@ -136,6 +136,29 @@ data class CreateAccountRequest(
 }
 
 @Serializable
+data class CreateUnclaimedProfileRequest(
+    val displayName: String,
+    val linkedMediaUserIds: List<String>,
+)
+
+@Serializable
+data class ActivateUnclaimedProfileRequest(
+    val username: String,
+    val password: String,
+    val email: String? = null,
+    val role: String = "USER",
+) {
+    override fun toString(): String =
+        "ActivateUnclaimedProfileRequest(username=$username, password=***, email=$email, role=$role)"
+}
+
+@Serializable
+data class MergeUnclaimedProfileRequest(
+    val targetAccountId: String,
+    val replaceConflictingServerLinks: Boolean = false,
+)
+
+@Serializable
 data class SetLinkedMediaUsersRequest(
     val linkedMediaUserIds: Set<String>,
 )

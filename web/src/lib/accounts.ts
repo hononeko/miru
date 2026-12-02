@@ -1,7 +1,22 @@
 import type { AccountResponse, MiruRole } from '$api/types';
 
+export function isUnclaimedAccount(
+	acc: Pick<AccountResponse, 'authProvider'> | null | undefined
+): boolean {
+	return acc?.authProvider?.toUpperCase() === 'UNCLAIMED';
+}
+
+export function accountLabel(
+	acc: Pick<AccountResponse, 'authProvider' | 'displayName' | 'username'>
+): string {
+	if (isUnclaimedAccount(acc)) {
+		return acc.displayName?.trim() || 'Unclaimed profile';
+	}
+	return acc.displayName?.trim() || acc.username;
+}
+
 export function countActiveAdmins(accounts: ReadonlyArray<AccountResponse>): number {
-	return accounts.filter((a) => a.role === 'ADMIN' && !a.disabled).length;
+	return accounts.filter((a) => !isUnclaimedAccount(a) && a.role === 'ADMIN' && !a.disabled).length;
 }
 
 export function isSelfAccount(
@@ -53,6 +68,9 @@ export function deleteAccountGuardReason(
 }
 
 export function deleteAccountDescription(acc: AccountResponse): string {
+	if (isUnclaimedAccount(acc)) {
+		return 'Unlinks these media servers into separate viewers. Playback history is kept.';
+	}
 	return `Permanently deletes ${acc.username}'s login, active sessions, and API keys. Their synced playback history stays intact.${
 		acc.authProvider === 'OIDC' ? ' They can sign in with SSO again, as a new account.' : ''
 	}`;

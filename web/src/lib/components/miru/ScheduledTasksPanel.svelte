@@ -308,21 +308,25 @@
 	});
 </script>
 
-<section aria-labelledby="scheduled-tasks-heading" class="rounded-xl border border-border bg-surface shadow-xs dark:shadow-none">
-	<div class="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-3.5 sm:px-5">
-		<div class="min-w-0">
-			<h2 id="scheduled-tasks-heading" class="font-heading text-base font-semibold text-fg-primary">
-				Scheduled Tasks
-			</h2>
-			<p class="mt-0.5 text-xs text-fg-secondary">
+<section aria-labelledby="scheduled-tasks-heading" class="overflow-hidden rounded-xl border border-border bg-surface shadow-xs dark:shadow-none">
+	<div class="flex flex-col gap-3 border-b border-border px-4 py-3.5 sm:flex-row sm:items-start sm:justify-between">
+		<div class="min-w-0 flex-1">
+			<div class="flex items-center gap-2">
+				<CalendarClock aria-hidden="true" class="h-4 w-4 shrink-0 text-fg-secondary" />
+				<h2 id="scheduled-tasks-heading" class="font-heading text-sm font-semibold text-fg-primary">
+					Scheduled Tasks
+				</h2>
+			</div>
+			<p class="mt-0.5 text-xs text-fg-muted text-pretty">
 				Leader-managed background jobs running on UTC cron schedules. Run times are shown in your timezone.
 			</p>
 		</div>
 		<Button
 			variant="outline"
-			size="md"
+			size="sm"
 			disabled={loading || refreshing}
 			onclick={() => loadJobs(true)}
+			class="self-start shrink-0"
 		>
 			<RefreshCw aria-hidden="true" class={cn('h-3.5 w-3.5', refreshing && 'animate-spin motion-reduce:animate-none')} />
 			Refresh
@@ -332,7 +336,7 @@
 	{#if notice}
 		<div
 			role="status"
-			class="mx-4 mt-4 flex items-center gap-2 rounded-lg border border-success/40 bg-success-soft px-3.5 py-2.5 text-xs text-success sm:mx-5"
+			class="flex items-center gap-2 border-b border-border bg-success-soft px-4 py-2.5 text-xs text-success"
 		>
 			<CheckCircle2 aria-hidden="true" class="h-4 w-4 shrink-0" />
 			<span class="min-w-0 break-words">{notice}</span>
@@ -342,7 +346,7 @@
 	{#if error}
 		<div
 			role="alert"
-			class="mx-4 mt-4 flex items-center gap-2 rounded-lg border border-danger/40 bg-danger-soft px-3.5 py-2.5 text-xs text-danger sm:mx-5"
+			class="flex items-center gap-2 border-b border-border bg-danger-soft px-4 py-2.5 text-xs text-danger"
 		>
 			<AlertTriangle aria-hidden="true" class="h-4 w-4 shrink-0" />
 			<span class="min-w-0 break-words">{error}</span>
@@ -354,25 +358,22 @@
 			<span class="sr-only">Loading scheduled tasks…</span>
 			<ul class="divide-y divide-border" aria-hidden="true">
 				{#each [0, 1, 2] as idx (idx)}
-					<li class="px-4 py-4 sm:px-5">
+					<li class="px-4 py-3.5">
 						<div class="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
-							<div class="min-w-0 flex-1 space-y-2.5">
-								<div class="flex flex-wrap items-center gap-2">
+							<div class="min-w-0 flex-1 space-y-2">
+								<div class="flex flex-wrap items-center gap-1.5">
 									<div class="h-4 w-40 animate-pulse rounded bg-subtle motion-reduce:animate-none"></div>
 									<div class="h-5 w-16 animate-pulse rounded-full bg-subtle motion-reduce:animate-none"></div>
 									<div class="h-5 w-20 animate-pulse rounded-md bg-subtle motion-reduce:animate-none"></div>
 								</div>
 								<div class="h-3.5 w-3/4 max-w-md animate-pulse rounded bg-subtle/80 motion-reduce:animate-none"></div>
-								<div class="grid grid-cols-1 gap-2 pt-1 sm:grid-cols-3">
-									<div class="h-14 animate-pulse rounded-lg bg-elevated motion-reduce:animate-none"></div>
-									<div class="h-14 animate-pulse rounded-lg bg-elevated motion-reduce:animate-none"></div>
-									<div class="h-14 animate-pulse rounded-lg bg-elevated motion-reduce:animate-none"></div>
-								</div>
+								<div class="h-12 animate-pulse rounded-lg bg-elevated/70 motion-reduce:animate-none"></div>
 							</div>
-							<div class="flex flex-wrap items-center gap-2 lg:shrink-0">
-								<div class="h-9 w-24 animate-pulse rounded-lg bg-elevated motion-reduce:animate-none"></div>
-								<div class="h-9 w-24 animate-pulse rounded-lg bg-elevated motion-reduce:animate-none"></div>
-								<div class="h-9 w-24 animate-pulse rounded-lg bg-elevated motion-reduce:animate-none"></div>
+							<div class="flex flex-wrap items-center gap-1.5 lg:shrink-0">
+								<div class="h-8 w-24 animate-pulse rounded-lg bg-elevated motion-reduce:animate-none"></div>
+								<div class="h-8 w-20 animate-pulse rounded-lg bg-elevated motion-reduce:animate-none"></div>
+								<div class="h-8 w-20 animate-pulse rounded-lg bg-elevated motion-reduce:animate-none"></div>
+								<div class="h-8 w-20 animate-pulse rounded-lg bg-elevated motion-reduce:animate-none"></div>
 							</div>
 						</div>
 					</li>
@@ -380,23 +381,27 @@
 			</ul>
 		</div>
 	{:else if jobs.length === 0}
-		<div class="p-5">
+		<div class="p-4">
 			<EmptyState
+				compact
 				icon={CalendarClock}
 				title="No scheduled tasks registered"
 				description="Background maintenance and sync jobs will appear here once the scheduler is active."
 			/>
 		</div>
 	{:else}
-		<ul class="divide-y divide-border" aria-label="Scheduled tasks list">
+		<ul
+			class={cn('divide-y divide-border transition-opacity duration-150', refreshing && 'opacity-65')}
+			aria-label="Scheduled tasks list"
+		>
 			{#each jobs as job (job.id)}
 				{@const badge = jobStatusBadge(job)}
 				{@const isBusy = job.isRunning || Boolean(runningIds[job.id])}
 				{@const isCustomCron = job.cronExpression !== job.defaultCronExpression}
-				<li class="px-4 py-4 sm:px-5">
+				<li class="px-4 py-3.5">
 					<div class="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
 						<div class="min-w-0 flex-1 space-y-2">
-							<div class="flex flex-wrap items-center gap-2">
+							<div class="flex flex-wrap items-center gap-1.5">
 								<h3 class="font-heading text-sm font-semibold text-fg-primary">
 									{job.name}
 								</h3>
@@ -407,24 +412,24 @@
 								{/if}
 							</div>
 
-							<p class="text-xs leading-relaxed text-fg-secondary">
+							<p class="max-w-2xl text-xs leading-relaxed text-fg-secondary text-pretty">
 								{job.description}
 							</p>
 
-							<dl class="grid grid-cols-1 gap-2 pt-1 text-xs sm:grid-cols-3">
-								<div class="rounded-lg bg-elevated px-3 py-2">
-									<dt class="font-heading font-semibold text-fg-muted">Schedule</dt>
-									<dd class="mt-1 flex flex-wrap items-center gap-1.5 text-fg-primary">
-										<span>{describeCron(job.cronExpression)}</span>
-										<code class="rounded bg-surface px-1.5 py-0.5 font-mono text-xs font-medium tabular-nums text-fg-secondary">
+							<dl class="grid grid-cols-1 divide-y divide-border/70 rounded-lg bg-elevated/60 text-xs sm:grid-cols-[minmax(0,1.25fr)_minmax(0,0.85fr)_minmax(0,1fr)] sm:divide-x sm:divide-y-0">
+								<div class="flex items-baseline justify-between gap-2 px-3 py-2 sm:block">
+									<dt class="shrink-0 font-heading text-xs font-semibold text-fg-muted">Schedule</dt>
+									<dd class="flex flex-wrap items-center justify-end gap-1.5 text-fg-primary sm:mt-1 sm:justify-start">
+										<span class="whitespace-nowrap">{describeCron(job.cronExpression)}</span>
+										<code class="whitespace-nowrap rounded bg-surface px-1.5 py-0.5 font-mono text-xs font-medium tabular-nums text-fg-secondary">
 											{job.cronExpression}
 										</code>
 									</dd>
 								</div>
 
-								<div class="rounded-lg bg-elevated px-3 py-2">
-									<dt class="font-heading font-semibold text-fg-muted">Last run</dt>
-									<dd class="mt-1 flex flex-wrap items-center gap-1.5 text-fg-primary">
+								<div class="flex items-baseline justify-between gap-2 px-3 py-2 sm:block">
+									<dt class="shrink-0 font-heading text-xs font-semibold text-fg-muted">Last run</dt>
+									<dd class="flex flex-wrap items-center justify-end gap-1.5 text-fg-primary sm:mt-1 sm:justify-start">
 										{#if job.lastRunAtMs != null}
 											<Timestamp at={job.lastRunAtMs} class="text-xs text-fg-primary" />
 											{#if job.lastDurationMs != null}
@@ -433,16 +438,16 @@
 												</span>
 											{/if}
 										{:else}
-											<span class="text-fg-secondary">Never run</span>
+											<span class="text-fg-muted">Never run</span>
 										{/if}
 									</dd>
 								</div>
 
-								<div class="rounded-lg bg-elevated px-3 py-2">
-									<dt class="font-heading font-semibold text-fg-muted">Next run</dt>
-									<dd class="mt-1 flex flex-wrap items-center gap-1.5 text-fg-primary">
+								<div class="flex items-baseline justify-between gap-2 px-3 py-2 sm:block">
+									<dt class="shrink-0 font-heading text-xs font-semibold text-fg-muted">Next run</dt>
+									<dd class="flex flex-wrap items-center justify-end gap-1.5 text-fg-primary sm:mt-1 sm:justify-start">
 										{#if !job.enabled}
-											<span class="text-fg-secondary">Paused</span>
+											<span class="text-fg-muted">Paused</span>
 										{:else if job.nextRunAtMs != null}
 											<Clock aria-hidden="true" class="h-3.5 w-3.5 shrink-0 text-fg-muted" />
 											<Timestamp at={job.nextRunAtMs} absolute class="text-xs text-fg-primary" />
@@ -450,7 +455,7 @@
 												{formatTimeZoneShortLabel(preferencesStore.prefs.timeZone, job.nextRunAtMs)}
 											</span>
 										{:else}
-											<span class="text-fg-secondary">Pending</span>
+											<span class="text-fg-muted">Pending</span>
 										{/if}
 									</dd>
 								</div>
@@ -468,7 +473,7 @@
 							{/if}
 						</div>
 
-						<div class="flex flex-wrap items-center gap-2 lg:shrink-0 lg:justify-end">
+						<div class="flex flex-wrap items-center gap-1.5 lg:shrink-0 lg:justify-end">
 							<button
 								type="button"
 								role="switch"
@@ -477,32 +482,34 @@
 								disabled={Boolean(togglingIds[job.id])}
 								onclick={() => toggleJob(job)}
 								class={cn(
-									'inline-flex h-9 items-center gap-2 rounded-lg border px-2.5 text-xs font-heading font-semibold transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 [-webkit-tap-highlight-color:transparent]',
+									'inline-flex h-8 cursor-pointer items-center gap-2 rounded-lg px-2 font-heading text-xs font-semibold transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-50 [-webkit-tap-highlight-color:transparent]',
 									job.enabled
-										? 'border-success/40 bg-success-soft text-success hover:bg-success-soft/80'
-										: 'border-border bg-elevated text-fg-secondary hover:text-fg-primary'
+										? 'text-fg-primary hover:bg-elevated'
+										: 'text-fg-muted hover:bg-elevated hover:text-fg-primary'
 								)}
 							>
 								<span
 									aria-hidden="true"
 									class={cn(
-										'relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors motion-reduce:transition-none',
-										job.enabled ? 'bg-success' : 'bg-border-strong'
+										'relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors motion-reduce:transition-none',
+										job.enabled ? 'border-switch-on bg-switch-on' : 'border-border-strong bg-subtle'
 									)}
 								>
 									<span
 										class={cn(
-											'inline-block h-3 w-3 rounded-full bg-surface transition-transform motion-reduce:transition-none',
-											job.enabled ? 'translate-x-3.5' : 'translate-x-0.5'
+											'inline-block h-3.5 w-3.5 rounded-full shadow-xs transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
+											job.enabled ? 'translate-x-4.5 bg-switch-knob-on' : 'translate-x-0.5 bg-white'
 										)}
 									></span>
 								</span>
 								<span>{job.enabled ? 'Enabled' : 'Disabled'}</span>
 							</button>
 
+							<span aria-hidden="true" class="hidden h-4 w-px bg-border sm:inline-block"></span>
+
 							<Button
 								variant="secondary"
-								size="md"
+								size="sm"
 								disabled={isBusy || !job.supportsManualRun}
 								onclick={() => triggerRun(job)}
 							>
@@ -517,7 +524,7 @@
 
 							<Button
 								variant="outline"
-								size="md"
+								size="sm"
 								aria-label={`Edit schedule for ${job.name}`}
 								onclick={() => openScheduleEditor(job)}
 							>
@@ -526,8 +533,8 @@
 							</Button>
 
 							<Button
-								variant="ghost"
-								size="md"
+								variant="outline"
+								size="sm"
 								aria-label={`View run history for ${job.name}`}
 								onclick={() => openRunHistory(job)}
 							>
@@ -581,7 +588,7 @@
 					Preview: <span class="font-medium text-fg-primary">{describeCron(scheduleCronInput)}</span>
 				</p>
 				<p class="text-xs text-fg-muted">
-					Default: <code class="font-mono text-xs">{scheduleTarget.defaultCronExpression}</code>
+					Default: <code class="rounded bg-elevated px-1.5 py-0.5 font-mono text-xs tabular-nums text-fg-secondary">{scheduleTarget.defaultCronExpression}</code>
 				</p>
 			</div>
 

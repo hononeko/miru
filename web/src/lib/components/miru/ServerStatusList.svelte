@@ -35,7 +35,7 @@
 					{server.name}
 				</span>
 			</span>
-			<span class="flex min-w-0 items-center justify-between gap-1.5">
+			<span class="flex min-w-0 items-center justify-between gap-1.5 pl-3.5">
 				<span class={cn('truncate font-heading text-xs font-medium', status.textClass)}>
 					{status.label}
 					<span class="sr-only">: {status.description}</span>

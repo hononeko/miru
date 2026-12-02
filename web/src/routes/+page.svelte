@@ -1,3 +1,12 @@
+<script lang="ts" module>
+	let cachedTerminateSheet:
+		| typeof import('$components/miru/TerminateStreamSheet.svelte').default
+		| null = null;
+	let cachedServerFilterBar:
+		| typeof import('$components/miru/ServerFilterBar.svelte').default
+		| null = null;
+</script>
+
 <script lang="ts">
 	import { onDestroy, untrack } from 'svelte';
 	import { flip } from 'svelte/animate';
@@ -13,8 +22,6 @@
 	import EmptyState from '$components/ui/EmptyState.svelte';
 	import StreamCard from '$components/miru/StreamCard.svelte';
 	import LiveSummaryCard from '$components/miru/LiveSummaryCard.svelte';
-	import ServerFilterBar from '$components/miru/ServerFilterBar.svelte';
-	import TerminateStreamSheet from '$components/miru/TerminateStreamSheet.svelte';
 	import UnlinkedUserEmptyState from '$components/miru/UnlinkedUserEmptyState.svelte';
 	import RecentlyWatchedPanel from '$components/miru/RecentlyWatchedPanel.svelte';
 	import PersonalHighlightsPeek from '$components/miru/PersonalHighlightsPeek.svelte';
@@ -55,7 +62,27 @@
 	let selectedServerId = $state<string | null>(null);
 	let terminateTarget = $state<ActiveStreamDto | null>(null);
 	let terminateSheetOpen = $state(false);
+	let TerminateStreamSheetComponent = $state.raw(cachedTerminateSheet);
+	let ServerFilterBarComponent = $state.raw(cachedServerFilterBar);
 	const terminations = new TerminationTracker();
+
+	$effect(() => {
+		if (terminateSheetOpen && !TerminateStreamSheetComponent) {
+			void import('$components/miru/TerminateStreamSheet.svelte').then((mod) => {
+				cachedTerminateSheet = mod.default;
+				TerminateStreamSheetComponent = mod.default;
+			});
+		}
+	});
+
+	$effect(() => {
+		if (serversStore.servers.length > 1 && !ServerFilterBarComponent) {
+			void import('$components/miru/ServerFilterBar.svelte').then((mod) => {
+				cachedServerFilterBar = mod.default;
+				ServerFilterBarComponent = mod.default;
+			});
+		}
+	});
 	let recentRefreshTimer: ReturnType<typeof setTimeout> | null = null;
 	let recentArrivalsTimer: ReturnType<typeof setTimeout> | null = null;
 	let recentRetryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -336,7 +363,9 @@
 	{#if authStore.isUnlinkedUser}
 		<UnlinkedUserEmptyState context="live streams and playback activity" />
 	{:else}
-		<ServerFilterBar {selectedServerId} onchange={(id) => (selectedServerId = id)} />
+		{#if ServerFilterBarComponent}
+			<ServerFilterBarComponent {selectedServerId} onchange={(id) => (selectedServerId = id)} />
+		{/if}
 
 		{#if authStore.isAdmin && plexStatus?.credentialSource === 'NOT_CONFIGURED' && !serversStore.servers.some((s) => s.configured)}
 			<div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-cyan/40 bg-cyan-soft/50 px-4 py-3 text-xs">
@@ -515,8 +544,8 @@
 	{/if}
 </div>
 
-{#if authStore.isAdmin}
-	<TerminateStreamSheet
+{#if authStore.isAdmin && TerminateStreamSheetComponent}
+	<TerminateStreamSheetComponent
 		stream={terminateTarget}
 		bind:open={terminateSheetOpen}
 		onOpenChange={(v) => (terminateSheetOpen = v)}

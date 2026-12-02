@@ -1,3 +1,16 @@
+<script lang="ts" module>
+	let cachedManageSheet: typeof import('$components/ui/Sheet.svelte').default | null = null;
+	let cachedUserPreferencesModal:
+		| typeof import('$components/miru/UserPreferencesModal.svelte').default
+		| null = null;
+	let cachedMediaDetailsModal:
+		| typeof import('$components/miru/MediaDetailsModal.svelte').default
+		| null = null;
+	let cachedMediaUnavailablePopover:
+		| typeof import('$components/miru/MediaUnavailablePopover.svelte').default
+		| null = null;
+</script>
+
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import { onMount, tick } from 'svelte';
@@ -25,16 +38,13 @@
 	import CalendarClock from '@lucide/svelte/icons/calendar-clock';
 	import Upload from '@lucide/svelte/icons/upload';
 	import MiruLogo from './MiruLogo.svelte';
-	import Sheet from '$components/ui/Sheet.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
 	import ServerStatusList from '$components/miru/ServerStatusList.svelte';
 	import ServerStatusPopover from '$components/miru/ServerStatusPopover.svelte';
 	import SignOutConfirmation from '$components/miru/SignOutConfirmation.svelte';
-	import UserPreferencesModal from '$components/miru/UserPreferencesModal.svelte';
-	import MediaDetailsModal from '$components/miru/MediaDetailsModal.svelte';
-	import MediaUnavailablePopover from '$components/miru/MediaUnavailablePopover.svelte';
 	import { authStore } from '$stores/auth.svelte';
+	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { serversStore } from '$stores/servers.svelte';
 	import { streamsStore } from '$stores/streams.svelte';
@@ -88,7 +98,47 @@
 	let signOutOpen = $state(false);
 	let collapsedStatusOpen = $state(false);
 	let manageSheetOpen = $state(false);
+	let ManageSheetComponent = $state.raw(cachedManageSheet);
+	let UserPreferencesModalComponent = $state.raw(cachedUserPreferencesModal);
+	let MediaDetailsModalComponent = $state.raw(cachedMediaDetailsModal);
+	let MediaUnavailablePopoverComponent = $state.raw(cachedMediaUnavailablePopover);
 	let desktopCollapsed = $state(readDesktopCollapsed());
+
+	$effect(() => {
+		if (manageSheetOpen && !ManageSheetComponent) {
+			void import('$components/ui/Sheet.svelte').then((mod) => {
+				cachedManageSheet = mod.default;
+				ManageSheetComponent = mod.default;
+			});
+		}
+	});
+
+	$effect(() => {
+		if (preferencesStore.modalOpen && !UserPreferencesModalComponent) {
+			void import('$components/miru/UserPreferencesModal.svelte').then((mod) => {
+				cachedUserPreferencesModal = mod.default;
+				UserPreferencesModalComponent = mod.default;
+			});
+		}
+	});
+
+	$effect(() => {
+		if (mediaDetailsModal.isOpen && !MediaDetailsModalComponent) {
+			void import('$components/miru/MediaDetailsModal.svelte').then((mod) => {
+				cachedMediaDetailsModal = mod.default;
+				MediaDetailsModalComponent = mod.default;
+			});
+		}
+	});
+
+	$effect(() => {
+		if (mediaDetailsModal.unavailable !== null && !MediaUnavailablePopoverComponent) {
+			void import('$components/miru/MediaUnavailablePopover.svelte').then((mod) => {
+				cachedMediaUnavailablePopover = mod.default;
+				MediaUnavailablePopoverComponent = mod.default;
+			});
+		}
+	});
 	let tabletExpanded = $state(false);
 	let sidebarToggleBtn = $state<HTMLButtonElement | null>(null);
 	const isMobileViewport = useMediaQuery(MOBILE_VIEWPORT_QUERY);
@@ -1188,8 +1238,8 @@
 	</div>
 </div>
 
-{#if authStore.isAdmin}
-	<Sheet
+{#if authStore.isAdmin && ManageSheetComponent}
+	<ManageSheetComponent
 		open={manageSheetOpen}
 		onOpenChange={(open) => (manageSheetOpen = open)}
 		title="Manage"
@@ -1307,9 +1357,15 @@
 				</div>
 			{/if}
 		</nav>
-	</Sheet>
+	</ManageSheetComponent>
 {/if}
 
-<UserPreferencesModal />
-<MediaDetailsModal />
-<MediaUnavailablePopover />
+{#if UserPreferencesModalComponent}
+	<UserPreferencesModalComponent />
+{/if}
+{#if MediaDetailsModalComponent}
+	<MediaDetailsModalComponent />
+{/if}
+{#if MediaUnavailablePopoverComponent}
+	<MediaUnavailablePopoverComponent />
+{/if}

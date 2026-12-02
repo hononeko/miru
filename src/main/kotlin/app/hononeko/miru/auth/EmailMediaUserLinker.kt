@@ -32,9 +32,15 @@ class EmailMediaUserLinker(
 ) {
     private val logger = LoggerFactory.getLogger(EmailMediaUserLinker::class.java)
     private val linksChangedListeners = CopyOnWriteArrayList<(String) -> Unit>()
+    private val initialLinksListeners = CopyOnWriteArrayList<(String) -> Unit>()
 
     fun addOnLinksChangedListener(listener: (String) -> Unit) {
         linksChangedListeners.add(listener)
+    }
+
+    /** Notified only when an account transitions from 0 links to >= 1 links. */
+    fun addOnInitialLinksListener(listener: (String) -> Unit) {
+        initialLinksListeners.add(listener)
     }
 
     /** Whether email linking is on: SSO enabled and OIDC_AUTO_LINK_BY_EMAIL true. */
@@ -88,6 +94,9 @@ class EmailMediaUserLinker(
             expected.forEach { allLinks[it] = account.id }
             onAccountLinksChanged?.invoke(account.id)
             linksChangedListeners.forEach { listener -> listener(account.id) }
+            if (current.isEmpty() && expected.isNotEmpty()) {
+                initialLinksListeners.forEach { listener -> listener(account.id) }
+            }
             logger.info("Updated email-linked media users for SSO account '{}' ({} linked)", account.username, expected.size)
             LinkResult(expected, changed = true)
         }

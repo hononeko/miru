@@ -730,6 +730,7 @@
 		bind:open={linkSheetOpen}
 		mediaUser={linkMediaUser}
 		{accounts}
+		mediaUsers={unmergedMediaUsers}
 		onselectaccount={(acc, mu) => openManageAccount(acc, mu.id)}
 		oncreateaccount={(mu) => openCreateAccount(mu)}
 		oncreateunclaimed={(mu) => openCreateUnclaimedProfile(mu)}

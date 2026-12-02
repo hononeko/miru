@@ -141,11 +141,15 @@ test.describe('Admin console: Plex PIN OAuth, Tautulli import, local accounts & 
 		await expect(memberUnlinkedCard).toBeVisible();
 		await expect(memberUnlinkedCard).toContainText('Needs media server link');
 
-		// Link Alice Admin media user to e2e_member inside the consolidated Manage Account sheet
+		// Link Alice Admin media user to e2e_member inside the consolidated Manage Account modal
 		await memberUnlinkedCard.getByRole('button', { name: /Manage/ }).click();
 		const manageSheet = page.getByRole('dialog');
 		await expect(manageSheet).toContainText('Manage Account · e2e_member');
-		await manageSheet.locator('label').filter({ hasText: 'Alice Admin' }).locator('input[type="checkbox"]').check();
+		await manageSheet
+			.getByRole('tablist', { name: 'Manage account sections' })
+			.getByRole('tab', { name: /Media Links/i })
+			.click();
+		await manageSheet.locator('button[aria-pressed]').filter({ hasText: 'Alice Admin' }).click();
 		await manageSheet.getByRole('button', { name: 'Save Account Changes' }).click();
 		await expect(manageSheet).not.toBeVisible();
 
@@ -154,9 +158,13 @@ test.describe('Admin console: Plex PIN OAuth, Tautulli import, local accounts & 
 		await expect(aliceLinkedCard).toContainText('@e2e_member');
 		await expect(aliceLinkedCard).toContainText('User');
 
-		// Delete e2e_member account from Manage Account sheet, which asks first and restores focus on cancel
+		// Delete e2e_member account from Manage Account modal (Access & Security tab), which asks first and restores focus on cancel
 		await aliceLinkedCard.getByRole('button', { name: /Manage/ }).click();
 		await expect(manageSheet).toContainText('Manage Account · e2e_member');
+		await manageSheet
+			.getByRole('tablist', { name: 'Manage account sections' })
+			.getByRole('tab', { name: 'Access & Security' })
+			.click();
 		const deleteBtn = manageSheet.getByRole('button', { name: 'Delete' });
 		const deleteConfirmation = page.getByRole('dialog', { name: "Delete account 'e2e_member'?" });
 		await deleteBtn.click();

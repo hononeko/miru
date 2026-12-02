@@ -175,6 +175,9 @@ describe('ManageAccountSheet', () => {
 		});
 
 		expect(screen.getByRole('heading', { name: 'Manage Account · bob' })).toBeTruthy();
+		const tabs = screen.getByRole('tablist', { name: 'Manage account sections' });
+		await fireEvent.click(within(tabs).getByRole('tab', { name: 'Access & Security' }));
+
 		const roleGroup = screen.getByRole('radiogroup', { name: 'Account role' });
 		expect(within(roleGroup).getAllByRole('radio').map((r) => r.textContent?.trim())).toEqual(['User', 'Admin']);
 
@@ -208,6 +211,9 @@ describe('ManageAccountSheet', () => {
 		});
 
 		expect(screen.getByRole('heading', { name: 'Manage Account · admin' })).toBeTruthy();
+		const tabs = screen.getByRole('tablist', { name: 'Manage account sections' });
+		await fireEvent.click(within(tabs).getByRole('tab', { name: 'Access & Security' }));
+
 		const roleGroup = screen.getByRole('radiogroup', { name: 'Account role' });
 		for (const radio of within(roleGroup).getAllByRole('radio') as HTMLButtonElement[]) {
 			expect(radio.disabled).toBe(true);
@@ -235,6 +241,9 @@ describe('ManageAccountSheet', () => {
 			}
 		});
 
+		const adminTabs = screen.getByRole('tablist', { name: 'Manage account sections' });
+		await fireEvent.click(within(adminTabs).getByRole('tab', { name: 'Access & Security' }));
+
 		const roleGroup = screen.getByRole('radiogroup', { name: 'Account role' });
 		for (const radio of within(roleGroup).getAllByRole('radio') as HTMLButtonElement[]) {
 			expect(radio.disabled).toBe(true);
@@ -253,6 +262,8 @@ describe('ManageAccountSheet', () => {
 				emailLinkingEnabled: false
 			}
 		});
+		const disabledTabs = screen.getByRole('tablist', { name: 'Manage account sections' });
+		await fireEvent.click(within(disabledTabs).getByRole('tab', { name: 'Access & Security' }));
 		expect((screen.getByRole('switch', { name: 'Disable Account' }) as HTMLButtonElement).disabled).toBe(false);
 	});
 
@@ -305,10 +316,13 @@ describe('ManageAccountSheet', () => {
 		});
 
 		const deleteSpy = vi.spyOn(api, 'DELETE').mockResolvedValueOnce({
-			data: { ...imported, avatarUrl: '/api/v1/users/u-plex-bob/avatar', avatarSourceServerId: null, hasCustomAvatar: false },
+			data: { ...imported, avatarUrl: null, avatarSourceServerId: null, hasCustomAvatar: false },
 			response: new Response(null, { status: 200 })
 		} as never);
 		await fireEvent.click(screen.getByRole('button', { name: 'Remove Avatar' }));
+		expect(deleteSpy).not.toHaveBeenCalled();
+		await waitFor(() => expect(screen.getByText('Remove custom avatar?')).toBeTruthy());
+		await fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
 		await waitFor(() => {
 			expect(deleteSpy).toHaveBeenCalledWith('/api/v1/admin/accounts/{id}/avatar', { params: { path: { id: 'acc-2' } } });
 			expect(screen.queryByRole('button', { name: 'Remove Avatar' })).toBeNull();
@@ -318,6 +332,7 @@ describe('ManageAccountSheet', () => {
 			async () => new Response(JSON.stringify(imported), { status: 200, headers: { 'Content-Type': 'application/json' } })
 		);
 		vi.stubGlobal('fetch', fetchMock);
+		await waitFor(() => expect(screen.getByText('Choose image')).toBeTruthy());
 		const png = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'bob.png', { type: 'image/png' });
 		await fireEvent.change(screen.getByLabelText('Upload Account Avatar'), { target: { files: [png] } });
 		await waitFor(() => expect(screen.getByRole('button', { name: 'Remove Avatar' })).toBeTruthy());
@@ -325,6 +340,13 @@ describe('ManageAccountSheet', () => {
 			'/api/v1/admin/accounts/acc-2/avatar',
 			expect.objectContaining({ method: 'PUT', headers: { 'Content-Type': 'image/png' }, body: png })
 		);
+
+		await waitFor(() => expect(screen.getByText('Choose image')).toBeTruthy());
+		const dropzone = screen.getByRole('group', { name: 'Account Avatar' });
+		await fireEvent.dragOver(dropzone);
+		expect(screen.getByText('Drop image to upload as the new avatar.')).toBeTruthy();
+		await fireEvent.drop(dropzone, { dataTransfer: { files: [png] } });
+		await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
 		vi.unstubAllGlobals();
 
 		// Clearing display name sends clearDisplayName: true
@@ -338,7 +360,7 @@ describe('ManageAccountSheet', () => {
 		});
 	});
 
-	it('closes cleanly after an avatar import without extra PATCH, and asks for a change when completely unmodified', async () => {
+	it('disables Save when unmodified, preserves dirty Display Name across avatar import, and shows Done after live-only edits', async () => {
 		const [admin, bob, carol] = makeAccounts();
 		const linkedBob: AccountResponse = {
 			...bob,
@@ -360,15 +382,24 @@ describe('ManageAccountSheet', () => {
 			}
 		});
 
-		// Without any change, Save asks for a change
-		await fireEvent.click(screen.getByRole('button', { name: 'Save Account Changes' }));
-		expect(screen.getByText(/Make at least one change/)).toBeTruthy();
+		// Without any change, Save is cleanly disabled (no scolding error banner)
+		const saveBtn = screen.getByRole('button', { name: 'Save Account Changes' }) as HTMLButtonElement;
+		expect(saveBtn.disabled).toBe(true);
 
-		// After an avatar import, Save closes without issuing an extra PATCH
+		// Draft Display Name edit survives an immediate Avatar import
+		const displayNameInput = screen.getByLabelText('Display Name') as HTMLInputElement;
+		await fireEvent.input(displayNameInput, { target: { value: 'Bob Unsaved' } });
+		expect(saveBtn.disabled).toBe(false);
+
 		await fireEvent.click(screen.getByRole('button', { name: 'Import Avatar' }));
 		await waitFor(() => expect(screen.getByText('Avatar imported from Home Plex and saved.')).toBeTruthy());
+		expect(displayNameInput.value).toBe('Bob Unsaved');
+
+		// Clearing the draft back to clean switches footer CTA to Done and closes with no extra PATCH
+		await fireEvent.input(displayNameInput, { target: { value: '' } });
 		const callsAfterImport = patchSpy.mock.calls.length;
-		await fireEvent.click(screen.getByRole('button', { name: 'Save Account Changes' }));
+		const doneBtn = screen.getByRole('button', { name: 'Done' });
+		await fireEvent.click(doneBtn);
 		await waitFor(() => expect(screen.queryByRole('heading', { name: 'Manage Account · bob' })).toBeNull());
 		expect(patchSpy.mock.calls.length).toBe(callsAfterImport);
 		view.unmount();
@@ -400,9 +431,14 @@ describe('ManageAccountSheet', () => {
 		});
 
 		expect(screen.getByText('OIDC')).toBeTruthy();
+
+		const tabs = screen.getByRole('tablist', { name: 'Manage account sections' });
+		await fireEvent.click(within(tabs).getByRole('tab', { name: /Media Links/i }));
+		expect(screen.getByText(/Linked by email:/)).toBeTruthy();
+
+		await fireEvent.click(within(tabs).getByRole('tab', { name: 'Access & Security' }));
 		expect(screen.getByText('Role from SSO groups')).toBeTruthy();
 		expect(screen.getByText(/Password resets are unavailable for OIDC accounts/i)).toBeTruthy();
-		expect(screen.getByText(/Linked by email:/)).toBeTruthy();
 
 		const roleGroup = screen.getByRole('radiogroup', { name: 'Account role' });
 		expect(within(roleGroup).getByRole('radio', { name: 'SSO groups' }).getAttribute('aria-checked')).toBe('true');
@@ -431,7 +467,10 @@ describe('ManageAccountSheet', () => {
 			emailLinkingEnabled: true
 		});
 
+		const updatedTabs = screen.getByRole('tablist', { name: 'Manage account sections' });
+		await fireEvent.click(within(updatedTabs).getByRole('tab', { name: 'Access & Security' }));
 		expect(screen.getByText('Role set manually')).toBeTruthy();
+		await fireEvent.click(within(updatedTabs).getByRole('tab', { name: /Media Links/i }));
 		await fireEvent.click(screen.getByRole('button', { name: 'Link by email instead' }));
 		await waitFor(() => {
 			expect(putSpy).toHaveBeenCalledWith('/api/v1/admin/accounts/{id}/media-user-link-mode', {
@@ -440,6 +479,7 @@ describe('ManageAccountSheet', () => {
 			});
 		});
 
+		await fireEvent.click(within(updatedTabs).getByRole('tab', { name: 'Access & Security' }));
 		const updatedRoleGroup = screen.getByRole('radiogroup', { name: 'Account role' });
 		await fireEvent.click(within(updatedRoleGroup).getByRole('radio', { name: 'SSO groups' }));
 		await fireEvent.click(screen.getByRole('button', { name: 'Save Account Changes' }));
@@ -469,10 +509,12 @@ describe('ManageAccountSheet', () => {
 			}
 		});
 
-		const box = (externalId: string) =>
+		// Legacy multi-user conflict auto-opens the Media Links tab with zero checkboxes
+		expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
+		const card = (externalId: string) =>
 			screen
-				.getAllByRole('checkbox')
-				.find((c) => c.closest('label')?.textContent?.includes(`(#${externalId})`)) as HTMLInputElement;
+				.getAllByRole('button')
+				.find((b) => b.hasAttribute('aria-pressed') && b.textContent?.includes(`#${externalId}`)) as HTMLButtonElement;
 		const saveBtn = () => screen.getByRole('button', { name: 'Save Account Changes' }) as HTMLButtonElement;
 
 		expect(screen.getAllByText('PLEX · Home Plex').length).toBeGreaterThanOrEqual(1);
@@ -481,17 +523,17 @@ describe('ManageAccountSheet', () => {
 		expect(saveBtn().disabled).toBe(true);
 
 		// Dropping Bob resolves the conflict
-		await fireEvent.click(box('11'));
+		await fireEvent.click(card('11'));
 		await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
 		expect(saveBtn().disabled).toBe(false);
 
 		// Picking Bob replaces Alice on Home Plex, and picking Jellyfin Alice adds alongside
-		await fireEvent.click(box('11'));
-		expect(box('10').checked).toBe(false);
-		expect(box('11').checked).toBe(true);
-		await fireEvent.click(box('jf-10'));
-		expect(box('11').checked).toBe(true);
-		expect(box('jf-10').checked).toBe(true);
+		await fireEvent.click(card('11'));
+		expect(card('10').getAttribute('aria-pressed')).toBe('false');
+		expect(card('11').getAttribute('aria-pressed')).toBe('true');
+		await fireEvent.click(card('jf-10'));
+		expect(card('11').getAttribute('aria-pressed')).toBe('true');
+		expect(card('jf-10').getAttribute('aria-pressed')).toBe('true');
 
 		await fireEvent.click(saveBtn());
 		await waitFor(() => {
@@ -521,6 +563,9 @@ describe('ManageAccountSheet', () => {
 				}
 			});
 
+			const bobTabs = screen.getByRole('tablist', { name: 'Manage account sections' });
+			await fireEvent.click(within(bobTabs).getByRole('tab', { name: 'Access & Security' }));
+
 			const deleteTrigger = screen.getByRole('button', { name: 'Delete' });
 			await fireEvent.click(deleteTrigger);
 			await waitFor(() => expect(confirmation()).toBeTruthy());
@@ -540,6 +585,8 @@ describe('ManageAccountSheet', () => {
 				mediaUsers: [],
 				emailLinkingEnabled: false
 			});
+			const carolTabs = screen.getByRole('tablist', { name: 'Manage account sections' });
+			await fireEvent.click(within(carolTabs).getByRole('tab', { name: 'Access & Security' }));
 			await fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
 			await waitFor(() => expect(confirmation()).toBeTruthy());
 			expect(confirmation()!.textContent).toContain('They can sign in with SSO again, as a new account.');
@@ -565,6 +612,8 @@ describe('ManageAccountSheet', () => {
 				}
 			});
 
+			const tabs1 = screen.getByRole('tablist', { name: 'Manage account sections' });
+			await fireEvent.click(within(tabs1).getByRole('tab', { name: 'Access & Security' }));
 			await fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
 			await waitFor(() => expect(confirmation()).toBeTruthy());
 			await fireEvent.click(inConfirmation('Delete Account'));
@@ -598,6 +647,8 @@ describe('ManageAccountSheet', () => {
 					emailLinkingEnabled: false
 				}
 			});
+			const tabs2 = screen.getByRole('tablist', { name: 'Manage account sections' });
+			await fireEvent.click(within(tabs2).getByRole('tab', { name: 'Access & Security' }));
 			await fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
 			await waitFor(() => expect(confirmation()).toBeTruthy());
 			await fireEvent.click(inConfirmation('Delete Account'));
@@ -695,14 +746,17 @@ describe('ManageAccountSheet', () => {
 				}
 			});
 
-			expect(screen.getByRole('heading', { name: 'Manage Unclaimed Profile' })).toBeTruthy();
+			expect(screen.getByRole('heading', { name: 'Manage Unclaimed Profile · Alex Family' })).toBeTruthy();
 			expect(screen.getByText('Unclaimed')).toBeTruthy();
 			expect(screen.queryByText('Disabled')).toBeNull();
 			expect(screen.queryByText('Account Role')).toBeNull();
 			expect(screen.queryByText('Disable Account')).toBeNull();
 			expect(document.body.textContent).not.toContain('unclaimed-1234567890ab');
 
-			// Activate as Local Account
+			// Activate as Local Account (on Promote & Danger tab)
+			const unclaimedTabs = screen.getByRole('tablist', { name: 'Manage account sections' });
+			await fireEvent.click(within(unclaimedTabs).getByRole('tab', { name: 'Promote & Danger' }));
+
 			const fixtureActivate = ['Test', 'Activate', '0001'].join('');
 			await fireEvent.click(screen.getByRole('button', { name: 'Activate' }));
 			const passwordInputs = document.querySelectorAll<HTMLInputElement>('input[type="password"]');
@@ -723,7 +777,7 @@ describe('ManageAccountSheet', () => {
 			);
 			expect(onupdated).toHaveBeenCalledWith(activatedResponse, "Activated 'alex_family' as a local account.");
 
-			// Merge into Account with same-server conflict checkbox
+			// Merge into Account with same-server conflict checkbox + ConfirmDialog
 			cleanup();
 			const mergedResponse: AccountResponse = {
 				...realTargetAccount,
@@ -747,6 +801,8 @@ describe('ManageAccountSheet', () => {
 				}
 			});
 
+			const mergeTabs = screen.getByRole('tablist', { name: 'Manage account sections' });
+			await fireEvent.click(within(mergeTabs).getByRole('tab', { name: 'Promote & Danger' }));
 			await fireEvent.click(screen.getByRole('button', { name: 'Merge' }));
 			const conflictCheckbox = screen.getByLabelText(/Replace target account's existing link on Home Plex/) as HTMLInputElement;
 			const mergeSubmit = screen.getByRole('button', { name: 'Merge into Account' }) as HTMLButtonElement;
@@ -754,6 +810,16 @@ describe('ManageAccountSheet', () => {
 			await fireEvent.click(conflictCheckbox);
 			expect(mergeSubmit.disabled).toBe(false);
 			await fireEvent.click(mergeSubmit);
+
+			// Irreversible merge requires explicit ConfirmDialog confirmation
+			const mergeConfirm = await waitFor(() =>
+				screen.getByRole('dialog', { name: "Merge 'Alex Family' into 'Alex SSO'?" })
+			);
+			expect(mergeSpy).not.toHaveBeenCalledWith(
+				'/api/v1/admin/accounts/{id}/merge',
+				expect.anything()
+			);
+			await fireEvent.click(within(mergeConfirm).getByRole('button', { name: 'Merge into Account' }));
 
 			await waitFor(() =>
 				expect(mergeSpy).toHaveBeenCalledWith('/api/v1/admin/accounts/{id}/merge', {
@@ -769,5 +835,106 @@ describe('ManageAccountSheet', () => {
 				"Merged 'Alex Family' into 'Alex SSO'."
 			);
 		});
+	});
+
+	it('auto-opens Media Links when preselectMediaUserId is provided, warns on ownership reassignment, and prompts before discarding unsaved edits', async () => {
+		const [admin, bob, carol] = makeAccounts();
+		const adminWithAlice: AccountResponse = { ...admin, linkedMediaUserIds: ['u-plex-alice'] };
+
+		render(ManageAccountSheet, {
+			props: {
+				open: true,
+				account: bob,
+				accounts: [adminWithAlice, bob, carol],
+				mediaUsers: makeMediaUsers(),
+				preselectMediaUserId: 'u-plex-bob',
+				emailLinkingEnabled: false
+			}
+		});
+
+		// Opens directly on Media Links tab with Bob pre-selected
+		const tabs = screen.getByRole('tablist', { name: 'Manage account sections' });
+		expect(within(tabs).getByRole('tab', { name: /Media Links/i }).getAttribute('aria-selected')).toBe('true');
+		expect(screen.getByText(/Pre-selected/i)).toBeTruthy();
+
+		// Selecting Alice (currently owned by @admin) shows an inline ownership reassignment warning
+		const aliceCard = screen
+			.getAllByRole('button')
+			.find((b) => b.hasAttribute('aria-pressed') && b.textContent?.includes('#10')) as HTMLButtonElement;
+		await fireEvent.click(aliceCard);
+		await waitFor(() =>
+			expect(screen.getByText(/Saving will reassign Alice from @admin to bob/i)).toBeTruthy()
+		);
+
+		// Closing while dirty shows the discard confirmation banner
+		await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+		await waitFor(() => expect(screen.getByText('Discard unsaved changes to this account?')).toBeTruthy());
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }));
+		await waitFor(() => expect(screen.queryByText('Discard unsaved changes to this account?')).toBeNull());
+		expect(screen.getByRole('heading', { name: 'Manage Account · bob' })).toBeTruthy();
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+		await waitFor(() => expect(screen.getByText('Discard unsaved changes to this account?')).toBeTruthy());
+		await fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+		await waitFor(() => expect(screen.queryByRole('heading', { name: 'Manage Account · bob' })).toBeNull());
+	});
+
+	it('applies directional tab slide classes and resets body scroll position when switching tabs', async () => {
+		const [admin, bob, carol] = makeAccounts();
+		const unclaimed: AccountResponse = {
+			id: 'acc-unclaimed-slide',
+			username: 'unclaimed-slide',
+			displayName: 'Alex Family',
+			email: null,
+			role: 'USER',
+			roleMode: 'MANUAL',
+			disabled: false,
+			authProvider: 'UNCLAIMED',
+			linkedMediaUserIds: ['u-plex-alice'],
+			mediaUserLinkMode: 'MANUAL',
+			emailVerified: null,
+			avatarUrl: null,
+			avatarSourceServerId: null,
+			hasCustomAvatar: false,
+			createdAtMs: 0,
+			updatedAtMs: 0
+		};
+
+		render(ManageAccountSheet, {
+			props: {
+				open: true,
+				account: unclaimed,
+				accounts: [admin, bob, carol, unclaimed],
+				mediaUsers: makeMediaUsers(),
+				emailLinkingEnabled: false
+			}
+		});
+
+		const initialPanel = screen.getByRole('tabpanel');
+		expect(initialPanel.className).not.toContain('animate-slide-from-right');
+		expect(initialPanel.className).not.toContain('animate-slide-from-left');
+
+		const scrollContainer = initialPanel.parentElement as HTMLElement;
+		scrollContainer.scrollTop = 120;
+
+		const tabs = screen.getByRole('tablist', { name: 'Manage account sections' });
+		await fireEvent.click(within(tabs).getByRole('tab', { name: /Media Links/i }));
+		const linksPanel = screen.getByRole('tabpanel');
+		expect(linksPanel.id).toBe('manage-account-panel-links');
+		expect(linksPanel.className).toContain('animate-slide-from-right');
+		expect(scrollContainer.scrollTop).toBe(0);
+
+		scrollContainer.scrollTop = 85;
+		await fireEvent.click(within(tabs).getByRole('tab', { name: 'Promote & Danger' }));
+		const actionsPanel = screen.getByRole('tabpanel');
+		expect(actionsPanel.id).toBe('manage-account-panel-actions');
+		expect(actionsPanel.className).toContain('animate-slide-from-right');
+		expect(scrollContainer.scrollTop).toBe(0);
+
+		await fireEvent.click(within(tabs).getByRole('tab', { name: 'Profile' }));
+		const profilePanel = screen.getByRole('tabpanel');
+		expect(profilePanel.id).toBe('manage-account-panel-profile');
+		expect(profilePanel.className).toContain('animate-slide-from-left');
 	});
 });

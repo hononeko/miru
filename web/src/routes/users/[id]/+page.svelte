@@ -473,7 +473,7 @@
 					alt=""
 					fallbackLabel={detail!.user.displayName || detail!.user.username}
 					variant="avatar"
-					class="h-14 w-14 text-xl"
+					class="h-12 w-12 text-lg sm:h-14 sm:w-14 sm:text-xl"
 				/>
 			{/snippet}
 			{#snippet heading()}
@@ -492,29 +492,18 @@
 				{:else if linkedAccount?.role === 'ADMIN'}
 					<Tag tone="primary">Admin</Tag>
 				{:else if linkedAccount}
-					<Tag tone="neutral">{linkedAccount.authProvider === 'OIDC' ? 'SSO User' : 'User'}</Tag>
-				{/if}
-				{#if showServerBadges}
-					{#each linkedProfiles as profile (profile.userId)}
-						<ServerBadge
-							serverId={profile.serverId}
-							serverType={profile.serverType}
-							serverName={profile.serverName}
-						/>
-					{/each}
-				{/if}
-				{#if activeHeaderBadge}
-					<StatusBadge
-						tone={activeHeaderBadge.tone}
-						pulse={activeHeaderBadge.pulse}
-					>
-						{activeHeaderBadge.label}{#if detail!.activeStreams.length > 1} (+{detail!.activeStreams.length - 1}){/if}
-					</StatusBadge>
+					<Tag tone="neutral">
+						{linkedAccount.authProvider === 'UNCLAIMED'
+							? 'Unclaimed'
+							: linkedAccount.authProvider === 'OIDC'
+								? 'SSO User'
+								: 'User'}
+					</Tag>
 				{/if}
 			{/snippet}
-			{#snippet details()}
+			{#snippet meta()}
 				<p class="text-xs text-fg-secondary">
-					{#if linkedAccount}
+					{#if linkedAccount && linkedAccount.authProvider !== 'UNCLAIMED'}
 						@{linkedAccount.username}{linkedAccount.email ? ` · ${linkedAccount.email}` : ''} ·
 					{/if}
 					{#if linkedProfiles.length > 1}
@@ -524,8 +513,34 @@
 					{/if}
 				</p>
 			{/snippet}
+			{#snippet details()}
+				{#if (showServerBadges && linkedProfiles.length > 0) || activeHeaderBadge}
+					<div class="flex flex-wrap items-center gap-1.5">
+						{#if showServerBadges}
+							{#each linkedProfiles as profile (profile.userId)}
+								<ServerBadge
+									serverId={profile.serverId}
+									serverType={profile.serverType}
+									serverName={profile.serverName}
+								/>
+							{/each}
+						{/if}
+						{#if activeHeaderBadge}
+							<StatusBadge
+								tone={activeHeaderBadge.tone}
+								pulse={activeHeaderBadge.pulse}
+								class="max-w-full"
+							>
+								<span class="truncate">
+									{activeHeaderBadge.label}{#if detail!.activeStreams.length > 1} (+{detail!.activeStreams.length - 1}){/if}
+								</span>
+							</StatusBadge>
+						{/if}
+					</div>
+				{/if}
+			{/snippet}
 			{#snippet actions()}
-				<div class="flex flex-wrap items-center gap-2">
+				<div class="flex w-full flex-wrap items-center justify-between gap-2 sm:w-auto sm:justify-end">
 					{#if accountsEnabled}
 						{#if linkedAccount}
 							<Button
@@ -793,6 +808,7 @@
 		bind:open={linkSheetOpen}
 		mediaUser={detail.user}
 		{accounts}
+		mediaUsers={unmergedMediaUsers}
 		onselectaccount={(acc, mu) => openManageAccount(acc, mu.id)}
 		oncreateaccount={() => (createOpen = true)}
 	/>

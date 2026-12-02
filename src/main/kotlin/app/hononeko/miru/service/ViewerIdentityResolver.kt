@@ -413,15 +413,22 @@ internal object ViewerIdentityResolver {
         avatarUpdatedAtMs: Long?,
     ): String? = avatarUpdatedAtMs?.let { "/api/v1/users/$accountId/avatar?v=$it" }
 
-    /** The account's own avatar when it has one, else the preferred or first linked media profile's picture. */
+    /**
+     * The avatar URL to show for a person: when linked to a Miru account, only the account's own stored avatar
+     * (never falling back to a media server picture, so removing an avatar actually clears it); for an unlinked
+     * media user, their synced media-server picture.
+     */
     fun resolveAvatarUrl(
         accountProfile: AuthAccountProfileRecord?,
         profiles: Collection<UserRecord>,
         preferredUser: UserRecord? = null,
     ): String? =
-        accountProfile?.let { accountAvatarUrl(it.id, it.avatarUpdatedAtMs) }
-            ?: preferredUser?.avatarProxyUrl()
-            ?: profiles.firstNotNullOfOrNull { it.avatarProxyUrl() }
+        if (accountProfile != null) {
+            accountAvatarUrl(accountProfile.id, accountProfile.avatarUpdatedAtMs)
+        } else {
+            preferredUser?.avatarProxyUrl()
+                ?: profiles.firstNotNullOfOrNull { it.avatarProxyUrl() }
+        }
 
     fun AuthAccountRecord.toProfileRecord(): AuthAccountProfileRecord =
         AuthAccountProfileRecord(

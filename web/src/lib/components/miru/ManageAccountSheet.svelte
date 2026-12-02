@@ -1,11 +1,17 @@
 <script lang="ts">
+	import { tick } from 'svelte';
+	import { Dialog, Popover } from 'bits-ui';
+	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
+	import Check from '@lucide/svelte/icons/check';
 	import Download from '@lucide/svelte/icons/download';
+	import Eye from '@lucide/svelte/icons/eye';
+	import EyeOff from '@lucide/svelte/icons/eye-off';
 	import GitMerge from '@lucide/svelte/icons/git-merge';
-	import Link2 from '@lucide/svelte/icons/link-2';
-	import Search from '@lucide/svelte/icons/search';
+	import Info from '@lucide/svelte/icons/info';
 	import Trash2 from '@lucide/svelte/icons/trash-2';
 	import Upload from '@lucide/svelte/icons/upload';
 	import UserCheck from '@lucide/svelte/icons/user-check';
+	import X from '@lucide/svelte/icons/x';
 	import { api, MiruApiError, unwrap, uploadBinaryAvatar, validateAvatarFile } from '$api/client';
 	import type {
 		AccountResponse,
@@ -14,13 +20,14 @@
 		UserSummaryDto
 	} from '$api/types';
 	import Button, { buttonVariants } from '$components/ui/Button.svelte';
+	import Confirmation from '$components/ui/Confirmation.svelte';
 	import ConfirmDialog from '$components/ui/ConfirmDialog.svelte';
-	import SegmentedControl from '$components/ui/SegmentedControl.svelte';
-	import Sheet from '$components/ui/Sheet.svelte';
+	import OverlayScrollbar from '$components/ui/OverlayScrollbar.svelte';
+	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import Tag from '$components/ui/Tag.svelte';
+	import MediaUserPicker from './MediaUserPicker.svelte';
 	import ProxiedImage from './ProxiedImage.svelte';
-	import ServerBadge from './ServerBadge.svelte';
 	import {
 		accountLabel,
 		deleteAccountDescription,
@@ -35,8 +42,9 @@
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import { modalBanner } from '$lib/motion';
 	import { authStore } from '$stores/auth.svelte';
-	import { serversStore } from '$stores/servers.svelte';
 	import { cn, validatePassword } from '$lib/utils';
+
+	type ManageTab = 'profile' | 'links' | 'security' | 'actions';
 
 	type Props = {
 		open: boolean;
@@ -65,27 +73,40 @@
 	}: Props = $props();
 
 	let target = $state<AccountResponse | null>(null);
+	let activeTab = $state<ManageTab>('profile');
+	let tabTransitionClass = $state('');
+	let bannerTransitionCount = $state(0);
 	let manageRole = $state<MiruRole | 'AUTO'>('USER');
 	let manageDisabled = $state(false);
 	let managePassword = $state('');
+	let showManagePassword = $state(false);
 	let manageDisplayName = $state('');
 	let manageImportServerId = $state('');
 	let selectedMediaUserIds = $state<string[]>([]);
-	let linkSearch = $state('');
 	let submitting = $state(false);
 	let linkModeSubmitting = $state(false);
 	let avatarBusy = $state(false);
+	let avatarDragOver = $state(false);
+	let removeAvatarOpen = $state(false);
+	let removeAvatarError = $state<string | null>(null);
 	let profileSavedInSession = $state(false);
 	let profileNotice = $state<string | null>(null);
 	let formError = $state<string | null>(null);
+	let invalidField = $state<'password' | null>(null);
+	let confirmDiscardOpen = $state(false);
 	let deleteConfirmOpen = $state(false);
+	let mergeConfirmOpen = $state(false);
 	let deleteTriggerEl: HTMLButtonElement | null = $state(null);
+	let mergeTriggerEl: HTMLButtonElement | null = $state(null);
+	let passwordInputEl: HTMLInputElement | undefined = $state();
+	let bodyScrollEl: HTMLDivElement | undefined = $state();
 	let initializedForKey: string | null = null;
 
 	// Unclaimed profile activation & merge state
 	let activateExpanded = $state(false);
 	let activateUsername = $state('');
 	let activatePassword = $state('');
+	let showActivatePassword = $state(false);
 	let activateEmail = $state('');
 	let activateRole = $state<MiruRole>('USER');
 	let activating = $state(false);
@@ -94,14 +115,76 @@
 	let mergeExpanded = $state(false);
 	let mergeTargetId = $state('');
 	let mergeReplaceConflicts = $state(false);
-	let merging = $state(false);
 	let mergeError = $state<string | null>(null);
+
+	function getPasswordChecks(pwd: string) {
+		return [
+			{ label: '12+ chars', met: pwd.length >= 12 },
+			{ label: 'lowercase', met: /[a-z]/.test(pwd) },
+			{ label: 'uppercase', met: /[A-Z]/.test(pwd) },
+			{ label: 'digit', met: /\d/.test(pwd) }
+		];
+	}
+
+	const managePwdChecks = $derived(getPasswordChecks(managePassword));
+	const activatePwdChecks = $derived(getPasswordChecks(activatePassword));
 
 	const isUnclaimed = $derived(isUnclaimedAccount(target));
 	const targetLabel = $derived(target ? accountLabel(target) : '');
-	const realAccounts = $derived(accounts.filter((a) => !isUnclaimedAccount(a) && a.id !== target?.id));
+	const realAccounts = $derived(
+		accounts.filter((a) => !isUnclaimedAccount(a) && a.id !== target?.id)
+	);
+	const anyBusy = $derived(
+		submitting || avatarBusy || linkModeSubmitting || activating
+	);
 
-	const selectedMergeTarget = $derived(realAccounts.find((a) => a.id === mergeTargetId) ?? null);
+	const profileDirty = $derived(
+		target ? manageDisplayName.trim() !== (target.displayName ?? '') : false
+	);
+	const linksChanged = $derived(
+		target ? !sameIdSet(selectedMediaUserIds, target.linkedMediaUserIds) : false
+	);
+	const securityDirty = $derived.by(() => {
+		if (!target || isUnclaimed) return false;
+		return (
+			manageRole !== roleChoice(target) ||
+			manageDisabled !== target.disabled ||
+			managePassword.length > 0
+		);
+	});
+	const hasUnsavedDraftChanges = $derived(profileDirty || linksChanged || securityDirty);
+
+	const tabOptions = $derived<ReadonlyArray<SegmentOption<ManageTab>>>(
+		isUnclaimed
+			? [
+					{ value: 'profile', label: profileDirty ? 'Profile •' : 'Profile' },
+					{
+						value: 'links',
+						label: `Media Links (${selectedMediaUserIds.length})${linksChanged ? ' •' : ''}`
+					},
+					{ value: 'actions', label: 'Promote & Danger' }
+				]
+			: [
+					{ value: 'profile', label: profileDirty ? 'Profile •' : 'Profile' },
+					{
+						value: 'links',
+						label: `Media Links (${selectedMediaUserIds.length})${linksChanged ? ' •' : ''}`
+					},
+					{
+						value: 'security',
+						label: securityDirty ? 'Access & Security •' : 'Access & Security'
+					}
+				]
+	);
+
+	const selectedMergeTarget = $derived(
+		realAccounts.find((a) => a.id === mergeTargetId) ?? null
+	);
+	const selectedMergeTargetLabel = $derived(
+		selectedMergeTarget
+			? selectedMergeTarget.displayName || `@${selectedMergeTarget.username}`
+			: ''
+	);
 	const mergeConflictingServerNames = $derived.by(() => {
 		if (!target || !selectedMergeTarget) return [];
 		const sourceServers = new Set(
@@ -120,31 +203,59 @@
 		return names;
 	});
 
+	const mergeConfirmDescription = $derived.by(() => {
+		if (!target || !selectedMergeTarget) return '';
+		const conflictNote =
+			mergeConflictingServerNames.length > 0
+				? ` Existing links on ${mergeConflictingServerNames.join(', ')} will be replaced.`
+				: '';
+		return `Moves all linked media-server profiles from '${targetLabel}' into '${selectedMergeTargetLabel}' and permanently removes this unclaimed profile.${conflictNote} '${selectedMergeTargetLabel}' keeps its own display name and avatar.`;
+	});
+
+	function hasLegacyServerConflict(ids: ReadonlyArray<string>): boolean {
+		const seen = new Set<string>();
+		for (const id of ids) {
+			const serverId = mediaUsers.find((m) => m.id === id)?.serverId;
+			if (!serverId) continue;
+			if (seen.has(serverId)) return true;
+			seen.add(serverId);
+		}
+		return false;
+	}
+
 	function seedFromAccount(acc: AccountResponse, preselectId: string | null) {
 		target = acc;
 		manageRole = roleChoice(acc);
 		manageDisabled = acc.disabled;
 		managePassword = '';
+		showManagePassword = false;
 		manageDisplayName = acc.displayName ?? '';
 		const initialIds = [...acc.linkedMediaUserIds];
+		let nextSelectedIds: string[];
 		if (preselectId && !initialIds.includes(preselectId)) {
 			const serverId = mediaUsers.find((mu) => mu.id === preselectId)?.serverId;
 			const filtered = initialIds.filter(
 				(x) => serverId === undefined || mediaUsers.find((mu) => mu.id === x)?.serverId !== serverId
 			);
-			selectedMediaUserIds = [...filtered, preselectId];
+			nextSelectedIds = [...filtered, preselectId];
 		} else {
-			selectedMediaUserIds = initialIds;
+			nextSelectedIds = initialIds;
 		}
+		selectedMediaUserIds = nextSelectedIds;
+		activeTab = preselectId || hasLegacyServerConflict(nextSelectedIds) ? 'links' : 'profile';
+
 		const linked = mediaUsers.filter((mu) => acc.linkedMediaUserIds.includes(mu.id));
 		manageImportServerId = linked[0]?.serverId ?? '';
-		linkSearch = '';
 		profileSavedInSession = false;
 		profileNotice = null;
 		formError = null;
+		invalidField = null;
+		confirmDiscardOpen = false;
+		mergeConfirmOpen = false;
 		activateExpanded = false;
 		activateUsername = suggestUsernameFromMediaUser(acc.displayName ?? '');
 		activatePassword = '';
+		showActivatePassword = false;
 		activateEmail = '';
 		activateRole = 'USER';
 		activateError = null;
@@ -153,6 +264,29 @@
 		mergeTargetId = firstReal?.id ?? '';
 		mergeReplaceConflicts = false;
 		mergeError = null;
+		tabTransitionClass = '';
+		bannerTransitionCount = 0;
+		avatarDragOver = false;
+		removeAvatarOpen = false;
+		removeAvatarError = null;
+	}
+
+	function onBannerTransitionStart() {
+		bannerTransitionCount += 1;
+	}
+
+	function onBannerTransitionEnd() {
+		bannerTransitionCount = Math.max(0, bannerTransitionCount - 1);
+	}
+
+	function selectTab(next: ManageTab) {
+		if (next === activeTab) return;
+		const prevIdx = tabOptions.findIndex((o) => o.value === activeTab);
+		const nextIdx = tabOptions.findIndex((o) => o.value === next);
+		tabTransitionClass =
+			nextIdx > prevIdx ? 'animate-slide-from-right' : 'animate-slide-from-left';
+		activeTab = next;
+		if (bodyScrollEl) bodyScrollEl.scrollTop = 0;
 	}
 
 	$effect(() => {
@@ -167,10 +301,6 @@
 		}
 	});
 
-	const hasMultipleServers = $derived(
-		serversStore.hasMultipleServers || new Set(mediaUsers.map((mu) => mu.serverId)).size > 1
-	);
-
 	const linkedMediaUsers = $derived.by(() => {
 		const current = target;
 		if (!current) return [];
@@ -178,7 +308,10 @@
 	});
 
 	$effect(() => {
-		if (linkedMediaUsers.length > 0 && !linkedMediaUsers.some((mu) => mu.serverId === manageImportServerId)) {
+		if (
+			linkedMediaUsers.length > 0 &&
+			!linkedMediaUsers.some((mu) => mu.serverId === manageImportServerId)
+		) {
 			manageImportServerId = linkedMediaUsers[0].serverId;
 		} else if (linkedMediaUsers.length === 0) {
 			manageImportServerId = '';
@@ -208,13 +341,21 @@
 		return owners;
 	});
 
-	const filteredMediaUsers = $derived.by(() => {
-		const q = linkSearch.trim().toLowerCase();
-		if (!q) return mediaUsers;
-		return mediaUsers.filter((mu) => {
-			const haystack = `${mu.displayName ?? ''} ${mu.username} ${mu.externalUserId} ${mu.serverName ?? ''} ${mu.serverType ?? ''}`.toLowerCase();
-			return haystack.includes(q);
-		});
+	/** Newly selected media users currently owned by another Miru account or unclaimed profile. */
+	const reassignedMediaUsers = $derived.by(() => {
+		const current = target;
+		if (!current) return [];
+		const alreadyLinked = new Set(current.linkedMediaUserIds);
+		const list: Array<{ user: UserSummaryDto; owner: AccountResponse }> = [];
+		for (const id of selectedMediaUserIds) {
+			if (alreadyLinked.has(id)) continue;
+			const owner = mediaUserOwnerById.get(id);
+			const user = mediaUsers.find((m) => m.id === id);
+			if (owner && user) {
+				list.push({ user, owner });
+			}
+		}
+		return list;
 	});
 
 	const roleGuard = $derived(
@@ -227,9 +368,76 @@
 		deleteAccountGuardReason(target, accounts, authStore.principal?.accountId)
 	);
 
-	const linksChanged = $derived(
-		target ? !sameIdSet(selectedMediaUserIds, target.linkedMediaUserIds) : false
-	);
+	function resetTransientOnClose() {
+		formError = null;
+		invalidField = null;
+		activateError = null;
+		mergeError = null;
+		confirmDiscardOpen = false;
+		mergeConfirmOpen = false;
+		managePassword = '';
+		showManagePassword = false;
+		activatePassword = '';
+		showActivatePassword = false;
+		tabTransitionClass = '';
+		bannerTransitionCount = 0;
+		avatarDragOver = false;
+		removeAvatarOpen = false;
+		removeAvatarError = null;
+	}
+
+	function requestClose() {
+		if (anyBusy) return;
+		if (hasUnsavedDraftChanges) {
+			confirmDiscardOpen = true;
+			return;
+		}
+		open = false;
+		resetTransientOnClose();
+	}
+
+	function handleDialogOpenChange(next: boolean) {
+		if (next) {
+			open = true;
+			return;
+		}
+		requestClose();
+	}
+
+	function handleDialogKeydown(e: KeyboardEvent) {
+		if (
+			(e.metaKey || e.ctrlKey) &&
+			e.key === 'Enter' &&
+			!deleteConfirmOpen &&
+			!mergeConfirmOpen &&
+			!confirmDiscardOpen &&
+			!removeAvatarOpen
+		) {
+			if (activeTab === 'actions' && isUnclaimed) {
+				if (activateExpanded && !activating && activateUsername.trim() && activatePassword) {
+					e.preventDefault();
+					void handleActivate();
+					return;
+				}
+				if (
+					mergeExpanded &&
+					mergeTargetId &&
+					(mergeConflictingServerNames.length === 0 || mergeReplaceConflicts)
+				) {
+					e.preventDefault();
+					mergeConfirmOpen = true;
+					return;
+				}
+				if (!hasUnsavedDraftChanges) return;
+			}
+			if (!hasUnsavedDraftChanges || conflictingLinkUsers.length > 0) return;
+			const formEl = (e.currentTarget as HTMLElement | null)?.querySelector('form');
+			if (formEl) {
+				e.preventDefault();
+				formEl.requestSubmit();
+			}
+		}
+	}
 
 	function toggleMediaUser(id: string) {
 		if (selectedMediaUserIds.includes(id)) {
@@ -249,9 +457,17 @@
 		}
 	}
 
-	async function applyLiveAccountUpdate(updated: AccountResponse, notice: string, inlineNotice?: string) {
+	async function applyLiveAccountUpdate(
+		updated: AccountResponse,
+		notice: string,
+		inlineNotice?: string
+	) {
+		// Preserve any unsaved Display Name edit the admin is currently drafting
+		const displayNameWasClean = manageDisplayName.trim() === (target?.displayName ?? '');
 		target = updated;
-		manageDisplayName = updated.displayName ?? '';
+		if (displayNameWasClean) {
+			manageDisplayName = updated.displayName ?? '';
+		}
 		if (inlineNotice) {
 			profileSavedInSession = true;
 			profileNotice = inlineNotice;
@@ -264,6 +480,8 @@
 		e.preventDefault();
 		if (!target || submitting || conflictingLinkUsers.length > 0) return;
 		formError = null;
+		invalidField = null;
+		confirmDiscardOpen = false;
 
 		const patchBody: UpdateAccountRequest = {};
 		if (!isUnclaimed) {
@@ -288,6 +506,10 @@
 			const pwdError = validatePassword(managePassword);
 			if (pwdError) {
 				formError = pwdError;
+				invalidField = 'password';
+				activeTab = 'security';
+				await tick();
+				passwordInputEl?.focus();
 				return;
 			}
 			patchBody.password = managePassword;
@@ -299,9 +521,8 @@
 		if (!hasCoreChanges && !hasLinkChanges) {
 			if (profileSavedInSession) {
 				open = false;
-				return;
+				resetTransientOnClose();
 			}
-			formError = 'Make at least one change before saving.';
 			return;
 		}
 
@@ -332,6 +553,7 @@
 				: `Updated account '${latest.username}'.`;
 			await onupdated?.(latest, updatedNotice);
 			open = false;
+			resetTransientOnClose();
 		} catch (err) {
 			formError = err instanceof MiruApiError ? err.detail : 'Failed to update account';
 		} finally {
@@ -363,16 +585,13 @@
 		}
 	}
 
-	async function handleAvatarFileSelected(e: Event) {
+	async function uploadAvatarFile(file: File) {
 		const current = target;
-		const input = e.currentTarget as HTMLInputElement;
-		const file = input.files?.[0];
-		if (!current || !file) return;
+		if (!current || avatarBusy) return;
 		formError = null;
 		const validationMsg = validateAvatarFile(file);
 		if (validationMsg) {
 			formError = validationMsg;
-			input.value = '';
 			return;
 		}
 		avatarBusy = true;
@@ -390,14 +609,54 @@
 			formError = err instanceof MiruApiError ? err.detail : 'Failed to upload avatar';
 		} finally {
 			avatarBusy = false;
-			input.value = '';
 		}
+	}
+
+	function handleAvatarFileSelected(e: Event) {
+		const input = e.currentTarget as HTMLInputElement;
+		const file = input.files?.[0];
+		input.value = '';
+		if (!file) return;
+		void uploadAvatarFile(file);
+	}
+
+	function handleAvatarDragOver(e: DragEvent) {
+		if (avatarBusy) return;
+		e.preventDefault();
+		avatarDragOver = true;
+	}
+
+	function handleAvatarDragLeave(e: DragEvent) {
+		if (
+			e.currentTarget instanceof HTMLElement &&
+			e.relatedTarget instanceof Node &&
+			e.currentTarget.contains(e.relatedTarget)
+		) {
+			return;
+		}
+		avatarDragOver = false;
+	}
+
+	function handleAvatarDrop(e: DragEvent) {
+		e.preventDefault();
+		avatarDragOver = false;
+		if (avatarBusy) return;
+		const file = e.dataTransfer?.files?.[0];
+		if (!file) return;
+		void uploadAvatarFile(file);
+	}
+
+	function handleRemoveAvatarOpenChange(next: boolean) {
+		if (avatarBusy) return;
+		removeAvatarOpen = next;
+		removeAvatarError = null;
 	}
 
 	async function handleRemoveAvatar() {
 		const current = target;
 		if (!current || avatarBusy) return;
 		formError = null;
+		removeAvatarError = null;
 		avatarBusy = true;
 		try {
 			const updated = unwrap(
@@ -405,13 +664,14 @@
 					params: { path: { id: current.id } }
 				})
 			);
+			removeAvatarOpen = false;
 			await applyLiveAccountUpdate(
 				updated,
 				`Removed custom avatar for '${updated.username}'.`,
 				'Custom avatar removed and saved.'
 			);
 		} catch (err) {
-			formError = err instanceof MiruApiError ? err.detail : 'Failed to remove avatar';
+			removeAvatarError = err instanceof MiruApiError ? err.detail : 'Failed to remove avatar';
 		} finally {
 			avatarBusy = false;
 		}
@@ -437,7 +697,8 @@
 				`Avatar imported from ${from} and saved.`
 			);
 		} catch (err) {
-			formError = err instanceof MiruApiError ? err.detail : 'Failed to import the avatar from the server';
+			formError =
+				err instanceof MiruApiError ? err.detail : 'Failed to import the avatar from the server';
 		} finally {
 			avatarBusy = false;
 		}
@@ -447,6 +708,10 @@
 		const current = target;
 		if (!current || !isUnclaimedAccount(current) || activating || submitting) return;
 		activateError = null;
+		if (hasUnsavedDraftChanges) {
+			activateError = 'Save or discard your pending profile/link changes before activating.';
+			return;
+		}
 		const trimmedUser = activateUsername.trim();
 		if (trimmedUser.length < 3) {
 			activateError = 'Username must be at least 3 characters.';
@@ -475,18 +740,19 @@
 			activateExpanded = false;
 			await onupdated?.(activated, `Activated '${activated.username}' as a local account.`);
 			open = false;
+			resetTransientOnClose();
 		} catch (err) {
-			activateError = err instanceof MiruApiError ? err.detail : 'Failed to activate unclaimed profile';
+			activateError =
+				err instanceof MiruApiError ? err.detail : 'Failed to activate unclaimed profile';
 		} finally {
 			activating = false;
 		}
 	}
 
-	async function handleMerge() {
+	async function handleConfirmMerge(): Promise<string | null> {
 		const current = target;
-		if (!current || !isUnclaimedAccount(current) || !mergeTargetId || merging || submitting) return;
+		if (!current || !isUnclaimedAccount(current) || !mergeTargetId) return null;
 		mergeError = null;
-		merging = true;
 		try {
 			const merged = unwrap(
 				await api.POST('/api/v1/admin/accounts/{id}/merge', {
@@ -497,6 +763,7 @@
 					}
 				})
 			);
+			mergeConfirmOpen = false;
 			mergeExpanded = false;
 			await syncSelfPrincipalIfNeeded(merged.id);
 			await onupdated?.(
@@ -504,10 +771,10 @@
 				`Merged '${accountLabel(current)}' into '${merged.displayName || merged.username}'.`
 			);
 			open = false;
+			resetTransientOnClose();
+			return null;
 		} catch (err) {
-			mergeError = err instanceof MiruApiError ? err.detail : 'Failed to merge unclaimed profile';
-		} finally {
-			merging = false;
+			return err instanceof MiruApiError ? err.detail : 'Failed to merge unclaimed profile';
 		}
 	}
 
@@ -524,6 +791,7 @@
 		}
 		deleteConfirmOpen = false;
 		open = false;
+		resetTransientOnClose();
 		const deleteNotice = isUnclaimedAccount(current)
 			? `Deleted unclaimed profile '${accountLabel(current)}'.`
 			: `Deleted account '${current.username}'.`;
@@ -532,651 +800,1097 @@
 	}
 </script>
 
-<Sheet
-	bind:open
-	onOpenChange={(v) => {
-		if (submitting || avatarBusy || linkModeSubmitting || activating || merging) return;
-		open = v;
-		if (!v) {
-			formError = null;
-			activateError = null;
-			mergeError = null;
-			managePassword = '';
-			activatePassword = '';
-		}
-	}}
-	title={isUnclaimed
-		? 'Manage Unclaimed Profile'
-		: `Manage Account · ${target?.displayName || target?.username || ''}`}
-	description={isUnclaimed
-		? 'Links media users across servers without Miru sign-in. Activate or merge into a real account later.'
-		: 'Update profile, Miru role, linked media server profiles, and account security'}
->
-	{#if target}
-		<form onsubmit={handleSave} class="flex flex-col gap-4">
-			{#if formError}
-				<div
-					transition:modalBanner={{ duration: 220 }}
-					role="alert"
-					class="rounded-lg border border-danger/50 bg-danger-soft px-3 py-2 text-xs text-danger"
-				>
-					{formError}
-				</div>
-			{/if}
+<Dialog.Root {open} onOpenChange={handleDialogOpenChange}>
+	<Dialog.Portal>
+		<Dialog.Overlay
+			class="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] data-[state=open]:animate-fade-in data-[state=closed]:animate-fade-out"
+		/>
+		<Dialog.Content
+			onkeydown={handleDialogKeydown}
+			onEscapeKeydown={(e) => {
+				if (deleteConfirmOpen || mergeConfirmOpen || removeAvatarOpen) return;
+				if (anyBusy || hasUnsavedDraftChanges) {
+					e.preventDefault();
+					requestClose();
+				}
+			}}
+			onInteractOutside={(e) => {
+				if (deleteConfirmOpen || mergeConfirmOpen || removeAvatarOpen) return;
+				if (anyBusy || hasUnsavedDraftChanges) {
+					e.preventDefault();
+					requestClose();
+				}
+			}}
+			class="fixed inset-x-0 bottom-0 z-50 flex h-[92dvh] max-h-[92dvh] flex-col overflow-hidden rounded-t-2xl border-t border-border-strong bg-surface shadow-2xl focus:outline-none data-[state=open]:animate-sheet-up data-[state=closed]:animate-sheet-down md:inset-auto md:top-1/2 md:left-1/2 md:h-auto md:max-h-[88dvh] md:w-[min(760px,calc(100vw-2rem))] md:-translate-x-1/2 md:-translate-y-1/2 md:rounded-2xl md:border md:data-[state=open]:animate-fade-in md:data-[state=closed]:animate-fade-out safe-pb"
+		>
+			{#if target}
+				<form onsubmit={handleSave} novalidate class="flex min-h-0 flex-1 flex-col md:flex-auto">
+					<!-- Fixed Header -->
+					<div class="shrink-0 border-b border-border px-5 pt-4 pb-3.5">
+						<div class="flex items-start justify-between gap-3">
+							<div class="flex min-w-0 flex-1 items-start gap-3">
+								{#if target.hasCustomAvatar}
+									<Popover.Root
+										bind:open={() => removeAvatarOpen, handleRemoveAvatarOpenChange}
+									>
+										<Popover.Trigger
+											type="button"
+											disabled={avatarBusy}
+											aria-label="Remove Avatar"
+											title="Remove avatar"
+											class="group relative mt-0.5 h-10 w-10 shrink-0 cursor-pointer rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-60"
+										>
+											<ProxiedImage
+												src={target.avatarUrl}
+												alt=""
+												fallbackLabel={targetLabel}
+												variant="avatar"
+												class="h-10 w-10 text-sm"
+											/>
+											<span
+												aria-hidden="true"
+												class={cn(
+													'pointer-events-none absolute inset-0 flex items-center justify-center rounded-full bg-danger/75 text-danger-fg transition-opacity duration-150 motion-reduce:transition-none',
+													removeAvatarOpen
+														? 'opacity-100'
+														: 'opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100'
+												)}
+											>
+												<Trash2 class="h-4 w-4" />
+											</span>
+											<span
+												aria-hidden="true"
+												class="pointer-events-none absolute -right-0.5 -bottom-0.5 hidden h-4 w-4 items-center justify-center rounded-full border border-border-strong bg-surface text-danger shadow-xs [@media(hover:none)]:inline-flex"
+											>
+												<Trash2 class="h-2.5 w-2.5" />
+											</span>
+										</Popover.Trigger>
+										<Popover.Portal>
+											<Popover.Content
+												side="bottom"
+												align="start"
+												sideOffset={8}
+												collisionPadding={12}
+												aria-labelledby="manage-account-remove-avatar-title"
+												aria-describedby="manage-account-remove-avatar-title-description"
+												class="miru-popover z-[60] w-68 max-w-[calc(100vw-1.5rem)] rounded-xl border border-border-strong bg-surface p-3 text-fg-primary shadow-xl outline-none"
+											>
+												<Popover.Arrow class="text-border-strong" width={10} height={5} />
+												<Confirmation
+													titleId="manage-account-remove-avatar-title"
+													title="Remove custom avatar?"
+													description="Removes the saved custom avatar and reverts to initials."
+													confirmLabel="Remove"
+													busyLabel="Removing…"
+													busy={avatarBusy}
+													error={removeAvatarError}
+													oncancel={() => handleRemoveAvatarOpenChange(false)}
+													onconfirm={() => void handleRemoveAvatar()}
+												/>
+											</Popover.Content>
+										</Popover.Portal>
+									</Popover.Root>
+								{:else}
+									<ProxiedImage
+										src={target.avatarUrl}
+										alt=""
+										fallbackLabel={targetLabel}
+										variant="avatar"
+										class="mt-0.5 h-10 w-10 shrink-0 text-sm"
+									/>
+								{/if}
+								<div class="min-w-0 flex-1">
+									<Dialog.Title
+										class="font-heading text-base leading-snug font-semibold text-fg-primary sm:truncate"
+									>
+										{isUnclaimed
+											? `Manage Unclaimed Profile · ${targetLabel}`
+											: `Manage Account · ${target.displayName || target.username}`}
+									</Dialog.Title>
+									<Dialog.Description class="mt-0.5 hidden text-xs text-fg-secondary sm:block">
+										{isUnclaimed
+											? 'Links media-server users across servers without Miru sign-in. Activate or merge into a real account later.'
+											: 'Update profile, linked media-server users, Miru role, and account security'}
+									</Dialog.Description>
+									<div class="mt-2 flex flex-wrap items-center gap-1.5">
+										{#if isUnclaimed}
+											<Tag tone="neutral">Unclaimed</Tag>
+											<Tag tone="neutral">No Miru sign-in</Tag>
+										{:else}
+											<Tag tone="neutral" mono>@{target.username}</Tag>
+											<Tag tone={target.authProvider === 'OIDC' ? 'cyan' : 'neutral'}>
+												{target.authProvider}
+											</Tag>
+											<Tag tone={target.role === 'ADMIN' ? 'primary' : 'neutral'}>
+												{target.role === 'ADMIN' ? 'Miru Admin' : 'Miru User'}
+											</Tag>
+											{#if target.disabled}
+												<StatusBadge tone="danger">Disabled</StatusBadge>
+											{/if}
+										{/if}
+									</div>
+								</div>
+							</div>
 
-			{#if profileNotice}
-				<p
-					transition:modalBanner={{ duration: 220 }}
-					role="status"
-					class="rounded-lg border border-success/40 bg-success-soft px-3 py-2 text-xs text-success"
-				>
-					{profileNotice}
-				</p>
-			{/if}
-
-			<!-- Account Identity Summary -->
-			<div class="flex flex-wrap items-center gap-1.5 border-b border-border pb-3">
-				{#if isUnclaimed}
-					<Tag tone="neutral">Unclaimed</Tag>
-					<Tag tone="neutral">No Miru sign-in</Tag>
-				{:else}
-					<Tag tone="neutral" mono>@{target.username}</Tag>
-					<Tag tone={target.authProvider === 'OIDC' ? 'cyan' : 'neutral'}>
-						{target.authProvider}
-					</Tag>
-					<Tag tone={target.role === 'ADMIN' ? 'primary' : 'neutral'}>
-						{target.role === 'ADMIN' ? 'Miru Admin' : 'Miru User'}
-					</Tag>
-					{#if target.disabled}
-						<StatusBadge tone="danger">Disabled</StatusBadge>
-					{/if}
-					{#if target.authProvider === 'OIDC'}
-						<Tag tone="neutral">
-							{target.roleMode === 'MANUAL' ? 'Role set manually' : 'Role from SSO groups'}
-						</Tag>
-					{/if}
-					{#if target.role !== 'ADMIN' && target.authProvider === 'OIDC'}
-						<Tag tone="neutral">
-							{target.mediaUserLinkMode === 'MANUAL'
-								? 'Linked manually'
-								: emailLinkingEnabled
-									? 'Linked by email'
-									: 'Email linking off'}
-						</Tag>
-					{/if}
-				{/if}
-			</div>
-
-			<!-- 1. Profile -->
-			<div class="flex flex-col gap-2.5 rounded-xl bg-elevated p-3.5">
-				<span class="font-heading text-xs font-semibold text-fg-primary">
-					Profile
-				</span>
-
-				<div class="flex flex-col gap-1">
-					<label for="manage-account-display-name" class="font-heading text-xs font-semibold text-fg-primary">
-						Display Name
-					</label>
-					<div class="flex items-center gap-2">
-						<input
-							id="manage-account-display-name"
-							type="text"
-							maxlength={100}
-							placeholder={isUnclaimed ? 'Shared viewer name' : target.username}
-							bind:value={manageDisplayName}
-							class="min-w-0 flex-1 rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
-						/>
-						{#if manageDisplayName.trim().length > 0}
-							<Button
+							<button
 								type="button"
-								variant="ghost"
-								size="sm"
-								onclick={() => (manageDisplayName = '')}
+								aria-label="Close panel"
+								onclick={requestClose}
+								class="-mt-1 -mr-1 inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg text-fg-muted transition-[background-color,color,transform] duration-150 hover:bg-elevated hover:text-fg-primary active:scale-90 motion-reduce:active:scale-100 md:h-9 md:w-9 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 							>
-								Clear
-							</Button>
-						{/if}
-					</div>
-					<p class="text-xs text-fg-muted">
-						Shown for this person everywhere in Miru. Leave blank to follow their media server name.
-					</p>
-				</div>
+								<X class="h-4 w-4" />
+							</button>
+						</div>
 
-				<div class="flex flex-col gap-2 border-t border-border pt-2.5">
-					<span class="font-heading text-xs font-semibold text-fg-primary">Avatar</span>
-					<div class="flex flex-wrap items-center gap-3">
-						<ProxiedImage
-							src={target.avatarUrl}
-							alt={target.displayName || target.username}
-							fallbackLabel={target.displayName || target.username}
-							variant="avatar"
-							class="h-10 w-10 text-sm"
-						/>
-						<div class="flex flex-wrap items-center gap-2">
-							<label
-								class={cn(
-									buttonVariants({ variant: 'outline', size: 'sm' }),
-									'focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-focus-ring',
-									avatarBusy && 'pointer-events-none opacity-50'
-								)}
-							>
-								<input
-									type="file"
-									accept="image/png,image/jpeg,image/webp"
-									aria-label="Upload Account Avatar"
-									disabled={avatarBusy}
-									onchange={handleAvatarFileSelected}
-									class="sr-only"
-								/>
-								<Upload class="h-3.5 w-3.5" aria-hidden="true" />
-								Upload Avatar
-							</label>
-							{#if target.hasCustomAvatar}
+						<div class="mt-3">
+							<SegmentedControl
+								role="tablist"
+								idPrefix="manage-account"
+								options={tabOptions}
+								value={activeTab}
+								onchange={selectTab}
+								label="Manage account sections"
+							/>
+						</div>
+					</div>
+
+					<!-- Unsaved Changes Discard Guard -->
+					{#if confirmDiscardOpen}
+						<div
+							transition:modalBanner={{ duration: 200 }}
+							onintrostart={onBannerTransitionStart}
+							onintroend={onBannerTransitionEnd}
+							onoutrostart={onBannerTransitionStart}
+							onoutroend={onBannerTransitionEnd}
+							role="alert"
+							class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-warning/40 bg-warning-soft px-5 py-2.5 text-xs"
+						>
+							<span class="font-heading font-semibold text-warning">
+								Discard unsaved changes to this account?
+							</span>
+							<div class="flex items-center gap-2">
 								<Button
 									type="button"
 									variant="ghost"
 									size="sm"
-									disabled={avatarBusy}
-									onclick={() => void handleRemoveAvatar()}
+									onclick={() => (confirmDiscardOpen = false)}
 								>
-									<Trash2 class="h-3.5 w-3.5" />
-									Remove Avatar
+									Keep editing
+								</Button>
+								<Button
+									type="button"
+									variant="destructive"
+									size="sm"
+									onclick={() => {
+										confirmDiscardOpen = false;
+										open = false;
+										resetTransientOnClose();
+									}}
+								>
+									Discard
+								</Button>
+							</div>
+						</div>
+					{/if}
+
+					<!-- Error & Live-Save Notices -->
+					{#if formError}
+						<div
+							id="manage-account-error"
+							transition:modalBanner={{ duration: 220 }}
+							onintrostart={onBannerTransitionStart}
+							onintroend={onBannerTransitionEnd}
+							onoutrostart={onBannerTransitionStart}
+							onoutroend={onBannerTransitionEnd}
+							role="alert"
+							class="flex shrink-0 items-center justify-between gap-2 border-b border-danger/40 bg-danger-soft px-5 py-2.5 text-xs text-danger"
+						>
+							<span>{formError}</span>
+							<button
+								type="button"
+								aria-label="Dismiss error"
+								onclick={() => {
+									formError = null;
+									invalidField = null;
+								}}
+								class="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-danger/80 hover:bg-danger/10 hover:text-danger focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
+							>
+								<X class="h-3.5 w-3.5" />
+							</button>
+						</div>
+					{/if}
+
+					{#if profileNotice}
+						<p
+							transition:modalBanner={{ duration: 220 }}
+							onintrostart={onBannerTransitionStart}
+							onintroend={onBannerTransitionEnd}
+							onoutrostart={onBannerTransitionStart}
+							onoutroend={onBannerTransitionEnd}
+							role="status"
+							class="shrink-0 border-b border-success/40 bg-success-soft px-5 py-2.5 text-xs text-success"
+						>
+							{profileNotice}
+						</p>
+					{/if}
+
+					<!-- Single Scrollable Workspace (Zero Nested Scrollbars, Single Aligned Spine) -->
+					<div
+						use:smoothResize={{ duration: 240, enabled: bannerTransitionCount === 0 }}
+						class="relative flex min-h-0 flex-1 flex-col md:flex-auto"
+					>
+						<div
+							bind:this={bodyScrollEl}
+							class="miru-overlay-scroll min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-5 py-4"
+						>
+							{#if activeTab === 'profile'}
+								<div
+									role="tabpanel"
+									id="manage-account-panel-profile"
+									aria-labelledby="manage-account-tab-profile"
+									class={cn('flex flex-col gap-4', tabTransitionClass)}
+								>
+									<!-- Display Name -->
+									<section class="flex flex-col gap-2 rounded-xl bg-elevated p-4">
+										<label
+											for="manage-account-display-name"
+											class="font-heading text-xs font-semibold text-fg-primary"
+										>
+											Display Name
+										</label>
+										<div class="flex items-center gap-2">
+											<input
+												id="manage-account-display-name"
+												type="text"
+												maxlength={100}
+												placeholder={isUnclaimed ? 'Shared viewer name' : target.username}
+												bind:value={manageDisplayName}
+												class="min-w-0 flex-1 rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+											/>
+											{#if manageDisplayName.trim().length > 0}
+												<Button
+													type="button"
+													variant="ghost"
+													size="sm"
+													onclick={() => (manageDisplayName = '')}
+												>
+													Clear
+												</Button>
+											{/if}
+										</div>
+										<p class="text-xs text-fg-muted text-pretty">
+											Shown for this person everywhere in Miru. Leave blank to follow their media-server name.
+										</p>
+									</section>
+
+									<!-- Avatar (saves immediately) -->
+									<section class="flex flex-col gap-3 rounded-xl bg-elevated p-4">
+										<div class="flex items-center justify-between gap-2">
+											<span class="font-heading text-xs font-semibold text-fg-primary">Avatar</span>
+											<span class="text-xs text-fg-muted">Saves immediately</span>
+										</div>
+										<div
+											role="group"
+											aria-label="Account Avatar"
+											ondragover={handleAvatarDragOver}
+											ondragleave={handleAvatarDragLeave}
+											ondrop={handleAvatarDrop}
+											class={cn(
+												'flex flex-col items-center gap-2.5 rounded-xl border border-dashed px-4 py-5 text-center transition-colors motion-reduce:transition-none',
+												avatarDragOver
+													? 'border-cyan bg-cyan-soft/40'
+													: 'border-border-strong bg-canvas'
+											)}
+										>
+											<Upload class="h-5 w-5 text-fg-muted" aria-hidden="true" />
+											<label
+												class={cn(
+													buttonVariants({ variant: 'outline', size: 'sm' }),
+													'focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-focus-ring',
+													avatarBusy && 'pointer-events-none opacity-50'
+												)}
+											>
+												<input
+													type="file"
+													accept="image/png,image/jpeg,image/webp"
+													aria-label="Upload Account Avatar"
+													disabled={avatarBusy}
+													onchange={handleAvatarFileSelected}
+													class="sr-only"
+												/>
+												{avatarBusy ? 'Uploading…' : 'Choose image'}
+											</label>
+											<p class="text-xs text-fg-muted">
+												{#if avatarDragOver}
+													Drop image to upload as the new avatar.
+												{:else}
+													PNG, JPEG, or WebP · up to 512 KiB
+												{/if}
+											</p>
+										</div>
+
+										{#if linkedMediaUsers.length > 0}
+											<div class="flex flex-col gap-2 border-t border-border pt-3">
+												<label
+													for="manage-account-import-server"
+													class="font-heading text-xs font-semibold text-fg-primary"
+												>
+													Import avatar from server
+												</label>
+												<div class="flex flex-col items-stretch gap-2 sm:flex-row sm:items-center">
+													<select
+														id="manage-account-import-server"
+														value={manageImportServerId}
+														onchange={(e) => {
+															manageImportServerId = e.currentTarget.value;
+														}}
+														disabled={avatarBusy}
+														class="min-w-0 flex-1 rounded-lg border border-input-border bg-canvas px-3 py-2 text-xs text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+													>
+														{#each linkedMediaUsers as mu (mu.id)}
+															<option value={mu.serverId}>
+																{mu.serverName || mu.serverId} ({mu.displayName || mu.username})
+															</option>
+														{/each}
+													</select>
+													<Button
+														type="button"
+														variant="outline"
+														size="sm"
+														disabled={avatarBusy || !manageImportServerId}
+														onclick={() => void handleImportAvatar()}
+														class="shrink-0"
+													>
+														<Download class="h-3.5 w-3.5" />
+														Import Avatar
+													</Button>
+												</div>
+											</div>
+										{/if}
+									</section>
+								</div>
+							{:else if activeTab === 'links'}
+								<div
+									role="tabpanel"
+									id="manage-account-panel-links"
+									aria-labelledby="manage-account-tab-links"
+									class={cn('flex flex-col gap-3.5', tabTransitionClass)}
+								>
+									{#if preselectMediaUserId && linksChanged}
+										{@const preselected = mediaUsers.find((mu) => mu.id === preselectMediaUserId)}
+										{#if preselected}
+											<div
+												class="flex items-start gap-2.5 animate-fade-in rounded-xl border border-cyan/35 bg-cyan-soft/50 px-3.5 py-2.5 text-xs text-fg-primary"
+											>
+												<Info aria-hidden="true" class="mt-0.5 h-3.5 w-3.5 shrink-0 text-cyan-hi" />
+												<p class="text-pretty">
+													Pre-selected <strong>{preselected.displayName || preselected.username}</strong> — click <strong>{isUnclaimed ? 'Save Profile Changes' : 'Save Account Changes'}</strong> below to confirm the link.
+												</p>
+											</div>
+										{/if}
+									{/if}
+
+									{#if target.authProvider === 'OIDC' && target.role !== 'ADMIN'}
+										{#if !emailLinkingEnabled}
+											<div
+												class="flex items-start gap-2.5 rounded-xl bg-elevated px-3.5 py-3 text-xs text-fg-secondary"
+											>
+												<Info aria-hidden="true" class="mt-0.5 h-3.5 w-3.5 shrink-0 text-fg-muted" />
+												<p class="text-pretty">
+													Automatic email linking is currently disabled, so SSO sign-in never changes these links.
+												</p>
+											</div>
+										{:else if target.mediaUserLinkMode === 'AUTO'}
+											<div
+												class="flex items-start gap-2.5 rounded-xl bg-elevated px-3.5 py-3 text-xs text-fg-secondary"
+											>
+												<Info aria-hidden="true" class="mt-0.5 h-3.5 w-3.5 shrink-0 text-fg-muted" />
+												<p class="text-pretty">
+													Linked by email: matches media-server users with the same verified email on sign-in and hourly sync.
+													{#if target.emailVerified === false}
+														Identity provider has not verified this email, so no email links apply.
+													{:else if target.emailVerified == null}
+														Email is checked at next SSO sign-in.
+													{/if}
+													Saving a selection below switches to manual linking.
+												</p>
+											</div>
+										{:else}
+											<div
+												class="flex flex-col items-start gap-2.5 rounded-xl bg-elevated px-3.5 py-3 sm:flex-row sm:items-center sm:justify-between"
+											>
+												<div class="flex min-w-0 flex-1 items-start gap-2.5">
+													<Info aria-hidden="true" class="mt-0.5 h-3.5 w-3.5 shrink-0 text-fg-muted" />
+													<p class="min-w-0 flex-1 text-xs text-fg-secondary text-pretty">
+														Linked manually: Miru keeps these links as selected. Switching to email linking relinks right away if verified at last SSO sign-in.
+														{#if target.emailVerified === false}
+															Email is unverified, so switching will clear current links.
+														{/if}
+													</p>
+												</div>
+												<Button
+													type="button"
+													variant="outline"
+													size="sm"
+													disabled={linkModeSubmitting || submitting}
+													onclick={() => void handleUseEmailLinking()}
+													class="shrink-0"
+												>
+													{linkModeSubmitting ? 'Switching…' : 'Link by email instead'}
+												</Button>
+											</div>
+										{/if}
+									{/if}
+
+									{#if conflictingLinkUsers.length > 0}
+										<div
+											role="alert"
+											class="flex items-start gap-2.5 rounded-xl border border-warning/40 bg-warning-soft px-3.5 py-2.5 text-xs text-warning"
+										>
+											<AlertTriangle aria-hidden="true" class="mt-0.5 h-3.5 w-3.5 shrink-0" />
+											<span class="text-pretty">
+												Linked to more than one user on the same server:
+												{conflictingLinkUsers
+													.map((users) => users.map((mu) => mu.displayName || mu.username).join(' and '))
+													.join('; ')}. Keep one per server to save.
+											</span>
+										</div>
+									{/if}
+
+									<div class="flex flex-col">
+										{#if reassignedMediaUsers.length > 0}
+											<div
+												role="status"
+												transition:modalBanner={{ duration: 180 }}
+												onintrostart={onBannerTransitionStart}
+												onintroend={onBannerTransitionEnd}
+												onoutrostart={onBannerTransitionStart}
+												onoutroend={onBannerTransitionEnd}
+												class="pb-3.5"
+											>
+												<div
+													class="flex items-start gap-2.5 rounded-xl border border-warning/40 bg-warning-soft px-3.5 py-2.5 text-xs text-warning"
+												>
+													<AlertTriangle aria-hidden="true" class="mt-0.5 h-3.5 w-3.5 shrink-0" />
+													<span class="text-pretty">
+														Saving will reassign
+														{reassignedMediaUsers
+															.map(
+																({ user, owner }) =>
+																	`${user.displayName || user.username} from ${isUnclaimedAccount(owner) ? accountLabel(owner) : `@${owner.username}`}`
+															)
+															.join(', ')} to {targetLabel}.
+													</span>
+												</div>
+											</div>
+										{/if}
+
+										<div class="flex items-start justify-between gap-3">
+											<p class="min-w-0 flex-1 text-xs text-fg-muted text-pretty">
+												One user per server — selecting another replaces the current pick.
+											</p>
+											<span class="shrink-0 text-xs text-fg-muted">
+												<span class="font-mono font-medium text-fg-secondary tabular-nums">{selectedMediaUserIds.length}</span>
+												selected
+											</span>
+										</div>
+									</div>
+
+									<MediaUserPicker
+										{mediaUsers}
+										selectedIds={selectedMediaUserIds}
+										ontoggle={toggleMediaUser}
+										ownerById={mediaUserOwnerById}
+									/>
+								</div>
+							{:else if activeTab === 'security' && !isUnclaimed}
+								<div
+									role="tabpanel"
+									id="manage-account-panel-security"
+									aria-labelledby="manage-account-tab-security"
+									class={cn('flex flex-col gap-4', tabTransitionClass)}
+								>
+									<!-- Account Role -->
+									<section class="flex flex-col gap-2 rounded-xl bg-elevated p-4">
+										<div class="flex flex-wrap items-center justify-between gap-2">
+											<span class="font-heading text-xs font-semibold text-fg-primary">
+												Account Role
+											</span>
+											{#if target.authProvider === 'OIDC'}
+												<Tag tone="neutral">
+													{target.roleMode === 'MANUAL'
+														? 'Role set manually'
+														: 'Role from SSO groups'}
+												</Tag>
+											{/if}
+										</div>
+										<SegmentedControl
+											options={target.authProvider === 'OIDC'
+												? [
+														{ value: 'AUTO' as const, label: 'SSO groups', disabled: roleGuard !== null },
+														{ value: 'USER' as const, label: 'User', disabled: roleGuard !== null },
+														{ value: 'ADMIN' as const, label: 'Admin', disabled: roleGuard !== null }
+													]
+												: [
+														{ value: 'USER' as const, label: 'User', disabled: roleGuard !== null },
+														{ value: 'ADMIN' as const, label: 'Admin', disabled: roleGuard !== null }
+													]}
+											value={manageRole}
+											onchange={(role) => (manageRole = role)}
+											label="Account role"
+											fullWidth
+										/>
+										{#if roleGuard}
+											<span class="text-xs text-fg-muted">{roleGuard}.</span>
+										{:else if target.authProvider === 'OIDC'}
+											<span class="text-xs text-fg-muted text-pretty">
+												{manageRole === 'AUTO'
+													? `Every SSO sign-in sets the role from the groups of the account${target.roleMode === 'AUTO' ? ` (currently ${target.role})` : ''}.`
+													: 'SSO sign-in leaves this role as it is. It still takes one of the groups Miru accepts.'}
+											</span>
+										{:else}
+											<span class="text-xs text-fg-muted">
+												{manageRole === 'ADMIN'
+													? 'Full administrative access.'
+													: 'Scoped to linked media-server users.'}
+											</span>
+										{/if}
+									</section>
+
+									<!-- Disable Account -->
+									<section class="flex items-center justify-between gap-3 rounded-xl bg-elevated px-4 py-3">
+										<div class="min-w-0">
+											<p
+												id="manage-account-disabled-label"
+												class="font-heading text-xs font-semibold text-fg-primary"
+											>
+												Disable Account
+											</p>
+											<p class="mt-0.5 text-xs text-fg-muted text-pretty">
+												{disableGuard ??
+													'Blocks sign-in and revokes active browser sessions once saved.'}
+											</p>
+										</div>
+										<div class="flex min-h-11 shrink-0 items-center">
+											<button
+												type="button"
+												role="switch"
+												aria-checked={manageDisabled}
+												aria-labelledby="manage-account-disabled-label"
+												disabled={disableGuard !== null && !manageDisabled}
+												onclick={() => (manageDisabled = !manageDisabled)}
+												class={cn(
+													'relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-50',
+													manageDisabled
+														? 'border-danger bg-danger'
+														: 'border-border-strong bg-subtle'
+												)}
+											>
+												<span
+													class={cn(
+														'inline-block h-4 w-4 rounded-full shadow transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
+														manageDisabled
+															? 'translate-x-5.5 bg-danger-fg'
+															: 'translate-x-1 bg-white'
+													)}
+												></span>
+											</button>
+										</div>
+									</section>
+
+									<!-- Reset Password -->
+									{#if target.authProvider === 'LOCAL'}
+										<section class="flex flex-col gap-1.5 rounded-xl bg-elevated p-4">
+											<label for="manage-account-reset-password" class="font-heading text-xs font-semibold text-fg-primary">
+												Reset Password (optional)
+											</label>
+											<div class="relative">
+												<input
+													id="manage-account-reset-password"
+													bind:this={passwordInputEl}
+													type={showManagePassword ? 'text' : 'password'}
+													autocomplete="new-password"
+													placeholder="Leave blank to keep current password"
+													aria-invalid={invalidField === 'password' ? 'true' : undefined}
+													aria-describedby={invalidField === 'password' ? 'manage-account-error' : undefined}
+													bind:value={managePassword}
+													oninput={() => {
+														if (invalidField === 'password') invalidField = null;
+													}}
+													class={cn(
+														'w-full rounded-lg border bg-canvas py-2 pr-10 pl-3 text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring',
+														managePassword.length > 0 && 'font-mono',
+														invalidField === 'password' ? 'border-danger' : 'border-input-border'
+													)}
+												/>
+												<button
+													type="button"
+													aria-label={showManagePassword ? 'Hide password' : 'Show password'}
+													onclick={() => (showManagePassword = !showManagePassword)}
+													class="absolute top-1/2 right-1 inline-flex h-8 w-8 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+												>
+													{#if showManagePassword}
+														<EyeOff aria-hidden="true" class="h-4 w-4" />
+													{:else}
+														<Eye aria-hidden="true" class="h-4 w-4" />
+													{/if}
+												</button>
+											</div>
+											{#if managePassword.length > 0}
+												<div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+													{#each managePwdChecks as rule (rule.label)}
+														<span
+															class={cn(
+																'inline-flex items-center gap-1',
+																rule.met ? 'font-medium text-success' : 'text-fg-muted'
+															)}
+														>
+															<Check
+																aria-hidden="true"
+																class={cn('h-3 w-3', rule.met ? 'opacity-100' : 'opacity-30')}
+															/>
+															{rule.label}
+														</span>
+													{/each}
+												</div>
+												<span class="text-xs text-fg-muted">Revokes active sessions once saved.</span>
+											{:else}
+												<span class="text-xs text-fg-muted">
+													At least 12 characters with 1 lowercase, 1 uppercase, and 1 digit. Revokes active sessions once saved.
+												</span>
+											{/if}
+										</section>
+									{:else}
+										<div class="flex items-start gap-2 rounded-xl border border-border bg-canvas/60 px-3.5 py-2.5 text-xs text-fg-muted">
+											<Info aria-hidden="true" class="mt-0.5 h-3.5 w-3.5 shrink-0 text-fg-muted" />
+											<span>
+												Password resets are unavailable for {target.authProvider} accounts; credentials are managed by the identity provider.
+											</span>
+										</div>
+									{/if}
+
+									<!-- Danger Zone -->
+									<section
+										class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-danger/35 bg-danger-soft/45 p-4"
+									>
+										<div class="min-w-0 flex-1">
+											<p class="font-heading text-xs font-semibold text-fg-primary">
+												Delete Account
+											</p>
+											<p class="mt-0.5 text-xs text-fg-muted text-pretty">
+												{deleteGuard ??
+													'Removes this Miru login; synced playback history stays intact.'}
+											</p>
+										</div>
+										<button
+											type="button"
+											disabled={deleteGuard !== null || submitting}
+											bind:this={deleteTriggerEl}
+											onclick={() => (deleteConfirmOpen = true)}
+											class={cn(buttonVariants({ variant: 'destructive', size: 'sm' }), 'shrink-0')}
+										>
+											<Trash2 class="h-3.5 w-3.5" />
+											Delete
+										</button>
+									</section>
+								</div>
+							{:else if activeTab === 'actions' && isUnclaimed}
+								<div
+									role="tabpanel"
+									id="manage-account-panel-actions"
+									aria-labelledby="manage-account-tab-actions"
+									class={cn('flex flex-col gap-4', tabTransitionClass)}
+								>
+									{#if authStore.localEnabled}
+										<section class="rounded-xl bg-elevated p-4">
+											<div class="flex items-start justify-between gap-3">
+												<div class="min-w-0">
+													<p class="font-heading text-xs font-semibold text-fg-primary">
+														Activate as Local Account
+													</p>
+													<p class="mt-0.5 text-xs text-fg-muted text-pretty">
+														Assign a username and password to turn this profile into a Miru login. Linked media-server profiles, display name, avatar, and stats stay intact.
+													</p>
+												</div>
+												{#if !activateExpanded}
+													<Button
+														type="button"
+														variant="outline"
+														size="sm"
+														onclick={() => {
+															activateExpanded = true;
+															activateError = null;
+														}}
+														class="shrink-0"
+													>
+														<UserCheck class="h-3.5 w-3.5" />
+														Activate
+													</Button>
+												{/if}
+											</div>
+
+											{#if activateExpanded}
+												<div class="animate-panel-in pt-3">
+														<div class="flex flex-col gap-3 border-t border-border pt-3">
+															<div class="flex flex-col">
+																{#if activateError}
+																	<div
+																		transition:modalBanner={{ duration: 200 }}
+																		onintrostart={onBannerTransitionStart}
+																		onintroend={onBannerTransitionEnd}
+																		onoutrostart={onBannerTransitionStart}
+																		onoutroend={onBannerTransitionEnd}
+																		role="alert"
+																		class="pb-3"
+																	>
+																		<div class="rounded-lg border border-danger/50 bg-danger-soft px-3 py-2 text-xs text-danger">
+																			{activateError}
+																		</div>
+																	</div>
+																{/if}
+																<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+																<label class="flex flex-col gap-1">
+																	<span class="font-heading text-xs font-semibold text-fg-primary">
+																		Username
+																	</span>
+																	<input
+																		type="text"
+																		autocomplete="username"
+																		placeholder="e.g. alex"
+																		bind:value={activateUsername}
+																		class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+																	/>
+																</label>
+																<label class="flex flex-col gap-1">
+																	<span class="font-heading text-xs font-semibold text-fg-primary">
+																		Email (optional)
+																	</span>
+																	<input
+																		type="email"
+																		placeholder="name@example.com"
+																		bind:value={activateEmail}
+																		class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+																	/>
+																</label>
+																</div>
+															</div>
+															<div class="flex flex-col gap-1">
+																<label for="manage-account-activate-password" class="font-heading text-xs font-semibold text-fg-primary">
+																	Password
+																</label>
+																<div class="relative">
+																	<input
+																		id="manage-account-activate-password"
+																		type={showActivatePassword ? 'text' : 'password'}
+																		autocomplete="new-password"
+																		placeholder="At least 12 characters"
+																		bind:value={activatePassword}
+																		class={cn(
+																			'w-full rounded-lg border border-input-border bg-canvas py-2 pr-10 pl-3 text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring',
+																			activatePassword.length > 0 && 'font-mono'
+																		)}
+																	/>
+																	<button
+																		type="button"
+																		aria-label={showActivatePassword ? 'Hide password' : 'Show password'}
+																		onclick={() => (showActivatePassword = !showActivatePassword)}
+																		class="absolute top-1/2 right-1 inline-flex h-8 w-8 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+																	>
+																		{#if showActivatePassword}
+																			<EyeOff aria-hidden="true" class="h-4 w-4" />
+																		{:else}
+																			<Eye aria-hidden="true" class="h-4 w-4" />
+																		{/if}
+																	</button>
+																</div>
+																{#if activatePassword.length > 0}
+																	<div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+																		{#each activatePwdChecks as rule (rule.label)}
+																			<span
+																				class={cn(
+																					'inline-flex items-center gap-1',
+																					rule.met ? 'font-medium text-success' : 'text-fg-muted'
+																				)}
+																			>
+																				<Check
+																					aria-hidden="true"
+																					class={cn('h-3 w-3', rule.met ? 'opacity-100' : 'opacity-30')}
+																				/>
+																				{rule.label}
+																			</span>
+																		{/each}
+																	</div>
+																{:else}
+																	<span class="text-xs text-fg-muted">
+																		At least 12 characters with 1 lowercase, 1 uppercase, and 1 digit.
+																	</span>
+																{/if}
+															</div>
+															<div class="flex flex-col gap-1.5">
+																<span class="font-heading text-xs font-semibold text-fg-primary">
+																	Role
+																</span>
+																<SegmentedControl
+																	options={[
+																		{ value: 'USER' as const, label: 'User' },
+																		{ value: 'ADMIN' as const, label: 'Admin' }
+																	]}
+																	value={activateRole}
+																	onchange={(next) => (activateRole = next)}
+																	label="Activated account role"
+																	fullWidth
+																/>
+															</div>
+															<div class="flex flex-wrap items-center gap-2 pt-1">
+																<Button
+																	type="button"
+																	variant="primary"
+																	size="sm"
+																	disabled={activating || !activateUsername.trim() || !activatePassword}
+																	onclick={() => void handleActivate()}
+																>
+																	<UserCheck class="h-3.5 w-3.5" />
+																	{activating ? 'Activating…' : 'Activate as Local Account'}
+																</Button>
+																<Button
+																	type="button"
+																	variant="ghost"
+																	size="sm"
+																	disabled={activating}
+																	onclick={() => {
+																		activateExpanded = false;
+																		activateError = null;
+																	}}
+																>
+																	Cancel
+																</Button>
+															</div>
+														</div>
+													</div>
+												{/if}
+										</section>
+									{/if}
+
+									{#if realAccounts.length > 0}
+										<section class="rounded-xl bg-elevated p-4">
+											<div class="flex items-start justify-between gap-3">
+												<div class="min-w-0">
+													<p class="font-heading text-xs font-semibold text-fg-primary">
+														Merge into Account
+													</p>
+													<p class="mt-0.5 text-xs text-fg-muted text-pretty">
+														Moves all linked media-server profiles to the chosen account and removes this unclaimed profile.
+													</p>
+												</div>
+												{#if !mergeExpanded}
+													<Button
+														type="button"
+														variant="outline"
+														size="sm"
+														onclick={() => {
+															mergeExpanded = true;
+															mergeError = null;
+														}}
+														class="shrink-0"
+													>
+														<GitMerge class="h-3.5 w-3.5" />
+														Merge
+													</Button>
+												{/if}
+											</div>
+
+											{#if mergeExpanded}
+												<div class="animate-panel-in pt-3">
+														<div class="flex flex-col gap-3 border-t border-border pt-3">
+															<div class="flex flex-col">
+																{#if mergeError}
+																	<div
+																		transition:modalBanner={{ duration: 200 }}
+																		onintrostart={onBannerTransitionStart}
+																		onintroend={onBannerTransitionEnd}
+																		onoutrostart={onBannerTransitionStart}
+																		onoutroend={onBannerTransitionEnd}
+																		role="alert"
+																		class="pb-3"
+																	>
+																		<div class="rounded-lg border border-danger/50 bg-danger-soft px-3 py-2 text-xs text-danger">
+																			{mergeError}
+																		</div>
+																	</div>
+																{/if}
+																<label class="flex flex-col gap-1">
+																<span class="font-heading text-xs font-semibold text-fg-primary">
+																	Target Account
+																</span>
+																<select
+																	bind:value={mergeTargetId}
+																	onchange={() => {
+																		mergeReplaceConflicts = false;
+																		mergeError = null;
+																	}}
+																	class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-xs text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+																>
+																	{#each realAccounts as acc (acc.id)}
+																		<option value={acc.id}>
+																			{acc.displayName
+																				? `${acc.displayName} (@${acc.username})`
+																				: `@${acc.username}`} ({acc.authProvider})
+																		</option>
+																	{/each}
+																</select>
+																</label>
+															</div>
+															{#if mergeConflictingServerNames.length > 0 || mergeError}
+																<label
+																	class="flex min-h-11 cursor-pointer items-center gap-2.5 rounded-lg bg-warning-soft px-3 py-2 text-xs text-warning md:min-h-9"
+																>
+																	<input
+																		type="checkbox"
+																		bind:checked={mergeReplaceConflicts}
+																		class="h-4 w-4 shrink-0 accent-cyan"
+																	/>
+																	<span>
+																		{#if mergeConflictingServerNames.length > 0}
+																			Replace target account's existing link on {mergeConflictingServerNames.join(', ')}
+																		{:else}
+																			Replace target account's existing links on conflicting servers
+																		{/if}
+																	</span>
+																</label>
+															{/if}
+															<div class="flex flex-wrap items-center gap-2 pt-1">
+																<button
+																	type="button"
+																	bind:this={mergeTriggerEl}
+																	disabled={!mergeTargetId ||
+																		(mergeConflictingServerNames.length > 0 &&
+																			!mergeReplaceConflicts)}
+																	onclick={() => {
+																		if (hasUnsavedDraftChanges) {
+																			mergeError =
+																				'Save or discard your pending profile/link changes before merging.';
+																			return;
+																		}
+																		mergeConfirmOpen = true;
+																	}}
+																	class={buttonVariants({ variant: 'destructive', size: 'sm' })}
+																>
+																	<GitMerge class="h-3.5 w-3.5" />
+																	Merge into Account
+																</button>
+																<Button
+																	type="button"
+																	variant="ghost"
+																	size="sm"
+																	onclick={() => {
+																		mergeExpanded = false;
+																		mergeError = null;
+																	}}
+																>
+																	Cancel
+																</Button>
+															</div>
+														</div>
+													</div>
+												{/if}
+										</section>
+									{/if}
+
+									<!-- Danger Zone (Unclaimed) -->
+									<section
+										class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-danger/35 bg-danger-soft/45 p-4"
+									>
+										<div class="min-w-0 flex-1">
+											<p class="font-heading text-xs font-semibold text-fg-primary">
+												Delete Unclaimed Profile
+											</p>
+											<p class="mt-0.5 text-xs text-fg-muted text-pretty">
+												Unlinks these media-server profiles into separate viewers. Playback history is kept.
+											</p>
+										</div>
+										<button
+											type="button"
+											disabled={deleteGuard !== null || submitting}
+											bind:this={deleteTriggerEl}
+											onclick={() => (deleteConfirmOpen = true)}
+											class={cn(buttonVariants({ variant: 'destructive', size: 'sm' }), 'shrink-0')}
+										>
+											<Trash2 class="h-3.5 w-3.5" />
+											Delete
+										</button>
+									</section>
+								</div>
+							{/if}
+						</div>
+						<OverlayScrollbar target={bodyScrollEl} />
+					</div>
+
+					<!-- Fixed Footer -->
+					<div
+						class="flex shrink-0 flex-col gap-2 border-t border-border bg-surface px-5 py-3 sm:flex-row sm:items-center sm:justify-between"
+					>
+						<span class="inline-flex items-center gap-1.5 text-xs text-fg-muted">
+							{#if conflictingLinkUsers.length > 0}
+								<span aria-hidden="true" class="h-1.5 w-1.5 shrink-0 rounded-full bg-warning"></span>
+								<span class="text-warning">Resolve server link conflict to save</span>
+							{:else if hasUnsavedDraftChanges}
+								<span aria-hidden="true" class="h-1.5 w-1.5 shrink-0 rounded-full bg-primary"></span>
+								<span class="font-medium text-fg-secondary">Unsaved changes</span>
+							{:else if profileSavedInSession}
+								<span aria-hidden="true" class="h-1.5 w-1.5 shrink-0 rounded-full bg-success"></span>
+								<span class="font-medium text-success">Changes saved</span>
+							{:else}
+								No unsaved changes
+							{/if}
+						</span>
+
+						<div class="flex items-center justify-end gap-2">
+							{#if profileSavedInSession && !hasUnsavedDraftChanges}
+								<Button
+									type="button"
+									variant="secondary"
+									size="sm"
+									disabled={anyBusy}
+									onclick={() => {
+										open = false;
+										resetTransientOnClose();
+									}}
+									class="min-h-10 sm:min-h-8"
+								>
+									Done
+								</Button>
+							{:else}
+								<Button
+									type="button"
+									variant="ghost"
+									size="sm"
+									disabled={anyBusy}
+									onclick={requestClose}
+									class="min-h-10 sm:min-h-8"
+								>
+									Cancel
+								</Button>
+								<Button
+									type="submit"
+									variant="primary"
+									size="sm"
+									disabled={submitting || !hasUnsavedDraftChanges || conflictingLinkUsers.length > 0}
+									class="min-h-10 sm:min-h-8"
+								>
+									{submitting
+										? 'Saving…'
+										: isUnclaimed
+											? 'Save Profile Changes'
+											: 'Save Account Changes'}
 								</Button>
 							{/if}
 						</div>
 					</div>
-					<p class="text-xs text-fg-muted">PNG, JPEG, or WebP up to 512 KiB.</p>
-				</div>
-
-				{#if linkedMediaUsers.length > 0}
-					<div class="flex flex-col gap-2 border-t border-border pt-2.5">
-						<label for="manage-account-import-server" class="font-heading text-xs font-semibold text-fg-primary">
-							Import avatar from server
-						</label>
-						<select
-							id="manage-account-import-server"
-							value={manageImportServerId}
-							onchange={(e) => {
-								manageImportServerId = e.currentTarget.value;
-							}}
-							disabled={avatarBusy}
-							class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-xs text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
-						>
-							{#each linkedMediaUsers as mu (mu.id)}
-								<option value={mu.serverId}>
-									{mu.serverName || mu.serverId} ({mu.displayName || mu.username})
-								</option>
-							{/each}
-						</select>
-						<div class="flex flex-wrap items-center gap-2">
-							<Button
-								type="button"
-								variant="outline"
-								size="sm"
-								disabled={avatarBusy || !manageImportServerId}
-								onclick={() => void handleImportAvatar()}
-							>
-								<Download class="h-3.5 w-3.5" />
-								Import Avatar
-							</Button>
-						</div>
-					</div>
-				{/if}
-			</div>
-
-			<!-- 2. Miru Role (hidden for Unclaimed profiles) -->
-			{#if !isUnclaimed}
-				<div class="flex flex-col gap-1.5">
-					<span class="font-heading text-xs font-semibold text-fg-primary">Account Role</span>
-					<SegmentedControl
-						options={target.authProvider === 'OIDC'
-							? [
-									{ value: 'AUTO' as const, label: 'SSO groups', disabled: roleGuard !== null },
-									{ value: 'USER' as const, label: 'User', disabled: roleGuard !== null },
-									{ value: 'ADMIN' as const, label: 'Admin', disabled: roleGuard !== null }
-								]
-							: [
-									{ value: 'USER' as const, label: 'User', disabled: roleGuard !== null },
-									{ value: 'ADMIN' as const, label: 'Admin', disabled: roleGuard !== null }
-								]}
-						value={manageRole}
-						onchange={(role) => (manageRole = role)}
-						label="Account role"
-						fullWidth
-					/>
-					{#if roleGuard}
-						<span class="text-xs text-fg-muted">{roleGuard}.</span>
-					{:else if target.authProvider === 'OIDC'}
-						<span class="text-xs text-fg-muted">
-							{manageRole === 'AUTO'
-								? `Every SSO sign-in sets the role from the groups of the account${target.roleMode === 'AUTO' ? ` (currently ${target.role})` : ''}.`
-								: 'SSO sign-in leaves this role as it is. It still takes one of the groups Miru accepts.'}
-						</span>
-					{:else}
-						<span class="text-xs text-fg-muted">
-							{manageRole === 'ADMIN' ? 'Full administrative access.' : 'Scoped to linked media server profiles.'}
-						</span>
-					{/if}
-				</div>
+				</form>
 			{/if}
-
-			<!-- 3. Linked Media Server Profiles (folded directly into Manage Account) -->
-			<div use:smoothResize={{ duration: 220 }} class="flex flex-col gap-2.5 rounded-xl bg-elevated p-3.5">
-				<div class="flex items-center justify-between gap-2">
-					<span class="inline-flex items-center gap-1.5 font-heading text-xs font-semibold text-fg-primary">
-						<Link2 class="h-3.5 w-3.5" />
-						Linked Media Users
-					</span>
-					<span class="font-mono text-xs text-fg-muted tabular-nums">
-						{selectedMediaUserIds.length} selected{#if linksChanged} · unsaved{/if}
-					</span>
-				</div>
-
-				{#if preselectMediaUserId && linksChanged}
-					{@const preselected = mediaUsers.find((mu) => mu.id === preselectMediaUserId)}
-					{#if preselected}
-						<p class="animate-fade-in rounded-lg border border-cyan/35 bg-cyan-soft/50 px-3 py-2 text-xs text-fg-primary">
-							Pre-selected <strong>{preselected.displayName || preselected.username}</strong> — click <strong>Save Account Changes</strong> below to confirm the link.
-						</p>
-					{/if}
-				{/if}
-
-				{#if target.authProvider === 'OIDC' && target.role !== 'ADMIN'}
-					{#if !emailLinkingEnabled}
-						<p class="rounded-lg bg-surface px-3 py-2 text-xs text-fg-secondary">
-							Automatic email linking is currently disabled, so SSO sign-in never changes these links.
-						</p>
-					{:else if target.mediaUserLinkMode === 'AUTO'}
-						<p class="rounded-lg bg-surface px-3 py-2 text-xs text-fg-secondary">
-							Linked by email: matches media users with the same verified email on sign-in and hourly sync.
-							{#if target.emailVerified === false}
-								Identity provider has not verified this email, so no email links apply.
-							{:else if target.emailVerified == null}
-								Email is checked at next SSO sign-in.
-							{/if}
-							Saving a selection below switches to manual linking.
-						</p>
-					{:else}
-						<div class="flex flex-col gap-2 rounded-lg bg-surface px-3 py-2.5">
-							<p class="text-xs text-fg-secondary">
-								Linked manually: Miru keeps these links as selected. Switching to email linking relinks right away if verified at last SSO sign-in.
-								{#if target.emailVerified === false}
-									Email is unverified, so switching will clear current links.
-								{/if}
-							</p>
-							<Button
-								type="button"
-								variant="outline"
-								size="sm"
-								disabled={linkModeSubmitting || submitting}
-								onclick={() => void handleUseEmailLinking()}
-								class="self-start"
-							>
-								{linkModeSubmitting ? 'Switching…' : 'Link by email instead'}
-							</Button>
-						</div>
-					{/if}
-				{/if}
-
-				{#if mediaUsers.length === 0}
-					<p class="text-xs text-fg-muted">No media users synced yet.</p>
-				{:else}
-					<p class="text-xs text-fg-muted">
-						At most one user per media server; selecting another user on the same server replaces the previous one.
-					</p>
-
-					{#if conflictingLinkUsers.length > 0}
-						<div role="alert" class="rounded-lg bg-warning-soft px-3 py-2 text-xs text-warning">
-							Linked to more than one user on the same server:
-							{conflictingLinkUsers
-								.map((users) => users.map((mu) => mu.displayName || mu.username).join(' and '))
-								.join('; ')}. Keep one per server to save.
-						</div>
-					{/if}
-
-					{#if mediaUsers.length > 6}
-						<div class="relative">
-							<Search class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-fg-muted" />
-							<input
-								type="search"
-								bind:value={linkSearch}
-								placeholder="Filter media users…"
-								aria-label="Filter media users to link"
-								class="h-8 w-full rounded-lg border border-input-border bg-canvas pr-3 pl-8 text-xs text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
-							/>
-						</div>
-					{/if}
-
-					<div class="flex max-h-56 flex-col gap-1.5 overflow-y-auto pr-0.5">
-						{#each filteredMediaUsers as mu (mu.id)}
-							{@const checked = selectedMediaUserIds.includes(mu.id)}
-							{@const otherOwner = mediaUserOwnerById.get(mu.id)}
-							<label class="flex cursor-pointer items-center justify-between gap-2 rounded-lg bg-surface px-3 py-2 text-xs transition-colors motion-reduce:transition-none hover:bg-subtle/60">
-								<span class="flex min-w-0 flex-wrap items-center gap-1.5 font-heading font-semibold text-fg-primary">
-									<span class="truncate">{mu.displayName || mu.username}</span>
-									<span class="font-mono font-normal text-fg-muted">(#{mu.externalUserId})</span>
-									{#if mu.serverType || mu.serverName || hasMultipleServers}
-										<ServerBadge
-											serverId={mu.serverId}
-											serverType={mu.serverType}
-											serverName={mu.serverName}
-										/>
-									{/if}
-									{#if otherOwner}
-										<span class="font-normal text-fg-muted">
-											· linked to {isUnclaimedAccount(otherOwner) ? accountLabel(otherOwner) : `@${otherOwner.username}`}
-										</span>
-									{/if}
-								</span>
-								<input
-									type="checkbox"
-									{checked}
-									onchange={() => toggleMediaUser(mu.id)}
-									class="h-4 w-4 shrink-0 accent-cyan"
-								/>
-							</label>
-						{:else}
-							<p class="py-2 text-center text-xs text-fg-muted">No matching media users.</p>
-						{/each}
-					</div>
-				{/if}
-			</div>
-
-			<!-- 4. Security & Status (real accounts only) -->
-			{#if !isUnclaimed}
-				<div class="flex items-center justify-between gap-3 rounded-xl bg-elevated px-3.5 py-3">
-					<div class="min-w-0">
-						<p id="manage-account-disabled-label" class="text-xs font-semibold text-fg-primary">
-							Disable Account
-						</p>
-						<p class="text-xs text-fg-muted">
-							{disableGuard ?? 'Blocks sign-in and revokes all active browser sessions immediately.'}
-						</p>
-					</div>
-					<button
-						type="button"
-						role="switch"
-						aria-checked={manageDisabled}
-						aria-labelledby="manage-account-disabled-label"
-						disabled={disableGuard !== null && !manageDisabled}
-						onclick={() => (manageDisabled = !manageDisabled)}
-						class={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-50 ${
-							manageDisabled ? 'border-danger bg-danger' : 'border-border-strong bg-subtle'
-						}`}
-					>
-						<span
-							class={`inline-block h-4 w-4 rounded-full shadow transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none ${
-								manageDisabled ? 'translate-x-5.5 bg-danger-fg' : 'translate-x-1 bg-white'
-							}`}
-						></span>
-					</button>
-				</div>
-
-				{#if target.authProvider === 'LOCAL'}
-					<label class="flex flex-col gap-1">
-						<span class="font-heading text-xs font-semibold text-fg-primary">Reset Password (optional)</span>
-						<input
-							type="password"
-							autocomplete="new-password"
-							placeholder="Leave blank to keep current password"
-							bind:value={managePassword}
-							class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
-						/>
-						<span class="text-xs text-fg-muted">
-							At least 12 characters with 1 lowercase, 1 uppercase, and 1 digit. Revokes active sessions.
-						</span>
-					</label>
-				{:else}
-					<p class="rounded-lg bg-elevated px-3 py-2.5 text-xs text-fg-secondary">
-						Password resets are unavailable for {target.authProvider} accounts; credentials are managed by the identity provider.
-					</p>
-				{/if}
-			{/if}
-
-			<Button
-				type="submit"
-				variant="primary"
-				size="lg"
-				disabled={submitting || conflictingLinkUsers.length > 0}
-				class="mt-1 w-full"
-			>
-				{submitting ? 'Saving…' : isUnclaimed ? 'Save Profile Changes' : 'Save Account Changes'}
-			</Button>
-
-			<!-- Unclaimed profile promotion & merge paths -->
-			{#if isUnclaimed && (authStore.localEnabled || realAccounts.length > 0)}
-				<div class="flex flex-col gap-3 border-t border-border pt-4">
-					{#if authStore.localEnabled}
-						<div class="flex flex-col gap-2.5 rounded-xl bg-elevated p-3.5">
-							<div class="flex items-start justify-between gap-3">
-								<div class="min-w-0">
-									<p class="font-heading text-xs font-semibold text-fg-primary">
-										Activate as Local Account
-									</p>
-									<p class="mt-0.5 text-xs text-fg-muted">
-										Assign a username and password to turn this profile into a Miru login. Linked servers, display name, avatar, and stats stay intact.
-									</p>
-								</div>
-								{#if !activateExpanded}
-									<Button
-										type="button"
-										variant="outline"
-										size="sm"
-										onclick={() => {
-											activateExpanded = true;
-											activateError = null;
-										}}
-										class="shrink-0"
-									>
-										<UserCheck class="h-3.5 w-3.5" />
-										Activate
-									</Button>
-								{/if}
-							</div>
-
-							{#if activateExpanded}
-								<div class="flex flex-col gap-2.5 border-t border-border pt-3">
-									{#if activateError}
-										<div role="alert" class="rounded-lg border border-danger/50 bg-danger-soft px-3 py-2 text-xs text-danger">
-											{activateError}
-										</div>
-									{/if}
-									<label class="flex flex-col gap-1">
-										<span class="font-heading text-xs font-semibold text-fg-primary">Username</span>
-										<input
-											type="text"
-											autocomplete="username"
-											bind:value={activateUsername}
-											class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
-										/>
-									</label>
-									<label class="flex flex-col gap-1">
-										<span class="font-heading text-xs font-semibold text-fg-primary">Password</span>
-										<input
-											type="password"
-											autocomplete="new-password"
-											bind:value={activatePassword}
-											class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
-										/>
-										<span class="text-xs text-fg-muted">
-											At least 12 characters with 1 lowercase, 1 uppercase, and 1 digit.
-										</span>
-									</label>
-									<label class="flex flex-col gap-1">
-										<span class="font-heading text-xs font-semibold text-fg-primary">Email (optional)</span>
-										<input
-											type="email"
-											bind:value={activateEmail}
-											class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
-										/>
-									</label>
-									<div class="flex flex-col gap-1">
-										<span class="font-heading text-xs font-semibold text-fg-primary">Role</span>
-										<SegmentedControl
-											options={[
-												{ value: 'USER' as const, label: 'User' },
-												{ value: 'ADMIN' as const, label: 'Admin' }
-											]}
-											value={activateRole}
-											onchange={(next) => (activateRole = next)}
-											label="Activated account role"
-											fullWidth
-										/>
-									</div>
-									<div class="flex flex-wrap items-center gap-2 pt-1">
-										<Button
-											type="button"
-											variant="secondary"
-											size="sm"
-											disabled={activating || !activateUsername.trim() || !activatePassword}
-											onclick={() => void handleActivate()}
-										>
-											<UserCheck class="h-3.5 w-3.5" />
-											{activating ? 'Activating…' : 'Activate as Local Account'}
-										</Button>
-										<Button
-											type="button"
-											variant="ghost"
-											size="sm"
-											disabled={activating}
-											onclick={() => {
-												activateExpanded = false;
-												activateError = null;
-											}}
-										>
-											Cancel
-										</Button>
-									</div>
-								</div>
-							{/if}
-						</div>
-					{/if}
-
-					{#if realAccounts.length > 0}
-						<div class="flex flex-col gap-2.5 rounded-xl bg-elevated p-3.5">
-							<div class="flex items-start justify-between gap-3">
-								<div class="min-w-0">
-									<p class="font-heading text-xs font-semibold text-fg-primary">
-										Merge into Account
-									</p>
-									<p class="mt-0.5 text-xs text-fg-muted">
-										Moves all linked media servers to the chosen account and removes this unclaimed profile.
-									</p>
-								</div>
-								{#if !mergeExpanded}
-									<Button
-										type="button"
-										variant="outline"
-										size="sm"
-										onclick={() => {
-											mergeExpanded = true;
-											mergeError = null;
-										}}
-										class="shrink-0"
-									>
-										<GitMerge class="h-3.5 w-3.5" />
-										Merge
-									</Button>
-								{/if}
-							</div>
-
-							{#if mergeExpanded}
-								<div class="flex flex-col gap-2.5 border-t border-border pt-3">
-									{#if mergeError}
-										<div role="alert" class="rounded-lg border border-danger/50 bg-danger-soft px-3 py-2 text-xs text-danger">
-											{mergeError}
-										</div>
-									{/if}
-									<label class="flex flex-col gap-1">
-										<span class="font-heading text-xs font-semibold text-fg-primary">Target Account</span>
-										<select
-											bind:value={mergeTargetId}
-											onchange={() => {
-												mergeReplaceConflicts = false;
-												mergeError = null;
-											}}
-											class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-xs text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
-										>
-											{#each realAccounts as acc (acc.id)}
-												<option value={acc.id}>
-													{acc.displayName ? `${acc.displayName} (@${acc.username})` : `@${acc.username}`} ({acc.authProvider})
-												</option>
-											{/each}
-										</select>
-									</label>
-									{#if mergeConflictingServerNames.length > 0 || mergeError}
-										<label class="flex cursor-pointer items-start gap-2 rounded-lg bg-warning-soft px-3 py-2 text-xs text-warning">
-											<input
-												type="checkbox"
-												bind:checked={mergeReplaceConflicts}
-												class="mt-0.5 h-4 w-4 shrink-0 accent-cyan"
-											/>
-											<span>
-												{#if mergeConflictingServerNames.length > 0}
-													Replace target account's existing link on {mergeConflictingServerNames.join(', ')}
-												{:else}
-													Replace target account's existing links on conflicting servers
-												{/if}
-											</span>
-										</label>
-									{/if}
-									<div class="flex flex-wrap items-center gap-2 pt-1">
-										<Button
-											type="button"
-											variant="secondary"
-											size="sm"
-											disabled={merging || !mergeTargetId || (mergeConflictingServerNames.length > 0 && !mergeReplaceConflicts)}
-											onclick={() => void handleMerge()}
-										>
-											<GitMerge class="h-3.5 w-3.5" />
-											{merging ? 'Merging…' : 'Merge into Account'}
-										</Button>
-										<Button
-											type="button"
-											variant="ghost"
-											size="sm"
-											disabled={merging}
-											onclick={() => {
-												mergeExpanded = false;
-												mergeError = null;
-											}}
-										>
-											Cancel
-										</Button>
-									</div>
-								</div>
-							{/if}
-						</div>
-					{/if}
-				</div>
-			{/if}
-
-			<!-- Danger Zone -->
-			<div class="mt-1 flex items-center justify-between gap-3 border-t border-border pt-4">
-				<div class="min-w-0">
-					<p class="font-heading text-xs font-semibold text-fg-primary">
-						{isUnclaimed ? 'Delete Unclaimed Profile' : 'Delete Account'}
-					</p>
-					<p class="text-xs text-fg-muted">
-						{isUnclaimed
-							? 'Unlinks these media servers into separate viewers. Playback history is kept.'
-							: (deleteGuard ?? 'Removes this Miru login; synced playback history stays intact.')}
-					</p>
-				</div>
-				<button
-					type="button"
-					disabled={deleteGuard !== null || submitting}
-					bind:this={deleteTriggerEl}
-					onclick={() => (deleteConfirmOpen = true)}
-					class={cn(buttonVariants({ variant: 'destructive', size: 'sm' }), 'shrink-0')}
-				>
-					<Trash2 class="h-3.5 w-3.5" />
-					Delete
-				</button>
-			</div>
-		</form>
-	{/if}
-</Sheet>
+		</Dialog.Content>
+	</Dialog.Portal>
+</Dialog.Root>
 
 <ConfirmDialog
 	bind:open={deleteConfirmOpen}
@@ -1192,4 +1906,18 @@
 	busyLabel="Deleting…"
 	onconfirm={handleConfirmDelete}
 	returnFocusTo={deleteTriggerEl}
+/>
+
+<ConfirmDialog
+	bind:open={mergeConfirmOpen}
+	onOpenChange={(next) => {
+		mergeConfirmOpen = next;
+	}}
+	id={`merge-account-${target?.id ?? 'none'}`}
+	title={`Merge '${targetLabel}' into '${selectedMergeTargetLabel}'?`}
+	description={mergeConfirmDescription}
+	confirmLabel="Merge into Account"
+	busyLabel="Merging…"
+	onconfirm={handleConfirmMerge}
+	returnFocusTo={mergeTriggerEl}
 />

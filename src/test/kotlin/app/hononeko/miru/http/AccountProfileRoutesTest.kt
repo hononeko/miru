@@ -378,11 +378,12 @@ class AccountProfileRoutesTest :
                             jsonBody(body)
                         }
 
-                    // Before any profile of its own, the account shows its linked servers' best name and avatar
+                    // Before any profile of its own, the account shows its linked servers' best name,
+                    // while its avatar remains null until uploaded or imported.
                     val initial = me()
                     initial.displayName shouldBe "Elena P"
                     initial.hasCustomDisplayName shouldBe false
-                    initial.avatarUrl shouldBe "/api/v1/users/u-jelly/avatar"
+                    initial.avatarUrl.shouldBeNull()
                     initial.hasCustomAvatar shouldBe false
 
                     patchProfile("{}").status shouldBe HttpStatusCode.BadRequest
@@ -463,15 +464,14 @@ class AccountProfileRoutesTest :
                     harness.upstreamRequests.count { it.url.encodedPath == JELLYFIN_THUMB } shouldBe 1
                     harness.upstreamRequests.none { it.url.parameters["url"] == JELLYFIN_THUMB } shouldBe true
 
-                    // Clearing hands both back to the linked servers
+                    // Clearing removes the account's avatar without falling back to linked servers;
+                    // clearing the display name still falls back to the linked servers' best name.
                     val withoutAvatar =
                         client.delete("/api/v1/auth/me/avatar") { header("X-Api-Key", seeded.elenaKey) }.principal()
                     withoutAvatar.hasCustomAvatar shouldBe false
                     withoutAvatar.avatarSourceServerId.shouldBeNull()
-                    withoutAvatar.avatarUrl shouldBe "/api/v1/users/u-jelly/avatar"
-                    getAvatar("/api/v1/users/${seeded.elenaId}/avatar")
-                        .bodyAsBytes()
-                        .contentEquals(JELLYFIN_ORIGINAL_PNG) shouldBe true
+                    withoutAvatar.avatarUrl.shouldBeNull()
+                    getAvatar("/api/v1/users/${seeded.elenaId}/avatar").status shouldBe HttpStatusCode.NotFound
 
                     val withoutName = patchProfile("""{"clearDisplayName":true}""").principal()
                     withoutName.displayName shouldBe "Elena P"
@@ -552,7 +552,7 @@ class AccountProfileRoutesTest :
                             .decodeFromString<AccountListResponse>(admin("GET", "/api/v1/admin/accounts").bodyAsText())
                             .accounts
                     listed.single { it.id == omar.id }.avatarUrl shouldBe withAvatar.avatarUrl
-                    listed.single { it.id == seeded.elenaId }.avatarUrl shouldBe "/api/v1/users/u-jelly/avatar"
+                    listed.single { it.id == seeded.elenaId }.avatarUrl.shouldBeNull()
                     omarMe().avatarUrl shouldBe withAvatar.avatarUrl
                     client
                         .get(withAvatar.avatarUrl.shouldNotBeNull()) { header("X-Api-Key", omarKey) }
@@ -628,6 +628,135 @@ class AccountProfileRoutesTest :
                     // Changes that import nothing leave the servers alone
                     patchElena("""{"displayName":"Elena K"}""").displayName shouldBe "Elena K"
                     synced shouldBe listOf("srv-jelly")
+                }
+            }
+        }
+
+        test("initial linking auto-imports the media user's avatar, removing it clears it for good, and later links do not resurrect it") {
+            createProfileHarness().use { harness ->
+                val seeded = seedAccounts(harness)
+                val userRepo = ExposedUserRepository(harness.dbHandle)
+                // Add two fresh unlinked media users (Plex + Jellyfin)
+                userRepo
+                    .upsert(
+                        UserRecord(
+                            id = "u-plex-new",
+                            serverId = "srv-plex",
+                            externalUserId = "ext-plex-new",
+                            username = "sam_plex",
+                            displayName = "Sam P",
+                            thumbUrl = PLEX_AVATAR_URL,
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                userRepo
+                    .upsert(
+                        UserRecord(
+                            id = "u-jelly-new",
+                            serverId = "srv-jelly",
+                            externalUserId = "ext-jelly-new",
+                            username = "sam_jf",
+                            displayName = "Sam J",
+                            thumbUrl = JELLYFIN_THUMB,
+                            createdAtMs = 2_000L,
+                            updatedAtMs = 2_000L,
+                        ),
+                    ).shouldBeRight()
+                userRepo
+                    .upsert(
+                        UserRecord(
+                            id = "u-plex-unclaimed",
+                            serverId = "srv-plex",
+                            externalUserId = "ext-plex-unclaimed",
+                            username = "guest_plex",
+                            displayName = "Guest P",
+                            thumbUrl = PLEX_AVATAR_URL,
+                            createdAtMs = 3_000L,
+                            updatedAtMs = 3_000L,
+                        ),
+                    ).shouldBeRight()
+
+                testApplication {
+                    setupProfileApp(harness)
+
+                    suspend fun admin(
+                        method: String,
+                        path: String,
+                        body: String? = null,
+                    ): HttpResponse {
+                        val block: HttpRequestBuilder.() -> Unit = {
+                            header("X-Api-Key", seeded.adminKey)
+                            if (body != null) jsonBody(body)
+                        }
+                        return when (method) {
+                            "POST" -> client.post(path, block)
+                            "PUT" -> client.put(path, block)
+                            "DELETE" -> client.delete(path, block)
+                            else -> client.get(path, block)
+                        }
+                    }
+
+                    // 1. Create an unlinked account -> no avatar
+                    val createdResp =
+                        admin(
+                            "POST",
+                            "/api/v1/admin/accounts",
+                            """{"username":"sam","password":"Sam-password-1234"}""",
+                        )
+                    createdResp.status shouldBe HttpStatusCode.Created
+                    val sam = MiruJson.decodeFromString<AccountResponse>(createdResp.bodyAsText())
+                    sam.hasCustomAvatar shouldBe false
+                    sam.avatarUrl.shouldBeNull()
+
+                    // 2. Link first media user (0 -> 1) -> auto-imports Plex avatar immediately
+                    harness.nowMs.set(6_000_000L)
+                    val linked =
+                        MiruJson.decodeFromString<AccountResponse>(
+                            admin(
+                                "PUT",
+                                "/api/v1/admin/accounts/${sam.id}/media-users",
+                                """{"linkedMediaUserIds":["u-plex-new"]}""",
+                            ).bodyAsText(),
+                        )
+                    linked.hasCustomAvatar shouldBe true
+                    linked.avatarSourceServerId shouldBe "srv-plex"
+                    linked.avatarUrl shouldBe "/api/v1/users/${sam.id}/avatar?v=6000000"
+
+                    // 3. Remove avatar -> clears avatarUrl to null (does NOT fall back to Plex!)
+                    val removed =
+                        MiruJson.decodeFromString<AccountResponse>(
+                            admin("DELETE", "/api/v1/admin/accounts/${sam.id}/avatar").bodyAsText(),
+                        )
+                    removed.hasCustomAvatar shouldBe false
+                    removed.avatarSourceServerId.shouldBeNull()
+                    removed.avatarUrl.shouldBeNull()
+
+                    // 4. Add second server link (1 -> 2) -> does NOT resurrect the removed avatar
+                    val linkedSecond =
+                        MiruJson.decodeFromString<AccountResponse>(
+                            admin(
+                                "PUT",
+                                "/api/v1/admin/accounts/${sam.id}/media-users",
+                                """{"linkedMediaUserIds":["u-plex-new","u-jelly-new"]}""",
+                            ).bodyAsText(),
+                        )
+                    linkedSecond.hasCustomAvatar shouldBe false
+                    linkedSecond.avatarUrl.shouldBeNull()
+
+                    // 5. Creating an unclaimed profile with a linked media user also auto-imports its avatar
+                    harness.nowMs.set(7_000_000L)
+                    val unclaimedResp =
+                        admin(
+                            "POST",
+                            "/api/v1/admin/accounts/unclaimed",
+                            """{"displayName":"Guest Family","linkedMediaUserIds":["u-plex-unclaimed"]}""",
+                        )
+                    unclaimedResp.status shouldBe HttpStatusCode.Created
+                    val unclaimed = MiruJson.decodeFromString<AccountResponse>(unclaimedResp.bodyAsText())
+                    unclaimed.hasCustomAvatar shouldBe true
+                    unclaimed.avatarSourceServerId shouldBe "srv-plex"
+                    unclaimed.avatarUrl shouldBe "/api/v1/users/${unclaimed.id}/avatar?v=7000000"
                 }
             }
         }

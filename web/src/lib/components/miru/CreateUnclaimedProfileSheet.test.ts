@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { api } from '$api/client';
+import { shouldAutoFocusInput } from '$lib/utils';
 import type { AccountResponse, UserSummaryDto } from '$api/types';
 import CreateUnclaimedProfileSheet from './CreateUnclaimedProfileSheet.svelte';
 
@@ -25,7 +26,7 @@ describe('CreateUnclaimedProfileSheet', () => {
 		vi.restoreAllMocks();
 	});
 
-	it('disables same-server conflicts, excludes already-linked users, and posts to /api/v1/admin/accounts/unclaimed', async () => {
+	it('swaps same-server picks on 1 click, excludes already-linked users, and posts to /api/v1/admin/accounts/unclaimed', async () => {
 		const alreadyClaimed: AccountResponse = {
 			id: 'acc-1',
 			username: 'admin',
@@ -78,15 +79,25 @@ describe('CreateUnclaimedProfileSheet', () => {
 		// Already-linked media user is excluded
 		expect(screen.queryByText('claimed_user')).toBeNull();
 
-		// Initial media user is pre-selected, and other user on same server (Bob P) is disabled
-		const checkboxes = screen.getAllByRole('checkbox') as HTMLInputElement[];
-		expect(checkboxes).toHaveLength(3);
-		expect(checkboxes[0].checked).toBe(true);
-		expect(checkboxes[1].disabled).toBe(true);
-		expect(screen.getByText('Already selected another user on this server')).toBeTruthy();
+		// Initial media user is pre-selected as a whole-card button (zero checkboxes); clicking Bob P swaps the Plex pick in 1 click
+		expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
+		const alexPlexCard = screen.getByRole('button', { name: /Alex P/i }) as HTMLButtonElement;
+		const bobPlexCard = screen.getByRole('button', { name: /Bob P/i }) as HTMLButtonElement;
+		const alexJfCard = screen.getByRole('button', { name: /Alex J/i }) as HTMLButtonElement;
+		expect(alexPlexCard.getAttribute('aria-pressed')).toBe('true');
+		expect(bobPlexCard.disabled).toBe(false);
 
-		// Select Jellyfin profile too and update display name
-		await fireEvent.click(checkboxes[2]);
+		await fireEvent.click(bobPlexCard);
+		expect(alexPlexCard.getAttribute('aria-pressed')).toBe('false');
+		expect(bobPlexCard.getAttribute('aria-pressed')).toBe('true');
+
+		// Swap back to Alex P and also select Jellyfin profile
+		await fireEvent.click(alexPlexCard);
+		expect(alexPlexCard.getAttribute('aria-pressed')).toBe('true');
+		expect(bobPlexCard.getAttribute('aria-pressed')).toBe('false');
+
+		await fireEvent.click(alexJfCard);
+		expect(alexJfCard.getAttribute('aria-pressed')).toBe('true');
 		const nameInput = screen.getByPlaceholderText('e.g. Alex');
 		await fireEvent.input(nameInput, { target: { value: 'Alex Family' } });
 
@@ -101,5 +112,45 @@ describe('CreateUnclaimedProfileSheet', () => {
 			})
 		);
 		expect(oncreated).toHaveBeenCalledWith(createdResponse);
+	});
+
+	it('skips auto-focusing the display name input on coarse-pointer (touch) devices', async () => {
+		const originalMatchMedia = window.matchMedia;
+		window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+			matches: query === '(pointer: coarse)',
+			media: query,
+			onchange: null,
+			addListener: vi.fn(),
+			removeListener: vi.fn(),
+			addEventListener: vi.fn(),
+			removeEventListener: vi.fn(),
+			dispatchEvent: vi.fn()
+		}));
+
+		try {
+			expect(shouldAutoFocusInput()).toBe(false);
+			render(CreateUnclaimedProfileSheet, {
+				props: {
+					open: true,
+					accounts: [],
+					mediaUsers: [
+						makeMediaUser({
+							id: 'mu-alex-plex',
+							serverId: 'srv-plex',
+							serverName: 'Home Plex',
+							serverType: 'PLEX',
+							username: 'alex',
+							displayName: 'Alex P'
+						})
+					]
+				}
+			});
+
+			const nameInput = screen.getByPlaceholderText('e.g. Alex');
+			await waitFor(() => expect(screen.getByRole('dialog')).toBeTruthy());
+			expect(document.activeElement).not.toBe(nameInput);
+		} finally {
+			window.matchMedia = originalMatchMedia;
+		}
 	});
 });

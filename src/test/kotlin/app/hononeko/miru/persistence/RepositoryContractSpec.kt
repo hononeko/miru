@@ -5928,15 +5928,16 @@ private fun FunSpecRootScope.unifiedViewerProfileTests(ctxProvider: () -> Contra
             suspend fun elenaSummary() =
                 streamsAndUsers.listUsers(admin).shouldBeRight().users.single { it.accountId == "acc-elena" }
 
-            // Without an own profile, the linked server's real name wins over one that only repeats the username
+            // Without an own profile, the linked server's real name wins over one that only repeats the username,
+            // while an account's avatar stays null until uploaded or imported.
             historyNames() shouldBe mapOf("h-jelly" to "Elena P", "h-carol" to null)
             elenaSummary().displayName shouldBe "Elena P"
-            elenaSummary().avatarUrl shouldBe "/api/v1/users/u-elena-plex/avatar"
+            elenaSummary().avatarUrl.shouldBeNull()
             val identities =
                 ViewerIdentityResolver
                     .resolveMediaUserIdentities(ctx.users, ctx.authAccounts, listOf("u-elena-jelly", "u-carol", "u-missing"))
                     .shouldBeRight()
-            identities.getValue("u-elena-jelly").avatarUrl shouldBe "/api/v1/users/u-elena-plex/avatar"
+            identities.getValue("u-elena-jelly").avatarUrl.shouldBeNull()
             identities.getValue("u-carol").displayName.shouldBeNull()
             identities.getValue("u-carol").avatarUrl.shouldBeNull()
             identities.getValue("u-missing").user.shouldBeNull()

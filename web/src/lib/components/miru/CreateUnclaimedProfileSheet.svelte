@@ -1,13 +1,14 @@
 <script lang="ts">
-	import Search from '@lucide/svelte/icons/search';
+	import { Dialog } from 'bits-ui';
+	import X from '@lucide/svelte/icons/x';
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type { AccountResponse, UserSummaryDto } from '$api/types';
 	import Button from '$components/ui/Button.svelte';
-	import Sheet from '$components/ui/Sheet.svelte';
-	import ServerBadge from './ServerBadge.svelte';
-	import { serversStore } from '$stores/servers.svelte';
+	import OverlayScrollbar from '$components/ui/OverlayScrollbar.svelte';
+	import MediaUserPicker from './MediaUserPicker.svelte';
+	import { sameIdSet } from '$lib/accounts';
 	import { modalBanner } from '$lib/motion';
-	import { cn } from '$lib/utils';
+	import { cn, shouldAutoFocusInput } from '$lib/utils';
 
 	type Props = {
 		open: boolean;
@@ -29,9 +30,15 @@
 
 	let displayName = $state('');
 	let selectedMediaUserIds = $state<string[]>([]);
-	let search = $state('');
+	let initialDisplayName = $state('');
+	let initialSelectedIds = $state<string[]>([]);
 	let submitting = $state(false);
 	let error = $state<string | null>(null);
+	let invalidName = $state(false);
+	let confirmDiscardOpen = $state(false);
+	let bodyScrollEl: HTMLDivElement | undefined = $state();
+	let dialogContentEl: HTMLDivElement | null = $state(null);
+	let nameInputEl: HTMLInputElement | undefined = $state();
 	let wasOpen = false;
 
 	/** Set of media user IDs already owned by any account or unclaimed profile. */
@@ -50,48 +57,74 @@
 		mediaUsers.filter((mu) => !claimedMediaUserIds.has(mu.id))
 	);
 
-	const hasMultipleServers = $derived(
-		serversStore.hasMultipleServers || new Set(mediaUsers.map((mu) => mu.serverId)).size > 1
+	const hasUnsavedChanges = $derived(
+		displayName.trim() !== initialDisplayName ||
+			!sameIdSet(selectedMediaUserIds, initialSelectedIds)
 	);
-
-	/** Map of serverId -> selected media user ID for one-per-server conflict detection. */
-	const selectedByServerId = $derived.by(() => {
-		const map = new Map<string, string>();
-		for (const id of selectedMediaUserIds) {
-			const mu = availableMediaUsers.find((m) => m.id === id);
-			if (mu) map.set(mu.serverId, mu.id);
-		}
-		return map;
-	});
-
-	const filteredMediaUsers = $derived.by(() => {
-		const q = search.trim().toLowerCase();
-		if (!q) return availableMediaUsers;
-		return availableMediaUsers.filter((mu) => {
-			const haystack = `${mu.displayName ?? ''} ${mu.username} ${mu.externalUserId} ${mu.serverName ?? ''} ${mu.serverType ?? ''}`.toLowerCase();
-			return haystack.includes(q);
-		});
-	});
 
 	$effect(() => {
 		if (open && !wasOpen) {
 			wasOpen = true;
 			error = null;
-			search = '';
+			invalidName = false;
+			confirmDiscardOpen = false;
 			if (initialLinkedMediaUser) {
 				displayName = initialLinkedMediaUser.displayName || initialLinkedMediaUser.username;
-				const preselectId = initialLinkedMediaUser.linkedProfiles?.[0]?.userId ?? initialLinkedMediaUser.id;
+				const preselectId =
+					initialLinkedMediaUser.linkedProfiles?.[0]?.userId ?? initialLinkedMediaUser.id;
 				selectedMediaUserIds = claimedMediaUserIds.has(preselectId) ? [] : [preselectId];
 			} else {
 				displayName = '';
 				selectedMediaUserIds = [];
 			}
+			initialDisplayName = displayName.trim();
+			initialSelectedIds = [...selectedMediaUserIds];
 		} else if (!open && wasOpen) {
 			wasOpen = false;
 			error = null;
+			invalidName = false;
+			confirmDiscardOpen = false;
 		}
 	});
 
+	function closeImmediate() {
+		open = false;
+		error = null;
+		invalidName = false;
+		confirmDiscardOpen = false;
+	}
+
+	function requestClose() {
+		if (submitting) return;
+		if (hasUnsavedChanges) {
+			confirmDiscardOpen = true;
+			return;
+		}
+		closeImmediate();
+	}
+
+	function handleOpenChange(v: boolean) {
+		if (v) {
+			open = true;
+			return;
+		}
+		requestClose();
+	}
+
+	function handleDialogKeydown(e: KeyboardEvent) {
+		if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !confirmDiscardOpen) {
+			if (availableMediaUsers.length === 0 || selectedMediaUserIds.length === 0 || !displayName.trim()) {
+				return;
+			}
+			const formEl = (e.currentTarget as HTMLElement | null)?.querySelector('form');
+			if (formEl) {
+				e.preventDefault();
+				formEl.requestSubmit();
+			}
+		}
+	}
+
+	/** Unified 1-click swap per server (matches ManageAccountSheet). */
 	function toggleMediaUser(id: string) {
 		if (selectedMediaUserIds.includes(id)) {
 			selectedMediaUserIds = selectedMediaUserIds.filter((x) => x !== id);
@@ -99,23 +132,28 @@
 		}
 		const mu = availableMediaUsers.find((m) => m.id === id);
 		if (!mu) return;
-		const existingOnServer = selectedByServerId.get(mu.serverId);
-		if (existingOnServer && existingOnServer !== id) return;
-		selectedMediaUserIds = [...selectedMediaUserIds, id];
+		const onOtherServers = selectedMediaUserIds.filter(
+			(x) => availableMediaUsers.find((m) => m.id === x)?.serverId !== mu.serverId
+		);
+		selectedMediaUserIds = [...onOtherServers, id];
 	}
 
 	async function handleSubmit(e: SubmitEvent) {
 		e.preventDefault();
 		if (submitting) return;
 		error = null;
+		invalidName = false;
+		confirmDiscardOpen = false;
 
 		const trimmedName = displayName.trim();
 		if (!trimmedName) {
 			error = 'Enter a display name for this unclaimed profile.';
+			invalidName = true;
+			nameInputEl?.focus();
 			return;
 		}
 		if (selectedMediaUserIds.length === 0) {
-			error = 'Select at least one media user to link.';
+			error = 'Select at least one media-server user to link.';
 			return;
 		}
 
@@ -132,7 +170,6 @@
 			open = false;
 			displayName = '';
 			selectedMediaUserIds = [];
-			search = '';
 			await oncreated?.(created);
 		} catch (err) {
 			error = err instanceof MiruApiError ? err.detail : 'Failed to create unclaimed profile';
@@ -142,127 +179,185 @@
 	}
 </script>
 
-<Sheet
-	bind:open
-	onOpenChange={(v) => {
-		if (submitting) return;
-		open = v;
-		if (!v) error = null;
-	}}
-	title="Create Unclaimed Profile"
-	description="Link media users across servers under one shared name and avatar without creating a Miru sign-in"
->
-	<form onsubmit={handleSubmit} class="flex flex-col gap-4">
-		{#if error}
-			<div
-				transition:modalBanner={{ duration: 220 }}
-				role="alert"
-				class="rounded-lg border border-danger/50 bg-danger-soft px-3 py-2 text-xs text-danger"
-			>
-				{error}
-			</div>
-		{/if}
+<Dialog.Root {open} onOpenChange={handleOpenChange}>
+	<Dialog.Portal>
+		<Dialog.Overlay
+			class="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] data-[state=open]:animate-fade-in data-[state=closed]:animate-fade-out"
+		/>
+		<Dialog.Content
+			bind:ref={dialogContentEl}
+			onkeydown={handleDialogKeydown}
+			onEscapeKeydown={(e) => {
+				if (submitting || hasUnsavedChanges) {
+					e.preventDefault();
+					requestClose();
+				}
+			}}
+			onInteractOutside={(e) => {
+				if (submitting || hasUnsavedChanges) {
+					e.preventDefault();
+					requestClose();
+				}
+			}}
+			onOpenAutoFocus={(e) => {
+				if (!shouldAutoFocusInput()) {
+					e.preventDefault();
+					dialogContentEl?.focus({ preventScroll: true });
+					return;
+				}
+				if (nameInputEl) {
+					e.preventDefault();
+					nameInputEl.focus();
+				}
+			}}
+			class="fixed inset-x-0 bottom-0 z-50 flex max-h-[92dvh] flex-col overflow-hidden rounded-t-2xl border-t border-border-strong bg-surface shadow-2xl focus:outline-none data-[state=open]:animate-sheet-up data-[state=closed]:animate-sheet-down md:inset-auto md:top-1/2 md:left-1/2 md:max-h-[88dvh] md:w-[min(760px,calc(100vw-2rem))] md:-translate-x-1/2 md:-translate-y-1/2 md:rounded-2xl md:border md:data-[state=open]:animate-fade-in md:data-[state=closed]:animate-fade-out safe-pb"
+		>
+			<form onsubmit={handleSubmit} novalidate class="flex min-h-0 flex-1 flex-col">
+				<!-- Fixed Header -->
+				<div class="shrink-0 border-b border-border px-5 pt-4 pb-3.5">
+					<div class="flex items-start justify-between gap-3">
+						<div class="min-w-0 flex-1">
+							<Dialog.Title class="truncate font-heading text-base font-semibold text-fg-primary">
+								Create Unclaimed Profile
+							</Dialog.Title>
+							<Dialog.Description class="mt-0.5 text-xs text-fg-secondary">
+								Link media-server users across servers under one shared name and avatar without creating a Miru sign-in
+							</Dialog.Description>
+						</div>
+						<button
+							type="button"
+							aria-label="Close panel"
+							onclick={requestClose}
+							class="-mt-1 -mr-1 inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg text-fg-muted transition-[background-color,color,transform] duration-150 hover:bg-elevated hover:text-fg-primary active:scale-90 motion-reduce:active:scale-100 md:h-9 md:w-9 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+						>
+							<X class="h-4 w-4" />
+						</button>
+					</div>
+				</div>
 
-		<label class="flex flex-col gap-1">
-			<span class="font-heading text-xs font-semibold text-fg-primary">Display Name</span>
-			<input
-				type="text"
-				required
-				maxlength={100}
-				placeholder="e.g. Alex"
-				bind:value={displayName}
-				class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
-			/>
-			<span class="text-xs text-fg-muted">
-				Shown everywhere in Miru for the linked media users. Can be changed or merged into a real account later.
-			</span>
-		</label>
-
-		<div class="flex flex-col gap-2.5 rounded-xl bg-elevated p-3.5">
-			<div class="flex items-center justify-between gap-2">
-				<span class="font-heading text-xs font-semibold text-fg-primary">
-					Unlinked Media Users
-				</span>
-				<span class="font-mono text-xs text-fg-muted tabular-nums">
-					{selectedMediaUserIds.length} selected
-				</span>
-			</div>
-
-			<p class="text-xs text-fg-muted">
-				Pick one or more unlinked media users (at most one per server). Other users on a server you already picked are disabled until you uncheck the first one.
-			</p>
-
-			{#if availableMediaUsers.length === 0}
-				<p class="rounded-lg bg-surface px-3 py-2.5 text-xs text-fg-muted">
-					All synced media users are already linked to an account or unclaimed profile.
-				</p>
-			{:else}
-				{#if availableMediaUsers.length > 6}
-					<div class="relative">
-						<Search class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-fg-muted" />
-						<input
-							type="search"
-							bind:value={search}
-							placeholder="Filter unlinked media users…"
-							aria-label="Filter unlinked media users"
-							class="h-8 w-full rounded-lg border border-input-border bg-canvas pr-3 pl-8 text-xs text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
-						/>
+				{#if confirmDiscardOpen}
+					<div
+						transition:modalBanner={{ duration: 200 }}
+						role="alert"
+						class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-warning/40 bg-warning-soft px-5 py-2.5 text-xs"
+					>
+						<span class="font-heading font-semibold text-warning">
+							Discard this unclaimed profile draft?
+						</span>
+						<div class="flex items-center gap-2">
+							<Button
+								type="button"
+								variant="ghost"
+								size="sm"
+								onclick={() => (confirmDiscardOpen = false)}
+							>
+								Keep editing
+							</Button>
+							<Button type="button" variant="destructive" size="sm" onclick={closeImmediate}>
+								Discard
+							</Button>
+						</div>
 					</div>
 				{/if}
 
-				<div class="flex max-h-64 flex-col gap-1.5 overflow-y-auto pr-0.5">
-					{#each filteredMediaUsers as mu (mu.id)}
-						{@const checked = selectedMediaUserIds.includes(mu.id)}
-						{@const serverConflict = !checked && selectedByServerId.has(mu.serverId)}
-						<label
-							class={cn(
-								'flex items-center justify-between gap-2 rounded-lg bg-surface px-3 py-2 text-xs transition-colors motion-reduce:transition-none',
-								serverConflict
-									? 'cursor-not-allowed opacity-55'
-									: 'cursor-pointer hover:bg-subtle/60'
-							)}
-						>
-							<span class="flex min-w-0 flex-col gap-0.5">
-								<span class="flex flex-wrap items-center gap-1.5 font-heading font-semibold text-fg-primary">
-									<span class="truncate">{mu.displayName || mu.username}</span>
-									<span class="font-mono font-normal text-fg-muted">(#{mu.externalUserId})</span>
-									{#if mu.serverType || mu.serverName || hasMultipleServers}
-										<ServerBadge
-											serverId={mu.serverId}
-											serverType={mu.serverType}
-											serverName={mu.serverName}
-										/>
-									{/if}
-								</span>
-								{#if serverConflict}
-									<span class="text-xs text-fg-muted">
-										Already selected another user on this server
-									</span>
-								{/if}
-							</span>
-							<input
-								type="checkbox"
-								{checked}
-								disabled={serverConflict}
-								onchange={() => toggleMediaUser(mu.id)}
-								class="h-4 w-4 shrink-0 accent-cyan disabled:cursor-not-allowed"
-							/>
-						</label>
-					{:else}
-						<p class="py-2 text-center text-xs text-fg-muted">No matching media users.</p>
-					{/each}
-				</div>
-			{/if}
-		</div>
+				{#if error}
+					<div
+						id="create-unclaimed-error"
+						transition:modalBanner={{ duration: 220 }}
+						role="alert"
+						class="shrink-0 border-b border-danger/40 bg-danger-soft px-5 py-2.5 text-xs text-danger"
+					>
+						{error}
+					</div>
+				{/if}
 
-		<Button
-			type="submit"
-			variant="primary"
-			size="lg"
-			disabled={submitting || availableMediaUsers.length === 0 || selectedMediaUserIds.length === 0 || !displayName.trim()}
-			class="mt-1 w-full"
-		>
-			{submitting ? 'Creating…' : 'Create Unclaimed Profile'}
-		</Button>
-	</form>
-</Sheet>
+				<!-- Single Scrollable Body (Zero Nested Scrollbars) -->
+				<div class="relative flex min-h-0 flex-1 flex-col">
+					<div
+						bind:this={bodyScrollEl}
+						class="miru-overlay-scroll min-h-0 flex-1 overflow-y-auto px-5 py-4"
+					>
+						<div class="flex flex-col gap-4">
+							<label class="flex flex-col gap-1">
+								<span class="font-heading text-xs font-semibold text-fg-primary">Display Name</span>
+								<input
+									bind:this={nameInputEl}
+									type="text"
+									required
+									maxlength={100}
+									placeholder="e.g. Alex"
+									aria-invalid={invalidName ? 'true' : undefined}
+									aria-describedby={invalidName ? 'create-unclaimed-error' : undefined}
+									bind:value={displayName}
+									oninput={() => {
+										if (invalidName) invalidName = false;
+									}}
+									class={cn(
+										'rounded-lg border bg-canvas px-3 py-2 text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring',
+										invalidName ? 'border-danger' : 'border-input-border'
+									)}
+								/>
+								<span class="text-xs text-fg-muted">
+									Shown everywhere in Miru for the linked media-server users. Can be changed or merged into a real account later.
+								</span>
+							</label>
+
+							<div class="flex flex-col gap-2.5">
+								<span class="font-heading text-xs font-semibold text-fg-primary">
+									Unlinked Media-Server Users
+								</span>
+								<p class="text-xs text-fg-muted">
+									Pick one or more unlinked media-server users (at most one per server). Selecting another user on the same server replaces your previous pick.
+								</p>
+
+								<MediaUserPicker
+									mediaUsers={availableMediaUsers}
+									selectedIds={selectedMediaUserIds}
+									ontoggle={toggleMediaUser}
+									emptyMessage="All synced media-server users are already linked to an account or unclaimed profile."
+									searchPlaceholder="Filter unlinked media-server users…"
+									searchLabel="Filter unlinked media-server users"
+								/>
+							</div>
+						</div>
+					</div>
+					<OverlayScrollbar target={bodyScrollEl} />
+				</div>
+
+				<!-- Fixed Footer -->
+				<div
+					class="flex shrink-0 flex-col gap-2 border-t border-border bg-surface px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between"
+				>
+					<span class="text-xs text-fg-muted">
+						<span class="font-mono tabular-nums">{selectedMediaUserIds.length}</span>
+						{selectedMediaUserIds.length === 1 ? 'media-server user' : 'media-server users'} selected
+					</span>
+					<div class="flex items-center justify-end gap-2">
+						<Button
+							type="button"
+							variant="ghost"
+							size="sm"
+							disabled={submitting}
+							onclick={requestClose}
+							class="min-h-10 sm:min-h-8"
+						>
+							Cancel
+						</Button>
+						<Button
+							type="submit"
+							variant="primary"
+							size="sm"
+							disabled={submitting ||
+								availableMediaUsers.length === 0 ||
+								selectedMediaUserIds.length === 0 ||
+								!displayName.trim()}
+							class="min-h-10 sm:min-h-8"
+						>
+							{submitting ? 'Creating…' : 'Create Unclaimed Profile'}
+						</Button>
+					</div>
+				</div>
+			</form>
+		</Dialog.Content>
+	</Dialog.Portal>
+</Dialog.Root>

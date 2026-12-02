@@ -50,12 +50,11 @@ test.describe.serial('Unclaimed profiles E2E (cross-server linking, activate, me
 		await expect(page.getByRole('heading', { name: 'Create Unclaimed Profile' })).toBeVisible();
 
 		await page.getByPlaceholder('e.g. Alex').fill('Unified Bob');
-		const checkboxes = page.locator('[role="dialog"] input[type="checkbox"]');
-		// Pick one Plex user and one Jellyfin user (first enabled checkbox, then first remaining enabled checkbox on other server)
-		await checkboxes.nth(0).check();
-		const enabledCount = await page.locator('[role="dialog"] input[type="checkbox"]:not(:disabled):not(:checked)').count();
-		if (enabledCount > 0) {
-			await page.locator('[role="dialog"] input[type="checkbox"]:not(:disabled):not(:checked)').first().check();
+		// Pick one Plex user and one Jellyfin user (first server group's first card, then second server group's first card)
+		const serverGroups = page.locator('[role="dialog"] [role="group"]');
+		await serverGroups.nth(0).locator('button[aria-pressed]').first().click();
+		if ((await serverGroups.count()) > 1) {
+			await serverGroups.nth(1).locator('button[aria-pressed]').first().click();
 		}
 		await page.locator('[role="dialog"]').getByRole('button', { name: 'Create Unclaimed Profile' }).click();
 		await expect(page.getByRole('dialog')).toBeHidden();
@@ -86,8 +85,12 @@ test.describe.serial('Unclaimed profiles E2E (cross-server linking, activate, me
 		await page.emulateMedia({ colorScheme: 'light' });
 		await assertWcagAA(page, 'manage unclaimed profile mobile 390x844 light');
 
-		// Restore desktop viewport and Activate as Local Account
+		// Restore desktop viewport, switch to Promote & Danger tab, and Activate as Local Account
 		await page.setViewportSize({ width: 1280, height: 800 });
+		await dialog
+			.getByRole('tablist', { name: 'Manage account sections' })
+			.getByRole('tab', { name: 'Promote & Danger' })
+			.click();
 		await dialog.getByRole('button', { name: 'Activate' }).click();
 		await dialog.locator('input[autocomplete="username"]').fill('unified_bob');
 		await dialog.locator('input[autocomplete="new-password"]').fill('UnifiedBobPass123!');
@@ -101,13 +104,17 @@ test.describe.serial('Unclaimed profiles E2E (cross-server linking, activate, me
 		// Create a second Unclaimed profile and Merge it into unified_bob
 		await page.getByRole('button', { name: 'Create Unclaimed Profile' }).click();
 		await page.getByPlaceholder('e.g. Alex').fill('Merge Me');
-		await page.locator('[role="dialog"] input[type="checkbox"]:not(:disabled)').first().check();
+		await page.locator('[role="dialog"] button[aria-pressed="false"]:not(:disabled)').first().click();
 		await page.locator('[role="dialog"]').getByRole('button', { name: 'Create Unclaimed Profile' }).click();
 
 		const mergeCard = page.getByTestId('user-card').filter({ hasText: 'Merge Me' }).first();
 		await expect(mergeCard).toBeVisible();
 		await mergeCard.getByRole('button', { name: /Manage/ }).click();
 		const mergeDialog = page.getByRole('dialog');
+		await mergeDialog
+			.getByRole('tablist', { name: 'Manage account sections' })
+			.getByRole('tab', { name: 'Promote & Danger' })
+			.click();
 		await mergeDialog.getByRole('button', { name: 'Merge' }).click();
 		await mergeDialog.locator('select').last().selectOption({ label: 'Unified Bob (@unified_bob) (LOCAL)' });
 		const conflictBox = mergeDialog.locator('input[type="checkbox"]').last();
@@ -118,6 +125,9 @@ test.describe.serial('Unclaimed profiles E2E (cross-server linking, activate, me
 			}
 		}
 		await mergeDialog.getByRole('button', { name: 'Merge into Account' }).click();
+		const mergeConfirm = page.getByRole('dialog', { name: /Merge 'Merge Me' into/i });
+		await expect(mergeConfirm).toBeVisible();
+		await mergeConfirm.getByRole('button', { name: 'Merge into Account' }).click();
 		await expect(mergeDialog).toBeHidden();
 		await expect(page.getByTestId('user-card').filter({ hasText: 'Merge Me' })).toHaveCount(0);
 	});

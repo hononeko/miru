@@ -26,9 +26,9 @@ class AccountProfileAutoImporter(
 ) {
     private val logger = LoggerFactory.getLogger(AccountProfileAutoImporter::class.java)
 
-    /** Imports in the background whenever [emailLinker] changes an account's links. */
+    /** Imports in the background when [emailLinker] establishes an account's initial links. */
     fun attachTo(emailLinker: EmailMediaUserLinker) {
-        emailLinker.addOnLinksChangedListener { accountId ->
+        emailLinker.addOnInitialLinksListener { accountId ->
             scope.launch {
                 importMissing(accountId).onLeft { error ->
                     logger.warn("Could not import a profile for an email-linked account: {}", error.message)
@@ -50,13 +50,13 @@ class AccountProfileAutoImporter(
                 userRepository
                     .findByIds(linkedIds)
                     .bind()
+                    .filter { !it.thumbUrl.isNullOrBlank() }
                     .minWithOrNull(
                         compareBy<UserRecord> { connectedAtByServer[it.serverId] ?: Long.MAX_VALUE }
                             .thenBy { it.serverId }
                             .thenBy { it.createdAtMs },
                     ) ?: return@either false
 
-            if (firstServerUser.thumbUrl.isNullOrBlank()) return@either false
             authService
                 .importProfileFromServer(
                     accountId = accountId,

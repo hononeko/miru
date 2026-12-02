@@ -7,6 +7,11 @@ import app.hononeko.miru.auth.AuthSource
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.DailyUserRollupBucket
+import app.hononeko.miru.persistence.model.MovieTargetLookup
+import app.hononeko.miru.persistence.model.ResolvedMediaTarget
+import app.hononeko.miru.persistence.model.RewatchedMediaRollupCandidate
+import app.hononeko.miru.persistence.model.ShowTargetLookup
+import app.hononeko.miru.persistence.model.TopMediaRollupCandidate
 import app.hononeko.miru.persistence.model.TopMediaSortMetric
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
@@ -366,6 +371,177 @@ internal class AnalyticsScopeSupport(
         return libraryRepository?.findMediaAvailability(keys)?.getOrNull().orEmpty()
     }
 
+    suspend fun resolveLiveShowTargets(
+        lookups: Collection<ShowTargetLookup>,
+        scopeServerId: String? = null,
+    ): Map<ShowTargetLookup, ResolvedMediaTarget> {
+        if (lookups.isEmpty()) return emptyMap()
+        return libraryRepository?.resolveLiveShowTargets(lookups, scopeServerId)?.getOrNull().orEmpty()
+    }
+
+    suspend fun resolveLiveMovieTargets(
+        lookups: Collection<MovieTargetLookup>,
+        scopeServerId: String? = null,
+    ): Map<MovieTargetLookup, ResolvedMediaTarget> {
+        if (lookups.isEmpty()) return emptyMap()
+        return libraryRepository?.resolveLiveMovieTargets(lookups, scopeServerId)?.getOrNull().orEmpty()
+    }
+
+    suspend fun resolveTopShowCandidates(
+        candidates: List<TopMediaRollupCandidate>,
+        scopeServerId: String? = null,
+    ): List<TopMediaRollupCandidate> {
+        if (candidates.isEmpty() || libraryRepository == null) return candidates
+        val lookups =
+            candidates.map {
+                ShowTargetLookup(
+                    preferredServerId = it.serverId ?: scopeServerId,
+                    ratingKey = it.ratingKey,
+                    title = it.title,
+                )
+            }
+        val targets = resolveLiveShowTargets(lookups, scopeServerId)
+        if (targets.isEmpty()) return candidates
+        return candidates.mapIndexed { idx, candidate ->
+            val resolved = targets[lookups[idx]] ?: return@mapIndexed candidate
+            candidate.copy(
+                serverId = resolved.serverId,
+                ratingKey = resolved.ratingKey,
+                thumbPath = resolvedThumbPath(resolved, candidate.thumbPath),
+            )
+        }
+    }
+
+    suspend fun resolveTopMovieCandidates(
+        candidates: List<TopMediaRollupCandidate>,
+        scopeServerId: String? = null,
+    ): List<TopMediaRollupCandidate> {
+        if (candidates.isEmpty() || libraryRepository == null) return candidates
+        val lookups =
+            candidates.map {
+                MovieTargetLookup(
+                    preferredServerId = it.serverId ?: scopeServerId,
+                    ratingKey = it.ratingKey,
+                    title = it.title,
+                    year = it.year,
+                )
+            }
+        val targets = resolveLiveMovieTargets(lookups, scopeServerId)
+        if (targets.isEmpty()) return candidates
+        return candidates.mapIndexed { idx, candidate ->
+            val resolved = targets[lookups[idx]] ?: return@mapIndexed candidate
+            candidate.copy(
+                serverId = resolved.serverId,
+                ratingKey = resolved.ratingKey,
+                thumbPath = resolvedThumbPath(resolved, candidate.thumbPath),
+            )
+        }
+    }
+
+    suspend fun resolveRewatchedMovieCandidates(
+        candidates: List<RewatchedMediaRollupCandidate>,
+        scopeServerId: String? = null,
+    ): List<RewatchedMediaRollupCandidate> {
+        if (candidates.isEmpty() || libraryRepository == null) return candidates
+        val movieLookups =
+            candidates
+                .filter { it.mediaType.equals("movie", ignoreCase = true) }
+                .map {
+                    MovieTargetLookup(
+                        preferredServerId = it.serverId ?: scopeServerId,
+                        ratingKey = it.ratingKey,
+                        title = it.title,
+                    )
+                }
+        if (movieLookups.isEmpty()) return candidates
+        val targets = resolveLiveMovieTargets(movieLookups, scopeServerId)
+        if (targets.isEmpty()) return candidates
+        return candidates.map { candidate ->
+            if (!candidate.mediaType.equals("movie", ignoreCase = true)) return@map candidate
+            val lookup =
+                MovieTargetLookup(
+                    preferredServerId = candidate.serverId ?: scopeServerId,
+                    ratingKey = candidate.ratingKey,
+                    title = candidate.title,
+                )
+            val resolved = targets[lookup] ?: return@map candidate
+            candidate.copy(
+                serverId = resolved.serverId,
+                ratingKey = resolved.ratingKey,
+                thumbPath = resolvedThumbPath(resolved, candidate.thumbPath),
+            )
+        }
+    }
+
+    suspend fun resolveHighlightsMovieTargets(
+        highlights: WrappedHighlightsResult?,
+        scopeServerId: String? = null,
+    ): WrappedHighlightsResult? {
+        if (highlights == null || libraryRepository == null) return highlights
+        val lookups = LinkedHashSet<MovieTargetLookup>()
+        highlights.standoutPick?.let {
+            lookups += MovieTargetLookup(it.serverId.ifBlank { scopeServerId }, it.ratingKey, it.title, it.year)
+        }
+        highlights.instantWatch?.let {
+            lookups += MovieTargetLookup(it.serverId.ifBlank { scopeServerId }, it.ratingKey, it.title, it.year)
+        }
+        highlights.longestUnbroken?.let {
+            lookups += MovieTargetLookup(it.serverId.ifBlank { scopeServerId }, it.ratingKey, it.title, it.year)
+        }
+        highlights.nightOwl?.let {
+            lookups += MovieTargetLookup(it.serverId.ifBlank { scopeServerId }, it.ratingKey, it.title, it.year)
+        }
+        if (lookups.isEmpty()) return highlights
+        val targets = resolveLiveMovieTargets(lookups, scopeServerId)
+        if (targets.isEmpty()) return highlights
+        return highlights.copy(
+            standoutPick =
+                highlights.standoutPick?.let { pick ->
+                    val resolved =
+                        targets[MovieTargetLookup(pick.serverId.ifBlank { scopeServerId }, pick.ratingKey, pick.title, pick.year)]
+                            ?: return@let pick
+                    pick.copy(
+                        serverId = resolved.serverId,
+                        ratingKey = resolved.ratingKey,
+                        thumbPath = resolvedThumbPath(resolved, pick.thumbPath),
+                    )
+                },
+            instantWatch =
+                highlights.instantWatch?.let { iw ->
+                    val resolved =
+                        targets[MovieTargetLookup(iw.serverId.ifBlank { scopeServerId }, iw.ratingKey, iw.title, iw.year)]
+                            ?: return@let iw
+                    iw.copy(
+                        serverId = resolved.serverId,
+                        ratingKey = resolved.ratingKey,
+                        thumbPath = resolvedThumbPath(resolved, iw.thumbPath),
+                    )
+                },
+            longestUnbroken =
+                highlights.longestUnbroken?.let { lu ->
+                    val resolved =
+                        targets[MovieTargetLookup(lu.serverId.ifBlank { scopeServerId }, lu.ratingKey, lu.title, lu.year)]
+                            ?: return@let lu
+                    lu.copy(
+                        serverId = resolved.serverId,
+                        ratingKey = resolved.ratingKey,
+                        thumbPath = resolvedThumbPath(resolved, lu.thumbPath),
+                    )
+                },
+            nightOwl =
+                highlights.nightOwl?.let { no ->
+                    val resolved =
+                        targets[MovieTargetLookup(no.serverId.ifBlank { scopeServerId }, no.ratingKey, no.title, no.year)]
+                            ?: return@let no
+                    no.copy(
+                        serverId = resolved.serverId,
+                        ratingKey = resolved.ratingKey,
+                        thumbPath = resolvedThumbPath(resolved, no.thumbPath),
+                    )
+                },
+        )
+    }
+
     suspend fun loadLibrarySectionTitleResolver(serverId: String?): (String, String) -> String? {
         val sections =
             if (serverId != null) {
@@ -389,4 +565,73 @@ internal class AnalyticsScopeSupport(
         range: StatsRange,
         zone: ZoneId = ZoneOffset.UTC,
     ): Long? = range.fromMs?.let { localEpochDay(clock(), zone) }
+}
+
+private fun resolvedThumbPath(
+    resolved: ResolvedMediaTarget,
+    originalThumbPath: String?,
+): String? =
+    if (resolved.hasThumb || !originalThumbPath.isNullOrBlank()) {
+        "/library/metadata/${resolved.ratingKey}/thumb"
+    } else {
+        null
+    }
+
+internal data class ResolvedStoredWrappedPattern(
+    val pattern: StoredWrappedPattern,
+    val resolvedTarget: ResolvedMediaTarget? = null,
+)
+
+internal suspend fun resolveStoredPatternTargets(
+    patterns: List<StoredWrappedPattern>,
+    libraryRepository: LibraryRepository?,
+    scopeServerId: String? = null,
+): List<ResolvedStoredWrappedPattern> {
+    if (patterns.isEmpty() || libraryRepository == null) {
+        return patterns.map { ResolvedStoredWrappedPattern(it) }
+    }
+    val showLookups = LinkedHashSet<ShowTargetLookup>()
+    val movieLookups = LinkedHashSet<MovieTargetLookup>()
+    for (pattern in patterns) {
+        val ref = pattern.mediaRef ?: continue
+        val pref = ref.serverId.trim().takeIf { it.isNotEmpty() } ?: scopeServerId
+        when {
+            ref.mediaType.equals("show", ignoreCase = true) || ref.mediaType.equals("episode", ignoreCase = true) ->
+                showLookups += ShowTargetLookup(pref, ref.ratingKey, ref.title)
+            ref.mediaType.equals("movie", ignoreCase = true) ->
+                movieLookups += MovieTargetLookup(pref, ref.ratingKey, ref.title, ref.year)
+        }
+    }
+    val showTargets =
+        if (showLookups.isNotEmpty()) {
+            libraryRepository.resolveLiveShowTargets(showLookups, scopeServerId).getOrNull().orEmpty()
+        } else {
+            emptyMap()
+        }
+    val movieTargets =
+        if (movieLookups.isNotEmpty()) {
+            libraryRepository.resolveLiveMovieTargets(movieLookups, scopeServerId).getOrNull().orEmpty()
+        } else {
+            emptyMap()
+        }
+    return patterns.map { pattern ->
+        val ref = pattern.mediaRef ?: return@map ResolvedStoredWrappedPattern(pattern)
+        val pref = ref.serverId.trim().takeIf { it.isNotEmpty() } ?: scopeServerId
+        val resolved =
+            when {
+                ref.mediaType.equals("show", ignoreCase = true) || ref.mediaType.equals("episode", ignoreCase = true) ->
+                    showTargets[ShowTargetLookup(pref, ref.ratingKey, ref.title)]
+                ref.mediaType.equals("movie", ignoreCase = true) ->
+                    movieTargets[MovieTargetLookup(pref, ref.ratingKey, ref.title, ref.year)]
+                else -> null
+            }
+        if (resolved == null) {
+            ResolvedStoredWrappedPattern(pattern)
+        } else {
+            ResolvedStoredWrappedPattern(
+                pattern = pattern.copy(mediaRef = ref.copy(serverId = resolved.serverId, ratingKey = resolved.ratingKey)),
+                resolvedTarget = resolved,
+            )
+        }
+    }
 }

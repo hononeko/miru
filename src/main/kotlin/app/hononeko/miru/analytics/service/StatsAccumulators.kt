@@ -193,6 +193,7 @@ internal fun buildTopMediaDtos(
             completedPlayCount = candidate.completedPlayCount,
             uniqueViewers = if (includeViewerCounts) candidate.uniqueViewers else null,
             year = candidate.year,
+            serverId = effectiveServerId,
         )
     }
 
@@ -216,6 +217,7 @@ internal fun buildMostRewatchedDtos(
             completedPlayCount = candidate.completedPlayCount,
             rewatchCount = candidate.rewatchCount,
             uniqueRewatchers = if (includeViewerCounts) candidate.uniqueRewatchers else null,
+            serverId = effectiveServerId,
         )
     }
 

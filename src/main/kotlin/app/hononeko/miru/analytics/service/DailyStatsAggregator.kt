@@ -6,6 +6,8 @@ import app.hononeko.miru.analytics.http.DailyUserPlayDto
 import app.hononeko.miru.analytics.rollup.normalizeShowTitle
 import app.hononeko.miru.persistence.model.DailyMediaPlayRow
 import app.hononeko.miru.persistence.model.DailyUserRollupBucket
+import app.hononeko.miru.persistence.model.MovieTargetLookup
+import app.hononeko.miru.persistence.model.ShowTargetLookup
 import app.hononeko.miru.persistence.model.UserRecord
 import java.time.LocalDate
 import java.time.ZoneId
@@ -91,6 +93,49 @@ internal class DailyMediaAccumulator(
         }
     }
 
+    /** Resolves live show and movie targets for the top daily media buckets across all accumulated days. */
+    suspend fun resolveLiveTargets(
+        scopeSupport: AnalyticsScopeSupport,
+        metric: AnalyticsMetric,
+        fallbackServerId: String? = null,
+    ) {
+        val topBuckets = ArrayList<DailyMediaBucket>()
+        val showLookups = LinkedHashSet<ShowTargetLookup>()
+        val movieLookups = LinkedHashSet<MovieTargetLookup>()
+        for (mediaBuckets in mediaByDay.values) {
+            mediaBuckets.values
+                .sortedWith(bucketComparator(metric))
+                .take(DAILY_MEDIA_LIMIT)
+                .forEach { bucket ->
+                    topBuckets += bucket
+                    val (sid, rk) = bucket.resolveKey(fallbackServerId)
+                    when {
+                        bucket.isEpisode || bucket.mediaType.equals("show", ignoreCase = true) ->
+                            showLookups += ShowTargetLookup(sid, rk, bucket.lastTitle)
+                        bucket.mediaType.equals("movie", ignoreCase = true) ->
+                            movieLookups += MovieTargetLookup(sid, rk, bucket.lastTitle)
+                    }
+                }
+        }
+        val showTargets = scopeSupport.resolveLiveShowTargets(showLookups, scopeServerId = fallbackServerId)
+        val movieTargets = scopeSupport.resolveLiveMovieTargets(movieLookups, scopeServerId = fallbackServerId)
+        for (bucket in topBuckets) {
+            val (sid, rk) = bucket.resolveKey(fallbackServerId)
+            val resolved =
+                when {
+                    bucket.isEpisode || bucket.mediaType.equals("show", ignoreCase = true) ->
+                        showTargets[ShowTargetLookup(sid, rk, bucket.lastTitle)]
+                    bucket.mediaType.equals("movie", ignoreCase = true) ->
+                        movieTargets[MovieTargetLookup(sid, rk, bucket.lastTitle)]
+                    else -> null
+                }
+            if (resolved != null) {
+                bucket.resolvedServerId = resolved.serverId
+                bucket.resolvedRatingKey = resolved.ratingKey
+            }
+        }
+    }
+
     /** Collects the resolved `(serverId, ratingKey)` pairs of the top daily media items across all accumulated days. */
     fun collectAvailabilityKeys(
         metric: AnalyticsMetric,
@@ -136,6 +181,7 @@ internal class DailyMediaAccumulator(
                     watchDurationSec = bucket.watchDurationSec,
                     users = viewers,
                     mediaAvailable = availability[resolvedServerId to resolvedRatingKey],
+                    serverId = resolvedServerId,
                 )
             }
     }
@@ -161,11 +207,17 @@ internal class DailyMediaAccumulator(
     ) {
         var latestThumbRatingKey: String? = null
         var latestThumbServerId: String? = null
+        var resolvedServerId: String? = null
+        var resolvedRatingKey: String? = null
         var playCount: Long = 0L
         var watchDurationSec: Long = 0L
         val userStats: HashMap<String, CountDuration> = HashMap()
 
         fun resolveKey(fallbackServerId: String?): Pair<String?, String> {
+            val resolvedKey = resolvedRatingKey
+            if (resolvedKey != null) {
+                return (resolvedServerId ?: fallbackServerId) to resolvedKey
+            }
             val thumbKey = latestThumbRatingKey
             return if (isEpisode && thumbKey != null) {
                 (latestThumbServerId ?: lastServerId ?: fallbackServerId) to thumbKey

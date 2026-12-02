@@ -136,6 +136,7 @@ data class DailyMediaPlayDto(
     val users: List<String> = emptyList(),
     /** Whether the media item is currently present in the synced server library (`null` when unknown). */
     val mediaAvailable: Boolean? = null,
+    val serverId: String? = null,
 )
 
 @Serializable
@@ -173,6 +174,7 @@ data class TopMediaStatDto(
     val uniqueViewers: Int? = null,
     /** Release year of the media item when available. */
     val year: Int? = null,
+    val serverId: String? = null,
 )
 
 @Serializable
@@ -231,6 +233,7 @@ data class RewatchedMediaStatDto(
     val rewatchCount: Long? = null,
     /** Distinct canonical viewers who completed the item at least twice (admin server-wide only; omitted for scoped users). */
     val uniqueRewatchers: Int? = null,
+    val serverId: String? = null,
 )
 
 @Serializable
@@ -311,6 +314,7 @@ data class WrappedStandoutPickDto(
     val pauseDurationSec: Long,
     val sessionCount: Int,
     val completionPercent: Double,
+    val serverId: String? = null,
 )
 
 @Serializable
@@ -324,6 +328,7 @@ data class WrappedInstantWatchDto(
     val arrivalDeltaSec: Long,
     val addedAtMs: Long,
     val startedAtMs: Long,
+    val serverId: String? = null,
 )
 
 @Serializable
@@ -338,6 +343,7 @@ data class WrappedLongestUnbrokenDto(
     val watchDurationSec: Long,
     val pauseDurationSec: Long,
     val completionPercent: Double,
+    val serverId: String? = null,
 )
 
 @Serializable
@@ -371,6 +377,7 @@ data class WrappedNightOwlDto(
     /** Local finish time formatted as `HH:mm` in [timeZone]. */
     val localTime: String,
     val timeZone: String,
+    val serverId: String? = null,
 )
 
 @Serializable

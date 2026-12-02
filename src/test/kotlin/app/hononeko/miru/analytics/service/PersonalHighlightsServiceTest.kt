@@ -1,9 +1,13 @@
 package app.hononeko.miru.analytics.service
 
+import app.hononeko.miru.MiruJson
 import app.hononeko.miru.analytics.cache.StatsResultCache
 import app.hononeko.miru.analytics.cache.invalidatingStats
 import app.hononeko.miru.analytics.patterns.CURRENT_HIGHLIGHTS_DETECTOR_VERSION
+import app.hononeko.miru.analytics.patterns.CalendarHighlightWindow
+import app.hononeko.miru.analytics.patterns.snapshotWindowKey
 import app.hononeko.miru.analytics.persistence.ExposedPersonalHighlightsSnapshotRepository
+import app.hononeko.miru.analytics.persistence.PersonalHighlightsSnapshotRecord
 import app.hononeko.miru.auth.AuthSource
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.auth.MiruRole
@@ -296,7 +300,7 @@ class PersonalHighlightsServiceTest :
                 val saved = snapshots.find("account:acc-alice", "2026:halloween", "America/New_York").shouldBeRight().shouldNotBeNull()
                 saved.computedAtMs shouldBe fixedNow
                 saved.detectorVersion shouldBe CURRENT_HIGHLIGHTS_DETECTOR_VERSION
-                CURRENT_HIGHLIGHTS_DETECTOR_VERSION shouldBe 3
+                CURRENT_HIGHLIGHTS_DETECTOR_VERSION shouldBe 4
 
                 val alice =
                     MiruPrincipal(
@@ -314,5 +318,111 @@ class PersonalHighlightsServiceTest :
             } finally {
                 scope.cancel()
             }
+        }
+
+        test("resolves stale episode ratingKey in cached personal_highlights_snapshots to live show target at read time") {
+            val h = db()
+            seedTopology(h)
+            val history = ExposedPlaybackHistoryRepository(h)
+            val snapshots = ExposedPersonalHighlightsSnapshotRepository(h)
+            val accounts = ExposedAuthAccountRepository(h)
+            val prefs = ExposedUserPreferencesRepository(h)
+            val library = ExposedLibraryRepository(h)
+
+            library
+                .upsertSection(
+                    LibrarySectionRecord(
+                        serverId = "srv-1",
+                        sectionKey = "2",
+                        title = "TV Shows",
+                        sectionType = "show",
+                        updatedAtMs = 1_000L,
+                    ),
+                ).shouldBeRight()
+            library
+                .upsertMediaItems(
+                    listOf(
+                        MediaItemCacheRecord(
+                            serverId = "srv-1",
+                            ratingKey = "ep-live-mentalist",
+                            sectionKey = "2",
+                            mediaType = "episode",
+                            title = "Pilot",
+                            grandparentTitle = "The Mentalist",
+                            grandparentRatingKey = "show-mentalist",
+                            thumbPath = "/library/metadata/show-mentalist/thumb/99",
+                            addedAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ),
+                ).shouldBeRight()
+
+            val fixedNow = Instant.parse("2026-08-20T12:00:00Z").toEpochMilli()
+            val windowKey =
+                snapshotWindowKey(java.time.LocalDate.of(2026, 8, 20), CalendarHighlightWindow.EVERGREEN)
+            val stalePayload =
+                PersonalHighlightsSnapshotPayload(
+                    window = "evergreen",
+                    title = "Your Highlights",
+                    theme = null,
+                    patterns =
+                        listOf(
+                            StoredWrappedPattern(
+                                id = "busiest_single_day:2026-08-18",
+                                kind = "busiest_single_day",
+                                family = "habits",
+                                eyebrow = "Busiest Day",
+                                surpriseScore = 88.0,
+                                headline = "Aug 18 Marathon",
+                                subtitle = "6 hours watching The Mentalist",
+                                metricLabel = "6 hrs",
+                                mediaRef =
+                                    StoredWrappedPatternMediaRef(
+                                        serverId = "srv-1",
+                                        ratingKey = "ep-stale-recycled",
+                                        mediaType = "show",
+                                        title = "The Mentalist",
+                                        thumbPath = "/library/metadata/ep-stale-recycled/thumb/1",
+                                    ),
+                            ),
+                        ),
+                )
+            snapshots
+                .upsert(
+                    PersonalHighlightsSnapshotRecord(
+                        viewerScopeKey = "account:acc-alice",
+                        windowKey = windowKey,
+                        timeZoneId = "America/New_York",
+                        detectorVersion = CURRENT_HIGHLIGHTS_DETECTOR_VERSION,
+                        payloadJson = MiruJson.encodeToString(PersonalHighlightsSnapshotPayload.serializer(), stalePayload),
+                        computedAtMs = fixedNow - 1_000L,
+                        sourcePlayCount = 10L,
+                        sourceMaxStoppedAtMs = fixedNow - 2_000L,
+                    ),
+                ).shouldBeRight()
+
+            val service =
+                PersonalHighlightsService(
+                    analyticsQueryRepository = history,
+                    snapshotRepository = snapshots,
+                    authAccountRepository = accounts,
+                    userPreferencesRepository = prefs,
+                    libraryRepository = library,
+                    clock = { fixedNow },
+                )
+            val alice =
+                MiruPrincipal(
+                    accountId = "acc-alice",
+                    username = "alice",
+                    role = MiruRole.USER,
+                    linkedMediaUserIds = setOf("u-1"),
+                )
+            val response = service.getCurrentHighlights(alice).shouldBeRight()
+            val mediaRef = response.patterns.single().mediaRef.shouldNotBeNull()
+            mediaRef.ratingKey shouldBe "show-mentalist"
+            mediaRef.serverId shouldBe "srv-1"
+            mediaRef.mediaAvailable shouldBe true
+            mediaRef.thumbUrl shouldBe "/api/v1/media/show-mentalist/thumb"
+            mediaRef.thumbPath.shouldBeNull()
         }
     })

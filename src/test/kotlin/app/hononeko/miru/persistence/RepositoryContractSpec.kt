@@ -38,12 +38,15 @@ import app.hononeko.miru.persistence.model.MediaMetadataRecord
 import app.hononeko.miru.persistence.model.MediaPlayRow
 import app.hononeko.miru.persistence.model.MediaPlaySummary
 import app.hononeko.miru.persistence.model.MediaServerRecord
+import app.hononeko.miru.persistence.model.MovieTargetLookup
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.PlayerRecord
 import app.hononeko.miru.persistence.model.ResolvedLibraryAccess
+import app.hononeko.miru.persistence.model.ResolvedMediaTarget
 import app.hononeko.miru.persistence.model.SectionStaleSummaryRecord
 import app.hononeko.miru.persistence.model.SessionFinalizationOutcome
 import app.hononeko.miru.persistence.model.SessionFinalizationRequest
+import app.hononeko.miru.persistence.model.ShowTargetLookup
 import app.hononeko.miru.persistence.model.StaleMediaItemRecord
 import app.hononeko.miru.persistence.model.StaleMediaReportRecord
 import app.hononeko.miru.persistence.model.StaleMediaSort
@@ -2143,6 +2146,160 @@ private fun FunSpecRootScope.libraryMediaAvailabilityTests(ctxProvider: () -> Co
                 .findLatestByRatingKey("rk-1", allowedUserIds = setOf("u-1"), serverId = "srv-2")
                 .shouldBeRight()
                 .shouldBeNull()
+        }
+
+        test(
+            "resolveLiveShowTargets, resolveLiveMovieTargets, and findSectionKeysByRatingKey " +
+                "handle live, stale, Unicode, and multi-server targets",
+        ) {
+            val ctx = ctxProvider()
+            ctx.servers.upsert(sampleServer(id = "srv-1", machineId = "mach-1")).shouldBeRight()
+            ctx.servers.upsert(sampleServer(id = "srv-2", machineId = "mach-2")).shouldBeRight()
+
+            ctx.library
+                .upsertMediaItems(
+                    listOf(
+                        MediaItemCacheRecord(
+                            serverId = "srv-1",
+                            ratingKey = "ep-live-1",
+                            sectionKey = "2",
+                            mediaType = "episode",
+                            title = "Pilot",
+                            grandparentTitle = "The Mentalist",
+                            grandparentRatingKey = "show-mentalist-1",
+                            thumbPath = "/library/metadata/show-mentalist-1/thumb/1",
+                            addedAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = "srv-2",
+                            ratingKey = "ep-live-2",
+                            sectionKey = "20",
+                            mediaType = "episode",
+                            title = "Pilot",
+                            grandparentTitle = "The Mentalist",
+                            grandparentRatingKey = "show-mentalist-2",
+                            thumbPath = null,
+                            addedAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = "srv-1",
+                            ratingKey = "ep-poke",
+                            sectionKey = "2",
+                            mediaType = "episode",
+                            title = "I Choose You",
+                            grandparentTitle = "Pokémon",
+                            grandparentRatingKey = "show-pokemon",
+                            thumbPath = "/library/metadata/show-pokemon/thumb/1",
+                            addedAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = "srv-1",
+                            ratingKey = "show-direct",
+                            sectionKey = "2",
+                            mediaType = "show",
+                            title = "Andor",
+                            thumbPath = "/library/metadata/show-direct/thumb/1",
+                            addedAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = "srv-1",
+                            ratingKey = "mov-live",
+                            sectionKey = "1",
+                            mediaType = "movie",
+                            title = "Inception",
+                            year = 2010,
+                            thumbPath = "/library/metadata/mov-live/thumb/1",
+                            addedAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = "srv-1",
+                            ratingKey = "mov-dune-1984",
+                            sectionKey = "1",
+                            mediaType = "movie",
+                            title = "Dune",
+                            year = 1984,
+                            thumbPath = "/library/metadata/mov-dune-1984/thumb/1",
+                            addedAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = "srv-1",
+                            ratingKey = "mov-dune-2021",
+                            sectionKey = "1",
+                            mediaType = "movie",
+                            title = "Dune",
+                            year = 2021,
+                            thumbPath = "/library/metadata/mov-dune-2021/thumb/1",
+                            addedAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = "srv-2",
+                            ratingKey = "mov-amelie",
+                            sectionKey = "10",
+                            mediaType = "movie",
+                            title = "Amélie",
+                            year = 2001,
+                            thumbPath = "/library/metadata/mov-amelie/thumb/1",
+                            addedAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ),
+                ).shouldBeRight()
+
+            val lookupAlreadyShow = ShowTargetLookup("srv-1", "show-mentalist-1", "The Mentalist")
+            val lookupDirectShowRow = ShowTargetLookup("srv-1", "show-direct", "Andor")
+            val lookupLiveEp = ShowTargetLookup("srv-1", "ep-live-1", "The Mentalist")
+            val lookupStalePreferSrv2 = ShowTargetLookup("srv-2", "ep-stale-99", "  the mentalist  ")
+            val lookupStaleUnicode = ShowTargetLookup("srv-1", "ep-stale-poke", "POKÉMON")
+            val lookupDeletedShow = ShowTargetLookup("srv-1", "ep-deleted", "Deleted Forever")
+
+            val showResolved =
+                ctx.library
+                    .resolveLiveShowTargets(
+                        listOf(
+                            lookupAlreadyShow,
+                            lookupDirectShowRow,
+                            lookupLiveEp,
+                            lookupStalePreferSrv2,
+                            lookupStaleUnicode,
+                            lookupDeletedShow,
+                        ),
+                    ).shouldBeRight()
+            showResolved[lookupAlreadyShow] shouldBe ResolvedMediaTarget("srv-1", "show-mentalist-1", hasThumb = true)
+            showResolved[lookupDirectShowRow] shouldBe ResolvedMediaTarget("srv-1", "show-direct", hasThumb = true)
+            showResolved[lookupLiveEp] shouldBe ResolvedMediaTarget("srv-1", "show-mentalist-1", hasThumb = true)
+            showResolved[lookupStalePreferSrv2] shouldBe ResolvedMediaTarget("srv-2", "show-mentalist-2", hasThumb = false)
+            showResolved[lookupStaleUnicode] shouldBe ResolvedMediaTarget("srv-1", "show-pokemon", hasThumb = true)
+            showResolved[lookupDeletedShow].shouldBeNull()
+
+            // Respects scopeServerId
+            val scopedShows =
+                ctx.library.resolveLiveShowTargets(listOf(lookupStalePreferSrv2), scopeServerId = "srv-1").shouldBeRight()
+            scopedShows[lookupStalePreferSrv2] shouldBe ResolvedMediaTarget("srv-1", "show-mentalist-1", hasThumb = true)
+
+            // Movie target resolution
+            val movLive = MovieTargetLookup("srv-1", "mov-live", "Inception", 2010)
+            val movStaleYear = MovieTargetLookup("srv-1", "mov-old-dune", "Dune", 2021)
+            val movStaleAmbiguousNullYear = MovieTargetLookup("srv-1", "mov-old-dune-2", "Dune", null)
+            val movStaleUnambiguousNullYear = MovieTargetLookup("srv-1", "mov-old-amelie", "AMÉLIE", null)
+            val movieResolved =
+                ctx.library
+                    .resolveLiveMovieTargets(
+                        listOf(movLive, movStaleYear, movStaleAmbiguousNullYear, movStaleUnambiguousNullYear),
+                    ).shouldBeRight()
+            movieResolved[movLive].shouldBeNull() // Already live -> skipped
+            movieResolved[movStaleYear] shouldBe ResolvedMediaTarget("srv-1", "mov-dune-2021", hasThumb = true)
+            movieResolved[movStaleAmbiguousNullYear].shouldBeNull() // Ambiguous remakes
+            movieResolved[movStaleUnambiguousNullYear] shouldBe ResolvedMediaTarget("srv-2", "mov-amelie", hasThumb = true)
+
+            // findSectionKeysByRatingKey resolves grandparentRatingKey straight from media_items_cache
+            ctx.library.findSectionKeysByRatingKey("show-mentalist-1").shouldBeRight() shouldBe setOf("srv-1" to "2")
         }
     }
 }

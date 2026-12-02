@@ -540,6 +540,25 @@ data class GrandparentItemRecord(
     val ratingKey: String,
 )
 
+data class ShowTargetLookup(
+    val preferredServerId: String?,
+    val ratingKey: String,
+    val title: String,
+)
+
+data class MovieTargetLookup(
+    val preferredServerId: String?,
+    val ratingKey: String,
+    val title: String,
+    val year: Int? = null,
+)
+
+data class ResolvedMediaTarget(
+    val serverId: String,
+    val ratingKey: String,
+    val hasThumb: Boolean = false,
+)
+
 data class UserLibraryAccessRecord(
     val serverId: String,
     val externalUserId: String,

@@ -2255,6 +2255,7 @@ export interface components {
             users: string[];
             /** @description Whether the media item is present in Miru's synced library cache (`false` when known removed after a completed library sync; `null`/omitted when unknown). */
             mediaAvailable?: boolean | null;
+            serverId?: string | null;
         };
         DailyUserPlayDto: {
             userId: string;
@@ -2300,6 +2301,7 @@ export interface components {
             uniqueViewers?: number | null;
             /** @description Release year of the media item when available. */
             year?: number | null;
+            serverId?: string | null;
         };
         PlatformStatDto: {
             platform: string;
@@ -2365,6 +2367,7 @@ export interface components {
             rewatchCount?: number | null;
             /** @description Distinct canonical viewers who completed the item at least twice (populated only on admin server-wide responses; omitted on scoped user requests). */
             uniqueRewatchers?: number | null;
+            serverId?: string | null;
         };
         HeatmapCellDto: {
             /**
@@ -2509,6 +2512,7 @@ export interface components {
             sessionCount: number;
             /** Format: double */
             completionPercent: number;
+            serverId?: string | null;
         };
         WrappedInstantWatchDto: {
             ratingKey: string;
@@ -2522,6 +2526,7 @@ export interface components {
             addedAtMs: number;
             /** Format: int64 */
             startedAtMs: number;
+            serverId?: string | null;
         };
         WrappedLongestUnbrokenDto: {
             ratingKey: string;
@@ -2537,6 +2542,7 @@ export interface components {
             pauseDurationSec: number;
             /** Format: double */
             completionPercent: number;
+            serverId?: string | null;
         };
         WrappedMovieMarathonDto: {
             movieCount: number;
@@ -2567,6 +2573,7 @@ export interface components {
             /** @description Local finish time formatted as `HH:mm` in `timeZone`. */
             localTime: string;
             timeZone: string;
+            serverId?: string | null;
         };
         WrappedHighlightsDto: {
             standoutPick?: components["schemas"]["WrappedStandoutPickDto"] | null;
@@ -6927,6 +6934,8 @@ export interface operations {
             query?: {
                 /** @description Optional media server ID to target when multiple servers are configured */
                 serverId?: string;
+                /** @description When true, skip upstream media-server lookups and return Miru's recorded archived playback stats for this ratingKey. */
+                archived?: boolean;
             };
             header?: never;
             path: {

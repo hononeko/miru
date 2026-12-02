@@ -18,7 +18,7 @@ import kotlin.math.max
 import kotlin.math.min
 
 /** Increment whenever detector logic or payload semantics change to auto-invalidate persisted snapshots. */
-const val CURRENT_DETECTOR_VERSION = 5
+const val CURRENT_DETECTOR_VERSION = 6
 
 private const val MILLIS_PER_SECOND_DOUBLE = 1_000.0
 private const val MILLIS_PER_SECOND_LONG = 1_000L
@@ -342,6 +342,14 @@ internal fun aggregateCompletedTitles(
         val eff = effectiveCompletions(completedPlays, watchRatioBp, watchedThresholdPercent)
         if (eff < 1L) continue
         val latest = groupPlays.last()
+        val showTargetPlay =
+            if (!isMovie) {
+                groupPlays.lastOrNull { !it.grandparentRatingKey.isNullOrBlank() }
+            } else {
+                null
+            }
+        val resolvedServerId = showTargetPlay?.serverId ?: latest.serverId
+        val resolvedRatingKey = showTargetPlay?.grandparentRatingKey?.trim() ?: latest.ratingKey
         val thumbPath = groupPlays.lastOrNull { !it.thumbPath.isNullOrBlank() }?.thumbPath
         val displayTitle =
             if (isMovie) {
@@ -353,8 +361,8 @@ internal fun aggregateCompletedTitles(
             CompletedTitleAggregate(
                 mediaType = if (isMovie) "movie" else "show",
                 mediaKey = mediaKey,
-                serverId = latest.serverId,
-                ratingKey = latest.ratingKey,
+                serverId = resolvedServerId,
+                ratingKey = resolvedRatingKey,
                 title = displayTitle,
                 year = if (isMovie) latest.year else null,
                 thumbPath = thumbPath,

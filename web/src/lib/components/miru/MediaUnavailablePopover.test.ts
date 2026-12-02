@@ -70,7 +70,8 @@ describe('MediaUnavailablePopover', () => {
 			preferSeries: false,
 			title: 'Spirited Away',
 			serverName: 'Main Plex',
-			forceFetch: true
+			forceFetch: true,
+			archivedOnly: true
 		});
 
 		openSpy.mockRestore();

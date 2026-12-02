@@ -2,6 +2,12 @@ package app.hononeko.miru.http
 
 import app.hononeko.miru.MiruJson
 import app.hononeko.miru.analytics.cache.StatsResultCache
+import app.hononeko.miru.analytics.patterns.CURRENT_DETECTOR_VERSION
+import app.hononeko.miru.analytics.persistence.ExposedWrappedSnapshotRepository
+import app.hononeko.miru.analytics.persistence.WrappedSnapshotRecord
+import app.hononeko.miru.analytics.service.StoredWrappedPattern
+import app.hononeko.miru.analytics.service.StoredWrappedPatternMediaRef
+import app.hononeko.miru.analytics.service.WrappedPatternsSnapshotPayload
 import app.hononeko.miru.analytics.http.ClientStatsResponse
 import app.hononeko.miru.analytics.http.HeatmapStatsResponse
 import app.hononeko.miru.analytics.http.HistoryDetailResponse
@@ -83,6 +89,7 @@ private class HistoryTestHarness(
     val userRepo: ExposedUserRepository,
     val historyRepo: ExposedPlaybackHistoryRepository,
     val libraryRepo: ExposedLibraryRepository,
+    val wrappedSnapshotRepo: ExposedWrappedSnapshotRepository,
     val authService: AuthService,
     val analyticsServices: AnalyticsServices,
     val appConfig: AppConfig,
@@ -107,6 +114,7 @@ private fun createHistoryHarness(
     val accountRepo = ExposedAuthAccountRepository(handle)
     val serverRepo = ExposedMediaServerRepository(handle)
     val libraryRepo = ExposedLibraryRepository(handle)
+    val wrappedSnapshotRepo = ExposedWrappedSnapshotRepository(handle)
     val preferencesRepo = ExposedUserPreferencesRepository(handle)
     val authConfig =
         AuthConfig(
@@ -134,6 +142,7 @@ private fun createHistoryHarness(
             statsCache = StatsResultCache(),
             libraryRepository = libraryRepo,
             userPreferencesRepository = preferencesRepo,
+            wrappedSnapshotRepository = wrappedSnapshotRepo,
         )
     val appConfig =
         AppConfig(
@@ -150,6 +159,7 @@ private fun createHistoryHarness(
         userRepo = userRepo,
         historyRepo = historyRepo,
         libraryRepo = libraryRepo,
+        wrappedSnapshotRepo = wrappedSnapshotRepo,
         authService = authService,
         analyticsServices = analyticsServices,
         appConfig = appConfig,
@@ -2145,11 +2155,11 @@ class HistoryStatsRoutesTest :
                     overview.topMovies.associate { it.ratingKey to it.mediaAvailable } shouldBe
                         mapOf("mov-deleted" to false, "mov-present" to true)
                     overview.topShows.associate { it.ratingKey to it.mediaAvailable } shouldBe
-                        mapOf("ep-present" to true)
+                        mapOf("show-present" to true)
                     overview.playsPerDay
                         .flatMap { it.media }
                         .associate { it.ratingKey to it.mediaAvailable } shouldBe
-                        mapOf("mov-deleted" to false, "mov-present" to true, "ep-present" to true)
+                        mapOf("mov-deleted" to false, "mov-present" to true, "show-present" to true)
 
                     val userStats =
                         MiruJson.decodeFromString<UserStatsResponse>(
@@ -3251,5 +3261,194 @@ class HistoryStatsRoutesTest :
                 fromMs = Instant.parse("2026-04-04T00:00:00Z").toEpochMilli(),
                 toMs = Instant.parse("2026-04-06T00:00:00Z").toEpochMilli(),
             ) shouldBe false
+        }
+
+        test("resolves stale show episode keys to live show targets across overview, daily media, user stats, and wrapped snapshots") {
+            val nowMs = Instant.parse("2026-08-20T12:00:00Z").toEpochMilli()
+            createHistoryHarness(clock = { nowMs }).use { harness ->
+                val adminLogin = harness.authService.setupInitialAdmin("admin", "Admin-strong-password-123").shouldBeRight()
+                harness.serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-1",
+                            name = "Plex",
+                            serverType = "PLEX",
+                            machineId = "mach-1",
+                            baseUrl = "http://plex.local:32400",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                harness.userRepo
+                    .upsert(
+                        UserRecord(
+                            id = "u-1",
+                            serverId = "srv-1",
+                            externalUserId = "101",
+                            username = "alice",
+                            displayName = "Alice",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                harness.libraryRepo
+                    .upsertSection(
+                        LibrarySectionRecord(
+                            serverId = "srv-1",
+                            sectionKey = "2",
+                            title = "TV Shows",
+                            sectionType = "show",
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                harness.libraryRepo
+                    .upsertMediaItems(
+                        listOf(
+                            MediaItemCacheRecord(
+                                serverId = "srv-1",
+                                ratingKey = "ep-live-mentalist-s01e01",
+                                sectionKey = "2",
+                                mediaType = "episode",
+                                title = "Pilot",
+                                grandparentTitle = "The Mentalist",
+                                grandparentRatingKey = "show-mentalist",
+                                thumbPath = "/library/metadata/show-mentalist/thumb/99",
+                                addedAtMs = 1_000L,
+                                updatedAtMs = 1_000L,
+                            ),
+                        ),
+                    ).shouldBeRight()
+
+                // Historical episode plays recorded with stale/recycled episode ratingKeys
+                val aug18Start = Instant.parse("2026-08-18T18:00:00Z").toEpochMilli()
+                for (i in 1..3) {
+                    val epKey = "ep-stale-$i"
+                    val startedAt = aug18Start + (i - 1) * 3_000_000L
+                    harness.historyRepo
+                        .insert(
+                            PlaybackHistoryRecord(
+                                id = "h-mentalist-$i",
+                                serverId = "srv-1",
+                                userId = "u-1",
+                                media =
+                                    MediaMetadataRecord(
+                                        ratingKey = epKey,
+                                        mediaType = "episode",
+                                        title = "Episode $i",
+                                        parentTitle = "Season 1",
+                                        grandparentTitle = "The Mentalist",
+                                        parentIndex = 1,
+                                        mediaIndex = i,
+                                        thumbPath = "/library/metadata/$epKey/thumb/1",
+                                        librarySectionKey = "2",
+                                        durationMs = 2_700_000L,
+                                    ),
+                                viewOffsetMs = 2_700_000L,
+                                watchedDurationSec = 2_700,
+                                completionPercent = 100.0,
+                                isWatched = true,
+                                streamTech = StreamTechRecord(streamDecision = "direct_play", hwTranscode = false),
+                                player = PlayerRecord(playerName = "Web", playerPlatform = "Web", playerProduct = "Plex Web"),
+                                startedAtMs = startedAt,
+                                stoppedAtMs = startedAt + 2_700_000L,
+                            ),
+                        ).shouldBeRight()
+                }
+
+                // Seed a stale persisted Wrapped snapshot with busiest_single_day pointing to a stale episode ratingKey
+                val staleWrappedPayload =
+                    WrappedPatternsSnapshotPayload(
+                        patterns =
+                            listOf(
+                                StoredWrappedPattern(
+                                    id = "busiest_single_day:2026-08-18",
+                                    kind = "busiest_single_day",
+                                    family = "habits",
+                                    eyebrow = "Busiest Day",
+                                    surpriseScore = 90.0,
+                                    headline = "Aug 18 Marathon",
+                                    subtitle = "3 episodes of The Mentalist",
+                                    metricLabel = "2h 15m",
+                                    mediaRef =
+                                        StoredWrappedPatternMediaRef(
+                                            serverId = "srv-1",
+                                            ratingKey = "ep-stale-3",
+                                            mediaType = "show",
+                                            title = "The Mentalist",
+                                            thumbPath = "/library/metadata/ep-stale-3/thumb/1",
+                                        ),
+                                ),
+                            ),
+                    )
+                harness.wrappedSnapshotRepo
+                    .upsert(
+                        WrappedSnapshotRecord(
+                            viewerScopeKey = "users:u-1",
+                            utcYear = 2026,
+                            timeZoneId = "",
+                            detectorVersion = CURRENT_DETECTOR_VERSION,
+                            payloadJson = MiruJson.encodeToString(WrappedPatternsSnapshotPayload.serializer(), staleWrappedPayload),
+                            computedAtMs = nowMs - 1_000L,
+                            sourcePlayCount = 3L,
+                            sourceMaxStoppedAtMs = aug18Start + 8_700_000L,
+                        ),
+                    ).shouldBeRight()
+
+                testApplication {
+                    setupApp(harness)
+
+                    val overview =
+                        MiruJson.decodeFromString<OverviewStatsResponse>(
+                            client
+                                .get("/api/v1/stats/overview?range=7d") {
+                                    cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                                }.bodyAsText(),
+                        )
+                    val overviewShow = overview.topShows.single()
+                    overviewShow.ratingKey shouldBe "show-mentalist"
+                    overviewShow.serverId shouldBe "srv-1"
+                    overviewShow.mediaAvailable shouldBe true
+                    overviewShow.thumbUrl shouldBe "/api/v1/media/show-mentalist/thumb"
+
+                    val dailyShow = overview.playsPerDay.flatMap { it.media }.single()
+                    dailyShow.ratingKey shouldBe "show-mentalist"
+                    dailyShow.serverId shouldBe "srv-1"
+                    dailyShow.mediaAvailable shouldBe true
+
+                    val userStats =
+                        MiruJson.decodeFromString<UserStatsResponse>(
+                            client
+                                .get("/api/v1/users/u-1/stats?range=7d") {
+                                    cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                                }.bodyAsText(),
+                        )
+                    val userTopShow = userStats.topShows.single()
+                    userTopShow.ratingKey shouldBe "show-mentalist"
+                    userTopShow.serverId shouldBe "srv-1"
+                    userTopShow.mediaAvailable shouldBe true
+                    userTopShow.thumbUrl shouldBe "/api/v1/media/show-mentalist/thumb"
+
+                    val wrapped =
+                        MiruJson.decodeFromString<WrappedStatsResponse>(
+                            client
+                                .get("/api/v1/stats/wrapped/2026?userId=u-1") {
+                                    cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                                }.bodyAsText(),
+                        )
+                    val wrappedShow = wrapped.topShows.single()
+                    wrappedShow.ratingKey shouldBe "show-mentalist"
+                    wrappedShow.serverId shouldBe "srv-1"
+                    wrappedShow.mediaAvailable shouldBe true
+                    wrappedShow.thumbUrl shouldBe "/api/v1/media/show-mentalist/thumb"
+
+                    val busiestPattern = wrapped.patterns.shouldNotBeNull().single { it.kind == "busiest_single_day" }
+                    val patternRef = busiestPattern.mediaRef.shouldNotBeNull()
+                    patternRef.ratingKey shouldBe "show-mentalist"
+                    patternRef.serverId shouldBe "srv-1"
+                    patternRef.mediaAvailable shouldBe true
+                    patternRef.thumbUrl shouldBe "/api/v1/media/show-mentalist/thumb"
+                    patternRef.thumbPath.shouldBeNull()
+                }
+            }
         }
     })

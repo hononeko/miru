@@ -51,7 +51,7 @@ class WrappedStatsService(
     clock: () -> Long = System::currentTimeMillis,
     private val authAccountRepository: AuthAccountRepository? = null,
     statsCache: StatsResultCache? = null,
-    libraryRepository: LibraryRepository? = null,
+    private val libraryRepository: LibraryRepository? = null,
     private val watchedThresholdPercent: Int = DEFAULT_WATCHED_THRESHOLD_PERCENT,
     private val userPreferencesRepository: UserPreferencesRepository? = null,
     wrappedSnapshotRepository: WrappedSnapshotRepository? = null,
@@ -236,22 +236,31 @@ class WrappedStatsService(
                     null
                 }
 
+            val resolvedTopMovies = scopeSupport.resolveTopMovieCandidates(topMedia.topMovies, scopeServerId = normalizedServerId)
+            val resolvedTopShows = scopeSupport.resolveTopShowCandidates(topMedia.topShows, scopeServerId = normalizedServerId)
+            val resolvedMostRewatched = scopeSupport.resolveRewatchedMovieCandidates(mostRewatched, scopeServerId = normalizedServerId)
+            val resolvedHighlights = scopeSupport.resolveHighlightsMovieTargets(highlightsResult, scopeServerId = normalizedServerId)
+            val resolvedPatterns =
+                storedPatterns?.let {
+                    resolveStoredPatternTargets(it, libraryRepository, scopeServerId = normalizedServerId)
+                }
+
             val decisionSummary = summarizeDecisions(dailyPlayback.decisions, metric)
             val calendar = summarizeWrappedCalendar(effectiveDailyBuckets, metric)
             val availabilityKeys = HashSet<Pair<String?, String>>()
-            topMedia.topMovies.forEach { availabilityKeys += (it.serverId ?: normalizedServerId) to it.ratingKey }
-            topMedia.topShows.forEach { availabilityKeys += (it.serverId ?: normalizedServerId) to it.ratingKey }
-            mostRewatched.forEach { availabilityKeys += (it.serverId ?: normalizedServerId) to it.ratingKey }
-            highlightsResult?.referencedMediaKeys(normalizedServerId)?.forEach { availabilityKeys += it }
-            storedPatterns?.forEach { pattern ->
-                pattern.mediaRef?.let { ref ->
+            resolvedTopMovies.forEach { availabilityKeys += (it.serverId ?: normalizedServerId) to it.ratingKey }
+            resolvedTopShows.forEach { availabilityKeys += (it.serverId ?: normalizedServerId) to it.ratingKey }
+            resolvedMostRewatched.forEach { availabilityKeys += (it.serverId ?: normalizedServerId) to it.ratingKey }
+            resolvedHighlights?.referencedMediaKeys(normalizedServerId)?.forEach { availabilityKeys += it }
+            resolvedPatterns?.forEach { resolved ->
+                resolved.pattern.mediaRef?.let { ref ->
                     availabilityKeys += (ref.serverId.ifBlank { null }) to ref.ratingKey
                 }
             }
             val mediaAvailability = scopeSupport.resolveMediaAvailability(availabilityKeys)
             val patternDtos =
-                storedPatterns
-                    ?.map { it.toDto(mediaAvailability) }
+                resolvedPatterns
+                    ?.map { it.pattern.toDto(mediaAvailability, it.resolvedTarget) }
                     ?.takeIf { it.isNotEmpty() }
 
             val includeViewerCounts = scopedUserIds == null && principal.isAdmin()
@@ -271,9 +280,9 @@ class WrappedStatsService(
                 uniqueShowsCount = topMedia.uniqueShowsCount,
                 peakMonth = calendar.peakMonth,
                 peakDayOfWeek = calendar.peakDayOfWeek,
-                topMovies = buildTopMediaDtos(topMedia.topMovies, mediaAvailability, normalizedServerId, includeViewerCounts),
-                topShows = buildTopMediaDtos(topMedia.topShows, mediaAvailability, normalizedServerId, includeViewerCounts),
-                mostRewatched = buildMostRewatchedDtos(mostRewatched, mediaAvailability, normalizedServerId, includeViewerCounts),
+                topMovies = buildTopMediaDtos(resolvedTopMovies, mediaAvailability, normalizedServerId, includeViewerCounts),
+                topShows = buildTopMediaDtos(resolvedTopShows, mediaAvailability, normalizedServerId, includeViewerCounts),
+                mostRewatched = buildMostRewatchedDtos(resolvedMostRewatched, mediaAvailability, normalizedServerId, includeViewerCounts),
                 topPlatforms =
                     buildTopPlatformsFromRollup(
                         platforms = dimensions.platforms,
@@ -291,7 +300,7 @@ class WrappedStatsService(
                 decisionBreakdown = decisionSummary.decisionBreakdown,
                 playsByMonth = calendar.playsByMonth,
                 topMoviesRankingMode = topMedia.topMoviesRankingMode?.code,
-                highlights = highlightsResult?.toDto(mediaAvailability, normalizedServerId),
+                highlights = resolvedHighlights?.toDto(mediaAvailability, normalizedServerId),
                 patterns = patternDtos,
                 timeZone = normalizedTimeZoneId(effectiveZone),
             )

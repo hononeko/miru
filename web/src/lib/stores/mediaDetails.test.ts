@@ -536,4 +536,40 @@ describe('MediaDetailsModalStore', () => {
 		expect(archivedStore.isOpen).toBe(true);
 		expect(archivedStore.data?.removedFromServer).toBe(true);
 	});
+
+	it('forwards archived=true, keeps archived cache distinct from live cache, and skips preferSeries when archivedOnly is set', async () => {
+		authStore.authMode = 'none';
+		const calls: Array<{ key: string; serverId?: string | null; archived?: boolean }> = [];
+		const store = new MediaDetailsModalStore(async (key, serverId, options) => {
+			calls.push({ key, serverId, archived: options?.archived });
+			if (options?.archived) {
+				return {
+					...makeDetails(key, 'The Mentalist (Archived)'),
+					mediaType: 'episode',
+					removedFromServer: true
+				};
+			}
+			return makeDetails(key, 'Live Episode');
+		});
+
+		await store.open('ep-recycled', { serverId: 'srv-1' });
+		expect(store.data?.title).toBe('Live Episode');
+		store.close();
+
+		// Opening with archivedOnly=true must NOT hydrate from live cache, must pass { archived: true },
+		// and must NOT trigger a secondary preferSeries fetch even when preferSeries=true.
+		await store.open('ep-recycled', {
+			serverId: 'srv-1',
+			preferSeries: true,
+			forceFetch: true,
+			archivedOnly: true
+		});
+		expect(calls).toEqual([
+			{ key: 'ep-recycled', serverId: 'srv-1', archived: undefined },
+			{ key: 'ep-recycled', serverId: 'srv-1', archived: true }
+		]);
+		expect(store.isOpen).toBe(true);
+		expect(store.data?.title).toBe('The Mentalist (Archived)');
+		expect(store.data?.removedFromServer).toBe(true);
+	});
 });

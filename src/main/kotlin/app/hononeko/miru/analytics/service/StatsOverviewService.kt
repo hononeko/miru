@@ -289,9 +289,12 @@ class StatsOverviewService(
                         preloadedLinks = allLinks,
                     ).bind()
             val decisionSummary = summarizeDecisions(dailyPlayback.decisions, metric)
+            val resolvedTopMovies = scopeSupport.resolveTopMovieCandidates(topMedia.topMovies, scopeServerId = normalizedServerId)
+            val resolvedTopShows = scopeSupport.resolveTopShowCandidates(topMedia.topShows, scopeServerId = normalizedServerId)
+            dailyMedia?.resolveLiveTargets(scopeSupport, metric, fallbackServerId = normalizedServerId)
             val availabilityKeys = HashSet<Pair<String?, String>>()
-            topMedia.topMovies.forEach { availabilityKeys += (it.serverId ?: normalizedServerId) to it.ratingKey }
-            topMedia.topShows.forEach { availabilityKeys += (it.serverId ?: normalizedServerId) to it.ratingKey }
+            resolvedTopMovies.forEach { availabilityKeys += (it.serverId ?: normalizedServerId) to it.ratingKey }
+            resolvedTopShows.forEach { availabilityKeys += (it.serverId ?: normalizedServerId) to it.ratingKey }
             dailyMedia?.collectAvailabilityKeys(metric, fallbackServerId = normalizedServerId, target = availabilityKeys)
             val mediaAvailability = scopeSupport.resolveMediaAvailability(availabilityKeys)
 
@@ -314,8 +317,8 @@ class StatsOverviewService(
                 totalWatchDurationSec = decisionSummary.totalWatchDurationSec,
                 activeUsers = activeUserCount,
                 playsPerDay = playsPerDay,
-                topMovies = buildTopMediaDtos(topMedia.topMovies, mediaAvailability, normalizedServerId),
-                topShows = buildTopMediaDtos(topMedia.topShows, mediaAvailability, normalizedServerId),
+                topMovies = buildTopMediaDtos(resolvedTopMovies, mediaAvailability, normalizedServerId),
+                topShows = buildTopMediaDtos(resolvedTopShows, mediaAvailability, normalizedServerId),
                 decisionBreakdown = decisionSummary.decisionBreakdown,
             )
         }
@@ -379,10 +382,14 @@ class StatsOverviewService(
                         deactivatedAtMs = if (resolved.accountId != null) null else resolved.primaryProfile.deactivatedAtMs,
                     ).withShownName(resolved.primaryDisplayName)
             val decisionSummary = summarizeDecisions(dailyPlayback.decisions, metric)
+            val resolvedTopMovies = scopeSupport.resolveTopMovieCandidates(topMedia.topMovies, scopeServerId = normalizedServerId)
+            val resolvedTopShows = scopeSupport.resolveTopShowCandidates(topMedia.topShows, scopeServerId = normalizedServerId)
+            val resolvedMostRewatched = scopeSupport.resolveRewatchedMovieCandidates(mostRewatched, scopeServerId = normalizedServerId)
+            dailyMedia?.resolveLiveTargets(scopeSupport, metric, fallbackServerId = normalizedServerId)
             val availabilityKeys = HashSet<Pair<String?, String>>()
-            topMedia.topMovies.forEach { availabilityKeys += (it.serverId ?: normalizedServerId) to it.ratingKey }
-            topMedia.topShows.forEach { availabilityKeys += (it.serverId ?: normalizedServerId) to it.ratingKey }
-            mostRewatched.forEach { availabilityKeys += (it.serverId ?: normalizedServerId) to it.ratingKey }
+            resolvedTopMovies.forEach { availabilityKeys += (it.serverId ?: normalizedServerId) to it.ratingKey }
+            resolvedTopShows.forEach { availabilityKeys += (it.serverId ?: normalizedServerId) to it.ratingKey }
+            resolvedMostRewatched.forEach { availabilityKeys += (it.serverId ?: normalizedServerId) to it.ratingKey }
             dailyMedia?.collectAvailabilityKeys(metric, fallbackServerId = normalizedServerId, target = availabilityKeys)
             val mediaAvailability = scopeSupport.resolveMediaAvailability(availabilityKeys)
 
@@ -415,9 +422,9 @@ class StatsOverviewService(
                 longestBingeStreakDays = longestStreak,
                 maxDailyPlays = maxDailyPlays,
                 playsPerDay = playsPerDay,
-                topMovies = buildTopMediaDtos(topMedia.topMovies, mediaAvailability, normalizedServerId),
-                topShows = buildTopMediaDtos(topMedia.topShows, mediaAvailability, normalizedServerId),
-                mostRewatched = buildMostRewatchedDtos(mostRewatched, mediaAvailability, normalizedServerId),
+                topMovies = buildTopMediaDtos(resolvedTopMovies, mediaAvailability, normalizedServerId),
+                topShows = buildTopMediaDtos(resolvedTopShows, mediaAvailability, normalizedServerId),
+                mostRewatched = buildMostRewatchedDtos(resolvedMostRewatched, mediaAvailability, normalizedServerId),
                 decisionBreakdown = decisionSummary.decisionBreakdown,
                 topPlatforms =
                     buildTopPlatformsFromRollup(

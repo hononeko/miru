@@ -402,13 +402,14 @@
 										<button
 											type="button"
 											onclick={() => {
+												const sid = item.serverId?.trim() || selectedServerId || null;
 												close();
 												void mediaDetailsModal.open(item.ratingKey, {
 													preferSeries: item.mediaType === 'show',
-													...(selectedServerId ? { serverId: selectedServerId } : {}),
+													...(sid ? { serverId: sid } : {}),
 													mediaAvailable: item.mediaAvailable,
 													title: item.title,
-													serverName: selectedServerId ? serversStore.byId(selectedServerId)?.name : null
+													serverName: sid ? serversStore.byId(sid)?.name : null
 												});
 											}}
 											class="group flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg bg-elevated px-2.5 py-1.5 text-left transition-colors hover:bg-subtle/80"

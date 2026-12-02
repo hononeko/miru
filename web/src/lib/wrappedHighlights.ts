@@ -21,6 +21,7 @@ export interface WrappedHighlightMediaRef {
 	ratingKey: string;
 	title: string;
 	mediaAvailable?: boolean | null;
+	serverId?: string | null;
 }
 
 export interface WrappedHighlightCard {
@@ -412,7 +413,8 @@ export function buildHighlightCards(
 			media: {
 				ratingKey: iw.ratingKey,
 				title: iw.title,
-				mediaAvailable: iw.mediaAvailable
+				mediaAvailable: iw.mediaAvailable,
+				serverId: iw.serverId ?? null
 			}
 		});
 	}
@@ -428,7 +430,8 @@ export function buildHighlightCards(
 			media: {
 				ratingKey: lu.ratingKey,
 				title: lu.title,
-				mediaAvailable: lu.mediaAvailable
+				mediaAvailable: lu.mediaAvailable,
+				serverId: lu.serverId ?? null
 			}
 		});
 	}
@@ -474,7 +477,8 @@ export function buildHighlightCards(
 			media: {
 				ratingKey: no.ratingKey,
 				title: no.title,
-				mediaAvailable: no.mediaAvailable
+				mediaAvailable: no.mediaAvailable,
+				serverId: no.serverId ?? null
 			}
 		});
 	}
@@ -629,6 +633,7 @@ export function buildHighlightsAndPatternsDeck(
 		family: null,
 		mediaRef: card.media
 			? {
+					serverId: card.media.serverId ?? null,
 					ratingKey: card.media.ratingKey,
 					mediaType: 'movie',
 					title: card.media.title,

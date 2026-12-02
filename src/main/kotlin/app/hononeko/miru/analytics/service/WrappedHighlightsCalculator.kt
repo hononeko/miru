@@ -170,7 +170,8 @@ internal data class WrappedHighlightsResult(
         return WrappedHighlightsDto(
             standoutPick =
                 standoutPick?.let { pick ->
-                    val lookupKey = (pick.serverId.ifBlank { fallbackServerId }) to pick.ratingKey
+                    val effectiveServerId = pick.serverId.ifBlank { fallbackServerId }
+                    val lookupKey = effectiveServerId to pick.ratingKey
                     WrappedStandoutPickDto(
                         ratingKey = pick.ratingKey,
                         title = pick.title,
@@ -183,11 +184,13 @@ internal data class WrappedHighlightsResult(
                         pauseDurationSec = pick.pauseDurationSec,
                         sessionCount = pick.sessionCount,
                         completionPercent = pick.completionPercent,
+                        serverId = effectiveServerId,
                     )
                 },
             instantWatch =
                 instantWatch?.let { iw ->
-                    val lookupKey = (iw.serverId.ifBlank { fallbackServerId }) to iw.ratingKey
+                    val effectiveServerId = iw.serverId.ifBlank { fallbackServerId }
+                    val lookupKey = effectiveServerId to iw.ratingKey
                     WrappedInstantWatchDto(
                         ratingKey = iw.ratingKey,
                         title = iw.title,
@@ -197,11 +200,13 @@ internal data class WrappedHighlightsResult(
                         arrivalDeltaSec = iw.arrivalDeltaSec,
                         addedAtMs = iw.addedAtMs,
                         startedAtMs = iw.startedAtMs,
+                        serverId = effectiveServerId,
                     )
                 },
             longestUnbroken =
                 longestUnbroken?.let { lu ->
-                    val lookupKey = (lu.serverId.ifBlank { fallbackServerId }) to lu.ratingKey
+                    val effectiveServerId = lu.serverId.ifBlank { fallbackServerId }
+                    val lookupKey = effectiveServerId to lu.ratingKey
                     WrappedLongestUnbrokenDto(
                         ratingKey = lu.ratingKey,
                         title = lu.title,
@@ -212,6 +217,7 @@ internal data class WrappedHighlightsResult(
                         watchDurationSec = lu.watchDurationSec,
                         pauseDurationSec = lu.pauseDurationSec,
                         completionPercent = lu.completionPercent,
+                        serverId = effectiveServerId,
                     )
                 },
             movieMarathon =
@@ -237,7 +243,8 @@ internal data class WrappedHighlightsResult(
                 },
             nightOwl =
                 nightOwl?.let { no ->
-                    val lookupKey = (no.serverId.ifBlank { fallbackServerId }) to no.ratingKey
+                    val effectiveServerId = no.serverId.ifBlank { fallbackServerId }
+                    val lookupKey = effectiveServerId to no.ratingKey
                     WrappedNightOwlDto(
                         ratingKey = no.ratingKey,
                         title = no.title,
@@ -247,6 +254,7 @@ internal data class WrappedHighlightsResult(
                         stoppedAtMs = no.stoppedAtMs,
                         localTime = no.localTime,
                         timeZone = no.timeZone,
+                        serverId = effectiveServerId,
                     )
                 },
         )

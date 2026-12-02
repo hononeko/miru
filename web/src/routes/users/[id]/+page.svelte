@@ -822,11 +822,12 @@
 									<button
 										type="button"
 										onclick={(e) => {
+											const sid = item.serverId?.trim() || userServerId || null;
 											void mediaDetailsModal.open(item.ratingKey, {
-												...(userServerId ? { serverId: userServerId } : {}),
+												...(sid ? { serverId: sid } : {}),
 												mediaAvailable: item.mediaAvailable,
 												title: item.grandparentTitle ? `${item.grandparentTitle} · ${item.title}` : item.title,
-												serverName: userServerId ? serversStore.byId(userServerId)?.name : null,
+												serverName: sid ? serversStore.byId(sid)?.name : null,
 												anchorEl: e.currentTarget
 											});
 										}}

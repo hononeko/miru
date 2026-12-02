@@ -2,7 +2,11 @@ import { api, MiruApiError, unwrap } from '$api/client';
 import type { MediaDetailsResponse } from '$api/types';
 import { readRouteCache, writeRouteCache } from '$lib/routeCache';
 
-export type MediaDetailsFetcher = (ratingKey: string, serverId?: string | null) => Promise<MediaDetailsResponse>;
+export type MediaDetailsFetcher = (
+	ratingKey: string,
+	serverId?: string | null,
+	options?: { archived?: boolean }
+) => Promise<MediaDetailsResponse>;
 
 export interface MediaDetailsOpenOptions {
 	preferSeries?: boolean;
@@ -17,6 +21,8 @@ export interface MediaDetailsOpenOptions {
 	anchorEl?: HTMLElement | null;
 	/** Bypass proactive availability suppression to fetch archived Miru stats in the modal. */
 	forceFetch?: boolean;
+	/** Explicitly request Miru's recorded archived stats without querying upstream media servers. */
+	archivedOnly?: boolean;
 }
 
 export interface MediaUnavailableState {
@@ -42,8 +48,14 @@ export interface MediaDetailsModalStoreOptions {
 const DEFAULT_LOADING_REVEAL_DELAY_MS = 180;
 const DEFAULT_REFRESH_DIM_DELAY_MS = 150;
 
-function mediaDetailsCacheKey(ratingKey: string, serverId: string | null, preferSeries: boolean): string {
-	return `media:details:${serverId ?? 'default'}:${preferSeries ? 'series' : 'item'}:${ratingKey}`;
+function mediaDetailsCacheKey(
+	ratingKey: string,
+	serverId: string | null,
+	preferSeries: boolean,
+	archivedOnly = false
+): string {
+	const mode = archivedOnly ? 'archived' : preferSeries ? 'series' : 'item';
+	return `media:details:${serverId ?? 'default'}:${mode}:${ratingKey}`;
 }
 
 function areMediaDetailsEqual(a: MediaDetailsResponse, b: MediaDetailsResponse): boolean {
@@ -52,14 +64,19 @@ function areMediaDetailsEqual(a: MediaDetailsResponse, b: MediaDetailsResponse):
 
 async function defaultFetchMediaDetails(
 	ratingKey: string,
-	serverId?: string | null
+	serverId?: string | null,
+	options?: { archived?: boolean }
 ): Promise<MediaDetailsResponse> {
 	const normalizedServerId = serverId?.trim() || undefined;
+	const query = {
+		...(normalizedServerId ? { serverId: normalizedServerId } : {}),
+		...(options?.archived ? { archived: true } : {})
+	};
 	return unwrap(
 		await api.GET('/api/v1/media/{ratingKey}', {
 			params: {
 				path: { ratingKey },
-				...(normalizedServerId ? { query: { serverId: normalizedServerId } } : {})
+				...(Object.keys(query).length > 0 ? { query } : {})
 			}
 		})
 	);
@@ -106,22 +123,33 @@ export class MediaDetailsModalStore {
 		}
 	}
 
-	private readCached(ratingKey: string, serverId: string | null, preferSeries: boolean): MediaDetailsResponse | null {
+	private readCached(
+		ratingKey: string,
+		serverId: string | null,
+		preferSeries: boolean,
+		archivedOnly = false
+	): MediaDetailsResponse | null {
 		if (!this.useRouteCache) return null;
-		return readRouteCache<MediaDetailsResponse>(mediaDetailsCacheKey(ratingKey, serverId, preferSeries));
+		return readRouteCache<MediaDetailsResponse>(
+			mediaDetailsCacheKey(ratingKey, serverId, preferSeries, archivedOnly)
+		);
 	}
 
 	private writeCached(
 		requestedKey: string,
 		requestedServerId: string | null,
 		preferSeries: boolean,
-		resolved: MediaDetailsResponse
+		resolved: MediaDetailsResponse,
+		archivedOnly = false
 	): void {
 		if (!this.useRouteCache) return;
-		writeRouteCache(mediaDetailsCacheKey(requestedKey, requestedServerId, preferSeries), resolved);
+		writeRouteCache(
+			mediaDetailsCacheKey(requestedKey, requestedServerId, preferSeries, archivedOnly),
+			resolved
+		);
 		const resolvedServerId = resolved.serverId?.trim() || requestedServerId;
-		if (resolved.ratingKey !== requestedKey || resolvedServerId !== requestedServerId || preferSeries) {
-			writeRouteCache(mediaDetailsCacheKey(resolved.ratingKey, resolvedServerId, false), resolved);
+		if (!archivedOnly && (resolved.ratingKey !== requestedKey || resolvedServerId !== requestedServerId || preferSeries)) {
+			writeRouteCache(mediaDetailsCacheKey(resolved.ratingKey, resolvedServerId, false, false), resolved);
 		}
 	}
 
@@ -136,13 +164,14 @@ export class MediaDetailsModalStore {
 		this.clearTimers();
 		const requestedServerId = options?.serverId?.trim() || null;
 		const preferSeries = Boolean(options?.preferSeries);
+		const archivedOnly = Boolean(options?.archivedOnly);
 		const normalizedTitle = options?.title?.trim() || null;
 		const normalizedServerName = options?.serverName?.trim() || null;
 		const key = this.cacheKey(trimmed, requestedServerId);
 		const isCachedNotFound = this.missingKeys.has(key);
 		const isKnownUnavailable = options?.mediaAvailable === false;
 
-		if (!options?.forceFetch && (isKnownUnavailable || isCachedNotFound)) {
+		if (!options?.forceFetch && !archivedOnly && (isKnownUnavailable || isCachedNotFound)) {
 			this.requestToken++;
 			this.isOpen = false;
 			this.ratingKey = trimmed;
@@ -167,9 +196,9 @@ export class MediaDetailsModalStore {
 		const token = ++this.requestToken;
 		const wasOpen = this.isOpen;
 		this.unavailable = null;
-		const rawCached = this.readCached(trimmed, requestedServerId, preferSeries);
+		const rawCached = this.readCached(trimmed, requestedServerId, preferSeries, archivedOnly);
 		const cached =
-			(options?.forceFetch || isKnownUnavailable) && rawCached && !rawCached.removedFromServer
+			(options?.forceFetch || isKnownUnavailable || archivedOnly) && rawCached && !rawCached.removedFromServer
 				? null
 				: rawCached;
 
@@ -214,12 +243,15 @@ export class MediaDetailsModalStore {
 		}
 
 		try {
-			const response = await this.fetcher(trimmed, requestedServerId);
+			const response = archivedOnly
+				? await this.fetcher(trimmed, requestedServerId, { archived: true })
+				: await this.fetcher(trimmed, requestedServerId);
 			if (token !== this.requestToken) return;
 			const resolvedServerId = response.serverId?.trim() || requestedServerId;
 			const seriesKey = response.series?.ratingKey?.trim();
 			let resolvedResponse = response;
 			if (
+				!archivedOnly &&
 				preferSeries &&
 				!response.removedFromServer &&
 				response.mediaType !== 'show' &&
@@ -254,7 +286,7 @@ export class MediaDetailsModalStore {
 			this.loading = false;
 			this.refreshing = false;
 			this.isOpen = true;
-			this.writeCached(trimmed, requestedServerId, preferSeries, resolvedResponse);
+			this.writeCached(trimmed, requestedServerId, preferSeries, resolvedResponse, archivedOnly);
 		} catch (err) {
 			if (token !== this.requestToken) return;
 			this.clearTimers();

@@ -1,6 +1,7 @@
 <script lang="ts">
 	import Link2 from '@lucide/svelte/icons/link-2';
 	import UserPlus from '@lucide/svelte/icons/user-plus';
+	import Users from '@lucide/svelte/icons/users';
 	import type { AccountResponse, UserSummaryDto } from '$api/types';
 	import Button from '$components/ui/Button.svelte';
 	import Sheet from '$components/ui/Sheet.svelte';
@@ -8,6 +9,7 @@
 	import Tag from '$components/ui/Tag.svelte';
 	import ProxiedImage from './ProxiedImage.svelte';
 	import ServerBadge from './ServerBadge.svelte';
+	import { accountLabel, isUnclaimedAccount } from '$lib/accounts';
 	import { authStore } from '$stores/auth.svelte';
 
 	type Props = {
@@ -18,6 +20,8 @@
 		onselectaccount: (account: AccountResponse, mediaUser: UserSummaryDto) => void;
 		/** Opens CreateAccountSheet pre-linked to this media user. */
 		oncreateaccount: (mediaUser: UserSummaryDto) => void;
+		/** Opens CreateUnclaimedProfileSheet pre-linked to this media user. */
+		oncreateunclaimed?: (mediaUser: UserSummaryDto) => void;
 	};
 
 	let {
@@ -25,7 +29,8 @@
 		mediaUser,
 		accounts,
 		onselectaccount,
-		oncreateaccount
+		oncreateaccount,
+		oncreateunclaimed
 	}: Props = $props();
 
 	const viewerName = $derived(mediaUser ? mediaUser.displayName || mediaUser.username : '');
@@ -88,17 +93,45 @@
 				</div>
 			{/if}
 
+			{#if oncreateunclaimed}
+				<div class="flex flex-col gap-2 rounded-lg bg-elevated p-3.5">
+					<div class="min-w-0">
+						<p class="font-heading text-xs font-semibold text-fg-primary">
+							Group across servers without a login
+						</p>
+						<p class="mt-0.5 text-xs text-fg-muted">
+							Creates an unclaimed profile pre-linked to {viewerName} so you can unify their profiles across Plex and Jellyfin.
+						</p>
+					</div>
+					<Button
+						type="button"
+						variant={authStore.localEnabled ? 'outline' : 'primary'}
+						size="md"
+						onclick={() => {
+							open = false;
+							oncreateunclaimed(mediaUser);
+						}}
+						class="w-full"
+					>
+						<Users class="h-3.5 w-3.5" />
+						Create Unclaimed Profile for {viewerName}
+					</Button>
+				</div>
+			{/if}
+
 			<div class="flex flex-col gap-2">
 				<span class="font-heading text-xs font-semibold text-fg-primary">
-					Link to an existing account
+					Link to an existing account or unclaimed profile
 				</span>
 				{#if accounts.length === 0}
 					<p class="rounded-lg bg-elevated px-3.5 py-3 text-xs text-fg-muted">
-						No Miru accounts exist yet.
+						No Miru accounts or unclaimed profiles exist yet.
 					</p>
 				{:else}
 					<div class="flex flex-col gap-1.5">
 						{#each accounts as acc (acc.id)}
+							{@const unclaimed = isUnclaimedAccount(acc)}
+							{@const label = accountLabel(acc)}
 							<button
 								type="button"
 								onclick={() => {
@@ -110,27 +143,35 @@
 								<div class="flex min-w-0 items-center gap-2.5">
 									<ProxiedImage
 										src={acc.avatarUrl}
-										alt={acc.displayName || acc.username}
-										fallbackLabel={acc.displayName || acc.username}
+										alt={label}
+										fallbackLabel={label}
 										variant="avatar"
 										class="h-8 w-8 shrink-0 text-xs"
 									/>
 									<div class="min-w-0">
 										<p class="truncate font-heading text-xs font-semibold text-fg-primary transition-colors motion-reduce:transition-none group-hover:text-cyan-hi">
-											{acc.displayName || acc.username}
+											{label}
 										</p>
 										<p class="truncate text-xs text-fg-muted">
-											@{acc.username}{acc.email ? ` · ${acc.email}` : ''}
+											{#if unclaimed}
+												No Miru sign-in · {acc.linkedMediaUserIds.length} {acc.linkedMediaUserIds.length === 1 ? 'server' : 'servers'}
+											{:else}
+												@{acc.username}{acc.email ? ` · ${acc.email}` : ''}
+											{/if}
 										</p>
 									</div>
 								</div>
 								<div class="flex shrink-0 items-center gap-1.5">
-									{#if acc.disabled}
-										<StatusBadge tone="danger">Disabled</StatusBadge>
+									{#if unclaimed}
+										<Tag tone="neutral">Unclaimed</Tag>
+									{:else}
+										{#if acc.disabled}
+											<StatusBadge tone="danger">Disabled</StatusBadge>
+										{/if}
+										<Tag tone={acc.role === 'ADMIN' ? 'primary' : 'neutral'}>
+											{acc.role === 'ADMIN' ? 'Admin' : 'User'}
+										</Tag>
 									{/if}
-									<Tag tone={acc.role === 'ADMIN' ? 'primary' : 'neutral'}>
-										{acc.role === 'ADMIN' ? 'Admin' : 'User'}
-									</Tag>
 									<Link2 aria-hidden="true" class="h-3.5 w-3.5 text-fg-muted transition-colors motion-reduce:transition-none group-hover:text-cyan-hi" />
 								</div>
 							</button>

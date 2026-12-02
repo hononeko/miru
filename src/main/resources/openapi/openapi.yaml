@@ -648,6 +648,215 @@ paths:
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
 
+  /api/v1/admin/accounts/unclaimed:
+    post:
+      tags: [Admin]
+      operationId: createUnclaimedProfile
+      summary: Create an unclaimed viewer profile
+      description: >-
+        Creates a non-login `UNCLAIMED` viewer profile linking one or more media users across servers
+        (max one media user per server; none already linked). Works in `LOCAL`, `OIDC`, and `NONE`
+        auth modes. Requires leader status.
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateUnclaimedProfileRequest'
+      responses:
+        '201':
+          description: Unclaimed profile created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountResponse'
+        '400':
+          description: Validation error (blank display name, empty links, or two users on the same server)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Linked media user not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: One or more media users are already linked to another account
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          description: Standby follower cannot mutate account records
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/admin/accounts/{id}/activate:
+    post:
+      tags: [Admin]
+      operationId: activateUnclaimedProfile
+      summary: Activate an unclaimed profile as a local account
+      description: >-
+        Atomically promotes an `UNCLAIMED` profile in-place to a `LOCAL` login account, preserving
+        its ID, display name, avatar, and linked media users. Requires local authentication to be
+        enabled and leader status.
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ActivateUnclaimedProfileRequest'
+      responses:
+        '200':
+          description: Unclaimed profile activated as a local account
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountResponse'
+        '400':
+          description: Validation error (username, password policy, or role)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Account not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Local auth disabled, account is not unclaimed, or username already exists
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          description: Standby follower cannot mutate account records
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/admin/accounts/{id}/merge:
+    post:
+      tags: [Admin]
+      operationId: mergeUnclaimedProfile
+      summary: Merge an unclaimed profile into an existing real account
+      description: >-
+        Atomically moves all linked media users from an `UNCLAIMED` profile onto an existing `LOCAL`
+        or `OIDC` account (switching the target's link mode to `MANUAL`), carries over display name
+        and avatar when the target has none, and deletes the source unclaimed profile. Rejects
+        same-server conflicts with `409 Conflict` unless `replaceConflictingServerLinks` is true.
+        Requires leader status.
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MergeUnclaimedProfileRequest'
+      responses:
+        '200':
+          description: Unclaimed profile merged into target account
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountResponse'
+        '400':
+          description: Validation error (blank targetAccountId or self-merge)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Source or target account not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Source is not unclaimed, target is unclaimed, or same-server link conflict
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          description: Standby follower cannot mutate account records
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
   /api/v1/admin/accounts/{id}:
     patch:
       tags: [Admin]
@@ -4923,6 +5132,7 @@ components:
           $ref: '#/components/schemas/AuthSource'
         authProvider:
           type: string
+          description: Account provider (`LOCAL`, `OIDC`, or `UNCLAIMED`).
           example: LOCAL
         avatarUrl:
           type: string
@@ -5127,6 +5337,7 @@ components:
           type: boolean
         authProvider:
           type: string
+          description: Account provider (`LOCAL`, `OIDC`, or `UNCLAIMED`).
         linkedMediaUserIds:
           type: array
           items:
@@ -5199,6 +5410,51 @@ components:
           type: array
           items:
             type: string
+
+    CreateUnclaimedProfileRequest:
+      type: object
+      required: [displayName, linkedMediaUserIds]
+      properties:
+        displayName:
+          type: string
+          minLength: 1
+          maxLength: 100
+        linkedMediaUserIds:
+          type: array
+          minItems: 1
+          description: One or more unlinked media user IDs (at most one per media server).
+          items:
+            type: string
+
+    ActivateUnclaimedProfileRequest:
+      type: object
+      required: [username, password]
+      properties:
+        username:
+          type: string
+          minLength: 3
+          maxLength: 64
+        password:
+          type: string
+          format: password
+          minLength: 12
+          description: Must be at least 12 characters and include at least 1 lowercase letter, 1 uppercase letter, and 1 digit.
+        email:
+          type: string
+          nullable: true
+        role:
+          $ref: '#/components/schemas/MiruRole'
+
+    MergeUnclaimedProfileRequest:
+      type: object
+      required: [targetAccountId]
+      properties:
+        targetAccountId:
+          type: string
+        replaceConflictingServerLinks:
+          type: boolean
+          default: false
+          description: When true, source links on conflicting media servers replace the target account's links on those servers.
 
     SetLinkedMediaUsersRequest:
       type: object

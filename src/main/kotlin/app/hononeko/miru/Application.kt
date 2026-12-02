@@ -1718,6 +1718,7 @@ private fun io.ktor.server.routing.Routing.registerAuthenticatedRoutes(
         oidcAuthService = oidcAuthService,
         profileImport = ProfileImportSources(artworkProxyService = artworkProxyService, syncServerUsers = syncServerUsers ?: {}),
         webhookEmitter = webhookEmitter,
+        leadershipState = leadershipState,
     )
     if (plexOAuthService != null) {
         plexOAuthRoutes(

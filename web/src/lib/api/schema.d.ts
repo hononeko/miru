@@ -320,6 +320,66 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/accounts/unclaimed": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create an unclaimed viewer profile
+         * @description Creates a non-login `UNCLAIMED` viewer profile linking one or more media users across servers (max one media user per server; none already linked). Works in `LOCAL`, `OIDC`, and `NONE` auth modes. Requires leader status.
+         */
+        post: operations["createUnclaimedProfile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/accounts/{id}/activate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Activate an unclaimed profile as a local account
+         * @description Atomically promotes an `UNCLAIMED` profile in-place to a `LOCAL` login account, preserving its ID, display name, avatar, and linked media users. Requires local authentication to be enabled and leader status.
+         */
+        post: operations["activateUnclaimedProfile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/accounts/{id}/merge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Merge an unclaimed profile into an existing real account
+         * @description Atomically moves all linked media users from an `UNCLAIMED` profile onto an existing `LOCAL` or `OIDC` account (switching the target's link mode to `MANUAL`), carries over display name and avatar when the target has none, and deletes the source unclaimed profile. Rejects same-server conflicts with `409 Conflict` unless `replaceConflictingServerLinks` is true. Requires leader status.
+         */
+        post: operations["mergeUnclaimedProfile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/accounts/{id}": {
         parameters: {
             query?: never;
@@ -1573,7 +1633,10 @@ export interface components {
             role: components["schemas"]["MiruRole"];
             linkedMediaUserIds: string[];
             authSource: components["schemas"]["AuthSource"];
-            /** @example LOCAL */
+            /**
+             * @description Account provider (`LOCAL`, `OIDC`, or `UNCLAIMED`).
+             * @example LOCAL
+             */
             authProvider?: string;
             /** @description Same-origin URL of the account's own avatar (versioned with `?v=`), else of its first linked media user's avatar; null when there is none. */
             avatarUrl?: string | null;
@@ -1688,6 +1751,7 @@ export interface components {
             role: components["schemas"]["MiruRole"];
             roleMode: components["schemas"]["RoleMode"];
             disabled: boolean;
+            /** @description Account provider (`LOCAL`, `OIDC`, or `UNCLAIMED`). */
             authProvider: string;
             linkedMediaUserIds: string[];
             mediaUserLinkMode: components["schemas"]["MediaUserLinkMode"];
@@ -1720,6 +1784,29 @@ export interface components {
             displayName?: string | null;
             role?: components["schemas"]["MiruRole"];
             linkedMediaUserIds?: string[];
+        };
+        CreateUnclaimedProfileRequest: {
+            displayName: string;
+            /** @description One or more unlinked media user IDs (at most one per media server). */
+            linkedMediaUserIds: string[];
+        };
+        ActivateUnclaimedProfileRequest: {
+            username: string;
+            /**
+             * Format: password
+             * @description Must be at least 12 characters and include at least 1 lowercase letter, 1 uppercase letter, and 1 digit.
+             */
+            password: string;
+            email?: string | null;
+            role?: components["schemas"]["MiruRole"];
+        };
+        MergeUnclaimedProfileRequest: {
+            targetAccountId: string;
+            /**
+             * @description When true, source links on conflicting media servers replace the target account's links on those servers.
+             * @default false
+             */
+            replaceConflictingServerLinks: boolean;
         };
         SetLinkedMediaUsersRequest: {
             /** @description At most one media user on each media server */
@@ -4071,6 +4158,247 @@ export interface operations {
                 };
             };
             413: components["responses"]["PayloadTooLarge"];
+        };
+    };
+    createUnclaimedProfile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateUnclaimedProfileRequest"];
+            };
+        };
+        responses: {
+            /** @description Unclaimed profile created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountResponse"];
+                };
+            };
+            /** @description Validation error (blank display name, empty links, or two users on the same server) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Linked media user not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description One or more media users are already linked to another account */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            413: components["responses"]["PayloadTooLarge"];
+            /** @description Standby follower cannot mutate account records */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    activateUnclaimedProfile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ActivateUnclaimedProfileRequest"];
+            };
+        };
+        responses: {
+            /** @description Unclaimed profile activated as a local account */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountResponse"];
+                };
+            };
+            /** @description Validation error (username, password policy, or role) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Account not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Local auth disabled, account is not unclaimed, or username already exists */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            413: components["responses"]["PayloadTooLarge"];
+            /** @description Standby follower cannot mutate account records */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    mergeUnclaimedProfile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MergeUnclaimedProfileRequest"];
+            };
+        };
+        responses: {
+            /** @description Unclaimed profile merged into target account */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountResponse"];
+                };
+            };
+            /** @description Validation error (blank targetAccountId or self-merge) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Source or target account not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Source is not unclaimed, target is unclaimed, or same-server link conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            413: components["responses"]["PayloadTooLarge"];
+            /** @description Standby follower cannot mutate account records */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
         };
     };
     deleteAccount: {

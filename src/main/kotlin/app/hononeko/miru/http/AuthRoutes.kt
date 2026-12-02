@@ -12,6 +12,7 @@ import app.hononeko.miru.auth.requireMiruPrincipal
 import app.hononeko.miru.config.AuthMode
 import app.hononeko.miru.config.CookieSecureMode
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.leadership.LeadershipState
 import app.hononeko.miru.webhook.WebhookEmitter
 import app.hononeko.miru.webhook.WebhookEvent
 import arrow.core.Either
@@ -42,6 +43,7 @@ private const val OIDC_HINT_COOKIE_NAME = "miru_oidc_hint"
 private const val OIDC_COOKIE_PATH = "/api/v1/auth/oidc"
 private const val OIDC_TX_COOKIE_MAX_AGE_SECONDS = 600
 
+@Suppress("LongParameterList")
 fun Route.authRoutes(
     authService: AuthService,
     authMode: AuthMode,
@@ -52,6 +54,7 @@ fun Route.authRoutes(
     oidcAuthService: OidcAuthService? = null,
     profileImport: ProfileImportSources? = null,
     webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
+    leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
 ) {
     route("/api/v1/auth") {
         publicAuthRoutes(
@@ -155,7 +158,11 @@ fun Route.authRoutes(
 
     authenticated(authService = authService, authMode = authMode, requiredRole = MiruRole.ADMIN) {
         route("/api/v1/admin") {
-            adminAccountRoutes(authService = authService, profileImport = profileImport)
+            adminAccountRoutes(
+                authService = authService,
+                profileImport = profileImport,
+                leadershipState = leadershipState,
+            )
             adminApiKeyRoutes(authService = authService)
         }
     }
@@ -358,6 +365,7 @@ private fun Route.oidcRoutes(
 private fun Route.adminAccountRoutes(
     authService: AuthService,
     profileImport: ProfileImportSources? = null,
+    leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
 ) {
     route("/accounts") {
         get {
@@ -372,9 +380,12 @@ private fun Route.adminAccountRoutes(
         }
 
         post {
-            val request = call.receive<CreateAccountRequest>()
             val result =
                 either {
+                    ensure(authService.localLoginEnabled) {
+                        MiruError.Conflict("Local authentication is disabled")
+                    }
+                    val request = call.receive<CreateAccountRequest>()
                     val created =
                         authService
                             .createAccount(
@@ -389,6 +400,8 @@ private fun Route.adminAccountRoutes(
                 }
             call.respondEither(result, HttpStatusCode.Created)
         }
+
+        adminUnclaimedAccountRoutes(authService = authService, leadershipState = leadershipState)
 
         patch("/{id}") {
             val targetId = call.parameters["id"].orEmpty()
@@ -446,6 +459,67 @@ private fun Route.adminAccountRoutes(
         }
 
         adminAccountLifecycleAndLinkRoutes(authService)
+    }
+}
+
+private fun Route.adminUnclaimedAccountRoutes(
+    authService: AuthService,
+    leadershipState: LeadershipState,
+) {
+    leaderOnly(
+        leadershipState = leadershipState,
+        detail = "Account management is temporarily unavailable while this instance is a standby follower",
+    ) {
+        post("/unclaimed") {
+            val request = call.receive<CreateUnclaimedProfileRequest>()
+            val result =
+                either {
+                    val created =
+                        authService
+                            .createUnclaimedProfile(
+                                displayName = request.displayName,
+                                linkedMediaUserIds = request.linkedMediaUserIds,
+                            ).bind()
+                    authService.toAccountResponse(created).bind()
+                }
+            call.respondEither(result, HttpStatusCode.Created)
+        }
+
+        post("/{id}/activate") {
+            val targetId = call.parameters["id"].orEmpty()
+            val request = call.receive<ActivateUnclaimedProfileRequest>()
+            val result =
+                either {
+                    val activated =
+                        authService
+                            .activateUnclaimedProfile(
+                                id = targetId,
+                                username = request.username,
+                                password = request.password,
+                                email = request.email,
+                                role = request.role,
+                            ).bind()
+                    authService.toAccountResponse(activated).bind()
+                }
+            call.respondEither(result)
+        }
+
+        post("/{id}/merge") {
+            val sourceId = call.parameters["id"].orEmpty()
+            val request = call.receive<MergeUnclaimedProfileRequest>()
+            val result =
+                either {
+                    val merged =
+                        authService
+                            .mergeUnclaimedProfile(
+                                sourceId = sourceId,
+                                targetAccountId = request.targetAccountId,
+                                replaceConflictingServerLinks = request.replaceConflictingServerLinks,
+                            ).bind()
+                    authService.toAccountResponse(merged).bind()
+                }
+            call.respondEither(result)
+        }
     }
 }
 

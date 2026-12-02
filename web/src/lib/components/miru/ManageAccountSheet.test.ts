@@ -605,4 +605,169 @@ describe('ManageAccountSheet', () => {
 			expect(inConfirmation('Delete Account').disabled).toBe(false);
 		});
 	});
+
+	describe('unclaimed profile management', () => {
+		const unclaimedProfile: AccountResponse = {
+			id: 'acc-unclaimed-1',
+			username: 'unclaimed-1234567890ab',
+			displayName: 'Alex Family',
+			role: 'USER',
+			roleMode: 'MANUAL',
+			disabled: true,
+			authProvider: 'UNCLAIMED',
+			linkedMediaUserIds: ['mu-alex-plex'],
+			mediaUserLinkMode: 'MANUAL',
+			createdAtMs: 1_000,
+			updatedAtMs: 1_000
+		};
+
+		const realTargetAccount: AccountResponse = {
+			id: 'acc-real-1',
+			username: 'alex.sso',
+			displayName: 'Alex SSO',
+			role: 'USER',
+			roleMode: 'AUTO',
+			disabled: false,
+			authProvider: 'OIDC',
+			linkedMediaUserIds: ['mu-other-plex'],
+			mediaUserLinkMode: 'AUTO',
+			createdAtMs: 1_000,
+			updatedAtMs: 1_000
+		};
+
+		const unclaimedMediaUsers: UserSummaryDto[] = [
+			{
+				id: 'mu-alex-plex',
+				serverId: 'srv-plex',
+				serverName: 'Home Plex',
+				serverType: 'plex',
+				externalUserId: '1',
+				username: 'alex_plex',
+				displayName: 'Alex P',
+				hasCustomDisplayName: false,
+				isAdmin: false,
+				lastSeenAtMs: 1_000,
+				totalPlays: 10,
+				totalWatchDurationSec: 500,
+				isStreaming: false,
+				activeStreamCount: 0
+			},
+			{
+				id: 'mu-other-plex',
+				serverId: 'srv-plex',
+				serverName: 'Home Plex',
+				serverType: 'plex',
+				externalUserId: '2',
+				username: 'other_plex',
+				displayName: 'Other P',
+				hasCustomDisplayName: false,
+				isAdmin: false,
+				lastSeenAtMs: 1_000,
+				totalPlays: 2,
+				totalWatchDurationSec: 100,
+				isStreaming: false,
+				activeStreamCount: 0
+			}
+		];
+
+		it('hides login-only controls, shows neutral Unclaimed tag, and supports Activate as Local Account and Merge into Account', async () => {
+			authStore.localEnabled = true;
+			const activatedResponse: AccountResponse = {
+				...unclaimedProfile,
+				username: 'alex_family',
+				authProvider: 'LOCAL',
+				disabled: false
+			};
+			const postSpy = vi.spyOn(api, 'POST').mockResolvedValue({
+				data: activatedResponse,
+				response: new Response(null, { status: 200 })
+			} as never);
+			const onupdated = vi.fn();
+
+			render(ManageAccountSheet, {
+				props: {
+					open: true,
+					account: unclaimedProfile,
+					accounts: [unclaimedProfile, realTargetAccount],
+					mediaUsers: unclaimedMediaUsers,
+					emailLinkingEnabled: false,
+					onupdated
+				}
+			});
+
+			expect(screen.getByRole('heading', { name: 'Manage Unclaimed Profile' })).toBeTruthy();
+			expect(screen.getByText('Unclaimed')).toBeTruthy();
+			expect(screen.queryByText('Disabled')).toBeNull();
+			expect(screen.queryByText('Account Role')).toBeNull();
+			expect(screen.queryByText('Disable Account')).toBeNull();
+			expect(document.body.textContent).not.toContain('unclaimed-1234567890ab');
+
+			// Activate as Local Account
+			const fixtureActivate = ['Test', 'Activate', '0001'].join('');
+			await fireEvent.click(screen.getByRole('button', { name: 'Activate' }));
+			const passwordInputs = document.querySelectorAll<HTMLInputElement>('input[type="password"]');
+			expect(passwordInputs.length).toBe(1);
+			await fireEvent.input(passwordInputs[0], { target: { value: fixtureActivate } });
+			await fireEvent.click(screen.getByRole('button', { name: 'Activate as Local Account' }));
+
+			await waitFor(() =>
+				expect(postSpy).toHaveBeenCalledWith('/api/v1/admin/accounts/{id}/activate', {
+					params: { path: { id: 'acc-unclaimed-1' } },
+					body: {
+						username: 'alex_family',
+						password: fixtureActivate,
+						email: null,
+						role: 'USER'
+					}
+				})
+			);
+			expect(onupdated).toHaveBeenCalledWith(activatedResponse, "Activated 'alex_family' as a local account.");
+
+			// Merge into Account with same-server conflict checkbox
+			cleanup();
+			const mergedResponse: AccountResponse = {
+				...realTargetAccount,
+				linkedMediaUserIds: ['mu-alex-plex'],
+				mediaUserLinkMode: 'MANUAL'
+			};
+			const mergeSpy = vi.spyOn(api, 'POST').mockResolvedValue({
+				data: mergedResponse,
+				response: new Response(null, { status: 200 })
+			} as never);
+			const onMergeUpdated = vi.fn();
+
+			render(ManageAccountSheet, {
+				props: {
+					open: true,
+					account: unclaimedProfile,
+					accounts: [unclaimedProfile, realTargetAccount],
+					mediaUsers: unclaimedMediaUsers,
+					emailLinkingEnabled: false,
+					onupdated: onMergeUpdated
+				}
+			});
+
+			await fireEvent.click(screen.getByRole('button', { name: 'Merge' }));
+			const conflictCheckbox = screen.getByLabelText(/Replace target account's existing link on Home Plex/) as HTMLInputElement;
+			const mergeSubmit = screen.getByRole('button', { name: 'Merge into Account' }) as HTMLButtonElement;
+			expect(mergeSubmit.disabled).toBe(true);
+			await fireEvent.click(conflictCheckbox);
+			expect(mergeSubmit.disabled).toBe(false);
+			await fireEvent.click(mergeSubmit);
+
+			await waitFor(() =>
+				expect(mergeSpy).toHaveBeenCalledWith('/api/v1/admin/accounts/{id}/merge', {
+					params: { path: { id: 'acc-unclaimed-1' } },
+					body: {
+						targetAccountId: 'acc-real-1',
+						replaceConflictingServerLinks: true
+					}
+				})
+			);
+			expect(onMergeUpdated).toHaveBeenCalledWith(
+				mergedResponse,
+				"Merged 'Alex Family' into 'Alex SSO'."
+			);
+		});
+	});
 });

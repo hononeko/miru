@@ -1,5 +1,10 @@
 package app.hononeko.miru.persistence.model
 
+/** Stored `auth_accounts.auth_provider` value for non-login cross-server viewer profiles. */
+const val PROVIDER_UNCLAIMED = "UNCLAIMED"
+
+fun AuthAccountRecord.isUnclaimed(): Boolean = authProvider.equals(PROVIDER_UNCLAIMED, ignoreCase = true)
+
 data class AuthAccountRecord(
     val id: String,
     val username: String,

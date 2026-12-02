@@ -5,6 +5,7 @@
 	import Plus from '@lucide/svelte/icons/plus';
 	import Search from '@lucide/svelte/icons/search';
 	import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
+	import Users from '@lucide/svelte/icons/users';
 	import X from '@lucide/svelte/icons/x';
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type {
@@ -20,11 +21,13 @@
 	import Tag from '$components/ui/Tag.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
 	import CreateAccountSheet from '$components/miru/CreateAccountSheet.svelte';
+	import CreateUnclaimedProfileSheet from '$components/miru/CreateUnclaimedProfileSheet.svelte';
 	import LinkMediaUserSheet from '$components/miru/LinkMediaUserSheet.svelte';
 	import ManageAccountSheet from '$components/miru/ManageAccountSheet.svelte';
 	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import ServerFilterBar from '$components/miru/ServerFilterBar.svelte';
+	import { accountLabel, isUnclaimedAccount } from '$lib/accounts';
 	import { latestRequest } from '$lib/latestRequest';
 	import { readRouteCache, writeRouteCache } from '$lib/routeCache';
 	import { authStore } from '$stores/auth.svelte';
@@ -64,6 +67,8 @@
 	// Account management sheets
 	let createOpen = $state(false);
 	let createInitialMediaUser = $state<UserSummaryDto | null>(null);
+	let createUnclaimedOpen = $state(false);
+	let createUnclaimedInitialMediaUser = $state<UserSummaryDto | null>(null);
 	let manageOpen = $state(false);
 	let manageAccount = $state<AccountResponse | null>(null);
 	let managePreselectMediaUserId = $state<string | null>(null);
@@ -71,6 +76,14 @@
 	let linkMediaUser = $state<UserSummaryDto | null>(null);
 
 	const accountsEnabled = $derived(authStore.authMode !== 'none');
+	const realAccountsCount = $derived(accounts.filter((a) => !isUnclaimedAccount(a)).length);
+	const hasUnlinkedMediaUsers = $derived.by(() => {
+		const claimed = new Set<string>();
+		for (const acc of accounts) {
+			for (const id of acc.linkedMediaUserIds) claimed.add(id);
+		}
+		return unmergedMediaUsers.some((mu) => !claimed.has(mu.id));
+	});
 
 	const startUsersRequest = latestRequest();
 	const startAccountsRequest = latestRequest();
@@ -86,7 +99,7 @@
 	onDestroy(clearRefreshTimer);
 
 	async function loadAccountsMeta() {
-		if (!authStore.isAdmin || authStore.authMode === 'none') return;
+		if (!authStore.isAdmin) return;
 		const isLatest = startAccountsRequest();
 		try {
 			const [accRes, unmergedRes] = await Promise.all([
@@ -212,17 +225,15 @@
 		return ids;
 	});
 
-	/** Accounts that have no linked media user represented in the unfiltered directory. */
-	const unlinkedAccounts = $derived.by(() => {
-		if (!accountsEnabled) return [];
-		return accounts.filter(
+	/** Accounts (including any 0-link unclaimed profile) that have no linked media user represented in the directory. */
+	const unlinkedAccounts = $derived.by(() =>
+		accounts.filter(
 			(acc) => acc.linkedMediaUserIds.length === 0 || (!selectedServerId && !linkedAccountIds.has(acc.id))
-		);
-	});
+		)
+	);
 
 	/** Account-only cards only appear when not scoped to a single media server (unless viewing Unlinked). */
 	const visibleUnlinkedAccounts = $derived.by(() => {
-		if (!accountsEnabled) return [];
 		if (selectedServerId && accessFilter !== 'unlinked') return [];
 		return unlinkedAccounts;
 	});
@@ -255,9 +266,10 @@
 
 		if (accessFilter !== 'unlinked') {
 			for (const u of users) {
-				const account = accountsEnabled && u.accountId ? (accountsById.get(u.accountId) ?? null) : null;
-				if (accessFilter === 'accounts' && !account) continue;
-				if (accessFilter === 'media-only' && account) continue;
+				const account = u.accountId ? (accountsById.get(u.accountId) ?? null) : null;
+				const isRealAccount = account !== null && !isUnclaimedAccount(account);
+				if (accessFilter === 'accounts' && !isRealAccount) continue;
+				if (accessFilter === 'media-only' && isRealAccount) continue;
 
 				if (q) {
 					const matchesUser =
@@ -270,7 +282,7 @@
 						);
 					const matchesAccount =
 						account !== null &&
-						(account.username.toLowerCase().includes(q) ||
+						((!isUnclaimedAccount(account) && account.username.toLowerCase().includes(q)) ||
 							(account.displayName ?? '').toLowerCase().includes(q) ||
 							(account.email ?? '').toLowerCase().includes(q));
 					if (!matchesUser && !matchesAccount) continue;
@@ -282,9 +294,10 @@
 
 		if (accessFilter !== 'media-only') {
 			for (const acc of visibleUnlinkedAccounts) {
+				if (accessFilter === 'accounts' && isUnclaimedAccount(acc)) continue;
 				if (q) {
 					const matches =
-						acc.username.toLowerCase().includes(q) ||
+						(!isUnclaimedAccount(acc) && acc.username.toLowerCase().includes(q)) ||
 						(acc.displayName ?? '').toLowerCase().includes(q) ||
 						(acc.email ?? '').toLowerCase().includes(q);
 					if (!matches) continue;
@@ -313,6 +326,11 @@
 		createOpen = true;
 	}
 
+	function openCreateUnclaimedProfile(mediaUser: UserSummaryDto | null = null) {
+		createUnclaimedInitialMediaUser = mediaUser;
+		createUnclaimedOpen = true;
+	}
+
 	function openManageAccount(acc: AccountResponse, preselectMediaUserId: string | null = null) {
 		manageAccount = acc;
 		managePreselectMediaUserId = preselectMediaUserId;
@@ -328,6 +346,11 @@
 		actionNotice = linkedLabel
 			? `Created account '${created.username}' and linked it to ${linkedLabel}.`
 			: `Created account '${created.username}'.`;
+		await refreshAll();
+	}
+
+	async function handleUnclaimedCreated(created: AccountResponse) {
+		actionNotice = `Created unclaimed profile '${accountLabel(created)}'.`;
 		await refreshAll();
 	}
 
@@ -360,22 +383,32 @@
 			title="Users"
 			subtitle={hasLoaded
 				? accountsEnabled
-					? `${formatCount(totalPeopleCount, 'person', 'people')} · ${formatCount(accounts.length, 'Miru account', 'Miru accounts')} · ${streamingCount} streaming now · ${formatCount(totalPlays, 'lifetime play', 'lifetime plays')}`
+					? `${formatCount(totalPeopleCount, 'person', 'people')} · ${formatCount(realAccountsCount, 'Miru account', 'Miru accounts')} · ${streamingCount} streaming now · ${formatCount(totalPlays, 'lifetime play', 'lifetime plays')}`
 					: `${formatCount(users.length, 'media user', 'media users')} · ${streamingCount} streaming now · ${formatCount(totalPlays, 'lifetime play', 'lifetime plays')}`
 				: 'People, Miru accounts, roles, and lifetime watch totals'}
 		>
 			{#snippet actions()}
-				{#if accountsEnabled}
-					<div class="flex flex-wrap items-center gap-2">
+				<div class="flex flex-wrap items-center gap-2">
+					{#if accountsEnabled}
 						<Tag tone="neutral">Auth: {activeProviderLabel}</Tag>
-						{#if authStore.localEnabled}
-							<Button variant="primary" size="sm" onclick={() => openCreateAccount(null)}>
-								<Plus class="h-3.5 w-3.5" />
-								Create Account
-							</Button>
-						{/if}
-					</div>
-				{/if}
+					{/if}
+					{#if hasUnlinkedMediaUsers}
+						<Button
+							variant={authStore.localEnabled ? 'outline' : 'primary'}
+							size="sm"
+							onclick={() => openCreateUnclaimedProfile(null)}
+						>
+							<Users class="h-3.5 w-3.5" />
+							Create Unclaimed Profile
+						</Button>
+					{/if}
+					{#if accountsEnabled && authStore.localEnabled}
+						<Button variant="primary" size="sm" onclick={() => openCreateAccount(null)}>
+							<Plus class="h-3.5 w-3.5" />
+							Create Account
+						</Button>
+					{/if}
+				</div>
 			{/snippet}
 		</PageHeader>
 
@@ -504,6 +537,7 @@
 					{#if entry.kind === 'viewer'}
 						{@const user = entry.user}
 						{@const account = entry.account}
+						{@const unclaimed = isUnclaimedAccount(account)}
 						{@const profiles = getLinkedProfiles(user)}
 						{@const displayName = user.displayName || user.username}
 						{@const showServerBadges =
@@ -536,14 +570,14 @@
 											</a>
 										</h2>
 										<p class="truncate text-xs text-fg-muted">
-											@{account ? account.username : user.username} · {#if user.isStreaming}Active now{:else}<Timestamp at={user.lastSeenAtMs} />{/if}
+											{#if account && !unclaimed}@{account.username}{:else if unclaimed && profiles.length > 1}{profiles.length} linked servers{:else}@{user.username}{/if} · {#if user.isStreaming}Active now{:else}<Timestamp at={user.lastSeenAtMs} />{/if}
 										</p>
 									</div>
 								</div>
 
-								{#if (accountsEnabled && account?.disabled) || user.isStreaming}
+								{#if (accountsEnabled && account && !unclaimed && account.disabled) || user.isStreaming}
 									<div class="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
-										{#if accountsEnabled && account?.disabled}
+										{#if accountsEnabled && account && !unclaimed && account.disabled}
 											<StatusBadge tone="danger">Disabled</StatusBadge>
 										{/if}
 										{#if user.isStreaming}
@@ -553,9 +587,11 @@
 								{/if}
 							</div>
 
-							{#if (accountsEnabled && account && !account.disabled) || showServerBadges}
+							{#if unclaimed || (accountsEnabled && account && !account.disabled) || showServerBadges}
 								<div class="flex flex-wrap items-center gap-1.5">
-									{#if accountsEnabled && account && !account.disabled}
+									{#if unclaimed}
+										<Tag tone="neutral">Unclaimed</Tag>
+									{:else if accountsEnabled && account && !account.disabled}
 										{#if account.role === 'ADMIN'}
 											<Tag tone="primary">Admin</Tag>
 										{:else}
@@ -591,30 +627,28 @@
 								</div>
 
 								<div class="relative z-10 flex shrink-0 items-center gap-1.5">
-									{#if accountsEnabled}
-										{#if account}
-											<Button
-												type="button"
-												variant="outline"
-												size="sm"
-												aria-label={`Manage ${displayName}`}
-												onclick={() => openManageAccount(account)}
-											>
-												<SlidersHorizontal class="h-3.5 w-3.5" />
-												Manage
-											</Button>
-										{:else if authStore.localEnabled || accounts.length > 0}
-											<Button
-												type="button"
-												variant="ghost"
-												size="sm"
-												aria-label={`Connect account for ${displayName}`}
-												onclick={() => openLinkMediaUser(user)}
-											>
-												<Link2 class="h-3.5 w-3.5" />
-												Connect
-											</Button>
-										{/if}
+									{#if account && (accountsEnabled || unclaimed)}
+										<Button
+											type="button"
+											variant="outline"
+											size="sm"
+											aria-label={`Manage ${displayName}`}
+											onclick={() => openManageAccount(account)}
+										>
+											<SlidersHorizontal class="h-3.5 w-3.5" />
+											Manage
+										</Button>
+									{:else if !account && (authStore.localEnabled || accounts.length > 0 || unmergedMediaUsers.length > 0)}
+										<Button
+											type="button"
+											variant="ghost"
+											size="sm"
+											aria-label={`Connect account for ${displayName}`}
+											onclick={() => openLinkMediaUser(user)}
+										>
+											<Link2 class="h-3.5 w-3.5" />
+											Connect
+										</Button>
 									{:else}
 										<span class="pointer-events-none inline-flex shrink-0 items-center gap-0.5 font-heading text-xs font-semibold text-cyan-hi">
 											View
@@ -631,7 +665,8 @@
 						</article>
 					{:else}
 						{@const account = entry.account}
-						{@const displayName = account.displayName || account.username}
+						{@const unclaimed = isUnclaimedAccount(account)}
+						{@const displayName = accountLabel(account)}
 						<article
 							data-testid="account-only-card"
 							class="flex flex-col gap-3 rounded-xl border border-dashed border-border-strong bg-surface p-4 shadow-xs dark:shadow-none"
@@ -650,27 +685,37 @@
 											{displayName}
 										</h2>
 										<p class="truncate text-xs text-fg-muted">
-											@{account.username}{account.email ? ` · ${account.email}` : ''}
+											{#if unclaimed}
+												No Miru sign-in
+											{:else}
+												@{account.username}{account.email ? ` · ${account.email}` : ''}
+											{/if}
 										</p>
 									</div>
 								</div>
 
 								<div class="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
-									{#if account.disabled}
-										<StatusBadge tone="danger">Disabled</StatusBadge>
-									{/if}
-									{#if account.role === 'ADMIN'}
-										<Tag tone="primary">Admin</Tag>
+									{#if unclaimed}
+										<Tag tone="neutral">Unclaimed</Tag>
 									{:else}
-										<Tag tone="neutral">{account.authProvider === 'OIDC' ? 'SSO User' : 'User'}</Tag>
+										{#if account.disabled}
+											<StatusBadge tone="danger">Disabled</StatusBadge>
+										{/if}
+										{#if account.role === 'ADMIN'}
+											<Tag tone="primary">Admin</Tag>
+										{:else}
+											<Tag tone="neutral">{account.authProvider === 'OIDC' ? 'SSO User' : 'User'}</Tag>
+										{/if}
 									{/if}
 								</div>
 							</div>
 
 							<div class="flex flex-wrap items-center gap-1.5">
-								<Tag tone={account.authProvider === 'OIDC' ? 'cyan' : 'neutral'}>
-									{account.authProvider}
-								</Tag>
+								{#if !unclaimed}
+									<Tag tone={account.authProvider === 'OIDC' ? 'cyan' : 'neutral'}>
+										{account.authProvider}
+									</Tag>
+								{/if}
 								<Tag tone="neutral">
 									{account.role === 'ADMIN' ? 'No media profile linked' : 'Needs media server link'}
 								</Tag>
@@ -699,11 +744,21 @@
 	{/if}
 </div>
 
-{#if accountsEnabled}
-	<CreateAccountSheet
-		bind:open={createOpen}
-		initialLinkedMediaUser={createInitialMediaUser}
-		oncreated={handleAccountCreated}
+{#if authStore.isAdmin}
+	{#if accountsEnabled && authStore.localEnabled}
+		<CreateAccountSheet
+			bind:open={createOpen}
+			initialLinkedMediaUser={createInitialMediaUser}
+			oncreated={handleAccountCreated}
+		/>
+	{/if}
+
+	<CreateUnclaimedProfileSheet
+		bind:open={createUnclaimedOpen}
+		{accounts}
+		mediaUsers={unmergedMediaUsers}
+		initialLinkedMediaUser={createUnclaimedInitialMediaUser}
+		oncreated={handleUnclaimedCreated}
 	/>
 
 	<ManageAccountSheet
@@ -723,5 +778,6 @@
 		{accounts}
 		onselectaccount={(acc, mu) => openManageAccount(acc, mu.id)}
 		oncreateaccount={(mu) => openCreateAccount(mu)}
+		oncreateunclaimed={(mu) => openCreateUnclaimedProfile(mu)}
 	/>
 {/if}

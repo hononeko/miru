@@ -203,6 +203,19 @@ class StatsInvalidatingAuthAccountRepository(
         updatedAtMs: Long,
     ): Either<MiruError.PersistenceError, Boolean> =
         invalidatingAfter(invalidate) { delegate.setDisplayNameIfUnset(id, displayName, updatedAtMs) }
+
+    override suspend fun activateUnclaimedAccount(
+        id: String,
+        username: String,
+        usernameNormalized: String,
+        email: String?,
+        passwordHash: String,
+        role: String,
+        updatedAtMs: Long,
+    ): Either<MiruError.PersistenceError, AuthAccountRecord?> =
+        invalidatingAfter(invalidate) {
+            delegate.activateUnclaimedAccount(id, username, usernameNormalized, email, passwordHash, role, updatedAtMs)
+        }
 }
 
 fun PlaybackHistoryRepository.invalidatingStats(cache: StatsResultCache): PlaybackHistoryRepository =

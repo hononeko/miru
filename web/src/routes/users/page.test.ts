@@ -166,13 +166,15 @@ describe('Users page', () => {
 		await waitFor(() => expect(screen.getByRole('heading', { name: 'Connect Account · Guest Plex' })).toBeTruthy());
 	});
 
-	it('hides account management chrome when AUTH_MODE=none', async () => {
+	it('hides local account creation chrome when AUTH_MODE=none while allowing unclaimed profile management', async () => {
 		authStore.authMode = 'none';
 		authStore.localEnabled = false;
-		const getSpy = vi.spyOn(api, 'GET').mockResolvedValue({
-			data: { users: [makeUser('alice', true, 0)] },
-			response: new Response(null, { status: 200 })
-		} as never);
+		const getSpy = vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/admin/accounts') {
+				return { data: { accounts: [], emailLinkingEnabled: false }, response: new Response(null, { status: 200 }) };
+			}
+			return { data: { users: [makeUser('alice', true, 0)] }, response: new Response(null, { status: 200 }) };
+		}) as never);
 
 		render(UsersPage);
 		await screen.findByRole('heading', { name: 'alice' });
@@ -180,8 +182,87 @@ describe('Users page', () => {
 		expect(screen.queryByRole('button', { name: 'Create Account' })).toBeNull();
 		expect(screen.queryByRole('radiogroup', { name: 'Filter by account status' })).toBeNull();
 		expect(screen.queryByRole('button', { name: /Manage/ })).toBeNull();
-		expect(screen.queryByRole('button', { name: /Connect/ })).toBeNull();
-		expect(getSpy).not.toHaveBeenCalledWith('/api/v1/admin/accounts');
+		await waitFor(() => expect(screen.getByRole('button', { name: 'Create Unclaimed Profile' })).toBeTruthy());
+		expect(screen.getByRole('button', { name: /Connect account for alice/ })).toBeTruthy();
+		expect(getSpy).toHaveBeenCalledWith('/api/v1/admin/accounts');
+	});
+
+	it('renders Unclaimed profiles with neutral Unclaimed tag, never Disabled or synthetic username, and classifies them under Media Only', async () => {
+		const unclaimedAccount: AccountResponse = makeAccount('acc-unclaimed', 'unclaimed-abc123456789', 'USER', {
+			authProvider: 'UNCLAIMED',
+			disabled: true,
+			email: null,
+			displayName: 'Alex Family',
+			linkedMediaUserIds: ['u-alex-plex', 'u-alex-jf']
+		});
+		const realAccount: AccountResponse = makeAccount('acc-real', 'sam', 'USER', {
+			displayName: 'Sam',
+			linkedMediaUserIds: ['u-sam']
+		});
+		const unclaimedViewer = makeUser('alex_plex', false, 0, {
+			id: 'acc-unclaimed',
+			accountId: 'acc-unclaimed',
+			displayName: 'Alex Family',
+			linkedProfiles: [
+				{
+					userId: 'u-alex-plex',
+					serverId: 'srv-plex',
+					serverName: 'Home Plex',
+					serverType: 'plex',
+					externalUserId: '10',
+					username: 'alex_plex',
+					displayName: 'Alex P',
+					isAdmin: false,
+					lastSeenAtMs: 1_700_000_000_000
+				},
+				{
+					userId: 'u-alex-jf',
+					serverId: 'srv-jf',
+					serverName: 'Home Jellyfin',
+					serverType: 'jellyfin',
+					externalUserId: '20',
+					username: 'alex_jf',
+					displayName: 'Alex J',
+					isAdmin: false,
+					lastSeenAtMs: 1_700_000_000_000
+				}
+			]
+		});
+		const realViewer = makeUser('sam', false, 0, { id: 'acc-real', accountId: 'acc-real', displayName: 'Sam' });
+
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string, opts?: { params?: { query?: { merged?: boolean } } }) => {
+			if (url === '/api/v1/admin/accounts') {
+				return { data: { accounts: [realAccount, unclaimedAccount], emailLinkingEnabled: false }, response: new Response(null, { status: 200 }) };
+			}
+			if (opts?.params?.query?.merged === false) {
+				return { data: { users: [unclaimedViewer, realViewer] }, response: new Response(null, { status: 200 }) };
+			}
+			return { data: { users: [unclaimedViewer, realViewer] }, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		render(UsersPage);
+		await screen.findByRole('heading', { name: 'Alex Family' });
+		const alexCard = screen.getByRole('heading', { name: 'Alex Family' }).closest('article')!;
+
+		expect(within(alexCard).getByText('Unclaimed')).toBeTruthy();
+		expect(within(alexCard).queryByText('Disabled')).toBeNull();
+		expect(alexCard.textContent).not.toContain('unclaimed-abc123456789');
+
+		// Search does NOT match the internal synthetic username
+		const filterInput = screen.getByRole('searchbox', { name: 'Filter users' });
+		await fireEvent.input(filterInput, { target: { value: 'unclaimed-abc123456789' } });
+		expect(screen.queryByRole('heading', { name: 'Alex Family' })).toBeNull();
+		await fireEvent.input(filterInput, { target: { value: '' } });
+
+		// Accounts filter excludes Unclaimed profiles; Media Only includes them
+		const accessGroup = screen.getByRole('radiogroup', { name: 'Filter by account status' });
+		await fireEvent.click(within(accessGroup).getByRole('radio', { name: 'Accounts' }));
+		expect(screen.getByRole('heading', { name: 'Sam' })).toBeTruthy();
+		expect(screen.queryByRole('heading', { name: 'Alex Family' })).toBeNull();
+
+		await fireEvent.click(within(accessGroup).getByRole('radio', { name: 'Media Only' }));
+		expect(screen.getByRole('heading', { name: 'Alex Family' })).toBeTruthy();
+		expect(screen.queryByRole('heading', { name: 'Sam' })).toBeNull();
 	});
 
 	it('focuses the user filter when `/` is pressed outside inputs and ignores `/` inside inputs', async () => {

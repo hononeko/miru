@@ -5716,6 +5716,84 @@ private fun FunSpecRootScope.unifiedViewerProfileTests(ctxProvider: () -> Contra
             raw.getValue("u-elena-jelly").avatarUrl.shouldBeNull()
         }
     }
+    unclaimedProfileRepositoryTests(ctxProvider)
+}
+
+private fun FunSpecRootScope.unclaimedProfileRepositoryTests(ctxProvider: () -> ContractContext) {
+    test("unclaimed profile repository counts, atomic activation, and dual-DB parity") {
+        val ctx = ctxProvider()
+        ctx.servers.upsert(sampleServer("srv-plex")).shouldBeRight()
+        ctx.servers.upsert(sampleServer("srv-jelly", machineId = "mach-jf").copy(serverType = "JELLYFIN")).shouldBeRight()
+        ctx.users.upsert(sampleUser(id = "u-p1", serverId = "srv-plex", username = "sam_p")).shouldBeRight()
+        ctx.users.upsert(sampleUser(id = "u-j1", serverId = "srv-jelly", username = "sam_j", externalUserId = "jf-1")).shouldBeRight()
+
+        val unclaimed =
+            AuthAccountRecord(
+                id = "acc-unclaimed-1",
+                username = "unclaimed-accunclaimed",
+                usernameNormalized = "unclaimed-accunclaimed",
+                email = null,
+                passwordHash = "",
+                role = "USER",
+                disabled = true,
+                authProvider = app.hononeko.miru.persistence.model.PROVIDER_UNCLAIMED,
+                mediaUserLinkMode = "MANUAL",
+                roleMode = "MANUAL",
+                displayName = "Sam Family",
+                createdAtMs = 1_000L,
+                updatedAtMs = 1_000L,
+            )
+        ctx.authAccounts.insert(unclaimed).shouldBeRight()
+        ctx.authAccounts.replaceLinkedMediaUserIds(unclaimed.id, setOf("u-p1", "u-j1"), createdAtMs = 1_000L).shouldBeRight()
+        ctx.authAccounts
+            .updateProfile(
+                id = unclaimed.id,
+                avatar = AvatarMutation.Set(byteArrayOf(1, 2, 3, 4), "image/png", sourceServerId = null, avatarUpdatedAtMs = 2_000L),
+                updatedAtMs = 2_000L,
+            ).shouldBeRight()
+
+        // Unclaimed rows do not count as login accounts or admins.
+        ctx.authAccounts.count().shouldBeRight() shouldBe 1L
+        ctx.authAccounts.countLoginAccounts().shouldBeRight() shouldBe 0L
+        ctx.authAccounts.countAdmins().shouldBeRight() shouldBe 0L
+        ctx.authAccounts.countActiveAdmins().shouldBeRight() shouldBe 0L
+
+        // Atomic activation promotes in-place and preserves displayName, avatar, and links.
+        val activated =
+            ctx.authAccounts
+                .activateUnclaimedAccount(
+                    id = unclaimed.id,
+                    username = "sam",
+                    usernameNormalized = "sam",
+                    email = "sam@miru.local",
+                    passwordHash = "hashed-pw",
+                    role = "USER",
+                    updatedAtMs = 3_000L,
+                ).shouldBeRight()
+                .shouldNotBeNull()
+        activated.id shouldBe unclaimed.id
+        activated.authProvider shouldBe "LOCAL"
+        activated.disabled shouldBe false
+        activated.username shouldBe "sam"
+        activated.email shouldBe "sam@miru.local"
+        activated.displayName shouldBe "Sam Family"
+        activated.hasCustomAvatar shouldBe true
+        ctx.authAccounts.findLinkedMediaUserIds(unclaimed.id).shouldBeRight() shouldBe setOf("u-p1", "u-j1")
+        ctx.authAccounts.countLoginAccounts().shouldBeRight() shouldBe 1L
+
+        // Second activation on an already-LOCAL account is a no-op returning null.
+        ctx.authAccounts
+            .activateUnclaimedAccount(
+                id = unclaimed.id,
+                username = "sam2",
+                usernameNormalized = "sam2",
+                email = null,
+                passwordHash = "hashed-pw-2",
+                role = "ADMIN",
+                updatedAtMs = 4_000L,
+            ).shouldBeRight()
+            .shouldBeNull()
+    }
 }
 
 @Suppress("LongMethod")

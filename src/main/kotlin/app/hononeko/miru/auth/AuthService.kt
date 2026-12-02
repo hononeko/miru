@@ -17,8 +17,10 @@ import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.model.AuthSessionRecord
 import app.hononeko.miru.persistence.model.AvatarMutation
 import app.hononeko.miru.persistence.model.DisplayNameMutation
+import app.hononeko.miru.persistence.model.PROVIDER_UNCLAIMED
 import app.hononeko.miru.persistence.model.UserPreferencesRecord
 import app.hononeko.miru.persistence.model.UserRecord
+import app.hononeko.miru.persistence.model.isUnclaimed
 import app.hononeko.miru.persistence.repository.ApiKeyRepository
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.AuthSessionRepository
@@ -156,12 +158,13 @@ class AuthService(
         }
 
     /**
-     * Anyone who can reach Miru can complete first-run setup, so it is only open before the first account exists.
+     * Anyone who can reach Miru can complete first-run setup, so it is only open before the first login account exists.
+     * Unclaimed profiles do not block first-run setup if an instance starts in AUTH_MODE=NONE and later enables LOCAL.
      * An instance that loses its last admin, for example when SSO groups change, must not open it again.
      */
     suspend fun isSetupRequired(): Either<MiruError, Boolean> =
         either {
-            authConfig.localLoginEnabled && accountRepository.count().bind() == 0L
+            authConfig.localLoginEnabled && accountRepository.countLoginAccounts().bind() == 0L
         }
 
     suspend fun getAuthProviders(): Either<MiruError, AuthProvidersInfo> =
@@ -191,7 +194,7 @@ class AuthService(
 
             val created =
                 setupMutex.withLock {
-                    ensure(accountRepository.count().bind() == 0L) {
+                    ensure(accountRepository.countLoginAccounts().bind() == 0L) {
                         MiruError.Conflict("First-run setup is only available before the first account exists")
                     }
 
@@ -233,7 +236,7 @@ class AuthService(
             val normalized = username.trim().lowercase()
             val account = accountRepository.findByNormalizedUsername(normalized).bind()
 
-            if (account == null || !account.authProvider.equals("LOCAL", ignoreCase = true)) {
+            if (account == null || account.isUnclaimed() || !account.authProvider.equals("LOCAL", ignoreCase = true)) {
                 verifyPassword(password, dummyPasswordHash)
                 raise(MiruError.Unauthorized("Invalid username or password"))
             }
@@ -255,6 +258,9 @@ class AuthService(
         linkedMediaUserIds: Set<String>,
     ): Either<MiruError, LoginResult> =
         either {
+            ensure(!account.isUnclaimed()) {
+                MiruError.Unauthorized("Unclaimed profiles cannot sign in")
+            }
             ensure(!account.disabled) {
                 MiruError.Unauthorized("Account is disabled")
             }
@@ -333,6 +339,10 @@ class AuthService(
                 raise(MiruError.Unauthorized("Session expired"))
             }
 
+            if (context.account.isUnclaimed()) {
+                principalCache.invalidateByAccountId(context.account.id)
+                raise(MiruError.Unauthorized("Unclaimed profiles cannot authenticate"))
+            }
             if (context.account.disabled) {
                 principalCache.invalidateByAccountId(context.account.id)
                 raise(MiruError.Unauthorized("Account is disabled"))
@@ -410,6 +420,10 @@ class AuthService(
             }
             ensure(context.apiKey.expiresAtMs == null || context.apiKey.expiresAtMs > now) {
                 MiruError.Unauthorized("API key has expired")
+            }
+            if (context.account.isUnclaimed()) {
+                principalCache.invalidateByAccountId(context.account.id)
+                raise(MiruError.Unauthorized("Unclaimed profiles cannot authenticate"))
             }
             if (context.account.disabled) {
                 principalCache.invalidateByAccountId(context.account.id)
@@ -508,6 +522,10 @@ class AuthService(
                 resolvedDisplayName = resolvedDisplayName,
             )
         }
+
+    /** Whether local username/password login and account creation are enabled. */
+    val localLoginEnabled: Boolean
+        get() = authConfig.localLoginEnabled
 
     /** Whether SSO sign-in links AUTO accounts to media users by email (OIDC enabled and OIDC_AUTO_LINK_BY_EMAIL on). */
     val emailLinkingEnabled: Boolean
@@ -618,6 +636,285 @@ class AuthService(
                         }
                     AccountWithLinks(account = stored, linkedMediaUserIds = normalizedLinks)
                 }.bind()
+        }
+
+    /**
+     * Creates a non-login `UNCLAIMED` viewer profile linking one or more media users across servers.
+     * Works in all auth modes (`LOCAL`, `OIDC`, `NONE`).
+     */
+    suspend fun createUnclaimedProfile(
+        displayName: String,
+        linkedMediaUserIds: Collection<String>,
+    ): Either<MiruError, AccountWithLinks> =
+        either {
+            val validatedDisplayName = validateExplicitDisplayName(displayName).bind()
+            val normalizedLinks = linkedMediaUserIds.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+            ensure(normalizedLinks.isNotEmpty()) {
+                MiruError.ValidationError(
+                    message = "At least one media user must be linked to an unclaimed profile",
+                    fieldErrors = mapOf("linkedMediaUserIds" to "must contain at least one media user"),
+                )
+            }
+
+            transactionRunner
+                .withTransaction("auth_create_unclaimed_profile") {
+                    validateMediaUserLinks(normalizedLinks, excludingAccountId = null).bind()
+
+                    val now = clock()
+                    val id = idGenerator()
+                    val syntheticUsername = nextSyntheticUnclaimedUsername(id).bind()
+                    val account =
+                        AuthAccountRecord(
+                            id = id,
+                            username = syntheticUsername,
+                            usernameNormalized = syntheticUsername.lowercase(),
+                            email = null,
+                            passwordHash = "",
+                            role = MiruRole.USER.name,
+                            disabled = true,
+                            authProvider = PROVIDER_UNCLAIMED,
+                            externalSubject = null,
+                            mediaUserLinkMode = MediaUserLinkMode.MANUAL.name,
+                            roleMode = RoleMode.MANUAL.name,
+                            emailVerified = null,
+                            displayName = validatedDisplayName,
+                            createdAtMs = now,
+                            updatedAtMs = now,
+                        )
+                    accountRepository.insert(account).bind()
+                    replaceLinksOrConflict(account.id, normalizedLinks, now).bind()
+                    val stored = accountRepository.findById(account.id).bind() ?: account
+                    AccountWithLinks(account = stored, linkedMediaUserIds = normalizedLinks)
+                }.bind()
+        }
+
+    private suspend fun nextSyntheticUnclaimedUsername(accountId: String): Either<MiruError, String> =
+        either {
+            val sanitized =
+                accountId
+                    .filter { it.isLetterOrDigit() }
+                    .lowercase()
+                    .take(SYNTHETIC_UNCLAIMED_SUFFIX_LENGTH)
+                    .ifEmpty { UUID.randomUUID().toString().replace("-", "").take(SYNTHETIC_UNCLAIMED_SUFFIX_LENGTH) }
+            val candidate = "$UNCLAIMED_USERNAME_PREFIX$sanitized"
+            val existing = accountRepository.findByNormalizedUsername(candidate).bind()
+            if (existing == null) {
+                candidate
+            } else {
+                val fallback =
+                    "$UNCLAIMED_USERNAME_PREFIX" +
+                        UUID.randomUUID().toString().replace("-", "").take(SYNTHETIC_UNCLAIMED_SUFFIX_LENGTH)
+                fallback
+            }
+        }
+
+    /**
+     * Atomically promotes an `UNCLAIMED` profile in-place to a `LOCAL` login account, preserving its
+     * ID, display name, avatar, and linked media users.
+     */
+    suspend fun activateUnclaimedProfile(
+        id: String,
+        username: String,
+        password: String,
+        email: String? = null,
+        role: String = MiruRole.USER.name,
+    ): Either<MiruError, AccountWithLinks> =
+        either {
+            ensure(authConfig.localLoginEnabled) {
+                MiruError.Conflict("Local authentication is disabled")
+            }
+
+            val validated = validateCredentials(username, password, email).bind()
+            val parsedRole =
+                parseExplicitRole(role)
+                    ?: raise(
+                        MiruError.ValidationError(
+                            message = "Invalid account activation request",
+                            fieldErrors = mapOf("role" to "must be 'ADMIN' or 'USER'"),
+                        ),
+                    )
+            // Hash outside DB transaction so CPU-bound Argon2id never holds a DB connection.
+            val passwordHash = hashPassword(password)
+
+            val activated =
+                transactionRunner
+                    .withTransaction("auth_activate_unclaimed_profile") {
+                        val target =
+                            accountRepository.findById(id).bind()
+                                ?: raise(MiruError.NotFound(resource = "Account", id = id))
+                        ensure(target.isUnclaimed()) {
+                            MiruError.Conflict("Account '${target.username}' is not an unclaimed profile")
+                        }
+                        val existingByUsername =
+                            accountRepository.findByNormalizedUsername(validated.usernameNormalized).bind()
+                        ensure(existingByUsername == null || existingByUsername.id == id) {
+                            MiruError.Conflict("Username '${validated.username}' already exists")
+                        }
+
+                        val updated =
+                            accountRepository
+                                .activateUnclaimedAccount(
+                                    id = id,
+                                    username = validated.username,
+                                    usernameNormalized = validated.usernameNormalized,
+                                    email = validated.email,
+                                    passwordHash = passwordHash,
+                                    role = parsedRole.name,
+                                    updatedAtMs = clock(),
+                                ).mapLeft { err ->
+                                    if (isUniqueConstraintViolation(err.cause)) {
+                                        MiruError.Conflict("Username '${validated.username}' already exists")
+                                    } else {
+                                        err
+                                    }
+                                }.bind()
+                                ?: raise(MiruError.Conflict("Account is no longer an unclaimed profile"))
+                        val links = accountRepository.findLinkedMediaUserIds(id).bind()
+                        AccountWithLinks(account = updated, linkedMediaUserIds = links)
+                    }.bind()
+
+            principalCache.invalidateByAccountId(id)
+            logger.info("Activated unclaimed profile '{}' as local account '{}'", id, activated.account.username)
+            activated
+        }
+
+    /**
+     * Atomically merges an `UNCLAIMED` profile into an existing real (`LOCAL` or `OIDC`) Miru account.
+     * Moves all linked media users onto the target (rejecting same-server conflicts unless
+     * [replaceConflictingServerLinks] is true), switches target link mode to `MANUAL`, carries over
+     * display name and avatar when target has none, and deletes the source unclaimed row.
+     */
+    suspend fun mergeUnclaimedProfile(
+        sourceId: String,
+        targetAccountId: String,
+        replaceConflictingServerLinks: Boolean = false,
+    ): Either<MiruError, AccountWithLinks> =
+        either {
+            val trimmedTargetId = targetAccountId.trim()
+            ensure(trimmedTargetId.isNotEmpty()) {
+                MiruError.ValidationError(
+                    message = "Invalid merge request",
+                    fieldErrors = mapOf("targetAccountId" to "must not be blank"),
+                )
+            }
+            ensure(sourceId != trimmedTargetId) {
+                MiruError.ValidationError(
+                    message = "Cannot merge a profile into itself",
+                    fieldErrors = mapOf("targetAccountId" to "must be a different account"),
+                )
+            }
+
+            val merged =
+                transactionRunner
+                    .withTransaction("auth_merge_unclaimed_profile") {
+                        val source =
+                            accountRepository.findById(sourceId).bind()
+                                ?: raise(MiruError.NotFound(resource = "Account", id = sourceId))
+                        ensure(source.isUnclaimed()) {
+                            MiruError.Conflict("Only unclaimed profiles can be merged")
+                        }
+                        val target =
+                            accountRepository.findById(trimmedTargetId).bind()
+                                ?: raise(MiruError.NotFound(resource = "Account", id = trimmedTargetId))
+                        ensure(!target.isUnclaimed()) {
+                            MiruError.Conflict("Target account must be a real Miru account, not an unclaimed profile")
+                        }
+
+                        val sourceLinks = accountRepository.findLinkedMediaUserIds(source.id).bind()
+                        val targetLinks = accountRepository.findLinkedMediaUserIds(target.id).bind()
+                        val mergedLinks =
+                            computeMergedMediaUserLinks(
+                                sourceLinks = sourceLinks,
+                                targetLinks = targetLinks,
+                                replaceConflictingServerLinks = replaceConflictingServerLinks,
+                            ).bind()
+
+                        val carriedDisplayName =
+                            if (target.displayName.isNullOrBlank() && !source.displayName.isNullOrBlank()) {
+                                DisplayNameMutation.Set(source.displayName)
+                            } else {
+                                DisplayNameMutation.Keep
+                            }
+                        val sourceAvatar =
+                            if (!target.hasCustomAvatar && source.hasCustomAvatar) {
+                                accountRepository.findAvatarById(source.id).bind()
+                            } else {
+                                null
+                            }
+                        val now = clock()
+                        val carriedAvatar =
+                            if (sourceAvatar != null) {
+                                AvatarMutation.Set(
+                                    bytes = sourceAvatar.bytes,
+                                    contentType = sourceAvatar.contentType,
+                                    sourceServerId = sourceAvatar.sourceServerId,
+                                    avatarUpdatedAtMs = now,
+                                )
+                            } else {
+                                AvatarMutation.Keep
+                            }
+
+                        if (sourceLinks.isNotEmpty()) {
+                            accountRepository.replaceLinkedMediaUserIds(source.id, emptySet(), now).bind()
+                        }
+                        replaceLinksOrConflict(
+                            accountId = target.id,
+                            mediaUserIds = mergedLinks,
+                            createdAtMs = now,
+                            linkMode = MediaUserLinkMode.MANUAL.name,
+                        ).bind()
+                        if (carriedDisplayName != DisplayNameMutation.Keep || carriedAvatar != AvatarMutation.Keep) {
+                            accountRepository
+                                .updateProfile(
+                                    id = target.id,
+                                    displayName = carriedDisplayName,
+                                    avatar = carriedAvatar,
+                                    updatedAtMs = now,
+                                ).bind()
+                        }
+                        accountRepository.delete(source.id).bind()
+
+                        val updatedTarget = accountRepository.findById(target.id).bind() ?: target
+                        AccountWithLinks(account = updatedTarget, linkedMediaUserIds = mergedLinks)
+                    }.bind()
+
+            principalCache.invalidateByAccountId(sourceId)
+            principalCache.invalidateByAccountId(trimmedTargetId)
+            logger.info("Merged unclaimed profile '{}' into account '{}'", sourceId, merged.account.username)
+            merged
+        }
+
+    private suspend fun computeMergedMediaUserLinks(
+        sourceLinks: Set<String>,
+        targetLinks: Set<String>,
+        replaceConflictingServerLinks: Boolean,
+    ): Either<MiruError, Set<String>> =
+        either {
+            val allIds = sourceLinks + targetLinks
+            if (allIds.isEmpty()) return@either emptySet()
+            val usersById = userRepository.findByIds(allIds).bind().associateBy { it.id }
+            val sourceServerIds = sourceLinks.mapNotNull { usersById[it]?.serverId }.toSet()
+            val conflictingTargetLinks =
+                targetLinks.filter { targetLinkId ->
+                    val serverId = usersById[targetLinkId]?.serverId
+                    serverId != null && serverId in sourceServerIds && targetLinkId !in sourceLinks
+                }
+            if (conflictingTargetLinks.isNotEmpty() && !replaceConflictingServerLinks) {
+                val conflictingServers =
+                    conflictingTargetLinks
+                        .mapNotNull { usersById[it]?.serverId }
+                        .distinct()
+                        .sorted()
+                raise(
+                    MiruError.Conflict(
+                        "Target account already has linked media user(s) on server(s): " +
+                            "${conflictingServers.joinToString(", ")}. " +
+                            "Set replaceConflictingServerLinks=true to replace them.",
+                    ),
+                )
+            }
+            val retainedTargetLinks = targetLinks - conflictingTargetLinks.toSet()
+            retainedTargetLinks + sourceLinks
         }
 
     suspend fun changeOwnPassword(
@@ -875,7 +1172,8 @@ class AuthService(
                                     ?: raise(MiruError.NotFound(resource = "Account", id = id))
                         }
 
-                        if (resolvedCore.nextDisabled || resolvedCore.roleDowngraded || newPasswordHash != null) {
+                        val revokesSessions = resolvedCore.nextDisabled || resolvedCore.roleDowngraded || newPasswordHash != null
+                        if (hasCoreChange && revokesSessions) {
                             sessionRepository.deleteByAccountId(id).bind()
                         }
 
@@ -924,6 +1222,25 @@ class AuthService(
         plan: AccountCorePlan,
     ): Either<MiruError, ResolvedAccountCoreUpdate> =
         either {
+            if (target.isUnclaimed()) {
+                val hasCoreMutation =
+                    plan.parsedRole != null ||
+                        plan.roleMode != null ||
+                        plan.disabled != null ||
+                        plan.password != null
+                ensure(!hasCoreMutation) {
+                    MiruError.Conflict(
+                        "Unclaimed profiles cannot change role, enabled status, or password; activate the profile first",
+                    )
+                }
+                return@either ResolvedAccountCoreUpdate(
+                    nextRole = MiruRole.USER,
+                    nextRoleMode = null,
+                    nextDisabled = true,
+                    roleDowngraded = false,
+                )
+            }
+
             if (plan.password != null) {
                 ensure(target.authProvider.equals("LOCAL", ignoreCase = true)) {
                     MiruError.Conflict("Password reset is only supported for local accounts")
@@ -1060,7 +1377,7 @@ class AuthService(
                     val target =
                         accountRepository.findById(id).bind()
                             ?: raise(MiruError.NotFound(resource = "Account", id = id))
-                    if (parseRole(target.role) == MiruRole.ADMIN && !target.disabled) {
+                    if (!target.isUnclaimed() && parseRole(target.role) == MiruRole.ADMIN && !target.disabled) {
                         val activeAdminCount = accountRepository.countActiveAdmins().bind()
                         ensure(activeAdminCount > 1L) {
                             MiruError.Conflict("Cannot delete the last remaining active admin account")
@@ -1159,8 +1476,12 @@ class AuthService(
                 MiruError.ValidationError("Invalid API key request", fieldErrors = errors)
             }
 
-            accountRepository.findById(accountId).bind()
-                ?: raise(MiruError.NotFound(resource = "Account", id = accountId))
+            val account =
+                accountRepository.findById(accountId).bind()
+                    ?: raise(MiruError.NotFound(resource = "Account", id = accountId))
+            ensure(!account.isUnclaimed()) {
+                MiruError.Conflict("API keys cannot be created for unclaimed profiles")
+            }
 
             val (rawKey, prefix) = TokenCrypto.generateApiKey()
             val record =
@@ -1326,7 +1647,14 @@ class AuthService(
                 val (conflictingMediaUserId, ownerAccountId) = conflictEntry
                 val conflictingUser = users.first { it.id == conflictingMediaUserId }
                 val ownerAccount = accountRepository.findById(ownerAccountId).bind()
-                val ownerLabel = ownerAccount?.username ?: ownerAccountId
+                val ownerLabel =
+                    ownerAccount?.let {
+                        if (it.isUnclaimed()) {
+                            it.displayName?.takeIf { n -> n.isNotBlank() } ?: "Unclaimed profile"
+                        } else {
+                            it.username
+                        }
+                    } ?: ownerAccountId
                 raise(
                     MiruError.Conflict(
                         "Media user '${conflictingUser.username}' is already linked to account '$ownerLabel'",
@@ -1715,6 +2043,9 @@ class AuthService(
     )
 
     companion object {
+        const val PROVIDER_UNCLAIMED = app.hononeko.miru.persistence.model.PROVIDER_UNCLAIMED
+        private const val UNCLAIMED_USERNAME_PREFIX = "unclaimed-"
+        private const val SYNTHETIC_UNCLAIMED_SUFFIX_LENGTH = 12
         const val MIN_USERNAME_LENGTH = 3
         const val MAX_USERNAME_LENGTH = 64
         const val MAX_DISPLAY_NAME_LENGTH = 100

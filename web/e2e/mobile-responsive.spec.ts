@@ -103,10 +103,27 @@ test.describe('Responsive mobile viewport: bottom navigation, compact cards & us
 		await expect(manageDialog).not.toBeVisible();
 		await expect(manageBtn).toHaveAttribute('data-active', 'true');
 		await expect(page.getByRole('heading', { name: 'Admin', exact: true })).toBeVisible();
-		// All 5 Admin sections are reachable in one tap at phone width without horizontal overflow
-		for (const section of ['Servers', 'API Keys', 'Guardrails', 'Webhooks', 'Import']) {
+		// All Admin sections are reachable at phone width with hidden scrollbar and overflow fades/chevrons
+		const adminTabs = page.getByRole('tablist', { name: 'Admin sections' });
+		await expect(adminTabs).toHaveCSS('scrollbar-width', 'none');
+		const leftFade = page.getByTestId('segmented-scroll-left');
+		const rightFade = page.getByTestId('segmented-scroll-right');
+		await expect(leftFade).toHaveAttribute('data-visible', 'false');
+		await expect(rightFade).toHaveAttribute('data-visible', 'true');
+
+		for (const section of ['Servers', 'API Keys', 'Guardrails', 'Webhooks', 'Tasks', 'Import']) {
 			await expect(page.getByRole('tab', { name: section })).toBeVisible();
 		}
+
+		// Tapping the right overflow chevron reveals trailing sections and the left overflow chevron
+		await rightFade.locator('button').tap();
+		await expect(leftFade).toHaveAttribute('data-visible', 'true');
+		await page.getByRole('tab', { name: 'Import' }).tap();
+		await expect(page.getByRole('heading', { name: /Import/i }).first()).toBeVisible();
+
+		// Tapping the left overflow chevron scrolls back to leading sections
+		await leftFade.locator('button').tap();
+		await expect(rightFade).toHaveAttribute('data-visible', 'true');
 		await page.getByRole('tab', { name: 'API Keys' }).tap();
 		await expect(page.getByRole('heading', { name: 'API Keys' })).toBeVisible();
 		const hasHorizontalOverflow = await page.evaluate(

@@ -12,7 +12,13 @@
 </script>
 
 <script lang="ts" generics="T extends string | number">
+	import ChevronLeft from '@lucide/svelte/icons/chevron-left';
+	import ChevronRight from '@lucide/svelte/icons/chevron-right';
+	import { prefersReducedMotion } from '$lib/motion';
 	import { cn } from '$lib/utils';
+
+	const OVERFLOW_EPSILON_PX = 2;
+	const EDGE_FADE_INSET_PX = 40;
 
 	/**
 	 * Picks one of a few options: a time range, a view, a filter. Defaults to a radio group; pass role="tablist" when
@@ -52,6 +58,8 @@
 	let buttons = $state<(HTMLButtonElement | null)[]>([]);
 	let indicator = $state<{ x: number; y: number; width: number; height: number } | null>(null);
 	let animateIndicator = $state(false);
+	let canScrollLeft = $state(false);
+	let canScrollRight = $state(false);
 	let hasMeasured = false;
 	let lastRect: { x: number; y: number; width: number; height: number } | null = null;
 	const selectedIndex = $derived(options.findIndex((option) => option.value === value));
@@ -59,6 +67,62 @@
 	const firstEnabledIndex = $derived(options.findIndex((option) => !option.disabled));
 	const focusableIndex = $derived(selectedIndex >= 0 && !selectedIsDisabled ? selectedIndex : firstEnabledIndex);
 	const isTabs = $derived(role === 'tablist');
+
+	function updateOverflow() {
+		const el = containerEl;
+		if (!el || fullWidth) {
+			canScrollLeft = false;
+			canScrollRight = false;
+			return;
+		}
+		const maxScrollLeft = Math.max(0, el.scrollWidth - el.clientWidth);
+		canScrollLeft = el.scrollLeft > OVERFLOW_EPSILON_PX;
+		canScrollRight = maxScrollLeft - el.scrollLeft > OVERFLOW_EPSILON_PX;
+	}
+
+	function scrollContainerTo(el: HTMLDivElement, left: number, allowSmooth: boolean) {
+		const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
+		const clamped = Math.min(maxScroll, Math.max(0, left));
+		if (Math.abs(clamped - el.scrollLeft) <= 1) return;
+		if (typeof el.scrollTo === 'function') {
+			el.scrollTo({ left: clamped, behavior: allowSmooth && !prefersReducedMotion() ? 'smooth' : 'auto' });
+		} else {
+			el.scrollLeft = clamped;
+		}
+		updateOverflow();
+	}
+
+	function scrollSelectedIntoView(allowSmooth: boolean) {
+		const el = containerEl;
+		if (!el || fullWidth) return;
+		const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
+		if (maxScroll <= OVERFLOW_EPSILON_PX) return;
+		const btn = selectedIndex >= 0 ? buttons[selectedIndex] : null;
+		if (!btn || btn.offsetWidth === 0) return;
+
+		const btnLeft = btn.offsetLeft;
+		const btnRight = btnLeft + btn.offsetWidth;
+		const visibleLeft = el.scrollLeft + (selectedIndex === 0 ? 0 : EDGE_FADE_INSET_PX);
+		const visibleRight = el.scrollLeft + el.clientWidth - (selectedIndex === options.length - 1 ? 0 : EDGE_FADE_INSET_PX);
+
+		if (btnLeft < visibleLeft) {
+			const target = selectedIndex === 0 ? 0 : btnLeft - EDGE_FADE_INSET_PX;
+			scrollContainerTo(el, target, allowSmooth);
+		} else if (btnRight > visibleRight) {
+			const target =
+				selectedIndex === options.length - 1
+					? maxScroll
+					: btnRight - el.clientWidth + EDGE_FADE_INSET_PX;
+			scrollContainerTo(el, target, allowSmooth);
+		}
+	}
+
+	function scrollStrip(direction: -1 | 1) {
+		const el = containerEl;
+		if (!el) return;
+		const step = Math.max(120, Math.round(el.clientWidth * 0.65));
+		scrollContainerTo(el, el.scrollLeft + direction * step, true);
+	}
 
 	function measureIndicator(allowAnimate: boolean) {
 		const btn = selectedIndex >= 0 && !selectedIsDisabled ? buttons[selectedIndex] : null;
@@ -110,15 +174,45 @@
 		void selectedIndex;
 		void options.length;
 		void fullWidth;
+		const wasMeasured = hasMeasured;
 		measureIndicator(true);
+		scrollSelectedIntoView(wasMeasured);
+		updateOverflow();
+		if (typeof requestAnimationFrame === 'function') {
+			const id = requestAnimationFrame(() => updateOverflow());
+			return () => {
+				if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(id);
+			};
+		}
 	});
 
 	$effect(() => {
 		const el = containerEl;
-		if (!el || typeof ResizeObserver === 'undefined') return;
-		const observer = new ResizeObserver(() => measureIndicator(false));
-		observer.observe(el);
-		return () => observer.disconnect();
+		if (!el) return;
+		let cancelled = false;
+		const sync = () => {
+			if (cancelled) return;
+			measureIndicator(false);
+			updateOverflow();
+		};
+		let observer: ResizeObserver | null = null;
+		if (typeof ResizeObserver !== 'undefined') {
+			observer = new ResizeObserver(sync);
+			observer.observe(el);
+		}
+		if (typeof window !== 'undefined') {
+			window.addEventListener('resize', sync, { passive: true });
+		}
+		if (typeof document !== 'undefined' && document.fonts?.ready) {
+			void document.fonts.ready.then(sync);
+		}
+		return () => {
+			cancelled = true;
+			observer?.disconnect();
+			if (typeof window !== 'undefined') {
+				window.removeEventListener('resize', sync);
+			}
+		};
 	});
 
 	function findEnabledIndex(start: number, step: 1 | -1): number {
@@ -155,17 +249,7 @@
 	}
 </script>
 
-<div
-	bind:this={containerEl}
-	{role}
-	aria-label={label}
-	class={cn(
-		'relative items-center gap-0.5 rounded-lg border border-border bg-surface p-0.5',
-		fullWidth ? 'grid w-full' : 'inline-flex max-w-full overflow-x-auto',
-		className
-	)}
-	style:grid-template-columns={fullWidth ? `repeat(${Math.max(1, options.length)}, minmax(0, 1fr))` : undefined}
->
+{#snippet segments()}
 	{#if indicator}
 		<span
 			aria-hidden="true"
@@ -218,4 +302,80 @@
 			{option.label}
 		</button>
 	{/each}
-</div>
+{/snippet}
+
+{#if fullWidth}
+	<div
+		bind:this={containerEl}
+		{role}
+		aria-label={label}
+		class={cn(
+			'relative grid w-full items-center gap-0.5 rounded-lg border border-border bg-surface p-0.5',
+			className
+		)}
+		style:grid-template-columns={`repeat(${Math.max(1, options.length)}, minmax(0, 1fr))`}
+	>
+		{@render segments()}
+	</div>
+{:else}
+	<div
+		class={cn(
+			'relative inline-flex max-w-full overflow-hidden rounded-lg border border-border bg-surface',
+			className
+		)}
+	>
+		<div
+			bind:this={containerEl}
+			onscroll={updateOverflow}
+			{role}
+			aria-label={label}
+			class="miru-no-scrollbar relative flex max-w-full items-center gap-0.5 overflow-x-auto p-0.5"
+		>
+			{@render segments()}
+		</div>
+		<div
+			aria-hidden="true"
+			data-testid="segmented-scroll-left"
+			data-visible={canScrollLeft ? 'true' : 'false'}
+			class={cn(
+				'pointer-events-none absolute inset-y-0 left-0 z-[2] flex w-12 items-center justify-start bg-gradient-to-r from-surface from-45% via-surface/85 via-72% to-transparent transition-opacity duration-150 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
+				canScrollLeft ? 'opacity-100' : 'opacity-0'
+			)}
+		>
+			<button
+				type="button"
+				tabindex="-1"
+				disabled={!canScrollLeft}
+				onclick={() => scrollStrip(-1)}
+				class={cn(
+					'inline-flex h-full w-7 items-center justify-start pl-1.5 text-fg-secondary transition-colors duration-150 hover:text-fg-primary active:scale-95 motion-reduce:transition-none motion-reduce:active:scale-100',
+					canScrollLeft ? 'pointer-events-auto cursor-pointer' : 'pointer-events-none'
+				)}
+			>
+				<ChevronLeft class="h-3.5 w-3.5 shrink-0" strokeWidth={2.25} />
+			</button>
+		</div>
+		<div
+			aria-hidden="true"
+			data-testid="segmented-scroll-right"
+			data-visible={canScrollRight ? 'true' : 'false'}
+			class={cn(
+				'pointer-events-none absolute inset-y-0 right-0 z-[2] flex w-12 items-center justify-end bg-gradient-to-l from-surface from-45% via-surface/85 via-72% to-transparent transition-opacity duration-150 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
+				canScrollRight ? 'opacity-100' : 'opacity-0'
+			)}
+		>
+			<button
+				type="button"
+				tabindex="-1"
+				disabled={!canScrollRight}
+				onclick={() => scrollStrip(1)}
+				class={cn(
+					'inline-flex h-full w-7 items-center justify-end pr-1.5 text-fg-secondary transition-colors duration-150 hover:text-fg-primary active:scale-95 motion-reduce:transition-none motion-reduce:active:scale-100',
+					canScrollRight ? 'pointer-events-auto cursor-pointer' : 'pointer-events-none'
+				)}
+			>
+				<ChevronRight class="h-3.5 w-3.5 shrink-0" strokeWidth={2.25} />
+			</button>
+		</div>
+	</div>
+{/if}

@@ -483,7 +483,7 @@ private suspend fun assertServerDeleteAndDriftRecovery(handle: DatabaseHandle) {
     pushedDown.wrapped.getWrappedStats(admin, "2026").shouldBeRight() shouldBe
         rawRows.wrapped.getWrappedStats(admin, "2026").shouldBeRight()
 
-    // 4. Multi-flush streaming rebuild while JDBC ResultSet cursor/portal is open matches raw-row parity on both SQLite & PostgreSQL
+    // 4. Multi-flush streaming rebuild while Exposed Query cursor/portal is open matches raw-row parity on both SQLite & PostgreSQL
     handle.dataSource.connection.use { conn ->
         conn.createStatement().use { stmt -> stmt.executeUpdate("DELETE FROM stats_rollup_state") }
     }

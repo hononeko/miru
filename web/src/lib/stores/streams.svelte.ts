@@ -111,7 +111,7 @@ export class StreamsStore {
 	}
 
 	applySnapshot(payload: ActiveStreamsResponse): void {
-		this.streams = [...payload.streams].sort((a, b) => b.startedAtMs - a.startedAtMs);
+		this.streams = [...payload.streams].sort((a, b) => a.startedAtMs - b.startedAtMs);
 		this.serverName = payload.serverName?.trim() || null;
 		this.lastUpdatedAtMs = Date.now();
 	}
@@ -140,7 +140,7 @@ export class StreamsStore {
 			next[idx] = stream;
 			this.streams = next;
 		} else {
-			this.streams = [stream, ...this.streams];
+			this.streams = [...this.streams, stream];
 		}
 	}
 

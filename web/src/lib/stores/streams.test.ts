@@ -68,10 +68,12 @@ describe('StreamsStore SSE state transitions', () => {
 			sessionKey: 'sess-2',
 			media: { ...makeStream().media, ratingKey: 'rk-2', title: 'Dune' },
 			player: { location: 'wan' },
-			technical: { ...makeStream().technical, bandwidthKbps: 8_000 }
+			technical: { ...makeStream().technical, bandwidthKbps: 8_000 },
+			startedAtMs: 3000
 		});
 		store.applyStarted({ timestampMs: 3000, stream: second });
 		expect(store.totalCount).toBe(2);
+		expect(store.streams.map((s) => s.sessionKey)).toEqual(['sess-1', 'sess-2']);
 		expect(store.totalBandwidthKbps).toBe(32_800);
 		expect(store.wanBandwidthKbps).toBe(8_000);
 
@@ -83,7 +85,16 @@ describe('StreamsStore SSE state transitions', () => {
 			streamDecisionChanged: false
 		});
 		expect(store.totalCount).toBe(2);
+		expect(store.streams.map((s) => s.sessionKey)).toEqual(['sess-1', 'sess-2']);
 		expect(store.streams.find((s) => s.sessionKey === 'sess-2')?.state).toBe('paused');
+
+		// Re-applying a snapshot out of order preserves oldest-first ordering matching live append order
+		store.applySnapshot({
+			totalCount: 2,
+			serverName: 'Kerrlab Plex',
+			streams: [second, makeStream()]
+		});
+		expect(store.streams.map((s) => s.sessionKey)).toEqual(['sess-1', 'sess-2']);
 
 		store.applyStopped({
 			timestampMs: 5000,

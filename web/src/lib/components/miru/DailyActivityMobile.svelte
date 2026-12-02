@@ -504,15 +504,17 @@
 							{#each selectedDay.media as item (`${item.mediaType}:${item.ratingKey}:${item.title}`)}
 								<button
 									type="button"
-									onclick={(e) =>
+									onclick={(e) => {
+										const sid = item.serverId?.trim() || selectedServerId || null;
 										void mediaDetailsModal.open(item.ratingKey, {
 											preferSeries: item.mediaType === 'show',
-											...(selectedServerId ? { serverId: selectedServerId } : {}),
+											...(sid ? { serverId: sid } : {}),
 											mediaAvailable: item.mediaAvailable,
 											title: item.title,
-											serverName: selectedServerId ? serversStore.byId(selectedServerId)?.name : null,
+											serverName: sid ? serversStore.byId(sid)?.name : null,
 											anchorEl: e.currentTarget
-										})}
+										});
+									}}
 									class="group flex min-h-9 w-full cursor-pointer items-center justify-between gap-2 py-1.5 text-left transition-colors hover:text-cyan-hi"
 								>
 									<div class="min-w-0">

@@ -43,6 +43,7 @@ class MediaDetailsService(
         principal: MiruPrincipal,
         ratingKey: String,
         serverId: String? = null,
+        archivedOnly: Boolean = false,
     ): Either<MiruError, MediaDetailsResponse> =
         either {
             ensure(RATING_KEY_REGEX.matches(ratingKey)) {
@@ -75,6 +76,15 @@ class MediaDetailsService(
                         raise(accessResult.value)
                     }
                 }
+            if (archivedOnly) {
+                return@either buildArchivedFallback(
+                    principal = principal,
+                    ratingKey = ratingKey,
+                    requestedServerId = normalizedServerId,
+                    preloadedAccess = preloadedAccess,
+                ).bind()
+            }
+
             val fetched =
                 fetchDetailsAcrossServers(ratingKey = ratingKey, requestedServerId = normalizedServerId)
             val (resolvedServerId, details) =
@@ -93,6 +103,18 @@ class MediaDetailsService(
                         raise(error)
                     }
                 }
+
+            val recycledFallback =
+                maybeArchivedFallbackForRecycledKey(
+                    principal = principal,
+                    ratingKey = ratingKey,
+                    resolvedServerId = resolvedServerId,
+                    details = details,
+                    preloadedAccess = preloadedAccess,
+                ).bind()
+            if (recycledFallback != null) {
+                return@either recycledFallback
+            }
 
             sectionAccessChecker
                 .requireAccessForKnownSection(
@@ -178,6 +200,78 @@ class MediaDetailsService(
                 allowedUserIds = allowedUserIds,
                 preloadedAccess = ResolvedLibraryAccess.EMPTY,
             ).bind()
+        }
+
+    private suspend fun maybeArchivedFallbackForRecycledKey(
+        principal: MiruPrincipal,
+        ratingKey: String,
+        resolvedServerId: String?,
+        details: MediaItemDetails,
+        preloadedAccess: ResolvedLibraryAccess?,
+    ): Either<MiruError, MediaDetailsResponse?> =
+        either {
+            val allowedUserIds = principal.scopedMediaUserIds()
+            if (details.mediaType == MediaType.CLIP || details.mediaType == MediaType.UNKNOWN) {
+                val latest =
+                    playbackHistoryRepository
+                        .findLatestByRatingKey(
+                            ratingKey = ratingKey,
+                            allowedUserIds = allowedUserIds,
+                            serverId = resolvedServerId,
+                        ).bind()
+                if (latest != null && !latest.media.mediaType.equals("clip", ignoreCase = true)) {
+                    return@either buildArchivedResponse(
+                        principal = principal,
+                        ratingKey = ratingKey,
+                        latest = latest,
+                        allowedUserIds = allowedUserIds,
+                        preloadedAccess = preloadedAccess,
+                    ).bind()
+                }
+                return@either null
+            }
+
+            val knownMissing =
+                libraryRepository
+                    .findMediaAvailability(setOf(resolvedServerId to ratingKey))
+                    .getOrNull()
+                    ?.get(resolvedServerId to ratingKey) == false
+            if (!knownMissing) {
+                return@either null
+            }
+
+            val latest =
+                playbackHistoryRepository
+                    .findLatestByRatingKey(
+                        ratingKey = ratingKey,
+                        allowedUserIds = allowedUserIds,
+                        serverId = resolvedServerId,
+                    ).bind()
+            if (latest != null && !isCompatibleMediaType(latest.media.mediaType, details.mediaType)) {
+                return@either buildArchivedResponse(
+                    principal = principal,
+                    ratingKey = ratingKey,
+                    latest = latest,
+                    allowedUserIds = allowedUserIds,
+                    preloadedAccess = preloadedAccess,
+                ).bind()
+            }
+            null
+        }
+
+    private fun isCompatibleMediaType(
+        historyMediaType: String,
+        liveMediaType: MediaType,
+    ): Boolean =
+        when (historyMediaType.trim().lowercase()) {
+            "movie" -> liveMediaType == MediaType.MOVIE
+            "episode" -> liveMediaType == MediaType.EPISODE
+            "show" -> liveMediaType == MediaType.SHOW
+            "season" -> liveMediaType == MediaType.SEASON
+            "track" -> liveMediaType == MediaType.TRACK
+            "clip" -> liveMediaType == MediaType.CLIP
+            "live_tv" -> liveMediaType == MediaType.LIVE_TV
+            else -> false
         }
 
     private suspend fun buildArchivedFallback(

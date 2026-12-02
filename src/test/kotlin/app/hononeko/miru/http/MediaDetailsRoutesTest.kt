@@ -1216,4 +1216,333 @@ class MediaDetailsRoutesTest :
                 }
             }
         }
+
+        test("falls back to archived history when Plex recycles a ratingKey as a CLIP or incompatible type, and supports ?archived=true") {
+            var plexCalls = 0
+            val clipFeaturetteJson =
+                """
+                {
+                  "MediaContainer": {
+                    "size": 1,
+                    "Metadata": [
+                      {
+                        "ratingKey": "recycled-clip-1",
+                        "type": "clip",
+                        "title": "For The Love Of Film (Imax Featurette)",
+                        "duration": 180000
+                      }
+                    ]
+                  }
+                }
+                """.trimIndent()
+            val clipTrailerJson =
+                """
+                {
+                  "MediaContainer": {
+                    "size": 1,
+                    "Metadata": [
+                      {
+                        "ratingKey": "recycled-clip-2",
+                        "type": "clip",
+                        "title": "The Marvels (Teaser Trailer)",
+                        "duration": 120000
+                      }
+                    ]
+                  }
+                }
+                """.trimIndent()
+            val recycledMovieJson =
+                """
+                {
+                  "MediaContainer": {
+                    "size": 1,
+                    "librarySectionID": 1,
+                    "librarySectionTitle": "Movies",
+                    "Metadata": [
+                      {
+                        "ratingKey": "recycled-movie-key",
+                        "type": "movie",
+                        "title": "Unrelated New Movie",
+                        "year": 2025,
+                        "duration": 5400000
+                      }
+                    ]
+                  }
+                }
+                """.trimIndent()
+
+            createHarness(
+                plexHandler = { path ->
+                    plexCalls += 1
+                    val jsonHeaders = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+                    when (path) {
+                        "/library/metadata/recycled-clip-1" -> respond(clipFeaturetteJson, HttpStatusCode.OK, jsonHeaders)
+                        "/library/metadata/recycled-clip-2" -> respond(clipTrailerJson, HttpStatusCode.OK, jsonHeaders)
+                        "/library/metadata/recycled-movie-key" -> respond(recycledMovieJson, HttpStatusCode.OK, jsonHeaders)
+                        "/library/metadata/12345" -> respond(PlexFixtures.movieMetadataDetailsJson, HttpStatusCode.OK, jsonHeaders)
+                        else -> respond("missing", HttpStatusCode.NotFound)
+                    }
+                },
+            ).use { harness ->
+                val admin = harness.authService.setupInitialAdmin("admin", "Admin-strong-password-123").shouldBeRight()
+                seedUsersAndServer(harness)
+                harness.libraryRepo
+                    .upsertSection(
+                        LibrarySectionRecord(
+                            serverId = "srv-1",
+                            sectionKey = "1",
+                            title = "Movies",
+                            sectionType = "movie",
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                harness.libraryRepo
+                    .upsertSection(
+                        LibrarySectionRecord(
+                            serverId = "srv-1",
+                            sectionKey = "2",
+                            title = "TV Shows",
+                            sectionType = "show",
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                harness.libraryRepo
+                    .insertSnapshot(
+                        LibrarySnapshotRecord(
+                            id = "snap-r1",
+                            serverId = "srv-1",
+                            sectionKey = "1",
+                            capturedAtMs = 2_000L,
+                            itemCount = 1,
+                            childCount = 0,
+                            leafCount = 1,
+                            totalSizeBytes = 0L,
+                            totalDurationMs = 0L,
+                        ),
+                    ).shouldBeRight()
+                harness.libraryRepo
+                    .insertSnapshot(
+                        LibrarySnapshotRecord(
+                            id = "snap-r2",
+                            serverId = "srv-1",
+                            sectionKey = "2",
+                            capturedAtMs = 2_000L,
+                            itemCount = 0,
+                            childCount = 0,
+                            leafCount = 0,
+                            totalSizeBytes = 0L,
+                            totalDurationMs = 0L,
+                        ),
+                    ).shouldBeRight()
+                harness.libraryRepo
+                    .upsertMediaItems(
+                        listOf(
+                            MediaItemCacheRecord(
+                                serverId = "srv-1",
+                                ratingKey = "12345",
+                                sectionKey = "1",
+                                mediaType = "movie",
+                                title = "Spirited Away",
+                                addedAtMs = 1_000L,
+                                updatedAtMs = 2_000L,
+                            ),
+                        ),
+                    ).shouldBeRight()
+                harness.libraryRepo
+                    .replaceUserLibraryAccess(
+                        serverId = "srv-1",
+                        records =
+                            listOf(
+                                UserLibraryAccessRecord(
+                                    serverId = "srv-1",
+                                    externalUserId = "101",
+                                    allLibraries = false,
+                                    sectionKeys = setOf("2"),
+                                    updatedAtMs = 1_000L,
+                                ),
+                            ),
+                    ).shouldBeRight()
+
+                listOf(
+                    historyItem(
+                        id = "h-rec-1",
+                        userId = "u-alice",
+                        ratingKey = "recycled-clip-1",
+                        mediaType = "episode",
+                        title = "Pilot",
+                        parentTitle = "Season 1",
+                        grandparentTitle = "The Mentalist",
+                        parentIndex = 1,
+                        mediaIndex = 1,
+                        librarySectionKey = "2",
+                        durationMs = 2_600_000L,
+                        watchedDurationSec = 2_600,
+                        completionPercent = 100.0,
+                        streamDecision = "direct_play",
+                        startedAtMs = 10_000L,
+                        stoppedAtMs = 20_000L,
+                    ),
+                    historyItem(
+                        id = "h-rec-2",
+                        userId = "u-alice",
+                        ratingKey = "recycled-clip-2",
+                        mediaType = "episode",
+                        title = "Red Hair and Silver Tape",
+                        parentTitle = "Season 1",
+                        grandparentTitle = "The Mentalist",
+                        parentIndex = 1,
+                        mediaIndex = 2,
+                        librarySectionKey = "2",
+                        durationMs = 2_600_000L,
+                        watchedDurationSec = 2_600,
+                        completionPercent = 100.0,
+                        streamDecision = "direct_play",
+                        startedAtMs = 30_000L,
+                        stoppedAtMs = 40_000L,
+                    ),
+                    historyItem(
+                        id = "h-rec-3",
+                        userId = "u-alice",
+                        ratingKey = "recycled-movie-key",
+                        mediaType = "episode",
+                        title = "Red Tide",
+                        parentTitle = "Season 1",
+                        grandparentTitle = "The Mentalist",
+                        parentIndex = 1,
+                        mediaIndex = 3,
+                        librarySectionKey = "2",
+                        durationMs = 2_600_000L,
+                        watchedDurationSec = 2_600,
+                        completionPercent = 100.0,
+                        streamDecision = "direct_play",
+                        startedAtMs = 50_000L,
+                        stoppedAtMs = 60_000L,
+                    ),
+                    historyItem(
+                        id = "h-bob-only-arch",
+                        userId = "u-bob",
+                        ratingKey = "bob-only-recycled",
+                        mediaType = "episode",
+                        title = "Bob Secret Ep",
+                        grandparentTitle = "Secret Show",
+                        librarySectionKey = "2",
+                        durationMs = 2_000_000L,
+                        watchedDurationSec = 2_000,
+                        completionPercent = 100.0,
+                        streamDecision = "direct_play",
+                        startedAtMs = 70_000L,
+                        stoppedAtMs = 80_000L,
+                    ),
+                    historyItem(
+                        id = "h-live-spirited",
+                        userId = "u-alice",
+                        ratingKey = "12345",
+                        mediaType = "movie",
+                        title = "Spirited Away",
+                        year = 2001,
+                        librarySectionKey = "1",
+                        durationMs = 7_500_000L,
+                        watchedDurationSec = 7_500,
+                        completionPercent = 100.0,
+                        streamDecision = "direct_play",
+                        startedAtMs = 90_000L,
+                        stoppedAtMs = 100_000L,
+                    ),
+                ).forEach { harness.historyRepo.insert(it).shouldBeRight() }
+
+                val aliceAccount =
+                    harness.authService
+                        .createAccount(
+                            username = "alice-recycled",
+                            password = "Alice-strong-password-123",
+                            role = MiruRole.USER,
+                            linkedMediaUserIds = setOf("u-alice"),
+                        ).shouldBeRight()
+                val aliceLogin =
+                    harness.authService.login(aliceAccount.account.username, "Alice-strong-password-123").shouldBeRight()
+
+                testApplication {
+                    setupApp(harness)
+
+                    // Recycled Plex CLIP featurette falls back to archived "The Mentalist" episode stats
+                    val clip1 =
+                        MiruJson.decodeFromString<MediaDetailsResponse>(
+                            client
+                                .get("/api/v1/media/recycled-clip-1?serverId=srv-1") {
+                                    cookie(SESSION_COOKIE_NAME, admin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    clip1.removedFromServer shouldBe true
+                    clip1.grandparentTitle shouldBe "The Mentalist"
+                    clip1.title shouldBe "Pilot"
+
+                    // Recycled Plex CLIP teaser trailer also falls back to archived "The Mentalist" episode stats
+                    val clip2 =
+                        MiruJson.decodeFromString<MediaDetailsResponse>(
+                            client
+                                .get("/api/v1/media/recycled-clip-2?serverId=srv-1") {
+                                    cookie(SESSION_COOKIE_NAME, admin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    clip2.removedFromServer shouldBe true
+                    clip2.grandparentTitle shouldBe "The Mentalist"
+                    clip2.title shouldBe "Red Hair and Silver Tape"
+
+                    // Recycled incompatible non-clip type (episode history -> live movie) when knownMissing == true falls back
+                    val incompatible =
+                        MiruJson.decodeFromString<MediaDetailsResponse>(
+                            client
+                                .get("/api/v1/media/recycled-movie-key?serverId=srv-1") {
+                                    cookie(SESSION_COOKIE_NAME, admin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    incompatible.removedFromServer shouldBe true
+                    incompatible.grandparentTitle shouldBe "The Mentalist"
+                    incompatible.title shouldBe "Red Tide"
+
+                    // Live cached movie does NOT false-trigger archived fallback
+                    val liveMovie =
+                        MiruJson.decodeFromString<MediaDetailsResponse>(
+                            client
+                                .get("/api/v1/media/12345?serverId=srv-1") {
+                                    cookie(SESSION_COOKIE_NAME, admin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    liveMovie.removedFromServer shouldBe false
+                    liveMovie.title shouldBe "Spirited Away"
+
+                    // Explicit ?archived=true returns archived stats with 0 upstream calls
+                    val callsBeforeArchived = plexCalls
+                    val explicitArchived =
+                        MiruJson.decodeFromString<MediaDetailsResponse>(
+                            client
+                                .get("/api/v1/media/recycled-clip-1?serverId=srv-1&archived=true") {
+                                    cookie(SESSION_COOKIE_NAME, aliceLogin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    explicitArchived.removedFromServer shouldBe true
+                    explicitArchived.grandparentTitle shouldBe "The Mentalist"
+                    plexCalls shouldBe callsBeforeArchived
+
+                    // RBAC on ?archived=true: Alice cannot access Bob's history (404, 0 upstream calls)
+                    client
+                        .get("/api/v1/media/bob-only-recycled?serverId=srv-1&archived=true") {
+                            cookie(SESSION_COOKIE_NAME, aliceLogin.signedToken)
+                        }.status shouldBe HttpStatusCode.NotFound
+                    plexCalls shouldBe callsBeforeArchived
+
+                    // Invalid ?archived=maybe returns 400 ValidationError
+                    val invalidResp =
+                        client.get("/api/v1/media/12345?archived=maybe") {
+                            cookie(SESSION_COOKIE_NAME, admin.signedToken)
+                        }
+                    invalidResp.status shouldBe HttpStatusCode.BadRequest
+                }
+            }
+        }
     })

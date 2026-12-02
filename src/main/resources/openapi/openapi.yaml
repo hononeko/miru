@@ -3040,6 +3040,15 @@ paths:
           description: Optional media server ID to target when multiple servers are configured
           schema:
             type: string
+        - name: archived
+          in: query
+          required: false
+          description: >-
+            When true, skip upstream media-server lookups and return Miru's recorded archived
+            playback stats for this ratingKey.
+          schema:
+            type: boolean
+            default: false
       responses:
         '200':
           description: Media item details with optional series/season context and RBAC-scoped play summary
@@ -6521,6 +6530,9 @@ components:
           description: >-
             Whether the media item is present in Miru's synced library cache (`false` when known
             removed after a completed library sync; `null`/omitted when unknown).
+        serverId:
+          type: string
+          nullable: true
 
     DailyUserPlayDto:
       type: object
@@ -6606,6 +6618,9 @@ components:
           type: integer
           nullable: true
           description: Release year of the media item when available.
+        serverId:
+          type: string
+          nullable: true
 
     PlatformStatDto:
       type: object
@@ -6735,6 +6750,9 @@ components:
           description: >-
             Distinct canonical viewers who completed the item at least twice (populated only on
             admin server-wide responses; omitted on scoped user requests).
+        serverId:
+          type: string
+          nullable: true
 
     HeatmapCellDto:
       type: object
@@ -7066,6 +7084,9 @@ components:
         completionPercent:
           type: number
           format: double
+        serverId:
+          type: string
+          nullable: true
 
     WrappedInstantWatchDto:
       type: object
@@ -7098,6 +7119,9 @@ components:
         startedAtMs:
           type: integer
           format: int64
+        serverId:
+          type: string
+          nullable: true
 
     WrappedLongestUnbrokenDto:
       type: object
@@ -7134,6 +7158,9 @@ components:
         completionPercent:
           type: number
           format: double
+        serverId:
+          type: string
+          nullable: true
 
     WrappedMovieMarathonDto:
       type: object
@@ -7213,6 +7240,9 @@ components:
           description: Local finish time formatted as `HH:mm` in `timeZone`.
         timeZone:
           type: string
+        serverId:
+          type: string
+          nullable: true
 
     WrappedHighlightsDto:
       type: object

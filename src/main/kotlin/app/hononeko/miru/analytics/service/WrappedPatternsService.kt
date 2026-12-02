@@ -18,6 +18,7 @@ import app.hononeko.miru.http.buildThumbUrl
 import app.hononeko.miru.persistence.model.DailyUserRollupBucket
 import app.hononeko.miru.persistence.model.PersonalPatternPlayRow
 import app.hononeko.miru.persistence.model.PriorMediaPlayRow
+import app.hononeko.miru.persistence.model.ResolvedMediaTarget
 import app.hononeko.miru.persistence.model.isUnclaimed
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
@@ -69,7 +70,10 @@ internal data class StoredWrappedPattern(
     val metricLabel: String,
     val mediaRef: StoredWrappedPatternMediaRef? = null,
 ) {
-    fun toDto(mediaAvailability: Map<Pair<String?, String>, Boolean>): WrappedPatternDto =
+    fun toDto(
+        mediaAvailability: Map<Pair<String?, String>, Boolean>,
+        resolvedTarget: ResolvedMediaTarget? = null,
+    ): WrappedPatternDto =
         WrappedPatternDto(
             id = id,
             kind = kind,
@@ -84,14 +88,29 @@ internal data class StoredWrappedPattern(
                 mediaRef?.let { ref ->
                     val normalizedThumbPath = ref.thumbPath?.trim()?.takeIf { it.isNotEmpty() }
                     val lookupKey = ref.serverId.ifBlank { null } to ref.ratingKey
+                    val directThumbUrl = "/api/v1/media/${ref.ratingKey}/thumb"
+                    val builtThumbUrl = buildThumbUrl(ref.ratingKey, normalizedThumbPath)
+                    val thumbPointsElsewhere = builtThumbUrl != null && builtThumbUrl != directThumbUrl
+                    val (effectiveThumbUrl, effectiveThumbPath) =
+                        when {
+                            resolvedTarget != null -> {
+                                val hasThumb = resolvedTarget.hasThumb || normalizedThumbPath != null
+                                val url = if (hasThumb) directThumbUrl else null
+                                val path = if (thumbPointsElsewhere) null else normalizedThumbPath
+                                url to path
+                            }
+                            ref.mediaType.equals("show", ignoreCase = true) && thumbPointsElsewhere ->
+                                directThumbUrl to null
+                            else -> builtThumbUrl to normalizedThumbPath
+                        }
                     WrappedPatternMediaRefDto(
                         serverId = ref.serverId,
                         ratingKey = ref.ratingKey,
                         mediaType = ref.mediaType,
                         title = ref.title,
                         year = ref.year,
-                        thumbUrl = buildThumbUrl(ref.ratingKey, normalizedThumbPath),
-                        thumbPath = normalizedThumbPath,
+                        thumbUrl = effectiveThumbUrl,
+                        thumbPath = effectiveThumbPath,
                         mediaAvailable = mediaAvailability[lookupKey],
                     )
                 },

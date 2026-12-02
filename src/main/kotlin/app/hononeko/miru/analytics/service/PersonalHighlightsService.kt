@@ -100,9 +100,11 @@ class PersonalHighlightsService(
                     forceRefresh = false,
                 ).bind()
 
+            val resolvedPatterns =
+                resolveStoredPatternTargets(payload.patterns, libraryRepository, scopeServerId = null)
             val availabilityKeys = HashSet<Pair<String?, String>>()
-            payload.patterns.forEach { pattern ->
-                pattern.mediaRef?.let { ref ->
+            resolvedPatterns.forEach { resolved ->
+                resolved.pattern.mediaRef?.let { ref ->
                     availabilityKeys += (ref.serverId.ifBlank { null }) to ref.ratingKey
                 }
             }
@@ -120,7 +122,7 @@ class PersonalHighlightsService(
                 theme = payload.theme,
                 isYearInReviewSeason = isYirSeason,
                 yearInReviewYear = yirYear,
-                patterns = payload.patterns.map { it.toDto(mediaAvailability) },
+                patterns = resolvedPatterns.map { it.pattern.toDto(mediaAvailability, it.resolvedTarget) },
                 computedAtMs = computedAtMs,
             )
         }

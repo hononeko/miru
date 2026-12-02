@@ -99,7 +99,8 @@
 			preferSeries: u.preferSeries,
 			title: u.title,
 			serverName: u.serverName,
-			forceFetch: true
+			forceFetch: true,
+			archivedOnly: true
 		});
 	}
 

@@ -350,15 +350,17 @@
 				{range}
 				metric={analyticsMetric}
 				loading={loadingStats && !overview}
-				onselect={(item, anchorEl) =>
+				onselect={(item, anchorEl) => {
+					const sid = item.serverId?.trim() || selectedServerId || null;
 					void mediaDetailsModal.open(item.ratingKey, {
 						preferSeries: item.kind === 'TV Show',
-						...(selectedServerId ? { serverId: selectedServerId } : {}),
+						...(sid ? { serverId: sid } : {}),
 						mediaAvailable: item.mediaAvailable,
 						title: item.title,
-						serverName: selectedServerId ? serversStore.byId(selectedServerId)?.name : null,
+						serverName: sid ? serversStore.byId(sid)?.name : null,
 						anchorEl
-					})}
+					});
+				}}
 			/>
 		</section>
 

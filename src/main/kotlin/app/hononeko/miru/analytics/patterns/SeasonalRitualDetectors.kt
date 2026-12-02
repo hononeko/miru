@@ -595,9 +595,15 @@ internal fun CompletedTitleAggregate.toMediaRef(): WrappedPatternMediaRef =
 
 internal fun PersonalPatternPlayRow.toMediaRef(): WrappedPatternMediaRef {
     val isEpisode = mediaType.equals("episode", ignoreCase = true)
+    val resolvedRatingKey =
+        if (isEpisode) {
+            grandparentRatingKey?.trim()?.takeIf { it.isNotEmpty() } ?: ratingKey
+        } else {
+            ratingKey
+        }
     return WrappedPatternMediaRef(
         serverId = serverId,
-        ratingKey = ratingKey,
+        ratingKey = resolvedRatingKey,
         mediaType = if (isEpisode) "show" else mediaType.lowercase(),
         title = if (isEpisode) normalizeShowTitle(grandparentTitle, title) else title,
         year = if (isEpisode) null else year,

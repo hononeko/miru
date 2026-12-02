@@ -18,6 +18,12 @@
 	import Moon from '@lucide/svelte/icons/moon';
 	import LogOut from '@lucide/svelte/icons/log-out';
 	import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
+	import Server from '@lucide/svelte/icons/server';
+	import KeyRound from '@lucide/svelte/icons/key-round';
+	import ShieldAlert from '@lucide/svelte/icons/shield-alert';
+	import Webhook from '@lucide/svelte/icons/webhook';
+	import CalendarClock from '@lucide/svelte/icons/calendar-clock';
+	import Upload from '@lucide/svelte/icons/upload';
 	import MiruLogo from './MiruLogo.svelte';
 	import Sheet from '$components/ui/Sheet.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
@@ -252,16 +258,37 @@
 		{
 			href: '/users',
 			label: 'Users',
-			description: 'People, Miru accounts, roles & watch stats',
+			description: 'Viewers, accounts & roles',
 			icon: Users
 		},
 		{
 			href: '/admin',
 			label: 'Admin',
-			description: 'Servers, API keys, guardrails & webhooks',
+			description: 'Servers, keys, guardrails & system',
 			icon: ShieldCheck
 		}
 	] as const;
+
+	const adminSectionShortcuts = [
+		{ id: 'servers', href: '/admin#servers', label: 'Servers', icon: Server },
+		{ id: 'api-keys', href: '/admin#api-keys', label: 'API Keys', icon: KeyRound },
+		{ id: 'guardrails', href: '/admin#guardrails', label: 'Guardrails', icon: ShieldAlert },
+		{ id: 'webhooks', href: '/admin#webhooks', label: 'Webhooks', icon: Webhook },
+		{ id: 'tasks', href: '/admin#tasks', label: 'Tasks', icon: CalendarClock },
+		{ id: 'import', href: '/admin#import', label: 'Import', icon: Upload }
+	] as const;
+
+	const activeAdminSectionId = $derived.by(() => {
+		if (!isActive('/admin', page.url.pathname)) return null;
+		const fromQuery = page.url.searchParams.get('section')?.trim().toLowerCase();
+		const liveHash =
+			manageSheetOpen && typeof window !== 'undefined' && window.location.pathname === page.url.pathname
+				? window.location.hash
+				: '';
+		const fromHash = (liveHash || page.url.hash).replace(/^#/, '').trim().toLowerCase();
+		const candidate = fromQuery || fromHash || 'servers';
+		return adminSectionShortcuts.some((section) => section.id === candidate) ? candidate : 'servers';
+	});
 
 	function isActive(href: string, pathname: string): boolean {
 		if (href === '/') return pathname === '/';
@@ -1040,7 +1067,7 @@
 		<nav
 			aria-label="Mobile navigation"
 			data-sveltekit-preload-code="viewport"
-			class="fixed inset-x-0 bottom-0 z-40 flex items-center justify-around border-t border-border bg-surface/95 px-1 pt-2 backdrop-blur-md md:hidden safe-pb"
+			class="fixed inset-x-0 bottom-0 z-40 flex items-center justify-around gap-0.5 border-t border-border bg-surface/95 px-1.5 pt-1.5 shadow-[0_-1px_3px_rgb(0_0_0/0.04)] backdrop-blur-md dark:shadow-none md:hidden safe-pb"
 		>
 			{#each mobileNavItems as item}
 				{@const active = isActive(item.href, page.url.pathname)}
@@ -1048,18 +1075,20 @@
 				<a
 					href={item.href}
 					aria-current={active ? 'page' : undefined}
-					class="group flex min-h-[48px] min-w-0 flex-1 flex-col items-center justify-center gap-1 [-webkit-tap-highlight-color:transparent]"
+					class="group flex min-h-[48px] min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring [-webkit-tap-highlight-color:transparent]"
 				>
 					<span
 						class={cn(
-							'relative flex h-7 w-11 items-center justify-center rounded-full transition-[background-color,color,transform] duration-200 ease-[var(--ease-out-quart)] group-active:scale-95 sm:w-13 motion-reduce:transition-none motion-reduce:group-active:scale-100',
-							active ? 'bg-primary-soft text-primary-text' : 'text-fg-muted'
+							'relative flex h-8 w-12 items-center justify-center rounded-full transition-[background-color,color,transform] duration-150 ease-[var(--ease-out-quart)] group-active:scale-95 sm:w-14 motion-reduce:transition-none motion-reduce:group-active:scale-100',
+							active
+								? 'bg-primary-soft text-primary-text'
+								: 'text-fg-muted group-hover:bg-elevated group-hover:text-fg-primary'
 						)}
 					>
-						<Icon aria-hidden="true" class="h-4 w-4" />
+						<Icon aria-hidden="true" class="h-[18px] w-[18px]" />
 						{#if item.badge}
 							<span
-								class="absolute -top-1 right-0.5 flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-cyan px-1 font-mono text-xs leading-none font-bold text-cyan-fg tabular-nums sm:right-1"
+								class="absolute -top-0.5 right-0.5 flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-cyan px-1 font-mono text-xs leading-none font-bold text-cyan-fg ring-2 ring-surface tabular-nums sm:right-1"
 							>
 								{item.badge}
 							</span>
@@ -1067,8 +1096,8 @@
 					</span>
 					<span
 						class={cn(
-							'max-w-full truncate text-center font-heading text-xs leading-tight',
-							active ? 'font-semibold text-fg-primary' : 'font-medium text-fg-muted'
+							'max-w-full truncate text-center font-heading text-xs leading-tight transition-colors duration-150 motion-reduce:transition-none',
+							active ? 'font-semibold text-fg-primary' : 'font-medium text-fg-muted group-hover:text-fg-primary'
 						)}
 					>
 						{item.label}
@@ -1085,27 +1114,29 @@
 					title={updateTitle}
 					data-testid="mobile-manage-trigger"
 					data-active={manageActive ? 'true' : 'false'}
-					class="group flex min-h-[48px] min-w-0 flex-1 cursor-pointer flex-col items-center justify-center gap-1 [-webkit-tap-highlight-color:transparent]"
+					class="group flex min-h-[48px] min-w-0 flex-1 cursor-pointer flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring [-webkit-tap-highlight-color:transparent]"
 				>
 					<span
 						class={cn(
-							'relative flex h-7 w-11 items-center justify-center rounded-full transition-[background-color,color,transform] duration-200 ease-[var(--ease-out-quart)] group-active:scale-95 sm:w-13 motion-reduce:transition-none motion-reduce:group-active:scale-100',
-							manageActive ? 'bg-primary-soft text-primary-text' : 'text-fg-muted'
+							'relative flex h-8 w-12 items-center justify-center rounded-full transition-[background-color,color,transform] duration-150 ease-[var(--ease-out-quart)] group-active:scale-95 sm:w-14 motion-reduce:transition-none motion-reduce:group-active:scale-100',
+							manageActive
+								? 'bg-primary-soft text-primary-text'
+								: 'text-fg-muted group-hover:bg-elevated group-hover:text-fg-primary'
 						)}
 					>
-						<ShieldCheck aria-hidden="true" class="h-4 w-4" />
+						<ShieldCheck aria-hidden="true" class="h-[18px] w-[18px]" />
 						{#if updateAvailable}
 							<span
 								aria-hidden="true"
 								data-testid="mobile-manage-update-dot"
-								class="absolute top-0.5 right-2 h-2 w-2 rounded-full bg-primary ring-2 ring-surface sm:right-3"
+								class="absolute top-1 right-2.5 h-2 w-2 rounded-full bg-primary ring-2 ring-surface sm:right-3.5"
 							></span>
 						{/if}
 					</span>
 					<span
 						class={cn(
-							'max-w-full truncate text-center font-heading text-xs leading-tight',
-							manageActive ? 'font-semibold text-fg-primary' : 'font-medium text-fg-muted'
+							'max-w-full truncate text-center font-heading text-xs leading-tight transition-colors duration-150 motion-reduce:transition-none',
+							manageActive ? 'font-semibold text-fg-primary' : 'font-medium text-fg-muted group-hover:text-fg-primary'
 						)}
 					>
 						Manage
@@ -1121,12 +1152,14 @@
 				title={authStore.principal ? principalLabel : 'Profile'}
 				data-testid="mobile-profile-link"
 				data-active={mobileProfileActive ? 'true' : 'false'}
-				class="group flex min-h-[48px] min-w-0 flex-1 flex-col items-center justify-center gap-1 [-webkit-tap-highlight-color:transparent]"
+				class="group flex min-h-[48px] min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring [-webkit-tap-highlight-color:transparent]"
 			>
 				<span
 					class={cn(
-						'relative flex h-7 w-11 items-center justify-center rounded-full transition-[background-color,color,transform] duration-200 ease-[var(--ease-out-quart)] group-active:scale-95 sm:w-13 motion-reduce:transition-none motion-reduce:group-active:scale-100',
-						mobileProfileActive ? 'bg-primary-soft text-primary-text' : 'text-fg-muted'
+						'relative flex h-8 w-12 items-center justify-center rounded-full transition-[background-color,color,transform] duration-150 ease-[var(--ease-out-quart)] group-active:scale-95 sm:w-14 motion-reduce:transition-none motion-reduce:group-active:scale-100',
+						mobileProfileActive
+							? 'bg-primary-soft text-primary-text'
+							: 'text-fg-muted group-hover:bg-elevated group-hover:text-fg-primary'
 					)}
 				>
 					<ProxiedImage
@@ -1134,13 +1167,18 @@
 						alt=""
 						fallbackLabel={principalLabel}
 						variant="avatar"
-						class={cn('h-6 w-6 text-xs', mobileProfileActive && 'ring-1 ring-primary')}
+						class={cn(
+							'h-[22px] w-[22px] text-xs leading-none transition-colors duration-150 motion-reduce:transition-none',
+							mobileProfileActive
+								? 'border-primary/70 bg-primary-soft text-primary-text ring-1 ring-primary/35'
+								: 'border-border-strong bg-elevated text-fg-secondary'
+						)}
 					/>
 				</span>
 				<span
 					class={cn(
-						'max-w-full truncate text-center font-heading text-xs leading-tight',
-						mobileProfileActive ? 'font-semibold text-fg-primary' : 'font-medium text-fg-muted'
+						'max-w-full truncate text-center font-heading text-xs leading-tight transition-colors duration-150 motion-reduce:transition-none',
+						mobileProfileActive ? 'font-semibold text-fg-primary' : 'font-medium text-fg-muted group-hover:text-fg-primary'
 					)}
 				>
 					Profile
@@ -1155,60 +1193,119 @@
 		open={manageSheetOpen}
 		onOpenChange={(open) => (manageSheetOpen = open)}
 		title="Manage"
-		description="Users and server administration"
+		description="People, access, and server settings"
 	>
-		<nav aria-label="Manage navigation" data-sveltekit-preload-code="viewport" class="flex flex-col gap-2">
-			{#each manageNavItems as item}
-				{@const active = isActive(item.href, page.url.pathname)}
-				{@const Icon = item.icon}
-				{@const showUpdate = item.href === '/admin' && updateAvailable}
-				<a
-					href={item.href}
-					aria-current={active ? 'page' : undefined}
-					title={showUpdate ? updateTitle : undefined}
-					onclick={() => (manageSheetOpen = false)}
-					class={cn(
-						'group flex min-h-[56px] items-center justify-between gap-3 rounded-xl border px-3.5 py-3 transition-[background-color,border-color,transform] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent]',
-						active
-							? 'border-primary/40 bg-primary-soft text-fg-primary'
-							: 'border-border bg-canvas text-fg-primary hover:border-border-strong hover:bg-elevated'
-					)}
-				>
-					<span class="flex min-w-0 items-center gap-3">
-						<span
+		<nav aria-label="Manage navigation" data-sveltekit-preload-code="viewport" class="flex flex-col gap-4">
+			<div class="flex flex-col gap-1 rounded-xl bg-elevated/70 p-1">
+				{#each manageNavItems as item}
+					{@const active = isActive(item.href, page.url.pathname)}
+					{@const Icon = item.icon}
+					{@const showUpdate = item.href === '/admin' && updateAvailable}
+					{@const rowDescription =
+						showUpdate && availableUpdateVersion
+							? `Miru v${availableUpdateVersion} available · ${item.description}`
+							: item.description}
+					<a
+						href={item.href}
+						aria-current={active ? 'page' : undefined}
+						title={showUpdate ? updateTitle : undefined}
+						onclick={() => (manageSheetOpen = false)}
+						class={cn(
+							'group flex min-h-[56px] items-center justify-between gap-3 rounded-lg px-3 py-2.5 transition-[background-color,color,transform] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.99] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent]',
+							active
+								? 'bg-primary-soft text-fg-primary'
+								: 'text-fg-primary hover:bg-surface/80'
+						)}
+					>
+						<span class="flex min-w-0 items-center gap-3">
+							<span
+								class={cn(
+									'flex h-9 w-9 shrink-0 items-center justify-center rounded-lg transition-colors duration-150 motion-reduce:transition-none',
+									active ? 'bg-primary/15 text-primary-text' : 'bg-surface text-fg-secondary group-hover:text-fg-primary'
+								)}
+							>
+								<Icon aria-hidden="true" class="h-[18px] w-[18px]" />
+							</span>
+							<span class="flex min-w-0 flex-col gap-0.5">
+								<span class="font-heading text-sm font-semibold text-fg-primary">
+									{item.label}
+								</span>
+								<span class={cn('truncate text-xs', showUpdate ? 'font-medium text-primary-text' : 'text-fg-secondary')}>
+									{rowDescription}
+								</span>
+							</span>
+						</span>
+						<span class="flex shrink-0 items-center gap-2">
+							{#if showUpdate}
+								<span
+									data-testid="manage-sheet-admin-update-badge"
+									class="rounded-full bg-primary px-2 py-0.5 font-heading text-xs font-semibold text-primary-fg"
+								>
+									Update
+								</span>
+							{/if}
+							{#if active}
+								<Check aria-hidden="true" class="h-4 w-4 shrink-0 text-primary-text" />
+							{:else}
+								<ChevronRight aria-hidden="true" class="h-4 w-4 shrink-0 text-fg-muted transition-transform duration-150 group-hover:translate-x-0.5 motion-reduce:transition-none" />
+							{/if}
+						</span>
+					</a>
+				{/each}
+			</div>
+
+			<div class="flex flex-col gap-2">
+				<p class="px-1 font-heading text-xs font-semibold text-fg-muted">
+					Admin sections
+				</p>
+				<div class="grid grid-cols-2 gap-1.5" data-testid="manage-sheet-admin-shortcuts">
+					{#each adminSectionShortcuts as section}
+						{@const SectionIcon = section.icon}
+						{@const sectionActive = activeAdminSectionId === section.id}
+						<a
+							href={section.href}
+							aria-current={sectionActive ? 'location' : undefined}
+							onclick={() => (manageSheetOpen = false)}
 							class={cn(
-								'flex h-9 w-9 shrink-0 items-center justify-center rounded-lg',
-								active ? 'bg-primary/15 text-primary-text' : 'bg-elevated text-fg-secondary'
+								'flex min-h-[44px] items-center gap-2.5 rounded-lg px-3 py-2 font-heading text-xs font-semibold transition-[background-color,color,transform] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.98] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent]',
+								sectionActive
+									? 'bg-primary-soft text-primary-text'
+									: 'bg-elevated/70 text-fg-secondary hover:bg-elevated hover:text-fg-primary'
 							)}
 						>
-							<Icon aria-hidden="true" class="h-4 w-4" />
+							<SectionIcon
+								aria-hidden="true"
+								class={cn('h-4 w-4 shrink-0', sectionActive ? 'text-primary-text' : 'text-fg-muted')}
+							/>
+							<span class="truncate">{section.label}</span>
+						</a>
+					{/each}
+				</div>
+			</div>
+
+			{#if serverVersion || (updateAvailable && availableUpdateVersion)}
+				<div
+					data-testid="manage-sheet-footer"
+					class="flex items-center justify-between gap-2 border-t border-border pt-3 text-xs"
+				>
+					{#if serverVersion}
+						<span class="font-mono text-fg-muted tabular-nums">
+							Miru v{serverVersion}
 						</span>
-						<span class="flex min-w-0 flex-col gap-0.5">
-							<span class="font-heading text-sm font-semibold text-fg-primary">
-								{item.label}
-							</span>
-							<span class="text-xs text-fg-secondary">
-								{item.description}
-							</span>
-						</span>
-					</span>
-					<span class="flex shrink-0 items-center gap-2">
-						{#if showUpdate}
-							<span
-								data-testid="manage-sheet-admin-update-badge"
-								class="rounded-full bg-primary px-2 py-0.5 font-heading text-xs font-semibold text-primary-fg"
-							>
-								Update
-							</span>
-						{/if}
-						{#if active}
-							<Check aria-hidden="true" class="h-4 w-4 shrink-0 text-primary-text" />
-						{:else}
-							<ChevronRight aria-hidden="true" class="h-4 w-4 shrink-0 text-fg-muted" />
-						{/if}
-					</span>
-				</a>
-			{/each}
+					{:else}
+						<span></span>
+					{/if}
+					{#if updateAvailable && availableUpdateVersion}
+						<a
+							href="/admin#servers"
+							onclick={() => (manageSheetOpen = false)}
+							class="font-heading font-semibold text-primary-text hover:underline"
+						>
+							v{availableUpdateVersion} available
+						</a>
+					{/if}
+				</div>
+			{/if}
 		</nav>
 	</Sheet>
 {/if}

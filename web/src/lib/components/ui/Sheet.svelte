@@ -50,7 +50,7 @@
 				</div>
 				<Dialog.Close
 					aria-label="Close panel"
-					class="inline-flex h-8 w-8 items-center justify-center rounded-lg text-fg-muted transition-[background-color,color,transform] duration-150 hover:bg-elevated hover:text-fg-primary active:scale-90 motion-reduce:active:scale-100 cursor-pointer"
+					class="-mt-0.5 -mr-1 inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-lg text-fg-muted transition-[background-color,color,transform] duration-150 hover:bg-elevated hover:text-fg-primary active:scale-90 motion-reduce:active:scale-100"
 				>
 					<X class="h-4 w-4" />
 				</Dialog.Close>

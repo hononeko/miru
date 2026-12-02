@@ -320,6 +320,18 @@
 			display: none;
 		}
 	}
+
+	/* Hide native scrollbars on compact horizontal strips that provide explicit overflow fades and chevrons. */
+	@media (forced-colors: none) {
+		.miru-no-scrollbar {
+			scrollbar-width: none;
+			-ms-overflow-style: none;
+		}
+
+		.miru-no-scrollbar::-webkit-scrollbar {
+			display: none;
+		}
+	}
 }
 
 .tabular-nums {

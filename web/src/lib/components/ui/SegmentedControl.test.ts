@@ -116,4 +116,91 @@ describe('SegmentedControl', () => {
 		expect(adminRadio.className).toContain('disabled:opacity-75');
 		expect(userRadio.className).toContain('disabled:opacity-45');
 	});
+
+	it('hides the native scrollbar and shows left/right fade chevrons only when content overflows in that direction', async () => {
+		const tabs = [
+			{ value: 'servers', label: 'Servers' },
+			{ value: 'api-keys', label: 'API Keys' },
+			{ value: 'guardrails', label: 'Guardrails' },
+			{ value: 'webhooks', label: 'Webhooks' },
+			{ value: 'tasks', label: 'Tasks' },
+			{ value: 'import', label: 'Import' }
+		] as const;
+
+		render(SegmentedControl, {
+			props: {
+				options: tabs,
+				value: 'servers',
+				onchange: vi.fn(),
+				label: 'Admin sections',
+				role: 'tablist',
+				idPrefix: 'admin'
+			}
+		});
+
+		const tablist = screen.getByRole('tablist', { name: 'Admin sections' }) as HTMLDivElement;
+		expect(tablist.className).toContain('miru-no-scrollbar');
+
+		const leftFade = screen.getByTestId('segmented-scroll-left');
+		const rightFade = screen.getByTestId('segmented-scroll-right');
+		expect(leftFade.getAttribute('data-visible')).toBe('false');
+		expect(rightFade.getAttribute('data-visible')).toBe('false');
+
+		// Simulate mobile horizontal overflow (600px strip in 300px viewport)
+		let currentScrollLeft = 0;
+		Object.defineProperty(tablist, 'scrollWidth', { configurable: true, value: 600 });
+		Object.defineProperty(tablist, 'clientWidth', { configurable: true, value: 300 });
+		Object.defineProperty(tablist, 'scrollLeft', {
+			configurable: true,
+			get: () => currentScrollLeft,
+			set: (v: number) => {
+				currentScrollLeft = v;
+			}
+		});
+		tablist.scrollTo = vi.fn((opts?: ScrollToOptions | number) => {
+			if (typeof opts === 'object' && typeof opts?.left === 'number') {
+				currentScrollLeft = opts.left;
+			}
+		}) as typeof tablist.scrollTo;
+
+		// At start: only right fade + chevron visible
+		await fireEvent.scroll(tablist);
+		expect(leftFade.getAttribute('data-visible')).toBe('false');
+		expect(rightFade.getAttribute('data-visible')).toBe('true');
+
+		// Click right chevron: scrolls right so both fades become visible
+		const rightBtn = rightFade.querySelector('button')!;
+		await fireEvent.click(rightBtn);
+		expect(currentScrollLeft).toBeGreaterThan(0);
+		expect(currentScrollLeft).toBeLessThan(300);
+		expect(leftFade.getAttribute('data-visible')).toBe('true');
+		expect(rightFade.getAttribute('data-visible')).toBe('true');
+
+		// Scroll all the way to the right end: only left fade visible
+		currentScrollLeft = 300;
+		await fireEvent.scroll(tablist);
+		expect(leftFade.getAttribute('data-visible')).toBe('true');
+		expect(rightFade.getAttribute('data-visible')).toBe('false');
+
+		// Click left chevron: scrolls back toward start
+		const leftBtn = leftFade.querySelector('button')!;
+		await fireEvent.click(leftBtn);
+		expect(currentScrollLeft).toBeLessThan(300);
+		expect(rightFade.getAttribute('data-visible')).toBe('true');
+
+		// Fit without overflow (desktop): both fades hide
+		currentScrollLeft = 0;
+		Object.defineProperty(tablist, 'scrollWidth', { configurable: true, value: 300 });
+		await fireEvent.scroll(tablist);
+		expect(leftFade.getAttribute('data-visible')).toBe('false');
+		expect(rightFade.getAttribute('data-visible')).toBe('false');
+	});
+
+	it('omits horizontal overflow fade overlays in fullWidth mode', () => {
+		render(SegmentedControl, {
+			props: { options: OPTIONS, value: '7d', onchange: vi.fn(), label: 'Range', fullWidth: true }
+		});
+		expect(screen.queryByTestId('segmented-scroll-left')).toBeNull();
+		expect(screen.queryByTestId('segmented-scroll-right')).toBeNull();
+	});
 });

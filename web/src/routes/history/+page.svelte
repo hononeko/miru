@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onDestroy, onMount, tick, untrack } from 'svelte';
+	import { onDestroy, onMount, tick } from 'svelte';
 	import { replaceState } from '$app/navigation';
 	import { page } from '$app/state';
 	import ArrowDown from '@lucide/svelte/icons/arrow-down';
@@ -29,8 +29,7 @@
 	import { serversStore } from '$stores/servers.svelte';
 	import { searchShortcut } from '$lib/actions/searchShortcut';
 	import { quickScrollToElement } from '$lib/motion';
-	import { latestRequest } from '$lib/latestRequest';
-	import { readRouteCache, writeRouteCache } from '$lib/routeCache';
+	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
 	import {
 		buildPaginationItems,
 		cn,
@@ -82,34 +81,9 @@
 		totalPages: number;
 	}
 
-	const historyLogKey = (serverId: string | null) => `history:log:${serverId ?? 'all'}`;
-	const historyUsersKey = (serverId: string | null) => `history:users:${serverId ?? 'all'}`;
-
-	const initialUrlParams = page.url?.searchParams;
-	const initialFromParam = initialUrlParams?.get('from')?.trim();
-	const initialToParam = initialUrlParams?.get('to')?.trim();
-	const initialHasTimeParam =
-		Boolean(initialFromParam && !Number.isNaN(Date.parse(initialFromParam))) ||
-		Boolean(initialToParam && !Number.isNaN(Date.parse(initialToParam)));
-	const initialQParam = initialUrlParams?.get('q')?.trim() ?? '';
-	const initialUserIdParam = initialUrlParams?.get('userId')?.trim() ?? '';
-	const initialServerParam = initialUrlParams?.get('serverId')?.trim() || null;
-	const initialLog =
-		!initialHasTimeParam && !initialQParam && !initialUserIdParam
-			? readRouteCache<HistoryLogSnapshot>(historyLogKey(initialServerParam))
-			: null;
-	const initialUsers = readRouteCache<UserSummaryDto[]>(historyUsersKey(initialServerParam));
-
-	let items = $state<HistoryItemDto[]>(initialLog?.items ?? []);
-	let users = $state<UserSummaryDto[]>(initialUsers ?? []);
 	let pageNum = $state(1);
 	let pageSize = $state(25);
-	let totalCount = $state(initialLog?.totalCount ?? 0);
-	let totalPages = $state(initialLog?.totalPages ?? 0);
-	let hasLoaded = $state(initialLog !== null);
-	let loading = $state(initialLog === null);
-	let refreshing = $state(false);
-	let error = $state<string | null>(null);
+	let jumpError = $state<string | null>(null);
 
 	let searchInput = $state('');
 	let q = $state('');
@@ -138,13 +112,17 @@
 	// Detail drawer / mobile bottom sheet
 	let selectedId = $state<string | null>(null);
 	let detailOpen = $state(false);
-	let detail = $state<HistoryDetailResponse | null>(null);
-	let detailLoading = $state(false);
-	let detailError = $state<string | null>(null);
 
 	let debounceTimer: ReturnType<typeof setTimeout> | null = null;
-	let refreshTimer: ReturnType<typeof setTimeout> | null = null;
 	let cancelPlaybackLogScroll: (() => void) | null = null;
+	let jumpAbortController: AbortController | null = null;
+
+	function abortJumpRequest() {
+		if (jumpAbortController) {
+			jumpAbortController.abort();
+			jumpAbortController = null;
+		}
+	}
 
 	function scrollToPlaybackLog() {
 		cancelPlaybackLogScroll?.();
@@ -161,15 +139,8 @@
 		scrollToPlaybackLog();
 	}
 
-	function clearRefreshTimer() {
-		if (refreshTimer !== null) {
-			clearTimeout(refreshTimer);
-			refreshTimer = null;
-		}
-	}
-
 	onDestroy(() => {
-		clearRefreshTimer();
+		abortJumpRequest();
 		if (debounceTimer) clearTimeout(debounceTimer);
 		cancelPlaybackLogScroll?.();
 		cancelPlaybackLogScroll = null;
@@ -206,7 +177,7 @@
 
 	function clearFilters() {
 		if (debounceTimer) clearTimeout(debounceTimer);
-		startJumpRequest();
+		abortJumpRequest();
 		jumpingToDate = false;
 		searchInput = '';
 		q = '';
@@ -218,6 +189,7 @@
 		toIso = null;
 		jumpDate = '';
 		jumpStatus = null;
+		jumpError = null;
 		pageNum = 1;
 	}
 
@@ -299,26 +271,6 @@
 		return to ? `until ${formatWindowInstant(to)}` : '';
 	}
 
-	async function loadUsers(serverId: string | null = selectedServerId) {
-		if (!authStore.isAdmin) {
-			users = [];
-			return;
-		}
-		try {
-			const res = unwrap(
-				await api.GET('/api/v1/users', serverId ? { params: { query: { serverId } } } : undefined)
-			);
-			users = res.users;
-			writeRouteCache(historyUsersKey(serverId), res.users);
-		} catch {
-			// Optional user filter dropdown
-		}
-	}
-
-	const startHistoryRequest = latestRequest();
-	const startDetailRequest = latestRequest();
-	const startJumpRequest = latestRequest();
-
 	function formatLocalIsoDate(date: Date = new Date()): string {
 		return formatIsoDateInTimeZone(date.getTime(), preferencesStore.prefs.timeZone);
 	}
@@ -331,9 +283,10 @@
 		const trimmed = dateStr.trim();
 		if (!trimmed) {
 			jumpDate = '';
-			startJumpRequest();
+			abortJumpRequest();
 			jumpingToDate = false;
 			jumpStatus = null;
+			jumpError = null;
 			return;
 		}
 		const bounds = parseLocalCalendarDate(trimmed);
@@ -342,7 +295,7 @@
 		const today = formatLocalIsoDate();
 		maxJumpDate = today;
 		if (trimmed > today) {
-			startJumpRequest();
+			abortJumpRequest();
 			jumpingToDate = false;
 			if (jumpDateInputEl) jumpDateInputEl.value = jumpDate;
 			jumpStatus = 'Select today or an earlier date';
@@ -351,7 +304,9 @@
 
 		jumpDate = dateStr;
 
-		const isLatest = startJumpRequest();
+		abortJumpRequest();
+		const controller = new AbortController();
+		jumpAbortController = controller;
 		const targetSortDir: SortDirection = sortBy === 'stopped_at' ? sortDir : 'desc';
 		const hadTimeWindow = Boolean(fromIso || toIso);
 		const sharedFilters = {
@@ -364,7 +319,7 @@
 
 		jumpingToDate = true;
 		jumpStatus = null;
-		error = null;
+		jumpError = null;
 		try {
 			const probeQuery =
 				targetSortDir === 'desc'
@@ -372,12 +327,15 @@
 					: { ...sharedFilters, to: new Date(bounds.startOfDayMs - 1).toISOString(), page: 1, pageSize: 1 };
 
 			const [probeRes, overallRes] = await Promise.all([
-				api.GET('/api/v1/history', { params: { query: probeQuery } }),
+				api.GET('/api/v1/history', { params: { query: probeQuery }, signal: controller.signal }),
 				hadTimeWindow
-					? api.GET('/api/v1/history', { params: { query: { ...sharedFilters, page: 1, pageSize: 1 } } })
+					? api.GET('/api/v1/history', {
+							params: { query: { ...sharedFilters, page: 1, pageSize: 1 } },
+							signal: controller.signal
+						})
 					: Promise.resolve(null)
 			]);
-			if (!isLatest()) return;
+			if (jumpAbortController !== controller || controller.signal.aborted) return;
 
 			const probe = unwrap(probeRes);
 			const overall = overallRes ? unwrap(overallRes) : null;
@@ -408,121 +366,19 @@
 				jumpStatus = `Jumped to page ${targetPage} for ${displayDate}`;
 			}
 		} catch (e) {
-			if (!isLatest()) return;
-			error = e instanceof MiruApiError ? e.detail : 'Failed to jump to date';
+			if (jumpAbortController !== controller || controller.signal.aborted) return;
+			jumpError = e instanceof MiruApiError ? e.detail : 'Failed to jump to date';
 		} finally {
-			if (isLatest()) jumpingToDate = false;
-		}
-	}
-
-	async function loadHistory() {
-		const isLatest = startHistoryRequest();
-		clearRefreshTimer();
-		if (authStore.isUnlinkedUser) {
-			items = [];
-			totalCount = 0;
-			totalPages = 0;
-			hasLoaded = true;
-			error = null;
-			loading = false;
-			refreshing = false;
-			return;
-		}
-		const isDefaultLogQuery =
-			!q &&
-			!userId &&
-			!mediaType &&
-			!decision &&
-			!fromIso &&
-			!toIso &&
-			pageNum === 1 &&
-			pageSize === 25 &&
-			sortBy === 'stopped_at' &&
-			sortDir === 'desc';
-		const cacheKey = isDefaultLogQuery ? historyLogKey(selectedServerId) : null;
-		const cached = cacheKey ? readRouteCache<HistoryLogSnapshot>(cacheKey) : null;
-		if (cached) {
-			items = cached.items;
-			totalCount = cached.totalCount;
-			totalPages = cached.totalPages;
-			hasLoaded = true;
-			loading = false;
-		} else {
-			loading = true;
-		}
-		if (items.length > 0) {
-			refreshTimer = setTimeout(() => {
-				if (isLatest()) refreshing = true;
-			}, 150);
-		}
-		error = null;
-		try {
-			const res = unwrap(
-				await api.GET('/api/v1/history', {
-					params: {
-						query: {
-							q: q || undefined,
-							serverId: selectedServerId || undefined,
-							userId: authStore.isAdmin ? userId || undefined : undefined,
-							mediaType: mediaType || undefined,
-							decision: decision || undefined,
-							from: fromIso || undefined,
-							to: toIso || undefined,
-							sortBy,
-							sortDir,
-							page: pageNum,
-							pageSize
-						}
-					}
-				})
-			);
-			if (!isLatest()) return;
-			items = res.items;
-			totalCount = res.totalCount;
-			totalPages = res.totalPages;
-			hasLoaded = true;
-			if (cacheKey) {
-				writeRouteCache(cacheKey, {
-					items: res.items,
-					totalCount: res.totalCount,
-					totalPages: res.totalPages
-				});
-			}
-			if (res.totalPages > 0 && pageNum > res.totalPages) {
-				pageNum = res.totalPages;
-			}
-		} catch (e) {
-			if (!isLatest()) return;
-			error = e instanceof MiruApiError ? e.detail : 'Failed to load playback history';
-		} finally {
-			if (isLatest()) {
-				clearRefreshTimer();
-				loading = false;
-				refreshing = false;
+			if (jumpAbortController === controller) {
+				jumpAbortController = null;
+				jumpingToDate = false;
 			}
 		}
 	}
 
-	async function openDetail(id: string) {
-		const isLatest = startDetailRequest();
+	function openDetail(id: string) {
 		selectedId = id;
 		detailOpen = true;
-		detailLoading = true;
-		detailError = null;
-		detail = null;
-		try {
-			const res = unwrap(
-				await api.GET('/api/v1/history/{id}', {
-					params: { path: { id } }
-				})
-			);
-			if (isLatest()) detail = res;
-		} catch (e) {
-			if (!isLatest()) return;
-			detailError = e instanceof MiruApiError ? e.detail : 'Failed to load play details';
-		} finally {
-			if (isLatest()) detailLoading = false;
-		}
 	}
 
 	/** The sheet closes first: its focus trap and dismiss handling do not work around a dialog on top of it. */
@@ -547,7 +403,6 @@
 	}
 
 	onMount(() => {
-		void loadUsers(selectedServerId);
 		const scrollIfHashMatches = () => {
 			if (window.location.hash !== '#playback-log') return;
 			void tick().then(() => {
@@ -656,24 +511,125 @@
 		pageJumpInput = String(pageNum);
 	});
 
-	// Re-run whenever query inputs change
-	$effect(() => {
-		void authStore.isUnlinkedUser;
-		void q;
-		void selectedServerId;
-		void userId;
-		void mediaType;
-		void decision;
-		void fromIso;
-		void toIso;
-		void sortBy;
-		void sortDir;
-		void pageNum;
-		void pageSize;
-		untrack(() => {
-			void loadHistory();
-		});
+	const isDefaultLogQuery = $derived(
+		!q &&
+			!userId &&
+			!mediaType &&
+			!decision &&
+			!fromIso &&
+			!toIso &&
+			pageNum === 1 &&
+			pageSize === 25 &&
+			sortBy === 'stopped_at' &&
+			sortDir === 'desc'
+	);
+
+	const historyLogQuery = createMiruQuery<HistoryLogSnapshot>(() => {
+		const sid = selectedServerId;
+		const isDefault = isDefaultLogQuery;
+		const effectiveUserId = authStore.isAdmin ? userId || undefined : undefined;
+		const curQ = q;
+		const curMediaType = mediaType;
+		const curDecision = decision;
+		const curFrom = fromIso;
+		const curTo = toIso;
+		const curSortBy = sortBy;
+		const curSortDir = sortDir;
+		const curPage = pageNum;
+		const curPageSize = pageSize;
+		const key = isDefault
+			? queryKeys.historyLog(sid)
+			: queryKeys.historyLogFiltered(
+					sid,
+					`${curQ}|${effectiveUserId ?? ''}|${curMediaType}|${curDecision}|${curFrom ?? ''}|${curTo ?? ''}|${curSortBy}|${curSortDir}|${curPage}|${curPageSize}`
+				);
+		return {
+			key,
+			cache: isDefault,
+			enabled: !authStore.isUnlinkedUser,
+			keepPreviousData: true,
+			fallbackError: 'Failed to load playback history',
+			fetcher: (signal) =>
+				api
+					.GET('/api/v1/history', {
+						params: {
+							query: {
+								q: curQ || undefined,
+								serverId: sid || undefined,
+								userId: effectiveUserId,
+								mediaType: curMediaType || undefined,
+								decision: curDecision || undefined,
+								from: curFrom || undefined,
+								to: curTo || undefined,
+								sortBy: curSortBy,
+								sortDir: curSortDir,
+								page: curPage,
+								pageSize: curPageSize
+							}
+						},
+						signal
+					})
+					.then(unwrap)
+					.then((res) => ({
+						items: res.items,
+						totalCount: res.totalCount,
+						totalPages: res.totalPages
+					})),
+			onSuccess: (res) => {
+				jumpError = null;
+				if (res.totalPages > 0 && pageNum > res.totalPages) {
+					pageNum = res.totalPages;
+				}
+			}
+		};
 	});
+
+	const historyUsersQuery = createMiruQuery<UserSummaryDto[]>(() => {
+		const sid = selectedServerId;
+		return {
+			key: queryKeys.historyUsers(sid),
+			enabled: authStore.isAdmin && !authStore.isUnlinkedUser,
+			fetcher: (signal) =>
+				api
+					.GET('/api/v1/users', {
+						...(sid ? { params: { query: { serverId: sid } } } : {}),
+						signal
+					})
+					.then(unwrap)
+					.then((res) => res.users)
+		};
+	});
+
+	const detailQuery = createMiruQuery<HistoryDetailResponse>(() => {
+		const id = selectedId;
+		return {
+			key: detailOpen && id ? queryKeys.historyDetail(id) : null,
+			enabled: detailOpen && id !== null,
+			cache: false,
+			keepPreviousData: false,
+			fallbackError: 'Failed to load play details',
+			fetcher: (signal) =>
+				api
+					.GET('/api/v1/history/{id}', {
+						params: { path: { id: id! } },
+						signal
+					})
+					.then(unwrap)
+		};
+	});
+
+	const items = $derived(historyLogQuery.data?.items ?? []);
+	const totalCount = $derived(historyLogQuery.data?.totalCount ?? 0);
+	const totalPages = $derived(historyLogQuery.data?.totalPages ?? 0);
+	const hasLoaded = $derived(authStore.isUnlinkedUser || historyLogQuery.hasLoaded);
+	const loading = $derived(historyLogQuery.loading);
+	const refreshing = $derived(historyLogQuery.refreshing);
+	const error = $derived(jumpError ?? historyLogQuery.error);
+	const users = $derived(authStore.isAdmin ? (historyUsersQuery.data ?? []) : []);
+
+	const detail = $derived(detailQuery.data);
+	const detailLoading = $derived(detailQuery.loading);
+	const detailError = $derived(detailQuery.error);
 
 	// The text as typed, so that Reset is there before the search is applied and for blank searches too
 	const hasActiveFilters = $derived(
@@ -720,7 +676,6 @@
 			userId = '';
 			jumpStatus = null;
 			pageNum = 1;
-			void loadUsers(serverId);
 		}}
 	/>
 

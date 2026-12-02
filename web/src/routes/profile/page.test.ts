@@ -591,7 +591,8 @@ describe('Profile page (/profile)', () => {
 				query: {
 					...(browserTz ? { tz: browserTz } : {})
 				}
-			}
+			},
+			signal: expect.any(AbortSignal)
 		});
 
 		// Outside Dec 1–Jan 7: renders up to 3 patterns + quiet Past Years in Review archive link
@@ -637,7 +638,8 @@ describe('Profile page (/profile)', () => {
 				query: {
 					tz: 'Asia/Tokyo'
 				}
-			}
+			},
+			signal: expect.any(AbortSignal)
 		});
 		expect(within(evergreenRegion).getByRole('link', { name: /Past Years in Review/ }).getAttribute('href')).toBe(
 			'/wrapped'

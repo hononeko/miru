@@ -1,0 +1,118 @@
+import type {
+	AnalyticsMetricPreference,
+	HeatmapRange,
+	StaleMediaSort,
+	StatsRange,
+	TerminationAuditSource,
+	WebhookDeliveryStatus
+} from '$api/types';
+import { buildPersonalHighlightsCacheKey, buildWrappedCacheKey } from '$lib/wrappedHighlights';
+
+export const queryKeys = {
+	historyOverview: (
+		range: StatsRange,
+		metric: AnalyticsMetricPreference,
+		serverId: string | null,
+		tz: string | null
+	) => `history:overview:${range}:${metric}:${serverId ?? 'all'}:${tz ?? 'utc'}`,
+
+	historyClients: (
+		range: StatsRange,
+		metric: AnalyticsMetricPreference,
+		serverId: string | null
+	) => `history:clients:${range}:${metric}:${serverId ?? 'all'}`,
+
+	historyHeatmap: (
+		range: HeatmapRange,
+		metric: AnalyticsMetricPreference,
+		serverId: string | null,
+		tz: string | null
+	) => `history:heatmap:${range}:${metric}:${serverId ?? 'all'}:${tz ?? 'utc'}`,
+
+	historyLog: (serverId: string | null) => `history:log:${serverId ?? 'all'}`,
+
+	historyLogFiltered: (serverId: string | null, filterSig: string) =>
+		`history:log:${serverId ?? 'all'}:${filterSig}`,
+
+	historyUsers: (serverId: string | null) => `history:users:${serverId ?? 'all'}`,
+
+	historyDetail: (id: string) => `history:detail:${id}`,
+
+	heatmapCellPlays: (date: string, hour: number, serverId: string | null) =>
+		`history:heatmap-cell:${date}:${hour}:${serverId ?? 'all'}`,
+
+	users: (serverId: string | null) => `users:${serverId ?? 'all'}`,
+
+	usersAccountsMeta: () => 'users:accounts-meta',
+
+	userDetail: (id: string, serverId: string | null) => `user:detail:${id}:${serverId ?? 'all'}`,
+
+	userStats: (
+		id: string,
+		range: StatsRange,
+		metric: AnalyticsMetricPreference,
+		serverId: string | null,
+		tz: string | null
+	) => `user:stats:${id}:${range}:${metric}:${serverId ?? 'all'}:${tz ?? 'utc'}`,
+
+	userWrapped: (
+		id: string,
+		year: number,
+		metric: AnalyticsMetricPreference,
+		tz: string | null
+	) => `user:wrapped:${id}:${year}:${metric}:${tz ?? 'utc'}`,
+
+	wrapped: (
+		year: number,
+		metric: AnalyticsMetricPreference,
+		scopeKey: string,
+		tz: string | null
+	) => buildWrappedCacheKey(year, metric, scopeKey, tz),
+
+	personalHighlights: (scopeKey: string, tz: string | null) =>
+		buildPersonalHighlightsCacheKey(scopeKey, tz),
+
+	libraries: (serverId: string | null) => `libraries:${serverId ?? 'all'}`,
+
+	librariesRecent: (serverId: string | null) => `libraries:recent:${serverId ?? 'all'}`,
+
+	librariesHygiene: (serverId: string | null) => `libraries:hygiene:${serverId ?? 'all'}`,
+
+	librarySection: (key: string, serverId: string | null) =>
+		`libraries:section:${serverId ?? 'default'}:${key}`,
+
+	libraryStale: (
+		key: string,
+		serverId: string | null,
+		days: number,
+		sort: StaleMediaSort
+	) => `libraries:stale:${serverId ?? 'default'}:${key}:${days}:${sort}`,
+
+	liveRecent: (serverId: string | null) => `live:recent:${serverId ?? 'all'}`,
+
+	livePlexStatus: () => 'live:plexStatus',
+
+	adminConsole: () => 'admin:console',
+
+	adminAudit: (source: 'ALL' | TerminationAuditSource, offset: number) =>
+		`admin:audit:${source}:${offset}`,
+
+	adminSystemUpdate: () => 'admin:system-update',
+
+	adminWebhooksTargets: () => 'admin:webhooks:targets',
+
+	adminWebhooksDeliveries: (
+		status: 'ALL' | WebhookDeliveryStatus,
+		targetId: string,
+		offset: number
+	) =>
+		status === 'ALL' && targetId === 'ALL' && offset === 0
+			? 'admin:webhooks:deliveries:default'
+			: `admin:webhooks:deliveries:${status}:${targetId}:${offset}`,
+
+	adminWebhooksServers: () => 'admin:webhooks:servers',
+
+	adminJobs: () => 'admin:jobs',
+
+	adminJobRuns: (jobId: string) => `admin:jobs:runs:${jobId}`
+} as const;

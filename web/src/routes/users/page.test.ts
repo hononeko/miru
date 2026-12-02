@@ -184,7 +184,9 @@ describe('Users page', () => {
 		expect(screen.queryByRole('button', { name: /Manage/ })).toBeNull();
 		await waitFor(() => expect(screen.getByRole('button', { name: 'Create Unclaimed Profile' })).toBeTruthy());
 		expect(screen.getByRole('button', { name: /Connect account for alice/ })).toBeTruthy();
-		expect(getSpy).toHaveBeenCalledWith('/api/v1/admin/accounts');
+		expect(getSpy).toHaveBeenCalledWith('/api/v1/admin/accounts', {
+			signal: expect.any(AbortSignal)
+		});
 	});
 
 	it('renders Unclaimed profiles with neutral Unclaimed tag, never Disabled or synthetic username, and classifies them under Media Only', async () => {

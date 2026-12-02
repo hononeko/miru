@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onDestroy } from 'svelte';
 	import ArrowDown from '@lucide/svelte/icons/arrow-down';
 	import ArrowUp from '@lucide/svelte/icons/arrow-up';
 	import ArrowUpDown from '@lucide/svelte/icons/arrow-up-down';
@@ -26,7 +27,7 @@
 	import SegmentedBar, { type ShareSegment } from '$components/miru/SegmentedBar.svelte';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
-	import { latestRequest } from '$lib/latestRequest';
+	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
 	import { groupRecentMediaItems } from '$lib/recentMedia';
 	import {
 		buildStaleMediaCsv,
@@ -83,11 +84,8 @@
 	let staleView = $state<StaleViewMode>('table');
 	let tableSortField = $state<StaleTableSortField>('size');
 	let tableSortDir = $state<StaleSortDirection>('desc');
-	let staleReport = $state<StaleMediaListResponse | null>(null);
-	let loadingStale = $state(false);
 	let loadingMoreStale = $state(false);
 	let exportingCsv = $state(false);
-	let staleError = $state<string | null>(null);
 	let staleLoadMoreError = $state<string | null>(null);
 	let staleExportError = $state<string | null>(null);
 
@@ -255,53 +253,68 @@
 		return `${bytes > 0 ? '+' : '−'}${formatBytes(Math.abs(bytes))}`;
 	}
 
-	const startStaleRequest = latestRequest();
-	let staleReportSection: string | null = null;
-	let staleQueryKey = '';
+	function sameStaleSection(prevKey: string, nextKey: string): boolean {
+		// libraries:stale:<serverId>:<sectionKey>:<days>:<sort>
+		const prevParts = prevKey.split(':');
+		const nextParts = nextKey.split(':');
+		return prevParts[2] === nextParts[2] && prevParts[3] === nextParts[3];
+	}
 
-	async function loadStaleMedia(
-		sectionKey: string,
-		serverId: string | null | undefined,
-		days: number,
-		sort: StaleMediaSort
-	) {
-		if (!sectionKey) return;
-		const normalizedServerId = serverId?.trim() || undefined;
-		const reportScope = `${normalizedServerId ?? ''}:${sectionKey}`;
-		staleQueryKey = `${reportScope}:${days}:${sort}`;
-		const isLatest = startStaleRequest();
-		if (staleReportSection !== reportScope) {
-			staleReportSection = reportScope;
-			staleReport = null;
-		}
-		loadingStale = true;
-		loadingMoreStale = false;
-		staleError = null;
-		staleLoadMoreError = null;
-		staleExportError = null;
-		try {
-			const report = unwrap(
-				await api.GET('/api/v1/libraries/{id}/stale', {
-					params: {
-						path: { id: sectionKey },
-						query: {
-							...(normalizedServerId ? { serverId: normalizedServerId } : {}),
-							unwatchedDays: days,
-							sort,
-							limit: STALE_PAGE_SIZE,
-							offset: 0
-						}
-					}
-				})
-			);
-			if (isLatest()) staleReport = report;
-		} catch (e) {
-			if (!isLatest()) return;
-			staleError = e instanceof MiruApiError ? e.detail : 'Failed to load stale media report';
-		} finally {
-			if (isLatest()) loadingStale = false;
+	const staleQuery = createMiruQuery<StaleMediaListResponse>(() => {
+		const sectionKey = stats.section.sectionKey;
+		const normalizedServerId = stats.section.serverId?.trim() || null;
+		const days = unwatchedDays;
+		const sort = staleSort;
+		return {
+			key: showHygiene && sectionKey ? queryKeys.libraryStale(sectionKey, normalizedServerId, days, sort) : null,
+			enabled: showHygiene && Boolean(sectionKey),
+			cache: false,
+			keepPreviousData: sameStaleSection,
+			fallbackError: 'Failed to load stale media report',
+			fetcher: (signal) =>
+				api
+					.GET('/api/v1/libraries/{id}/stale', {
+						params: {
+							path: { id: sectionKey },
+							query: {
+								...(normalizedServerId ? { serverId: normalizedServerId } : {}),
+								unwatchedDays: days,
+								sort,
+								limit: STALE_PAGE_SIZE,
+								offset: 0
+							}
+						},
+						signal
+					})
+					.then(unwrap)
+		};
+	});
+
+	const staleReport = $derived(staleQuery.data);
+	const loadingStale = $derived(staleQuery.fetching);
+	const staleError = $derived(staleQuery.error);
+
+	let loadMoreAbort: AbortController | null = null;
+	function abortLoadMore() {
+		if (loadMoreAbort) {
+			loadMoreAbort.abort();
+			loadMoreAbort = null;
 		}
 	}
+
+	onDestroy(abortLoadMore);
+
+	$effect(() => {
+		void stats.section.sectionKey;
+		void stats.section.serverId;
+		void unwatchedDays;
+		void staleSort;
+		void showHygiene;
+		abortLoadMore();
+		loadingMoreStale = false;
+		staleLoadMoreError = null;
+		staleExportError = null;
+	});
 
 	async function loadMoreStaleMedia() {
 		if (loadingStale || loadingMoreStale || !staleReport) return;
@@ -309,9 +322,12 @@
 
 		const sectionKey = stats.section.sectionKey;
 		const normalizedServerId = stats.section.serverId?.trim() || undefined;
-		const expectedQueryKey = `${normalizedServerId ?? ''}:${sectionKey}:${unwatchedDays}:${staleSort}`;
+		const expectedKey = queryKeys.libraryStale(sectionKey, normalizedServerId ?? null, unwatchedDays, staleSort);
 		const offset = staleReport.items.length;
 
+		abortLoadMore();
+		const controller = new AbortController();
+		loadMoreAbort = controller;
 		loadingMoreStale = true;
 		staleLoadMoreError = null;
 		try {
@@ -326,21 +342,25 @@
 							limit: STALE_PAGE_SIZE,
 							offset
 						}
-					}
+					},
+					signal: controller.signal
 				})
 			);
-			if (staleQueryKey !== expectedQueryKey || !staleReport) return;
+			if (loadMoreAbort !== controller || controller.signal.aborted || staleQuery.dataKey !== expectedKey || !staleReport) {
+				return;
+			}
 			const existingKeys = new Set(staleReport.items.map((item) => item.ratingKey));
 			const appended = page.items.filter((item) => !existingKeys.has(item.ratingKey));
-			staleReport = {
+			staleQuery.setData({
 				...page,
 				items: [...staleReport.items, ...appended]
-			};
+			});
 		} catch (e) {
-			if (staleQueryKey !== expectedQueryKey) return;
+			if (loadMoreAbort !== controller || controller.signal.aborted) return;
 			staleLoadMoreError = e instanceof MiruApiError ? e.detail : 'Failed to load more stale media';
 		} finally {
-			if (staleQueryKey === expectedQueryKey) {
+			if (loadMoreAbort === controller) {
+				loadMoreAbort = null;
 				loadingMoreStale = false;
 			}
 		}
@@ -415,16 +435,6 @@
 			exportingCsv = false;
 		}
 	}
-
-	$effect(() => {
-		const sectionKey = stats.section.sectionKey;
-		const serverId = stats.section.serverId;
-		const days = unwatchedDays;
-		const sort = staleSort;
-		if (showHygiene && sectionKey) {
-			void loadStaleMedia(sectionKey, serverId, days, sort);
-		}
-	});
 
 	const recentDisplayCards = $derived(
 		groupRecentMediaItems(recentItems, {

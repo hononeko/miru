@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onDestroy, onMount } from 'svelte';
+	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import Link2 from '@lucide/svelte/icons/link-2';
 	import Plus from '@lucide/svelte/icons/plus';
@@ -7,7 +7,7 @@
 	import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
 	import Users from '@lucide/svelte/icons/users';
 	import X from '@lucide/svelte/icons/x';
-	import { api, MiruApiError, unwrap } from '$api/client';
+	import { api, unwrap } from '$api/client';
 	import type {
 		AccountResponse,
 		LinkedUserProfileDto,
@@ -28,8 +28,12 @@
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import ServerFilterBar from '$components/miru/ServerFilterBar.svelte';
 	import { accountLabel, isUnclaimedAccount } from '$lib/accounts';
-	import { latestRequest } from '$lib/latestRequest';
-	import { readRouteCache, writeRouteCache } from '$lib/routeCache';
+	import {
+		createMiruQuery,
+		invalidateMiruQueries,
+		queryKeys,
+		setMiruQueryData
+	} from '$lib/query/createMiruQuery.svelte';
 	import { authStore } from '$stores/auth.svelte';
 	import { serversStore } from '$stores/servers.svelte';
 	import { searchShortcut } from '$lib/actions/searchShortcut';
@@ -44,23 +48,8 @@
 		unmergedMediaUsers: UserSummaryDto[];
 	}
 
-	const usersCacheKey = (serverId: string | null) => `users:${serverId ?? 'all'}`;
-	const ACCOUNTS_CACHE_KEY = 'users:accounts-meta';
-
-	const initialUsers = readRouteCache<UserSummaryDto[]>(usersCacheKey(null));
-	const initialAccountsMeta = readRouteCache<AccountsCacheSnapshot>(ACCOUNTS_CACHE_KEY);
-
-	let users = $state<UserSummaryDto[]>(initialUsers ?? []);
-	let accounts = $state<AccountResponse[]>(initialAccountsMeta?.accounts ?? []);
-	let emailLinkingEnabled = $state(initialAccountsMeta?.emailLinkingEnabled ?? false);
-	let unmergedMediaUsers = $state<UserSummaryDto[]>(initialAccountsMeta?.unmergedMediaUsers ?? []);
 	let selectedServerId = $state<string | null>(null);
-	let loadedServerId = $state<string | null>(null);
 	let accessFilter = $state<AccessFilter>('all');
-	let loading = $state(initialUsers === null);
-	let hasLoaded = $state(initialUsers !== null);
-	let refreshing = $state(false);
-	let error = $state<string | null>(null);
 	let actionNotice = $state<string | null>(null);
 	let query = $state('');
 
@@ -75,6 +64,61 @@
 	let linkSheetOpen = $state(false);
 	let linkMediaUser = $state<UserSummaryDto | null>(null);
 
+	const usersQuery = createMiruQuery<UserSummaryDto[]>(() => {
+		const sid = selectedServerId;
+		return {
+			key: queryKeys.users(sid),
+			enabled: authStore.isAdmin,
+			fallbackError: 'Failed to load users',
+			fetcher: (signal) =>
+				api
+					.GET('/api/v1/users', {
+						...(sid ? { params: { query: { serverId: sid } } } : {}),
+						signal
+					})
+					.then(unwrap)
+					.then((res) => res.users)
+		};
+	});
+
+	const accountsMetaQuery = createMiruQuery<AccountsCacheSnapshot>(() => ({
+		key: queryKeys.usersAccountsMeta(),
+		enabled: authStore.isAdmin,
+		fetcher: async (signal): Promise<AccountsCacheSnapshot> => {
+			const [accRes, unmergedRes] = await Promise.all([
+				api.GET('/api/v1/admin/accounts', { signal }),
+				api.GET('/api/v1/users', { params: { query: { merged: false } }, signal })
+			]);
+			const prev = accountsMetaQuery.data;
+			return {
+				accounts: Array.isArray(accRes?.data?.accounts)
+					? accRes.data.accounts
+					: (prev?.accounts ?? []),
+				emailLinkingEnabled: Array.isArray(accRes?.data?.accounts)
+					? (accRes.data.emailLinkingEnabled ?? false)
+					: (prev?.emailLinkingEnabled ?? false),
+				unmergedMediaUsers: Array.isArray(unmergedRes?.data?.users)
+					? unmergedRes.data.users
+					: (prev?.unmergedMediaUsers ?? [])
+			};
+		}
+	}));
+
+	const users = $derived(usersQuery.data ?? []);
+	const accounts = $derived(accountsMetaQuery.data?.accounts ?? []);
+	const emailLinkingEnabled = $derived(accountsMetaQuery.data?.emailLinkingEnabled ?? false);
+	const unmergedMediaUsers = $derived(accountsMetaQuery.data?.unmergedMediaUsers ?? []);
+	const loading = $derived(usersQuery.loading);
+	const hasLoaded = $derived(usersQuery.hasLoaded);
+	const refreshing = $derived(usersQuery.refreshing);
+	const error = $derived(usersQuery.error);
+	const loadedServerId = $derived.by(() => {
+		const dk = usersQuery.dataKey;
+		if (!dk || !dk.startsWith('users:')) return null;
+		const seg = dk.slice('users:'.length);
+		return seg === 'all' ? null : seg;
+	});
+
 	const accountsEnabled = $derived(authStore.authMode !== 'none');
 	const realAccountsCount = $derived(accounts.filter((a) => !isUnclaimedAccount(a)).length);
 	const hasUnlinkedMediaUsers = $derived.by(() => {
@@ -85,109 +129,15 @@
 		return unmergedMediaUsers.some((mu) => !claimed.has(mu.id));
 	});
 
-	const startUsersRequest = latestRequest();
-	const startAccountsRequest = latestRequest();
-	let refreshTimer: ReturnType<typeof setTimeout> | null = null;
-
-	function clearRefreshTimer() {
-		if (refreshTimer !== null) {
-			clearTimeout(refreshTimer);
-			refreshTimer = null;
-		}
-	}
-
-	onDestroy(clearRefreshTimer);
-
-	async function loadAccountsMeta() {
-		if (!authStore.isAdmin) return;
-		const isLatest = startAccountsRequest();
-		try {
-			const [accRes, unmergedRes] = await Promise.all([
-				api.GET('/api/v1/admin/accounts'),
-				api.GET('/api/v1/users', { params: { query: { merged: false } } })
-			]);
-			if (!isLatest()) return;
-			if (Array.isArray(accRes?.data?.accounts)) {
-				accounts = accRes.data.accounts;
-				emailLinkingEnabled = accRes.data.emailLinkingEnabled ?? false;
-			}
-			if (Array.isArray(unmergedRes?.data?.users)) {
-				unmergedMediaUsers = unmergedRes.data.users;
-			}
-			if (Array.isArray(accRes?.data?.accounts) || Array.isArray(unmergedRes?.data?.users)) {
-				writeRouteCache<AccountsCacheSnapshot>(ACCOUNTS_CACHE_KEY, {
-					accounts,
-					emailLinkingEnabled,
-					unmergedMediaUsers
-				});
-			}
-		} catch {
-			// Keep media viewer list usable even if accounts metadata fails to refresh
-		}
-	}
-
-	async function loadUsers(serverId: string | null = selectedServerId) {
-		const isLatest = startUsersRequest();
-		clearRefreshTimer();
-		if (!authStore.isAdmin) {
-			loading = false;
-			refreshing = false;
-			return;
-		}
-		const key = usersCacheKey(serverId);
-		const cached = readRouteCache<UserSummaryDto[]>(key);
-		if (cached && serverId !== loadedServerId) {
-			users = cached;
-			loadedServerId = serverId;
-			hasLoaded = true;
-			loading = false;
-		} else if (!hasLoaded) {
-			loading = true;
-		}
-		error = null;
-		if (hasLoaded) {
-			refreshTimer = setTimeout(() => {
-				if (isLatest()) refreshing = true;
-			}, 150);
-		}
-		try {
-			const res = unwrap(
-				await api.GET('/api/v1/users', serverId ? { params: { query: { serverId } } } : undefined)
-			);
-			if (!isLatest()) return;
-			users = res.users;
-			loadedServerId = serverId;
-			hasLoaded = true;
-			writeRouteCache(key, res.users);
-		} catch (e) {
-			if (!isLatest()) return;
-			error = e instanceof MiruApiError ? e.detail : 'Failed to load users';
-		} finally {
-			if (isLatest()) {
-				clearRefreshTimer();
-				loading = false;
-				refreshing = false;
-			}
-		}
-	}
-
-	async function refreshAll() {
-		await Promise.all([loadUsers(selectedServerId), loadAccountsMeta()]);
-	}
-
 	onMount(() => {
 		if (!authStore.loading && !authStore.isAdmin) {
 			void goto('/');
-			return;
 		}
-		void loadUsers(selectedServerId);
-		void loadAccountsMeta();
 	});
 
 	$effect(() => {
 		if (selectedServerId && serversStore.loaded && !serversStore.byId(selectedServerId)) {
 			selectedServerId = null;
-			void loadUsers(null);
 		}
 	});
 
@@ -346,26 +296,33 @@
 		actionNotice = linkedLabel
 			? `Created account '${created.username}' and linked it to ${linkedLabel}.`
 			: `Created account '${created.username}'.`;
-		await refreshAll();
+		await invalidateMiruQueries('users:', 'user:', 'history:users:');
 	}
 
 	async function handleUnclaimedCreated(created: AccountResponse) {
 		actionNotice = `Created unclaimed profile '${accountLabel(created)}'.`;
-		await refreshAll();
+		await invalidateMiruQueries('users:', 'user:', 'history:users:');
 	}
 
 	async function handleAccountUpdated(updated: AccountResponse, notice: string) {
-		accounts = accounts.map((a) => (a.id === updated.id ? updated : a));
+		setMiruQueryData<AccountsCacheSnapshot>(queryKeys.usersAccountsMeta(), (prev) =>
+			prev
+				? {
+						...prev,
+						accounts: prev.accounts.map((a) => (a.id === updated.id ? updated : a))
+					}
+				: null
+		);
 		if (manageAccount?.id === updated.id) {
 			manageAccount = updated;
 		}
 		actionNotice = notice;
-		await refreshAll();
+		await invalidateMiruQueries('users:', 'user:', 'history:users:');
 	}
 
 	async function handleAccountDeleted(_deleted: AccountResponse, notice: string) {
 		actionNotice = notice;
-		await refreshAll();
+		await invalidateMiruQueries('users:', 'user:', 'history:users:');
 	}
 </script>
 
@@ -432,9 +389,7 @@
 		<ServerFilterBar
 			{selectedServerId}
 			onchange={(serverId) => {
-				if (serverId === selectedServerId) return;
 				selectedServerId = serverId;
-				void loadUsers(serverId);
 			}}
 		/>
 
@@ -513,7 +468,6 @@
 							label: 'Show all servers',
 							onclick: () => {
 								selectedServerId = null;
-								void loadUsers(null);
 							}
 						}}
 					/>

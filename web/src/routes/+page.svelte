@@ -10,7 +10,7 @@
 <script lang="ts">
 	import { onDestroy, untrack } from 'svelte';
 	import { flip } from 'svelte/animate';
-	import { api, MiruApiError, unwrap } from '$api/client';
+	import { api, unwrap } from '$api/client';
 	import type {
 		ActiveStreamDto,
 		HistoryItemDto,
@@ -27,8 +27,11 @@
 	import PersonalHighlightsPeek from '$components/miru/PersonalHighlightsPeek.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import { easeOutQuart, motionDuration, streamCardIn, streamCardOut } from '$lib/motion';
-	import { latestRequest } from '$lib/latestRequest';
-	import { readRouteCache, writeRouteCache } from '$lib/routeCache';
+	import {
+		createMiruQuery,
+		invalidateMiruQueries,
+		queryKeys
+	} from '$lib/query/createMiruQuery.svelte';
 	import { authStore } from '$stores/auth.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { serversStore } from '$stores/servers.svelte';
@@ -49,16 +52,8 @@
 	import { describeLiveConnection } from '$lib/liveConnection';
 
 	const RECENT_PLAYS_LIMIT = 6;
-	const recentCacheKey = (serverId: string | null) => `live:recent:${serverId ?? 'all'}`;
-	const initialRecent = readRouteCache<HistoryItemDto[]>(recentCacheKey(null));
 
-	let recentPlays = $state<HistoryItemDto[]>(initialRecent ?? []);
-	let hasLoadedRecent = $state(initialRecent !== null);
-	let loadingRecent = $state(initialRecent === null);
-	let refreshingRecent = $state(false);
-	let recentError = $state<string | null>(null);
 	let recentArrivals = $state<ReadonlySet<string>>(new Set());
-	let plexStatus = $state<PlexConnectionStatus | null>(readRouteCache<PlexConnectionStatus>('live:plexStatus'));
 	let selectedServerId = $state<string | null>(null);
 	let terminateTarget = $state<ActiveStreamDto | null>(null);
 	let terminateSheetOpen = $state(false);
@@ -83,18 +78,16 @@
 			});
 		}
 	});
-	let recentRefreshTimer: ReturnType<typeof setTimeout> | null = null;
 	let recentArrivalsTimer: ReturnType<typeof setTimeout> | null = null;
 	let recentRetryTimer: ReturnType<typeof setTimeout> | null = null;
-	let recentBaselineScope: string | null = initialRecent !== null ? '__all__' : null;
-	let seenRecentIds = new Set<string>((initialRecent ?? []).map((item) => item.id));
-
-	function clearRecentRefreshTimer() {
-		if (recentRefreshTimer !== null) {
-			clearTimeout(recentRefreshTimer);
-			recentRefreshTimer = null;
-		}
-	}
+	let recentBaselineScope: string | null = null;
+	let seenRecentIds = new Set<string>();
+	let pendingStreamStop: {
+		scopeKey: string;
+		previousTopId: string | null;
+		previousSeen: Set<string>;
+		allowRetry: boolean;
+	} | null = null;
 
 	function clearRecentArrivals() {
 		if (recentArrivalsTimer !== null) {
@@ -114,7 +107,6 @@
 	}
 
 	onDestroy(() => {
-		clearRecentRefreshTimer();
 		clearRecentArrivals();
 		clearRecentRetryTimer();
 		terminations.dispose();
@@ -130,120 +122,102 @@
 		terminations.start(streamKey(stream), `${userLabel} — ${stream.media.title}`, result.reason);
 	}
 
-	$effect(() => {
-		if (authStore.isAdmin) {
-			void api.GET('/api/v1/admin/plex/status').then((res) => {
-				if (res.data) {
-					plexStatus = res.data;
-					writeRouteCache('live:plexStatus', res.data);
+	const plexStatusQuery = createMiruQuery<PlexConnectionStatus>(() => ({
+		key: queryKeys.livePlexStatus(),
+		enabled: authStore.isAdmin,
+		fetcher: (signal) => api.GET('/api/v1/admin/plex/status', { signal }).then(unwrap)
+	}));
+
+	const recentPlaysQuery = createMiruQuery<HistoryItemDto[]>(() => {
+		const sid = selectedServerId;
+		return {
+			key: queryKeys.liveRecent(sid),
+			enabled: !authStore.isUnlinkedUser,
+			keepPreviousData: true,
+			fallbackError: 'Failed to load recent plays',
+			fetcher: (signal) =>
+				api
+					.GET('/api/v1/history', {
+						params: {
+							query: {
+								page: 1,
+								pageSize: RECENT_PLAYS_LIMIT,
+								sortBy: 'stopped_at',
+								sortDir: 'desc',
+								...(sid ? { serverId: sid } : {})
+							}
+						},
+						signal
+					})
+					.then(unwrap)
+					.then((res) => res.items),
+			onSuccess: (nextItems) => {
+				const scopeKey = sid ?? '__all__';
+				if (pendingStreamStop && pendingStreamStop.scopeKey === scopeKey) {
+					const { previousSeen, previousTopId, allowRetry } = pendingStreamStop;
+					const newlyArrived = nextItems
+						.filter((item) => !previousSeen.has(item.id))
+						.map((item) => item.id);
+					if (newlyArrived.length > 0) {
+						pendingStreamStop = null;
+						clearRecentArrivals();
+						recentArrivals = new Set(newlyArrived);
+						recentArrivalsTimer = setTimeout(() => {
+							recentArrivalsTimer = null;
+							recentArrivals = new Set();
+						}, 950);
+					} else if (allowRetry && (nextItems[0]?.id ?? null) === previousTopId) {
+						pendingStreamStop = { scopeKey, previousTopId, previousSeen, allowRetry: false };
+						clearRecentRetryTimer();
+						recentRetryTimer = setTimeout(() => {
+							recentRetryTimer = null;
+							void invalidateMiruQueries('live:recent:');
+						}, 550);
+					} else {
+						pendingStreamStop = null;
+					}
 				}
-			}).catch(() => {});
-		}
+				recentBaselineScope = scopeKey;
+				seenRecentIds = new Set(nextItems.map((item) => item.id));
+			}
+		};
 	});
+
+	if (recentPlaysQuery.data !== null) {
+		recentBaselineScope = '__all__';
+		seenRecentIds = new Set(recentPlaysQuery.data.map((item) => item.id));
+	}
+
+	const plexStatus = $derived(plexStatusQuery.data);
+	const recentPlays = $derived(recentPlaysQuery.data ?? []);
+	const hasLoadedRecent = $derived(recentPlaysQuery.hasLoaded);
+	const loadingRecent = $derived(recentPlaysQuery.loading);
+	const refreshingRecent = $derived(recentPlaysQuery.refreshing);
+	const recentError = $derived(recentPlaysQuery.error);
 
 	const analyticsHref = $derived(
 		selectedServerId ? `/history?serverId=${encodeURIComponent(selectedServerId)}` : '/history'
 	);
 
-	const startRecentRequest = latestRequest();
-
-	async function loadRecentPlays(
-		serverId: string | null,
-		options: { fromStreamStop?: boolean; allowRetry?: boolean } = {}
-	) {
-		const { fromStreamStop = false, allowRetry = false } = options;
-		const isLatest = startRecentRequest();
-		clearRecentRefreshTimer();
-		clearRecentRetryTimer();
-		if (authStore.isUnlinkedUser) {
-			clearRecentArrivals();
-			recentBaselineScope = null;
-			seenRecentIds = new Set();
-			recentPlays = [];
-			recentError = null;
-			loadingRecent = false;
-			refreshingRecent = false;
-			return;
-		}
-		const scopeKey = serverId ?? '__all__';
-		const scopeChanged = recentBaselineScope !== scopeKey;
-		if (scopeChanged) {
-			clearRecentArrivals();
-		}
-		const canAnimateArrival = fromStreamStop && !scopeChanged && hasLoadedRecent;
-		const previousTopId = recentPlays[0]?.id ?? null;
-		const previousSeen = canAnimateArrival ? new Set(seenRecentIds) : null;
-
-		const key = recentCacheKey(serverId);
-		const cached = readRouteCache<HistoryItemDto[]>(key);
-		if (cached && !fromStreamStop) {
-			recentPlays = cached;
-			hasLoadedRecent = true;
-			loadingRecent = false;
-			if (scopeChanged) {
-				recentBaselineScope = scopeKey;
-				seenRecentIds = new Set(cached.map((item) => item.id));
+	$effect(() => {
+		const scopeKey = selectedServerId ?? '__all__';
+		const unlinked = authStore.isUnlinkedUser;
+		untrack(() => {
+			if (unlinked) {
+				pendingStreamStop = null;
+				clearRecentArrivals();
+				clearRecentRetryTimer();
+				recentBaselineScope = null;
+				seenRecentIds = new Set();
+				return;
 			}
-		} else if (!hasLoadedRecent) {
-			loadingRecent = true;
-		}
-		if (hasLoadedRecent) {
-			recentRefreshTimer = setTimeout(() => {
-				if (isLatest()) refreshingRecent = true;
-			}, 150);
-		}
-		recentError = null;
-		try {
-			const res = unwrap(
-				await api.GET('/api/v1/history', {
-					params: {
-						query: {
-							page: 1,
-							pageSize: RECENT_PLAYS_LIMIT,
-							sortBy: 'stopped_at',
-							sortDir: 'desc',
-							...(serverId ? { serverId } : {})
-						}
-					}
-				})
-			);
-			if (!isLatest()) return;
-
-			const nextItems = res.items;
-			if (canAnimateArrival && previousSeen) {
-				const newlyArrived = nextItems.filter((item) => !previousSeen.has(item.id)).map((item) => item.id);
-				if (newlyArrived.length > 0) {
-					clearRecentArrivals();
-					recentArrivals = new Set(newlyArrived);
-					recentArrivalsTimer = setTimeout(() => {
-						recentArrivalsTimer = null;
-						recentArrivals = new Set();
-					}, 950);
-				} else if (allowRetry && (nextItems[0]?.id ?? null) === previousTopId) {
-					// If the backend history write finished just after the SSE stop snapshot, retry once.
-					recentRetryTimer = setTimeout(() => {
-						recentRetryTimer = null;
-						void loadRecentPlays(serverId, { fromStreamStop: true, allowRetry: false });
-					}, 550);
-				}
+			if (recentBaselineScope !== null && recentBaselineScope !== scopeKey) {
+				pendingStreamStop = null;
+				clearRecentArrivals();
+				clearRecentRetryTimer();
 			}
-
-			recentBaselineScope = scopeKey;
-			seenRecentIds = new Set(nextItems.map((item) => item.id));
-			recentPlays = nextItems;
-			hasLoadedRecent = true;
-			writeRouteCache(key, nextItems);
-		} catch (e) {
-			if (!isLatest()) return;
-			recentError = e instanceof MiruApiError ? e.detail : 'Failed to load recent plays';
-		} finally {
-			if (isLatest()) {
-				clearRecentRefreshTimer();
-				loadingRecent = false;
-				refreshingRecent = false;
-			}
-		}
-	}
+		});
+	});
 
 	let prevStreamKeys = new Set<string>();
 	$effect(() => {
@@ -255,7 +229,17 @@
 		if (stoppedAny) {
 			untrack(() => {
 				if (authStore.isUnlinkedUser) return;
-				void loadRecentPlays(selectedServerId, { fromStreamStop: true, allowRetry: true });
+				const scopeKey = selectedServerId ?? '__all__';
+				if (hasLoadedRecent && recentBaselineScope === scopeKey) {
+					pendingStreamStop = {
+						scopeKey,
+						previousTopId: recentPlays[0]?.id ?? null,
+						previousSeen: new Set(seenRecentIds),
+						allowRetry: true
+					};
+				}
+				clearRecentRetryTimer();
+				void invalidateMiruQueries('live:recent:');
 			});
 		}
 	});
@@ -264,14 +248,6 @@
 		if (selectedServerId && serversStore.loaded && !serversStore.byId(selectedServerId)) {
 			selectedServerId = null;
 		}
-	});
-
-	$effect(() => {
-		void authStore.isUnlinkedUser;
-		const serverId = selectedServerId;
-		untrack(() => {
-			void loadRecentPlays(serverId);
-		});
 	});
 
 	const visibleStreams = $derived(

@@ -10,7 +10,7 @@
 	} from '$api/types';
 	import SegmentedControl from '$components/ui/SegmentedControl.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
-	import { latestRequest } from '$lib/latestRequest';
+	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
 	import { createPointerAxisAnchor, type PopoverAnchorTarget } from '$lib/popoverAnchor';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import {
@@ -94,9 +94,49 @@
 	let popoverCell = $state<HeatmapCellDto | null>(null);
 	let popoverAnchor = $state<PopoverAnchorTarget | null>(null);
 	let popoverTriggerEl: HTMLElement | null = null;
-	let cellPlays = $state<CellPlays | null>(null);
 	let refocusAnchor: HTMLElement | null = null;
-	const nextPlaysRequest = latestRequest();
+
+	const activeCellForQuery = $derived(popoverCell && popoverCell.playCount > 0 ? popoverCell : null);
+
+	const cellPlaysQuery = createMiruQuery<{ items: HistoryItemDto[]; totalCount: number }>(() => {
+		const cell = activeCellForQuery;
+		const sid = serverId;
+		return {
+			key: cell ? queryKeys.heatmapCellPlays(cell.date, cell.hour, sid) : null,
+			enabled: cell !== null,
+			cache: false,
+			keepPreviousData: false,
+			fetcher: (signal) =>
+				api
+					.GET('/api/v1/history', {
+						params: {
+							query: {
+								...heatmapHourWindow(cell!),
+								serverId: sid || undefined,
+								page: 1,
+								pageSize: HEATMAP_CELL_PLAYS_LIMIT
+							}
+						},
+						signal
+					})
+					.then(unwrap)
+					.then((res) => ({ items: res.items, totalCount: res.totalCount }))
+		};
+	});
+
+	const cellPlays = $derived.by<CellPlays | null>(() => {
+		if (!popoverCell) return null;
+		if (popoverCell.playCount === 0) return { status: 'loaded', items: [], totalCount: 0 };
+		if (cellPlaysQuery.error) return { status: 'error' };
+		if (cellPlaysQuery.data) {
+			return {
+				status: 'loaded',
+				items: cellPlaysQuery.data.items,
+				totalCount: cellPlaysQuery.data.totalCount
+			};
+		}
+		return { status: 'loading' };
+	});
 
 	const days = $derived(groupHeatmapDays(heatmap?.cells ?? []));
 
@@ -137,28 +177,6 @@
 		hoveredCell = null;
 	}
 
-	async function loadCellPlays(cell: HeatmapCellDto) {
-		const isLatest = nextPlaysRequest();
-		cellPlays = { status: 'loading' };
-		try {
-			const res = unwrap(
-				await api.GET('/api/v1/history', {
-					params: {
-						query: {
-							...heatmapHourWindow(cell),
-							serverId: serverId || undefined,
-							page: 1,
-							pageSize: HEATMAP_CELL_PLAYS_LIMIT
-						}
-					}
-				})
-			);
-			if (isLatest()) cellPlays = { status: 'loaded', items: res.items, totalCount: res.totalCount };
-		} catch {
-			if (isLatest()) cellPlays = { status: 'error' };
-		}
-	}
-
 	function toggleCellPopover(cell: HeatmapCellDto, anchor: HTMLElement, event: MouseEvent | null = null) {
 		selectCell(cell);
 		if (popoverCell && isSameCell(popoverCell, cell)) {
@@ -168,20 +186,12 @@
 		popoverCell = cell;
 		popoverTriggerEl = anchor;
 		popoverAnchor = createPointerAxisAnchor(anchor, event);
-		if (cell.playCount > 0) {
-			void loadCellPlays(cell);
-		} else {
-			nextPlaysRequest();
-			cellPlays = { status: 'loaded', items: [], totalCount: 0 };
-		}
 	}
 
 	function closeCellPopover() {
-		nextPlaysRequest();
 		popoverCell = null;
 		popoverAnchor = null;
 		popoverTriggerEl = null;
-		cellPlays = null;
 	}
 
 	const ARROW_STEPS: Record<string, { row: number; hour: number }> = {

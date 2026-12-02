@@ -179,16 +179,20 @@ test.describe('Playback History filtering, search, pagination, sorting & detail 
 		await expect(page.getByTestId('page-header')).toContainText('30 plays');
 		await expect(header('Media')).toHaveAttribute('aria-sort', 'ascending');
 
-		// A slow response for an earlier sort does not replace the rows of the current one
+		// A slow response for an earlier sort is aborted or ignored and never replaces the rows of the current one
 		await page.route(/\/api\/v1\/history\?.*sortBy=title&sortDir=desc/, async (route) => {
 			await new Promise((resolve) => setTimeout(resolve, 1_000));
-			await route.continue();
+			await route.continue().catch(() => {});
 		});
-		const slowResponse = page.waitForResponse(/sortBy=title&sortDir=desc/);
+		const slowSettled = Promise.race([
+			page.waitForEvent('requestfailed', (req) => /sortBy=title&sortDir=desc/.test(req.url())),
+			page.waitForResponse(/sortBy=title&sortDir=desc/)
+		]);
+		const currentSortResponse = page.waitForResponse(/sortBy=title&sortDir=asc/);
 		await header('Media').getByRole('button').click();
 		await header('Media').getByRole('button').click();
 		await expect(header('Media')).toHaveAttribute('aria-sort', 'ascending');
-		await slowResponse;
+		await Promise.all([slowSettled, currentSortResponse]);
 		await page.waitForTimeout(200);
 		await expect(desktopRows.first()).toContainText('Akira');
 		await page.unrouteAll();

@@ -12,7 +12,7 @@
 	import SegmentedControl from '$components/ui/SegmentedControl.svelte';
 	import Sheet from '$components/ui/Sheet.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
-	import { latestRequest } from '$lib/latestRequest';
+	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import {
 		HEATMAP_CELL_PLAYS_LIMIT,
@@ -105,8 +105,50 @@
 	let pageDirection = $state<'left' | 'right' | null>(null);
 	let openBlock = $state<OpenBlockState | null>(null);
 	let selectedHourCell = $state<HeatmapCellDto | null>(null);
-	let cellPlays = $state<CellPlays | null>(null);
-	const nextPlaysRequest = latestRequest();
+
+	const activeCellForQuery = $derived(
+		openBlock && selectedHourCell && selectedHourCell.playCount > 0 ? selectedHourCell : null
+	);
+
+	const cellPlaysQuery = createMiruQuery<{ items: HistoryItemDto[]; totalCount: number }>(() => {
+		const cell = activeCellForQuery;
+		const sid = serverId;
+		return {
+			key: cell ? queryKeys.heatmapCellPlays(cell.date, cell.hour, sid) : null,
+			enabled: cell !== null,
+			cache: false,
+			keepPreviousData: false,
+			fetcher: (signal) =>
+				api
+					.GET('/api/v1/history', {
+						params: {
+							query: {
+								...heatmapHourWindow(cell!),
+								serverId: sid || undefined,
+								page: 1,
+								pageSize: HEATMAP_CELL_PLAYS_LIMIT
+							}
+						},
+						signal
+					})
+					.then(unwrap)
+					.then((res) => ({ items: res.items, totalCount: res.totalCount }))
+		};
+	});
+
+	const cellPlays = $derived.by<CellPlays | null>(() => {
+		if (!openBlock || !selectedHourCell) return null;
+		if (selectedHourCell.playCount === 0) return { status: 'loaded', items: [], totalCount: 0 };
+		if (cellPlaysQuery.error) return { status: 'error' };
+		if (cellPlaysQuery.data) {
+			return {
+				status: 'loaded',
+				items: cellPlaysQuery.data.items,
+				totalCount: cellPlaysQuery.data.totalCount
+			};
+		}
+		return { status: 'loading' };
+	});
 
 	$effect(() => {
 		void heatmap;
@@ -153,35 +195,8 @@
 		return `${day.dayName} ${formatCalendarDate(day.date, dateFormat)} ${rangeText}: ${formatCount(plays, 'play', 'plays')}, ${formatDurationSec(durationSec)}`;
 	}
 
-	async function loadHourPlays(cell: HeatmapCellDto) {
-		const isLatest = nextPlaysRequest();
-		if (cell.playCount === 0) {
-			cellPlays = { status: 'loaded', items: [], totalCount: 0 };
-			return;
-		}
-		cellPlays = { status: 'loading' };
-		try {
-			const res = unwrap(
-				await api.GET('/api/v1/history', {
-					params: {
-						query: {
-							...heatmapHourWindow(cell),
-							serverId: serverId || undefined,
-							page: 1,
-							pageSize: HEATMAP_CELL_PLAYS_LIMIT
-						}
-					}
-				})
-			);
-			if (isLatest()) cellPlays = { status: 'loaded', items: res.items, totalCount: res.totalCount };
-		} catch {
-			if (isLatest()) cellPlays = { status: 'error' };
-		}
-	}
-
 	function selectHourInSheet(cell: HeatmapCellDto) {
 		selectedHourCell = cell;
-		void loadHourPlays(cell);
 	}
 
 	function openBlockSheet(day: HeatmapDayRow, block: HeatmapHourBlock, preferredHour?: number) {
@@ -199,16 +214,11 @@
 			}
 		}
 		selectedHourCell = initial;
-		if (initial) {
-			void loadHourPlays(initial);
-		}
 	}
 
 	function closeSheet() {
-		nextPlaysRequest();
 		openBlock = null;
 		selectedHourCell = null;
-		cellPlays = null;
 	}
 
 	function stepWeek(delta: number) {

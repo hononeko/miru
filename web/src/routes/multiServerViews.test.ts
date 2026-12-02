@@ -253,7 +253,10 @@ describe('Multi-server Admin & Users views', () => {
 
 		await fireEvent.click(screen.getByRole('button', { name: /Studio Jellyfin/ }));
 		await waitFor(() => {
-			expect(getSpy).toHaveBeenCalledWith('/api/v1/users', { params: { query: { serverId: 'srv-jf' } } });
+			expect(getSpy).toHaveBeenCalledWith('/api/v1/users', {
+				params: { query: { serverId: 'srv-jf' } },
+				signal: expect.any(AbortSignal)
+			});
 			expect(screen.queryByText('PLEX · Home Plex')).toBeNull();
 			expect(screen.getByText('JELLYFIN · Studio Jellyfin')).toBeTruthy();
 		});
@@ -342,7 +345,10 @@ describe('Multi-server Admin & Users views', () => {
 		const usersGetSpy = vi.spyOn(api, 'GET');
 		render(UsersPage);
 		await waitFor(() => {
-			expect(usersGetSpy).toHaveBeenCalledWith('/api/v1/users', { params: { query: { merged: false } } });
+			expect(usersGetSpy).toHaveBeenCalledWith('/api/v1/users', {
+				params: { query: { merged: false } },
+				signal: expect.any(AbortSignal)
+			});
 		});
 
 		cleanup();
@@ -428,7 +434,8 @@ describe('Multi-server Admin & Users views', () => {
 			expect(historyGetSpy).toHaveBeenCalledWith('/api/v1/history', {
 				params: {
 					query: expect.objectContaining({ userId: 'acc-elena' })
-				}
+				},
+				signal: expect.any(AbortSignal)
 			});
 		});
 	});

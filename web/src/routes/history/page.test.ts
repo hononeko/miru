@@ -988,7 +988,8 @@ describe('History Activity Overview & Playback Log layout', () => {
 						to: '2026-11-20T21:59:59.999Z',
 						page: 1
 					})
-				}
+				},
+				signal: expect.any(AbortSignal)
 			});
 		});
 	});

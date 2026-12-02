@@ -34,6 +34,7 @@ import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
 import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
 import app.hononeko.miru.analytics.rollup.STATS_ROLLUP_VERSION
+import app.hononeko.miru.analytics.rollup.reconcileStatsRollupsInTransaction
 import app.hononeko.miru.analytics.rollup.rollupUtcDay
 import app.hononeko.miru.analytics.service.AnalyticsServices
 import app.hononeko.miru.analytics.service.utcEpochDay
@@ -43,6 +44,7 @@ import arrow.core.Either
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.factory.TestFactory
 import io.kotest.core.spec.style.funSpec
+import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.collections.shouldNotBeEmpty
 import io.kotest.matchers.longs.shouldBeGreaterThan
@@ -473,6 +475,21 @@ private suspend fun assertServerDeleteAndDriftRecovery(handle: DatabaseHandle) {
         }
     }
     history.reconcileStatsRollupsIfNeeded(PARITY_NOW_MS).shouldBeRight() shouldBe true
+    history.reconcileStatsRollupsIfNeeded(PARITY_NOW_MS).shouldBeRight() shouldBe false
+    pushedDown.statsOverview.getOverviewStats(admin, "all").shouldBeRight() shouldBe
+        rawRows.statsOverview.getOverviewStats(admin, "all").shouldBeRight()
+    pushedDown.statsOverview.getUserStats(admin, "u-a1", "365d").shouldBeRight() shouldBe
+        rawRows.statsOverview.getUserStats(admin, "u-a1", "365d").shouldBeRight()
+    pushedDown.wrapped.getWrappedStats(admin, "2026").shouldBeRight() shouldBe
+        rawRows.wrapped.getWrappedStats(admin, "2026").shouldBeRight()
+
+    // 4. Multi-flush streaming rebuild while JDBC ResultSet cursor/portal is open matches raw-row parity on both SQLite & PostgreSQL
+    handle.dataSource.connection.use { conn ->
+        conn.createStatement().use { stmt -> stmt.executeUpdate("DELETE FROM stats_rollup_state") }
+    }
+    transaction(handle.database) {
+        reconcileStatsRollupsInTransaction(nowMs = PARITY_NOW_MS, flushThreshold = 10)
+    } shouldBe true
     history.reconcileStatsRollupsIfNeeded(PARITY_NOW_MS).shouldBeRight() shouldBe false
     pushedDown.statsOverview.getOverviewStats(admin, "all").shouldBeRight() shouldBe
         rawRows.statsOverview.getOverviewStats(admin, "all").shouldBeRight()

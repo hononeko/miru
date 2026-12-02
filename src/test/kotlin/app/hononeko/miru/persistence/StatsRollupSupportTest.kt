@@ -18,6 +18,7 @@ import app.hononeko.miru.analytics.rollup.normalizeShowKey
 import app.hononeko.miru.analytics.rollup.normalizeShowTitle
 import app.hononeko.miru.analytics.rollup.parseMovieKey
 import app.hononeko.miru.analytics.rollup.parsePlayerPlatformKey
+import app.hononeko.miru.analytics.rollup.reconcileStatsRollupsInTransaction
 import app.hononeko.miru.analytics.rollup.rollupUtcMonth
 import app.hononeko.miru.analytics.rollup.rollupUtcYear
 import app.hononeko.miru.analytics.rollup.splitRangeByUtcDay
@@ -34,6 +35,7 @@ import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import org.flywaydb.core.Flyway
+import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import java.nio.file.Files
 import java.sql.DriverManager
 import java.time.Instant
@@ -474,5 +476,91 @@ class StatsRollupSupportTest :
             val keyNoYear = normalizeMovieKey("  Dune ", null)
             parseMovieKey(keyNoYear) shouldBe ("dune" to null)
             normalizeMovieKey("Dune", 0) shouldBe "dune"
+        }
+
+        test("reconcileStatsRollupsInTransaction handles chunked JDBC batch inserts, multi-flush streaming, and empty media batches") {
+            val dir = Files.createTempDirectory("miru-rollup-multiflush-")
+            val dbPath = dir.resolve("multiflush.db").toString()
+            val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dbPath)).shouldBeRight()
+            try {
+                val repo = ExposedPlaybackHistoryRepository(handle)
+                val baseMs = Instant.parse("2022-01-01T12:00:00Z").toEpochMilli()
+                val totalPlays = 1_100
+                handle.dataSource.connection.use { conn ->
+                    conn.autoCommit = false
+                    conn.createStatement().use { stmt ->
+                        stmt.executeUpdate(
+                            "INSERT INTO media_servers (id, name, server_type, machine_id, base_url, created_at_ms, updated_at_ms) " +
+                                "VALUES ('srv-mf', 'Plex', 'PLEX', 'mach-mf', 'http://plex.local', 1000, 1000)",
+                        )
+                        stmt.executeUpdate(
+                            "INSERT INTO users (id, server_id, external_user_id, username, created_at_ms, updated_at_ms) " +
+                                "VALUES ('u-mf', 'srv-mf', '1', 'alice', 1000, 1000)",
+                        )
+                    }
+                    conn
+                        .prepareStatement(
+                            "INSERT INTO playback_history (" +
+                                "id, server_id, user_id, rating_key, media_type, title, year, library_section_key, " +
+                                "duration_ms, view_offset_ms, watched_duration_sec, completion_percent, is_watched, " +
+                                "stream_decision, hw_transcode, player_name, player_platform, player_product, " +
+                                "started_at_ms, stopped_at_ms) VALUES " +
+                                "(?, 'srv-mf', 'u-mf', ?, ?, ?, ?, 'sec-1', 3600000, 3600000, ?, 100.0, 1, ?, ?, " +
+                                "'Living Room', ?, ?, ?, ?)",
+                        ).use { ps ->
+                            for (i in 0 until totalPlays) {
+                                val stoppedAt = baseMs + i.toLong() * MILLIS_PER_UTC_DAY
+                                // First 10 rows are audio (non-movie/episode) to exercise empty media rollup batch in flush 1
+                                val isTrack = i < 10
+                                val isMovie = !isTrack && i % 2 == 0
+                                val mediaType = if (isTrack) "track" else if (isMovie) "movie" else "episode"
+                                val year = if (isMovie) 2000 + (i % 25) else null
+                                ps.setString(1, "h-mf-$i")
+                                ps.setString(2, "rk-$i")
+                                ps.setString(3, mediaType)
+                                ps.setString(4, "Title ${i % 120}")
+                                if (year != null) ps.setInt(5, year) else ps.setNull(5, java.sql.Types.INTEGER)
+                                ps.setInt(6, 600 + (i % 300))
+                                ps.setString(7, if (i % 3 == 0) "transcode" else "direct_play")
+                                ps.setBoolean(8, i % 6 == 0)
+                                ps.setString(9, if (i % 2 == 0) "tvOS" else "Android")
+                                ps.setString(10, if (i % 2 == 0) "Infuse" else "Plex for Android")
+                                ps.setLong(11, stoppedAt - 600_000L)
+                                ps.setLong(12, stoppedAt)
+                                ps.addBatch()
+                            }
+                            ps.executeBatch()
+                        }
+                    conn.commit()
+                }
+
+                // 1. Single-flush rebuild (>1,024 unique daily_playback_rollups rows -> exercises chunked JDBC batch flush + remainder)
+                repo.reconcileStatsRollupsIfNeeded(baseMs + 2_000L * MILLIS_PER_UTC_DAY).shouldBeRight() shouldBe true
+                repo.reconcileStatsRollupsIfNeeded(baseMs + 2_000L * MILLIS_PER_UTC_DAY).shouldBeRight() shouldBe false
+                val singleFlushDaily = repo.aggregateDailyPlaybackStats().shouldBeRight()
+                val singleFlushDims =
+                    repo.aggregateDailyDimensionStats(includeClients = true, includePlayerPlatforms = true).shouldBeRight()
+                val expectedWatched = (0 until totalPlays).sumOf { (600 + (it % 300)).toLong() }
+                singleFlushDaily.decisions.sumOf { it.playCount } shouldBe totalPlays.toLong()
+                singleFlushDaily.decisions.sumOf { it.watchDurationSec } shouldBe expectedWatched
+
+                // 2. Multi-flush streaming rebuild (flushThreshold = 25 -> flush 1 uses JDBC insert, flushes 2+ merge via batchUpsert)
+                handle.dataSource.connection.use { conn ->
+                    conn.createStatement().use { stmt -> stmt.executeUpdate("DELETE FROM stats_rollup_state") }
+                }
+                val rebuiltMultiFlush =
+                    transaction(handle.database) {
+                        reconcileStatsRollupsInTransaction(nowMs = baseMs + 2_001L * MILLIS_PER_UTC_DAY, flushThreshold = 25)
+                    }
+                rebuiltMultiFlush shouldBe true
+                repo.reconcileStatsRollupsIfNeeded(baseMs + 2_001L * MILLIS_PER_UTC_DAY).shouldBeRight() shouldBe false
+
+                repo.aggregateDailyPlaybackStats().shouldBeRight() shouldBe singleFlushDaily
+                repo.aggregateDailyDimensionStats(includeClients = true, includePlayerPlatforms = true).shouldBeRight() shouldBe
+                    singleFlushDims
+            } finally {
+                handle.close()
+                dir.toFile().deleteRecursively()
+            }
         }
     })

@@ -460,6 +460,17 @@ class ExposedLibraryRepository(
         preserveExistingMetadataOnConflict: Boolean,
     ) {
         if (items.isEmpty()) return
+        // Deduplicate by PK (last-write-wins) so PostgreSQL reWriteBatchedInserts multi-row ON CONFLICT
+        // statements never touch the same key twice in a single command (SQLSTATE 21000).
+        val deduplicated =
+            if (items.size <= 1) {
+                items
+            } else {
+                LinkedHashMap<Pair<String, String>, MediaItemCacheRecord>(items.size)
+                    .apply { items.forEach { put(it.serverId to it.ratingKey, it) } }
+                    .values
+                    .toList()
+            }
         val excludedColumns =
             if (preserveExistingMetadataOnConflict) {
                 listOf(
@@ -472,7 +483,7 @@ class ExposedLibraryRepository(
             } else {
                 null
             }
-        items.chunked(BATCH_SIZE).forEach { chunk ->
+        deduplicated.chunked(BATCH_SIZE).forEach { chunk ->
             MediaItemsCacheTable.batchUpsert(
                 data = chunk,
                 MediaItemsCacheTable.serverId,

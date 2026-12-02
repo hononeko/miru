@@ -23,12 +23,14 @@ import io.kotest.matchers.longs.shouldBeGreaterThan
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldNotContain
 import io.kotest.matchers.types.shouldBeSameInstanceAs
+import org.postgresql.PGConnection
+import java.nio.charset.StandardCharsets
 import java.time.Instant
 import java.util.Locale
 import java.util.Random
 
 private const val BENCH_PLAY_COUNT = 100_000
-private const val BENCH_BATCH_SIZE = 5_000
+private const val BENCH_COPY_CHUNK_ROWS = 5_000
 private const val BENCH_DAYS_SPAN = 1_095
 private const val BENCH_DAY_MS = 86_400_000L
 private const val LOCAL_BENCH_LATENCY_BUDGET_MS = 25.0
@@ -293,91 +295,110 @@ private suspend fun seedBenchmarkTopology(
 
 private fun seedBenchmarkPlaysJdbc(handle: DatabaseHandle) {
     val random = Random(20260415L)
-    val sql =
+    val copySql =
         """
-        INSERT INTO playback_history (
+        COPY playback_history (
             id, server_id, user_id, rating_key, media_type, title, grandparent_title,
             thumb_path, library_section_key, duration_ms, view_offset_ms, watched_duration_sec,
             paused_duration_sec, completion_percent, is_watched, stream_decision, hw_transcode,
             player_name, player_platform, player_product, started_at_ms, stopped_at_ms
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) FROM STDIN WITH (FORMAT text)
         """.trimIndent()
 
     handle.dataSource.connection.use { conn ->
         conn.autoCommit = false
-        conn.prepareStatement(sql).use { stmt ->
+        val copyIn = conn.unwrap(PGConnection::class.java).copyAPI.copyIn(copySql)
+        val buffer = StringBuilder(BENCH_COPY_CHUNK_ROWS * 192)
+        try {
             for (i in 1..BENCH_PLAY_COUNT) {
-                val userIdx = random.nextInt(10)
-                val serverId = if (userIdx < 5) "bench-srv-1" else "bench-srv-2"
-                val userId = "bench-u-$userIdx"
-                val isMovie = random.nextInt(100) < 40
-                val mediaType = if (isMovie) "movie" else "episode"
-                val ratingKey: String
-                val title: String
-                val grandparentTitle: String?
-                val sectionKey: String
-                val durationMs: Long
-                if (isMovie) {
-                    val m = random.nextInt(500)
-                    ratingKey = "mov-$m"
-                    title = "Movie Title $m"
-                    grandparentTitle = null
-                    sectionKey = "sec-movies"
-                    durationMs = 7_200_000L
-                } else {
-                    val s = random.nextInt(150)
-                    val ep = random.nextInt(10)
-                    ratingKey = "ep-$s-$ep"
-                    title = "Episode $ep"
-                    grandparentTitle = "Show Series $s"
-                    sectionKey = "sec-tv"
-                    durationMs = 2_700_000L
-                }
-                val daysAgo = random.nextInt(BENCH_DAYS_SPAN).toLong()
-                val stoppedAtMs = BENCH_NOW_MS - daysAgo * BENCH_DAY_MS - random.nextInt(BENCH_DAY_MS.toInt()).toLong()
-                val watchedSec = 300 + random.nextInt(if (isMovie) 6_900 else 2_400)
-                val completion = ((watchedSec * 1_000.0 / durationMs) * 100.0).coerceIn(0.0, 100.0)
-                val isWatched = completion >= 85.0
-                val decisionRoll = random.nextInt(100)
-                val decision =
-                    when {
-                        decisionRoll < 65 -> "direct_play"
-                        decisionRoll < 80 -> "direct_stream"
-                        else -> "transcode"
-                    }
-                val hwTranscode = decision == "transcode" && random.nextInt(100) < 60
-                val platformIdx = random.nextInt(BENCH_PLATFORMS.size)
-                val clientIdx = random.nextInt(BENCH_CLIENTS.size)
-
-                stmt.setString(1, "bench-play-$i")
-                stmt.setString(2, serverId)
-                stmt.setString(3, userId)
-                stmt.setString(4, ratingKey)
-                stmt.setString(5, mediaType)
-                stmt.setString(6, title)
-                stmt.setString(7, grandparentTitle)
-                stmt.setString(8, "/library/metadata/$ratingKey/thumb")
-                stmt.setString(9, sectionKey)
-                stmt.setLong(10, durationMs)
-                stmt.setLong(11, watchedSec * 1_000L)
-                stmt.setInt(12, watchedSec)
-                stmt.setDouble(13, completion)
-                stmt.setBoolean(14, isWatched)
-                stmt.setString(15, decision)
-                stmt.setBoolean(16, hwTranscode)
-                stmt.setString(17, "Player $clientIdx")
-                stmt.setString(18, BENCH_PLATFORMS[platformIdx])
-                stmt.setString(19, BENCH_CLIENTS[clientIdx])
-                stmt.setLong(20, stoppedAtMs - watchedSec * 1_000L)
-                stmt.setLong(21, stoppedAtMs)
-                stmt.addBatch()
-
-                if (i % BENCH_BATCH_SIZE == 0) {
-                    stmt.executeBatch()
+                appendBenchmarkPlayCopyRow(buffer, i, random)
+                if (i % BENCH_COPY_CHUNK_ROWS == 0) {
+                    val bytes = buffer.toString().toByteArray(StandardCharsets.UTF_8)
+                    copyIn.writeToCopy(bytes, 0, bytes.size)
+                    buffer.setLength(0)
                 }
             }
-            stmt.executeBatch()
+            if (buffer.isNotEmpty()) {
+                val bytes = buffer.toString().toByteArray(StandardCharsets.UTF_8)
+                copyIn.writeToCopy(bytes, 0, bytes.size)
+            }
+            copyIn.endCopy()
+            conn.commit()
+        } catch (ex: Throwable) {
+            runCatching { copyIn.cancelCopy() }
+            runCatching { conn.rollback() }
+            throw ex
         }
-        conn.commit()
     }
+}
+
+private fun appendBenchmarkPlayCopyRow(
+    sb: StringBuilder,
+    i: Int,
+    random: Random,
+) {
+    val userIdx = random.nextInt(10)
+    val serverId = if (userIdx < 5) "bench-srv-1" else "bench-srv-2"
+    val userId = "bench-u-$userIdx"
+    val isMovie = random.nextInt(100) < 40
+    val mediaType = if (isMovie) "movie" else "episode"
+    val ratingKey: String
+    val title: String
+    val grandparentTitle: String
+    val sectionKey: String
+    val durationMs: Long
+    if (isMovie) {
+        val m = random.nextInt(500)
+        ratingKey = "mov-$m"
+        title = "Movie Title $m"
+        grandparentTitle = "\\N"
+        sectionKey = "sec-movies"
+        durationMs = 7_200_000L
+    } else {
+        val s = random.nextInt(150)
+        val ep = random.nextInt(10)
+        ratingKey = "ep-$s-$ep"
+        title = "Episode $ep"
+        grandparentTitle = "Show Series $s"
+        sectionKey = "sec-tv"
+        durationMs = 2_700_000L
+    }
+    val daysAgo = random.nextInt(BENCH_DAYS_SPAN).toLong()
+    val stoppedAtMs = BENCH_NOW_MS - daysAgo * BENCH_DAY_MS - random.nextInt(BENCH_DAY_MS.toInt()).toLong()
+    val watchedSec = 300 + random.nextInt(if (isMovie) 6_900 else 2_400)
+    val completion = ((watchedSec * 1_000.0 / durationMs) * 100.0).coerceIn(0.0, 100.0)
+    val isWatched = completion >= 85.0
+    val decisionRoll = random.nextInt(100)
+    val decision =
+        when {
+            decisionRoll < 65 -> "direct_play"
+            decisionRoll < 80 -> "direct_stream"
+            else -> "transcode"
+        }
+    val hwTranscode = decision == "transcode" && random.nextInt(100) < 60
+    val platformIdx = random.nextInt(BENCH_PLATFORMS.size)
+    val clientIdx = random.nextInt(BENCH_CLIENTS.size)
+
+    sb
+        .append("bench-play-").append(i).append('\t')
+        .append(serverId).append('\t')
+        .append(userId).append('\t')
+        .append(ratingKey).append('\t')
+        .append(mediaType).append('\t')
+        .append(title).append('\t')
+        .append(grandparentTitle).append('\t')
+        .append("/library/metadata/").append(ratingKey).append("/thumb\t")
+        .append(sectionKey).append('\t')
+        .append(durationMs).append('\t')
+        .append(watchedSec * 1_000L).append('\t')
+        .append(watchedSec).append("\t0\t")
+        .append(completion).append('\t')
+        .append(if (isWatched) 't' else 'f').append('\t')
+        .append(decision).append('\t')
+        .append(if (hwTranscode) 't' else 'f').append('\t')
+        .append("Player ").append(clientIdx).append('\t')
+        .append(BENCH_PLATFORMS[platformIdx]).append('\t')
+        .append(BENCH_CLIENTS[clientIdx]).append('\t')
+        .append(stoppedAtMs - watchedSec * 1_000L).append('\t')
+        .append(stoppedAtMs).append('\n')
 }

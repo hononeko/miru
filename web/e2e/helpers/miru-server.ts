@@ -182,7 +182,7 @@ export async function startMiruServer(options: MiruServerOptions = {}): Promise<
 	}
 
 	const logs: string[] = [];
-	const proc = spawn('java', ['-Xmx256m', '-jar', defaultJarPath], {
+	const proc = spawn('java', ['-Xmx256m', '-XX:TieredStopAtLevel=1', '-jar', defaultJarPath], {
 		env,
 		stdio: ['ignore', 'pipe', 'pipe']
 	});

@@ -92,6 +92,9 @@ jobs:
                 e2e=true
                 image=true
                 ;;
+              src/test/*)
+                backend=true
+                ;;
               src/*)
                 docs_check=true
                 backend=true
@@ -168,6 +171,14 @@ jobs:
     permissions:
       contents: read
 
+  artifacts:
+    name: Build Artifacts
+    needs: changes
+    if: needs.changes.outputs.build_artifacts == 'true'
+    uses: ./.github/workflows/artifacts.yml
+    permissions:
+      contents: read
+
   validate:
     name: Build & Code Verification
     needs: changes
@@ -178,8 +189,6 @@ jobs:
       || needs.changes.outputs.docs_check == 'true'
       || needs.changes.outputs.backend == 'true'
       || needs.changes.outputs.frontend == 'true'
-      || needs.changes.outputs.e2e == 'true'
-      || needs.changes.outputs.build_artifacts == 'true'
     uses: ./.github/workflows/validate.yml
     with:
       run-lint: ${{ needs.changes.outputs.lint == 'true' }}
@@ -188,18 +197,25 @@ jobs:
       run-docs-check: ${{ needs.changes.outputs.docs_check == 'true' }}
       run-backend: ${{ needs.changes.outputs.backend == 'true' }}
       run-frontend: ${{ needs.changes.outputs.frontend == 'true' }}
-      run-e2e: ${{ needs.changes.outputs.e2e == 'true' }}
-      build-artifacts: ${{ needs.changes.outputs.build_artifacts == 'true' }}
+    permissions:
+      contents: read
+
+  e2e:
+    name: E2E (Playwright)
+    needs: [changes, artifacts]
+    if: needs.changes.outputs.e2e == 'true'
+    uses: ./.github/workflows/e2e.yml
     permissions:
       contents: read
 
   image:
     name: Image Build & Smoke Test
-    needs: [changes, validate, version]
+    needs: [changes, artifacts, version]
     if: >-
       ${{ !cancelled()
       && needs.changes.outputs.image == 'true'
-      && needs.validate.result == 'success' }}
+      && (needs.changes.outputs.build_artifacts != 'true' || needs.artifacts.result == 'success')
+      && (needs.version.result == 'success' || needs.version.result == 'skipped') }}
     uses: ./.github/workflows/image.yml
     with:
       push: >-
@@ -214,10 +230,15 @@ jobs:
 
   snapshot:
     name: Publish Snapshot
-    needs: [version, image]
+    needs: [version, validate, e2e, image]
     if: >-
-      ${{ github.event.pull_request.head.repo.full_name == github.repository
-      && contains(github.event.pull_request.labels.*.name, 'snapshot') }}
+      ${{ !cancelled()
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && contains(github.event.pull_request.labels.*.name, 'snapshot')
+      && needs.version.result == 'success'
+      && (needs.validate.result == 'success' || needs.validate.result == 'skipped')
+      && (needs.e2e.result == 'success' || needs.e2e.result == 'skipped')
+      && needs.image.result == 'success' }}
     runs-on: ubuntu-26.04
     permissions:
       contents: read

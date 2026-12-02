@@ -10,10 +10,10 @@ Run the subsets matching what you changed (and all backend gates in `AGENTS.md` 
 | Scope | Command | Mirrors CI Job |
 |---|---|---|
 | Context map drift | `bun .context/sync-inventory.mjs --check` (or `node ...`) | `validate.yml` (`lint`) |
-| Backend quality, tests, coverage & JAR | `./gradlew check test koverXmlReport koverVerify shadowJar` (`integrationTest` is excluded from Kover instrumentation) | `validate.yml` (`detekt`, `backend` incl. >= 80% changed-line unit-test coverage on `build/reports/kover/report.xml` for PRs touching `src/` or Gradle scripts, `build-jar`) |
-| PostgreSQL integration tests | `./gradlew integrationTest` (needs Docker for Testcontainers) | `validate.yml` (`backend`) |
-| Frontend schema, types, tests, build | `cd web && bun run api:check && bun run check && bun run test && bun run build` | `validate.yml` (`frontend`) |
-| Playwright E2E | `./gradlew shadowJar && (cd web && bun run build && bun run test:e2e)` | `validate.yml` (`e2e`) |
+| Backend quality, tests, coverage & JAR | `./gradlew check test koverXmlReport koverVerify shadowJar` (`integrationTest` is excluded from Kover instrumentation) | `validate.yml` (`detekt` matrix, `backend` incl. >= 80% changed-line unit-test coverage on `build/reports/kover/report.xml` for PRs touching `src/` or Gradle scripts), `artifacts.yml` (`build-jar`) |
+| PostgreSQL integration tests | `./gradlew integrationTest` (needs Docker for Testcontainers) | `validate.yml` (`integration`) |
+| Frontend schema, types, tests, build | `cd web && bun run api:check && bun run check && bun run test && bun run build` | `validate.yml` (`frontend`), `artifacts.yml` (`build-web`) |
+| Playwright E2E | `./gradlew shadowJar && (cd web && bun run build && bun run test:e2e)` | `e2e.yml` (`e2e`: 3 balanced shards) |
 | Helm chart lint & render | `helm lint charts/miru --strict --set auth.sessionSecret=ci-session-secret-0123456789abcdefghij` | `validate.yml` (`lint`: kubeconform matrix, `helm-unittest` in `charts/miru/tests`, negative cases) |
 
 ## 2. Automated Cross-File Parity Invariants
@@ -45,7 +45,7 @@ PR branch (Conventional Commits via .githooks/commit-msg)
                     │     ├── Trivy CVE scan -> promotes RC -> `X.Y.Z`, `X.Y`, `X`, `latest`
                     │     ├── publishes Helm chart `X.Y.Z` -> oci://ghcr.io/hononeko/charts/miru
                     │     └── creates GitHub Release (chart, `docker-compose.yml`, `SHA256SUMS`, draft highlights, Upgrade Notes/commands, collapsed digests)
-                    └── prune: removes `<= X.Y.Z` RC images/charts + aged untagged orphans
+                    └── prune-images & prune-charts (parallel): removes `<= X.Y.Z` RC images/charts + aged untagged orphans
 ```
 
 ## 4. Release Pitfalls

@@ -1,9 +1,8 @@
 name: Validate
 
-# Reusable workflow for building, linting, and verifying the codebase.
-# Builds the platform-independent fat JAR and static PWA bundle once (reused by E2E and downstream
-# image builds), consolidates backend unit tests + Detekt + Kover + PostgreSQL integration tests
-# into a single Gradle invocation with a persisted build cache, and runs static linters & Playwright E2E.
+# Reusable workflow for linting and verifying backend and frontend code in parallel.
+# Prebuilt JAR/PWA artifacts and Playwright E2E run in sibling workflows (artifacts.yml, e2e.yml)
+# so E2E and container image builds can fan out in parallel with unit tests, Detekt, and Postgres ITs.
 on:
   workflow_call:
     inputs:
@@ -29,14 +28,6 @@ on:
         default: true
       run-frontend:
         description: Run OpenAPI schema sync check, svelte-check, and Vitest unit tests
-        type: boolean
-        default: true
-      run-e2e:
-        description: Run Playwright E2E suite against the built JAR and static PWA
-        type: boolean
-        default: true
-      build-artifacts:
-        description: Build and upload miru-jar and web-build artifacts for E2E and downstream image builds
         type: boolean
         default: true
 
@@ -303,7 +294,7 @@ jobs:
 
   frontend:
     name: Frontend (SvelteKit PWA)
-    if: inputs.run-frontend || inputs.build-artifacts || inputs.run-e2e
+    if: inputs.run-frontend
     runs-on: ubuntu-26.04
     permissions:
       contents: read
@@ -325,71 +316,24 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Verify OpenAPI TypeScript schema is in sync
-        if: inputs.run-frontend
         run: bun run api:check
 
       - name: Typecheck SvelteKit app
-        if: inputs.run-frontend
         run: bun run check
 
       - name: Run frontend unit tests
-        if: inputs.run-frontend
         run: bun run test
 
-      - name: Build static PWA bundle
-        run: bun run build
-
-      - name: Upload static PWA bundle
-        if: inputs.build-artifacts || inputs.run-e2e
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: web-build
-          path: web/build/
-          retention-days: 1
-          if-no-files-found: error
-
-  build-jar:
-    name: Build Backend JAR
-    if: inputs.build-artifacts || inputs.run-e2e
-    runs-on: ubuntu-26.04
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-
-      - name: Set up Gradle & JDK
-        uses: hononeko/actions/gradle-setup@v1
-        with:
-          cache-read-only: "true"
-
-      - name: Restore Gradle build cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.gradle/caches/build-cache-1
-          key: gradle-build-cache-${{ runner.os }}-${{ github.sha }}
-          restore-keys: |
-            gradle-build-cache-${{ runner.os }}-
-
-      - name: Build backend fat JAR
-        run: ./gradlew shadowJar --no-daemon
-
-      - name: Upload backend fat JAR
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: miru-jar
-          path: build/libs/miru-all.jar
-          retention-days: 1
-          if-no-files-found: error
-
   detekt:
-    name: Detekt
+    name: Detekt (${{ matrix.task }})
     if: inputs.run-backend
     runs-on: ubuntu-26.04
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        task: [detektMain, detektTest]
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -401,19 +345,55 @@ jobs:
         with:
           cache-read-only: "true"
 
-      - name: Restore Gradle build cache
+      - name: Cache Detekt Gradle build cache (write on main)
+        id: detekt-cache-write
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.gradle/caches/build-cache-1
+          key: gradle-detekt-${{ matrix.task }}-v1-${{ runner.os }}-${{ matrix.task == 'detektMain' && hashFiles('src/main/**', 'config/detekt/**', 'build.gradle.kts', 'settings.gradle.kts', 'gradle.properties', '.java-version', 'gradle/**') || hashFiles('src/**', 'config/detekt/**', 'build.gradle.kts', 'settings.gradle.kts', 'gradle.properties', '.java-version', 'gradle/**') }}
+          restore-keys: |
+            gradle-detekt-${{ matrix.task }}-v1-${{ runner.os }}-
+
+      - name: Restore Detekt Gradle build cache
+        id: detekt-cache-read
+        if: github.event_name != 'push' || github.ref != 'refs/heads/main'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.gradle/caches/build-cache-1
-          key: gradle-build-cache-${{ runner.os }}-${{ github.sha }}
+          key: gradle-detekt-${{ matrix.task }}-v1-${{ runner.os }}-${{ matrix.task == 'detektMain' && hashFiles('src/main/**', 'config/detekt/**', 'build.gradle.kts', 'settings.gradle.kts', 'gradle.properties', '.java-version', 'gradle/**') || hashFiles('src/**', 'config/detekt/**', 'build.gradle.kts', 'settings.gradle.kts', 'gradle.properties', '.java-version', 'gradle/**') }}
           restore-keys: |
-            gradle-build-cache-${{ runner.os }}-
+            gradle-detekt-${{ matrix.task }}-v1-${{ runner.os }}-
+
+      - name: Restore shared Gradle compile cache on miss
+        if: steps.detekt-cache-write.outputs.cache-hit != 'true' && steps.detekt-cache-read.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.gradle/caches/build-cache-1
+          key: gradle-build-cache-v2-${{ runner.os }}-${{ hashFiles('src/**', 'build.gradle.kts', 'settings.gradle.kts', 'gradle.properties', '.java-version', 'gradle/**', 'docs/webhooks.md', 'docs/grafana/**', 'docs/environment-variables.md', '.env.example', 'charts/miru/files/**') }}
+          restore-keys: |
+            gradle-build-cache-v2-${{ runner.os }}-
 
       - name: Run Detekt
-        run: ./gradlew detektMain detektTest --no-daemon
+        env:
+          DETEKT_TASK: ${{ matrix.task }}
+        run: ./gradlew "$DETEKT_TASK" --no-daemon
+
+      - name: Prune stale Gradle build-cache entries
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.detekt-cache-write.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          cache_dir="$HOME/.gradle/caches/build-cache-1"
+          if [ -d "$cache_dir" ]; then
+            find "$cache_dir" -maxdepth 1 -type f -regextype posix-extended -regex '.*/[0-9a-f]{32}' -printf '%T@ %p\n' \
+              | sort -rn \
+              | tail -n +16 \
+              | cut -d' ' -f2- \
+              | xargs -r rm -f
+          fi
 
   backend:
-    name: Backend (Tests, Kover & Integration)
+    name: Backend (Unit Tests & Kover)
     if: inputs.run-backend
     runs-on: ubuntu-26.04
     permissions:
@@ -429,29 +409,39 @@ jobs:
         uses: hononeko/actions/gradle-setup@v1
 
       - name: Cache Gradle build cache (write on main)
+        id: gradle-cache-write
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.gradle/caches/build-cache-1
-          key: gradle-build-cache-${{ runner.os }}-${{ github.sha }}
+          key: gradle-build-cache-v2-${{ runner.os }}-${{ hashFiles('src/**', 'build.gradle.kts', 'settings.gradle.kts', 'gradle.properties', '.java-version', 'gradle/**', 'docs/webhooks.md', 'docs/grafana/**', 'docs/environment-variables.md', '.env.example', 'charts/miru/files/**') }}
           restore-keys: |
-            gradle-build-cache-${{ runner.os }}-
+            gradle-build-cache-v2-${{ runner.os }}-
 
       - name: Restore Gradle build cache
         if: github.event_name != 'push' || github.ref != 'refs/heads/main'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.gradle/caches/build-cache-1
-          key: gradle-build-cache-${{ runner.os }}-${{ github.sha }}
+          key: gradle-build-cache-v2-${{ runner.os }}-${{ hashFiles('src/**', 'build.gradle.kts', 'settings.gradle.kts', 'gradle.properties', '.java-version', 'gradle/**', 'docs/webhooks.md', 'docs/grafana/**', 'docs/environment-variables.md', '.env.example', 'charts/miru/files/**') }}
           restore-keys: |
-            gradle-build-cache-${{ runner.os }}-
+            gradle-build-cache-v2-${{ runner.os }}-
 
-      - name: Run unit tests, Kover, and integration tests
-        run: ./gradlew test koverXmlReport koverVerify integrationTest --no-daemon
+      - name: Run unit tests and Kover
+        run: ./gradlew test koverXmlReport koverVerify --no-daemon
 
       - name: Prune stale Gradle build-cache entries
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        run: find "$HOME/.gradle/caches/build-cache-1" -maxdepth 1 -type f -mtime +3 -delete 2>/dev/null || true
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.gradle-cache-write.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          cache_dir="$HOME/.gradle/caches/build-cache-1"
+          if [ -d "$cache_dir" ]; then
+            find "$cache_dir" -maxdepth 1 -type f -regextype posix-extended -regex '.*/[0-9a-f]{32}' -printf '%T@ %p\n' \
+              | sort -rn \
+              | tail -n +21 \
+              | cut -d' ' -f2- \
+              | xargs -r rm -f
+          fi
 
       # PRs that touch no source or build files (e.g. docs/CI/k8s-only) have no changed lines
       # to measure, so the changed-line coverage gate is skipped for them.
@@ -482,83 +472,64 @@ jobs:
           path: build/reports/kover/
           if-no-files-found: ignore
 
-  e2e:
-    name: E2E (Playwright - ${{ matrix.suite }})
-    needs: [build-jar, frontend]
-    if: inputs.run-e2e
+  integration:
+    name: Backend (PostgreSQL Integration)
+    if: inputs.run-backend
     runs-on: ubuntu-26.04
     permissions:
       contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        suite: [core, a11y-modals]
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
-      - name: Download backend fat JAR
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - name: Set up Gradle & JDK
+        uses: hononeko/actions/gradle-setup@v1
         with:
-          name: miru-jar
-          path: build/libs
+          cache-read-only: "true"
 
-      - name: Download static PWA bundle
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: web-build
-          path: web/build
-
-      - name: Set up JDK
-        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: temurin
-          java-version-file: .java-version
-
-      - name: Set up Bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version: "1.4.5"
-
-      - name: Install frontend dependencies
-        working-directory: web
-        run: bun install --frozen-lockfile
-
-      - name: Cache Playwright Chromium
-        id: playwright-cache
+      - name: Cache integration Gradle build cache (write on main)
+        id: integration-cache-write
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ hashFiles('web/bun.lock') }}
+          path: ~/.gradle/caches/build-cache-1
+          key: gradle-integration-v1-${{ runner.os }}-${{ hashFiles('src/**', 'build.gradle.kts', 'settings.gradle.kts', 'gradle.properties', '.java-version', 'gradle/**') }}
+          restore-keys: |
+            gradle-integration-v1-${{ runner.os }}-
 
-      - name: Install Playwright Chromium
-        if: steps.playwright-cache.outputs.cache-hit != 'true'
-        working-directory: web
-        run: bunx playwright install --only-shell chromium
+      - name: Restore integration Gradle build cache
+        id: integration-cache-read
+        if: github.event_name != 'push' || github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.gradle/caches/build-cache-1
+          key: gradle-integration-v1-${{ runner.os }}-${{ hashFiles('src/**', 'build.gradle.kts', 'settings.gradle.kts', 'gradle.properties', '.java-version', 'gradle/**') }}
+          restore-keys: |
+            gradle-integration-v1-${{ runner.os }}-
 
-      # Balance runtime across two runners: accessibility + modal-backdrop account for ~60% of
-      # suite CPU time, while every other (and any future) spec runs in the core suite.
-      - name: Run Playwright E2E suite
-        working-directory: web
-        env:
-          SUITE: ${{ matrix.suite }}
+      - name: Restore shared Gradle compile cache on miss
+        if: steps.integration-cache-write.outputs.cache-hit != 'true' && steps.integration-cache-read.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.gradle/caches/build-cache-1
+          key: gradle-build-cache-v2-${{ runner.os }}-${{ hashFiles('src/**', 'build.gradle.kts', 'settings.gradle.kts', 'gradle.properties', '.java-version', 'gradle/**', 'docs/webhooks.md', 'docs/grafana/**', 'docs/environment-variables.md', '.env.example', 'charts/miru/files/**') }}
+          restore-keys: |
+            gradle-build-cache-v2-${{ runner.os }}-
+
+      - name: Run PostgreSQL integration tests
+        run: ./gradlew integrationTest --no-daemon
+
+      - name: Prune stale Gradle build-cache entries
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.integration-cache-write.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
-          if [ "$SUITE" = "a11y-modals" ]; then
-            bunx playwright test e2e/accessibility.spec.ts e2e/modal-backdrop.spec.ts
-          else
-            mapfile -t specs < <(find e2e -maxdepth 1 -name '*.spec.ts' ! -name 'accessibility.spec.ts' ! -name 'modal-backdrop.spec.ts' | sort)
-            bunx playwright test "${specs[@]}"
+          cache_dir="$HOME/.gradle/caches/build-cache-1"
+          if [ -d "$cache_dir" ]; then
+            find "$cache_dir" -maxdepth 1 -type f -regextype posix-extended -regex '.*/[0-9a-f]{32}' -printf '%T@ %p\n' \
+              | sort -rn \
+              | tail -n +16 \
+              | cut -d' ' -f2- \
+              | xargs -r rm -f
           fi
-
-      - name: Upload Playwright report and failure artifacts
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: playwright-e2e-artifacts-${{ matrix.suite }}
-          path: |
-            web/playwright-report/
-            web/test-results/
-          if-no-files-found: ignore

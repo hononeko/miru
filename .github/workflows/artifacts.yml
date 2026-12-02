@@ -1,0 +1,86 @@
+name: Build Artifacts
+
+# Builds the platform-independent backend fat JAR and static PWA bundle once so E2E shards and
+# container image builds can fan out in parallel without waiting for unit tests or static analysis.
+on:
+  workflow_call:
+    inputs:
+      build-jar:
+        description: Build and upload the backend fat JAR (miru-jar)
+        type: boolean
+        default: true
+      build-web:
+        description: Build and upload the static PWA bundle (web-build)
+        type: boolean
+        default: true
+
+jobs:
+  build-web:
+    name: Build Static PWA
+    if: inputs.build-web
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: "1.4.5"
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build static PWA bundle
+        run: bun run build
+
+      - name: Upload static PWA bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: web-build
+          path: web/build/
+          retention-days: 1
+          if-no-files-found: error
+
+  build-jar:
+    name: Build Backend JAR
+    if: inputs.build-jar
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Gradle & JDK
+        uses: hononeko/actions/gradle-setup@v1
+        with:
+          cache-read-only: "true"
+
+      - name: Restore Gradle build cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.gradle/caches/build-cache-1
+          key: gradle-build-cache-v2-${{ runner.os }}-${{ hashFiles('src/**', 'build.gradle.kts', 'settings.gradle.kts', 'gradle.properties', '.java-version', 'gradle/**', 'docs/webhooks.md', 'docs/grafana/**', 'docs/environment-variables.md', '.env.example', 'charts/miru/files/**') }}
+          restore-keys: |
+            gradle-build-cache-v2-${{ runner.os }}-
+
+      - name: Build backend fat JAR
+        run: ./gradlew shadowJar --no-daemon
+
+      - name: Upload backend fat JAR
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: miru-jar
+          path: build/libs/miru-all.jar
+          retention-days: 1
+          if-no-files-found: error

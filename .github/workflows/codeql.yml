@@ -2,7 +2,7 @@ name: "CodeQL Analysis"
 
 # CodeQL across GitHub Actions workflows, Kotlin backend, and SvelteKit/TypeScript frontend,
 # with .github/codeql/codeql-config.yml. Replaces the default setup, which can't leave a query out.
-# On pull requests, only languages with changed paths are analyzed; pushes to main and weekly
+# On pull requests and pushes to main, only languages with changed paths are analyzed; weekly
 # scheduled runs always scan all three languages.
 on:
   push:
@@ -27,7 +27,7 @@ jobs:
       matrix: ${{ steps.select.outputs.matrix }}
     steps:
       - name: Checkout repository
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || github.event_name == 'push'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
@@ -38,15 +38,29 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
         run: |
           set -euo pipefail
-          if [ "$EVENT_NAME" != "pull_request" ]; then
+          all_languages='[{"language":"actions","build-mode":"none"},{"language":"java-kotlin","build-mode":"manual"},{"language":"javascript-typescript","build-mode":"none"}]'
+
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            diff_base="$BASE_SHA"
+          elif [ "$EVENT_NAME" = "push" ]; then
+            if [ -z "$BEFORE_SHA" ] \
+              || [ "$BEFORE_SHA" = "0000000000000000000000000000000000000000" ] \
+              || ! git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+              echo "has_languages=true" >> "$GITHUB_OUTPUT"
+              echo "matrix=$all_languages" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            diff_base="$BEFORE_SHA"
+          else
             echo "has_languages=true" >> "$GITHUB_OUTPUT"
-            echo 'matrix=[{"language":"actions","build-mode":"none"},{"language":"java-kotlin","build-mode":"manual"},{"language":"javascript-typescript","build-mode":"none"}]' >> "$GITHUB_OUTPUT"
+            echo "matrix=$all_languages" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
-          files=$(git diff --name-only "$BASE_SHA" HEAD)
+          files=$(git diff --name-only "$diff_base" HEAD)
           actions=false
           kotlin=false
           js=false

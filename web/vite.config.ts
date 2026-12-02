@@ -91,6 +91,7 @@ export default defineConfig({
 		}
 	},
 	test: {
+		pool: 'threads',
 		environment: 'happy-dom',
 		setupFiles: ['src/test-setup.ts'],
 		include: ['src/**/*.{test,spec}.{js,ts}']

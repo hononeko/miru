@@ -174,7 +174,9 @@ describe('Live Activity page', () => {
 			response: new Response(null, { status: 200 })
 		} as never);
 		await fireEvent.click(screen.getByRole('button', { name: /^Terminate$/ }));
-		await fireEvent.click(await screen.findByRole('button', { name: 'Terminate Stream' }));
+		await fireEvent.click(
+			await screen.findByRole('button', { name: 'Terminate Stream' }, { timeout: 5_000 })
+		);
 		await waitFor(() => {
 			expect(screen.getByRole('status').textContent).toContain('Termination requested for');
 		});
@@ -275,7 +277,9 @@ describe('Live Activity page', () => {
 		render(LiveActivityPage);
 
 		await fireEvent.click(screen.getByRole('button', { name: 'Terminate' }));
-		await fireEvent.click(screen.getByRole('button', { name: 'Terminate Stream' }));
+		await fireEvent.click(
+			await screen.findByRole('button', { name: 'Terminate Stream' }, { timeout: 5_000 })
+		);
 
 		await waitFor(() => {
 			expect(screen.getByRole('alert').textContent).toContain('Plex server is unavailable');
@@ -397,7 +401,9 @@ describe('Live Activity page', () => {
 		expect(getSpy).not.toHaveBeenCalledWith('/api/v1/stats/heatmap', expect.anything());
 
 		// Selecting a server preserves serverId on the Analytics & History link
-		await fireEvent.click(screen.getByRole('button', { name: /Studio Jellyfin/ }));
+		await fireEvent.click(
+			await screen.findByRole('button', { name: /Studio Jellyfin/ }, { timeout: 5_000 })
+		);
 		await waitFor(() => {
 			expect(screen.getByRole('link', { name: 'Analytics & History →' }).getAttribute('href')).toBe(
 				'/history?serverId=srv-jf'

@@ -123,6 +123,7 @@ export class PreferencesStore {
 	loadedAccountId = $state<string | null>(null);
 
 	private loadPromise: Promise<UserPreferencesResponse> | null = null;
+	private loadingAccountId: string | null = null;
 	private themeChangeSeq = 0;
 
 	constructor(private readonly theme: ThemeSyncTarget = themeStore) {
@@ -146,18 +147,27 @@ export class PreferencesStore {
 
 	clearLoadedAccount(): void {
 		this.loadedAccountId = null;
+		this.loadingAccountId = null;
+		this.loadPromise = null;
 		this.modalOpen = false;
 		this.error = null;
 	}
 
 	async loadForAccount(accountId: string): Promise<UserPreferencesResponse> {
+		if (this.loadPromise && this.loadingAccountId === accountId) {
+			return this.loadPromise;
+		}
 		const startSeq = this.themeChangeSeq;
+		this.loadingAccountId = accountId;
 		let run: Promise<UserPreferencesResponse> | null = null;
 		run = (async (): Promise<UserPreferencesResponse> => {
 			this.loading = true;
 			this.error = null;
 			try {
 				const res = unwrap(await api.GET('/api/v1/auth/me/preferences'));
+				if (this.loadPromise !== run) {
+					return this.prefs;
+				}
 				const normalized = normalizePreferences(res);
 				// Preserve a theme toggle made while the initial preferences load was still in flight.
 				const merged =
@@ -173,12 +183,15 @@ export class PreferencesStore {
 				}
 				return merged;
 			} catch (e) {
-				this.error = e instanceof MiruApiError ? e.detail : 'Failed to load user preferences';
+				if (this.loadPromise === run) {
+					this.error = e instanceof MiruApiError ? e.detail : 'Failed to load user preferences';
+				}
 				return this.prefs;
 			} finally {
-				this.loading = false;
 				if (this.loadPromise === run) {
+					this.loading = false;
 					this.loadPromise = null;
+					this.loadingAccountId = null;
 				}
 			}
 		})();

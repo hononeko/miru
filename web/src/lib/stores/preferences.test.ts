@@ -325,4 +325,27 @@ describe('PreferencesStore', () => {
 		});
 		expect(store.prefs.timeZone).toBe('Europe/Berlin');
 	});
+
+	it('deduplicates concurrent loadForAccount calls for the same account', async () => {
+		let finishGet!: (value: unknown) => void;
+		const getSpy = vi
+			.spyOn(api, 'GET')
+			.mockReturnValueOnce(new Promise((resolve) => (finishGet = resolve)) as never);
+
+		const store = new PreferencesStore({ resolved: 'dark', set: vi.fn() });
+		const first = store.loadForAccount('acc-1');
+		const second = store.loadForAccount('acc-1');
+
+		expect(getSpy).toHaveBeenCalledTimes(1);
+
+		finishGet({
+			data: { ...DEFAULT_USER_PREFERENCES, timeFormat: '12h', updatedAtMs: 40_000 },
+			response: jsonResponse(200)
+		});
+
+		const [res1, res2] = await Promise.all([first, second]);
+		expect(res1.timeFormat).toBe('12h');
+		expect(res2.timeFormat).toBe('12h');
+		expect(store.loadedAccountId).toBe('acc-1');
+	});
 });

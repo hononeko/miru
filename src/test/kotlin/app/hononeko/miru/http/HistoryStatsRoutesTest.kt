@@ -73,6 +73,8 @@ import io.ktor.server.testing.testApplication
 import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 
 private class HistoryTestHarness(
     val tempDir: Path,
@@ -93,7 +95,10 @@ private class HistoryTestHarness(
 
 private val FIXED_NOW_MS = Instant.parse("2026-04-15T12:00:00Z").toEpochMilli()
 
-private fun createHistoryHarness(authMode: AuthMode = AuthMode.LOCAL): HistoryTestHarness {
+private fun createHistoryHarness(
+    authMode: AuthMode = AuthMode.LOCAL,
+    clock: () -> Long = { FIXED_NOW_MS },
+): HistoryTestHarness {
     val dir = Files.createTempDirectory("miru-history-routes-test-")
     val dbPath = dir.resolve("miru-history.db").toString()
     val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dbPath)).shouldBeRight()
@@ -117,13 +122,13 @@ private fun createHistoryHarness(authMode: AuthMode = AuthMode.LOCAL): HistoryTe
             passwordHasher = Argon2idPasswordHasher(Argon2Params(memoryKb = 1024, iterations = 1, parallelism = 1)),
             authConfig = authConfig,
             preferencesRepository = preferencesRepo,
-            clock = { FIXED_NOW_MS },
+            clock = clock,
         )
     val analyticsServices =
         createAnalyticsServices(
             playbackHistoryRepository = historyRepo,
             userRepository = userRepo,
-            clock = { FIXED_NOW_MS },
+            clock = clock,
             mediaServerRepository = serverRepo,
             accountRepository = accountRepo,
             statsCache = StatsResultCache(),
@@ -2830,5 +2835,421 @@ class HistoryStatsRoutesTest :
                     adminViewingAlice.highlights.shouldNotBeNull().nightOwl.shouldBeNull()
                 }
             }
+        }
+
+        test("timezone-aware heatmap, daily activity, and wrapped year boundary respect ?tz= and saved preferences") {
+            val nowMs = Instant.parse("2026-11-21T12:00:00Z").toEpochMilli()
+            createHistoryHarness(clock = { nowMs }).use { harness ->
+                val adminLogin = harness.authService.setupInitialAdmin("admin", "Admin-strong-password-123").shouldBeRight()
+                harness.serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-plex",
+                            name = "Main Plex",
+                            serverType = "PLEX",
+                            machineId = "mach-tz-1",
+                            baseUrl = "http://plex:32400",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                harness.userRepo
+                    .upsert(
+                        UserRecord(
+                            id = "u-alice",
+                            serverId = "srv-plex",
+                            externalUserId = "ext-alice",
+                            username = "alice",
+                            displayName = "Alice",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                val aliceAccount =
+                    harness.authService
+                        .createAccount(
+                            username = "alice",
+                            password = "Alice-strong-password-123",
+                            role = MiruRole.USER,
+                            linkedMediaUserIds = setOf("u-alice"),
+                        ).shouldBeRight()
+                val aliceLogin = harness.authService.login("alice", "Alice-strong-password-123").shouldBeRight()
+
+                fun playRecord(
+                    id: String,
+                    ratingKey: String,
+                    title: String,
+                    watchedSec: Int,
+                    stoppedAtMs: Long,
+                ): PlaybackHistoryRecord =
+                    PlaybackHistoryRecord(
+                        id = id,
+                        serverId = "srv-plex",
+                        userId = "u-alice",
+                        media =
+                            MediaMetadataRecord(
+                                ratingKey = ratingKey,
+                                mediaType = "movie",
+                                title = title,
+                                year = 2024,
+                                librarySectionKey = "1",
+                                durationMs = watchedSec * 1_000L,
+                            ),
+                        viewOffsetMs = watchedSec * 1_000L,
+                        watchedDurationSec = watchedSec,
+                        pausedDurationSec = 0,
+                        completionPercent = 100.0,
+                        isWatched = true,
+                        streamTech = StreamTechRecord(streamDecision = "direct_play"),
+                        player = PlayerRecord(playerName = "Apple TV", playerPlatform = "tvOS"),
+                        startedAtMs = stoppedAtMs - watchedSec * 1_000L,
+                        stoppedAtMs = stoppedAtMs,
+                    )
+
+                // Play at 2026-11-20 23:15 UTC:
+                // - UTC:            2026-11-20 23:00 (Fri)
+                // - Europe/Berlin:  2026-11-21 00:15 (Sat, GMT+1)
+                // - Asia/Kolkata:   2026-11-21 04:45 (Sat, GMT+5:30 fractional offset)
+                val lateNightPlayMs = Instant.parse("2026-11-20T23:15:00Z").toEpochMilli()
+                harness.historyRepo
+                    .insert(playRecord("tz-h1", "m-late", "Midnight Express", 3_600, lateNightPlayMs))
+                    .shouldBeRight()
+
+                // Play at 2024-12-31 16:30 UTC:
+                // - UTC:        2024-12-31 (Dec 2024)
+                // - Asia/Tokyo: 2025-01-01 01:30 (Jan 2025!)
+                val nye2025JstMs = Instant.parse("2024-12-31T16:30:00Z").toEpochMilli()
+                harness.historyRepo
+                    .insert(playRecord("tz-nye-2025", "m-nye-2025", "New Year Tokyo", 4_200, nye2025JstMs))
+                    .shouldBeRight()
+
+                // Play at 2025-06-15 12:00 UTC (mid-2025 in both UTC and Asia/Tokyo)
+                val mid2025Ms = Instant.parse("2025-06-15T12:00:00Z").toEpochMilli()
+                harness.historyRepo
+                    .insert(playRecord("tz-mid-2025", "m-mid-2025", "Summer Feature", 3_000, mid2025Ms))
+                    .shouldBeRight()
+
+                // Play at 2025-12-31 16:30 UTC:
+                // - UTC:        2025-12-31 (Dec 2025)
+                // - Asia/Tokyo: 2026-01-01 01:30 (Jan 2026 -> excluded from 2025 JST!)
+                val nye2026JstMs = Instant.parse("2025-12-31T16:30:00Z").toEpochMilli()
+                harness.historyRepo
+                    .insert(playRecord("tz-nye-2026", "m-nye-2026", "Next Year Tokyo", 3_000, nye2026JstMs))
+                    .shouldBeRight()
+
+                testApplication {
+                    setupApp(harness)
+
+                    // 1. Invalid ?tz= returns 400 Problem Details on heatmap, overview, and user stats
+                    client
+                        .get("/api/v1/stats/heatmap?tz=Not/AZone") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                        }.shouldBeProblem(field = "tz")
+                    client
+                        .get("/api/v1/stats/overview?tz=Not/AZone") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                        }.shouldBeProblem(field = "tz")
+                    client
+                        .get("/api/v1/users/u-alice/stats?tz=Not/AZone") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                        }.shouldBeProblem(field = "tz")
+
+                    // 2. Heatmap shifts peak from 2026-11-20 23:00 UTC to 2026-11-21 00:00 Europe/Berlin with exact UTC bounds
+                    val utcHeat =
+                        MiruJson.decodeFromString<HeatmapStatsResponse>(
+                            client.get("/api/v1/stats/heatmap?range=7d&tz=UTC") {
+                                cookie(SESSION_COOKIE_NAME, aliceLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    utcHeat.timeZone shouldBe "UTC"
+                    utcHeat.peakDate shouldBe "2026-11-20"
+                    utcHeat.peakDayName shouldBe "Fri"
+                    utcHeat.peakHour shouldBe 23
+
+                    val berlinHeat =
+                        MiruJson.decodeFromString<HeatmapStatsResponse>(
+                            client.get("/api/v1/stats/heatmap?range=7d&tz=Europe/Berlin") {
+                                cookie(SESSION_COOKIE_NAME, aliceLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    berlinHeat.timeZone shouldBe "Europe/Berlin"
+                    berlinHeat.peakDate shouldBe "2026-11-21"
+                    berlinHeat.peakDayName shouldBe "Sat"
+                    berlinHeat.peakHour shouldBe 0
+                    val berlinPeakCell = berlinHeat.cells.first { it.date == "2026-11-21" && it.hour == 0 }
+                    berlinPeakCell.playCount shouldBe 1L
+                    berlinPeakCell.fromMs shouldBe Instant.parse("2026-11-20T23:00:00Z").toEpochMilli()
+                    berlinPeakCell.toMs shouldBe Instant.parse("2026-11-20T23:59:59.999Z").toEpochMilli()
+
+                    // 3. Fractional-hour timezone (Asia/Kolkata +05:30) buckets via sample fallback accurately
+                    val kolkataHeat =
+                        MiruJson.decodeFromString<HeatmapStatsResponse>(
+                            client.get("/api/v1/stats/heatmap?range=7d&tz=Asia/Kolkata") {
+                                cookie(SESSION_COOKIE_NAME, aliceLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    kolkataHeat.timeZone shouldBe "Asia/Kolkata"
+                    kolkataHeat.peakDate shouldBe "2026-11-21"
+                    kolkataHeat.peakHour shouldBe 4
+                    val kolkataPeakCell = kolkataHeat.cells.first { it.date == "2026-11-21" && it.hour == 4 }
+                    kolkataPeakCell.playCount shouldBe 1L
+                    kolkataPeakCell.fromMs shouldBe Instant.parse("2026-11-20T22:30:00Z").toEpochMilli()
+                    kolkataPeakCell.toMs shouldBe Instant.parse("2026-11-20T23:29:59.999Z").toEpochMilli()
+
+                    // 4. Overview & User Stats Daily Activity shift 23:15 UTC play onto 2026-11-21 in Europe/Berlin (short & all ranges)
+                    val overviewUtc =
+                        MiruJson.decodeFromString<OverviewStatsResponse>(
+                            client.get("/api/v1/stats/overview?range=7d&tz=UTC") {
+                                cookie(SESSION_COOKIE_NAME, aliceLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    overviewUtc.timeZone shouldBe "UTC"
+                    overviewUtc.playsPerDay.map { it.date } shouldContainExactly listOf("2026-11-20")
+
+                    val overviewBerlin =
+                        MiruJson.decodeFromString<OverviewStatsResponse>(
+                            client.get("/api/v1/stats/overview?range=7d&tz=Europe/Berlin") {
+                                cookie(SESSION_COOKIE_NAME, aliceLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    overviewBerlin.timeZone shouldBe "Europe/Berlin"
+                    overviewBerlin.playsPerDay.map { it.date } shouldContainExactly listOf("2026-11-21")
+                    overviewBerlin.playsPerDay.single().media.map { it.title } shouldContainExactly listOf("Midnight Express")
+
+                    val overviewBerlinAll =
+                        MiruJson.decodeFromString<OverviewStatsResponse>(
+                            client.get("/api/v1/stats/overview?range=all&tz=Asia/Tokyo") {
+                                cookie(SESSION_COOKIE_NAME, aliceLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    overviewBerlinAll.timeZone shouldBe "Asia/Tokyo"
+                    overviewBerlinAll.playsPerDay.map { it.date } shouldContainExactly
+                        listOf("2025-01-01", "2025-06-15", "2026-01-01", "2026-11-21")
+
+                    val userStatsBerlin =
+                        MiruJson.decodeFromString<UserStatsResponse>(
+                            client.get("/api/v1/users/${aliceAccount.account.id}/stats?range=7d&tz=Europe/Berlin") {
+                                cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    userStatsBerlin.timeZone shouldBe "Europe/Berlin"
+                    userStatsBerlin.playsPerDay.map { it.date } shouldContainExactly listOf("2026-11-21")
+
+                    val userStatsTokyoAll =
+                        MiruJson.decodeFromString<UserStatsResponse>(
+                            client.get("/api/v1/users/${aliceAccount.account.id}/stats?range=all&tz=Asia/Tokyo") {
+                                cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    userStatsTokyoAll.timeZone shouldBe "Asia/Tokyo"
+                    userStatsTokyoAll.playsPerDay.map { it.date } shouldContainExactly
+                        listOf("2025-01-01", "2025-06-15", "2026-01-01", "2026-11-21")
+
+                    // 5. Saved user_preferences.timeZone acts as fallback when ?tz= is omitted on heatmap & overview
+                    client
+                        .put("/api/v1/auth/me/preferences") {
+                            cookie(SESSION_COOKIE_NAME, aliceLogin.signedToken)
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"timeZone":"Europe/Berlin"}""")
+                        }.status shouldBe HttpStatusCode.OK
+
+                    val savedHeat =
+                        MiruJson.decodeFromString<HeatmapStatsResponse>(
+                            client.get("/api/v1/stats/heatmap?range=7d") {
+                                cookie(SESSION_COOKIE_NAME, aliceLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    savedHeat.timeZone shouldBe "Europe/Berlin"
+                    savedHeat.peakDate shouldBe "2026-11-21"
+                    savedHeat.peakHour shouldBe 0
+
+                    val savedOverview =
+                        MiruJson.decodeFromString<OverviewStatsResponse>(
+                            client.get("/api/v1/stats/overview?range=7d") {
+                                cookie(SESSION_COOKIE_NAME, aliceLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    savedOverview.timeZone shouldBe "Europe/Berlin"
+                    savedOverview.playsPerDay.map { it.date } shouldContainExactly listOf("2026-11-21")
+
+                    // 6. Wrapped year boundary & monthly cadence in Asia/Tokyo vs UTC (personal & server-wide)
+                    val wrappedUtc =
+                        MiruJson.decodeFromString<WrappedStatsResponse>(
+                            client.get("/api/v1/stats/wrapped/2025?tz=UTC") {
+                                cookie(SESSION_COOKIE_NAME, aliceLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    wrappedUtc.timeZone shouldBe "UTC"
+                    wrappedUtc.totalPlays shouldBe 2L // tz-mid-2025 (Jun 2025) + tz-nye-2026 (Dec 31 2025 UTC)
+                    wrappedUtc.playsByMonth.first { it.month == 1 }.playCount shouldBe 0L
+                    wrappedUtc.playsByMonth.first { it.month == 6 }.playCount shouldBe 1L
+                    wrappedUtc.playsByMonth.first { it.month == 12 }.playCount shouldBe 1L
+
+                    val wrappedTokyo =
+                        MiruJson.decodeFromString<WrappedStatsResponse>(
+                            client.get("/api/v1/stats/wrapped/2025?tz=Asia/Tokyo") {
+                                cookie(SESSION_COOKIE_NAME, aliceLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    wrappedTokyo.timeZone shouldBe "Asia/Tokyo"
+                    wrappedTokyo.totalPlays shouldBe 2L // tz-nye-2025 (Jan 1 2025 JST) + tz-mid-2025 (Jun 15 2025 JST)
+                    wrappedTokyo.playsByMonth.first { it.month == 1 }.playCount shouldBe 1L
+                    wrappedTokyo.playsByMonth.first { it.month == 6 }.playCount shouldBe 1L
+                    wrappedTokyo.playsByMonth.first { it.month == 12 }.playCount shouldBe 0L
+
+                    // Server-wide Wrapped with ?tz=Asia/Tokyo uses the same Tokyo year boundary and local monthly cadence
+                    val serverWideTokyo =
+                        MiruJson.decodeFromString<WrappedStatsResponse>(
+                            client.get("/api/v1/stats/wrapped/2025?tz=Asia/Tokyo") {
+                                cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    serverWideTokyo.timeZone shouldBe "Asia/Tokyo"
+                    serverWideTokyo.totalPlays shouldBe 2L
+                    serverWideTokyo.playsByMonth.first { it.month == 1 }.playCount shouldBe 1L
+                    serverWideTokyo.playsByMonth.first { it.month == 6 }.playCount shouldBe 1L
+                    serverWideTokyo.playsByMonth.first { it.month == 12 }.playCount shouldBe 0L
+                    serverWideTokyo.highlights.shouldBeNull()
+
+                    // 7. History from/to accepts ISO-8601 timestamps with explicit numeric timezone offsets
+                    val offsetHistoryRes =
+                        client.get("/api/v1/history?from=2026-11-21T00:00:00%2B01:00&to=2026-11-21T00:59:59.999%2B01:00") {
+                            cookie(SESSION_COOKIE_NAME, aliceLogin.signedToken)
+                        }
+                    offsetHistoryRes.status shouldBe HttpStatusCode.OK
+                    val offsetHistory = MiruJson.decodeFromString<HistoryListResponse>(offsetHistoryRes.bodyAsText())
+                    offsetHistory.totalCount shouldBe 1L
+                    offsetHistory.items.map { it.id } shouldContainExactly listOf("tz-h1")
+                }
+            }
+        }
+
+        test("localHourBoundsMs handles normal hours, DST spring-forward gaps, and fall-back overlaps") {
+            val berlin = ZoneId.of("Europe/Berlin")
+            // 2026-03-29: Europe/Berlin springs forward at 02:00 CET -> 03:00 CEST (02:00 does not exist)
+            val springGap =
+                app.hononeko.miru.analytics.service.localHourBoundsMs(
+                    LocalDate.of(2026, 3, 29),
+                    2,
+                    berlin,
+                )
+            springGap.first.shouldBeNull()
+            springGap.second.shouldBeNull()
+
+            // 2026-10-25: Europe/Berlin falls back at 03:00 CEST -> 02:00 CET (02:00 happens twice: 00:00Z..01:59:59.999Z)
+            val fallOverlap =
+                app.hononeko.miru.analytics.service.localHourBoundsMs(
+                    LocalDate.of(2026, 10, 25),
+                    2,
+                    berlin,
+                )
+            fallOverlap.first shouldBe Instant.parse("2026-10-25T00:00:00Z").toEpochMilli()
+            fallOverlap.second shouldBe Instant.parse("2026-10-25T01:59:59.999Z").toEpochMilli()
+        }
+
+        test("localHourBoundsMs handles 30m/45m/midnight DST transitions and skipped calendar days accurately") {
+            // Use immutable historical 2024 transitions so test assertions stay invariant across tzdata updates.
+            // Australia/Lord_Howe: 30-min fall-back on 2024-04-07 (02:00 +11:00 -> 01:30 +10:30 at 2024-04-06T15:00Z)
+            val lordHowe = ZoneId.of("Australia/Lord_Howe")
+            val lordHoweFall =
+                app.hononeko.miru.analytics.service.localHourBoundsMs(
+                    LocalDate.of(2024, 4, 7),
+                    1,
+                    lordHowe,
+                )
+            lordHoweFall.first shouldBe Instant.parse("2024-04-06T14:00:00Z").toEpochMilli()
+            lordHoweFall.second shouldBe Instant.parse("2024-04-06T15:29:59.999Z").toEpochMilli()
+
+            // Australia/Lord_Howe: 30-min spring-forward on 2024-10-06 (02:00 +10:30 -> 02:30 +11:00 at 2024-10-05T15:30Z)
+            val lordHoweSpring =
+                app.hononeko.miru.analytics.service.localHourBoundsMs(
+                    LocalDate.of(2024, 10, 6),
+                    2,
+                    lordHowe,
+                )
+            lordHoweSpring.first shouldBe Instant.parse("2024-10-05T15:30:00Z").toEpochMilli()
+            lordHoweSpring.second shouldBe Instant.parse("2024-10-05T15:59:59.999Z").toEpochMilli()
+
+            // Pacific/Chatham: spring-forward on 2024-09-29 (02:45 +12:45 -> 03:45 +13:45 at 2024-09-28T14:00Z)
+            val chatham = ZoneId.of("Pacific/Chatham")
+            val chathamHour2 =
+                app.hononeko.miru.analytics.service.localHourBoundsMs(
+                    LocalDate.of(2024, 9, 29),
+                    2,
+                    chatham,
+                )
+            chathamHour2.first shouldBe Instant.parse("2024-09-28T13:15:00Z").toEpochMilli()
+            chathamHour2.second shouldBe Instant.parse("2024-09-28T13:59:59.999Z").toEpochMilli()
+            val chathamHour3 =
+                app.hononeko.miru.analytics.service.localHourBoundsMs(
+                    LocalDate.of(2024, 9, 29),
+                    3,
+                    chatham,
+                )
+            chathamHour3.first shouldBe Instant.parse("2024-09-28T14:00:00Z").toEpochMilli()
+            chathamHour3.second shouldBe Instant.parse("2024-09-28T14:14:59.999Z").toEpochMilli()
+
+            // America/Havana: midnight spring-forward (2024-03-10 00:00 -> 01:00) and fall-back (2024-11-03 01:00 -> 00:00)
+            val havana = ZoneId.of("America/Havana")
+            val havanaGap =
+                app.hononeko.miru.analytics.service.localHourBoundsMs(
+                    LocalDate.of(2024, 3, 10),
+                    0,
+                    havana,
+                )
+            havanaGap.first.shouldBeNull()
+            havanaGap.second.shouldBeNull()
+            val havanaOverlap =
+                app.hononeko.miru.analytics.service.localHourBoundsMs(
+                    LocalDate.of(2024, 11, 3),
+                    0,
+                    havana,
+                )
+            havanaOverlap.first shouldBe Instant.parse("2024-11-03T04:00:00Z").toEpochMilli()
+            havanaOverlap.second shouldBe Instant.parse("2024-11-03T05:59:59.999Z").toEpochMilli()
+
+            // America/Santiago: end-of-day fall-back on 2024-04-06 (24:00 -03:00 -> 23:00 -04:00)
+            val santiago = ZoneId.of("America/Santiago")
+            val santiagoHour23 =
+                app.hononeko.miru.analytics.service.localHourBoundsMs(
+                    LocalDate.of(2024, 4, 6),
+                    23,
+                    santiago,
+                )
+            santiagoHour23.first shouldBe Instant.parse("2024-04-07T02:00:00Z").toEpochMilli()
+            santiagoHour23.second shouldBe Instant.parse("2024-04-07T03:59:59.999Z").toEpochMilli()
+
+            // Pacific/Apia: skipped calendar day 2011-12-30 (date line jump)
+            val apiaSkipped =
+                app.hononeko.miru.analytics.service.localHourBoundsMs(
+                    LocalDate.of(2011, 12, 30),
+                    12,
+                    ZoneId.of("Pacific/Apia"),
+                )
+            apiaSkipped.first.shouldBeNull()
+            apiaSkipped.second.shouldBeNull()
+        }
+
+        test("isWholeHourZoneInWindow rejects transitions occurring mid-UTC-hour even between whole-hour offsets") {
+            // Antarctica/Casey transitioned from +08:00 to +11:00 at 2020-10-03T16:01:00Z (not aligned to :00 UTC)
+            app.hononeko.miru.analytics.service.isWholeHourZoneInWindow(
+                zone = ZoneId.of("Antarctica/Casey"),
+                fromMs = Instant.parse("2020-10-03T00:00:00Z").toEpochMilli(),
+                toMs = Instant.parse("2020-10-04T00:00:00Z").toEpochMilli(),
+            ) shouldBe false
+
+            // Europe/Berlin transitions at 01:00:00Z (aligned to :00 UTC with whole-hour offsets)
+            app.hononeko.miru.analytics.service.isWholeHourZoneInWindow(
+                zone = ZoneId.of("Europe/Berlin"),
+                fromMs = Instant.parse("2026-10-24T00:00:00Z").toEpochMilli(),
+                toMs = Instant.parse("2026-10-26T00:00:00Z").toEpochMilli(),
+            ) shouldBe true
+
+            // Fractional-hour offsets return false
+            app.hononeko.miru.analytics.service.isWholeHourZoneInWindow(
+                zone = ZoneId.of("Australia/Lord_Howe"),
+                fromMs = Instant.parse("2026-04-04T00:00:00Z").toEpochMilli(),
+                toMs = Instant.parse("2026-04-06T00:00:00Z").toEpochMilli(),
+            ) shouldBe false
         }
     })

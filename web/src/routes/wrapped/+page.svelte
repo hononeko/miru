@@ -57,14 +57,17 @@
 		return parsed >= 1970 && parsed <= 2100 ? parsed : null;
 	}
 
-	const defaultWrappedYear = getDefaultWrappedYear();
+	const defaultWrappedYear = $derived(
+		getDefaultWrappedYear(new Date(), preferencesStore.prefs.timeZone)
+	);
+	let lastDefaultWrappedYear = untrack(() => defaultWrappedYear);
 	const wrappedCacheKey = buildWrappedCacheKey;
 
 	const initialMetric: AnalyticsMetricPreference =
 		preferencesStore.prefs.analyticsMetric === 'duration' ? 'duration' : 'plays';
 	const initialQueryUserId = authStore.isAdmin ? (page.url.searchParams.get('userId')?.trim() || null) : null;
 	const initialQueryYear = parseQueryYear(page.url.searchParams.get('year'));
-	const initialYear = initialQueryYear ?? defaultWrappedYear;
+	const initialYear = initialQueryYear ?? lastDefaultWrappedYear;
 	const initialLinkedIds = authStore.principal?.linkedMediaUserIds ?? [];
 	const initialScopeKey = initialQueryUserId
 		? `user:${initialQueryUserId}`
@@ -73,10 +76,7 @@
 				? `self:${authStore.principal?.accountId ?? initialLinkedIds[0]}`
 				: 'server'
 			: 'self';
-	const initialTz =
-		initialScopeKey === 'server'
-			? null
-			: resolveEffectiveTimeZone(preferencesStore.prefs.timeZone);
+	const initialTz = resolveEffectiveTimeZone(preferencesStore.prefs.timeZone);
 	const initialWrapped = readRouteCache<WrappedStatsResponse>(
 		wrappedCacheKey(initialYear, initialMetric, initialScopeKey, initialTz)
 	);
@@ -124,8 +124,19 @@
 		}
 	});
 
+	$effect(() => {
+		const nextDefaultYear = defaultWrappedYear;
+		if (nextDefaultYear !== lastDefaultWrappedYear) {
+			const prevDefault = lastDefaultWrappedYear;
+			lastDefaultWrappedYear = nextDefaultYear;
+			if (queryYear === null && selectedYear === prevDefault) {
+				selectedYear = nextDefaultYear;
+			}
+		}
+	});
+
 	const yearOptions = $derived.by<ReadonlyArray<SegmentOption<number>>>(() =>
-		getWrappedYearOptions(selectedYear).map((y) => ({ value: y, label: String(y) }))
+		getWrappedYearOptions(selectedYear, new Date(), preferencesStore.prefs.timeZone).map((y) => ({ value: y, label: String(y) }))
 	);
 
 	const hasLinkedMediaUsers = $derived(
@@ -208,7 +219,10 @@
 	const standoutPick = $derived(personalHighlights?.standoutPick ?? null);
 	const deckCards = $derived(
 		!isServerWideView
-			? buildHighlightsAndPatternsDeck(wrapped, { timeFormat: preferencesStore.prefs.timeFormat })
+			? buildHighlightsAndPatternsDeck(wrapped, {
+					timeFormat: preferencesStore.prefs.timeFormat,
+					timeZone: wrapped?.timeZone ?? resolveEffectiveTimeZone(preferencesStore.prefs.timeZone)
+				})
 			: []
 	);
 	const deckGridClass = $derived.by(() => {
@@ -269,7 +283,7 @@
 	) {
 		const isLatest = startWrappedRequest();
 		clearRefreshTimer();
-		const tz = scopeKey === 'server' ? null : resolveEffectiveTimeZone(preferredTimeZone);
+		const tz = resolveEffectiveTimeZone(preferredTimeZone);
 		const key = wrappedCacheKey(year, metric, scopeKey, tz);
 		const cached = readRouteCache<WrappedStatsResponse>(key);
 		if (cached) {

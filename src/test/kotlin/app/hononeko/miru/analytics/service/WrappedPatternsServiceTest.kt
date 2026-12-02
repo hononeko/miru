@@ -449,4 +449,163 @@ class WrappedPatternsServiceTest :
             streakCard.eyebrow shouldBe "Watch Streak"
             response.longestBingeStreakDays shouldBe 10
         }
+
+        test("WrappedPatternsService recomputes incomplete Dec 31 snapshot on Jan 1 instead of freezing it permanently") {
+            val h = db()
+            seedBasicTopology(h)
+            val history = ExposedPlaybackHistoryRepository(h)
+            val snapshots = ExposedWrappedSnapshotRepository(h)
+            val la = ZoneId.of("America/Los_Angeles")
+
+            // Seed a recent play before Dec 31 afternoon snapshot (no 14d dry spell to compete with NYE card)
+            history.insert(insertPlay("mid-1", "srv-1", "u-1", "Dune", "2025-12-25T20:00:00Z", year = 2021)).shouldBeRight()
+
+            var nowMs = Instant.parse("2026-01-01T02:00:00Z").toEpochMilli() // 2025-12-31 18:00 PST (year 2025 still open)
+            val service =
+                WrappedPatternsService(
+                    analyticsQueryRepository = history,
+                    wrappedSnapshotRepository = snapshots,
+                    clock = { nowMs },
+                )
+
+            val dec31Patterns =
+                service
+                    .getOrComputePatterns(
+                        viewerScopeKey = accountViewerScopeKey("acc-alice"),
+                        userIds = setOf("u-1"),
+                        year = 2025,
+                        timeZone = la,
+                    ).shouldBeRight()
+            dec31Patterns.none { it.kind == "occasion_nye_midnight" } shouldBe true
+            val dec31Snap = snapshots.find(accountViewerScopeKey("acc-alice"), 2025, "America/Los_Angeles").shouldBeRight()
+            dec31Snap.shouldNotBeNull().sourcePlayCount shouldBe 1L
+
+            // Watch a movie right before midnight PST (2025-12-31 23:30 PST = 2026-01-01T07:30:00Z)
+            history.insert(insertPlay("nye-1", "srv-1", "u-1", "Blade Runner", "2026-01-01T07:30:00Z", year = 1982)).shouldBeRight()
+
+            // Advance clock to 2026-01-01 01:00 PST (2026-01-01T09:00:00Z): only 7h later, but 2025 has ended in PST!
+            nowMs = Instant.parse("2026-01-01T09:00:00Z").toEpochMilli()
+            val jan1Patterns =
+                service
+                    .getOrComputePatterns(
+                        viewerScopeKey = accountViewerScopeKey("acc-alice"),
+                        userIds = setOf("u-1"),
+                        year = 2025,
+                        timeZone = la,
+                    ).shouldBeRight()
+            jan1Patterns.any { it.kind == "occasion_nye_midnight" } shouldBe true
+            val finalizedSnap = snapshots.find(accountViewerScopeKey("acc-alice"), 2025, "America/Los_Angeles").shouldBeRight()
+            finalizedSnap.shouldNotBeNull().sourcePlayCount shouldBe 2L
+            finalizedSnap.computedAtMs shouldBe nowMs
+
+            // Now that the snapshot was finalized after yearEndMs, later visits reuse the frozen snapshot
+            history.insert(insertPlay("late-fix", "srv-1", "u-1", "Alien", "2025-07-01T20:00:00Z", year = 1979)).shouldBeRight()
+            nowMs = Instant.parse("2026-02-01T09:00:00Z").toEpochMilli()
+            service
+                .getOrComputePatterns(
+                    viewerScopeKey = accountViewerScopeKey("acc-alice"),
+                    userIds = setOf("u-1"),
+                    year = 2025,
+                    timeZone = la,
+                ).shouldBeRight()
+            val stillFrozen = snapshots.find(accountViewerScopeKey("acc-alice"), 2025, "America/Los_Angeles").shouldBeRight()
+            stillFrozen.shouldNotBeNull().sourcePlayCount shouldBe 2L
+        }
+
+        test("refreshCurrentYearSnapshots on Jan 1 UTC discovers western-timezone accounts whose last play was earlier in prior year") {
+            val h = db()
+            seedBasicTopology(h)
+            val history = ExposedPlaybackHistoryRepository(h)
+            val snapshots = ExposedWrappedSnapshotRepository(h)
+            val accounts = ExposedAuthAccountRepository(h)
+            val prefs = ExposedUserPreferencesRepository(h)
+
+            prefs
+                .upsert(
+                    UserPreferencesRecord(
+                        accountId = "acc-alice",
+                        timeZone = "America/Los_Angeles",
+                        updatedAtMs = 1_000L,
+                    ),
+                ).shouldBeRight()
+            // Last 2025 play was in November — well before Dec 31 10:00Z
+            history.insert(insertPlay("nov-1", "srv-1", "u-1", "Dune", "2025-11-15T20:00:00Z", year = 2021)).shouldBeRight()
+
+            // At 2026-01-01T02:00:00Z it is still 2025-12-31 18:00 PST in America/Los_Angeles
+            val service =
+                WrappedPatternsService(
+                    analyticsQueryRepository = history,
+                    wrappedSnapshotRepository = snapshots,
+                    authAccountRepository = accounts,
+                    userPreferencesRepository = prefs,
+                    clock = { Instant.parse("2026-01-01T02:00:00Z").toEpochMilli() },
+                )
+
+            val summary = service.refreshCurrentYearSnapshots().shouldBeRight()
+            summary shouldContain "Refreshed 1 personal wrapped snapshot"
+            val snap = snapshots.find(accountViewerScopeKey("acc-alice"), 2025, "America/Los_Angeles").shouldBeRight()
+            snap.shouldNotBeNull().sourcePlayCount shouldBe 1L
+        }
+
+        test("WrappedStatsService cache key resolves admin viewer accountId so saved timezone does not poison UTC cache entry") {
+            val h = db()
+            seedBasicTopology(h)
+            val history = ExposedPlaybackHistoryRepository(h)
+            val users = ExposedUserRepository(h)
+            val accounts = ExposedAuthAccountRepository(h)
+            val prefs = ExposedUserPreferencesRepository(h)
+            val cache = StatsResultCache()
+
+            // Admin account acc-alice has saved timezone Asia/Tokyo
+            prefs
+                .upsert(
+                    UserPreferencesRecord(
+                        accountId = "acc-alice",
+                        timeZone = "Asia/Tokyo",
+                        updatedAtMs = 1_000L,
+                    ),
+                ).shouldBeRight()
+            // 2025-12-31T16:00:00Z is 2026-01-01 01:00 JST (in 2026 for Asia/Tokyo, in 2025 for UTC)
+            history.insert(insertPlay("nye-jst", "srv-1", "u-1", "Spirited Away", "2025-12-31T16:00:00Z", year = 2001)).shouldBeRight()
+
+            val wrappedService =
+                WrappedStatsService(
+                    analyticsQueryRepository = history,
+                    userRepository = users,
+                    clock = { Instant.parse("2026-01-05T12:00:00Z").toEpochMilli() },
+                    authAccountRepository = accounts,
+                    statsCache = cache,
+                    userPreferencesRepository = prefs,
+                )
+
+            // Admin whose principal has an empty/stale linkedMediaUserIds list queries their own media user u-1 without ?tz=
+            val adminOwnPartialPrincipal =
+                MiruPrincipal(
+                    accountId = "acc-alice",
+                    username = "alice",
+                    role = MiruRole.ADMIN,
+                    linkedMediaUserIds = emptySet(),
+                )
+            val ownTokyoResult =
+                wrappedService
+                    .getWrappedStats(adminOwnPartialPrincipal, "2026", userId = "u-1", tzRaw = null)
+                    .shouldBeRight()
+            ownTokyoResult.timeZone shouldBe "Asia/Tokyo"
+            ownTokyoResult.totalPlays shouldBe 1L
+
+            // Another admin with no saved timezone queries u-1 without ?tz= — must NOT get the cached Asia/Tokyo payload
+            val otherAdmin =
+                MiruPrincipal(
+                    accountId = "acc-other-admin",
+                    username = "other",
+                    role = MiruRole.ADMIN,
+                    linkedMediaUserIds = emptySet(),
+                )
+            val otherUtcResult =
+                wrappedService
+                    .getWrappedStats(otherAdmin, "2026", userId = "u-1", tzRaw = null)
+                    .shouldBeRight()
+            otherUtcResult.timeZone shouldBe "UTC"
+            otherUtcResult.totalPlays shouldBe 0L
+        }
     })

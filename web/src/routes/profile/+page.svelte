@@ -115,8 +115,8 @@
 	let displayNameError = $state<string | null>(null);
 	let displayNameSuccess = $state<string | null>(null);
 
-	const wrappedSeason = isWrappedSeason();
-	const wrappedSeasonYear = getWrappedSeasonYear();
+	const wrappedSeason = $derived(isWrappedSeason(new Date(), preferencesStore.prefs.timeZone));
+	const wrappedSeasonYear = $derived(getWrappedSeasonYear(new Date(), preferencesStore.prefs.timeZone));
 	const startHighlightsRequest = latestRequest();
 
 	function readInitialHighlights(): PersonalHighlightsResponse | null {
@@ -937,7 +937,7 @@
 							{/each}
 						</select>
 						<p class="text-xs text-fg-muted">
-							Used for local-time highlights; overrides browser detection when set.
+							Used for timestamps, analytics charts, scheduled task run times, and highlights; overrides browser detection when set.
 						</p>
 					</label>
 

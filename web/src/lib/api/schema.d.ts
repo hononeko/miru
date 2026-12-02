@@ -1203,7 +1203,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Retrieve playback activity per UTC date and hour of day */
+        /** Retrieve playback activity per local date and hour of day */
         get: operations["getHeatmapStats"];
         put?: never;
         post?: never;
@@ -2238,6 +2238,11 @@ export interface components {
             range: "7d" | "30d" | "90d" | "365d" | "all";
             /** Format: int64 */
             fromMs?: number | null;
+            /**
+             * @description Effective IANA time zone used to bucket `playsPerDay` (e.g. `Europe/Berlin`, `UTC`).
+             * @default UTC
+             */
+            timeZone: string;
             /** Format: int64 */
             totalPlays: number;
             /** Format: int64 */
@@ -2277,7 +2282,7 @@ export interface components {
         HeatmapCellDto: {
             /**
              * Format: date
-             * @description UTC calendar date
+             * @description Calendar date in the response's `timeZone`
              */
             date: string;
             dayOfWeek: number;
@@ -2287,12 +2292,27 @@ export interface components {
             playCount: number;
             /** Format: int64 */
             watchDurationSec: number;
+            /**
+             * Format: int64
+             * @description Inclusive UTC epoch ms start of this local hour slot (`null` for DST spring-forward skipped hours)
+             */
+            fromMs?: number | null;
+            /**
+             * Format: int64
+             * @description Inclusive UTC epoch ms end of this local hour slot (`null` for DST spring-forward skipped hours)
+             */
+            toMs?: number | null;
         };
         HeatmapStatsResponse: {
             /** @enum {string} */
             range: "7d" | "30d";
             /** Format: int64 */
             fromMs?: number | null;
+            /**
+             * @description Effective IANA time zone used to bucket heatmap days and hours (e.g. `Europe/Berlin`, `UTC`).
+             * @default UTC
+             */
+            timeZone: string;
             /** Format: int64 */
             totalPlays: number;
             /** Format: int64 */
@@ -2305,7 +2325,7 @@ export interface components {
             peakDate?: string | null;
             peakDayName?: string | null;
             peakHour?: number | null;
-            /** @description Every hour of every UTC date in the range, oldest date first */
+            /** @description Every hour of every date in the response's `timeZone`, oldest date first */
             cells: components["schemas"]["HeatmapCellDto"][];
         };
         ClientBreakdownItemDto: {
@@ -2379,6 +2399,11 @@ export interface components {
             highlights?: components["schemas"]["WrappedHighlightsDto"] | null;
             /** @description Surprise-scored Personal Wrapped Highlights & Patterns cards aggregated across all linked servers. Omitted on server-wide Wrapped, when filtered by `serverId`, or when no patterns qualify. */
             patterns?: components["schemas"]["WrappedPatternDto"][] | null;
+            /**
+             * @description Effective IANA time zone used for year boundaries and calendar breakdowns (e.g. `America/New_York`, `UTC`).
+             * @default UTC
+             */
+            timeZone: string;
         };
         WrappedStandoutPickDto: {
             ratingKey: string;
@@ -2511,6 +2536,11 @@ export interface components {
             range: "7d" | "30d" | "90d" | "365d" | "all";
             /** Format: int64 */
             fromMs?: number | null;
+            /**
+             * @description Effective IANA time zone used to bucket `playsPerDay` (e.g. `Europe/Berlin`, `UTC`).
+             * @default UTC
+             */
+            timeZone: string;
             /** Format: int64 */
             totalPlays: number;
             /** Format: int64 */
@@ -7316,6 +7346,8 @@ export interface operations {
                 range?: "7d" | "30d" | "90d" | "365d" | "all";
                 /** @description Whether breakdowns and rankings are calculated by number of plays or playback duration */
                 metric?: "plays" | "duration";
+                /** @description Optional IANA time zone identifier (e.g. `America/New_York`, `UTC`) used to bucket `playsPerDay` into local calendar days. When omitted, falls back to the caller's saved `user_preferences.timeZone`, or `UTC`. */
+                tz?: string;
             };
             header?: never;
             path?: never;
@@ -7332,7 +7364,7 @@ export interface operations {
                     "application/json": components["schemas"]["OverviewStatsResponse"];
                 };
             };
-            /** @description Invalid range parameter */
+            /** @description Invalid range, metric, or tz parameter */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -7361,6 +7393,8 @@ export interface operations {
                 userId?: string;
                 /** @description Whether peak activity is ranked by number of plays or playback duration */
                 metric?: "plays" | "duration";
+                /** @description Optional IANA time zone identifier (e.g. `Europe/Berlin`, `UTC`) used to bucket heatmap days and hours. When omitted, falls back to the caller's saved `user_preferences.timeZone`, or `UTC`. */
+                tz?: string;
             };
             header?: never;
             path?: never;
@@ -7368,7 +7402,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Playback buckets for every hour of every UTC date in the range, and the peak activity slot */
+            /** @description Playback buckets for every hour of every date in the resolved time zone, and the peak activity slot */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -7377,7 +7411,7 @@ export interface operations {
                     "application/json": components["schemas"]["HeatmapStatsResponse"];
                 };
             };
-            /** @description Invalid range parameter */
+            /** @description Invalid range, metric, or tz parameter */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -7509,7 +7543,7 @@ export interface operations {
                 userId?: string;
                 /** @description Whether annual show rankings, platform/client shares, peak periods, and monthly activity are calculated by plays or duration. Top Movies and Most Rewatched are always ranked by play count (with watch duration as tie-breaker). */
                 metric?: "plays" | "duration";
-                /** @description Optional IANA time zone identifier (e.g. `America/New_York`, `UTC`) used exclusively to compute the Personal Wrapped `highlights.nightOwl` card (00:00–04:00 local finish time). When omitted for the authenticated caller's own Personal Wrapped, falls back to the caller's saved `user_preferences.timeZone` if configured; otherwise the `nightOwl` highlight is omitted. */
+                /** @description Optional IANA time zone identifier (e.g. `America/New_York`, `UTC`) used for the annual Jan 1–Dec 31 year boundary, monthly/day-of-week cadence, local streaks, and Personal Wrapped local-time highlights/patterns (including `highlights.nightOwl`). When omitted for the authenticated caller's own Wrapped or server-wide Wrapped, falls back to the caller's saved `user_preferences.timeZone` if configured; otherwise UTC boundaries are used and `nightOwl` is omitted. */
                 tz?: string;
             };
             header?: never;
@@ -7575,6 +7609,8 @@ export interface operations {
                 range?: "7d" | "30d" | "90d" | "365d" | "all";
                 /** @description Whether user stats rankings and percentages are calculated by plays or duration */
                 metric?: "plays" | "duration";
+                /** @description Optional IANA time zone identifier (e.g. `America/New_York`, `UTC`) used to bucket `playsPerDay` and streaks into local calendar days. When omitted, falls back to the caller's saved `user_preferences.timeZone`, or `UTC`. */
+                tz?: string;
             };
             header?: never;
             path: {
@@ -7594,7 +7630,7 @@ export interface operations {
                     "application/json": components["schemas"]["UserStatsResponse"];
                 };
             };
-            /** @description Invalid range parameter */
+            /** @description Invalid range, metric, or tz parameter */
             400: {
                 headers: {
                     [name: string]: unknown;

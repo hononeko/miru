@@ -17,7 +17,8 @@
 		formatCount,
 		formatDurationSec,
 		getCalendarDateAxisParts,
-		mediaUserLabel
+		mediaUserLabel,
+		zonedDateBoundsMs
 	} from '$lib/utils';
 
 	type Props = {
@@ -26,6 +27,8 @@
 		metric: AnalyticsMetricPreference;
 		selectedServerId?: string | null;
 		userId?: string | null;
+		/** IANA time zone used to anchor "today" when padding sparse daily series. */
+		timeZone?: string | null;
 		loading?: boolean;
 		/** Animate vertical card height changes on desktop too (safe when not stretched beside a sibling card). */
 		smoothHeight?: boolean;
@@ -38,6 +41,7 @@
 		metric,
 		selectedServerId = null,
 		userId = null,
+		timeZone = null,
 		loading = false,
 		smoothHeight = false,
 		class: className = ''
@@ -83,7 +87,11 @@
 		return String(Math.round(value));
 	}
 
-	const dailyDays = $derived(fillDailyPlaySeries(playsPerDay, range));
+	const effectiveTimeZone = $derived(timeZone ?? preferencesStore.prefs.timeZone ?? undefined);
+
+	const dailyDays = $derived(
+		fillDailyPlaySeries(playsPerDay, range, Date.now(), effectiveTimeZone)
+	);
 
 	const dailyUserLegend = $derived.by<ViewerLegendEntry[]>(() => {
 		const totals = new Map<string, { id: string; label: string; total: number }>();
@@ -202,8 +210,14 @@
 
 	function dayHistoryHref(isoDate: string): string {
 		const params = new URLSearchParams();
-		params.set('from', `${isoDate}T00:00:00.000Z`);
-		params.set('to', `${isoDate}T23:59:59.999Z`);
+		const bounds = zonedDateBoundsMs(isoDate, effectiveTimeZone ?? 'UTC');
+		if (bounds) {
+			params.set('from', new Date(bounds.startOfDayMs).toISOString());
+			params.set('to', new Date(bounds.endOfDayMs).toISOString());
+		} else {
+			params.set('from', `${isoDate}T00:00:00.000Z`);
+			params.set('to', `${isoDate}T23:59:59.999Z`);
+		}
 		if (selectedServerId) params.set('serverId', selectedServerId);
 		if (userId) params.set('userId', userId);
 		return `/history?${params.toString()}`;
@@ -239,6 +253,7 @@
 			{highlightedViewer}
 			{selectedServerId}
 			{userId}
+			timeZone={effectiveTimeZone ?? null}
 			{loading}
 			formatTick={formatAxisTick}
 			onToggleByViewer={toggleByViewer}

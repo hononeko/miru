@@ -17,6 +17,8 @@
 		HEATMAP_CELL_PLAYS_LIMIT,
 		HEATMAP_RANGE_OPTIONS,
 		formatCompactDayTotal,
+		formatHeatmapHourTick,
+		formatHeatmapZoneLabel,
 		formatHourSlot,
 		groupHeatmapDays,
 		heatmapCellDescription,
@@ -24,7 +26,14 @@
 		heatmapHistoryHref,
 		heatmapHourWindow
 	} from '$lib/heatmap';
-	import { cn, formatCalendarDate, formatCalendarMonthDay, formatDurationSec, formatMediaTitle } from '$lib/utils';
+	import {
+		cn,
+		formatCalendarDate,
+		formatCalendarMonthDay,
+		formatDurationSec,
+		formatHourOfDay,
+		formatMediaTitle
+	} from '$lib/utils';
 
 	type Props = {
 		heatmap: HeatmapStatsResponse | null;
@@ -68,6 +77,19 @@
 
 	const shownCell = $derived(hoveredCell ?? activeCell);
 	const dateFormat = $derived(preferencesStore.prefs.dateFormat);
+	const timeFormat = $derived(preferencesStore.prefs.timeFormat);
+	const heatmapTimeZone = $derived(heatmap?.timeZone ?? 'UTC');
+	const tzAnchorMs = $derived.by(() => {
+		const cells = heatmap?.cells;
+		if (cells) {
+			for (let i = cells.length - 1; i >= 0; i--) {
+				const ms = cells[i].toMs ?? cells[i].fromMs;
+				if (typeof ms === 'number') return ms;
+			}
+		}
+		return heatmap?.fromMs ?? Date.now();
+	});
+	const tzLabel = $derived(formatHeatmapZoneLabel(heatmapTimeZone, tzAnchorMs));
 
 	let popoverCell = $state<HeatmapCellDto | null>(null);
 	let popoverAnchor = $state<PopoverAnchorTarget | null>(null);
@@ -77,6 +99,27 @@
 	const nextPlaysRequest = latestRequest();
 
 	const days = $derived(groupHeatmapDays(heatmap?.cells ?? []));
+
+	function cellZoneLabel(
+		cell: Pick<HeatmapCellDto, 'date' | 'fromMs' | 'toMs'> | null | undefined,
+		fallbackCells?: ReadonlyArray<Pick<HeatmapCellDto, 'fromMs' | 'toMs'>>
+	): string {
+		const directMs = cell?.fromMs ?? cell?.toMs;
+		if (typeof directMs === 'number') {
+			return formatHeatmapZoneLabel(heatmapTimeZone, directMs);
+		}
+		const dayCells = fallbackCells ?? (cell ? days.find((d) => d.date === cell.date)?.cells : undefined);
+		const fallbackCell = dayCells?.find((c) => typeof c.fromMs === 'number' || typeof c.toMs === 'number');
+		const atMs = fallbackCell?.fromMs ?? fallbackCell?.toMs ?? tzAnchorMs;
+		return formatHeatmapZoneLabel(heatmapTimeZone, atMs);
+	}
+
+	const peakTzLabel = $derived.by(() => {
+		if (!heatmap?.peakDate || heatmap.peakHour == null) return tzLabel;
+		const peakDay = days.find((d) => d.date === heatmap.peakDate);
+		const peakCell = peakDay?.cells.find((c) => c.hour === heatmap.peakHour);
+		return cellZoneLabel(peakCell, peakDay?.cells);
+	});
 
 	$effect(() => {
 		void heatmap;
@@ -186,12 +229,12 @@
 						onclick={openPeakCell}
 						class="inline-flex min-h-6 cursor-pointer items-center rounded-md border border-cyan/40 bg-cyan-soft/75 px-2 py-0.5 font-mono text-xs font-semibold text-cyan-hi tabular-nums transition-[background-color,border-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:border-cyan/70 hover:bg-cyan-soft active:scale-[0.97] motion-reduce:active:scale-100"
 					>
-						Peak {heatmap.peakDayName} {formatCalendarMonthDay(heatmap.peakDate, dateFormat)} {String(heatmap.peakHour).padStart(2, '0')}:00 UTC
+						Peak {heatmap.peakDayName} {formatCalendarMonthDay(heatmap.peakDate, dateFormat)} {formatHourOfDay(heatmap.peakHour, timeFormat)} {peakTzLabel}
 					</button>
 				{/if}
 			</div>
 			<p class="mt-0.5 text-xs text-fg-muted">
-				UTC · intensity by {metric === 'duration' ? 'playback duration' : 'play count'}
+				{tzLabel} · intensity by {metric === 'duration' ? 'playback duration' : 'play count'}
 			</p>
 		</div>
 
@@ -218,7 +261,7 @@
 		>
 			<!-- Hour axis labels aligned with the 4 six-hour quadrants -->
 			<div class="flex items-center gap-2">
-				<span class="w-18 shrink-0 font-mono text-[length:var(--text-chart-tick)] text-fg-muted">UTC</span>
+				<span class="w-18 shrink-0 truncate font-mono text-[length:var(--text-chart-tick)] text-fg-muted">{tzLabel}</span>
 				<div class="grid flex-1 grid-cols-4 gap-2">
 					{#each QUADRANTS as quadrant (quadrant[0])}
 						<div class="grid grid-cols-6 gap-[3px]">
@@ -229,7 +272,7 @@
 										MAJOR_TICKS.has(hour) ? 'font-medium text-fg-secondary' : 'text-fg-muted'
 									)}
 								>
-									{MAJOR_TICKS.has(hour) || MINOR_TICKS.has(hour) ? String(hour).padStart(2, '0') : ''}
+									{MAJOR_TICKS.has(hour) || MINOR_TICKS.has(hour) ? formatHeatmapHourTick(hour, timeFormat) : ''}
 								</span>
 							{/each}
 						</div>
@@ -262,7 +305,7 @@
 											? isSameCell(activeCell, cell)
 											: row === 0 && cell.hour === 0}
 										{@const isPopoverCell = isSameCell(popoverCell, cell)}
-										{@const desc = heatmapCellDescription(cell, dateFormat)}
+										{@const desc = heatmapCellDescription(cell, dateFormat, timeFormat, cellZoneLabel(cell, day.cells))}
 										<button
 											type="button"
 											data-row={row}
@@ -315,7 +358,7 @@
 				sideOffset={8}
 				collisionPadding={12}
 				data-testid="heatmap-cell-popover"
-				aria-label={popoverCell ? `Plays ${heatmapCellDescription(popoverCell, dateFormat)}` : undefined}
+				aria-label={popoverCell ? `Plays ${heatmapCellDescription(popoverCell, dateFormat, timeFormat, cellZoneLabel(popoverCell))}` : undefined}
 				onInteractOutside={(e) => {
 					if (popoverTriggerEl && e.target instanceof Node && popoverTriggerEl.contains(e.target)) e.preventDefault();
 				}}
@@ -333,7 +376,7 @@
 					<div class="flex flex-col gap-2">
 						<div>
 							<p class="font-mono text-xs font-semibold text-cyan-hi">
-								{cell.dayName} {formatCalendarDate(cell.date, dateFormat)} · {formatHourSlot(cell.hour)}
+								{cell.dayName} {formatCalendarDate(cell.date, dateFormat)} · {formatHourSlot(cell.hour, timeFormat, cellZoneLabel(cell))}
 							</p>
 							<p class="text-xs text-fg-secondary">
 								{cell.playCount} {cell.playCount === 1 ? 'play' : 'plays'} · {formatDurationSec(cell.watchDurationSec)}
@@ -398,7 +441,7 @@
 		<div class="font-mono text-xs text-fg-primary tabular-nums" data-testid="heatmap-cell-readout">
 			{#if shownCell}
 				<span class="font-semibold text-cyan-hi">
-					{shownCell.dayName} {formatCalendarDate(shownCell.date, dateFormat)} · {formatHourSlot(shownCell.hour)}
+					{shownCell.dayName} {formatCalendarDate(shownCell.date, dateFormat)} · {formatHourSlot(shownCell.hour, timeFormat, cellZoneLabel(shownCell))}
 				</span>
 				<span class="text-fg-secondary">
 					— {shownCell.playCount} {shownCell.playCount === 1 ? 'play' : 'plays'} · {formatDurationSec(shownCell.watchDurationSec)}

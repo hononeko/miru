@@ -12,6 +12,7 @@ import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.DailyDimensionStatsRollup
 import app.hononeko.miru.persistence.model.DailyPlaybackStatsRollup
+import app.hononeko.miru.persistence.model.DailyUserRollupBucket
 import app.hononeko.miru.persistence.model.PersonalMoviePlayRow
 import app.hononeko.miru.persistence.model.PersonalPatternPlayRow
 import app.hononeko.miru.persistence.model.RewatchedMediaRollupCandidate
@@ -27,11 +28,8 @@ import arrow.core.Either
 import arrow.core.raise.either
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
-import java.time.Instant
-import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZoneOffset
-import java.time.temporal.ChronoUnit
 
 private const val MIN_WRAPPED_YEAR = 1970
 private const val MAX_WRAPPED_YEAR = 2100
@@ -43,6 +41,7 @@ private data class WrappedStatsQueryResults(
     val rewatched: Either<MiruError.PersistenceError, List<RewatchedMediaRollupCandidate>>,
     val personalMoviePlays: Either<MiruError.PersistenceError, List<PersonalMoviePlayRow>>?,
     val personalPatternPlays: Either<MiruError.PersistenceError, List<PersonalPatternPlayRow>>?,
+    val localDailyBuckets: Either<MiruError.PersistenceError, List<DailyUserRollupBucket>>?,
 )
 
 @Suppress("LongParameterList")
@@ -93,22 +92,24 @@ class WrappedStatsService(
                     ?: raise(MiruError.ValidationError("Invalid wrapped year"))
             val normalizedServerId = normalizeOptionalId(serverId)
             val viewerId = userId?.trim()?.takeIf { it.isNotEmpty() }
+            val resolvedViewer =
+                if (viewerId != null) {
+                    scopeSupport.resolveViewer(principal, viewerId, normalizedServerId).bind()
+                } else {
+                    null
+                }
             val timeZone =
                 resolveWrappedTimeZone(
                     principal = principal,
                     tzRaw = tzRaw,
                     viewerId = viewerId,
+                    resolvedViewerAccountId = resolvedViewer?.accountId,
                 ).bind()
             StatsCacheKey(
                 generation = generation,
                 endpoint = StatsCacheEndpoint.Wrapped,
                 serverId = normalizedServerId,
-                scopedUserIds =
-                    if (viewerId != null) {
-                        scopeSupport.resolveViewerScope(principal, viewerId, normalizedServerId).bind()
-                    } else {
-                        principal.scopedMediaUserIds()
-                    },
+                scopedUserIds = resolvedViewer?.targetMediaUserIds ?: principal.scopedMediaUserIds(),
                 viewerId = viewerId,
                 period = year.toString(),
                 metric = parseMetric(metricRaw).bind(),
@@ -165,8 +166,9 @@ class WrappedStatsService(
                     else -> principal.linkedMediaUserIds
                 }
 
-            val fromMs = LocalDate.of(year, 1, 1).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
-            val toMs = LocalDate.of(year + 1, 1, 1).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli() - 1L
+            val effectiveZone = timeZone ?: ZoneOffset.UTC
+            val useLocalCalendar = !isUtcZone(effectiveZone)
+            val (fromMs, toMs) = localYearBoundsMs(year, effectiveZone)
             val wrappedBundle =
                 fetchWrappedStatsBundle(
                     serverId = normalizedServerId,
@@ -174,7 +176,8 @@ class WrappedStatsService(
                     fromMs = fromMs,
                     toMs = toMs,
                     sortMetric = metric.toTopMediaSortMetric(),
-                    includeLocalStreakPlays = timeZone != null,
+                    includeLocalStreakPlays = useLocalCalendar,
+                    localCalendarZone = effectiveZone.takeIf { useLocalCalendar },
                 )
             val dailyPlayback = wrappedBundle.daily.bind()
             val dimensions = wrappedBundle.dimensions.bind()
@@ -182,6 +185,20 @@ class WrappedStatsService(
             val mostRewatched = wrappedBundle.rewatched.bind()
             val personalMoviePlays = wrappedBundle.personalMoviePlays?.bind()
             val personalPatternPlays = wrappedBundle.personalPatternPlays?.bind()
+            val effectiveDailyBuckets =
+                when {
+                    !useLocalCalendar -> dailyPlayback.dailyBuckets
+                    personalPatternPlays != null -> {
+                        val scopedPlays =
+                            if (normalizedServerId != null) {
+                                personalPatternPlays.filter { it.serverId == normalizedServerId }
+                            } else {
+                                personalPatternPlays
+                            }
+                        buildLocalDailyBucketsFromPatternPlays(scopedPlays, effectiveZone)
+                    }
+                    else -> wrappedBundle.localDailyBuckets?.bind() ?: dailyPlayback.dailyBuckets
+                }
 
             val highlightsResult =
                 if (scopedUserIds != null && !personalMoviePlays.isNullOrEmpty()) {
@@ -213,26 +230,14 @@ class WrappedStatsService(
                             userIds = scopedUserIds,
                             year = year,
                             timeZone = timeZone,
-                            dailyBuckets = dailyPlayback.dailyBuckets,
+                            dailyBuckets = effectiveDailyBuckets,
                         ).bind()
                 } else {
                     null
                 }
 
             val decisionSummary = summarizeDecisions(dailyPlayback.decisions, metric)
-            val calendar = summarizeWrappedCalendar(dailyPlayback.dailyBuckets, metric)
-            val longestStreakDays =
-                if (timeZone != null && personalPatternPlays != null) {
-                    val scopedPlays =
-                        if (normalizedServerId != null) {
-                            personalPatternPlays.filter { it.serverId == normalizedServerId }
-                        } else {
-                            personalPatternPlays
-                        }
-                    computeLongestLocalStreakDays(scopedPlays, timeZone)
-                } else {
-                    calendar.longestBingeStreakDays
-                }
+            val calendar = summarizeWrappedCalendar(effectiveDailyBuckets, metric)
             val availabilityKeys = HashSet<Pair<String?, String>>()
             topMedia.topMovies.forEach { availabilityKeys += (it.serverId ?: normalizedServerId) to it.ratingKey }
             topMedia.topShows.forEach { availabilityKeys += (it.serverId ?: normalizedServerId) to it.ratingKey }
@@ -260,7 +265,7 @@ class WrappedStatsService(
                 totalWatchDurationSec = decisionSummary.totalWatchDurationSec,
                 completedPlays = decisionSummary.completedPlays,
                 averageCompletionPercent = decisionSummary.averageCompletionPercent,
-                longestBingeStreakDays = longestStreakDays,
+                longestBingeStreakDays = calendar.longestBingeStreakDays,
                 activeDaysCount = calendar.activeDaysCount,
                 uniqueMoviesCount = topMedia.uniqueMoviesCount,
                 uniqueShowsCount = topMedia.uniqueShowsCount,
@@ -288,6 +293,7 @@ class WrappedStatsService(
                 topMoviesRankingMode = topMedia.topMoviesRankingMode?.code,
                 highlights = highlightsResult?.toDto(mediaAvailability, normalizedServerId),
                 patterns = patternDtos,
+                timeZone = normalizedTimeZoneId(effectiveZone),
             )
         }
 
@@ -299,6 +305,7 @@ class WrappedStatsService(
         toMs: Long,
         sortMetric: TopMediaSortMetric,
         includeLocalStreakPlays: Boolean,
+        localCalendarZone: ZoneId?,
     ): WrappedStatsQueryResults =
         coroutineScope {
             val dailyDeferred =
@@ -360,13 +367,29 @@ class WrappedStatsService(
                 } else {
                     null
                 }
+            val willFetchPersonalPatternPlays = includeLocalStreakPlays && !userIds.isNullOrEmpty()
             val personalPatternPlaysDeferred =
-                if (includeLocalStreakPlays && !userIds.isNullOrEmpty()) {
+                if (willFetchPersonalPatternPlays) {
                     async {
                         analyticsQueryRepository.listPersonalPlaysForPatterns(
                             userIds = userIds,
                             fromMs = fromMs,
                             toMs = toMs,
+                        )
+                    }
+                } else {
+                    null
+                }
+            val localDailyBucketsDeferred =
+                if (localCalendarZone != null && !willFetchPersonalPatternPlays) {
+                    async {
+                        aggregateLocalDailyBuckets(
+                            analyticsQueryRepository = analyticsQueryRepository,
+                            serverId = serverId,
+                            userIds = userIds,
+                            fromMs = fromMs,
+                            toMs = toMs,
+                            zone = localCalendarZone,
                         )
                     }
                 } else {
@@ -379,31 +402,28 @@ class WrappedStatsService(
                 rewatched = rewatchDeferred.await(),
                 personalMoviePlays = personalMoviePlaysDeferred?.await(),
                 personalPatternPlays = personalPatternPlaysDeferred?.await(),
+                localDailyBuckets = localDailyBucketsDeferred?.await(),
             )
         }
 
-    private fun computeLongestLocalStreakDays(
+    private fun buildLocalDailyBucketsFromPatternPlays(
         plays: List<PersonalPatternPlayRow>,
         zone: ZoneId,
-    ): Int {
-        if (plays.isEmpty()) return 0
-        val sortedDates =
-            plays
-                .mapTo(HashSet()) { Instant.ofEpochMilli(it.stoppedAtMs).atZone(zone).toLocalDate() }
-                .sorted()
-        var current = 1
-        var longest = 1
-        for (i in 1 until sortedDates.size) {
-            if (ChronoUnit.DAYS.between(sortedDates[i - 1], sortedDates[i]) == 1L) {
-                current++
-                if (current > longest) {
-                    longest = current
-                }
-            } else {
-                current = 1
-            }
+    ): List<DailyUserRollupBucket> {
+        if (plays.isEmpty()) return emptyList()
+        val byDay = HashMap<Long, CountDuration>()
+        for (play in plays) {
+            val epochDay = localEpochDay(play.stoppedAtMs, zone)
+            byDay.getOrPut(epochDay) { CountDuration() }.add(play.watchedDurationSec.toLong())
         }
-        return longest
+        return byDay.entries.map { (epochDay, totals) ->
+            DailyUserRollupBucket(
+                utcDay = epochDay,
+                userId = null,
+                playCount = totals.playCount,
+                watchDurationSec = totals.watchDurationSec,
+            )
+        }
     }
 
     private suspend fun resolveWrappedTimeZone(
@@ -416,13 +436,13 @@ class WrappedStatsService(
             val explicit = parseTimeZone(tzRaw).bind()
             if (explicit != null) return@either explicit
 
-            val isOwnPersonalWrapped =
+            val canUseCallerPreference =
                 when {
-                    viewerId == null -> !principal.isAdmin()
+                    viewerId == null -> true
                     resolvedViewerAccountId != null -> resolvedViewerAccountId == principal.accountId
                     else -> viewerId == principal.accountId || viewerId in principal.linkedMediaUserIds
                 }
-            if (!isOwnPersonalWrapped || principal.authSource == AuthSource.DEV_BYPASS) {
+            if (!canUseCallerPreference || principal.authSource == AuthSource.DEV_BYPASS) {
                 return@either null
             }
 
@@ -435,18 +455,5 @@ class WrappedStatsService(
                     ?.trim()
                     ?.takeIf { it.isNotEmpty() }
             storedTz?.let { runCatching { ZoneId.of(it) }.getOrNull() }
-        }
-
-    private fun parseTimeZone(tzRaw: String?): Either<MiruError.ValidationError, ZoneId?> =
-        either {
-            val trimmed = tzRaw?.trim()?.takeIf { it.isNotEmpty() } ?: return@either null
-            runCatching { ZoneId.of(trimmed) }.getOrElse {
-                raise(
-                    MiruError.ValidationError(
-                        message = "Invalid time zone",
-                        fieldErrors = mapOf("tz" to "Must be a valid IANA time zone identifier (e.g. America/New_York, UTC)"),
-                    ),
-                )
-            }
         }
 }

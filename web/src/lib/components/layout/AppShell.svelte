@@ -207,8 +207,8 @@
 			: undefined
 	);
 
-	const wrappedSeason = isWrappedSeason();
-	const wrappedSeasonYear = getWrappedSeasonYear();
+	const wrappedSeason = $derived(isWrappedSeason(new Date(), preferencesStore.prefs.timeZone));
+	const wrappedSeasonYear = $derived(getWrappedSeasonYear(new Date(), preferencesStore.prefs.timeZone));
 
 	const navItems = $derived.by(() => {
 		const liveBadge = connection.live && streamsStore.totalCount > 0 ? String(streamsStore.totalCount) : null;

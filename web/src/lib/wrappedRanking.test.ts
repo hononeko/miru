@@ -18,6 +18,7 @@ import {
 function baseWrapped(overrides: Partial<WrappedStatsResponse> = {}): WrappedStatsResponse {
 	return {
 		year: 2026,
+		timeZone: 'UTC',
 		totalPlays: 10,
 		totalWatchDurationSec: 36_000,
 		completedPlays: 9,

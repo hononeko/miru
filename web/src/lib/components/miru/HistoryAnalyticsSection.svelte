@@ -13,6 +13,7 @@
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import { latestRequest } from '$lib/latestRequest';
 	import { readRouteCache, writeRouteCache } from '$lib/routeCache';
+	import { resolveEffectiveTimeZone } from '$lib/wrappedHighlights';
 	import { authStore } from '$stores/auth.svelte';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
@@ -40,12 +41,20 @@
 		return r === 'all' ? '30d' : r;
 	}
 
-	const overviewKey = (r: StatsRange, m: AnalyticsMetricPreference, sid: string | null) =>
-		`history:overview:${r}:${m}:${sid ?? 'all'}`;
+	const overviewKey = (
+		r: StatsRange,
+		m: AnalyticsMetricPreference,
+		sid: string | null,
+		tz: string | null
+	) => `history:overview:${r}:${m}:${sid ?? 'all'}:${tz ?? 'utc'}`;
 	const clientsKey = (r: StatsRange, m: AnalyticsMetricPreference, sid: string | null) =>
 		`history:clients:${r}:${m}:${sid ?? 'all'}`;
-	const heatmapKey = (hr: HeatmapRange, m: AnalyticsMetricPreference, sid: string | null) =>
-		`history:heatmap:${hr}:${m}:${sid ?? 'all'}`;
+	const heatmapKey = (
+		hr: HeatmapRange,
+		m: AnalyticsMetricPreference,
+		sid: string | null,
+		tz: string | null
+	) => `history:heatmap:${hr}:${m}:${sid ?? 'all'}:${tz ?? 'utc'}`;
 
 	let lastDefaultRange = normalizeRange(preferencesStore.prefs.defaultStatsRange);
 	let range = $state<StatsRange>(lastDefaultRange);
@@ -53,14 +62,15 @@
 
 	const initialServerId = untrack(() => selectedServerId);
 	const initialMetric = untrack(() => preferencesStore.prefs.analyticsMetric);
+	const initialTz = untrack(() => resolveEffectiveTimeZone(preferencesStore.prefs.timeZone));
 	const initialOverview = readRouteCache<OverviewStatsResponse>(
-		overviewKey(lastDefaultRange, initialMetric, initialServerId)
+		overviewKey(lastDefaultRange, initialMetric, initialServerId, initialTz)
 	);
 	const initialClients = readRouteCache<ClientStatsResponse>(
 		clientsKey(lastDefaultRange, initialMetric, initialServerId)
 	);
 	const initialHeatmap = readRouteCache<HeatmapStatsResponse>(
-		heatmapKey('7d', initialMetric, initialServerId)
+		heatmapKey('7d', initialMetric, initialServerId, initialTz)
 	);
 
 	let overview = $state<OverviewStatsResponse | null>(initialOverview);
@@ -93,6 +103,7 @@
 	const analyticsMetric = $derived<AnalyticsMetricPreference>(
 		preferencesStore.prefs.analyticsMetric
 	);
+	const effectiveTimeZone = $derived(resolveEffectiveTimeZone(preferencesStore.prefs.timeZone));
 
 	const decisionSegments = $derived.by(() => {
 		const breakdown = overview?.decisionBreakdown;
@@ -110,7 +121,8 @@
 	async function loadOverview(
 		selectedRange: StatsRange,
 		selectedMetric: AnalyticsMetricPreference,
-		serverId: string | null
+		serverId: string | null,
+		tz: string | null
 	) {
 		const isLatest = startOverviewRequest();
 		clearStatsRefreshTimer();
@@ -122,7 +134,7 @@
 			refreshingStats = false;
 			return;
 		}
-		const oKey = overviewKey(selectedRange, selectedMetric, serverId);
+		const oKey = overviewKey(selectedRange, selectedMetric, serverId, tz);
 		const cKey = clientsKey(selectedRange, selectedMetric, serverId);
 		const cachedOverview = readRouteCache<OverviewStatsResponse>(oKey);
 		const cachedClients = readRouteCache<ClientStatsResponse>(cKey);
@@ -137,15 +149,19 @@
 				if (isLatest()) refreshingStats = true;
 			}, 150);
 		}
-		const query = {
+		const clientsQuery = {
 			range: selectedRange,
 			metric: selectedMetric,
 			...(serverId ? { serverId } : {})
 		};
+		const overviewQuery = {
+			...clientsQuery,
+			...(tz ? { tz } : {})
+		};
 		try {
 			const [overviewRes, clientsRes] = await Promise.all([
-				api.GET('/api/v1/stats/overview', { params: { query } }),
-				api.GET('/api/v1/stats/clients', { params: { query } })
+				api.GET('/api/v1/stats/overview', { params: { query: overviewQuery } }),
+				api.GET('/api/v1/stats/clients', { params: { query: clientsQuery } })
 			]);
 			if (!isLatest()) return;
 			overview = unwrap(overviewRes);
@@ -167,7 +183,8 @@
 	async function loadHeatmap(
 		selectedHeatmapRange: HeatmapRange,
 		selectedMetric: AnalyticsMetricPreference,
-		serverId: string | null
+		serverId: string | null,
+		tz: string | null
 	) {
 		const isLatest = startHeatmapRequest();
 		if (authStore.isUnlinkedUser) {
@@ -175,7 +192,7 @@
 			loadingHeatmap = false;
 			return;
 		}
-		const hKey = heatmapKey(selectedHeatmapRange, selectedMetric, serverId);
+		const hKey = heatmapKey(selectedHeatmapRange, selectedMetric, serverId, tz);
 		const cachedHeatmap = readRouteCache<HeatmapStatsResponse>(hKey);
 		if (cachedHeatmap) {
 			heatmap = cachedHeatmap;
@@ -190,7 +207,8 @@
 						query: {
 							range: selectedHeatmapRange,
 							metric: selectedMetric,
-							...(serverId ? { serverId } : {})
+							...(serverId ? { serverId } : {}),
+							...(tz ? { tz } : {})
 						}
 					}
 				})
@@ -211,8 +229,9 @@
 		const r = range;
 		const m = analyticsMetric;
 		const sid = selectedServerId;
+		const tz = effectiveTimeZone;
 		untrack(() => {
-			void loadOverview(r, m, sid);
+			void loadOverview(r, m, sid, tz);
 		});
 	});
 
@@ -221,8 +240,9 @@
 		const hr = heatmapRange;
 		const m = analyticsMetric;
 		const sid = selectedServerId;
+		const tz = effectiveTimeZone;
 		untrack(() => {
-			void loadHeatmap(hr, m, sid);
+			void loadHeatmap(hr, m, sid, tz);
 		});
 	});
 </script>
@@ -319,6 +339,7 @@
 				{range}
 				metric={analyticsMetric}
 				{selectedServerId}
+				timeZone={overview?.timeZone ?? effectiveTimeZone}
 				loading={loadingStats && !overview}
 				class="lg:col-span-2"
 			/>

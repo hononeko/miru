@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
 	buildPaginationItems,
 	fillDailyPlaySeries,
@@ -15,21 +15,27 @@ import {
 	formatCount,
 	formatDateTime,
 	formatDurationSec,
+	formatHourOfDay,
+	formatHourRange,
+	formatIsoDateInTimeZone,
 	formatMediaTitle,
 	formatPreferencePreview,
 	formatRelativeTime,
 	formatStreamDecision,
+	formatTimeZoneShortLabel,
 	formatTimestamp,
 	getApiKeyStatus,
 	getCalendarDateAxisParts,
 	getDecisionMeta,
+	getZonedDateTimeParts,
 	mediaUserLabel,
 	safeHttpUrl,
 	pluralize,
 	resolveApiKeyExpiresAtMs,
 	safeInitial,
 	safeInitials,
-	validatePassword
+	validatePassword,
+	zonedDateBoundsMs
 } from './utils';
 
 describe('Miru telemetry formatters', () => {
@@ -425,5 +431,143 @@ describe('safeHttpUrl', () => {
 		expect(safeHttpUrl('/relative/path')).toBeNull();
 		expect(safeHttpUrl('')).toBeNull();
 		expect(safeHttpUrl(null)).toBeNull();
+	});
+});
+
+describe('profile timezone formatting and calendar helpers', () => {
+	it('formats timestamps and dates in an explicit profile timezone (including day rollover and fractional offsets)', () => {
+		const ts = Date.UTC(2026, 10, 20, 23, 30, 0); // 2026-11-20 23:30 UTC
+		expect(formatDateTime(ts, { dateFormat: 'iso', timeFormat: '24h', timeZone: 'UTC' })).toBe(
+			'2026-11-20 23:30'
+		);
+		expect(formatDateTime(ts, { dateFormat: 'iso', timeFormat: '24h', timeZone: 'Europe/Berlin' })).toBe(
+			'2026-11-21 00:30'
+		);
+		expect(formatDateTime(ts, { dateFormat: 'mdy', timeFormat: '12h', timeZone: 'America/New_York' })).toBe(
+			'Nov 20, 2026 6:30 PM'
+		);
+		expect(formatDateTime(ts, { dateFormat: 'iso', timeFormat: '24h', timeZone: 'Asia/Kolkata' })).toBe(
+			'2026-11-21 05:00'
+		);
+		expect(
+			formatTimestamp(ts, { dateFormat: 'iso', timeFormat: '24h', relativeTimestamps: false, timeZone: 'Asia/Tokyo' })
+		).toBe('2026-11-21 08:30');
+		expect(
+			formatApiKeyExpiry(ts, ts - 7_200_000, { dateFormat: 'iso', timeZone: 'Europe/Berlin' })
+		).toBe('Expires 2026-11-21 (in 2h)');
+	});
+
+	it('resolves timezone-aware calendar date bounds, ISO dates, and short timezone labels', () => {
+		const ts = Date.UTC(2026, 10, 20, 23, 30, 0);
+		expect(formatIsoDateInTimeZone(ts, 'UTC')).toBe('2026-11-20');
+		expect(formatIsoDateInTimeZone(ts, 'Europe/Berlin')).toBe('2026-11-21');
+		expect(getZonedDateTimeParts(ts, 'Asia/Tokyo')).toMatchObject({
+			year: 2026,
+			month: 11,
+			day: 21,
+			hour: 8,
+			minute: 30
+		});
+
+		const berlinBounds = zonedDateBoundsMs('2026-11-21', 'Europe/Berlin');
+		expect(berlinBounds).toEqual({
+			startOfDayMs: Date.UTC(2026, 10, 20, 23, 0, 0, 0),
+			endOfDayMs: Date.UTC(2026, 10, 21, 22, 59, 59, 999)
+		});
+		expect(zonedDateBoundsMs('2026-02-30', 'Europe/Berlin')).toBeNull();
+
+		const customKeyExpiry = resolveApiKeyExpiresAtMs(
+			'custom',
+			'2026-11-21',
+			Date.UTC(2026, 10, 20, 12, 0, 0),
+			'Europe/Berlin'
+		);
+		expect(customKeyExpiry).toBe(Date.UTC(2026, 10, 21, 22, 59, 59, 999));
+
+		expect(formatTimeZoneShortLabel('UTC', ts)).toBe('UTC');
+		expect(formatTimeZoneShortLabel('Etc/UTC', ts)).toBe('UTC');
+		expect(formatTimeZoneShortLabel('Europe/Berlin', ts)).toMatch(/^(CET|GMT\+1)$/);
+		expect(formatHourOfDay(0, '24h')).toBe('00:00');
+		expect(formatHourOfDay(0, '12h')).toBe('12:00 AM');
+		expect(formatHourOfDay(15, '12h')).toBe('3:00 PM');
+		expect(formatHourRange(0, 0, '24h')).toBe('00:00–00:59');
+		expect(formatHourRange(0, 0, '12h')).toBe('12:00–12:59 AM');
+		expect(formatHourRange(20, 23, '12h')).toBe('8:00–11:59 PM');
+	});
+
+	it('anchors fillDailyPlaySeries "today" in the specified timezone', () => {
+		// 2026-11-20 23:30 UTC is already 2026-11-21 in Asia/Tokyo (UTC+9)
+		const nowMs = Date.UTC(2026, 10, 20, 23, 30, 0);
+		const filled = fillDailyPlaySeries(
+			[{ date: '2026-11-21', playCount: 2, watchDurationSec: 3_600, media: [], users: [] }],
+			'7d',
+			nowMs,
+			'Asia/Tokyo'
+		);
+		expect(filled).toHaveLength(7);
+		expect(filled[0].date).toBe('2026-11-15');
+		expect(filled.at(-1)?.date).toBe('2026-11-21');
+	});
+
+	it('resolves exact day bounds on midnight DST spring-forward/fall-back transitions, fractional offsets, and skipped days', () => {
+		// Use immutable historical 2024 transitions so assertions remain invariant across ICU tzdata updates.
+		// Africa/Cairo 2024-04-26: spring-forward 00:00 +02 -> 01:00 +03 at 2024-04-25T22:00Z (23-hour day)
+		expect(zonedDateBoundsMs('2024-04-26', 'Africa/Cairo')).toEqual({
+			startOfDayMs: Date.UTC(2024, 3, 25, 22, 0, 0, 0),
+			endOfDayMs: Date.UTC(2024, 3, 26, 20, 59, 59, 999)
+		});
+		// Africa/Cairo 2024-10-31: fall-back 24:00 +03 -> 23:00 +02 at 2024-10-31T21:00Z (25-hour day)
+		expect(zonedDateBoundsMs('2024-10-31', 'Africa/Cairo')).toEqual({
+			startOfDayMs: Date.UTC(2024, 9, 30, 21, 0, 0, 0),
+			endOfDayMs: Date.UTC(2024, 9, 31, 21, 59, 59, 999)
+		});
+		// America/Havana 2024-03-10: midnight spring-forward 00:00 -05 -> 01:00 -04 (23-hour day)
+		expect(zonedDateBoundsMs('2024-03-10', 'America/Havana')).toEqual({
+			startOfDayMs: Date.UTC(2024, 2, 10, 5, 0, 0, 0),
+			endOfDayMs: Date.UTC(2024, 2, 11, 3, 59, 59, 999)
+		});
+		// America/Havana 2024-11-03: midnight fall-back 01:00 -04 -> 00:00 -05 (25-hour day)
+		expect(zonedDateBoundsMs('2024-11-03', 'America/Havana')).toEqual({
+			startOfDayMs: Date.UTC(2024, 10, 3, 4, 0, 0, 0),
+			endOfDayMs: Date.UTC(2024, 10, 4, 4, 59, 59, 999)
+		});
+		// America/Santiago 2024-04-06: end-of-day fall-back 24:00 -03 -> 23:00 -04 (25-hour day)
+		expect(zonedDateBoundsMs('2024-04-06', 'America/Santiago')).toEqual({
+			startOfDayMs: Date.UTC(2024, 3, 6, 3, 0, 0, 0),
+			endOfDayMs: Date.UTC(2024, 3, 7, 3, 59, 59, 999)
+		});
+		// Asia/Kathmandu (+05:45 fractional offset)
+		expect(zonedDateBoundsMs('2024-11-21', 'Asia/Kathmandu')).toEqual({
+			startOfDayMs: Date.UTC(2024, 10, 20, 18, 15, 0, 0),
+			endOfDayMs: Date.UTC(2024, 10, 21, 18, 14, 59, 999)
+		});
+		// Pacific/Apia skipped 2011-12-30 across the International Date Line
+		expect(zonedDateBoundsMs('2011-12-30', 'Pacific/Apia')).toBeNull();
+		// Browser-local fallback uses next-day midnight minus 1ms
+		const localBounds = zonedDateBoundsMs('2024-11-21', null);
+		expect(localBounds).toEqual({
+			startOfDayMs: new Date(2024, 10, 21, 0, 0, 0, 0).getTime(),
+			endOfDayMs: new Date(2024, 10, 22, 0, 0, 0, 0).getTime() - 1
+		});
+	});
+
+	it('falls back to browser-local short label when formatTimeZoneShortLabel receives an invalid timezone', () => {
+		const ts = Date.UTC(2026, 10, 20, 14, 30, 0);
+		expect(formatTimeZoneShortLabel('Mars/Olympus', ts)).toBe(formatTimeZoneShortLabel(null, ts));
+	});
+
+	it('does not permanently poison timezone formatter caches after a transient Intl failure', () => {
+		const ts = Date.UTC(2026, 10, 30, 23, 30, 0); // Dec 1 08:30 in Pacific/Auckland (+13)
+		const spy = vi.spyOn(Intl, 'DateTimeFormat').mockImplementationOnce(function () {
+			throw new RangeError('transient Intl failure');
+		} as unknown as typeof Intl.DateTimeFormat);
+		try {
+			// Transient failure falls back safely without poisoning the cache
+			expect(formatIsoDateInTimeZone(ts, 'Pacific/Auckland')).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+		} finally {
+			spy.mockRestore();
+		}
+		// Subsequent call resolves Pacific/Auckland cleanly (2026-12-01)
+		expect(formatIsoDateInTimeZone(ts, 'Pacific/Auckland')).toBe('2026-12-01');
 	});
 });

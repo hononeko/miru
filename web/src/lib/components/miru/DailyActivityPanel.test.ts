@@ -185,4 +185,50 @@ describe('DailyActivityPanel', () => {
 			'/history?from=2026-11-28T00%3A00%3A00.000Z&to=2026-11-28T23%3A59%3A59.999Z&serverId=srv-plex&userId=u-1'
 		);
 	});
+
+	it('uses timezone-adjusted UTC day bounds in "View plays in log →" on desktop and mobile', async () => {
+		const playsPerDay: DailyPlayStatDto[] = [
+			{
+				date: '2026-11-28',
+				playCount: 3,
+				watchDurationSec: 5_400,
+				media: [],
+				users: []
+			}
+		];
+		const expectedHref =
+			'/history?from=2026-11-27T23%3A00%3A00.000Z&to=2026-11-28T22%3A59%3A59.999Z&serverId=srv-plex&userId=u-1';
+
+		// Desktop
+		render(DailyActivityPanel, {
+			props: {
+				playsPerDay,
+				range: 'all',
+				metric: 'plays',
+				selectedServerId: 'srv-plex',
+				userId: 'u-1',
+				timeZone: 'Europe/Berlin'
+			}
+		});
+		await fireEvent.click(screen.getByRole('button', { name: /Peak: 3 plays/ }));
+		const desktopLink = await screen.findByRole('link', { name: 'View plays in log →' });
+		expect(desktopLink.getAttribute('href')).toBe(expectedHref);
+
+		// Mobile
+		cleanup();
+		mockMobileViewport(true);
+		render(DailyActivityPanel, {
+			props: {
+				playsPerDay,
+				range: 'all',
+				metric: 'plays',
+				selectedServerId: 'srv-plex',
+				userId: 'u-1',
+				timeZone: 'Europe/Berlin'
+			}
+		});
+		const mobileDetail = screen.getByTestId('daily-mobile-detail');
+		const mobileLink = within(mobileDetail).getByRole('link', { name: 'View plays in log →' });
+		expect(mobileLink.getAttribute('href')).toBe(expectedHref);
+	});
 });

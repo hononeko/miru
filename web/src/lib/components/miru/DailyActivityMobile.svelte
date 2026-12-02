@@ -13,7 +13,8 @@
 		formatCalendarMonthDay,
 		formatCount,
 		formatDurationSec,
-		mediaUserLabel
+		mediaUserLabel,
+		zonedDateBoundsMs
 	} from '$lib/utils';
 
 	export interface ViewerLegendEntry {
@@ -34,6 +35,7 @@
 		highlightedViewer: string | null;
 		selectedServerId?: string | null;
 		userId?: string | null;
+		timeZone?: string | null;
 		loading?: boolean;
 		formatTick: (value: number) => string;
 		onToggleByViewer: () => void;
@@ -52,6 +54,7 @@
 		highlightedViewer,
 		selectedServerId = null,
 		userId = null,
+		timeZone = null,
 		loading = false,
 		formatTick,
 		onToggleByViewer,
@@ -71,8 +74,14 @@
 
 	function dayHistoryHref(isoDate: string): string {
 		const params = new URLSearchParams();
-		params.set('from', `${isoDate}T00:00:00.000Z`);
-		params.set('to', `${isoDate}T23:59:59.999Z`);
+		const bounds = zonedDateBoundsMs(isoDate, timeZone ?? preferencesStore.prefs.timeZone ?? 'UTC');
+		if (bounds) {
+			params.set('from', new Date(bounds.startOfDayMs).toISOString());
+			params.set('to', new Date(bounds.endOfDayMs).toISOString());
+		} else {
+			params.set('from', `${isoDate}T00:00:00.000Z`);
+			params.set('to', `${isoDate}T23:59:59.999Z`);
+		}
 		if (selectedServerId) params.set('serverId', selectedServerId);
 		if (userId) params.set('userId', userId);
 		return `/history?${params.toString()}`;

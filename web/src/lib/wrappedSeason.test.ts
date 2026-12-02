@@ -50,4 +50,18 @@ describe('wrappedSeason', () => {
 		// Off-season with historical ?year=2020 deep-link: appends sorted descending and deduplicated
 		expect(getWrappedYearOptions(2020, new Date(2026, 3, 15))).toEqual([2025, 2024, 2023, 2020]);
 	});
+
+	it('evaluates season boundaries and default year in an explicit IANA timezone', () => {
+		// 2026-11-30 23:30 UTC is Nov 30 in UTC, but Dec 1 in Europe/Berlin (+01:00)
+		const nov30LateUtc = new Date(Date.UTC(2026, 10, 30, 23, 30, 0));
+		expect(isWrappedSeason(nov30LateUtc, 'UTC')).toBe(false);
+		expect(isWrappedSeason(nov30LateUtc, 'Europe/Berlin')).toBe(true);
+		expect(getDefaultWrappedYear(nov30LateUtc, 'UTC')).toBe(2025);
+		expect(getDefaultWrappedYear(nov30LateUtc, 'Europe/Berlin')).toBe(2026);
+
+		// 2027-01-07 23:30 UTC is Jan 7 in UTC (still season), but Jan 8 in Europe/Berlin (ended)
+		const jan7LateUtc = new Date(Date.UTC(2027, 0, 7, 23, 30, 0));
+		expect(isWrappedSeason(jan7LateUtc, 'UTC')).toBe(true);
+		expect(isWrappedSeason(jan7LateUtc, 'Europe/Berlin')).toBe(false);
+	});
 });

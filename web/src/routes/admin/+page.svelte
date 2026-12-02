@@ -1348,7 +1348,12 @@
 		e.preventDefault();
 		createKeyError = null;
 		error = null;
-		const expiresAtMs = resolveApiKeyExpiresAtMs(newKeyExpiryPreset, newKeyCustomDate);
+		const expiresAtMs = resolveApiKeyExpiresAtMs(
+			newKeyExpiryPreset,
+			newKeyCustomDate,
+			Date.now(),
+			preferencesStore.prefs.timeZone
+		);
 		if (Number.isNaN(expiresAtMs)) {
 			createKeyError = 'Expiration date must be a valid future date.';
 			return;

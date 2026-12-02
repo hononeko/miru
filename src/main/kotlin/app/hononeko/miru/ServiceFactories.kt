@@ -81,6 +81,7 @@ internal fun createAnalyticsServices(
                 statsCache = statsCache,
                 libraryRepository = libraryRepository,
                 watchedThresholdPercent = watchedThresholdPercent,
+                userPreferencesRepository = userPreferencesRepository,
             ),
         wrapped =
             WrappedStatsService(

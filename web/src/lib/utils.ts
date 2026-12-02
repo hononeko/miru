@@ -12,10 +12,272 @@ export interface UserDateTimePrefs {
 	timeFormat?: TimeFormatPreference;
 	dateFormat?: DateFormatPreference;
 	relativeTimestamps?: boolean;
+	timeZone?: string | null;
+}
+
+export interface ZonedDateTimeParts {
+	year: number;
+	month: number;
+	day: number;
+	hour: number;
+	minute: number;
+	second: number;
 }
 
 const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const ISO_CALENDAR_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const UTC_ZONE_IDS = new Set(['utc', 'etc/utc', 'z', 'gmt', 'etc/gmt', 'etc/gmt+0', 'etc/gmt-0', 'gmt0']);
+
+const zonedPartsFormatterCache = new Map<string, Intl.DateTimeFormat>();
+const shortTzFormatterCache = new Map<string, Intl.DateTimeFormat>();
+
+function normalizeTimeZoneId(timeZone?: string | null): string | null {
+	if (typeof timeZone !== 'string') return null;
+	const trimmed = timeZone.trim();
+	return trimmed.length > 0 ? trimmed : null;
+}
+
+function getZonedPartsFormatter(timeZone: string): Intl.DateTimeFormat | null {
+	const cached = zonedPartsFormatterCache.get(timeZone);
+	if (cached) return cached;
+	try {
+		const formatter = new Intl.DateTimeFormat('en-US', {
+			timeZone,
+			year: 'numeric',
+			month: '2-digit',
+			day: '2-digit',
+			hour: '2-digit',
+			minute: '2-digit',
+			second: '2-digit',
+			hourCycle: 'h23'
+		});
+		if (typeof formatter.formatToParts !== 'function') return null;
+		zonedPartsFormatterCache.set(timeZone, formatter);
+		return formatter;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Extracts calendar/clock components for `timestampMs` in the given IANA `timeZone`,
+ * falling back to the browser's local timezone when `timeZone` is omitted, blank, or unsupported.
+ */
+export function getZonedDateTimeParts(
+	timestampMs: number,
+	timeZone?: string | null
+): ZonedDateTimeParts {
+	const tz = normalizeTimeZoneId(timeZone);
+	if (tz) {
+		const formatter = getZonedPartsFormatter(tz);
+		if (formatter) {
+			const parts = formatter.formatToParts(new Date(timestampMs));
+			let year = 0;
+			let month = 1;
+			let day = 1;
+			let hour = 0;
+			let minute = 0;
+			let second = 0;
+			for (const p of parts) {
+				if (p.type === 'year') year = Number(p.value);
+				else if (p.type === 'month') month = Number(p.value);
+				else if (p.type === 'day') day = Number(p.value);
+				else if (p.type === 'hour') hour = Number(p.value) % 24;
+				else if (p.type === 'minute') minute = Number(p.value);
+				else if (p.type === 'second') second = Number(p.value);
+			}
+			return { year, month, day, hour, minute, second };
+		}
+	}
+	const d = new Date(timestampMs);
+	return {
+		year: d.getFullYear(),
+		month: d.getMonth() + 1,
+		day: d.getDate(),
+		hour: d.getHours(),
+		minute: d.getMinutes(),
+		second: d.getSeconds()
+	};
+}
+
+function getShortTzFormatter(cacheKey: string, tz: string | null): Intl.DateTimeFormat | null {
+	const cached = shortTzFormatterCache.get(cacheKey);
+	if (cached) return cached;
+	try {
+		const formatter = new Intl.DateTimeFormat('en-US', {
+			...(tz ? { timeZone: tz } : {}),
+			timeZoneName: 'short'
+		});
+		if (typeof formatter.formatToParts !== 'function') return null;
+		shortTzFormatterCache.set(cacheKey, formatter);
+		return formatter;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Returns a short, human-readable timezone label (e.g. `UTC`, `CET`, `EST`, `GMT+2`, `GMT+5:30`)
+ * for `timeZone` (or the browser's local timezone when omitted, blank, or unsupported) at `atMs`.
+ */
+export function formatTimeZoneShortLabel(
+	timeZone?: string | null,
+	atMs = Date.now()
+): string {
+	const tz = normalizeTimeZoneId(timeZone);
+	if (tz && UTC_ZONE_IDS.has(tz.toLowerCase())) return 'UTC';
+	// If `tz` is unsupported by Intl, fall back to browser-local so the label matches `getZonedDateTimeParts`.
+	const formatter =
+		(tz ? getShortTzFormatter(tz, tz) : null) ?? getShortTzFormatter('__local__', null);
+	if (formatter) {
+		try {
+			const label = formatter
+				.formatToParts(new Date(atMs))
+				.find((part) => part.type === 'timeZoneName')
+				?.value?.trim();
+			if (label) {
+				if (UTC_ZONE_IDS.has(label.toLowerCase())) return 'UTC';
+				return label;
+			}
+		} catch {
+			// Fall through to Local fallback
+		}
+	}
+	return 'Local';
+}
+
+/** Formats `timestampMs` as an ISO-8601 calendar date (`YYYY-MM-DD`) in `timeZone` (or browser local). */
+export function formatIsoDateInTimeZone(
+	timestampMs = Date.now(),
+	timeZone?: string | null
+): string {
+	const parts = getZonedDateTimeParts(timestampMs, timeZone);
+	return `${parts.year}-${pad2(parts.month)}-${pad2(parts.day)}`;
+}
+
+function calendarDateKey(year: number, month: number, day: number): number {
+	return year * 10_000 + month * 100 + day;
+}
+
+function zonedDateKey(timestampMs: number, timeZone: string): number {
+	const parts = getZonedDateTimeParts(timestampMs, timeZone);
+	return calendarDateKey(parts.year, parts.month, parts.day);
+}
+
+/** Resolves the earliest UTC epoch ms whose local calendar date in `timeZone` is `>= YYYY-MM-DD`. */
+function zonedMidnightMs(year: number, month: number, day: number, timeZone: string): number {
+	const targetKey = calendarDateKey(year, month, day);
+	const targetUtcMs = Date.UTC(year, month - 1, day, 0, 0, 0, 0);
+
+	// Fast path: 1–2 offset steps, accepted only when verified as the exact first millisecond of targetKey.
+	let guess = targetUtcMs;
+	for (let i = 0; i < 2; i++) {
+		const parts = getZonedDateTimeParts(guess, timeZone);
+		const shownAsUtc = Date.UTC(
+			parts.year,
+			parts.month - 1,
+			parts.day,
+			parts.hour,
+			parts.minute,
+			parts.second
+		);
+		guess += targetUtcMs - shownAsUtc;
+		if (
+			zonedDateKey(guess, timeZone) === targetKey &&
+			zonedDateKey(guess - 1, timeZone) < targetKey
+		) {
+			return guess;
+		}
+	}
+
+	// Exact fallback for midnight DST transitions (spring-forward gaps, fall-back overlaps, skipped days):
+	// binary search in 1-second steps over ±16h for the earliest instant with local date >= targetKey.
+	const SEARCH_WINDOW_SEC = 16 * 3_600;
+	let lo = Math.floor(targetUtcMs / 1000) - SEARCH_WINDOW_SEC;
+	let hi = Math.floor(targetUtcMs / 1000) + SEARCH_WINDOW_SEC;
+	while (lo < hi) {
+		const mid = Math.floor((lo + hi) / 2);
+		if (zonedDateKey(mid * 1000, timeZone) >= targetKey) {
+			hi = mid;
+		} else {
+			lo = mid + 1;
+		}
+	}
+	return lo * 1000;
+}
+
+/**
+ * Parses an ISO-8601 calendar date (`YYYY-MM-DD`) into inclusive `[startOfDayMs, endOfDayMs]` UTC bounds
+ * in `timeZone` (or browser local time when `timeZone` is omitted/blank).
+ */
+export function zonedDateBoundsMs(
+	dateStr: string,
+	timeZone?: string | null
+): { startOfDayMs: number; endOfDayMs: number } | null {
+	const parsed = parseIsoCalendarDate(dateStr);
+	if (!parsed) return null;
+	const year = Number(parsed.year);
+	const month = parsed.month;
+	const day = parsed.day;
+	// Verify calendar validity (rejects e.g. 2026-02-30)
+	const utcCheck = new Date(Date.UTC(year, month - 1, day));
+	if (
+		utcCheck.getUTCFullYear() !== year ||
+		utcCheck.getUTCMonth() !== month - 1 ||
+		utcCheck.getUTCDate() !== day
+	) {
+		return null;
+	}
+	const tz = normalizeTimeZoneId(timeZone);
+	if (!tz || !getZonedPartsFormatter(tz)) {
+		const startOfDayMs = new Date(year, month - 1, day, 0, 0, 0, 0).getTime();
+		const nextDayStartMs = new Date(year, month - 1, day + 1, 0, 0, 0, 0).getTime();
+		if (nextDayStartMs <= startOfDayMs) return null;
+		return { startOfDayMs, endOfDayMs: nextDayStartMs - 1 };
+	}
+	const startOfDayMs = zonedMidnightMs(year, month, day, tz);
+	const nextUtc = new Date(Date.UTC(year, month - 1, day + 1));
+	const nextDayStartMs = zonedMidnightMs(
+		nextUtc.getUTCFullYear(),
+		nextUtc.getUTCMonth() + 1,
+		nextUtc.getUTCDate(),
+		tz
+	);
+	if (nextDayStartMs <= startOfDayMs) return null;
+	return { startOfDayMs, endOfDayMs: nextDayStartMs - 1 };
+}
+
+/** Formats an hour of day (0–23) as `HH:00` (24h) or `12:00 AM` (12h). */
+export function formatHourOfDay(hour: number, timeFormat: TimeFormatPreference = '24h'): string {
+	const safe = ((Math.floor(hour) % 24) + 24) % 24;
+	if (timeFormat === '12h') {
+		const period = safe >= 12 ? 'PM' : 'AM';
+		const hour12 = safe % 12 === 0 ? 12 : safe % 12;
+		return `${hour12}:00 ${period}`;
+	}
+	return `${pad2(safe)}:00`;
+}
+
+/** Formats an inclusive hour range (e.g. `00:00–00:59` or `12:00–12:59 AM`, `00:00–03:59` or `12:00 AM–3:59 AM`). */
+export function formatHourRange(
+	startHour: number,
+	endHour: number,
+	timeFormat: TimeFormatPreference = '24h'
+): string {
+	const s = ((Math.floor(startHour) % 24) + 24) % 24;
+	const e = ((Math.floor(endHour) % 24) + 24) % 24;
+	if (timeFormat === '12h') {
+		const sPeriod = s >= 12 ? 'PM' : 'AM';
+		const ePeriod = e >= 12 ? 'PM' : 'AM';
+		const s12 = s % 12 === 0 ? 12 : s % 12;
+		const e12 = e % 12 === 0 ? 12 : e % 12;
+		if (sPeriod === ePeriod) {
+			return `${s12}:00–${e12}:59 ${ePeriod}`;
+		}
+		return `${s12}:00 ${sPeriod}–${e12}:59 ${ePeriod}`;
+	}
+	return `${pad2(s)}:00–${pad2(e)}:59`;
+}
 
 function pad2(n: number): string {
 	return String(n).padStart(2, '0');
@@ -74,28 +336,34 @@ export function getCalendarDateAxisParts(
 	return { dayLabel };
 }
 
-function formatDatePart(d: Date, dateFormat: DateFormatPreference = 'iso'): string {
-	const year = d.getFullYear();
-	const month = d.getMonth();
-	const day = d.getDate();
+function formatDatePart(
+	timestampMs: number,
+	dateFormat: DateFormatPreference = 'iso',
+	timeZone?: string | null
+): string {
+	const { year, month, day } = getZonedDateTimeParts(timestampMs, timeZone);
 	if (dateFormat === 'mdy') {
-		return `${MONTH_SHORT[month]} ${day}, ${year}`;
+		return `${MONTH_SHORT[month - 1]} ${day}, ${year}`;
 	}
 	if (dateFormat === 'dmy') {
-		return `${pad2(day)}/${pad2(month + 1)}/${year}`;
+		return `${pad2(day)}/${pad2(month)}/${year}`;
 	}
-	return `${year}-${pad2(month + 1)}-${pad2(day)}`;
+	return `${year}-${pad2(month)}-${pad2(day)}`;
 }
 
-function formatTimePart(d: Date, timeFormat: TimeFormatPreference = '24h'): string {
-	const hours = d.getHours();
-	const minutes = pad2(d.getMinutes());
+function formatTimePart(
+	timestampMs: number,
+	timeFormat: TimeFormatPreference = '24h',
+	timeZone?: string | null
+): string {
+	const { hour, minute } = getZonedDateTimeParts(timestampMs, timeZone);
+	const minutes = pad2(minute);
 	if (timeFormat === '12h') {
-		const period = hours >= 12 ? 'PM' : 'AM';
-		const hour12 = hours % 12 === 0 ? 12 : hours % 12;
+		const period = hour >= 12 ? 'PM' : 'AM';
+		const hour12 = hour % 12 === 0 ? 12 : hour % 12;
 		return `${hour12}:${minutes} ${period}`;
 	}
-	return `${pad2(hours)}:${minutes}`;
+	return `${pad2(hour)}:${minutes}`;
 }
 
 export function cn(...inputs: ClassValue[]): string {
@@ -201,8 +469,7 @@ export function formatDateTime(
 	prefs?: UserDateTimePrefs
 ): string {
 	if (!timestampMs) return '—';
-	const d = new Date(timestampMs);
-	return `${formatDatePart(d, prefs?.dateFormat)} ${formatTimePart(d, prefs?.timeFormat)}`;
+	return `${formatDatePart(timestampMs, prefs?.dateFormat, prefs?.timeZone)} ${formatTimePart(timestampMs, prefs?.timeFormat, prefs?.timeZone)}`;
 }
 
 export function formatRelativeTime(
@@ -224,7 +491,7 @@ export function formatRelativeTime(
 	if (diffHr < 24) return `${diffHr}h ago`;
 	const diffDays = Math.floor(diffHr / 24);
 	if (diffDays < 30) return `${diffDays}d ago`;
-	return formatDatePart(new Date(timestampMs), prefs?.dateFormat);
+	return formatDatePart(timestampMs, prefs?.dateFormat, prefs?.timeZone);
 }
 
 const MINUTE_MS = 60_000;
@@ -388,13 +655,15 @@ function utcEpochDayToIsoDate(epochDay: number): string {
 }
 
 /**
- * Expands sparse daily play stats so every UTC day in a range (`7d`, `30d`, `90d`, or `all`) has a slot,
- * filling missing days with zero plays/duration. Returns `[]` when there are no plays in the range.
+ * Expands sparse daily play stats so every calendar day in a range (`7d`, `30d`, `90d`, or `all`) has a slot,
+ * filling missing days with zero plays/duration. Anchors "today" in `timeZone` when provided (UTC otherwise).
+ * Returns `[]` when there are no plays in the range.
  */
 export function fillDailyPlaySeries(
 	days: DailyPlayStatDto[],
 	range: StatsRange,
-	nowMs = Date.now()
+	nowMs = Date.now(),
+	timeZone?: string | null
 ): DailyPlayStatDto[] {
 	if (days.length === 0) return [];
 
@@ -422,7 +691,11 @@ export function fillDailyPlaySeries(
 		startDay = minDataDay;
 		endDay = maxDataDay;
 	} else {
-		const todayDay = Math.floor(nowMs / MILLIS_PER_DAY);
+		const todayDay =
+			timeZone !== undefined
+				? (isoDateToUtcEpochDay(formatIsoDateInTimeZone(nowMs, timeZone)) ??
+					Math.floor(nowMs / MILLIS_PER_DAY))
+				: Math.floor(nowMs / MILLIS_PER_DAY);
 		if (maxDataDay >= todayDay - (rangeDays - 1) && maxDataDay <= todayDay) {
 			endDay = todayDay;
 			startDay = Math.min(minDataDay, todayDay - (rangeDays - 1));
@@ -541,7 +814,8 @@ export const API_KEY_EXPIRY_PRESETS: ReadonlyArray<{ value: ApiKeyExpiryPreset; 
 export function resolveApiKeyExpiresAtMs(
 	preset: ApiKeyExpiryPreset,
 	customDate = '',
-	nowMs = Date.now()
+	nowMs = Date.now(),
+	timeZone?: string | null
 ): number | null {
 	switch (preset) {
 		case 'never':
@@ -555,22 +829,9 @@ export function resolveApiKeyExpiresAtMs(
 		case '365d':
 			return nowMs + 365 * MILLIS_PER_DAY;
 		case 'custom': {
-			const trimmed = customDate.trim();
-			const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
-			if (!match) return Number.NaN;
-			const year = Number(match[1]);
-			const month = Number(match[2]);
-			const day = Number(match[3]);
-			const target = new Date(year, month - 1, day, 23, 59, 59, 999);
-			if (
-				target.getFullYear() !== year ||
-				target.getMonth() !== month - 1 ||
-				target.getDate() !== day
-			) {
-				return Number.NaN;
-			}
-			const ts = target.getTime();
-			return ts > nowMs ? ts : Number.NaN;
+			const bounds = zonedDateBoundsMs(customDate, timeZone);
+			if (!bounds) return Number.NaN;
+			return bounds.endOfDayMs > nowMs ? bounds.endOfDayMs : Number.NaN;
 		}
 	}
 }
@@ -590,7 +851,7 @@ export function formatApiKeyExpiry(
 	prefs?: UserDateTimePrefs
 ): string {
 	if (expiresAtMs == null) return 'Never expires';
-	const dateText = formatDatePart(new Date(expiresAtMs), prefs?.dateFormat);
+	const dateText = formatDatePart(expiresAtMs, prefs?.dateFormat, prefs?.timeZone);
 	if (expiresAtMs <= nowMs) {
 		if (prefs?.relativeTimestamps === false) {
 			return `Expired ${dateText}`;

@@ -97,11 +97,26 @@ class PlexUserSyncService(
             var syncedCount = 0
             val listedExternalIds = HashSet<String>()
             val newlyAddedUsers = mutableListOf<UserRecord>()
+            val hasResolvedPlexAdmin =
+                adapter.serverType.equals(PLEX_SERVER_TYPE, ignoreCase = true) &&
+                    existingByExternalId.values.any {
+                        it.isAdmin && it.externalUserId != LOCAL_PLEX_OWNER_EXTERNAL_ID && !it.isDeactivated
+                    }
             for (mediaUser in roster.users) {
                 val externalId = mediaUser.externalId.trim()
                 if (externalId.isEmpty()) continue
 
                 val existing = existingByExternalId[externalId]
+                val isUnresolvedLocalOwner = existing == null && mediaUser.isAdmin && externalId == LOCAL_PLEX_OWNER_EXTERNAL_ID
+                if (isUnresolvedLocalOwner && hasResolvedPlexAdmin) {
+                    logger.warn(
+                        "Skipping local Plex owner fallback (externalId={}) during user sync: " +
+                            "server {} already has a resolved admin user",
+                        externalId,
+                        serverId,
+                    )
+                    continue
+                }
                 val merged =
                     mergeUserRecord(
                         serverId = serverId,
@@ -245,5 +260,7 @@ class PlexUserSyncService(
 
     companion object {
         val DEFAULT_SYNC_INTERVAL: Duration = 1.hours
+        private const val PLEX_SERVER_TYPE = "plex"
+        private const val LOCAL_PLEX_OWNER_EXTERNAL_ID = "1"
     }
 }

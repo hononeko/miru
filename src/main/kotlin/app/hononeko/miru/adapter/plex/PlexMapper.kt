@@ -101,6 +101,8 @@ object PlexMapper {
         plexTvUser: PlexTvUserDto? = null,
         plexTvFriends: List<PlexTvFriendDto>? = null,
         sharedUserIds: Set<Long>? = null,
+        fallbackOwner: MediaUser? = null,
+        allowLocalOwnerFallback: Boolean = true,
     ): List<MediaUser> {
         val friendsById = plexTvFriends.orEmpty().associateBy { it.id }
         val accessibleUserIds: Set<Long>? =
@@ -118,7 +120,12 @@ object PlexMapper {
             .forEach { account ->
                 val mapped =
                     if (account.id == LOCAL_OWNER_ACCOUNT_ID) {
-                        mergeOwnerAccount(account = account, plexTvUser = plexTvUser)
+                        resolveMappedOwner(
+                            account = account,
+                            plexTvUser = plexTvUser,
+                            fallbackOwner = fallbackOwner,
+                            allowLocalOwnerFallback = allowLocalOwnerFallback,
+                        ) ?: return@forEach
                     } else {
                         val friend = friendsById[account.id]
                         if (!hasAccess(account.id) || (friend == null && isUnnamedOrPlaceholderAccount(account))) {
@@ -133,6 +140,8 @@ object PlexMapper {
 
         if (plexTvUser != null && plexTvUser.id > 0L && seenIds.add(plexTvUser.id.toString())) {
             users += mergeOwnerAccount(account = null, plexTvUser = plexTvUser)
+        } else if (plexTvUser == null && fallbackOwner != null && seenIds.add(fallbackOwner.externalId)) {
+            users += fallbackOwner
         }
 
         plexTvFriends
@@ -151,6 +160,22 @@ object PlexMapper {
 
         return users
     }
+
+    private fun resolveMappedOwner(
+        account: PlexAccountDto,
+        plexTvUser: PlexTvUserDto?,
+        fallbackOwner: MediaUser?,
+        allowLocalOwnerFallback: Boolean,
+    ): MediaUser? =
+        when {
+            plexTvUser != null -> mergeOwnerAccount(account = account, plexTvUser = plexTvUser)
+            fallbackOwner != null ->
+                fallbackOwner.copy(
+                    thumbUrl = fallbackOwner.thumbUrl ?: account.thumb?.trim()?.takeIf { it.isNotEmpty() },
+                )
+            allowLocalOwnerFallback -> mergeOwnerAccount(account = account, plexTvUser = null)
+            else -> null
+        }
 
     private fun isUnnamedOrPlaceholderAccount(account: PlexAccountDto): Boolean {
         val trimmedName = account.name?.trim().orEmpty()

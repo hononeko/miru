@@ -503,6 +503,56 @@ class PlexUserSyncServiceTest :
             userRepo.findByExternalId("srv-1", "4004").shouldBeRight()!!.id shouldBe "roommate"
         }
 
+        test("syncOnce skips creating a duplicate local Plex owner id 1 when a resolved Plex admin already exists") {
+            val userRepo = InMemorySyncUserRepository()
+            userRepo
+                .upsert(
+                    UserRecord(
+                        id = "owner-id",
+                        serverId = "srv-1",
+                        externalUserId = "99887766",
+                        username = "Vehkiya",
+                        displayName = "Sergiu",
+                        email = "sergiu@kerrlab.app",
+                        isAdmin = true,
+                        createdAtMs = 1_000L,
+                        updatedAtMs = 1_000L,
+                    ),
+                ).shouldBeRight()
+
+            val adapter =
+                FakeUserAdapter(rosterComplete = true) {
+                    listOf(
+                        MediaUser(externalId = "1", username = "Vehkiya", displayName = "Vehkiya", isAdmin = true),
+                        MediaUser(externalId = "2002", username = "yuki", displayName = "Yuki", isAdmin = false),
+                    ).right()
+                }
+            val service =
+                PlexUserSyncService(
+                    adapter = adapter,
+                    serverIdProvider = { "srv-1".right() },
+                    userRepository = userRepo,
+                    clock = { 10_000L },
+                )
+
+            service.syncOnce().shouldBeRight() shouldBe 1
+            userRepo.findByExternalId("srv-1", "1").shouldBeRight() shouldBe null
+            userRepo.findByExternalId("srv-1", "99887766").shouldBeRight()!!.deactivatedAtMs shouldBe null
+            userRepo.findByExternalId("srv-1", "2002").shouldBeRight()!!.username shouldBe "yuki"
+
+            // Offline server with no resolved Plex admin yet still allows local owner id 1.
+            val offlineRepo = InMemorySyncUserRepository()
+            val offlineService =
+                PlexUserSyncService(
+                    adapter = adapter,
+                    serverIdProvider = { "srv-offline".right() },
+                    userRepository = offlineRepo,
+                    clock = { 10_000L },
+                )
+            offlineService.syncOnce().shouldBeRight() shouldBe 2
+            offlineRepo.findByExternalId("srv-offline", "1").shouldBeRight()!!.isAdmin shouldBe true
+        }
+
         test("handles unconfigured or failing adapter cleanly and runs periodic 1-hour loop") {
             runTest {
                 val userRepo = InMemorySyncUserRepository()

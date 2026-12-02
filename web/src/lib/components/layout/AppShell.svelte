@@ -828,10 +828,10 @@
 				</a>
 			</div>
 		{:else}
-			<div class="animate-fade-in flex min-w-[239px] flex-col gap-2.5 px-4 motion-reduce:animate-none">
+			<div class="animate-fade-in flex min-w-[239px] flex-col gap-2.5 px-3.5 motion-reduce:animate-none">
 				{#if serversStore.hasMultipleServers}
 					<div class="flex flex-col rounded-lg border border-border bg-canvas" data-testid="sidebar-server-status">
-						<div class="flex flex-col gap-2 px-3 pt-2 pb-2.5">
+						<div class="flex flex-col gap-2.5 px-3 py-2.5">
 							<p class="whitespace-nowrap font-heading text-xs font-semibold text-fg-muted">
 								Media servers
 							</p>
@@ -876,17 +876,17 @@
 					</div>
 				{/if}
 
-				<div class="rounded-lg border border-border bg-elevated">
+				<div class="rounded-lg border border-border bg-canvas">
 					<a
 						href="/profile"
 						onclick={handleNavLinkClick}
 						aria-current={profileRouteActive ? 'page' : undefined}
 						title={authStore.principal ? `${principalLabel} — Profile` : 'Profile'}
 						class={cn(
-							'flex min-w-0 items-center gap-2.5 rounded-t-[7px] px-2.5 py-2 text-left transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
+							'group flex min-w-0 items-center gap-2.5 rounded-t-[7px] px-3 py-2.5 text-left transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring',
 							profileRouteActive
 								? 'bg-primary-soft text-fg-primary'
-								: 'hover:bg-surface'
+								: 'hover:bg-elevated active:bg-elevated/80'
 						)}
 					>
 						<!-- The visible name and role start the link's name (WCAG 2.5.3); the avatar repeats the name -->
@@ -895,40 +895,57 @@
 							alt=""
 							fallbackLabel={principalLabel}
 							variant="avatar"
-							class={cn('h-7 w-7 shrink-0 text-xs', profileRouteActive && 'ring-1 ring-primary')}
+							class={cn(
+								'h-8 w-8 shrink-0 text-xs ring-1 transition-shadow duration-150 motion-reduce:transition-none',
+								profileRouteActive ? 'ring-primary' : 'ring-border group-hover:ring-border-strong'
+							)}
 						/>
 						<div class="min-w-0 flex-1">
-							<p class="truncate font-heading text-xs font-semibold text-fg-primary">
+							<p class="truncate font-heading text-[13px] leading-tight font-semibold text-fg-primary">
 								{principalLabel}
 							</p>
-							<p class={cn('text-xs', profileRouteActive ? 'font-medium text-primary-text' : 'text-fg-muted')}>
+							<p
+								class={cn(
+									'mt-0.5 text-xs leading-tight',
+									profileRouteActive ? 'font-medium text-primary-text' : 'text-fg-muted'
+								)}
+							>
 								{authStore.principal?.role === 'ADMIN' ? 'Admin' : 'User'}
 							</p>
 						</div>
+						<ChevronRight
+							aria-hidden="true"
+							class={cn(
+								'h-3.5 w-3.5 shrink-0 transition-[transform,color] duration-150 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
+								profileRouteActive
+									? 'text-primary-text'
+									: 'text-fg-muted group-hover:translate-x-0.5 group-hover:text-fg-primary'
+							)}
+						/>
 						<span class="sr-only">Profile</span>
 					</a>
-					<div class="flex items-center justify-between gap-1 border-t border-border px-1.5 py-1">
+					<div class="flex items-center gap-1 border-t border-border p-1">
 						<button
 							type="button"
 							onclick={handleQuickPreferencesClick}
 							aria-label="Quick preferences"
 							title="Quick preferences"
-							class="inline-flex h-8 flex-1 cursor-pointer items-center justify-center rounded-md text-fg-secondary transition-[background-color,color,transform] duration-150 hover:bg-surface hover:text-fg-primary active:scale-95 motion-reduce:transition-none motion-reduce:active:scale-100"
+							class="inline-flex h-8 flex-1 cursor-pointer items-center justify-center rounded-md text-fg-secondary transition-[background-color,color,transform] duration-150 hover:bg-elevated hover:text-fg-primary active:scale-95 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
 						>
-							<SlidersHorizontal class="h-3.5 w-3.5" />
+							<SlidersHorizontal aria-hidden="true" class="h-4 w-4" />
 						</button>
 						<button
 							type="button"
 							onclick={() => void preferencesStore.toggleTheme()}
 							aria-label="Toggle color theme"
 							title={themeStore.resolved === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-							class="inline-flex h-8 flex-1 cursor-pointer items-center justify-center rounded-md text-fg-secondary transition-[background-color,color,transform] duration-150 hover:bg-surface hover:text-fg-primary active:scale-95 motion-reduce:transition-none motion-reduce:active:scale-100"
+							class="inline-flex h-8 flex-1 cursor-pointer items-center justify-center rounded-md text-fg-secondary transition-[background-color,color,transform] duration-150 hover:bg-elevated hover:text-fg-primary active:scale-95 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
 						>
 							{#key themeStore.resolved}
 								{#if themeStore.resolved === 'dark'}
-									<Sun class="animate-icon-pop h-3.5 w-3.5" />
+									<Sun aria-hidden="true" class="animate-icon-pop h-4 w-4" />
 								{:else}
-									<Moon class="animate-icon-pop h-3.5 w-3.5" />
+									<Moon aria-hidden="true" class="animate-icon-pop h-4 w-4" />
 								{/if}
 							{/key}
 						</button>
@@ -938,9 +955,9 @@
 									type="button"
 									aria-label="Sign out"
 									title="Sign out"
-									class="inline-flex h-8 flex-1 cursor-pointer items-center justify-center rounded-md text-fg-secondary transition-[background-color,color,transform] duration-150 hover:bg-danger-soft hover:text-danger active:scale-95 motion-reduce:transition-none motion-reduce:active:scale-100 data-[state=open]:bg-danger-soft data-[state=open]:text-danger"
+									class="inline-flex h-8 flex-1 cursor-pointer items-center justify-center rounded-md text-fg-secondary transition-[background-color,color,transform] duration-150 hover:bg-danger-soft hover:text-danger active:scale-95 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 data-[state=open]:bg-danger-soft data-[state=open]:text-danger"
 								>
-									<LogOut class="h-3.5 w-3.5" />
+									<LogOut aria-hidden="true" class="h-4 w-4" />
 								</Popover.Trigger>
 								<Popover.Portal>
 									<Popover.Content

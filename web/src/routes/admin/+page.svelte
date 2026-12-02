@@ -1428,7 +1428,7 @@
 <div class="flex flex-col gap-5">
 	<PageHeader
 		title="Admin"
-		subtitle="Manage media servers, API keys, guardrails, webhooks, and Tautulli imports"
+		subtitle="Manage media servers, API keys, guardrails, webhooks, scheduled tasks, and Tautulli imports"
 	/>
 
 	{#if error}

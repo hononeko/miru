@@ -8,9 +8,9 @@ mounted in `Application.kt` (`miruModule` / `registerAuthenticatedRoutes`). Addi
 
 | Route File | URL Prefix / Paths | Auth Tier | Backing Service / DTOs |
 |---|---|---|---|
-| `SystemRoutes.kt` | `/healthz`, `/readyz`, `/api/v1/openapi.yaml`, `/api/v1/admin/system/update` | Public (probes/OpenAPI), `ADMIN` (`/admin/system/update`) | `ReadinessService`, `ReleaseCheckService`, `SystemUpdateDtos.kt`; serves `src/main/resources/openapi/openapi.yaml` |
+| `SystemRoutes.kt` | `/healthz`, `/readyz`, `/api/v1/openapi.yaml`, `/api/v1/admin/system/update` | Probes (unscoped), `publicApi` (OpenAPI), `requireAdmin` (`/admin/system/update`) | `ReadinessService`, `ReleaseCheckService`, `SystemUpdateDtos.kt`; serves `src/main/resources/openapi/openapi.yaml` |
 | `MetricsRoutes.kt` | `/metrics` | Public (opt-in; separate port by default) | `MiruMetricsService`; dedicated Netty server if `METRICS_PORT != MIRU_PORT` |
-| `AuthRoutes.kt` | `/api/v1/auth/*` (incl. `/me/profile`, `/me/avatar`, `/me/preferences`), `/api/v1/admin/accounts/*`, `/api/v1/admin/api-keys/*` | Public (providers/setup/login/logout/oidc), Auth (`/me*`), `ADMIN` (accounts/keys) | `AuthService`, `OidcAuthService`, `AuthRateLimiter`, `AuthDtos.kt` |
+| `AuthRoutes.kt` | `/api/v1/auth/*` (incl. `/me/profile`, `/me/avatar`, `/me/preferences`, `/me/password`), `/api/v1/admin/accounts/*`, `/api/v1/admin/api-keys/*` | `publicApi` (`LOCAL_LOGIN`/`OIDC` gated where applicable), `requireAuth` (`/me*`, `LOCAL_LOGIN` on `/me/password`), `requireAdmin` (accounts/keys, `LOCAL_LOGIN` on `POST /accounts` & `/{id}/activate`) | `AuthService`, `OidcAuthService`, `AuthRateLimiter`, `AuthDtos.kt` |
 | `ServerRoutes.kt` | `/api/v1/servers`, `/api/v1/admin/servers/*` | Auth (list), `ADMIN` (status/edit/disconnect/delete) | `MediaServerRegistry`, `MediaServerManagementService`, `ServerDtos.kt` |
 | `PlexOAuthRoutes.kt` | `/api/v1/admin/plex/*` | `ADMIN` | `PlexOAuthService`, `PlexOAuthDtos.kt` |
 | `JellyfinQuickConnectRoutes.kt` | `/api/v1/admin/jellyfin/*` | `ADMIN` | `JellyfinQuickConnectService`, `JellyfinQuickConnectDtos.kt` |
@@ -23,7 +23,7 @@ mounted in `Application.kt` (`miruModule` / `registerAuthenticatedRoutes`). Addi
 | `WebhookRoutes.kt` | `/api/v1/admin/webhooks*` | `ADMIN` | `WebhookService`, `WebhookDtos.kt` |
 | `ScheduledJobRoutes.kt` | `/api/v1/admin/jobs*` | `ADMIN` (`PATCH`/`POST` also `leaderOnly`) | `ScheduledJobService`, `ScheduledJobDtos.kt` |
 | `AdminImportRoutes.kt` | `/api/v1/admin/imports/tautulli*` (multipart `/tautulli`, chunked `/uploads*` & `/jobs/{jobId}`) | `ADMIN` | `TautulliImporterService`, `TautulliImportJobManager` (legacy 256 MiB multipart + 8 MiB chunked compressed staging up to 1 GiB + async polling) |
-| `TautulliCompatRoutes.kt` | `/api/v2` (opt-in `ENABLE_TAUTULLI_COMPAT_API`) | `ADMIN` API key (`apikey` query or `X-Api-Key`) | `TautulliCompatService`, `TautulliCompatJson.kt`; Kometa & Seerr compat envelope, see `docs/tautulli-api.md` |
+| `TautulliCompatRoutes.kt` | `/api/v2` (opt-in `ENABLE_TAUTULLI_COMPAT_API`) | `requireApiKey(MiruRole.ADMIN, queryParam = "apikey")` (`apikey` query or `X-Api-Key`) | `TautulliCompatService`, `TautulliCompatJson.kt`; Kometa & Seerr compat envelope, see `docs/tautulli-api.md` |
 | `StaticWebRoutes.kt` | `/{path...}` (when `STATIC_WEB_DIR` has `index.html`) | Public (SPA shell fallback, reserves `api`/`healthz`/`readyz`) | Precompressed `.br`/`.gz` negotiation + immutable asset caching |
 
 Exact paths for route modules: `src/main/kotlin/app/hononeko/miru/http/<File>.kt` (shared DTO helpers in `HttpDtoSupport.kt`) and `src/main/kotlin/app/hononeko/miru/analytics/http/<File>.kt`.
@@ -61,3 +61,4 @@ Exact paths for route modules: `src/main/kotlin/app/hononeko/miru/http/<File>.kt
   `SessionEventFrames` (`session_started` / `session_updated` / `session_stopped`), scoped `ServerStatusFrames`
   (`server_status`), and keepalive `heartbeat` events. Excluded from Ktor gzip/deflate in `Application.kt`.
 - **Follower guard:** `LeaderOnlyPlugin.kt` (`Route.leaderOnly`) returns `503 Service Unavailable` + `Retry-After` on SSE and leader-only mutating routes while standing by as a follower.
+- **Centralized auth policies & fail-closed audit:** `Application.kt` installs `MiruAuthContext` once via `installMiruAuth(...)`, routes declare `publicApi` / `requireAuth` / `requireAdmin` / `requireApiKey` without threading `authService`/`authMode`, and `verifyApiRouteAuthPolicies(this)` asserts every leaf HTTP/SSE handler under `/api` has exactly one `RouteAuthPolicy`.

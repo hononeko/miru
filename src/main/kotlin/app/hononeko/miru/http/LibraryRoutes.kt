@@ -1,10 +1,8 @@
 package app.hononeko.miru.http
 
-import app.hononeko.miru.auth.AuthService
-import app.hononeko.miru.auth.MiruRole
-import app.hononeko.miru.auth.authenticated
+import app.hononeko.miru.auth.requireAdmin
+import app.hononeko.miru.auth.requireAuth
 import app.hononeko.miru.auth.requireMiruPrincipal
-import app.hononeko.miru.config.AuthMode
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.leadership.LeadershipState
 import app.hononeko.miru.service.LibraryQueryService
@@ -23,16 +21,14 @@ private val SECTION_KEY_REGEX = Regex("^[A-Za-z0-9_-]+$")
 fun Route.libraryRoutes(
     libraryQueryService: LibraryQueryService,
     librarySyncTrigger: LibrarySyncTrigger?,
-    authService: AuthService,
-    authMode: AuthMode,
     leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
 ) {
     route("/api/v1/libraries") {
-        authenticated(authService = authService, authMode = authMode) {
+        requireAuth {
             registerLibraryReadRoutes(libraryQueryService)
         }
 
-        authenticated(authService = authService, authMode = authMode, requiredRole = MiruRole.ADMIN) {
+        requireAdmin {
             registerLibraryAdminRoutes(libraryQueryService)
 
             if (librarySyncTrigger != null) {

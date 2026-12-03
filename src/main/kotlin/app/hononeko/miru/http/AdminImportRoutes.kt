@@ -1,9 +1,6 @@
 package app.hononeko.miru.http
 
-import app.hononeko.miru.auth.AuthService
-import app.hononeko.miru.auth.MiruRole
-import app.hononeko.miru.auth.authenticated
-import app.hononeko.miru.config.AuthMode
+import app.hononeko.miru.auth.requireAdmin
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.importer.CreateTautulliUploadRequest
 import app.hononeko.miru.importer.DEFAULT_TAUTULLI_WATCHED_THRESHOLD_PERCENT
@@ -53,15 +50,13 @@ private const val BYTES_PER_MIB = 1024.0 * 1024.0
 @Suppress("LongMethod", "LongParameterList")
 fun Route.adminImportRoutes(
     tautulliImporterService: TautulliImporterService,
-    authService: AuthService,
-    authMode: AuthMode,
     watchedThresholdPercent: Int = DEFAULT_TAUTULLI_WATCHED_THRESHOLD_PERCENT,
     maxUploadBytes: Long = MAX_TAUTULLI_UPLOAD_BYTES,
     tautulliImportJobManager: TautulliImportJobManager? = null,
     leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
     tempDir: Path? = null,
 ) {
-    authenticated(authService = authService, authMode = authMode, requiredRole = MiruRole.ADMIN) {
+    requireAdmin {
         route("/api/v1/admin/imports") {
             post("/tautulli") {
                 val query = call.request.queryParameters

@@ -1,11 +1,8 @@
 package app.hononeko.miru.http
 
 import app.hononeko.miru.MiruJson
-import app.hononeko.miru.auth.AuthService
-import app.hononeko.miru.auth.MiruRole
-import app.hononeko.miru.auth.authenticated
+import app.hononeko.miru.auth.requireAdmin
 import app.hononeko.miru.auth.requireMiruPrincipal
-import app.hononeko.miru.config.AuthMode
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.leadership.LeadershipState
 import app.hononeko.miru.persistence.model.TerminationAuditAction
@@ -29,11 +26,9 @@ private const val DEFAULT_AUDIT_LIMIT = 25
 
 fun Route.streamControlRoutes(
     streamControlService: StreamControlService,
-    authService: AuthService,
-    authMode: AuthMode,
     leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
 ) {
-    authenticated(authService = authService, authMode = authMode, requiredRole = MiruRole.ADMIN) {
+    requireAdmin {
         leaderOnly(
             leadershipState = leadershipState,
             detail = "Stream termination is temporarily unavailable while this instance is standing by " +

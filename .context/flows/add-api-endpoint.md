@@ -17,8 +17,8 @@ End-to-end checklist for any `/api/v1` endpoint change. Domain maps: `domains/ht
 | Step | Where | Contract |
 |---|---|---|
 | Request/Response DTOs | `src/main/kotlin/app/hononeko/miru/http/*Dtos.kt` | `@Serializable` classes using `MiruJson` (`explicitNulls = false`, `encodeDefaults = true`); never serialize secrets or tokens |
-| Route handler | `src/main/kotlin/app/hononeko/miru/http/*Routes.kt` | Wrap in `authenticated(authService, authMode, requiredRole = ...)` unless explicitly public; extract principal with `call.requireMiruPrincipal().bind()`; respond with `call.respondEither(result)` |
-| Mount route | `src/main/kotlin/app/hononeko/miru/Application.kt` | Wire new route function in `miruModule()` or `registerAuthenticatedRoutes()` (and constructor/wiring in `createCoreServiceWiring()` if adding a service) |
+| Route handler | `src/main/kotlin/app/hononeko/miru/http/*Routes.kt` | Wrap every `/api` handler in exactly one declarative policy (`publicApi(...)`, `requireAuth(...)`, `requireAdmin(...)`, or `requireApiKey(...)` from `AuthMiddleware.kt`, adding `AuthCapability` preconditions where mode-gated); do not thread `authService`/`authMode` unless handlers call `authService` directly; extract principal with `call.requireMiruPrincipal().bind()`; respond with `call.respondEither(result)` |
+| Mount route | `src/main/kotlin/app/hononeko/miru/Application.kt` | Wire new route function in `miruModule()` or `registerAuthenticatedRoutes()` (and constructor/wiring in `createCoreServiceWiring()` if adding a service); `verifyApiRouteAuthPolicies(this)` runs at startup to fail fast on any unannotated or nested-policy `/api` route |
 
 Reference route modules:
 - Scoped user/admin read + SSE: `src/main/kotlin/app/hononeko/miru/http/StreamsAndUsersRoutes.kt`
@@ -49,4 +49,5 @@ Reference route modules:
 - **Static fallback collisions:** `StaticWebRoutes.kt` reserves `/api`, `/healthz`, `/readyz`; top-level paths outside those are caught by the SPA fallback.
 - **Request body limit (64 KiB):** `RequestBodyLimit.kt` caps JSON/general endpoints at 64 KiB (`413`); explicitly exempt larger upload endpoints in `Application.kt` / the route module.
 - **Follower mode (`Route.leaderOnly`):** Wrap SSE or endpoints backed by pod-local leader state (such as chunked upload staging) in `Route.leaderOnly` (`LeaderOnlyPlugin.kt`) so followers answer `503` + `Retry-After`.
+- **Fail-closed API route audit:** Every leaf HTTP and SSE handler under `/api` must be wrapped in exactly one `RouteAuthPolicy` (`publicApi`, `requireAuth`, `requireAdmin`, or `requireApiKey`) with no nested policies; `miruModule` runs `verifyApiRouteAuthPolicies(this)` at startup and `RouteAuthPolicyTest` enforces the full route tree. For isolated route tests outside `miruModule`, call `application.installMiruAuthForTests(...)`.
 - **Keep `.context/` in sync:** If you added a new `*Routes.kt` file, add it to `.context/domains/http-api-and-services.md` and run `bun .context/sync-inventory.mjs --check`.

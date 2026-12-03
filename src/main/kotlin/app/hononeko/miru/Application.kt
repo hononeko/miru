@@ -19,6 +19,8 @@ import app.hononeko.miru.auth.AuthService
 import app.hononeko.miru.auth.EmailMediaUserLinker
 import app.hononeko.miru.auth.ProfileImportSources
 import app.hononeko.miru.auth.SessionCleanupService
+import app.hononeko.miru.auth.installMiruAuth
+import app.hononeko.miru.auth.verifyApiRouteAuthPolicies
 import app.hononeko.miru.auth.oidc.OidcAuthService
 import app.hononeko.miru.auth.oidc.OidcClient
 import app.hononeko.miru.config.AppConfig
@@ -1633,6 +1635,9 @@ fun Application.miruModule(
     installDefaultStatusPages(jsonMaxBodyBytes = jsonMaxBodyBytes, tautulliMaxUploadBytes = tautulliMaxUploadBytes)
 
     val readinessService = ReadinessService(readinessChecks)
+    if (authService != null) {
+        installMiruAuth(authService = authService, authConfig = config.auth)
+    }
 
     routing {
         healthRoutes(readinessService = readinessService, appVersion = appVersion)
@@ -1675,6 +1680,7 @@ fun Application.miruModule(
         }
         staticWebRoutes(config.server.staticWebDir)
     }
+    verifyApiRouteAuthPolicies(this)
 }
 
 @Suppress("LongMethod", "LongParameterList")
@@ -1711,7 +1717,6 @@ private fun io.ktor.server.routing.Routing.registerAuthenticatedRoutes(
 ) {
     authRoutes(
         authService = authService,
-        authMode = config.auth.mode,
         cookieSecureMode = config.auth.cookieSecure,
         authRateLimiter = authRateLimiter,
         trustProxyHeaders = config.server.trustProxyHeaders,
@@ -1723,46 +1728,30 @@ private fun io.ktor.server.routing.Routing.registerAuthenticatedRoutes(
     if (plexOAuthService != null) {
         plexOAuthRoutes(
             plexOAuthService = plexOAuthService,
-            authService = authService,
-            authMode = config.auth.mode,
             leadershipState = leadershipState,
         )
     }
     if (jellyfinQuickConnectService != null) {
         jellyfinQuickConnectRoutes(
             jellyfinQuickConnectService = jellyfinQuickConnectService,
-            authService = authService,
-            authMode = config.auth.mode,
             leadershipState = leadershipState,
         )
     }
     if (mediaServerRegistry != null) {
         serverRoutes(
             mediaServerRegistry = mediaServerRegistry,
-            authService = authService,
-            authMode = config.auth.mode,
             mediaServerManagementService = mediaServerManagementService,
             leadershipState = leadershipState,
         )
     }
     if (artworkProxyService != null) {
-        artworkRoutes(
-            artworkProxyService = artworkProxyService,
-            authService = authService,
-            authMode = config.auth.mode,
-        )
+        artworkRoutes(artworkProxyService = artworkProxyService)
     }
     if (mediaDetailsService != null) {
-        mediaDetailsRoutes(
-            mediaDetailsService = mediaDetailsService,
-            authService = authService,
-            authMode = config.auth.mode,
-        )
+        mediaDetailsRoutes(mediaDetailsService = mediaDetailsService)
     }
     if (streamsAndUsersService != null) {
         streamsAndUsersRoutes(
-            authService = authService,
-            authMode = config.auth.mode,
             streamsAndUsersService = streamsAndUsersService,
             sessionEvents = sessionEvents,
             keepaliveInterval = sseKeepaliveInterval,
@@ -1773,39 +1762,25 @@ private fun io.ktor.server.routing.Routing.registerAuthenticatedRoutes(
     if (streamControlService != null) {
         streamControlRoutes(
             streamControlService = streamControlService,
-            authService = authService,
-            authMode = config.auth.mode,
             leadershipState = leadershipState,
         )
     }
     if (webhookService != null) {
-        webhookRoutes(
-            webhookService = webhookService,
-            authService = authService,
-            authMode = config.auth.mode,
-        )
+        webhookRoutes(webhookService = webhookService)
     }
     if (analyticsServices != null) {
-        historyStatsRoutes(
-            analyticsServices = analyticsServices,
-            authService = authService,
-            authMode = config.auth.mode,
-        )
+        historyStatsRoutes(analyticsServices = analyticsServices)
     }
     if (libraryQueryService != null) {
         libraryRoutes(
             libraryQueryService = libraryQueryService,
             librarySyncTrigger = librarySyncTrigger,
-            authService = authService,
-            authMode = config.auth.mode,
             leadershipState = leadershipState,
         )
     }
     if (tautulliImporterService != null) {
         adminImportRoutes(
             tautulliImporterService = tautulliImporterService,
-            authService = authService,
-            authMode = config.auth.mode,
             watchedThresholdPercent = config.session.watchedThresholdPercent,
             maxUploadBytes = tautulliMaxUploadBytes,
             tautulliImportJobManager = tautulliImportJobManager,
@@ -1816,24 +1791,16 @@ private fun io.ktor.server.routing.Routing.registerAuthenticatedRoutes(
     if (tautulliCompatService != null && config.tautulliCompat.enabled) {
         tautulliCompatRoutes(
             tautulliCompatService = tautulliCompatService,
-            authService = authService,
-            authMode = config.auth.mode,
             watchedThresholdPercent = config.session.watchedThresholdPercent,
             appVersion = appVersion,
         )
     }
     if (releaseCheckService != null) {
-        systemUpdateRoutes(
-            releaseCheckService = releaseCheckService,
-            authService = authService,
-            authMode = config.auth.mode,
-        )
+        systemUpdateRoutes(releaseCheckService = releaseCheckService)
     }
     if (scheduledJobService != null) {
         scheduledJobRoutes(
             scheduledJobService = scheduledJobService,
-            authService = authService,
-            authMode = config.auth.mode,
             leadershipState = leadershipState,
         )
     }

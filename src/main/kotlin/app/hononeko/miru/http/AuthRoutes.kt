@@ -1,15 +1,16 @@
 package app.hononeko.miru.http
 
 import app.hononeko.miru.artwork.AvatarImageValidator
+import app.hononeko.miru.auth.AuthCapability
 import app.hononeko.miru.auth.AuthRateLimiter
 import app.hononeko.miru.auth.AuthService
-import app.hononeko.miru.auth.MiruRole
 import app.hononeko.miru.auth.ProfileImportSources
 import app.hononeko.miru.auth.SESSION_COOKIE_NAME
-import app.hononeko.miru.auth.authenticated
 import app.hononeko.miru.auth.oidc.OidcAuthService
+import app.hononeko.miru.auth.publicApi
+import app.hononeko.miru.auth.requireAdmin
+import app.hononeko.miru.auth.requireAuth
 import app.hononeko.miru.auth.requireMiruPrincipal
-import app.hononeko.miru.config.AuthMode
 import app.hononeko.miru.config.CookieSecureMode
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.leadership.LeadershipState
@@ -46,7 +47,6 @@ private const val OIDC_TX_COOKIE_MAX_AGE_SECONDS = 600
 @Suppress("LongParameterList")
 fun Route.authRoutes(
     authService: AuthService,
-    authMode: AuthMode,
     sessionMaxAgeSeconds: Int = DEFAULT_COOKIE_MAX_AGE_SECONDS,
     cookieSecureMode: CookieSecureMode = CookieSecureMode.AUTO,
     authRateLimiter: AuthRateLimiter = AuthRateLimiter(),
@@ -66,7 +66,7 @@ fun Route.authRoutes(
             oidcAuthService = oidcAuthService,
             webhookEmitter = webhookEmitter,
         )
-        authenticated(authService = authService, authMode = authMode) {
+        requireAuth {
             get("/me") {
                 val result =
                     either {
@@ -129,7 +129,9 @@ fun Route.authRoutes(
                     }
                 call.respondEither(result)
             }
+        }
 
+        requireAuth(AuthCapability.LOCAL_LOGIN) {
             post("/me/password") {
                 val request = call.receive<ChangePasswordRequest>()
                 val result =
@@ -156,13 +158,13 @@ fun Route.authRoutes(
         }
     }
 
-    authenticated(authService = authService, authMode = authMode, requiredRole = MiruRole.ADMIN) {
-        route("/api/v1/admin") {
-            adminAccountRoutes(
-                authService = authService,
-                profileImport = profileImport,
-                leadershipState = leadershipState,
-            )
+    route("/api/v1/admin") {
+        adminAccountRoutes(
+            authService = authService,
+            profileImport = profileImport,
+            leadershipState = leadershipState,
+        )
+        requireAdmin {
             adminApiKeyRoutes(authService = authService)
         }
     }
@@ -177,110 +179,114 @@ private fun Route.publicAuthRoutes(
     oidcAuthService: OidcAuthService?,
     webhookEmitter: WebhookEmitter,
 ) {
-    get("/providers") {
-        val result = authService.getAuthProviders().map { it.toResponse() }
-        call.respondEither(result)
+    publicApi {
+        get("/providers") {
+            val result = authService.getAuthProviders().map { it.toResponse() }
+            call.respondEither(result)
+        }
+
+        post("/logout") {
+            val signedToken = call.request.cookies[SESSION_COOKIE_NAME]
+            authService.logout(signedToken).fold(
+                ifLeft = { call.respondError(it) },
+                ifRight = {
+                    val secure = call.shouldUseSecureCookies(cookieSecureMode)
+                    call.clearSessionCookie(secure = secure)
+                    call.clearOidcHintCookie(secure = secure)
+                    call.respond(HttpStatusCode.NoContent)
+                },
+            )
+        }
     }
 
-    post("/setup") {
-        val clientIp = AuthRateLimiter.resolveClientIp(call, trustProxyHeaders)
-        authRateLimiter.checkAndConsumeSetupAttempt(clientIp).onLeft { err ->
-            webhookEmitter.emit(
-                WebhookEvent.AuthRateLimited(
-                    endpoint = "setup",
-                    limitType = "ip",
-                    clientIp = clientIp,
-                    retryAfterSeconds = err.retryAfterSeconds.toInt(),
-                    timestampMs = System.currentTimeMillis(),
-                ),
-            )
-            call.respondError(err)
-            return@post
-        }
-
-        val request = call.receive<SetupAdminRequest>()
-        val result =
-            authService.setupInitialAdmin(
-                username = request.username,
-                password = request.password,
-                email = request.email,
-            )
-        result.fold(
-            ifLeft = { call.respondError(it) },
-            ifRight = { loginResult ->
-                val secure = call.shouldUseSecureCookies(cookieSecureMode)
-                call.appendSessionCookie(loginResult.signedToken, sessionMaxAgeSeconds, secure = secure)
-                call.respond(HttpStatusCode.Created, loginResult.principal.toResponse())
-            },
-        )
-    }
-
-    post("/login") {
-        val clientIp = AuthRateLimiter.resolveClientIp(call, trustProxyHeaders)
-        authRateLimiter.checkAndConsumeLoginIpAttempt(clientIp).onLeft { err ->
-            webhookEmitter.emit(
-                WebhookEvent.AuthRateLimited(
-                    endpoint = "login",
-                    limitType = "ip",
-                    clientIp = clientIp,
-                    retryAfterSeconds = err.retryAfterSeconds.toInt(),
-                    timestampMs = System.currentTimeMillis(),
-                ),
-            )
-            call.respondError(err)
-            return@post
-        }
-
-        val request = call.receive<LoginRequest>()
-        val normalizedUsername = request.username.trim().lowercase()
-        authRateLimiter.checkLoginAccountAllowed(normalizedUsername).onLeft { err ->
-            webhookEmitter.emit(
-                WebhookEvent.AuthRateLimited(
-                    endpoint = "login",
-                    limitType = "account",
-                    clientIp = clientIp,
-                    username = normalizedUsername,
-                    retryAfterSeconds = err.retryAfterSeconds.toInt(),
-                    timestampMs = System.currentTimeMillis(),
-                ),
-            )
-            call.respondError(err)
-            return@post
-        }
-
-        val result =
-            either {
-                val loginResult = authService.login(username = request.username, password = request.password).bind()
-                val response = authService.resolvePrincipalResponse(loginResult.principal).bind()
-                loginResult to response
-            }
-        result.fold(
-            ifLeft = { err ->
-                if (err is MiruError.Unauthorized) {
-                    authRateLimiter.recordLoginFailure(normalizedUsername)
-                }
+    publicApi(AuthCapability.LOCAL_LOGIN) {
+        post("/setup") {
+            val clientIp = AuthRateLimiter.resolveClientIp(call, trustProxyHeaders)
+            authRateLimiter.checkAndConsumeSetupAttempt(clientIp).onLeft { err ->
+                webhookEmitter.emit(
+                    WebhookEvent.AuthRateLimited(
+                        endpoint = "setup",
+                        limitType = "ip",
+                        clientIp = clientIp,
+                        retryAfterSeconds = err.retryAfterSeconds.toInt(),
+                        timestampMs = System.currentTimeMillis(),
+                    ),
+                )
                 call.respondError(err)
-            },
-            ifRight = { (loginResult, response) ->
-                authRateLimiter.recordLoginSuccess(normalizedUsername)
-                val secure = call.shouldUseSecureCookies(cookieSecureMode)
-                call.appendSessionCookie(loginResult.signedToken, sessionMaxAgeSeconds, secure = secure)
-                call.respond(HttpStatusCode.OK, response)
-            },
-        )
-    }
+                return@post
+            }
 
-    post("/logout") {
-        val signedToken = call.request.cookies[SESSION_COOKIE_NAME]
-        authService.logout(signedToken).fold(
-            ifLeft = { call.respondError(it) },
-            ifRight = {
-                val secure = call.shouldUseSecureCookies(cookieSecureMode)
-                call.clearSessionCookie(secure = secure)
-                call.clearOidcHintCookie(secure = secure)
-                call.respond(HttpStatusCode.NoContent)
-            },
-        )
+            val request = call.receive<SetupAdminRequest>()
+            val result =
+                authService.setupInitialAdmin(
+                    username = request.username,
+                    password = request.password,
+                    email = request.email,
+                )
+            result.fold(
+                ifLeft = { call.respondError(it) },
+                ifRight = { loginResult ->
+                    val secure = call.shouldUseSecureCookies(cookieSecureMode)
+                    call.appendSessionCookie(loginResult.signedToken, sessionMaxAgeSeconds, secure = secure)
+                    call.respond(HttpStatusCode.Created, loginResult.principal.toResponse())
+                },
+            )
+        }
+
+        post("/login") {
+            val clientIp = AuthRateLimiter.resolveClientIp(call, trustProxyHeaders)
+            authRateLimiter.checkAndConsumeLoginIpAttempt(clientIp).onLeft { err ->
+                webhookEmitter.emit(
+                    WebhookEvent.AuthRateLimited(
+                        endpoint = "login",
+                        limitType = "ip",
+                        clientIp = clientIp,
+                        retryAfterSeconds = err.retryAfterSeconds.toInt(),
+                        timestampMs = System.currentTimeMillis(),
+                    ),
+                )
+                call.respondError(err)
+                return@post
+            }
+
+            val request = call.receive<LoginRequest>()
+            val normalizedUsername = request.username.trim().lowercase()
+            authRateLimiter.checkLoginAccountAllowed(normalizedUsername).onLeft { err ->
+                webhookEmitter.emit(
+                    WebhookEvent.AuthRateLimited(
+                        endpoint = "login",
+                        limitType = "account",
+                        clientIp = clientIp,
+                        username = normalizedUsername,
+                        retryAfterSeconds = err.retryAfterSeconds.toInt(),
+                        timestampMs = System.currentTimeMillis(),
+                    ),
+                )
+                call.respondError(err)
+                return@post
+            }
+
+            val result =
+                either {
+                    val loginResult = authService.login(username = request.username, password = request.password).bind()
+                    val response = authService.resolvePrincipalResponse(loginResult.principal).bind()
+                    loginResult to response
+                }
+            result.fold(
+                ifLeft = { err ->
+                    if (err is MiruError.Unauthorized) {
+                        authRateLimiter.recordLoginFailure(normalizedUsername)
+                    }
+                    call.respondError(err)
+                },
+                ifRight = { (loginResult, response) ->
+                    authRateLimiter.recordLoginSuccess(normalizedUsername)
+                    val secure = call.shouldUseSecureCookies(cookieSecureMode)
+                    call.appendSessionCookie(loginResult.signedToken, sessionMaxAgeSeconds, secure = secure)
+                    call.respond(HttpStatusCode.OK, response)
+                },
+            )
+        }
     }
 
     oidcRoutes(
@@ -298,66 +304,72 @@ private fun Route.oidcRoutes(
     cookieSecureMode: CookieSecureMode,
 ) {
     route("/oidc") {
-        get("/login") {
-            if (oidcAuthService == null) {
-                call.respondError(MiruError.Conflict("OIDC authentication is disabled"))
-                return@get
-            }
-            oidcAuthService.startAuthorization().fold(
-                ifLeft = { call.respondError(it) },
-                ifRight = { start ->
-                    val secure = call.shouldUseSecureCookies(cookieSecureMode)
-                    call.appendOidcTxCookie(start.txCookieValue, secure = secure)
-                    call.respondRedirect(start.authorizationUrl, permanent = false)
-                },
-            )
-        }
-
-        get("/callback") {
-            if (oidcAuthService == null) {
-                call.respondOidcFailure(MiruError.Conflict("OIDC authentication is disabled"))
-                return@get
-            }
-
-            val code = call.request.queryParameters["code"]
-            val state = call.request.queryParameters["state"]
-            val errorParam = call.request.queryParameters["error"]
-            val errorDescription = call.request.queryParameters["error_description"]
-            val txCookie = call.request.cookies[OIDC_TX_COOKIE_NAME]
-            val secure = call.shouldUseSecureCookies(cookieSecureMode)
-
-            val result =
-                oidcAuthService.handleCallback(
-                    code = code,
-                    state = state,
-                    txCookie = txCookie,
-                    errorParam = errorParam,
-                    errorDescription = errorDescription,
+        publicApi(AuthCapability.OIDC) {
+            get("/login") {
+                if (oidcAuthService == null) {
+                    call.respondError(MiruError.Conflict("OIDC authentication is disabled"))
+                    return@get
+                }
+                oidcAuthService.startAuthorization().fold(
+                    ifLeft = { call.respondError(it) },
+                    ifRight = { start ->
+                        val secure = call.shouldUseSecureCookies(cookieSecureMode)
+                        call.appendOidcTxCookie(start.txCookieValue, secure = secure)
+                        call.respondRedirect(start.authorizationUrl, permanent = false)
+                    },
                 )
-            call.clearOidcTxCookie(secure = secure)
-
-            result.fold(
-                ifLeft = { err -> call.respondOidcFailure(err) },
-                ifRight = { callbackResult ->
-                    call.appendSessionCookie(callbackResult.loginResult.signedToken, sessionMaxAgeSeconds, secure = secure)
-                    val hint = callbackResult.idTokenHint
-                    if (!hint.isNullOrBlank() && oidcAuthService.hasEndSessionEndpoint()) {
-                        call.appendOidcHintCookie(hint, sessionMaxAgeSeconds, secure = secure)
-                    }
-                    call.respondRedirect("/", permanent = false)
-                },
-            )
+            }
         }
 
-        get("/logout") {
-            val signedToken = call.request.cookies[SESSION_COOKIE_NAME]
-            val idTokenHint = call.request.cookies[OIDC_HINT_COOKIE_NAME]
-            val secure = call.shouldUseSecureCookies(cookieSecureMode)
-            authService.logout(signedToken)
-            call.clearSessionCookie(secure = secure)
-            call.clearOidcHintCookie(secure = secure)
-            val endSessionUrl = oidcAuthService?.buildEndSessionUrl(idTokenHint)
-            call.respondRedirect(endSessionUrl ?: "/login", permanent = false)
+        publicApi(AuthCapability.OIDC, onError = { call, error -> call.respondOidcFailure(error) }) {
+            get("/callback") {
+                if (oidcAuthService == null) {
+                    call.respondOidcFailure(MiruError.Conflict("OIDC authentication is disabled"))
+                    return@get
+                }
+
+                val code = call.request.queryParameters["code"]
+                val state = call.request.queryParameters["state"]
+                val errorParam = call.request.queryParameters["error"]
+                val errorDescription = call.request.queryParameters["error_description"]
+                val txCookie = call.request.cookies[OIDC_TX_COOKIE_NAME]
+                val secure = call.shouldUseSecureCookies(cookieSecureMode)
+
+                val result =
+                    oidcAuthService.handleCallback(
+                        code = code,
+                        state = state,
+                        txCookie = txCookie,
+                        errorParam = errorParam,
+                        errorDescription = errorDescription,
+                    )
+                call.clearOidcTxCookie(secure = secure)
+
+                result.fold(
+                    ifLeft = { err -> call.respondOidcFailure(err) },
+                    ifRight = { callbackResult ->
+                        call.appendSessionCookie(callbackResult.loginResult.signedToken, sessionMaxAgeSeconds, secure = secure)
+                        val hint = callbackResult.idTokenHint
+                        if (!hint.isNullOrBlank() && oidcAuthService.hasEndSessionEndpoint()) {
+                            call.appendOidcHintCookie(hint, sessionMaxAgeSeconds, secure = secure)
+                        }
+                        call.respondRedirect("/", permanent = false)
+                    },
+                )
+            }
+        }
+
+        publicApi {
+            get("/logout") {
+                val signedToken = call.request.cookies[SESSION_COOKIE_NAME]
+                val idTokenHint = call.request.cookies[OIDC_HINT_COOKIE_NAME]
+                val secure = call.shouldUseSecureCookies(cookieSecureMode)
+                authService.logout(signedToken)
+                call.clearSessionCookie(secure = secure)
+                call.clearOidcHintCookie(secure = secure)
+                val endSessionUrl = oidcAuthService?.buildEndSessionUrl(idTokenHint)
+                call.respondRedirect(endSessionUrl ?: "/login", permanent = false)
+            }
         }
     }
 }
@@ -368,102 +380,127 @@ private fun Route.adminAccountRoutes(
     leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
 ) {
     route("/accounts") {
-        get {
-            val result =
-                authService.listAccountResponses().map { accounts ->
-                    AccountListResponse(
-                        accounts = accounts,
-                        emailLinkingEnabled = authService.emailLinkingEnabled,
-                    )
-                }
-            call.respondEither(result)
-        }
-
-        post {
-            val result =
-                either {
-                    ensure(authService.localLoginEnabled) {
-                        MiruError.Conflict("Local authentication is disabled")
+        requireAdmin {
+            get {
+                val result =
+                    authService.listAccountResponses().map { accounts ->
+                        AccountListResponse(
+                            accounts = accounts,
+                            emailLinkingEnabled = authService.emailLinkingEnabled,
+                        )
                     }
-                    val request = call.receive<CreateAccountRequest>()
-                    val created =
-                        authService
-                            .createAccount(
-                                username = request.username,
-                                password = request.password,
-                                email = request.email,
-                                role = request.role,
-                                linkedMediaUserIds = request.linkedMediaUserIds,
-                                displayName = request.displayName,
-                                profileImport = profileImport,
-                            ).bind()
-                    authService.toAccountResponse(created).bind()
-                }
-            call.respondEither(result, HttpStatusCode.Created)
+                call.respondEither(result)
+            }
+
+            adminUnclaimedAccountRoutes(
+                authService = authService,
+                leadershipState = leadershipState,
+                profileImport = profileImport,
+            )
+
+            patch("/{id}") {
+                val targetId = call.parameters["id"].orEmpty()
+                val request = call.receive<UpdateAccountRequest>()
+                val result =
+                    either {
+                        val acting = call.requireMiruPrincipal().bind()
+                        val updated =
+                            authService
+                                .updateAccount(
+                                    id = targetId,
+                                    actingAccountId = acting.accountId,
+                                    role = request.role,
+                                    roleMode = request.roleMode,
+                                    disabled = request.disabled,
+                                    password = request.password,
+                                    displayName = request.displayName,
+                                    clearDisplayName = request.clearDisplayName,
+                                    clearAvatar = request.clearAvatar,
+                                    importDisplayNameFromServerId = request.importDisplayNameFromServerId,
+                                    importAvatarFromServerId = request.importAvatarFromServerId,
+                                    profileImport = profileImport,
+                                ).bind()
+                        authService.toAccountResponse(updated).bind()
+                    }
+                call.respondEither(result)
+            }
+
+            put("/{id}/avatar") {
+                val targetId = call.parameters["id"].orEmpty()
+                val result =
+                    either {
+                        val bytes = call.receiveBoundedAvatarBytes().bind()
+                        val declaredContentType = call.request.headers[HttpHeaders.ContentType]
+                        val updated =
+                            authService
+                                .uploadAccountAvatar(
+                                    id = targetId,
+                                    bytes = bytes,
+                                    declaredContentType = declaredContentType,
+                                ).bind()
+                        authService.toAccountResponse(updated).bind()
+                    }
+                call.respondEither(result)
+            }
+
+            delete("/{id}/avatar") {
+                val targetId = call.parameters["id"].orEmpty()
+                val result =
+                    either {
+                        val updated = authService.deleteAccountAvatar(targetId).bind()
+                        authService.toAccountResponse(updated).bind()
+                    }
+                call.respondEither(result)
+            }
+
+            adminAccountLifecycleAndLinkRoutes(authService = authService, profileImport = profileImport)
         }
 
-        adminUnclaimedAccountRoutes(
-            authService = authService,
-            leadershipState = leadershipState,
-            profileImport = profileImport,
-        )
+        requireAdmin(AuthCapability.LOCAL_LOGIN) {
+            post {
+                val result =
+                    either {
+                        val request = call.receive<CreateAccountRequest>()
+                        val created =
+                            authService
+                                .createAccount(
+                                    username = request.username,
+                                    password = request.password,
+                                    email = request.email,
+                                    role = request.role,
+                                    linkedMediaUserIds = request.linkedMediaUserIds,
+                                    displayName = request.displayName,
+                                    profileImport = profileImport,
+                                ).bind()
+                        authService.toAccountResponse(created).bind()
+                    }
+                call.respondEither(result, HttpStatusCode.Created)
+            }
 
-        patch("/{id}") {
-            val targetId = call.parameters["id"].orEmpty()
-            val request = call.receive<UpdateAccountRequest>()
-            val result =
-                either {
-                    val acting = call.requireMiruPrincipal().bind()
-                    val updated =
-                        authService
-                            .updateAccount(
-                                id = targetId,
-                                actingAccountId = acting.accountId,
-                                role = request.role,
-                                roleMode = request.roleMode,
-                                disabled = request.disabled,
-                                password = request.password,
-                                displayName = request.displayName,
-                                clearDisplayName = request.clearDisplayName,
-                                clearAvatar = request.clearAvatar,
-                                importDisplayNameFromServerId = request.importDisplayNameFromServerId,
-                                importAvatarFromServerId = request.importAvatarFromServerId,
-                                profileImport = profileImport,
-                            ).bind()
-                    authService.toAccountResponse(updated).bind()
+            leaderOnly(
+                leadershipState = leadershipState,
+                detail = "Account management is temporarily unavailable while this instance is a standby follower",
+            ) {
+                post("/{id}/activate") {
+                    val targetId = call.parameters["id"].orEmpty()
+                    val request = call.receive<ActivateUnclaimedProfileRequest>()
+                    val result =
+                        either {
+                            val activated =
+                                authService
+                                    .activateUnclaimedProfile(
+                                        id = targetId,
+                                        username = request.username,
+                                        password = request.password,
+                                        email = request.email,
+                                        role = request.role,
+                                    ).bind()
+                            authService.toAccountResponse(activated).bind()
+                        }
+                    call.respondEither(result)
                 }
-            call.respondEither(result)
+            }
         }
-
-        put("/{id}/avatar") {
-            val targetId = call.parameters["id"].orEmpty()
-            val result =
-                either {
-                    val bytes = call.receiveBoundedAvatarBytes().bind()
-                    val declaredContentType = call.request.headers[HttpHeaders.ContentType]
-                    val updated =
-                        authService
-                            .uploadAccountAvatar(
-                                id = targetId,
-                                bytes = bytes,
-                                declaredContentType = declaredContentType,
-                            ).bind()
-                    authService.toAccountResponse(updated).bind()
-                }
-            call.respondEither(result)
-        }
-
-        delete("/{id}/avatar") {
-            val targetId = call.parameters["id"].orEmpty()
-            val result =
-                either {
-                    val updated = authService.deleteAccountAvatar(targetId).bind()
-                    authService.toAccountResponse(updated).bind()
-                }
-            call.respondEither(result)
-        }
-
-        adminAccountLifecycleAndLinkRoutes(authService = authService, profileImport = profileImport)
     }
 }
 
@@ -490,25 +527,6 @@ private fun Route.adminUnclaimedAccountRoutes(
                     authService.toAccountResponse(created).bind()
                 }
             call.respondEither(result, HttpStatusCode.Created)
-        }
-
-        post("/{id}/activate") {
-            val targetId = call.parameters["id"].orEmpty()
-            val request = call.receive<ActivateUnclaimedProfileRequest>()
-            val result =
-                either {
-                    val activated =
-                        authService
-                            .activateUnclaimedProfile(
-                                id = targetId,
-                                username = request.username,
-                                password = request.password,
-                                email = request.email,
-                                role = request.role,
-                            ).bind()
-                    authService.toAccountResponse(activated).bind()
-                }
-            call.respondEither(result)
         }
 
         post("/{id}/merge") {

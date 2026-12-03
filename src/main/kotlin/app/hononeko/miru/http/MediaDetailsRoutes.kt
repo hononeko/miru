@@ -1,9 +1,7 @@
 package app.hononeko.miru.http
 
-import app.hononeko.miru.auth.AuthService
-import app.hononeko.miru.auth.authenticated
+import app.hononeko.miru.auth.requireAuth
 import app.hononeko.miru.auth.requireMiruPrincipal
-import app.hononeko.miru.config.AuthMode
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.service.MediaDetailsService
 import arrow.core.raise.either
@@ -11,12 +9,8 @@ import io.ktor.server.routing.Route
 import io.ktor.server.routing.get
 import io.ktor.server.routing.route
 
-fun Route.mediaDetailsRoutes(
-    mediaDetailsService: MediaDetailsService,
-    authService: AuthService,
-    authMode: AuthMode,
-) {
-    authenticated(authService = authService, authMode = authMode) {
+fun Route.mediaDetailsRoutes(mediaDetailsService: MediaDetailsService) {
+    requireAuth {
         route("/api/v1/media") {
             get("/{ratingKey}") {
                 val result =

@@ -1,10 +1,7 @@
 package app.hononeko.miru.http
 
-import app.hononeko.miru.auth.AuthService
-import app.hononeko.miru.auth.MiruRole
-import app.hononeko.miru.auth.authenticated
+import app.hononeko.miru.auth.requireAdmin
 import app.hononeko.miru.auth.requireMiruPrincipal
-import app.hononeko.miru.config.AuthMode
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.WebhookDeliveryFilter
 import app.hononeko.miru.persistence.model.WebhookDeliveryStatus
@@ -26,12 +23,8 @@ import io.ktor.server.routing.route
 private val VALID_DELIVERY_EVENT_TYPES: Set<String> =
     (WebhookEventType.allKeys + WebhookEventType.TEST_EVENT_KEY).toSet()
 
-fun Route.webhookRoutes(
-    webhookService: WebhookService,
-    authService: AuthService,
-    authMode: AuthMode,
-) {
-    authenticated(authService = authService, authMode = authMode, requiredRole = MiruRole.ADMIN) {
+fun Route.webhookRoutes(webhookService: WebhookService) {
+    requireAdmin {
         route("/api/v1/admin/webhooks") {
             get {
                 val result =

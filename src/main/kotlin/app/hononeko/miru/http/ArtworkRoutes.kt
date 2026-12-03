@@ -3,10 +3,8 @@ package app.hononeko.miru.http
 import app.hononeko.miru.artwork.ArtworkKind
 import app.hononeko.miru.artwork.ArtworkProxyService
 import app.hononeko.miru.artwork.CachedArtwork
-import app.hononeko.miru.auth.AuthService
-import app.hononeko.miru.auth.authenticated
+import app.hononeko.miru.auth.requireAuth
 import app.hononeko.miru.auth.requireMiruPrincipal
-import app.hononeko.miru.config.AuthMode
 import app.hononeko.miru.domain.error.MiruError
 import arrow.core.Either
 import arrow.core.raise.either
@@ -24,12 +22,8 @@ import io.ktor.server.routing.route
 
 private const val CACHE_CONTROL_VALUE = "private, max-age=3600"
 
-fun Route.artworkRoutes(
-    artworkProxyService: ArtworkProxyService,
-    authService: AuthService,
-    authMode: AuthMode,
-) {
-    authenticated(authService = authService, authMode = authMode) {
+fun Route.artworkRoutes(artworkProxyService: ArtworkProxyService) {
+    requireAuth {
         route("/api/v1") {
             get("/media/{ratingKey}/thumb") {
                 call.handleMediaArtwork(artworkProxyService, ArtworkKind.THUMB)

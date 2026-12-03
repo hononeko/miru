@@ -180,6 +180,22 @@ data class TopMediaStatDto(
 )
 
 @Serializable
+data class TopTrackStatDto(
+    val ratingKey: String,
+    val title: String,
+    val artist: String? = null,
+    val album: String? = null,
+    val playCount: Long,
+    val listenDurationSec: Long,
+    val thumbUrl: String? = null,
+    /** Whether the media item is currently present in the synced server library (`null` when unknown). */
+    val mediaAvailable: Boolean? = null,
+    /** Distinct canonical listeners (admin server-wide Wrapped only; omitted for scoped users). */
+    val uniqueListeners: Int? = null,
+    val serverId: String? = null,
+)
+
+@Serializable
 data class DecisionBreakdownDto(
     val directPlay: Long,
     val directStream: Long,
@@ -448,10 +464,14 @@ data class WrappedStatsResponse(
     val activeDaysCount: Int,
     val uniqueMoviesCount: Int,
     val uniqueShowsCount: Int,
+    val uniqueTracksCount: Int = 0,
+    val totalMusicPlays: Long = 0L,
+    val totalListenDurationSec: Long = 0L,
     val peakMonth: String? = null,
     val peakDayOfWeek: String? = null,
     val topMovies: List<TopMediaStatDto>,
     val topShows: List<TopMediaStatDto>,
+    val topTracks: List<TopTrackStatDto> = emptyList(),
     val mostRewatched: List<RewatchedMediaStatDto>,
     val topPlatforms: List<PlatformStatDto>,
     val topClients: List<ClientBreakdownItemDto>,

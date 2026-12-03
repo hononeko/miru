@@ -110,6 +110,31 @@ data class TopMediaStatsRollup(
     }
 }
 
+/** Ranked music track entry with resolved representative metadata from its latest matching plays. */
+data class TopTrackRollupCandidate(
+    val ratingKey: String,
+    val title: String,
+    val artist: String? = null,
+    val album: String? = null,
+    val playCount: Long,
+    val listenDurationSec: Long,
+    val thumbPath: String?,
+    val serverId: String? = null,
+    val uniqueListeners: Int? = null,
+)
+
+/** Aggregated music listening totals and ranked top tracks for a stats window. */
+data class TopMusicStatsRollup(
+    val totalPlays: Long,
+    val totalListenDurationSec: Long,
+    val uniqueTracksCount: Int,
+    val topTracks: List<TopTrackRollupCandidate>,
+) {
+    companion object {
+        val EMPTY = TopMusicStatsRollup(0L, 0L, 0, emptyList())
+    }
+}
+
 /** Ranked rewatched item (per-canonical-viewer `E >= 2`) with representative metadata from its latest matching plays. */
 data class RewatchedMediaRollupCandidate(
     val ratingKey: String,

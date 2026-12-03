@@ -1,4 +1,9 @@
-import type { RewatchedMediaStatDto, TopMediaStatDto, WrappedStatsResponse } from '$api/types';
+import type {
+	RewatchedMediaStatDto,
+	TopMediaStatDto,
+	TopTrackStatDto,
+	WrappedStatsResponse
+} from '$api/types';
 import { formatCount, formatDurationSec } from '$lib/utils';
 
 export type TopMoviesRankingMode = 'viewers' | 'watches' | 'longest';
@@ -111,6 +116,36 @@ export function formatRewatchedMeta(item: RewatchedMediaStatDto): string {
 	return `${formatCount(item.playCount, 'play', 'plays')} · ${duration}`;
 }
 
+export function formatTopTrackTitle(track: Pick<TopTrackStatDto, 'title' | 'artist'>): string {
+	const artist = track.artist?.trim();
+	return artist ? `${artist} · ${track.title}` : track.title;
+}
+
+export function formatTopTrackMeta(track: TopTrackStatDto): string {
+	const duration = formatDurationSec(track.listenDurationSec);
+	const parts: string[] = [];
+	if (track.uniqueListeners != null && track.uniqueListeners > 0) {
+		parts.push(formatCount(track.uniqueListeners, 'listener', 'listeners'));
+	}
+	parts.push(formatCount(track.playCount, 'play', 'plays'));
+	parts.push(duration);
+	return parts.join(' · ');
+}
+
+export function formatMusicRecapSummary(
+	wrapped: Pick<WrappedStatsResponse, 'totalMusicPlays' | 'totalListenDurationSec' | 'uniqueTracksCount'>
+): string | null {
+	const plays = wrapped.totalMusicPlays ?? 0;
+	const tracks = wrapped.uniqueTracksCount ?? 0;
+	const durationSec = wrapped.totalListenDurationSec ?? 0;
+	if (plays <= 0 && tracks <= 0) return null;
+	const parts: string[] = [];
+	if (tracks > 0) parts.push(formatCount(tracks, 'track', 'tracks'));
+	if (plays > 0) parts.push(formatCount(plays, 'play', 'plays'));
+	if (durationSec > 0) parts.push(`${formatDurationSec(durationSec)} listening`);
+	return parts.join(' · ');
+}
+
 export function formatPeakActivitySubtitle(wrapped: WrappedStatsResponse): string {
 	const mode = resolveTopMoviesRankingMode(wrapped);
 	const movieDuplicates = buildDuplicateTitleSet(wrapped.topMovies);
@@ -129,6 +164,10 @@ export function formatPeakActivitySubtitle(wrapped: WrappedStatsResponse): strin
 	}
 	if (wrapped.uniqueMoviesCount > 0) {
 		return `${formatCount(wrapped.uniqueMoviesCount, 'movie', 'movies')} finished`;
+	}
+	const topTrack = wrapped.topTracks?.[0];
+	if (topTrack?.title) {
+		return `Top track: ${formatTopTrackTitle(topTrack)}`;
 	}
 	return `${wrapped.year} peak cadence`;
 }

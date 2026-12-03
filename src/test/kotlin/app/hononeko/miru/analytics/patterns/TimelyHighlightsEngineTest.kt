@@ -511,4 +511,58 @@ class TimelyHighlightsEngineTest :
             result.patterns.shouldBeEmpty()
             result.window.theme.shouldBeNull()
         }
+
+        test("Music tracks do not produce watching highlights or watch streaks, while Summer on the Road keeps remote tracks") {
+            val utc = ZoneId.of("Europe/London")
+            // 10 consecutive days of music listening ending today + festive December tracks
+            val trackStreak =
+                (1..10).map { day ->
+                    val d = day.toString().padStart(2, '0')
+                    timelyPlay(
+                        ratingKey = "trk-$day",
+                        title = "Track $day",
+                        stoppedAtIso = "2026-12-${d}T20:00:00Z",
+                        mediaType = "track",
+                        grandparentTitle = "Artist",
+                        watchedSec = 3_600,
+                        durationMs = 3_600_000L,
+                    )
+                }
+            val festiveRes =
+                engine.evaluate(
+                    TimelyHighlightsContext(
+                        today = LocalDate.of(2026, 12, 10),
+                        timeZone = utc,
+                        allPlays = trackStreak,
+                    ),
+                )
+            festiveRes.patterns.none { it.family != PatternFamily.TELEMETRY } shouldBe true
+            festiveRes.patterns.any { it.kind == "data_streamed" } shouldBe true
+
+            // Remote music plays during summer still qualify for Summer on the Road (requires balanced LAN/WAN telemetry)
+            val summerMixedTracks =
+                (1..10).map { i ->
+                    val d = (10 + i).toString().padStart(2, '0')
+                    timelyPlay(
+                        ratingKey = "strk-$i",
+                        title = "Road Trip Track $i",
+                        stoppedAtIso = "2025-07-${d}T15:00:00Z",
+                        mediaType = "track",
+                        grandparentTitle = "Artist",
+                        watchedSec = 3_600,
+                        durationMs = 3_600_000L,
+                        location = if (i <= 4) "lan" else "wan",
+                    )
+                }
+            val summerRes =
+                engine.evaluate(
+                    TimelyHighlightsContext(
+                        today = LocalDate.of(2026, 6, 25),
+                        timeZone = utc,
+                        allPlays = summerMixedTracks,
+                    ),
+                )
+            summerRes.window shouldBe CalendarHighlightWindow.SUMMER
+            summerRes.patterns.any { it.kind == "timely_summer_on_the_road" } shouldBe true
+        }
     })

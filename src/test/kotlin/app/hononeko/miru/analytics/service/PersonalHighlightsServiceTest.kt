@@ -300,7 +300,7 @@ class PersonalHighlightsServiceTest :
                 val saved = snapshots.find("account:acc-alice", "2026:halloween", "America/New_York").shouldBeRight().shouldNotBeNull()
                 saved.computedAtMs shouldBe fixedNow
                 saved.detectorVersion shouldBe CURRENT_HIGHLIGHTS_DETECTOR_VERSION
-                CURRENT_HIGHLIGHTS_DETECTOR_VERSION shouldBe 4
+                CURRENT_HIGHLIGHTS_DETECTOR_VERSION shouldBe 5
 
                 val alice =
                     MiruPrincipal(

@@ -1,8 +1,9 @@
 import { Database } from 'bun:sqlite';
 
 const outputPath = process.argv[2];
+const includeMusic = process.argv.includes('--with-music');
 if (!outputPath) {
-	console.error('Usage: bun create-tautulli-db.mjs <output-path>');
+	console.error('Usage: bun create-tautulli-db.mjs <output-path> [--with-music]');
 	process.exit(1);
 }
 
@@ -118,9 +119,10 @@ function addPlay(spec) {
 	const started = stopped - spec.watchedSec - (spec.pausedSec ?? 0);
 	const userObj = spec.user === 'alice' ? { id: '1001', name: 'alice' } : { id: '1002', name: 'bob' };
 	const player =
-		spec.user === 'alice'
+		spec.player ??
+		(spec.user === 'alice'
 			? { name: 'Living Room Apple TV', product: 'Plex for Apple TV', platform: 'tvOS', machine: 'appletv-alice', ip: '192.168.1.42', loc: 'lan' }
-			: { name: 'Chrome Web', product: 'Plex Web', platform: 'Chrome', machine: 'web-bob', ip: '198.51.100.24', loc: 'wan' };
+			: { name: 'Chrome Web', product: 'Plex Web', platform: 'Chrome', machine: 'web-bob', ip: '198.51.100.24', loc: 'wan' });
 
 	insertHistory.run(
 		id,
@@ -165,12 +167,12 @@ function addPlay(spec) {
 		spec.audioDecision,
 		spec.hw ? 1 : 0,
 		spec.hw ? 1 : 0,
-		spec.videoCodec,
-		spec.audioCodec,
-		spec.resolution,
-		spec.resolution,
-		spec.videoCodec,
-		spec.audioCodec,
+		spec.videoCodec ?? null,
+		spec.audioCodec ?? null,
+		spec.resolution ?? null,
+		spec.streamResolution ?? spec.resolution ?? null,
+		spec.streamVideoCodec ?? spec.videoCodec ?? null,
+		spec.streamAudioCodec ?? spec.audioCodec ?? null,
 		spec.bandwidthKbps,
 		spec.bandwidthKbps,
 		player.loc
@@ -309,6 +311,77 @@ for (let i = 0; i < 4; i++) {
 		audioCodec: 'aac',
 		resolution: '1080',
 		bandwidthKbps: 6_500
+	});
+}
+
+if (includeMusic) {
+	const plexampPlayer = {
+		name: 'Alice iPhone',
+		product: 'Plexamp',
+		platform: 'iOS',
+		machine: 'iphone-alice',
+		ip: '198.51.100.77',
+		loc: 'wan'
+	};
+	// 3 recent plays of "Feather" by Nujabes (2 direct-play FLAC + 1 audio transcode FLAC -> OPUS)
+	for (let i = 0; i < 3; i++) {
+		const isTranscode = i === 0;
+		addPlay({
+			user: i < 2 ? 'alice' : 'bob',
+			player: plexampPlayer,
+			stoppedSec: nowSec - 900 * (i + 1),
+			watchedSec: 175,
+			pausedSec: 0,
+			ratingKey: '301',
+			mediaType: 'track',
+			sectionId: '3',
+			title: 'Feather',
+			parentTitle: 'Modal Soul',
+			grandparentTitle: 'Nujabes',
+			parentIndex: 1,
+			mediaIndex: 1,
+			fullTitle: 'Nujabes - Feather',
+			year: 2005,
+			durationMs: 175_000,
+			viewOffsetMs: 175_000,
+			decision: isTranscode ? 'transcode' : 'direct play',
+			videoDecision: null,
+			audioDecision: isTranscode ? 'transcode' : 'direct play',
+			hw: false,
+			videoCodec: null,
+			audioCodec: 'flac',
+			streamAudioCodec: isTranscode ? 'opus' : 'flac',
+			resolution: null,
+			bandwidthKbps: isTranscode ? 320 : 960
+		});
+	}
+	// 1 recent play of "Luv(sic.) pt3" by Nujabes (direct-play FLAC)
+	addPlay({
+		user: 'alice',
+		player: plexampPlayer,
+		stoppedSec: nowSec - 600,
+		watchedSec: 336,
+		pausedSec: 0,
+		ratingKey: '302',
+		mediaType: 'track',
+		sectionId: '3',
+		title: 'Luv(sic.) pt3',
+		parentTitle: 'Modal Soul',
+		grandparentTitle: 'Nujabes',
+		parentIndex: 1,
+		mediaIndex: 7,
+		fullTitle: 'Nujabes - Luv(sic.) pt3',
+		year: 2005,
+		durationMs: 336_000,
+		viewOffsetMs: 336_000,
+		decision: 'direct play',
+		videoDecision: null,
+		audioDecision: 'direct play',
+		hw: false,
+		videoCodec: null,
+		audioCodec: 'flac',
+		resolution: null,
+		bandwidthKbps: 980
 	});
 }
 

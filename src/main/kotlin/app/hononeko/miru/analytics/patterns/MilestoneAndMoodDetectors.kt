@@ -178,11 +178,11 @@ private fun formatOrdinal(n: Int): String {
  */
 object AllTimeMilestoneDetector : WrappedPatternDetector {
     override fun detect(ctx: WrappedPatternContext): List<WrappedPatternCandidate> {
-        if (ctx.orderedPlays.isEmpty()) return emptyList()
+        if (ctx.watchedMediaPlays.isEmpty()) return emptyList()
         var priorMovies = 0
         var priorEpisodes = 0
         var priorWatchSec = 0L
-        for (play in ctx.priorPlays) {
+        for (play in ctx.watchedPriorPlays) {
             priorWatchSec += sanitizedWatchedDurationSec(play.watchedDurationSec, play.durationMs)
             if (!play.isWatched) continue
             when {
@@ -195,7 +195,7 @@ object AllTimeMilestoneDetector : WrappedPatternDetector {
                 priorMovies = priorMovies,
                 priorEpisodes = priorEpisodes,
                 priorWatchSec = priorWatchSec,
-                targetOrderedPlays = ctx.orderedPlays,
+                targetOrderedPlays = ctx.watchedMediaPlays,
                 periodSuffix = "in ${ctx.year}",
             ) ?: return emptyList()
         return listOf(candidate)
@@ -205,12 +205,13 @@ object AllTimeMilestoneDetector : WrappedPatternDetector {
         allOrderedPlays: List<PersonalPatternPlayRow>,
         recentStartMs: Long,
     ): WrappedPatternCandidate? {
-        if (allOrderedPlays.isEmpty()) return null
+        val watchedPlays = allOrderedPlays.filterNot { isMusicMediaType(it.mediaType) }
+        if (watchedPlays.isEmpty()) return null
         var priorMovies = 0
         var priorEpisodes = 0
         var priorWatchSec = 0L
         val recentPlays = ArrayList<PersonalPatternPlayRow>()
-        for (play in allOrderedPlays) {
+        for (play in watchedPlays) {
             if (play.stoppedAtMs < recentStartMs) {
                 priorWatchSec += sanitizedWatchedDurationSec(play.watchedDurationSec, play.durationMs)
                 if (play.isWatched) {
@@ -358,10 +359,10 @@ object AllTimeMilestoneDetector : WrappedPatternDetector {
  */
 object RecordYearPaceDetector : WrappedPatternDetector {
     override fun detect(ctx: WrappedPatternContext): List<WrappedPatternCandidate> {
-        if (ctx.priorPlays.isEmpty() || ctx.orderedPlays.isEmpty()) return emptyList()
+        if (ctx.watchedPriorPlays.isEmpty() || ctx.watchedMediaPlays.isEmpty()) return emptyList()
         val zone = ctx.effectiveZone
         val priorSecByYear = HashMap<Int, Long>()
-        for (play in ctx.priorPlays) {
+        for (play in ctx.watchedPriorPlays) {
             val sec = sanitizedWatchedDurationSec(play.watchedDurationSec, play.durationMs)
             if (sec <= 0L) continue
             val y = Instant.ofEpochMilli(play.stoppedAtMs).atZone(zone).year
@@ -372,7 +373,7 @@ object RecordYearPaceDetector : WrappedPatternDetector {
         if (priorSecByYear.size < RECORD_YEAR_MIN_PRIOR_YEARS) return emptyList()
 
         val currentHours =
-            ctx.orderedPlays.sumOf { sanitizedWatchedDurationSec(it.watchedDurationSec, it.durationMs) } / SECONDS_PER_HOUR
+            ctx.watchedMediaPlays.sumOf { sanitizedWatchedDurationSec(it.watchedDurationSec, it.durationMs) } / SECONDS_PER_HOUR
         if (currentHours < RECORD_YEAR_MIN_HOURS) return emptyList()
 
         val bestPrior = priorSecByYear.entries.maxByOrNull { it.value } ?: return emptyList()
@@ -429,10 +430,10 @@ object RecordYearPaceDetector : WrappedPatternDetector {
 /** Highest watch-time local calendar day (>= 5h and >= 3 plays). */
 object BusiestSingleDayDetector : WrappedPatternDetector {
     override fun detect(ctx: WrappedPatternContext): List<WrappedPatternCandidate> {
-        if (ctx.orderedPlays.size < BUSIEST_DAY_MIN_PLAYS) return emptyList()
+        if (ctx.watchedMediaPlays.size < BUSIEST_DAY_MIN_PLAYS) return emptyList()
         val zone = ctx.effectiveZone
         val byDate = LinkedHashMap<LocalDate, MutableList<PersonalPatternPlayRow>>()
-        for (play in ctx.orderedPlays) {
+        for (play in ctx.watchedMediaPlays) {
             val date = Instant.ofEpochMilli(play.stoppedAtMs).atZone(zone).toLocalDate()
             byDate.getOrPut(date) { ArrayList() } += play
         }
@@ -608,10 +609,10 @@ object Cinema4KRatioDetector : WrappedPatternDetector {
  */
 object DeviceLoyaltyDetector : WrappedPatternDetector {
     override fun detect(ctx: WrappedPatternContext): List<WrappedPatternCandidate> {
-        if (ctx.orderedPlays.size < DEVICE_LOYALTY_MIN_PLAYS) return emptyList()
+        if (ctx.watchedMediaPlays.size < DEVICE_LOYALTY_MIN_PLAYS) return emptyList()
         val countsByPlatform = LinkedHashMap<String, Int>()
         var knownPlays = 0
-        for (play in ctx.orderedPlays) {
+        for (play in ctx.watchedMediaPlays) {
             val resolved =
                 PlayerPlatformNormalizer.resolvePlatform(
                     platform = play.playerPlatform,
@@ -729,6 +730,7 @@ internal fun detectWatchPaceVsUsual(
     var recentSec = 0L
     var priorSec = 0L
     for (play in orderedPlays) {
+        if (isMusicMediaType(play.mediaType)) continue
         val sec = sanitizedWatchedDurationSec(play.watchedDurationSec, play.durationMs)
         if (sec <= 0L) continue
         when {

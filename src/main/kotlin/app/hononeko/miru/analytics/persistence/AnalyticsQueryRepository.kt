@@ -13,6 +13,7 @@ import app.hononeko.miru.analytics.rollup.normalizeMovieKey
 import app.hononeko.miru.analytics.rollup.normalizePlatformKey
 import app.hononeko.miru.analytics.rollup.normalizePlayerPlatformKey
 import app.hononeko.miru.analytics.rollup.normalizeShowTitle
+import app.hononeko.miru.analytics.rollup.normalizeTrackKey
 import app.hononeko.miru.analytics.rollup.parsePlayerPlatformKey
 import app.hononeko.miru.analytics.rollup.queryActiveUserIdsInWindow
 import app.hononeko.miru.analytics.rollup.queryBulkImportedMovieDays
@@ -23,9 +24,11 @@ import app.hononeko.miru.analytics.rollup.queryPersonalMoviePlaysForHighlights
 import app.hononeko.miru.analytics.rollup.queryPersonalPlaysForPatterns
 import app.hononeko.miru.analytics.rollup.queryPersonalPriorHistoryForPatterns
 import app.hononeko.miru.analytics.rollup.queryTopMediaRollup
+import app.hononeko.miru.analytics.rollup.queryTopMusicTracks
 import app.hononeko.miru.analytics.rollup.rewatchedCandidateComparator
 import app.hononeko.miru.analytics.rollup.rollupUtcDay
 import app.hononeko.miru.analytics.rollup.topCandidateComparator
+import app.hononeko.miru.analytics.rollup.topTrackCandidateComparator
 import app.hononeko.miru.analytics.rollup.watchRatioToBp
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.DatabaseHandle
@@ -53,6 +56,8 @@ import app.hononeko.miru.persistence.model.TopMediaRollupCandidate
 import app.hononeko.miru.persistence.model.TopMediaSortMetric
 import app.hononeko.miru.persistence.model.TopMediaStatsRollup
 import app.hononeko.miru.persistence.model.TopMoviesRankingMode
+import app.hononeko.miru.persistence.model.TopMusicStatsRollup
+import app.hononeko.miru.persistence.model.TopTrackRollupCandidate
 import app.hononeko.miru.persistence.repository.toClientStatsRow
 import app.hononeko.miru.persistence.repository.toOverviewStatsRow
 import app.hononeko.miru.persistence.repository.toPlaybackHistoryStatsRow
@@ -153,6 +158,7 @@ interface AnalyticsQueryRepository {
                         playerProduct = row.playerProduct,
                         playerName = row.playerName,
                         playerPlatform = row.playerPlatform,
+                        mediaType = row.mediaType,
                     ),
                 )
             }
@@ -393,6 +399,7 @@ interface AnalyticsQueryRepository {
             val buckets = HashMap<String, RawRewatchedRollupBucket>()
 
             forEachStatsRow(serverId = serverId, userIds = userIds, fromMs = fromMs, toMs = toMs) { row ->
+                if (row.mediaType.equals("track", ignoreCase = true)) return@forEachStatsRow
                 val isMovie = row.mediaType.equals("movie", ignoreCase = true)
                 val bucketKey = if (isMovie) "movie:${normalizeMovieKey(row.title, row.year)}" else "other:${row.ratingKey}"
                 val bucket =
@@ -450,6 +457,85 @@ interface AnalyticsQueryRepository {
                     )
                 }.sortedWith(rewatchedCandidateComparator(metric))
                 .take(safeLimit)
+        }
+
+    /** Aggregated music listening totals and ranked top tracks across the stats window. */
+    suspend fun aggregateTopMusicStats(
+        serverId: String? = null,
+        userIds: Set<String>? = null,
+        fromMs: Long? = null,
+        toMs: Long? = null,
+        metric: TopMediaSortMetric = TopMediaSortMetric.PLAYS,
+        limit: Int = 10,
+    ): Either<MiruError.PersistenceError, TopMusicStatsRollup> =
+        either {
+            val isPersonal = userIds != null
+            val viewerLinks = if (isPersonal) emptyMap() else loadCanonicalViewerLinks().bind()
+            var totalPlays = 0L
+            var totalListenDurationSec = 0L
+            val buckets = HashMap<String, RawTrackRollupBucket>()
+
+            forEachStatsRow(serverId = serverId, userIds = userIds, fromMs = fromMs, toMs = toMs) { row ->
+                if (!row.mediaType.equals("track", ignoreCase = true)) return@forEachStatsRow
+                val artist = row.grandparentTitle?.trim()?.takeIf { it.isNotEmpty() }
+                val album = row.parentTitle?.trim()?.takeIf { it.isNotEmpty() }
+                val thumbPath = row.thumbPath?.trim()?.takeIf { it.isNotEmpty() }
+                val listenSec = row.watchedDurationSec.coerceAtLeast(0).toLong()
+                totalPlays++
+                totalListenDurationSec += listenSec
+
+                val key = normalizeTrackKey(artist, row.title)
+                val bucket =
+                    buckets.getOrPut(key) {
+                        RawTrackRollupBucket(
+                            serverId = row.serverId,
+                            ratingKey = row.ratingKey,
+                            title = row.title,
+                            artist = artist,
+                            album = album,
+                        )
+                    }
+                bucket.serverId = row.serverId
+                bucket.ratingKey = row.ratingKey
+                bucket.title = row.title
+                if (artist != null) bucket.artist = artist
+                if (album != null) bucket.album = album
+                if (thumbPath != null) bucket.thumbPath = thumbPath
+                bucket.playCount++
+                bucket.listenDurationSec += listenSec
+                if (!isPersonal) {
+                    bucket.listeners += viewerLinks[row.userId] ?: row.userId
+                }
+            }.bind()
+
+            if (buckets.isEmpty()) return@either TopMusicStatsRollup.EMPTY
+            val safeLimit = limit.coerceAtLeast(0)
+            val ranked =
+                if (safeLimit == 0) {
+                    emptyList()
+                } else {
+                    buckets.values
+                        .map { bucket ->
+                            TopTrackRollupCandidate(
+                                ratingKey = bucket.ratingKey,
+                                title = bucket.title,
+                                artist = bucket.artist,
+                                album = bucket.album,
+                                playCount = bucket.playCount,
+                                listenDurationSec = bucket.listenDurationSec,
+                                thumbPath = bucket.thumbPath,
+                                serverId = bucket.serverId,
+                                uniqueListeners = if (isPersonal) null else bucket.listeners.size,
+                            )
+                        }.sortedWith(topTrackCandidateComparator(metric))
+                        .take(safeLimit)
+                }
+            TopMusicStatsRollup(
+                totalPlays = totalPlays,
+                totalListenDurationSec = totalListenDurationSec,
+                uniqueTracksCount = buckets.size,
+                topTracks = ranked,
+            )
         }
 
     /** Streams plays needed to compute short-range (`7d`/`30d`/`90d`) per-day top media breakdowns. */
@@ -646,6 +732,7 @@ class ExposedAnalyticsQueryRepository(
                     PlaybackHistoryTable.playerProduct,
                     PlaybackHistoryTable.playerName,
                     PlaybackHistoryTable.playerPlatform,
+                    PlaybackHistoryTable.mediaType,
                 ).where { condition }
                 .fetchSize(STATS_STREAM_FETCH_SIZE)
                 .forEach { row -> onRow(row.toClientStatsRow()) }
@@ -799,6 +886,27 @@ class ExposedAnalyticsQueryRepository(
         }
     }
 
+    override suspend fun aggregateTopMusicStats(
+        serverId: String?,
+        userIds: Set<String>?,
+        fromMs: Long?,
+        toMs: Long?,
+        metric: TopMediaSortMetric,
+        limit: Int,
+    ): Either<MiruError.PersistenceError, TopMusicStatsRollup> {
+        if (userIds != null && userIds.isEmpty()) {
+            return Either.Right(TopMusicStatsRollup.EMPTY)
+        }
+        return readDatabase.exposedReadQuery("playback_history_aggregate_top_music_stats") {
+            queryTopMusicTracks(
+                tx = this,
+                scope = StatsQueryScope(serverId = serverId, userIds = userIds, fromMs = fromMs, toMs = toMs),
+                metric = metric,
+                limit = limit,
+            )
+        }
+    }
+
     override suspend fun forEachDailyMediaPlay(
         serverId: String?,
         userIds: Set<String>?,
@@ -947,6 +1055,7 @@ class ExposedAnalyticsQueryRepository(
                     PlaybackHistoryTable.playerProduct,
                     PlaybackHistoryTable.playerName,
                     PlaybackHistoryTable.playerPlatform,
+                    PlaybackHistoryTable.mediaType,
                 )
             val plays = PlaybackHistoryTable.id.count()
             val watchedSec = PlaybackHistoryTable.watchedDurationSec.castTo(LongColumnType()).sum()
@@ -1063,6 +1172,19 @@ private class RawRewatchedRollupBucket(
         arr[2] += completed
         arr[3] += ratioBp
     }
+}
+
+private class RawTrackRollupBucket(
+    var serverId: String,
+    var ratingKey: String,
+    var title: String,
+    var artist: String?,
+    var album: String?,
+) {
+    var thumbPath: String? = null
+    var playCount: Long = 0L
+    var listenDurationSec: Long = 0L
+    val listeners = HashSet<String>()
 }
 
 private data class RawRankedTopMedia(
@@ -1330,6 +1452,7 @@ private fun ResultRow.toGroupedClientStatsRow(): ClientStatsRow =
         playerProduct = this[PlaybackHistoryTable.playerProduct],
         playerName = this[PlaybackHistoryTable.playerName],
         playerPlatform = this[PlaybackHistoryTable.playerPlatform],
+        mediaType = this[PlaybackHistoryTable.mediaType],
     )
 
 /**

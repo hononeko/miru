@@ -16,6 +16,9 @@ function makeWrapped(overrides: Partial<WrappedStatsResponse> = {}): WrappedStat
 		activeDaysCount: 10,
 		uniqueMoviesCount: 4,
 		uniqueShowsCount: 2,
+		uniqueTracksCount: 0,
+		totalMusicPlays: 0,
+		totalListenDurationSec: 0,
 		peakMonth: 'Nov',
 		peakDayOfWeek: 'Saturday',
 		topMovies: [],
@@ -334,5 +337,48 @@ describe('WrappedSection', () => {
 			analyticsMetric: 'plays'
 		});
 		expect(screen.getByRole('heading', { name: 'Year in Review' })).toBeTruthy();
+	});
+
+	it('renders Top Track tile for music-only years and a separate Most Played Music section in the summary sheet', async () => {
+		const wrapped = makeWrapped({
+			uniqueMoviesCount: 0,
+			uniqueShowsCount: 0,
+			topMovies: [],
+			topShows: [],
+			mostRewatched: [],
+			uniqueTracksCount: 3,
+			totalMusicPlays: 11,
+			totalListenDurationSec: 2_400,
+			topTracks: [
+				{
+					ratingKey: 'trk-1',
+					title: 'Feather',
+					album: 'Modal Soul',
+					artist: 'Nujabes',
+					playCount: 7,
+					listenDurationSec: 1_260,
+					uniqueListeners: 2
+				}
+			]
+		});
+
+		render(WrappedSection, {
+			wrapped,
+			year: 2026,
+			years: [2026, 2025],
+			onyearchange: vi.fn(),
+			subjectName: 'Alice',
+			analyticsMetric: 'plays'
+		});
+
+		expect(screen.getByText('2026 Listening Time')).toBeTruthy();
+		expect(screen.getByText('Top Track')).toBeTruthy();
+		expect(screen.getByText('Feather')).toBeTruthy();
+		expect(screen.getByText('Nujabes')).toBeTruthy();
+
+		await fireEvent.click(screen.getByRole('button', { name: /Open Summary/ }));
+		expect(screen.getByRole('heading', { name: 'Most Played Music (2026)' })).toBeTruthy();
+		expect(screen.getByText('3 tracks · 11 plays · 40m listening')).toBeTruthy();
+		expect(screen.getByText('2 listeners · 7 plays · 21m')).toBeTruthy();
 	});
 });

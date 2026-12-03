@@ -14,7 +14,7 @@ export interface MockPlexSession {
 	sessionKey: string;
 	sessionId: string;
 	ratingKey: string;
-	type: 'movie' | 'episode';
+	type: 'movie' | 'episode' | 'track';
 	title: string;
 	parentTitle?: string;
 	grandparentTitle?: string;
@@ -44,6 +44,7 @@ export interface MockPlexSession {
 	videoResolution?: string;
 	videoCodec?: string;
 	audioCodec?: string;
+	transcodeAudioCodec?: string;
 }
 
 export interface MockPlexOptions {
@@ -89,7 +90,7 @@ export interface MockPlexServer {
 
 interface MockMediaItem {
 	ratingKey: string;
-	type: 'movie' | 'show' | 'season' | 'episode';
+	type: 'movie' | 'show' | 'season' | 'episode' | 'track';
 	title: string;
 	parentTitle?: string;
 	grandparentTitle?: string;
@@ -120,6 +121,7 @@ function buildCatalog(): {
 	shows: MockMediaItem[];
 	seasons: MockMediaItem[];
 	episodes: MockMediaItem[];
+	tracks: MockMediaItem[];
 	byKey: Map<string, MockMediaItem>;
 } {
 	const nowSec = Math.floor(Date.now() / 1000);
@@ -432,15 +434,107 @@ function buildCatalog(): {
 		}
 	];
 
+	const tracks: MockMediaItem[] = [
+		{
+			ratingKey: '301',
+			type: 'track',
+			title: 'Feather',
+			parentTitle: 'Modal Soul',
+			grandparentTitle: 'Nujabes',
+			parentIndex: 1,
+			index: 1,
+			year: 2005,
+			originallyAvailableAt: '2005-11-11',
+			duration: 175_000,
+			contentRating: '',
+			studio: 'Hydeout Productions',
+			summary: 'Opening track from Modal Soul.',
+			thumb: '/library/metadata/301/thumb',
+			art: '/library/metadata/301/art',
+			librarySectionID: '3',
+			librarySectionTitle: 'Music',
+			addedAt: nowSec - 7_200,
+			Genre: [{ id: '20', tag: 'Hip-Hop' }],
+			Media: [
+				{
+					id: 'm-301',
+					duration: 175_000,
+					bitrate: 960,
+					container: 'flac',
+					audioCodec: 'flac',
+					audioChannels: 2,
+					selected: true,
+					Part: [
+						{
+							id: 'p-301',
+							duration: 175_000,
+							size: 21_000_000,
+							container: 'flac',
+							selected: true,
+							Stream: [
+								{ id: 's-301-a', streamType: 2, codec: 'flac', channels: 2, selected: true }
+							]
+						}
+					]
+				}
+			]
+		},
+		{
+			ratingKey: '302',
+			type: 'track',
+			title: 'Luv(sic.) pt3',
+			parentTitle: 'Modal Soul',
+			grandparentTitle: 'Nujabes',
+			parentIndex: 1,
+			index: 7,
+			year: 2005,
+			originallyAvailableAt: '2005-11-11',
+			duration: 336_000,
+			contentRating: '',
+			studio: 'Hydeout Productions',
+			summary: 'Seventh track from Modal Soul.',
+			thumb: '/library/metadata/302/thumb',
+			art: '/library/metadata/302/art',
+			librarySectionID: '3',
+			librarySectionTitle: 'Music',
+			addedAt: nowSec - 7_200,
+			Genre: [{ id: '20', tag: 'Hip-Hop' }],
+			Media: [
+				{
+					id: 'm-302',
+					duration: 336_000,
+					bitrate: 980,
+					container: 'flac',
+					audioCodec: 'flac',
+					audioChannels: 2,
+					selected: true,
+					Part: [
+						{
+							id: 'p-302',
+							duration: 336_000,
+							size: 40_000_000,
+							container: 'flac',
+							selected: true,
+							Stream: [
+								{ id: 's-302-a', streamType: 2, codec: 'flac', channels: 2, selected: true }
+							]
+						}
+					]
+				}
+			]
+		}
+	];
+
 	const byKey = new Map<string, MockMediaItem>();
-	for (const item of [...movies, ...shows, ...seasons, ...episodes]) {
+	for (const item of [...movies, ...shows, ...seasons, ...episodes, ...tracks]) {
 		byKey.set(item.ratingKey, item);
 	}
 
-	return { movies, shows, seasons, episodes, byKey };
+	return { movies, shows, seasons, episodes, tracks, byKey };
 }
 
 function sessionToPlexMetadata(s: MockPlexSession): Record<string, unknown> {
+	const isTrack = s.type === 'track';
 	const partDecision =
 		s.decision === 'direct_play'
 			? 'directplay'
@@ -448,42 +542,35 @@ function sessionToPlexMetadata(s: MockPlexSession): Record<string, unknown> {
 				? 'copy'
 				: 'transcode';
 
-	const base: Record<string, unknown> = {
-		ratingKey: s.ratingKey,
-		sessionKey: s.sessionKey,
-		type: s.type,
-		title: s.title,
-		parentTitle: s.parentTitle,
-		grandparentTitle: s.grandparentTitle,
-		parentIndex: s.parentIndex,
-		index: s.index,
-		year: s.year,
-		duration: s.durationMs,
-		viewOffset: s.viewOffsetMs,
-		thumb: `/library/metadata/${s.ratingKey}/thumb`,
-		librarySectionID: s.type === 'movie' ? '1' : '2',
-		User: {
-			id: s.user.id,
-			title: s.user.title,
-			thumb: ''
-		},
-		Player: {
-			machineIdentifier: s.player.machineIdentifier,
-			product: s.player.product,
-			platform: s.player.platform,
-			device: s.player.device,
-			title: s.player.title,
-			address: s.player.address,
-			local: s.player.local,
-			state: s.state
-		},
-		Session: {
-			id: s.sessionId,
-			bandwidth: s.bandwidthKbps,
-			location: s.location
-		},
-		Media: [
-			{
+	const mediaEntry: Record<string, unknown> = isTrack
+		? {
+				id: `media-${s.ratingKey}`,
+				duration: s.durationMs,
+				bitrate: s.bandwidthKbps,
+				container: 'flac',
+				audioCodec: s.audioCodec ?? 'flac',
+				audioChannels: 2,
+				selected: true,
+				Part: [
+					{
+						id: `part-${s.ratingKey}`,
+						duration: s.durationMs,
+						container: 'flac',
+						decision: partDecision,
+						selected: true,
+						Stream: [
+							{
+								id: `a-${s.ratingKey}`,
+								streamType: 2,
+								codec: s.audioCodec ?? 'flac',
+								decision: s.decision === 'transcode' ? 'transcode' : partDecision,
+								selected: true
+							}
+						]
+					}
+				]
+			}
+		: {
 				id: `media-${s.ratingKey}`,
 				duration: s.durationMs,
 				bitrate: s.bandwidthKbps,
@@ -517,24 +604,69 @@ function sessionToPlexMetadata(s: MockPlexSession): Record<string, unknown> {
 						]
 					}
 				]
-			}
-		]
+			};
+
+	const base: Record<string, unknown> = {
+		ratingKey: s.ratingKey,
+		sessionKey: s.sessionKey,
+		type: s.type,
+		title: s.title,
+		parentTitle: s.parentTitle,
+		grandparentTitle: s.grandparentTitle,
+		parentIndex: s.parentIndex,
+		index: s.index,
+		year: s.year,
+		duration: s.durationMs,
+		viewOffset: s.viewOffsetMs,
+		thumb: `/library/metadata/${s.ratingKey}/thumb`,
+		librarySectionID: s.type === 'movie' ? '1' : s.type === 'track' ? '3' : '2',
+		User: {
+			id: s.user.id,
+			title: s.user.title,
+			thumb: ''
+		},
+		Player: {
+			machineIdentifier: s.player.machineIdentifier,
+			product: s.player.product,
+			platform: s.player.platform,
+			device: s.player.device,
+			title: s.player.title,
+			address: s.player.address,
+			local: s.player.local,
+			state: s.state
+		},
+		Session: {
+			id: s.sessionId,
+			bandwidth: s.bandwidthKbps,
+			location: s.location
+		},
+		Media: [mediaEntry]
 	};
 
 	if (s.decision === 'transcode') {
-		base.TranscodeSession = {
-			videoDecision: 'transcode',
-			audioDecision: 'copy',
-			container: 'mpegts',
-			videoCodec: 'h264',
-			audioCodec: 'aac',
-			transcodeHwRequested: Boolean(s.hwTranscode),
-			transcodeHwFullPipeline: Boolean(s.hwTranscode),
-			transcodeHwDecoding: s.hwTranscode ? 'vaapi' : undefined,
-			transcodeHwEncoding: s.hwTranscode ? 'vaapi' : undefined,
-			progress: 35.0,
-			speed: 2.8
-		};
+		base.TranscodeSession = isTrack
+			? {
+					audioDecision: 'transcode',
+					container: 'ogg',
+					audioCodec: s.transcodeAudioCodec ?? 'opus',
+					transcodeHwRequested: false,
+					transcodeHwFullPipeline: false,
+					progress: 100.0,
+					speed: 12.0
+				}
+			: {
+					videoDecision: 'transcode',
+					audioDecision: 'copy',
+					container: 'mpegts',
+					videoCodec: 'h264',
+					audioCodec: 'aac',
+					transcodeHwRequested: Boolean(s.hwTranscode),
+					transcodeHwFullPipeline: Boolean(s.hwTranscode),
+					transcodeHwDecoding: s.hwTranscode ? 'vaapi' : undefined,
+					transcodeHwEncoding: s.hwTranscode ? 'vaapi' : undefined,
+					progress: 35.0,
+					speed: 2.8
+				};
 	}
 
 	return base;

@@ -381,7 +381,7 @@ object StreakAndDrySpellDetector : WrappedPatternDetector {
     override fun detect(ctx: WrappedPatternContext): List<WrappedPatternCandidate> {
         val zone = ctx.effectiveZone
         val firstPlayByDate = LinkedHashMap<LocalDate, PersonalPatternPlayRow>()
-        for (play in ctx.orderedPlays) {
+        for (play in ctx.watchedMediaPlays) {
             val date = Instant.ofEpochMilli(play.stoppedAtMs).atZone(zone).toLocalDate()
             firstPlayByDate.putIfAbsent(date, play)
         }
@@ -470,7 +470,7 @@ object NightOwlDetector : WrappedPatternDetector {
         var bestPlay: PersonalPatternPlayRow? = null
         var bestSecondOfDay = -1
         var bestFormattedTime = ""
-        for (play in ctx.orderedPlays) {
+        for (play in ctx.watchedMediaPlays) {
             if (!play.isWatched) continue
             val localTime = Instant.ofEpochMilli(play.stoppedAtMs).atZone(zone).toLocalTime()
             val isNightOwl =
@@ -514,10 +514,11 @@ object NightOwlDetector : WrappedPatternDetector {
 object ClockworkSlotDetector : WrappedPatternDetector {
     override fun detect(ctx: WrappedPatternContext): List<WrappedPatternCandidate> {
         val zone = ctx.timeZone ?: return emptyList()
-        if (ctx.orderedPlays.size < CLOCKWORK_MIN_STARTS) return emptyList()
+        val watchedPlays = ctx.watchedMediaPlays
+        if (watchedPlays.size < CLOCKWORK_MIN_STARTS) return emptyList()
 
         val counts = HashMap<Pair<DayOfWeek, Int>, Int>()
-        for (play in ctx.orderedPlays) {
+        for (play in watchedPlays) {
             val zdt = Instant.ofEpochMilli(play.startedAtMs).atZone(zone)
             val block = (zdt.hour / CLOCKWORK_SLOT_HOURS) * CLOCKWORK_SLOT_HOURS
             val key = zdt.dayOfWeek to block
@@ -530,7 +531,7 @@ object ClockworkSlotDetector : WrappedPatternDetector {
                     .thenByDescending { it.key.second },
             ) ?: return emptyList()
 
-        val baseline = ctx.orderedPlays.size.toDouble() / CLOCKWORK_TOTAL_SLOTS
+        val baseline = watchedPlays.size.toDouble() / CLOCKWORK_TOTAL_SLOTS
         val multiplier = if (baseline > 0.0) top.value.toDouble() / baseline else 0.0
         if (top.value < CLOCKWORK_MIN_STARTS || multiplier < CLOCKWORK_MIN_MULTIPLIER) return emptyList()
 
@@ -726,7 +727,7 @@ object DataStreamedDetector : WrappedPatternDetector {
 object YearBookendsDetector : WrappedPatternDetector {
     override fun detect(ctx: WrappedPatternContext): List<WrappedPatternCandidate> {
         val zone = ctx.timeZone ?: return emptyList()
-        val completed = ctx.orderedPlays.filter { it.isWatched }
+        val completed = ctx.watchedMediaPlays.filter { it.isWatched }
         if (completed.size < 2) return emptyList()
         val first = completed.first()
         val last = completed.last()

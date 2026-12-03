@@ -181,6 +181,12 @@ describe('StreamCard layout with a long server name', () => {
 		unmount();
 
 		const trackTranscode = makeStream('playing');
+		trackTranscode.player = {
+			name: 'iPhone',
+			product: 'Plexamp',
+			platform: 'iOS',
+			location: 'wan'
+		};
 		trackTranscode.media = {
 			...trackTranscode.media,
 			mediaType: 'track',
@@ -201,6 +207,10 @@ describe('StreamCard layout with a long server name', () => {
 		render(StreamCard, { props: { stream: trackTranscode } });
 		expect(screen.getByText('Audio Transcode')).toBeTruthy();
 		expect(screen.queryByText('SW Transcode')).toBeNull();
+		expect(screen.getByRole('heading', { name: 'Resonance' })).toBeTruthy();
+		expect(screen.getByText('HOME · Odyssey')).toBeTruthy();
+		expect(screen.getByText('FLAC → OPUS')).toBeTruthy();
+		expect(screen.queryByText(/HEVC|4K|1080P/)).toBeNull();
 	});
 
 	it('omits the raw Session ID from the stream card footer and does not apply hover-lift to the non-clickable card', () => {

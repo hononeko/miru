@@ -78,6 +78,7 @@ export type DailyMediaPlayDto = Schemas['DailyMediaPlayDto'];
 export type DailyUserPlayDto = Schemas['DailyUserPlayDto'];
 export type DailyPlayStatDto = Schemas['DailyPlayStatDto'];
 export type TopMediaStatDto = Schemas['TopMediaStatDto'];
+export type TopTrackStatDto = Schemas['TopTrackStatDto'];
 export type RewatchedMediaStatDto = Schemas['RewatchedMediaStatDto'];
 export type DecisionBreakdownDto = Schemas['DecisionBreakdownDto'];
 export type HeatmapCellDto = Schemas['HeatmapCellDto'];

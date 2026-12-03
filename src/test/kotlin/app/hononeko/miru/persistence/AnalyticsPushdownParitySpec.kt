@@ -25,6 +25,7 @@ import app.hononeko.miru.persistence.model.StreamTechRecord
 import app.hononeko.miru.persistence.model.TopMediaRankingStrategy
 import app.hononeko.miru.persistence.model.TopMediaSortMetric
 import app.hononeko.miru.persistence.model.TopMediaStatsRollup
+import app.hononeko.miru.persistence.model.TopMusicStatsRollup
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.ExposedActiveSessionRepository
 import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
@@ -155,6 +156,23 @@ private class RawRowReference(
             metric = metric,
             limit = limit,
             watchedThresholdPercent = watchedThresholdPercent,
+        )
+
+    override suspend fun aggregateTopMusicStats(
+        serverId: String?,
+        userIds: Set<String>?,
+        fromMs: Long?,
+        toMs: Long?,
+        metric: TopMediaSortMetric,
+        limit: Int,
+    ): Either<MiruError.PersistenceError, TopMusicStatsRollup> =
+        super<PlaybackHistoryRepository>.aggregateTopMusicStats(
+            serverId = serverId,
+            userIds = userIds,
+            fromMs = fromMs,
+            toMs = toMs,
+            metric = metric,
+            limit = limit,
         )
 
     override suspend fun forEachDailyMediaPlay(
@@ -968,6 +986,7 @@ private suspend fun assertMru140RankingParity(handle: DatabaseHandle) {
         mediaType: String,
         ratingKey: String,
         title: String,
+        parentTitle: String? = null,
         grandparentTitle: String? = null,
         year: Int? = null,
         durationMs: Long,
@@ -987,6 +1006,7 @@ private suspend fun assertMru140RankingParity(handle: DatabaseHandle) {
                             ratingKey = ratingKey,
                             mediaType = mediaType,
                             title = title,
+                            parentTitle = parentTitle,
                             grandparentTitle = grandparentTitle,
                             year = year,
                             thumbPath = thumbPath,
@@ -1115,6 +1135,37 @@ private suspend fun assertMru140RankingParity(handle: DatabaseHandle) {
         )
     }
 
+    // 6. Music tracks: must NEVER appear in Most Rewatched (movies/episodes only), and instead surface in topTracks!
+    //    Alice plays "Feather" by Nujabes 3x on Plex + 2x on Jellyfin (same canonical listener, cross-server Unicode/case match).
+    //    Bob plays "Feather" 2x on Plex -> server-wide 7 plays, 2 unique canonical listeners, 1,260s listen duration.
+    //    Carol plays "Echoes" by Pink Floyd 1x (1,400s) -> leads by duration while Feather leads by plays.
+    repeat(3) {
+        recordPlay(
+            "srv-plex", "u-alice-plex", "track", "trk-feather-plex", "  Feather  ",
+            parentTitle = "Modal Soul", grandparentTitle = "Nujabes", year = 2005,
+            durationMs = 180_000L, watchedSec = 180, isWatched = true,
+        )
+    }
+    repeat(2) {
+        recordPlay(
+            "srv-jf", "u-alice-jf", "track", "trk-feather-jf", "feather",
+            parentTitle = "Modal Soul", grandparentTitle = "NUJABES", year = 2005,
+            durationMs = 180_000L, watchedSec = 180, isWatched = true,
+        )
+    }
+    repeat(2) {
+        recordPlay(
+            "srv-plex", "u-bob", "track", "trk-feather-plex", "Feather",
+            parentTitle = "Modal Soul", grandparentTitle = "Nujabes", year = 2005,
+            durationMs = 180_000L, watchedSec = 180, isWatched = true,
+        )
+    }
+    recordPlay(
+        "srv-plex", "u-carol", "track", "trk-echoes", "Echoes",
+        parentTitle = "Meddle", grandparentTitle = "Pink Floyd", year = 1971,
+        durationMs = 1_410_000L, watchedSec = 1_400, isWatched = true,
+    )
+
     history.reconcileStatsRollupsIfNeeded(PARITY_NOW_MS).shouldBeRight() shouldBe false
 
     val pushedDown =
@@ -1166,18 +1217,40 @@ private suspend fun assertMru140RankingParity(handle: DatabaseHandle) {
         }
         // Dune (1984) and Dune (2021) remain distinct entries
         serverWrapped.topMovies.filter { it.title == "Dune" }.map { it.year }.toSet() shouldBe setOf(1984, 2021)
-        // True Most Rewatched: only Amélie (Alice E=2) and Favorite Ep (Carol E=2); NOT Split Sitting, Post Credits, or Shared Ep!
+        // True Most Rewatched: only Amélie (Alice E=2) and Favorite Ep (Carol E=2);
+        // NOT Split Sitting, Post Credits, Shared Ep, or music tracks!
         serverWrapped.mostRewatched.map { it.title }.toSet() shouldBe setOf("Amélie", "Favorite Ep")
         serverWrapped.mostRewatched.all {
             it.uniqueRewatchers == 1 && it.rewatchCount == 1L && it.completedPlayCount == 2L
         } shouldBe true
+        // Dedicated Most Played Music rollup: 2 unique tracks, 8 plays, 2,660s listen time
+        serverWrapped.uniqueTracksCount shouldBe 2
+        serverWrapped.totalMusicPlays shouldBe 8L
+        serverWrapped.totalListenDurationSec shouldBe 2_660L
+        serverWrapped.topTracks shouldHaveSize 2
         if (metric == "plays") {
             serverWrapped.topShows.take(4).map { it.title } shouldBe listOf("Breaking Bad", "Severance", "The Office", "Pilot Show")
             serverWrapped.topShows.first().uniqueViewers shouldBe 5
+            serverWrapped.topTracks.first().let { feather ->
+                feather.title shouldBe "Feather"
+                feather.album shouldBe "Modal Soul"
+                feather.artist shouldBe "Nujabes"
+                feather.playCount shouldBe 7L
+                feather.listenDurationSec shouldBe 1_260L
+                feather.uniqueListeners shouldBe 2
+            }
+        } else {
+            serverWrapped.topTracks.first().let { echoes ->
+                echoes.title shouldBe "Echoes"
+                echoes.artist shouldBe "Pink Floyd"
+                echoes.playCount shouldBe 1L
+                echoes.listenDurationSec shouldBe 1_400L
+                echoes.uniqueListeners shouldBe 1
+            }
         }
     }
 
-    // Personal Wrapped for Alice (rewatched Amélie -> WATCHES mode, uniqueViewers/uniqueRewatchers omitted!)
+    // Personal Wrapped for Alice (rewatched Amélie -> WATCHES mode, uniqueViewers/uniqueRewatchers/uniqueListeners omitted!)
     val aliceWrapped = pushedDown.wrapped.getWrappedStats(alicePrincipal, "2026").shouldBeRight()
     aliceWrapped shouldBe rawRows.wrapped.getWrappedStats(alicePrincipal, "2026").shouldBeRight()
     aliceWrapped.topMoviesRankingMode shouldBe "watches"
@@ -1187,19 +1260,38 @@ private suspend fun assertMru140RankingParity(handle: DatabaseHandle) {
         amelie.year shouldBe 2001
     }
     aliceWrapped.mostRewatched.single().let { rewatched ->
+        rewatched.title.lowercase() shouldBe "amélie"
         rewatched.completedPlayCount shouldBe 2L
         rewatched.rewatchCount shouldBe 1L
         rewatched.uniqueRewatchers shouldBe null
     }
+    aliceWrapped.uniqueTracksCount shouldBe 1
+    aliceWrapped.totalMusicPlays shouldBe 5L
+    aliceWrapped.totalListenDurationSec shouldBe 900L
+    aliceWrapped.topTracks.single().let { feather ->
+        feather.title.lowercase() shouldBe "feather"
+        feather.playCount shouldBe 5L
+        feather.listenDurationSec shouldBe 900L
+        feather.uniqueListeners shouldBe null
+    }
 
-    // Personal Wrapped for Bob (all movies E <= 1 -> LONGEST mode, no rewatches!)
+    // Personal Wrapped for Bob (all movies E <= 1 -> LONGEST mode, no rewatches even though Feather was played 2x!)
     val bobWrapped = pushedDown.wrapped.getWrappedStats(bobPrincipal, "2026").shouldBeRight()
     bobWrapped shouldBe rawRows.wrapped.getWrappedStats(bobPrincipal, "2026").shouldBeRight()
     bobWrapped.topMoviesRankingMode shouldBe "longest"
     bobWrapped.mostRewatched shouldHaveSize 0
+    bobWrapped.topTracks.single().let { feather ->
+        feather.title shouldBe "Feather"
+        feather.playCount shouldBe 2L
+        feather.uniqueListeners shouldBe null
+    }
     bobWrapped.topMovies.all { it.uniqueViewers == null } shouldBe true
     // Completed movies (E=1) sorted by watchDurationSec DESC, ahead of Aborted Flick (E=0)
     bobWrapped.topMovies.last().title shouldBe "Aborted Flick"
+
+    // User stats detail also excludes music tracks from mostRewatched
+    val bobUserStats = pushedDown.statsOverview.getUserStats(admin, "u-bob", "all").shouldBeRight()
+    bobUserStats.mostRewatched shouldHaveSize 0
 
     // Server-wide Wrapped scoped to srv-jf (single user u-alice-jf -> auto-degrades to LONGEST since E=1 on srv-jf!)
     val jfOnlyWrapped = pushedDown.wrapped.getWrappedStats(admin, "2026", serverId = "srv-jf").shouldBeRight()
@@ -1231,6 +1323,24 @@ private suspend fun assertMru140RankingParity(handle: DatabaseHandle) {
             RawRowReference(history)
                 .aggregateMostRewatched(userIds = uids, fromMs = partialFrom, toMs = partialTo)
                 .shouldBeRight()
+        history
+            .aggregateTopMusicStats(userIds = uids, fromMs = partialFrom, toMs = partialTo)
+            .shouldBeRight() shouldBe
+            RawRowReference(history)
+                .aggregateTopMusicStats(userIds = uids, fromMs = partialFrom, toMs = partialTo)
+                .shouldBeRight()
+    }
+    // Edge guards for aggregateTopMusicStats (empty userIds, reversed window, limit = 0)
+    history.aggregateTopMusicStats(userIds = emptySet()).shouldBeRight() shouldBe TopMusicStatsRollup.EMPTY
+    RawRowReference(history).aggregateTopMusicStats(userIds = emptySet()).shouldBeRight() shouldBe TopMusicStatsRollup.EMPTY
+    history.aggregateTopMusicStats(fromMs = partialTo, toMs = partialFrom).shouldBeRight() shouldBe TopMusicStatsRollup.EMPTY
+    RawRowReference(history)
+        .aggregateTopMusicStats(fromMs = partialTo, toMs = partialFrom)
+        .shouldBeRight() shouldBe TopMusicStatsRollup.EMPTY
+    history.aggregateTopMusicStats(fromMs = partialFrom, toMs = partialTo, limit = 0).shouldBeRight().let { limited ->
+        limited.topTracks shouldHaveSize 0
+        limited.totalPlays shouldBe 8L
+        limited.uniqueTracksCount shouldBe 2
     }
 
     // Dual-DB parity for MRU-143 Personal Wrapped highlights queries (listPersonalMoviePlaysForHighlights & findBulkImportedMovieDays)

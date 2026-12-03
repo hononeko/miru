@@ -21,9 +21,12 @@
 	import {
 		buildDuplicateTitleSet,
 		formatMediaTitleWithYear,
+		formatMusicRecapSummary,
 		formatRewatchedMeta,
 		formatTopMovieMeta,
 		formatTopShowMeta,
+		formatTopTrackMeta,
+		formatTopTrackTitle,
 		resolveTopMoviesRankingMode,
 		rewatchBadgeCount,
 		showsHaveViewerReach,
@@ -103,6 +106,23 @@
 	const previewDeckCards = $derived(deckCards.slice(0, 3));
 	const sheetTopMovies = $derived((wrapped?.topMovies ?? []).slice(0, 3));
 	const sheetTopShows = $derived((wrapped?.topShows ?? []).slice(0, 3));
+	const sheetTopTracks = $derived((wrapped?.topTracks ?? []).slice(0, 3));
+	const musicSummaryCaption = $derived(wrapped ? formatMusicRecapSummary(wrapped) : null);
+	const isMusicOnlyYear = $derived(
+		Boolean(
+			wrapped &&
+				(wrapped.totalMusicPlays ?? 0) > 0 &&
+				wrapped.uniqueMoviesCount === 0 &&
+				wrapped.uniqueShowsCount === 0
+		)
+	);
+	const hasMixedMusicAndVideo = $derived(
+		Boolean(
+			wrapped &&
+				(wrapped.totalMusicPlays ?? 0) > 0 &&
+				(wrapped.uniqueMoviesCount > 0 || wrapped.uniqueShowsCount > 0)
+		)
+	);
 	const sheetMovieDuplicates = $derived(buildDuplicateTitleSet(sheetTopMovies));
 	const sheetShowDuplicates = $derived(buildDuplicateTitleSet(sheetTopShows));
 	const sheetShowsHasViewers = $derived(showsHaveViewerReach(sheetTopShows));
@@ -152,6 +172,14 @@
 				label: 'Movies Watched',
 				primary: `${formatCount(wrapped.uniqueMoviesCount, 'movie', 'movies')} watched`,
 				secondary: 'No shows'
+			};
+		}
+		const topTrack = wrapped.topTracks?.[0];
+		if (topTrack?.title) {
+			return {
+				label: 'Top Track',
+				primary: topTrack.title,
+				secondary: topTrack.artist?.trim() || formatCount(topTrack.playCount, 'play', 'plays')
 			};
 		}
 		return {
@@ -281,7 +309,11 @@
 		<div class={cn('grid grid-cols-2 gap-3 transition-opacity duration-150 motion-reduce:transition-none sm:grid-cols-4', refreshing && 'opacity-65')}>
 			<div class="rounded-lg bg-elevated px-3 py-2.5">
 				<span class="font-heading text-xs font-semibold text-fg-muted">
-					{wrapped.year} Watch Time
+					{isMusicOnlyYear
+						? `${wrapped.year} Listening Time`
+						: hasMixedMusicAndVideo
+							? `${wrapped.year} Play Time`
+							: `${wrapped.year} Watch Time`}
 				</span>
 				<p class="mt-1 font-mono text-base font-bold text-fg-primary tabular-nums">
 					{formatDurationSec(wrapped.totalWatchDurationSec)}
@@ -323,7 +355,11 @@
 					{peakActivityLabel}
 				</p>
 				<p class="text-xs text-fg-secondary">
-					{formatCount(wrapped.uniqueMoviesCount, 'movie', 'movies')} · {formatCount(wrapped.uniqueShowsCount, 'show', 'shows')}
+					{#if isMusicOnlyYear}
+						{formatCount(wrapped.uniqueTracksCount ?? 0, 'track', 'tracks')} · {formatCount(wrapped.totalMusicPlays ?? 0, 'play', 'plays')}
+					{:else}
+						{formatCount(wrapped.uniqueMoviesCount, 'movie', 'movies')} · {formatCount(wrapped.uniqueShowsCount, 'show', 'shows')}
+					{/if}
 				</p>
 			</div>
 		</div>
@@ -389,7 +425,13 @@
 		<div class="flex flex-col gap-4">
 			<div class="grid grid-cols-2 gap-2.5">
 				<div class="rounded-lg bg-elevated p-3">
-					<span class="font-heading text-xs font-semibold text-fg-muted">Total Watch Time</span>
+					<span class="font-heading text-xs font-semibold text-fg-muted">
+						{isMusicOnlyYear
+							? 'Total Listening Time'
+							: hasMixedMusicAndVideo
+								? 'Total Play Time'
+								: 'Total Watch Time'}
+					</span>
 					<p class="mt-1 font-mono text-lg font-bold text-cyan-hi tabular-nums">
 						{formatDurationSec(wrapped.totalWatchDurationSec)}
 					</p>
@@ -554,6 +596,46 @@
 							</div>
 							<span class="flex shrink-0 items-center gap-1.5">
 								<Tag tone="neutral" mono>{rewatchBadgeCount(item)}x</Tag>
+								<ChevronRight class="h-3.5 w-3.5 text-fg-muted transition-[color,transform] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0" aria-hidden="true" />
+							</span>
+						</button>
+					{/each}
+				</div>
+			{/if}
+
+			{#if sheetTopTracks.length > 0}
+				<div class="flex flex-col gap-1.5">
+					<div class="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
+						<h3 class="font-heading text-xs font-semibold text-fg-primary">
+							Most Played Music ({wrapped.year})
+						</h3>
+						{#if musicSummaryCaption}
+							<span class="font-mono text-xs text-fg-muted tabular-nums">{musicSummaryCaption}</span>
+						{/if}
+					</div>
+					{#each sheetTopTracks as track (`${track.serverId ?? ''}:${track.ratingKey}`)}
+						<button
+							type="button"
+							onclick={() =>
+								void openMediaFromSheet({
+									ratingKey: track.ratingKey,
+									title: track.title,
+									grandparentTitle: track.artist,
+									mediaAvailable: track.mediaAvailable,
+									serverId: track.serverId
+								})}
+							class="group flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg bg-elevated px-3 py-2 text-left text-xs transition-[background-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100"
+						>
+							<div class="min-w-0">
+								<p class="truncate font-medium text-fg-primary group-hover:text-cyan-hi">
+									{formatTopTrackTitle(track)}
+								</p>
+								<p class="font-mono text-xs text-fg-muted tabular-nums">
+									{formatTopTrackMeta(track)}
+								</p>
+							</div>
+							<span class="flex shrink-0 items-center gap-1.5">
+								<Tag tone="neutral" mono>{track.playCount}x</Tag>
 								<ChevronRight class="h-3.5 w-3.5 text-fg-muted transition-[color,transform] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0" aria-hidden="true" />
 							</span>
 						</button>

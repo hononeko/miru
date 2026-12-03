@@ -22,7 +22,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /** Increment whenever Timely Personal Highlights detector logic or payload semantics change. */
-const val CURRENT_HIGHLIGHTS_DETECTOR_VERSION = 4
+const val CURRENT_HIGHLIGHTS_DETECTOR_VERSION = 5
 
 private const val MAX_HIGHLIGHT_CARDS = 3
 private const val EVERGREEN_MAX_PER_FAMILY = 1
@@ -144,6 +144,11 @@ data class TimelyHighlightsContext(
     internal val orderedPlays: List<PersonalPatternPlayRow> by lazy {
         allPlays.sortedWith(compareBy<PersonalPatternPlayRow> { it.stoppedAtMs }.thenBy { it.startedAtMs })
     }
+
+    /** Non-music plays for watch/viewing seasonal highlights; music tracks are excluded from "watched" narratives. */
+    internal val watchedOrderedPlays: List<PersonalPatternPlayRow> by lazy {
+        orderedPlays.filterNot { isMusicMediaType(it.mediaType) }
+    }
 }
 
 data class TimelyHighlightsResult(
@@ -237,6 +242,13 @@ private data class DatedPlay(
 )
 
 private fun TimelyHighlightsContext.datedPlays(): List<DatedPlay> {
+    val zone = effectiveZone
+    return watchedOrderedPlays.map { play ->
+        DatedPlay(play = play, localDate = Instant.ofEpochMilli(play.stoppedAtMs).atZone(zone).toLocalDate())
+    }
+}
+
+private fun TimelyHighlightsContext.allMediaDatedPlays(): List<DatedPlay> {
     val zone = effectiveZone
     return orderedPlays.map { play ->
         DatedPlay(play = play, localDate = Instant.ofEpochMilli(play.stoppedAtMs).atZone(zone).toLocalDate())
@@ -821,7 +833,7 @@ private fun detectAstronomicalSeason(
         CalendarHighlightWindow.SUMMER -> {
             detectSummerNightShift(ctx, dated, mapping, currentInstanceYear)?.let { candidates += it }
             detectSummerBlockbusters(ctx)?.let { candidates += it }
-            detectSummerOnTheRoad(ctx, dated, mapping, currentInstanceYear)?.let { candidates += it }
+            detectSummerOnTheRoad(ctx, ctx.allMediaDatedPlays(), mapping, currentInstanceYear)?.let { candidates += it }
         }
         CalendarHighlightWindow.AUTUMN -> {
             detectSeriesSeasonReturns(dated, mapping, currentInstanceYear)?.let { candidates += it }
@@ -1003,7 +1015,7 @@ private fun detectEvergreen(ctx: TimelyHighlightsContext): List<WrappedPatternCa
         enrichedMetadata = ctx.enrichedMetadata,
         watchedThresholdPercent = ctx.watchedThresholdPercent,
     )?.let { candidates += it }
-    detectRecentWatchStreak(plays30d, ctx.today, zone)?.let { candidates += it }
+    detectRecentWatchStreak(plays30d.filterNot { isMusicMediaType(it.mediaType) }, ctx.today, zone)?.let { candidates += it }
     candidates += DirectorObsessionDetector.detect(ctx12m)
     candidates += FrequentFaceDetector.detect(ctx12m)
     candidates += StudioAffinityDetector.detect(ctx12m)

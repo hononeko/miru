@@ -510,6 +510,7 @@ data class ClientStatsRow(
     val playerProduct: String?,
     val playerName: String?,
     val playerPlatform: String?,
+    val mediaType: String? = null,
 )
 
 enum class StaleMediaSort {

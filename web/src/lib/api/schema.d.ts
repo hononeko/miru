@@ -2331,6 +2331,22 @@ export interface components {
             year?: number | null;
             serverId?: string | null;
         };
+        TopTrackStatDto: {
+            ratingKey: string;
+            title: string;
+            artist?: string | null;
+            album?: string | null;
+            /** Format: int64 */
+            playCount: number;
+            /** Format: int64 */
+            listenDurationSec: number;
+            thumbUrl?: string | null;
+            /** @description Whether the track is present in Miru's synced library cache (`false` when known removed after a completed library sync; `null`/omitted when unknown). */
+            mediaAvailable?: boolean | null;
+            /** @description Distinct canonical listeners (populated only on admin server-wide Wrapped responses; omitted on scoped user requests). */
+            uniqueListeners?: number | null;
+            serverId?: string | null;
+        };
         PlatformStatDto: {
             platform: string;
             /** Format: int64 */
@@ -2499,10 +2515,30 @@ export interface components {
             activeDaysCount: number;
             uniqueMoviesCount: number;
             uniqueShowsCount: number;
+            /**
+             * @description Distinct music tracks (`media_type = track`) played in this year.
+             * @default 0
+             */
+            uniqueTracksCount: number;
+            /**
+             * Format: int64
+             * @description Total music track plays in this year.
+             * @default 0
+             */
+            totalMusicPlays: number;
+            /**
+             * Format: int64
+             * @description Total music listening duration in seconds in this year.
+             * @default 0
+             */
+            totalListenDurationSec: number;
             peakMonth?: string | null;
             peakDayOfWeek?: string | null;
             topMovies: components["schemas"]["TopMediaStatDto"][];
             topShows: components["schemas"]["TopMediaStatDto"][];
+            /** @description Top played music tracks separated from video watch rankings. */
+            topTracks?: components["schemas"]["TopTrackStatDto"][];
+            /** @description Most rewatched video items (movies, episodes, clips, live TV); excludes music tracks. */
             mostRewatched: components["schemas"]["RewatchedMediaStatDto"][];
             topPlatforms: components["schemas"]["PlatformStatDto"][];
             topClients: components["schemas"]["ClientBreakdownItemDto"][];

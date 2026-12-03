@@ -6688,6 +6688,45 @@ components:
           type: string
           nullable: true
 
+    TopTrackStatDto:
+      type: object
+      required: [ratingKey, title, playCount, listenDurationSec]
+      properties:
+        ratingKey:
+          type: string
+        title:
+          type: string
+        artist:
+          type: string
+          nullable: true
+        album:
+          type: string
+          nullable: true
+        playCount:
+          type: integer
+          format: int64
+        listenDurationSec:
+          type: integer
+          format: int64
+        thumbUrl:
+          type: string
+          nullable: true
+        mediaAvailable:
+          type: boolean
+          nullable: true
+          description: >-
+            Whether the track is present in Miru's synced library cache (`false` when known
+            removed after a completed library sync; `null`/omitted when unknown).
+        uniqueListeners:
+          type: integer
+          nullable: true
+          description: >-
+            Distinct canonical listeners (populated only on admin server-wide Wrapped responses;
+            omitted on scoped user requests).
+        serverId:
+          type: string
+          nullable: true
+
     PlatformStatDto:
       type: object
       required: [platform, playCount, watchDurationSec, percent]
@@ -7047,6 +7086,20 @@ components:
           type: integer
         uniqueShowsCount:
           type: integer
+        uniqueTracksCount:
+          type: integer
+          default: 0
+          description: Distinct music tracks (`media_type = track`) played in this year.
+        totalMusicPlays:
+          type: integer
+          format: int64
+          default: 0
+          description: Total music track plays in this year.
+        totalListenDurationSec:
+          type: integer
+          format: int64
+          default: 0
+          description: Total music listening duration in seconds in this year.
         peakMonth:
           type: string
           nullable: true
@@ -7061,10 +7114,16 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/TopMediaStatDto'
+        topTracks:
+          type: array
+          items:
+            $ref: '#/components/schemas/TopTrackStatDto'
+          description: Top played music tracks separated from video watch rankings.
         mostRewatched:
           type: array
           items:
             $ref: '#/components/schemas/RewatchedMediaStatDto'
+          description: Most rewatched video items (movies, episodes, clips, live TV); excludes music tracks.
         topPlatforms:
           type: array
           items:

@@ -255,6 +255,7 @@ internal fun ResultRow.toClientStatsRow(): ClientStatsRow =
         playerProduct = this[PlaybackHistoryTable.playerProduct],
         playerName = this[PlaybackHistoryTable.playerName],
         playerPlatform = this[PlaybackHistoryTable.playerPlatform],
+        mediaType = this[PlaybackHistoryTable.mediaType],
     )
 
 internal fun ResultRow.toLibrarySectionRecord(): LibrarySectionRecord =

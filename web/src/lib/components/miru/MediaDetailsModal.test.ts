@@ -421,4 +421,50 @@ describe('MediaDetailsModal', () => {
 			preferencesStore.prefs = { ...preferencesStore.prefs, dateFormat: previousDateFormat };
 		}
 	});
+
+	it('uses music-aware labels (Artist, Listen Time, Last played) and omits empty Video specs for tracks', () => {
+		mediaDetailsModal.isOpen = true;
+		mediaDetailsModal.loading = false;
+		mediaDetailsModal.error = null;
+		mediaDetailsModal.data = makeDetails({
+			ratingKey: 'trk-1',
+			mediaType: 'track',
+			title: 'Feather',
+			grandparentTitle: 'Nujabes',
+			parentTitle: 'Modal Soul',
+			year: 2005,
+			durationMs: 180_000,
+			genres: ['Hip-Hop'],
+			directors: [],
+			series: null,
+			season: null,
+			technical: {
+				audioCodec: 'flac',
+				audioChannels: 2,
+				container: 'flac',
+				bitrateKbps: 960,
+				subtitleLanguages: []
+			},
+			playSummary: {
+				totalPlays: 5,
+				uniqueUsers: 2,
+				averageCompletionPercent: 100,
+				directPlay: 5,
+				directStream: 0,
+				transcode: 0,
+				totalWatchDurationSec: 900,
+				lastWatchedAtMs: 1_700_000_000_000
+			}
+		});
+
+		const { container } = render(MediaDetailsModal);
+		expect(screen.getByText('Nujabes · Modal Soul · 2005 · 3:00')).toBeTruthy();
+		expect(screen.getByText('Artist')).toBeTruthy();
+		expect(screen.queryByText('Director')).toBeNull();
+		expect(screen.queryByText('Video')).toBeNull();
+		expect(screen.getByText('Listen Time')).toBeTruthy();
+		expect(screen.getByText('Last played')).toBeTruthy();
+		expect(screen.queryByText('Watch Time')).toBeNull();
+		expect(container.textContent).not.toContain('Last watched');
+	});
 });

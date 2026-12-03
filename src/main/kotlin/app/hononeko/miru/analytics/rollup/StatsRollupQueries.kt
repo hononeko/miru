@@ -16,6 +16,8 @@ import app.hononeko.miru.persistence.model.TopMediaRollupCandidate
 import app.hononeko.miru.persistence.model.TopMediaSortMetric
 import app.hononeko.miru.persistence.model.TopMediaStatsRollup
 import app.hononeko.miru.persistence.model.TopMoviesRankingMode
+import app.hononeko.miru.persistence.model.TopMusicStatsRollup
+import app.hononeko.miru.persistence.model.TopTrackRollupCandidate
 import app.hononeko.miru.persistence.model.classifyStreamDecision
 import app.hononeko.miru.persistence.table.PlaybackHistoryTable
 import org.jetbrains.exposed.v1.core.Op
@@ -1226,8 +1228,8 @@ private fun collectRewatchedNonMovies(
     val isPersonal = scope.userIds != null
     val watchedTrue = watchedTrueSql(jdbc)
 
-    // Stage 1: Partial covering index scan on is_watched = TRUE for non-movies
-    val stage1Clauses = mutableListOf("p.is_watched = $watchedTrue", "LOWER(p.media_type) <> 'movie'")
+    // Stage 1: Partial covering index scan on is_watched = TRUE for non-movie video media (music is not "rewatched")
+    val stage1Clauses = mutableListOf("p.is_watched = $watchedTrue", "LOWER(p.media_type) NOT IN ('movie', 'track')")
     val stage1Params = mutableListOf<Any>()
     appendHistoryScopeClauses(stage1Clauses, stage1Params, scope, prefix = "p.")
     val stage1Where = "WHERE ${stage1Clauses.joinToString(" AND ")}"
@@ -1274,7 +1276,7 @@ private fun foldRewatchedNonMovieChunk(
 ) {
     val stage2Clauses =
         mutableListOf(
-            "LOWER(p.media_type) <> 'movie'",
+            "LOWER(p.media_type) NOT IN ('movie', 'track')",
             "p.rating_key IN (${chunk.joinToString(",") { "?" }})",
         )
     val stage2Params = mutableListOf<Any>()
@@ -1690,7 +1692,7 @@ private fun lookupLatestRatingKeyMetadata(
         clauses += "LOWER(media_type) = ?"
         baseParams += mediaTypeLower
     } else if (excludeMovie) {
-        clauses += "LOWER(media_type) <> 'movie'"
+        clauses += "LOWER(media_type) NOT IN ('movie', 'track')"
     }
     appendHistoryScopeClauses(clauses, baseParams, scope)
     val baseWhere = clauses.joinToString(" AND ")
@@ -1785,7 +1787,7 @@ private fun lookupLatestRatingKeysLateralPg(
         clauses += "LOWER(p.media_type) = ?"
         params += mediaTypeLower
     } else if (excludeMovie) {
-        clauses += "LOWER(p.media_type) <> 'movie'"
+        clauses += "LOWER(p.media_type) NOT IN ('movie', 'track')"
     }
     appendHistoryScopeClauses(clauses, params, scope, prefix = "p.")
     val sql =
@@ -2590,6 +2592,146 @@ internal fun rewatchedCandidateComparator(metric: TopMediaSortMetric): Comparato
                 .thenByDescending { it.playCount }
                 .thenBy { it.title.lowercase() }
     }
+
+internal fun topTrackCandidateComparator(metric: TopMediaSortMetric): Comparator<TopTrackRollupCandidate> =
+    when (metric) {
+        TopMediaSortMetric.PLAYS ->
+            compareByDescending<TopTrackRollupCandidate> { it.playCount }
+                .thenByDescending { it.listenDurationSec }
+                .thenBy { it.title.lowercase() }
+                .thenBy { it.artist.orEmpty().lowercase() }
+        TopMediaSortMetric.DURATION ->
+            compareByDescending<TopTrackRollupCandidate> { it.listenDurationSec }
+                .thenByDescending { it.playCount }
+                .thenBy { it.title.lowercase() }
+                .thenBy { it.artist.orEmpty().lowercase() }
+    }
+
+private class TrackAggregationBucket(
+    var serverId: String,
+    var ratingKey: String,
+    var title: String,
+    var artist: String?,
+    var album: String?,
+) {
+    var thumbPath: String? = null
+    var playCount: Long = 0L
+    var listenDurationSec: Long = 0L
+    val listeners = HashSet<String>()
+}
+
+private const val TRACK_COL_SERVER_ID = 1
+private const val TRACK_COL_RATING_KEY = 2
+private const val TRACK_COL_TITLE = 3
+private const val TRACK_COL_PARENT_TITLE = 4
+private const val TRACK_COL_GRANDPARENT_TITLE = 5
+private const val TRACK_COL_THUMB_PATH = 6
+private const val TRACK_COL_WATCHED_SEC = 7
+private const val TRACK_COL_VIEWER_ID = 8
+
+/**
+ * Aggregates music (`media_type = 'track'`) plays across [scope] into listening totals and ranked top tracks,
+ * normalized by `(artist, title)` so cross-server plays of the same song merge cleanly.
+ */
+internal fun queryTopMusicTracks(
+    tx: JdbcTransaction,
+    scope: StatsQueryScope,
+    metric: TopMediaSortMetric,
+    limit: Int,
+): TopMusicStatsRollup {
+    if (scope.fromMs != null && scope.toMs != null && scope.fromMs > scope.toMs) return TopMusicStatsRollup.EMPTY
+
+    val jdbc = tx.connection.connection as Connection
+    val isPersonal = scope.userIds != null
+    val clauses = mutableListOf("LOWER(p.media_type) = 'track'")
+    val params = mutableListOf<Any>()
+    appendHistoryScopeClauses(clauses, params, scope, prefix = "p.")
+    val whereSql = "WHERE ${clauses.joinToString(" AND ")}"
+    val sql =
+        if (isPersonal) {
+            "SELECT p.server_id, p.rating_key, p.title, p.parent_title, p.grandparent_title, " +
+                "p.thumb_path, p.watched_duration_sec " +
+                "FROM playback_history p $whereSql ORDER BY p.stopped_at_ms ASC, p.id ASC"
+        } else {
+            "SELECT p.server_id, p.rating_key, p.title, p.parent_title, p.grandparent_title, " +
+                "p.thumb_path, p.watched_duration_sec, COALESCE(amu.account_id, p.user_id) " +
+                "FROM playback_history p " +
+                "LEFT JOIN auth_account_media_users amu ON amu.media_user_id = p.user_id " +
+                "$whereSql ORDER BY p.stopped_at_ms ASC, p.id ASC"
+        }
+
+    var totalPlays = 0L
+    var totalListenDurationSec = 0L
+    val buckets = HashMap<String, TrackAggregationBucket>()
+    jdbc.prepareStatement(sql).use { stmt ->
+        bindParams(stmt, params, startIndex = 1)
+        stmt.executeQuery().use { rs ->
+            while (rs.next()) {
+                val serverId = rs.getString(TRACK_COL_SERVER_ID)
+                val ratingKey = rs.getString(TRACK_COL_RATING_KEY)
+                val title = rs.getString(TRACK_COL_TITLE)
+                val album = rs.getString(TRACK_COL_PARENT_TITLE)?.trim()?.takeIf { it.isNotEmpty() }
+                val artist = rs.getString(TRACK_COL_GRANDPARENT_TITLE)?.trim()?.takeIf { it.isNotEmpty() }
+                val thumbPath = rs.getString(TRACK_COL_THUMB_PATH)?.trim()?.takeIf { it.isNotEmpty() }
+                val listenSec = rs.getInt(TRACK_COL_WATCHED_SEC).coerceAtLeast(0).toLong()
+
+                totalPlays++
+                totalListenDurationSec += listenSec
+                val trackKey = normalizeTrackKey(artist, title)
+                val bucket =
+                    buckets.getOrPut(trackKey) {
+                        TrackAggregationBucket(
+                            serverId = serverId,
+                            ratingKey = ratingKey,
+                            title = title,
+                            artist = artist,
+                            album = album,
+                        )
+                    }
+                bucket.serverId = serverId
+                bucket.ratingKey = ratingKey
+                bucket.title = title
+                if (artist != null) bucket.artist = artist
+                if (album != null) bucket.album = album
+                if (thumbPath != null) bucket.thumbPath = thumbPath
+                bucket.playCount++
+                bucket.listenDurationSec += listenSec
+                if (!isPersonal) {
+                    bucket.listeners += rs.getString(TRACK_COL_VIEWER_ID)
+                }
+            }
+        }
+    }
+
+    if (buckets.isEmpty()) return TopMusicStatsRollup.EMPTY
+    val safeLimit = limit.coerceAtLeast(0)
+    val ranked =
+        if (safeLimit == 0) {
+            emptyList()
+        } else {
+            buckets.values
+                .map { bucket ->
+                    TopTrackRollupCandidate(
+                        ratingKey = bucket.ratingKey,
+                        title = bucket.title,
+                        artist = bucket.artist,
+                        album = bucket.album,
+                        playCount = bucket.playCount,
+                        listenDurationSec = bucket.listenDurationSec,
+                        thumbPath = bucket.thumbPath,
+                        serverId = bucket.serverId,
+                        uniqueListeners = if (isPersonal) null else bucket.listeners.size,
+                    )
+                }.sortedWith(topTrackCandidateComparator(metric))
+                .take(safeLimit)
+        }
+    return TopMusicStatsRollup(
+        totalPlays = totalPlays,
+        totalListenDurationSec = totalListenDurationSec,
+        uniqueTracksCount = buckets.size,
+        topTracks = ranked,
+    )
+}
 
 internal const val BULK_IMPORT_MOVIE_DAY_THRESHOLD = 20
 

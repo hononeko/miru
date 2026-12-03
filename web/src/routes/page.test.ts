@@ -6,8 +6,10 @@ import type {
 	HistoryItemDto
 } from '$api/types';
 import { authStore } from '$stores/auth.svelte';
+import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 import { serversStore } from '$stores/servers.svelte';
 import { streamsStore } from '$stores/streams.svelte';
+import { clearRouteCache } from '$lib/routeCache';
 import LiveActivityPage from './+page.svelte';
 
 function makeStream(sessionKey: string, ratingKey: string, title: string): ActiveStreamDto {
@@ -108,6 +110,7 @@ describe('Live Activity page', () => {
 	afterEach(() => {
 		vi.restoreAllMocks();
 		cleanup();
+		clearRouteCache();
 		serversStore.reset();
 		streamsStore.streams = [];
 		streamsStore.lastUpdatedAtMs = null;
@@ -440,5 +443,96 @@ describe('Live Activity page', () => {
 			expect(screen.getByText('Archer Finale')).toBeTruthy();
 			expect(historyCallCount()).toBeGreaterThan(countBeforeStop);
 		});
+	});
+
+	it('renders live music streams and recent music plays without video/watched mislabeling', async () => {
+		const openSpy = vi.spyOn(mediaDetailsModal, 'open').mockResolvedValue(undefined);
+		const musicStream: ActiveStreamDto = {
+			serverId: 'srv-1',
+			sessionKey: 's-music',
+			sessionId: 's-music',
+			user: { id: 'u-1', username: 'vehkiya', displayName: 'Vehkiya', avatarUrl: null },
+			media: {
+				ratingKey: 'trk-301',
+				mediaType: 'track',
+				title: 'Feather',
+				parentTitle: 'Modal Soul',
+				grandparentTitle: 'Nujabes',
+				year: 2005,
+				thumbUrl: '/api/v1/media/trk-301/thumb',
+				librarySectionKey: '3',
+				durationMs: 175_000
+			},
+			player: { name: 'iPhone', platform: 'iOS', product: 'Plexamp', location: 'wan' },
+			technical: {
+				streamDecision: 'transcode',
+				videoDecision: null,
+				audioDecision: 'transcode',
+				hwTranscode: false,
+				videoCodec: null,
+				videoResolution: null,
+				audioCodec: 'flac',
+				transcodeAudioCodec: 'opus',
+				bandwidthKbps: 320,
+				throttled: false
+			},
+			state: 'playing',
+			viewOffsetMs: 60_000,
+			progressPercent: 34,
+			startedAtMs: 1_700_000_000_000,
+			lastSeenAtMs: 1_700_000_005_000,
+			pausedDurationSec: 0
+		};
+		streamsStore.streams = [makeStream('s-1', 'rk-1', 'Ep 1'), musicStream];
+
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/history') {
+				return {
+					data: {
+						items: [
+							makeHistoryItem('h-trk-1', 'Luv(sic.) pt3', {
+								ratingKey: 'trk-302',
+								mediaType: 'track',
+								parentTitle: 'Modal Soul',
+								grandparentTitle: 'Nujabes',
+								watchedDurationSec: 336,
+								streamDecision: 'direct_play',
+								audioDecision: 'direct_play',
+								videoDecision: null,
+								playerProduct: 'Plexamp',
+								playerName: 'iPhone'
+							}),
+							makeHistoryItem('h-mov-1', 'Spirited Away')
+						],
+						page: 1,
+						pageSize: 6,
+						totalCount: 2,
+						totalPages: 1
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
+			return { data: { configured: true, connected: true, credentialSource: 'OAUTH' }, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		render(LiveActivityPage);
+
+		const liveMetrics = screen.getByRole('region', { name: 'Live metrics' });
+		expect(liveMetrics.textContent).toContain('Audio Transcode');
+		expect(liveMetrics.textContent).not.toContain('SW Transcode');
+
+		const musicCard = screen.getByRole('heading', { name: 'Feather' }).closest('article');
+		expect(musicCard?.textContent).toContain('Nujabes · Modal Soul');
+		expect(musicCard?.textContent).toContain('Audio Transcode');
+		expect(musicCard?.textContent).toContain('FLAC → OPUS');
+		expect(musicCard?.textContent).not.toContain('SW Transcode');
+
+		// Recent plays containing a track switch heading to Recently Played
+		expect(await screen.findByRole('heading', { name: 'Recently Played' })).toBeTruthy();
+		expect(screen.queryByRole('heading', { name: 'Recently Watched' })).toBeNull();
+		const recentTrackRow = screen.getByRole('button', { name: /Luv\(sic\.\) pt3/ });
+		expect(recentTrackRow.textContent).toContain('Nujabes · Modal Soul');
+		await fireEvent.click(recentTrackRow);
+		expect(openSpy).toHaveBeenCalledWith('trk-302', expect.objectContaining({ serverId: 'srv-1' }));
 	});
 });

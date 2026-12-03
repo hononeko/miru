@@ -14,15 +14,23 @@ export interface TautulliFixture {
 	cleanup(): void;
 }
 
-export function createTautulliFixture(targetDir?: string): TautulliFixture {
+export interface TautulliFixtureOptions {
+	includeMusic?: boolean;
+}
+
+export function createTautulliFixture(
+	targetDir?: string,
+	options: TautulliFixtureOptions = {}
+): TautulliFixture {
 	const ownedDir = !targetDir;
 	const dir = targetDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'miru-e2e-tautulli-'));
 	const filePath = path.join(dir, 'tautulli.db');
-	execFileSync('bun', [creatorScript, filePath], { stdio: 'pipe' });
+	const args = [creatorScript, filePath, ...(options.includeMusic ? ['--with-music'] : [])];
+	execFileSync('bun', args, { stdio: 'pipe' });
 
 	return {
 		filePath,
-		expectedRows: 30,
+		expectedRows: options.includeMusic ? 34 : 30,
 		expectedUsers: 2,
 		cleanup() {
 			if (ownedDir) {

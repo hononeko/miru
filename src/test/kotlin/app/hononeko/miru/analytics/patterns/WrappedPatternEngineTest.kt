@@ -17,6 +17,7 @@ import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import java.time.Instant
+import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.ZoneOffset
@@ -553,5 +554,108 @@ class WrappedPatternEngineTest :
             card.headline shouldBe "1990s Cinema Fan"
             card.metricLabel shouldBe "1990s • 4 movies"
             card.eyebrow shouldBe "Cinema Era"
+        }
+
+        test("Watch-centric pattern detectors ignore music tracks while telemetry detectors keep them") {
+            val tz = ZoneId.of("UTC")
+            fun trackPlay(
+                title: String,
+                stoppedAtMs: Long,
+                watchedSec: Int = 240,
+                bandwidthKbps: Int? = 320,
+                playerProduct: String? = "Plexamp",
+                location: String? = "wan",
+                startedAtMs: Long = stoppedAtMs - watchedSec * 1_000L,
+            ): PersonalPatternPlayRow =
+                PersonalPatternPlayRow(
+                    serverId = "srv-1",
+                    ratingKey = "trk-${title.lowercase().replace(' ', '-')}",
+                    mediaType = "track",
+                    title = title,
+                    parentTitle = "Album",
+                    grandparentTitle = "Artist",
+                    parentIndex = null,
+                    mediaIndex = null,
+                    year = 2024,
+                    thumbPath = "/thumb/trk",
+                    durationMs = watchedSec * 1_000L,
+                    watchedDurationSec = watchedSec,
+                    pausedDurationSec = 0,
+                    completionPercent = 100.0,
+                    isWatched = true,
+                    bandwidthKbps = bandwidthKbps,
+                    startedAtMs = startedAtMs,
+                    stoppedAtMs = stoppedAtMs,
+                    playerProduct = playerProduct,
+                    location = location,
+                )
+
+            val trackOnlyPlays =
+                buildList {
+                    // 12-day daily streak + 12 Friday 21:30 slots + late-night 02:45 + NYE + high bandwidth
+                    repeat(12) { d ->
+                        val dayStr = (d + 1).toString().padStart(2, '0')
+                        val stopped = epochMs("2025-06-${dayStr}T20:00:00", tz)
+                        val loc = if (d % 2 == 0) "lan" else "wan"
+                        add(trackPlay("Daily Track $d", stopped, watchedSec = 3_600, bandwidthKbps = 50_000, location = loc))
+                    }
+                    repeat(12) { w ->
+                        val start = epochMs("2025-01-03T21:30:00", tz) + w * 7L * MILLIS_PER_UTC_DAY
+                        add(
+                            trackPlay(
+                                "Friday Track $w",
+                                start + 3_600_000L,
+                                watchedSec = 3_600,
+                                bandwidthKbps = 50_000,
+                                startedAtMs = start,
+                            ),
+                        )
+                    }
+                    add(trackPlay("Midnight Track", epochMs("2025-11-20T02:45:00", tz), watchedSec = 3_600, bandwidthKbps = 50_000))
+                    repeat(4) { i ->
+                        val stopped = epochMs("2025-12-31T2${i}:00:00", tz)
+                        add(trackPlay("NYE Track $i", stopped, watchedSec = 7_200, bandwidthKbps = 50_000))
+                    }
+                }
+            val priorTrackPlays =
+                listOf(
+                    PriorMediaPlayRow(
+                        mediaType = "track",
+                        title = "Prior Track",
+                        grandparentTitle = "Artist",
+                        year = 2023,
+                        parentIndex = null,
+                        mediaIndex = null,
+                        durationMs = 3_600_000L,
+                        watchedDurationSec = 360_000,
+                        isWatched = true,
+                        stoppedAtMs = epochMs("2024-06-01T12:00:00", tz),
+                    ),
+                )
+
+            val ctx =
+                WrappedPatternContext(
+                    year = 2025,
+                    timeZone = tz,
+                    plays = trackOnlyPlays,
+                    priorPlays = priorTrackPlays,
+                    referenceDate = LocalDate.of(2025, 12, 31),
+                )
+
+            // Every watch-centric detector must ignore tracks completely
+            PeakSeasonDetector.detect(ctx).shouldBeEmpty()
+            OccasionSpikeDetector.detect(ctx).shouldBeEmpty()
+            StreakAndDrySpellDetector.detect(ctx).shouldBeEmpty()
+            NightOwlDetector.detect(ctx).shouldBeEmpty()
+            ClockworkSlotDetector.detect(ctx).shouldBeEmpty()
+            YearBookendsDetector.detect(ctx).shouldBeEmpty()
+            AllTimeMilestoneDetector.detect(ctx).shouldBeEmpty()
+            RecordYearPaceDetector.detect(ctx).shouldBeEmpty()
+            BusiestSingleDayDetector.detect(ctx).shouldBeEmpty()
+            DeviceLoyaltyDetector.detect(ctx).shouldBeEmpty()
+
+            // Telemetry detectors still measure bandwidth and away-from-home streaming across all media
+            DataStreamedDetector.detect(ctx).shouldNotBeEmpty()
+            AwayFromHomeDetector.detect(ctx).shouldNotBeEmpty()
         }
     })

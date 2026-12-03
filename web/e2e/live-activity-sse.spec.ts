@@ -366,4 +366,76 @@ test.describe('Live Activity SSE, stream lifecycle, KPI strip & Top Watched rang
 		mockPlex.pushPlayingNotification(session.sessionKey, session.ratingKey, 'stopped', 2_000_000);
 		await expect(card).toHaveCount(0);
 	});
+
+	test('streams a live music track over SSE with Audio Transcode and music-aware Media Details', async ({ page }) => {
+		await loginViaUi(page, miru.baseUrl, E2E_ADMIN_USERNAME, E2E_ADMIN_PASSWORD);
+		await expect(page.getByTestId('live-page-connection')).toHaveAttribute('data-status', 'connected');
+
+		const trackSession: MockPlexSession = {
+			sessionKey: 'music-sess-1',
+			sessionId: 'music-id-1',
+			ratingKey: '301',
+			type: 'track',
+			title: 'Feather',
+			parentTitle: 'Modal Soul',
+			grandparentTitle: 'Nujabes',
+			parentIndex: 1,
+			index: 1,
+			year: 2005,
+			durationMs: 175_000,
+			viewOffsetMs: 45_000,
+			state: 'playing',
+			user: { id: '1001', title: 'alice' },
+			player: {
+				machineIdentifier: 'iphone-plexamp',
+				product: 'Plexamp',
+				platform: 'iOS',
+				device: 'iPhone',
+				title: 'Alice iPhone',
+				address: '198.51.100.77',
+				local: false
+			},
+			bandwidthKbps: 320,
+			location: 'wan',
+			decision: 'transcode',
+			audioCodec: 'flac',
+			transcodeAudioCodec: 'opus'
+		};
+
+		mockPlex.setActiveSessions([trackSession]);
+		mockPlex.pushPlayingNotification(
+			trackSession.sessionKey,
+			trackSession.ratingKey,
+			'playing',
+			trackSession.viewOffsetMs
+		);
+
+		const trackCard = page.locator('article').filter({ hasText: 'Feather' });
+		await expect(page.getByRole('heading', { name: 'Active Streams (1)' })).toBeVisible();
+		await expect(trackCard).toBeVisible();
+		await expect(trackCard).toContainText('Nujabes · Modal Soul');
+		await expect(trackCard).toContainText('Audio Transcode');
+		await expect(trackCard).toContainText('FLAC → OPUS');
+		await expect(trackCard).not.toContainText('SW Transcode');
+
+		const liveMetrics = page.getByRole('region', { name: 'Live metrics' });
+		await expect(liveMetrics).toContainText('Audio Transcode');
+		await expect(liveMetrics).not.toContainText('SW Transcode');
+
+		// Open Media Details modal directly from the live music card
+		await trackCard.getByRole('button', { name: /Feather/ }).first().click();
+		const mediaDialog = page.locator('dialog.media-details-dialog');
+		await expect(mediaDialog).toBeVisible();
+		await expect(mediaDialog.getByRole('heading', { name: 'Feather' })).toBeVisible();
+		await expect(mediaDialog).toContainText('Nujabes · Modal Soul · 2005');
+		await expect(mediaDialog).toContainText('Artist');
+		await expect(mediaDialog).not.toContainText('Director');
+		await mediaDialog.getByRole('button', { name: 'Close', exact: true }).click();
+		await expect(mediaDialog).not.toBeVisible();
+
+		// Stop the music stream cleanly
+		mockPlex.setActiveSessions([]);
+		mockPlex.pushPlayingNotification(trackSession.sessionKey, trackSession.ratingKey, 'stopped', 175_000);
+		await expect(page.getByRole('heading', { name: 'Active Streams (0)' })).toBeVisible({ timeout: 4_000 });
+	});
 });

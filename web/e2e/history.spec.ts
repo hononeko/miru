@@ -221,3 +221,95 @@ test.describe('Playback History filtering, search, pagination, sorting & detail 
 		await expect(mediaDialog).not.toBeVisible();
 	});
 });
+
+test.describe('Music plays across Live, History, Codecs & Year in Review', () => {
+	let mockPlex: MockPlexServer;
+	let miru: MiruServer;
+	let fixture: TautulliFixture;
+
+	test.beforeAll(async () => {
+		mockPlex = await startMockPlexServer();
+		miru = await startMiruServer({ mockPlex });
+		fixture = createTautulliFixture(undefined, { includeMusic: true });
+
+		const cookie = await miru.apiLogin(E2E_ADMIN_USERNAME, E2E_ADMIN_PASSWORD);
+		await miru.waitForUsers(cookie, 2);
+		await miru.apiImportTautulli(cookie, fixture.filePath, false);
+	});
+
+	test.afterAll(async () => {
+		fixture?.cleanup();
+		await miru?.stop();
+		await mockPlex?.stop();
+	});
+
+	test('reports music honestly on Live Activity, History, Clients & Codecs, and Recap', async ({ page }) => {
+		await loginViaUi(page, miru.baseUrl, E2E_ADMIN_USERNAME, E2E_ADMIN_PASSWORD);
+
+		// 1. Live Activity recent plays switches to Recently Played when music tracks are present
+		await expect(page.getByRole('heading', { name: 'Recently Played' })).toBeVisible();
+		await expect(page.getByRole('heading', { name: 'Recently Watched' })).toHaveCount(0);
+		await expect(page.getByRole('button', { name: /Feather/ }).first()).toBeVisible();
+
+		// 2. History page: Clients & Codecs excludes audio-only tracks from Video codecs and filters Music cleanly
+		await page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('link', { name: 'History' }).click();
+		await expect(page).toHaveURL(`${miru.baseUrl}/history`);
+		await expect(page.getByTestId('page-header')).toContainText('34 plays');
+
+		const videoCodecsGroup = page.getByRole('group', { name: 'Video' });
+		await expect(videoCodecsGroup).toBeVisible();
+		await expect(videoCodecsGroup).not.toContainText('Unknown');
+		const audioCodecsGroup = page.getByRole('group', { name: 'Audio' });
+		await expect(audioCodecsGroup).toContainText('FLAC');
+
+		await page.getByLabel('Filter by media type').click();
+		await page.getByRole('option', { name: 'Music' }).click();
+		await expect(page.getByTestId('page-header')).toContainText('4 plays');
+		const desktopRows = page.locator('table tbody tr');
+		await expect(desktopRows).toHaveCount(4);
+
+		const featherRow = desktopRows.filter({ hasText: 'Feather' }).first();
+		await expect(featherRow).toContainText('Nujabes · Modal Soul');
+		await expect(featherRow).toContainText('Audio Transcode');
+		await expect(featherRow).not.toContainText('SW Transcode');
+
+		// 3. Play Detail Drawer uses Played wording and omits empty Video/Hardware Accel rows
+		await featherRow.locator('td').first().click();
+		const sheetDialog = page.getByRole('dialog');
+		await expect(sheetDialog.getByText('Play Details')).toBeVisible();
+		await expect(sheetDialog).toContainText('Played · 100%');
+		await expect(sheetDialog).toContainText('Played / Paused');
+		await expect(sheetDialog).not.toContainText('Watched ·');
+		await expect(sheetDialog).not.toContainText('Hardware Accel');
+		await page.keyboard.press('Escape');
+		await expect(sheetDialog).not.toBeVisible();
+
+		// 4. Media Details Modal uses Artist / Listen Time / Last played for music tracks
+		await featherRow.getByRole('button', { name: 'Feather' }).click();
+		const mediaDialog = page.locator('dialog.media-details-dialog');
+		await expect(mediaDialog).toBeVisible();
+		await expect(mediaDialog.getByRole('heading', { name: 'Feather' })).toBeVisible();
+		await expect(mediaDialog).toContainText('Nujabes · Modal Soul · 2005');
+		await expect(mediaDialog).toContainText('Artist');
+		await expect(mediaDialog).toContainText('Listen Time');
+		await expect(mediaDialog).toContainText('Last played');
+		await expect(mediaDialog).not.toContainText('Director');
+		await expect(mediaDialog).not.toContainText('Watch Time');
+		await mediaDialog.getByRole('button', { name: 'Close', exact: true }).click();
+		await expect(mediaDialog).not.toBeVisible();
+
+		// 5. Year in Review separates music into Most Played Music and keeps it out of Most Rewatched
+		const currentYear = new Date().getUTCFullYear();
+		await page.goto(`${miru.baseUrl}/wrapped?year=${currentYear}`);
+		const musicCard = page.getByRole('region', { name: `Most Played Music (${currentYear})` });
+		await expect(musicCard).toBeVisible();
+		await expect(musicCard).toContainText('Nujabes · Feather');
+		await expect(musicCard).toContainText('2 listeners · 3 plays');
+
+		const rewatchedHeading = page.getByRole('heading', { name: `Most Rewatched (${currentYear})` });
+		await expect(rewatchedHeading).toBeVisible();
+		const rewatchedCard = rewatchedHeading.locator('..');
+		await expect(rewatchedCard).not.toContainText('Feather');
+		await expect(rewatchedCard).toContainText('Spirited Away');
+	});
+});

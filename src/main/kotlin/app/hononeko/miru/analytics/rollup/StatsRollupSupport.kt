@@ -160,6 +160,15 @@ internal fun normalizeShowKey(
     title: String,
 ): String = normalizeShowTitle(grandparentTitle, title).lowercase()
 
+internal fun normalizeTrackKey(
+    artist: String?,
+    title: String,
+): String {
+    val normalizedArtist = artist?.trim()?.lowercase().orEmpty()
+    val normalizedTitle = title.trim().lowercase()
+    return "$normalizedArtist$MOVIE_KEY_YEAR_SEPARATOR$normalizedTitle"
+}
+
 private fun formatPlatformKey(
     resolvedPlatform: String?,
     playerProduct: String?,

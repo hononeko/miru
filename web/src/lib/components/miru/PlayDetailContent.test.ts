@@ -182,4 +182,45 @@ describe('PlayDetailContent', () => {
 		expect(label.closest('a')).toBeNull();
 		expect(document.querySelector('a[href^="/users/"]')).toBeNull();
 	});
+
+	it('uses Played wording and hides empty Video and Hardware Accel rows for audio-only music tracks', () => {
+		const { container } = render(PlayDetailContent, {
+			props: {
+				detail: makeDetail({
+					media: {
+						ratingKey: 'trk-1',
+						mediaType: 'track',
+						title: 'Feather',
+						parentTitle: 'Modal Soul',
+						grandparentTitle: 'Nujabes',
+						durationMs: 180_000
+					},
+					watchedDurationSec: 180,
+					pausedDurationSec: 0,
+					completionPercent: 100,
+					isWatched: true,
+					streamTech: {
+						streamDecision: 'direct_play',
+						videoDecision: null,
+						audioDecision: 'direct_play',
+						hwTranscode: false,
+						videoCodec: null,
+						audioCodec: 'flac',
+						videoResolution: null,
+						bandwidthKbps: 980,
+						container: 'flac'
+					}
+				}),
+				onopenMedia: () => {}
+			}
+		});
+
+		expect(screen.getByText('Played · 100%')).toBeTruthy();
+		expect(screen.getByText('Played / Paused')).toBeTruthy();
+		expect(screen.queryByText(/Watched/)).toBeNull();
+		expect(screen.queryByText('Video')).toBeNull();
+		expect(screen.queryByText('Hardware Accel')).toBeNull();
+		expect(screen.getByText('FLAC · Direct Play')).toBeTruthy();
+		expect(container.textContent).not.toContain('Watched ·');
+	});
 });

@@ -3,11 +3,14 @@ import type { WrappedStatsResponse } from '$api/types';
 import {
 	buildDuplicateTitleSet,
 	formatMediaTitleWithYear,
+	formatMusicRecapSummary,
 	formatPeakActivitySubtitle,
 	formatRewatchedMeta,
 	formatRewatchViewersLabel,
 	formatTopMovieMeta,
 	formatTopShowMeta,
+	formatTopTrackMeta,
+	formatTopTrackTitle,
 	resolveTopMoviesRankingMode,
 	rewatchBadgeCount,
 	showsHaveViewerReach,
@@ -27,6 +30,9 @@ function baseWrapped(overrides: Partial<WrappedStatsResponse> = {}): WrappedStat
 		activeDaysCount: 6,
 		uniqueMoviesCount: 4,
 		uniqueShowsCount: 2,
+		uniqueTracksCount: 0,
+		totalMusicPlays: 0,
+		totalListenDurationSec: 0,
 		peakMonth: 'Nov',
 		peakDayOfWeek: 'Saturday',
 		topMovies: [],
@@ -221,5 +227,67 @@ describe('wrappedRanking helpers', () => {
 				})
 			)
 		).toBe('Top movie: Dune (2021)');
+
+		expect(
+			formatPeakActivitySubtitle(
+				baseWrapped({
+					uniqueMoviesCount: 0,
+					uniqueShowsCount: 0,
+					topMovies: [],
+					topShows: [],
+					topTracks: [
+						{
+							ratingKey: 't-1',
+							title: 'Feather',
+							artist: 'Nujabes',
+							playCount: 7,
+							listenDurationSec: 1_260
+						}
+					]
+				})
+			)
+		).toBe('Top track: Nujabes · Feather');
+	});
+
+	it('formats music track titles, listener/play metadata, and recap summaries', () => {
+		expect(
+			formatTopTrackTitle({
+				title: 'Feather',
+				artist: 'Nujabes'
+			})
+		).toBe('Nujabes · Feather');
+		expect(
+			formatTopTrackTitle({
+				title: 'Ambient Loop',
+				artist: null
+			})
+		).toBe('Ambient Loop');
+
+		expect(
+			formatTopTrackMeta({
+				ratingKey: 't-1',
+				title: 'Feather',
+				artist: 'Nujabes',
+				album: 'Modal Soul',
+				playCount: 7,
+				listenDurationSec: 1_260,
+				uniqueListeners: 2
+			})
+		).toBe('2 listeners · 7 plays · 21m');
+
+		expect(
+			formatTopTrackMeta({
+				ratingKey: 't-1',
+				title: 'Feather',
+				playCount: 1,
+				listenDurationSec: 180,
+				uniqueListeners: null
+			})
+		).toBe('1 play · 3m');
+
+		expect(formatMusicRecapSummary(baseWrapped({ totalMusicPlays: 8, uniqueTracksCount: 2, totalListenDurationSec: 2_660 }))).toBe(
+			'2 tracks · 8 plays · 44m 20s listening'
+		);
+		expect(formatMusicRecapSummary(baseWrapped({ totalMusicPlays: 0, uniqueTracksCount: 0, totalListenDurationSec: 0 }))).toBeNull();
 	});
 });

@@ -105,4 +105,19 @@ describe('RecentlyWatchedPanel', () => {
 		expect(rows[0].className).toContain('miru-recent-arrived');
 		expect(rows[1].className).not.toContain('miru-recent-arrived');
 	});
+
+	it('uses Recently Played heading when recent items include music tracks', () => {
+		render(RecentlyWatchedPanel, {
+			props: {
+				items: [
+					{ ...makePlay('h-trk', 'Feather'), mediaType: 'track', grandparentTitle: 'Nujabes' },
+					makePlay('h-mov', 'Spirited Away')
+				],
+				analyticsHref: '/history'
+			}
+		});
+
+		expect(screen.getByRole('heading', { name: 'Recently Played' })).toBeTruthy();
+		expect(screen.queryByRole('heading', { name: 'Recently Watched' })).toBeNull();
+	});
 });

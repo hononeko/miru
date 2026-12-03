@@ -2,6 +2,7 @@
 	import { untrack } from 'svelte';
 	import { page } from '$app/state';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
+	import Music from '@lucide/svelte/icons/music';
 	import { api, unwrap } from '$api/client';
 	import type { AnalyticsMetricPreference, WrappedStatsResponse } from '$api/types';
 	import BarChart, { type BarPoint } from '$components/miru/BarChart.svelte';
@@ -24,10 +25,13 @@
 	import {
 		buildDuplicateTitleSet,
 		formatMediaTitleWithYear,
+		formatMusicRecapSummary,
 		formatPeakActivitySubtitle,
 		formatRewatchedMeta,
 		formatTopMovieMeta,
 		formatTopShowMeta,
+		formatTopTrackMeta,
+		formatTopTrackTitle,
 		resolveTopMoviesRankingMode,
 		rewatchBadgeCount,
 		showsHaveViewerReach,
@@ -234,6 +238,23 @@
 	const topMoviesMode = $derived(resolveTopMoviesRankingMode(wrapped));
 	const visibleTopMovies = $derived((wrapped?.topMovies ?? []).slice(0, 5));
 	const visibleTopShows = $derived((wrapped?.topShows ?? []).slice(0, 5));
+	const visibleTopTracks = $derived((wrapped?.topTracks ?? []).slice(0, 5));
+	const musicRecapSummary = $derived(wrapped ? formatMusicRecapSummary(wrapped) : null);
+	const isMusicOnlyYear = $derived(
+		Boolean(
+			wrapped &&
+				(wrapped.totalMusicPlays ?? 0) > 0 &&
+				wrapped.uniqueMoviesCount === 0 &&
+				wrapped.uniqueShowsCount === 0
+		)
+	);
+	const hasMixedMusicAndVideo = $derived(
+		Boolean(
+			wrapped &&
+				(wrapped.totalMusicPlays ?? 0) > 0 &&
+				(wrapped.uniqueMoviesCount > 0 || wrapped.uniqueShowsCount > 0)
+		)
+	);
 	const movieDuplicateTitles = $derived(buildDuplicateTitleSet(visibleTopMovies));
 	const showDuplicateTitles = $derived(buildDuplicateTitleSet(visibleTopShows));
 	const topShowsHasViewers = $derived(showsHaveViewerReach(visibleTopShows));
@@ -359,7 +380,11 @@
 			<!-- Summary KPI strip -->
 			<section aria-label="Year summary" class="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:gap-4">
 				<KpiCard
-					label={`${wrapped.year} Watch Time`}
+					label={isMusicOnlyYear
+						? `${wrapped.year} Listening Time`
+						: hasMixedMusicAndVideo
+							? `${wrapped.year} Play Time`
+							: `${wrapped.year} Watch Time`}
 					value={formatDurationSec(wrapped.totalWatchDurationSec)}
 					subtitle={`${formatCount(wrapped.totalPlays, 'play', 'plays')} across ${formatCount(wrapped.activeDaysCount, 'active day', 'active days')}`}
 				/>
@@ -369,9 +394,15 @@
 					subtitle={formatCount(wrapped.completedPlays, 'completed session', 'completed sessions')}
 				/>
 				<KpiCard
-					label="Unique Titles"
-					value={(wrapped.uniqueMoviesCount + wrapped.uniqueShowsCount).toLocaleString()}
-					subtitle={`${formatCount(wrapped.uniqueMoviesCount, 'movie', 'movies')} · ${formatCount(wrapped.uniqueShowsCount, 'show', 'shows')}`}
+					label={isMusicOnlyYear ? 'Unique Tracks' : 'Unique Titles'}
+					value={(
+						isMusicOnlyYear
+							? (wrapped.uniqueTracksCount ?? 0)
+							: wrapped.uniqueMoviesCount + wrapped.uniqueShowsCount
+					).toLocaleString()}
+					subtitle={isMusicOnlyYear
+						? formatCount(wrapped.totalMusicPlays ?? 0, 'music play', 'music plays')
+						: `${formatCount(wrapped.uniqueMoviesCount, 'movie', 'movies')} · ${formatCount(wrapped.uniqueShowsCount, 'show', 'shows')}`}
 				/>
 				<KpiCard
 					label="Peak Activity"
@@ -590,6 +621,70 @@
 								{/each}
 							</div>
 						{/if}
+					</div>
+				</section>
+			{/if}
+
+			<!-- Most Played Music (separated from watched video rankings) -->
+			{#if visibleTopTracks.length > 0}
+				<section
+					use:smoothResize
+					aria-label={`Most Played Music (${wrapped.year})`}
+					class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none"
+				>
+					<div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+						<div class="flex items-center gap-2">
+							<Music class="h-4 w-4 shrink-0 text-fg-secondary" aria-hidden="true" />
+							<h2 class="font-heading text-sm font-semibold text-fg-primary">
+								Most Played Music ({wrapped.year})
+							</h2>
+						</div>
+						{#if musicRecapSummary}
+							<span class="font-mono text-xs text-fg-muted tabular-nums">
+								{musicRecapSummary}
+							</span>
+						{/if}
+					</div>
+					<div class="grid grid-cols-1 gap-2 md:grid-cols-2">
+						{#each visibleTopTracks as track, idx (`${track.serverId ?? ''}:${track.ratingKey}`)}
+							<button
+								type="button"
+								onclick={(e) =>
+									openMedia(
+										{
+											ratingKey: track.ratingKey,
+											title: track.title,
+											grandparentTitle: track.artist,
+											mediaAvailable: track.mediaAvailable,
+											serverId: track.serverId
+										},
+										false,
+										e.currentTarget
+									)}
+								class="group flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg bg-elevated px-3 py-2 text-left transition-[background-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
+							>
+								<div class="flex min-w-0 items-center gap-2.5">
+									<span class="font-mono text-xs font-bold text-fg-secondary tabular-nums">
+										{String(idx + 1).padStart(2, '0')}
+									</span>
+									<div class="min-w-0">
+										<p class="truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-cyan-hi">
+											{formatTopTrackTitle(track)}
+										</p>
+										<p class="truncate font-mono text-xs text-fg-muted tabular-nums">
+											{formatTopTrackMeta(track)}
+										</p>
+									</div>
+								</div>
+								<div class="flex shrink-0 items-center gap-1.5">
+									<Tag tone="neutral" mono>{track.playCount}x</Tag>
+									<ChevronRight
+										class="h-4 w-4 shrink-0 text-fg-muted transition-[color,transform] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0"
+										aria-hidden="true"
+									/>
+								</div>
+							</button>
+						{/each}
 					</div>
 				</section>
 			{/if}

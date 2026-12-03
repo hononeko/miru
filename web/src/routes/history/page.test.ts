@@ -1482,4 +1482,195 @@ describe('History Activity Overview & Playback Log layout', () => {
 			preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES };
 		}
 	});
+
+	it('filters, renders, and opens play details for music tracks without watched or empty video fields', async () => {
+		const openSpy = vi.spyOn(mediaDetailsModal, 'open').mockResolvedValue(undefined);
+		const trackItems: HistoryItemDto[] = [
+			{
+				id: 'h-trk-1',
+				serverId: 'srv-1',
+				userId: 'u-1',
+				username: 'alice',
+				displayName: 'Alice',
+				userDeactivated: false,
+				ratingKey: 'trk-301',
+				mediaType: 'track',
+				title: 'Feather',
+				parentTitle: 'Modal Soul',
+				grandparentTitle: 'Nujabes',
+				year: 2005,
+				thumbUrl: '/api/v1/media/trk-301/thumb',
+				durationMs: 175_000,
+				viewOffsetMs: 175_000,
+				watchedDurationSec: 175,
+				pausedDurationSec: 0,
+				completionPercent: 100,
+				isWatched: true,
+				streamDecision: 'transcode',
+				videoDecision: null,
+				audioDecision: 'transcode',
+				hwTranscode: false,
+				playerName: 'iPhone',
+				playerProduct: 'Plexamp',
+				playerPlatform: 'iOS',
+				startedAtMs: 1_700_000_000_000,
+				stoppedAtMs: 1_700_000_175_000
+			}
+		];
+		const movieItem: HistoryItemDto = {
+			id: 'h-mov-1',
+			serverId: 'srv-1',
+			userId: 'u-1',
+			username: 'alice',
+			displayName: 'Alice',
+			userDeactivated: false,
+			ratingKey: 'mov-101',
+			mediaType: 'movie',
+			title: 'Spirited Away',
+			year: 2001,
+			thumbUrl: '/api/v1/media/mov-101/thumb',
+			durationMs: 7_500_000,
+			viewOffsetMs: 7_500_000,
+			watchedDurationSec: 7_500,
+			pausedDurationSec: 0,
+			completionPercent: 100,
+			isWatched: true,
+			streamDecision: 'direct_play',
+			videoDecision: 'direct_play',
+			audioDecision: 'direct_play',
+			hwTranscode: false,
+			playerName: 'Apple TV',
+			playerProduct: 'Plex for Apple TV',
+			playerPlatform: 'tvOS',
+			startedAtMs: 1_700_001_000_000,
+			stoppedAtMs: 1_700_008_500_000
+		};
+
+		const getSpy = vi.spyOn(api, 'GET').mockImplementation((async (
+			url: string,
+			init?: { params?: { query?: Record<string, unknown>; path?: { id?: string } } }
+		) => {
+			if (url === '/api/v1/stats/overview') {
+				return { data: EMPTY_OVERVIEW, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/stats/clients') {
+				return {
+					data: {
+						...EMPTY_CLIENTS,
+						totalPlays: 2,
+						totalWatchDurationSec: 7_675,
+						transcodeOrRemuxPlays: 1,
+						players: [
+							{ name: 'Plex for Apple TV', playCount: 1, watchDurationSec: 7_500, percent: 50 },
+							{ name: 'Plexamp', playCount: 1, watchDurationSec: 175, percent: 50 }
+						],
+						videoCodecs: [{ name: 'HEVC', playCount: 1, watchDurationSec: 7_500, percent: 100 }],
+						audioCodecs: [
+							{ name: 'EAC3', playCount: 1, watchDurationSec: 7_500, percent: 50 },
+							{ name: 'FLAC', playCount: 1, watchDurationSec: 175, percent: 50 }
+						],
+						transcodeReasons: [{ name: 'Audio FLAC → OPUS', playCount: 1, watchDurationSec: 175, percent: 100 }]
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (url === '/api/v1/stats/heatmap') {
+				return { data: EMPTY_HEATMAP, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/users') {
+				return { data: { users: [] }, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/history/{id}') {
+				return {
+					data: {
+						id: 'h-trk-1',
+						serverId: 'srv-1',
+						userId: 'u-1',
+						username: 'alice',
+						displayName: 'Alice',
+						userDeactivated: false,
+						media: {
+							ratingKey: 'trk-301',
+							mediaType: 'track',
+							title: 'Feather',
+							parentTitle: 'Modal Soul',
+							grandparentTitle: 'Nujabes',
+							durationMs: 175_000
+						},
+						viewOffsetMs: 175_000,
+						watchedDurationSec: 175,
+						pausedDurationSec: 0,
+						completionPercent: 100,
+						isWatched: true,
+						streamTech: {
+							streamDecision: 'transcode',
+							videoDecision: null,
+							audioDecision: 'transcode',
+							hwTranscode: false,
+							videoCodec: null,
+							audioCodec: 'flac',
+							transcodeAudioCodec: 'opus',
+							videoResolution: null,
+							bandwidthKbps: 320,
+							container: 'flac',
+							transcodeContainer: 'ogg'
+						},
+						player: {
+							playerName: 'iPhone',
+							playerPlatform: 'iOS',
+							playerProduct: 'Plexamp',
+							location: 'wan'
+						},
+						startedAtMs: 1_700_000_000_000,
+						stoppedAtMs: 1_700_000_175_000
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
+			const mediaType = init?.params?.query?.mediaType;
+			const items = mediaType === 'track' ? trackItems : [movieItem, ...trackItems];
+			return {
+				data: { items, page: 1, pageSize: 25, totalCount: items.length, totalPages: 1 },
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
+
+		render(HistoryPage);
+
+		// Mixed initial list shows both Spirited Away and Feather (with Audio Transcode, never SW Transcode)
+		await waitFor(() => expect(screen.getAllByText('Feather').length).toBeGreaterThan(0));
+		expect(screen.getAllByText('Nujabes · Modal Soul').length).toBeGreaterThan(0);
+		expect(screen.getAllByText('Audio Transcode').length).toBeGreaterThan(0);
+		expect(screen.queryByText('SW Transcode')).toBeNull();
+		expect(screen.getByText('Audio FLAC → OPUS')).toBeTruthy();
+
+		// Filter to Music (mediaType = 'track')
+		await fireEvent.click(screen.getByLabelText('Filter by media type'));
+		await fireEvent.pointerUp(await screen.findByRole('option', { name: 'Music' }));
+		await waitFor(() => {
+			expect(getSpy).toHaveBeenCalledWith(
+				'/api/v1/history',
+				expect.objectContaining({
+					params: expect.objectContaining({
+						query: expect.objectContaining({ mediaType: 'track' })
+					})
+				})
+			);
+		});
+		expect(screen.queryByText('Spirited Away')).toBeNull();
+
+		// Clicking title opens MediaDetailsModal
+		const desktopRow = document.querySelector('table tbody tr') as HTMLElement;
+		await fireEvent.click(desktopRow.querySelector('button')!);
+		expect(openSpy).toHaveBeenCalledWith('trk-301', expect.objectContaining({ serverId: 'srv-1' }));
+
+		// Clicking row opens Play Details drawer with music-appropriate copy
+		await fireEvent.click(desktopRow.querySelector('td')!);
+		const dialog = await screen.findByRole('dialog');
+		expect(dialog.textContent).toContain('Played · 100%');
+		expect(dialog.textContent).toContain('Played / Paused');
+		expect(dialog.textContent).toContain('FLAC → OPUS · Transcode');
+		expect(dialog.textContent).not.toContain('Watched ·');
+		expect(dialog.textContent).not.toContain('Hardware Accel');
+	});
 });

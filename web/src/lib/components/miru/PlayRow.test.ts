@@ -99,4 +99,38 @@ describe('PlayRow', () => {
 		expect(openSpy).toHaveBeenCalledWith('201', expect.objectContaining({ serverId: 'srv-1' }));
 		vi.restoreAllMocks();
 	});
+
+	it('renders music tracks with Artist · Album metadata and Audio Transcode badge instead of SW Transcode', async () => {
+		const openSpy = vi.spyOn(mediaDetailsModal, 'open').mockResolvedValue(undefined);
+		const trackPlay: PlayRowPlay = {
+			...play,
+			id: 'h-trk',
+			ratingKey: 'trk-301',
+			mediaType: 'track',
+			title: 'Feather',
+			parentTitle: 'Modal Soul',
+			grandparentTitle: 'Nujabes',
+			parentIndex: null,
+			mediaIndex: null,
+			watchedDurationSec: 175,
+			completionPercent: 100,
+			streamDecision: 'transcode',
+			videoDecision: null,
+			audioDecision: 'transcode',
+			hwTranscode: false,
+			playerName: 'iPhone',
+			playerProduct: 'Plexamp'
+		};
+
+		render(PlayRow, { props: { play: trackPlay } });
+		const row = screen.getByTestId('play-row');
+		expect(screen.getByRole('button', { name: 'Feather' })).toBeTruthy();
+		expect(row.textContent).toContain('Nujabes · Modal Soul');
+		expect(row.textContent).toContain('Audio Transcode');
+		expect(row.textContent).not.toContain('SW Transcode');
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Feather' }));
+		expect(openSpy).toHaveBeenCalledWith('trk-301', expect.objectContaining({ serverId: 'srv-1' }));
+		vi.restoreAllMocks();
+	});
 });

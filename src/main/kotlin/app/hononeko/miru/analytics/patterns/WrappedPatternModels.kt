@@ -18,7 +18,10 @@ import kotlin.math.max
 import kotlin.math.min
 
 /** Increment whenever detector logic or payload semantics change to auto-invalidate persisted snapshots. */
-const val CURRENT_DETECTOR_VERSION = 6
+const val CURRENT_DETECTOR_VERSION = 7
+
+internal fun isMusicMediaType(mediaType: String?): Boolean =
+    mediaType?.trim()?.equals("track", ignoreCase = true) == true
 
 private const val MILLIS_PER_SECOND_DOUBLE = 1_000.0
 private const val MILLIS_PER_SECOND_LONG = 1_000L
@@ -212,6 +215,15 @@ data class WrappedPatternContext(
 
     internal val orderedPlays: List<PersonalPatternPlayRow> by lazy {
         plays.sortedWith(compareBy<PersonalPatternPlayRow> { it.stoppedAtMs }.thenBy { it.startedAtMs })
+    }
+
+    /** Non-music plays for watch/viewing pattern detectors; music tracks are excluded from "watched" narratives. */
+    internal val watchedMediaPlays: List<PersonalPatternPlayRow> by lazy {
+        orderedPlays.filterNot { isMusicMediaType(it.mediaType) }
+    }
+
+    internal val watchedPriorPlays: List<PriorMediaPlayRow> by lazy {
+        priorPlays.filterNot { isMusicMediaType(it.mediaType) }
     }
 
     internal val moviePlays: List<PersonalPatternPlayRow> by lazy {

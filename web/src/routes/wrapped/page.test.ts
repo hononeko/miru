@@ -35,6 +35,9 @@ function makeWrapped(
 		activeDaysCount: totalPlays > 0 ? 12 : 0,
 		uniqueMoviesCount: totalPlays > 0 ? 6 : 0,
 		uniqueShowsCount: totalPlays > 0 ? 4 : 0,
+		uniqueTracksCount: 0,
+		totalMusicPlays: 0,
+		totalListenDurationSec: 0,
 		peakMonth: totalPlays > 0 ? 'Nov' : null,
 		peakDayOfWeek: totalPlays > 0 ? 'Saturday' : null,
 		topMovies:
@@ -960,5 +963,77 @@ describe('Year in Review (/wrapped)', () => {
 		cleanup();
 		render(WrappedPage);
 		await waitFor(() => expect(getSpy).toHaveBeenCalledTimes(3));
+	});
+
+	it('renders a separate Most Played Music card when tracks exist, hides it when empty, and adapts KPI labels for music-only years', async () => {
+		const openSpy = vi.spyOn(mediaDetailsModal, 'open').mockResolvedValue(undefined);
+		// 1. Mixed year (video + music): shows both Most Rewatched and Most Played Music, uses Playback Time
+		vi.spyOn(api, 'GET').mockResolvedValueOnce({
+			data: makeWrapped(currentYear, 25, {
+				uniqueTracksCount: 2,
+				totalMusicPlays: 7,
+				totalListenDurationSec: 1_260,
+				topTracks: [
+					{
+						serverId: 'srv-plex',
+						ratingKey: 'trk-feather',
+						title: 'Feather',
+						album: 'Modal Soul',
+						artist: 'Nujabes',
+						playCount: 7,
+						listenDurationSec: 1_260,
+						uniqueListeners: 2,
+						mediaAvailable: true
+					}
+				]
+			}),
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		render(WrappedPage);
+		await waitFor(() => expect(screen.getByRole('heading', { name: `Most Played Music (${currentYear})` })).toBeTruthy());
+		expect(screen.getByRole('heading', { name: `Most Rewatched (${currentYear})` })).toBeTruthy();
+		expect(screen.getByText(`${currentYear} Play Time`)).toBeTruthy();
+		expect(screen.getByText('2 tracks · 7 plays · 21m listening')).toBeTruthy();
+		expect(screen.getByText('2 listeners · 7 plays · 21m')).toBeTruthy();
+
+		await fireEvent.click(screen.getByRole('button', { name: /Nujabes · Feather/ }));
+		expect(openSpy).toHaveBeenCalledWith(
+			'trk-feather',
+			expect.objectContaining({ serverId: 'srv-plex', title: 'Nujabes · Feather', mediaAvailable: true })
+		);
+
+		// 2. Music-only year: uses Listening Time and Unique Tracks, and hides Most Rewatched
+		cleanup();
+		clearRouteCache();
+		vi.spyOn(api, 'GET').mockResolvedValueOnce({
+			data: makeWrapped(currentYear, 7, {
+				uniqueMoviesCount: 0,
+				uniqueShowsCount: 0,
+				topMovies: [],
+				topShows: [],
+				mostRewatched: [],
+				uniqueTracksCount: 2,
+				totalMusicPlays: 7,
+				totalListenDurationSec: 1_260,
+				topTracks: [
+					{
+						serverId: 'srv-plex',
+						ratingKey: 'trk-feather',
+						title: 'Feather',
+						artist: 'Nujabes',
+						playCount: 7,
+						listenDurationSec: 1_260
+					}
+				]
+			}),
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		render(WrappedPage);
+		await waitFor(() => expect(screen.getByRole('heading', { name: `Most Played Music (${currentYear})` })).toBeTruthy());
+		expect(screen.getByText(`${currentYear} Listening Time`)).toBeTruthy();
+		expect(screen.getByText('Unique Tracks')).toBeTruthy();
+		expect(screen.queryByRole('heading', { name: `Most Rewatched (${currentYear})` })).toBeNull();
 	});
 });

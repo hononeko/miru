@@ -29,11 +29,14 @@
 	}: Props = $props();
 
 	const hasArrivals = $derived((arrivedIds?.size ?? 0) > 0);
+	const hasMusic = $derived(items.some((item) => item.mediaType.toLowerCase() === 'track'));
 </script>
 
 <section class={cn('flex flex-col gap-3', className)}>
 	<div class="flex items-center justify-between gap-2">
-		<h2 class="font-heading text-base font-semibold text-fg-primary">Recently Watched</h2>
+		<h2 class="font-heading text-base font-semibold text-fg-primary">
+			{hasMusic ? 'Recently Played' : 'Recently Watched'}
+		</h2>
 		<a
 			href={analyticsHref}
 			class="inline-flex min-h-6 shrink-0 items-center font-heading text-xs font-semibold text-cyan-hi transition-colors hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"

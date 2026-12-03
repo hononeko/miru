@@ -32,6 +32,7 @@
 	let { detail, onopenMedia }: Props = $props();
 
 	const titles = $derived(formatMediaTitle(detail.media));
+	const isTrack = $derived(detail.media.mediaType.trim().toLowerCase() === 'track');
 
 	function triggerOpenMedia() {
 		onopenMedia(detail.media.ratingKey, {
@@ -125,7 +126,7 @@
 			<p class="text-xs text-fg-secondary">{titles.secondary}</p>
 			<div class="mt-0.5 flex flex-wrap items-center gap-1.5">
 				<Tag tone={detail.isWatched ? 'cyan' : 'neutral'}>
-					{detail.isWatched ? `Watched · ${Math.round(pct)}%` : `${Math.round(pct)}%`}
+					{detail.isWatched ? `${isTrack ? 'Played' : 'Watched'} · ${Math.round(pct)}%` : `${Math.round(pct)}%`}
 				</Tag>
 				{#if serversStore.hasMultipleServers || serversStore.isDisconnected(detail.serverId)}
 					<ServerBadge
@@ -182,12 +183,14 @@
 				<dt class="text-fg-muted">Decision</dt>
 				<dd><StatusBadge tone={decision.tone}>{decision.label}</StatusBadge></dd>
 			</div>
-			<div class="flex items-center justify-between gap-2">
-				<dt class="text-fg-muted">Video</dt>
-				<dd class="font-mono text-xs text-fg-primary">
-					{videoSummary}
-				</dd>
-			</div>
+			{#if !isTrack || videoSummary !== '—'}
+				<div class="flex items-center justify-between gap-2">
+					<dt class="text-fg-muted">Video</dt>
+					<dd class="font-mono text-xs text-fg-primary">
+						{videoSummary}
+					</dd>
+				</div>
+			{/if}
 			<div class="flex items-center justify-between gap-2">
 				<dt class="text-fg-muted">Audio</dt>
 				<dd class="font-mono text-xs text-fg-primary">
@@ -206,12 +209,14 @@
 					<dd class="text-xs font-medium text-fg-primary">{subtitleSummary}</dd>
 				</div>
 			{/if}
-			<div class="flex items-center justify-between gap-2">
-				<dt class="text-fg-muted">Hardware Accel</dt>
-				<dd class="text-xs font-medium text-fg-primary">
-					{decision.kind === 'hw_transcode' ? 'Enabled (HW)' : 'No'}
-				</dd>
-			</div>
+			{#if !isTrack || decision.kind === 'hw_transcode'}
+				<div class="flex items-center justify-between gap-2">
+					<dt class="text-fg-muted">Hardware Accel</dt>
+					<dd class="text-xs font-medium text-fg-primary">
+						{decision.kind === 'hw_transcode' ? 'Enabled (HW)' : 'No'}
+					</dd>
+				</div>
+			{/if}
 			<div class="flex items-center justify-between gap-2">
 				<dt class="text-fg-muted">Bandwidth</dt>
 				<dd class="font-mono text-xs text-fg-primary tabular-nums">
@@ -261,7 +266,7 @@
 				<dd class="font-mono text-xs text-fg-secondary"><Timestamp at={detail.stoppedAtMs} absolute /></dd>
 			</div>
 			<div class="flex items-center justify-between gap-2">
-				<dt class="text-fg-muted">Watched / Paused</dt>
+				<dt class="text-fg-muted">{isTrack ? 'Played / Paused' : 'Watched / Paused'}</dt>
 				<dd class="font-mono text-xs text-fg-primary tabular-nums">
 					{formatDurationSec(detail.watchedDurationSec)} / {formatDurationSec(detail.pausedDurationSec)}
 				</dd>

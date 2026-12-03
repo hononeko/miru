@@ -7,6 +7,7 @@ import app.hononeko.miru.analytics.http.PlatformStatDto
 import app.hononeko.miru.analytics.http.PlayerPlatformStatDto
 import app.hononeko.miru.analytics.http.RewatchedMediaStatDto
 import app.hononeko.miru.analytics.http.TopMediaStatDto
+import app.hononeko.miru.analytics.http.TopTrackStatDto
 import app.hononeko.miru.analytics.http.WrappedMonthStatDto
 import app.hononeko.miru.analytics.rollup.averageCompletionPercentFromBp
 import app.hononeko.miru.analytics.rollup.normalizePlatformKey
@@ -19,6 +20,7 @@ import app.hononeko.miru.persistence.model.DecisionRollupBucket
 import app.hononeko.miru.persistence.model.DimensionCountDuration
 import app.hononeko.miru.persistence.model.RewatchedMediaRollupCandidate
 import app.hononeko.miru.persistence.model.TopMediaRollupCandidate
+import app.hononeko.miru.persistence.model.TopTrackRollupCandidate
 import java.time.LocalDate
 import kotlin.math.roundToLong
 
@@ -205,6 +207,28 @@ internal fun buildTopMediaDtos(
             completedPlayCount = candidate.completedPlayCount,
             uniqueViewers = if (includeViewerCounts) candidate.uniqueViewers else null,
             year = candidate.year,
+            serverId = effectiveServerId,
+        )
+    }
+
+internal fun buildTopTrackDtos(
+    candidates: List<TopTrackRollupCandidate>,
+    availability: Map<Pair<String?, String>, Boolean> = emptyMap(),
+    fallbackServerId: String? = null,
+    includeListenerCounts: Boolean = false,
+): List<TopTrackStatDto> =
+    candidates.map { candidate ->
+        val effectiveServerId = candidate.serverId ?: fallbackServerId
+        TopTrackStatDto(
+            ratingKey = candidate.ratingKey,
+            title = candidate.title,
+            artist = candidate.artist,
+            album = candidate.album,
+            playCount = candidate.playCount,
+            listenDurationSec = candidate.listenDurationSec,
+            thumbUrl = buildThumbUrl(candidate.ratingKey, candidate.thumbPath),
+            mediaAvailable = availability[effectiveServerId to candidate.ratingKey],
+            uniqueListeners = if (includeListenerCounts) candidate.uniqueListeners else null,
             serverId = effectiveServerId,
         )
     }
@@ -411,6 +435,8 @@ internal class ClientStatsAccumulator {
         private set
     var nonDirectTotalDuration: Long = 0L
         private set
+    private var videoTotalPlays: Long = 0L
+    private var videoTotalWatchDurationSec: Long = 0L
 
     private val players = HashMap<String, CountDuration>()
     private val platforms = HashMap<String, CountDuration>()
@@ -434,8 +460,13 @@ internal class ClientStatsAccumulator {
         val platformKey = normalizePlatformKey(row.playerPlatform, row.playerProduct, row.playerName)
         platforms.getOrPut(platformKey) { CountDuration() }.add(plays, duration)
 
-        val videoCodecKey = LibraryNormalizer.normalizeCodec(row.videoCodec).ifBlank { "Unknown" }
-        videoCodecs.getOrPut(videoCodecKey) { CountDuration() }.add(plays, duration)
+        val isTrack = row.mediaType?.trim()?.equals("track", ignoreCase = true) == true
+        if (!isTrack || !row.videoCodec.isNullOrBlank()) {
+            videoTotalPlays += plays
+            videoTotalWatchDurationSec += duration
+            val videoCodecKey = LibraryNormalizer.normalizeCodec(row.videoCodec).ifBlank { "Unknown" }
+            videoCodecs.getOrPut(videoCodecKey) { CountDuration() }.add(plays, duration)
+        }
 
         val audioCodecKey = LibraryNormalizer.normalizeCodec(row.audioCodec).ifBlank { "Unknown" }
         audioCodecs.getOrPut(audioCodecKey) { CountDuration() }.add(plays, duration)
@@ -457,7 +488,7 @@ internal class ClientStatsAccumulator {
         buildClientBreakdownList(platforms, totalPlays, totalWatchDurationSec, metric)
 
     fun buildVideoCodecs(metric: AnalyticsMetric): List<ClientBreakdownItemDto> =
-        buildClientBreakdownList(videoCodecs, totalPlays, totalWatchDurationSec, metric)
+        buildClientBreakdownList(videoCodecs, videoTotalPlays, videoTotalWatchDurationSec, metric)
 
     fun buildAudioCodecs(metric: AnalyticsMetric): List<ClientBreakdownItemDto> =
         buildClientBreakdownList(audioCodecs, totalPlays, totalWatchDurationSec, metric)
@@ -497,6 +528,7 @@ private fun describeConversions(row: ClientStatsRow): List<String> {
     val videoDec = row.videoDecision?.trim()?.lowercase()
     val audioDec = row.audioDecision?.trim()?.lowercase()
     val subtitleDec = row.subtitleDecision?.trim()?.lowercase()
+    val isTrack = row.mediaType?.trim()?.equals("track", ignoreCase = true) == true
 
     val isVideoTranscode = videoDec == "transcode"
     val isAudioTranscode = audioDec == "transcode"
@@ -526,6 +558,8 @@ private fun describeConversions(row: ClientStatsRow): List<String> {
         when {
             streamDec == "direct_stream" || isVideoCopy || isAudioCopy ->
                 labels += describeContainerChange(row.container, row.transcodeContainer)
+            streamDec == "transcode" && isTrack ->
+                labels += describeCodecChange("Audio", knownCodec(row.audioCodec), knownCodec(row.transcodeAudioCodec))
             streamDec == "transcode" -> labels += "Video Transcode"
         }
     }

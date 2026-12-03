@@ -1,6 +1,7 @@
 <script lang="ts">
 	import ArrowRight from '@lucide/svelte/icons/arrow-right';
 	import Film from '@lucide/svelte/icons/film';
+	import Music from '@lucide/svelte/icons/music';
 	import Tv from '@lucide/svelte/icons/tv';
 	import Layers from '@lucide/svelte/icons/layers';
 	import Clock from '@lucide/svelte/icons/clock';
@@ -50,6 +51,7 @@
 	let lastResetItemKey: string | null = null;
 
 	const data = $derived(mediaDetailsModal.data);
+	const isTrack = $derived(data?.mediaType?.trim().toLowerCase() === 'track');
 	const isArchived = $derived(Boolean(data?.removedFromServer));
 	const isErrorOnly = $derived(Boolean(mediaDetailsModal.error && !data));
 
@@ -184,6 +186,16 @@
 		if (data.mediaType === 'season') {
 			return [data.series?.title ?? data.parentTitle, data.year].filter(Boolean).join(' · ');
 		}
+		if (data.mediaType === 'track') {
+			return [
+				data.grandparentTitle,
+				data.parentTitle,
+				data.year,
+				data.durationMs ? formatClockMs(data.durationMs) : null
+			]
+				.filter(Boolean)
+				.join(' · ');
+		}
 		return [data.year, data.durationMs ? formatClockMs(data.durationMs) : null, data.studio]
 			.filter(Boolean)
 			.join(' · ');
@@ -257,30 +269,34 @@
 			.filter(Boolean)
 			.join(' ');
 
-		return [
-			{ label: 'Video', value: videoValue || '—', secondary: null as string | null },
+		const items: { label: string; value: string; secondary: string | null }[] = [];
+		if (!isTrack || videoValue) {
+			items.push({ label: 'Video', value: videoValue || '—', secondary: null });
+		}
+		items.push(
 			{
 				label: 'Audio',
 				value: tech.audioCodec?.toUpperCase() || (tech.audioChannels ? `${tech.audioChannels}ch` : '—'),
 				secondary: tech.audioCodec && tech.audioChannels ? `${tech.audioChannels}ch` : null
 			},
-			{ label: 'Container', value: tech.container?.toUpperCase() || '—', secondary: null as string | null },
+			{ label: 'Container', value: tech.container?.toUpperCase() || '—', secondary: null },
 			{
 				label: 'Bitrate',
 				value: tech.bitrateKbps ? formatBandwidthKbps(tech.bitrateKbps) : '—',
-				secondary: null as string | null
+				secondary: null
 			},
 			{
 				label: 'File Size',
 				value: tech.fileSizeBytes ? formatBytes(tech.fileSizeBytes) : '—',
-				secondary: null as string | null
+				secondary: null
 			},
 			{
 				label: 'Duration',
 				value: data?.durationMs ? formatClockMs(data.durationMs) : '—',
-				secondary: null as string | null
+				secondary: null
 			}
-		];
+		);
+		return items;
 	});
 
 	const visibleSubtitles = $derived.by(() => {
@@ -599,8 +615,8 @@
 							<p class="font-heading font-semibold text-fg-primary">Removed from server</p>
 							<p class="mt-0.5 leading-relaxed">
 								{data.serverName
-									? `This item is no longer in ${data.serverName}'s library, so live metadata and artwork aren't available. Miru's recorded watch history is shown below.`
-									: "This item is no longer on the media server, so live metadata and artwork aren't available. Miru's recorded watch history is shown below."}
+									? `This item is no longer in ${data.serverName}'s library, so live metadata and artwork aren't available. Miru's recorded ${isTrack ? 'playback' : 'watch'} history is shown below.`
+									: `This item is no longer on the media server, so live metadata and artwork aren't available. Miru's recorded ${isTrack ? 'playback' : 'watch'} history is shown below.`}
 							</p>
 						</div>
 					</div>
@@ -758,12 +774,21 @@
 					<!-- Credits & Library strip for standalone movies / items -->
 					<section class="grid grid-cols-2 gap-x-4 gap-y-3 rounded-xl bg-elevated p-4 sm:grid-cols-4">
 						<div class="min-w-0">
-							<span class="flex items-center gap-1.5 text-xs font-medium text-fg-muted">
-								<Film class="h-3.5 w-3.5 shrink-0" aria-hidden="true" /> Director
-							</span>
-							<p class="mt-1 break-words text-xs font-medium text-fg-primary">
-								{data.directors.length > 0 ? data.directors.join(', ') : '—'}
-							</p>
+							{#if isTrack}
+								<span class="flex items-center gap-1.5 text-xs font-medium text-fg-muted">
+									<Music class="h-3.5 w-3.5 shrink-0" aria-hidden="true" /> Artist
+								</span>
+								<p class="mt-1 break-words text-xs font-medium text-fg-primary">
+									{data.grandparentTitle || '—'}
+								</p>
+							{:else}
+								<span class="flex items-center gap-1.5 text-xs font-medium text-fg-muted">
+									<Film class="h-3.5 w-3.5 shrink-0" aria-hidden="true" /> Director
+								</span>
+								<p class="mt-1 break-words text-xs font-medium text-fg-primary">
+									{data.directors.length > 0 ? data.directors.join(', ') : '—'}
+								</p>
+							{/if}
 						</div>
 						<div class="min-w-0">
 							<span class="flex items-center gap-1.5 text-xs font-medium text-fg-muted">
@@ -882,7 +907,7 @@
 								</dd>
 							</div>
 							<div class="pl-2.5">
-								<dt class="text-xs font-medium text-fg-muted">Watch Time</dt>
+								<dt class="text-xs font-medium text-fg-muted">{isTrack ? 'Listen Time' : 'Watch Time'}</dt>
 								<dd class="mt-0.5 font-mono text-base font-bold text-fg-primary tabular-nums">
 									{formatDurationSec(data.playSummary.totalWatchDurationSec)}
 								</dd>
@@ -901,12 +926,12 @@
 
 						<div class="text-xs text-fg-secondary">
 							{#if data.playSummary.lastWatchedAtMs}
-								Last watched <Timestamp at={data.playSummary.lastWatchedAtMs} />
+								{isTrack ? 'Last played' : 'Last watched'} <Timestamp at={data.playSummary.lastWatchedAtMs} />
 								{#if data.playSummary.lastWatchedUsername}
 									by <span class="font-semibold text-fg-primary">{data.playSummary.lastWatchedUsername}</span>
 								{/if}
 							{:else}
-								Not watched yet.
+								{isTrack ? 'Not played yet.' : 'Not watched yet.'}
 							{/if}
 						</div>
 

@@ -19,6 +19,7 @@ import app.hononeko.miru.persistence.model.RewatchedMediaRollupCandidate
 import app.hononeko.miru.persistence.model.TopMediaRankingStrategy
 import app.hononeko.miru.persistence.model.TopMediaSortMetric
 import app.hononeko.miru.persistence.model.TopMediaStatsRollup
+import app.hononeko.miru.persistence.model.TopMusicStatsRollup
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.UserPreferencesRepository
@@ -38,6 +39,7 @@ private data class WrappedStatsQueryResults(
     val daily: Either<MiruError.PersistenceError, DailyPlaybackStatsRollup>,
     val dimensions: Either<MiruError.PersistenceError, DailyDimensionStatsRollup>,
     val topMedia: Either<MiruError.PersistenceError, TopMediaStatsRollup>,
+    val topMusic: Either<MiruError.PersistenceError, TopMusicStatsRollup>,
     val rewatched: Either<MiruError.PersistenceError, List<RewatchedMediaRollupCandidate>>,
     val personalMoviePlays: Either<MiruError.PersistenceError, List<PersonalMoviePlayRow>>?,
     val personalPatternPlays: Either<MiruError.PersistenceError, List<PersonalPatternPlayRow>>?,
@@ -182,6 +184,7 @@ class WrappedStatsService(
             val dailyPlayback = wrappedBundle.daily.bind()
             val dimensions = wrappedBundle.dimensions.bind()
             val topMedia = wrappedBundle.topMedia.bind()
+            val topMusic = wrappedBundle.topMusic.bind()
             val mostRewatched = wrappedBundle.rewatched.bind()
             val personalMoviePlays = wrappedBundle.personalMoviePlays?.bind()
             val personalPatternPlays = wrappedBundle.personalPatternPlays?.bind()
@@ -247,16 +250,16 @@ class WrappedStatsService(
 
             val decisionSummary = summarizeDecisions(dailyPlayback.decisions, metric)
             val calendar = summarizeWrappedCalendar(effectiveDailyBuckets, metric)
-            val availabilityKeys = HashSet<Pair<String?, String>>()
-            resolvedTopMovies.forEach { availabilityKeys += (it.serverId ?: normalizedServerId) to it.ratingKey }
-            resolvedTopShows.forEach { availabilityKeys += (it.serverId ?: normalizedServerId) to it.ratingKey }
-            resolvedMostRewatched.forEach { availabilityKeys += (it.serverId ?: normalizedServerId) to it.ratingKey }
-            resolvedHighlights?.referencedMediaKeys(normalizedServerId)?.forEach { availabilityKeys += it }
-            resolvedPatterns?.forEach { resolved ->
-                resolved.pattern.mediaRef?.let { ref ->
-                    availabilityKeys += (ref.serverId.ifBlank { null }) to ref.ratingKey
-                }
-            }
+            val availabilityKeys =
+                collectAvailabilityKeys(
+                    topMovies = resolvedTopMovies,
+                    topShows = resolvedTopShows,
+                    topTracks = topMusic.topTracks,
+                    mostRewatched = resolvedMostRewatched,
+                    highlights = resolvedHighlights,
+                    patterns = resolvedPatterns,
+                    normalizedServerId = normalizedServerId,
+                )
             val mediaAvailability = scopeSupport.resolveMediaAvailability(availabilityKeys)
             val patternDtos =
                 resolvedPatterns
@@ -278,10 +281,14 @@ class WrappedStatsService(
                 activeDaysCount = calendar.activeDaysCount,
                 uniqueMoviesCount = topMedia.uniqueMoviesCount,
                 uniqueShowsCount = topMedia.uniqueShowsCount,
+                uniqueTracksCount = topMusic.uniqueTracksCount,
+                totalMusicPlays = topMusic.totalPlays,
+                totalListenDurationSec = topMusic.totalListenDurationSec,
                 peakMonth = calendar.peakMonth,
                 peakDayOfWeek = calendar.peakDayOfWeek,
                 topMovies = buildTopMediaDtos(resolvedTopMovies, mediaAvailability, normalizedServerId, includeViewerCounts),
                 topShows = buildTopMediaDtos(resolvedTopShows, mediaAvailability, normalizedServerId, includeViewerCounts),
+                topTracks = buildTopTrackDtos(topMusic.topTracks, mediaAvailability, normalizedServerId, includeViewerCounts),
                 mostRewatched = buildMostRewatchedDtos(resolvedMostRewatched, mediaAvailability, normalizedServerId, includeViewerCounts),
                 topPlatforms =
                     buildTopPlatformsFromRollup(
@@ -352,6 +359,16 @@ class WrappedStatsService(
                         watchedThresholdPercent = watchedThresholdPercent,
                     )
                 }
+            val topMusicDeferred =
+                async {
+                    analyticsQueryRepository.aggregateTopMusicStats(
+                        serverId = serverId,
+                        userIds = userIds,
+                        fromMs = fromMs,
+                        toMs = toMs,
+                        metric = sortMetric,
+                    )
+                }
             val rewatchDeferred =
                 async {
                     analyticsQueryRepository.aggregateMostRewatched(
@@ -408,6 +425,7 @@ class WrappedStatsService(
                 daily = dailyDeferred.await(),
                 dimensions = dimDeferred.await(),
                 topMedia = topDeferred.await(),
+                topMusic = topMusicDeferred.await(),
                 rewatched = rewatchDeferred.await(),
                 personalMoviePlays = personalMoviePlaysDeferred?.await(),
                 personalPatternPlays = personalPatternPlaysDeferred?.await(),
@@ -433,6 +451,29 @@ class WrappedStatsService(
                 watchDurationSec = totals.watchDurationSec,
             )
         }
+    }
+
+    private fun collectAvailabilityKeys(
+        topMovies: List<app.hononeko.miru.persistence.model.TopMediaRollupCandidate>,
+        topShows: List<app.hononeko.miru.persistence.model.TopMediaRollupCandidate>,
+        topTracks: List<app.hononeko.miru.persistence.model.TopTrackRollupCandidate>,
+        mostRewatched: List<app.hononeko.miru.persistence.model.RewatchedMediaRollupCandidate>,
+        highlights: WrappedHighlightsResult?,
+        patterns: List<ResolvedStoredWrappedPattern>?,
+        normalizedServerId: String?,
+    ): Set<Pair<String?, String>> {
+        val keys = HashSet<Pair<String?, String>>()
+        topMovies.forEach { keys += (it.serverId ?: normalizedServerId) to it.ratingKey }
+        topShows.forEach { keys += (it.serverId ?: normalizedServerId) to it.ratingKey }
+        topTracks.forEach { keys += (it.serverId ?: normalizedServerId) to it.ratingKey }
+        mostRewatched.forEach { keys += (it.serverId ?: normalizedServerId) to it.ratingKey }
+        highlights?.referencedMediaKeys(normalizedServerId)?.forEach { keys += it }
+        patterns?.forEach { resolved ->
+            resolved.pattern.mediaRef?.let { ref ->
+                keys += (ref.serverId.ifBlank { null }) to ref.ratingKey
+            }
+        }
+        return keys
     }
 
     private suspend fun resolveWrappedTimeZone(

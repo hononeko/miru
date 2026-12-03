@@ -282,7 +282,7 @@ object PeakSeasonDetector : WrappedPatternDetector {
         val quarterSec = HashMap<MeteorologicalQuarter, Long>()
         MeteorologicalQuarter.entries.forEach { quarterSec[it] = 0L }
         var totalSec = 0L
-        for (play in ctx.orderedPlays) {
+        for (play in ctx.watchedMediaPlays) {
             val sec = sanitizedWatchedDurationSec(play.watchedDurationSec, play.durationMs)
             if (sec <= 0L) continue
             val month = Instant.ofEpochMilli(play.stoppedAtMs).atZone(zone).month
@@ -425,16 +425,17 @@ object SeasonalFormatShiftDetector : WrappedPatternDetector {
 object OccasionSpikeDetector : WrappedPatternDetector {
     override fun detect(ctx: WrappedPatternContext): List<WrappedPatternCandidate> {
         val zone = ctx.timeZone ?: return emptyList()
-        if (ctx.orderedPlays.isEmpty()) return emptyList()
+        val watchedPlays = ctx.watchedMediaPlays
+        if (watchedPlays.isEmpty()) return emptyList()
 
-        val totalSec = ctx.orderedPlays.sumOf { sanitizedWatchedDurationSec(it.watchedDurationSec, it.durationMs) }
+        val totalSec = watchedPlays.sumOf { sanitizedWatchedDurationSec(it.watchedDurationSec, it.durationMs) }
         val weeklyAvgSec = totalSec.toDouble() / WEEKS_PER_YEAR
 
         val results = ArrayList<WrappedPatternCandidate>()
-        detectHolidayCozyWeek(ctx.orderedPlays, zone, weeklyAvgSec)?.let { results += it }
-        detectHalloweenWeek(ctx.orderedPlays, zone, weeklyAvgSec)?.let { results += it }
+        detectHolidayCozyWeek(watchedPlays, zone, weeklyAvgSec)?.let { results += it }
+        detectHalloweenWeek(watchedPlays, zone, weeklyAvgSec)?.let { results += it }
         detectValentinesDoubleFeature(ctx.moviePlays, zone)?.let { results += it }
-        detectNyeMidnightWatch(ctx.orderedPlays, zone)?.let { results += it }
+        detectNyeMidnightWatch(watchedPlays, zone)?.let { results += it }
         return results
     }
 

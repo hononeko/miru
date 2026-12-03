@@ -746,6 +746,9 @@
 				platformFilter
 		)
 	);
+	const hasActiveChips = $derived(
+		Boolean(fromIso || toIso || transcodeCause || playerFilter || platformFilter)
+	);
 	const canClearFilters = $derived(hasActiveFilters || Boolean(jumpDate || jumpStatus));
 	const paginationItems = $derived(buildPaginationItems(pageNum, totalPages));
 </script>
@@ -895,6 +898,8 @@
 				fullWidth={false}
 			/>
 
+			<span aria-hidden="true" class="hidden h-5 w-px bg-border sm:block"></span>
+
 			<div class="flex items-center gap-1.5">
 				<label for="history-jump-date" class="whitespace-nowrap text-xs font-medium text-fg-muted">
 					Jump to date
@@ -939,7 +944,7 @@
 				</Button>
 			</div>
 
-			{#if canClearFilters}
+			{#if canClearFilters && !hasActiveChips}
 				<Button
 					variant="ghost"
 					size="md"
@@ -953,20 +958,26 @@
 		</div>
 	</div>
 
-	{#if fromIso || toIso || transcodeCause || playerFilter || platformFilter}
-		<div class="flex flex-wrap items-center gap-2">
+	{#if hasActiveChips}
+		<div
+			class="flex flex-wrap items-center gap-2 rounded-lg bg-elevated/55 px-3 py-2"
+			aria-label="Active playback log filters"
+			data-testid="history-active-filters"
+		>
+			<span class="text-xs font-medium text-fg-muted">Filtered by</span>
 			{#if fromIso || toIso}
 				<span
-					class="inline-flex items-center gap-1.5 rounded-full border border-cyan/60 bg-cyan-soft py-1 pl-3 pr-1 text-xs text-cyan-hi"
+					class="inline-flex items-center gap-1.5 rounded-md border border-cyan/35 bg-cyan-soft/80 py-0.5 pl-2.5 pr-1 text-xs"
 					data-testid="history-time-window"
 				>
-					<span class="font-medium">Stopped</span>
-					<span class="font-mono tabular-nums">{formatTimeWindow(fromIso, toIso)}</span>
+					<span class="font-medium text-fg-muted">Stopped</span>
+					<span aria-hidden="true" class="h-3 w-px bg-cyan/25"></span>
+					<span class="font-mono font-semibold text-cyan-hi tabular-nums">{formatTimeWindow(fromIso, toIso)}</span>
 					<button
 						type="button"
 						onclick={clearTimeWindow}
 						aria-label="Remove the time filter"
-						class="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-full hover:bg-cyan/20"
+						class="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded text-cyan-hi/80 transition-colors hover:bg-cyan/20 hover:text-cyan-hi focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
 					>
 						<X class="h-3 w-3" />
 					</button>
@@ -974,16 +985,17 @@
 			{/if}
 			{#if transcodeCause}
 				<span
-					class="inline-flex items-center gap-1.5 rounded-full border border-cyan/60 bg-cyan-soft py-1 pl-3 pr-1 text-xs text-cyan-hi"
+					class="inline-flex items-center gap-1.5 rounded-md border border-cyan/35 bg-cyan-soft/80 py-0.5 pl-2.5 pr-1 text-xs"
 					data-testid="history-transcode-cause-chip"
 				>
-					<span class="font-medium">Cause</span>
-					<span>{formatTranscodeCauseLabel(transcodeCause)}</span>
+					<span class="font-medium text-fg-muted">Cause</span>
+					<span aria-hidden="true" class="h-3 w-px bg-cyan/25"></span>
+					<span class="font-semibold text-cyan-hi">{formatTranscodeCauseLabel(transcodeCause)}</span>
 					<button
 						type="button"
 						onclick={clearTranscodeCause}
 						aria-label="Remove the transcode cause filter"
-						class="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-full hover:bg-cyan/20"
+						class="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded text-cyan-hi/80 transition-colors hover:bg-cyan/20 hover:text-cyan-hi focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
 					>
 						<X class="h-3 w-3" />
 					</button>
@@ -991,16 +1003,17 @@
 			{/if}
 			{#if playerFilter}
 				<span
-					class="inline-flex items-center gap-1.5 rounded-full border border-cyan/60 bg-cyan-soft py-1 pl-3 pr-1 text-xs text-cyan-hi"
+					class="inline-flex items-center gap-1.5 rounded-md border border-cyan/35 bg-cyan-soft/80 py-0.5 pl-2.5 pr-1 text-xs"
 					data-testid="history-player-chip"
 				>
-					<span class="font-medium">Player</span>
-					<span>{playerFilter}</span>
+					<span class="font-medium text-fg-muted">Player</span>
+					<span aria-hidden="true" class="h-3 w-px bg-cyan/25"></span>
+					<span class="font-semibold text-cyan-hi">{playerFilter}</span>
 					<button
 						type="button"
 						onclick={clearPlayerFilter}
 						aria-label="Remove the player filter"
-						class="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-full hover:bg-cyan/20"
+						class="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded text-cyan-hi/80 transition-colors hover:bg-cyan/20 hover:text-cyan-hi focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
 					>
 						<X class="h-3 w-3" />
 					</button>
@@ -1008,21 +1021,32 @@
 			{/if}
 			{#if platformFilter}
 				<span
-					class="inline-flex items-center gap-1.5 rounded-full border border-cyan/60 bg-cyan-soft py-1 pl-3 pr-1 text-xs text-cyan-hi"
+					class="inline-flex items-center gap-1.5 rounded-md border border-cyan/35 bg-cyan-soft/80 py-0.5 pl-2.5 pr-1 text-xs"
 					data-testid="history-platform-chip"
 				>
-					<span class="font-medium">Platform</span>
-					<span>{platformFilter}</span>
+					<span class="font-medium text-fg-muted">Platform</span>
+					<span aria-hidden="true" class="h-3 w-px bg-cyan/25"></span>
+					<span class="font-semibold text-cyan-hi">{platformFilter}</span>
 					<button
 						type="button"
 						onclick={clearPlatformFilter}
 						aria-label="Remove the platform filter"
-						class="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-full hover:bg-cyan/20"
+						class="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded text-cyan-hi/80 transition-colors hover:bg-cyan/20 hover:text-cyan-hi focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
 					>
 						<X class="h-3 w-3" />
 					</button>
 				</span>
 			{/if}
+			<Button
+				variant="ghost"
+				size="sm"
+				onclick={clearFilters}
+				title="Clear the search and all filters"
+				class="ml-auto"
+			>
+				<X class="h-3.5 w-3.5" />
+				Clear filters
+			</Button>
 		</div>
 	{/if}
 

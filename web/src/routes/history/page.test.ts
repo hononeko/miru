@@ -661,6 +661,60 @@ describe('History search shortcut, direct pagination, and jump to date', () => {
 		expect(dateInput.value).toBe(todayIso);
 		expect(screen.getByTestId('history-jump-status').textContent).toContain('Jumped to page 1');
 	});
+
+	it('formats and parses Jump to date in the user preferred dateFormat (dmy and mdy)', async () => {
+		preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES, dateFormat: 'dmy' };
+		try {
+			vi.spyOn(api, 'GET').mockImplementation((async (
+				url: string,
+				init?: { params?: { query?: Record<string, unknown> } }
+			) => {
+				const stats = analyticsMockResponse(url);
+				if (stats) return stats;
+				if (url === '/api/v1/users') {
+					return { data: { users: [] }, response: new Response(null, { status: 200 }) };
+				}
+				const query = init?.params?.query ?? {};
+				if (query.pageSize === 1 && (query.from || query.to)) {
+					return {
+						data: { items: [], page: 1, pageSize: 1, totalCount: 77, totalPages: 77 },
+						response: new Response(null, { status: 200 })
+					};
+				}
+				const reqPage = Number(query.page ?? 1);
+				return {
+					data: { items: [], page: reqPage, pageSize: 25, totalCount: 200, totalPages: 8 },
+					response: new Response(null, { status: 200 })
+				};
+			}) as never);
+
+			render(HistoryPage);
+			await screen.findByText('Page 1 of 8 · 200 total');
+
+			const dateInput = screen.getByLabelText('Jump to date') as HTMLInputElement;
+			expect(dateInput.placeholder).toBe('DD/MM/YYYY');
+
+			await fireEvent.change(dateInput, { target: { value: '15/10/2026' } });
+			await screen.findByText('Page 4 of 8 · 200 total');
+			expect(dateInput.value).toBe('15/10/2026');
+			expect(screen.getByTestId('history-jump-status').textContent).toContain('15/10/2026');
+
+			// Switching preference to mdy reformats the selected date and accepts US format input
+			preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES, dateFormat: 'mdy' };
+			await waitFor(() => {
+				expect(dateInput.placeholder).toBe('MMM D, YYYY');
+				expect(dateInput.value).toBe('Oct 15, 2026');
+			});
+
+			await fireEvent.change(dateInput, { target: { value: 'Oct 5, 2026' } });
+			await waitFor(() => {
+				expect(dateInput.value).toBe('Oct 5, 2026');
+				expect(screen.getByTestId('history-jump-status').textContent).toContain('Oct 5, 2026');
+			});
+		} finally {
+			preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES };
+		}
+	});
 });
 
 describe('History ?media= deep-link modal opening', () => {

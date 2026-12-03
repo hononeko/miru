@@ -1,10 +1,12 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_USER_PREFERENCES, preferencesStore } from '$stores/preferences.svelte';
 import DatePicker from './DatePicker.svelte';
 
 describe('DatePicker', () => {
 	afterEach(() => {
 		cleanup();
+		preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES };
 		vi.restoreAllMocks();
 	});
 
@@ -23,6 +25,7 @@ describe('DatePicker', () => {
 
 		const input = screen.getByLabelText('Jump to date') as HTMLInputElement;
 		expect(input.max).toBe('2026-10-15');
+		expect(input.placeholder).toBe('YYYY-MM-DD');
 
 		await fireEvent.click(screen.getByRole('button', { name: 'Open calendar' }));
 
@@ -39,5 +42,52 @@ describe('DatePicker', () => {
 		await fireEvent.click(screen.getByRole('button', { name: 'Open calendar' }));
 		await fireEvent.click(screen.getByRole('button', { name: 'Today' }));
 		expect(onchange).toHaveBeenLastCalledWith('2026-10-15');
+	});
+
+	it('adheres to user dateFormat preference for display, placeholder, accessible labels, and manual input', async () => {
+		preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES, dateFormat: 'dmy' };
+		const onchange = vi.fn();
+		render(DatePicker, {
+			props: {
+				id: 'test-date-dmy',
+				ariaLabel: 'Jump to date',
+				value: '2026-10-15',
+				max: '2026-10-20',
+				today: '2026-10-20',
+				onchange
+			}
+		});
+
+		const input = screen.getByLabelText('Jump to date') as HTMLInputElement;
+		expect(input.placeholder).toBe('DD/MM/YYYY');
+		expect(input.value).toBe('15/10/2026');
+		expect(input.inputMode).toBe('numeric');
+
+		// Manual DMY entry emits canonical ISO to onchange
+		await fireEvent.change(input, { target: { value: '5/10/2026' } });
+		expect(onchange).toHaveBeenLastCalledWith('2026-10-05');
+
+		// Invalid entry restores formatted committed value
+		await fireEvent.change(input, { target: { value: 'not-a-date' } });
+		expect(input.value).toBe('15/10/2026');
+
+		// Calendar day aria-label reflects DMY format
+		await fireEvent.click(screen.getByRole('button', { name: 'Open calendar' }));
+		const dayBtn = document.querySelector<HTMLButtonElement>('button[data-date="2026-10-15"]');
+		expect(dayBtn?.getAttribute('aria-label')).toBe('Thursday, 15 October 2026');
+
+		// Switching user preference reactively updates placeholder, displayed value, inputMode, and parsing
+		preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES, dateFormat: 'mdy' };
+		await waitFor(() => {
+			expect(input.placeholder).toBe('MMM D, YYYY');
+			expect(input.value).toBe('Oct 15, 2026');
+			expect(input.inputMode).toBe('text');
+		});
+
+		await fireEvent.change(input, { target: { value: 'Oct 9, 2026' } });
+		expect(onchange).toHaveBeenLastCalledWith('2026-10-09');
+
+		await fireEvent.change(input, { target: { value: '10/08/2026' } });
+		expect(onchange).toHaveBeenLastCalledWith('2026-10-08');
 	});
 });

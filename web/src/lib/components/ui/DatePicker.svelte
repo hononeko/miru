@@ -3,8 +3,10 @@
 	import Calendar from '@lucide/svelte/icons/calendar';
 	import ChevronLeft from '@lucide/svelte/icons/chevron-left';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
+	import type { DateFormatPreference } from '$api/types';
 	import Select, { type SelectOption } from '$components/ui/Select.svelte';
-	import { cn } from '$lib/utils';
+	import { preferencesStore } from '$stores/preferences.svelte';
+	import { cn, dateFormatPlaceholder, formatCalendarDate, parseCalendarDateInput } from '$lib/utils';
 
 	type Props = {
 		/** Selected calendar date in `YYYY-MM-DD` format, or `''` when unset. */
@@ -16,6 +18,8 @@
 		min?: string;
 		/** Reference "today" date in `YYYY-MM-DD` format (defaults to browser local today). */
 		today?: string;
+		/** Display and manual-entry date format; defaults to the user's preference. */
+		dateFormat?: DateFormatPreference;
 		id?: string;
 		ariaLabel?: string;
 		placeholder?: string;
@@ -26,6 +30,7 @@
 	};
 
 	const WEEKDAYS = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'] as const;
+	const WEEKDAY_LONG = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'] as const;
 	const MONTHS: ReadonlyArray<SelectOption<string>> = [
 		{ value: '0', label: 'January' },
 		{ value: '1', label: 'February' },
@@ -69,9 +74,10 @@
 		max,
 		min,
 		today,
+		dateFormat,
 		id,
 		ariaLabel = 'Select date',
-		placeholder = 'YYYY-MM-DD',
+		placeholder,
 		busy = false,
 		disabled = false,
 		onopen,
@@ -82,14 +88,23 @@
 	let inputEl: HTMLInputElement | undefined = $state();
 	let draftText = $state('');
 
+	const resolvedDateFormat = $derived<DateFormatPreference>(
+		dateFormat ?? preferencesStore.prefs.dateFormat
+	);
+	const resolvedPlaceholder = $derived(placeholder ?? dateFormatPlaceholder(resolvedDateFormat));
 	const resolvedToday = $derived(today || localTodayIso());
 	const todayParts = $derived(parseIsoParts(resolvedToday) ?? { year: new Date().getFullYear(), month: new Date().getMonth(), day: new Date().getDate() });
 
 	let viewYear = $state(new Date().getFullYear());
 	let viewMonth = $state(new Date().getMonth());
 
+	function formatDisplayValue(iso: string, fmt: DateFormatPreference = resolvedDateFormat): string {
+		if (!iso) return '';
+		return parseIsoParts(iso) ? formatCalendarDate(iso, fmt) : iso;
+	}
+
 	$effect(() => {
-		draftText = value;
+		draftText = formatDisplayValue(value, resolvedDateFormat);
 	});
 
 	$effect(() => {
@@ -223,17 +238,17 @@
 		}
 		const parsed = parseIsoParts(trimmed);
 		if (!parsed) {
-			// Restore committed value when input is not a valid YYYY-MM-DD date
-			syncInput(value);
+			// Restore committed value when input is not a valid date
+			syncInput(formatDisplayValue(value));
 			return;
 		}
 		if (onchange) {
 			onchange(trimmed);
 			// Sync display with whatever the parent kept (e.g. parent may reject future dates)
-			syncInput(value);
+			syncInput(formatDisplayValue(value));
 		} else {
 			value = trimmed;
-			syncInput(trimmed);
+			syncInput(formatDisplayValue(trimmed));
 		}
 	}
 
@@ -241,17 +256,27 @@
 		const next = (e.currentTarget as HTMLInputElement).value;
 		draftText = next;
 		const trimmed = next.trim();
-		if (trimmed === '' || parseIsoParts(trimmed) !== null) {
-			commitDate(trimmed);
+		if (trimmed === '') {
+			commitDate('');
+			return;
+		}
+		const parsedIso = parseCalendarDateInput(trimmed, resolvedDateFormat, { strict: true });
+		if (parsedIso !== null) {
+			commitDate(parsedIso);
 		}
 	}
 
 	function handleChange(e: Event) {
 		const next = (e.currentTarget as HTMLInputElement).value.trim();
-		if (next === '' || parseIsoParts(next) !== null) {
-			commitDate(next);
+		if (next === '') {
+			commitDate('');
+			return;
+		}
+		const parsedIso = parseCalendarDateInput(next, resolvedDateFormat);
+		if (parsedIso !== null) {
+			commitDate(parsedIso);
 		} else {
-			syncInput(value);
+			syncInput(formatDisplayValue(value));
 		}
 	}
 
@@ -261,7 +286,17 @@
 			open = true;
 		} else if (e.key === 'Enter') {
 			e.preventDefault();
-			commitDate(draftText);
+			const trimmed = draftText.trim();
+			if (trimmed === '') {
+				commitDate('');
+			} else {
+				const parsedIso = parseCalendarDateInput(trimmed, resolvedDateFormat);
+				if (parsedIso !== null) {
+					commitDate(parsedIso);
+				} else {
+					syncInput(formatDisplayValue(value));
+				}
+			}
 		}
 	}
 
@@ -288,12 +323,15 @@
 	function formatAccessibleDay(iso: string): string {
 		const parts = parseIsoParts(iso);
 		if (!parts) return iso;
-		return new Date(parts.year, parts.month, parts.day).toLocaleDateString('en-US', {
-			weekday: 'long',
-			month: 'long',
-			day: 'numeric',
-			year: 'numeric'
-		});
+		const weekday = WEEKDAY_LONG[new Date(parts.year, parts.month, parts.day).getDay()];
+		const monthName = MONTHS[parts.month]?.label ?? '';
+		if (resolvedDateFormat === 'iso') {
+			return `${weekday}, ${iso}`;
+		}
+		if (resolvedDateFormat === 'dmy') {
+			return `${weekday}, ${parts.day} ${monthName} ${parts.year}`;
+		}
+		return `${weekday}, ${monthName} ${parts.day}, ${parts.year}`;
 	}
 </script>
 
@@ -309,13 +347,13 @@
 			{id}
 			bind:this={inputEl}
 			type="text"
-			inputmode="numeric"
+			inputmode={resolvedDateFormat === 'mdy' ? 'text' : 'numeric'}
 			autocomplete="off"
 			spellcheck="false"
 			{max}
 			{min}
 			{disabled}
-			{placeholder}
+			placeholder={resolvedPlaceholder}
 			aria-label={ariaLabel}
 			aria-busy={busy || undefined}
 			value={draftText}
@@ -324,7 +362,10 @@
 			oninput={handleInput}
 			onchange={handleChange}
 			onkeydown={handleInputKeydown}
-			class="h-full w-[7.5rem] bg-transparent py-1 pr-1 pl-2.5 font-mono text-sm tabular-nums text-fg-primary placeholder:text-fg-muted focus:outline-none"
+			class={cn(
+				'h-full bg-transparent py-1 pr-1 pl-2.5 font-mono text-sm tabular-nums text-fg-primary placeholder:text-fg-muted focus:outline-none',
+				resolvedDateFormat === 'mdy' ? 'w-[8.5rem]' : 'w-[7.5rem]'
+			)}
 		/>
 		<Popover.Trigger
 			type="button"

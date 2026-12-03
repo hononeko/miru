@@ -668,3 +668,14 @@ data class ResolvedLibraryAccess(
         val EMPTY = ResolvedLibraryAccess()
     }
 }
+
+data class ReleaseCheckStateRecord(
+    val latestVersion: String,
+    val latestTagName: String,
+    val latestName: String,
+    val latestBody: String,
+    val latestHtmlUrl: String,
+    val latestPublishedAtMs: Long? = null,
+    val checkedAtMs: Long,
+    val updatedAtMs: Long = checkedAtMs,
+)

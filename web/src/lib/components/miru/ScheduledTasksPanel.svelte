@@ -9,6 +9,7 @@
 	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
 	import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
 	import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
+	import { Switch } from 'bits-ui';
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type { ScheduledJobDto, ScheduledJobRunDto, ScheduledJobRunStatus } from '$api/types';
 	import Button from '$components/ui/Button.svelte';
@@ -18,7 +19,7 @@
 	import Tag from '$components/ui/Tag.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
 	import type { BadgeTone } from '$components/ui/badgeTones';
-	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
+	import { createMiruQuery, invalidateMiruQueries, queryKeys } from '$lib/query/createMiruQuery.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { cn, formatTimeZoneShortLabel } from '$lib/utils';
 
@@ -31,6 +32,7 @@
 	let scheduleTarget = $state<ScheduledJobDto | null>(null);
 	let scheduleOpen = $state(false);
 	let scheduleCronInput = $state('');
+	let scheduleRunOnStartup = $state(false);
 	let scheduleSubmitting = $state(false);
 	let scheduleError = $state<string | null>(null);
 
@@ -207,6 +209,9 @@
 				notice = run.summary ? `${job.name}: ${run.summary}` : `${job.name} completed.`;
 			}
 			await jobsQuery.refetch();
+			if (job.id === 'release_update_check' && run.status === 'SUCCEEDED') {
+				void invalidateMiruQueries(queryKeys.adminSystemUpdate());
+			}
 			if (historyOpen && historyTarget?.id === job.id) {
 				await historyQuery.refetch();
 			}
@@ -222,6 +227,7 @@
 	function openScheduleEditor(job: ScheduledJobDto) {
 		scheduleTarget = job;
 		scheduleCronInput = job.cronExpression;
+		scheduleRunOnStartup = job.runOnStartup;
 		scheduleError = null;
 		scheduleOpen = true;
 	}
@@ -241,7 +247,7 @@
 			const updated = unwrap(
 				await api.PATCH('/api/v1/admin/jobs/{id}', {
 					params: { path: { id: scheduleTarget.id } },
-					body: { cronExpression: trimmed }
+					body: { cronExpression: trimmed, runOnStartup: scheduleRunOnStartup }
 				})
 			);
 			jobsQuery.setData((prev) => (prev ?? []).map((item) => (item.id === updated.id ? updated : item)));
@@ -264,7 +270,7 @@
 			const updated = unwrap(
 				await api.PATCH('/api/v1/admin/jobs/{id}', {
 					params: { path: { id: scheduleTarget.id } },
-					body: { cronExpression: '' }
+					body: { cronExpression: '', runOnStartup: scheduleTarget.defaultRunOnStartup }
 				})
 			);
 			jobsQuery.setData((prev) => (prev ?? []).map((item) => (item.id === updated.id ? updated : item)));
@@ -386,6 +392,9 @@
 								</h3>
 								<StatusBadge tone={badge.tone} pulse={badge.pulse}>{badge.label}</StatusBadge>
 								<Tag tone="neutral">{formatCategory(job.category)}</Tag>
+								{#if job.runOnStartup}
+									<Tag tone="neutral">Runs at startup</Tag>
+								{/if}
 								{#if isCustomCron}
 									<Tag tone="primary">Custom schedule</Tag>
 								{/if}
@@ -571,12 +580,44 @@
 				</p>
 			</div>
 
+			<div class="flex items-start justify-between gap-4 rounded-lg border border-border bg-elevated/50 px-3.5 py-3">
+				<div class="min-w-0 space-y-0.5">
+					<label for="run-on-startup-switch" class="block cursor-pointer font-heading text-xs font-semibold text-fg-primary">
+						Run at startup
+					</label>
+					<p class="text-xs text-fg-secondary">
+						Execute this task once automatically whenever the leader starts.
+					</p>
+					<p class="text-xs text-fg-muted">
+						Default: <span class="font-medium text-fg-secondary">{scheduleTarget.defaultRunOnStartup ? 'On' : 'Off'}</span>
+					</p>
+				</div>
+				<Switch.Root
+					id="run-on-startup-switch"
+					bind:checked={scheduleRunOnStartup}
+					disabled={scheduleSubmitting}
+					class={cn(
+						'relative mt-0.5 inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-50 [-webkit-tap-highlight-color:transparent]',
+						scheduleRunOnStartup ? 'border-switch-on bg-switch-on' : 'border-border-strong bg-subtle'
+					)}
+				>
+					<Switch.Thumb
+						class={cn(
+							'pointer-events-none block h-3.5 w-3.5 rounded-full shadow-xs transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
+							scheduleRunOnStartup ? 'translate-x-4.5 bg-switch-knob-on' : 'translate-x-0.5 bg-white'
+						)}
+					/>
+				</Switch.Root>
+			</div>
+
 			<div class="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
 				<Button
 					type="button"
 					variant="ghost"
 					size="md"
-					disabled={scheduleSubmitting || scheduleTarget.cronExpression === scheduleTarget.defaultCronExpression}
+					disabled={scheduleSubmitting ||
+						(scheduleTarget.cronExpression === scheduleTarget.defaultCronExpression &&
+							scheduleTarget.runOnStartup === scheduleTarget.defaultRunOnStartup)}
 					onclick={resetScheduleToDefault}
 				>
 					<RotateCcw aria-hidden="true" class="h-3.5 w-3.5" />

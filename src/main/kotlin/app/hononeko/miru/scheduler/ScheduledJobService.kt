@@ -39,8 +39,13 @@ data class ScheduledJobDefinition(
     val category: String,
     val defaultCron: String,
     val supportsManualRun: Boolean = true,
-    val action: suspend () -> Either<MiruError, String>,
-)
+    val defaultRunOnStartup: Boolean = false,
+    val action: suspend () -> Either<MiruError, String> = { Either.Right("") },
+    val triggeredAction: (suspend (ScheduledJobTriggerType) -> Either<MiruError, String>)? = null,
+) {
+    internal suspend fun execute(triggerType: ScheduledJobTriggerType): Either<MiruError, String> =
+        triggeredAction?.invoke(triggerType) ?: action()
+}
 
 data class ScheduledJobView(
     val id: String,
@@ -50,6 +55,8 @@ data class ScheduledJobView(
     val enabled: Boolean,
     val cronExpression: String,
     val defaultCronExpression: String,
+    val runOnStartup: Boolean,
+    val defaultRunOnStartup: Boolean,
     val isRunning: Boolean,
     val supportsManualRun: Boolean,
     val lastRunAtMs: Long?,
@@ -133,6 +140,7 @@ class ScheduledJobService(
         jobId: String,
         enabled: Boolean? = null,
         cronExpression: String? = null,
+        runOnStartup: Boolean? = null,
     ): Either<MiruError, ScheduledJobView> =
         either {
             val definition =
@@ -148,6 +156,7 @@ class ScheduledJobService(
                     cronExpression.isBlank() -> null
                     else -> CronExpression.parse(cronExpression).bind().expression
                 }
+            val nextRunOnStartup = runOnStartup ?: existing?.runOnStartup
             val effectiveCron = nextCronOverride ?: definition.defaultCron
             val parsedCron = CronExpression.parse(effectiveCron).bind()
             val nextRunAtMs =
@@ -162,6 +171,7 @@ class ScheduledJobService(
                     jobId = jobId,
                     enabled = nextEnabled,
                     cronExpression = nextCronOverride,
+                    runOnStartup = nextRunOnStartup,
                     lastRunAtMs = existing?.lastRunAtMs,
                     lastStatus = existing?.lastStatus,
                     lastDurationMs = existing?.lastDurationMs,
@@ -188,8 +198,16 @@ class ScheduledJobService(
         }
 
     private suspend fun runSchedulerLoop() {
-        reconcileAllJobs()
+        val startupJobs = reconcileAllJobs()
         supervisorScope {
+            for (definition in startupJobs) {
+                launch(CoroutineName("scheduled-job-startup-${definition.id}")) {
+                    executeJob(definition, ScheduledJobTriggerType.STARTUP, failOnConflict = false)
+                        .onLeft { error ->
+                            logger.warn("Startup run for scheduled job '{}' failed: {}", definition.id, error.message)
+                        }
+                }
+            }
             while (true) {
                 val nowMs = clock()
                 val storedById =
@@ -247,13 +265,23 @@ class ScheduledJobService(
         }
     }
 
-    private suspend fun reconcileAllJobs() {
+    private suspend fun reconcileAllJobs(): List<ScheduledJobDefinition> {
         val nowMs = clock()
+        val startupJobs = mutableListOf<ScheduledJobDefinition>()
         for (definition in definitionsById.values) {
-            ensureSeeded(definition, nowMs).onLeft { error ->
-                logger.warn("Failed to reconcile scheduled job '{}': {}", definition.id, error.message)
-            }
+            ensureSeeded(definition, nowMs).fold(
+                ifLeft = { error ->
+                    logger.warn("Failed to reconcile scheduled job '{}': {}", definition.id, error.message)
+                },
+                ifRight = { record ->
+                    val effectiveRunOnStartup = record.runOnStartup ?: definition.defaultRunOnStartup
+                    if (record.enabled && effectiveRunOnStartup) {
+                        startupJobs += definition
+                    }
+                },
+            )
         }
+        return startupJobs
     }
 
     private suspend fun ensureSeeded(
@@ -280,6 +308,7 @@ class ScheduledJobService(
                     jobId = definition.id,
                     enabled = enabled,
                     cronExpression = existing?.cronExpression,
+                    runOnStartup = existing?.runOnStartup,
                     lastRunAtMs = existing?.lastRunAtMs,
                     lastStatus = existing?.lastStatus,
                     lastDurationMs = existing?.lastDurationMs,
@@ -328,7 +357,7 @@ class ScheduledJobService(
         try {
             val outcome =
                 try {
-                    definition.action()
+                    definition.execute(triggerType)
                 } catch (e: CancellationException) {
                     val cancelledAtMs = clock()
                     val cancelledRun =
@@ -412,6 +441,7 @@ class ScheduledJobService(
                 jobId = definition.id,
                 enabled = enabled,
                 cronExpression = existing?.cronExpression,
+                runOnStartup = existing?.runOnStartup,
                 lastRunAtMs = completedRun.startedAtMs,
                 lastStatus = completedRun.status,
                 lastDurationMs = completedRun.durationMs,
@@ -453,6 +483,8 @@ class ScheduledJobService(
             enabled = enabled,
             cronExpression = effectiveCron,
             defaultCronExpression = definition.defaultCron,
+            runOnStartup = record?.runOnStartup ?: definition.defaultRunOnStartup,
+            defaultRunOnStartup = definition.defaultRunOnStartup,
             isRunning = definition.id in runningJobs,
             supportsManualRun = definition.supportsManualRun,
             lastRunAtMs = record?.lastRunAtMs,

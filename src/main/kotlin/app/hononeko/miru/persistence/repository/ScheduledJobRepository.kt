@@ -85,6 +85,7 @@ class ExposedScheduledJobRepository(
                 ScheduledJobsTable.update({ ScheduledJobsTable.jobId eq record.jobId }) {
                     it[enabled] = record.enabled
                     it[cronExpression] = record.cronExpression
+                    it[runOnStartup] = record.runOnStartup
                     it[lastRunAtMs] = record.lastRunAtMs
                     it[lastStatus] = record.lastStatus?.name
                     it[lastDurationMs] = record.lastDurationMs
@@ -98,6 +99,7 @@ class ExposedScheduledJobRepository(
                     it[jobId] = record.jobId
                     it[enabled] = record.enabled
                     it[cronExpression] = record.cronExpression
+                    it[runOnStartup] = record.runOnStartup
                     it[lastRunAtMs] = record.lastRunAtMs
                     it[lastStatus] = record.lastStatus?.name
                     it[lastDurationMs] = record.lastDurationMs
@@ -188,6 +190,7 @@ private fun ResultRow.toScheduledJobRecord(): ScheduledJobRecord =
         jobId = this[ScheduledJobsTable.jobId],
         enabled = this[ScheduledJobsTable.enabled],
         cronExpression = this[ScheduledJobsTable.cronExpression],
+        runOnStartup = this[ScheduledJobsTable.runOnStartup],
         lastRunAtMs = this[ScheduledJobsTable.lastRunAtMs],
         lastStatus = this[ScheduledJobsTable.lastStatus]?.let { parseRunStatus(it) },
         lastDurationMs = this[ScheduledJobsTable.lastDurationMs],

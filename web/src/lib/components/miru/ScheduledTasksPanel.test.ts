@@ -15,6 +15,8 @@ function makeJobs(): ScheduledJobDto[] {
 			enabled: true,
 			cronExpression: '0 * * * *',
 			defaultCronExpression: '0 * * * *',
+			runOnStartup: false,
+			defaultRunOnStartup: false,
 			isRunning: false,
 			supportsManualRun: true,
 			lastRunAtMs: 1_700_000_000_000,
@@ -32,6 +34,8 @@ function makeJobs(): ScheduledJobDto[] {
 			enabled: false,
 			cronExpression: '0 4 * * *',
 			defaultCronExpression: '0 4 * * *',
+			runOnStartup: false,
+			defaultRunOnStartup: false,
 			isRunning: false,
 			supportsManualRun: true,
 			lastRunAtMs: 1_699_990_000_000,
@@ -176,7 +180,7 @@ describe('ScheduledTasksPanel', () => {
 		expect(getSpy).toHaveBeenCalledTimes(2);
 	});
 
-	it('opens the schedule editor sheet, saves a custom cron expression, and supports reset to default', async () => {
+	it('opens the schedule editor sheet, saves a custom cron expression and run-at-startup toggle, and supports reset to default', async () => {
 		const initialJobs = makeJobs();
 		getSpy.mockResolvedValue({
 			data: { jobs: initialJobs },
@@ -184,7 +188,7 @@ describe('ScheduledTasksPanel', () => {
 			response: new Response(null, { status: 200 })
 		} as never);
 		patchSpy.mockResolvedValueOnce({
-			data: { ...initialJobs[0], cronExpression: '*/15 * * * *' },
+			data: { ...initialJobs[0], cronExpression: '*/15 * * * *', runOnStartup: true },
 			error: undefined,
 			response: new Response(null, { status: 200 })
 		} as never);
@@ -198,14 +202,20 @@ describe('ScheduledTasksPanel', () => {
 		await fireEvent.input(input, { target: { value: '*/15 * * * *' } });
 		expect(screen.getByText('Every 15 minutes (UTC)')).toBeTruthy();
 
+		const startupSwitch = screen.getByRole('switch', { name: 'Run at startup' });
+		expect(startupSwitch.getAttribute('aria-checked')).toBe('false');
+		await fireEvent.click(startupSwitch);
+		expect(startupSwitch.getAttribute('aria-checked')).toBe('true');
+
 		await fireEvent.click(screen.getByRole('button', { name: 'Save schedule' }));
 
 		await waitFor(() => expect(patchSpy).toHaveBeenCalledTimes(1));
 		expect(patchSpy).toHaveBeenCalledWith('/api/v1/admin/jobs/{id}', {
 			params: { path: { id: 'session_cleanup' } },
-			body: { cronExpression: '*/15 * * * *' }
+			body: { cronExpression: '*/15 * * * *', runOnStartup: true }
 		});
 		await waitFor(() => expect(screen.getByText('Custom schedule')).toBeTruthy());
+		expect(screen.getByText('Runs at startup')).toBeTruthy();
 	});
 
 	it('opens the run history sheet and displays recent runs', async () => {

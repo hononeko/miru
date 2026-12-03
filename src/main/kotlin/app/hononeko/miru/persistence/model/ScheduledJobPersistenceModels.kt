@@ -17,6 +17,7 @@ data class ScheduledJobRecord(
     val jobId: String,
     val enabled: Boolean = true,
     val cronExpression: String? = null,
+    val runOnStartup: Boolean? = null,
     val lastRunAtMs: Long? = null,
     val lastStatus: ScheduledJobRunStatus? = null,
     val lastDurationMs: Long? = null,

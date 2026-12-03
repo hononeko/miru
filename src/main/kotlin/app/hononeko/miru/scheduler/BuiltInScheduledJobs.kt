@@ -5,7 +5,9 @@ import app.hononeko.miru.adapter.MediaServerRegistry
 import app.hononeko.miru.auth.SessionCleanupService
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.library.LibraryStatsCollector
+import app.hononeko.miru.persistence.model.ScheduledJobTriggerType
 import app.hononeko.miru.service.PlexUserSyncService
+import app.hononeko.miru.service.ReleaseCheckService
 import arrow.core.Either
 
 object BuiltInScheduledJobs {
@@ -16,6 +18,7 @@ object BuiltInScheduledJobs {
     const val USER_SYNC = "user_sync"
     const val WRAPPED_PATTERNS_REFRESH = "wrapped_patterns_refresh"
     const val PERSONAL_HIGHLIGHTS_REFRESH = "personal_highlights_refresh"
+    const val RELEASE_UPDATE_CHECK = "release_update_check"
 }
 
 internal fun createBuiltInScheduledJobDefinitions(
@@ -23,6 +26,7 @@ internal fun createBuiltInScheduledJobDefinitions(
     mediaServerRegistry: MediaServerRegistry?,
     refreshWrappedPatterns: (suspend () -> Either<MiruError, String>)? = null,
     refreshPersonalHighlights: (suspend () -> Either<MiruError, String>)? = null,
+    releaseCheckService: ReleaseCheckService? = null,
 ): List<ScheduledJobDefinition> =
     buildList {
         if (sessionCleanupService != null) {
@@ -123,6 +127,23 @@ internal fun createBuiltInScheduledJobDefinitions(
                     defaultCron = "15 3 * * *",
                     supportsManualRun = true,
                     action = refreshPersonalHighlights,
+                ),
+            )
+        }
+        if (releaseCheckService != null && releaseCheckService.isEnabled) {
+            add(
+                ScheduledJobDefinition(
+                    id = BuiltInScheduledJobs.RELEASE_UPDATE_CHECK,
+                    name = "Release Update Check",
+                    description =
+                        "Checks GitHub Releases for newer stable Miru versions and refreshes cached update status.",
+                    category = "maintenance",
+                    defaultCron = "23 */6 * * *",
+                    supportsManualRun = true,
+                    defaultRunOnStartup = true,
+                    triggeredAction = { triggerType ->
+                        releaseCheckService.refreshUpdateStatus(force = triggerType == ScheduledJobTriggerType.MANUAL)
+                    },
                 ),
             )
         }

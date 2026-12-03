@@ -69,6 +69,7 @@ fun Route.scheduledJobRoutes(
                                     jobId = jobId,
                                     enabled = request.enabled,
                                     cronExpression = request.cronExpression,
+                                    runOnStartup = request.runOnStartup,
                                 ).bind()
                                 .toDto()
                         }

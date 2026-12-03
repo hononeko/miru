@@ -43,7 +43,7 @@ Exact paths for route modules: `src/main/kotlin/app/hononeko/miru/http/<File>.kt
 | `StreamGuardrailEvaluator.kt`, `StreamGuardrailRunner.kt` | Stateful 4K transcode, paused timeout, and concurrent-stream policy evaluator + event/ticker runner (`DISABLED`/`WARN`/`ENFORCE`) |
 | `WebhookService.kt` | Admin webhook target CRUD, test dispatch, delivery history |
 | `TautulliCompatService.kt` | Kometa & Seerr compatible `get_home_stats`, `get_history`, and watch-time queries |
-| `ReleaseCheckService.kt` | Cached SemVer check against GitHub Releases (`UPDATE_CHECK_ENABLED`, fail-open) |
+| `ReleaseCheckService.kt` | Leader-scheduled GitHub Releases SemVer check (`UPDATE_CHECK_ENABLED`, fail-open) persisted in `release_check_state` for non-blocking leader/follower reads |
 | `MediaServerManagementService.kt`, `PlexUserSyncService.kt`, `MediaSectionAccessChecker.kt` | Covered in `media-servers-and-realtime.md` |
 
 ## Outbound Webhooks & Tautulli Importer

@@ -7,6 +7,7 @@ object ScheduledJobsTable : Table("scheduled_jobs") {
     val jobId = text("job_id")
     val enabled = bool("enabled").default(true)
     val cronExpression = text("cron_expression").nullable()
+    val runOnStartup = bool("run_on_startup").nullable()
     val lastRunAtMs = long("last_run_at_ms").nullable()
     val lastStatus = text("last_status").nullable()
     val lastDurationMs = long("last_duration_ms").nullable()

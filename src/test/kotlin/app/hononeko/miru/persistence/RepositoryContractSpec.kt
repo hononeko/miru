@@ -41,6 +41,7 @@ import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.MovieTargetLookup
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.PlayerRecord
+import app.hononeko.miru.persistence.model.ReleaseCheckStateRecord
 import app.hononeko.miru.persistence.model.ResolvedLibraryAccess
 import app.hononeko.miru.persistence.model.ResolvedMediaTarget
 import app.hononeko.miru.persistence.model.TrackTargetLookup
@@ -81,6 +82,7 @@ import app.hononeko.miru.persistence.repository.ExposedGuardrailRuleRepository
 import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
 import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
+import app.hononeko.miru.persistence.repository.ExposedReleaseCheckStateRepository
 import app.hononeko.miru.persistence.repository.ExposedStreamTerminationAuditRepository
 import app.hononeko.miru.persistence.repository.ExposedUserPreferencesRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
@@ -171,6 +173,7 @@ fun repositoryContractSpec(handleProvider: () -> DatabaseHandle): TestFactory =
                     stmt.executeUpdate("DELETE FROM webhook_targets")
                     stmt.executeUpdate("DELETE FROM scheduled_job_runs")
                     stmt.executeUpdate("DELETE FROM scheduled_jobs")
+                    stmt.executeUpdate("DELETE FROM release_check_state")
                 }
             }
             ctx = ContractContext(handle)
@@ -213,6 +216,7 @@ fun repositoryContractSpec(handleProvider: () -> DatabaseHandle): TestFactory =
         unifiedViewerProfileTests { ctx }
         wrappedPatternsPersistenceTests { ctx }
         personalHighlightsPersistenceTests { ctx }
+        releaseCheckStatePersistenceTests { ctx }
         enrichedMetadataPersistenceTests { ctx }
         userDetailParityTests { ctx.handle }
         authSessionTests { ctx }
@@ -6679,6 +6683,43 @@ private fun FunSpecRootScope.personalHighlightsPersistenceTests(ctxProvider: () 
 
             snapshots.deleteAll().shouldBeRight() shouldBe 1
             snapshots.find("account:h3", "2026:halloween", "").shouldBeRight().shouldBeNull()
+        }
+    }
+}
+
+private fun FunSpecRootScope.releaseCheckStatePersistenceTests(ctxProvider: () -> ContractContext) {
+    context("Release check state persistence") {
+        test("ReleaseCheckStateRepository supports singleton get and upsert across SQLite and PostgreSQL") {
+            val ctx = ctxProvider()
+            val repo = ExposedReleaseCheckStateRepository(ctx.handle)
+
+            repo.get().shouldBeRight().shouldBeNull()
+
+            val initial =
+                ReleaseCheckStateRecord(
+                    latestVersion = "1.8.0",
+                    latestTagName = "v1.8.0",
+                    latestName = "Miru v1.8.0",
+                    latestBody = "## Highlights\n- Scheduled release checks",
+                    latestHtmlUrl = "https://github.com/hononeko/miru/releases/tag/v1.8.0",
+                    latestPublishedAtMs = 1_796_040_000_000L,
+                    checkedAtMs = 1_796_050_000_000L,
+                    updatedAtMs = 1_796_050_000_000L,
+                )
+            repo.upsert(initial).shouldBeRight() shouldBe initial
+            repo.get().shouldBeRight() shouldBe initial
+
+            val updated =
+                initial.copy(
+                    latestVersion = "1.9.0",
+                    latestTagName = "v1.9.0",
+                    latestName = "Miru v1.9.0",
+                    latestPublishedAtMs = null,
+                    checkedAtMs = 1_796_100_000_000L,
+                    updatedAtMs = 1_796_100_000_000L,
+                )
+            repo.upsert(updated).shouldBeRight() shouldBe updated
+            repo.get().shouldBeRight() shouldBe updated
         }
     }
 }

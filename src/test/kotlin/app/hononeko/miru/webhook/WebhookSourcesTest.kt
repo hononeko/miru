@@ -647,6 +647,74 @@ class WebhookSourcesTest :
             stoppedDetails["stopReason"]?.jsonPrimitive?.content shouldBe "EXPLICIT_STOP"
         }
 
+        test(
+            "audio-transcoded music tracks never fire transcode.started and include album " +
+                "and audio codecs in session & decision_changed",
+        ) {
+            val target =
+                testWebhookTarget(
+                    events =
+                        listOf(
+                            WebhookEventType.TRANSCODE_STARTED,
+                            WebhookEventType.STREAM_DECISION_CHANGED,
+                            WebhookEventType.PLAYBACK_STARTED,
+                        ),
+                    cooldownSeconds = 0,
+                )
+            val harness = SynchronousSessionRailHarness(targets = listOf(target))
+
+            val trackBase =
+                testActiveSession(
+                    sessionKey = "trk-1",
+                    ratingKey = "rk-feather",
+                    streamDecision = "transcode",
+                    videoDecision = null,
+                    audioDecision = null,
+                    videoResolution = null,
+                    hwTranscode = false,
+                )
+            val trackSession =
+                trackBase.copy(
+                    media =
+                        MediaMetadataRecord(
+                            ratingKey = "rk-feather",
+                            mediaType = "track",
+                            title = "Feather",
+                            parentTitle = "Modal Soul",
+                            grandparentTitle = "Nujabes",
+                            durationMs = 180_000L,
+                        ),
+                    streamTech =
+                        trackBase.streamTech.copy(
+                            videoCodec = null,
+                            transcodeVideoCodec = null,
+                            audioCodec = "flac",
+                            transcodeAudioCodec = "opus",
+                        ),
+                )
+
+            val startMatches =
+                harness.handle(
+                    SessionEvent.SessionStarted("srv-1", trackSession.key, 10_000L, trackSession),
+                    listOf(trackSession),
+                )
+            startMatches.map { it.payload.event } shouldBe listOf("playback.started")
+            val sessionPayload = startMatches.single().payload.session.shouldNotBeNull()
+            sessionPayload.parentTitle shouldBe "Modal Soul"
+            sessionPayload.audioCodec shouldBe "flac"
+            sessionPayload.transcodeAudioCodec shouldBe "opus"
+
+            val updateMatches =
+                harness.handle(
+                    SessionEvent.SessionUpdated("srv-1", trackSession.key, 20_000L, trackSession, "playing", "direct_play", true),
+                    listOf(trackSession),
+                )
+            updateMatches.map { it.payload.event } shouldBe listOf("stream.decision_changed")
+            val details = updateMatches.single().payload.details
+            details["audioCodec"]?.jsonPrimitive?.content shouldBe "flac"
+            details["transcodeAudioCodec"]?.jsonPrimitive?.content shouldBe "opus"
+        }
+
         test("RealtimeConnectionWebhookSource suppresses brief drops, emits degraded/restored per server, and stops cleanly") {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             try {

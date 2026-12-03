@@ -133,6 +133,7 @@ data class DailyMediaPlayDto(
     val ratingKey: String,
     val mediaType: String,
     val title: String,
+    val grandparentTitle: String? = null,
     val playCount: Long,
     val watchDurationSec: Long,
     val users: List<String> = emptyList(),

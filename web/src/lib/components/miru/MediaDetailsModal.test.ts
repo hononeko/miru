@@ -449,12 +449,13 @@ describe('MediaDetailsModal', () => {
 				totalPlays: 5,
 				uniqueUsers: 2,
 				averageCompletionPercent: 100,
-				directPlay: 5,
+				directPlay: 4,
 				directStream: 0,
-				transcode: 0,
+				transcode: 1,
 				totalWatchDurationSec: 900,
 				lastWatchedAtMs: 1_700_000_000_000
-			}
+			},
+			summary: null
 		});
 
 		const { container } = render(MediaDetailsModal);
@@ -464,6 +465,9 @@ describe('MediaDetailsModal', () => {
 		expect(screen.queryByText('Video')).toBeNull();
 		expect(screen.getByText('Listen Time')).toBeTruthy();
 		expect(screen.getByText('Last played')).toBeTruthy();
+		expect(screen.getByText('1 Audio Transcode')).toBeTruthy();
+		expect(screen.queryByText('Synopsis')).toBeNull();
+		expect(screen.getByRole('link', { name: /Filter in History/i }).getAttribute('href')).toBe('/history?q=Feather');
 		expect(screen.queryByText('Watch Time')).toBeNull();
 		expect(container.textContent).not.toContain('Last watched');
 	});

@@ -43,6 +43,7 @@ import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.PlayerRecord
 import app.hononeko.miru.persistence.model.ResolvedLibraryAccess
 import app.hononeko.miru.persistence.model.ResolvedMediaTarget
+import app.hononeko.miru.persistence.model.TrackTargetLookup
 import app.hononeko.miru.persistence.model.SectionStaleSummaryRecord
 import app.hononeko.miru.persistence.model.SessionFinalizationOutcome
 import app.hononeko.miru.persistence.model.SessionFinalizationRequest
@@ -1620,6 +1621,7 @@ private fun FunSpecRootScope.playbackHistorySortTieTests(ctxProvider: () -> Cont
     }
 }
 
+@Suppress("LongMethod")
 private fun FunSpecRootScope.playbackHistorySortAndStatsTests(ctxProvider: () -> ContractContext) {
     context("PlaybackHistoryRepository sorting and stats") {
         test("supports userIds filtering, all sortBy/sortDir combinations, date ranges, empty datasets, and listForStats") {
@@ -1754,6 +1756,80 @@ private fun FunSpecRootScope.playbackHistorySortAndStatsTests(ctxProvider: () ->
                 .shouldBeRight()
                 .items
                 .map { it.id } shouldContainExactly ascending.reversed()
+        }
+
+        test("filters audio_transcode streamDecision exclusively to transcoded music tracks") {
+            val ctx = ctxProvider()
+            ctx.servers.upsert(sampleServer(id = "srv-1")).shouldBeRight()
+            ctx.users.upsert(sampleUser(id = "u-1", serverId = "srv-1", externalUserId = "1", username = "alice")).shouldBeRight()
+
+            listOf(
+                sampleHistory(
+                    id = "h-trk-at",
+                    userId = "u-1",
+                    ratingKey = "t-1",
+                    mediaType = "track",
+                    streamDecision = "transcode",
+                    startedAtMs = 1_000L,
+                    stoppedAtMs = 2_000L,
+                ).copy(
+                    streamTech =
+                        StreamTechRecord(
+                            streamDecision = "transcode",
+                            audioDecision = "transcode",
+                            audioCodec = "flac",
+                            transcodeAudioCodec = "aac",
+                        ),
+                ),
+                sampleHistory(
+                    id = "h-trk-dp",
+                    userId = "u-1",
+                    ratingKey = "t-2",
+                    mediaType = "track",
+                    streamDecision = "direct_play",
+                    startedAtMs = 3_000L,
+                    stoppedAtMs = 4_000L,
+                ),
+                sampleHistory(
+                    id = "h-mov-tx",
+                    userId = "u-1",
+                    ratingKey = "m-1",
+                    mediaType = "movie",
+                    streamDecision = "transcode",
+                    startedAtMs = 5_000L,
+                    stoppedAtMs = 6_000L,
+                ).copy(
+                    streamTech =
+                        StreamTechRecord(
+                            streamDecision = "transcode",
+                            videoDecision = "transcode",
+                            audioDecision = "transcode",
+                        ),
+                ),
+                sampleHistory(
+                    id = "h-mov-ds",
+                    userId = "u-1",
+                    ratingKey = "m-2",
+                    mediaType = "movie",
+                    streamDecision = "transcode",
+                    startedAtMs = 7_000L,
+                    stoppedAtMs = 8_000L,
+                ).copy(
+                    streamTech =
+                        StreamTechRecord(
+                            streamDecision = "transcode",
+                            videoDecision = "copy",
+                            audioDecision = "transcode",
+                        ),
+                ),
+            ).forEach { ctx.history.insert(it).shouldBeRight() }
+
+            ctx.history.query(HistoryFilter(streamDecision = "audio_transcode")).shouldBeRight().items.map { it.id } shouldContainExactly
+                listOf("h-trk-at")
+            ctx.history.query(HistoryFilter(streamDecision = "transcode")).shouldBeRight().items.map { it.id } shouldContainExactly
+                listOf("h-mov-tx", "h-trk-at")
+            ctx.history.query(HistoryFilter(streamDecision = "direct_stream")).shouldBeRight().items.map { it.id } shouldContainExactly
+                listOf("h-mov-ds")
         }
     }
 }
@@ -2399,6 +2475,62 @@ private fun FunSpecRootScope.libraryMediaAvailabilityTests(ctxProvider: () -> Co
 
             // findSectionKeysByRatingKey resolves grandparentRatingKey straight from media_items_cache
             ctx.library.findSectionKeysByRatingKey("show-mentalist-1").shouldBeRight() shouldBe setOf("srv-1" to "2")
+
+            // Track target resolution: live, re-scanned stale, Unicode/case artist+title, ambiguous null artist, and scopeServerId
+            ctx.library
+                .upsertMediaItems(
+                    listOf(
+                        MediaItemCacheRecord(
+                            serverId = "srv-1",
+                            ratingKey = "trk-live-1",
+                            sectionKey = "3",
+                            mediaType = "track",
+                            title = "Feather",
+                            parentTitle = "Modal Soul",
+                            grandparentTitle = "Nujabes",
+                            thumbPath = "/library/metadata/trk-live-1/thumb/1",
+                            addedAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = "srv-2",
+                            ratingKey = "trk-live-2",
+                            sectionKey = "30",
+                            mediaType = "track",
+                            title = "Intro",
+                            grandparentTitle = "Artist A",
+                            thumbPath = "/library/metadata/trk-live-2/thumb/1",
+                            addedAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = "srv-2",
+                            ratingKey = "trk-live-3",
+                            sectionKey = "30",
+                            mediaType = "track",
+                            title = "Intro",
+                            grandparentTitle = "Artist B",
+                            thumbPath = "/library/metadata/trk-live-3/thumb/1",
+                            addedAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ),
+                ).shouldBeRight()
+
+            val trkAlreadyLive = TrackTargetLookup("srv-1", "trk-live-1", "Feather", "Nujabes")
+            val trkStaleMatch = TrackTargetLookup("srv-1", "trk-stale-99", "  FEATHER ", "nujabes")
+            val trkStaleAmbiguousNoArtist = TrackTargetLookup("srv-2", "trk-stale-intro", "Intro", null)
+            val trkStaleDisambiguated = TrackTargetLookup("srv-2", "trk-stale-intro-b", "Intro", "Artist B")
+            val trackResolved =
+                ctx.library
+                    .resolveLiveTrackTargets(
+                        listOf(trkAlreadyLive, trkStaleMatch, trkStaleAmbiguousNoArtist, trkStaleDisambiguated),
+                    ).shouldBeRight()
+            trackResolved[trkAlreadyLive].shouldBeNull()
+            trackResolved[trkStaleMatch] shouldBe ResolvedMediaTarget("srv-1", "trk-live-1", hasThumb = true)
+            trackResolved[trkStaleAmbiguousNoArtist].shouldBeNull()
+            trackResolved[trkStaleDisambiguated] shouldBe ResolvedMediaTarget("srv-2", "trk-live-3", hasThumb = true)
+            ctx.library.resolveLiveTrackTargets(listOf(trkStaleMatch), scopeServerId = "srv-2").shouldBeRight() shouldBe emptyMap()
         }
     }
 }

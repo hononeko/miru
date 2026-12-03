@@ -537,7 +537,14 @@ class SessionStateEngine(
         val wallSec = ((stoppedAtMs - record.startedAtMs).coerceAtLeast(0L) / MILLIS_PER_SECOND).toInt()
         val pausedSec = (pausedDurationMs / MILLIS_PER_SECOND).toInt().coerceAtMost(wallSec)
         val watchedSec = (wallSec - pausedSec).coerceAtLeast(0)
-        val completionPercent = calculateCompletionPercent(record.viewOffsetMs, record.media.durationMs)
+        val isTrack = record.media.mediaType.equals("track", ignoreCase = true)
+        val effectiveViewOffsetMs =
+            if (isTrack && record.media.durationMs > 0L) {
+                maxOf(record.viewOffsetMs, watchedSec.toLong() * MILLIS_PER_SECOND).coerceAtMost(record.media.durationMs)
+            } else {
+                record.viewOffsetMs
+            }
+        val completionPercent = calculateCompletionPercent(effectiveViewOffsetMs, record.media.durationMs)
         val isWatched = completionPercent >= config.watchedThresholdPercent.toDouble()
 
         if (!playbackHistoryRepository.claimsActiveSessionOnFinalize) {

@@ -111,7 +111,7 @@ Up to four deliveries are sent at a time, including the ones that wait for a ret
 | Event | Sent when | `details` |
 | --- | --- | --- |
 | `transcode.started` | A stream starts transcoding video (optionally filtered to 4K and/or software transcodes). | `hwTranscode`, `is4k`, `videoResolution`, `videoCodec`, `transcodeVideoCodec` |
-| `stream.decision_changed` | A live stream changes decision (e.g. Direct Play to Transcode, or audio-only transcode). | `previousStreamDecision`, `streamDecision`, `videoDecision`, `audioDecision`, `hwTranscode`, `videoResolution`, `videoCodec`, `transcodeVideoCodec` |
+| `stream.decision_changed` | A live stream changes decision (e.g. Direct Play to Transcode, or audio-only transcode). | `previousStreamDecision`, `streamDecision`, `videoDecision`, `audioDecision`, `hwTranscode`, `videoResolution`, `videoCodec`, `transcodeVideoCodec`, `audioCodec`, `transcodeAudioCodec` |
 | `stream.concurrent_limit` | A user has more streams than the target's threshold. | `activeStreamCount`, `threshold` |
 | `stream.buffering_spike` | A stream started buffering as often as the target's threshold within its window. | `bufferingCount`, `threshold`, `windowSeconds` |
 | `bandwidth.threshold` | Aggregate server bandwidth (WAN or total) exceeds the target's Mbps threshold. | `bandwidthKbps`, `bandwidthMbps`, `thresholdMbps`, `wanOnly`, `streamCount` |
@@ -148,6 +148,8 @@ Up to four deliveries are sent at a time, including the ones that wait for a ret
 | `videoResolution` | string | Resolution of the source, if known. |
 | `videoCodec` | string | Codec of the source, if known. |
 | `transcodeVideoCodec` | string | Codec it is transcoded to, if known. |
+| `audioCodec` | string | Audio codec of the source, if known. |
+| `transcodeAudioCodec` | string | Audio codec it is transcoded to, if known. |
 | `previousStreamDecision` | string | Stream decision before the change. |
 | `activeStreamCount` | integer | Streams the user has now. |
 | `threshold` | integer | The target's threshold for this event. |
@@ -250,6 +252,7 @@ Fields without a value are left out rather than sent as `null`.
 | `state` | string | `playing`, `paused`, `buffering` or `stopped` (for `playback.watched`). Always there. |
 | `mediaType` | string | `movie`, `episode`, `track`, `clip`, `live_tv` or another type. Always there. |
 | `title` | string | Title of the movie, episode or track. Always there. |
+| `parentTitle` | string | Season or album title. |
 | `grandparentTitle` | string | Title of the show, or name of the artist. |
 | `streamDecision` | string | `direct_play`, `direct_stream` or `transcode`. Always there. |
 | `videoDecision` | string | The same for the video alone. |
@@ -257,6 +260,8 @@ Fields without a value are left out rather than sent as `null`.
 | `videoResolution` | string | Resolution of the source. |
 | `videoCodec` | string | Codec of the source. |
 | `transcodeVideoCodec` | string | Codec it is transcoded to. |
+| `audioCodec` | string | Audio codec of the source. |
+| `transcodeAudioCodec` | string | Audio codec it is transcoded to. |
 | `hwTranscode` | boolean | Whether hardware transcoding is used. Always there. |
 | `playerName` | string | Name of the player. |
 | `playerPlatform` | string | Platform of the player. |
@@ -280,6 +285,7 @@ A stream stopped by a guardrail:
     "state": "playing",
     "mediaType": "episode",
     "title": "Half Loop",
+    "parentTitle": "Season 1",
     "grandparentTitle": "Severance",
     "streamDecision": "transcode",
     "videoDecision": "transcode",
@@ -287,6 +293,8 @@ A stream stopped by a guardrail:
     "videoResolution": "4k",
     "videoCodec": "hevc",
     "transcodeVideoCodec": "h264",
+    "audioCodec": "eac3",
+    "transcodeAudioCodec": "aac",
     "hwTranscode": true,
     "playerName": "Living Room",
     "playerPlatform": "tvOS",
@@ -330,6 +338,7 @@ A viewer finishes watching an episode:
     "state": "stopped",
     "mediaType": "episode",
     "title": "Half Loop",
+    "parentTitle": "Season 1",
     "grandparentTitle": "Severance",
     "streamDecision": "transcode",
     "videoDecision": "transcode",
@@ -337,6 +346,8 @@ A viewer finishes watching an episode:
     "videoResolution": "4k",
     "videoCodec": "hevc",
     "transcodeVideoCodec": "h264",
+    "audioCodec": "eac3",
+    "transcodeAudioCodec": "aac",
     "hwTranscode": true,
     "playerName": "Living Room",
     "playerPlatform": "tvOS",

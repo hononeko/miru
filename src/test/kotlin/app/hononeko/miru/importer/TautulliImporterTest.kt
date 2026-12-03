@@ -1033,4 +1033,69 @@ class TautulliImporterTest :
                 imported.getValue("rk-p4").player.playerPlatform shouldBe "Android"
             }
         }
+
+        test("imports Tautulli music tracks honoring watched_status and watchedDuration when view_offset is 0 and clearing hwTranscode") {
+            createImporterHarness().use { harness ->
+                val dbFile = harness.tempDir.resolve("tautulli-music.db")
+                DriverManager.getConnection("jdbc:sqlite:${dbFile.toAbsolutePath()}").use { conn ->
+                    conn.createStatement().use { stmt ->
+                        createRichTautulliSchema(stmt)
+                        stmt.executeUpdate("ALTER TABLE session_history ADD COLUMN watched_status INTEGER")
+                        stmt.executeUpdate("INSERT INTO users VALUES (101, 'alice', 'Alice', NULL, NULL, 1)")
+                        // Track 1: view_offset=0 with watched_status=1 -> 100%/isWatched=true; track audio transcode clears hwTranscode
+                        stmt.executeUpdate(
+                            "INSERT INTO session_history (id, reference_id, started, stopped, rating_key, user_id, " +
+                                "user, paused_counter, player, product, platform, location, media_type, view_offset, " +
+                                "section_id, watched_status) VALUES (1, 1, 1700000000, 1700000180, 'rk-trk-1', 101, " +
+                                "'alice', 0, 'Plexamp', 'Plexamp', 'iOS', 'lan', 'track', 0, '3', 1)",
+                        )
+                        // Track 2: view_offset=0, watched_status=NULL, watched 162s of 180s -> 90.0% / isWatched=true
+                        stmt.executeUpdate(
+                            "INSERT INTO session_history (id, reference_id, started, stopped, rating_key, user_id, " +
+                                "user, paused_counter, player, product, platform, location, media_type, view_offset, " +
+                                "section_id, watched_status) VALUES (2, 2, 1700001000, 1700001162, 'rk-trk-2', 101, " +
+                                "'alice', 0, 'Plexamp', 'Plexamp', 'iOS', 'lan', 'track', 0, '3', NULL)",
+                        )
+                        stmt.executeUpdate(
+                            "INSERT INTO session_history_metadata VALUES " +
+                                "(1, 'rk-trk-1', 'Feather', 'Nujabes - Feather', 'Modal Soul', 'Nujabes', 1, 1, 2005, NULL, 180000)",
+                        )
+                        stmt.executeUpdate(
+                            "INSERT INTO session_history_metadata VALUES " +
+                                "(2, 'rk-trk-2', 'Luv(sic)', 'Nujabes - Luv(sic)', 'Modal Soul', 'Nujabes', 1, 2, 2005, NULL, 180000)",
+                        )
+                        stmt.executeUpdate(
+                            "INSERT INTO session_history_media_info VALUES " +
+                                "(1, 'transcode', NULL, 'transcode', 1, 1, NULL, 'flac', NULL, NULL, NULL, 'opus', " +
+                                "960, 128, 'flac', 'ogg', NULL, NULL, NULL)",
+                        )
+                        stmt.executeUpdate(
+                            "INSERT INTO session_history_media_info VALUES " +
+                                "(2, 'direct play', NULL, 'direct play', 0, 0, NULL, 'flac', NULL, NULL, NULL, NULL, " +
+                                "960, 960, 'flac', 'flac', NULL, NULL, NULL)",
+                        )
+                    }
+                }
+
+                val report = harness.service.import(dbFile).shouldBeRight()
+                report.historyImported shouldBe 2
+                val imported =
+                    harness.historyRepo
+                        .query(HistoryFilter(mediaType = "track"))
+                        .shouldBeRight()
+                        .items
+                        .associateBy { it.media.ratingKey }
+
+                imported.getValue("rk-trk-1").let { trk1 ->
+                    trk1.isWatched shouldBe true
+                    trk1.completionPercent shouldBe 100.0
+                    trk1.streamTech.streamDecision shouldBe "transcode"
+                    trk1.streamTech.hwTranscode shouldBe false
+                }
+                imported.getValue("rk-trk-2").let { trk2 ->
+                    trk2.isWatched shouldBe true
+                    trk2.completionPercent shouldBe 90.0
+                }
+            }
+        }
     })

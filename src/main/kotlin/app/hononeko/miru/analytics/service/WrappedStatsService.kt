@@ -241,6 +241,7 @@ class WrappedStatsService(
 
             val resolvedTopMovies = scopeSupport.resolveTopMovieCandidates(topMedia.topMovies, scopeServerId = normalizedServerId)
             val resolvedTopShows = scopeSupport.resolveTopShowCandidates(topMedia.topShows, scopeServerId = normalizedServerId)
+            val resolvedTopTracks = scopeSupport.resolveTopTrackCandidates(topMusic.topTracks, scopeServerId = normalizedServerId)
             val resolvedMostRewatched = scopeSupport.resolveRewatchedMovieCandidates(mostRewatched, scopeServerId = normalizedServerId)
             val resolvedHighlights = scopeSupport.resolveHighlightsMovieTargets(highlightsResult, scopeServerId = normalizedServerId)
             val resolvedPatterns =
@@ -254,7 +255,7 @@ class WrappedStatsService(
                 collectAvailabilityKeys(
                     topMovies = resolvedTopMovies,
                     topShows = resolvedTopShows,
-                    topTracks = topMusic.topTracks,
+                    topTracks = resolvedTopTracks,
                     mostRewatched = resolvedMostRewatched,
                     highlights = resolvedHighlights,
                     patterns = resolvedPatterns,
@@ -288,7 +289,7 @@ class WrappedStatsService(
                 peakDayOfWeek = calendar.peakDayOfWeek,
                 topMovies = buildTopMediaDtos(resolvedTopMovies, mediaAvailability, normalizedServerId, includeViewerCounts),
                 topShows = buildTopMediaDtos(resolvedTopShows, mediaAvailability, normalizedServerId, includeViewerCounts),
-                topTracks = buildTopTrackDtos(topMusic.topTracks, mediaAvailability, normalizedServerId, includeViewerCounts),
+                topTracks = buildTopTrackDtos(resolvedTopTracks, mediaAvailability, normalizedServerId, includeViewerCounts),
                 mostRewatched = buildMostRewatchedDtos(resolvedMostRewatched, mediaAvailability, normalizedServerId, includeViewerCounts),
                 topPlatforms =
                     buildTopPlatformsFromRollup(

@@ -477,9 +477,9 @@ describe('LibrarySectionDetail', () => {
 		expect(downloadedFilename).toBe('miru-stale-movies-180d.csv');
 		expect(capturedBlob).not.toBeNull();
 		const csvText = await capturedBlob!.text();
-		expect(csvText).toContain('Title,Series,Year,Type,Server,Server Type');
-		expect(csvText).toContain('Movie 1,,,movie,Home Plex,plex,5000');
-		expect(csvText).toContain('Movie 2,,,movie,Home Plex,plex,4000');
+		expect(csvText).toContain('Title,Series / Artist,Album,Year,Type,Server,Server Type');
+		expect(csvText).toContain('Movie 1,,,,movie,Home Plex,plex,5000');
+		expect(csvText).toContain('Movie 2,,,,movie,Home Plex,plex,4000');
 	});
 
 	it('opens directly on Hygiene tab when initialTab="hygiene" and hides redundant Server column on single-server reports', async () => {
@@ -519,5 +519,87 @@ describe('LibrarySectionDetail', () => {
 		expect(screen.getByRole('columnheader', { name: 'Title' })).toBeTruthy();
 		expect(screen.getByRole('columnheader', { name: 'Size' })).toBeTruthy();
 		expect(screen.queryByRole('columnheader', { name: 'Server' })).toBeNull();
+	});
+
+	it('adapts technical breakdown, square art, audio codec tags, and unplayed wording for music sections', async () => {
+		const musicStats: LibraryStatsResponse = {
+			...makeStats([]),
+			section: {
+				...makeStats([]).section,
+				sectionKey: '3',
+				title: 'Music',
+				sectionType: 'artist',
+				itemCount: 12,
+				childCount: 40,
+				leafCount: 420
+			},
+			byResolution: {},
+			byVideoCodec: {},
+			byAudioCodec: { flac: 300 }
+		};
+		const recentTracks = [
+			{
+				serverId: 'srv-1',
+				ratingKey: 'trk-1',
+				sectionKey: '3',
+				mediaType: 'track',
+				title: 'Feather',
+				grandparentTitle: 'Nujabes',
+				audioCodec: 'flac',
+				addedAtMs: Date.UTC(2026, 2, 1)
+			}
+		];
+
+		vi.spyOn(api, 'GET').mockResolvedValue({
+			data: {
+				sectionKey: '3',
+				unwatchedDays: 180,
+				sort: 'size_desc',
+				totalStaleCount: 1,
+				totalReclaimableBytes: 25_000_000,
+				neverPlayedCount: 1,
+				items: [
+					{
+						ratingKey: 'trk-stale',
+						serverId: 'srv-1',
+						serverName: 'Home Plex',
+						serverType: 'plex',
+						sectionKey: '3',
+						mediaType: 'track',
+						title: 'Aruarian Dance',
+						parentTitle: 'Samurai Champloo',
+						grandparentTitle: 'Nujabes',
+						year: 2004,
+						audioCodec: 'flac',
+						addedAtMs: Date.UTC(2025, 0, 1),
+						lastPlayedAtMs: null,
+						playCount: 0,
+						fileSizeBytes: 25_000_000
+					}
+				]
+			},
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		const { container } = render(LibrarySectionDetail, {
+			props: { stats: musicStats, recentItems: recentTracks }
+		});
+
+		// Technical breakdown omits video groups for music libraries
+		expect(screen.queryByText('Video Resolution')).toBeNull();
+		expect(screen.queryByText('Video Codec')).toBeNull();
+		expect(screen.getByText('Audio Codec')).toBeTruthy();
+		// Recently added track shows square art, FLAC tag, and artist subtitle
+		expect(screen.getAllByText('Feather').length).toBeGreaterThanOrEqual(1);
+		expect(screen.getByText('FLAC')).toBeTruthy();
+		expect(screen.getByText(/Nujabes/)).toBeTruthy();
+		expect(container.querySelector('.aspect-square')).toBeTruthy();
+
+		// Hygiene tab uses unplayed wording and shows album + audio codec
+		await fireEvent.click(screen.getByRole('tab', { name: 'Hygiene / Stale Media' }));
+		await screen.findByRole('button', { name: 'Nujabes · Aruarian Dance' });
+		expect(screen.getByText('Stale / Unplayed Items')).toBeTruthy();
+		expect(screen.getByText('Threshold: Unplayed ≥ 180 days')).toBeTruthy();
+		expect(screen.getByText('Samurai Champloo · 2004 · FLAC')).toBeTruthy();
 	});
 });

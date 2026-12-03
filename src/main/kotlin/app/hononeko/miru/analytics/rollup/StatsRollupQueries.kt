@@ -2615,6 +2615,8 @@ private class TrackAggregationBucket(
     var album: String?,
 ) {
     var thumbPath: String? = null
+    var latestThumbServerId: String? = null
+    var latestThumbRatingKey: String? = null
     var playCount: Long = 0L
     var listenDurationSec: Long = 0L
     val listeners = HashSet<String>()
@@ -2693,7 +2695,11 @@ internal fun queryTopMusicTracks(
                 bucket.title = title
                 if (artist != null) bucket.artist = artist
                 if (album != null) bucket.album = album
-                if (thumbPath != null) bucket.thumbPath = thumbPath
+                if (thumbPath != null) {
+                    bucket.thumbPath = thumbPath
+                    bucket.latestThumbServerId = serverId
+                    bucket.latestThumbRatingKey = ratingKey
+                }
                 bucket.playCount++
                 bucket.listenDurationSec += listenSec
                 if (!isPersonal) {
@@ -2711,15 +2717,17 @@ internal fun queryTopMusicTracks(
         } else {
             buckets.values
                 .map { bucket ->
+                    val resolvedServerId = bucket.latestThumbServerId ?: bucket.serverId
+                    val resolvedRatingKey = bucket.latestThumbRatingKey ?: bucket.ratingKey
                     TopTrackRollupCandidate(
-                        ratingKey = bucket.ratingKey,
+                        ratingKey = resolvedRatingKey,
                         title = bucket.title,
                         artist = bucket.artist,
                         album = bucket.album,
                         playCount = bucket.playCount,
                         listenDurationSec = bucket.listenDurationSec,
                         thumbPath = bucket.thumbPath,
-                        serverId = bucket.serverId,
+                        serverId = resolvedServerId,
                         uniqueListeners = if (isPersonal) null else bucket.listeners.size,
                     )
                 }.sortedWith(topTrackCandidateComparator(metric))

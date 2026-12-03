@@ -163,7 +163,9 @@ class PlexMediaServerAdapter(
     ): ActiveStreamSnapshot {
         val tech = snapshot.technical
         if (tech.decision == StreamDecision.DIRECT_PLAY) return snapshot
-        if (tech.container != null && tech.videoCodec != null && tech.audioCodec != null) return snapshot
+        val isTrack = snapshot.media.mediaType == MediaType.TRACK
+        val hasVideoSpec = isTrack || tech.videoCodec != null
+        if (tech.container != null && tech.audioCodec != null && hasVideoSpec) return snapshot
         val versions = sourceSpecs(snapshot.media.ratingKey) ?: return snapshot
         val source =
             versions.firstOrNull { mediaId != null && it.first == mediaId }?.second

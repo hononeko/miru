@@ -25,6 +25,7 @@
 		formatRewatchedMeta,
 		formatTopMovieMeta,
 		formatTopShowMeta,
+		formatTopTrackBadge,
 		formatTopTrackMeta,
 		formatTopTrackTitle,
 		resolveTopMoviesRankingMode,
@@ -111,7 +112,8 @@
 	const isMusicOnlyYear = $derived(
 		Boolean(
 			wrapped &&
-				(wrapped.totalMusicPlays ?? 0) > 0 &&
+				wrapped.totalPlays > 0 &&
+				(wrapped.totalMusicPlays ?? 0) === wrapped.totalPlays &&
 				wrapped.uniqueMoviesCount === 0 &&
 				wrapped.uniqueShowsCount === 0
 		)
@@ -120,7 +122,9 @@
 		Boolean(
 			wrapped &&
 				(wrapped.totalMusicPlays ?? 0) > 0 &&
-				(wrapped.uniqueMoviesCount > 0 || wrapped.uniqueShowsCount > 0)
+				((wrapped.totalMusicPlays ?? 0) < wrapped.totalPlays ||
+					wrapped.uniqueMoviesCount > 0 ||
+					wrapped.uniqueShowsCount > 0)
 		)
 	);
 	const sheetMovieDuplicates = $derived(buildDuplicateTitleSet(sheetTopMovies));
@@ -226,6 +230,7 @@
 			ratingKey: string;
 			title: string;
 			grandparentTitle?: string | null;
+			historyQuery?: string | null;
 			mediaAvailable?: boolean | null;
 			serverId?: string | null;
 		},
@@ -239,6 +244,7 @@
 			...(sid ? { serverId: sid } : {}),
 			mediaAvailable: item.mediaAvailable,
 			title: item.grandparentTitle ? `${item.grandparentTitle} · ${item.title}` : item.title,
+			...(item.historyQuery ? { historyQuery: item.historyQuery } : {}),
 			serverName: sid ? serversStore.byId(sid)?.name : null
 		});
 	}
@@ -325,7 +331,7 @@
 
 			<div class="rounded-lg bg-elevated px-3 py-2.5">
 				<span class="font-heading text-xs font-semibold text-fg-muted">
-					Binge & Completion
+					{isMusicOnlyYear ? 'Streak & Completion' : 'Binge & Completion'}
 				</span>
 				<p class="mt-1 font-mono text-base font-bold text-cyan-hi tabular-nums">
 					{wrapped.longestBingeStreakDays}d streak · {formatStatPercent(wrapped.averageCompletionPercent, 0)}
@@ -357,6 +363,8 @@
 				<p class="text-xs text-fg-secondary">
 					{#if isMusicOnlyYear}
 						{formatCount(wrapped.uniqueTracksCount ?? 0, 'track', 'tracks')} · {formatCount(wrapped.totalMusicPlays ?? 0, 'play', 'plays')}
+					{:else if hasMixedMusicAndVideo && (wrapped.uniqueTracksCount ?? 0) > 0}
+						{formatCount(wrapped.uniqueMoviesCount, 'movie', 'movies')} · {formatCount(wrapped.uniqueShowsCount, 'show', 'shows')} · {formatCount(wrapped.uniqueTracksCount ?? 0, 'track', 'tracks')}
 					{:else}
 						{formatCount(wrapped.uniqueMoviesCount, 'movie', 'movies')} · {formatCount(wrapped.uniqueShowsCount, 'show', 'shows')}
 					{/if}
@@ -463,7 +471,11 @@
 					heightClass="h-28"
 					formatTick={formatMonthTick}
 					ariaLabel={analyticsMetric === 'duration'
-						? `Monthly watch time for ${wrapped.year}`
+						? isMusicOnlyYear
+							? `Monthly listening time for ${wrapped.year}`
+							: hasMixedMusicAndVideo
+								? `Monthly play time for ${wrapped.year}`
+								: `Monthly watch time for ${wrapped.year}`
 						: `Monthly plays for ${wrapped.year}`}
 				/>
 			</div>
@@ -621,6 +633,7 @@
 									ratingKey: track.ratingKey,
 									title: track.title,
 									grandparentTitle: track.artist,
+									historyQuery: track.title,
 									mediaAvailable: track.mediaAvailable,
 									serverId: track.serverId
 								})}
@@ -631,11 +644,11 @@
 									{formatTopTrackTitle(track)}
 								</p>
 								<p class="font-mono text-xs text-fg-muted tabular-nums">
-									{formatTopTrackMeta(track)}
+									{formatTopTrackMeta(track, analyticsMetric)}
 								</p>
 							</div>
 							<span class="flex shrink-0 items-center gap-1.5">
-								<Tag tone="neutral" mono>{track.playCount}x</Tag>
+								<Tag tone="neutral" mono>{formatTopTrackBadge(track, analyticsMetric)}</Tag>
 								<ChevronRight class="h-3.5 w-3.5 text-fg-muted transition-[color,transform] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0" aria-hidden="true" />
 							</span>
 						</button>

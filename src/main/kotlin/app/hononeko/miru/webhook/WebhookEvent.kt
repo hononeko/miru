@@ -121,6 +121,8 @@ sealed interface WebhookEvent {
                 session.videoResolution?.let { put("videoResolution", it) }
                 session.videoCodec?.let { put("videoCodec", it) }
                 session.transcodeVideoCodec?.let { put("transcodeVideoCodec", it) }
+                session.audioCodec?.let { put("audioCodec", it) }
+                session.transcodeAudioCodec?.let { put("transcodeAudioCodec", it) }
             }
     }
 

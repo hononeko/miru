@@ -398,7 +398,10 @@
 							<div class="flex flex-col gap-1">
 								<span class="font-heading text-xs font-semibold text-fg-muted">Played Media</span>
 								<div class="flex max-h-48 flex-col gap-1 overflow-y-auto">
-									{#each day.media as item (`${item.mediaType}:${item.ratingKey}:${item.title}`)}
+									{#each day.media as item (`${item.mediaType}:${item.ratingKey}:${item.grandparentTitle ?? ''}:${item.title}`)}
+										{@const displayTitle = item.mediaType.toLowerCase() === 'track' && item.grandparentTitle
+											? `${item.grandparentTitle} · ${item.title}`
+											: item.title}
 										<button
 											type="button"
 											onclick={() => {
@@ -408,7 +411,8 @@
 													preferSeries: item.mediaType === 'show',
 													...(sid ? { serverId: sid } : {}),
 													mediaAvailable: item.mediaAvailable,
-													title: item.title,
+													title: displayTitle,
+													...(item.mediaType.toLowerCase() === 'track' ? { historyQuery: item.title } : {}),
 													serverName: sid ? serversStore.byId(sid)?.name : null
 												});
 											}}
@@ -416,7 +420,7 @@
 										>
 											<div class="min-w-0">
 												<p class="truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-cyan-hi">
-													{item.title}
+													{displayTitle}
 												</p>
 												<p class="truncate text-xs text-fg-muted">
 													{dailyMediaKindLabel(item.mediaType)}{item.users.length > 0 ? ` · ${item.users.join(', ')}` : ''}

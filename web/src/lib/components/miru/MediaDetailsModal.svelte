@@ -51,7 +51,11 @@
 	let lastResetItemKey: string | null = null;
 
 	const data = $derived(mediaDetailsModal.data);
-	const isTrack = $derived(data?.mediaType?.trim().toLowerCase() === 'track');
+	const normalizedMediaType = $derived(data?.mediaType?.trim().toLowerCase() ?? '');
+	const isTrack = $derived(normalizedMediaType === 'track');
+	const isMusicMedia = $derived(
+		normalizedMediaType === 'track' || normalizedMediaType === 'album' || normalizedMediaType === 'artist'
+	);
 	const isArchived = $derived(Boolean(data?.removedFromServer));
 	const isErrorOnly = $derived(Boolean(mediaDetailsModal.error && !data));
 
@@ -96,6 +100,8 @@
 		if (normalized === 'episode') return 'Episode';
 		if (normalized === 'movie') return 'Movie';
 		if (normalized === 'track') return 'Track';
+		if (normalized === 'album') return 'Album';
+		if (normalized === 'artist') return 'Artist';
 		return normalized
 			.split('_')
 			.filter(Boolean)
@@ -164,35 +170,43 @@
 
 	const episodeCodeParts = $derived.by(() => {
 		if (!data) return null;
-		if (data.mediaType === 'episode') {
+		if (normalizedMediaType === 'episode') {
 			const season = data.parentIndex != null ? `S${String(data.parentIndex).padStart(2, '0')}` : null;
 			const episode = data.mediaIndex != null ? `E${String(data.mediaIndex).padStart(2, '0')}` : null;
 			if (!season && !episode) return null;
 			return { kind: 'episode' as const, season, episode };
 		}
-		if (data.mediaType === 'season' && data.mediaIndex != null) {
+		if (normalizedMediaType === 'season' && data.mediaIndex != null) {
 			return { kind: 'season' as const, text: `Season ${data.mediaIndex}` };
+		}
+		if (normalizedMediaType === 'track' && data.mediaIndex != null) {
+			return { kind: 'track' as const, text: `Track ${data.mediaIndex}` };
 		}
 		return null;
 	});
 
 	const heroSubtitle = $derived.by(() => {
 		if (!data) return '';
-		if (data.mediaType === 'episode') {
+		if (normalizedMediaType === 'episode') {
 			return [data.series?.title ?? data.grandparentTitle, data.season?.title ?? data.parentTitle, data.year]
 				.filter(Boolean)
 				.join(' · ');
 		}
-		if (data.mediaType === 'season') {
+		if (normalizedMediaType === 'season') {
 			return [data.series?.title ?? data.parentTitle, data.year].filter(Boolean).join(' · ');
 		}
-		if (data.mediaType === 'track') {
+		if (normalizedMediaType === 'track') {
 			return [
 				data.grandparentTitle,
 				data.parentTitle,
 				data.year,
 				data.durationMs ? formatClockMs(data.durationMs) : null
 			]
+				.filter(Boolean)
+				.join(' · ');
+		}
+		if (normalizedMediaType === 'album') {
+			return [data.parentTitle ?? data.grandparentTitle, data.year, data.studio]
 				.filter(Boolean)
 				.join(' · ');
 		}
@@ -241,7 +255,10 @@
 	const historyHref = $derived.by(() => {
 		if (!data) return '/history';
 		const params = new URLSearchParams();
-		params.set('q', data.series?.title ?? data.grandparentTitle ?? data.title);
+		const queryText = isMusicMedia
+			? data.title
+			: (data.series?.title ?? data.grandparentTitle ?? data.title);
+		params.set('q', queryText);
 		const sid = data.serverId?.trim();
 		if (sid && (serversStore.servers.length > 1 || serversStore.isDisconnected(sid))) {
 			params.set('serverId', sid);
@@ -270,7 +287,7 @@
 			.join(' ');
 
 		const items: { label: string; value: string; secondary: string | null }[] = [];
-		if (!isTrack || videoValue) {
+		if (!isMusicMedia || videoValue) {
 			items.push({ label: 'Video', value: videoValue || '—', secondary: null });
 		}
 		items.push(
@@ -316,7 +333,11 @@
 		const items: { tone: 'direct-play' | 'direct-stream' | 'hw-transcode'; count: number; label: string }[] = [
 			{ tone: 'direct-play', count: summary.directPlay, label: 'Direct Play' },
 			{ tone: 'direct-stream', count: summary.directStream, label: 'Direct Stream' },
-			{ tone: 'hw-transcode', count: summary.transcode, label: 'Transcode' }
+			{
+				tone: isMusicMedia ? 'direct-stream' : 'hw-transcode',
+				count: summary.transcode,
+				label: isMusicMedia ? 'Audio Transcode' : 'Transcode'
+			}
 		];
 		return items.filter((item) => item.count > 0);
 	});
@@ -541,7 +562,12 @@
 							fallbackLabel={data.title}
 							variant="poster"
 							eager
-							class="h-[114px] w-[76px] shrink-0 shadow-sm sm:h-[152px] sm:w-[102px]"
+							class={cn(
+								'shrink-0 shadow-sm',
+								isMusicMedia
+									? 'h-[96px] w-[96px] sm:h-[136px] sm:w-[136px]'
+									: 'h-[114px] w-[76px] sm:h-[152px] sm:w-[102px]'
+							)}
 						/>
 					{/if}
 
@@ -590,6 +616,8 @@
 							{/if}
 							{#if data.technical?.videoResolution}
 								<Tag tone="neutral" mono>{data.technical.videoResolution.toUpperCase()}</Tag>
+							{:else if isMusicMedia && data.technical?.audioCodec}
+								<Tag tone="neutral" mono>{data.technical.audioCodec.toUpperCase()}</Tag>
 							{/if}
 						</div>
 
@@ -615,12 +643,12 @@
 							<p class="font-heading font-semibold text-fg-primary">Removed from server</p>
 							<p class="mt-0.5 leading-relaxed">
 								{data.serverName
-									? `This item is no longer in ${data.serverName}'s library, so live metadata and artwork aren't available. Miru's recorded ${isTrack ? 'playback' : 'watch'} history is shown below.`
-									: `This item is no longer on the media server, so live metadata and artwork aren't available. Miru's recorded ${isTrack ? 'playback' : 'watch'} history is shown below.`}
+									? `This item is no longer in ${data.serverName}'s library, so live metadata and artwork aren't available. Miru's recorded ${isMusicMedia ? 'playback' : 'watch'} history is shown below.`
+									: `This item is no longer on the media server, so live metadata and artwork aren't available. Miru's recorded ${isMusicMedia ? 'playback' : 'watch'} history is shown below.`}
 							</p>
 						</div>
 					</div>
-				{:else}
+				{:else if data.summary || !isMusicMedia}
 					<!-- Synopsis -->
 					<section class="flex flex-col gap-1.5">
 						<h3 class="font-heading text-xs font-semibold text-fg-muted">
@@ -774,12 +802,14 @@
 					<!-- Credits & Library strip for standalone movies / items -->
 					<section class="grid grid-cols-2 gap-x-4 gap-y-3 rounded-xl bg-elevated p-4 sm:grid-cols-4">
 						<div class="min-w-0">
-							{#if isTrack}
+							{#if isMusicMedia}
 								<span class="flex items-center gap-1.5 text-xs font-medium text-fg-muted">
 									<Music class="h-3.5 w-3.5 shrink-0" aria-hidden="true" /> Artist
 								</span>
 								<p class="mt-1 break-words text-xs font-medium text-fg-primary">
-									{data.grandparentTitle || '—'}
+									{normalizedMediaType === 'artist'
+										? data.title
+										: (data.grandparentTitle || data.parentTitle || '—')}
 								</p>
 							{:else}
 								<span class="flex items-center gap-1.5 text-xs font-medium text-fg-muted">
@@ -907,7 +937,7 @@
 								</dd>
 							</div>
 							<div class="pl-2.5">
-								<dt class="text-xs font-medium text-fg-muted">{isTrack ? 'Listen Time' : 'Watch Time'}</dt>
+								<dt class="text-xs font-medium text-fg-muted">{isMusicMedia ? 'Listen Time' : 'Watch Time'}</dt>
 								<dd class="mt-0.5 font-mono text-base font-bold text-fg-primary tabular-nums">
 									{formatDurationSec(data.playSummary.totalWatchDurationSec)}
 								</dd>
@@ -916,7 +946,7 @@
 
 						{#if deliveryTags.length > 0}
 							<div class="flex flex-wrap items-center gap-1.5 text-xs">
-								{#each deliveryTags as item (item.tone)}
+								{#each deliveryTags as item (`${item.tone}:${item.label}`)}
 									<Tag tone={item.tone}>
 										{item.count} {item.label}
 									</Tag>
@@ -926,12 +956,12 @@
 
 						<div class="text-xs text-fg-secondary">
 							{#if data.playSummary.lastWatchedAtMs}
-								{isTrack ? 'Last played' : 'Last watched'} <Timestamp at={data.playSummary.lastWatchedAtMs} />
+								{isMusicMedia ? 'Last played' : 'Last watched'} <Timestamp at={data.playSummary.lastWatchedAtMs} />
 								{#if data.playSummary.lastWatchedUsername}
 									by <span class="font-semibold text-fg-primary">{data.playSummary.lastWatchedUsername}</span>
 								{/if}
 							{:else}
-								{isTrack ? 'Not played yet.' : 'Not watched yet.'}
+								{isMusicMedia ? 'Not played yet.' : 'Not watched yet.'}
 							{/if}
 						</div>
 

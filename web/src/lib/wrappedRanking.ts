@@ -1,4 +1,5 @@
 import type {
+	AnalyticsMetricPreference,
 	RewatchedMediaStatDto,
 	TopMediaStatDto,
 	TopTrackStatDto,
@@ -121,15 +122,34 @@ export function formatTopTrackTitle(track: Pick<TopTrackStatDto, 'title' | 'arti
 	return artist ? `${artist} · ${track.title}` : track.title;
 }
 
-export function formatTopTrackMeta(track: TopTrackStatDto): string {
+export function formatTopTrackMeta(
+	track: TopTrackStatDto,
+	metric: AnalyticsMetricPreference = 'plays'
+): string {
 	const duration = formatDurationSec(track.listenDurationSec);
 	const parts: string[] = [];
+	const album = track.album?.trim();
+	if (album) {
+		parts.push(album);
+	}
 	if (track.uniqueListeners != null && track.uniqueListeners > 0) {
 		parts.push(formatCount(track.uniqueListeners, 'listener', 'listeners'));
 	}
-	parts.push(formatCount(track.playCount, 'play', 'plays'));
-	parts.push(duration);
+	if (metric === 'duration') {
+		parts.push(duration);
+		parts.push(formatCount(track.playCount, 'play', 'plays'));
+	} else {
+		parts.push(formatCount(track.playCount, 'play', 'plays'));
+		parts.push(duration);
+	}
 	return parts.join(' · ');
+}
+
+export function formatTopTrackBadge(
+	track: Pick<TopTrackStatDto, 'playCount' | 'listenDurationSec'>,
+	metric: AnalyticsMetricPreference = 'plays'
+): string {
+	return metric === 'duration' ? formatDurationSec(track.listenDurationSec) : `${track.playCount}x`;
 }
 
 export function formatMusicRecapSummary(

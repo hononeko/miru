@@ -422,7 +422,7 @@ class JellyfinMapperTest :
                 )
             clampedShow.viewedLeafCount shouldBe 0
 
-            // Track falling back to artists.firstOrNull and albumId when albumArtist / albumArtists / artistItems missing
+            // Track falls back to artists.firstOrNull for grandparentTitle without substituting albumId as artist key
             val trackItem =
                 JellyfinMapper.mapLibraryItem(
                     sectionKey = "lib-music",
@@ -437,7 +437,7 @@ class JellyfinMapperTest :
                         ),
                 )
             trackItem.grandparentTitle shouldBe "Solo Artist"
-            trackItem.grandparentRatingKey shouldBe "alb-fb"
+            trackItem.grandparentRatingKey shouldBe null
             trackItem.parentTitle shouldBe "Single"
         }
 
@@ -564,5 +564,59 @@ class JellyfinMapperTest :
             item.directors shouldContainExactly listOf("Denis Villeneuve")
             item.cast shouldContainExactly (1..10).map { "Actor $it" }
             item.studio shouldBe "Legendary Pictures"
+        }
+
+        test("maps MusicArtist, MusicAlbum, and live Audio track grandparentThumbPath and audio bitrate fallback") {
+            val artist = JellyfinBaseItemDto(id = "art-1", name = "Nujabes", type = "MusicArtist")
+            val album =
+                JellyfinBaseItemDto(
+                    id = "alb-1",
+                    name = "Modal Soul",
+                    type = "MusicAlbum",
+                    albumArtist = "Nujabes",
+                    albumArtists = listOf(JellyfinNameIdPairDto(id = "art-1", name = "Nujabes")),
+                )
+            val track =
+                JellyfinBaseItemDto(
+                    id = "trk-1",
+                    name = "Feather",
+                    type = "Audio",
+                    albumArtist = "Nujabes",
+                    albumArtists = listOf(JellyfinNameIdPairDto(id = "art-1", name = "Nujabes")),
+                    album = "Modal Soul",
+                    albumId = "alb-1",
+                    albumPrimaryImageTag = "alb-tag",
+                    mediaSources =
+                        listOf(
+                            JellyfinMediaSourceDto(
+                                id = "ms-1",
+                                container = "flac",
+                                bitrate = null,
+                                mediaStreams =
+                                    listOf(
+                                        JellyfinMediaStreamDto(type = "Audio", index = 0, codec = "flac", channels = 2, bitRate = 960_000),
+                                    ),
+                            ),
+                        ),
+                )
+
+            JellyfinMapper.mapMediaType(artist) shouldBe MediaType.ARTIST
+            JellyfinMapper.mapMediaType(album) shouldBe MediaType.ALBUM
+            val albumDetails = JellyfinMapper.mapMediaItemDetails(album)
+            albumDetails.mediaType shouldBe MediaType.ALBUM
+            albumDetails.parentTitle shouldBe "Nujabes"
+            albumDetails.grandparentTitle shouldBe null
+
+            val trackDetails = JellyfinMapper.mapMediaItemDetails(track)
+            trackDetails.technical?.bitrateKbps shouldBe 960
+
+            val liveSession =
+                JellyfinMapper.mapSession(
+                    session = JellyfinSessionDto(id = "s-trk", playState = JellyfinPlayStateDto(playMethod = "DirectPlay")),
+                    item = track,
+                )
+            liveSession.media.mediaType shouldBe MediaType.TRACK
+            liveSession.media.grandparentThumbPath shouldBe "/Items/art-1/Images/Primary"
+            liveSession.technical.bitrateKbps shouldBe 960
         }
     })

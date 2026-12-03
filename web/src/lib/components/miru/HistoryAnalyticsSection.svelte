@@ -142,11 +142,34 @@
 	const decisionSegments = $derived.by(() => {
 		const breakdown = overview?.decisionBreakdown;
 		if (!breakdown || !overview || overview.totalPlays <= 0) return [];
+		const audioTranscodePct = Math.max(0, breakdown.audioTranscodePercent ?? 0);
+		const videoTranscodePct = Math.max(0, breakdown.transcodePercent - audioTranscodePct);
 		return [
 			{ key: 'direct-play', colorClass: 'bg-direct-play', percent: breakdown.directPlayPercent },
 			{ key: 'direct-stream', colorClass: 'bg-direct-stream', percent: breakdown.directStreamPercent },
-			{ key: 'transcode', colorClass: 'bg-hw-transcode', percent: breakdown.transcodePercent }
+			{ key: 'audio-transcode', colorClass: 'bg-cyan', percent: audioTranscodePct },
+			{ key: 'transcode', colorClass: 'bg-hw-transcode', percent: videoTranscodePct }
 		].filter((segment) => segment.percent > 0);
+	});
+
+	const decisionSummaryText = $derived.by(() => {
+		const breakdown = overview?.decisionBreakdown;
+		if (!breakdown) return null;
+		if (breakdown.total <= 0) return 'No plays yet';
+		const audioTranscode = breakdown.audioTranscode ?? 0;
+		if (audioTranscode <= 0) {
+			return `${breakdown.directPlay} Direct Play · ${breakdown.directStream} Direct Stream · ${breakdown.transcode} Transcode`;
+		}
+		const videoTranscode = Math.max(0, breakdown.transcode - audioTranscode);
+		const parts = [
+			`${breakdown.directPlay} Direct Play`,
+			`${breakdown.directStream} Direct Stream`,
+			`${audioTranscode} Audio Transcode`
+		];
+		if (videoTranscode > 0) {
+			parts.push(`${videoTranscode} Transcode`);
+		}
+		return parts.join(' · ');
 	});
 </script>
 
@@ -200,10 +223,8 @@
 					</div>
 				{/if}
 				<p class="text-xs text-pretty text-fg-muted">
-					{#if overview?.decisionBreakdown}
-						{overview.decisionBreakdown.total > 0
-							? `${overview.decisionBreakdown.directPlay} Direct Play · ${overview.decisionBreakdown.directStream} Direct Stream · ${overview.decisionBreakdown.transcode} Transcode`
-							: 'No plays yet'}
+					{#if decisionSummaryText !== null}
+						{decisionSummaryText}
 					{:else}
 						{loadingStats ? 'Loading…' : 'Unavailable'}
 					{/if}
@@ -252,6 +273,7 @@
 				movies={overview?.topMovies ?? []}
 				{range}
 				metric={analyticsMetric}
+				hasAnyPlays={Boolean(overview && overview.totalPlays > 0)}
 				loading={loadingStats && !overview}
 				onselect={(item, anchorEl) => {
 					const sid = item.serverId?.trim() || selectedServerId || null;

@@ -30,6 +30,7 @@
 		formatRewatchedMeta,
 		formatTopMovieMeta,
 		formatTopShowMeta,
+		formatTopTrackBadge,
 		formatTopTrackMeta,
 		formatTopTrackTitle,
 		resolveTopMoviesRankingMode,
@@ -243,7 +244,8 @@
 	const isMusicOnlyYear = $derived(
 		Boolean(
 			wrapped &&
-				(wrapped.totalMusicPlays ?? 0) > 0 &&
+				wrapped.totalPlays > 0 &&
+				(wrapped.totalMusicPlays ?? 0) === wrapped.totalPlays &&
 				wrapped.uniqueMoviesCount === 0 &&
 				wrapped.uniqueShowsCount === 0
 		)
@@ -252,7 +254,9 @@
 		Boolean(
 			wrapped &&
 				(wrapped.totalMusicPlays ?? 0) > 0 &&
-				(wrapped.uniqueMoviesCount > 0 || wrapped.uniqueShowsCount > 0)
+				((wrapped.totalMusicPlays ?? 0) < wrapped.totalPlays ||
+					wrapped.uniqueMoviesCount > 0 ||
+					wrapped.uniqueShowsCount > 0)
 		)
 	);
 	const movieDuplicateTitles = $derived(buildDuplicateTitleSet(visibleTopMovies));
@@ -301,6 +305,7 @@
 			ratingKey: string;
 			title: string;
 			grandparentTitle?: string | null;
+			historyQuery?: string | null;
 			mediaAvailable?: boolean | null;
 			serverId?: string | null;
 		},
@@ -313,6 +318,7 @@
 			...(sid ? { serverId: sid } : {}),
 			mediaAvailable: item.mediaAvailable,
 			title: item.grandparentTitle ? `${item.grandparentTitle} · ${item.title}` : item.title,
+			...(item.historyQuery ? { historyQuery: item.historyQuery } : {}),
 			serverName: sid ? serversStore.byId(sid)?.name : null,
 			anchorEl: anchorEl ?? null
 		});
@@ -389,7 +395,7 @@
 					subtitle={`${formatCount(wrapped.totalPlays, 'play', 'plays')} across ${formatCount(wrapped.activeDaysCount, 'active day', 'active days')}`}
 				/>
 				<KpiCard
-					label="Binge & Completion"
+					label={isMusicOnlyYear ? 'Streak & Completion' : 'Binge & Completion'}
 					value={`${wrapped.longestBingeStreakDays}d · ${formatStatPercent(wrapped.averageCompletionPercent, 0)}`}
 					subtitle={formatCount(wrapped.completedPlays, 'completed session', 'completed sessions')}
 				/>
@@ -402,7 +408,9 @@
 					).toLocaleString()}
 					subtitle={isMusicOnlyYear
 						? formatCount(wrapped.totalMusicPlays ?? 0, 'music play', 'music plays')
-						: `${formatCount(wrapped.uniqueMoviesCount, 'movie', 'movies')} · ${formatCount(wrapped.uniqueShowsCount, 'show', 'shows')}`}
+						: hasMixedMusicAndVideo && (wrapped.uniqueTracksCount ?? 0) > 0
+							? `${formatCount(wrapped.uniqueMoviesCount, 'movie', 'movies')} · ${formatCount(wrapped.uniqueShowsCount, 'show', 'shows')} · ${formatCount(wrapped.uniqueTracksCount ?? 0, 'track', 'tracks')}`
+							: `${formatCount(wrapped.uniqueMoviesCount, 'movie', 'movies')} · ${formatCount(wrapped.uniqueShowsCount, 'show', 'shows')}`}
 				/>
 				<KpiCard
 					label="Peak Activity"
@@ -485,7 +493,11 @@
 					heightClass="h-44"
 					formatTick={formatMonthTick}
 					ariaLabel={analyticsMetric === 'duration'
-						? `Monthly watch time for ${wrapped.year}`
+						? isMusicOnlyYear
+							? `Monthly listening time for ${wrapped.year}`
+							: hasMixedMusicAndVideo
+								? `Monthly play time for ${wrapped.year}`
+								: `Monthly watch time for ${wrapped.year}`
 						: `Monthly plays for ${wrapped.year}`}
 				/>
 			</section>
@@ -655,6 +667,7 @@
 											ratingKey: track.ratingKey,
 											title: track.title,
 											grandparentTitle: track.artist,
+											historyQuery: track.title,
 											mediaAvailable: track.mediaAvailable,
 											serverId: track.serverId
 										},
@@ -672,12 +685,12 @@
 											{formatTopTrackTitle(track)}
 										</p>
 										<p class="truncate font-mono text-xs text-fg-muted tabular-nums">
-											{formatTopTrackMeta(track)}
+											{formatTopTrackMeta(track, analyticsMetric)}
 										</p>
 									</div>
 								</div>
 								<div class="flex shrink-0 items-center gap-1.5">
-									<Tag tone="neutral" mono>{track.playCount}x</Tag>
+									<Tag tone="neutral" mono>{formatTopTrackBadge(track, analyticsMetric)}</Tag>
 									<ChevronRight
 										class="h-4 w-4 shrink-0 text-fg-muted transition-[color,transform] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0"
 										aria-hidden="true"

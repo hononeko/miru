@@ -185,21 +185,24 @@ object JellyfinMapper {
                 MediaType.TRACK ->
                     item.albumArtist?.trim()?.takeIf { it.isNotEmpty() }
                         ?: item.artists?.firstOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+                MediaType.ALBUM -> null
                 else -> item.seriesName?.trim()?.takeIf { it.isNotEmpty() }
             }
         val parentTitle =
             when (mediaType) {
                 MediaType.EPISODE -> item.seasonName?.trim()?.takeIf { it.isNotEmpty() }
                 MediaType.TRACK -> item.album?.trim()?.takeIf { it.isNotEmpty() }
+                MediaType.ALBUM ->
+                    item.albumArtist?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: item.artists?.firstOrNull()?.trim()?.takeIf { it.isNotEmpty() }
                 else -> item.seasonName?.trim()?.takeIf { it.isNotEmpty() } ?: item.album?.trim()?.takeIf { it.isNotEmpty() }
             }
         val grandparentRatingKey =
             when (mediaType) {
                 MediaType.EPISODE -> item.seriesId?.trim()?.takeIf { it.isNotEmpty() }
-                MediaType.TRACK ->
+                MediaType.TRACK, MediaType.ALBUM ->
                     item.albumArtists?.firstOrNull { !it.id.isNullOrBlank() }?.id?.trim()
                         ?: item.artistItems?.firstOrNull { !it.id.isNullOrBlank() }?.id?.trim()
-                        ?: item.albumId?.trim()?.takeIf { it.isNotEmpty() }
                 else -> item.seriesId?.trim()?.takeIf { it.isNotEmpty() }
             }
 
@@ -261,8 +264,7 @@ object JellyfinMapper {
             grandparentRatingKey =
                 item.seriesId?.trim()?.takeIf { it.isNotEmpty() }
                     ?: item.albumArtists?.firstOrNull { !it.id.isNullOrBlank() }?.id?.trim()
-                    ?: item.artistItems?.firstOrNull { !it.id.isNullOrBlank() }?.id?.trim()
-                    ?: item.albumId?.trim()?.takeIf { it.isNotEmpty() },
+                    ?: item.artistItems?.firstOrNull { !it.id.isNullOrBlank() }?.id?.trim(),
             parentTitle = resolveDetailsParentTitle(mediaType, item),
             grandparentTitle = resolveGrandparentTitle(mediaType, item),
             parentIndex = item.parentIndexNumber,
@@ -285,6 +287,8 @@ object JellyfinMapper {
             "episode" -> MediaType.EPISODE
             "season" -> MediaType.SEASON
             "series" -> MediaType.SHOW
+            "musicartist" -> MediaType.ARTIST
+            "musicalbum" -> MediaType.ALBUM
             "audio" -> MediaType.TRACK
             "video", "musicvideo", "trailer" -> MediaType.CLIP
             "tvchannel", "livetvchannel", "program" -> MediaType.LIVE_TV
@@ -410,6 +414,9 @@ private fun resolveDetailsParentTitle(
         MediaType.EPISODE -> item.seasonName?.trim()?.takeIf { it.isNotEmpty() }
         MediaType.SEASON -> item.seriesName?.trim()?.takeIf { it.isNotEmpty() }
         MediaType.TRACK -> item.album?.trim()?.takeIf { it.isNotEmpty() }
+        MediaType.ALBUM ->
+            item.albumArtist?.trim()?.takeIf { it.isNotEmpty() }
+                ?: item.artists?.firstOrNull()?.trim()?.takeIf { it.isNotEmpty() }
         else -> item.seasonName?.trim()?.takeIf { it.isNotEmpty() } ?: item.album?.trim()?.takeIf { it.isNotEmpty() }
     }
 
@@ -422,6 +429,7 @@ private fun resolveGrandparentTitle(
         MediaType.TRACK ->
             item.albumArtist?.trim()?.takeIf { it.isNotEmpty() }
                 ?: item.artists?.firstOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+        MediaType.ALBUM -> null
         else -> item.seriesName?.trim()?.takeIf { it.isNotEmpty() }
     }
 
@@ -534,7 +542,7 @@ private fun mapTechnicalSpecs(
         audioCodec = audioStream?.codec?.trim()?.takeIf { it.isNotEmpty() },
         audioChannels = audioStream?.channels,
         container = primarySource?.container?.trim()?.takeIf { it.isNotEmpty() },
-        bitrateKbps = (primarySource?.bitrate ?: videoStream?.bitRate)?.let { it / BITS_PER_KILOBIT },
+        bitrateKbps = (primarySource?.bitrate ?: videoStream?.bitRate ?: audioStream?.bitRate)?.let { it / BITS_PER_KILOBIT },
         fileSizeBytes = primarySource?.size?.takeIf { it > 0L },
         subtitleLanguages = subtitleLanguages,
     )
@@ -567,11 +575,17 @@ private fun mapStreamMedia(
             else -> item.seasonName?.trim()?.takeIf { it.isNotEmpty() } ?: item.album?.trim()?.takeIf { it.isNotEmpty() }
         }
 
-    val seriesThumbPath =
-        if (!item.seriesId.isNullOrBlank() && !item.seriesPrimaryImageTag.isNullOrBlank()) {
-            "/Items/${item.seriesId.trim()}/Images/Primary"
-        } else {
-            null
+    val grandparentThumbPath =
+        when {
+            !item.seriesId.isNullOrBlank() && !item.seriesPrimaryImageTag.isNullOrBlank() ->
+                "/Items/${item.seriesId.trim()}/Images/Primary"
+            mediaType == MediaType.TRACK -> {
+                val artistId =
+                    item.albumArtists?.firstOrNull { !it.id.isNullOrBlank() }?.id?.trim()
+                        ?: item.artistItems?.firstOrNull { !it.id.isNullOrBlank() }?.id?.trim()
+                artistId?.let { "/Items/$it/Images/Primary" }
+            }
+            else -> null
         }
 
     return StreamMedia(
@@ -585,7 +599,7 @@ private fun mapStreamMedia(
         year = item.productionYear ?: parseYearFromIso(item.premiereDate),
         durationMs = JellyfinMapper.ticksToMs(item.runTimeTicks ?: selectedSource?.runTimeTicks),
         thumbPath = resolvePrimaryImagePath(item),
-        grandparentThumbPath = seriesThumbPath,
+        grandparentThumbPath = grandparentThumbPath,
         artPath = resolveBackdropImagePath(item),
         librarySectionId = null,
     )
@@ -671,7 +685,7 @@ private fun mapStreamTechnicalInfo(
     val srcContainer = mediaSource?.container?.trim()?.takeIf { it.isNotEmpty() }
     val subtitleDecision = resolveSubtitleDecision(playState, transcoding)
 
-    val rawBitrate = transcoding?.bitrate ?: mediaSource?.bitrate ?: videoStream?.bitRate
+    val rawBitrate = transcoding?.bitrate ?: mediaSource?.bitrate ?: videoStream?.bitRate ?: audioStream?.bitRate
     val bitrateKbps = rawBitrate?.takeIf { it > 0 }?.let { it / BITS_PER_KILOBIT }
 
     return StreamTechnicalInfo(

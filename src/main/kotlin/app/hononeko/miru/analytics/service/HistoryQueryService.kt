@@ -27,7 +27,7 @@ import java.time.OffsetDateTime
 private const val DEFAULT_PAGE_SIZE = 50
 private const val MAX_PAGE_SIZE = 100
 private val VALID_MEDIA_TYPES = setOf("movie", "episode", "track", "clip", "live_tv")
-private val VALID_DECISIONS = setOf("direct_play", "direct_stream", "transcode")
+private val VALID_DECISIONS = setOf("direct_play", "direct_stream", "audio_transcode", "transcode")
 
 data class HistoryQueryParams(
     val serverId: String? = null,

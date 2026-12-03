@@ -72,6 +72,17 @@ describe('TopWatchedPanel', () => {
 		expect(screen.getByRole('heading', { name: 'Top Watched (7d)' })).toBeTruthy();
 		expect(screen.getByText('By plays')).toBeTruthy();
 		expect(screen.getByText('No plays in this range')).toBeTruthy();
+
+		await rerender({
+			shows: [],
+			movies: [],
+			range: '7d',
+			metric: 'plays',
+			hasAnyPlays: true,
+			loading: false,
+			onselect: vi.fn()
+		});
+		expect(screen.getByText('No show or movie plays in this range')).toBeTruthy();
 	});
 
 	it('defaults to Shows when both tabs have items, switches to Movies, and scales share bars per tab', async () => {

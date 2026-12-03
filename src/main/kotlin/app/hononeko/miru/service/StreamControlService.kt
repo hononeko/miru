@@ -49,6 +49,9 @@ internal fun formatAuditMediaTitle(media: MediaMetadataRecord): String {
         val code = listOfNotNull(seasonCode, episodeCode).joinToString("")
         return if (code.isNotEmpty()) "${media.grandparentTitle} — $code · $baseTitle" else "${media.grandparentTitle} — $baseTitle"
     }
+    if (media.mediaType.equals("track", ignoreCase = true) && !media.grandparentTitle.isNullOrBlank()) {
+        return "${media.grandparentTitle} — $baseTitle"
+    }
     return baseTitle
 }
 

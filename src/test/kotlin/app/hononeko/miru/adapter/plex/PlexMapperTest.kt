@@ -709,4 +709,55 @@ class PlexMapperTest :
             item.cast shouldBe (1..10).map { "Actor $it" }
             item.studio shouldBe "Warner Bros."
         }
+
+        test("maps artist and album MediaTypes and falls back to audio stream bitrate on music tracks") {
+            val artistDto =
+                MiruJson.decodeFromString<PlexMetadataDto>(
+                    """{"ratingKey":"art-1","type":"artist","title":"Nujabes","librarySectionID":3,"librarySectionTitle":"Music"}""",
+                )
+            val albumDto =
+                MiruJson.decodeFromString<PlexMetadataDto>(
+                    """{"ratingKey":"alb-1","type":"album","title":"Modal Soul",""" +
+                        """"parentTitle":"Nujabes","parentRatingKey":"art-1","year":2005}""",
+                )
+            val trackDto =
+                MiruJson.decodeFromString<PlexMetadataDto>(
+                    """
+                    {
+                      "ratingKey": "trk-1",
+                      "sessionKey": "42",
+                      "type": "track",
+                      "title": "Feather",
+                      "parentTitle": "Modal Soul",
+                      "grandparentTitle": "Nujabes",
+                      "duration": 175000,
+                      "Media": [
+                        {
+                          "container": "flac",
+                          "audioCodec": "flac",
+                          "audioChannels": 2,
+                          "Part": [
+                            {
+                              "size": 21000000,
+                              "Stream": [
+                                {"streamType": 2, "codec": "flac", "channels": 2, "bitrate": 980, "decision": "directplay"}
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                    """.trimIndent(),
+                )
+
+            PlexMapper.mapMediaItemDetails(artistDto).mediaType shouldBe MediaType.ARTIST
+            PlexMapper.mapMediaItemDetails(albumDto).mediaType shouldBe MediaType.ALBUM
+            val trackDetails = PlexMapper.mapMediaItemDetails(trackDto)
+            trackDetails.mediaType shouldBe MediaType.TRACK
+            trackDetails.technical?.bitrateKbps shouldBe 980
+            val trackSession = PlexMapper.mapSession(trackDto)
+            trackSession.technical.bitrateKbps shouldBe 980
+            trackSession.technical.audioCodec shouldBe "flac"
+            trackSession.technical.container shouldBe "flac"
+        }
     })

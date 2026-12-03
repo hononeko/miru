@@ -74,7 +74,28 @@ private const val WATCH_TIME_KEY_CHUNK_SIZE = 500
 private const val STATS_STREAM_FETCH_SIZE = 500
 private const val COMPLETION_ROUNDING_SCALE = 100.0
 private const val MILLIS_PER_SECOND = 1_000L
+private const val TRACK_MIN_PLAY_DURATION_SECONDS = 30
+private const val TRACK_COMPLETED_MIN_DURATION_SECONDS = 10
 private val DIRECT_STREAM_TRACK_FILTER_VALUES = listOf("direct_play", "directplay", "direct_stream", "directstream", "copy")
+
+private fun canMergeFinalizedCandidate(
+    candidate: PlaybackHistoryRecord,
+    request: SessionFinalizationRequest,
+): Boolean {
+    val isTrack = request.session.media.mediaType.equals("track", ignoreCase = true)
+    // Repeating a finished music track back-to-back is a new play, not a paused-session resume.
+    return !(isTrack && candidate.isWatched)
+}
+
+private fun meetsMinPlayDuration(request: SessionFinalizationRequest): Boolean {
+    val minSec = request.minPlayDurationSeconds
+    if (request.watchedDurationSec >= minSec) return true
+    if (!request.session.media.mediaType.equals("track", ignoreCase = true)) return false
+    val trackMinSec = minOf(minSec, TRACK_MIN_PLAY_DURATION_SECONDS)
+    if (request.watchedDurationSec >= trackMinSec) return true
+    val completedTrackMinSec = minOf(minSec, TRACK_COMPLETED_MIN_DURATION_SECONDS)
+    return request.isWatched && request.watchedDurationSec >= completedTrackMinSec
+}
 
 @Suppress("TooManyFunctions")
 interface PlaybackHistoryRepository : AnalyticsQueryRepository {
@@ -118,16 +139,17 @@ interface PlaybackHistoryRepository : AnalyticsQueryRepository {
                         minStoppedAtMs = minStoppedAtMs,
                         playerMachineId = record.player.playerMachineId,
                     ).bind()
-                if (candidate != null &&
-                    candidate.stoppedAtMs <= record.startedAtMs &&
-                    candidate.player.playerMachineId == record.player.playerMachineId
-                ) {
+                val canMerge =
+                    candidate != null &&
+                        candidate.stoppedAtMs <= record.startedAtMs &&
+                        candidate.player.playerMachineId == record.player.playerMachineId
+                if (canMerge && canMergeFinalizedCandidate(candidate, request)) {
                     val (merged, wasPreviouslyWatched) = mergeHistoryCandidate(candidate, request)
                     updateMergedSession(merged).bind()
                     return@either SessionFinalizationOutcome.Merged(merged, wasPreviouslyWatched)
                 }
             }
-            if (request.watchedDurationSec < request.minPlayDurationSeconds) {
+            if (!meetsMinPlayDuration(request)) {
                 return@either SessionFinalizationOutcome.BelowMinDuration
             }
             val historyRecord = buildFinalizedHistoryRecord(request, historyIdGenerator())
@@ -385,7 +407,7 @@ class ExposedPlaybackHistoryRepository(
                         .singleOrNull()
                         ?.toPlaybackHistoryRecord()
 
-                if (candidate != null) {
+                if (candidate != null && canMergeFinalizedCandidate(candidate, request)) {
                     val (merged, wasPreviouslyWatched) = mergeHistoryCandidate(candidate, request)
                     PlaybackHistoryTable.update({ PlaybackHistoryTable.id eq merged.id }) {
                         populateMergeUpdate(it, merged, updateStartedAt = false)
@@ -395,7 +417,7 @@ class ExposedPlaybackHistoryRepository(
                 }
             }
 
-            if (request.watchedDurationSec < request.minPlayDurationSeconds) {
+            if (!meetsMinPlayDuration(request)) {
                 return@exposedQuery SessionFinalizationOutcome.BelowMinDuration
             }
 
@@ -1043,6 +1065,13 @@ class ExposedPlaybackHistoryRepository(
                         videoCopiedOrNonTrackNull
                 (PlaybackHistoryTable.streamDecision eq "direct_stream") or audioOnlyVideoDirectStream
             }
+            "audio_transcode" ->
+                (PlaybackHistoryTable.streamDecision eq "transcode") and
+                    (PlaybackHistoryTable.mediaType.lowerCase() eq "track") and
+                    (
+                        PlaybackHistoryTable.videoDecision.isNull() or
+                            (PlaybackHistoryTable.videoDecision.lowerCase() neq "transcode")
+                    )
             "transcode" -> {
                 val notVideoCopyAudioOnly =
                     PlaybackHistoryTable.audioDecision.isNull() or

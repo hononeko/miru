@@ -165,6 +165,13 @@ describe('Miru telemetry formatters', () => {
 		expect(formatStreamDecision('transcode', true)).toBe('HW Transcode');
 		expect(formatStreamDecision('transcode', false)).toBe('SW Transcode');
 		expect(formatStreamDecision(null)).toBeNull();
+		expect(getDecisionMeta('audio_transcode')).toEqual({
+			label: 'Audio Transcode',
+			shortLabel: 'Audio Transcode',
+			tone: 'direct-stream',
+			kind: 'audio_transcode'
+		});
+		expect(formatStreamDecision('audio_transcode')).toBe('Audio Transcode');
 	});
 
 	it('pluralises counts using Intl.PluralRules', () => {
@@ -267,6 +274,40 @@ describe('Miru telemetry formatters', () => {
 		).toEqual({
 			primary: 'Dune: Part Two',
 			secondary: '2024 · Movie'
+		});
+
+		expect(
+			formatMediaTitle({
+				mediaType: 'TRACK',
+				title: 'Feather',
+				parentTitle: 'Modal Soul',
+				grandparentTitle: null
+			})
+		).toEqual({
+			primary: 'Feather',
+			secondary: 'Modal Soul'
+		});
+
+		expect(
+			formatActiveStreamBadge(
+				{
+					state: 'playing',
+					serverName: null,
+					media: {
+						ratingKey: 'trk-1',
+						mediaType: 'TRACK',
+						title: 'Feather',
+						parentTitle: 'Modal Soul',
+						grandparentTitle: null,
+						durationMs: 180_000
+					}
+				},
+				false
+			)
+		).toEqual({
+			label: 'Playing · Modal Soul · Feather',
+			tone: 'success',
+			pulse: true
 		});
 	});
 

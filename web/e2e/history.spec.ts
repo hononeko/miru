@@ -141,7 +141,7 @@ test.describe('Playback History filtering, search, pagination, sorting & detail 
 		await expect(page.locator('table').getByText('No plays match these filters')).toBeVisible();
 
 		await page.getByLabel('Filter by stream decision').click();
-		await page.getByRole('option', { name: 'Transcode' }).click();
+		await page.getByRole('option', { name: 'Transcode', exact: true }).click();
 		await expect(page.getByTestId('page-header')).toContainText('4 plays');
 
 		// Clear all filters

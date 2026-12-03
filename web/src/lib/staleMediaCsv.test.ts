@@ -136,6 +136,19 @@ describe('staleMediaCsv helpers', () => {
 					addedAtMs: Date.UTC(2025, 1, 1, 8, 30, 0),
 					lastPlayedAtMs: Date.UTC(2025, 2, 15, 20, 0, 0),
 					playCount: 2
+				}),
+				makeStaleItem({
+					ratingKey: '309',
+					mediaType: 'track',
+					title: 'Feather',
+					parentTitle: 'Modal Soul',
+					grandparentTitle: 'Nujabes',
+					year: 2005,
+					audioCodec: 'flac',
+					fileSizeBytes: 20_971_520,
+					addedAtMs: Date.UTC(2025, 2, 1, 10, 0, 0),
+					lastPlayedAtMs: null,
+					playCount: 0
 				})
 			],
 			{ serverId: 'srv-jf', serverName: 'Studio Jellyfin', serverType: 'jellyfin' }
@@ -143,15 +156,18 @@ describe('staleMediaCsv helpers', () => {
 
 		const lines = csv.split('\r\n');
 		expect(lines[0]).toBe(
-			'Title,Series,Year,Type,Server,Server Type,Size Bytes,Size,Resolution,Video Codec,Added,Last Played,Play Count,Rating Key'
+			'Title,Series / Artist,Album,Year,Type,Server,Server Type,Size Bytes,Size,Resolution,Video Codec,Audio Codec,Added,Last Played,Play Count,Rating Key'
 		);
 		expect(lines[1]).toBe(
-			'"Spirited Away, Remastered",,2001,movie,Home Plex,plex,1073741824,1.0 GB,4k,hevc,2025-01-10T12:00:00.000Z,Never,0,101'
+			'"Spirited Away, Remastered",,,2001,movie,Home Plex,plex,1073741824,1.0 GB,4k,hevc,,2025-01-10T12:00:00.000Z,Never,0,101'
 		);
 		expect(lines[2]).toBe(
-			'Half Loop,Severance,2022,episode,Studio Jellyfin,jellyfin,2147483648,2.0 GB,,,2025-02-01T08:30:00.000Z,2025-03-15T20:00:00.000Z,2,203'
+			'Half Loop,Severance,,2022,episode,Studio Jellyfin,jellyfin,2147483648,2.0 GB,,,,2025-02-01T08:30:00.000Z,2025-03-15T20:00:00.000Z,2,203'
 		);
-		expect(lines[3]).toBe('');
+		expect(lines[3]).toBe(
+			'Feather,Nujabes,Modal Soul,2005,track,Studio Jellyfin,jellyfin,20971520,20.0 MB,,,flac,2025-03-01T10:00:00.000Z,Never,0,309'
+		);
+		expect(lines[4]).toBe('');
 	});
 
 	it('generates clean CSV filenames for threshold days and never-played', () => {

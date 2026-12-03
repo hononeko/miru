@@ -20,6 +20,7 @@
 		movies: TopMediaStatDto[];
 		range: StatsRange;
 		metric: AnalyticsMetricPreference;
+		hasAnyPlays?: boolean;
 		loading?: boolean;
 		onselect: (item: TopWatchedItem, anchorEl?: HTMLElement | null) => void;
 		class?: string;
@@ -30,6 +31,7 @@
 		movies,
 		range,
 		metric,
+		hasAnyPlays = false,
 		loading = false,
 		onselect,
 		class: className = ''
@@ -71,7 +73,9 @@
 
 	const emptyMessage = $derived.by(() => {
 		if (loading) return 'Loading stats…';
-		if (shows.length === 0 && movies.length === 0) return 'No plays in this range';
+		if (shows.length === 0 && movies.length === 0) {
+			return hasAnyPlays ? 'No show or movie plays in this range' : 'No plays in this range';
+		}
 		return activeTab === 'shows' ? 'No show plays in this range' : 'No movie plays in this range';
 	});
 </script>

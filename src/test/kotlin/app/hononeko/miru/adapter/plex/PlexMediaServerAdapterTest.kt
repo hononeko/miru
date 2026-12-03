@@ -1147,4 +1147,45 @@ class PlexMediaServerAdapterTest :
 
             defaultAdapter.fetchMediaSectionKey("99").shouldBeRight() shouldBe "77"
         }
+
+        test("fetchActiveSessions skips /library/metadata enrichment for tracks when container and audioCodec are already present") {
+            val trackSessionsJson =
+                """
+                {
+                  "MediaContainer": {
+                    "size": 1,
+                    "Metadata": [
+                      {
+                        "ratingKey": "trk-99",
+                        "sessionKey": "88",
+                        "type": "track",
+                        "title": "Feather",
+                        "parentTitle": "Modal Soul",
+                        "grandparentTitle": "Nujabes",
+                        "duration": 175000,
+                        "viewOffset": 45000,
+                        "User": {"id": "2002", "title": "yuki"},
+                        "Player": {"machineIdentifier": "plexamp-1", "title": "Plexamp", "product": "Plexamp", "platform": "iOS", "state": "playing"},
+                        "Session": {"id": "sess-trk-99", "location": "lan"},
+                        "Media": [{"container": "flac", "audioCodec": "flac", "bitrate": 980}]
+                      }
+                    ]
+                  }
+                }
+                """.trimIndent()
+            val (adapter, requests) =
+                adapterWithMock { request ->
+                    when (request.url.encodedPath) {
+                        "/status/sessions" -> respondJson(trackSessionsJson)
+                        else -> error("Should not fetch extra metadata for complete track session: ${request.url}")
+                    }
+                }
+
+            val sessions = adapter.fetchActiveSessions().shouldBeRight()
+            sessions shouldHaveSize 1
+            sessions.single().media.mediaType shouldBe MediaType.TRACK
+            sessions.single().technical.audioCodec shouldBe "flac"
+            sessions.single().technical.container shouldBe "flac"
+            requests.map { it.url.encodedPath } shouldBe listOf("/status/sessions")
+        }
     })

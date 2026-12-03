@@ -76,6 +76,7 @@
 	});
 	// The hygiene report covers the whole server's playback and is only useful to someone who can delete media.
 	const showHygiene = $derived(authStore.isAdmin && activeTab === 'hygiene');
+	const isMusicSection = $derived(stats.section.sectionType.toLowerCase() === 'artist');
 	const STALE_PAGE_SIZE = 100;
 	const STALE_EXPORT_BATCH_SIZE = 500;
 
@@ -477,11 +478,13 @@
 				</h2>
 			</div>
 
-			{#each [
-				{ title: 'Video Resolution', rows: resDist },
-				{ title: 'Video Codec', rows: videoDist },
-				{ title: 'Audio Codec', rows: audioDist }
-			] as group}
+			{#each isMusicSection
+				? [{ title: 'Audio Codec', rows: audioDist }]
+				: [
+					{ title: 'Video Resolution', rows: resDist },
+					{ title: 'Video Codec', rows: videoDist },
+					{ title: 'Audio Codec', rows: audioDist }
+				] as group (group.title)}
 				<div class="flex flex-col gap-1.5">
 					<span class="font-heading text-xs font-semibold text-fg-secondary">
 						{group.title}
@@ -574,6 +577,8 @@
 					{@const item = card.item}
 					{@const isMultiEpisodeGroup = Boolean(card.seriesTitle) && card.episodeCount > 1}
 					{@const displayTitle = isMultiEpisodeGroup ? card.seriesTitle! : item.title}
+					{@const normalizedType = item.mediaType.toLowerCase()}
+					{@const isMusicItem = normalizedType === 'track' || normalizedType === 'album' || normalizedType === 'artist'}
 					<button
 						type="button"
 						onclick={() => {
@@ -588,7 +593,10 @@
 							alt={displayTitle}
 							fallbackLabel={displayTitle}
 							variant="poster"
-							class="aspect-[2/3] w-full transition-transform group-hover:scale-[1.02] motion-reduce:transition-none motion-reduce:group-hover:scale-100"
+							class={cn(
+								'w-full transition-transform group-hover:scale-[1.02] motion-reduce:transition-none motion-reduce:group-hover:scale-100',
+								isMusicItem ? 'aspect-square' : 'aspect-[2/3]'
+							)}
 						/>
 						<div class="flex w-full items-center justify-between gap-1">
 							<p class="truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-cyan-hi group-hover:underline">
@@ -597,6 +605,10 @@
 							{#if item.videoResolution}
 								<Tag tone="neutral" mono class="px-1.5 py-0.5">
 									{item.videoResolution.toUpperCase()}
+								</Tag>
+							{:else if isMusicItem && item.audioCodec}
+								<Tag tone="neutral" mono class="px-1.5 py-0.5">
+									{item.audioCodec.toUpperCase()}
 								</Tag>
 							{/if}
 						</div>
@@ -607,6 +619,10 @@
 						{:else if card.seriesTitle}
 							<p class="truncate text-xs text-fg-muted">
 								{card.seriesTitle} · <Timestamp at={card.latestAddedAtMs} />
+							</p>
+						{:else if isMusicItem && item.grandparentTitle}
+							<p class="truncate text-xs text-fg-muted">
+								{item.grandparentTitle} · <Timestamp at={item.addedAtMs} />
 							</p>
 						{:else}
 							<p class="truncate text-xs text-fg-muted">
@@ -635,9 +651,11 @@
 				subtitle={`Across ${formatCount(staleReport?.totalStaleCount ?? 0, 'matching item', 'matching items')} in ${stats.section.title}`}
 			/>
 			<KpiCard
-				label="Stale / Unwatched Items"
+				label={isMusicSection ? 'Stale / Unplayed Items' : 'Stale / Unwatched Items'}
 				value={staleReport ? staleReport.totalStaleCount.toLocaleString() : '—'}
-				subtitle={unwatchedDays === 0 ? 'Threshold: Never played' : `Threshold: Unwatched ≥ ${unwatchedDays} days`}
+				subtitle={unwatchedDays === 0
+					? 'Threshold: Never played'
+					: `Threshold: ${isMusicSection ? 'Unplayed' : 'Unwatched'} ≥ ${unwatchedDays} days`}
 			/>
 			<KpiCard
 				label="Never Played"
@@ -651,7 +669,7 @@
 			<div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
 				<div class="min-w-0">
 					<h2 class="font-heading text-sm font-semibold text-fg-primary">
-						Stale & Unwatched Media · {stats.section.title}
+						{isMusicSection ? 'Stale & Unplayed Media' : 'Stale & Unwatched Media'} · {stats.section.title}
 					</h2>
 					<p class="text-xs text-fg-muted text-pretty">
 						Cross-referenced against playback history to surface untouched media consuming disk footprint
@@ -715,7 +733,9 @@
 				<div class={cn('rounded-xl border border-border bg-surface shadow-xs transition-opacity duration-150 dark:shadow-none', loadingStale && 'opacity-65')}>
 					<EmptyState
 						compact
-						title="Nothing here has gone unwatched that long"
+						title={isMusicSection
+							? 'Nothing here has gone unplayed that long'
+							: 'Nothing here has gone unwatched that long'}
 						description="If this section was added recently, a deep library sync fills in its items."
 						class="py-10"
 					/>
@@ -770,7 +790,10 @@
 									{#each displayedStaleItems as item (item.ratingKey)}
 										{@const displayTitle = formatStaleDisplayTitle(item)}
 										{@const server = resolveStaleServerInfo(item, getServerFallback(item.serverId))}
-										{@const specs = [item.year, item.videoResolution?.toUpperCase(), item.videoCodec?.toUpperCase()].filter(Boolean)}
+										{@const isMusicItem = item.mediaType.toLowerCase() === 'track' || isMusicSection}
+										{@const specs = isMusicItem
+											? [item.parentTitle, item.year, item.audioCodec?.toUpperCase()].filter(Boolean)
+											: [item.year, item.videoResolution?.toUpperCase(), item.videoCodec?.toUpperCase()].filter(Boolean)}
 										<tr class="transition-colors hover:bg-elevated/70">
 											<td class="px-4 py-3">
 												<div class="flex min-w-0 flex-col gap-1">
@@ -842,6 +865,7 @@
 					<div class="grid grid-cols-1 gap-3 md:grid-cols-2">
 						{#each displayedStaleItems as item (item.ratingKey)}
 							{@const server = resolveStaleServerInfo(item, getServerFallback(item.serverId))}
+							{@const isMusicItem = item.mediaType.toLowerCase() === 'track' || isMusicSection}
 							<button
 								type="button"
 								onclick={() => openStaleItemDetails(item)}
@@ -853,7 +877,7 @@
 									alt={item.title}
 									fallbackLabel={item.title}
 									variant="poster"
-									class="h-20 w-14 shrink-0"
+									class={cn('shrink-0', isMusicItem ? 'h-16 w-16' : 'h-20 w-14')}
 								/>
 								<div class="flex min-w-0 flex-1 flex-col gap-1">
 									<div class="flex items-start justify-between gap-2">
@@ -885,6 +909,8 @@
 										{/if}
 										{#if item.videoCodec}
 											<Tag tone="neutral" mono>{item.videoCodec.toUpperCase()}</Tag>
+										{:else if isMusicItem && item.audioCodec}
+											<Tag tone="neutral" mono>{item.audioCodec.toUpperCase()}</Tag>
 										{/if}
 										{#if item.playCount === 0 || !item.lastPlayedAtMs}
 											<Tag tone="warning">Never played</Tag>

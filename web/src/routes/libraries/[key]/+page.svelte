@@ -78,6 +78,34 @@
 		sectionQuery.errorObject instanceof MiruApiError &&
 			(sectionQuery.errorObject.status === 403 || sectionQuery.errorObject.status === 404)
 	);
+
+	const sectionSubtitle = $derived.by(() => {
+		if (!stats) return '';
+		const sec = stats.section;
+		const parts: string[] = [];
+		switch (sec.sectionType.toLowerCase()) {
+			case 'movie':
+				parts.push(formatCount(sec.itemCount, 'movie', 'movies'));
+				break;
+			case 'show':
+				parts.push(formatCount(sec.itemCount, 'show', 'shows'));
+				if (sec.leafCount > 0) parts.push(formatCount(sec.leafCount, 'episode', 'episodes'));
+				break;
+			case 'artist':
+				parts.push(formatCount(sec.itemCount, 'artist', 'artists'));
+				if (sec.childCount > 0) parts.push(formatCount(sec.childCount, 'album', 'albums'));
+				if (sec.leafCount > 0) parts.push(formatCount(sec.leafCount, 'track', 'tracks'));
+				break;
+			case 'photo':
+				parts.push(formatCount(sec.itemCount, 'photo', 'photos'));
+				break;
+			default:
+				parts.push(formatCount(sec.itemCount, 'item', 'items'));
+				break;
+		}
+		parts.push(formatBytes(sec.totalSizeBytes));
+		return parts.join(' · ');
+	});
 </script>
 
 <svelte:head>
@@ -111,7 +139,7 @@
 		<div class={cn('flex flex-col gap-5 transition-opacity duration-150', refreshing && 'opacity-65')}>
 			<PageHeader
 				title={stats.section.title}
-				subtitle={`${formatCount(stats.section.itemCount, 'item', 'items')} · ${formatBytes(stats.section.totalSizeBytes)}`}
+				subtitle={sectionSubtitle}
 			>
 				{#snippet badges()}
 					{#if serversStore.hasMultipleServers || serversStore.isDisconnected(stats!.section.serverId)}

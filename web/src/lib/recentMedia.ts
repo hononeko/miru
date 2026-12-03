@@ -24,7 +24,7 @@ export function groupRecentMediaItems(
 ): RecentDisplayCard[] {
 	const shouldGroupEpisodes =
 		options.sectionType === 'show' ||
-		items.some((item) => item.mediaType === 'episode' && Boolean(item.grandparentTitle?.trim()));
+		items.some((item) => item.mediaType.toLowerCase() === 'episode' && Boolean(item.grandparentTitle?.trim()));
 
 	if (!shouldGroupEpisodes) {
 		return items.map((item) => ({
@@ -41,7 +41,8 @@ export function groupRecentMediaItems(
 	const groupsByKey = new Map<string, RecentDisplayCard>();
 
 	for (const item of items) {
-		const series = item.grandparentTitle?.trim() || null;
+		const isEpisode = item.mediaType.toLowerCase() === 'episode';
+		const series = isEpisode ? item.grandparentTitle?.trim() || null : null;
 		const serverKey = item.serverId ?? options.fallbackServerId ?? '';
 		if (!series) {
 			cards.push({

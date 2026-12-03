@@ -20,6 +20,7 @@ import app.hononeko.miru.persistence.model.ShowTargetLookup
 import app.hononeko.miru.persistence.model.StaleMediaItemRecord
 import app.hononeko.miru.persistence.model.StaleMediaReportRecord
 import app.hononeko.miru.persistence.model.StaleMediaSort
+import app.hononeko.miru.persistence.model.TrackTargetLookup
 import app.hononeko.miru.persistence.model.UserLibraryAccessRecord
 import app.hononeko.miru.persistence.table.ActiveSessionsTable
 import app.hononeko.miru.persistence.table.LibrarySectionsTable
@@ -223,6 +224,11 @@ interface LibraryRepository {
         lookups: Collection<MovieTargetLookup>,
         scopeServerId: String? = null,
     ): Either<MiruError.PersistenceError, Map<MovieTargetLookup, ResolvedMediaTarget>> = Either.Right(emptyMap())
+
+    suspend fun resolveLiveTrackTargets(
+        lookups: Collection<TrackTargetLookup>,
+        scopeServerId: String? = null,
+    ): Either<MiruError.PersistenceError, Map<TrackTargetLookup, ResolvedMediaTarget>> = Either.Right(emptyMap())
 
     /**
      * Compacts snapshots older than the UTC day containing [olderThanMs] down to the latest snapshot per
@@ -1438,6 +1444,62 @@ class ExposedLibraryRepository(
         }
     }
 
+    override suspend fun resolveLiveTrackTargets(
+        lookups: Collection<TrackTargetLookup>,
+        scopeServerId: String?,
+    ): Either<MiruError.PersistenceError, Map<TrackTargetLookup, ResolvedMediaTarget>> {
+        val distinctLookups = lookups.distinct()
+        if (distinctLookups.isEmpty()) return Either.Right(emptyMap())
+        val normalizedScope = scopeServerId?.trim()?.takeIf { it.isNotEmpty() }
+
+        return readDatabase.exposedReadQuery("library_resolve_live_track_targets") {
+            val allKeys = distinctLookups.mapNotNullTo(LinkedHashSet()) { it.ratingKey.trim().takeIf(String::isNotEmpty) }
+            val existingByKey = HashMap<String, MutableSet<String>>()
+            if (allKeys.isNotEmpty()) {
+                allKeys.chunked(BATCH_SIZE).forEach { chunk ->
+                    val condition =
+                        if (normalizedScope != null) {
+                            (MediaItemsCacheTable.serverId eq normalizedScope) and (MediaItemsCacheTable.ratingKey inList chunk)
+                        } else {
+                            MediaItemsCacheTable.ratingKey inList chunk
+                        }
+                    MediaItemsCacheTable
+                        .select(MediaItemsCacheTable.serverId, MediaItemsCacheTable.ratingKey)
+                        .where { condition }
+                        .forEach { row ->
+                            existingByKey.getOrPut(row[MediaItemsCacheTable.ratingKey]) { HashSet() } +=
+                                row[MediaItemsCacheTable.serverId]
+                        }
+                }
+            }
+
+            val missingLookups =
+                distinctLookups.filter { lookup ->
+                    val key = lookup.ratingKey.trim()
+                    val existingServers = existingByKey[key].orEmpty()
+                    val checkServer = lookup.preferredServerId?.trim()?.takeIf(String::isNotEmpty) ?: normalizedScope
+                    if (checkServer != null) checkServer !in existingServers else existingServers.isEmpty()
+                }
+            if (missingLookups.isEmpty()) return@exposedReadQuery emptyMap()
+
+            val requestedTitles =
+                missingLookups.mapNotNullTo(LinkedHashSet()) { it.title.trim().lowercase().takeIf(String::isNotEmpty) }
+            if (requestedTitles.isEmpty()) return@exposedReadQuery emptyMap()
+
+            val candidatesByTitle = loadLiveTrackCandidatesByTitle(requestedTitles, normalizedScope)
+            val result = LinkedHashMap<TrackTargetLookup, ResolvedMediaTarget>(missingLookups.size)
+            for (lookup in missingLookups) {
+                val normTitle = lookup.title.trim().lowercase()
+                val candidates = candidatesByTitle[normTitle].orEmpty()
+                if (candidates.isEmpty()) continue
+                val pref = lookup.preferredServerId?.trim()?.takeIf(String::isNotEmpty)
+                val normArtist = lookup.artist?.trim()?.lowercase()?.takeIf(String::isNotEmpty)
+                pickTrackCandidate(candidates, normArtist, pref, normalizedScope)?.let { result[lookup] = it }
+            }
+            result
+        }
+    }
+
     private fun loadDirectShowAndEpisodeTargets(
         keys: Set<String>,
         scopeServerId: String?,
@@ -1749,6 +1811,73 @@ class ExposedLibraryRepository(
                 }
             } else {
                 if (year != null) matching.firstOrNull() else matching.singleOrNull()
+            }
+        return chosen?.let { ResolvedMediaTarget(serverId = it.serverId, ratingKey = it.ratingKey, hasThumb = it.hasThumb) }
+    }
+
+    private data class CachedTrackCandidate(
+        val serverId: String,
+        val ratingKey: String,
+        val artistNorm: String?,
+        val hasThumb: Boolean,
+    )
+
+    private fun JdbcTransaction.loadLiveTrackCandidatesByTitle(
+        requestedTitles: Set<String>,
+        scopeServerId: String?,
+    ): Map<String, List<CachedTrackCandidate>> {
+        val grouped = HashMap<String, MutableList<CachedTrackCandidate>>()
+        val serverClause = if (scopeServerId != null) " AND server_id = ?" else ""
+        val args =
+            if (scopeServerId != null) {
+                listOf<Pair<IColumnType<*>, Any?>>(TextColumnType() to scopeServerId)
+            } else {
+                emptyList()
+            }
+        val sql =
+            """
+            SELECT server_id, rating_key, title, grandparent_title, thumb_path
+            FROM media_items_cache
+            WHERE LOWER(media_type) = 'track'$serverClause
+            """.trimIndent()
+        exec(sql, args = args, explicitStatementType = StatementType.SELECT) { rs ->
+            while (rs.next()) {
+                val normTitle = rs.getString("title")?.trim()?.lowercase().orEmpty()
+                if (normTitle in requestedTitles) {
+                    grouped.getOrPut(normTitle) { ArrayList() } +=
+                        CachedTrackCandidate(
+                            serverId = rs.getString("server_id"),
+                            ratingKey = rs.getString("rating_key"),
+                            artistNorm = rs.getString("grandparent_title")?.trim()?.lowercase()?.takeIf(String::isNotEmpty),
+                            hasThumb = !rs.getString("thumb_path").isNullOrBlank(),
+                        )
+                }
+            }
+        }
+        val comparator = compareBy<CachedTrackCandidate> { it.serverId }.thenBy { it.ratingKey }
+        return grouped.mapValues { (_, list) -> list.sortedWith(comparator) }
+    }
+
+    private fun pickTrackCandidate(
+        candidates: List<CachedTrackCandidate>,
+        artistNorm: String?,
+        preferredServerId: String?,
+        scopeServerId: String?,
+    ): ResolvedMediaTarget? {
+        val matching = if (artistNorm != null) candidates.filter { it.artistNorm == artistNorm } else candidates
+        if (matching.isEmpty()) return null
+        val chosen =
+            if (preferredServerId != null) {
+                val onPreferred = matching.filter { it.serverId == preferredServerId }
+                when {
+                    artistNorm != null && onPreferred.isNotEmpty() -> onPreferred.first()
+                    artistNorm == null && onPreferred.size == 1 -> onPreferred.single()
+                    artistNorm == null && onPreferred.size > 1 -> null
+                    scopeServerId == null -> if (artistNorm != null) matching.firstOrNull() else matching.singleOrNull()
+                    else -> null
+                }
+            } else {
+                if (artistNorm != null) matching.firstOrNull() else matching.singleOrNull()
             }
         return chosen?.let { ResolvedMediaTarget(serverId = it.serverId, ratingKey = it.ratingKey, hasThumb = it.hasThumb) }
     }

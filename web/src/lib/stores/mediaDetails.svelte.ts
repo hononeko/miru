@@ -15,6 +15,8 @@ export interface MediaDetailsOpenOptions {
 	mediaAvailable?: boolean | null;
 	/** Display title for the unavailable popover and history filter link. */
 	title?: string | null;
+	/** Optional search query used for the unavailable popover's "Filter in History" link (defaults to `title`). */
+	historyQuery?: string | null;
 	/** Display server name for the unavailable popover copy. */
 	serverName?: string | null;
 	/** Trigger element used to anchor the lightweight unavailable popover when still connected. */
@@ -29,6 +31,7 @@ export interface MediaUnavailableState {
 	ratingKey: string;
 	serverId: string | null;
 	title: string | null;
+	historyQuery?: string | null;
 	serverName: string | null;
 	anchorEl: HTMLElement | null;
 	preferSeries: boolean;
@@ -166,6 +169,7 @@ export class MediaDetailsModalStore {
 		const preferSeries = Boolean(options?.preferSeries);
 		const archivedOnly = Boolean(options?.archivedOnly);
 		const normalizedTitle = options?.title?.trim() || null;
+		const normalizedHistoryQuery = options?.historyQuery?.trim() || null;
 		const normalizedServerName = options?.serverName?.trim() || null;
 		const key = this.cacheKey(trimmed, requestedServerId);
 		const isCachedNotFound = this.missingKeys.has(key);
@@ -185,6 +189,7 @@ export class MediaDetailsModalStore {
 				ratingKey: trimmed,
 				serverId: requestedServerId,
 				title: normalizedTitle,
+				...(normalizedHistoryQuery ? { historyQuery: normalizedHistoryQuery } : {}),
 				serverName: normalizedServerName,
 				anchorEl: options?.anchorEl ?? null,
 				preferSeries,
@@ -302,6 +307,7 @@ export class MediaDetailsModalStore {
 					ratingKey: trimmed,
 					serverId: requestedServerId,
 					title: normalizedTitle,
+					...(normalizedHistoryQuery ? { historyQuery: normalizedHistoryQuery } : {}),
 					serverName: normalizedServerName,
 					anchorEl: options?.anchorEl ?? null,
 					preferSeries,

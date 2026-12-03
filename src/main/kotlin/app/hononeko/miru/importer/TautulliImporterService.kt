@@ -546,15 +546,29 @@ class TautulliImporterService(
                         .coerceAtLeast(0L)
                 }.coerceAtMost(Int.MAX_VALUE.toLong())
                 .toInt()
+        val raw = latest.row
+        val mediaType = raw.mediaType?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: "unknown"
+        val isTrack = mediaType == "track"
+        val hasWatchedStatusFlag = group.any { (it.row.watchedStatus ?: 0) >= 1 }
+        val hasTrackPlaybackSignal = hasWatchedStatusFlag || watchedDurationSec > 0
+        val useTrackFallbackOffset = isTrack && durationMs > 0L && viewOffsetMs == 0L
+        val effectiveViewOffsetMs =
+            if (useTrackFallbackOffset && hasTrackPlaybackSignal) {
+                val fromDuration = watchedDurationSec.toLong() * MILLIS_PER_SECOND
+                (if (hasWatchedStatusFlag) maxOf(fromDuration, durationMs) else fromDuration).coerceAtMost(durationMs)
+            } else {
+                viewOffsetMs
+            }
         val completionPercent =
             if (durationMs > 0L) {
-                ((viewOffsetMs.toDouble() / durationMs.toDouble()) * PERCENT_SCALE).coerceIn(0.0, PERCENT_SCALE)
+                ((effectiveViewOffsetMs.toDouble() / durationMs.toDouble()) * PERCENT_SCALE).coerceIn(0.0, PERCENT_SCALE)
             } else {
                 0.0
             }
-        val isWatched = completionPercent >= watchedThresholdPercent.toDouble()
+        val isWatched =
+            completionPercent >= watchedThresholdPercent.toDouble() ||
+                (isTrack && hasWatchedStatusFlag)
 
-        val raw = latest.row
         var streamTech = mapStreamTech(group.first().row)
         for (idx in 1 until group.size) {
             streamTech = moreConverted(streamTech, mapStreamTech(group[idx].row))
@@ -569,7 +583,7 @@ class TautulliImporterService(
             media =
                 MediaMetadataRecord(
                     ratingKey = latest.ratingKey,
-                    mediaType = raw.mediaType?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: "unknown",
+                    mediaType = mediaType,
                     title = latest.title,
                     parentTitle = raw.parentTitle,
                     grandparentTitle = raw.grandparentTitle,
@@ -637,12 +651,16 @@ class TautulliImporterService(
         }
 
     private fun mapStreamTech(raw: TautulliHistoryRow): StreamTechRecord {
+        val isTrack = raw.mediaType?.trim()?.equals("track", ignoreCase = true) == true
         val videoDecision = normalizeDecisionOrNull(raw.videoDecision)
         val audioDecision = normalizeDecisionOrNull(raw.audioDecision)
         val streamDecision = resolveStreamDecision(raw.transcodeDecision, videoDecision, audioDecision)
         val isVideoTranscode =
-            videoDecision == "transcode" ||
-                (videoDecision == null && audioDecision != "transcode" && streamDecision == "transcode")
+            !isTrack &&
+                (
+                    videoDecision == "transcode" ||
+                        (videoDecision == null && audioDecision != "transcode" && streamDecision == "transcode")
+                )
         val hwTranscode = isVideoTranscode && (raw.transcodeHwDecoding == 1 || raw.transcodeHwEncoding == 1)
         return StreamTechRecord(
             streamDecision = streamDecision,

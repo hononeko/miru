@@ -2276,6 +2276,7 @@ export interface components {
             ratingKey: string;
             mediaType: string;
             title: string;
+            grandparentTitle?: string | null;
             /** Format: int64 */
             playCount: number;
             /** Format: int64 */
@@ -7712,7 +7713,7 @@ export interface operations {
                 userId?: string;
                 mediaType?: "movie" | "episode" | "track" | "clip" | "live_tv";
                 libraryId?: string;
-                decision?: "direct_play" | "direct_stream" | "transcode";
+                decision?: "direct_play" | "direct_stream" | "audio_transcode" | "transcode";
                 /** @description Inclusive ISO-8601 UTC start timestamp */
                 from?: string;
                 /** @description Inclusive ISO-8601 UTC end timestamp */

@@ -341,6 +341,7 @@ describe('WrappedSection', () => {
 
 	it('renders Top Track tile for music-only years and a separate Most Played Music section in the summary sheet', async () => {
 		const wrapped = makeWrapped({
+			totalPlays: 11,
 			uniqueMoviesCount: 0,
 			uniqueShowsCount: 0,
 			topMovies: [],
@@ -372,6 +373,7 @@ describe('WrappedSection', () => {
 		});
 
 		expect(screen.getByText('2026 Listening Time')).toBeTruthy();
+		expect(screen.getByText('Streak & Completion')).toBeTruthy();
 		expect(screen.getByText('Top Track')).toBeTruthy();
 		expect(screen.getByText('Feather')).toBeTruthy();
 		expect(screen.getByText('Nujabes')).toBeTruthy();
@@ -379,6 +381,20 @@ describe('WrappedSection', () => {
 		await fireEvent.click(screen.getByRole('button', { name: /Open Summary/ }));
 		expect(screen.getByRole('heading', { name: 'Most Played Music (2026)' })).toBeTruthy();
 		expect(screen.getByText('3 tracks · 11 plays · 40m listening')).toBeTruthy();
-		expect(screen.getByText('2 listeners · 7 plays · 21m')).toBeTruthy();
+		expect(screen.getByText('Modal Soul · 2 listeners · 7 plays · 21m')).toBeTruthy();
+
+		// Music + Live TV plays (totalPlays > totalMusicPlays, 0 movies/shows) must use Play Time instead of Listening Time
+		cleanup();
+		render(WrappedSection, {
+			wrapped: { ...wrapped, totalPlays: 14 },
+			year: 2026,
+			years: [2026, 2025],
+			onyearchange: vi.fn(),
+			subjectName: 'Alice',
+			analyticsMetric: 'duration'
+		});
+		expect(screen.getByText('2026 Play Time')).toBeTruthy();
+		await fireEvent.click(screen.getByRole('button', { name: /Open Summary/ }));
+		expect(screen.getByText('Modal Soul · 2 listeners · 21m · 7 plays')).toBeTruthy();
 	});
 });

@@ -33,9 +33,10 @@
 
 	const historyHref = $derived.by(() => {
 		const u = unavailable;
-		if (!u?.title) return null;
+		const queryText = u?.historyQuery?.trim() || u?.title?.trim() || null;
+		if (!u || !queryText) return null;
 		const params = new URLSearchParams();
-		params.set('q', u.title);
+		params.set('q', queryText);
 		const sid = u.serverId?.trim();
 		if (sid && (serversStore.servers.length > 1 || serversStore.isDisconnected(sid))) {
 			params.set('serverId', sid);
@@ -98,6 +99,7 @@
 			serverId: u.serverId,
 			preferSeries: u.preferSeries,
 			title: u.title,
+			historyQuery: u.historyQuery,
 			serverName: u.serverName,
 			forceFetch: true,
 			archivedOnly: true

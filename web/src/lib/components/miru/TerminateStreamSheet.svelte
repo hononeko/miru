@@ -59,6 +59,10 @@
 		}
 	});
 
+	const isTrack = $derived(stream?.media.mediaType.trim().toLowerCase() === 'track');
+	const availablePresets = $derived(
+		isTrack ? REASON_PRESETS.filter((preset) => preset.label !== '4K Transcode') : REASON_PRESETS
+	);
 	const titles = $derived(stream ? formatMediaTitle(stream.media) : null);
 	const decision = $derived(
 		stream
@@ -180,6 +184,8 @@
 					<StatusBadge tone={decision.tone}>{decision.label}</StatusBadge>
 					{#if stream.technical.videoResolution}
 						<Tag tone="neutral" mono>{stream.technical.videoResolution.toUpperCase()}</Tag>
+					{:else if isTrack && stream.technical.audioCodec}
+						<Tag tone="neutral" mono>{stream.technical.audioCodec.toUpperCase()}</Tag>
 					{/if}
 					<Tag tone={stream.player.location?.toLowerCase() === 'wan' ? 'primary' : 'neutral'} mono>
 						{(stream.player.location ?? 'lan').toUpperCase()}
@@ -194,7 +200,7 @@
 			<div class="flex flex-col gap-2">
 				<span class="font-heading text-xs font-semibold text-fg-primary">Quick-fill Presets</span>
 				<div class="flex flex-wrap gap-1.5">
-					{#each REASON_PRESETS as preset}
+					{#each availablePresets as preset}
 						{@const activePreset = reason === preset.text}
 						<button
 							type="button"

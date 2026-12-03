@@ -634,6 +634,13 @@ data class MovieTargetLookup(
     val year: Int? = null,
 )
 
+data class TrackTargetLookup(
+    val preferredServerId: String?,
+    val ratingKey: String,
+    val title: String,
+    val artist: String? = null,
+)
+
 data class ResolvedMediaTarget(
     val serverId: String,
     val ratingKey: String,

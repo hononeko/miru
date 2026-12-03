@@ -3451,4 +3451,178 @@ class HistoryStatsRoutesTest :
                 }
             }
         }
+
+        test("filters /api/v1/history by audio_transcode, groups daily tracks with artist, and resolves re-scanned tracks in Wrapped") {
+            val nowMs = Instant.parse("2026-08-20T12:00:00Z").toEpochMilli()
+            createHistoryHarness(clock = { nowMs }).use { harness ->
+                val adminLogin = harness.authService.setupInitialAdmin("admin", "Admin-strong-password-123").shouldBeRight()
+                harness.serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-1",
+                            name = "Main Plex",
+                            serverType = "PLEX",
+                            machineId = "mach-music-1",
+                            baseUrl = "http://plex:32400",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                harness.userRepo
+                    .upsert(
+                        UserRecord(
+                            id = "u-1",
+                            serverId = "srv-1",
+                            externalUserId = "101",
+                            username = "alice",
+                            displayName = "Alice",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                harness.libraryRepo
+                    .upsertSection(
+                        LibrarySectionRecord(
+                            serverId = "srv-1",
+                            sectionKey = "3",
+                            title = "Music",
+                            sectionType = "artist",
+                            itemCount = 1,
+                            childCount = 1,
+                            leafCount = 1,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                harness.libraryRepo
+                    .insertSnapshot(
+                        LibrarySnapshotRecord(
+                            id = "snap-music-1",
+                            serverId = "srv-1",
+                            sectionKey = "3",
+                            capturedAtMs = nowMs - 1_000L,
+                            itemCount = 1,
+                            childCount = 1,
+                            leafCount = 1,
+                            totalSizeBytes = 20_000_000L,
+                            totalDurationMs = 180_000L,
+                        ),
+                    ).shouldBeRight()
+                // Library now has re-scanned ratingKey "trk-feather-live" for Nujabes - Feather
+                harness.libraryRepo
+                    .upsertMediaItems(
+                        listOf(
+                            MediaItemCacheRecord(
+                                serverId = "srv-1",
+                                ratingKey = "trk-feather-live",
+                                sectionKey = "3",
+                                mediaType = "track",
+                                title = "Feather",
+                                parentTitle = "Modal Soul",
+                                grandparentTitle = "Nujabes",
+                                thumbPath = "/library/metadata/trk-feather-live/thumb/1",
+                                addedAtMs = nowMs - 50_000L,
+                                updatedAtMs = nowMs - 1_000L,
+                            ),
+                        ),
+                    ).shouldBeRight()
+
+                val dayStart = Instant.parse("2026-08-19T14:00:00Z").toEpochMilli()
+                listOf(
+                    PlaybackHistoryRecord(
+                        id = "h-trk-1",
+                        serverId = "srv-1",
+                        userId = "u-1",
+                        media =
+                            MediaMetadataRecord(
+                                ratingKey = "trk-feather-old-1",
+                                mediaType = "track",
+                                title = "Feather",
+                                parentTitle = "Modal Soul",
+                                grandparentTitle = "Nujabes",
+                                librarySectionKey = "3",
+                                durationMs = 180_000L,
+                            ),
+                        viewOffsetMs = 180_000L,
+                        watchedDurationSec = 180,
+                        pausedDurationSec = 0,
+                        completionPercent = 100.0,
+                        isWatched = true,
+                        streamTech =
+                            StreamTechRecord(
+                                streamDecision = "transcode",
+                                audioDecision = "transcode",
+                                audioCodec = "flac",
+                                transcodeAudioCodec = "aac",
+                            ),
+                        player = PlayerRecord(playerName = "Plexamp", playerPlatform = "iOS", playerProduct = "Plexamp"),
+                        startedAtMs = dayStart,
+                        stoppedAtMs = dayStart + 180_000L,
+                    ),
+                    PlaybackHistoryRecord(
+                        id = "h-trk-2",
+                        serverId = "srv-1",
+                        userId = "u-1",
+                        media =
+                            MediaMetadataRecord(
+                                ratingKey = "trk-feather-old-2",
+                                mediaType = "track",
+                                title = "  feather ",
+                                parentTitle = "Modal Soul",
+                                grandparentTitle = "NUJABES",
+                                librarySectionKey = "3",
+                                durationMs = 180_000L,
+                            ),
+                        viewOffsetMs = 180_000L,
+                        watchedDurationSec = 180,
+                        pausedDurationSec = 0,
+                        completionPercent = 100.0,
+                        isWatched = true,
+                        streamTech = StreamTechRecord(streamDecision = "direct_play", audioCodec = "flac"),
+                        player = PlayerRecord(playerName = "Plexamp", playerPlatform = "iOS", playerProduct = "Plexamp"),
+                        startedAtMs = dayStart + 300_000L,
+                        stoppedAtMs = dayStart + 480_000L,
+                    ),
+                ).forEach { harness.historyRepo.insert(it).shouldBeRight() }
+
+                testApplication {
+                    setupApp(harness)
+
+                    val audioTx =
+                        MiruJson.decodeFromString<HistoryListResponse>(
+                            client
+                                .get("/api/v1/history?decision=audio_transcode") {
+                                    cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    audioTx.totalCount shouldBe 1L
+                    audioTx.items.single().id shouldBe "h-trk-1"
+
+                    val overview =
+                        MiruJson.decodeFromString<OverviewStatsResponse>(
+                            client
+                                .get("/api/v1/stats/overview?range=7d") {
+                                    cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                                }.bodyAsText(),
+                        )
+                    val dailyTrack = overview.playsPerDay.flatMap { it.media }.single()
+                    dailyTrack.mediaType shouldBe "track"
+                    dailyTrack.playCount shouldBe 2L
+                    dailyTrack.grandparentTitle shouldBe "NUJABES"
+
+                    val wrapped =
+                        MiruJson.decodeFromString<WrappedStatsResponse>(
+                            client
+                                .get("/api/v1/stats/wrapped/2026?userId=u-1") {
+                                    cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                                }.bodyAsText(),
+                        )
+                    val topTrack = wrapped.topTracks.single()
+                    topTrack.ratingKey shouldBe "trk-feather-live"
+                    topTrack.mediaAvailable shouldBe true
+                    topTrack.thumbUrl shouldBe "/api/v1/media/trk-feather-live/thumb"
+                    topTrack.playCount shouldBe 2L
+                }
+            }
+        }
     })

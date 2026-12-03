@@ -157,7 +157,7 @@ test.describe('Libraries browsing, admin-triggered deep sync & media details', (
 		expect(csvPath).toBeTruthy();
 		const csvContent = await fs.readFile(csvPath!, 'utf8');
 		expect(csvContent.split('\r\n')[0]).toBe(
-			'Title,Series,Year,Type,Server,Server Type,Size Bytes,Size,Resolution,Video Codec,Added,Last Played,Play Count,Rating Key'
+			'Title,Series / Artist,Album,Year,Type,Server,Server Type,Size Bytes,Size,Resolution,Video Codec,Audio Codec,Added,Last Played,Play Count,Rating Key'
 		);
 		expect(csvContent).toContain('Half Loop,Severance');
 		expect(csvContent).toContain('Miru Lab Plex');

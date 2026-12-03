@@ -25,7 +25,10 @@
 	import type { MediaRecentPlayDto } from '$api/types';
 	import { modalDialog } from '$lib/actions/modalDialog';
 	import { sheetDrag } from '$lib/actions/sheetDrag';
+	import { smoothResize } from '$lib/actions/smoothResize';
+	import { modalBanner } from '$lib/motion';
 	import { evictCachedImageUrl, isCachedImageUrl, markCachedImageUrl } from '$lib/routeCache';
+	import { MOBILE_VIEWPORT_QUERY, useMediaQuery } from '$lib/viewport';
 	import { authStore } from '$stores/auth.svelte';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
@@ -52,6 +55,7 @@
 
 	const titleId = 'media-details-modal-title';
 	const SUBTITLE_PREVIEW_LIMIT = 6;
+	const isMobile = useMediaQuery(MOBILE_VIEWPORT_QUERY);
 
 	let dialogEl: HTMLDialogElement | undefined = $state();
 	let modalBodyEl: HTMLDivElement | undefined = $state();
@@ -61,7 +65,16 @@
 	let loadedBackdropSrc = $state<string | null>(null);
 	let showAllSubtitles = $state(false);
 	let expandedPlayId = $state<string | null>(null);
+	let recentPlayTransitionCount = $state(0);
 	let lastResetItemKey: string | null = null;
+
+	function onRecentPlayTransitionStart() {
+		recentPlayTransitionCount += 1;
+	}
+
+	function onRecentPlayTransitionEnd() {
+		recentPlayTransitionCount = Math.max(0, recentPlayTransitionCount - 1);
+	}
 
 	const data = $derived(mediaDetailsModal.data);
 	const normalizedMediaType = $derived(data?.mediaType?.trim().toLowerCase() ?? '');
@@ -98,6 +111,7 @@
 			lastResetItemKey = null;
 			showAllSubtitles = false;
 			expandedPlayId = null;
+			recentPlayTransitionCount = 0;
 			return;
 		}
 		const itemKey = data ? `${data.serverId ?? ''}:${data.ratingKey}` : null;
@@ -106,6 +120,7 @@
 		failedBackdrops = [];
 		showAllSubtitles = false;
 		expandedPlayId = null;
+		recentPlayTransitionCount = 0;
 		if (modalBodyEl) {
 			modalBodyEl.scrollTop = 0;
 		}
@@ -403,6 +418,10 @@
 	)}
 >
 	{#if mediaDetailsModal.isOpen}
+	<div
+		use:smoothResize={{ duration: 240, enabled: !isMobile.current && recentPlayTransitionCount === 0 }}
+		class="relative flex min-h-0 flex-auto flex-col overflow-hidden"
+	>
 	{#if mediaDetailsModal.loading && !data}
 		<div class="flex min-h-0 flex-auto flex-col overflow-hidden" aria-busy="true">
 			<!-- Skeleton hero matching the loaded sheet proportions so height never jumps when data arrives -->
@@ -1138,6 +1157,11 @@
 										<div
 											id={panelId}
 											data-testid={`media-recent-play-detail-${play.id}`}
+											transition:modalBanner={{ duration: 220, slideY: 0 }}
+											onintrostart={onRecentPlayTransitionStart}
+											onintroend={onRecentPlayTransitionEnd}
+											onoutrostart={onRecentPlayTransitionStart}
+											onoutroend={onRecentPlayTransitionEnd}
 											class="flex flex-col gap-3 border-t border-border/70 bg-elevated/80 px-3.5 py-3 text-xs"
 										>
 											<div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -1329,6 +1353,7 @@
 			</Button>
 		</footer>
 	{/if}
+	</div>
 	{/if}
 </dialog>
 

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MediaDetailsResponse, MediaRecentPlayDto } from '$api/types';
@@ -622,7 +622,7 @@ describe('MediaDetailsModal', () => {
 
 		// Expanding the deactivated user's row omits the profile link
 		await fireEvent.click(rowButtons[1]);
-		expect(screen.queryByTestId('media-recent-play-detail-play-active')).toBeNull();
+		await waitFor(() => expect(screen.queryByTestId('media-recent-play-detail-play-active')).toBeNull());
 		const deactivatedDetail = screen.getByTestId('media-recent-play-detail-play-deactivated');
 		expect(deactivatedDetail.querySelector('a[href^="/users/"]')).toBeNull();
 
@@ -737,7 +737,7 @@ describe('MediaDetailsModal', () => {
 			]
 		});
 		await tick();
-		expect(screen.queryByTestId('media-recent-play-detail-ep-play-1')).toBeNull();
+		await waitFor(() => expect(screen.queryByTestId('media-recent-play-detail-ep-play-1')).toBeNull());
 		openSpy.mockRestore();
 	});
 });

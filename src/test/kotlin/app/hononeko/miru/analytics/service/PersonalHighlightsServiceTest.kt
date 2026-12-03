@@ -309,7 +309,7 @@ class PersonalHighlightsServiceTest :
                 val saved = snapshots.find("account:acc-alice", "2026:halloween", "America/New_York").shouldBeRight().shouldNotBeNull()
                 saved.computedAtMs shouldBe fixedNow
                 saved.detectorVersion shouldBe CURRENT_HIGHLIGHTS_DETECTOR_VERSION
-                CURRENT_HIGHLIGHTS_DETECTOR_VERSION shouldBe 5
+                CURRENT_HIGHLIGHTS_DETECTOR_VERSION shouldBe 6
 
                 val alice =
                     MiruPrincipal(
@@ -372,7 +372,7 @@ class PersonalHighlightsServiceTest :
             val stalePayload =
                 PersonalHighlightsSnapshotPayload(
                     window = "evergreen",
-                    title = "Your Highlights",
+                    title = "Highlights & Patterns",
                     theme = null,
                     patterns =
                         listOf(

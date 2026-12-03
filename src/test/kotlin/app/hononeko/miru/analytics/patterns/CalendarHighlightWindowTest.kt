@@ -96,4 +96,12 @@ class CalendarHighlightWindowTest :
             snapshotWindowKey(LocalDate.of(2026, 5, 10), CalendarHighlightWindow.EVERGREEN) shouldBe "2026-05:evergreen"
             snapshotWindowKey(LocalDate.of(2026, 11, 15), CalendarHighlightWindow.EVERGREEN) shouldBe "2026-11:evergreen"
         }
+
+        test("evergreen and seasonal windows expose expected display titles") {
+            CalendarHighlightWindow.EVERGREEN.title shouldBe "Highlights & Patterns"
+            CalendarHighlightWindow.FESTIVE.title shouldBe "Festive Season"
+            CalendarHighlightWindow.HALLOWEEN.title shouldBe "Spooky Season"
+            CalendarHighlightWindow.VALENTINES.title shouldBe "Valentine's Picks"
+            CalendarHighlightWindow.NEW_YEAR.title shouldBe "New Year's Spotlight"
+        }
     })

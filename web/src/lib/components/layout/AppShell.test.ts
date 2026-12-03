@@ -279,42 +279,48 @@ describe('AppShell media server status', () => {
 	});
 
 	it('places the live badge near the mobile logo, server status on the right, and Profile in mobile bottom navigation', async () => {
-		streamsStore.status = 'connected';
-		setServers([plex, jellyfin]);
+		vi.useFakeTimers({ toFake: ['Date'] });
+		try {
+			vi.setSystemTime(new Date(2026, 6, 15)); // Off-season: right header group holds only server status popover
+			streamsStore.status = 'connected';
+			setServers([plex, jellyfin]);
 
-		render(AppShell);
+			render(AppShell);
 
-		const header = document.querySelector('header')!;
-		expect(header.children).toHaveLength(2);
-		const leftGroup = header.children[0] as HTMLElement;
-		const rightGroup = header.children[1] as HTMLElement;
+			const header = document.querySelector('header')!;
+			expect(header.children).toHaveLength(2);
+			const leftGroup = header.children[0] as HTMLElement;
+			const rightGroup = header.children[1] as HTMLElement;
 
-		const brandLink = leftGroup.querySelector('a[href="/"]');
-		const liveBadge = leftGroup.querySelector('[data-badge="status"]');
-		expect(brandLink).toBeTruthy();
-		expect(brandLink?.textContent).toContain('Miru');
-		expect(liveBadge).toBeTruthy();
-		expect(liveBadge?.textContent?.trim()).toBe('Live');
+			const brandLink = leftGroup.querySelector('a[href="/"]');
+			const liveBadge = leftGroup.querySelector('[data-badge="status"]');
+			expect(brandLink).toBeTruthy();
+			expect(brandLink?.textContent).toContain('Miru');
+			expect(liveBadge).toBeTruthy();
+			expect(liveBadge?.textContent?.trim()).toBe('Live');
 
-		const trigger = mobileTrigger()!;
-		expect(rightGroup.contains(trigger)).toBe(true);
-		expect(leftGroup.contains(trigger)).toBe(false);
-		expect(rightGroup.contains(liveBadge)).toBe(false);
-		expect(header.querySelector('button[title]')).toBeNull();
+			const trigger = mobileTrigger()!;
+			expect(rightGroup.contains(trigger)).toBe(true);
+			expect(leftGroup.contains(trigger)).toBe(false);
+			expect(rightGroup.contains(liveBadge)).toBe(false);
+			expect(header.querySelector('button[title]')).toBeNull();
 
-		const mobileNav = screen.getByRole('navigation', { name: 'Mobile navigation' });
-		const profileLink = within(mobileNav).getByRole('link', { name: 'Profile' });
-		expect(profileLink.getAttribute('href')).toBe('/profile');
-		expect(mobileNav.contains(profileLink)).toBe(true);
-		expect(header.contains(profileLink)).toBe(false);
+			const mobileNav = screen.getByRole('navigation', { name: 'Mobile navigation' });
+			const profileLink = within(mobileNav).getByRole('link', { name: 'Profile' });
+			expect(profileLink.getAttribute('href')).toBe('/profile');
+			expect(mobileNav.contains(profileLink)).toBe(true);
+			expect(header.contains(profileLink)).toBe(false);
 
-		// In single-server mode, the live badge stays in the left group beside the logo and the right header cluster hides
-		serversStore.servers = [plex];
-		await tick();
-		expect(leftGroup.contains(header.querySelector('[data-badge="status"]'))).toBe(true);
-		expect(mobileTrigger()).toBeNull();
-		expect(header.children).toHaveLength(1);
-		expect(mobileNav.contains(profileLink)).toBe(true);
+			// In single-server mode off-season, the live badge stays in the left group beside the logo and the right header cluster hides
+			serversStore.servers = [plex];
+			await tick();
+			expect(leftGroup.contains(header.querySelector('[data-badge="status"]'))).toBe(true);
+			expect(mobileTrigger()).toBeNull();
+			expect(header.children).toHaveLength(1);
+			expect(mobileNav.contains(profileLink)).toBe(true);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it('shows Unknown for every server when the last status refresh failed', () => {
@@ -505,10 +511,10 @@ describe('AppShell sign out', () => {
 		expect(within(mobileNav).getByRole('link', { name: /^Profile$/ })).toBeTruthy();
 	});
 
-	it('shows the Year in Review navigation link with seasonal accent during Dec 1–Jan 7 and omits it from the sidebar off-season', () => {
+	it('shows the Year in Review button in desktop sidebar and mobile header during Dec 1–Jan 7 and omits both off-season', () => {
 		vi.useFakeTimers();
 		try {
-			// In-season (Dec 15, 2026) -> visible for regular USER with year pill & seasonal sparkle
+			// In-season (Dec 15, 2026) -> visible in desktop sidebar and mobile header with year pill & seasonal sparkle
 			vi.setSystemTime(new Date(2026, 11, 15));
 			render(AppShell);
 			const desktopNav = screen.getByRole('navigation', { name: 'Primary navigation' });
@@ -516,6 +522,12 @@ describe('AppShell sign out', () => {
 			expect(wrappedLink.getAttribute('href')).toBe('/wrapped');
 			expect(within(wrappedLink).getByTestId('seasonal-wrapped-year').textContent?.trim()).toBe('2026');
 			expect(wrappedLink.querySelector('.miru-seasonal-sparkle')).toBeTruthy();
+			const mobileHeaderWrapped = screen.getByTestId('mobile-header-wrapped-link');
+			expect(mobileHeaderWrapped.getAttribute('href')).toBe('/wrapped');
+			expect(mobileHeaderWrapped.getAttribute('aria-label')).toBe('2026 Year in Review');
+			expect(mobileHeaderWrapped.textContent?.trim()).toBe('2026');
+			expect(mobileHeaderWrapped.className).toContain('miru-seasonal-shimmer');
+			expect(mobileHeaderWrapped.querySelector('.miru-seasonal-sparkle')).toBeTruthy();
 			expect(screen.queryByText(/Wrapped/i)).toBeNull();
 
 			// Early January (Jan 5, 2027) -> still in season and spotlights just-completed 2026
@@ -525,13 +537,15 @@ describe('AppShell sign out', () => {
 			const janNav = screen.getByRole('navigation', { name: 'Primary navigation' });
 			const janLink = within(janNav).getByRole('link', { name: /Year in Review/ });
 			expect(within(janLink).getByTestId('seasonal-wrapped-year').textContent?.trim()).toBe('2026');
+			expect(screen.getByTestId('mobile-header-wrapped-link').textContent?.trim()).toBe('2026');
 
-			// Off-season (Jul 15, 2026) -> omitted from desktop/tablet sidebar (reachable via /profile)
+			// Off-season (Jul 15, 2026) -> omitted from both desktop sidebar and mobile header
 			cleanup();
 			vi.setSystemTime(new Date(2026, 6, 15));
 			render(AppShell);
 			const offSeasonNav = screen.getByRole('navigation', { name: 'Primary navigation' });
 			expect(within(offSeasonNav).queryByRole('link', { name: /Year in Review/ })).toBeNull();
+			expect(screen.queryByTestId('mobile-header-wrapped-link')).toBeNull();
 		} finally {
 			vi.useRealTimers();
 		}
@@ -643,27 +657,26 @@ describe('AppShell mobile Manage sheet', () => {
 		const desktopWrapped = within(desktopNav).getByRole('link', { name: /Year in Review/ });
 		const desktopAdmin = within(desktopNav).getByRole('link', { name: 'Admin' });
 		expect(desktopWrapped.getAttribute('href')).toBe('/wrapped');
+		expect(desktopWrapped.className).toContain('text-primary-text');
 		const desktopWrappedPill = within(desktopWrapped).getByTestId('seasonal-wrapped-year');
 		expect(desktopWrappedPill.textContent?.trim()).toBe('2026');
-		expect(desktopWrappedPill.className).toContain('bg-cyan-soft');
-		expect(desktopWrappedPill.className).toContain('text-cyan-hi');
+		expect(desktopWrappedPill.className).toContain('bg-primary-soft');
+		expect(desktopWrappedPill.className).toContain('text-primary-text');
 		expect(desktopWrappedPill.className).toContain('miru-seasonal-shimmer');
-		expect(desktopWrapped.querySelector('.miru-seasonal-sparkle')?.getAttribute('class')).toContain('text-cyan-hi');
-		expect(desktopWrapped.querySelector('.miru-seasonal-sparkle')?.getAttribute('class')).not.toContain('text-primary-text');
+		expect(desktopWrapped.querySelector('.miru-seasonal-sparkle')?.getAttribute('class')).toContain('text-primary-text');
 		// Divider separates Year in Review from Admin in desktop sidebar
 		expect(desktopAdmin.previousElementSibling?.tagName).toBe('DIV');
 		expect(desktopWrapped.nextElementSibling).toBe(desktopAdmin.previousElementSibling);
 
-		// Collapsed icon rail distinguishes inactive Year in Review with pine chip + shimmer (not active Tabby Orange)
+		// Collapsed icon rail highlights inactive Year in Review with Tabby Ink chip + shimmer
 		await fireEvent.click(screen.getByRole('button', { name: 'Collapse sidebar' }));
 		const collapsedNav = screen.getByRole('navigation', { name: 'Primary navigation' });
 		const collapsedWrapped = within(collapsedNav).getByRole('link', { name: 'Year in Review (2026)' });
 		expect(collapsedWrapped.getAttribute('title')).toBe('Year in Review (2026)');
 		expect(collapsedWrapped.className).toContain('miru-seasonal-shimmer');
-		expect(collapsedWrapped.className).toContain('bg-cyan-soft/55');
-		expect(collapsedWrapped.className).toContain('border-cyan/25');
-		expect(collapsedWrapped.className).toContain('text-cyan-hi');
-		expect(collapsedWrapped.className).not.toContain('text-primary-text');
+		expect(collapsedWrapped.className).toContain('bg-primary-soft/45');
+		expect(collapsedWrapped.className).toContain('border-primary/35');
+		expect(collapsedWrapped.className).toContain('text-primary-text');
 		expect(collapsedWrapped.querySelector('.miru-seasonal-sparkle')).toBeTruthy();
 		await fireEvent.click(screen.getByRole('button', { name: 'Expand sidebar' }));
 		window.localStorage.removeItem('miru-sidebar-collapsed');
@@ -842,7 +855,7 @@ describe('AppShell mobile Manage sheet', () => {
 		expect(within(mobileNav).getByRole('link', { name: 'Profile' }).getAttribute('href')).toBe('/profile');
 	});
 
-	it('marks Profile active on /profile across sidebar and mobile nav, and visually highlights mobile Profile on /wrapped', () => {
+	it('marks Profile active on /profile across sidebar and mobile nav, and marks the mobile header Year in Review button active on /wrapped', () => {
 		vi.useFakeTimers();
 		vi.setSystemTime(new Date(2026, 11, 10));
 		authStore.principal = {
@@ -876,20 +889,28 @@ describe('AppShell mobile Manage sheet', () => {
 		const activeWrappedLink = within(desktopNav).getByRole('link', { name: /Year in Review/ });
 		expect(activeWrappedLink.getAttribute('aria-current')).toBe('page');
 		expect(activeWrappedLink.className).toContain('bg-primary-soft');
+		expect(activeWrappedLink.className).toContain('text-primary-text');
 		expect(activeWrappedLink.querySelector('.miru-seasonal-sparkle')?.getAttribute('class')).toContain('text-primary-text');
-		expect(within(activeWrappedLink).getByTestId('seasonal-wrapped-year').className).toContain('bg-primary-soft');
+		expect(within(activeWrappedLink).getByTestId('seasonal-wrapped-year').className).toContain('bg-surface');
+		expect(within(activeWrappedLink).getByTestId('seasonal-wrapped-year').className).toContain('text-primary-text');
 		expect(within(activeWrappedLink).getByTestId('seasonal-wrapped-year').className).not.toContain('miru-seasonal-shimmer');
 		const sidebarProfileOnWrapped = within(screen.getByTestId('app-sidebar')).getByRole('link', {
 			name: /^viewer User Profile$/
 		});
 		expect(sidebarProfileOnWrapped.getAttribute('aria-current')).toBeNull();
 
+		const mobileHeaderWrapped = screen.getByTestId('mobile-header-wrapped-link');
+		expect(mobileHeaderWrapped.getAttribute('aria-current')).toBe('page');
+		expect(mobileHeaderWrapped.className).toContain('bg-primary-soft');
+		expect(mobileHeaderWrapped.className).toContain('text-primary-text');
+		expect(mobileHeaderWrapped.className).not.toContain('miru-seasonal-shimmer');
+
 		const mobileProfileOnWrapped = within(screen.getByRole('navigation', { name: 'Mobile navigation' })).getByRole(
 			'link',
 			{ name: 'Profile' }
 		);
 		expect(mobileProfileOnWrapped.getAttribute('aria-current')).toBeNull();
-		expect(mobileProfileOnWrapped.getAttribute('data-active')).toBe('true');
+		expect(mobileProfileOnWrapped.getAttribute('data-active')).toBe('false');
 	});
 });
 

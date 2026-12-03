@@ -153,14 +153,16 @@ test.describe('Responsive mobile viewport: bottom navigation, compact cards & us
 		);
 		expect(profileHasOverflow).toBe(false);
 
-		// Open Year in Review directly from the Profile page on mobile without horizontal overflow
-		const wrappedLink = page.getByRole('link', { name: /Years? in Review/ });
-		await expect(wrappedLink).toBeVisible();
-		await wrappedLink.click();
+		// Open Year in Review from the seasonal mobile header button during Dec 1–Jan 7 without horizontal overflow
+		await page.clock.setFixedTime(new Date('2026-12-15T12:00:00Z'));
+		await page.reload();
+		const mobileHeaderWrapped = mobileHeader.getByTestId('mobile-header-wrapped-link');
+		await expect(mobileHeaderWrapped).toBeVisible();
+		await mobileHeaderWrapped.click();
 		await expect(page).toHaveURL(new RegExp(`/wrapped(\\?year=\\d{4})?$`));
 		await expect(page.getByRole('heading', { name: 'Year in Review' })).toBeVisible();
-		// Mobile Profile tab stays visually highlighted on /wrapped
-		await expect(profileLink).toHaveAttribute('data-active', 'true');
+		await expect(mobileHeaderWrapped).toHaveAttribute('aria-current', 'page');
+		await expect(profileLink).toHaveAttribute('data-active', 'false');
 		const wrappedHasOverflow = await page.evaluate(
 			() => document.documentElement.scrollWidth > document.documentElement.clientWidth
 		);

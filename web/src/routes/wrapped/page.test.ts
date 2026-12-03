@@ -17,7 +17,8 @@ vi.mock('$app/state', () => ({
 	page: pageState
 }));
 
-const currentYear = getDefaultWrappedYear();
+const IN_SEASON_DATE = new Date(2026, 11, 15, 12, 0, 0);
+const currentYear = getDefaultWrappedYear(IN_SEASON_DATE);
 
 function makeWrapped(
 	year: number,
@@ -75,6 +76,8 @@ function makeWrapped(
 
 describe('Year in Review (/wrapped)', () => {
 	beforeEach(() => {
+		vi.useFakeTimers({ toFake: ['Date'] });
+		vi.setSystemTime(IN_SEASON_DATE);
 		clearRouteCache();
 		pageState.url = new URL('http://localhost/wrapped');
 		authStore.loading = false;
@@ -94,6 +97,7 @@ describe('Year in Review (/wrapped)', () => {
 	});
 
 	afterEach(() => {
+		vi.useRealTimers();
 		vi.restoreAllMocks();
 		cleanup();
 		clearRouteCache();
@@ -837,65 +841,26 @@ describe('Year in Review (/wrapped)', () => {
 		});
 	});
 
-	it('defaults to the latest completed year and omits the incomplete current year outside Dec 1–Jan 7 unless explicitly deep-linked', async () => {
-		vi.useFakeTimers();
-		try {
-			vi.setSystemTime(new Date(2026, 3, 15, 12, 0, 0)); // Apr 15, 2026 (off-season)
-			const getSpy = vi.spyOn(api, 'GET').mockImplementation((async (_url: string, opts?: { params?: { path?: { year?: number } } }) => {
-				const year = opts?.params?.path?.year ?? 2025;
-				return {
-					data: makeWrapped(year, 10),
-					response: new Response(null, { status: 200 })
-				};
-			}) as never);
+	it('shows the seasonal empty state without fetching wrapped stats outside Dec 1–Jan 7', async () => {
+		vi.setSystemTime(new Date(2026, 3, 15, 12, 0, 0)); // Apr 15, 2026 (off-season)
+		const getSpy = vi.spyOn(api, 'GET');
 
-			render(WrappedPage);
+		render(WrappedPage);
 
-			await waitFor(() => {
-				expect(getSpy).toHaveBeenCalledWith('/api/v1/stats/wrapped/{year}', {
-					params: {
-						path: { year: 2025 },
-						query: expect.objectContaining({ metric: 'plays' })
-					},
-					signal: expect.any(AbortSignal)
-				});
-			});
-			expect(screen.getByRole('radio', { name: '2025' })).toBeTruthy();
-			expect(screen.getByRole('radio', { name: '2024' })).toBeTruthy();
-			expect(screen.getByRole('radio', { name: '2023' })).toBeTruthy();
-			expect(screen.queryByRole('radio', { name: '2026' })).toBeNull();
-
-			// Explicit ?year=2026 deep-link includes 2026 in the picker
-			cleanup();
-			clearRouteCache();
-			pageState.url = new URL('http://localhost/wrapped?year=2026');
-			render(WrappedPage);
-
-			await waitFor(() => {
-				expect(getSpy).toHaveBeenLastCalledWith('/api/v1/stats/wrapped/{year}', {
-					params: {
-						path: { year: 2026 },
-						query: expect.objectContaining({ metric: 'plays' })
-					},
-					signal: expect.any(AbortSignal)
-				});
-			});
-			expect(screen.getByRole('radio', { name: '2026' })).toBeTruthy();
-			expect(screen.getByRole('radio', { name: '2025' })).toBeTruthy();
-		} finally {
-			vi.useRealTimers();
-		}
+		expect(screen.getByText('Year in Review returns December 1')).toBeTruthy();
+		expect(screen.getByRole('link', { name: 'Back to Live Activity' }).getAttribute('href')).toBe('/');
+		expect(screen.queryByRole('radiogroup', { name: 'Year in Review year' })).toBeNull();
+		expect(getSpy).not.toHaveBeenCalled();
 	});
 
-	it('updates default selected year reactively when profile timezone loads across the Dec 1 season boundary', async () => {
-		vi.useFakeTimers({ toFake: ['Date'] });
+	it('unlocks Year in Review reactively when profile timezone loads across the Dec 1 season boundary', async () => {
 		try {
-			// 2026-11-30T23:30:00Z is Nov 30 in UTC (default 2025) and Dec 1 in Asia/Tokyo (default 2026)
+			// 2026-11-30T23:30:00Z is Nov 30 in UTC (off-season) and Dec 1 in Asia/Tokyo (in-season 2026)
 			vi.setSystemTime(new Date('2026-11-30T23:30:00.000Z'));
 			preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES, timeZone: 'UTC' };
 
 			const getSpy = vi.spyOn(api, 'GET').mockImplementation((async (_url: string, opts?: { params?: { path?: { year?: number } } }) => {
-				const year = opts?.params?.path?.year ?? 2025;
+				const year = opts?.params?.path?.year ?? 2026;
 				return {
 					data: makeWrapped(year, 10),
 					response: new Response(null, { status: 200 })
@@ -904,18 +869,10 @@ describe('Year in Review (/wrapped)', () => {
 
 			render(WrappedPage);
 
-			await waitFor(() => {
-				expect(getSpy).toHaveBeenCalledWith('/api/v1/stats/wrapped/{year}', {
-					params: {
-						path: { year: 2025 },
-						query: expect.objectContaining({ tz: 'UTC' })
-					},
-					signal: expect.any(AbortSignal)
-				});
-			});
-			expect(screen.queryByRole('radio', { name: '2026' })).toBeNull();
+			expect(screen.getByText('Year in Review returns December 1')).toBeTruthy();
+			expect(getSpy).not.toHaveBeenCalled();
 
-			// Async preferences load sets Asia/Tokyo: defaultWrappedYear flips to 2026 and fetches 2026 automatically
+			// Async preferences load sets Asia/Tokyo: wrappedSeason flips to true and fetches 2026 automatically
 			preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES, timeZone: 'Asia/Tokyo' };
 			await waitFor(() => {
 				expect(getSpy).toHaveBeenLastCalledWith('/api/v1/stats/wrapped/{year}', {
@@ -928,7 +885,6 @@ describe('Year in Review (/wrapped)', () => {
 			});
 			expect(screen.getByRole('radio', { name: '2026' }).getAttribute('aria-checked')).toBe('true');
 		} finally {
-			vi.useRealTimers();
 			preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES };
 		}
 	});

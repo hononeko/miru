@@ -53,7 +53,6 @@
 		resolveEffectiveTimeZone,
 		resolvePersonalHighlightsScopeKey
 	} from '$lib/wrappedHighlights';
-	import { getWrappedSeasonYear, isWrappedSeason } from '$lib/wrappedSeason';
 	import { authStore } from '$stores/auth.svelte';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
@@ -124,8 +123,6 @@
 	let displayNameError = $state<string | null>(null);
 	let displayNameSuccess = $state<string | null>(null);
 
-	const wrappedSeason = $derived(isWrappedSeason(new Date(), preferencesStore.prefs.timeZone));
-	const wrappedSeasonYear = $derived(getWrappedSeasonYear(new Date(), preferencesStore.prefs.timeZone));
 	const highlightsScopeKey = $derived(resolvePersonalHighlightsScopeKey(authStore));
 	const effectiveTimeZone = $derived(resolveEffectiveTimeZone(preferencesStore.prefs.timeZone));
 
@@ -234,47 +231,19 @@
 
 	const ssoProviderName = $derived(authStore.oidcDisplayName?.trim() || 'SSO');
 
-	const showYearInReview = $derived(!authStore.isUnlinkedUser && authStore.authenticated);
+	const displayedPatterns = $derived((highlights?.patterns ?? []).slice(0, 3));
 
-	const yearInReviewSubtitle = $derived(
-		authStore.isAdmin && (authStore.principal?.linkedMediaUserIds?.length ?? 0) === 0
-			? 'View server-wide annual playback highlights'
-			: 'View your annual playback highlights'
-	);
-
-	const effectiveYearInReviewSeason = $derived(
-		highlights?.isYearInReviewSeason ?? wrappedSeason
-	);
-
-	const effectiveYearInReviewYear = $derived(
-		highlights?.yearInReviewYear ?? wrappedSeasonYear
-	);
-
-	const yearInReviewHref = $derived(
-		effectiveYearInReviewSeason ? `/wrapped?year=${effectiveYearInReviewYear}` : '/wrapped'
-	);
-
-	const displayedPatterns = $derived(
-		effectiveYearInReviewSeason
-			? (highlights?.patterns ?? []).slice(0, 2)
-			: (highlights?.patterns ?? []).slice(0, 3)
+	const showHighlightsSection = $derived(
+		!authStore.isUnlinkedUser && authStore.authenticated && displayedPatterns.length > 0
 	);
 
 	const highlightsThemeAccent = $derived(
 		highlights?.theme ? getPatternThemeAccent(highlights.theme) : null
 	);
 
-	const highlightsTitle = $derived(
-		effectiveYearInReviewSeason
-			? 'Year in Review'
-			: highlights?.title?.trim() || 'Your Highlights'
-	);
+	const highlightsTitle = $derived(highlights?.title?.trim() || 'Highlights & Patterns');
 
-	const highlightsSubtitle = $derived(
-		effectiveYearInReviewSeason
-			? yearInReviewSubtitle
-			: 'Personal playback highlights across your servers'
-	);
+	const highlightsSubtitle = 'Personal playback highlights across your servers';
 
 	const showDashboardHighlightsControl = $derived(
 		resolvePersonalHighlightsScopeKey(authStore) !== null
@@ -722,53 +691,44 @@
 <div class="flex flex-col gap-5">
 	<PageHeader title="Profile" subtitle={pageSubtitle} />
 
-	{#if showYearInReview}
-		{#if displayedPatterns.length > 0}
-			<section
-				aria-labelledby="profile-highlights-heading"
-				data-highlights-window={highlights?.window ?? 'evergreen'}
-				use:smoothResize
-				class="flex min-w-0 flex-col gap-3.5 rounded-xl border border-border bg-surface p-4 shadow-xs sm:p-5 dark:shadow-none"
-			>
-				<div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-2.5">
-					<div class="flex min-w-0 flex-1 basis-[200px] items-center gap-3.5">
-						{#if effectiveYearInReviewSeason}
-							<span
-								class="miru-seasonal-shimmer flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-cyan/25 bg-cyan-soft text-cyan-hi"
-							>
-								<Sparkles aria-hidden="true" class="miru-seasonal-sparkle h-4.5 w-4.5" />
-							</span>
-						{:else if highlights?.theme && highlightsThemeAccent}
-							<span
-								class={cn(
-									'flex h-10 w-10 shrink-0 items-center justify-center rounded-lg',
-									highlightsThemeAccent.iconWrapClass
-								)}
-							>
-								<WrappedPatternIcon theme={highlights.theme} class="h-4.5 w-4.5" />
-							</span>
-						{:else}
-							<span
-								class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-cyan-soft text-cyan-hi"
-							>
-								<Sparkles aria-hidden="true" class="h-4.5 w-4.5" />
-							</span>
-						{/if}
-						<div class="flex min-w-0 flex-col gap-0.5">
-							<h2
-								id="profile-highlights-heading"
-								class="flex flex-wrap items-center gap-2 font-heading text-sm font-semibold text-fg-primary"
-							>
-								<span>{highlightsTitle}</span>
-								{#if effectiveYearInReviewSeason}
-									<Tag tone="cyan" mono>{effectiveYearInReviewYear}</Tag>
-								{/if}
-							</h2>
-							<p class="text-xs text-fg-secondary">
-								{highlightsSubtitle}
-							</p>
-						</div>
+	{#if showHighlightsSection}
+		<section
+			aria-labelledby="profile-highlights-heading"
+			data-highlights-window={highlights?.window ?? 'evergreen'}
+			use:smoothResize
+			class="flex min-w-0 flex-col gap-3.5 rounded-xl border border-border bg-surface p-4 shadow-xs sm:p-5 dark:shadow-none"
+		>
+			<div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-2.5">
+				<div class="flex min-w-0 flex-1 basis-[200px] items-center gap-3.5">
+					{#if highlights?.theme && highlightsThemeAccent}
+						<span
+							class={cn(
+								'flex h-10 w-10 shrink-0 items-center justify-center rounded-lg',
+								highlightsThemeAccent.iconWrapClass
+							)}
+						>
+							<WrappedPatternIcon theme={highlights.theme} class="h-4.5 w-4.5" />
+						</span>
+					{:else}
+						<span
+							class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-cyan-soft text-cyan-hi"
+						>
+							<Sparkles aria-hidden="true" class="h-4.5 w-4.5" />
+						</span>
+					{/if}
+					<div class="flex min-w-0 flex-col gap-0.5">
+						<h2
+							id="profile-highlights-heading"
+							class="flex flex-wrap items-center gap-2 font-heading text-sm font-semibold text-fg-primary"
+						>
+							<span>{highlightsTitle}</span>
+						</h2>
+						<p class="text-xs text-fg-secondary">
+							{highlightsSubtitle}
+						</p>
 					</div>
+				</div>
+				{#if canRestoreDashboardHighlights || showRestoredHighlightsConfirmation}
 					<div class="flex min-w-0 flex-wrap items-center gap-1.5">
 						{#if canRestoreDashboardHighlights}
 							<button
@@ -788,81 +748,35 @@
 								<span>Shown on Live Activity</span>
 							</span>
 						{/if}
-						<a
-							href={yearInReviewHref}
-							class={cn(
-								'inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-lg px-2.5 py-1.5 font-heading text-xs font-semibold transition-colors duration-150 ease-[var(--ease-out-quart)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none [-webkit-tap-highlight-color:transparent]',
-								effectiveYearInReviewSeason
-									? 'text-cyan-hi hover:bg-cyan-soft'
-									: 'text-fg-secondary hover:bg-elevated hover:text-fg-primary'
-							)}
-						>
-							<span>{effectiveYearInReviewSeason ? 'See all in Year in Review' : 'Past Years in Review'}</span>
-							<span aria-hidden="true">→</span>
-						</a>
 					</div>
-				</div>
+				{/if}
+			</div>
 
-				<div
-					class={cn(
-						'grid gap-2.5',
-						displayedPatterns.length >= 3
-							? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3'
-							: displayedPatterns.length === 2
-								? 'grid-cols-1 sm:grid-cols-2'
-								: 'grid-cols-1'
-					)}
-				>
-					{#each displayedPatterns as pattern (pattern.id)}
-						<HighlightPatternCard
-							eyebrow={formatPatternEyebrow(pattern.eyebrow, pattern.kind)}
-							headline={pattern.headline}
-							subtitle={pattern.subtitle}
-							metricLabel={pattern.metricLabel}
-							kind={pattern.kind}
-							theme={pattern.theme}
-							mediaRef={pattern.mediaRef}
-							surface="row"
-							onselect={openPatternMedia}
-						/>
-					{/each}
-				</div>
-			</section>
-		{:else}
-			<a
-				href={yearInReviewHref}
-				class="group flex min-h-[60px] items-center justify-between gap-3 rounded-xl border border-border bg-surface p-4 text-left shadow-xs transition-[background-color,border-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:-translate-y-px hover:border-border-strong active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:hover:translate-y-0 motion-reduce:active:scale-100 dark:shadow-none [-webkit-tap-highlight-color:transparent]"
+			<div
+				class={cn(
+					'grid gap-2.5',
+					displayedPatterns.length >= 3
+						? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3'
+						: displayedPatterns.length === 2
+							? 'grid-cols-1 sm:grid-cols-2'
+							: 'grid-cols-1'
+				)}
 			>
-				<span class="flex min-w-0 items-center gap-3.5">
-					<span
-						class={cn(
-							'flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-cyan-soft text-cyan-hi',
-							effectiveYearInReviewSeason && 'miru-seasonal-shimmer border border-cyan/25'
-						)}
-					>
-						<Sparkles
-							aria-hidden="true"
-							class={cn('h-4.5 w-4.5', effectiveYearInReviewSeason && 'miru-seasonal-sparkle')}
-						/>
-					</span>
-					<span class="flex min-w-0 flex-col gap-0.5">
-						<span class="flex flex-wrap items-center gap-2 font-heading text-sm font-semibold text-fg-primary">
-							<span>Year in Review</span>
-							{#if effectiveYearInReviewSeason}
-								<Tag tone="cyan" mono>{effectiveYearInReviewYear}</Tag>
-							{/if}
-						</span>
-						<span class="text-xs text-fg-secondary">
-							{yearInReviewSubtitle}
-						</span>
-					</span>
-				</span>
-				<ChevronRight
-					aria-hidden="true"
-					class="h-4 w-4 shrink-0 text-fg-muted transition-[color,transform] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-fg-primary motion-reduce:transition-none motion-reduce:group-hover:translate-x-0"
-				/>
-			</a>
-		{/if}
+				{#each displayedPatterns as pattern (pattern.id)}
+					<HighlightPatternCard
+						eyebrow={formatPatternEyebrow(pattern.eyebrow, pattern.kind)}
+						headline={pattern.headline}
+						subtitle={pattern.subtitle}
+						metricLabel={pattern.metricLabel}
+						kind={pattern.kind}
+						theme={pattern.theme}
+						mediaRef={pattern.mediaRef}
+						surface="row"
+						onselect={openPatternMedia}
+					/>
+				{/each}
+			</div>
+		</section>
 	{/if}
 
 	{#snippet displayAndAnalyticsSection()}

@@ -917,7 +917,7 @@
 	background: linear-gradient(
 		110deg,
 		transparent 30%,
-		color-mix(in srgb, var(--accent-cyan-hi) 22%, transparent) 50%,
+		color-mix(in srgb, var(--primary) 22%, transparent) 50%,
 		transparent 70%
 	);
 	transform: translateX(-140%);

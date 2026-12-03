@@ -519,7 +519,7 @@ const NEUTRAL_PATTERN_ACCENT: WrappedPatternThemeAccent = {
 	theme: null,
 	borderClass: 'border-border',
 	iconWrapClass: 'bg-elevated text-fg-secondary',
-	metricClass: 'text-fg-secondary'
+	metricClass: 'text-cyan-hi'
 };
 
 const PATTERN_THEME_ACCENTS: Readonly<Record<WrappedPatternTheme, WrappedPatternThemeAccent>> = {

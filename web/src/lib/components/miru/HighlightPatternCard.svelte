@@ -65,18 +65,21 @@
 
 	const containerClasses = $derived.by(() => {
 		const spacing = compact ? 'gap-2.5 px-3 py-2.5' : surface === 'row' ? 'gap-3 px-3.5 py-3' : 'gap-3 p-4';
+		const alignment = compact ? 'items-start' : 'items-stretch';
 		if (surface === 'card') {
 			return cn(
-				'flex min-w-0 items-start rounded-xl border bg-surface shadow-xs dark:shadow-none',
+				'flex min-w-0 rounded-xl border bg-surface shadow-xs dark:shadow-none',
+				alignment,
 				spacing,
 				accent.borderClass,
 				isInteractive &&
-					'group w-full cursor-pointer text-left transition-[background-color,border-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:-translate-y-px hover:border-border-strong hover:bg-elevated/50 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:hover:translate-y-0 motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent]',
+					'group w-full cursor-pointer text-left transition-[background-color,border-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:-translate-y-px hover:border-border-strong hover:bg-elevated/45 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:hover:translate-y-0 motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent]',
 				className
 			);
 		}
 		return cn(
-			'flex min-w-0 items-start rounded-lg bg-elevated',
+			'flex min-w-0 rounded-lg bg-elevated',
+			alignment,
 			spacing,
 			isInteractive &&
 				'group w-full cursor-pointer text-left transition-[background-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent]',
@@ -92,12 +95,12 @@
 			serverId={mediaRef.serverId}
 			alt=""
 			fallbackLabel={mediaRef.title || headline}
-			class="h-[54px] w-9 shrink-0 rounded-md overflow-hidden"
+			class="h-[54px] w-9 shrink-0 self-start overflow-hidden rounded-md ring-1 ring-border/70"
 		/>
 	{:else}
 		<span
 			class={cn(
-				'flex shrink-0 items-center justify-center',
+				'flex shrink-0 self-start items-center justify-center',
 				compact ? 'h-7 w-7 rounded-md' : 'h-8 w-8 rounded-lg',
 				iconWrapClass
 			)}
@@ -108,7 +111,7 @@
 
 	<div class={cn('flex min-w-0 flex-1 flex-col', compact ? 'gap-0.5' : 'gap-1')}>
 		<div class="flex items-center justify-between gap-2">
-			<span class="truncate font-heading text-xs font-semibold uppercase tracking-wider text-fg-secondary">
+			<span class="truncate font-heading text-xs font-semibold uppercase tracking-wider text-fg-muted">
 				{eyebrow}
 			</span>
 			{#if isInteractive}
@@ -137,8 +140,8 @@
 		{/if}
 		<span
 			class={cn(
-				'mt-0.5 font-mono text-xs font-medium tabular-nums',
-				compact && 'block truncate',
+				'font-mono text-xs font-semibold tabular-nums',
+				compact ? 'mt-0.5 block truncate' : 'mt-auto pt-1.5',
 				accent.metricClass
 			)}
 		>

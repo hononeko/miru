@@ -326,6 +326,7 @@ test.describe('Music plays across Live, History, Codecs & Year in Review', () =>
 
 		// 5. Year in Review separates music into Most Played Music and keeps it out of Most Rewatched
 		const currentYear = new Date().getUTCFullYear();
+		await page.clock.setFixedTime(new Date(`${currentYear}-12-15T12:00:00Z`));
 		await page.goto(`${miru.baseUrl}/wrapped?year=${currentYear}`);
 		const musicCard = page.getByRole('region', { name: `Most Played Music (${currentYear})` });
 		await expect(musicCard).toBeVisible();

@@ -115,6 +115,7 @@ test.describe('Accessibility: no WCAG 2.2 AA violations', () => {
 					viewport: { width: viewport.width, height: viewport.height }
 				});
 				const page = await context.newPage();
+				await page.clock.setFixedTime(new Date(`${new Date().getUTCFullYear()}-12-15T12:00:00Z`));
 				const found: Record<string, unknown> = {};
 				// Check /login before authenticating
 				await page.goto(`${miru.baseUrl}/login`);

@@ -24,6 +24,7 @@
 	import ConfirmDialog from '$components/ui/ConfirmDialog.svelte';
 	import OverlayScrollbar from '$components/ui/OverlayScrollbar.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
+	import Select from '$components/ui/Select.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import MediaUserPicker from './MediaUserPicker.svelte';
@@ -1146,21 +1147,19 @@
 													Import avatar from server
 												</label>
 												<div class="flex flex-col items-stretch gap-2 sm:flex-row sm:items-center">
-													<select
+													<Select
 														id="manage-account-import-server"
-														value={manageImportServerId}
-														onchange={(e) => {
-															manageImportServerId = e.currentTarget.value;
-														}}
+														ariaLabel="Import avatar from server"
+														size="md"
+														openUpOnMobile
 														disabled={avatarBusy}
-														class="min-w-0 flex-1 rounded-lg border border-input-border bg-canvas px-3 py-2 text-xs text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
-													>
-														{#each linkedMediaUsers as mu (mu.id)}
-															<option value={mu.serverId}>
-																{mu.serverName || mu.serverId} ({mu.displayName || mu.username})
-															</option>
-														{/each}
-													</select>
+														options={linkedMediaUsers.map((mu) => ({
+															value: mu.serverId,
+															label: `${mu.serverName || mu.serverId} (${mu.displayName || mu.username})`
+														}))}
+														bind:value={manageImportServerId}
+														class="min-w-0 text-xs font-normal sm:flex-1"
+													/>
 													<Button
 														type="button"
 														variant="outline"
@@ -1726,27 +1725,30 @@
 																		</div>
 																	</div>
 																{/if}
-																<label class="flex flex-col gap-1">
-																<span class="font-heading text-xs font-semibold text-fg-primary">
-																	Target Account
-																</span>
-																<select
-																	bind:value={mergeTargetId}
-																	onchange={() => {
-																		mergeReplaceConflicts = false;
-																		mergeError = null;
-																	}}
-																	class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-xs text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
-																>
-																	{#each realAccounts as acc (acc.id)}
-																		<option value={acc.id}>
-																			{acc.displayName
-																				? `${acc.displayName} (@${acc.username})`
-																				: `@${acc.username}`} ({acc.authProvider})
-																		</option>
-																	{/each}
-																</select>
-																</label>
+																<div class="flex flex-col gap-1">
+																	<label
+																		for="manage-account-merge-target"
+																		class="font-heading text-xs font-semibold text-fg-primary"
+																	>
+																		Target Account
+																	</label>
+																	<Select
+																		id="manage-account-merge-target"
+																		ariaLabel="Target Account"
+																		size="md"
+																		openUpOnMobile
+																		options={realAccounts.map((acc) => ({
+																			value: acc.id,
+																			label: `${acc.displayName ? `${acc.displayName} (@${acc.username})` : `@${acc.username}`} (${acc.authProvider})`
+																		}))}
+																		bind:value={mergeTargetId}
+																		onchange={() => {
+																			mergeReplaceConflicts = false;
+																			mergeError = null;
+																		}}
+																		class="text-xs font-normal"
+																	/>
+																</div>
 															</div>
 															{#if mergeConflictingServerNames.length > 0 || mergeError}
 																<label

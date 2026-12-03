@@ -28,6 +28,7 @@
 	import ActionMenu, { type ActionMenuItem } from '$components/ui/ActionMenu.svelte';
 	import ConfirmDialog from '$components/ui/ConfirmDialog.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
+	import Select from '$components/ui/Select.svelte';
 	import { createLogArrivalsTracker } from '$lib/logArrivals.svelte';
 	import { easeOutQuart, logEventIn, logEventOut, modalBanner, motionDuration } from '$lib/motion';
 	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
@@ -650,7 +651,10 @@
 	</section>
 
 	<!-- Recent Deliveries -->
-	<section class="overflow-hidden rounded-xl border border-border bg-surface shadow-xs dark:shadow-none">
+	<section
+		use:smoothResize={{ duration: 220 }}
+		class="overflow-hidden rounded-xl border border-border bg-surface shadow-xs dark:shadow-none"
+	>
 		<div class="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3.5">
 			<div class="flex items-center gap-2">
 				<h3 class="font-heading text-sm font-semibold text-fg-primary">Recent Deliveries</h3>
@@ -668,17 +672,18 @@
 				/>
 
 				{#if targets.length > 0}
-					<select
-						aria-label="Filter deliveries by target"
+					<Select
+						ariaLabel="Filter deliveries by target"
+						size="sm"
+						surface="canvas"
+						fullWidth={false}
+						options={[
+							{ value: 'ALL', label: 'All targets' },
+							...targets.map((t) => ({ value: t.id, label: t.name }))
+						]}
 						value={deliveryTargetFilter}
-						onchange={(e) => void loadDeliveries(deliveryStatusFilter, e.currentTarget.value, 0)}
-						class="h-8 rounded-lg border border-input-border bg-canvas px-2 py-1 text-xs text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
-					>
-						<option value="ALL">All targets</option>
-						{#each targets as t (t.id)}
-							<option value={t.id}>{t.name}</option>
-						{/each}
-					</select>
+						onchange={(next) => void loadDeliveries(deliveryStatusFilter, next, 0)}
+					/>
 				{/if}
 
 				<Button
@@ -716,7 +721,6 @@
 			</div>
 		{:else}
 			<div
-				use:smoothResize={{ enabled: deliveryArrivals.hasArrivals }}
 				class={cn('divide-y divide-border transition-opacity duration-150', refreshingDeliveries && 'opacity-65')}
 			>
 				{#each deliveries as item (item.id)}
@@ -788,7 +792,7 @@
 						</div>
 
 						{#if item.errorMessage}
-							<div id={`webhook-delivery-error-${item.id}`} use:smoothResize={{ duration: 200 }}>
+							<div id={`webhook-delivery-error-${item.id}`}>
 								{#if errorExpanded}
 									<p class="animate-panel-in rounded-lg bg-danger-soft px-3 py-1.5 font-mono text-xs text-danger">
 										{item.errorMessage}

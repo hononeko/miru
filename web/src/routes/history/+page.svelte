@@ -17,6 +17,8 @@
 	import Timestamp from '$components/ui/Timestamp.svelte';
 	import PlayRow from '$components/miru/PlayRow.svelte';
 	import Button, { buttonVariants } from '$components/ui/Button.svelte';
+	import DatePicker from '$components/ui/DatePicker.svelte';
+	import Select, { type SelectOption } from '$components/ui/Select.svelte';
 	import Sheet from '$components/ui/Sheet.svelte';
 	import PlayDetailContent from '$components/miru/PlayDetailContent.svelte';
 	import HistoryAnalyticsSection from '$components/miru/HistoryAnalyticsSection.svelte';
@@ -48,6 +50,21 @@
 	} from '$lib/utils';
 
 	type MediaFilter = '' | 'movie' | 'episode' | 'track' | 'clip' | 'live_tv';
+
+	const MEDIA_TYPE_OPTIONS: ReadonlyArray<SelectOption<MediaFilter>> = [
+		{ value: '', label: 'All Types' },
+		{ value: 'movie', label: 'Movies' },
+		{ value: 'episode', label: 'Episodes' },
+		{ value: 'track', label: 'Music' },
+		{ value: 'live_tv', label: 'Live TV' }
+	];
+
+	const DECISION_OPTIONS: ReadonlyArray<SelectOption<string>> = [
+		{ value: '', label: 'All Decisions' },
+		{ value: 'direct_play', label: 'Direct Play' },
+		{ value: 'direct_stream', label: 'Direct Stream' },
+		{ value: 'transcode', label: 'Transcode' }
+	];
 	type DecisionFilter = '' | 'direct_play' | 'direct_stream' | 'transcode';
 	type SortField = 'stopped_at' | 'title' | 'watched_duration' | 'completion_percent';
 	type SortDirection = 'asc' | 'desc';
@@ -99,7 +116,6 @@
 	let pageJumpInput = $state<string | number>('1');
 	let jumpDate = $state('');
 	let maxJumpDate = $state(formatLocalIsoDate());
-	let jumpDateInputEl: HTMLInputElement | undefined = $state();
 	let jumpingToDate = $state(false);
 	let jumpStatus = $state<string | null>(null);
 	let playbackLogEl: HTMLElement | undefined = $state();
@@ -297,7 +313,6 @@
 		if (trimmed > today) {
 			abortJumpRequest();
 			jumpingToDate = false;
-			if (jumpDateInputEl) jumpDateInputEl.value = jumpDate;
 			jumpStatus = 'Select today or an earlier date';
 			return;
 		}
@@ -736,87 +751,80 @@
 
 		<div class="flex flex-wrap items-center gap-2">
 			{#if authStore.isAdmin}
-				<select
+				<Select
+					options={[
+						{ value: '', label: 'All Users' },
+						...users.map((u) => ({ value: u.id, label: u.displayName || u.username }))
+					]}
 					value={userId}
-					onchange={(e) => {
-						userId = e.currentTarget.value;
+					onchange={(next) => {
+						userId = next;
 						jumpStatus = null;
 						pageNum = 1;
 					}}
-					aria-label="Filter by user"
-					class="h-9 rounded-lg border border-input-border bg-surface px-2.5 text-sm font-medium text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
-				>
-					<option value="">All Users</option>
-					{#each users as u}
-						<option value={u.id}>{u.displayName || u.username}</option>
-					{/each}
-				</select>
+					ariaLabel="Filter by user"
+					size="md"
+					surface="surface"
+					fullWidth={false}
+				/>
 			{/if}
 
-			<select
+			<Select
+				options={MEDIA_TYPE_OPTIONS}
 				bind:value={mediaType}
 				onchange={() => {
 					jumpStatus = null;
 					pageNum = 1;
 				}}
-				aria-label="Filter by media type"
-				class="h-9 rounded-lg border border-input-border bg-surface px-2.5 text-sm font-medium text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
-			>
-				<option value="">All Types</option>
-				<option value="movie">Movies</option>
-				<option value="episode">Episodes</option>
-				<option value="track">Music</option>
-				<option value="live_tv">Live TV</option>
-			</select>
+				ariaLabel="Filter by media type"
+				size="md"
+				surface="surface"
+				fullWidth={false}
+			/>
 
-			<select
+			<Select
+				options={DECISION_OPTIONS}
 				bind:value={decision}
 				onchange={() => {
 					jumpStatus = null;
 					pageNum = 1;
 				}}
-				aria-label="Filter by stream decision"
-				class="h-9 rounded-lg border border-input-border bg-surface px-2.5 text-sm font-medium text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
-			>
-				<option value="">All Decisions</option>
-				<option value="direct_play">Direct Play</option>
-				<option value="direct_stream">Direct Stream</option>
-				<option value="transcode">Transcode</option>
-			</select>
+				ariaLabel="Filter by stream decision"
+				size="md"
+				surface="surface"
+				fullWidth={false}
+			/>
 
 			<div class="flex items-center gap-1.5">
 				<label for="history-jump-date" class="whitespace-nowrap text-xs font-medium text-fg-muted">
 					Jump to date
 				</label>
-				<input
+				<DatePicker
 					id="history-jump-date"
-					bind:this={jumpDateInputEl}
-					type="date"
-					max={maxJumpDate}
+					ariaLabel="Jump to date"
 					value={jumpDate}
-					aria-busy={jumpingToDate || undefined}
-					onfocus={() => (maxJumpDate = formatLocalIsoDate())}
-					onpointerdown={() => (maxJumpDate = formatLocalIsoDate())}
-					onchange={(e) => void jumpToDate(e.currentTarget.value)}
-					aria-label="Jump to date"
-					class="h-9 rounded-lg border border-input-border bg-surface px-2.5 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+					max={maxJumpDate}
+					today={maxJumpDate}
+					busy={jumpingToDate}
+					onopen={() => (maxJumpDate = formatLocalIsoDate())}
+					onchange={(next) => void jumpToDate(next)}
 				/>
 			</div>
 
 			<!-- The compact cards below md have no column headers to sort by -->
 			<div class="flex items-center gap-2 md:hidden">
-				<select
+				<Select
+					options={COLUMNS.filter((column): column is typeof column & { sort: SortField } => Boolean(column.sort)).map((column) => ({
+						value: column.sort,
+						label: `Sort: ${column.label}`
+					}))}
 					value={sortBy}
-					onchange={(e) => sortByField(e.currentTarget.value as SortField)}
-					aria-label="Sort by"
-					class="h-9 rounded-lg border border-input-border bg-surface px-2.5 text-sm font-medium text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
-				>
-					{#each COLUMNS as column (column.label)}
-						{#if column.sort}
-							<option value={column.sort}>Sort: {column.label}</option>
-						{/if}
-					{/each}
-				</select>
+					onchange={(next) => sortByField(next)}
+					ariaLabel="Sort by"
+					size="md"
+					surface="surface"
+					fullWidth={false}
+				/>
 				<Button
 					variant="outline"
 					size="icon"

@@ -22,6 +22,7 @@
 	import Button, { buttonVariants } from '$components/ui/Button.svelte';
 	import PageHeader from '$components/ui/PageHeader.svelte';
 	import SegmentedControl from '$components/ui/SegmentedControl.svelte';
+	import Select, { type SelectOption } from '$components/ui/Select.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import HighlightPatternCard, {
 		type HighlightPatternCardMediaRef
@@ -175,6 +176,10 @@
 	const timeZoneOptions = $derived(
 		getSupportedTimeZones([detectedBrowserTimeZone, preferencesStore.prefs.timeZone, draft.timeZone])
 	);
+	const timeZoneSelectOptions = $derived<SelectOption<string>[]>([
+		{ value: '', label: autoTimeZoneLabel },
+		...timeZoneOptions.map((tz) => ({ value: tz, label: tz }))
+	]);
 	let dirtyPrefs = $state(false);
 	let previewSampleMs = $state(Date.now());
 	let savingPreferences = $state(false);
@@ -880,44 +885,46 @@
 							/>
 						</div>
 
-						<label class="flex flex-col gap-1.5">
-							<span class="text-xs font-medium text-fg-secondary">Date Layout</span>
-							<select
-								value={draft.dateFormat}
-								onchange={(e) => {
-									draft.dateFormat = (e.currentTarget as HTMLSelectElement).value as DateFormatPreference;
+						<div class="flex flex-col gap-1.5">
+							<label for="profile-date-format" class="text-xs font-medium text-fg-secondary">
+								Date Layout
+							</label>
+							<Select
+								id="profile-date-format"
+								ariaLabel="Date layout"
+								size="md"
+								options={DATE_OPTIONS}
+								value={draft.dateFormat ?? 'iso'}
+								onchange={(next) => {
+									draft.dateFormat = next;
 									markPrefsDirty();
 								}}
-								aria-label="Date layout"
-								class="h-[38px] rounded-lg border border-input-border bg-canvas px-3 text-xs font-medium text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
-							>
-								{#each DATE_OPTIONS as opt}
-									<option value={opt.value}>{opt.label}</option>
-								{/each}
-							</select>
-						</label>
+								class="h-[38px] text-xs"
+							/>
+						</div>
 					</div>
 
-					<label class="flex flex-col gap-1.5">
-						<span class="text-xs font-medium text-fg-secondary">Timezone</span>
-						<select
+					<div class="flex flex-col gap-1.5">
+						<label for="profile-timezone" class="text-xs font-medium text-fg-secondary">
+							Timezone
+						</label>
+						<Select
+							id="profile-timezone"
+							ariaLabel="Timezone"
+							size="md"
+							mono
+							options={timeZoneSelectOptions}
 							value={draft.timeZone}
-							onchange={(e) => {
-								draft.timeZone = (e.currentTarget as HTMLSelectElement).value;
+							onchange={(next) => {
+								draft.timeZone = next;
 								markPrefsDirty();
 							}}
-							aria-label="Timezone"
-							class="h-[38px] w-full rounded-lg border border-input-border bg-canvas px-3 font-mono text-xs font-medium text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
-						>
-							<option value="">{autoTimeZoneLabel}</option>
-							{#each timeZoneOptions as tz (tz)}
-								<option value={tz}>{tz}</option>
-							{/each}
-						</select>
+							class="h-[38px] text-xs"
+						/>
 						<p class="text-xs text-fg-muted">
 							Used for timestamps, analytics charts, scheduled task run times, and highlights; overrides browser detection when set.
 						</p>
-					</label>
+					</div>
 
 					<div class="flex items-center justify-between gap-3 py-0.5">
 						<div class="min-w-0">

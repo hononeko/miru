@@ -116,7 +116,8 @@ test.describe.serial('Unclaimed profiles E2E (cross-server linking, activate, me
 			.getByRole('tab', { name: 'Promote & Danger' })
 			.click();
 		await mergeDialog.getByRole('button', { name: 'Merge' }).click();
-		await mergeDialog.locator('select').last().selectOption({ label: 'Unified Bob (@unified_bob) (LOCAL)' });
+		await mergeDialog.getByLabel('Target Account').click();
+		await page.getByRole('option', { name: 'Unified Bob (@unified_bob) (LOCAL)' }).click();
 		const conflictBox = mergeDialog.locator('input[type="checkbox"]').last();
 		if (await conflictBox.isVisible()) {
 			const isConflict = await mergeDialog.getByText(/Replace target account's existing link/).isVisible();

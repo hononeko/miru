@@ -59,7 +59,8 @@ test.describe('Responsive mobile viewport: bottom navigation, compact cards & us
 		await expect(page.locator('table')).toBeHidden();
 		await expect(page.getByTestId('page-header')).toContainText('30 plays');
 		// The cards have no column headers, so sorting stays available as a menu
-		await page.getByLabel('Sort by').selectOption('title');
+		await page.getByLabel('Sort by').click();
+		await page.getByRole('option', { name: 'Sort: Media' }).click();
 		await expect(page.getByRole('button', { name: 'Sorted ascending, switch to descending' })).toBeVisible();
 		await expect(
 			page.locator('#playback-log').getByRole('button', { name: 'Akira' }).filter({ visible: true }).first()

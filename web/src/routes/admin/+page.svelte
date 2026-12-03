@@ -2216,7 +2216,10 @@
 			</section>
 
 			<!-- Termination & Guardrail Audit Log -->
-			<section class="overflow-hidden rounded-xl border border-border bg-surface shadow-xs dark:shadow-none">
+			<section
+				use:smoothResize={{ duration: 220 }}
+				class="overflow-hidden rounded-xl border border-border bg-surface shadow-xs dark:shadow-none"
+			>
 				<div class="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3.5">
 					<div class="flex items-center gap-2">
 						<h3 class="font-heading text-sm font-semibold text-fg-primary">
@@ -2261,7 +2264,6 @@
 					</div>
 				{:else}
 					<div
-						use:smoothResize={{ enabled: auditArrivals.hasArrivals }}
 						class={cn('divide-y divide-border transition-opacity duration-150', auditRefreshing && 'opacity-65')}
 					>
 						{#each auditEntries as entry (entry.id)}
@@ -3277,6 +3279,7 @@
 				id="new-api-key-expiry"
 				options={API_KEY_EXPIRY_PRESETS}
 				bind:value={newKeyExpiryPreset}
+				openUpOnMobile
 			/>
 			<span class="text-xs text-fg-muted">
 				{#if newKeyExpiryPreview.timestamp}

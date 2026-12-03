@@ -124,23 +124,24 @@ test.describe('Playback History filtering, search, pagination, sorting & detail 
 		await expect(page.getByRole('button', { name: 'Clear search' })).toHaveCount(0);
 
 		// Filter by User (Bob Viewer has 13 plays)
-		const userSelect = page.getByLabel('Filter by user');
-		const bobOptionValue = await userSelect.locator('option', { hasText: 'Bob Viewer' }).getAttribute('value');
-		expect(bobOptionValue).toBeTruthy();
-		await userSelect.selectOption(bobOptionValue!);
+		await page.getByLabel('Filter by user').click();
+		await page.getByRole('option', { name: 'Bob Viewer' }).click();
 		await expect(page.getByTestId('page-header')).toContainText('13 plays');
 		await expect(desktopRows).toHaveCount(13);
 
 		// Combine with Media Type filter (Bob has 4 episodes: 2 Good News + 2 Half Loop)
-		await page.getByLabel('Filter by media type').selectOption('episode');
+		await page.getByLabel('Filter by media type').click();
+		await page.getByRole('option', { name: 'Episodes' }).click();
 		await expect(page.getByTestId('page-header')).toContainText('4 plays');
 		await expect(desktopRows).toHaveCount(4);
 
 		// Combine with Stream Decision filter (all 4 episodes are transcodes; Direct Play gives 0)
-		await page.getByLabel('Filter by stream decision').selectOption('direct_play');
+		await page.getByLabel('Filter by stream decision').click();
+		await page.getByRole('option', { name: 'Direct Play' }).click();
 		await expect(page.locator('table').getByText('No plays match these filters')).toBeVisible();
 
-		await page.getByLabel('Filter by stream decision').selectOption('transcode');
+		await page.getByLabel('Filter by stream decision').click();
+		await page.getByRole('option', { name: 'Transcode' }).click();
 		await expect(page.getByTestId('page-header')).toContainText('4 plays');
 
 		// Clear all filters
@@ -174,7 +175,8 @@ test.describe('Playback History filtering, search, pagination, sorting & detail 
 		await expect(desktopRows.first()).toContainText('Akira');
 
 		// Clear filters resets the filters and leaves the sorted column alone
-		await page.getByLabel('Filter by media type').selectOption('movie');
+		await page.getByLabel('Filter by media type').click();
+		await page.getByRole('option', { name: 'Movies' }).click();
 		await page.getByRole('button', { name: 'Clear filters' }).click();
 		await expect(page.getByTestId('page-header')).toContainText('30 plays');
 		await expect(header('Media')).toHaveAttribute('aria-sort', 'ascending');

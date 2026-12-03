@@ -367,8 +367,8 @@ describe('History rows for users who lost access', () => {
 
 		// Desktop table cell and mobile PlayRow both render "Direct Stream" and "HW Transcode"
 		await waitFor(() => {
-			// 1 in filter dropdown + 1 in desktop table + 1 in mobile PlayRow = 3
-			expect(screen.getAllByText('Direct Stream').length).toBe(3);
+			// 1 in desktop table + 1 in mobile PlayRow = 2 (closed Select dropdown does not mount options)
+			expect(screen.getAllByText('Direct Stream').length).toBe(2);
 			expect(screen.getAllByText('HW Transcode').length).toBe(2);
 		});
 
@@ -437,7 +437,7 @@ describe('History search shortcut, direct pagination, and jump to date', () => {
 		await fireEvent.keyDown(pageJumpInput, { key: '/' });
 		expect(document.activeElement).toBe(pageJumpInput);
 
-		const mediaSelect = screen.getByLabelText('Filter by media type') as HTMLSelectElement;
+		const mediaSelect = screen.getByLabelText('Filter by media type');
 		mediaSelect.focus();
 		await fireEvent.keyDown(mediaSelect, { key: '/' });
 		expect(document.activeElement).toBe(mediaSelect);

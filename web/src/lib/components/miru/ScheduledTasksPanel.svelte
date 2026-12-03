@@ -78,6 +78,8 @@
 	const historyLoading = $derived(historyQuery.loading);
 	const historyError = $derived(historyQuery.error);
 
+	const CRON_MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
+
 	function describeCron(cron: string): string {
 		const parts = cron.trim().split(/\s+/);
 		if (parts.length !== 5) return 'Custom schedule (UTC)';
@@ -104,6 +106,15 @@
 			}
 			if (/^\d+$/.test(min) && /^\d+$/.test(hour)) {
 				return `Daily at ${String(Number(hour)).padStart(2, '0')}:${String(Number(min)).padStart(2, '0')} UTC`;
+			}
+		}
+		if (/^\d+$/.test(min) && /^\d+$/.test(hour) && /^\d+$/.test(dom) && /^\d+$/.test(month) && dow === '*') {
+			const m = Number(month);
+			const d = Number(dom);
+			const h = Number(hour);
+			const mi = Number(min);
+			if (m >= 1 && m <= 12 && d >= 1 && d <= 31 && h >= 0 && h <= 23 && mi >= 0 && mi <= 59) {
+				return `Yearly on ${CRON_MONTH_NAMES[m - 1]} ${d} at ${String(h).padStart(2, '0')}:${String(mi).padStart(2, '0')} UTC`;
 			}
 		}
 		return 'Custom schedule (UTC)';

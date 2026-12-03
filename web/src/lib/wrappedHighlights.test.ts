@@ -275,7 +275,7 @@ describe('wrappedHighlights helpers', () => {
 			theme: null,
 			borderClass: 'border-border',
 			iconWrapClass: 'bg-elevated text-fg-secondary',
-			metricClass: 'text-fg-secondary'
+			metricClass: 'text-cyan-hi'
 		});
 		expect(getPatternThemeAccent(undefined)).toEqual(getPatternThemeAccent(null));
 	});

@@ -243,10 +243,12 @@ describe('PersonalHighlightsPeek', () => {
 	it('persists per-window dismiss in localStorage and reappears when a new windowKey arrives', async () => {
 		const getSpy = vi
 			.spyOn(api, 'GET')
-			.mockResolvedValueOnce(ok(makeHighlights({ windowKey: '2026-04:evergreen', title: 'Your Highlights' })));
+			.mockResolvedValueOnce(
+				ok(makeHighlights({ window: 'evergreen', windowKey: '2026-04:evergreen', title: 'Highlights & Patterns', theme: null }))
+			);
 
 		render(PersonalHighlightsPeek, { selectedServerId: null });
-		const region = await screen.findByRole('region', { name: 'Your Highlights' });
+		const region = await screen.findByRole('region', { name: 'Highlights & Patterns' });
 
 		const dismissBtn = within(region).getByRole('button', { name: 'Dismiss highlights' });
 		expect(dismissBtn.getAttribute('title')).toBe('Hide for this period (restore anytime in Profile)');
@@ -271,13 +273,14 @@ describe('PersonalHighlightsPeek', () => {
 		expect(await screen.findByRole('region', { name: 'Spooky Season' })).toBeTruthy();
 	});
 
-	it('spotlights Year in Review during Dec 1 – Jan 7 with a Tabby link to /wrapped?year={year} and shares routeCache key with /profile', async () => {
+	it('keeps seasonal highlights title and Profile link even during Dec 1 – Jan 7 (separate from Year in Review) and shares routeCache key with /profile', async () => {
 		vi.spyOn(api, 'GET').mockResolvedValueOnce(
 			ok(
 				makeHighlights({
 					window: 'festive',
-					windowKey: '2026-12:festive',
-					title: 'Festive Favorites',
+					windowKey: '2026:festive',
+					title: 'Festive Season',
+					theme: 'festive',
 					isYearInReviewSeason: true,
 					yearInReviewYear: 2026
 				})
@@ -286,11 +289,11 @@ describe('PersonalHighlightsPeek', () => {
 
 		render(PersonalHighlightsPeek, { selectedServerId: null });
 
-		const region = await screen.findByRole('region', { name: /Year in Review/ });
-		expect(within(region).getByText('2026')).toBeTruthy();
-		const cta = within(region).getByRole('link', { name: /Open Year in Review/ });
-		expect(cta.getAttribute('href')).toBe('/wrapped?year=2026');
-		expect(cta.className).toContain('text-primary-text');
+		const region = await screen.findByRole('region', { name: 'Festive Season' });
+		expect(within(region).queryByText('Year in Review')).toBeNull();
+		expect(within(region).queryByText('2026')).toBeNull();
+		const cta = within(region).getByRole('link', { name: /View in Profile/ });
+		expect(cta.getAttribute('href')).toBe('/profile');
 
 		// Verify exact shared routeCache key format
 		expect(buildPersonalHighlightsCacheKey('acc-viewer', 'America/New_York')).toBe(

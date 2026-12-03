@@ -3,6 +3,7 @@
 	import { page } from '$app/state';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 	import Music from '@lucide/svelte/icons/music';
+	import Sparkles from '@lucide/svelte/icons/sparkles';
 	import { api, unwrap } from '$api/client';
 	import type { AnalyticsMetricPreference, WrappedStatsResponse } from '$api/types';
 	import BarChart, { type BarPoint } from '$components/miru/BarChart.svelte';
@@ -44,7 +45,12 @@
 		formatStandoutReason,
 		resolveEffectiveTimeZone
 	} from '$lib/wrappedHighlights';
-	import { getDefaultWrappedYear, getWrappedYearOptions, isCompletedWrappedYear } from '$lib/wrappedSeason';
+	import {
+		getDefaultWrappedYear,
+		getWrappedYearOptions,
+		isCompletedWrappedYear,
+		isWrappedSeason
+	} from '$lib/wrappedSeason';
 
 	type AdminWrappedScope = 'personal' | 'server';
 
@@ -67,6 +73,7 @@
 		return parts.slice(3, -1).join(':');
 	}
 
+	const wrappedSeason = $derived(isWrappedSeason(new Date(), preferencesStore.prefs.timeZone));
 	const defaultWrappedYear = $derived(
 		getDefaultWrappedYear(new Date(), preferencesStore.prefs.timeZone)
 	);
@@ -152,7 +159,7 @@
 		const completed = isCompletedWrappedYear(year, new Date(), preferencesStore.prefs.timeZone);
 		return {
 			key: queryKeys.wrapped(year, metric, scopeKey, tz),
-			enabled: !authStore.loading && !authStore.isUnlinkedUser,
+			enabled: wrappedSeason && !authStore.loading && !authStore.isUnlinkedUser,
 			staleTimeMs: completed ? ROUTE_CACHE_TTL_MS : 0,
 			keepPreviousData: (prev, next) => wrappedScopeFromKey(prev) === wrappedScopeFromKey(next),
 			clearOnError: true,
@@ -191,6 +198,9 @@
 	);
 
 	const headerSubtitle = $derived.by(() => {
+		if (!wrappedSeason) {
+			return 'Annual playback recap available December 1 through January 7';
+		}
 		if (deepLinkUserId) {
 			return deepLinkSubjectName
 				? `${deepLinkSubjectName}’s ${selectedYear} playback highlights, monthly cadence, and top titles`
@@ -326,18 +336,18 @@
 </script>
 
 <svelte:head>
-	<title>{deepLinkSubjectName ? `${deepLinkSubjectName} · ` : ''}Year in Review ({selectedYear}) · Miru</title>
+	<title>{wrappedSeason ? `${deepLinkSubjectName ? `${deepLinkSubjectName} · ` : ''}Year in Review (${selectedYear})` : 'Year in Review'} · Miru</title>
 </svelte:head>
 
 <div class="flex flex-col gap-5">
 	<PageHeader title="Year in Review" subtitle={headerSubtitle} back={headerBack}>
 		{#snippet badges()}
-			{#if deepLinkUserId && deepLinkSubjectName}
+			{#if wrappedSeason && deepLinkUserId && deepLinkSubjectName}
 				<Tag tone="neutral">{deepLinkSubjectName}</Tag>
 			{/if}
 		{/snippet}
 		{#snippet actions()}
-			{#if !authStore.isUnlinkedUser}
+			{#if wrappedSeason && !authStore.isUnlinkedUser}
 				{#if deepLinkUserId}
 					<a
 						href="/wrapped"
@@ -367,7 +377,14 @@
 		{/snippet}
 	</PageHeader>
 
-	{#if authStore.isUnlinkedUser}
+	{#if !wrappedSeason}
+		<EmptyState
+			icon={Sparkles}
+			title="Year in Review returns December 1"
+			description="Your annual Year in Review is available from December 1 through January 7."
+			action={{ label: 'Back to Live Activity', href: '/' }}
+		/>
+	{:else if authStore.isUnlinkedUser}
 		<UnlinkedUserEmptyState context="Year in Review" />
 	{:else if error}
 		<div role="alert" class="rounded-xl border border-danger/50 bg-danger-soft px-4 py-3 text-xs text-danger">

@@ -60,7 +60,12 @@
 	} from '$lib/utils';
 	import { formatRewatchedMeta, rewatchBadgeCount } from '$lib/wrappedRanking';
 	import { resolveEffectiveTimeZone } from '$lib/wrappedHighlights';
-	import { getDefaultWrappedYear, getWrappedYearOptions, isCompletedWrappedYear } from '$lib/wrappedSeason';
+	import {
+		getDefaultWrappedYear,
+		getWrappedYearOptions,
+		isCompletedWrappedYear,
+		isWrappedSeason
+	} from '$lib/wrappedSeason';
 
 	interface AccountsCacheSnapshot {
 		accounts: AccountResponse[];
@@ -314,8 +319,9 @@
 		return (authStore.principal.linkedMediaUserIds ?? []).includes(detail.user.id);
 	});
 
+	const wrappedSeason = $derived(isWrappedSeason(new Date(), preferencesStore.prefs.timeZone));
 	const wrappedFullPageHref = $derived.by(() => {
-		if (!detail) return null;
+		if (!detail || !wrappedSeason) return null;
 		const params = new URLSearchParams();
 		if (!isOwnWrappedSubject) {
 			params.set('userId', detail.user.id);

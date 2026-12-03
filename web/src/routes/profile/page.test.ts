@@ -23,7 +23,7 @@ function makeHighlightsResponse(
 ): PersonalHighlightsResponse {
 	return {
 		window: 'evergreen',
-		title: 'Your Highlights',
+		title: 'Highlights & Patterns',
 		theme: null,
 		isYearInReviewSeason: false,
 		yearInReviewYear: 2025,
@@ -64,12 +64,12 @@ const samplePatterns: WrappedPatternDto[] = [
 		mediaRef: null
 	},
 	{
-		id: 'pat-third-hidden',
+		id: 'pat-third-visible',
 		kind: 'favorite_decade',
 		family: 'library_era',
 		theme: 'spring',
-		headline: 'Third Pattern Should Be Sliced Out',
-		subtitle: 'Only top 2 patterns should appear on Profile.',
+		headline: 'Third Highlight Card',
+		subtitle: 'Up to 3 highlights appear on Profile.',
 		metricLabel: '9 plays',
 		surpriseScore: 70,
 		mediaRef: null
@@ -125,59 +125,14 @@ describe('Profile page (/profile)', () => {
 		delete document.documentElement.dataset.motion;
 	});
 
-	it('renders Year in Review card year-round with seasonal accent during Dec 1–Jan 7 and hides it for unlinked non-admin users', () => {
-		vi.useFakeTimers();
-		// Off-season (Jul 15): Year in Review card is still present without seasonal year pill/sparkle
-		vi.setSystemTime(new Date(2026, 6, 15));
-		render(ProfilePage);
-		const userLink = screen.getByRole('link', { name: /Year in Review/ });
-		expect(userLink.getAttribute('href')).toBe('/wrapped');
-		expect(userLink.textContent).toContain('View your annual playback highlights');
-		expect(userLink.querySelector('.miru-seasonal-sparkle')).toBeNull();
-		expect(userLink.querySelector('.miru-seasonal-shimmer')).toBeNull();
-		expect(userLink.querySelector('[data-badge="tag"]')).toBeNull();
-
-		// In-season (Dec 15): applies calm pine seasonal accent, soft shimmer badge, and year tag
-		cleanup();
-		vi.setSystemTime(new Date(2026, 11, 15));
-		vi.spyOn(api, 'GET').mockResolvedValue(
-			ok(
-				makeHighlightsResponse({
-					window: 'festive',
-					title: 'Festive Season',
-					theme: 'festive',
-					isYearInReviewSeason: true,
-					yearInReviewYear: 2026,
-					patterns: []
-				})
-			)
-		);
-		authStore.principal = { ...linkedUserPrincipal, role: 'ADMIN', linkedMediaUserIds: ['u-plex'] };
-		render(ProfilePage);
-		const seasonalLink = screen.getByRole('link', { name: /Year in Review/ });
-		expect(seasonalLink.getAttribute('href')).toBe('/wrapped?year=2026');
-		expect(seasonalLink.textContent).toContain('View your annual playback highlights');
-		expect(seasonalLink.textContent).toContain('2026');
-		expect(seasonalLink.querySelector('.miru-seasonal-sparkle')).toBeTruthy();
-		expect(seasonalLink.querySelector('.miru-seasonal-shimmer')).toBeTruthy();
-		expect(seasonalLink.querySelector('[data-badge="tag"]')?.className).toContain('text-cyan-hi');
-
-		// Unlinked ADMIN sees server-wide subtitle
-		cleanup();
-		authStore.principal = { ...linkedUserPrincipal, role: 'ADMIN', linkedMediaUserIds: [] };
-		render(ProfilePage);
-		expect(screen.getByRole('link', { name: /Year in Review/ }).textContent).toContain(
-			'View server-wide annual playback highlights'
-		);
-
-		// Unlinked regular USER does not see Year in Review card or Live Activity highlights preference toggle
-		cleanup();
+	it('handles unlinked users and AUTH_MODE=none persisted admin account without rendering Year in Review links on Profile', () => {
+		// Unlinked regular USER does not see Live Activity highlights preference toggle or Highlights section
 		authStore.principal = { ...linkedUserPrincipal, role: 'USER', linkedMediaUserIds: [] };
 		render(ProfilePage);
 		expect(screen.queryByRole('link', { name: /Year in Review/ })).toBeNull();
 		expect(screen.queryByRole('switch', { name: 'Show highlights on Live Activity' })).toBeNull();
 
-		// AUTH_MODE=none with persisted no-auth admin shows Identity & Media Links + Display & Analytics, hides Security & Session, and unlocks personal highlights once linked
+		// AUTH_MODE=none with persisted no-auth admin shows Identity & Media Links + Display & Analytics, hides Security & Session, and unlocks highlights preference once linked
 		cleanup();
 		authStore.authMode = 'none';
 		authStore.localEnabled = false;
@@ -194,9 +149,7 @@ describe('Profile page (/profile)', () => {
 			authProvider: 'NONE'
 		};
 		render(ProfilePage);
-		expect(screen.getByRole('link', { name: /Year in Review/ }).textContent).toContain(
-			'View server-wide annual playback highlights'
-		);
+		expect(screen.queryByRole('link', { name: /Year in Review/ })).toBeNull();
 		const noAuthIdentity = screen.getByRole('region', { name: 'Identity & Account' });
 		expect(noAuthIdentity.textContent).toContain('Admin');
 		expect(noAuthIdentity.textContent).toContain('No-auth admin');
@@ -208,16 +161,13 @@ describe('Profile page (/profile)', () => {
 		expect(screen.getByRole('heading', { name: 'Display & Analytics' })).toBeTruthy();
 		expect(screen.getByRole('button', { name: /Appearance & Motion/ })).toBeTruthy();
 
-		// Once linked in AUTH_MODE=none, personal Year in Review subtitle & Live Activity highlights toggle unlock
+		// Once linked in AUTH_MODE=none, Live Activity highlights toggle unlocks
 		cleanup();
 		authStore.principal = {
 			...authStore.principal,
 			linkedMediaUserIds: ['u-plex-1']
 		};
 		render(ProfilePage);
-		expect(screen.getByRole('link', { name: /Year in Review/ }).textContent).toContain(
-			'View your annual playback highlights'
-		);
 		expect(screen.getByRole('switch', { name: 'Show highlights on Live Activity' })).toBeTruthy();
 	});
 
@@ -585,7 +535,7 @@ describe('Profile page (/profile)', () => {
 		expect(authStore.authenticated).toBe(false);
 	});
 
-	it('renders calendar-gated Timely Personal Highlights outside Dec 1–Jan 7 with seasonal title, up to 3 patterns, Past Years in Review link, and routeCache reuse', async () => {
+	it('renders calendar-gated Timely Personal Highlights with seasonal or evergreen title, up to 3 patterns, and routeCache reuse', async () => {
 		vi.useFakeTimers();
 		vi.setSystemTime(new Date(2026, 9, 20)); // Oct 20 (Spooky Season)
 		const browserTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -617,17 +567,15 @@ describe('Profile page (/profile)', () => {
 			signal: expect.any(AbortSignal)
 		});
 
-		// Outside Dec 1–Jan 7: renders up to 3 patterns + quiet Past Years in Review archive link
+		// Renders up to 3 patterns with no Year in Review link
 		expect(within(region).getByText('Festive Rewatch Ritual')).toBeTruthy();
 		expect(within(region).getByText('4 holiday films')).toBeTruthy();
 		expect(within(region).getByText('Late-Night Thriller Streak')).toBeTruthy();
 		expect(within(region).getByText('1:15 AM avg')).toBeTruthy();
-		expect(within(region).getByText('Third Pattern Should Be Sliced Out')).toBeTruthy();
+		expect(within(region).getByText('Third Highlight Card')).toBeTruthy();
 		expect(region.querySelector('[data-pattern-theme="festive"]')).toBeTruthy();
 		expect(region.querySelector('[data-pattern-theme="halloween"]')).toBeTruthy();
-
-		const archiveLink = within(region).getByRole('link', { name: /Past Years in Review/ });
-		expect(archiveLink.getAttribute('href')).toBe('/wrapped');
+		expect(within(region).queryByRole('link', { name: /Year in Review/ })).toBeNull();
 
 		// 2. Revisiting /profile reuses routeCache instantly with zero extra API requests
 		cleanup();
@@ -636,14 +584,14 @@ describe('Profile page (/profile)', () => {
 		expect(within(cachedRegion).getByText('Festive Rewatch Ritual')).toBeTruthy();
 		expect(getSpy).toHaveBeenCalledTimes(1);
 
-		// 3. Explicit timezone preference overrides browser timezone and renders evergreen fallback title
+		// 3. Explicit timezone preference overrides browser timezone and renders evergreen Highlights & Patterns title
 		cleanup();
 		preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES, timeZone: 'Asia/Tokyo' };
 		getSpy.mockResolvedValueOnce(
 			ok(
 				makeHighlightsResponse({
 					window: 'evergreen',
-					title: 'Your Highlights',
+					title: 'Highlights & Patterns',
 					theme: null,
 					isYearInReviewSeason: false,
 					yearInReviewYear: 2025,
@@ -652,7 +600,7 @@ describe('Profile page (/profile)', () => {
 			)
 		);
 		render(ProfilePage);
-		const evergreenRegion = await screen.findByRole('region', { name: /Your Highlights/ });
+		const evergreenRegion = await screen.findByRole('region', { name: /Highlights & Patterns/ });
 		expect(evergreenRegion.getAttribute('data-highlights-window')).toBe('evergreen');
 		expect(getSpy).toHaveBeenCalledTimes(2);
 		expect(getSpy).toHaveBeenLastCalledWith('/api/v1/stats/highlights/current', {
@@ -663,14 +611,12 @@ describe('Profile page (/profile)', () => {
 			},
 			signal: expect.any(AbortSignal)
 		});
-		expect(within(evergreenRegion).getByRole('link', { name: /Past Years in Review/ }).getAttribute('href')).toBe(
-			'/wrapped'
-		);
+		expect(within(evergreenRegion).queryByRole('link', { name: /Year in Review/ })).toBeNull();
 	});
 
-	it('spotlights Year in Review with top 2 patterns and /wrapped?year= link during Dec 1–Jan 7', async () => {
+	it('keeps seasonal Festive Season title and up to 3 patterns during Dec 1–Jan 7 without switching to Year in Review', async () => {
 		vi.useFakeTimers();
-		vi.setSystemTime(new Date(2026, 11, 15)); // Dec 15 (Year in Review season)
+		vi.setSystemTime(new Date(2026, 11, 15)); // Dec 15 (Festive Season & Year in Review season)
 		vi.spyOn(api, 'GET').mockResolvedValue(
 			ok(
 				makeHighlightsResponse({
@@ -686,14 +632,13 @@ describe('Profile page (/profile)', () => {
 
 		render(ProfilePage);
 
-		const region = await screen.findByRole('region', { name: /Year in Review/ });
-		expect(within(region).getByText('2026')).toBeTruthy();
+		const region = await screen.findByRole('region', { name: 'Festive Season' });
+		expect(within(region).queryByText('Year in Review')).toBeNull();
+		expect(within(region).queryByText('2026')).toBeNull();
 		expect(within(region).getByText('Festive Rewatch Ritual')).toBeTruthy();
 		expect(within(region).getByText('Late-Night Thriller Streak')).toBeTruthy();
-		// During Year in Review spotlight, top 2 patterns are shown
-		expect(within(region).queryByText('Third Pattern Should Be Sliced Out')).toBeNull();
-		const seeAllLink = within(region).getByRole('link', { name: /See all in Year in Review/ });
-		expect(seeAllLink.getAttribute('href')).toBe('/wrapped?year=2026');
+		expect(within(region).getByText('Third Highlight Card')).toBeTruthy();
+		expect(within(region).queryByRole('link', { name: /Year in Review/ })).toBeNull();
 	});
 
 	it('opens MediaDetailsModal when clicking a surfaced pattern with mediaRef and leaves non-media patterns static', async () => {
@@ -744,27 +689,26 @@ describe('Profile page (/profile)', () => {
 		).toBeTruthy();
 	});
 
-	it('falls back cleanly to the compact Year in Review link card when patterns are empty, fetch fails, or user has no linked media activity', async () => {
+	it('omits the Highlights section cleanly when patterns are empty, fetch fails, or user has no linked media activity', async () => {
 		vi.useFakeTimers();
 		vi.setSystemTime(new Date(2026, 6, 15)); // Jul 15 (off-season)
 
-		// 1. Empty patterns -> compact Year in Review link card, no alert banner
+		// 1. Empty patterns -> no highlights region, no fallback Year in Review card, no alert banner
 		const getSpy = vi.spyOn(api, 'GET').mockResolvedValueOnce(ok(makeHighlightsResponse()));
 		render(ProfilePage);
 		await waitFor(() => expect(getSpy).toHaveBeenCalledTimes(1));
 		expect(screen.queryByRole('alert')).toBeNull();
-		const compactLink = screen.getByRole('link', { name: /Year in Review/ });
-		expect(compactLink.getAttribute('href')).toBe('/wrapped');
-		expect(screen.queryByRole('region', { name: 'Year in Review' })).toBeNull();
+		expect(screen.queryByRole('link', { name: /Year in Review/ })).toBeNull();
+		expect(screen.queryByRole('region', { name: /Highlights & Patterns/ })).toBeNull();
 
-		// 2. Fetch failure -> non-blocking fallback, no error banner, Year in Review link still works
+		// 2. Fetch failure -> non-blocking fallback, no error banner
 		cleanup();
 		clearRouteCache();
 		getSpy.mockRejectedValueOnce(new Error('network offline'));
 		render(ProfilePage);
 		await waitFor(() => expect(getSpy).toHaveBeenCalledTimes(2));
 		expect(screen.queryByRole('alert')).toBeNull();
-		expect(screen.getByRole('link', { name: /Year in Review/ }).getAttribute('href')).toBe('/wrapped');
+		expect(screen.queryByRole('region', { name: /Highlights & Patterns/ })).toBeNull();
 
 		// 3. Unlinked ADMIN and AUTH_MODE=none do not fire personal highlights requests
 		cleanup();
@@ -773,13 +717,13 @@ describe('Profile page (/profile)', () => {
 		authStore.principal = { ...linkedUserPrincipal, role: 'ADMIN', linkedMediaUserIds: [] };
 		render(ProfilePage);
 		expect(getSpy).not.toHaveBeenCalled();
-		expect(screen.getByRole('link', { name: /Year in Review/ }).getAttribute('href')).toBe('/wrapped');
+		expect(screen.queryByRole('region', { name: /Highlights & Patterns/ })).toBeNull();
 
 		cleanup();
 		authStore.authMode = 'none';
 		render(ProfilePage);
 		expect(getSpy).not.toHaveBeenCalled();
-		expect(screen.getByRole('link', { name: /Year in Review/ }).getAttribute('href')).toBe('/wrapped');
+		expect(screen.queryByRole('region', { name: /Highlights & Patterns/ })).toBeNull();
 	});
 
 	it('renders per-window Show on Live Activity restore button when dismissed and clears dismissal when re-enabling showDashboardHighlights', async () => {

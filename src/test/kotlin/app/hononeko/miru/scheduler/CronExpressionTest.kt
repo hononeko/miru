@@ -71,6 +71,14 @@ class CronExpressionTest :
             ) shouldBe Instant.parse("2026-04-15T07:00:00Z")
         }
 
+        test("matches verifies exact minute boundaries against parsed cron fields") {
+            val yearly = CronExpression.parse("0 12 30 11 *").shouldBeRight()
+            yearly.matches(Instant.parse("2027-11-30T12:00:00Z")) shouldBe true
+            yearly.matches(Instant.parse("2027-11-30T12:00:30Z")) shouldBe false
+            yearly.matches(Instant.parse("2026-12-04T03:00:00Z")) shouldBe false
+            yearly.matches(Instant.parse("2027-11-30T12:01:00Z")) shouldBe false
+        }
+
         test("rejects invalid cron expressions") {
             val invalid =
                 listOf(

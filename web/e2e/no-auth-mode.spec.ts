@@ -74,11 +74,9 @@ test.describe('AUTH_MODE=none persisted admin account', () => {
 		await saveLinks;
 		await expect(manageDialog).toBeHidden();
 
-		// Personal highlights toggle & personal Year in Review subtitle unlock once linked
+		// Personal highlights toggle unlocks once linked (Year in Review is accessed from sidebar/mobile header in-season)
 		await expect(page.getByRole('switch', { name: 'Show highlights on Live Activity' })).toBeVisible();
-		await expect(page.locator('main').getByRole('link', { name: /Year in Review/ })).toContainText(
-			'View your annual playback highlights'
-		);
+		await expect(page.locator('main').getByRole('link', { name: /Year in Review/ })).toHaveCount(0);
 
 		// Persist theme preference across reload
 		const saveTheme = page.waitForResponse(

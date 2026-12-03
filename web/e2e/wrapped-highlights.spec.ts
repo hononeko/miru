@@ -100,7 +100,7 @@ test.describe('Personal Wrapped Highlights & Patterns Deck (MRU-149)', () => {
 		wrappedEnv
 	}) => {
 		const { miru, adminCookie, aliceUserId } = wrappedEnv;
-		const year = new Date().getUTCFullYear();
+		const year = 2026;
 
 		// 1. Verify all-servers aggregation (no server filter bar, no serverId param) and ?tz= propagation on Personal vs Server-wide requests
 		const ctx = await browser.newContext({
@@ -109,6 +109,7 @@ test.describe('Personal Wrapped Highlights & Patterns Deck (MRU-149)', () => {
 		});
 		await ctx.addCookies([{ ...adminCookie, url: miru.baseUrl }]);
 		const page = await ctx.newPage();
+		await page.clock.setFixedTime(new Date('2026-12-15T12:00:00Z'));
 
 		const observedWrappedUrls: URL[] = [];
 		page.on('request', (req) => {
@@ -149,6 +150,7 @@ test.describe('Personal Wrapped Highlights & Patterns Deck (MRU-149)', () => {
 			});
 			await mobileCtx.addCookies([{ ...adminCookie, url: miru.baseUrl }]);
 			const mobilePage = await mobileCtx.newPage();
+			await mobilePage.clock.setFixedTime(new Date('2026-12-15T12:00:00Z'));
 
 			await mobilePage.route('**/api/v1/stats/wrapped/*', async (route) => {
 				const response = await route.fetch();
@@ -242,6 +244,7 @@ test.describe('Personal Wrapped Highlights & Patterns Deck (MRU-149)', () => {
 			});
 
 			await mobilePage.goto(`${miru.baseUrl}/wrapped?userId=${encodeURIComponent(aliceUserId)}&year=${year}`);
+			await expect(mobilePage.getByTestId('mobile-header-wrapped-link')).toBeVisible();
 			const deckRegion = mobilePage.getByRole('region', { name: 'Highlights & Patterns' });
 			await expect(deckRegion).toBeVisible();
 			await expect(deckRegion.getByRole('heading', { name: 'Highlights & Patterns' })).toBeVisible();
@@ -340,9 +343,7 @@ test.describe('Personal Wrapped Highlights & Patterns Deck (MRU-149)', () => {
 			await expect(highlightsRegion).toBeVisible();
 			await expect(highlightsRegion.getByText('October Thriller Streak')).toBeVisible();
 			await expect(highlightsRegion.getByText('Night Owl Sessions')).toBeVisible();
-			await expect(
-				highlightsRegion.getByRole('link', { name: /Past Years in Review/ })
-			).toHaveAttribute('href', '/wrapped');
+			await expect(highlightsRegion.getByRole('link', { name: /Year in Review/ })).toHaveCount(0);
 
 			const hasOverflow = await mobilePage.evaluate(
 				() => document.documentElement.scrollWidth > document.documentElement.clientWidth

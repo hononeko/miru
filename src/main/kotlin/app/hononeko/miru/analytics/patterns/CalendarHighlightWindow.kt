@@ -42,7 +42,7 @@ enum class CalendarHighlightWindow(
     SUMMER("summer", SeasonTheme.SUMMER, "Summer Mode"),
     AUTUMN("autumn", SeasonTheme.AUTUMN, "Autumn Return"),
     WINTER("winter", SeasonTheme.WINTER, "Winter Mode"),
-    EVERGREEN("evergreen", null, "Your Highlights"),
+    EVERGREEN("evergreen", null, "Highlights & Patterns"),
 }
 
 fun resolveCalendarHighlightWindow(

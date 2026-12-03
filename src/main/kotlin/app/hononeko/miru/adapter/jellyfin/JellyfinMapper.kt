@@ -21,6 +21,7 @@ import app.hononeko.miru.adapter.StreamMedia
 import app.hononeko.miru.adapter.StreamPlayer
 import app.hononeko.miru.adapter.StreamTechnicalInfo
 import app.hononeko.miru.adapter.StreamUser
+import app.hononeko.miru.analytics.service.TranscodeCauseClassifier
 import java.net.Inet6Address
 import java.net.InetAddress
 import java.time.Instant
@@ -77,6 +78,7 @@ object JellyfinMapper {
         val streams = selectedSource?.mediaStreams ?: item.mediaStreams.orEmpty()
         val videoStream = selectStream(streams, "Video", preferredIndex = null)
         val audioStream = selectStream(streams, "Audio", preferredIndex = playState?.audioStreamIndex)
+        val subtitleStream = selectSelectedSubtitleStream(streams, playState?.subtitleStreamIndex)
         val sessionId = session.id?.trim()?.takeIf { it.isNotEmpty() }
         val isLocal = isLocalEndpoint(session.remoteEndPoint)
         val location = if (isLocal) StreamLocation.LAN else StreamLocation.WAN
@@ -96,6 +98,7 @@ object JellyfinMapper {
                     mediaSource = selectedSource,
                     videoStream = videoStream,
                     audioStream = audioStream,
+                    subtitleStream = subtitleStream,
                 ),
         )
     }
@@ -545,6 +548,7 @@ private fun mapTechnicalSpecs(
         bitrateKbps = (primarySource?.bitrate ?: videoStream?.bitRate ?: audioStream?.bitRate)?.let { it / BITS_PER_KILOBIT },
         fileSizeBytes = primarySource?.size?.takeIf { it > 0L },
         subtitleLanguages = subtitleLanguages,
+        isHdr = isHdrVideoStream(videoStream),
     )
 }
 
@@ -646,12 +650,14 @@ private fun mapStreamPlayer(
         isLocal = isLocal,
     )
 
+@Suppress("LongParameterList")
 private fun mapStreamTechnicalInfo(
     playState: JellyfinPlayStateDto?,
     transcoding: JellyfinTranscodingInfoDto?,
     mediaSource: JellyfinMediaSourceDto?,
     videoStream: JellyfinMediaStreamDto?,
     audioStream: JellyfinMediaStreamDto?,
+    subtitleStream: JellyfinMediaStreamDto?,
 ): StreamTechnicalInfo {
     val overallDecision = resolveDecision(playState?.playMethod, transcoding)
     val videoDecision =
@@ -684,6 +690,10 @@ private fun mapStreamTechnicalInfo(
     val srcAudioCodec = audioStream?.codec?.trim()?.takeIf { it.isNotEmpty() }
     val srcContainer = mediaSource?.container?.trim()?.takeIf { it.isNotEmpty() }
     val subtitleDecision = resolveSubtitleDecision(playState, transcoding)
+    val subtitleCodec = TranscodeCauseClassifier.normalizeSubtitleCodec(subtitleStream?.codec)
+    val serverReasons = normalizeServerReasons(transcoding?.transcodeReasons)
+    val hdrToneMapped =
+        isVideoTranscode && (hasHdrTranscodeReason(serverReasons) || isHdrVideoStream(videoStream))
 
     val rawBitrate = transcoding?.bitrate ?: mediaSource?.bitrate ?: videoStream?.bitRate ?: audioStream?.bitRate
     val bitrateKbps = rawBitrate?.takeIf { it > 0 }?.let { it / BITS_PER_KILOBIT }
@@ -706,11 +716,52 @@ private fun mapStreamTechnicalInfo(
             it.isNotEmpty() && overallDecision != StreamDecision.DIRECT_PLAY
         },
         subtitleDecision = subtitleDecision,
+        subtitleCodec = subtitleCodec,
         videoResolution = formatResolution(videoStream?.width, videoStream?.height),
+        transcodeVideoResolution =
+            formatResolution(transcoding?.width, transcoding?.height).takeIf { videoDecision == StreamDecision.TRANSCODE },
+        audioChannels = audioStream?.channels?.takeIf { it > 0 },
+        transcodeAudioChannels = transcoding?.audioChannels?.takeIf { it > 0 && audioDecision == StreamDecision.TRANSCODE },
+        hdrToneMapped = hdrToneMapped,
+        serverTranscodeReasons = serverReasons,
         bitrateKbps = bitrateKbps,
         transcodeProgress = transcoding?.completionPercentage,
         transcodeSpeed = null,
     )
+}
+
+private val JELLYFIN_HDR_TRANSFER_VALUES = setOf("smpte2084", "arib-std-b67", "pq", "hlg")
+private val JELLYFIN_HDR_RANGE_TOKENS = listOf("hdr", "dovi", "hlg", "pq")
+private val JELLYFIN_HDR_REASON_TOKENS = setOf("videorangetypenotsupported", "videorangenotsupported")
+
+private fun normalizeServerReasons(reasons: List<String>?): List<String> =
+    reasons
+        .orEmpty()
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .distinctBy { it.lowercase() }
+
+private fun hasHdrTranscodeReason(reasons: List<String>): Boolean =
+    reasons.any { it.lowercase() in JELLYFIN_HDR_REASON_TOKENS }
+
+private fun isHdrVideoStream(stream: JellyfinMediaStreamDto?): Boolean {
+    if (stream == null) return false
+    val range = stream.videoRange?.trim()?.lowercase()
+    if (range == "hdr") return true
+    val rangeType = stream.videoRangeType?.trim()?.lowercase()
+    if (rangeType != null && JELLYFIN_HDR_RANGE_TOKENS.any { rangeType.contains(it) }) {
+        return true
+    }
+    val transfer = stream.colorTransfer?.trim()?.lowercase()
+    return transfer != null && transfer in JELLYFIN_HDR_TRANSFER_VALUES
+}
+
+private fun selectSelectedSubtitleStream(
+    streams: List<JellyfinMediaStreamDto>,
+    subtitleStreamIndex: Int?,
+): JellyfinMediaStreamDto? {
+    if (subtitleStreamIndex == null || subtitleStreamIndex < 0) return null
+    return streams.firstOrNull { it.type.equals("Subtitle", ignoreCase = true) && it.index == subtitleStreamIndex }
 }
 
 private fun resolveDecision(

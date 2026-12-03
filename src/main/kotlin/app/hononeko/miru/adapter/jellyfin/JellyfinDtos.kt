@@ -55,6 +55,7 @@ data class JellyfinTranscodingInfoDto(
     @SerialName("TranscodingFramerate") val transcodingFramerate: Double? = null,
     @SerialName("Width") val width: Int? = null,
     @SerialName("Height") val height: Int? = null,
+    @SerialName("AudioChannels") val audioChannels: Int? = null,
 )
 
 @Serializable
@@ -141,6 +142,9 @@ data class JellyfinMediaStreamDto(
     @SerialName("DisplayTitle") val displayTitle: String? = null,
     @SerialName("IsDefault") val isDefault: Boolean? = null,
     @SerialName("Index") val index: Int? = null,
+    @SerialName("VideoRange") val videoRange: String? = null,
+    @SerialName("VideoRangeType") val videoRangeType: String? = null,
+    @SerialName("ColorTransfer") val colorTransfer: String? = null,
 )
 
 @Serializable

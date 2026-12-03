@@ -57,6 +57,8 @@
 		/** Makes the entire card a single clickable button opening media details (ignored when `onopen` is set). */
 		clickableCard?: boolean;
 		selected?: boolean;
+		/** Optional secondary-cause hint shown beneath the stream decision badge (e.g. "Primary: Incompatible Video Codec") */
+		causeHint?: string | null;
 		/** Opens the play's details; without it there is no Details button */
 		onopen?: () => void;
 		class?: string;
@@ -70,6 +72,7 @@
 		showPoster = false,
 		clickableCard = false,
 		selected = false,
+		causeHint = null,
 		onopen,
 		class: className = ''
 	}: Props = $props();
@@ -118,7 +121,12 @@
 
 {#snippet rowMetaAndFooter()}
 	<div class="flex flex-wrap items-center justify-between gap-2">
-		<StatusBadge tone={decision.tone}>{decision.label}</StatusBadge>
+		<div class="flex flex-col items-start gap-0.5">
+			<StatusBadge tone={decision.tone}>{decision.label}</StatusBadge>
+			{#if causeHint}
+				<span class="text-xs text-fg-muted">{causeHint}</span>
+			{/if}
+		</div>
 		<div class="flex items-center gap-2.5">
 			<span class="font-mono text-xs text-fg-muted tabular-nums">
 				{formatDurationSec(play.watchedDurationSec)} · <Timestamp at={play.stoppedAtMs} />
@@ -127,7 +135,7 @@
 				<button
 					type="button"
 					onclick={onopen}
-					class="inline-flex min-h-6 cursor-pointer items-center rounded-sm font-heading text-xs font-semibold text-cyan-hi hover:underline"
+					class="inline-flex min-h-7 cursor-pointer items-center rounded-sm px-1 font-heading text-xs font-semibold text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
 				>
 					Details
 				</button>

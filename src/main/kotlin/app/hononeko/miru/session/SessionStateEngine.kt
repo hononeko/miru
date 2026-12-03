@@ -5,6 +5,7 @@ import app.hononeko.miru.adapter.PlaybackState
 import app.hononeko.miru.adapter.StreamMedia
 import app.hononeko.miru.adapter.StreamPlayer
 import app.hononeko.miru.adapter.StreamTechnicalInfo
+import app.hononeko.miru.analytics.service.TranscodeCauseClassifier
 import app.hononeko.miru.adapter.StreamUser
 import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.domain.error.MiruError
@@ -802,6 +803,12 @@ class SessionStateEngine(
             container = container,
             transcodeContainer = transcodeContainer,
             subtitleDecision = subtitleDecision,
+            subtitleCodec = subtitleCodec,
+            transcodeVideoResolution = transcodeVideoResolution,
+            audioChannels = audioChannels,
+            transcodeAudioChannels = transcodeAudioChannels,
+            hdrToneMapped = hdrToneMapped,
+            serverTranscodeReasons = TranscodeCauseClassifier.serializeServerTranscodeReasons(serverTranscodeReasons),
         )
 
     private fun StreamPlayer.toPlayerRecord(): PlayerRecord =

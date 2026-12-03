@@ -25,6 +25,10 @@
 		placeholder?: string;
 		busy?: boolean;
 		disabled?: boolean;
+		/** Stretch to fill container width (default false for compact inline filter bars). */
+		fullWidth?: boolean;
+		/** Render as a compact calendar icon trigger button (useful for mobile toolbars). */
+		compact?: boolean;
 		onopen?: () => void;
 		class?: string;
 	};
@@ -80,6 +84,8 @@
 		placeholder,
 		busy = false,
 		disabled = false,
+		fullWidth = false,
+		compact = false,
 		onopen,
 		class: className = ''
 	}: Props = $props();
@@ -338,42 +344,65 @@
 <Popover.Root bind:open>
 	<div
 		class={cn(
-			'relative inline-flex h-9 items-center rounded-lg border border-input-border bg-surface transition-[border-color,box-shadow] duration-150 focus-within:border-focus-ring focus-within:ring-2 focus-within:ring-focus-ring',
+			'relative h-9 items-center rounded-lg border bg-surface transition-[border-color,box-shadow,background-color] duration-150',
+			compact
+				? cn(
+						'inline-flex w-9 shrink-0 justify-center',
+						value
+							? 'border-cyan/50 bg-cyan-soft/35 hover:border-cyan/70'
+							: 'border-input-border hover:border-border-strong'
+					)
+				: cn(
+						'border-input-border focus-within:border-focus-ring focus-within:ring-2 focus-within:ring-focus-ring',
+						fullWidth ? 'flex w-full' : 'inline-flex'
+					),
 			disabled && 'opacity-50',
 			className
 		)}
 	>
-		<input
-			{id}
-			bind:this={inputEl}
-			type="text"
-			inputmode={resolvedDateFormat === 'mdy' ? 'text' : 'numeric'}
-			autocomplete="off"
-			spellcheck="false"
-			{max}
-			{min}
-			{disabled}
-			placeholder={resolvedPlaceholder}
-			aria-label={ariaLabel}
-			aria-busy={busy || undefined}
-			value={draftText}
-			onfocus={() => onopen?.()}
-			onpointerdown={() => onopen?.()}
-			oninput={handleInput}
-			onchange={handleChange}
-			onkeydown={handleInputKeydown}
-			class={cn(
-				'h-full bg-transparent py-1 pr-1 pl-2.5 font-mono text-sm tabular-nums text-fg-primary placeholder:text-fg-muted focus:outline-none',
-				resolvedDateFormat === 'mdy' ? 'w-[8.5rem]' : 'w-[7.5rem]'
-			)}
-		/>
+		{#if !compact}
+			<input
+				{id}
+				bind:this={inputEl}
+				type="text"
+				inputmode={resolvedDateFormat === 'mdy' ? 'text' : 'numeric'}
+				autocomplete="off"
+				spellcheck="false"
+				{max}
+				{min}
+				{disabled}
+				placeholder={resolvedPlaceholder}
+				aria-label={ariaLabel}
+				aria-busy={busy || undefined}
+				value={draftText}
+				onfocus={() => onopen?.()}
+				onpointerdown={() => onopen?.()}
+				oninput={handleInput}
+				onchange={handleChange}
+				onkeydown={handleInputKeydown}
+				class={cn(
+					'h-full bg-transparent py-1 pr-1 pl-2.5 font-mono text-sm tabular-nums text-fg-primary placeholder:text-fg-muted focus:outline-none',
+					fullWidth ? 'min-w-0 flex-1' : resolvedDateFormat === 'mdy' ? 'w-[8.5rem]' : 'w-[7.5rem]'
+				)}
+			/>
+		{/if}
 		<Popover.Trigger
 			type="button"
 			{disabled}
-			aria-label="Open calendar"
-			class="mr-1 inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring disabled:pointer-events-none"
+			aria-label={compact ? ariaLabel : 'Open calendar'}
+			aria-busy={compact ? busy || undefined : undefined}
+			title={compact ? (value ? `${ariaLabel}: ${formatDisplayValue(value)}` : ariaLabel) : undefined}
+			class={cn(
+				'inline-flex shrink-0 cursor-pointer items-center justify-center transition-colors focus-visible:outline-2 focus-visible:outline-focus-ring disabled:pointer-events-none',
+				compact
+					? cn(
+							'h-full w-full rounded-[7px] focus-visible:outline-offset-2',
+							value ? 'text-cyan-hi' : 'text-fg-muted hover:text-fg-primary'
+						)
+					: 'mr-1 h-7 w-7 rounded-md text-fg-muted hover:bg-elevated hover:text-fg-primary focus-visible:outline-offset-1'
+			)}
 		>
-			<Calendar aria-hidden="true" class="h-3.5 w-3.5" />
+			<Calendar aria-hidden="true" class={compact ? 'h-4 w-4' : 'h-3.5 w-3.5'} />
 		</Popover.Trigger>
 	</div>
 

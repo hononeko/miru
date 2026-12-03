@@ -424,10 +424,10 @@ describe('Multi-server Admin & Users views', () => {
 			};
 		}) as never);
 		render(HistoryPage);
-		const userSelect = await screen.findByLabelText('Filter by user');
-		await fireEvent.click(userSelect);
+		await fireEvent.click(await screen.findByLabelText('Add filter'));
+		await fireEvent.click(await screen.findByRole('menuitem', { name: 'User' }));
 		const elenaOption = await screen.findByRole('option', { name: 'Elena' });
-		expect(screen.getAllByRole('option').map((o) => o.textContent?.trim())).toEqual(['All Users', 'Elena']);
+		expect(screen.getAllByRole('option').map((o) => o.textContent?.trim())).toEqual(['Elena']);
 		await fireEvent.pointerUp(elenaOption);
 		await waitFor(() => {
 			expect(historyGetSpy).toHaveBeenCalledWith('/api/v1/history', {

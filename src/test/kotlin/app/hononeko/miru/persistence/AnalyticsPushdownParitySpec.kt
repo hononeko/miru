@@ -367,6 +367,17 @@ private suspend fun assertScopedAnalyticsParity(
             for (range in listOf("7d", "30d", "90d", "365d", "all")) {
                 pushedDown.statsOverview.getClientStats(principal, range, userId, metric, serverId).shouldBeRight() shouldBe
                     rawRows.statsOverview.getClientStats(principal, range, userId, metric, serverId).shouldBeRight()
+                for (scope in listOf("video_transcode", "all_conversions")) {
+                    val pushedCauses =
+                        pushedDown.statsOverview
+                            .getTranscodeCausesStats(principal, range, userId, metric, scope, serverId)
+                            .shouldBeRight()
+                    val rawCauses =
+                        rawRows.statsOverview
+                            .getTranscodeCausesStats(principal, range, userId, metric, scope, serverId)
+                            .shouldBeRight()
+                    pushedCauses shouldBe rawCauses
+                }
             }
             for (year in listOf("2025", "2026", "2020")) {
                 pushedDown.wrapped.getWrappedStats(principal, year, userId, metric, serverId).shouldBeRight() shouldBe

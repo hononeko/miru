@@ -1307,6 +1307,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/stats/transcode-causes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Retrieve root-cause transcode breakdown, client attribution, affected formats, and takeaways */
+        get: operations["getTranscodeCausesStats"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/stats/highlights/current": {
         parameters: {
             query?: never;
@@ -2194,6 +2211,8 @@ export interface components {
             stoppedAtMs: number;
             /** @description Whether the media item is present in Miru's synced library cache (`false` when known removed after a completed library sync; `null`/omitted when unknown). */
             mediaAvailable?: boolean | null;
+            /** @description Primary canonical transcode root-cause code for non-Direct-Play sessions. */
+            primaryTranscodeCause?: components["schemas"]["TranscodeCauseCode"];
         };
         HistoryListResponse: {
             items: components["schemas"]["HistoryItemDto"][];
@@ -2233,6 +2252,14 @@ export interface components {
             container?: string | null;
             transcodeContainer?: string | null;
             subtitleDecision?: string | null;
+            subtitleCodec?: string | null;
+            transcodeVideoResolution?: string | null;
+            audioChannels?: number | null;
+            transcodeAudioChannels?: number | null;
+            hdrToneMapped?: boolean;
+            transcodeReasons?: string[];
+            primaryTranscodeCause?: components["schemas"]["TranscodeCauseCode"];
+            transcodeCauses?: components["schemas"]["TranscodeCauseCode"][];
         };
         HistoryPlayerDto: {
             playerName?: string | null;
@@ -2489,6 +2516,87 @@ export interface components {
             audioCodecs: components["schemas"]["ClientBreakdownItemDto"][];
             /** @description What non-Direct-Play sessions changed, for example `Subtitle Burn-in`, `Subtitle Transcode`, `Video HEVC → H.264`, `Audio TRUEHD → AAC` or `Container MKV → MPEGTS`. A session that changes several things counts toward each, so `percent` is the share of non-Direct-Play sessions with that change and the list can add up to more than 100%. Sessions recorded before conversion details were stored appear as `Video Transcode`, `Audio Transcode` or `Container Remux`. */
             transcodeReasons: components["schemas"]["ClientBreakdownItemDto"][];
+        };
+        /** @enum {string} */
+        TranscodeCauseCode: "subtitle_burn_in" | "hdr_tone_mapping" | "resolution_or_bitrate" | "video_codec" | "audio_channels" | "audio_codec" | "subtitle_transcode" | "container_remux" | "other";
+        TranscodeCauseTakeawayDto: {
+            text: string;
+            cause: components["schemas"]["TranscodeCauseCode"];
+            player?: string | null;
+            platform?: string | null;
+        };
+        TranscodeCauseDetailDto: {
+            label: string;
+            /** Format: int64 */
+            playCount: number;
+            /** Format: int64 */
+            watchDurationSec: number;
+        };
+        TranscodeCauseItemDto: {
+            cause: components["schemas"]["TranscodeCauseCode"];
+            label: string;
+            /** Format: int64 */
+            playCount: number;
+            /** Format: int64 */
+            watchDurationSec: number;
+            /** Format: double */
+            percent: number;
+            /** Format: int64 */
+            hwCount: number;
+            /** Format: int64 */
+            swCount: number;
+            topDetails: components["schemas"]["TranscodeCauseDetailDto"][];
+            topPlayers: string[];
+        };
+        TranscodeClientCauseDto: {
+            player: string;
+            platform?: string | null;
+            cause: components["schemas"]["TranscodeCauseCode"];
+            causeLabel: string;
+            /** Format: int64 */
+            playCount: number;
+            /** Format: int64 */
+            watchDurationSec: number;
+            /** Format: double */
+            percent: number;
+            topDetail?: string | null;
+        };
+        TranscodeAffectedFormatDto: {
+            /** @enum {string} */
+            kind: "video_codec" | "subtitle" | "audio_codec" | "container";
+            format: string;
+            /** Format: int64 */
+            playCount: number;
+            /** Format: int64 */
+            watchDurationSec: number;
+            /** Format: double */
+            percent: number;
+        };
+        TranscodeCausesStatsResponse: {
+            /** @enum {string} */
+            range: "7d" | "30d" | "90d" | "365d" | "all";
+            /** Format: int64 */
+            fromMs?: number | null;
+            /** @enum {string} */
+            scope: "video_transcode" | "all_conversions";
+            /** Format: int64 */
+            totalPlays: number;
+            /** Format: int64 */
+            analyzedPlays: number;
+            /** Format: int64 */
+            analyzedWatchDurationSec: number;
+            /** Format: int64 */
+            videoTranscodePlays: number;
+            /** Format: int64 */
+            hwTranscodePlays: number;
+            /** Format: int64 */
+            swTranscodePlays: number;
+            /** Format: int64 */
+            lightweightConversionPlays: number;
+            takeaways: components["schemas"]["TranscodeCauseTakeawayDto"][];
+            causes: components["schemas"]["TranscodeCauseItemDto"][];
+            clientCauses: components["schemas"]["TranscodeClientCauseDto"][];
+            affectedFormats: components["schemas"]["TranscodeAffectedFormatDto"][];
         };
         WrappedMonthStatDto: {
             month: number;
@@ -7732,6 +7840,12 @@ export interface operations {
                 to?: string;
                 /** @description Case-insensitive title, season, or series search query */
                 q?: string;
+                /** @description Filter by canonical transcode root-cause code (matches persisted causes and legacy rows) */
+                transcodeCause?: components["schemas"]["TranscodeCauseCode"];
+                /** @description Filter by normalized player display name (consistent with client stats) */
+                player?: string;
+                /** @description Filter by normalized platform / OS name */
+                platform?: string;
                 /** @description Sort field; title orders episodes by show, then season and episode number */
                 sortBy?: "stopped_at" | "started_at" | "watched_duration" | "completion_percent" | "title";
                 sortDir?: "asc" | "desc";
@@ -7958,6 +8072,62 @@ export interface operations {
                 };
             };
             /** @description Invalid range parameter */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Forbidden access to target media user */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    getTranscodeCausesStats: {
+        parameters: {
+            query?: {
+                serverId?: string;
+                range?: "7d" | "30d" | "90d" | "365d" | "all";
+                /** @description Canonical Miru `accountId` or media server `users.id`; linked accounts match across all linked media user profiles */
+                userId?: string;
+                /** @description Whether percentages and ordering are calculated by plays or watch duration */
+                metric?: "plays" | "duration";
+                /** @description Whether to analyze video transcodes only or include lightweight conversions (Direct Stream & audio-only transcodes) */
+                scope?: "video_transcode" | "all_conversions";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Root-cause transcode breakdown and client attribution */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TranscodeCausesStatsResponse"];
+                };
+            };
+            /** @description Invalid query parameter */
             400: {
                 headers: {
                     [name: string]: unknown;

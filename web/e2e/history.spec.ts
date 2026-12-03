@@ -124,23 +124,27 @@ test.describe('Playback History filtering, search, pagination, sorting & detail 
 		await expect(page.getByLabel('Search playback history')).toHaveValue('');
 		await expect(page.getByRole('button', { name: 'Clear search' })).toHaveCount(0);
 
-		// Filter by User (Bob Viewer has 13 plays)
-		await page.getByLabel('Filter by user').click();
+		// Filter by User via interactive facet menu (Bob Viewer has 13 plays)
+		await page.getByLabel('Add filter').click();
+		await page.getByRole('menuitem', { name: 'User' }).click();
 		await page.getByRole('option', { name: 'Bob Viewer' }).click();
 		await expect(page.getByTestId('page-header')).toContainText('13 plays');
 		await expect(desktopRows).toHaveCount(13);
 
 		// Combine with Media Type filter (Bob has 4 episodes: 2 Good News + 2 Half Loop)
-		await page.getByLabel('Filter by media type').click();
+		await page.getByLabel('Add filter').click();
+		await page.getByRole('menuitem', { name: 'Media Type' }).click();
 		await page.getByRole('option', { name: 'Episodes' }).click();
 		await expect(page.getByTestId('page-header')).toContainText('4 plays');
 		await expect(desktopRows).toHaveCount(4);
 
 		// Combine with Stream Decision filter (all 4 episodes are transcodes; Direct Play gives 0)
-		await page.getByLabel('Filter by stream decision').click();
+		await page.getByLabel('Add filter').click();
+		await page.getByRole('menuitem', { name: 'Stream Decision' }).click();
 		await page.getByRole('option', { name: 'Direct Play' }).click();
 		await expect(page.locator('table').getByText('No plays match these filters')).toBeVisible();
 
+		// Edit Stream Decision facet pill directly in place to Transcode
 		await page.getByLabel('Filter by stream decision').click();
 		await page.getByRole('option', { name: 'Transcode', exact: true }).click();
 		await expect(page.getByTestId('page-header')).toContainText('4 plays');
@@ -176,7 +180,8 @@ test.describe('Playback History filtering, search, pagination, sorting & detail 
 		await expect(desktopRows.first()).toContainText('Akira');
 
 		// Clear filters resets the filters and leaves the sorted column alone
-		await page.getByLabel('Filter by media type').click();
+		await page.getByLabel('Add filter').click();
+		await page.getByRole('menuitem', { name: 'Media Type' }).click();
 		await page.getByRole('option', { name: 'Movies' }).click();
 		await page.getByRole('button', { name: 'Clear filters' }).click();
 		await expect(page.getByTestId('page-header')).toContainText('30 plays');
@@ -282,7 +287,8 @@ test.describe('Music plays across Live, History, Codecs & Year in Review', () =>
 		const audioCodecsGroup = page.getByRole('group', { name: 'Audio' });
 		await expect(audioCodecsGroup).toContainText('FLAC');
 
-		await page.getByLabel('Filter by media type').click();
+		await page.getByLabel('Add filter').click();
+		await page.getByRole('menuitem', { name: 'Media Type' }).click();
 		await page.getByRole('option', { name: 'Music' }).click();
 		await expect(page.getByTestId('page-header')).toContainText('4 plays');
 		const desktopRows = page.locator('table tbody tr');

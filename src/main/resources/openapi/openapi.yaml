@@ -3767,6 +3767,24 @@ paths:
           description: Case-insensitive title, season, or series search query
           schema:
             type: string
+        - name: transcodeCause
+          in: query
+          required: false
+          description: Filter by canonical transcode root-cause code (matches persisted causes and legacy rows)
+          schema:
+            $ref: '#/components/schemas/TranscodeCauseCode'
+        - name: player
+          in: query
+          required: false
+          description: Filter by normalized player display name (consistent with client stats)
+          schema:
+            type: string
+        - name: platform
+          in: query
+          required: false
+          description: Filter by normalized platform / OS name
+          schema:
+            type: string
         - name: sortBy
           in: query
           required: false
@@ -4033,6 +4051,76 @@ paths:
                 $ref: '#/components/schemas/ClientStatsResponse'
         '400':
           description: Invalid range parameter
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Forbidden access to target media user
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/stats/transcode-causes:
+    get:
+      tags: [Stats]
+      operationId: getTranscodeCausesStats
+      summary: Retrieve root-cause transcode breakdown, client attribution, affected formats, and takeaways
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: serverId
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: range
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [7d, 30d, 90d, 365d, all]
+            default: 30d
+        - name: userId
+          in: query
+          required: false
+          description: Canonical Miru `accountId` or media server `users.id`; linked accounts match across all linked media user profiles
+          schema:
+            type: string
+        - name: metric
+          in: query
+          required: false
+          description: Whether percentages and ordering are calculated by plays or watch duration
+          schema:
+            type: string
+            enum: [plays, duration]
+            default: plays
+        - name: scope
+          in: query
+          required: false
+          description: Whether to analyze video transcodes only or include lightweight conversions (Direct Stream & audio-only transcodes)
+          schema:
+            type: string
+            enum: [video_transcode, all_conversions]
+            default: video_transcode
+      responses:
+        '200':
+          description: Root-cause transcode breakdown and client attribution
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TranscodeCausesStatsResponse'
+        '400':
+          description: Invalid query parameter
           content:
             application/problem+json:
               schema:
@@ -6356,6 +6444,10 @@ components:
           description: >-
             Whether the media item is present in Miru's synced library cache (`false` when known
             removed after a completed library sync; `null`/omitted when unknown).
+        primaryTranscodeCause:
+          $ref: '#/components/schemas/TranscodeCauseCode'
+          nullable: true
+          description: Primary canonical transcode root-cause code for non-Direct-Play sessions.
 
     HistoryListResponse:
       type: object
@@ -6457,6 +6549,31 @@ components:
         subtitleDecision:
           type: string
           nullable: true
+        subtitleCodec:
+          type: string
+          nullable: true
+        transcodeVideoResolution:
+          type: string
+          nullable: true
+        audioChannels:
+          type: integer
+          nullable: true
+        transcodeAudioChannels:
+          type: integer
+          nullable: true
+        hdrToneMapped:
+          type: boolean
+        transcodeReasons:
+          type: array
+          items:
+            type: string
+        primaryTranscodeCause:
+          $ref: '#/components/schemas/TranscodeCauseCode'
+          nullable: true
+        transcodeCauses:
+          type: array
+          items:
+            $ref: '#/components/schemas/TranscodeCauseCode'
 
     HistoryPlayerDto:
       type: object
@@ -6999,6 +7116,189 @@ components:
             details were stored appear as `Video Transcode`, `Audio Transcode` or `Container Remux`.
           items:
             $ref: '#/components/schemas/ClientBreakdownItemDto'
+
+    TranscodeCauseCode:
+      type: string
+      enum:
+        - subtitle_burn_in
+        - hdr_tone_mapping
+        - resolution_or_bitrate
+        - video_codec
+        - audio_channels
+        - audio_codec
+        - subtitle_transcode
+        - container_remux
+        - other
+
+    TranscodeCauseTakeawayDto:
+      type: object
+      required: [text, cause]
+      properties:
+        text:
+          type: string
+        cause:
+          $ref: '#/components/schemas/TranscodeCauseCode'
+        player:
+          type: string
+          nullable: true
+        platform:
+          type: string
+          nullable: true
+
+    TranscodeCauseDetailDto:
+      type: object
+      required: [label, playCount, watchDurationSec]
+      properties:
+        label:
+          type: string
+        playCount:
+          type: integer
+          format: int64
+        watchDurationSec:
+          type: integer
+          format: int64
+
+    TranscodeCauseItemDto:
+      type: object
+      required: [cause, label, playCount, watchDurationSec, percent, hwCount, swCount, topDetails, topPlayers]
+      properties:
+        cause:
+          $ref: '#/components/schemas/TranscodeCauseCode'
+        label:
+          type: string
+        playCount:
+          type: integer
+          format: int64
+        watchDurationSec:
+          type: integer
+          format: int64
+        percent:
+          type: number
+          format: double
+        hwCount:
+          type: integer
+          format: int64
+        swCount:
+          type: integer
+          format: int64
+        topDetails:
+          type: array
+          items:
+            $ref: '#/components/schemas/TranscodeCauseDetailDto'
+        topPlayers:
+          type: array
+          items:
+            type: string
+
+    TranscodeClientCauseDto:
+      type: object
+      required: [player, cause, causeLabel, playCount, watchDurationSec, percent]
+      properties:
+        player:
+          type: string
+        platform:
+          type: string
+          nullable: true
+        cause:
+          $ref: '#/components/schemas/TranscodeCauseCode'
+        causeLabel:
+          type: string
+        playCount:
+          type: integer
+          format: int64
+        watchDurationSec:
+          type: integer
+          format: int64
+        percent:
+          type: number
+          format: double
+        topDetail:
+          type: string
+          nullable: true
+
+    TranscodeAffectedFormatDto:
+      type: object
+      required: [kind, format, playCount, watchDurationSec, percent]
+      properties:
+        kind:
+          type: string
+          enum: [video_codec, subtitle, audio_codec, container]
+        format:
+          type: string
+        playCount:
+          type: integer
+          format: int64
+        watchDurationSec:
+          type: integer
+          format: int64
+        percent:
+          type: number
+          format: double
+
+    TranscodeCausesStatsResponse:
+      type: object
+      required:
+        - range
+        - scope
+        - totalPlays
+        - analyzedPlays
+        - analyzedWatchDurationSec
+        - videoTranscodePlays
+        - hwTranscodePlays
+        - swTranscodePlays
+        - lightweightConversionPlays
+        - takeaways
+        - causes
+        - clientCauses
+        - affectedFormats
+      properties:
+        range:
+          type: string
+          enum: [7d, 30d, 90d, 365d, all]
+        fromMs:
+          type: integer
+          format: int64
+          nullable: true
+        scope:
+          type: string
+          enum: [video_transcode, all_conversions]
+        totalPlays:
+          type: integer
+          format: int64
+        analyzedPlays:
+          type: integer
+          format: int64
+        analyzedWatchDurationSec:
+          type: integer
+          format: int64
+        videoTranscodePlays:
+          type: integer
+          format: int64
+        hwTranscodePlays:
+          type: integer
+          format: int64
+        swTranscodePlays:
+          type: integer
+          format: int64
+        lightweightConversionPlays:
+          type: integer
+          format: int64
+        takeaways:
+          type: array
+          items:
+            $ref: '#/components/schemas/TranscodeCauseTakeawayDto'
+        causes:
+          type: array
+          items:
+            $ref: '#/components/schemas/TranscodeCauseItemDto'
+        clientCauses:
+          type: array
+          items:
+            $ref: '#/components/schemas/TranscodeClientCauseDto'
+        affectedFormats:
+          type: array
+          items:
+            $ref: '#/components/schemas/TranscodeAffectedFormatDto'
 
     WrappedMonthStatDto:
       type: object

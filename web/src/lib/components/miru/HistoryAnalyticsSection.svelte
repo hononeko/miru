@@ -6,7 +6,9 @@
 		HeatmapRange,
 		HeatmapStatsResponse,
 		OverviewStatsResponse,
-		StatsRange
+		StatsRange,
+		TranscodeCausesScope,
+		TranscodeCausesStatsResponse
 	} from '$api/types';
 	import RangeTabs from '$components/ui/RangeTabs.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
@@ -26,14 +28,25 @@
 	import ClientsCodecsPanel from './ClientsCodecsPanel.svelte';
 	import DailyActivityPanel from './DailyActivityPanel.svelte';
 	import TopWatchedPanel from './TopWatchedPanel.svelte';
+	import TranscodeCausesPanel, {
+		type ActiveTranscodeFilter,
+		type TranscodeCauseDrilldown
+	} from './TranscodeCausesPanel.svelte';
 	import ViewingHeatmap from './ViewingHeatmap.svelte';
 
 	type Props = {
 		selectedServerId: string | null;
+		activeTranscodeFilter?: ActiveTranscodeFilter | null;
 		onInspectHour?: (window: { from: string; to: string }) => void;
+		onInspectTranscodeCause?: (target: TranscodeCauseDrilldown) => void;
 	};
 
-	let { selectedServerId, onInspectHour }: Props = $props();
+	let {
+		selectedServerId,
+		activeTranscodeFilter = null,
+		onInspectHour,
+		onInspectTranscodeCause
+	}: Props = $props();
 
 	function normalizeRange(r: StatsRange): StatsRange {
 		return r === 'all' ? '30d' : r;
@@ -42,6 +55,7 @@
 	let lastDefaultRange = normalizeRange(preferencesStore.prefs.defaultStatsRange);
 	let range = $state<StatsRange>(lastDefaultRange);
 	let heatmapRange = $state<HeatmapRange>('7d');
+	let transcodeCausesScope = $state<TranscodeCausesScope>('video_transcode');
 
 	$effect(() => {
 		const nextDefault = normalizeRange(preferencesStore.prefs.defaultStatsRange);
@@ -106,6 +120,33 @@
 		};
 	});
 
+	const transcodeCausesQuery = createMiruQuery<TranscodeCausesStatsResponse>(() => {
+		const r = range;
+		const m = analyticsMetric;
+		const s = transcodeCausesScope;
+		const sid = selectedServerId;
+		return {
+			key: queryKeys.historyTranscodeCauses(r, m, s, sid),
+			enabled: !authStore.isUnlinkedUser,
+			keepPreviousData: true,
+			fallbackError: 'Failed to load transcode root causes',
+			fetcher: (signal) =>
+				api
+					.GET('/api/v1/stats/transcode-causes', {
+						params: {
+							query: {
+								range: r,
+								metric: m,
+								scope: s,
+								...(sid ? { serverId: sid } : {})
+							}
+						},
+						signal
+					})
+					.then(unwrap)
+		};
+	});
+
 	const heatmapQuery = createMiruQuery<HeatmapStatsResponse>(() => {
 		const hr = heatmapRange;
 		const m = analyticsMetric;
@@ -133,9 +174,12 @@
 
 	const overview = $derived(overviewQuery.data);
 	const clientStats = $derived(clientsQuery.data);
+	const transcodeCauses = $derived(transcodeCausesQuery.data);
 	const heatmap = $derived(heatmapQuery.data);
 	const loadingStats = $derived(overviewQuery.loading || clientsQuery.loading);
 	const refreshingStats = $derived(overviewQuery.refreshing || clientsQuery.refreshing);
+	const loadingTranscodeCauses = $derived(transcodeCausesQuery.loading);
+	const refreshingTranscodeCauses = $derived(transcodeCausesQuery.refreshing);
 	const loadingHeatmap = $derived(heatmapQuery.loading);
 	const statsError = $derived(overviewQuery.error ?? clientsQuery.error);
 
@@ -291,6 +335,17 @@
 
 		<section class="flex flex-col gap-4" aria-label="Watch analytics">
 			<ClientsCodecsPanel {clientStats} metric={analyticsMetric} loading={loadingStats && !clientStats} />
+			<TranscodeCausesPanel
+				stats={transcodeCauses}
+				scope={transcodeCausesScope}
+				metric={analyticsMetric}
+				loading={loadingTranscodeCauses && !transcodeCauses}
+				refreshing={refreshingTranscodeCauses}
+				error={transcodeCausesQuery.error}
+				activeFilter={activeTranscodeFilter}
+				onchangeScope={(next) => (transcodeCausesScope = next)}
+				onInspectCause={onInspectTranscodeCause}
+			/>
 			<ViewingHeatmap
 				{heatmap}
 				range={heatmapRange}

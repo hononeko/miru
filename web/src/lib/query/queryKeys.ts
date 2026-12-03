@@ -4,6 +4,7 @@ import type {
 	StaleMediaSort,
 	StatsRange,
 	TerminationAuditSource,
+	TranscodeCausesScope,
 	WebhookDeliveryStatus
 } from '$api/types';
 import { buildPersonalHighlightsCacheKey, buildWrappedCacheKey } from '$lib/wrappedHighlights';
@@ -21,6 +22,13 @@ export const queryKeys = {
 		metric: AnalyticsMetricPreference,
 		serverId: string | null
 	) => `history:clients:${range}:${metric}:${serverId ?? 'all'}`,
+
+	historyTranscodeCauses: (
+		range: StatsRange,
+		metric: AnalyticsMetricPreference,
+		scope: TranscodeCausesScope,
+		serverId: string | null
+	) => `history:transcode-causes:${range}:${metric}:${scope}:${serverId ?? 'all'}`,
 
 	historyHeatmap: (
 		range: HeatmapRange,

@@ -1,0 +1,439 @@
+<script lang="ts">
+	import ArrowRight from '@lucide/svelte/icons/arrow-right';
+	import CheckCircle2 from '@lucide/svelte/icons/check-circle-2';
+	import Info from '@lucide/svelte/icons/info';
+	import type {
+		AnalyticsMetricPreference,
+		TranscodeCauseCode,
+		TranscodeCausesScope,
+		TranscodeCausesStatsResponse
+	} from '$api/types';
+	import EmptyState from '$components/ui/EmptyState.svelte';
+	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
+	import Tag from '$components/ui/Tag.svelte';
+	import SegmentedBar, { type ShareSegment } from './SegmentedBar.svelte';
+	import { smoothResize } from '$lib/actions/smoothResize';
+	import { useMediaQuery } from '$lib/viewport';
+	import { cn, formatCount, formatDurationSec, formatStatPercent, statBarWidth } from '$lib/utils';
+
+	export type TranscodeCauseDrilldown = {
+		transcodeCause: TranscodeCauseCode;
+		player?: string | null;
+		platform?: string | null;
+		scope: TranscodeCausesScope;
+		range?: TranscodeCausesStatsResponse['range'];
+		fromMs?: number | null;
+	};
+
+	export type ActiveTranscodeFilter = {
+		transcodeCause: TranscodeCauseCode | null;
+		player: string | null;
+		platform: string | null;
+		decision: string;
+	};
+
+	type Props = {
+		stats: TranscodeCausesStatsResponse | null;
+		scope: TranscodeCausesScope;
+		metric?: AnalyticsMetricPreference;
+		loading?: boolean;
+		refreshing?: boolean;
+		error?: string | null;
+		activeFilter?: ActiveTranscodeFilter | null;
+		onchangeScope: (scope: TranscodeCausesScope) => void;
+		onInspectCause?: (target: TranscodeCauseDrilldown) => void;
+	};
+
+	let {
+		stats,
+		scope,
+		metric = 'plays',
+		loading = false,
+		refreshing = false,
+		error = null,
+		activeFilter = null,
+		onchangeScope,
+		onInspectCause
+	}: Props = $props();
+
+	const isNarrow = useMediaQuery('(max-width: 639px)');
+
+	const CAUSE_COLORS = ['bg-chart-1', 'bg-chart-2', 'bg-chart-3', 'bg-chart-4'];
+	const REMAINING_COLOR = 'bg-fg-muted';
+
+	const FORMAT_KIND_LABELS: Record<string, string> = {
+		video_codec: 'Video',
+		subtitle: 'Subtitle',
+		audio_codec: 'Audio',
+		container: 'Container'
+	};
+
+	const scopeOptions = $derived<SegmentOption<TranscodeCausesScope>[]>([
+		{
+			value: 'video_transcode',
+			label: stats ? `Video Transcodes (${stats.videoTranscodePlays ?? 0})` : 'Video Transcodes'
+		},
+		{
+			value: 'all_conversions',
+			label: stats
+				? `All Conversions (${(stats.videoTranscodePlays ?? 0) + (stats.lightweightConversionPlays ?? 0)})`
+				: 'All Conversions'
+		}
+	]);
+
+	const takeaways = $derived(stats?.takeaways ?? []);
+	const causes = $derived(stats?.causes ?? []);
+	const clientCauses = $derived(stats?.clientCauses ?? []);
+	const affectedFormats = $derived(stats?.affectedFormats ?? []);
+	const analyzedPlays = $derived(stats?.analyzedPlays ?? 0);
+
+	const transcodeSharePercent = $derived.by(() => {
+		if (!stats || stats.totalPlays <= 0) return 0;
+		return (stats.analyzedPlays / stats.totalPlays) * 100;
+	});
+
+	const hwSharePercent = $derived.by(() => {
+		if (!stats || stats.videoTranscodePlays <= 0) return 0;
+		return (stats.hwTranscodePlays / stats.videoTranscodePlays) * 100;
+	});
+
+	const causeSegments = $derived.by<ShareSegment[]>(() => {
+		const items = stats?.causes ?? [];
+		if (items.length === 0) return [];
+		const primary = items.slice(0, CAUSE_COLORS.length).map((item, idx) => ({
+			name: item.label,
+			percent: item.percent,
+			colorClass: CAUSE_COLORS[idx],
+			title: `${formatCount(item.playCount, 'play', 'plays')} · ${formatDurationSec(item.watchDurationSec)}`
+		}));
+		const remaining = items.slice(CAUSE_COLORS.length);
+		if (remaining.length === 0) return primary;
+		const remPlays = remaining.reduce((sum, item) => sum + item.playCount, 0);
+		const remDuration = remaining.reduce((sum, item) => sum + item.watchDurationSec, 0);
+		const remPct = remaining.reduce((sum, item) => sum + item.percent, 0);
+		return [
+			...primary,
+			{
+				name: remaining.length === 1 ? remaining[0].label : 'Other causes',
+				percent: remPct,
+				colorClass: REMAINING_COLOR,
+				title: `${formatCount(remPlays, 'play', 'plays')} · ${formatDurationSec(remDuration)}`,
+				items:
+					remaining.length > 1
+						? remaining.map((item) => ({
+								name: item.label,
+								summary: `${formatCount(item.playCount, 'play', 'plays')} · ${formatStatPercent(item.percent, 0)}`
+							}))
+						: undefined
+			}
+		];
+	});
+
+	function distinctPlatform(player?: string | null, platform?: string | null): string | null {
+		const p = player?.trim() || null;
+		const plat = platform?.trim() || null;
+		if (!plat) return null;
+		if (p && p.toLowerCase() === plat.toLowerCase()) return null;
+		return plat;
+	}
+
+	function sameFilterText(a?: string | null, b?: string | null): boolean {
+		const left = a?.trim().toLowerCase() || null;
+		const right = b?.trim().toLowerCase() || null;
+		return left === right;
+	}
+
+	function activeMatchesScope(): boolean {
+		if (!activeFilter?.transcodeCause) return false;
+		if (scope === 'video_transcode') return activeFilter.decision === 'transcode';
+		return activeFilter.decision !== 'direct_play';
+	}
+
+	function isCauseRowActive(cause: TranscodeCauseCode): boolean {
+		return (
+			activeMatchesScope() &&
+			activeFilter?.transcodeCause === cause &&
+			!activeFilter.player &&
+			!activeFilter.platform
+		);
+	}
+
+	function isClientCauseRowActive(
+		cause: TranscodeCauseCode,
+		player?: string | null,
+		platform?: string | null
+	): boolean {
+		return (
+			activeMatchesScope() &&
+			activeFilter?.transcodeCause === cause &&
+			sameFilterText(activeFilter.player, player) &&
+			sameFilterText(activeFilter.platform, distinctPlatform(player, platform))
+		);
+	}
+
+	function inspect(target: {
+		transcodeCause: TranscodeCauseCode;
+		player?: string | null;
+		platform?: string | null;
+	}) {
+		const player = target.player?.trim() || null;
+		const platform = distinctPlatform(player, target.platform);
+		onInspectCause?.({
+			transcodeCause: target.transcodeCause,
+			...(player ? { player } : {}),
+			...(platform ? { platform } : {}),
+			scope,
+			...(stats?.range ? { range: stats.range } : {}),
+			...(stats?.fromMs != null ? { fromMs: stats.fromMs } : {})
+		});
+	}
+</script>
+
+<section
+	use:smoothResize
+	aria-label="Transcode root causes"
+	data-testid="transcode-causes-panel"
+	class={cn(
+		'flex flex-col gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs transition-opacity duration-150 motion-reduce:transition-none dark:shadow-none',
+		refreshing && stats && 'opacity-65'
+	)}
+>
+	<div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+		<div class="flex flex-col gap-1">
+			<h3 class="font-heading text-sm font-semibold text-fg-primary">Transcode Root Causes</h3>
+			{#if stats && stats.totalPlays > 0}
+				<p class="text-xs text-fg-muted">
+					{formatCount(stats.analyzedPlays, 'analyzed session', 'analyzed sessions')}
+					({formatStatPercent(transcodeSharePercent)} of {formatCount(stats.totalPlays, 'play', 'plays')})
+					{#if stats.videoTranscodePlays > 0}
+						· HW {stats.hwTranscodePlays} / SW {stats.swTranscodePlays} ({formatStatPercent(hwSharePercent, 0)} HW)
+					{/if}
+				</p>
+			{:else if stats}
+				<p class="text-xs text-fg-muted">No plays in this range</p>
+			{/if}
+		</div>
+
+		<SegmentedControl
+			options={scopeOptions}
+			value={scope}
+			onchange={onchangeScope}
+			label="Transcode analysis scope"
+			idPrefix="transcode-scope"
+			fullWidth={isNarrow.current}
+			class="sm:shrink-0"
+		/>
+	</div>
+
+	{#if error && !stats}
+		<div role="alert" class="rounded-lg bg-danger-soft px-3 py-2.5 text-xs text-danger">
+			{error}
+		</div>
+	{:else if loading && !stats}
+		<p class="py-8 text-center text-xs text-fg-muted">Loading transcode root causes…</p>
+	{:else if !stats || analyzedPlays === 0}
+		{#if stats && scope === 'video_transcode' && (stats.lightweightConversionPlays ?? 0) > 0}
+			<EmptyState
+				icon={CheckCircle2}
+				title="Zero video transcodes"
+				description={`${formatCount(stats.lightweightConversionPlays, 'lightweight conversion', 'lightweight conversions')} (Direct Stream or audio-only) occurred in this range.`}
+				action={{
+					label: 'Inspect All Conversions',
+					onclick: () => onchangeScope('all_conversions')
+				}}
+			/>
+		{:else if stats && (stats.totalPlays ?? 0) > 0}
+			<EmptyState
+				icon={CheckCircle2}
+				title="100% Direct Play"
+				description="Every play in this range streamed directly without transcoding or remuxing."
+			/>
+		{:else}
+			<p class="rounded-lg bg-elevated/50 px-3 py-6 text-center text-xs text-fg-muted">
+				No playback data in this range
+			</p>
+		{/if}
+	{:else}
+		{#if takeaways.length > 0}
+			<div class="flex flex-col gap-1.5" aria-label="Key takeaways" data-testid="transcode-takeaways">
+				{#each takeaways as takeaway, idx (`${takeaway.cause}-${idx}`)}
+					<button
+						type="button"
+						onclick={() =>
+							inspect({
+								transcodeCause: takeaway.cause,
+								player: takeaway.player,
+								platform: takeaway.platform
+							})}
+						class="group flex min-h-10 w-full cursor-pointer items-center justify-between gap-3 rounded-lg bg-cyan-soft/70 px-3 py-2 text-left text-xs text-fg-primary transition-[background-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-cyan-soft active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
+					>
+						<span class="flex min-w-0 items-center gap-2">
+							<Info class="h-3.5 w-3.5 shrink-0 text-cyan-hi" aria-hidden="true" />
+							<span class="text-pretty">{takeaway.text}</span>
+						</span>
+						<span class="inline-flex shrink-0 items-center gap-1 font-heading font-semibold text-cyan-hi">
+							<span>Filter log</span>
+							<ArrowRight class="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5 motion-reduce:transition-none" aria-hidden="true" />
+						</span>
+					</button>
+				{/each}
+			</div>
+		{/if}
+
+		<SegmentedBar segments={causeSegments} />
+
+		<div class="grid grid-cols-1 gap-5 lg:grid-cols-12">
+			<!-- Ranked causes -->
+			<div class="flex flex-col gap-2 lg:col-span-7">
+				<h4 class="font-heading text-xs font-semibold text-fg-secondary">Primary Causes</h4>
+				<div class="flex flex-col gap-1.5" data-testid="transcode-causes-list">
+					{#each causes as item, idx (item.cause)}
+						{@const active = isCauseRowActive(item.cause)}
+						<button
+							type="button"
+							data-cause-row={item.cause}
+							aria-current={active ? 'true' : undefined}
+							onclick={() => inspect({ transcodeCause: item.cause })}
+							class={cn(
+								'group flex w-full cursor-pointer flex-col gap-1.5 rounded-lg px-3 py-2.5 text-left transition-[background-color,box-shadow,transform] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100',
+								active
+									? 'bg-cyan-soft/60 ring-1 ring-inset ring-cyan/40 hover:bg-cyan-soft/80'
+									: 'bg-elevated/55 hover:bg-elevated'
+							)}
+						>
+							<div class="flex items-center justify-between gap-2 text-xs">
+								<div class="flex min-w-0 items-center gap-2">
+									<span
+										aria-hidden="true"
+										class={cn(
+											'h-2 w-2 shrink-0 rounded-full',
+											CAUSE_COLORS[idx] ?? REMAINING_COLOR
+										)}
+									></span>
+									<span
+										class={cn(
+											'truncate font-medium transition-colors group-hover:text-cyan-hi',
+											active ? 'text-cyan-hi' : 'text-fg-primary'
+										)}
+									>
+										{item.label}
+									</span>
+									{#if item.hwCount > 0 || item.swCount > 0}
+										<span class="hidden shrink-0 font-mono text-xs text-fg-muted tabular-nums sm:inline">
+											{#if item.hwCount > 0 && item.swCount > 0}
+												HW {item.hwCount} · SW {item.swCount}
+											{:else if item.hwCount > 0}
+												HW {item.hwCount}
+											{:else}
+												SW {item.swCount}
+											{/if}
+										</span>
+									{/if}
+								</div>
+								<span class="shrink-0 font-mono text-xs text-fg-secondary tabular-nums">
+									{metric === 'duration' ? formatDurationSec(item.watchDurationSec) : item.playCount} · {formatStatPercent(item.percent)}
+								</span>
+							</div>
+
+							<div class="h-1.5 w-full overflow-hidden rounded-full bg-subtle">
+								<div
+									class={cn(
+										'h-full rounded-full transition-[width] duration-500 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
+										CAUSE_COLORS[idx] ?? REMAINING_COLOR,
+										item.percent > 0 && 'min-w-0.5'
+									)}
+									style:width={statBarWidth(item.percent)}
+								></div>
+							</div>
+
+							{#if item.topDetails.length > 0 || item.topPlayers.length > 0}
+								<div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-fg-muted">
+									{#if item.topDetails.length > 0}
+										<span class="font-mono text-fg-secondary">
+											{item.topDetails.map((d) => d.label).join(', ')}
+										</span>
+									{/if}
+									{#if item.topDetails.length > 0 && item.topPlayers.length > 0}
+										<span aria-hidden="true">·</span>
+									{/if}
+									{#if item.topPlayers.length > 0}
+										<span class="truncate">
+											Top clients: {item.topPlayers.join(', ')}
+										</span>
+									{/if}
+								</div>
+							{/if}
+						</button>
+					{/each}
+				</div>
+			</div>
+
+			<!-- Client x Cause & Offending Formats -->
+			<div class="flex flex-col gap-5 lg:col-span-5">
+				{#if clientCauses.length > 0}
+					<div class="flex flex-col gap-2">
+						<h4 class="font-heading text-xs font-semibold text-fg-secondary">Top Clients × Cause</h4>
+						<div class="flex flex-col gap-1" data-testid="transcode-client-causes">
+							{#each clientCauses.slice(0, 6) as cc (`${cc.player}-${cc.platform ?? ''}-${cc.cause}`)}
+								{@const active = isClientCauseRowActive(cc.cause, cc.player, cc.platform)}
+								{@const displayPlatform = distinctPlatform(cc.player, cc.platform)}
+								<button
+									type="button"
+									aria-current={active ? 'true' : undefined}
+									onclick={() =>
+										inspect({
+											transcodeCause: cc.cause,
+											player: cc.player,
+											platform: cc.platform
+										})}
+									class={cn(
+										'group flex min-h-10 w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-[background-color,box-shadow,transform] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100',
+										active
+											? 'bg-cyan-soft/60 ring-1 ring-inset ring-cyan/40 hover:bg-cyan-soft/80'
+											: 'hover:bg-elevated'
+									)}
+								>
+									<div class="min-w-0">
+										<p
+											class={cn(
+												'truncate font-medium transition-colors group-hover:text-cyan-hi',
+												active ? 'text-cyan-hi' : 'text-fg-primary'
+											)}
+										>
+											{cc.player}
+											<span class="font-normal text-fg-muted">· {cc.causeLabel}</span>
+										</p>
+										{#if cc.topDetail || displayPlatform}
+											<p class="truncate text-xs text-fg-muted">
+												{#if displayPlatform}{displayPlatform}{/if}{#if displayPlatform && cc.topDetail}{' · '}{/if}{#if cc.topDetail}<span class="font-mono">{cc.topDetail}</span>{/if}
+											</p>
+										{/if}
+									</div>
+									<span class="shrink-0 font-mono text-xs text-fg-secondary tabular-nums">
+										{metric === 'duration' ? formatDurationSec(cc.watchDurationSec) : cc.playCount} · {formatStatPercent(cc.percent, 0)}
+									</span>
+								</button>
+							{/each}
+						</div>
+					</div>
+				{/if}
+
+				{#if affectedFormats.length > 0}
+					<div class="flex flex-col gap-2">
+						<h4 class="font-heading text-xs font-semibold text-fg-secondary">Top Offending Formats</h4>
+						<div class="flex flex-wrap gap-1.5" data-testid="transcode-affected-formats">
+							{#each affectedFormats as fmt (`${fmt.kind}-${fmt.format}`)}
+								<Tag tone="neutral">
+									<span class="font-mono font-semibold text-fg-primary">{fmt.format}</span>
+									<span class="text-fg-muted">
+										· {FORMAT_KIND_LABELS[fmt.kind] ?? fmt.kind} · <span class="font-mono tabular-nums">{metric === 'duration' ? formatDurationSec(fmt.watchDurationSec) : fmt.playCount}</span>
+									</span>
+								</Tag>
+							{/each}
+						</div>
+					</div>
+				{/if}
+			</div>
+		</div>
+	{/if}
+</section>

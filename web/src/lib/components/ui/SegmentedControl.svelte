@@ -179,7 +179,10 @@
 		scrollSelectedIntoView(wasMeasured);
 		updateOverflow();
 		if (typeof requestAnimationFrame === 'function') {
-			const id = requestAnimationFrame(() => updateOverflow());
+			const id = requestAnimationFrame(() => {
+				measureIndicator(false);
+				updateOverflow();
+			});
 			return () => {
 				if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(id);
 			};

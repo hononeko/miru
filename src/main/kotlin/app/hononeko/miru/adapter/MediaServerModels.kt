@@ -115,7 +115,13 @@ data class StreamTechnicalInfo(
     val container: String? = null,
     val transcodeContainer: String? = null,
     val subtitleDecision: String? = null,
+    val subtitleCodec: String? = null,
     val videoResolution: String? = null,
+    val transcodeVideoResolution: String? = null,
+    val audioChannels: Int? = null,
+    val transcodeAudioChannels: Int? = null,
+    val hdrToneMapped: Boolean = false,
+    val serverTranscodeReasons: List<String> = emptyList(),
     val bitrateKbps: Int? = null,
     val transcodeProgress: Double? = null,
     val transcodeSpeed: Double? = null,
@@ -208,6 +214,7 @@ data class MediaTechnicalSpecs(
     val bitrateKbps: Int? = null,
     val fileSizeBytes: Long? = null,
     val subtitleLanguages: List<String> = emptyList(),
+    val isHdr: Boolean = false,
 )
 
 data class SeriesOverviewInfo(

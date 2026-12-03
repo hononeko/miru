@@ -20,6 +20,7 @@ import app.hononeko.miru.adapter.StreamMedia
 import app.hononeko.miru.adapter.StreamPlayer
 import app.hononeko.miru.adapter.StreamTechnicalInfo
 import app.hononeko.miru.adapter.StreamUser
+import app.hononeko.miru.analytics.service.TranscodeCauseClassifier
 
 private const val STREAM_TYPE_VIDEO = 1
 private const val STREAM_TYPE_AUDIO = 2
@@ -62,6 +63,7 @@ object PlexMapper {
         val selectedPart = selectPrimaryPart(selectedMedia?.part)
         val videoStream = selectPrimaryStream(selectedPart?.stream, STREAM_TYPE_VIDEO)
         val audioStream = selectPrimaryStream(selectedPart?.stream, STREAM_TYPE_AUDIO)
+        val subtitleStream = selectSelectedSubtitleStream(selectedPart?.stream)
         val location = mapStreamLocation(metadata.session?.location, metadata.player?.local)
 
         return ActiveStreamSnapshot(
@@ -79,6 +81,7 @@ object PlexMapper {
                     selectedPart = selectedPart,
                     videoStream = videoStream,
                     audioStream = audioStream,
+                    subtitleStream = subtitleStream,
                 ),
         )
     }
@@ -422,6 +425,7 @@ private fun mapTechnicalSpecs(
         bitrateKbps = primaryMedia.bitrate ?: videoStream?.bitrate ?: audioStream?.bitrate,
         fileSizeBytes = fileSizeBytes,
         subtitleLanguages = subtitleLanguages,
+        isHdr = isHdrVideoStream(videoStream),
     )
 }
 
@@ -524,12 +528,14 @@ private fun mapStreamPlayer(
         isLocal = player?.local ?: (location == StreamLocation.LAN),
     )
 
+@Suppress("LongParameterList")
 private fun mapStreamTechnicalInfo(
     metadata: PlexMetadataDto,
     selectedMedia: PlexMediaDto?,
     selectedPart: PlexPartDto?,
     videoStream: PlexStreamDto?,
     audioStream: PlexStreamDto?,
+    subtitleStream: PlexStreamDto?,
 ): StreamTechnicalInfo {
     val ts = metadata.transcodeSession
     val videoDecision = parseStreamDecision(ts?.videoDecision ?: videoStream?.decision)
@@ -552,17 +558,22 @@ private fun mapStreamTechnicalInfo(
                     )
             )
 
-    val resolution =
+    val sessionResolution =
         selectedMedia?.videoResolution?.takeIf { it.isNotBlank() }
             ?: videoStream?.height?.let { "${it}p" }
 
     // While Plex converts a stream, the session's Media/Part/Stream elements describe what it sends to the
-    // player, not the file. Their codec still matches the file for a copied stream, but not for a transcoded one.
+    // player, not the file. Their codec/resolution/channels still match the file for a copied stream,
+    // but not for a transcoded one; the adapter fills in the file's specs from /library/metadata/{key}.
     val isConverting = ts != null
     val sessionVideoCodec = selectedMedia?.videoCodec?.takeIf { it.isNotBlank() } ?: videoStream?.codec?.takeIf { it.isNotBlank() }
     val sessionAudioCodec = selectedMedia?.audioCodec?.takeIf { it.isNotBlank() } ?: audioStream?.codec?.takeIf { it.isNotBlank() }
+    val sessionAudioChannels = (selectedMedia?.audioChannels ?: audioStream?.channels)?.takeIf { it > 0 }
     val sessionContainer =
         selectedMedia?.container?.takeIf { it.isNotBlank() } ?: selectedPart?.container?.takeIf { it.isNotBlank() }
+    val subtitleDecision =
+        ts?.subtitleDecision?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+            ?: subtitleStream?.decision?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
 
     return StreamTechnicalInfo(
         decision = overallDecision,
@@ -576,13 +587,34 @@ private fun mapStreamTechnicalInfo(
         // A converting session's Media describes the output; the adapter fills in the file's container.
         container = sessionContainer.takeIf { !isConverting },
         transcodeContainer = ts?.container?.takeIf { it.isNotBlank() },
-        subtitleDecision = ts?.subtitleDecision?.trim()?.lowercase()?.takeIf { it.isNotEmpty() },
-        videoResolution = resolution,
+        subtitleDecision = subtitleDecision,
+        subtitleCodec = TranscodeCauseClassifier.normalizeSubtitleCodec(subtitleStream?.codec),
+        videoResolution = sessionResolution.takeIf { !isConverting || videoDecision != StreamDecision.TRANSCODE },
+        transcodeVideoResolution = sessionResolution.takeIf { isConverting && videoDecision == StreamDecision.TRANSCODE },
+        audioChannels = sessionAudioChannels.takeIf { !isConverting || audioDecision != StreamDecision.TRANSCODE },
+        transcodeAudioChannels =
+            (ts?.audioChannels?.takeIf { it > 0 } ?: sessionAudioChannels)
+                .takeIf { isConverting && audioDecision == StreamDecision.TRANSCODE },
+        hdrToneMapped = false,
         bitrateKbps = metadata.session?.bandwidth ?: selectedMedia?.bitrate ?: videoStream?.bitrate ?: audioStream?.bitrate,
         transcodeProgress = ts?.progress,
         transcodeSpeed = ts?.speed,
     )
 }
+
+private val HDR_COLOR_TRC_VALUES = setOf("smpte2084", "arib-std-b67", "pq", "hlg")
+
+private fun isHdrVideoStream(stream: PlexStreamDto?): Boolean {
+    if (stream == null) return false
+    if (stream.doviPresent == true) return true
+    val trc = stream.colorTrc?.trim()?.lowercase()
+    if (trc != null && trc in HDR_COLOR_TRC_VALUES) return true
+    val range = (stream.videoDynamicRange ?: stream.dynamicRange)?.trim()?.lowercase()
+    return range != null && (range.contains("hdr") || range.contains("dolby") || range == "dv" || range.contains("hlg"))
+}
+
+private fun selectSelectedSubtitleStream(streams: List<PlexStreamDto>?): PlexStreamDto? =
+    streams?.firstOrNull { it.streamType == STREAM_TYPE_SUBTITLE && it.selected == true }
 
 /** Plex sometimes reports `*` for a codec it has not settled yet; treat it, like a blank, as unknown. */
 private fun knownCodec(raw: String?): String? = raw?.trim()?.takeIf { it.isNotEmpty() && it != "*" }

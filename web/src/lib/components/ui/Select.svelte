@@ -7,6 +7,7 @@
 </script>
 
 <script lang="ts" generics="T extends string">
+	import type { Component } from 'svelte';
 	import { Select as BitsSelect } from 'bits-ui';
 	import Check from '@lucide/svelte/icons/check';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
@@ -55,6 +56,12 @@
 		openUpOnMobile?: boolean;
 		/** Explicit preferred opening side; overrides `openUpOnMobile`. */
 		side?: 'top' | 'bottom';
+		/** Optional leading icon rendered inside the trigger button. */
+		icon?: Component<{ class?: string }>;
+		/** Optional compact trigger label override while keeping full option labels in the menu. */
+		displayLabel?: string;
+		/** Hide the trailing chevron icon (useful for tight icon-led mobile toolbars). */
+		hideChevron?: boolean;
 		class?: string;
 		contentClass?: string;
 	};
@@ -74,6 +81,9 @@
 		mono = false,
 		openUpOnMobile = false,
 		side,
+		icon: Icon,
+		displayLabel,
+		hideChevron = false,
 		class: className = '',
 		contentClass = ''
 	}: Props = $props();
@@ -129,17 +139,24 @@
 			className
 		)}
 	>
-		<span class={cn('truncate', !selectedOption && 'text-fg-muted')}>
-			{selectedOption?.label ?? placeholder}
+		<span class={cn('inline-flex min-w-0 items-center gap-1.5', !selectedOption && 'text-fg-muted')}>
+			{#if Icon}
+				<span aria-hidden="true" class="inline-flex shrink-0 text-fg-muted">
+					<Icon class="h-3.5 w-3.5" />
+				</span>
+			{/if}
+			<span class="truncate">{displayLabel ?? selectedOption?.label ?? placeholder}</span>
 		</span>
-		<ChevronDown
-			aria-hidden="true"
-			class={cn(
-				'h-4 w-4 shrink-0 text-fg-muted transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
-				size === 'sm' && 'h-3.5 w-3.5',
-				open && 'rotate-180 text-fg-primary'
-			)}
-		/>
+		{#if !hideChevron}
+			<ChevronDown
+				aria-hidden="true"
+				class={cn(
+					'h-4 w-4 shrink-0 text-fg-muted transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
+					size === 'sm' && 'h-3.5 w-3.5',
+					open && 'rotate-180 text-fg-primary'
+				)}
+			/>
+		{/if}
 	</BitsSelect.Trigger>
 
 	<BitsSelect.Portal>

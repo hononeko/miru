@@ -1,0 +1,236 @@
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { TranscodeCausesStatsResponse } from '$api/types';
+import TranscodeCausesPanel from './TranscodeCausesPanel.svelte';
+
+function makeStats(overrides: Partial<TranscodeCausesStatsResponse> = {}): TranscodeCausesStatsResponse {
+	return {
+		range: '30d',
+		fromMs: 1_700_000_000_000,
+		scope: 'video_transcode',
+		totalPlays: 20,
+		analyzedPlays: 10,
+		analyzedWatchDurationSec: 18_000,
+		videoTranscodePlays: 10,
+		hwTranscodePlays: 4,
+		swTranscodePlays: 6,
+		lightweightConversionPlays: 4,
+		takeaways: [
+			{
+				text: '60% of video transcodes were Subtitle Burn-in (PGS) on Plex for Roku.',
+				cause: 'subtitle_burn_in',
+				player: 'Plex for Roku',
+				platform: 'Roku'
+			}
+		],
+		causes: [
+			{
+				cause: 'subtitle_burn_in',
+				label: 'Subtitle Burn-in',
+				playCount: 6,
+				watchDurationSec: 12_000,
+				percent: 60.0,
+				hwCount: 1,
+				swCount: 5,
+				topDetails: [{ label: 'PGS', playCount: 6, watchDurationSec: 12_000 }],
+				topPlayers: ['Plex for Roku']
+			},
+			{
+				cause: 'video_codec',
+				label: 'Incompatible Video Codec',
+				playCount: 4,
+				watchDurationSec: 6_000,
+				percent: 40.0,
+				hwCount: 3,
+				swCount: 1,
+				topDetails: [{ label: 'HEVC → H.264', playCount: 4, watchDurationSec: 6_000 }],
+				topPlayers: ['Plex Web']
+			}
+		],
+		clientCauses: [
+			{
+				player: 'Plex for Roku',
+				platform: 'Roku',
+				cause: 'subtitle_burn_in',
+				causeLabel: 'Subtitle Burn-in',
+				playCount: 6,
+				watchDurationSec: 12_000,
+				percent: 60.0,
+				topDetail: 'PGS'
+			}
+		],
+		affectedFormats: [
+			{
+				kind: 'subtitle',
+				format: 'PGS',
+				playCount: 6,
+				watchDurationSec: 12_000,
+				percent: 60.0
+			},
+			{
+				kind: 'video_codec',
+				format: 'HEVC',
+				playCount: 4,
+				watchDurationSec: 6_000,
+				percent: 40.0
+			}
+		],
+		...overrides
+	};
+}
+
+describe('TranscodeCausesPanel', () => {
+	afterEach(() => {
+		cleanup();
+		vi.restoreAllMocks();
+	});
+
+	it('renders takeaways, ranked causes, client x cause attribution, and drills down on click', async () => {
+		const onInspectCause = vi.fn();
+		const onchangeScope = vi.fn();
+
+		render(TranscodeCausesPanel, {
+			props: {
+				stats: makeStats(),
+				scope: 'video_transcode',
+				metric: 'plays',
+				onchangeScope,
+				onInspectCause
+			}
+		});
+
+		expect(screen.getByText('Transcode Root Causes')).toBeTruthy();
+		expect(screen.getByText(/60% of video transcodes were Subtitle Burn-in/)).toBeTruthy();
+		expect(screen.getByText('HW 4 / SW 6 (40% HW)', { exact: false })).toBeTruthy();
+
+		// Clicking takeaway drills down with cause + player + platform + scope + range + fromMs
+		await fireEvent.click(within(screen.getByTestId('transcode-takeaways')).getByRole('button'));
+		expect(onInspectCause).toHaveBeenCalledWith({
+			transcodeCause: 'subtitle_burn_in',
+			player: 'Plex for Roku',
+			platform: 'Roku',
+			scope: 'video_transcode',
+			range: '30d',
+			fromMs: 1_700_000_000_000
+		});
+
+		// Clicking a primary cause row drills down by cause + scope + range + fromMs
+		const codecBtn = screen.getByTestId('transcode-causes-list').querySelector('[data-cause-row="video_codec"]')!;
+		await fireEvent.click(codecBtn);
+		expect(onInspectCause).toHaveBeenCalledWith({
+			transcodeCause: 'video_codec',
+			scope: 'video_transcode',
+			range: '30d',
+			fromMs: 1_700_000_000_000
+		});
+
+		// Clicking a client x cause row drills down with player & platform + scope + range + fromMs
+		await fireEvent.click(within(screen.getByTestId('transcode-client-causes')).getByRole('button'));
+		expect(onInspectCause).toHaveBeenLastCalledWith({
+			transcodeCause: 'subtitle_burn_in',
+			player: 'Plex for Roku',
+			platform: 'Roku',
+			scope: 'video_transcode',
+			range: '30d',
+			fromMs: 1_700_000_000_000
+		});
+
+		// Offending formats render
+		expect(within(screen.getByTestId('transcode-affected-formats')).getByText('PGS')).toBeTruthy();
+		expect(within(screen.getByTestId('transcode-affected-formats')).getByText('HEVC')).toBeTruthy();
+
+		// Scope toggle calls onchangeScope
+		await fireEvent.click(screen.getByRole('radio', { name: /All Conversions/ }));
+		expect(onchangeScope).toHaveBeenCalledWith('all_conversions');
+	});
+
+	it('shows 100% Direct Play empty state when there are no conversions', () => {
+		render(TranscodeCausesPanel, {
+			props: {
+				stats: makeStats({
+					analyzedPlays: 0,
+					videoTranscodePlays: 0,
+					hwTranscodePlays: 0,
+					swTranscodePlays: 0,
+					lightweightConversionPlays: 0,
+					takeaways: [],
+					causes: [],
+					clientCauses: [],
+					affectedFormats: []
+				}),
+				scope: 'video_transcode',
+				onchangeScope: vi.fn()
+			}
+		});
+
+		expect(screen.getByText('100% Direct Play')).toBeTruthy();
+	});
+
+	it('offers to inspect All Conversions when video transcodes are 0 but lightweight conversions exist', async () => {
+		const onchangeScope = vi.fn();
+		render(TranscodeCausesPanel, {
+			props: {
+				stats: makeStats({
+					analyzedPlays: 0,
+					videoTranscodePlays: 0,
+					hwTranscodePlays: 0,
+					swTranscodePlays: 0,
+					lightweightConversionPlays: 5,
+					takeaways: [],
+					causes: [],
+					clientCauses: [],
+					affectedFormats: []
+				}),
+				scope: 'video_transcode',
+				onchangeScope
+			}
+		});
+
+		expect(screen.getByText('Zero video transcodes')).toBeTruthy();
+		await fireEvent.click(screen.getByRole('button', { name: 'Inspect All Conversions' }));
+		expect(onchangeScope).toHaveBeenCalledWith('all_conversions');
+	});
+
+	it('deduplicates identical player/platform labels and highlights active drill-down rows', async () => {
+		const onInspectCause = vi.fn();
+		render(TranscodeCausesPanel, {
+			props: {
+				stats: makeStats({
+					clientCauses: [
+						{
+							player: 'Jellyfin Web',
+							platform: 'Jellyfin Web',
+							cause: 'video_codec',
+							causeLabel: 'Incompatible Video Codec',
+							playCount: 4,
+							watchDurationSec: 6_000,
+							percent: 40.0,
+							topDetail: 'HEVC → H.264'
+						}
+					]
+				}),
+				scope: 'video_transcode',
+				activeFilter: {
+					transcodeCause: 'video_codec',
+					player: 'Jellyfin Web',
+					platform: null,
+					decision: 'transcode'
+				},
+				onchangeScope: vi.fn(),
+				onInspectCause
+			}
+		});
+
+		const clientBtn = within(screen.getByTestId('transcode-client-causes')).getByRole('button');
+		expect(clientBtn.getAttribute('aria-current')).toBe('true');
+
+		await fireEvent.click(clientBtn);
+		expect(onInspectCause).toHaveBeenCalledWith({
+			transcodeCause: 'video_codec',
+			player: 'Jellyfin Web',
+			scope: 'video_transcode',
+			range: '30d',
+			fromMs: 1_700_000_000_000
+		});
+	});
+});

@@ -20,7 +20,7 @@
 
 	let { clientStats, metric = 'plays', loading = false }: Props = $props();
 
-	type BreakdownTab = 'players' | 'platforms' | 'codecs' | 'reasons';
+	type BreakdownTab = 'players' | 'platforms' | 'codecs';
 
 	/** A labeled run of rows inside a card; percentages are relative to the list they sit in. */
 	type ItemList = {
@@ -148,16 +148,6 @@
 				total: videoCodecs.length + audioCodecs.length,
 				stacked: true,
 				emptyLabel: 'No plays in this range'
-			},
-			{
-				id: 'reasons',
-				tabLabel: 'Reasons',
-				title: 'Transcode & Direct Stream Reasons',
-				subtitle: clientStats
-					? formatCount(clientStats.transcodeOrRemuxPlays, 'non-Direct-Play session', 'non-Direct-Play sessions')
-					: undefined,
-				...singleList(clientStats?.transcodeReasons ?? []),
-				emptyLabel: '100% Direct Play — no transcodes or Direct Streams'
 			}
 		];
 	});
@@ -276,7 +266,7 @@
 		{/key}
 	</div>
 {:else}
-	<div class="grid grid-cols-1 gap-4 md:grid-cols-2">
+	<div class="grid grid-cols-1 gap-4 md:grid-cols-3">
 		{#each groups as group (group.id)}
 			<div
 				use:smoothResize

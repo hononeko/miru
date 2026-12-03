@@ -245,6 +245,12 @@ data class PlexStreamDto(
     val languageTag: String? = null,
     val title: String? = null,
     val displayTitle: String? = null,
+    val colorTrc: String? = null,
+    val colorSpace: String? = null,
+    @SerialName("DOVIPresent")
+    val doviPresent: FlexibleBoolean? = null,
+    val dynamicRange: String? = null,
+    val videoDynamicRange: String? = null,
 )
 
 @Serializable
@@ -288,6 +294,7 @@ data class PlexTranscodeSessionDto(
     val container: String? = null,
     val videoCodec: String? = null,
     val audioCodec: String? = null,
+    val audioChannels: Int? = null,
     val transcodeHwRequested: FlexibleBoolean? = null,
     val transcodeHwFullPipeline: FlexibleBoolean? = null,
     val transcodeHwDecoding: String? = null,

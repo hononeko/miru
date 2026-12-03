@@ -17,6 +17,7 @@
 		formatPlayerNetwork,
 		formatPlayerPlatformApp,
 		formatSubtitleDecision,
+		formatTranscodeCauseLabel,
 		formatVideoStreamSummary,
 		getDecisionMeta,
 		mediaUserLabel
@@ -64,7 +65,14 @@
 	const containerSummary = $derived(
 		formatCodecFlow(detail.streamTech.container, detail.streamTech.transcodeContainer)
 	);
-	const subtitleSummary = $derived(formatSubtitleDecision(detail.streamTech.subtitleDecision));
+	const subtitleSummary = $derived(
+		formatSubtitleDecision(detail.streamTech.subtitleDecision, detail.streamTech.subtitleCodec)
+	);
+	const rootCauses = $derived.by(() => {
+		const list = detail.streamTech.transcodeCauses ?? [];
+		if (list.length > 0) return list;
+		return detail.streamTech.primaryTranscodeCause ? [detail.streamTech.primaryTranscodeCause] : [];
+	});
 </script>
 
 <div class="flex flex-col gap-4">
@@ -155,17 +163,33 @@
 				<dt class="text-fg-muted">Decision</dt>
 				<dd><StatusBadge tone={decision.tone}>{decision.label}</StatusBadge></dd>
 			</div>
+			{#if rootCauses.length > 0}
+				<div class="flex items-start justify-between gap-2" data-testid="play-detail-transcode-causes">
+					<dt class="pt-0.5 text-fg-muted">{rootCauses.length > 1 ? 'Root Causes' : 'Root Cause'}</dt>
+					<dd class="flex flex-wrap justify-end gap-1">
+						{#each rootCauses as cause (cause)}
+							<Tag tone="warning">{formatTranscodeCauseLabel(cause)}</Tag>
+						{/each}
+					</dd>
+				</div>
+			{/if}
 			{#if !isTrack || videoSummary !== '—'}
 				<div class="flex items-center justify-between gap-2">
-					<dt class="text-fg-muted">Video</dt>
-					<dd class="font-mono text-xs text-fg-primary">
+					<dt class="shrink-0 text-fg-muted">Video</dt>
+					<dd class="text-right font-mono text-xs text-fg-primary">
 						{videoSummary}
 					</dd>
 				</div>
 			{/if}
+			{#if detail.streamTech.hdrToneMapped}
+				<div class="flex items-center justify-between gap-2" data-testid="play-detail-hdr-tone-mapped">
+					<dt class="shrink-0 text-fg-muted">Tone Mapping</dt>
+					<dd><Tag tone="warning"><span class="font-mono">HDR → SDR</span></Tag></dd>
+				</div>
+			{/if}
 			<div class="flex items-center justify-between gap-2">
-				<dt class="text-fg-muted">Audio</dt>
-				<dd class="font-mono text-xs text-fg-primary">
+				<dt class="shrink-0 text-fg-muted">Audio</dt>
+				<dd class="text-right font-mono text-xs text-fg-primary">
 					{audioSummary}
 				</dd>
 			</div>

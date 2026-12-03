@@ -1,6 +1,7 @@
 package app.hononeko.miru.analytics.http
 
 import app.hononeko.miru.adapter.PlayerPlatformNormalizer
+import app.hononeko.miru.analytics.service.TranscodeCauseClassifier
 import app.hononeko.miru.http.buildThumbUrl
 import app.hononeko.miru.http.normalizedDisplayName
 import app.hononeko.miru.persistence.model.MediaServerRecord
@@ -48,6 +49,8 @@ data class HistoryItemDto(
     val stoppedAtMs: Long,
     /** Whether the media item is currently present in the synced server library (`null` when unknown). */
     val mediaAvailable: Boolean? = null,
+    /** Primary canonical transcode root-cause code for non-Direct-Play sessions (`null` for Direct Play). */
+    val primaryTranscodeCause: String? = null,
 )
 
 @Serializable
@@ -74,6 +77,8 @@ data class HistoryMediaDto(
     val durationMs: Long,
     /** Whether the media item is currently present in the synced server library (`null` when unknown). */
     val mediaAvailable: Boolean? = null,
+    /** Primary canonical transcode root-cause code for non-Direct-Play sessions (`null` for Direct Play). */
+    val primaryTranscodeCause: String? = null,
 )
 
 @Serializable
@@ -91,6 +96,14 @@ data class HistoryStreamTechDto(
     val container: String? = null,
     val transcodeContainer: String? = null,
     val subtitleDecision: String? = null,
+    val subtitleCodec: String? = null,
+    val transcodeVideoResolution: String? = null,
+    val audioChannels: Int? = null,
+    val transcodeAudioChannels: Int? = null,
+    val hdrToneMapped: Boolean = false,
+    val transcodeReasons: List<String> = emptyList(),
+    val primaryTranscodeCause: String? = null,
+    val transcodeCauses: List<String> = emptyList(),
 )
 
 @Serializable
@@ -312,6 +325,73 @@ data class ClientStatsResponse(
 )
 
 @Serializable
+data class TranscodeCauseTakeawayDto(
+    val text: String,
+    val cause: String,
+    val player: String? = null,
+    val platform: String? = null,
+)
+
+@Serializable
+data class TranscodeCauseDetailDto(
+    val label: String,
+    val playCount: Long,
+    val watchDurationSec: Long,
+)
+
+@Serializable
+data class TranscodeCauseItemDto(
+    val cause: String,
+    val label: String,
+    val playCount: Long,
+    val watchDurationSec: Long,
+    val percent: Double,
+    val hwCount: Long,
+    val swCount: Long,
+    val topDetails: List<TranscodeCauseDetailDto> = emptyList(),
+    val topPlayers: List<String> = emptyList(),
+)
+
+@Serializable
+data class TranscodeClientCauseDto(
+    val player: String,
+    val platform: String? = null,
+    val cause: String,
+    val causeLabel: String,
+    val playCount: Long,
+    val watchDurationSec: Long,
+    val percent: Double,
+    val topDetail: String? = null,
+)
+
+@Serializable
+data class TranscodeAffectedFormatDto(
+    val kind: String,
+    val format: String,
+    val playCount: Long,
+    val watchDurationSec: Long,
+    val percent: Double,
+)
+
+@Serializable
+data class TranscodeCausesStatsResponse(
+    val range: String,
+    val fromMs: Long? = null,
+    val scope: String,
+    val totalPlays: Long,
+    val analyzedPlays: Long,
+    val analyzedWatchDurationSec: Long,
+    val videoTranscodePlays: Long,
+    val hwTranscodePlays: Long,
+    val swTranscodePlays: Long,
+    val lightweightConversionPlays: Long,
+    val takeaways: List<TranscodeCauseTakeawayDto>,
+    val causes: List<TranscodeCauseItemDto>,
+    val clientCauses: List<TranscodeClientCauseDto>,
+    val affectedFormats: List<TranscodeAffectedFormatDto>,
+)
+
+@Serializable
 data class WrappedMonthStatDto(
     val month: Int,
     val monthName: String,
@@ -422,6 +502,8 @@ data class WrappedPatternMediaRefDto(
     val thumbPath: String? = null,
     /** Whether the media item is currently present in the synced server library (`null` when unknown). */
     val mediaAvailable: Boolean? = null,
+    /** Primary canonical transcode root-cause code for non-Direct-Play sessions (`null` for Direct Play). */
+    val primaryTranscodeCause: String? = null,
 )
 
 @Serializable
@@ -575,6 +657,9 @@ internal fun PlaybackHistoryRecord.toHistoryItemDto(
         startedAtMs = startedAtMs,
         stoppedAtMs = stoppedAtMs,
         mediaAvailable = mediaAvailable,
+        primaryTranscodeCause =
+            primaryTranscodeCause
+                ?: TranscodeCauseClassifier.classify(streamTech, media.mediaType).primaryCode,
     )
 
 internal fun PlaybackHistoryRecord.toHistoryDetailResponse(
@@ -613,21 +698,45 @@ internal fun PlaybackHistoryRecord.toHistoryDetailResponse(
         completionPercent = completionPercent,
         isWatched = isWatched,
         streamTech =
-            HistoryStreamTechDto(
-                streamDecision = streamTech.streamDecision,
-                videoDecision = streamTech.videoDecision,
-                audioDecision = streamTech.audioDecision,
-                hwTranscode = streamTech.hwTranscode,
-                videoCodec = streamTech.videoCodec,
-                audioCodec = streamTech.audioCodec,
-                videoResolution = streamTech.videoResolution,
-                bandwidthKbps = streamTech.bandwidthKbps,
-                transcodeVideoCodec = streamTech.transcodeVideoCodec,
-                transcodeAudioCodec = streamTech.transcodeAudioCodec,
-                container = streamTech.container,
-                transcodeContainer = streamTech.transcodeContainer,
-                subtitleDecision = streamTech.subtitleDecision,
-            ),
+            run {
+                val persistedCauses = TranscodeCauseClassifier.parsePersistedCauses(transcodeCauses)
+                val fallbackClassification =
+                    if (primaryTranscodeCause == null && persistedCauses.isEmpty()) {
+                        TranscodeCauseClassifier.classify(streamTech, media.mediaType)
+                    } else {
+                        null
+                    }
+                val effectivePrimary = primaryTranscodeCause ?: fallbackClassification?.primaryCode
+                val effectiveCauses =
+                    if (persistedCauses.isNotEmpty()) {
+                        persistedCauses.map { it.code }
+                    } else {
+                        fallbackClassification?.causes?.map { it.code }.orEmpty()
+                    }
+                HistoryStreamTechDto(
+                    streamDecision = streamTech.streamDecision,
+                    videoDecision = streamTech.videoDecision,
+                    audioDecision = streamTech.audioDecision,
+                    hwTranscode = streamTech.hwTranscode,
+                    videoCodec = streamTech.videoCodec,
+                    audioCodec = streamTech.audioCodec,
+                    videoResolution = streamTech.videoResolution,
+                    bandwidthKbps = streamTech.bandwidthKbps,
+                    transcodeVideoCodec = streamTech.transcodeVideoCodec,
+                    transcodeAudioCodec = streamTech.transcodeAudioCodec,
+                    container = streamTech.container,
+                    transcodeContainer = streamTech.transcodeContainer,
+                    subtitleDecision = streamTech.subtitleDecision,
+                    subtitleCodec = streamTech.subtitleCodec,
+                    transcodeVideoResolution = streamTech.transcodeVideoResolution,
+                    audioChannels = streamTech.audioChannels,
+                    transcodeAudioChannels = streamTech.transcodeAudioChannels,
+                    hdrToneMapped = streamTech.hdrToneMapped,
+                    transcodeReasons = TranscodeCauseClassifier.parseServerTranscodeReasons(streamTech.serverTranscodeReasons),
+                    primaryTranscodeCause = effectivePrimary,
+                    transcodeCauses = effectiveCauses,
+                )
+            },
         player =
             HistoryPlayerDto(
                 playerName = player.playerName,

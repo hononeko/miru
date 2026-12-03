@@ -1,6 +1,7 @@
 package app.hononeko.miru.importer
 
 import app.hononeko.miru.adapter.PlayerPlatformNormalizer
+import app.hononeko.miru.analytics.service.TranscodeCauseClassifier
 import app.hononeko.miru.auth.AuthService
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.MediaMetadataRecord
@@ -573,6 +574,7 @@ class TautulliImporterService(
         for (idx in 1 until group.size) {
             streamTech = moreConverted(streamTech, mapStreamTech(group[idx].row))
         }
+        val classification = TranscodeCauseClassifier.classify(streamTech, mediaType)
         val miruUserId = userIdByExternalId.getValue(latest.externalUserId)
 
         return PlaybackHistoryRecord(
@@ -617,6 +619,8 @@ class TautulliImporterService(
                 ),
             startedAtMs = startedAtMs,
             stoppedAtMs = stoppedAtMs,
+            primaryTranscodeCause = classification.primaryCode,
+            transcodeCauses = classification.serializedCauses,
         )
     }
 
@@ -662,6 +666,18 @@ class TautulliImporterService(
                         (videoDecision == null && audioDecision != "transcode" && streamDecision == "transcode")
                 )
         val hwTranscode = isVideoTranscode && (raw.transcodeHwDecoding == 1 || raw.transcodeHwEncoding == 1)
+        val srcDynamicRange = raw.videoDynamicRange?.trim()?.lowercase()
+        val dstDynamicRange = raw.streamVideoDynamicRange?.trim()?.lowercase()
+        val sourceIsHdr =
+            srcDynamicRange != null &&
+                (
+                    srcDynamicRange.contains("hdr") ||
+                        srcDynamicRange.contains("dolby") ||
+                        srcDynamicRange == "dv" ||
+                        srcDynamicRange.contains("hlg")
+                )
+        val outputIsSdr = dstDynamicRange == null || dstDynamicRange == "sdr"
+        val hdrToneMapped = isVideoTranscode && sourceIsHdr && outputIsSdr
         return StreamTechRecord(
             streamDecision = streamDecision,
             videoDecision = videoDecision,
@@ -670,7 +686,8 @@ class TautulliImporterService(
             // Do not fall back to the output stream codec for a stream that was transcoded.
             videoCodec = knownCodec(raw.videoCodec) ?: knownCodec(raw.streamVideoCodec)?.takeIf { videoDecision != "transcode" },
             audioCodec = knownCodec(raw.audioCodec) ?: knownCodec(raw.streamAudioCodec)?.takeIf { audioDecision != "transcode" },
-            videoResolution = raw.videoResolution ?: raw.streamVideoResolution,
+            videoResolution = raw.videoResolution ?: raw.streamVideoResolution?.takeIf { videoDecision != "transcode" },
+            transcodeVideoResolution = raw.streamVideoResolution?.takeIf { videoDecision == "transcode" },
             bandwidthKbps = raw.bandwidth ?: raw.bitrate,
             // Tautulli's transcode_* columns mirror Plex's transcode session; stream_* describe what
             // reached the player and fill in for databases without them.
@@ -682,6 +699,10 @@ class TautulliImporterService(
             transcodeContainer =
                 (knownCodec(raw.transcodeContainer) ?: knownCodec(raw.streamContainer))?.takeIf { streamDecision != "direct_play" },
             subtitleDecision = raw.streamSubtitleDecision?.trim()?.lowercase()?.takeIf { it.isNotEmpty() },
+            subtitleCodec = TranscodeCauseClassifier.normalizeSubtitleCodec(raw.streamSubtitleCodec ?: raw.subtitleCodec),
+            audioChannels = raw.audioChannels?.takeIf { it > 0 },
+            transcodeAudioChannels = raw.streamAudioChannels?.takeIf { it > 0 && audioDecision == "transcode" },
+            hdrToneMapped = hdrToneMapped,
         )
     }
 

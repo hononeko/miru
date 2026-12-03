@@ -127,6 +127,12 @@ class ExposedActiveSessionRepository(
         statement[ActiveSessionsTable.container] = session.streamTech.container
         statement[ActiveSessionsTable.transcodeContainer] = session.streamTech.transcodeContainer
         statement[ActiveSessionsTable.subtitleDecision] = session.streamTech.subtitleDecision
+        statement[ActiveSessionsTable.subtitleCodec] = session.streamTech.subtitleCodec
+        statement[ActiveSessionsTable.transcodeVideoResolution] = session.streamTech.transcodeVideoResolution
+        statement[ActiveSessionsTable.audioChannels] = session.streamTech.audioChannels
+        statement[ActiveSessionsTable.transcodeAudioChannels] = session.streamTech.transcodeAudioChannels
+        statement[ActiveSessionsTable.hdrToneMapped] = session.streamTech.hdrToneMapped
+        statement[ActiveSessionsTable.serverTranscodeReasons] = session.streamTech.serverTranscodeReasons
         statement[ActiveSessionsTable.playerName] = session.player.playerName
         statement[ActiveSessionsTable.playerPlatform] = session.player.playerPlatform
         statement[ActiveSessionsTable.playerProduct] = session.player.playerProduct

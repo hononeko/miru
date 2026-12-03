@@ -164,8 +164,12 @@ class PlexMediaServerAdapter(
         val tech = snapshot.technical
         if (tech.decision == StreamDecision.DIRECT_PLAY) return snapshot
         val isTrack = snapshot.media.mediaType == MediaType.TRACK
-        val hasVideoSpec = isTrack || tech.videoCodec != null
-        if (tech.container != null && tech.audioCodec != null && hasVideoSpec) return snapshot
+        val isVideoTranscode = tech.videoDecision == StreamDecision.TRANSCODE
+        val isAudioTranscode = tech.audioDecision == StreamDecision.TRANSCODE
+        val hasVideoSpec =
+            isTrack || (tech.videoCodec != null && (!isVideoTranscode || (tech.videoResolution != null && tech.hdrToneMapped)))
+        val hasAudioSpec = tech.audioCodec != null && (!isAudioTranscode || tech.audioChannels != null)
+        if (tech.container != null && hasAudioSpec && hasVideoSpec) return snapshot
         val versions = sourceSpecs(snapshot.media.ratingKey) ?: return snapshot
         val source =
             versions.firstOrNull { mediaId != null && it.first == mediaId }?.second
@@ -176,7 +180,10 @@ class PlexMediaServerAdapter(
                 tech.copy(
                     container = tech.container ?: source.container?.takeIf { it.isNotBlank() },
                     videoCodec = tech.videoCodec ?: source.videoCodec?.takeIf { it.isNotBlank() },
+                    videoResolution = tech.videoResolution ?: source.videoResolution?.takeIf { it.isNotBlank() },
                     audioCodec = tech.audioCodec ?: source.audioCodec?.takeIf { it.isNotBlank() },
+                    audioChannels = tech.audioChannels ?: source.audioChannels?.takeIf { it > 0 },
+                    hdrToneMapped = tech.hdrToneMapped || (isVideoTranscode && source.isHdr),
                 ),
         )
     }

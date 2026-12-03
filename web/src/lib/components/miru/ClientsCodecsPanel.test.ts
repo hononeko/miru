@@ -9,7 +9,7 @@ describe('ClientsCodecsPanel', () => {
 		cleanup();
 	});
 
-	it('renders player, platform, codec, and transcode reason breakdowns', () => {
+	it('renders player, platform, and codec breakdowns without the legacy transcode reasons card', () => {
 		const clientStats: ClientStatsResponse = {
 			range: '30d',
 			fromMs: 1_700_000_000_000,
@@ -38,8 +38,7 @@ describe('ClientsCodecsPanel', () => {
 		expect(screen.getByText('tvOS')).toBeTruthy();
 		expect(within(screen.getByRole('group', { name: 'Video' })).getByText('HEVC 75%')).toBeTruthy();
 		expect(within(screen.getByRole('group', { name: 'Audio' })).getByText('EAC3 70%')).toBeTruthy();
-		expect(screen.getByText('Video Transcode')).toBeTruthy();
-		expect(screen.getByText('Container Remux')).toBeTruthy();
+		expect(screen.queryByText('Transcode & Direct Stream Reasons')).toBeNull();
 		expect(screen.getAllByText('12 · 60.0%').length).toBeGreaterThan(0);
 	});
 
@@ -221,10 +220,7 @@ describe('ClientsCodecsPanel', () => {
 		await fireEvent.click(screen.getByRole('tab', { name: 'Codecs' }));
 		expect(screen.getByRole('heading', { name: 'Video & Audio Codecs' })).toBeTruthy();
 		expect(screen.getByText('HEVC 75%')).toBeTruthy();
-
-		await fireEvent.click(screen.getByRole('tab', { name: 'Reasons' }));
-		expect(screen.getByRole('heading', { name: 'Transcode & Direct Stream Reasons' })).toBeTruthy();
-		expect(screen.getByText('Video Transcode')).toBeTruthy();
+		expect(screen.queryByRole('tab', { name: 'Reasons' })).toBeNull();
 	});
 
 	it('opens, toggles, and closes breakdown row popovers on wide rows clicked with pointer coordinates', async () => {

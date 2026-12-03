@@ -90,4 +90,40 @@ describe('DatePicker', () => {
 		await fireEvent.change(input, { target: { value: '10/08/2026' } });
 		expect(onchange).toHaveBeenLastCalledWith('2026-10-08');
 	});
+
+	it('keeps the calendar popover trigger working when toggling into compact mobile mode', async () => {
+		const onchange = vi.fn();
+		const { rerender } = render(DatePicker, {
+			props: {
+				id: 'test-date-compact',
+				ariaLabel: 'Jump to date',
+				value: '',
+				max: '2026-10-15',
+				today: '2026-10-15',
+				compact: false,
+				onchange
+			}
+		});
+
+		await rerender({
+			id: 'test-date-compact',
+			ariaLabel: 'Jump to date',
+			value: '',
+			max: '2026-10-15',
+			today: '2026-10-15',
+			compact: true,
+			onchange
+		});
+
+		const trigger = screen.getByRole('button', { name: 'Jump to date' });
+		await fireEvent.click(trigger);
+
+		const dayBtn = await waitFor(() => {
+			const el = document.querySelector<HTMLButtonElement>('button[data-date="2026-10-10"]');
+			expect(el).toBeTruthy();
+			return el!;
+		});
+		await fireEvent.click(dayBtn);
+		expect(onchange).toHaveBeenCalledWith('2026-10-10');
+	});
 });

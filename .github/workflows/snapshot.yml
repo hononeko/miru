@@ -1,75 +1,185 @@
 name: PR Snapshot
 
+# Publishes on-demand multi-arch PR snapshot images strictly after PR Validation succeeds:
+# - When a PR already carries the `snapshot` label, `workflow_run` fires once PR Validation completes.
+# - When the `snapshot` label is added later, `pull_request` (labeled) verifies the latest PR Validation
+#   run for the PR head SHA (deferring cleanly if still in progress, or failing if it did not succeed).
+# Reuses prebuilt `miru-jar` and `web-build` artifacts from PR Validation when available and unexpired.
 on:
   pull_request:
-    branches: ["main"]
     types: [labeled]
+  # zizmor: ignore[dangerous-triggers] -- gated to same-repo PRs (head_repository == github.repository) and immutable head_sha
+  workflow_run:
+    workflows: ["PR Validation"]
+    types: [completed]
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  group: >-
+    ${{ github.workflow }}-${{ github.event.pull_request.head.repo.full_name || github.event.workflow_run.head_repository.full_name }}-${{ github.event.pull_request.head.ref || github.event.workflow_run.head_branch }}
   cancel-in-progress: true
 
 jobs:
   plan:
     name: "Snapshot: Plan"
-    if: github.event.label.name == 'snapshot' && github.event.pull_request.head.repo.full_name == github.repository
+    if: >-
+      (github.event_name == 'pull_request'
+        && github.event.label.name == 'snapshot'
+        && github.event.pull_request.head.repo.full_name == github.repository)
+      || (github.event_name == 'workflow_run'
+        && github.event.workflow_run.event == 'pull_request'
+        && github.event.workflow_run.conclusion == 'success'
+        && github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-26.04
     permissions:
       contents: read
+      pull-requests: read
+      actions: read
     outputs:
+      should_publish: ${{ steps.resolve.outputs.should_publish }}
+      pr_number: ${{ steps.resolve.outputs.pr_number }}
+      head_sha: ${{ steps.resolve.outputs.head_sha }}
+      reuse_artifacts: ${{ steps.resolve.outputs.reuse_artifacts }}
+      artifacts_run_id: ${{ steps.resolve.outputs.artifacts_run_id }}
       tag: ${{ steps.version.outputs.snapshot-tag }}
       version: ${{ steps.version.outputs.snapshot-version }}
     steps:
-      - name: Checkout repository
+      - name: Resolve PR and PR Validation status
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          REPO_OWNER: ${{ github.repository_owner }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          WR_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          WR_HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          WR_RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+
+          if [ "$EVENT_NAME" = "workflow_run" ]; then
+            head_sha="$WR_HEAD_SHA"
+            pulls_json=$(gh api -X GET "repos/$REPO/pulls" \
+              -f state=open \
+              -f "head=${REPO_OWNER}:${WR_HEAD_BRANCH}" \
+              -F per_page=10)
+            pr_number=$(jq -r --arg sha "$head_sha" --arg repo "$REPO" '
+              [.[] | select(
+                .head.sha == $sha
+                and .head.repo.full_name == $repo
+                and any(.labels[]?; .name == "snapshot")
+              )][0].number // empty
+            ' <<<"$pulls_json")
+
+            if [ -z "$pr_number" ]; then
+              echo "No open pull request with the \`snapshot\` label matches \`${head_sha:0:7}\`; skipping." >> "$GITHUB_STEP_SUMMARY"
+              echo "should_publish=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            validation_run_id="$WR_RUN_ID"
+          else
+            pr_number="$PR_NUMBER"
+            head_sha="$PR_HEAD_SHA"
+            runs_json=$(gh api -X GET "repos/$REPO/actions/workflows/pr.yml/runs" \
+              -f event=pull_request \
+              -f "head_sha=${head_sha}" \
+              -F per_page=10)
+            latest_run=$(jq -c '.workflow_runs | sort_by(.created_at) | last // empty' <<<"$runs_json")
+
+            if [ -z "$latest_run" ]; then
+              echo "::error::No PR Validation run found for ${head_sha:0:7}. Run PR Validation before publishing a snapshot."
+              exit 1
+            fi
+
+            run_id=$(jq -r '.id' <<<"$latest_run")
+            run_status=$(jq -r '.status' <<<"$latest_run")
+            run_conclusion=$(jq -r '.conclusion // ""' <<<"$latest_run")
+
+            if [ "$run_status" != "completed" ]; then
+              echo "PR Validation run #${run_id} is currently \`${run_status}\` for \`${head_sha:0:7}\`. Snapshot will publish automatically once it succeeds." >> "$GITHUB_STEP_SUMMARY"
+              echo "should_publish=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+
+            if [ "$run_conclusion" != "success" ]; then
+              echo "::error::PR Validation run #${run_id} ended with '${run_conclusion}' for ${head_sha:0:7}; snapshot publishing requires a successful PR Validation run."
+              exit 1
+            fi
+            validation_run_id="$run_id"
+          fi
+
+          artifacts_json=$(gh api -X GET "repos/$REPO/actions/runs/${validation_run_id}/artifacts" -F per_page=100)
+          has_jar=$(jq -r '[.artifacts[] | select(.name == "miru-jar" and (.expired | not))] | length > 0' <<<"$artifacts_json")
+          has_web=$(jq -r '[.artifacts[] | select(.name == "web-build" and (.expired | not))] | length > 0' <<<"$artifacts_json")
+
+          reuse_artifacts=false
+          artifacts_run_id=""
+          if [ "$has_jar" = "true" ] && [ "$has_web" = "true" ]; then
+            reuse_artifacts=true
+            artifacts_run_id="$validation_run_id"
+            echo "Reusing prebuilt \`miru-jar\` and \`web-build\` artifacts from PR Validation run #${validation_run_id}." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Prebuilt artifacts unavailable or expired in PR Validation run #${validation_run_id}; building fresh artifacts." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+          {
+            echo "should_publish=true"
+            echo "pr_number=$pr_number"
+            echo "head_sha=$head_sha"
+            echo "reuse_artifacts=$reuse_artifacts"
+            echo "artifacts_run_id=$artifacts_run_id"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Checkout PR head
+        if: steps.resolve.outputs.should_publish == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
           fetch-depth: 0
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ steps.resolve.outputs.head_sha }}
 
       - name: Version
         id: version
+        if: steps.resolve.outputs.should_publish == 'true'
         uses: hononeko/actions/version@v1
         with:
-          pr-number: ${{ github.event.pull_request.number }}
+          pr-number: ${{ steps.resolve.outputs.pr_number }}
 
   artifacts:
     name: "Snapshot: Build Artifacts"
     needs: plan
+    if: needs.plan.outputs.should_publish == 'true' && needs.plan.outputs.reuse_artifacts != 'true'
     uses: ./.github/workflows/artifacts.yml
-    permissions:
-      contents: read
-
-  validate:
-    name: "Snapshot: Build & Code Verification"
-    needs: plan
-    uses: ./.github/workflows/validate.yml
-    permissions:
-      contents: read
-
-  e2e:
-    name: "Snapshot: E2E (Playwright)"
-    needs: [plan, artifacts]
-    uses: ./.github/workflows/e2e.yml
+    with:
+      ref: ${{ needs.plan.outputs.head_sha }}
     permissions:
       contents: read
 
   image:
     name: "Snapshot: Image Build & Smoke Test"
     needs: [plan, artifacts]
+    if: >-
+      ${{ !cancelled()
+      && needs.plan.outputs.should_publish == 'true'
+      && (needs.plan.outputs.reuse_artifacts == 'true' || needs.artifacts.result == 'success') }}
     uses: ./.github/workflows/image.yml
     with:
       push: true
       version: ${{ needs.plan.outputs.version }}
       multi-arch: true
       prebuilt: true
+      ref: ${{ needs.plan.outputs.head_sha }}
+      artifacts-run-id: ${{ needs.plan.outputs.artifacts_run_id }}
     permissions:
       contents: read
       packages: write
+      actions: read
 
   publish:
     name: "Snapshot: Publish"
-    needs: [plan, validate, e2e, image]
+    needs: [plan, image]
+    if: ${{ !cancelled() && needs.plan.outputs.should_publish == 'true' && needs.image.result == 'success' }}
     runs-on: ubuntu-26.04
     permissions:
       contents: read
@@ -91,9 +201,9 @@ jobs:
           image: ghcr.io/${{ github.repository_owner }}/miru
           tags: |
             ${{ needs.plan.outputs.tag }}
-            pr-${{ github.event.pull_request.number }}
+            pr-${{ needs.plan.outputs.pr_number }}
           expected-digests: "2"
           attest: "true"
           title: Snapshot
-          comment-on-pr: ${{ github.event.pull_request.number }}
+          comment-on-pr: ${{ needs.plan.outputs.pr_number }}
           comment-note: For testing only. Deleted when this pull request closes.

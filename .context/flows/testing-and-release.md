@@ -33,8 +33,8 @@ These pairs are enforced by tests or CI — changing one without the other break
 
 ```
 PR branch (Conventional Commits via .githooks/commit-msg)
-  ├── pr.yml: path-filtered validate (incl. integrationTest) + image smoke test
-  ├── (optional) label "snapshot" -> snapshot.yml publishes ghcr.io/hononeko/miru:pr-<N>
+  ├── pr.yml: read-only path-filtered validate (incl. integrationTest) + E2E + image smoke test
+  ├── (optional) label "snapshot" -> snapshot.yml publishes ghcr.io/hononeko/miru:pr-<N> after PR Validation succeeds
   └── merge to main
         └── main.yml: version.yml + plan (`rc-target` + path-filtered validate)
               ├── updates rolling Draft GitHub Release (friendly notes + auto Upgrade Notes)

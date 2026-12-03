@@ -25,6 +25,32 @@ export interface ZonedDateTimeParts {
 }
 
 const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const MONTH_NAME_TO_NUMBER: Record<string, number> = {
+	jan: 1,
+	january: 1,
+	feb: 2,
+	february: 2,
+	mar: 3,
+	march: 3,
+	apr: 4,
+	april: 4,
+	may: 5,
+	jun: 6,
+	june: 6,
+	jul: 7,
+	july: 7,
+	aug: 8,
+	august: 8,
+	sep: 9,
+	sept: 9,
+	september: 9,
+	oct: 10,
+	october: 10,
+	nov: 11,
+	november: 11,
+	dec: 12,
+	december: 12
+};
 const ISO_CALENDAR_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const UTC_ZONE_IDS = new Set(['utc', 'etc/utc', 'z', 'gmt', 'etc/gmt', 'etc/gmt+0', 'etc/gmt-0', 'gmt0']);
 
@@ -302,6 +328,85 @@ export function formatCalendarDate(isoDate: string, dateFormat: DateFormatPrefer
 		return `${pad2(parsed.day)}/${pad2(parsed.month)}/${parsed.year}`;
 	}
 	return `${parsed.year}-${pad2(parsed.month)}-${pad2(parsed.day)}`;
+}
+
+/** Input placeholder matching the user's preferred calendar date layout. */
+export function dateFormatPlaceholder(dateFormat: DateFormatPreference = 'iso'): string {
+	if (dateFormat === 'mdy') return 'MMM D, YYYY';
+	if (dateFormat === 'dmy') return 'DD/MM/YYYY';
+	return 'YYYY-MM-DD';
+}
+
+function toValidIsoCalendarDate(year: number, month: number, day: number): string | null {
+	if (!Number.isInteger(year) || year < 1 || year > 9999) return null;
+	if (!Number.isInteger(month) || month < 1 || month > 12) return null;
+	if (!Number.isInteger(day) || day < 1 || day > 31) return null;
+	const check = new Date(Date.UTC(year, month - 1, day));
+	if (
+		check.getUTCFullYear() !== year ||
+		check.getUTCMonth() !== month - 1 ||
+		check.getUTCDate() !== day
+	) {
+		return null;
+	}
+	return `${String(year).padStart(4, '0')}-${pad2(month)}-${pad2(day)}`;
+}
+
+/**
+ * Parses a user-entered calendar date string in the preferred `dateFormat` (plus unambiguous ISO
+ * `YYYY-MM-DD` fallback) into a validated `YYYY-MM-DD` string, or `null` if incomplete/invalid.
+ * When `strict` is true (e.g. during live `input` events), requires full canonical formatting so
+ * partial edits do not prematurely commit.
+ */
+export function parseCalendarDateInput(
+	input: string,
+	dateFormat: DateFormatPreference = 'iso',
+	options?: { strict?: boolean }
+): string | null {
+	const trimmed = input.trim();
+	if (!trimmed) return null;
+
+	const isoMatch = ISO_CALENDAR_DATE_RE.exec(trimmed);
+	if (isoMatch) {
+		return toValidIsoCalendarDate(Number(isoMatch[1]), Number(isoMatch[2]), Number(isoMatch[3]));
+	}
+
+	const strict = options?.strict ?? false;
+
+	if (dateFormat === 'dmy') {
+		const m = (strict ? /^(\d{2})\/(\d{2})\/(\d{4})$/ : /^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4})$/).exec(
+			trimmed
+		);
+		if (!m) return null;
+		return toValidIsoCalendarDate(Number(m[3]), Number(m[2]), Number(m[1]));
+	}
+
+	if (dateFormat === 'mdy') {
+		const named = (
+			strict
+				? /^([a-zA-Z]{3,9})\s+(\d{1,2}),\s*(\d{4})$/
+				: /^([a-zA-Z]{3,9})\.?\s+(\d{1,2})(?:,\s*|\s+)(\d{4})$/
+		).exec(trimmed);
+		if (named) {
+			const month = MONTH_NAME_TO_NUMBER[named[1].toLowerCase()];
+			if (!month) return null;
+			return toValidIsoCalendarDate(Number(named[3]), month, Number(named[2]));
+		}
+		const numeric = (
+			strict ? /^(\d{2})\/(\d{2})\/(\d{4})$/ : /^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4})$/
+		).exec(trimmed);
+		if (!numeric) return null;
+		return toValidIsoCalendarDate(Number(numeric[3]), Number(numeric[1]), Number(numeric[2]));
+	}
+
+	if (!strict) {
+		const looseIso = /^(\d{4})[\/.-](\d{1,2})[\/.-](\d{1,2})$/.exec(trimmed);
+		if (looseIso) {
+			return toValidIsoCalendarDate(Number(looseIso[1]), Number(looseIso[2]), Number(looseIso[3]));
+		}
+	}
+
+	return null;
 }
 
 /** The month and day of an ISO date, in the order of the preferred date layout. */

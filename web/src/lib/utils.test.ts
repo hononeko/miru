@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
 	buildPaginationItems,
+	dateFormatPlaceholder,
 	fillDailyPlaySeries,
 	formatActiveStreamBadge,
 	formatStatPercent,
@@ -29,6 +30,7 @@ import {
 	getDecisionMeta,
 	getZonedDateTimeParts,
 	mediaUserLabel,
+	parseCalendarDateInput,
 	safeHttpUrl,
 	pluralize,
 	resolveApiKeyExpiresAtMs,
@@ -677,5 +679,44 @@ describe('profile timezone formatting and calendar helpers', () => {
 		}
 		// Subsequent call resolves Pacific/Auckland cleanly (2026-12-01)
 		expect(formatIsoDateInTimeZone(ts, 'Pacific/Auckland')).toBe('2026-12-01');
+	});
+});
+
+describe('dateFormatPlaceholder and parseCalendarDateInput', () => {
+	it('returns placeholders matching each date format preference', () => {
+		expect(dateFormatPlaceholder('iso')).toBe('YYYY-MM-DD');
+		expect(dateFormatPlaceholder('mdy')).toBe('MMM D, YYYY');
+		expect(dateFormatPlaceholder('dmy')).toBe('DD/MM/YYYY');
+	});
+
+	it('parses ISO, DMY, and MDY user inputs with strict and lenient rules', () => {
+		// ISO
+		expect(parseCalendarDateInput('2026-10-15', 'iso')).toBe('2026-10-15');
+		expect(parseCalendarDateInput('2026-10-15', 'iso', { strict: true })).toBe('2026-10-15');
+		expect(parseCalendarDateInput('2026-1-5', 'iso')).toBe('2026-01-05');
+		expect(parseCalendarDateInput('2026-1-5', 'iso', { strict: true })).toBeNull();
+		expect(parseCalendarDateInput('2026-02-30', 'iso')).toBeNull();
+
+		// DMY
+		expect(parseCalendarDateInput('15/10/2026', 'dmy', { strict: true })).toBe('2026-10-15');
+		expect(parseCalendarDateInput('5/10/2026', 'dmy', { strict: true })).toBeNull();
+		expect(parseCalendarDateInput('5/10/2026', 'dmy')).toBe('2026-10-05');
+		expect(parseCalendarDateInput('15-10-2026', 'dmy')).toBe('2026-10-15');
+		expect(parseCalendarDateInput('15.10.2026', 'dmy')).toBe('2026-10-15');
+		expect(parseCalendarDateInput('2026-10-15', 'dmy', { strict: true })).toBe('2026-10-15');
+		expect(parseCalendarDateInput('31/04/2026', 'dmy')).toBeNull();
+
+		// MDY (named + numeric US)
+		expect(parseCalendarDateInput('Oct 15, 2026', 'mdy', { strict: true })).toBe('2026-10-15');
+		expect(parseCalendarDateInput('Oct 5, 2026', 'mdy', { strict: true })).toBe('2026-10-05');
+		expect(parseCalendarDateInput('October 15, 2026', 'mdy')).toBe('2026-10-15');
+		expect(parseCalendarDateInput('sept 9 2026', 'mdy')).toBe('2026-09-09');
+		expect(parseCalendarDateInput('sept 9 2026', 'mdy', { strict: true })).toBeNull();
+		expect(parseCalendarDateInput('10/15/2026', 'mdy', { strict: true })).toBe('2026-10-15');
+		expect(parseCalendarDateInput('10/5/2026', 'mdy', { strict: true })).toBeNull();
+		expect(parseCalendarDateInput('10/5/2026', 'mdy')).toBe('2026-10-05');
+		expect(parseCalendarDateInput('2026-10-15', 'mdy', { strict: true })).toBe('2026-10-15');
+		expect(parseCalendarDateInput('Feb 29, 2024', 'mdy')).toBe('2024-02-29');
+		expect(parseCalendarDateInput('Feb 29, 2025', 'mdy')).toBeNull();
 	});
 });

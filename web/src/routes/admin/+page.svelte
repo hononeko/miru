@@ -3247,6 +3247,19 @@
 	{/snippet}
 
 	<div class="flex flex-col gap-4">
+		{#if authStore.authMode === 'none'}
+			<div
+				role="note"
+				class="flex items-start gap-2.5 rounded-xl border border-warning/35 bg-warning-soft px-3.5 py-2.5 text-xs text-fg-secondary"
+			>
+				<AlertTriangle aria-hidden="true" class="mt-0.5 h-4 w-4 shrink-0 text-warning" />
+				<p class="text-pretty">
+					<strong class="font-heading font-semibold text-fg-primary">Authentication is disabled</strong>
+					(<code class="font-mono text-fg-primary">AUTH_MODE=none</code>). All API requests currently have full admin access, including <span class="font-medium text-fg-primary">User</span> keys. Key validation and role restrictions apply automatically once you switch to <code class="font-mono text-fg-primary">local</code> or <code class="font-mono text-fg-primary">oidc</code> auth.
+				</p>
+			</div>
+		{/if}
+
 		<label class="flex flex-col gap-1">
 			<span class="font-heading text-xs font-semibold text-fg-primary">Key Name</span>
 			<input

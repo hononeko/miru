@@ -98,6 +98,8 @@ test.describe('AUTH_MODE=none persisted admin account', () => {
 		await page.getByRole('button', { name: 'New API Key' }).click();
 		const keySheet = page.getByRole('dialog');
 		await expect(keySheet.getByText('Create API Key')).toBeVisible();
+		await expect(keySheet).toContainText('Authentication is disabled');
+		await expect(keySheet).toContainText('AUTH_MODE=none');
 		await keySheet.getByLabel('Key Name').fill('NoAuth Automation Key');
 		await keySheet.getByRole('button', { name: 'Generate API Key' }).click();
 		await expect(keySheet).toBeHidden();

@@ -2031,4 +2031,37 @@ describe('Admin console System Status release update badge & sheet', () => {
 		expect(ghLink.getAttribute('target')).toBe('_blank');
 		expect(ghLink.getAttribute('rel')).toBe('noopener noreferrer');
 	});
+
+	it('shows an AUTH_MODE=none warning inside the Create API Key modal only when authentication is disabled', async () => {
+		setupUpdateMocks({ currentVersion: '1.6.0', updateAvailable: false });
+
+		// AUTH_MODE=local: no warning banner
+		authStore.authMode = 'local';
+		render(AdminPage);
+		await fireEvent.click(await screen.findByRole('tab', { name: /API Keys/i }));
+		await fireEvent.click(await screen.findByRole('button', { name: 'New API Key' }));
+		const localDialog = await waitFor(() => screen.getByRole('dialog'));
+		expect(within(localDialog).getByText('Create API Key')).toBeTruthy();
+		expect(within(localDialog).queryByText(/AUTH_MODE=none/)).toBeNull();
+		cleanup();
+
+		// AUTH_MODE=none: warning banner explains full admin access & future role enforcement
+		authStore.authMode = 'none';
+		authStore.principal = {
+			accountId: 'system-noauth-admin',
+			username: '__miru_noauth_admin__',
+			email: null,
+			role: 'ADMIN',
+			linkedMediaUserIds: [],
+			authSource: 'NO_AUTH',
+			authProvider: 'NONE',
+			avatarUrl: null
+		};
+		render(AdminPage);
+		await fireEvent.click(await screen.findByRole('tab', { name: /API Keys/i }));
+		await fireEvent.click(await screen.findByRole('button', { name: 'New API Key' }));
+		const noneDialog = await waitFor(() => screen.getByRole('dialog'));
+		expect(within(noneDialog).getByText('Authentication is disabled')).toBeTruthy();
+		expect(within(noneDialog).getByText(/AUTH_MODE=none/)).toBeTruthy();
+	});
 });

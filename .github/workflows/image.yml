@@ -22,14 +22,19 @@ on:
         description: Reuse prebuilt miru-jar and web-build workflow artifacts instead of compiling inside Docker
         type: boolean
         default: false
+      ref:
+        description: Optional git ref or commit SHA to check out; empty uses the workflow default
+        type: string
+        default: ""
+      artifacts-run-id:
+        description: Optional workflow run ID to download prebuilt artifacts from instead of the current run
+        type: string
+        default: ""
 
 jobs:
   build:
     name: Image (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
-    permissions:
-      contents: read
-      packages: write
     strategy:
       fail-fast: false
       matrix:
@@ -39,6 +44,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+          ref: ${{ inputs.ref }}
 
       - name: Download prebuilt backend fat JAR
         if: inputs.prebuilt
@@ -46,6 +52,8 @@ jobs:
         with:
           name: miru-jar
           path: .ci-prebuilt
+          run-id: ${{ inputs.artifacts-run-id || github.run_id }}
+          github-token: ${{ inputs.artifacts-run-id != '' && github.token || '' }}
 
       - name: Download prebuilt static PWA bundle
         if: inputs.prebuilt
@@ -53,6 +61,8 @@ jobs:
         with:
           name: web-build
           path: .ci-prebuilt/web-build
+          run-id: ${{ inputs.artifacts-run-id || github.run_id }}
+          github-token: ${{ inputs.artifacts-run-id != '' && github.token || '' }}
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
@@ -90,7 +100,7 @@ jobs:
             WEB_STAGE=${{ inputs.prebuilt && 'prebuilt-web' || 'web-build' }}
             BACKEND_STAGE=${{ inputs.prebuilt && 'prebuilt-backend' || 'build' }}
           cache-scope: miru-${{ matrix.arch }}
-          cache-write: ${{ inputs.prebuilt && steps.buildkit-warm.outputs.cache-hit == 'true' && 'false' || 'auto' }}
+          cache-write: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && (!inputs.prebuilt || steps.buildkit-warm.outputs.cache-hit != 'true') && 'true' || 'false' }}
           digest-artifact: digests-${{ matrix.arch }}
 
       - name: Mark BuildKit Dockerfile cache warm

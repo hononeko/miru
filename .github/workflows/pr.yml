@@ -37,9 +37,6 @@ jobs:
         id: filter
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          IS_SNAPSHOT: >-
-            ${{ github.event.pull_request.head.repo.full_name == github.repository
-            && contains(github.event.pull_request.labels.*.name, 'snapshot') }}
         run: |
           set -euo pipefail
           files=$(git diff --name-only "$BASE_SHA" HEAD)
@@ -132,11 +129,6 @@ jobs:
             multi_arch=true
           fi
 
-          if [ "$IS_SNAPSHOT" = "true" ]; then
-            image=true
-            multi_arch=true
-          fi
-
           prebuilt=true
           if [ "$docker_changed" = "true" ] && [ "$workflows" != "true" ]; then
             prebuilt=false
@@ -160,16 +152,6 @@ jobs:
             echo "prebuilt=$prebuilt"
             echo "build_artifacts=$build_artifacts"
           } >> "$GITHUB_OUTPUT"
-
-  version:
-    if: >-
-      ${{ github.event.pull_request.head.repo.full_name == github.repository
-      && contains(github.event.pull_request.labels.*.name, 'snapshot') }}
-    uses: ./.github/workflows/version.yml
-    with:
-      pr-number: ${{ github.event.pull_request.number }}
-    permissions:
-      contents: read
 
   artifacts:
     name: Build Artifacts
@@ -210,59 +192,15 @@ jobs:
 
   image:
     name: Image Build & Smoke Test
-    needs: [changes, artifacts, version]
+    needs: [changes, artifacts]
     if: >-
       ${{ !cancelled()
       && needs.changes.outputs.image == 'true'
-      && (needs.changes.outputs.build_artifacts != 'true' || needs.artifacts.result == 'success')
-      && (needs.version.result == 'success' || needs.version.result == 'skipped') }}
+      && (needs.changes.outputs.build_artifacts != 'true' || needs.artifacts.result == 'success') }}
     uses: ./.github/workflows/image.yml
     with:
-      push: >-
-        ${{ github.event.pull_request.head.repo.full_name == github.repository
-        && contains(github.event.pull_request.labels.*.name, 'snapshot') }}
-      version: ${{ needs.version.outputs.snapshot_version }}
+      push: false
       multi-arch: ${{ needs.changes.outputs.multi_arch == 'true' }}
       prebuilt: ${{ needs.changes.outputs.prebuilt == 'true' }}
     permissions:
       contents: read
-      packages: write
-
-  snapshot:
-    name: Publish Snapshot
-    needs: [version, validate, e2e, image]
-    if: >-
-      ${{ !cancelled()
-      && github.event.pull_request.head.repo.full_name == github.repository
-      && contains(github.event.pull_request.labels.*.name, 'snapshot')
-      && needs.version.result == 'success'
-      && (needs.validate.result == 'success' || needs.validate.result == 'skipped')
-      && (needs.e2e.result == 'success' || needs.e2e.result == 'skipped')
-      && needs.image.result == 'success' }}
-    runs-on: ubuntu-26.04
-    permissions:
-      contents: read
-      packages: write
-      pull-requests: write
-      attestations: write
-      id-token: write
-    steps:
-      - name: Log in to GitHub Container Registry (GHCR)
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Publish snapshot image
-        uses: hononeko/actions/publish-image@v1
-        with:
-          image: ghcr.io/${{ github.repository_owner }}/miru
-          tags: |
-            ${{ needs.version.outputs.snapshot_tag }}
-            pr-${{ github.event.pull_request.number }}
-          expected-digests: "2"
-          attest: "true"
-          title: Snapshot
-          comment-on-pr: ${{ github.event.pull_request.number }}
-          comment-note: For testing only. Deleted when this pull request closes.

@@ -13,6 +13,8 @@ data class ScheduledJobDto(
     val enabled: Boolean,
     val cronExpression: String,
     val defaultCronExpression: String,
+    val runOnStartup: Boolean = false,
+    val defaultRunOnStartup: Boolean = false,
     val isRunning: Boolean,
     val supportsManualRun: Boolean,
     val lastRunAtMs: Long? = null,
@@ -50,6 +52,7 @@ data class ScheduledJobRunsResponse(
 data class UpdateScheduledJobRequest(
     val enabled: Boolean? = null,
     val cronExpression: String? = null,
+    val runOnStartup: Boolean? = null,
 )
 
 fun ScheduledJobView.toDto(): ScheduledJobDto =
@@ -61,6 +64,8 @@ fun ScheduledJobView.toDto(): ScheduledJobDto =
         enabled = enabled,
         cronExpression = cronExpression,
         defaultCronExpression = defaultCronExpression,
+        runOnStartup = runOnStartup,
+        defaultRunOnStartup = defaultRunOnStartup,
         isRunning = isRunning,
         supportsManualRun = supportsManualRun,
         lastRunAtMs = lastRunAtMs,

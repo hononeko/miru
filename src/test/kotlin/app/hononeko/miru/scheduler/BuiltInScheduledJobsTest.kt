@@ -201,7 +201,7 @@ class BuiltInScheduledJobsTest :
                 def.category shouldBe "maintenance"
                 def.defaultCron shouldBe "23 */6 * * *"
                 def.supportsManualRun shouldBe true
-                def.runOnColdStart shouldBe true
+                def.defaultRunOnStartup shouldBe true
 
                 // First CRON run fetches GitHub
                 def.execute(ScheduledJobTriggerType.CRON).shouldBeRight() shouldBe "Update available: 1.9.0"

@@ -172,6 +172,8 @@ class ScheduledJobRoutesTest :
                     jobsBody.jobs shouldHaveSize 1
                     jobsBody.jobs.single().id shouldBe "session_cleanup"
                     jobsBody.jobs.single().cronExpression shouldBe "0 * * * *"
+                    jobsBody.jobs.single().runOnStartup shouldBe false
+                    jobsBody.jobs.single().defaultRunOnStartup shouldBe false
 
                     // 400 invalid cron on PATCH
                     val badCron =
@@ -183,29 +185,32 @@ class ScheduledJobRoutesTest :
                     badCron.status shouldBe HttpStatusCode.BadRequest
                     badCron.contentType()?.withoutParameters() shouldBe ContentType.Application.ProblemJson
 
-                    // 200 PATCH toggle & custom cron
+                    // 200 PATCH toggle, custom cron, and runOnStartup
                     val patchRes =
                         client.patch("/api/v1/admin/jobs/session_cleanup") {
                             cookie(SESSION_COOKIE_NAME, adminSession)
                             contentType(ContentType.Application.Json)
-                            setBody("""{"enabled":false,"cronExpression":"*/15 * * * *"}""")
+                            setBody("""{"enabled":false,"cronExpression":"*/15 * * * *","runOnStartup":true}""")
                         }
                     patchRes.status shouldBe HttpStatusCode.OK
                     val patched = MiruJson.decodeFromString<ScheduledJobDto>(patchRes.bodyAsText())
                     patched.enabled shouldBe false
                     patched.cronExpression shouldBe "*/15 * * * *"
+                    patched.runOnStartup shouldBe true
+                    patched.defaultRunOnStartup shouldBe false
 
                     // 200 PATCH empty cron resets to default
                     val resetRes =
                         client.patch("/api/v1/admin/jobs/session_cleanup") {
                             cookie(SESSION_COOKIE_NAME, adminSession)
                             contentType(ContentType.Application.Json)
-                            setBody("""{"enabled":true,"cronExpression":""}""")
+                            setBody("""{"enabled":true,"cronExpression":"","runOnStartup":false}""")
                         }
                     resetRes.status shouldBe HttpStatusCode.OK
                     val reset = MiruJson.decodeFromString<ScheduledJobDto>(resetRes.bodyAsText())
                     reset.enabled shouldBe true
                     reset.cronExpression shouldBe "0 * * * *"
+                    reset.runOnStartup shouldBe false
 
                     // 200 POST manual run
                     val runRes =

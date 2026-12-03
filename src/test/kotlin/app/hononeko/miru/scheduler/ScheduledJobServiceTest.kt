@@ -288,61 +288,89 @@ class ScheduledJobServiceTest :
             }
         }
 
-        test("runs runOnColdStart jobs once on cold startup with STARTUP trigger and skips startup run on restart") {
+        test("runs jobs with runOnStartup enabled on startup and honors runtime toggle overrides") {
             val (repo, cleanup) = createTempRepo()
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
             val nowMs = AtomicLong(Instant.parse("2026-04-15T10:00:00Z").toEpochMilli())
-            val startupRan = CompletableDeferred<ScheduledJobTriggerType>()
-            val runCount = AtomicInteger(0)
+            val defaultOnRan = CompletableDeferred<ScheduledJobTriggerType>()
+            val defaultOnCount = AtomicInteger(0)
+            val defaultOffRan = CompletableDeferred<ScheduledJobTriggerType>()
+            val defaultOffCount = AtomicInteger(0)
 
             try {
-                val definition =
-                    ScheduledJobDefinition(
-                        id = "cold_start_job",
-                        name = "Cold Start Job",
-                        description = "Runs once on fresh install",
-                        category = "maintenance",
-                        defaultCron = "23 */6 * * *",
-                        runOnColdStart = true,
-                        triggeredAction = { trigger ->
-                            runCount.incrementAndGet()
-                            if (!startupRan.isCompleted) startupRan.complete(trigger)
-                            "Ran via $trigger".right()
-                        },
+                val definitions =
+                    listOf(
+                        ScheduledJobDefinition(
+                            id = "startup_default_on",
+                            name = "Startup Default On",
+                            description = "Runs at startup by default",
+                            category = "maintenance",
+                            defaultCron = "23 */6 * * *",
+                            defaultRunOnStartup = true,
+                            triggeredAction = { trigger ->
+                                defaultOnCount.incrementAndGet()
+                                if (!defaultOnRan.isCompleted) defaultOnRan.complete(trigger)
+                                "Ran via $trigger".right()
+                            },
+                        ),
+                        ScheduledJobDefinition(
+                            id = "startup_default_off",
+                            name = "Startup Default Off",
+                            description = "Does not run at startup by default",
+                            category = "maintenance",
+                            defaultCron = "23 */6 * * *",
+                            defaultRunOnStartup = false,
+                            triggeredAction = { trigger ->
+                                defaultOffCount.incrementAndGet()
+                                if (!defaultOffRan.isCompleted) defaultOffRan.complete(trigger)
+                                "Ran via $trigger".right()
+                            },
+                        ),
                     )
                 val firstInstance =
                     ScheduledJobService(
                         repository = repo,
-                        definitions = listOf(definition),
+                        definitions = definitions,
                         scope = scope,
                         clock = { nowMs.get() },
                     )
                 firstInstance.start()
-                withTimeout(5_000L) { startupRan.await() } shouldBe ScheduledJobTriggerType.STARTUP
+                withTimeout(5_000L) { defaultOnRan.await() } shouldBe ScheduledJobTriggerType.STARTUP
                 delay(100L)
                 firstInstance.stop()
 
-                runCount.get() shouldBe 1
-                val runsAfterColdStart = firstInstance.listRuns("cold_start_job").shouldBeRight()
-                runsAfterColdStart shouldHaveSize 1
-                runsAfterColdStart.single().triggerType shouldBe ScheduledJobTriggerType.STARTUP
-                runsAfterColdStart.single().status shouldBe ScheduledJobRunStatus.SUCCEEDED
-                runsAfterColdStart.single().summary shouldBe "Ran via STARTUP"
+                defaultOnCount.get() shouldBe 1
+                defaultOffCount.get() shouldBe 0
+                val runsAfterStartup = firstInstance.listRuns("startup_default_on").shouldBeRight()
+                runsAfterStartup shouldHaveSize 1
+                runsAfterStartup.single().triggerType shouldBe ScheduledJobTriggerType.STARTUP
+                runsAfterStartup.single().status shouldBe ScheduledJobRunStatus.SUCCEEDED
+                runsAfterStartup.single().summary shouldBe "Ran via STARTUP"
 
-                // Restarting with existing lastRunAtMs should NOT trigger another STARTUP run
+                // Flip both toggles: disable default-on job and enable default-off job
+                val updatedOff = firstInstance.updateJob("startup_default_on", runOnStartup = false).shouldBeRight()
+                updatedOff.runOnStartup shouldBe false
+                updatedOff.defaultRunOnStartup shouldBe true
+                val updatedOn = firstInstance.updateJob("startup_default_off", runOnStartup = true).shouldBeRight()
+                updatedOn.runOnStartup shouldBe true
+                updatedOn.defaultRunOnStartup shouldBe false
+
+                // Restart: now only startup_default_off runs at startup
                 nowMs.addAndGet(60_000L)
                 val secondInstance =
                     ScheduledJobService(
                         repository = repo,
-                        definitions = listOf(definition),
+                        definitions = definitions,
                         scope = scope,
                         clock = { nowMs.get() },
                     )
                 secondInstance.start()
-                delay(150L)
+                withTimeout(5_000L) { defaultOffRan.await() } shouldBe ScheduledJobTriggerType.STARTUP
+                delay(100L)
                 secondInstance.stop()
 
-                runCount.get() shouldBe 1
+                defaultOnCount.get() shouldBe 1
+                defaultOffCount.get() shouldBe 1
             } finally {
                 scope.cancel()
                 cleanup()

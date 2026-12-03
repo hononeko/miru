@@ -3440,6 +3440,10 @@ export interface components {
             enabled: boolean;
             cronExpression: string;
             defaultCronExpression: string;
+            /** @description Whether this task runs automatically when the leader starts. */
+            runOnStartup: boolean;
+            /** @description Built-in default for runOnStartup when no override is saved. */
+            defaultRunOnStartup: boolean;
             isRunning: boolean;
             supportsManualRun: boolean;
             /** Format: int64 */
@@ -3476,6 +3480,8 @@ export interface components {
             enabled?: boolean | null;
             /** @description 5-field UTC cron expression override; empty string resets to the job default. */
             cronExpression?: string | null;
+            /** @description Whether this task should run automatically when the leader starts. */
+            runOnStartup?: boolean | null;
         };
     };
     responses: {

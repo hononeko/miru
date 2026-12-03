@@ -140,9 +140,9 @@ internal fun createBuiltInScheduledJobDefinitions(
                     category = "maintenance",
                     defaultCron = "23 */6 * * *",
                     supportsManualRun = true,
-                    runOnColdStart = true,
+                    defaultRunOnStartup = true,
                     triggeredAction = { triggerType ->
-                        releaseCheckService.refreshUpdateStatus(force = triggerType != ScheduledJobTriggerType.CRON)
+                        releaseCheckService.refreshUpdateStatus(force = triggerType == ScheduledJobTriggerType.MANUAL)
                     },
                 ),
             )

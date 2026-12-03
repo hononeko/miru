@@ -9314,6 +9314,8 @@ components:
         - enabled
         - cronExpression
         - defaultCronExpression
+        - runOnStartup
+        - defaultRunOnStartup
         - isRunning
         - supportsManualRun
       properties:
@@ -9331,6 +9333,12 @@ components:
           type: string
         defaultCronExpression:
           type: string
+        runOnStartup:
+          type: boolean
+          description: Whether this task runs automatically when the leader starts.
+        defaultRunOnStartup:
+          type: boolean
+          description: Built-in default for runOnStartup when no override is saved.
         isRunning:
           type: boolean
         supportsManualRun:
@@ -9420,3 +9428,7 @@ components:
           type: string
           nullable: true
           description: 5-field UTC cron expression override; empty string resets to the job default.
+        runOnStartup:
+          type: boolean
+          nullable: true
+          description: Whether this task should run automatically when the leader starts.

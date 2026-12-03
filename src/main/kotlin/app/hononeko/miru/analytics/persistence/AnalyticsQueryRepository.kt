@@ -500,7 +500,11 @@ interface AnalyticsQueryRepository {
                 bucket.title = row.title
                 if (artist != null) bucket.artist = artist
                 if (album != null) bucket.album = album
-                if (thumbPath != null) bucket.thumbPath = thumbPath
+                if (thumbPath != null) {
+                    bucket.thumbPath = thumbPath
+                    bucket.latestThumbServerId = row.serverId
+                    bucket.latestThumbRatingKey = row.ratingKey
+                }
                 bucket.playCount++
                 bucket.listenDurationSec += listenSec
                 if (!isPersonal) {
@@ -516,15 +520,17 @@ interface AnalyticsQueryRepository {
                 } else {
                     buckets.values
                         .map { bucket ->
+                            val resolvedServerId = bucket.latestThumbServerId ?: bucket.serverId
+                            val resolvedRatingKey = bucket.latestThumbRatingKey ?: bucket.ratingKey
                             TopTrackRollupCandidate(
-                                ratingKey = bucket.ratingKey,
+                                ratingKey = resolvedRatingKey,
                                 title = bucket.title,
                                 artist = bucket.artist,
                                 album = bucket.album,
                                 playCount = bucket.playCount,
                                 listenDurationSec = bucket.listenDurationSec,
                                 thumbPath = bucket.thumbPath,
-                                serverId = bucket.serverId,
+                                serverId = resolvedServerId,
                                 uniqueListeners = if (isPersonal) null else bucket.listeners.size,
                             )
                         }.sortedWith(topTrackCandidateComparator(metric))
@@ -1182,6 +1188,8 @@ private class RawTrackRollupBucket(
     var album: String?,
 ) {
     var thumbPath: String? = null
+    var latestThumbServerId: String? = null
+    var latestThumbRatingKey: String? = null
     var playCount: Long = 0L
     var listenDurationSec: Long = 0L
     val listeners = HashSet<String>()

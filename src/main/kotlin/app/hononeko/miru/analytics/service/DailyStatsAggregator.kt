@@ -4,6 +4,7 @@ import app.hononeko.miru.analytics.http.DailyMediaPlayDto
 import app.hononeko.miru.analytics.http.DailyPlayStatDto
 import app.hononeko.miru.analytics.http.DailyUserPlayDto
 import app.hononeko.miru.analytics.rollup.normalizeShowTitle
+import app.hononeko.miru.analytics.rollup.normalizeTrackKey
 import app.hononeko.miru.persistence.model.DailyMediaPlayRow
 import app.hononeko.miru.persistence.model.DailyUserRollupBucket
 import app.hononeko.miru.persistence.model.MovieTargetLookup
@@ -36,12 +37,14 @@ internal class DailyMediaAccumulator(
         totalsByDayUser.getOrPut(epochDay to row.userId) { CountDuration() }.add(duration)
         val mediaMap = mediaByDay.getOrPut(epochDay) { HashMap() }
         val isEpisode = row.mediaType.equals("episode", ignoreCase = true)
+        val isTrack = row.mediaType.equals("track", ignoreCase = true)
+        val artist = if (isTrack) row.grandparentTitle?.trim()?.takeIf { it.isNotEmpty() } else null
         val displayTitle = if (isEpisode) normalizeShowTitle(row.grandparentTitle, row.title) else row.title
         val mediaKey =
-            if (isEpisode) {
-                "show:${displayTitle.lowercase()}"
-            } else {
-                "${row.mediaType.lowercase()}:${row.ratingKey}"
+            when {
+                isEpisode -> "show:${displayTitle.lowercase()}"
+                isTrack -> "track:${normalizeTrackKey(artist, row.title)}"
+                else -> "${row.mediaType.lowercase()}:${row.ratingKey}"
             }
 
         val mediaBucket =
@@ -52,6 +55,7 @@ internal class DailyMediaAccumulator(
                     lastRatingKey = row.ratingKey,
                     lastServerId = row.serverId,
                     lastTitle = displayTitle,
+                    lastGrandparentTitle = artist,
                 )
             }
         mediaBucket.playCount++
@@ -59,6 +63,9 @@ internal class DailyMediaAccumulator(
         mediaBucket.lastRatingKey = row.ratingKey
         mediaBucket.lastServerId = row.serverId
         mediaBucket.lastTitle = displayTitle
+        if (artist != null) {
+            mediaBucket.lastGrandparentTitle = artist
+        }
         if (!row.thumbPath.isNullOrBlank()) {
             mediaBucket.latestThumbRatingKey = row.ratingKey
             mediaBucket.latestThumbServerId = row.serverId
@@ -177,6 +184,7 @@ internal class DailyMediaAccumulator(
                     ratingKey = resolvedRatingKey,
                     mediaType = bucket.mediaType,
                     title = bucket.lastTitle,
+                    grandparentTitle = bucket.lastGrandparentTitle,
                     playCount = bucket.playCount,
                     watchDurationSec = bucket.watchDurationSec,
                     users = viewers,
@@ -204,6 +212,7 @@ internal class DailyMediaAccumulator(
         var lastRatingKey: String,
         var lastServerId: String?,
         var lastTitle: String,
+        var lastGrandparentTitle: String? = null,
     ) {
         var latestThumbRatingKey: String? = null
         var latestThumbServerId: String? = null

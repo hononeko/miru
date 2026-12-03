@@ -814,4 +814,38 @@ class StreamControlRoutesTest :
                 failingAuditEmitter.eventsOf<WebhookEvent.StreamTerminated>().single().ruleType shouldBe GuardrailRuleType.TRANSCODE_4K
             }
         }
+
+        test("terminating a music track formats audit mediaTitle with artist and track title") {
+            createHarness().use { harness ->
+                val adminLogin = harness.authService.setupInitialAdmin("admin", "Admin-password-123").shouldBeRight()
+                seedStreamFixture(harness)
+                val trackSession =
+                    ActiveSessionRecord(
+                        serverId = "srv-1",
+                        sessionKey = "track-sess-1",
+                        sessionId = "plex-track-1",
+                        userId = "mu-bob",
+                        media =
+                            MediaMetadataRecord(
+                                ratingKey = "trk-100",
+                                mediaType = "track",
+                                title = "Feather",
+                                parentTitle = "Modal Soul",
+                                grandparentTitle = "Nujabes",
+                                durationMs = 180_000L,
+                            ),
+                        viewOffsetMs = 45_000L,
+                        state = "playing",
+                        streamTech = StreamTechRecord(streamDecision = "direct_play", audioCodec = "flac"),
+                        player = PlayerRecord(playerName = "Plexamp", playerPlatform = "iOS", playerProduct = "Plexamp", location = "lan"),
+                        startedAtMs = harness.nowMs - 45_000L,
+                        lastSeenAtMs = harness.nowMs,
+                    )
+                harness.activeSessionRepo.upsert(trackSession).shouldBeRight()
+
+                harness.service.terminateStream(adminLogin.principal, "plex-track-1", "Maintenance").shouldBeRight()
+                val audit = harness.auditRepo.query(TerminationAuditFilter()).shouldBeRight().items.first()
+                audit.mediaTitle shouldBe "Nujabes — Feather"
+            }
+        }
     })

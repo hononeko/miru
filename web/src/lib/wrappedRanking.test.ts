@@ -9,6 +9,7 @@ import {
 	formatRewatchViewersLabel,
 	formatTopMovieMeta,
 	formatTopShowMeta,
+	formatTopTrackBadge,
 	formatTopTrackMeta,
 	formatTopTrackTitle,
 	resolveTopMoviesRankingMode,
@@ -273,7 +274,25 @@ describe('wrappedRanking helpers', () => {
 				listenDurationSec: 1_260,
 				uniqueListeners: 2
 			})
-		).toBe('2 listeners · 7 plays · 21m');
+		).toBe('Modal Soul · 2 listeners · 7 plays · 21m');
+
+		expect(
+			formatTopTrackMeta(
+				{
+					ratingKey: 't-1',
+					title: 'Feather',
+					artist: 'Nujabes',
+					album: 'Modal Soul',
+					playCount: 7,
+					listenDurationSec: 1_260,
+					uniqueListeners: 2
+				},
+				'duration'
+			)
+		).toBe('Modal Soul · 2 listeners · 21m · 7 plays');
+
+		expect(formatTopTrackBadge({ playCount: 7, listenDurationSec: 1_260 }, 'plays')).toBe('7x');
+		expect(formatTopTrackBadge({ playCount: 7, listenDurationSec: 1_260 }, 'duration')).toBe('21m');
 
 		expect(
 			formatTopTrackMeta({

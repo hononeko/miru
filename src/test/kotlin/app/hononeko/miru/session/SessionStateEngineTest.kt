@@ -1972,4 +1972,101 @@ class SessionStateEngineTest :
                 }
             }
         }
+
+        test(
+            "records short music tracks, keeps back-to-back completed track repeats separate, " +
+                "and honors watchedSec when viewOffset lags",
+        ) {
+            runTest {
+                newEnv().use { env ->
+                    env.seedServer()
+                    val engine =
+                        env.createEngine(
+                            config =
+                                SessionConfig(
+                                    minPlayDurationSeconds = 120,
+                                    resumeMergeWindowSeconds = 120,
+                                    watchedThresholdPercent = 85,
+                                ),
+                        )
+
+                    // 1. Short 20s interlude played to completion (18s) must be recorded even with minPlayDurationSeconds=120
+                    env.nowMs = 0L
+                    val interludeStart =
+                        sampleSnapshot(
+                            sessionKey = "trk-s1",
+                            ratingKey = "trk-interlude",
+                            mediaType = MediaType.TRACK,
+                            title = "Interlude",
+                            durationMs = 20_000L,
+                            viewOffsetMs = 0L,
+                        )
+                    engine.reconcile(listOf(interludeStart), ReconcileTrigger.NOTIFICATION).shouldBeRight()
+                    env.nowMs = 18_000L
+                    val interludeStop =
+                        engine
+                            .reconcile(
+                                listOf(interludeStart.copy(state = PlaybackState.STOPPED, viewOffsetMs = 18_000L)),
+                                ReconcileTrigger.NOTIFICATION,
+                            ).shouldBeRight()
+                            .single()
+                            .shouldBeInstanceOf<SessionEvent.SessionStopped>()
+                    interludeStop.historyRecord.shouldNotBeNull().let { rec ->
+                        rec.watchedDurationSec shouldBe 18
+                        rec.isWatched shouldBe true
+                    }
+
+                    // 2. Back-to-back completed track plays within 120s must NOT merge, and poll-lagged viewOffset still completes
+                    val trackStart1 =
+                        sampleSnapshot(
+                            sessionKey = "trk-s2",
+                            ratingKey = "trk-feather",
+                            mediaType = MediaType.TRACK,
+                            title = "Feather",
+                            durationMs = 180_000L,
+                            viewOffsetMs = 0L,
+                            playerMachineId = "plexamp-1",
+                        )
+                    env.nowMs = 100_000L
+                    engine.reconcile(listOf(trackStart1), ReconcileTrigger.NOTIFICATION).shouldBeRight()
+                    // Last poll saw viewOffsetMs = 140s (77% < 85%), then track finished at 171s watched (95%)
+                    env.nowMs = 271_000L
+                    val play1 =
+                        engine
+                            .reconcile(
+                                listOf(trackStart1.copy(state = PlaybackState.STOPPED, viewOffsetMs = 140_000L)),
+                                ReconcileTrigger.NOTIFICATION,
+                            ).shouldBeRight()
+                            .single()
+                            .shouldBeInstanceOf<SessionEvent.SessionStopped>()
+                    play1.mergedIntoHistory shouldBe false
+                    play1.historyRecord.shouldNotBeNull().let { rec ->
+                        rec.isWatched shouldBe true
+                        rec.completionPercent shouldBe 95.0
+                    }
+
+                    // Immediately repeat the same track 5s later (well within 120s resume window) for 35s
+                    env.nowMs = 280_000L
+                    val trackStart2 = trackStart1.copy(sessionKey = "trk-s3", viewOffsetMs = 0L)
+                    engine.reconcile(listOf(trackStart2), ReconcileTrigger.NOTIFICATION).shouldBeRight()
+                    env.nowMs = 315_000L
+                    val play2 =
+                        engine
+                            .reconcile(
+                                listOf(trackStart2.copy(state = PlaybackState.STOPPED, viewOffsetMs = 35_000L)),
+                                ReconcileTrigger.NOTIFICATION,
+                            ).shouldBeRight()
+                            .single()
+                            .shouldBeInstanceOf<SessionEvent.SessionStopped>()
+                    play2.mergedIntoHistory shouldBe false
+                    play2.historyRecord.shouldNotBeNull().watchedDurationSec shouldBe 35
+
+                    val tracks =
+                        env.history
+                            .query(HistoryFilter(serverId = DEFAULT_SERVER_ID, mediaType = "track"))
+                            .shouldBeRight()
+                    tracks.totalCount shouldBe 3L
+                }
+            }
+        }
     })

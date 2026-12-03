@@ -587,7 +587,7 @@ private suspend fun samplePayloadOfEveryEvent(): Map<String, WebhookPayload> {
     val session =
         base.copy(
             media = richMedia,
-            streamTech = base.streamTech.copy(bandwidthKbps = 25_000),
+            streamTech = base.streamTech.copy(bandwidthKbps = 25_000, audioCodec = "flac", transcodeAudioCodec = "aac"),
             player = base.player.copy(playerMachineId = "dev-tv-1", playerProduct = "Plex for Apple TV"),
         )
     val others = listOf(testActiveSession(sessionKey = "11"), testActiveSession(sessionKey = "12"))

@@ -1146,11 +1146,12 @@ private suspend fun assertMru140RankingParity(handle: DatabaseHandle) {
             durationMs = 180_000L, watchedSec = 180, isWatched = true,
         )
     }
-    repeat(2) {
+    repeat(2) { idx ->
         recordPlay(
             "srv-jf", "u-alice-jf", "track", "trk-feather-jf", "feather",
             parentTitle = "Modal Soul", grandparentTitle = "NUJABES", year = 2005,
             durationMs = 180_000L, watchedSec = 180, isWatched = true,
+            thumbPath = if (idx == 0) "/Items/trk-feather-jf/Images/Primary" else null,
         )
     }
     repeat(2) {

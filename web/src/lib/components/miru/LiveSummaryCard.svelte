@@ -86,7 +86,7 @@
 		return [
 			{ label: 'Direct Play', count: dpCount, kbps: dpKbps, pct: sharePct(dpCount, dpKbps), barClass: 'bg-direct-play' },
 			{ label: 'Direct Stream', count: dsCount, kbps: dsKbps, pct: sharePct(dsCount, dsKbps), barClass: 'bg-direct-stream' },
-			{ label: 'Audio Transcode', count: audioCount, kbps: audioKbps, pct: sharePct(audioCount, audioKbps), barClass: 'bg-direct-stream' },
+			{ label: 'Audio Transcode', count: audioCount, kbps: audioKbps, pct: sharePct(audioCount, audioKbps), barClass: 'bg-cyan' },
 			{ label: 'HW Transcode', count: hwCount, kbps: hwKbps, pct: sharePct(hwCount, hwKbps), barClass: 'bg-hw-transcode' },
 			{ label: 'SW Transcode', count: swCount, kbps: swKbps, pct: sharePct(swCount, swKbps), barClass: 'bg-sw-transcode' }
 		].filter((row) => row.count > 0);

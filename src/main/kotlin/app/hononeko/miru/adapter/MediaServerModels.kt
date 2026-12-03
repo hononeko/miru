@@ -5,6 +5,8 @@ enum class MediaType {
     EPISODE,
     SEASON,
     SHOW,
+    ARTIST,
+    ALBUM,
     TRACK,
     CLIP,
     LIVE_TV,

@@ -78,4 +78,39 @@ describe('groupRecentMediaItems', () => {
 			item: expect.objectContaining({ ratingKey: 'm-1' })
 		});
 	});
+
+	it('never groups music tracks sharing an artist as episodes in cross-library Recently Added', () => {
+		const items = [
+			makeRecent({
+				ratingKey: 'trk-1',
+				sectionKey: '3',
+				mediaType: 'track',
+				title: 'Feather',
+				grandparentTitle: 'Nujabes',
+				addedAtMs: 4_000
+			}),
+			makeRecent({
+				ratingKey: 'trk-2',
+				sectionKey: '3',
+				mediaType: 'track',
+				title: 'Luv(sic)',
+				grandparentTitle: 'Nujabes',
+				addedAtMs: 3_000
+			}),
+			makeRecent({
+				ratingKey: 'ep-1',
+				sectionKey: '2',
+				mediaType: 'episode',
+				title: 'Pilot',
+				grandparentTitle: 'Andor',
+				addedAtMs: 2_000
+			})
+		];
+
+		const cards = groupRecentMediaItems(items);
+		expect(cards).toHaveLength(3);
+		expect(cards[0]).toMatchObject({ seriesTitle: null, episodeCount: 1, item: expect.objectContaining({ ratingKey: 'trk-1' }) });
+		expect(cards[1]).toMatchObject({ seriesTitle: null, episodeCount: 1, item: expect.objectContaining({ ratingKey: 'trk-2' }) });
+		expect(cards[2]).toMatchObject({ seriesTitle: 'Andor', episodeCount: 1, item: expect.objectContaining({ ratingKey: 'ep-1' }) });
+	});
 });

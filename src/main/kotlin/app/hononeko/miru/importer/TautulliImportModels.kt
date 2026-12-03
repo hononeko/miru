@@ -115,6 +115,7 @@ internal data class TautulliHistoryRow(
     val stopped: Long?,
     val pausedCounter: Long?,
     val viewOffset: Long?,
+    val watchedStatus: Int? = null,
     val userId: String?,
     val user: String?,
     val ratingKey: String?,

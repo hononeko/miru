@@ -12,6 +12,8 @@ import app.hononeko.miru.persistence.model.ResolvedMediaTarget
 import app.hononeko.miru.persistence.model.RewatchedMediaRollupCandidate
 import app.hononeko.miru.persistence.model.ShowTargetLookup
 import app.hononeko.miru.persistence.model.TopMediaRollupCandidate
+import app.hononeko.miru.persistence.model.TopTrackRollupCandidate
+import app.hononeko.miru.persistence.model.TrackTargetLookup
 import app.hononeko.miru.persistence.model.TopMediaSortMetric
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
@@ -427,6 +429,36 @@ internal class AnalyticsScopeSupport(
                 )
             }
         val targets = resolveLiveMovieTargets(lookups, scopeServerId)
+        if (targets.isEmpty()) return candidates
+        return candidates.mapIndexed { idx, candidate ->
+            val resolved = targets[lookups[idx]] ?: return@mapIndexed candidate
+            candidate.copy(
+                serverId = resolved.serverId,
+                ratingKey = resolved.ratingKey,
+                thumbPath = resolvedThumbPath(resolved, candidate.thumbPath),
+            )
+        }
+    }
+
+    suspend fun resolveTopTrackCandidates(
+        candidates: List<TopTrackRollupCandidate>,
+        scopeServerId: String? = null,
+    ): List<TopTrackRollupCandidate> {
+        if (candidates.isEmpty() || libraryRepository == null) return candidates
+        val lookups =
+            candidates.map {
+                TrackTargetLookup(
+                    preferredServerId = it.serverId ?: scopeServerId,
+                    ratingKey = it.ratingKey,
+                    title = it.title,
+                    artist = it.artist,
+                )
+            }
+        val targets =
+            libraryRepository
+                .resolveLiveTrackTargets(lookups, scopeServerId)
+                .getOrNull()
+                .orEmpty()
         if (targets.isEmpty()) return candidates
         return candidates.mapIndexed { idx, candidate ->
             val resolved = targets[lookups[idx]] ?: return@mapIndexed candidate

@@ -16,6 +16,7 @@ private const val MAX_KNOWN_DEVICES = 10_000
 
 internal fun isVideoTranscoding(session: ActiveSessionRecord): Boolean {
     if (session.state.equals("stopped", ignoreCase = true)) return false
+    if (session.media.mediaType.equals("track", ignoreCase = true)) return false
     val videoDecision = session.streamTech.videoDecision?.trim()?.lowercase()
     if (videoDecision != null) {
         return videoDecision == "transcode"

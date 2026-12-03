@@ -189,9 +189,30 @@ class JellyfinMediaServerAdapter(
     ): Either<MiruError, Int> =
         either {
             validateId(sectionKey, "sectionKey").bind()
+            if (mediaTypeCode == PLEX_TYPE_ARTIST) {
+                val albumArtistCount = countAlbumArtists(sectionKey)
+                if (albumArtistCount != null && albumArtistCount > 0) {
+                    return@either albumArtistCount
+                }
+            }
             val includeTypes = mapIncludeItemTypes(mediaTypeCode).bind() ?: titleTypesFor(sectionKey)
             countItems(sectionKey, includeTypes).bind()
         }
+
+    private suspend fun countAlbumArtists(sectionKey: String): Int? =
+        executeJsonGet<JellyfinItemsQueryResponse>(
+            url = "$baseUrl/Artists/AlbumArtists",
+            operation = "fetch music artist count",
+            notFoundResource = "Library section",
+            notFoundId = sectionKey,
+        ) {
+            parameter("ParentId", sectionKey)
+            parameter("StartIndex", 0)
+            parameter("Limit", 0)
+        }.fold(
+            ifLeft = { null },
+            ifRight = { it.totalRecordCount ?: 0 },
+        )
 
     private suspend fun countItems(
         sectionKey: String,

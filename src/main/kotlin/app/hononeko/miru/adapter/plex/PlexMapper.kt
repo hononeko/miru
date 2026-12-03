@@ -419,7 +419,7 @@ private fun mapTechnicalSpecs(
         audioCodec = primaryMedia.audioCodec?.takeIf { it.isNotBlank() } ?: audioStream?.codec?.takeIf { it.isNotBlank() },
         audioChannels = primaryMedia.audioChannels ?: audioStream?.channels,
         container = primaryMedia.container?.takeIf { it.isNotBlank() } ?: primaryPart?.container?.takeIf { it.isNotBlank() },
-        bitrateKbps = primaryMedia.bitrate ?: videoStream?.bitrate,
+        bitrateKbps = primaryMedia.bitrate ?: videoStream?.bitrate ?: audioStream?.bitrate,
         fileSizeBytes = fileSizeBytes,
         subtitleLanguages = subtitleLanguages,
     )
@@ -578,7 +578,7 @@ private fun mapStreamTechnicalInfo(
         transcodeContainer = ts?.container?.takeIf { it.isNotBlank() },
         subtitleDecision = ts?.subtitleDecision?.trim()?.lowercase()?.takeIf { it.isNotEmpty() },
         videoResolution = resolution,
-        bitrateKbps = metadata.session?.bandwidth ?: selectedMedia?.bitrate ?: videoStream?.bitrate,
+        bitrateKbps = metadata.session?.bandwidth ?: selectedMedia?.bitrate ?: videoStream?.bitrate ?: audioStream?.bitrate,
         transcodeProgress = ts?.progress,
         transcodeSpeed = ts?.speed,
     )
@@ -687,6 +687,8 @@ private fun mapPlexMediaType(metadata: PlexMetadataDto): MediaType {
         "episode" -> MediaType.EPISODE
         "season" -> MediaType.SEASON
         "show" -> MediaType.SHOW
+        "artist" -> MediaType.ARTIST
+        "album" -> MediaType.ALBUM
         "track" -> MediaType.TRACK
         "clip" -> MediaType.CLIP
         "live", "channel" -> MediaType.LIVE_TV

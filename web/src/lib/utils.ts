@@ -571,6 +571,9 @@ export function getDecisionMeta(
 	if (norm === 'direct_stream' || norm === 'directstream' || norm === 'copy') {
 		return { label: 'Direct Stream', shortLabel: 'Direct Stream', tone: 'direct-stream', kind: 'direct_stream' };
 	}
+	if (norm === 'audio_transcode' || norm === 'audiotranscode') {
+		return { label: 'Audio Transcode', shortLabel: 'Audio Transcode', tone: 'direct-stream', kind: 'audio_transcode' };
+	}
 
 	const normVideo = (context?.videoDecision ?? '').trim().toLowerCase() || null;
 	const normAudio = (context?.audioDecision ?? '').trim().toLowerCase() || null;
@@ -694,14 +697,16 @@ export function formatActiveStreamBadge(
 	}
 
 	const { media } = stream;
+	const mediaType = media.mediaType.trim().toLowerCase();
 	let mediaLabel = media.title;
-	if (media.mediaType === 'episode' && media.grandparentTitle) {
+	if (mediaType === 'episode' && media.grandparentTitle) {
 		const s = media.parentIndex != null ? `S${pad2(media.parentIndex)}` : '';
 		const e = media.mediaIndex != null ? `E${pad2(media.mediaIndex)}` : '';
 		const code = `${s}${e}`;
 		mediaLabel = code ? `${media.grandparentTitle} ${code}` : `${media.grandparentTitle} · ${media.title}`;
-	} else if (media.mediaType === 'track' && media.grandparentTitle) {
-		mediaLabel = `${media.grandparentTitle} · ${media.title}`;
+	} else if (mediaType === 'track') {
+		const trackPrefix = media.grandparentTitle?.trim() || media.parentTitle?.trim() || null;
+		mediaLabel = trackPrefix ? `${trackPrefix} · ${media.title}` : media.title;
 	}
 
 	const parts = [stateLabel, mediaLabel];
@@ -800,7 +805,8 @@ export function formatMediaTitle(media: {
 	mediaIndex?: number | null;
 	year?: number | null;
 }): { primary: string; secondary: string } {
-	if (media.mediaType === 'episode' && media.grandparentTitle) {
+	const mediaType = media.mediaType.trim().toLowerCase();
+	if (mediaType === 'episode' && media.grandparentTitle) {
 		const s = media.parentIndex != null ? `S${String(media.parentIndex).padStart(2, '0')}` : '';
 		const e = media.mediaIndex != null ? `E${String(media.mediaIndex).padStart(2, '0')}` : '';
 		const code = [s, e].filter(Boolean).join(' · ');
@@ -809,13 +815,16 @@ export function formatMediaTitle(media: {
 			secondary: code ? `${code} — ${media.title}` : media.title
 		};
 	}
-	if (media.mediaType === 'track' && media.grandparentTitle) {
-		return {
-			primary: media.title,
-			secondary: [media.grandparentTitle, media.parentTitle].filter(Boolean).join(' · ')
-		};
+	if (mediaType === 'track') {
+		const trackMeta = [media.grandparentTitle?.trim(), media.parentTitle?.trim()].filter(Boolean).join(' · ');
+		if (trackMeta) {
+			return {
+				primary: media.title,
+				secondary: trackMeta
+			};
+		}
 	}
-	const typeLabel = media.mediaType.replace('_', ' ');
+	const typeLabel = mediaType.replace('_', ' ');
 	return {
 		primary: media.title,
 		secondary: [media.year, typeLabel.charAt(0).toUpperCase() + typeLabel.slice(1)].filter(Boolean).join(' · ')

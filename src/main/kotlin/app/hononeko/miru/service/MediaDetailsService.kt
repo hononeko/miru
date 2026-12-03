@@ -268,6 +268,8 @@ class MediaDetailsService(
             "episode" -> liveMediaType == MediaType.EPISODE
             "show" -> liveMediaType == MediaType.SHOW
             "season" -> liveMediaType == MediaType.SEASON
+            "artist" -> liveMediaType == MediaType.ARTIST
+            "album" -> liveMediaType == MediaType.ALBUM
             "track" -> liveMediaType == MediaType.TRACK
             "clip" -> liveMediaType == MediaType.CLIP
             "live_tv" -> liveMediaType == MediaType.LIVE_TV

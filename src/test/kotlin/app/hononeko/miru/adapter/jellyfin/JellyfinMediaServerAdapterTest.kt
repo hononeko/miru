@@ -841,4 +841,45 @@ class JellyfinMediaServerAdapterTest :
             roster.complete shouldBe true
             roster.users.map { it.externalId } shouldContainExactly listOf("jf-1")
         }
+
+        test("fetchLibraryCount for PLEX_TYPE_ARTIST queries /Artists/AlbumArtists first and falls back to MusicArtist") {
+            var albumArtistStatus = HttpStatusCode.OK
+            var albumArtistCount = 42
+            val seenPaths = mutableListOf<String>()
+            val (adapter, _) =
+                adapterWithMock { request ->
+                    seenPaths += request.url.encodedPath
+                    when (request.url.encodedPath) {
+                        "/Artists/AlbumArtists" -> {
+                            request.url.parameters["ParentId"] shouldBe "lib-music"
+                            if (albumArtistStatus == HttpStatusCode.OK) {
+                                respondJson("""{"TotalRecordCount":$albumArtistCount,"Items":[]}""")
+                            } else {
+                                respond("unavailable", albumArtistStatus)
+                            }
+                        }
+                        "/Items" -> {
+                            request.url.parameters["IncludeItemTypes"] shouldBe "MusicArtist"
+                            respondJson("""{"TotalRecordCount":19,"Items":[]}""")
+                        }
+                        else -> error("Unexpected path ${request.url.encodedPath}")
+                    }
+                }
+
+            // Primary path: /Artists/AlbumArtists returns > 0
+            adapter.fetchLibraryCount("lib-music", mediaTypeCode = 8).shouldBeRight() shouldBe 42
+            seenPaths shouldContainExactly listOf("/Artists/AlbumArtists")
+
+            // Fallback when /Artists/AlbumArtists returns 0
+            seenPaths.clear()
+            albumArtistCount = 0
+            adapter.fetchLibraryCount("lib-music", mediaTypeCode = 8).shouldBeRight() shouldBe 19
+            seenPaths shouldContainExactly listOf("/Artists/AlbumArtists", "/Items")
+
+            // Fallback when /Artists/AlbumArtists errors
+            seenPaths.clear()
+            albumArtistStatus = HttpStatusCode.NotFound
+            adapter.fetchLibraryCount("lib-music", mediaTypeCode = 8).shouldBeRight() shouldBe 19
+            seenPaths shouldContainExactly listOf("/Artists/AlbumArtists", "/Items")
+        }
     })

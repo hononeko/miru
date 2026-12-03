@@ -63,9 +63,10 @@
 		{ value: '', label: 'All Decisions' },
 		{ value: 'direct_play', label: 'Direct Play' },
 		{ value: 'direct_stream', label: 'Direct Stream' },
-		{ value: 'transcode', label: 'Transcode' }
+		{ value: 'transcode', label: 'Transcode' },
+		{ value: 'audio_transcode', label: 'Audio Transcode' }
 	];
-	type DecisionFilter = '' | 'direct_play' | 'direct_stream' | 'transcode';
+	type DecisionFilter = '' | 'direct_play' | 'direct_stream' | 'transcode' | 'audio_transcode';
 	type SortField = 'stopped_at' | 'title' | 'watched_duration' | 'completion_percent';
 	type SortDirection = 'asc' | 'desc';
 
@@ -720,7 +721,7 @@
 				use:searchShortcut
 				value={searchInput}
 				oninput={(e) => onSearchInput(e.currentTarget.value)}
-				placeholder="Search title, show, season…"
+				placeholder="Search title, show, artist…"
 				aria-label="Search playback history"
 				aria-keyshortcuts="/"
 				title="Press / to focus search"

@@ -907,6 +907,8 @@
 							{@const item = card.item}
 							{@const isMultiEpisodeGroup = Boolean(card.seriesTitle) && card.episodeCount > 1}
 							{@const displayTitle = isMultiEpisodeGroup ? card.seriesTitle! : item.title}
+							{@const normalizedType = item.mediaType.toLowerCase()}
+							{@const isMusicItem = normalizedType === 'track' || normalizedType === 'album' || normalizedType === 'artist'}
 							<button
 								type="button"
 								onclick={() => {
@@ -921,7 +923,10 @@
 									alt={displayTitle}
 									fallbackLabel={displayTitle}
 									variant="poster"
-									class="aspect-[2/3] w-full transition-transform group-hover:scale-[1.02] motion-reduce:transition-none motion-reduce:group-hover:scale-100"
+									class={cn(
+										'w-full transition-transform group-hover:scale-[1.02] motion-reduce:transition-none motion-reduce:group-hover:scale-100',
+										isMusicItem ? 'aspect-square' : 'aspect-[2/3]'
+									)}
 								/>
 								<div class="flex w-full items-center justify-between gap-1">
 									<p class="truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-cyan-hi group-hover:underline">
@@ -930,6 +935,10 @@
 									{#if item.videoResolution}
 										<Tag tone="neutral" mono class="px-1.5 py-0.5">
 											{item.videoResolution.toUpperCase()}
+										</Tag>
+									{:else if isMusicItem && item.audioCodec}
+										<Tag tone="neutral" mono class="px-1.5 py-0.5">
+											{item.audioCodec.toUpperCase()}
 										</Tag>
 									{/if}
 								</div>
@@ -941,12 +950,16 @@
 									<p class="truncate text-xs text-fg-muted">
 										{card.seriesTitle} · <Timestamp at={card.latestAddedAtMs} />
 									</p>
+								{:else if isMusicItem && item.grandparentTitle}
+									<p class="truncate text-xs text-fg-muted">
+										{item.grandparentTitle} · <Timestamp at={item.addedAtMs} />
+									</p>
 								{:else}
 									<p class="truncate text-xs text-fg-muted">
 										{#if item.sectionTitle}{item.sectionTitle}{' · '}{/if}<Timestamp at={item.addedAtMs} />
 									</p>
 								{/if}
-								{#if (isMultiEpisodeGroup || card.seriesTitle) && item.sectionTitle}
+								{#if (isMultiEpisodeGroup || card.seriesTitle || (isMusicItem && item.grandparentTitle)) && item.sectionTitle}
 									<p class="truncate text-xs text-fg-muted">
 										{item.sectionTitle}{#if distinctServerCount > 1 && item.serverName}{' '}· {item.serverName}{/if}
 									</p>

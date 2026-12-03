@@ -231,4 +231,60 @@ describe('DailyActivityPanel', () => {
 		const mobileLink = within(mobileDetail).getByRole('link', { name: 'View plays in log →' });
 		expect(mobileLink.getAttribute('href')).toBe(expectedHref);
 	});
+
+	it('displays Artist · Track for daily music items and passes historyQuery on click', async () => {
+		const openSpy = vi.spyOn(mediaDetailsModal, 'open').mockResolvedValue(undefined);
+		const playsPerDay: DailyPlayStatDto[] = [
+			{
+				date: '2026-11-28',
+				playCount: 2,
+				watchDurationSec: 360,
+				media: [
+					{
+						serverId: 'srv-plex',
+						ratingKey: 'trk-1',
+						mediaType: 'track',
+						title: 'Feather',
+						grandparentTitle: 'Nujabes',
+						playCount: 2,
+						watchDurationSec: 360,
+						users: ['Alice'],
+						mediaAvailable: true
+					}
+				],
+				users: [
+					{
+						userId: 'u-1',
+						username: 'alice',
+						displayName: 'Alice',
+						deactivated: false,
+						playCount: 2,
+						watchDurationSec: 360
+					}
+				]
+			}
+		];
+
+		render(DailyActivityPanel, {
+			props: {
+				playsPerDay,
+				range: '7d',
+				metric: 'plays',
+				selectedServerId: 'srv-plex'
+			}
+		});
+
+		await fireEvent.click(screen.getByRole('button', { name: /Peak: 2 plays/ }));
+		const trackButton = await screen.findByRole('button', { name: /Nujabes · Feather/ });
+		await fireEvent.click(trackButton);
+		expect(openSpy).toHaveBeenCalledWith(
+			'trk-1',
+			expect.objectContaining({
+				serverId: 'srv-plex',
+				title: 'Nujabes · Feather',
+				historyQuery: 'Feather',
+				mediaAvailable: true
+			})
+		);
+	});
 });

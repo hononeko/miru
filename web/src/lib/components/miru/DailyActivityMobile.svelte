@@ -501,7 +501,10 @@
 
 					{#if selectedDay.media.length > 0}
 						<div class="flex max-h-44 flex-col divide-y divide-border/70 overflow-y-auto border-t border-border/70 pt-1">
-							{#each selectedDay.media as item (`${item.mediaType}:${item.ratingKey}:${item.title}`)}
+							{#each selectedDay.media as item (`${item.mediaType}:${item.ratingKey}:${item.grandparentTitle ?? ''}:${item.title}`)}
+								{@const displayTitle = item.mediaType.toLowerCase() === 'track' && item.grandparentTitle
+									? `${item.grandparentTitle} · ${item.title}`
+									: item.title}
 								<button
 									type="button"
 									onclick={(e) => {
@@ -510,7 +513,8 @@
 											preferSeries: item.mediaType === 'show',
 											...(sid ? { serverId: sid } : {}),
 											mediaAvailable: item.mediaAvailable,
-											title: item.title,
+											title: displayTitle,
+											...(item.mediaType.toLowerCase() === 'track' ? { historyQuery: item.title } : {}),
 											serverName: sid ? serversStore.byId(sid)?.name : null,
 											anchorEl: e.currentTarget
 										});
@@ -519,7 +523,7 @@
 								>
 									<div class="min-w-0">
 										<p class="truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-cyan-hi">
-											{item.title}
+											{displayTitle}
 										</p>
 										<p class="truncate text-xs text-fg-muted">
 											{dailyMediaKindLabel(item.mediaType)}{item.users.length > 0 ? ` · ${item.users.join(', ')}` : ''}

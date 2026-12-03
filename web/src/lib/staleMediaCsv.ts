@@ -102,7 +102,8 @@ export function escapeCsvCell(value: string | number | null | undefined): string
 
 const CSV_HEADERS = [
 	'Title',
-	'Series',
+	'Series / Artist',
+	'Album',
 	'Year',
 	'Type',
 	'Server',
@@ -111,6 +112,7 @@ const CSV_HEADERS = [
 	'Size',
 	'Resolution',
 	'Video Codec',
+	'Audio Codec',
 	'Added',
 	'Last Played',
 	'Play Count',
@@ -128,6 +130,7 @@ export function buildStaleMediaCsv(
 		const cells = [
 			item.title,
 			item.grandparentTitle ?? '',
+			item.parentTitle ?? '',
 			item.year ?? '',
 			item.mediaType,
 			server.name,
@@ -136,6 +139,7 @@ export function buildStaleMediaCsv(
 			item.fileSizeBytes != null ? formatBytes(item.fileSizeBytes) : '',
 			item.videoResolution ?? '',
 			item.videoCodec ?? '',
+			item.audioCodec ?? '',
 			item.addedAtMs ? new Date(item.addedAtMs).toISOString() : '',
 			item.lastPlayedAtMs ? new Date(item.lastPlayedAtMs).toISOString() : 'Never',
 			item.playCount,

@@ -149,4 +149,21 @@ describe('MediaUnavailablePopover', () => {
 		await fireEvent.click(dismissBtn);
 		expect(mediaDetailsModal.unavailable).toBeNull();
 	});
+
+	it('uses historyQuery for Filter in History while keeping Artist · Track as the display title', () => {
+		mediaDetailsModal.unavailable = {
+			ratingKey: 'trk-del',
+			serverId: 'srv-1',
+			title: 'Nujabes · Feather',
+			historyQuery: 'Feather',
+			serverName: 'Main Plex',
+			anchorEl: null,
+			preferSeries: false,
+			canViewRecordedStats: true
+		};
+
+		render(MediaUnavailablePopover);
+		expect(screen.getByTestId('media-unavailable-popover').textContent).toContain('Nujabes · Feather');
+		expect(screen.getByRole('link', { name: /Filter in History/i }).getAttribute('href')).toBe('/history?q=Feather');
+	});
 });

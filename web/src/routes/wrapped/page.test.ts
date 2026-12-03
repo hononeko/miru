@@ -995,15 +995,20 @@ describe('Year in Review (/wrapped)', () => {
 		expect(screen.getByRole('heading', { name: `Most Rewatched (${currentYear})` })).toBeTruthy();
 		expect(screen.getByText(`${currentYear} Play Time`)).toBeTruthy();
 		expect(screen.getByText('2 tracks · 7 plays · 21m listening')).toBeTruthy();
-		expect(screen.getByText('2 listeners · 7 plays · 21m')).toBeTruthy();
+		expect(screen.getByText('Modal Soul · 2 listeners · 7 plays · 21m')).toBeTruthy();
 
 		await fireEvent.click(screen.getByRole('button', { name: /Nujabes · Feather/ }));
 		expect(openSpy).toHaveBeenCalledWith(
 			'trk-feather',
-			expect.objectContaining({ serverId: 'srv-plex', title: 'Nujabes · Feather', mediaAvailable: true })
+			expect.objectContaining({
+				serverId: 'srv-plex',
+				title: 'Nujabes · Feather',
+				historyQuery: 'Feather',
+				mediaAvailable: true
+			})
 		);
 
-		// 2. Music-only year: uses Listening Time and Unique Tracks, and hides Most Rewatched
+		// 2. Music-only year: uses Listening Time, Streak & Completion, and Unique Tracks, and hides Most Rewatched
 		cleanup();
 		clearRouteCache();
 		vi.spyOn(api, 'GET').mockResolvedValueOnce({
@@ -1033,6 +1038,7 @@ describe('Year in Review (/wrapped)', () => {
 		render(WrappedPage);
 		await waitFor(() => expect(screen.getByRole('heading', { name: `Most Played Music (${currentYear})` })).toBeTruthy());
 		expect(screen.getByText(`${currentYear} Listening Time`)).toBeTruthy();
+		expect(screen.getByText('Streak & Completion')).toBeTruthy();
 		expect(screen.getByText('Unique Tracks')).toBeTruthy();
 		expect(screen.queryByRole('heading', { name: `Most Rewatched (${currentYear})` })).toBeNull();
 	});

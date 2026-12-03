@@ -30,6 +30,7 @@
 	let { stream, class: className = '', onTerminate, terminating = false, stale = false }: Props = $props();
 
 	const titles = $derived(formatMediaTitle(stream.media));
+	const isTrack = $derived(stream.media.mediaType.trim().toLowerCase() === 'track');
 	const decision = $derived(
 		getDecisionMeta(stream.technical.streamDecision, stream.technical.hwTranscode, {
 			videoDecision: stream.technical.videoDecision,
@@ -201,7 +202,9 @@
 				fallbackLabel={titles.primary}
 				variant="poster"
 				class={cn(
-					'h-24 w-16 transition-transform duration-200 ease-[var(--ease-out-quart)] group-hover:scale-[1.03] motion-reduce:transition-none motion-reduce:group-hover:scale-100 sm:h-[104px] sm:w-[70px]',
+					isTrack
+						? 'h-20 w-20 transition-transform duration-200 ease-[var(--ease-out-quart)] group-hover:scale-[1.03] motion-reduce:transition-none motion-reduce:group-hover:scale-100 sm:h-[88px] sm:w-[88px]'
+						: 'h-24 w-16 transition-transform duration-200 ease-[var(--ease-out-quart)] group-hover:scale-[1.03] motion-reduce:transition-none motion-reduce:group-hover:scale-100 sm:h-[104px] sm:w-[70px]',
 					stale && 'opacity-70 saturate-50'
 				)}
 			/>

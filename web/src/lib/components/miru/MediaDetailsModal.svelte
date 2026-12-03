@@ -67,12 +67,81 @@
 	let expandedPlayId = $state<string | null>(null);
 	let recentPlayTransitionCount = $state(0);
 	let lastResetItemKey: string | null = null;
+	let stopRecentPlayScrollFollow: (() => void) | null = null;
 
-	function onRecentPlayTransitionStart() {
+	function scrollExpandedRowIntoView(rowEl: HTMLElement | null): void {
+		const body = modalBodyEl;
+		if (!body || !rowEl) return;
+		const bodyRect = body.getBoundingClientRect();
+		const rowRect = rowEl.getBoundingClientRect();
+		const bottomOverflow = rowRect.bottom - (bodyRect.bottom - 16);
+		if (bottomOverflow > 0) {
+			const maxScrollDelta = Math.max(0, rowRect.top - (bodyRect.top + 12));
+			const delta = Math.min(bottomOverflow, maxScrollDelta);
+			if (delta > 0.5) {
+				body.scrollTop += delta;
+			}
+		}
+	}
+
+	function startRecentPlayScrollFollow(panelEl: HTMLElement): void {
+		stopRecentPlayScrollFollow?.();
+		stopRecentPlayScrollFollow = null;
+		const body = modalBodyEl;
+		const rowEl = panelEl.closest('li');
+		if (!body || !rowEl || typeof requestAnimationFrame !== 'function') return;
+
+		let rafId: number | null = null;
+		let stopped = false;
+
+		const stop = () => {
+			if (stopped) return;
+			stopped = true;
+			if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+				cancelAnimationFrame(rafId);
+				rafId = null;
+			}
+			body.removeEventListener('wheel', stop);
+			body.removeEventListener('touchstart', stop);
+			if (stopRecentPlayScrollFollow === stop) {
+				stopRecentPlayScrollFollow = null;
+			}
+		};
+
+		const step = () => {
+			if (stopped) return;
+			scrollExpandedRowIntoView(rowEl);
+			rafId = requestAnimationFrame(step);
+		};
+
+		body.addEventListener('wheel', stop, { passive: true });
+		body.addEventListener('touchstart', stop, { passive: true });
+		stopRecentPlayScrollFollow = stop;
+		rafId = requestAnimationFrame(step);
+	}
+
+	function onRecentPlayIntroStart(event: Event) {
+		recentPlayTransitionCount += 1;
+		const panelEl = event.currentTarget;
+		if (panelEl instanceof HTMLElement) {
+			startRecentPlayScrollFollow(panelEl);
+		}
+	}
+
+	function onRecentPlayIntroEnd(event: Event) {
+		recentPlayTransitionCount = Math.max(0, recentPlayTransitionCount - 1);
+		stopRecentPlayScrollFollow?.();
+		const panelEl = event.currentTarget;
+		if (panelEl instanceof HTMLElement) {
+			scrollExpandedRowIntoView(panelEl.closest('li'));
+		}
+	}
+
+	function onRecentPlayOutroStart() {
 		recentPlayTransitionCount += 1;
 	}
 
-	function onRecentPlayTransitionEnd() {
+	function onRecentPlayOutroEnd() {
 		recentPlayTransitionCount = Math.max(0, recentPlayTransitionCount - 1);
 	}
 
@@ -112,6 +181,7 @@
 			showAllSubtitles = false;
 			expandedPlayId = null;
 			recentPlayTransitionCount = 0;
+			stopRecentPlayScrollFollow?.();
 			return;
 		}
 		const itemKey = data ? `${data.serverId ?? ''}:${data.ratingKey}` : null;
@@ -121,6 +191,7 @@
 		showAllSubtitles = false;
 		expandedPlayId = null;
 		recentPlayTransitionCount = 0;
+		stopRecentPlayScrollFollow?.();
 		if (modalBodyEl) {
 			modalBodyEl.scrollTop = 0;
 		}
@@ -1158,10 +1229,10 @@
 											id={panelId}
 											data-testid={`media-recent-play-detail-${play.id}`}
 											transition:modalBanner={{ duration: 220, slideY: 0 }}
-											onintrostart={onRecentPlayTransitionStart}
-											onintroend={onRecentPlayTransitionEnd}
-											onoutrostart={onRecentPlayTransitionStart}
-											onoutroend={onRecentPlayTransitionEnd}
+											onintrostart={onRecentPlayIntroStart}
+											onintroend={onRecentPlayIntroEnd}
+											onoutrostart={onRecentPlayOutroStart}
+											onoutroend={onRecentPlayOutroEnd}
 											class="flex flex-col gap-3 border-t border-border/70 bg-elevated/80 px-3.5 py-3 text-xs"
 										>
 											<div class="grid grid-cols-1 gap-3 sm:grid-cols-3">

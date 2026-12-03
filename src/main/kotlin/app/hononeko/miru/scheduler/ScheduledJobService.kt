@@ -296,10 +296,15 @@ class ScheduledJobService(
                 CronExpression.parse(effectiveCron).getOrNull()
                     ?: CronExpression.parse(definition.defaultCron).bind()
 
+            val existingNext = existing?.nextRunAtMs
+            val keepExistingNext =
+                existingNext != null &&
+                    existingNext > nowMs &&
+                    parsedCron.matches(Instant.ofEpochMilli(existingNext), zone)
             val nextRunAtMs =
                 when {
                     !enabled -> null
-                    existing?.nextRunAtMs != null && existing.nextRunAtMs > nowMs -> existing.nextRunAtMs
+                    keepExistingNext -> existingNext
                     else -> parsedCron.nextRunAfter(Instant.ofEpochMilli(nowMs), zone).toEpochMilli()
                 }
 
@@ -464,14 +469,17 @@ class ScheduledJobService(
     ): ScheduledJobView {
         val enabled = record?.enabled ?: true
         val effectiveCron = record?.cronExpression?.takeIf { it.isNotBlank() } ?: definition.defaultCron
+        val parsedCron =
+            CronExpression.parse(effectiveCron).getOrNull()
+                ?: CronExpression.parse(definition.defaultCron).getOrNull()
+        val storedNext = record?.nextRunAtMs
         val nextRunAtMs =
             when {
                 !enabled -> null
-                record?.nextRunAtMs != null -> record.nextRunAtMs
+                storedNext != null && (parsedCron == null || parsedCron.matches(Instant.ofEpochMilli(storedNext), zone)) ->
+                    storedNext
                 else ->
-                    CronExpression
-                        .parse(effectiveCron)
-                        .getOrNull()
+                    parsedCron
                         ?.nextRunAfter(Instant.ofEpochMilli(clock()), zone)
                         ?.toEpochMilli()
             }

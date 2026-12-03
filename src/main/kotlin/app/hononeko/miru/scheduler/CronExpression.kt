@@ -67,6 +67,22 @@ class CronExpression private constructor(
         error("Unable to find next cron execution for '$expression' within $MAX_SEARCH_YEARS years")
     }
 
+    /**
+     * Returns true when [instant] lands on an exact minute boundary matched by this cron expression in [zone].
+     */
+    fun matches(
+        instant: Instant,
+        zone: ZoneId = ZoneOffset.UTC,
+    ): Boolean {
+        val zdt = instant.atZone(zone)
+        return zdt.second == 0 &&
+            zdt.nano == 0 &&
+            zdt.monthValue in months &&
+            matchesDay(zdt) &&
+            zdt.hour in hours &&
+            zdt.minute in minutes
+    }
+
     private fun matchesDay(dateTime: ZonedDateTime): Boolean {
         val domMatch = dateTime.dayOfMonth in daysOfMonth
         val dowMatch = dateTime.dayOfWeek.toCronDow() in daysOfWeek

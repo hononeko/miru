@@ -376,4 +376,57 @@ class ScheduledJobServiceTest :
                 cleanup()
             }
         }
+
+        test("reconciles stale persisted nextRunAtMs when a built-in job defaultCron changes") {
+            val (repo, cleanup) = createTempRepo()
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            try {
+                val nowMs = Instant.parse("2026-12-03T21:30:00Z").toEpochMilli()
+                val oldNextMs = Instant.parse("2026-12-04T03:00:00Z").toEpochMilli()
+                val expectedNewNextMs = Instant.parse("2027-11-30T12:00:00Z").toEpochMilli()
+
+                // Simulate persisted row from previous release whose defaultCron was "0 3 * * *" (no user override)
+                repo
+                    .upsertJob(
+                        app.hononeko.miru.persistence.model.ScheduledJobRecord(
+                            jobId = BuiltInScheduledJobs.WRAPPED_PATTERNS_REFRESH,
+                            enabled = true,
+                            cronExpression = null,
+                            nextRunAtMs = oldNextMs,
+                            updatedAtMs = nowMs - 1_000L,
+                        ),
+                    ).shouldBeRight()
+
+                val service =
+                    ScheduledJobService(
+                        repository = repo,
+                        definitions =
+                            listOf(
+                                ScheduledJobDefinition(
+                                    id = BuiltInScheduledJobs.WRAPPED_PATTERNS_REFRESH,
+                                    name = "Wrapped Patterns Refresh",
+                                    description = "Pre-warms Wrapped pattern snapshots.",
+                                    category = "analytics",
+                                    defaultCron = "0 12 30 11 *",
+                                    action = { Either.Right("ok") },
+                                ),
+                            ),
+                        scope = scope,
+                        clock = { nowMs },
+                    )
+
+                // Even before scheduler startup, listJobs recomputes mismatched nextRunAtMs
+                service.listJobs().shouldBeRight().single().nextRunAtMs shouldBe expectedNewNextMs
+
+                // Startup reconciliation persists the corrected nextRunAtMs
+                service.start()
+                delay(150L)
+                service.stop()
+
+                repo.findJobById(BuiltInScheduledJobs.WRAPPED_PATTERNS_REFRESH).shouldBeRight()?.nextRunAtMs shouldBe expectedNewNextMs
+            } finally {
+                scope.cancel()
+                cleanup()
+            }
+        }
     })

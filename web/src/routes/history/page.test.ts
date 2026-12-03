@@ -438,10 +438,10 @@ describe('History search shortcut, direct pagination, and jump to date', () => {
 		await fireEvent.keyDown(pageJumpInput, { key: '/' });
 		expect(document.activeElement).toBe(pageJumpInput);
 
-		const mediaSelect = screen.getByLabelText('Filter by media type');
-		mediaSelect.focus();
-		await fireEvent.keyDown(mediaSelect, { key: '/' });
-		expect(document.activeElement).toBe(mediaSelect);
+		const rangeSelect = screen.getByLabelText('Filter by time range');
+		rangeSelect.focus();
+		await fireEvent.keyDown(rangeSelect, { key: '/' });
+		expect(document.activeElement).toBe(rangeSelect);
 	});
 
 	it('navigates directly via numbered page buttons and the Go to page input with clamping', async () => {
@@ -1698,8 +1698,9 @@ describe('History Activity Overview & Playback Log layout', () => {
 		expect(screen.getAllByText('Audio Transcode').length).toBeGreaterThan(0);
 		expect(screen.queryByText('SW Transcode')).toBeNull();
 
-		// Filter to Music (mediaType = 'track')
-		await fireEvent.click(screen.getByLabelText('Filter by media type'));
+		// Filter to Music (mediaType = 'track') via the + Filter menu
+		await fireEvent.click(screen.getByLabelText('Add filter'));
+		await fireEvent.click(await screen.findByRole('menuitem', { name: 'Media Type' }));
 		await fireEvent.pointerUp(await screen.findByRole('option', { name: 'Music' }));
 		await waitFor(() => {
 			expect(getSpy).toHaveBeenCalledWith(
@@ -1839,6 +1840,23 @@ describe('Transcode Root Causes drill-down and Playback Log filter coordination'
 					response: new Response(null, { status: 200 })
 				};
 			}
+			if (url === '/api/v1/stats/clients') {
+				return {
+					data: {
+						...EMPTY_CLIENTS,
+						range: init?.params?.query?.range === 'all' ? 'all' : '30d',
+						players: [
+							{ name: 'Plex Web', playCount: 6, watchDurationSec: 2000, percent: 60 },
+							{ name: 'Plezy', playCount: 4, watchDurationSec: 1500, percent: 40 }
+						],
+						platforms: [
+							{ name: 'Chrome', playCount: 6, watchDurationSec: 2000, percent: 60 },
+							{ name: 'Android', playCount: 4, watchDurationSec: 1500, percent: 40 }
+						]
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
 			const stats = analyticsMockResponse(url);
 			if (stats) return stats;
 			if (url === '/api/v1/users') {
@@ -1872,17 +1890,21 @@ describe('Transcode Root Causes drill-down and Playback Log filter coordination'
 		return calls.at(-1);
 	}
 
-	it('syncs decision, cause select, range chip, and clears stale filters on video_transcode drill-down', async () => {
+	async function addFacetOption(menuLabel: string, optionLabel: string) {
+		await fireEvent.click(screen.getByLabelText('Add filter'));
+		await fireEvent.click(await screen.findByRole('menuitem', { name: menuLabel }));
+		await fireEvent.pointerUp(await screen.findByRole('option', { name: optionLabel }));
+	}
+
+	it('syncs range select, editable facet pills, and clears stale filters on video_transcode drill-down', async () => {
 		const spy = mockHistoryAndStats();
 		render(HistoryPage);
 
 		// Start with conflicting Playback Log filters (Direct Play + Movies + Search)
 		await fireEvent.input(screen.getByLabelText('Search playback history'), { target: { value: 'Dune' } });
-		await fireEvent.click(screen.getByLabelText('Filter by media type'));
-		await fireEvent.pointerUp(await screen.findByRole('option', { name: 'Movies' }));
-		await fireEvent.click(screen.getByLabelText('Filter by stream decision'));
-		await fireEvent.pointerUp(await screen.findByRole('option', { name: 'Direct Play' }));
-		expect(screen.queryByLabelText('Filter by transcode cause')).toBeNull();
+		await addFacetOption('Media Type', 'Movies');
+		await addFacetOption('Stream Decision', 'Direct Play');
+		expect(screen.queryByTestId('history-transcode-cause-facet')).toBeNull();
 
 		// Click takeaway in Transcode Root Causes (video_transcode scope, 30d)
 		const takeawayBtn = within(await screen.findByTestId('transcode-takeaways')).getByRole('button');
@@ -1903,18 +1925,14 @@ describe('Transcode Root Causes drill-down and Playback Log filter coordination'
 			)
 		);
 
-		// Decision select now shows Transcode, Cause select is visible and shows Incompatible Video Codec
+		// Range select shows Last 30d; interactive facet bar shows Decision, Cause, Player, Platform pills
+		expect(screen.getByLabelText('Filter by time range').textContent).toContain('Last 30d');
 		expect(screen.getByLabelText('Filter by stream decision').textContent).toContain('Transcode');
 		expect(screen.getByLabelText('Filter by transcode cause').textContent).toContain('Incompatible Video Codec');
+		expect(screen.getByLabelText('Filter by player').textContent).toContain('Plex Web');
+		expect(screen.getByLabelText('Filter by platform').textContent).toContain('Chrome');
 
-		// Scoped chip bar shows Range: Last 30d, Player: Plex Web, Platform: Chrome (without duplicating Cause)
-		const chipBar = screen.getByTestId('history-active-filters');
-		expect(within(chipBar).getByTestId('history-time-window').textContent).toContain('Last 30d');
-		expect(within(chipBar).getByTestId('history-player-chip').textContent).toContain('Plex Web');
-		expect(within(chipBar).getByTestId('history-platform-chip').textContent).toContain('Chrome');
-		expect(screen.queryByTestId('history-transcode-cause-chip')).toBeNull();
-
-		// Switching Cause directly inside Playback Log updates the query
+		// Switch Cause and Player directly in place via their facet pills
 		await fireEvent.click(screen.getByLabelText('Filter by transcode cause'));
 		await fireEvent.pointerUp(await screen.findByRole('option', { name: 'Audio Codec Transcode' }));
 		await waitFor(() =>
@@ -1922,6 +1940,16 @@ describe('Transcode Root Causes drill-down and Playback Log filter coordination'
 				expect.objectContaining({
 					decision: 'transcode',
 					transcodeCause: 'audio_codec'
+				})
+			)
+		);
+
+		await fireEvent.click(screen.getByLabelText('Filter by player'));
+		await fireEvent.pointerUp(await screen.findByRole('option', { name: 'Plezy' }));
+		await waitFor(() =>
+			expect(lastHistoryQuery(spy)).toEqual(
+				expect.objectContaining({
+					player: 'Plezy'
 				})
 			)
 		);
@@ -1938,7 +1966,7 @@ describe('Transcode Root Causes drill-down and Playback Log filter coordination'
 			)
 		);
 
-		// Switching Decision to Direct Play automatically clears transcodeCause and hides Cause select
+		// Switching Decision to Direct Play automatically clears transcodeCause and removes the Cause pill
 		await fireEvent.click(screen.getByLabelText('Filter by stream decision'));
 		await fireEvent.pointerUp(await screen.findByRole('option', { name: 'Direct Play' }));
 		await waitFor(() =>
@@ -1949,24 +1977,32 @@ describe('Transcode Root Causes drill-down and Playback Log filter coordination'
 				})
 			)
 		);
-		expect(screen.queryByLabelText('Filter by transcode cause')).toBeNull();
+		expect(screen.queryByTestId('history-transcode-cause-facet')).toBeNull();
 	});
 
-	it('clears incompatible video-only cause when switching from Transcode to Direct Stream', async () => {
+	it('lets users add Range, Cause, Player, and Platform directly in Playback Log and clears incompatible causes', async () => {
 		const spy = mockHistoryAndStats();
 		render(HistoryPage);
 
-		// Pick Transcode directly in Playback Log -> Cause select appears
-		await fireEvent.click(screen.getByLabelText('Filter by stream decision'));
-		await fireEvent.pointerUp(await screen.findByRole('option', { name: 'Transcode' }));
-		const causeTrigger = await screen.findByLabelText('Filter by transcode cause');
-		expect(causeTrigger.textContent).toContain('All Causes');
+		// Select Last 7d range directly from Range dropdown
+		await fireEvent.click(screen.getByLabelText('Filter by time range'));
+		await fireEvent.pointerUp(await screen.findByRole('option', { name: 'Last 7d' }));
+		await waitFor(() => expect(lastHistoryQuery(spy)?.from).toBeTruthy());
 
-		await fireEvent.click(causeTrigger);
-		await fireEvent.pointerUp(await screen.findByRole('option', { name: 'Incompatible Video Codec' }));
+		// Add Decision = Transcode, Cause = Incompatible Video Codec, Player = Plezy, Platform = Android
+		await addFacetOption('Stream Decision', 'Transcode');
+		await addFacetOption('Transcode Cause', 'Incompatible Video Codec');
+		await addFacetOption('Player', 'Plezy');
+		await addFacetOption('Platform', 'Android');
+
 		await waitFor(() =>
 			expect(lastHistoryQuery(spy)).toEqual(
-				expect.objectContaining({ decision: 'transcode', transcodeCause: 'video_codec' })
+				expect.objectContaining({
+					decision: 'transcode',
+					transcodeCause: 'video_codec',
+					player: 'Plezy',
+					platform: 'Android'
+				})
 			)
 		);
 
@@ -1978,10 +2014,18 @@ describe('Transcode Root Causes drill-down and Playback Log filter coordination'
 				expect.objectContaining({ decision: 'direct_stream', transcodeCause: undefined })
 			)
 		);
-		expect(screen.getByLabelText('Filter by transcode cause').textContent).toContain('All Causes');
+		expect(screen.queryByTestId('history-transcode-cause-facet')).toBeNull();
+
+		// Removing Platform pill clears only platform
+		await fireEvent.click(screen.getByRole('button', { name: 'Remove platform filter' }));
+		await waitFor(() =>
+			expect(lastHistoryQuery(spy)).toEqual(
+				expect.objectContaining({ player: 'Plezy', platform: undefined })
+			)
+		);
 	});
 
-	it('keeps All Decisions on all_conversions drill-down and avoids duplicate player/platform chips', async () => {
+	it('omits Decision pill on all_conversions drill-down and avoids duplicate player/platform pills', async () => {
 		const spy = mockHistoryAndStats();
 		render(HistoryPage);
 
@@ -2009,9 +2053,9 @@ describe('Transcode Root Causes drill-down and Playback Log filter coordination'
 				})
 			)
 		);
-		expect(screen.getByLabelText('Filter by stream decision').textContent).toContain('All Decisions');
+		expect(screen.queryByTestId('history-decision-facet')).toBeNull();
 		expect(screen.getByLabelText('Filter by transcode cause').textContent).toContain('Audio Codec Transcode');
-		expect(screen.getByTestId('history-player-chip').textContent).toContain('Jellyfin Web');
-		expect(screen.queryByTestId('history-platform-chip')).toBeNull();
+		expect(screen.getByLabelText('Filter by player').textContent).toContain('Jellyfin Web');
+		expect(screen.queryByTestId('history-platform-facet')).toBeNull();
 	});
 });

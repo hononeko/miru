@@ -7,10 +7,9 @@
 	import ArrowUpDown from '@lucide/svelte/icons/arrow-up-down';
 	import ChevronLeft from '@lucide/svelte/icons/chevron-left';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
-	import Search from '@lucide/svelte/icons/search';
-	import X from '@lucide/svelte/icons/x';
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type {
+		ClientStatsResponse,
 		HistoryDetailResponse,
 		HistoryItemDto,
 		TranscodeCauseCode,
@@ -22,11 +21,18 @@
 	import Timestamp from '$components/ui/Timestamp.svelte';
 	import PlayRow from '$components/miru/PlayRow.svelte';
 	import Button, { buttonVariants } from '$components/ui/Button.svelte';
-	import DatePicker from '$components/ui/DatePicker.svelte';
-	import Select, { type SelectOption } from '$components/ui/Select.svelte';
 	import Sheet from '$components/ui/Sheet.svelte';
 	import PlayDetailContent from '$components/miru/PlayDetailContent.svelte';
 	import HistoryAnalyticsSection from '$components/miru/HistoryAnalyticsSection.svelte';
+	import PlaybackLogFilterBar, {
+		isCauseCompatibleWithDecision,
+		VIDEO_ONLY_CAUSES,
+		type DecisionFilter,
+		type MediaFilter,
+		type PlaybackLogRangePreset,
+		type SortDirection,
+		type SortField
+	} from '$components/miru/PlaybackLogFilterBar.svelte';
 	import type { TranscodeCauseDrilldown } from '$components/miru/TranscodeCausesPanel.svelte';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import ServerFilterBar from '$components/miru/ServerFilterBar.svelte';
@@ -35,7 +41,6 @@
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { serversStore } from '$stores/servers.svelte';
-	import { searchShortcut } from '$lib/actions/searchShortcut';
 	import { quickScrollToElement } from '$lib/motion';
 	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
 	import {
@@ -57,60 +62,12 @@
 		zonedDateBoundsMs
 	} from '$lib/utils';
 
-	type MediaFilter = '' | 'movie' | 'episode' | 'track' | 'clip' | 'live_tv';
-
-	const MEDIA_TYPE_OPTIONS: ReadonlyArray<SelectOption<MediaFilter>> = [
-		{ value: '', label: 'All Types' },
-		{ value: 'movie', label: 'Movies' },
-		{ value: 'episode', label: 'Episodes' },
-		{ value: 'track', label: 'Music' },
-		{ value: 'live_tv', label: 'Live TV' }
-	];
-
-	const DECISION_OPTIONS: ReadonlyArray<SelectOption<DecisionFilter>> = [
-		{ value: '', label: 'All Decisions' },
-		{ value: 'direct_play', label: 'Direct Play' },
-		{ value: 'direct_stream', label: 'Direct Stream' },
-		{ value: 'transcode', label: 'Transcode' },
-		{ value: 'audio_transcode', label: 'Audio Transcode' }
-	];
-	type DecisionFilter = '' | 'direct_play' | 'direct_stream' | 'transcode' | 'audio_transcode';
-	type TranscodeCauseFilter = '' | TranscodeCauseCode;
-	type SortField = 'stopped_at' | 'title' | 'watched_duration' | 'completion_percent';
-	type SortDirection = 'asc' | 'desc';
-
-	const VIDEO_ONLY_CAUSES = new Set<TranscodeCauseCode>([
-		'subtitle_burn_in',
-		'hdr_tone_mapping',
-		'resolution_or_bitrate',
-		'video_codec'
-	]);
-
-	const AUDIO_TRANSCODE_CAUSES = new Set<TranscodeCauseCode>([
-		'audio_channels',
-		'audio_codec',
-		'container_remux',
-		'other'
-	]);
-
-	const ALL_CAUSE_CODES: readonly TranscodeCauseCode[] = [
-		'subtitle_burn_in',
-		'hdr_tone_mapping',
-		'resolution_or_bitrate',
-		'video_codec',
-		'audio_channels',
-		'audio_codec',
-		'subtitle_transcode',
-		'container_remux',
-		'other'
-	];
-
-	function isCauseCompatibleWithDecision(cause: TranscodeCauseCode, dec: DecisionFilter): boolean {
-		if (dec === 'direct_play') return false;
-		if (dec === 'direct_stream') return !VIDEO_ONLY_CAUSES.has(cause);
-		if (dec === 'audio_transcode') return AUDIO_TRANSCODE_CAUSES.has(cause);
-		return true;
-	}
+	const RANGE_PRESET_DAYS: Record<Exclude<PlaybackLogRangePreset, 'all' | 'custom'>, number> = {
+		'7d': 7,
+		'30d': 30,
+		'90d': 90,
+		'365d': 365
+	};
 
 	const COLUMNS: ReadonlyArray<{ label: string; sort?: SortField; alignRight?: boolean; srOnly?: boolean }> = [
 		{ label: 'When', sort: 'stopped_at' },
@@ -151,10 +108,10 @@
 	let userId = $state('');
 	let mediaType = $state<MediaFilter>('');
 	let decision = $state<DecisionFilter>('');
-	// Plays stopped within these inclusive ISO-8601 bounds, e.g. one heatmap hour or an analytics range drill-down
+	// Plays stopped within these inclusive ISO-8601 bounds, e.g. a range preset, analytics drill-down, or heatmap hour
+	let rangePreset = $state<PlaybackLogRangePreset>('all');
 	let fromIso = $state<string | null>(null);
 	let toIso = $state<string | null>(null);
-	let fromRangeLabel = $state<string | null>(null);
 	let transcodeCause = $state<TranscodeCauseCode | null>(null);
 	let playerFilter = $state<string | null>(null);
 	let platformFilter = $state<string | null>(null);
@@ -248,9 +205,9 @@
 		userId = '';
 		mediaType = '';
 		decision = '';
+		rangePreset = 'all';
 		fromIso = null;
 		toIso = null;
-		fromRangeLabel = null;
 		transcodeCause = null;
 		playerFilter = null;
 		platformFilter = null;
@@ -260,10 +217,28 @@
 		pageNum = 1;
 	}
 
+	function onRangeChange(preset: Exclude<PlaybackLogRangePreset, 'custom'>) {
+		abortJumpRequest();
+		jumpingToDate = false;
+		jumpDate = '';
+		jumpStatus = null;
+		jumpError = null;
+		rangePreset = preset;
+		if (preset === 'all') {
+			fromIso = null;
+			toIso = null;
+		} else {
+			const days = RANGE_PRESET_DAYS[preset];
+			fromIso = new Date(Date.now() - days * 86_400_000).toISOString();
+			toIso = null;
+		}
+		pageNum = 1;
+	}
+
 	function clearTimeWindow() {
+		rangePreset = 'all';
 		fromIso = null;
 		toIso = null;
-		fromRangeLabel = null;
 		jumpStatus = null;
 		pageNum = 1;
 	}
@@ -277,24 +252,23 @@
 		pageNum = 1;
 	}
 
-	function onTranscodeCauseChange(next: TranscodeCauseFilter) {
-		const cause = next || null;
-		transcodeCause = cause;
-		if (cause && !isCauseCompatibleWithDecision(cause, decision)) {
-			decision = VIDEO_ONLY_CAUSES.has(cause) ? 'transcode' : '';
+	function onTranscodeCauseChange(next: TranscodeCauseCode | null) {
+		transcodeCause = next;
+		if (next && !isCauseCompatibleWithDecision(next, decision)) {
+			decision = VIDEO_ONLY_CAUSES.has(next) ? 'transcode' : '';
 		}
 		jumpStatus = null;
 		pageNum = 1;
 	}
 
-	function clearPlayerFilter() {
-		playerFilter = null;
+	function onPlayerChange(next: string | null) {
+		playerFilter = next?.trim() || null;
 		jumpStatus = null;
 		pageNum = 1;
 	}
 
-	function clearPlatformFilter() {
-		platformFilter = null;
+	function onPlatformChange(next: string | null) {
+		platformFilter = next?.trim() || null;
 		jumpStatus = null;
 		pageNum = 1;
 	}
@@ -324,8 +298,13 @@
 
 		fromIso = target.fromMs != null ? new Date(target.fromMs).toISOString() : null;
 		toIso = null;
-		fromRangeLabel =
-			target.fromMs != null && target.range && target.range !== 'all' ? `Last ${target.range}` : null;
+		if (target.fromMs != null && target.range && target.range !== 'all') {
+			rangePreset = target.range;
+		} else if (target.fromMs != null) {
+			rangePreset = 'custom';
+		} else {
+			rangePreset = 'all';
+		}
 
 		pageNum = 1;
 		scrollToPlaybackLog();
@@ -346,9 +325,9 @@
 		jumpDate = '';
 		jumpStatus = null;
 		jumpError = null;
+		rangePreset = 'custom';
 		fromIso = window.from;
 		toIso = window.to;
-		fromRangeLabel = null;
 		pageNum = 1;
 		scrollToPlaybackLog();
 	}
@@ -494,9 +473,9 @@
 			const rawPage = Math.floor(countBefore / pageSize) + 1;
 			const targetPage = knownTotalPages > 0 ? Math.min(Math.max(1, rawPage), knownTotalPages) : 1;
 
+			rangePreset = 'all';
 			fromIso = null;
 			toIso = null;
-			fromRangeLabel = null;
 			sortBy = 'stopped_at';
 			sortDir = targetSortDir;
 			pageNum = targetPage;
@@ -581,9 +560,9 @@
 		if (windowKey !== lastUrlWindow) {
 			lastUrlWindow = windowKey;
 			if (paramFrom || paramTo) {
+				rangePreset = 'custom';
 				fromIso = paramFrom;
 				toIso = paramTo;
-				fromRangeLabel = null;
 				pageNum = 1;
 				jumpToLog = true;
 			}
@@ -792,6 +771,27 @@
 		};
 	});
 
+	const historyClientOptionsQuery = createMiruQuery<ClientStatsResponse>(() => {
+		const sid = selectedServerId;
+		return {
+			key: queryKeys.historyClients('all', 'plays', sid),
+			enabled: !authStore.isUnlinkedUser,
+			fetcher: (signal) =>
+				api
+					.GET('/api/v1/stats/clients', {
+						params: {
+							query: {
+								range: 'all',
+								metric: 'plays',
+								...(sid ? { serverId: sid } : {})
+							}
+						},
+						signal
+					})
+					.then(unwrap)
+		};
+	});
+
 	const detailQuery = createMiruQuery<HistoryDetailResponse>(() => {
 		const id = selectedId;
 		return {
@@ -818,6 +818,19 @@
 	const refreshing = $derived(historyLogQuery.refreshing);
 	const error = $derived(jumpError ?? historyLogQuery.error);
 	const users = $derived(authStore.isAdmin ? (historyUsersQuery.data ?? []) : []);
+	const availablePlayers = $derived(
+		(historyClientOptionsQuery.data?.players ?? [])
+			.map((p) => p.name)
+			.filter((name) => Boolean(name && name !== 'Unknown'))
+	);
+	const availablePlatforms = $derived(
+		(historyClientOptionsQuery.data?.platforms ?? [])
+			.map((p) => p.name)
+			.filter((name) => Boolean(name && name !== 'Unknown'))
+	);
+	const customWindowLabel = $derived(
+		rangePreset === 'custom' && (fromIso || toIso) ? formatTimeWindow(fromIso, toIso) : null
+	);
 
 	const detail = $derived(detailQuery.data);
 	const detailLoading = $derived(detailQuery.loading);
@@ -839,20 +852,6 @@
 				platformFilter
 		)
 	);
-	const showCauseFilter = $derived(
-		decision === 'transcode' ||
-			decision === 'direct_stream' ||
-			decision === 'audio_transcode' ||
-			transcodeCause !== null
-	);
-	const causeOptions = $derived<ReadonlyArray<SelectOption<TranscodeCauseFilter>>>([
-		{ value: '', label: 'All Causes' },
-		...ALL_CAUSE_CODES.filter((code) => isCauseCompatibleWithDecision(code, decision)).map((code) => ({
-			value: code,
-			label: formatTranscodeCauseLabel(code)
-		}))
-	]);
-	const hasActiveChips = $derived(Boolean(fromIso || toIso || playerFilter || platformFilter));
 	const canClearFilters = $derived(hasActiveFilters || Boolean(jumpDate || jumpStatus));
 	const activeTranscodeFilter = $derived(
 		transcodeCause
@@ -929,232 +928,49 @@
 			{/if}
 		</div>
 
-	<!-- Filter Toolbar -->
-	<div class="flex flex-col gap-2.5 lg:flex-row lg:flex-wrap lg:items-center">
-		<div class="relative min-w-[13rem] flex-1">
-			<Search class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-fg-muted" />
-			<input
-				type="search"
-				use:searchShortcut
-				value={searchInput}
-				oninput={(e) => onSearchInput(e.currentTarget.value)}
-				placeholder="Search title, show, artist…"
-				aria-label="Search playback history"
-				aria-keyshortcuts="/"
-				title="Press / to focus search"
-				class={cn(
-					'h-9 w-full rounded-lg border border-input-border bg-surface pl-9 text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring [&::-webkit-search-cancel-button]:hidden',
-					searchInput ? 'pr-9' : 'pr-3 sm:pr-10'
-				)}
-			/>
-			{#if searchInput}
-				<button
-					type="button"
-					onclick={clearSearch}
-					aria-label="Clear search"
-					title="Clear search"
-					class="absolute right-1 top-1/2 inline-flex h-7 w-7 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
-				>
-					<X class="h-3.5 w-3.5" />
-				</button>
-			{:else}
-				<kbd
-					aria-hidden="true"
-					class="pointer-events-none absolute right-2.5 top-1/2 hidden -translate-y-1/2 items-center justify-center rounded border border-border-strong bg-elevated px-1.5 py-0.5 font-mono text-xs leading-none text-fg-muted sm:inline-flex"
-				>
-					/
-				</kbd>
-			{/if}
-		</div>
-
-		<div class="flex flex-wrap items-center gap-2">
-			{#if authStore.isAdmin}
-				<Select
-					options={[
-						{ value: '', label: 'All Users' },
-						...users.map((u) => ({ value: u.id, label: u.displayName || u.username }))
-					]}
-					value={userId}
-					onchange={(next) => {
-						userId = next;
-						jumpStatus = null;
-						pageNum = 1;
-					}}
-					ariaLabel="Filter by user"
-					size="md"
-					surface="surface"
-					fullWidth={false}
-					class={cn(userId && 'border-cyan/50 bg-cyan-soft/35 hover:border-cyan/70')}
-				/>
-			{/if}
-
-			<Select
-				options={MEDIA_TYPE_OPTIONS}
-				bind:value={mediaType}
-				onchange={() => {
-					jumpStatus = null;
-					pageNum = 1;
-				}}
-				ariaLabel="Filter by media type"
-				size="md"
-				surface="surface"
-				fullWidth={false}
-				class={cn(mediaType && 'border-cyan/50 bg-cyan-soft/35 hover:border-cyan/70')}
-			/>
-
-			<Select
-				options={DECISION_OPTIONS}
-				value={decision}
-				onchange={onDecisionChange}
-				ariaLabel="Filter by stream decision"
-				size="md"
-				surface="surface"
-				fullWidth={false}
-				class={cn(decision && 'border-cyan/50 bg-cyan-soft/35 hover:border-cyan/70')}
-			/>
-
-			{#if showCauseFilter}
-				<Select
-					options={causeOptions}
-					value={transcodeCause ?? ''}
-					onchange={onTranscodeCauseChange}
-					ariaLabel="Filter by transcode cause"
-					size="md"
-					surface="surface"
-					fullWidth={false}
-					class={cn(
-						'max-w-[14.5rem]',
-						transcodeCause && 'border-cyan/50 bg-cyan-soft/35 hover:border-cyan/70'
-					)}
-				/>
-			{/if}
-
-			<span aria-hidden="true" class="hidden h-5 w-px bg-border sm:block"></span>
-
-			<div class="flex items-center gap-1.5">
-				<label for="history-jump-date" class="whitespace-nowrap text-xs font-medium text-fg-muted">
-					Jump to date
-				</label>
-				<DatePicker
-					id="history-jump-date"
-					ariaLabel="Jump to date"
-					value={jumpDate}
-					max={maxJumpDate}
-					today={maxJumpDate}
-					busy={jumpingToDate}
-					onopen={() => (maxJumpDate = formatLocalIsoDate())}
-					onchange={(next) => void jumpToDate(next)}
-				/>
-			</div>
-
-			<!-- The compact cards below md have no column headers to sort by -->
-			<div class="flex items-center gap-2 md:hidden">
-				<Select
-					options={COLUMNS.filter((column): column is typeof column & { sort: SortField } => Boolean(column.sort)).map((column) => ({
-						value: column.sort,
-						label: `Sort: ${column.label}`
-					}))}
-					value={sortBy}
-					onchange={(next) => sortByField(next)}
-					ariaLabel="Sort by"
-					size="md"
-					surface="surface"
-					fullWidth={false}
-				/>
-				<Button
-					variant="outline"
-					size="icon"
-					onclick={() => sortByField(sortBy)}
-					aria-label={sortDir === 'desc' ? 'Sorted descending, switch to ascending' : 'Sorted ascending, switch to descending'}
-				>
-					{#if sortDir === 'desc'}
-						<ArrowDown class="h-3.5 w-3.5" />
-					{:else}
-						<ArrowUp class="h-3.5 w-3.5" />
-					{/if}
-				</Button>
-			</div>
-
-			{#if canClearFilters}
-				<Button
-					variant="ghost"
-					size="md"
-					onclick={clearFilters}
-					title="Clear the search and all filters"
-				>
-					<X class="h-3.5 w-3.5" />
-					Clear filters
-				</Button>
-			{/if}
-		</div>
-	</div>
-
-	{#if hasActiveChips}
-		<div
-			class="flex flex-wrap items-center gap-2 rounded-lg bg-elevated/55 px-3 py-2"
-			aria-label="Active playback log filters"
-			data-testid="history-active-filters"
-		>
-			<span class="text-xs font-medium text-fg-muted">Scoped to</span>
-			{#if fromIso || toIso}
-				<span
-					class="inline-flex items-center gap-1.5 rounded-md border border-cyan/35 bg-cyan-soft/80 py-0.5 pl-2.5 pr-1 text-xs"
-					title={fromRangeLabel ? formatTimeWindow(fromIso, toIso) : undefined}
-					data-testid="history-time-window"
-				>
-					<span class="font-medium text-fg-muted">{fromRangeLabel ? 'Range' : 'Stopped'}</span>
-					<span aria-hidden="true" class="h-3 w-px bg-cyan/25"></span>
-					<span class="font-mono font-semibold text-cyan-hi tabular-nums">
-						{fromRangeLabel ?? formatTimeWindow(fromIso, toIso)}
-					</span>
-					<button
-						type="button"
-						onclick={clearTimeWindow}
-						aria-label="Remove the time filter"
-						class="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded text-cyan-hi/80 transition-colors hover:bg-cyan/20 hover:text-cyan-hi focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
-					>
-						<X class="h-3 w-3" />
-					</button>
-				</span>
-			{/if}
-			{#if playerFilter}
-				<span
-					class="inline-flex items-center gap-1.5 rounded-md border border-cyan/35 bg-cyan-soft/80 py-0.5 pl-2.5 pr-1 text-xs"
-					data-testid="history-player-chip"
-				>
-					<span class="font-medium text-fg-muted">Player</span>
-					<span aria-hidden="true" class="h-3 w-px bg-cyan/25"></span>
-					<span class="font-semibold text-cyan-hi">{playerFilter}</span>
-					<button
-						type="button"
-						onclick={clearPlayerFilter}
-						aria-label="Remove the player filter"
-						class="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded text-cyan-hi/80 transition-colors hover:bg-cyan/20 hover:text-cyan-hi focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
-					>
-						<X class="h-3 w-3" />
-					</button>
-				</span>
-			{/if}
-			{#if platformFilter}
-				<span
-					class="inline-flex items-center gap-1.5 rounded-md border border-cyan/35 bg-cyan-soft/80 py-0.5 pl-2.5 pr-1 text-xs"
-					data-testid="history-platform-chip"
-				>
-					<span class="font-medium text-fg-muted">Platform</span>
-					<span aria-hidden="true" class="h-3 w-px bg-cyan/25"></span>
-					<span class="font-semibold text-cyan-hi">{platformFilter}</span>
-					<button
-						type="button"
-						onclick={clearPlatformFilter}
-						aria-label="Remove the platform filter"
-						class="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded text-cyan-hi/80 transition-colors hover:bg-cyan/20 hover:text-cyan-hi focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
-					>
-						<X class="h-3 w-3" />
-					</button>
-				</span>
-			{/if}
-		</div>
-	{/if}
+	<PlaybackLogFilterBar
+		{searchInput}
+		{onSearchInput}
+		onClearSearch={clearSearch}
+		{rangePreset}
+		{customWindowLabel}
+		{onRangeChange}
+		onClearTimeWindow={clearTimeWindow}
+		showUserFilter={authStore.isAdmin}
+		{users}
+		{userId}
+		onUserChange={(next) => {
+			userId = next;
+			jumpStatus = null;
+			pageNum = 1;
+		}}
+		{mediaType}
+		onMediaTypeChange={(next) => {
+			mediaType = next;
+			jumpStatus = null;
+			pageNum = 1;
+		}}
+		{decision}
+		{onDecisionChange}
+		{transcodeCause}
+		{onTranscodeCauseChange}
+		{availablePlayers}
+		{playerFilter}
+		{onPlayerChange}
+		{availablePlatforms}
+		{platformFilter}
+		{onPlatformChange}
+		{jumpDate}
+		{maxJumpDate}
+		{jumpingToDate}
+		onJumpDateOpen={() => (maxJumpDate = formatLocalIsoDate())}
+		onJumpDateChange={(next) => void jumpToDate(next)}
+		{sortBy}
+		{sortDir}
+		onSortChange={sortByField}
+		{canClearFilters}
+		onClearFilters={clearFilters}
+	/>
 
 	{#if jumpStatus}
 		<p role="status" data-testid="history-jump-status" class="text-xs text-fg-muted">

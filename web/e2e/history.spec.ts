@@ -1,3 +1,4 @@
+import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
 import { startMockPlexServer, type MockPlexServer } from './helpers/mock-plex';
 import {
@@ -217,6 +218,25 @@ test.describe('Playback History filtering, search, pagination, sorting & detail 
 		await expect(mediaDialog.getByRole('heading', { name: 'Akira' })).toBeVisible();
 		await expect(mediaDialog).toContainText('Katsuhiro Otomo');
 		await expect(mediaDialog).toContainText('Miru Play Summary');
+
+		// Recent Plays section inside Media Details modal with expandable inline detail & WCAG 2.2 AA check
+		const recentPlaysSection = mediaDialog.getByTestId('media-details-recent-plays');
+		await expect(recentPlaysSection).toBeVisible();
+		await expect(recentPlaysSection).toContainText('Recent Plays');
+		const firstRecentRow = recentPlaysSection.locator('li > button[aria-expanded]').first();
+		await expect(firstRecentRow).toHaveAttribute('aria-expanded', 'false');
+		await firstRecentRow.click();
+		await expect(firstRecentRow).toHaveAttribute('aria-expanded', 'true');
+		await expect(recentPlaysSection).toContainText('Stream');
+		await expect(recentPlaysSection).toContainText('Player & Network');
+		await expect(recentPlaysSection).toContainText('Session Timing');
+
+		const axeResults = await new AxeBuilder({ page })
+			.include('dialog.media-details-dialog')
+			.withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+			.analyze();
+		expect(axeResults.violations).toEqual([]);
+
 		await mediaDialog.getByRole('button', { name: 'Close', exact: true }).click();
 		await expect(mediaDialog).not.toBeVisible();
 	});

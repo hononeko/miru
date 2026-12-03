@@ -39,6 +39,7 @@ function makeDetails(ratingKey: string, title: string): MediaDetailsResponse {
 			transcode: 0,
 			totalWatchDurationSec: 5400
 		},
+		recentPlays: [],
 		removedFromServer: false
 	};
 }

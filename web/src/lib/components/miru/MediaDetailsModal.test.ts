@@ -1,10 +1,58 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { MediaDetailsResponse } from '$api/types';
+import type { MediaDetailsResponse, MediaRecentPlayDto } from '$api/types';
+import { authStore } from '$stores/auth.svelte';
 import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 import { preferencesStore } from '$stores/preferences.svelte';
 import MediaDetailsModal from './MediaDetailsModal.svelte';
+
+function makeRecentPlay(overrides: Partial<MediaRecentPlayDto> = {}): MediaRecentPlayDto {
+	return {
+		id: 'play-1',
+		userId: 'u-alice',
+		username: 'alice',
+		displayName: 'Alice',
+		userDeactivated: false,
+		ratingKey: '54321',
+		mediaType: 'episode',
+		title: 'Ozymandias',
+		parentIndex: 5,
+		mediaIndex: 14,
+		durationMs: 2_820_000,
+		viewOffsetMs: 2_679_000,
+		watchedDurationSec: 2700,
+		pausedDurationSec: 120,
+		completionPercent: 95.0,
+		isWatched: true,
+		startedAtMs: 1_700_000_000_000,
+		stoppedAtMs: 1_700_002_820_000,
+		streamTech: {
+			streamDecision: 'transcode',
+			videoDecision: 'transcode',
+			audioDecision: 'copy',
+			hwTranscode: true,
+			videoCodec: 'hevc',
+			audioCodec: 'eac3',
+			videoResolution: '1080p',
+			bandwidthKbps: 12000,
+			transcodeVideoCodec: 'h264',
+			transcodeAudioCodec: null,
+			container: 'mkv',
+			transcodeContainer: 'mp4',
+			subtitleDecision: 'burn'
+		},
+		player: {
+			playerName: 'Living Room Apple TV',
+			playerPlatform: 'tvOS',
+			playerProduct: 'Plex for Apple TV',
+			playerMachineId: 'atv-1',
+			ipAddress: '192.168.1.42',
+			location: 'lan'
+		},
+		...overrides
+	};
+}
 
 function makeDetails(overrides: Partial<MediaDetailsResponse> = {}): MediaDetailsResponse {
 	return {
@@ -35,6 +83,7 @@ function makeDetails(overrides: Partial<MediaDetailsResponse> = {}): MediaDetail
 			transcode: 0,
 			totalWatchDurationSec: 30
 		},
+		recentPlays: [],
 		removedFromServer: false,
 		...overrides
 	};
@@ -57,6 +106,7 @@ describe('MediaDetailsModal', () => {
 	});
 
 	afterEach(() => {
+		authStore.principal = null;
 		mediaDetailsModal.close();
 		mediaDetailsModal.data = null;
 		cleanup();
@@ -470,5 +520,224 @@ describe('MediaDetailsModal', () => {
 		expect(screen.getByRole('link', { name: /Filter in History/i }).getAttribute('href')).toBe('/history?q=Feather');
 		expect(screen.queryByText('Watch Time')).toBeNull();
 		expect(container.textContent).not.toContain('Last watched');
+	});
+
+	it('omits the Recent Plays section when recentPlays is empty', () => {
+		mediaDetailsModal.isOpen = true;
+		mediaDetailsModal.loading = false;
+		mediaDetailsModal.error = null;
+		mediaDetailsModal.data = makeDetails({ recentPlays: [] });
+
+		render(MediaDetailsModal);
+		expect(screen.queryByTestId('media-details-recent-plays')).toBeNull();
+	});
+
+	it('renders expandable Recent Plays for admins with inline technical details and viewer links', async () => {
+		authStore.principal = {
+			accountId: 'acc-admin',
+			username: 'admin',
+			role: 'ADMIN',
+			authSource: 'SESSION_COOKIE',
+			linkedMediaUserIds: []
+		};
+		mediaDetailsModal.isOpen = true;
+		mediaDetailsModal.loading = false;
+		mediaDetailsModal.error = null;
+		mediaDetailsModal.data = makeDetails({
+			mediaType: 'movie',
+			ratingKey: 'mov-1',
+			title: 'Dune',
+			series: null,
+			season: null,
+			playSummary: {
+				totalPlays: 12,
+				uniqueUsers: 2,
+				averageCompletionPercent: 95,
+				directPlay: 10,
+				directStream: 0,
+				transcode: 2,
+				totalWatchDurationSec: 72_000,
+				lastWatchedAtMs: 1_700_002_820_000,
+				lastWatchedUsername: 'Alice'
+			},
+			recentPlays: [
+				makeRecentPlay({
+					id: 'play-active',
+					ratingKey: 'mov-1',
+					mediaType: 'movie',
+					title: 'Dune'
+				}),
+				makeRecentPlay({
+					id: 'play-deactivated',
+					userId: 'u-bob',
+					username: 'bob',
+					displayName: 'Bob',
+					userDeactivated: true,
+					ratingKey: 'mov-1',
+					mediaType: 'movie',
+					title: 'Dune',
+					streamTech: {
+						streamDecision: 'direct_play',
+						hwTranscode: false
+					}
+				})
+			]
+		});
+
+		const closeSpy = vi.spyOn(mediaDetailsModal, 'close');
+		render(MediaDetailsModal);
+
+		const section = screen.getByTestId('media-details-recent-plays');
+		expect(section.textContent).toContain('Recent Plays');
+		expect(section.textContent).toContain('Latest 2 of 12');
+		const viewAllLink = screen.getByRole('link', { name: /View all in History/i });
+		expect(viewAllLink.getAttribute('href')).toBe('/history?q=Dune');
+
+		const rowButtons = Array.from(section.querySelectorAll('li > button[aria-expanded]'));
+		expect(rowButtons).toHaveLength(2);
+		// WCAG 2.2 AA: no nested interactive elements inside accordion row buttons.
+		for (const btn of rowButtons) {
+			expect(btn.querySelector('a, button')).toBeNull();
+		}
+		expect(rowButtons[0].getAttribute('aria-expanded')).toBe('false');
+		expect(rowButtons[0].textContent).toContain('Alice');
+		expect(rowButtons[0].textContent).toContain('HW Transcode');
+		expect(rowButtons[0].textContent).toContain('95%');
+		expect(rowButtons[1].textContent).toContain('Bob (deactivated)');
+
+		// Expand first row
+		await fireEvent.click(rowButtons[0]);
+		expect(rowButtons[0].getAttribute('aria-expanded')).toBe('true');
+		const detailPanel = screen.getByTestId('media-recent-play-detail-play-active');
+		expect(detailPanel.textContent).toContain('1080P · HEVC → H264 · Transcode');
+		expect(detailPanel.textContent).toContain('EAC3 · Direct Stream');
+		expect(detailPanel.textContent).toContain('MKV → MP4');
+		expect(detailPanel.textContent).toContain('Burn-in');
+		expect(detailPanel.textContent).toContain('Enabled (HW)');
+		expect(detailPanel.textContent).toContain('Living Room Apple TV');
+		expect(detailPanel.textContent).toContain('LAN · 192.168.1.42');
+
+		const viewerLink = screen.getByRole('link', { name: /View Alice/i });
+		expect(viewerLink.getAttribute('href')).toBe('/users/u-alice');
+
+		// Expanding the deactivated user's row omits the profile link
+		await fireEvent.click(rowButtons[1]);
+		await waitFor(() => expect(screen.queryByTestId('media-recent-play-detail-play-active')).toBeNull());
+		const deactivatedDetail = screen.getByTestId('media-recent-play-detail-play-deactivated');
+		expect(deactivatedDetail.querySelector('a[href^="/users/"]')).toBeNull();
+
+		await fireEvent.click(viewAllLink);
+		expect(closeSpy).toHaveBeenCalled();
+		closeSpy.mockRestore();
+	});
+
+	it('hides viewer names and profile links in Recent Plays for non-admin USER accounts', async () => {
+		authStore.principal = {
+			accountId: 'acc-user',
+			username: 'alice',
+			role: 'USER',
+			authSource: 'SESSION_COOKIE',
+			linkedMediaUserIds: ['u-alice']
+		};
+		mediaDetailsModal.isOpen = true;
+		mediaDetailsModal.loading = false;
+		mediaDetailsModal.error = null;
+		mediaDetailsModal.data = makeDetails({
+			mediaType: 'movie',
+			ratingKey: 'mov-1',
+			title: 'Dune',
+			series: null,
+			season: null,
+			playSummary: {
+				totalPlays: 1,
+				uniqueUsers: 1,
+				averageCompletionPercent: 95,
+				directPlay: 1,
+				directStream: 0,
+				transcode: 0,
+				totalWatchDurationSec: 2700
+			},
+			recentPlays: [
+				makeRecentPlay({
+					id: 'play-user',
+					userId: 'u-alice',
+					displayName: 'Alice Secret Name',
+					ratingKey: 'mov-1',
+					mediaType: 'movie',
+					title: 'Dune'
+				})
+			]
+		});
+
+		render(MediaDetailsModal);
+		const section = screen.getByTestId('media-details-recent-plays');
+		expect(section.textContent).not.toContain('Alice Secret Name');
+		expect(screen.queryByRole('link', { name: /View all in History/i })).toBeNull();
+
+		const rowButton = section.querySelector<HTMLButtonElement>('li > button[aria-expanded]');
+		expect(rowButton).toBeTruthy();
+		await fireEvent.click(rowButton!);
+		const detailPanel = screen.getByTestId('media-recent-play-detail-play-user');
+		expect(detailPanel.querySelector('a[href^="/users/"]')).toBeNull();
+	});
+
+	it('shows child episode/track labels for container items and resets expanded state on navigation', async () => {
+		authStore.principal = {
+			accountId: 'acc-admin',
+			username: 'admin',
+			role: 'ADMIN',
+			authSource: 'SESSION_COOKIE',
+			linkedMediaUserIds: []
+		};
+		mediaDetailsModal.isOpen = true;
+		mediaDetailsModal.loading = false;
+		mediaDetailsModal.error = null;
+		mediaDetailsModal.data = makeDetails({
+			ratingKey: '54000',
+			serverId: 'srv-1',
+			mediaType: 'show',
+			title: 'Breaking Bad',
+			recentPlays: [
+				makeRecentPlay({
+					id: 'ep-play-1',
+					ratingKey: '54321',
+					mediaType: 'episode',
+					title: 'Ozymandias',
+					parentIndex: 5,
+					mediaIndex: 14
+				})
+			]
+		});
+
+		const openSpy = vi.spyOn(mediaDetailsModal, 'open').mockResolvedValue();
+		render(MediaDetailsModal);
+
+		const section = screen.getByTestId('media-details-recent-plays');
+		expect(section.textContent).toContain('S05·E14 · Ozymandias');
+
+		const rowButton = section.querySelector<HTMLButtonElement>('li > button[aria-expanded]');
+		await fireEvent.click(rowButton!);
+		const viewEpisodeBtn = screen.getByRole('button', { name: /View episode/i });
+		await fireEvent.click(viewEpisodeBtn);
+		expect(openSpy).toHaveBeenCalledWith('54321', { serverId: 'srv-1' });
+
+		// Simulate navigating to the episode: expanded state must reset
+		mediaDetailsModal.data = makeDetails({
+			ratingKey: '54321',
+			serverId: 'srv-1',
+			mediaType: 'episode',
+			title: 'Ozymandias',
+			recentPlays: [
+				makeRecentPlay({
+					id: 'ep-play-1',
+					ratingKey: '54321',
+					mediaType: 'episode',
+					title: 'Ozymandias'
+				})
+			]
+		});
+		await tick();
+		await waitFor(() => expect(screen.queryByTestId('media-recent-play-detail-ep-play-1')).toBeNull());
+		openSpy.mockRestore();
 	});
 });

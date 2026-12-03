@@ -8,15 +8,19 @@ import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.http.MediaDetailsResponse
 import app.hononeko.miru.http.normalizedDisplayName
 import app.hononeko.miru.http.toDto
+import app.hononeko.miru.http.toMediaRecentPlayDto
 import app.hononeko.miru.http.toResponse
+import app.hononeko.miru.persistence.model.MediaPlayMatchCriteria
 import app.hononeko.miru.persistence.model.MediaPlaySummary
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.ResolvedLibraryAccess
+import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.UserRepository
+import app.hononeko.miru.service.ViewerIdentityResolver.withShownName
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
@@ -125,41 +129,46 @@ class MediaDetailsService(
                     serverId = resolvedServerId,
                 ).bind()
             val allowedUserIds = principal.scopedMediaUserIds()
-
-            val playSummary =
+            val matchCriteria = buildMatchCriteria(details = details, fallbackRatingKey = ratingKey)
+            val playResult =
                 playbackHistoryRepository
-                    .summarizeByRatingKey(
-                        ratingKey = details.ratingKey.ifBlank { ratingKey },
+                    .summarizeAndListRecent(
+                        criteria = matchCriteria,
                         allowedUserIds = allowedUserIds,
                         serverId = resolvedServerId,
+                        recentLimit = RECENT_PLAYS_LIMIT,
                     ).bind()
-                    .withShownLastWatcher()
+
+            val recentPlayUsers = resolveRecentPlayUsers(playResult.recentPlays).bind()
+            val effectivePlaySummary = playResult.summary.withShownLastWatcher(recentPlayUsers)
+            val recentPlays =
+                playResult.recentPlays.map { record ->
+                    record.toMediaRecentPlayDto(user = recentPlayUsers[record.userId])
+                }
 
             val seriesPlaySummary =
-                details.series
-                    ?.title
-                    ?.takeIf { it.isNotBlank() }
-                    ?.let { seriesTitle ->
-                        playbackHistoryRepository
-                            .summarizeSeriesByTitle(
-                                seriesTitle = seriesTitle,
-                                allowedUserIds = allowedUserIds,
-                                serverId = resolvedServerId,
-                            ).bind()
-                            .withShownLastWatcher()
-                    }
-
-            val effectivePlaySummary =
-                if (details.mediaType == MediaType.SHOW && playSummary.totalPlays == 0L && seriesPlaySummary != null) {
-                    seriesPlaySummary
+                if (details.mediaType == MediaType.SHOW) {
+                    details.series?.title?.takeIf { it.isNotBlank() }?.let { effectivePlaySummary }
                 } else {
-                    playSummary
+                    details.series
+                        ?.title
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { seriesTitle ->
+                            playbackHistoryRepository
+                                .summarizeSeriesByTitle(
+                                    seriesTitle = seriesTitle,
+                                    allowedUserIds = allowedUserIds,
+                                    serverId = resolvedServerId,
+                                ).bind()
+                                .withShownLastWatcher(recentPlayUsers)
+                        }
                 }
 
             val serverRecord = resolvedServerId?.let { mediaServerRepository?.findById(it)?.getOrNull() }
             details.toResponse(
                 playSummary = effectivePlaySummary,
                 seriesPlaySummary = seriesPlaySummary,
+                recentPlays = recentPlays,
                 server = serverRecord,
             )
         }
@@ -316,14 +325,22 @@ class MediaDetailsService(
         preloadedAccess: ResolvedLibraryAccess?,
     ): Either<MiruError, MediaDetailsResponse> =
         either {
-            val playSummary =
+            val matchCriteria = buildArchivedMatchCriteria(latest = latest, fallbackRatingKey = ratingKey)
+            val playResult =
                 playbackHistoryRepository
-                    .summarizeByRatingKey(
-                        ratingKey = latest.media.ratingKey.ifBlank { ratingKey },
+                    .summarizeAndListRecent(
+                        criteria = matchCriteria,
                         allowedUserIds = allowedUserIds,
                         serverId = latest.serverId,
+                        recentLimit = RECENT_PLAYS_LIMIT,
                     ).bind()
-                    .withShownLastWatcher()
+
+            val recentPlayUsers = resolveRecentPlayUsers(playResult.recentPlays).bind()
+            val playSummary = playResult.summary.withShownLastWatcher(recentPlayUsers)
+            val recentPlays =
+                playResult.recentPlays.map { record ->
+                    record.toMediaRecentPlayDto(user = recentPlayUsers[record.userId])
+                }
 
             val seriesPlaySummary =
                 if (latest.media.mediaType.equals("episode", ignoreCase = true)) {
@@ -336,7 +353,7 @@ class MediaDetailsService(
                                     allowedUserIds = allowedUserIds,
                                     serverId = latest.serverId,
                                 ).bind()
-                                .withShownLastWatcher()
+                                .withShownLastWatcher(recentPlayUsers)
                         }
                 } else {
                     null
@@ -371,6 +388,7 @@ class MediaDetailsService(
                 mediaIndex = latest.media.mediaIndex,
                 playSummary = playSummary.toDto(),
                 seriesPlaySummary = seriesPlaySummary?.toDto(),
+                recentPlays = recentPlays,
                 removedFromServer = true,
             )
         }
@@ -427,9 +445,104 @@ class MediaDetailsService(
             raise(nonNotFoundError ?: lastError ?: MiruError.NotFound(resource = MEDIA_ITEM_RESOURCE, id = ratingKey))
         }
 
+    private fun buildMatchCriteria(
+        details: MediaItemDetails,
+        fallbackRatingKey: String,
+    ): MediaPlayMatchCriteria {
+        val resolvedKey = details.ratingKey.ifBlank { fallbackRatingKey }
+        return when (details.mediaType) {
+            MediaType.SHOW ->
+                MediaPlayMatchCriteria.Show(
+                    showRatingKey = resolvedKey,
+                    seriesTitle = details.series?.title?.takeIf { it.isNotBlank() } ?: details.title,
+                )
+            MediaType.SEASON ->
+                MediaPlayMatchCriteria.Season(
+                    seasonRatingKey = resolvedKey,
+                    showRatingKey = details.series?.ratingKey ?: details.parentRatingKey,
+                    seriesTitle = details.series?.title ?: details.parentTitle,
+                    seasonIndex = details.season?.seasonIndex ?: details.index,
+                    seasonTitle = details.season?.title ?: details.title,
+                )
+            MediaType.ALBUM ->
+                MediaPlayMatchCriteria.Album(
+                    albumRatingKey = resolvedKey,
+                    albumTitle = details.title,
+                    artistRatingKey = details.parentRatingKey,
+                    artistName = details.parentTitle ?: details.grandparentTitle,
+                )
+            MediaType.ARTIST ->
+                MediaPlayMatchCriteria.Artist(
+                    artistRatingKey = resolvedKey,
+                    artistName = details.title,
+                )
+            else -> MediaPlayMatchCriteria.ExactItem(ratingKey = resolvedKey)
+        }
+    }
+
+    private fun buildArchivedMatchCriteria(
+        latest: PlaybackHistoryRecord,
+        fallbackRatingKey: String,
+    ): MediaPlayMatchCriteria {
+        val resolvedKey = latest.media.ratingKey.ifBlank { fallbackRatingKey }
+        return when (latest.media.mediaType.trim().lowercase()) {
+            "show" ->
+                MediaPlayMatchCriteria.Show(
+                    showRatingKey = resolvedKey,
+                    seriesTitle = latest.media.title,
+                )
+            "season" ->
+                MediaPlayMatchCriteria.Season(
+                    seasonRatingKey = resolvedKey,
+                    seriesTitle = latest.media.grandparentTitle ?: latest.media.parentTitle,
+                    seasonIndex = latest.media.parentIndex ?: latest.media.mediaIndex,
+                    seasonTitle = latest.media.title,
+                )
+            "album" ->
+                MediaPlayMatchCriteria.Album(
+                    albumRatingKey = resolvedKey,
+                    albumTitle = latest.media.title,
+                    artistName = latest.media.parentTitle ?: latest.media.grandparentTitle,
+                )
+            "artist" ->
+                MediaPlayMatchCriteria.Artist(
+                    artistRatingKey = resolvedKey,
+                    artistName = latest.media.title,
+                )
+            else -> MediaPlayMatchCriteria.ExactItem(ratingKey = resolvedKey)
+        }
+    }
+
+    private suspend fun resolveRecentPlayUsers(
+        records: List<PlaybackHistoryRecord>,
+    ): Either<MiruError, Map<String, UserRecord>> =
+        either {
+            val users = userRepository ?: return@either emptyMap()
+            val userIds = records.map { it.userId }.distinct()
+            if (userIds.isEmpty()) return@either emptyMap()
+            val identities =
+                ViewerIdentityResolver
+                    .resolveMediaUserIdentities(
+                        userRepository = users,
+                        authAccountRepository = authAccountRepository,
+                        mediaUserIds = userIds,
+                    ).bind()
+            identities
+                .mapNotNull { (uid, identity) ->
+                    identity.user?.let { user ->
+                        val shown = user.withShownName(identity.displayName)
+                        // Only users whose user page is hidden (unlinked & deactivated) carry userDeactivated=true.
+                        uid to if (identity.accountId != null && shown.isDeactivated) shown.copy(deactivatedAtMs = null) else shown
+                    }
+                }.toMap()
+        }
+
     /** Names who watched last by their person's name; the repository's own name stays when that lookup fails. */
-    private suspend fun MediaPlaySummary.withShownLastWatcher(): MediaPlaySummary {
+    private suspend fun MediaPlaySummary.withShownLastWatcher(
+        resolvedUsers: Map<String, UserRecord> = emptyMap(),
+    ): MediaPlaySummary {
         val userId = lastWatchedUserId ?: return this
+        resolvedUsers[userId]?.shownName?.let { return copy(lastWatchedUsername = it) }
         val users = userRepository ?: return this
         val shownName =
             ViewerIdentityResolver
@@ -441,6 +554,7 @@ class MediaDetailsService(
     }
 
     companion object {
+        private const val RECENT_PLAYS_LIMIT = 5
         private val RATING_KEY_REGEX = Regex("^[A-Za-z0-9_-]+$")
         private const val MEDIA_SERVER_RESOURCE = "Media server"
         private const val MEDIA_ITEM_RESOURCE = "Media item"

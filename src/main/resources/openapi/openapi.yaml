@@ -8633,6 +8633,76 @@ components:
           type: integer
           format: int64
 
+    MediaRecentPlayDto:
+      type: object
+      required:
+        - id
+        - userId
+        - ratingKey
+        - mediaType
+        - title
+        - durationMs
+        - viewOffsetMs
+        - watchedDurationSec
+        - pausedDurationSec
+        - completionPercent
+        - isWatched
+        - startedAtMs
+        - stoppedAtMs
+        - streamTech
+        - player
+      properties:
+        id:
+          type: string
+        userId:
+          type: string
+        username:
+          type: string
+          nullable: true
+        displayName:
+          type: string
+          nullable: true
+        userDeactivated:
+          type: boolean
+          default: false
+        ratingKey:
+          type: string
+        mediaType:
+          type: string
+        title:
+          type: string
+        parentIndex:
+          type: integer
+          nullable: true
+        mediaIndex:
+          type: integer
+          nullable: true
+        durationMs:
+          type: integer
+          format: int64
+        viewOffsetMs:
+          type: integer
+          format: int64
+        watchedDurationSec:
+          type: integer
+        pausedDurationSec:
+          type: integer
+        completionPercent:
+          type: number
+          format: double
+        isWatched:
+          type: boolean
+        startedAtMs:
+          type: integer
+          format: int64
+        stoppedAtMs:
+          type: integer
+          format: int64
+        streamTech:
+          $ref: '#/components/schemas/HistoryStreamTechDto'
+        player:
+          $ref: '#/components/schemas/HistoryPlayerDto'
+
     MediaDetailsResponse:
       type: object
       required: [ratingKey, mediaType, title, genres, directors, playSummary]
@@ -8743,6 +8813,12 @@ components:
           oneOf:
             - $ref: '#/components/schemas/MediaPlaySummaryDto'
             - type: 'null'
+        recentPlays:
+          type: array
+          default: []
+          description: Up to 5 most recent RBAC-scoped playback sessions matching this item or container.
+          items:
+            $ref: '#/components/schemas/MediaRecentPlayDto'
         removedFromServer:
           type: boolean
           default: false

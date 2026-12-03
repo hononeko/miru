@@ -162,6 +162,7 @@ export type MediaTechnicalSpecsDto = Schemas['MediaTechnicalSpecsDto'];
 export type SeriesOverviewDto = Schemas['SeriesOverviewDto'];
 export type SeasonDetailsDto = Schemas['SeasonDetailsDto'];
 export type MediaPlaySummaryDto = Schemas['MediaPlaySummaryDto'];
+export type MediaRecentPlayDto = Schemas['MediaRecentPlayDto'];
 export type MediaDetailsResponse = Schemas['MediaDetailsResponse'];
 
 export type StatsRange = UserPreferencesResponse['defaultStatsRange'];

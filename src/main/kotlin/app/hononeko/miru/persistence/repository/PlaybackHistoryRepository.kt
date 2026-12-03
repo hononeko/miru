@@ -16,8 +16,10 @@ import app.hononeko.miru.persistence.model.HistoryFilter
 import app.hononeko.miru.persistence.model.HistoryPage
 import app.hononeko.miru.persistence.model.HistorySortDirection
 import app.hononeko.miru.persistence.model.HistorySortField
+import app.hononeko.miru.persistence.model.MediaPlayMatchCriteria
 import app.hononeko.miru.persistence.model.MediaPlayRow
 import app.hononeko.miru.persistence.model.MediaPlaySummary
+import app.hononeko.miru.persistence.model.MediaPlaySummaryWithRecent
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.SessionFinalizationOutcome
 import app.hononeko.miru.persistence.model.SessionFinalizationRequest
@@ -45,6 +47,7 @@ import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.castTo
 import org.jetbrains.exposed.v1.core.count
 import org.jetbrains.exposed.v1.core.eq
+import org.jetbrains.exposed.v1.core.exists
 import org.jetbrains.exposed.v1.core.greaterEq
 import org.jetbrains.exposed.v1.core.inList
 import org.jetbrains.exposed.v1.core.intLiteral
@@ -174,6 +177,17 @@ interface PlaybackHistoryRepository : AnalyticsQueryRepository {
         allowedUserIds: Set<String>? = null,
         serverId: String? = null,
     ): Either<MiruError.PersistenceError, MediaPlaySummary>
+
+    /**
+     * Computes aggregate play summary and returns up to [recentLimit] newest matching plays (ordered by
+     * `stopped_at_ms DESC, id ASC`) for a leaf item or container (show, season, album, artist).
+     */
+    suspend fun summarizeAndListRecent(
+        criteria: MediaPlayMatchCriteria,
+        allowedUserIds: Set<String>? = null,
+        serverId: String? = null,
+        recentLimit: Int = 5,
+    ): Either<MiruError.PersistenceError, MediaPlaySummaryWithRecent> = Either.Right(MediaPlaySummaryWithRecent.EMPTY)
 
     /**
      * Most recent recorded play matching [ratingKey] (optionally scoped to [serverId] and [allowedUserIds]),
@@ -735,9 +749,10 @@ class ExposedPlaybackHistoryRepository(
             operation = "playback_history_summarize_by_rating_key",
             allowedUserIds = allowedUserIds,
             serverId = serverId,
+            recentLimit = 0,
         ) {
             PlaybackHistoryTable.ratingKey eq ratingKey
-        }
+        }.map { it.summary }
     }
 
     override suspend fun summarizeSeriesByTitle(
@@ -753,10 +768,26 @@ class ExposedPlaybackHistoryRepository(
             operation = "playback_history_summarize_series_by_title",
             allowedUserIds = allowedUserIds,
             serverId = serverId,
+            recentLimit = 0,
         ) {
             (PlaybackHistoryTable.mediaType eq "episode") and
                 (PlaybackHistoryTable.grandparentTitle.lowerCase() eq trimmed.lowercase())
-        }
+        }.map { it.summary }
+    }
+
+    override suspend fun summarizeAndListRecent(
+        criteria: MediaPlayMatchCriteria,
+        allowedUserIds: Set<String>?,
+        serverId: String?,
+        recentLimit: Int,
+    ): Either<MiruError.PersistenceError, MediaPlaySummaryWithRecent> {
+        val predicate = buildMediaMatchPredicate(criteria) ?: return Either.Right(MediaPlaySummaryWithRecent.EMPTY)
+        return summarizeMatching(
+            operation = "playback_history_summarize_and_list_recent",
+            allowedUserIds = allowedUserIds,
+            serverId = serverId,
+            recentLimit = recentLimit,
+        ) { predicate }
     }
 
     override suspend fun findLatestByRatingKey(
@@ -789,11 +820,13 @@ class ExposedPlaybackHistoryRepository(
         operation: String,
         allowedUserIds: Set<String>?,
         serverId: String? = null,
+        recentLimit: Int = 0,
         predicate: () -> Op<Boolean>,
-    ): Either<MiruError.PersistenceError, MediaPlaySummary> {
+    ): Either<MiruError.PersistenceError, MediaPlaySummaryWithRecent> {
         if (allowedUserIds != null && allowedUserIds.isEmpty()) {
-            return Either.Right(MediaPlaySummary.EMPTY)
+            return Either.Right(MediaPlaySummaryWithRecent.EMPTY)
         }
+        val safeRecentLimit = recentLimit.coerceAtLeast(0)
         return readDatabase.exposedReadQuery(operation) {
             var condition = predicate()
             if (serverId != null) {
@@ -804,6 +837,7 @@ class ExposedPlaybackHistoryRepository(
             }
 
             val uniqueUsers = hashSetOf<String>()
+            val recentIds = ArrayList<String>(safeRecentLimit)
             var totalPlays = 0L
             var totalWatchDurationSec = 0L
             var completionSum = 0.0
@@ -815,6 +849,7 @@ class ExposedPlaybackHistoryRepository(
 
             PlaybackHistoryTable
                 .select(
+                    PlaybackHistoryTable.id,
                     PlaybackHistoryTable.userId,
                     PlaybackHistoryTable.mediaType,
                     PlaybackHistoryTable.watchedDurationSec,
@@ -832,6 +867,9 @@ class ExposedPlaybackHistoryRepository(
                     if (totalPlays == 0L) {
                         lastUserId = uid
                         lastWatchedAtMs = row[PlaybackHistoryTable.stoppedAtMs]
+                    }
+                    if (recentIds.size < safeRecentLimit) {
+                        recentIds += row[PlaybackHistoryTable.id]
                     }
                     totalPlays++
                     uniqueUsers += uid
@@ -857,54 +895,193 @@ class ExposedPlaybackHistoryRepository(
                 }
 
             if (totalPlays == 0L) {
-                return@exposedReadQuery MediaPlaySummary.EMPTY
+                return@exposedReadQuery MediaPlaySummaryWithRecent.EMPTY
             }
 
-            val linksByMediaUser =
-                if (uniqueUsers.isEmpty()) {
-                    emptyMap()
-                } else {
-                    AuthAccountMediaUsersTable
-                        .select(AuthAccountMediaUsersTable.mediaUserId, AuthAccountMediaUsersTable.accountId)
-                        .where { AuthAccountMediaUsersTable.mediaUserId inList uniqueUsers }
-                        .associate { it[AuthAccountMediaUsersTable.mediaUserId] to it[AuthAccountMediaUsersTable.accountId] }
-                }
-            val deduplicatedUsersCount =
-                uniqueUsers
-                    .mapTo(hashSetOf()) { rawUserId -> linksByMediaUser[rawUserId] ?: rawUserId }
-                    .size
-
+            val recentPlays = loadRecentPlaysByIds(recentIds)
+            val deduplicatedUsersCount = countDeduplicatedUsers(uniqueUsers)
             val resolvedLastUserId = lastUserId
-            val lastWatchedUsername =
-                resolvedLastUserId?.let { uid ->
-                    UsersTable
-                        .select(UsersTable.alias, UsersTable.displayName, UsersTable.username)
-                        .where { UsersTable.id eq uid }
-                        .singleOrNull()
-                        ?.let { userRow ->
-                            userRow[UsersTable.alias]?.takeIf { it.isNotBlank() }
-                                ?: userRow[UsersTable.displayName]?.takeIf { it.isNotBlank() }
-                                ?: userRow[UsersTable.username]
-                        }
-                }
-
+            val lastWatchedUsername = resolveLastWatchedUsername(resolvedLastUserId)
             val avgCompletionPercent =
                 ((completionSum / totalPlays) * COMPLETION_ROUNDING_SCALE).roundToLong() / COMPLETION_ROUNDING_SCALE
 
-            MediaPlaySummary(
-                totalPlays = totalPlays,
-                uniqueUsers = deduplicatedUsersCount,
-                lastWatchedAtMs = lastWatchedAtMs,
-                lastWatchedUserId = resolvedLastUserId,
-                lastWatchedUsername = lastWatchedUsername,
-                avgCompletionPercent = avgCompletionPercent,
-                directPlayCount = directPlayCount,
-                directStreamCount = directStreamCount,
-                transcodeCount = transcodeCount,
-                totalWatchDurationSec = totalWatchDurationSec,
+            MediaPlaySummaryWithRecent(
+                summary =
+                    MediaPlaySummary(
+                        totalPlays = totalPlays,
+                        uniqueUsers = deduplicatedUsersCount,
+                        lastWatchedAtMs = lastWatchedAtMs,
+                        lastWatchedUserId = resolvedLastUserId,
+                        lastWatchedUsername = lastWatchedUsername,
+                        avgCompletionPercent = avgCompletionPercent,
+                        directPlayCount = directPlayCount,
+                        directStreamCount = directStreamCount,
+                        transcodeCount = transcodeCount,
+                        totalWatchDurationSec = totalWatchDurationSec,
+                    ),
+                recentPlays = recentPlays,
             )
         }
     }
+
+    private fun loadRecentPlaysByIds(recentIds: List<String>): List<PlaybackHistoryRecord> {
+        if (recentIds.isEmpty()) return emptyList()
+        val byId =
+            PlaybackHistoryTable
+                .selectAll()
+                .where { PlaybackHistoryTable.id inList recentIds }
+                .associate { row ->
+                    val record = row.toPlaybackHistoryRecord()
+                    record.id to record
+                }
+        return recentIds.mapNotNull { byId[it] }
+    }
+
+    private fun countDeduplicatedUsers(uniqueUsers: Set<String>): Int {
+        if (uniqueUsers.isEmpty()) return 0
+        val linksByMediaUser =
+            AuthAccountMediaUsersTable
+                .select(AuthAccountMediaUsersTable.mediaUserId, AuthAccountMediaUsersTable.accountId)
+                .where { AuthAccountMediaUsersTable.mediaUserId inList uniqueUsers }
+                .associate { it[AuthAccountMediaUsersTable.mediaUserId] to it[AuthAccountMediaUsersTable.accountId] }
+        return uniqueUsers
+            .mapTo(hashSetOf()) { rawUserId -> linksByMediaUser[rawUserId] ?: rawUserId }
+            .size
+    }
+
+    private fun resolveLastWatchedUsername(lastUserId: String?): String? =
+        lastUserId?.let { uid ->
+            UsersTable
+                .select(UsersTable.alias, UsersTable.displayName, UsersTable.username)
+                .where { UsersTable.id eq uid }
+                .singleOrNull()
+                ?.let { userRow ->
+                    userRow[UsersTable.alias]?.takeIf { it.isNotBlank() }
+                        ?: userRow[UsersTable.displayName]?.takeIf { it.isNotBlank() }
+                        ?: userRow[UsersTable.username]
+                }
+        }
+
+    private fun buildMediaMatchPredicate(criteria: MediaPlayMatchCriteria): Op<Boolean>? =
+        when (criteria) {
+            is MediaPlayMatchCriteria.ExactItem ->
+                criteria.ratingKey.trim().takeIf { it.isNotEmpty() }?.let { PlaybackHistoryTable.ratingKey eq it }
+            is MediaPlayMatchCriteria.Show -> buildShowPredicate(criteria)
+            is MediaPlayMatchCriteria.Season -> buildSeasonPredicate(criteria)
+            is MediaPlayMatchCriteria.Album -> buildAlbumPredicate(criteria)
+            is MediaPlayMatchCriteria.Artist -> buildArtistPredicate(criteria)
+        }
+
+    private fun buildShowPredicate(criteria: MediaPlayMatchCriteria.Show): Op<Boolean>? {
+        val showKey = criteria.showRatingKey.trim().takeIf { it.isNotEmpty() }
+        val seriesTitle = criteria.seriesTitle?.trim()?.takeIf { it.isNotEmpty() }
+        val episodeMatch =
+            listOfNotNull(
+                showKey?.let(::cachedGrandparentMatch),
+                seriesTitle?.let { PlaybackHistoryTable.grandparentTitle.lowerCase() eq it.lowercase() },
+            ).reduceOrNull { acc, next -> acc or next }
+        val childCondition = episodeMatch?.let { (PlaybackHistoryTable.mediaType eq "episode") and it }
+        return listOfNotNull(
+            showKey?.let { PlaybackHistoryTable.ratingKey eq it },
+            childCondition,
+        ).reduceOrNull { acc, next -> acc or next }
+    }
+
+    private fun buildSeasonPredicate(criteria: MediaPlayMatchCriteria.Season): Op<Boolean>? {
+        val seasonKey = criteria.seasonRatingKey.trim().takeIf { it.isNotEmpty() }
+        val showKey = criteria.showRatingKey?.trim()?.takeIf { it.isNotEmpty() }
+        val seriesTitle = criteria.seriesTitle?.trim()?.takeIf { it.isNotEmpty() }
+        val seasonTitle = criteria.seasonTitle?.trim()?.takeIf { it.isNotEmpty() }
+
+        val seriesMatch =
+            listOfNotNull(
+                showKey?.let(::cachedGrandparentMatch),
+                seriesTitle?.let { PlaybackHistoryTable.grandparentTitle.lowerCase() eq it.lowercase() },
+            ).reduceOrNull { acc, next -> acc or next }
+
+        val seasonFilter =
+            criteria.seasonIndex?.let { PlaybackHistoryTable.parentIndex eq it }
+                ?: seasonTitle?.let { PlaybackHistoryTable.parentTitle.lowerCase() eq it.lowercase() }
+
+        val childCondition =
+            if (seriesMatch != null && seasonFilter != null) {
+                (PlaybackHistoryTable.mediaType eq "episode") and seriesMatch and seasonFilter
+            } else {
+                null
+            }
+
+        return listOfNotNull(
+            seasonKey?.let { PlaybackHistoryTable.ratingKey eq it },
+            childCondition,
+        ).reduceOrNull { acc, next -> acc or next }
+    }
+
+    private fun buildAlbumPredicate(criteria: MediaPlayMatchCriteria.Album): Op<Boolean>? {
+        val albumKey = criteria.albumRatingKey.trim().takeIf { it.isNotEmpty() }
+        val albumTitle = criteria.albumTitle?.trim()?.takeIf { it.isNotEmpty() }
+        val artistKey = criteria.artistRatingKey?.trim()?.takeIf { it.isNotEmpty() }
+        val artistName = criteria.artistName?.trim()?.takeIf { it.isNotEmpty() }
+
+        val cachedTrackMatch =
+            if (albumTitle != null && artistKey != null) {
+                exists(
+                    MediaItemsCacheTable
+                        .select(MediaItemsCacheTable.ratingKey)
+                        .where {
+                            (MediaItemsCacheTable.serverId eq PlaybackHistoryTable.serverId) and
+                                (MediaItemsCacheTable.ratingKey eq PlaybackHistoryTable.ratingKey) and
+                                (MediaItemsCacheTable.mediaType eq "track") and
+                                (MediaItemsCacheTable.grandparentRatingKey eq artistKey) and
+                                (MediaItemsCacheTable.parentTitle.lowerCase() eq albumTitle.lowercase())
+                        },
+                )
+            } else {
+                null
+            }
+
+        val titleTrackMatch =
+            albumTitle?.let { album ->
+                val albumCond = PlaybackHistoryTable.parentTitle.lowerCase() eq album.lowercase()
+                if (artistName != null) {
+                    albumCond and (PlaybackHistoryTable.grandparentTitle.lowerCase() eq artistName.lowercase())
+                } else {
+                    albumCond
+                }
+            }
+
+        val trackMatch = listOfNotNull(cachedTrackMatch, titleTrackMatch).reduceOrNull { acc, next -> acc or next }
+        val childCondition = trackMatch?.let { (PlaybackHistoryTable.mediaType eq "track") and it }
+        return listOfNotNull(
+            albumKey?.let { PlaybackHistoryTable.ratingKey eq it },
+            childCondition,
+        ).reduceOrNull { acc, next -> acc or next }
+    }
+
+    private fun buildArtistPredicate(criteria: MediaPlayMatchCriteria.Artist): Op<Boolean>? {
+        val artistKey = criteria.artistRatingKey.trim().takeIf { it.isNotEmpty() }
+        val artistName = criteria.artistName?.trim()?.takeIf { it.isNotEmpty() }
+        val trackMatch =
+            listOfNotNull(
+                artistKey?.let(::cachedGrandparentMatch),
+                artistName?.let { PlaybackHistoryTable.grandparentTitle.lowerCase() eq it.lowercase() },
+            ).reduceOrNull { acc, next -> acc or next }
+        val childCondition = trackMatch?.let { (PlaybackHistoryTable.mediaType eq "track") and it }
+        return listOfNotNull(
+            artistKey?.let { PlaybackHistoryTable.ratingKey eq it },
+            childCondition,
+        ).reduceOrNull { acc, next -> acc or next }
+    }
+
+    private fun cachedGrandparentMatch(grandparentKey: String): Op<Boolean> =
+        exists(
+            MediaItemsCacheTable
+                .select(MediaItemsCacheTable.ratingKey)
+                .where {
+                    (MediaItemsCacheTable.serverId eq PlaybackHistoryTable.serverId) and
+                        (MediaItemsCacheTable.ratingKey eq PlaybackHistoryTable.ratingKey) and
+                        (MediaItemsCacheTable.grandparentRatingKey eq grandparentKey)
+                },
+        )
 
     override suspend fun listRecentByUser(
         userId: String,

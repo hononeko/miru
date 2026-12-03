@@ -3,10 +3,15 @@ package app.hononeko.miru.http
 import app.hononeko.miru.adapter.MediaItemDetails
 import app.hononeko.miru.adapter.MediaServerExternalUrl
 import app.hononeko.miru.adapter.MediaTechnicalSpecs
+import app.hononeko.miru.adapter.PlayerPlatformNormalizer
 import app.hononeko.miru.adapter.SeasonDetailsInfo
 import app.hononeko.miru.adapter.SeriesOverviewInfo
+import app.hononeko.miru.analytics.http.HistoryPlayerDto
+import app.hononeko.miru.analytics.http.HistoryStreamTechDto
 import app.hononeko.miru.persistence.model.MediaPlaySummary
 import app.hononeko.miru.persistence.model.MediaServerRecord
+import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
+import app.hononeko.miru.persistence.model.UserRecord
 import kotlinx.serialization.Serializable
 
 private const val MILLIS_PER_SECOND = 1_000L
@@ -73,6 +78,30 @@ data class MediaPlaySummaryDto(
 )
 
 @Serializable
+data class MediaRecentPlayDto(
+    val id: String,
+    val userId: String,
+    val username: String? = null,
+    val displayName: String? = null,
+    val userDeactivated: Boolean = false,
+    val ratingKey: String,
+    val mediaType: String,
+    val title: String,
+    val parentIndex: Int? = null,
+    val mediaIndex: Int? = null,
+    val durationMs: Long,
+    val viewOffsetMs: Long,
+    val watchedDurationSec: Int,
+    val pausedDurationSec: Int,
+    val completionPercent: Double,
+    val isWatched: Boolean,
+    val startedAtMs: Long,
+    val stoppedAtMs: Long,
+    val streamTech: HistoryStreamTechDto,
+    val player: HistoryPlayerDto,
+)
+
+@Serializable
 data class MediaDetailsResponse(
     val serverId: String? = null,
     val serverName: String? = null,
@@ -108,6 +137,7 @@ data class MediaDetailsResponse(
     val season: SeasonDetailsDto? = null,
     val playSummary: MediaPlaySummaryDto,
     val seriesPlaySummary: MediaPlaySummaryDto? = null,
+    val recentPlays: List<MediaRecentPlayDto> = emptyList(),
     /** True when the item is no longer on the media server and details were reconstructed from Miru playback history. */
     val removedFromServer: Boolean = false,
 )
@@ -164,9 +194,62 @@ internal fun MediaPlaySummary.toDto(): MediaPlaySummaryDto =
         totalWatchDurationSec = totalWatchDurationSec,
     )
 
+internal fun PlaybackHistoryRecord.toMediaRecentPlayDto(user: UserRecord?): MediaRecentPlayDto =
+    MediaRecentPlayDto(
+        id = id,
+        userId = userId,
+        username = user?.username,
+        displayName = user?.shownName,
+        userDeactivated = user?.isDeactivated == true,
+        ratingKey = media.ratingKey,
+        mediaType = media.mediaType,
+        title = media.title,
+        parentIndex = media.parentIndex,
+        mediaIndex = media.mediaIndex,
+        durationMs = media.durationMs,
+        viewOffsetMs = viewOffsetMs,
+        watchedDurationSec = watchedDurationSec,
+        pausedDurationSec = pausedDurationSec,
+        completionPercent = completionPercent,
+        isWatched = isWatched,
+        startedAtMs = startedAtMs,
+        stoppedAtMs = stoppedAtMs,
+        streamTech =
+            HistoryStreamTechDto(
+                streamDecision = streamTech.streamDecision,
+                videoDecision = streamTech.videoDecision,
+                audioDecision = streamTech.audioDecision,
+                hwTranscode = streamTech.hwTranscode,
+                videoCodec = streamTech.videoCodec,
+                audioCodec = streamTech.audioCodec,
+                videoResolution = streamTech.videoResolution,
+                bandwidthKbps = streamTech.bandwidthKbps,
+                transcodeVideoCodec = streamTech.transcodeVideoCodec,
+                transcodeAudioCodec = streamTech.transcodeAudioCodec,
+                container = streamTech.container,
+                transcodeContainer = streamTech.transcodeContainer,
+                subtitleDecision = streamTech.subtitleDecision,
+            ),
+        player =
+            HistoryPlayerDto(
+                playerName = player.playerName,
+                playerPlatform =
+                    PlayerPlatformNormalizer.resolvePlatform(
+                        platform = player.playerPlatform,
+                        product = player.playerProduct,
+                        title = player.playerName,
+                    ),
+                playerProduct = player.playerProduct,
+                playerMachineId = player.playerMachineId,
+                ipAddress = player.ipAddress,
+                location = player.location,
+            ),
+    )
+
 internal fun MediaItemDetails.toResponse(
     playSummary: MediaPlaySummary,
     seriesPlaySummary: MediaPlaySummary? = null,
+    recentPlays: List<MediaRecentPlayDto> = emptyList(),
     server: MediaServerRecord? = null,
 ): MediaDetailsResponse =
     MediaDetailsResponse(
@@ -204,4 +287,5 @@ internal fun MediaItemDetails.toResponse(
         season = season?.toDto(),
         playSummary = playSummary.toDto(),
         seriesPlaySummary = seriesPlaySummary?.toDto(),
+        recentPlays = recentPlays,
     )

@@ -753,6 +753,79 @@ export function formatStreamDecision(
 		.join(' ');
 }
 
+/** Formats a codec or container flow such as `HEVC → H264`, or returns the source codec when unchanged. */
+export function formatCodecFlow(
+	source: string | null | undefined,
+	target: string | null | undefined
+): string | null {
+	const src = source?.trim().toUpperCase() || null;
+	const dst = target?.trim().toUpperCase() || null;
+	if (src && dst && src !== dst) return `${src} → ${dst}`;
+	if (dst && !src) return `→ ${dst}`;
+	return src;
+}
+
+/** Formats a subtitle delivery decision for technical play detail views. */
+export function formatSubtitleDecision(decision: string | null | undefined): string | null {
+	const raw = decision?.trim().toLowerCase();
+	if (!raw) return null;
+	if (raw === 'burn') return 'Burn-in';
+	if (raw === 'transcode') return 'Transcode';
+	if (raw === 'copy') return 'Copy';
+	return raw;
+}
+
+export interface StreamTechSummaryInput {
+	videoResolution?: string | null;
+	videoCodec?: string | null;
+	transcodeVideoCodec?: string | null;
+	videoDecision?: string | null;
+	audioCodec?: string | null;
+	transcodeAudioCodec?: string | null;
+	audioDecision?: string | null;
+}
+
+/** Builds a compact video stream summary (e.g. `1080P · HEVC → H264 · Transcode`). */
+export function formatVideoStreamSummary(streamTech: StreamTechSummaryInput): string {
+	return (
+		[
+			streamTech.videoResolution?.toUpperCase(),
+			formatCodecFlow(streamTech.videoCodec, streamTech.transcodeVideoCodec),
+			formatStreamDecision(streamTech.videoDecision)
+		]
+			.filter(Boolean)
+			.join(' · ') || '—'
+	);
+}
+
+/** Builds a compact audio stream summary (e.g. `EAC3 → AAC · Transcode`). */
+export function formatAudioStreamSummary(streamTech: StreamTechSummaryInput): string {
+	return (
+		[
+			formatCodecFlow(streamTech.audioCodec, streamTech.transcodeAudioCodec),
+			formatStreamDecision(streamTech.audioDecision)
+		]
+			.filter(Boolean)
+			.join(' · ') || '—'
+	);
+}
+
+/** Builds a compact player platform / app string (e.g. `Apple TV · Plex for Apple TV`). */
+export function formatPlayerPlatformApp(player: {
+	playerPlatform?: string | null;
+	playerProduct?: string | null;
+}): string {
+	return [player.playerPlatform, player.playerProduct].filter(Boolean).join(' · ') || '—';
+}
+
+/** Builds a compact player network string (e.g. `LAN · 192.168.1.50`). */
+export function formatPlayerNetwork(player: {
+	location?: string | null;
+	ipAddress?: string | null;
+}): string {
+	return [player.location?.toUpperCase(), player.ipAddress].filter(Boolean).join(' · ') || '—';
+}
+
 let cachedPluralRules: { locale: string | undefined; rules: Intl.PluralRules } | null = null;
 
 function getPluralRules(locale?: string): Intl.PluralRules {

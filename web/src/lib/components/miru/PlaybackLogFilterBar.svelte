@@ -49,7 +49,9 @@
 	import { DropdownMenu } from 'bits-ui';
 	import ArrowDown from '@lucide/svelte/icons/arrow-down';
 	import ArrowUp from '@lucide/svelte/icons/arrow-up';
+	import ArrowUpDown from '@lucide/svelte/icons/arrow-up-down';
 	import Check from '@lucide/svelte/icons/check';
+	import Clock from '@lucide/svelte/icons/clock';
 	import Cpu from '@lucide/svelte/icons/cpu';
 	import Film from '@lucide/svelte/icons/film';
 	import Layers from '@lucide/svelte/icons/layers';
@@ -90,6 +92,22 @@
 		{ value: 'watched_duration', label: 'Sort: Duration' },
 		{ value: 'completion_percent', label: 'Sort: Done' }
 	];
+
+	const COMPACT_RANGE_LABELS: Record<PlaybackLogRangePreset, string> = {
+		all: 'All',
+		'7d': '7d',
+		'30d': '30d',
+		'90d': '90d',
+		'365d': '1y',
+		custom: 'Custom'
+	};
+
+	const COMPACT_SORT_LABELS: Record<SortField, string> = {
+		stopped_at: 'When',
+		title: 'Media',
+		watched_duration: 'Duration',
+		completion_percent: 'Done'
+	};
 
 	type Props = {
 		searchInput: string;
@@ -349,59 +367,62 @@
 			{/if}
 		</div>
 
-		<div class="grid grid-cols-1 gap-2 sm:flex sm:flex-wrap sm:items-center">
-			<div class="grid grid-cols-2 gap-2 sm:contents">
-				<Select
-					options={rangeOptions}
-					value={rangePreset}
-					onchange={(next) => {
-						if (next === 'custom') return;
-						onRangeChange(next);
-					}}
-					ariaLabel="Filter by time range"
-					size="md"
-					surface="surface"
-					fullWidth={isNarrow.current}
-					class={cn(
-						rangePreset !== 'all' && 'border-cyan/50 bg-cyan-soft/35 hover:border-cyan/70'
-					)}
-				/>
+		<div class="flex flex-nowrap items-center gap-1.5 sm:flex-wrap sm:gap-2">
+			<Select
+				options={rangeOptions}
+				value={rangePreset}
+				onchange={(next) => {
+					if (next === 'custom') return;
+					onRangeChange(next);
+				}}
+				ariaLabel="Filter by time range"
+				icon={isNarrow.current ? Clock : undefined}
+				displayLabel={isNarrow.current ? COMPACT_RANGE_LABELS[rangePreset] : undefined}
+				hideChevron={isNarrow.current}
+				size="md"
+				surface="surface"
+				fullWidth={false}
+				class={cn(
+					'shrink-0 px-2 sm:px-3',
+					rangePreset !== 'all' && 'border-cyan/50 bg-cyan-soft/35 hover:border-cyan/70'
+				)}
+			/>
 
-				<DropdownMenu.Root bind:open={menuOpen}>
-					<DropdownMenu.Trigger>
-						{#snippet child({ props })}
-							<button
-								{...props}
-								type="button"
-								aria-label="Add filter"
-								data-testid="history-add-filter"
+			<DropdownMenu.Root bind:open={menuOpen}>
+				<DropdownMenu.Trigger>
+					{#snippet child({ props })}
+						<button
+							{...props}
+							type="button"
+							aria-label="Add filter"
+							title="Add filter"
+							data-testid="history-add-filter"
+							class={cn(
+								'inline-flex h-9 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg border text-sm font-medium transition-[border-color,background-color] duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:gap-2 sm:px-3',
+								activeFacetCount > 0 ? 'px-2' : 'w-9 sm:w-auto',
+								activeFacetCount > 0
+									? 'border-cyan/50 bg-cyan-soft/35 text-fg-primary hover:border-cyan/70'
+									: 'border-input-border bg-surface text-fg-primary hover:border-border-strong'
+							)}
+						>
+							<SlidersHorizontal
 								class={cn(
-									'inline-flex h-9 w-full cursor-pointer items-center justify-between gap-2 rounded-lg border px-3 text-sm font-medium transition-[border-color,background-color] duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:w-auto sm:justify-start',
-									activeFacetCount > 0
-										? 'border-cyan/50 bg-cyan-soft/35 text-fg-primary hover:border-cyan/70'
-										: 'border-input-border bg-surface text-fg-primary hover:border-border-strong'
+									'h-3.5 w-3.5 shrink-0',
+									activeFacetCount > 0 ? 'text-cyan-hi' : 'text-fg-muted'
 								)}
-							>
-								<span class="inline-flex items-center gap-2">
-									<SlidersHorizontal
-										class={cn(
-											'h-3.5 w-3.5 shrink-0',
-											activeFacetCount > 0 ? 'text-cyan-hi' : 'text-fg-muted'
-										)}
-										aria-hidden="true"
-									/>
-									<span>Filter</span>
+								aria-hidden="true"
+							/>
+							<span class="hidden sm:inline">Filter</span>
+							{#if activeFacetCount > 0}
+								<span
+									class="inline-flex h-5 min-w-5 items-center justify-center rounded bg-cyan-soft px-1 font-mono text-xs font-semibold text-cyan-hi tabular-nums"
+								>
+									{activeFacetCount}
 								</span>
-								{#if activeFacetCount > 0}
-									<span
-										class="inline-flex h-5 min-w-5 items-center justify-center rounded bg-cyan-soft px-1 font-mono text-xs font-semibold text-cyan-hi tabular-nums"
-									>
-										{activeFacetCount}
-									</span>
-								{/if}
-							</button>
-						{/snippet}
-					</DropdownMenu.Trigger>
+							{/if}
+						</button>
+					{/snippet}
+				</DropdownMenu.Trigger>
 
 				<DropdownMenu.Portal>
 					<DropdownMenu.Content
@@ -501,12 +522,14 @@
 					</DropdownMenu.Content>
 				</DropdownMenu.Portal>
 			</DropdownMenu.Root>
-			</div>
 
 			<span aria-hidden="true" class="hidden h-5 w-px bg-border sm:block"></span>
 
-			<div class="flex items-center gap-2 sm:gap-1.5">
-				<label for="history-jump-date" class="shrink-0 whitespace-nowrap text-xs font-medium text-fg-muted">
+			<div class="flex shrink-0 items-center gap-1.5">
+				<label
+					for="history-jump-date"
+					class="hidden whitespace-nowrap text-xs font-medium text-fg-muted sm:inline"
+				>
 					Jump to date
 				</label>
 				<DatePicker
@@ -516,24 +539,26 @@
 					max={maxJumpDate}
 					today={maxJumpDate}
 					busy={jumpingToDate}
-					fullWidth={isNarrow.current}
-					class="min-w-0 flex-1 sm:flex-none"
+					compact={isNarrow.current}
 					onopen={onJumpDateOpen}
 					onchange={onJumpDateChange}
 				/>
 			</div>
 
 			<!-- The compact cards below xl have no column headers to sort by -->
-			<div class="flex items-center gap-2 xl:hidden">
+			<div class="flex min-w-0 flex-1 items-center gap-1.5 sm:flex-none sm:gap-2 xl:hidden">
 				<Select
 					options={SORT_OPTIONS}
 					value={sortBy}
 					onchange={(next) => onSortChange(next)}
 					ariaLabel="Sort by"
+					icon={isNarrow.current ? ArrowUpDown : undefined}
+					displayLabel={isNarrow.current ? COMPACT_SORT_LABELS[sortBy] : undefined}
+					hideChevron={isNarrow.current}
 					size="md"
 					surface="surface"
 					fullWidth={isNarrow.current}
-					class="min-w-0 flex-1 sm:flex-none"
+					class="min-w-0 flex-1 justify-center px-2 sm:flex-none sm:justify-between sm:px-3"
 				/>
 				<Button
 					variant="outline"
@@ -556,12 +581,13 @@
 				<Button
 					variant="ghost"
 					size="md"
-					class="w-full justify-center sm:w-auto sm:justify-start"
+					class="w-9 shrink-0 px-0 sm:w-auto sm:px-3"
 					onclick={handleClearAll}
+					aria-label="Clear filters"
 					title="Clear the search and all filters"
 				>
 					<X class="h-3.5 w-3.5" />
-					Clear filters
+					<span class="hidden sm:inline">Clear filters</span>
 				</Button>
 			{/if}
 		</div>

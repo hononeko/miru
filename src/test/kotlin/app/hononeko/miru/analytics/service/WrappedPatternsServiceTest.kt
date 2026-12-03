@@ -224,7 +224,7 @@ class WrappedPatternsServiceTest :
             snapshots.find(scopeKey, 2025, tz.id).shouldBeRight().shouldNotBeNull().sourcePlayCount shouldBe 3L
         }
 
-        test("nightly wrapped_patterns_refresh job runs via ScheduledJobService using user_preferences.time_zone") {
+        test("wrapped_patterns_refresh defaults to Nov 30 12:00 UTC and uses user_preferences.time_zone") {
             val h = db()
             seedBasicTopology(h)
             val history = ExposedPlaybackHistoryRepository(h)
@@ -252,6 +252,7 @@ class WrappedPatternsServiceTest :
                         mediaServerRegistry = null,
                         refreshWrappedPatterns = { patternsService.refreshCurrentYearSnapshots() },
                     )
+                defs.single().defaultCron shouldBe "0 12 30 11 *"
                 val jobService =
                     ScheduledJobService(
                         repository = ExposedScheduledJobRepository(h),

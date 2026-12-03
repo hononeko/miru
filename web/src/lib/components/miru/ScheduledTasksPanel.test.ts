@@ -92,8 +92,21 @@ describe('ScheduledTasksPanel', () => {
 	});
 
 	it('renders scheduled jobs with status badges, human schedule, cron expression, and summary/error', async () => {
+		const jobs = [
+			...makeJobs(),
+			{
+				...makeJobs()[0],
+				id: 'wrapped_patterns_refresh',
+				name: 'Wrapped Patterns Refresh',
+				description: 'Pre-warms current-year Personal Wrapped pattern snapshots.',
+				category: 'analytics',
+				cronExpression: '0 12 30 11 *',
+				defaultCronExpression: '0 12 30 11 *',
+				lastSummary: 'Refreshed 2 personal wrapped snapshots'
+			}
+		];
 		getSpy.mockResolvedValue({
-			data: { jobs: makeJobs() },
+			data: { jobs },
 			error: undefined,
 			response: new Response(null, { status: 200 })
 		} as never);
@@ -102,12 +115,15 @@ describe('ScheduledTasksPanel', () => {
 
 		await waitFor(() => expect(screen.getByText('Auth Session Cleanup')).toBeTruthy());
 		expect(screen.getByText('Library Deep Scan')).toBeTruthy();
+		expect(screen.getByText('Wrapped Patterns Refresh')).toBeTruthy();
 		expect(screen.getByText('Every hour (UTC)')).toBeTruthy();
 		expect(screen.getByText('0 * * * *')).toBeTruthy();
 		expect(screen.getByText('Daily at 04:00 UTC')).toBeTruthy();
+		expect(screen.getByText('Yearly on Nov 30 at 12:00 UTC')).toBeTruthy();
+		expect(screen.getByText('0 12 30 11 *')).toBeTruthy();
 		expect(screen.getByText('Removed 3 expired sessions')).toBeTruthy();
 		expect(screen.getByText('Upstream server unreachable')).toBeTruthy();
-		expect(screen.getByText('Succeeded')).toBeTruthy();
+		expect(screen.getAllByText('Succeeded').length).toBe(2);
 		expect(screen.getByText('Paused')).toBeTruthy();
 	});
 

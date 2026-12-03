@@ -106,10 +106,10 @@ internal fun createBuiltInScheduledJobDefinitions(
                     id = BuiltInScheduledJobs.WRAPPED_PATTERNS_REFRESH,
                     name = "Wrapped Patterns Refresh",
                     description =
-                        "Refreshes current-year Personal Wrapped pattern snapshots for active accounts " +
-                            "using their configured time zones.",
+                        "Pre-warms current-year Personal Wrapped pattern snapshots for active accounts " +
+                            "ahead of Year in Review season using their configured time zones.",
                     category = "analytics",
-                    defaultCron = "0 3 * * *",
+                    defaultCron = "0 12 30 11 *",
                     supportsManualRun = true,
                     action = refreshWrappedPatterns,
                 ),

@@ -171,7 +171,7 @@ test.describe('Live Activity SSE, stream lifecycle, KPI strip & Top Watched rang
 		await expect(page.getByRole('heading', { name: 'Viewing Heatmap (30d)' })).toBeVisible();
 		await expect(page.getByTestId('heatmap-day')).toHaveCount(30);
 		await expect(page.getByRole('heading', { name: 'Top Players & Apps' })).toBeVisible();
-		await expect(page.getByRole('heading', { name: 'Transcode & Direct Stream Reasons' })).toBeVisible();
+		await expect(page.getByRole('heading', { name: 'Transcode Root Causes' })).toBeVisible();
 		await expect(page.getByRole('heading', { name: 'Playback Log' })).toBeVisible();
 	});
 

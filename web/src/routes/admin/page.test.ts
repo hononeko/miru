@@ -301,19 +301,23 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 		expect(screen.getByText(/Guardrail: Paused Timeout/)).toBeTruthy();
 
 		const configureButtons = screen.getAllByRole('button', { name: 'Configure' });
+		expect(configureButtons[0].getAttribute('aria-expanded')).toBe('false');
 		await fireEvent.click(configureButtons[0]);
 
-		await waitFor(() => {
-			expect(screen.getByRole('heading', { name: 'Configure 4K Video Transcode' })).toBeTruthy();
-		});
+		// Guardrail configuration expands inline on-page (no sidebar sheet/dialog)
+		expect(screen.queryByRole('dialog')).toBeNull();
+		const inlineForm = await waitFor(() =>
+			screen.getByRole('form', { name: 'Configure 4K Video Transcode' })
+		);
+		expect(screen.getByRole('button', { name: 'Close' }).getAttribute('aria-expanded')).toBe('true');
 
-		const modeGroup = screen.getByRole('radiogroup', { name: 'Guardrail rule mode' });
+		const modeGroup = within(inlineForm).getByRole('radiogroup', { name: 'Guardrail rule mode' });
 		await fireEvent.click(within(modeGroup).getByRole('radio', { name: 'Dry-run warn' }));
 
-		const messageArea = screen.getByLabelText(/Viewer Message/i) as HTMLTextAreaElement;
+		const messageArea = within(inlineForm).getByLabelText(/Viewer Message/i) as HTMLTextAreaElement;
 		await fireEvent.input(messageArea, { target: { value: 'Updated 4K dry-run warning' } });
 
-		await fireEvent.click(screen.getByRole('button', { name: 'Save Guardrail Rule' }));
+		await fireEvent.click(within(inlineForm).getByRole('button', { name: 'Save Guardrail Rule' }));
 
 		await waitFor(() => {
 			expect(putSpy).toHaveBeenCalledWith('/api/v1/admin/guardrails/{ruleType}', {
@@ -324,7 +328,50 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 					message: 'Updated 4K dry-run warning'
 				}
 			});
+			expect(screen.queryByRole('form', { name: 'Configure 4K Video Transcode' })).toBeNull();
+			expect(screen.getByRole('status').textContent).toContain('Updated 4K Video Transcode (Dry-run warn).');
 			expect(screen.getByText(/Updated 4K dry-run warning/)).toBeTruthy();
+		});
+	});
+
+	it('collapses inline guardrail editor on Cancel or Escape and switches cleanly between rules', async () => {
+		window.history.replaceState(null, '', '/admin#guardrails');
+		render(AdminPage);
+
+		await waitFor(() => {
+			expect(screen.getByText('4K Video Transcode')).toBeTruthy();
+		});
+
+		const configureButtons = screen.getAllByRole('button', { name: 'Configure' });
+		await fireEvent.click(configureButtons[0]);
+		const firstForm = await waitFor(() =>
+			screen.getByRole('form', { name: 'Configure 4K Video Transcode' })
+		);
+
+		// Switching to another rule closes the first inline editor and opens the second
+		const remainingConfigure = screen.getAllByRole('button', { name: 'Configure' });
+		await fireEvent.click(remainingConfigure[0]);
+		await waitFor(() => {
+			expect(screen.queryByRole('form', { name: 'Configure 4K Video Transcode' })).toBeNull();
+			expect(screen.getByRole('form', { name: 'Configure Paused Stream Timeout' })).toBeTruthy();
+		});
+		expect(firstForm.isConnected).toBe(false);
+
+		// Escape inside the inline form collapses it
+		const pausedForm = screen.getByRole('form', { name: 'Configure Paused Stream Timeout' });
+		await fireEvent.keyDown(pausedForm, { key: 'Escape' });
+		await waitFor(() => {
+			expect(screen.queryByRole('form', { name: 'Configure Paused Stream Timeout' })).toBeNull();
+		});
+
+		// Reopen and close via Cancel
+		await fireEvent.click(screen.getAllByRole('button', { name: 'Configure' })[0]);
+		const reopenedForm = await waitFor(() =>
+			screen.getByRole('form', { name: 'Configure 4K Video Transcode' })
+		);
+		await fireEvent.click(within(reopenedForm).getByRole('button', { name: 'Cancel' }));
+		await waitFor(() => {
+			expect(screen.queryByRole('form', { name: 'Configure 4K Video Transcode' })).toBeNull();
 		});
 	});
 

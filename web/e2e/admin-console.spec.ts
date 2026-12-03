@@ -186,7 +186,8 @@ test.describe('Admin console: Plex PIN OAuth, Tautulli import, local accounts & 
 		await expect(keySheet.getByText('Create API Key')).toBeVisible();
 		await keySheet.getByLabel('Key Name').fill('E2E Automation Key');
 		await keySheet.getByRole('radiogroup', { name: 'API key role' }).getByRole('radio', { name: 'Admin' }).click();
-		await keySheet.getByLabel('Expiration').selectOption('30d');
+		await keySheet.getByLabel('Expiration').click();
+		await page.getByRole('option', { name: '30 days' }).click();
 		await keySheet.getByRole('button', { name: 'Generate API Key' }).click();
 		await expect(keySheet).not.toBeVisible();
 
@@ -233,12 +234,13 @@ test.describe('Admin console: Plex PIN OAuth, Tautulli import, local accounts & 
 		await expect(guardrailsSection).toContainText('Disabled');
 
 		await guardrailsSection.getByRole('button', { name: 'Configure' }).first().click();
-		const guardrailDialog = page.getByRole('dialog');
-		await expect(guardrailDialog.getByText('Configure 4K Video Transcode')).toBeVisible();
-		await guardrailDialog.getByRole('radiogroup', { name: 'Rule Mode' }).getByRole('radio', { name: 'Dry-run warn' }).click();
-		await guardrailDialog.getByLabel(/Viewer Message/i).fill('Dry-run 4K notice');
-		await guardrailDialog.getByRole('button', { name: 'Save Guardrail Rule' }).click();
-		await expect(guardrailDialog).not.toBeVisible();
+		await expect(page.getByRole('dialog')).toHaveCount(0);
+		const guardrailForm = guardrailsSection.getByRole('form', { name: 'Configure 4K Video Transcode' });
+		await expect(guardrailForm).toBeVisible();
+		await guardrailForm.getByRole('radiogroup', { name: 'Guardrail rule mode' }).getByRole('radio', { name: 'Dry-run warn' }).click();
+		await guardrailForm.getByLabel(/Viewer Message/i).fill('Dry-run 4K notice');
+		await guardrailForm.getByRole('button', { name: 'Save Guardrail Rule' }).click();
+		await expect(guardrailForm).toHaveCount(0);
 
 		await expect(guardrailsSection).toContainText('Dry-run warn');
 		await expect(guardrailsSection).toContainText('Dry-run 4K notice');

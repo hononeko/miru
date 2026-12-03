@@ -2,12 +2,10 @@ package app.hononeko.miru.http
 
 import app.hononeko.miru.MiruJson
 import app.hononeko.miru.adapter.MediaServerRegistry
-import app.hononeko.miru.auth.AuthService
 import app.hononeko.miru.auth.MiruPrincipal
-import app.hononeko.miru.auth.MiruRole
-import app.hononeko.miru.auth.authenticated
+import app.hononeko.miru.auth.requireAdmin
+import app.hononeko.miru.auth.requireAuth
 import app.hononeko.miru.auth.requireMiruPrincipal
-import app.hononeko.miru.config.AuthMode
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.ensureSseShutdownJob
 import app.hononeko.miru.leadership.LeadershipState
@@ -48,8 +46,6 @@ private val logger = LoggerFactory.getLogger("app.hononeko.miru.http.StreamsAndU
 private val DEFAULT_SSE_KEEPALIVE_INTERVAL = 15.seconds
 
 fun Route.streamsAndUsersRoutes(
-    authService: AuthService,
-    authMode: AuthMode,
     streamsAndUsersService: StreamsAndUsersService,
     sessionEvents: SharedFlow<SessionEvent>? = null,
     keepaliveInterval: Duration = DEFAULT_SSE_KEEPALIVE_INTERVAL,
@@ -59,7 +55,7 @@ fun Route.streamsAndUsersRoutes(
     val sessionEventFrames = sessionEvents?.let { SessionEventFrames(it, streamsAndUsersService, application) }
     val serverStatusFrames = mediaServerRegistry?.let { ServerStatusFrames(it, application) }
     application.ensureSseShutdownJob()
-    authenticated(authService = authService, authMode = authMode) {
+    requireAuth {
         route("/api/v1/streams") {
             get {
                 val serverId = call.request.queryParameters["serverId"]
@@ -117,7 +113,7 @@ fun Route.streamsAndUsersRoutes(
         }
     }
 
-    authenticated(authService = authService, authMode = authMode, requiredRole = MiruRole.ADMIN) {
+    requireAdmin {
         route("/api/v1/users") {
             get {
                 val serverId = call.request.queryParameters["serverId"]

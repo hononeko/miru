@@ -1,7 +1,7 @@
 package app.hononeko.miru.http
 
-import app.hononeko.miru.auth.AuthService
-import app.hononeko.miru.config.AuthMode
+import app.hononeko.miru.auth.MiruRole
+import app.hononeko.miru.auth.requireApiKey
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.HistorySortDirection
 import app.hononeko.miru.persistence.model.HistorySortField
@@ -96,62 +96,45 @@ private data class TautulliAnswer(
  */
 fun Route.tautulliCompatRoutes(
     tautulliCompatService: TautulliCompatService,
-    authService: AuthService,
-    authMode: AuthMode,
     watchedThresholdPercent: Int,
     appVersion: String,
 ) {
-    get("/api/v2") {
-        val params = call.request.queryParameters
-        val outcome: Either<MiruError, TautulliAnswer> =
-            try {
-                either<MiruError, TautulliAnswer> {
-                    authenticate(call, params, authService, authMode)
-                    val command = requireCommand(params)
-                    rejectUnsupported(command, params)
-                    when (command) {
-                        "get_tautulli_info" -> TautulliAnswer(tautulliInfoJson(appVersion))
-                        "get_home_stats" -> homeStats(params, tautulliCompatService)
-                        "get_history" -> history(params, tautulliCompatService, watchedThresholdPercent)
-                        "get_item_watch_time_stats" -> itemWatchTimeStats(params, tautulliCompatService)
-                        "get_item_user_stats" -> itemUserStats(params, tautulliCompatService)
-                        "get_user_watch_time_stats" -> userWatchTimeStats(params, tautulliCompatService)
-                        "status" -> TautulliAnswer(EMPTY_DATA, message = "Ok")
-                        else -> TautulliAnswer(JsonPrimitive("Get to the chopper!"))
+    requireApiKey(
+        role = MiruRole.ADMIN,
+        queryParam = "apikey",
+        invalidKeyMessage = "Invalid apikey",
+        forbiddenMessage = "The apikey must belong to an administrator",
+        onError = { call, error -> call.respondTautulliError(error) },
+    ) {
+        get("/api/v2") {
+            val params = call.request.queryParameters
+            val outcome: Either<MiruError, TautulliAnswer> =
+                try {
+                    either<MiruError, TautulliAnswer> {
+                        val command = requireCommand(params)
+                        rejectUnsupported(command, params)
+                        when (command) {
+                            "get_tautulli_info" -> TautulliAnswer(tautulliInfoJson(appVersion))
+                            "get_home_stats" -> homeStats(params, tautulliCompatService)
+                            "get_history" -> history(params, tautulliCompatService, watchedThresholdPercent)
+                            "get_item_watch_time_stats" -> itemWatchTimeStats(params, tautulliCompatService)
+                            "get_item_user_stats" -> itemUserStats(params, tautulliCompatService)
+                            "get_user_watch_time_stats" -> userWatchTimeStats(params, tautulliCompatService)
+                            "status" -> TautulliAnswer(EMPTY_DATA, message = "Ok")
+                            else -> TautulliAnswer(JsonPrimitive("Get to the chopper!"))
+                        }
                     }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Either.Left(MiruError.InternalError(message = e.message ?: "Unhandled server exception", cause = e))
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Either.Left(MiruError.InternalError(message = e.message ?: "Unhandled server exception", cause = e))
-            }
 
-        outcome.fold(
-            ifLeft = { error -> call.respondTautulliError(error) },
-            ifRight = { answer -> call.respondTautulli(HttpStatusCode.OK, "success", answer.message, answer.data) },
-        )
-    }
-}
-
-private suspend fun Raise<MiruError>.authenticate(
-    call: ApplicationCall,
-    params: Parameters,
-    authService: AuthService,
-    authMode: AuthMode,
-) {
-    if (authMode == AuthMode.NONE) return
-    val apiKey =
-        ensureNotNull(params.text("apikey") ?: call.request.headers["X-Api-Key"]?.trim()?.takeIf { it.isNotEmpty() }) {
-            MiruError.Unauthorized("Parameter apikey is required or X-Api-Key header is required")
+            outcome.fold(
+                ifLeft = { error -> call.respondTautulliError(error) },
+                ifRight = { answer -> call.respondTautulli(HttpStatusCode.OK, "success", answer.message, answer.data) },
+            )
         }
-    val principal =
-        authService
-            .authenticateApiKey(apiKey)
-            .mapLeft { error -> if (error is MiruError.Unauthorized) MiruError.Unauthorized("Invalid apikey") else error }
-            .bind()
-    // Tautulli's key always sees everything, and tools take the answer for all plays
-    ensure(principal.isAdmin()) {
-        MiruError.Forbidden("The apikey must belong to an administrator")
     }
 }
 

@@ -1,9 +1,7 @@
 package app.hononeko.miru.http
 
-import app.hononeko.miru.auth.AuthService
-import app.hononeko.miru.auth.MiruRole
-import app.hononeko.miru.auth.authenticated
-import app.hononeko.miru.config.AuthMode
+import app.hononeko.miru.auth.publicApi
+import app.hononeko.miru.auth.requireAdmin
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.health.HealthResponse
 import app.hononeko.miru.health.ReadinessService
@@ -42,33 +40,31 @@ fun Route.healthRoutes(
 }
 
 fun Route.openApiRoutes(specResourcePath: String = "openapi/openapi.yaml") {
-    get("/api/v1/openapi.yaml") {
-        val spec =
-            Thread.currentThread()
-                .contextClassLoader
-                .getResourceAsStream(specResourcePath)
-                ?.bufferedReader()
-                ?.use { it.readText() }
+    publicApi {
+        get("/api/v1/openapi.yaml") {
+            val spec =
+                Thread.currentThread()
+                    .contextClassLoader
+                    .getResourceAsStream(specResourcePath)
+                    ?.bufferedReader()
+                    ?.use { it.readText() }
 
-        if (spec == null) {
-            call.respondError(MiruError.NotFound(resource = "OpenAPI specification"))
-            return@get
+            if (spec == null) {
+                call.respondError(MiruError.NotFound(resource = "OpenAPI specification"))
+                return@get
+            }
+
+            call.respondText(
+                text = spec,
+                contentType = yamlContentType,
+                status = HttpStatusCode.OK,
+            )
         }
-
-        call.respondText(
-            text = spec,
-            contentType = yamlContentType,
-            status = HttpStatusCode.OK,
-        )
     }
 }
 
-fun Route.systemUpdateRoutes(
-    releaseCheckService: ReleaseCheckService,
-    authService: AuthService,
-    authMode: AuthMode,
-) {
-    authenticated(authService = authService, authMode = authMode, requiredRole = MiruRole.ADMIN) {
+fun Route.systemUpdateRoutes(releaseCheckService: ReleaseCheckService) {
+    requireAdmin {
         get("/api/v1/admin/system/update") {
             call.response.header(HttpHeaders.CacheControl, "no-store")
             call.respondEither(releaseCheckService.checkForUpdate())

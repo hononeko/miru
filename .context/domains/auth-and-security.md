@@ -5,8 +5,17 @@ encryption. Security threat model: `docs/security.md`. Route inventory: `http-ap
 
 ## Auth Modes & Principal Resolution
 
-`src/main/kotlin/app/hononeko/miru/auth/AuthMiddleware.kt` installs route-scoped `MiruAuthPlugin`
-via `Route.authenticated(authService, authMode, requiredRole)`.
+`src/main/kotlin/app/hononeko/miru/auth/AuthMiddleware.kt` registers the application-scoped
+`MiruAuthContext` once via `Application.installMiruAuth(authService, config.auth)` (with
+`installMiruAuthForTests(...)` for isolated route tests) and installs route-scoped `MiruAuthPlugin`
+via declarative wrappers: `publicApi(...)`, `requireAuth(...)`, `requireAdmin(...)`, and
+`requireApiKey(...)` (`AuthAccess`: `PUBLIC`, `AUTHENTICATED`, `ADMIN`, `API_KEY_ADMIN`;
+`AuthCapability`: `AUTH_ENABLED`, `LOCAL_LOGIN`, `OIDC`). Capability preconditions return RFC 7807
+`409 Conflict` centrally (with `onError` hooks for OIDC callback HTML redirects and Tautulli `/api/v2`
+envelopes). `src/main/kotlin/app/hononeko/miru/auth/RouteAuthPolicyAudit.kt` runs
+`verifyApiRouteAuthPolicies(application)` at `miruModule` setup so every leaf HTTP and SSE handler
+under `/api` must carry exactly one explicit `RouteAuthPolicy` (fail-closed, no conflicting nested
+policies).
 
 | Auth Mode (`AUTH_MODE`) | Behavior |
 |---|---|
@@ -28,7 +37,8 @@ Principal lookup order when `AUTH_MODE != NONE`:
 | Principal & RBAC | `src/main/kotlin/app/hononeko/miru/auth/MiruPrincipal.kt` | `MiruRole` (`ADMIN`/`USER`), `AuthSource`, `scopedMediaUserIds()` (`null` for admin, `linkedMediaUserIds` for user), `canAccessMediaUser(...)`, `requireAdmin()` |
 | Principal cache | `src/main/kotlin/app/hononeko/miru/auth/BoundedPrincipalCache.kt` | Bounded in-memory cache of resolved cookie/API-key principals with throttled `last_seen_at` / `last_used_at` activity writes, invalidation on account/link mutations, and follower bypass (`isCacheActive = isLeader`, cleared on leadership handoff) |
 | Profile auto-import | `src/main/kotlin/app/hononeko/miru/auth/AccountProfileAutoImporter.kt`, `src/main/kotlin/app/hononeko/miru/auth/ProfileImportSources.kt` | Imports avatar from a linked media server for email-linked SSO accounts (leaving display name live unless set) and re-syncs server users on manual profile import |
-| Middleware | `src/main/kotlin/app/hononeko/miru/auth/AuthMiddleware.kt` | `authenticated(...)`, `requireMiruPrincipal()`, `SESSION_COOKIE_NAME` (`miru_session`) |
+| Middleware & policy DSL | `src/main/kotlin/app/hononeko/miru/auth/AuthMiddleware.kt` | `installMiruAuth(...)`, `installMiruAuthForTests(...)`, `publicApi(...)`, `requireAuth(...)`, `requireAdmin(...)`, `requireApiKey(...)`, `RouteAuthPolicy`, `requireMiruPrincipal()`, `SESSION_COOKIE_NAME` (`miru_session`) |
+| Route-tree policy audit | `src/main/kotlin/app/hononeko/miru/auth/RouteAuthPolicyAudit.kt` | `inspectApiRouteAuthPolicies(...)` & `verifyApiRouteAuthPolicies(...)` — walks Ktor `RoutingRoot` to enforce exactly one explicit `RouteAuthPolicy` on every leaf HTTP and SSE handler under `/api` |
 | Role & link modes | `src/main/kotlin/app/hononeko/miru/auth/RoleMode.kt`, `src/main/kotlin/app/hononeko/miru/auth/MediaUserLinkMode.kt` | `RoleMode` (`MANUAL` vs `OIDC_SYNC` for OIDC group syncing); `MediaUserLinkMode` (`MANUAL` vs `AUTO` for email-based linking) |
 | Email auto-linker | `src/main/kotlin/app/hononeko/miru/auth/EmailMediaUserLinker.kt` | Links `OIDC` accounts in `AUTO` mode to media users matching their IdP-verified email; runs on OIDC sign-in, mode toggle, and after every user sync |
 | Passwords | `src/main/kotlin/app/hononeko/miru/auth/PasswordHasher.kt`, `src/main/kotlin/app/hononeko/miru/auth/PasswordPolicy.kt` | Argon2id hashing (BouncyCastle) + password strength rules enforced on setup, password change, and `MIRU_ADMIN_PASSWORD` |

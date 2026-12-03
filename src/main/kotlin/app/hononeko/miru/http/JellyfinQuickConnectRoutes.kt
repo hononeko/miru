@@ -1,10 +1,7 @@
 package app.hononeko.miru.http
 
 import app.hononeko.miru.adapter.jellyfin.JellyfinQuickConnectService
-import app.hononeko.miru.auth.AuthService
-import app.hononeko.miru.auth.MiruRole
-import app.hononeko.miru.auth.authenticated
-import app.hononeko.miru.config.AuthMode
+import app.hononeko.miru.auth.requireAdmin
 import app.hononeko.miru.leadership.LeadershipState
 import io.ktor.server.request.receive
 import io.ktor.server.routing.Route
@@ -14,11 +11,9 @@ import io.ktor.server.routing.route
 
 fun Route.jellyfinQuickConnectRoutes(
     jellyfinQuickConnectService: JellyfinQuickConnectService,
-    authService: AuthService,
-    authMode: AuthMode,
     leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
 ) {
-    authenticated(authService = authService, authMode = authMode, requiredRole = MiruRole.ADMIN) {
+    requireAdmin {
         route("/api/v1/admin/jellyfin") {
             get("/status") {
                 call.respondEither(jellyfinQuickConnectService.getConnectionStatus())

@@ -1,21 +1,122 @@
 package app.hononeko.miru.auth
 
+import app.hononeko.miru.config.AuthConfig
 import app.hononeko.miru.config.AuthMode
+import app.hononeko.miru.config.OidcConfig
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.http.respondError
 import arrow.core.Either
 import io.ktor.http.HttpHeaders
+import io.ktor.server.application.Application
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.application.createRouteScopedPlugin
+import io.ktor.server.application.isHandled
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.RouteSelector
 import io.ktor.server.routing.RouteSelectorEvaluation
 import io.ktor.server.routing.RoutingResolveContext
+import io.ktor.server.routing.application
 import io.ktor.util.AttributeKey
 
 const val SESSION_COOKIE_NAME = "miru_session"
 
 val MiruPrincipalKey = AttributeKey<MiruPrincipal>("MiruPrincipal")
+val MiruAuthContextKey = AttributeKey<MiruAuthContext>("MiruAuthContext")
+val RouteAuthPolicyKey = AttributeKey<RouteAuthPolicy>("MiruRouteAuthPolicy")
+
+private val DEV_BYPASS_PRINCIPAL =
+    MiruPrincipal(
+        accountId = "dev-admin",
+        username = "local-dev",
+        role = MiruRole.ADMIN,
+        authSource = AuthSource.DEV_BYPASS,
+        authProvider = "NONE",
+    )
+
+/**
+ * Explicit route access tier enforced at the Ktor routing boundary.
+ */
+enum class AuthAccess {
+    PUBLIC,
+    AUTHENTICATED,
+    ADMIN,
+    API_KEY_ADMIN,
+}
+
+/**
+ * Auth-mode capabilities checked centrally before route handlers execute.
+ */
+enum class AuthCapability {
+    AUTH_ENABLED,
+    LOCAL_LOGIN,
+    OIDC,
+}
+
+/**
+ * Inspectable authentication and capability policy attached to every guarded API route subtree.
+ */
+data class RouteAuthPolicy(
+    val access: AuthAccess,
+    val capabilities: Set<AuthCapability> = emptySet(),
+) {
+    fun describe(): String =
+        if (capabilities.isEmpty()) {
+            access.name
+        } else {
+            "${access.name}[${capabilities.joinToString(",") { it.name }}]"
+        }
+}
+
+/**
+ * Application-scoped authentication context registered once via [installMiruAuth].
+ */
+data class MiruAuthContext(
+    val authService: AuthService,
+    val authConfig: AuthConfig,
+) {
+    val authMode: AuthMode
+        get() = authConfig.mode
+
+    fun isEnabled(capability: AuthCapability): Boolean =
+        when (capability) {
+            AuthCapability.AUTH_ENABLED -> authConfig.mode != AuthMode.NONE
+            AuthCapability.LOCAL_LOGIN -> authConfig.localLoginEnabled
+            AuthCapability.OIDC -> authConfig.oidcEnabled
+        }
+}
+
+fun Application.installMiruAuth(
+    authService: AuthService,
+    authConfig: AuthConfig,
+) {
+    attributes.put(MiruAuthContextKey, MiruAuthContext(authService = authService, authConfig = authConfig))
+}
+
+/**
+ * Lightweight test helper for isolated route tests that mount individual route modules without booting [miruModule].
+ */
+fun Application.installMiruAuthForTests(
+    authService: AuthService,
+    authMode: AuthMode = AuthMode.LOCAL,
+    allowLocalLogin: Boolean = authMode == AuthMode.LOCAL,
+    oidcEnabled: Boolean = authMode == AuthMode.OIDC,
+    authConfig: AuthConfig =
+        AuthConfig(
+            mode = authMode,
+            allowLocalLogin = allowLocalLogin,
+            oidc = OidcConfig(enabled = oidcEnabled),
+        ),
+) {
+    installMiruAuth(authService = authService, authConfig = authConfig)
+}
+
+fun Application.miruAuthContextOrNull(): MiruAuthContext? =
+    attributes.getOrNull(MiruAuthContextKey)
+
+fun Application.requireMiruAuthContext(): MiruAuthContext =
+    checkNotNull(miruAuthContextOrNull()) {
+        "Miru auth context is not installed on Application; call installMiruAuth(authService, authConfig) before registering routes"
+    }
 
 fun ApplicationCall.miruPrincipalOrNull(): MiruPrincipal? =
     attributes.getOrNull(MiruPrincipalKey)
@@ -24,10 +125,16 @@ fun ApplicationCall.requireMiruPrincipal(): Either<MiruError.Unauthorized, MiruP
     miruPrincipalOrNull()?.let { Either.Right(it) }
         ?: Either.Left(MiruError.Unauthorized("Authentication required"))
 
-class MiruAuthPluginConfig {
-    var authService: AuthService? = null
-    var authMode: AuthMode = AuthMode.LOCAL
-    var requiredRole: MiruRole? = null
+private class MiruAuthPluginConfig {
+    var policy: RouteAuthPolicy = RouteAuthPolicy(AuthAccess.AUTHENTICATED)
+    var authContext: MiruAuthContext? = null
+    var apiKeyOnly: Boolean = false
+    var apiKeyQueryParam: String? = null
+    var missingApiKeyMessage: String = "X-Api-Key header is required"
+    var invalidApiKeyMessage: String? = null
+    var requireAdminRole: Boolean = false
+    var forbiddenMessage: String = "Administrator role is required"
+    var onError: suspend (ApplicationCall, MiruError) -> Unit = { call, error -> call.respondError(error) }
 }
 
 private val MiruAuthPlugin =
@@ -35,64 +142,208 @@ private val MiruAuthPlugin =
         name = "MiruAuthPlugin",
         createConfiguration = ::MiruAuthPluginConfig,
     ) {
-        val authService = requireNotNull(pluginConfig.authService) { "authService must be configured" }
-        val authMode = pluginConfig.authMode
-        val requiredRole = pluginConfig.requiredRole
+        val policy = pluginConfig.policy
+        val authContext = requireNotNull(pluginConfig.authContext) { "authContext must be configured" }
+        val apiKeyOnly = pluginConfig.apiKeyOnly
+        val apiKeyQueryParam = pluginConfig.apiKeyQueryParam
+        val missingApiKeyMessage = pluginConfig.missingApiKeyMessage
+        val invalidApiKeyMessage = pluginConfig.invalidApiKeyMessage
+        val requireAdminRole = pluginConfig.requireAdminRole
+        val forbiddenMessage = pluginConfig.forbiddenMessage
+        val onError = pluginConfig.onError
 
         onCall { call ->
-            if (authMode == AuthMode.NONE) {
-                call.attributes.put(
-                    MiruPrincipalKey,
-                    MiruPrincipal(
-                        accountId = "dev-admin",
-                        username = "local-dev",
-                        role = MiruRole.ADMIN,
-                        authSource = AuthSource.DEV_BYPASS,
-                        authProvider = "NONE",
-                    ),
-                )
+            if (call.isHandled) {
                 return@onCall
             }
 
-            val principal =
-                resolvePrincipal(call, authService).fold(
-                    ifLeft = { error ->
-                        call.respondError(error)
-                        return@onCall
-                    },
-                    ifRight = { it },
-                )
+            if (policy.access != AuthAccess.PUBLIC) {
+                val principal =
+                    if (authContext.authMode == AuthMode.NONE) {
+                        DEV_BYPASS_PRINCIPAL
+                    } else {
+                        val resolved =
+                            if (apiKeyOnly) {
+                                resolveApiKeyPrincipal(
+                                    call = call,
+                                    authService = authContext.authService,
+                                    queryParam = apiKeyQueryParam,
+                                    missingKeyMessage = missingApiKeyMessage,
+                                    invalidKeyMessage = invalidApiKeyMessage,
+                                )
+                            } else {
+                                resolvePrincipal(call, authContext.authService)
+                            }
+                        resolved.fold(
+                            ifLeft = { error ->
+                                onError(call, error)
+                                return@onCall
+                            },
+                            ifRight = { it },
+                        )
+                    }
 
-            if (requiredRole == MiruRole.ADMIN && !principal.isAdmin()) {
-                call.respondError(MiruError.Forbidden("Administrator role is required"))
-                return@onCall
+                if (requireAdminRole && !principal.isAdmin()) {
+                    onError(call, MiruError.Forbidden(forbiddenMessage))
+                    return@onCall
+                }
+
+                call.attributes.put(MiruPrincipalKey, principal)
             }
 
-            call.attributes.put(MiruPrincipalKey, principal)
+            for (capability in policy.capabilities) {
+                if (!authContext.isEnabled(capability)) {
+                    onError(call, capabilityDisabledError(capability))
+                    return@onCall
+                }
+            }
         }
     }
 
-private class TransparentAuthRouteSelector : RouteSelector() {
+internal class AuthPolicyRouteSelector(
+    val policy: RouteAuthPolicy,
+) : RouteSelector() {
     override suspend fun evaluate(
         context: RoutingResolveContext,
         segmentIndex: Int,
     ): RouteSelectorEvaluation = RouteSelectorEvaluation.Transparent
+
+    override fun toString(): String = "authPolicy(${policy.describe()})"
 }
 
-fun Route.authenticated(
-    authService: AuthService,
-    authMode: AuthMode,
-    requiredRole: MiruRole? = null,
+/**
+ * Marks a route subtree as explicitly public (no authentication required), optionally enforcing
+ * auth-mode [capabilities] (such as [AuthCapability.LOCAL_LOGIN] or [AuthCapability.OIDC]).
+ */
+fun Route.publicApi(
+    vararg capabilities: AuthCapability,
+    onError: (suspend (ApplicationCall, MiruError) -> Unit)? = null,
+    build: Route.() -> Unit,
+): Route =
+    applyAuthPolicy(
+        policy = RouteAuthPolicy(access = AuthAccess.PUBLIC, capabilities = capabilities.toSet()),
+        onError = onError,
+        build = build,
+    )
+
+/**
+ * Requires an authenticated Miru principal (`USER` or `ADMIN`) via API key, Bearer token, or session cookie
+ * (or the synthetic admin principal when `AUTH_MODE=none`), optionally enforcing auth-mode [capabilities].
+ */
+fun Route.requireAuth(
+    vararg capabilities: AuthCapability,
+    onError: (suspend (ApplicationCall, MiruError) -> Unit)? = null,
+    build: Route.() -> Unit,
+): Route =
+    applyAuthPolicy(
+        policy = RouteAuthPolicy(access = AuthAccess.AUTHENTICATED, capabilities = capabilities.toSet()),
+        onError = onError,
+        build = build,
+    )
+
+/**
+ * Requires an authenticated `ADMIN` principal (or the synthetic admin principal when `AUTH_MODE=none`),
+ * optionally enforcing auth-mode [capabilities].
+ */
+fun Route.requireAdmin(
+    vararg capabilities: AuthCapability,
+    onError: (suspend (ApplicationCall, MiruError) -> Unit)? = null,
+    build: Route.() -> Unit,
+): Route =
+    applyAuthPolicy(
+        policy = RouteAuthPolicy(access = AuthAccess.ADMIN, capabilities = capabilities.toSet()),
+        requireAdminRole = true,
+        onError = onError,
+        build = build,
+    )
+
+/**
+ * Requires an API key (never session cookies or Bearer tokens) extracted from optional [queryParam] or the
+ * `X-Api-Key` header, enforcing [role] (defaults to [MiruRole.ADMIN]) and optional auth-mode [capabilities].
+ */
+@Suppress("LongParameterList")
+fun Route.requireApiKey(
+    role: MiruRole = MiruRole.ADMIN,
+    vararg capabilities: AuthCapability,
+    queryParam: String? = null,
+    missingKeyMessage: String =
+        if (queryParam != null) {
+            "Parameter $queryParam is required or X-Api-Key header is required"
+        } else {
+            "X-Api-Key header is required"
+        },
+    invalidKeyMessage: String? = null,
+    forbiddenMessage: String = "Administrator role is required",
+    onError: (suspend (ApplicationCall, MiruError) -> Unit)? = null,
     build: Route.() -> Unit,
 ): Route {
-    val protectedRoute = createChild(TransparentAuthRouteSelector())
-    protectedRoute.install(MiruAuthPlugin) {
-        this.authService = authService
-        this.authMode = authMode
-        this.requiredRole = requiredRole
+    val access = if (role == MiruRole.ADMIN) AuthAccess.API_KEY_ADMIN else AuthAccess.AUTHENTICATED
+    return applyAuthPolicy(
+        policy = RouteAuthPolicy(access = access, capabilities = capabilities.toSet()),
+        apiKeyOnly = true,
+        apiKeyQueryParam = queryParam,
+        missingApiKeyMessage = missingKeyMessage,
+        invalidApiKeyMessage = invalidKeyMessage,
+        requireAdminRole = role == MiruRole.ADMIN,
+        forbiddenMessage = forbiddenMessage,
+        onError = onError,
+        build = build,
+    )
+}
+
+@Suppress("LongParameterList")
+private fun Route.applyAuthPolicy(
+    policy: RouteAuthPolicy,
+    apiKeyOnly: Boolean = false,
+    apiKeyQueryParam: String? = null,
+    missingApiKeyMessage: String = "X-Api-Key header is required",
+    invalidApiKeyMessage: String? = null,
+    requireAdminRole: Boolean = false,
+    forbiddenMessage: String = "Administrator role is required",
+    onError: (suspend (ApplicationCall, MiruError) -> Unit)? = null,
+    build: Route.() -> Unit,
+): Route {
+    val policyRoute = createChild(AuthPolicyRouteSelector(policy))
+    policyRoute.attributes.put(RouteAuthPolicyKey, policy)
+
+    if (policy.access != AuthAccess.PUBLIC || policy.capabilities.isNotEmpty()) {
+        val authContext = application.requireMiruAuthContext()
+        policyRoute.install(MiruAuthPlugin) {
+            this.policy = policy
+            this.authContext = authContext
+            this.apiKeyOnly = apiKeyOnly
+            this.apiKeyQueryParam = apiKeyQueryParam
+            this.missingApiKeyMessage = missingApiKeyMessage
+            this.invalidApiKeyMessage = invalidApiKeyMessage
+            this.requireAdminRole = requireAdminRole
+            this.forbiddenMessage = forbiddenMessage
+            if (onError != null) {
+                this.onError = onError
+            }
+        }
     }
-    protectedRoute.build()
-    return protectedRoute
+
+    policyRoute.build()
+    return policyRoute
+}
+
+private suspend fun resolveApiKeyPrincipal(
+    call: ApplicationCall,
+    authService: AuthService,
+    queryParam: String?,
+    missingKeyMessage: String,
+    invalidKeyMessage: String?,
+): Either<MiruError, MiruPrincipal> {
+    val fromQuery = queryParam?.let { name -> call.request.queryParameters[name]?.trim()?.takeIf { it.isNotEmpty() } }
+    val fromHeader = call.request.headers["X-Api-Key"]?.trim()?.takeIf { it.isNotEmpty() }
+    val rawKey = fromQuery ?: fromHeader ?: return Either.Left(MiruError.Unauthorized(missingKeyMessage))
+    return authService.authenticateApiKey(rawKey).mapLeft { error ->
+        if (invalidKeyMessage != null && error is MiruError.Unauthorized) {
+            MiruError.Unauthorized(invalidKeyMessage)
+        } else {
+            error
+        }
+    }
 }
 
 private suspend fun resolvePrincipal(
@@ -126,3 +377,10 @@ private fun extractBearerToken(headerValue: String): String? {
     }
     return headerValue.substring(prefix.length).trim().takeIf { it.isNotEmpty() }
 }
+
+private fun capabilityDisabledError(capability: AuthCapability): MiruError.Conflict =
+    when (capability) {
+        AuthCapability.AUTH_ENABLED -> MiruError.Conflict("Authentication is disabled")
+        AuthCapability.LOCAL_LOGIN -> MiruError.Conflict("Local authentication is disabled")
+        AuthCapability.OIDC -> MiruError.Conflict("OIDC authentication is disabled")
+    }

@@ -1018,7 +1018,7 @@ class AuthRoutesTest :
                     application {
                         miruModule(config = harness.appConfig, authService = harness.authService)
                         routing {
-                            authenticated(authService = harness.authService, authMode = AuthMode.NONE, requiredRole = MiruRole.ADMIN) {
+                            requireAdmin {
                                 get("/test/protected") {
                                     call.respondEither(call.requireMiruPrincipal().map { it.username })
                                 }

@@ -772,7 +772,7 @@ class UnclaimedProfilesTest :
                     client.delete("/api/v1/admin/accounts/${created.id}").status shouldBe HttpStatusCode.NoContent
                 }
 
-                // Standby follower returns 503 on unclaimed mutations.
+                // Standby follower returns 503 on unclaimed mutations (and 409 for /activate when LOCAL_LOGIN is disabled).
                 testApplication {
                     application {
                         miruModule(config = h.appConfig, authService = h.authService, leadershipState = FOLLOWER_STATE)
@@ -787,11 +787,28 @@ class UnclaimedProfilesTest :
                         .post("/api/v1/admin/accounts/any-id/activate") {
                             contentType(ContentType.Application.Json)
                             setBody(MiruJson.encodeToString(ActivateUnclaimedProfileRequest("alex", "StrongPass123!")))
-                        }.status shouldBe HttpStatusCode.ServiceUnavailable
+                        }.status shouldBe HttpStatusCode.Conflict
                     client
                         .post("/api/v1/admin/accounts/any-id/merge") {
                             contentType(ContentType.Application.Json)
                             setBody(MiruJson.encodeToString(MergeUnclaimedProfileRequest("target-id")))
+                        }.status shouldBe HttpStatusCode.ServiceUnavailable
+                }
+            }
+
+            // Standby follower returns 503 on /activate when LOCAL_LOGIN is enabled and caller is an ADMIN.
+            createUnclaimedHarness(mode = AuthMode.LOCAL, allowLocalLogin = true, oidcEnabled = false).use { h ->
+                val adminLogin = h.authService.setupInitialAdmin("admin", "AdminStrongPass123!").shouldBeRight()
+                testApplication {
+                    application {
+                        miruModule(config = h.appConfig, authService = h.authService, leadershipState = FOLLOWER_STATE)
+                    }
+                    val client = createClient { followRedirects = false }
+                    client
+                        .post("/api/v1/admin/accounts/any-id/activate") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            contentType(ContentType.Application.Json)
+                            setBody(MiruJson.encodeToString(ActivateUnclaimedProfileRequest("alex", "StrongPass123!")))
                         }.status shouldBe HttpStatusCode.ServiceUnavailable
                 }
             }

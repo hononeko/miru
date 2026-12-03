@@ -1,11 +1,9 @@
 package app.hononeko.miru.http
 
 import app.hononeko.miru.adapter.MediaServerRegistry
-import app.hononeko.miru.auth.AuthService
-import app.hononeko.miru.auth.MiruRole
-import app.hononeko.miru.auth.authenticated
+import app.hononeko.miru.auth.requireAdmin
+import app.hononeko.miru.auth.requireAuth
 import app.hononeko.miru.auth.requireMiruPrincipal
-import app.hononeko.miru.config.AuthMode
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.leadership.LeadershipState
 import app.hononeko.miru.service.MediaServerManagementService
@@ -22,12 +20,10 @@ import io.ktor.server.routing.post
 
 fun Route.serverRoutes(
     mediaServerRegistry: MediaServerRegistry,
-    authService: AuthService,
-    authMode: AuthMode,
     mediaServerManagementService: MediaServerManagementService? = null,
     leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
 ) {
-    authenticated(authService = authService, authMode = authMode) {
+    requireAuth {
         get("/api/v1/servers") {
             call.response.header(HttpHeaders.CacheControl, "no-store")
             val result =
@@ -39,7 +35,7 @@ fun Route.serverRoutes(
         }
     }
 
-    authenticated(authService = authService, authMode = authMode, requiredRole = MiruRole.ADMIN) {
+    requireAdmin {
         get("/api/v1/admin/servers") {
             call.response.header(HttpHeaders.CacheControl, "no-store")
             call.respondEither(Either.Right(mediaServerRegistry.listAdminServers()))

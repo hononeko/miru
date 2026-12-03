@@ -1,0 +1,719 @@
+package app.hononeko.miru.auth
+
+import app.hononeko.miru.MiruJson
+import app.hononeko.miru.config.AppConfig
+import app.hononeko.miru.config.AuthConfig
+import app.hononeko.miru.config.AuthMode
+import app.hononeko.miru.config.DatabaseConfig
+import app.hononeko.miru.config.JellyfinConfig
+import app.hononeko.miru.config.MetricsConfig
+import app.hononeko.miru.config.OidcConfig
+import app.hononeko.miru.config.PlexConfig
+import app.hononeko.miru.config.ServerConfig
+import app.hononeko.miru.config.SessionConfig
+import app.hononeko.miru.config.TautulliCompatConfig
+import app.hononeko.miru.createAnalyticsServices
+import app.hononeko.miru.createCoreServiceWiring
+import app.hononeko.miru.createMediaServerManagementService
+import app.hononeko.miru.createMetricsRuntime
+import app.hononeko.miru.createTautulliImporterService
+import app.hononeko.miru.http.ActivateUnclaimedProfileRequest
+import app.hononeko.miru.http.ChangePasswordRequest
+import app.hononeko.miru.http.CreateAccountRequest
+import app.hononeko.miru.http.LoginRequest
+import app.hononeko.miru.http.SetupAdminRequest
+import app.hononeko.miru.http.openApiRoutes
+import app.hononeko.miru.http.respondError
+import app.hononeko.miru.http.shouldBeProblem
+import app.hononeko.miru.http.systemUpdateRoutes
+import app.hononeko.miru.initOidcServices
+import app.hononeko.miru.miruModule
+import app.hononeko.miru.persistence.DatabaseFactory
+import app.hononeko.miru.persistence.DatabaseHandle
+import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
+import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
+import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
+import app.hononeko.miru.persistence.repository.ExposedUserPreferencesRepository
+import app.hononeko.miru.persistence.repository.ExposedUserRepository
+import app.hononeko.miru.analytics.cache.StatsResultCache
+import app.hononeko.miru.persistence.repository.CachingMediaServerRepository
+import app.hononeko.miru.service.ReleaseCheckService
+import io.kotest.assertions.arrow.core.shouldBeRight
+import io.kotest.assertions.throwables.shouldThrow
+import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.collections.shouldBeEmpty
+import io.kotest.matchers.collections.shouldContain
+import io.kotest.matchers.collections.shouldNotBeEmpty
+import io.kotest.matchers.nulls.shouldBeNull
+import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
+import io.ktor.client.request.cookie
+import io.ktor.client.request.get
+import io.ktor.client.request.header
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.contentType
+import io.ktor.serialization.kotlinx.json.json
+import io.ktor.server.application.install
+import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.server.response.respondText
+import io.ktor.server.routing.get
+import io.ktor.server.routing.route
+import io.ktor.server.routing.routing
+import io.ktor.server.sse.SSE
+import io.ktor.server.sse.sse
+import io.ktor.server.testing.testApplication
+import kotlinx.serialization.encodeToString
+import java.nio.file.Files
+import java.nio.file.Path
+
+private const val TEST_SESSION_SECRET = "route-auth-policy-test-secret-32-chars!!"
+
+private class PolicyTestHarness(
+    val tempDir: Path,
+    val dbHandle: DatabaseHandle,
+    val authService: AuthService,
+    val appConfig: AppConfig,
+) : AutoCloseable {
+    override fun close() {
+        dbHandle.close()
+        tempDir.toFile().deleteRecursively()
+    }
+}
+
+private fun createPolicyHarness(
+    mode: AuthMode = AuthMode.LOCAL,
+    allowLocalLogin: Boolean = mode == AuthMode.LOCAL,
+    oidcEnabled: Boolean = mode == AuthMode.OIDC,
+    tautulliCompatEnabled: Boolean = false,
+): PolicyTestHarness {
+    val dir = Files.createTempDirectory("miru-route-policy-test-")
+    val dbPath = dir.resolve("miru.db").toString()
+    val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dbPath)).shouldBeRight()
+    val authConfig =
+        AuthConfig(
+            mode = mode,
+            sessionSecret = if (mode == AuthMode.NONE) "" else TEST_SESSION_SECRET,
+            allowLocalLogin = allowLocalLogin,
+            oidc =
+                OidcConfig(
+                    enabled = oidcEnabled,
+                    issuerUrl = if (oidcEnabled) "https://idp.miru.test" else "",
+                    clientId = if (oidcEnabled) "miru-client" else "",
+                    clientSecret = if (oidcEnabled) "miru-secret" else "",
+                    redirectUri = if (oidcEnabled) "https://miru.local/api/v1/auth/oidc/callback" else "",
+                    adminGroups = if (oidcEnabled) setOf("admins") else emptySet(),
+                ),
+        )
+    val authService =
+        AuthService(
+            accountRepository = ExposedAuthAccountRepository(handle),
+            sessionRepository = ExposedAuthSessionRepository(handle),
+            apiKeyRepository = ExposedApiKeyRepository(handle),
+            userRepository = ExposedUserRepository(handle),
+            passwordHasher = Argon2idPasswordHasher(Argon2Params(memoryKb = 1024, iterations = 1, parallelism = 1)),
+            authConfig = authConfig,
+            preferencesRepository = ExposedUserPreferencesRepository(handle),
+        )
+    val appConfig =
+        AppConfig(
+            server = ServerConfig(host = "127.0.0.1", port = 8080),
+            database = DatabaseConfig.Sqlite(dbPath),
+            plex = PlexConfig(baseUrl = "", token = ""),
+            jellyfin = JellyfinConfig(baseUrl = "", apiKey = ""),
+            session = SessionConfig(),
+            auth = authConfig,
+            tautulliCompat = TautulliCompatConfig(enabled = tautulliCompatEnabled),
+        )
+    return PolicyTestHarness(dir, handle, authService, appConfig)
+}
+
+class RouteAuthPolicyTest :
+    FunSpec({
+        test("full miruModule passes fail-closed route-tree policy audit with all routes and SSE mounted") {
+            val dir = Files.createTempDirectory("miru-full-audit-test-")
+            val staticDir = Files.createDirectory(dir.resolve("static"))
+            Files.writeString(staticDir.resolve("index.html"), "<!doctype html><html><body>Miru</body></html>")
+            val dbPath = dir.resolve("miru.db").toString()
+            val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dbPath)).shouldBeRight()
+            try {
+                val authConfig =
+                    AuthConfig(
+                        mode = AuthMode.LOCAL,
+                        sessionSecret = TEST_SESSION_SECRET,
+                        allowLocalLogin = true,
+                        oidc =
+                            OidcConfig(
+                                enabled = true,
+                                issuerUrl = "https://idp.miru.test",
+                                clientId = "miru-client",
+                                clientSecret = "miru-secret",
+                                redirectUri = "https://miru.local/api/v1/auth/oidc/callback",
+                                adminGroups = setOf("admins"),
+                            ),
+                    )
+                val appConfig =
+                    AppConfig(
+                        server = ServerConfig(host = "127.0.0.1", port = 8080, staticWebDir = staticDir.toString()),
+                        database = DatabaseConfig.Sqlite(dbPath),
+                        plex = PlexConfig(baseUrl = "", token = ""),
+                        jellyfin = JellyfinConfig(baseUrl = "", apiKey = ""),
+                        session = SessionConfig(),
+                        auth = authConfig,
+                        tautulliCompat = TautulliCompatConfig(enabled = true),
+                        metrics = MetricsConfig(enabled = true, host = "127.0.0.1", port = 8080),
+                    )
+                val statsCache = StatsResultCache(maxBytes = StatsResultCache.megabytes(1), ttlMs = 60_000L)
+                val serverRepo = CachingMediaServerRepository(ExposedMediaServerRepository(handle))
+                val userRepo = ExposedUserRepository(handle)
+                val historyRepo = ExposedPlaybackHistoryRepository(handle)
+                val accountRepo = ExposedAuthAccountRepository(handle)
+                val sessionRepo = ExposedAuthSessionRepository(handle)
+                val prefsRepo = ExposedUserPreferencesRepository(handle)
+                val emailLinker = EmailMediaUserLinker(accountRepo, userRepo, authConfig)
+                val authService =
+                    AuthService(
+                        accountRepository = accountRepo,
+                        sessionRepository = sessionRepo,
+                        apiKeyRepository = ExposedApiKeyRepository(handle),
+                        userRepository = userRepo,
+                        passwordHasher = Argon2idPasswordHasher(Argon2Params(memoryKb = 1024, iterations = 1, parallelism = 1)),
+                        authConfig = authConfig,
+                        preferencesRepository = prefsRepo,
+                        emailLinker = emailLinker,
+                    )
+                val wiring =
+                    createCoreServiceWiring(
+                        appConfig = appConfig,
+                        appVersion = "test",
+                        databaseHandle = handle,
+                        mediaServerRepository = serverRepo,
+                        userRepository = userRepo,
+                        playbackHistoryRepository = historyRepo,
+                        sessionRepository = sessionRepo,
+                        emailLinker = emailLinker,
+                        accountRepository = accountRepo,
+                    )
+                val (oidcClient, oidcAuthService) =
+                    initOidcServices(appConfig, authService, accountRepo, emailLinker, wiring.webhookBundle.rail)
+                val importerService = createTautulliImporterService(serverRepo, userRepo, historyRepo, appConfig, accountRepo) {}
+                val analyticsServices =
+                    createAnalyticsServices(
+                        playbackHistoryRepository = historyRepo,
+                        userRepository = userRepo,
+                        mediaServerRepository = serverRepo,
+                        accountRepository = accountRepo,
+                        statsCache = statsCache,
+                        libraryRepository = wiring.libraryRepository,
+                        userPreferencesRepository = prefsRepo,
+                    )
+                val metricsRuntime =
+                    createMetricsRuntime(
+                        appConfig = appConfig,
+                        plexRuntimeManager = wiring.plexRuntimeManager,
+                        libraryRepository = wiring.libraryRepository,
+                        mediaServerRepository = serverRepo,
+                        libraryStatsCollector = wiring.syncServices.libraryStatsCollector,
+                        mediaServerRegistry = wiring.mediaServerRegistry,
+                    )
+                val serverManagement =
+                    createMediaServerManagementService(appConfig, wiring, serverRepo, metricsRuntime, authService)
+
+                try {
+                    lateinit var audited: List<AuditedApiRoute>
+                    testApplication {
+                        application {
+                            miruModule(
+                                config = appConfig,
+                                appVersion = "test",
+                                authService = authService,
+                                oidcAuthService = oidcAuthService,
+                                artworkProxyService = wiring.artworkProxyService,
+                                streamsAndUsersService = wiring.streamsAndUsersService,
+                                streamControlService = wiring.streamControlService,
+                                webhookService = wiring.webhookBundle.service,
+                                sessionEvents = wiring.mediaServerRegistry.sessionEvents,
+                                analyticsServices = analyticsServices,
+                                libraryQueryService = wiring.libraryQueryService,
+                                librarySyncTrigger = wiring.syncServices.compositeLibrarySyncTrigger,
+                                mediaDetailsService = wiring.mediaDetailsService,
+                                tautulliImporterService = importerService,
+                                tautulliCompatService = wiring.tautulliCompatService,
+                                plexOAuthService = wiring.plexOAuthService,
+                                jellyfinQuickConnectService = wiring.jellyfinQuickConnectService,
+                                metricsService = metricsRuntime?.service,
+                                mediaServerRegistry = wiring.mediaServerRegistry,
+                                mediaServerManagementService = serverManagement,
+                                releaseCheckService = wiring.releaseCheckService,
+                                scheduledJobService = wiring.syncServices.scheduledJobService,
+                            )
+                            audited = verifyApiRouteAuthPolicies(this)
+                        }
+                        startApplication()
+                    }
+
+                    audited.shouldNotBeEmpty()
+                    val byKey = audited.associateBy { "${it.method} ${it.path}" }
+
+                    // Public routes (no capabilities)
+                    byKey["GET /api/v1/openapi.yaml"]?.policy shouldBe RouteAuthPolicy(AuthAccess.PUBLIC)
+                    byKey["GET /api/v1/auth/providers"]?.policy shouldBe RouteAuthPolicy(AuthAccess.PUBLIC)
+                    byKey["POST /api/v1/auth/logout"]?.policy shouldBe RouteAuthPolicy(AuthAccess.PUBLIC)
+                    byKey["GET /api/v1/auth/oidc/logout"]?.policy shouldBe RouteAuthPolicy(AuthAccess.PUBLIC)
+
+                    // Capability-gated public routes
+                    byKey["POST /api/v1/auth/setup"]?.policy shouldBe
+                        RouteAuthPolicy(AuthAccess.PUBLIC, setOf(AuthCapability.LOCAL_LOGIN))
+                    byKey["POST /api/v1/auth/login"]?.policy shouldBe
+                        RouteAuthPolicy(AuthAccess.PUBLIC, setOf(AuthCapability.LOCAL_LOGIN))
+                    byKey["GET /api/v1/auth/oidc/login"]?.policy shouldBe
+                        RouteAuthPolicy(AuthAccess.PUBLIC, setOf(AuthCapability.OIDC))
+                    byKey["GET /api/v1/auth/oidc/callback"]?.policy shouldBe
+                        RouteAuthPolicy(AuthAccess.PUBLIC, setOf(AuthCapability.OIDC))
+
+                    // Authenticated routes (including SSE and LOCAL_LOGIN-gated password route)
+                    byKey["GET /api/v1/auth/me"]?.policy shouldBe RouteAuthPolicy(AuthAccess.AUTHENTICATED)
+                    byKey["POST /api/v1/auth/me/password"]?.policy shouldBe
+                        RouteAuthPolicy(AuthAccess.AUTHENTICATED, setOf(AuthCapability.LOCAL_LOGIN))
+                    byKey["GET /api/v1/streams"]?.policy shouldBe RouteAuthPolicy(AuthAccess.AUTHENTICATED)
+                    byKey["GET /api/v1/streams/events"]?.policy shouldBe RouteAuthPolicy(AuthAccess.AUTHENTICATED)
+                    byKey["GET /api/v1/servers"]?.policy shouldBe RouteAuthPolicy(AuthAccess.AUTHENTICATED)
+                    byKey["GET /api/v1/history"]?.policy shouldBe RouteAuthPolicy(AuthAccess.AUTHENTICATED)
+                    byKey["GET /api/v1/libraries"]?.policy shouldBe RouteAuthPolicy(AuthAccess.AUTHENTICATED)
+                    byKey["GET /api/v1/media/{ratingKey}"]?.policy shouldBe RouteAuthPolicy(AuthAccess.AUTHENTICATED)
+                    byKey["GET /api/v1/media/{ratingKey}/thumb"]?.policy shouldBe RouteAuthPolicy(AuthAccess.AUTHENTICATED)
+
+                    // Admin routes (including LOCAL_LOGIN-gated account creation & activation)
+                    byKey["GET /api/v1/admin/accounts"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
+                    byKey["POST /api/v1/admin/accounts"]?.policy shouldBe
+                        RouteAuthPolicy(AuthAccess.ADMIN, setOf(AuthCapability.LOCAL_LOGIN))
+                    byKey["POST /api/v1/admin/accounts/{id}/activate"]?.policy shouldBe
+                        RouteAuthPolicy(AuthAccess.ADMIN, setOf(AuthCapability.LOCAL_LOGIN))
+                    byKey["POST /api/v1/admin/accounts/unclaimed"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
+                    byKey["GET /api/v1/admin/system/update"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
+                    byKey["GET /api/v1/admin/jobs"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
+                    byKey["GET /api/v1/admin/webhooks"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
+                    byKey["POST /api/v1/streams/{sessionId}/terminate"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
+                    byKey["POST /api/v1/libraries/sync"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
+                    byKey["POST /api/v1/admin/imports/tautulli/uploads"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
+
+                    // API-key-only Tautulli v2 route
+                    byKey["GET /api/v2"]?.policy shouldBe RouteAuthPolicy(AuthAccess.API_KEY_ADMIN)
+
+                    // Non-/api routes are not in the API audit list
+                    audited.map { it.path }.none { it == "/healthz" || it == "/readyz" || it == "/metrics" } shouldBe true
+                } finally {
+                    oidcClient?.close()
+                    wiring.plexOAuthHttpClient.close()
+                    wiring.jellyfinQuickConnectHttpClient.close()
+                    wiring.webhookBundle.httpClient.close()
+                    wiring.releaseCheckHttpClient.close()
+                }
+            } finally {
+                handle.close()
+                dir.toFile().deleteRecursively()
+            }
+        }
+
+        test("fail-closed route-tree audit rejects unguarded HTTP and SSE /api routes and conflicting nested policies") {
+            createPolicyHarness().use { h ->
+                // 1. Unguarded HTTP /api route fails audit
+                testApplication {
+                    application {
+                        installMiruAuthForTests(h.authService)
+                        routing {
+                            get("/healthz") { call.respondText("ok") }
+                            get("/api/v1/unguarded") { call.respondText("oops") }
+                        }
+                        val ex = shouldThrow<IllegalStateException> { verifyApiRouteAuthPolicies(this) }
+                        ex.message shouldContain "GET /api/v1/unguarded"
+                        ex.message shouldContain "missing explicit RouteAuthPolicy"
+                    }
+                    startApplication()
+                }
+
+                // 2. Unguarded SSE /api route fails audit
+                testApplication {
+                    application {
+                        install(SSE)
+                        installMiruAuthForTests(h.authService)
+                        routing {
+                            sse("/api/v1/unguarded/events") {}
+                        }
+                        val ex = shouldThrow<IllegalStateException> { verifyApiRouteAuthPolicies(this) }
+                        ex.message shouldContain "/api/v1/unguarded/events"
+                        ex.message shouldContain "missing explicit RouteAuthPolicy"
+                    }
+                    startApplication()
+                }
+
+                // 3. Conflicting/nested policies fail audit
+                testApplication {
+                    application {
+                        installMiruAuthForTests(h.authService)
+                        routing {
+                            requireAdmin {
+                                route("/api/v1/nested") {
+                                    publicApi {
+                                        get("/conflict") { call.respondText("bad") }
+                                    }
+                                }
+                            }
+                            requireAuth {
+                                requireAdmin {
+                                    get("/api/v1/double-wrapped") { call.respondText("bad") }
+                                }
+                            }
+                        }
+                        val report = inspectApiRouteAuthPolicies(this)
+                        report.auditedRoutes.shouldBeEmpty()
+                        report.violations.map { "${it.method} ${it.path}" } shouldContain "GET /api/v1/nested/conflict"
+                        report.violations.map { "${it.method} ${it.path}" } shouldContain "GET /api/v1/double-wrapped"
+                        val ex = shouldThrow<IllegalStateException> { verifyApiRouteAuthPolicies(this) }
+                        ex.message shouldContain "conflicting/nested RouteAuthPolicy"
+                        ex.message shouldContain "ADMIN -> PUBLIC"
+                        ex.message shouldContain "AUTHENTICATED -> ADMIN"
+                    }
+                    startApplication()
+                }
+
+                // 4. App with no RoutingRoot returns empty audit report cleanly
+                testApplication {
+                    application {
+                        inspectApiRouteAuthPolicies(this).let { report ->
+                            report.auditedRoutes.shouldBeEmpty()
+                            report.violations.shouldBeEmpty()
+                        }
+                    }
+                    startApplication()
+                }
+            }
+        }
+
+        test("fails fast when protected routes are registered without installMiruAuth, while plain publicApi needs no auth context") {
+            testApplication {
+                application {
+                    install(ContentNegotiation) { json(MiruJson) }
+                    routing {
+                        openApiRoutes()
+                    }
+                    verifyApiRouteAuthPolicies(this).map { it.path } shouldContain "/api/v1/openapi.yaml"
+                }
+                client.get("/api/v1/openapi.yaml").status shouldBe HttpStatusCode.OK
+            }
+
+            testApplication {
+                application {
+                    routing {
+                        shouldThrow<IllegalStateException> {
+                            requireAuth {
+                                get("/api/v1/missing-context") { call.respondText("never") }
+                            }
+                        }.message shouldContain "installMiruAuth"
+
+                        shouldThrow<IllegalStateException> {
+                            publicApi(AuthCapability.OIDC) {
+                                get("/api/v1/missing-context-cap") { call.respondText("never") }
+                            }
+                        }.message shouldContain "installMiruAuth"
+                    }
+                }
+                startApplication()
+            }
+        }
+
+        test("installMiruAuthForTests supports isolated route modules and enforces all policy tiers and requireApiKey modes") {
+            createPolicyHarness(mode = AuthMode.LOCAL).use { h ->
+                val adminLogin = h.authService.setupInitialAdmin("admin", "Admin-strong-password-1").shouldBeRight()
+                val viewer = h.authService.createAccount("viewer", "Viewer-strong-password-1", role = MiruRole.USER).shouldBeRight()
+                val adminKey =
+                    h.authService
+                        .createApiKey(adminLogin.principal.accountId, "admin-key", role = MiruRole.ADMIN)
+                        .shouldBeRight()
+                        .rawKey
+                val userKey =
+                    h.authService
+                        .createApiKey(viewer.account.id, "viewer-key", role = MiruRole.USER)
+                        .shouldBeRight()
+                        .rawKey
+
+                testApplication {
+                    application {
+                        install(ContentNegotiation) { json(MiruJson) }
+                        installMiruAuthForTests(h.authService, authMode = AuthMode.LOCAL)
+                        routing {
+                            systemUpdateRoutes(
+                                ReleaseCheckService(
+                                    currentVersion = "1.0.0",
+                                    enabled = false,
+                                    httpClientProvider = { error("not used") },
+                                ),
+                            )
+                            publicApi {
+                                get("/api/v1/test/public") {
+                                    call.miruPrincipalOrNull().shouldBeNull()
+                                    call.respondText("public-ok")
+                                }
+                            }
+                            requireAuth {
+                                get("/api/v1/test/auth") {
+                                    call.respondText(call.requireMiruPrincipal().shouldBeRight().username)
+                                }
+                            }
+                            requireApiKey(role = MiruRole.ADMIN) {
+                                get("/api/v1/test/key-admin") {
+                                    call.respondText(call.requireMiruPrincipal().shouldBeRight().username)
+                                }
+                            }
+                            requireApiKey(role = MiruRole.USER) {
+                                get("/api/v1/test/key-user") {
+                                    call.respondText(call.requireMiruPrincipal().shouldBeRight().username)
+                                }
+                            }
+                            requireApiKey(
+                                role = MiruRole.ADMIN,
+                                queryParam = "apikey",
+                                invalidKeyMessage = "Custom invalid key",
+                                forbiddenMessage = "Custom forbidden",
+                                onError = { call, error ->
+                                    call.respondError(error)
+                                },
+                            ) {
+                                get("/api/v1/test/key-custom") {
+                                    call.respondText("custom-ok")
+                                }
+                            }
+                        }
+                        verifyApiRouteAuthPolicies(this)
+                    }
+
+                    // Public
+                    client.get("/api/v1/test/public").status shouldBe HttpStatusCode.OK
+
+                    // requireAuth: Bearer, X-Api-Key, cookie, invalid Bearer
+                    client.get("/api/v1/test/auth").status shouldBe HttpStatusCode.Unauthorized
+                    client
+                        .get("/api/v1/test/auth") { header(HttpHeaders.Authorization, "Basic abc") }
+                        .shouldBeProblem(HttpStatusCode.Unauthorized)
+                        .detail shouldContain "Invalid Authorization header"
+                    client
+                        .get("/api/v1/test/auth") { header(HttpHeaders.Authorization, "Bearer $userKey") }
+                        .also { it.status shouldBe HttpStatusCode.OK }
+                        .bodyAsText() shouldBe "viewer"
+                    client
+                        .get("/api/v1/test/auth") { cookie(SESSION_COOKIE_NAME, adminLogin.signedToken) }
+                        .also { it.status shouldBe HttpStatusCode.OK }
+                        .bodyAsText() shouldBe "admin"
+
+                    // requireAdmin on isolated systemUpdateRoutes
+                    client.get("/api/v1/admin/system/update").status shouldBe HttpStatusCode.Unauthorized
+                    client
+                        .get("/api/v1/admin/system/update") { header("X-Api-Key", userKey) }
+                        .status shouldBe HttpStatusCode.Forbidden
+                    client
+                        .get("/api/v1/admin/system/update") { header("X-Api-Key", adminKey) }
+                        .status shouldBe HttpStatusCode.OK
+
+                    // requireApiKey (header-only ADMIN)
+                    client
+                        .get("/api/v1/test/key-admin")
+                        .shouldBeProblem(HttpStatusCode.Unauthorized)
+                        .detail shouldBe "X-Api-Key header is required"
+                    client
+                        .get("/api/v1/test/key-admin") { cookie(SESSION_COOKIE_NAME, adminLogin.signedToken) }
+                        .status shouldBe HttpStatusCode.Unauthorized
+                    client
+                        .get("/api/v1/test/key-admin") { header(HttpHeaders.Authorization, "Bearer $adminKey") }
+                        .status shouldBe HttpStatusCode.Unauthorized
+                    client
+                        .get("/api/v1/test/key-admin") { header("X-Api-Key", userKey) }
+                        .shouldBeProblem(HttpStatusCode.Forbidden)
+                        .detail shouldBe "Administrator role is required"
+                    client
+                        .get("/api/v1/test/key-admin") { header("X-Api-Key", adminKey) }
+                        .status shouldBe HttpStatusCode.OK
+
+                    // requireApiKey (USER role)
+                    client
+                        .get("/api/v1/test/key-user") { header("X-Api-Key", userKey) }
+                        .also { it.status shouldBe HttpStatusCode.OK }
+                        .bodyAsText() shouldBe "viewer"
+                    client
+                        .get("/api/v1/test/key-user") { cookie(SESSION_COOKIE_NAME, adminLogin.signedToken) }
+                        .status shouldBe HttpStatusCode.Unauthorized
+
+                    // requireApiKey (queryParam + custom messages)
+                    client
+                        .get("/api/v1/test/key-custom")
+                        .shouldBeProblem(HttpStatusCode.Unauthorized)
+                        .detail shouldBe "Parameter apikey is required or X-Api-Key header is required"
+                    client
+                        .get("/api/v1/test/key-custom?apikey=bad")
+                        .shouldBeProblem(HttpStatusCode.Unauthorized)
+                        .detail shouldBe "Custom invalid key"
+                    client
+                        .get("/api/v1/test/key-custom?apikey=$userKey")
+                        .shouldBeProblem(HttpStatusCode.Forbidden)
+                        .detail shouldBe "Custom forbidden"
+                    client
+                        .get("/api/v1/test/key-custom?apikey=$adminKey")
+                        .status shouldBe HttpStatusCode.OK
+                }
+            }
+        }
+
+        test("enforces AUTH_ENABLED, LOCAL_LOGIN, and OIDC capabilities centrally with 401/403 precedence and OIDC HTML redirect") {
+            // 1. AUTH_MODE=NONE: AUTH_ENABLED, LOCAL_LOGIN, OIDC all rejected with 409; OIDC callback HTML redirects
+            createPolicyHarness(mode = AuthMode.NONE, allowLocalLogin = false, oidcEnabled = false).use { h ->
+                testApplication {
+                    application {
+                        miruModule(config = h.appConfig, authService = h.authService)
+                        routing {
+                            requireAuth(AuthCapability.AUTH_ENABLED) {
+                                get("/api/v1/test/auth-enabled-only") { call.respondText("ok") }
+                            }
+                        }
+                        verifyApiRouteAuthPolicies(this)
+                    }
+                    val noRedirectClient = createClient { followRedirects = false }
+
+                    noRedirectClient
+                        .get("/api/v1/test/auth-enabled-only")
+                        .shouldBeProblem(HttpStatusCode.Conflict)
+                        .detail shouldContain "Authentication is disabled"
+
+                    noRedirectClient
+                        .post("/api/v1/auth/setup") {
+                            contentType(ContentType.Application.Json)
+                            setBody(MiruJson.encodeToString(SetupAdminRequest("admin", "Strong-password-123")))
+                        }.shouldBeProblem(HttpStatusCode.Conflict)
+                        .detail shouldBe "Local authentication is disabled"
+
+                    noRedirectClient
+                        .post("/api/v1/auth/login") {
+                            contentType(ContentType.Application.Json)
+                            setBody(MiruJson.encodeToString(LoginRequest("admin", "Strong-password-123")))
+                        }.shouldBeProblem(HttpStatusCode.Conflict)
+                        .detail shouldBe "Local authentication is disabled"
+
+                    noRedirectClient
+                        .post("/api/v1/auth/me/password") {
+                            contentType(ContentType.Application.Json)
+                            setBody(MiruJson.encodeToString(ChangePasswordRequest("old", "New-strong-password-1")))
+                        }.shouldBeProblem(HttpStatusCode.Conflict)
+                        .detail shouldBe "Local authentication is disabled"
+
+                    noRedirectClient
+                        .post("/api/v1/admin/accounts") {
+                            contentType(ContentType.Application.Json)
+                            setBody(MiruJson.encodeToString(CreateAccountRequest("bob", "Strong-password-123")))
+                        }.shouldBeProblem(HttpStatusCode.Conflict)
+                        .detail shouldBe "Local authentication is disabled"
+
+                    noRedirectClient
+                        .post("/api/v1/admin/accounts/some-id/activate") {
+                            contentType(ContentType.Application.Json)
+                            setBody(MiruJson.encodeToString(ActivateUnclaimedProfileRequest("bob", "Strong-password-123")))
+                        }.shouldBeProblem(HttpStatusCode.Conflict)
+                        .detail shouldBe "Local authentication is disabled"
+
+                    noRedirectClient
+                        .get("/api/v1/auth/oidc/login")
+                        .shouldBeProblem(HttpStatusCode.Conflict)
+                        .detail shouldBe "OIDC authentication is disabled"
+
+                    // API client calling /oidc/callback gets RFC 7807 409 Conflict
+                    noRedirectClient
+                        .get("/api/v1/auth/oidc/callback")
+                        .shouldBeProblem(HttpStatusCode.Conflict)
+                        .detail shouldBe "OIDC authentication is disabled"
+
+                    // Browser calling /oidc/callback with Accept: text/html gets 302 redirect to /login?error=oidc_error
+                    val htmlCallback =
+                        noRedirectClient.get("/api/v1/auth/oidc/callback") {
+                            header(HttpHeaders.Accept, "text/html,application/xhtml+xml")
+                        }
+                    htmlCallback.status shouldBe HttpStatusCode.Found
+                    htmlCallback.headers[HttpHeaders.Location] shouldBe "/login?error=oidc_error"
+                }
+            }
+
+            // 2. AUTH_MODE=OIDC (local login disabled): 401/403 run before 409 on protected routes, AUTH_ENABLED passes
+            createPolicyHarness(mode = AuthMode.OIDC, allowLocalLogin = false, oidcEnabled = true).use { h ->
+                val adminRecord =
+                    h.authService
+                        .createAccount("tempadmin", "Admin-strong-password-1", role = MiruRole.ADMIN)
+                        .shouldBeRight()
+                        .account
+                val userRecord =
+                    h.authService
+                        .createAccount("tempuser", "User-strong-password-1", role = MiruRole.USER)
+                        .shouldBeRight()
+                        .account
+                val adminKey =
+                    h.authService.createApiKey(adminRecord.id, "admin-key", role = MiruRole.ADMIN).shouldBeRight().rawKey
+                val userKey =
+                    h.authService.createApiKey(userRecord.id, "user-key", role = MiruRole.USER).shouldBeRight().rawKey
+
+                testApplication {
+                    application {
+                        miruModule(config = h.appConfig, authService = h.authService)
+                        routing {
+                            requireAuth(AuthCapability.AUTH_ENABLED) {
+                                get("/api/v1/test/auth-enabled-only") { call.respondText("ok") }
+                            }
+                        }
+                        verifyApiRouteAuthPolicies(this)
+                    }
+
+                    // AUTH_ENABLED passes for authenticated caller in OIDC mode
+                    client
+                        .get("/api/v1/test/auth-enabled-only") { header("X-Api-Key", userKey) }
+                        .status shouldBe HttpStatusCode.OK
+
+                    // Unauthenticated caller gets 401 (not 409) on LOCAL_LOGIN-gated protected routes
+                    client
+                        .post("/api/v1/auth/me/password") {
+                            contentType(ContentType.Application.Json)
+                            setBody(MiruJson.encodeToString(ChangePasswordRequest("old", "New-strong-password-1")))
+                        }.status shouldBe HttpStatusCode.Unauthorized
+                    client
+                        .post("/api/v1/admin/accounts") {
+                            contentType(ContentType.Application.Json)
+                            setBody(MiruJson.encodeToString(CreateAccountRequest("bob", "Strong-password-123")))
+                        }.status shouldBe HttpStatusCode.Unauthorized
+
+                    // USER caller gets 403 (not 409) on LOCAL_LOGIN-gated admin route
+                    client
+                        .post("/api/v1/admin/accounts") {
+                            header("X-Api-Key", userKey)
+                            contentType(ContentType.Application.Json)
+                            setBody(MiruJson.encodeToString(CreateAccountRequest("bob", "Strong-password-123")))
+                        }.status shouldBe HttpStatusCode.Forbidden
+
+                    // ADMIN caller gets 409 Conflict from LOCAL_LOGIN capability gate
+                    client
+                        .post("/api/v1/admin/accounts") {
+                            header("X-Api-Key", adminKey)
+                            contentType(ContentType.Application.Json)
+                            setBody(MiruJson.encodeToString(CreateAccountRequest("bob", "Strong-password-123")))
+                        }.shouldBeProblem(HttpStatusCode.Conflict)
+                        .detail shouldBe "Local authentication is disabled"
+
+                    client
+                        .post("/api/v1/auth/me/password") {
+                            header("X-Api-Key", userKey)
+                            contentType(ContentType.Application.Json)
+                            setBody(MiruJson.encodeToString(ChangePasswordRequest("old", "New-strong-password-1")))
+                        }.shouldBeProblem(HttpStatusCode.Conflict)
+                        .detail shouldBe "Local authentication is disabled"
+                }
+            }
+        }
+    })

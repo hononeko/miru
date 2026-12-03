@@ -12,6 +12,7 @@ import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.model.AuthSessionRecord
 import app.hononeko.miru.persistence.model.AvatarMutation
 import app.hononeko.miru.persistence.model.DisplayNameMutation
+import app.hononeko.miru.persistence.model.PROVIDER_NONE
 import app.hononeko.miru.persistence.model.PROVIDER_UNCLAIMED
 import app.hononeko.miru.persistence.model.SessionAuthContext
 import app.hononeko.miru.persistence.model.UserPreferencesRecord
@@ -32,10 +33,11 @@ import org.jetbrains.exposed.v1.core.isNotNull
 import org.jetbrains.exposed.v1.core.isNull
 import org.jetbrains.exposed.v1.core.lessEq
 import org.jetbrains.exposed.v1.core.longParam
-import org.jetbrains.exposed.v1.core.neq
+import org.jetbrains.exposed.v1.core.notInList
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.deleteWhere
 import org.jetbrains.exposed.v1.jdbc.insert
+import org.jetbrains.exposed.v1.jdbc.insertIgnore
 import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.update
@@ -47,9 +49,15 @@ private const val AUTO_LINK_MODE = "AUTO"
 /** Stored value of `auth_accounts.role_mode` for accounts whose role an SSO sign-in sets from their groups. */
 private const val AUTO_ROLE_MODE = "AUTO"
 
+/** Non-login `auth_provider` values excluded from login-account and admin-count queries. */
+private val NON_LOGIN_PROVIDERS = listOf(PROVIDER_UNCLAIMED, PROVIDER_NONE)
+
 @Suppress("TooManyFunctions")
 interface AuthAccountRepository {
     suspend fun insert(account: AuthAccountRecord): Either<MiruError.PersistenceError, AuthAccountRecord>
+
+    /** Race-safe insert-if-absent (`INSERT OR IGNORE` / `ON CONFLICT DO NOTHING`); returns true if inserted. */
+    suspend fun insertIfAbsent(account: AuthAccountRecord): Either<MiruError.PersistenceError, Boolean>
 
     suspend fun findById(id: String): Either<MiruError.PersistenceError, AuthAccountRecord?>
 
@@ -86,12 +94,20 @@ interface AuthAccountRepository {
 
     suspend fun count(): Either<MiruError.PersistenceError, Long>
 
-    /** Counts accounts that can sign in (`auth_provider != 'UNCLAIMED'`). */
+    /** Counts accounts that can sign in (`auth_provider NOT IN ('UNCLAIMED', 'NONE')`). */
     suspend fun countLoginAccounts(): Either<MiruError.PersistenceError, Long>
 
     suspend fun countAdmins(): Either<MiruError.PersistenceError, Long>
 
     suspend fun countActiveAdmins(): Either<MiruError.PersistenceError, Long>
+
+    /**
+     * Resolves the primary active login `ADMIN` (`LOCAL` or `OIDC`), preferring [preferredNormalizedUsername]
+     * when set and matching, otherwise the earliest by `created_at_ms ASC, id ASC`.
+     */
+    suspend fun findPrimaryActiveLoginAdmin(
+        preferredNormalizedUsername: String? = null,
+    ): Either<MiruError.PersistenceError, AuthAccountRecord?>
 
     /**
      * Atomically promotes an `UNCLAIMED` profile in-place to a `LOCAL` login account, preserving its ID,
@@ -106,6 +122,38 @@ interface AuthAccountRepository {
         email: String?,
         passwordHash: String,
         role: String,
+        updatedAtMs: Long,
+    ): Either<MiruError.PersistenceError, AuthAccountRecord?>
+
+    /**
+     * Atomically promotes a `NONE` system admin row in-place to a `LOCAL` admin account, preserving its ID,
+     * display name, avatar, preferences, API keys, linked media users, and snapshots. Returns `null` if the
+     * row does not exist or is no longer `NONE`.
+     */
+    @Suppress("LongParameterList")
+    suspend fun promoteNoAuthToLocal(
+        id: String,
+        username: String,
+        usernameNormalized: String,
+        email: String?,
+        passwordHash: String,
+        updatedAtMs: Long,
+    ): Either<MiruError.PersistenceError, AuthAccountRecord?>
+
+    /**
+     * Atomically promotes a `NONE` system admin row in-place to an `OIDC` admin account, preserving its ID,
+     * display name, avatar, preferences, API keys, linked media users, and snapshots. Returns `null` if the
+     * row does not exist or is no longer `NONE`.
+     */
+    @Suppress("LongParameterList")
+    suspend fun promoteNoAuthToOidc(
+        id: String,
+        username: String,
+        usernameNormalized: String,
+        email: String?,
+        emailVerified: Boolean?,
+        externalSubject: String,
+        mediaUserLinkMode: String,
         updatedAtMs: Long,
     ): Either<MiruError.PersistenceError, AuthAccountRecord?>
 
@@ -270,6 +318,32 @@ class ExposedAuthAccountRepository(
             account
         }
 
+    override suspend fun insertIfAbsent(account: AuthAccountRecord): Either<MiruError.PersistenceError, Boolean> =
+        database.exposedQuery("auth_account_insert_if_absent") {
+            AuthAccountsTable
+                .insertIgnore {
+                    it[id] = account.id
+                    it[username] = account.username
+                    it[usernameNormalized] = account.usernameNormalized
+                    it[email] = account.email
+                    it[passwordHash] = account.passwordHash
+                    it[role] = account.role
+                    it[disabled] = account.disabled
+                    it[authProvider] = account.authProvider
+                    it[externalSubject] = account.externalSubject
+                    it[mediaUserLinkMode] = account.mediaUserLinkMode
+                    it[roleMode] = account.roleMode
+                    it[emailVerified] = account.emailVerified
+                    it[displayName] = account.displayName
+                    it[avatarBytes] = account.avatarBytes
+                    it[avatarContentType] = account.avatarContentType
+                    it[avatarSourceServerId] = account.avatarSourceServerId
+                    it[avatarUpdatedAtMs] = account.avatarUpdatedAtMs
+                    it[createdAtMs] = account.createdAtMs
+                    it[updatedAtMs] = account.updatedAtMs
+                }.insertedCount > 0
+        }
+
     override suspend fun findById(id: String): Either<MiruError.PersistenceError, AuthAccountRecord?> =
         readDatabase.exposedReadQuery("auth_account_find_by_id") {
             AuthAccountsTable
@@ -403,7 +477,7 @@ class ExposedAuthAccountRepository(
         readDatabase.exposedReadQuery("auth_account_count_login_accounts") {
             AuthAccountsTable
                 .selectAll()
-                .where { AuthAccountsTable.authProvider neq PROVIDER_UNCLAIMED }
+                .where { AuthAccountsTable.authProvider notInList NON_LOGIN_PROVIDERS }
                 .count()
         }
 
@@ -411,7 +485,7 @@ class ExposedAuthAccountRepository(
         readDatabase.exposedReadQuery("auth_account_count_admins") {
             AuthAccountsTable
                 .selectAll()
-                .where { (AuthAccountsTable.role eq "ADMIN") and (AuthAccountsTable.authProvider neq PROVIDER_UNCLAIMED) }
+                .where { (AuthAccountsTable.role eq "ADMIN") and (AuthAccountsTable.authProvider notInList NON_LOGIN_PROVIDERS) }
                 .count()
         }
 
@@ -422,8 +496,40 @@ class ExposedAuthAccountRepository(
                 .where {
                     (AuthAccountsTable.role eq "ADMIN") and
                         (AuthAccountsTable.disabled eq false) and
-                        (AuthAccountsTable.authProvider neq PROVIDER_UNCLAIMED)
+                        (AuthAccountsTable.authProvider notInList NON_LOGIN_PROVIDERS)
                 }.count()
+        }
+
+    override suspend fun findPrimaryActiveLoginAdmin(
+        preferredNormalizedUsername: String?,
+    ): Either<MiruError.PersistenceError, AuthAccountRecord?> =
+        readDatabase.exposedReadQuery("auth_account_find_primary_active_login_admin") {
+            val normalizedPreferred = preferredNormalizedUsername?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+            if (normalizedPreferred != null) {
+                val preferred =
+                    AuthAccountsTable
+                        .select(lightweightAccountColumns)
+                        .where {
+                            (AuthAccountsTable.usernameNormalized eq normalizedPreferred) and
+                                (AuthAccountsTable.role eq "ADMIN") and
+                                (AuthAccountsTable.disabled eq false) and
+                                (AuthAccountsTable.authProvider notInList NON_LOGIN_PROVIDERS)
+                        }.singleOrNull()
+                        ?.toAuthAccountRecord()
+                if (preferred != null) {
+                    return@exposedReadQuery preferred
+                }
+            }
+            AuthAccountsTable
+                .select(lightweightAccountColumns)
+                .where {
+                    (AuthAccountsTable.role eq "ADMIN") and
+                        (AuthAccountsTable.disabled eq false) and
+                        (AuthAccountsTable.authProvider notInList NON_LOGIN_PROVIDERS)
+                }.orderBy(AuthAccountsTable.createdAtMs to SortOrder.ASC, AuthAccountsTable.id to SortOrder.ASC)
+                .limit(1)
+                .singleOrNull()
+                ?.toAuthAccountRecord()
         }
 
     override suspend fun activateUnclaimedAccount(
@@ -447,6 +553,63 @@ class ExposedAuthAccountRepository(
                     it[AuthAccountsTable.role] = role
                     it[AuthAccountsTable.disabled] = false
                     it[AuthAccountsTable.authProvider] = "LOCAL"
+                    it[AuthAccountsTable.updatedAtMs] = updatedAtMs
+                }
+            if (updated <= 0) null else findAccountByIdInTx(id)
+        }
+
+    override suspend fun promoteNoAuthToLocal(
+        id: String,
+        username: String,
+        usernameNormalized: String,
+        email: String?,
+        passwordHash: String,
+        updatedAtMs: Long,
+    ): Either<MiruError.PersistenceError, AuthAccountRecord?> =
+        database.exposedQuery("auth_account_promote_noauth_to_local") {
+            val updated =
+                AuthAccountsTable.update({
+                    (AuthAccountsTable.id eq id) and (AuthAccountsTable.authProvider eq PROVIDER_NONE)
+                }) {
+                    it[AuthAccountsTable.username] = username
+                    it[AuthAccountsTable.usernameNormalized] = usernameNormalized
+                    it[AuthAccountsTable.email] = email
+                    it[AuthAccountsTable.passwordHash] = passwordHash
+                    it[AuthAccountsTable.role] = "ADMIN"
+                    it[AuthAccountsTable.disabled] = false
+                    it[AuthAccountsTable.authProvider] = "LOCAL"
+                    it[AuthAccountsTable.roleMode] = "MANUAL"
+                    it[AuthAccountsTable.updatedAtMs] = updatedAtMs
+                }
+            if (updated <= 0) null else findAccountByIdInTx(id)
+        }
+
+    override suspend fun promoteNoAuthToOidc(
+        id: String,
+        username: String,
+        usernameNormalized: String,
+        email: String?,
+        emailVerified: Boolean?,
+        externalSubject: String,
+        mediaUserLinkMode: String,
+        updatedAtMs: Long,
+    ): Either<MiruError.PersistenceError, AuthAccountRecord?> =
+        database.exposedQuery("auth_account_promote_noauth_to_oidc") {
+            val updated =
+                AuthAccountsTable.update({
+                    (AuthAccountsTable.id eq id) and (AuthAccountsTable.authProvider eq PROVIDER_NONE)
+                }) {
+                    it[AuthAccountsTable.username] = username
+                    it[AuthAccountsTable.usernameNormalized] = usernameNormalized
+                    it[AuthAccountsTable.email] = email
+                    it[AuthAccountsTable.emailVerified] = emailVerified
+                    it[AuthAccountsTable.externalSubject] = externalSubject
+                    it[AuthAccountsTable.passwordHash] = ""
+                    it[AuthAccountsTable.role] = "ADMIN"
+                    it[AuthAccountsTable.disabled] = false
+                    it[AuthAccountsTable.authProvider] = "OIDC"
+                    it[AuthAccountsTable.roleMode] = AUTO_ROLE_MODE
+                    it[AuthAccountsTable.mediaUserLinkMode] = mediaUserLinkMode
                     it[AuthAccountsTable.updatedAtMs] = updatedAtMs
                 }
             if (updated <= 0) null else findAccountByIdInTx(id)

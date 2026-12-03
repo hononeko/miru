@@ -153,6 +153,9 @@ class StatsInvalidatingAuthAccountRepository(
     override suspend fun insert(account: AuthAccountRecord): Either<MiruError.PersistenceError, AuthAccountRecord> =
         invalidatingAfter(invalidate) { delegate.insert(account) }
 
+    override suspend fun insertIfAbsent(account: AuthAccountRecord): Either<MiruError.PersistenceError, Boolean> =
+        invalidatingAfter(invalidate) { delegate.insertIfAbsent(account) }
+
     override suspend fun delete(id: String): Either<MiruError.PersistenceError, Boolean> =
         invalidatingAfter(invalidate) {
             val result = delegate.delete(id)
@@ -215,6 +218,41 @@ class StatsInvalidatingAuthAccountRepository(
     ): Either<MiruError.PersistenceError, AuthAccountRecord?> =
         invalidatingAfter(invalidate) {
             delegate.activateUnclaimedAccount(id, username, usernameNormalized, email, passwordHash, role, updatedAtMs)
+        }
+
+    override suspend fun promoteNoAuthToLocal(
+        id: String,
+        username: String,
+        usernameNormalized: String,
+        email: String?,
+        passwordHash: String,
+        updatedAtMs: Long,
+    ): Either<MiruError.PersistenceError, AuthAccountRecord?> =
+        invalidatingAfter(invalidate) {
+            delegate.promoteNoAuthToLocal(id, username, usernameNormalized, email, passwordHash, updatedAtMs)
+        }
+
+    override suspend fun promoteNoAuthToOidc(
+        id: String,
+        username: String,
+        usernameNormalized: String,
+        email: String?,
+        emailVerified: Boolean?,
+        externalSubject: String,
+        mediaUserLinkMode: String,
+        updatedAtMs: Long,
+    ): Either<MiruError.PersistenceError, AuthAccountRecord?> =
+        invalidatingAfter(invalidate) {
+            delegate.promoteNoAuthToOidc(
+                id = id,
+                username = username,
+                usernameNormalized = usernameNormalized,
+                email = email,
+                emailVerified = emailVerified,
+                externalSubject = externalSubject,
+                mediaUserLinkMode = mediaUserLinkMode,
+                updatedAtMs = updatedAtMs,
+            )
         }
 }
 

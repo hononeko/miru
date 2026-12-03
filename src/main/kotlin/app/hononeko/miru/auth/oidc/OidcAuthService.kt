@@ -12,6 +12,8 @@ import app.hononeko.miru.auth.oidc.OidcJwtVerifier.Companion.stringClaim
 import app.hononeko.miru.config.AuthConfig
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.AuthAccountRecord
+import app.hononeko.miru.persistence.model.SYSTEM_NOAUTH_ADMIN_ID
+import app.hononeko.miru.persistence.model.isNoAuth
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.webhook.WebhookEmitter
 import app.hononeko.miru.webhook.WebhookEvent
@@ -361,6 +363,38 @@ class OidcAuthService(
                 updated to emailChanged
             } else {
                 val uniqueUsername = resolveUniqueUsername(candidateBase, excludeAccountId = null).bind()
+                if (role == MiruRole.ADMIN && accountRepository.countAdmins().bind() == 0L) {
+                    val noAuthAdmin = accountRepository.findById(SYSTEM_NOAUTH_ADMIN_ID).bind()
+                    if (noAuthAdmin != null && noAuthAdmin.isNoAuth()) {
+                        val existingLinks = accountRepository.findLinkedMediaUserIds(SYSTEM_NOAUTH_ADMIN_ID).bind()
+                        val linkMode =
+                            if (existingLinks.isNotEmpty()) {
+                                MediaUserLinkMode.MANUAL.name
+                            } else {
+                                MediaUserLinkMode.AUTO.name
+                            }
+                        val promoted =
+                            accountRepository
+                                .promoteNoAuthToOidc(
+                                    id = SYSTEM_NOAUTH_ADMIN_ID,
+                                    username = uniqueUsername,
+                                    usernameNormalized = uniqueUsername.lowercase(),
+                                    email = claims.email,
+                                    emailVerified = emailVerified,
+                                    externalSubject = claims.subject,
+                                    mediaUserLinkMode = linkMode,
+                                    updatedAtMs = nowMs,
+                                ).bind()
+                        if (promoted != null) {
+                            authService.invalidateAccount(promoted.id)
+                            logger.info(
+                                "Promoted system no-auth admin account in-place to OIDC admin '{}'",
+                                promoted.username,
+                            )
+                            return@either promoted to (linkMode == MediaUserLinkMode.AUTO.name)
+                        }
+                    }
+                }
                 val record =
                     AuthAccountRecord(
                         id = idGenerator(),

@@ -24,15 +24,6 @@ val MiruPrincipalKey = AttributeKey<MiruPrincipal>("MiruPrincipal")
 val MiruAuthContextKey = AttributeKey<MiruAuthContext>("MiruAuthContext")
 val RouteAuthPolicyKey = AttributeKey<RouteAuthPolicy>("MiruRouteAuthPolicy")
 
-private val DEV_BYPASS_PRINCIPAL =
-    MiruPrincipal(
-        accountId = "dev-admin",
-        username = "local-dev",
-        role = MiruRole.ADMIN,
-        authSource = AuthSource.DEV_BYPASS,
-        authProvider = "NONE",
-    )
-
 /**
  * Explicit route access tier enforced at the Ktor routing boundary.
  */
@@ -158,30 +149,28 @@ private val MiruAuthPlugin =
             }
 
             if (policy.access != AuthAccess.PUBLIC) {
-                val principal =
+                val resolved =
                     if (authContext.authMode == AuthMode.NONE) {
-                        DEV_BYPASS_PRINCIPAL
-                    } else {
-                        val resolved =
-                            if (apiKeyOnly) {
-                                resolveApiKeyPrincipal(
-                                    call = call,
-                                    authService = authContext.authService,
-                                    queryParam = apiKeyQueryParam,
-                                    missingKeyMessage = missingApiKeyMessage,
-                                    invalidKeyMessage = invalidApiKeyMessage,
-                                )
-                            } else {
-                                resolvePrincipal(call, authContext.authService)
-                            }
-                        resolved.fold(
-                            ifLeft = { error ->
-                                onError(call, error)
-                                return@onCall
-                            },
-                            ifRight = { it },
+                        authContext.authService.resolveNoAuthAdmin()
+                    } else if (apiKeyOnly) {
+                        resolveApiKeyPrincipal(
+                            call = call,
+                            authService = authContext.authService,
+                            queryParam = apiKeyQueryParam,
+                            missingKeyMessage = missingApiKeyMessage,
+                            invalidKeyMessage = invalidApiKeyMessage,
                         )
+                    } else {
+                        resolvePrincipal(call, authContext.authService)
                     }
+                val principal =
+                    resolved.fold(
+                        ifLeft = { error ->
+                            onError(call, error)
+                            return@onCall
+                        },
+                        ifRight = { it },
+                    )
 
                 if (requireAdminRole && !principal.isAdmin()) {
                     onError(call, MiruError.Forbidden(forbiddenMessage))

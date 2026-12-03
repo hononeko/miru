@@ -21,7 +21,7 @@ policies).
 |---|---|
 | `LOCAL` (default) | Local username/password accounts + optional OIDC alongside local login (`AUTH_ALLOW_LOCAL_LOGIN`) |
 | `OIDC` | OIDC-only login (`OIDC_ENABLED=true` required); requires `OIDC_ADMIN_GROUPS` or `OIDC_USER_GROUPS` |
-| `NONE` | Dev bypass: injects synthetic `ADMIN` principal (`AuthSource.DEV_BYPASS`) on every authenticated route |
+| `NONE` | No-login trusted-network mode: resolves a real persisted `ADMIN` row in `auth_accounts` (`AuthSource.NO_AUTH`) — preferring an existing active login `ADMIN` (or `MIRU_ADMIN_USERNAME`) else race-safely provisioning `id="system-noauth-admin"` (`auth_provider="NONE"`, reserved username `"__miru_noauth_admin__"`); promotes in-place on `NONE` -> `LOCAL`/`OIDC` |
 
 Principal lookup order when `AUTH_MODE != NONE`:
 1. `X-Api-Key` header -> `authService.authenticateApiKey(...)`
@@ -35,7 +35,7 @@ Principal lookup order when `AUTH_MODE != NONE`:
 |---|---|---|
 | Core auth service | `src/main/kotlin/app/hononeko/miru/auth/AuthService.kt` | First-run setup, admin env bootstrap, local login/logout, session/API key auth, account CRUD, profile display name & avatar upload/import, password change, preferences |
 | Principal & RBAC | `src/main/kotlin/app/hononeko/miru/auth/MiruPrincipal.kt` | `MiruRole` (`ADMIN`/`USER`), `AuthSource`, `scopedMediaUserIds()` (`null` for admin, `linkedMediaUserIds` for user), `canAccessMediaUser(...)`, `requireAdmin()` |
-| Principal cache | `src/main/kotlin/app/hononeko/miru/auth/BoundedPrincipalCache.kt` | Bounded in-memory cache of resolved cookie/API-key principals with throttled `last_seen_at` / `last_used_at` activity writes, invalidation on account/link mutations, and follower bypass (`isCacheActive = isLeader`, cleared on leadership handoff) |
+| Principal cache | `src/main/kotlin/app/hononeko/miru/auth/BoundedPrincipalCache.kt` | Bounded in-memory cache of resolved cookie/API-key/`NO_AUTH` principals with throttled `last_seen_at` / `last_used_at` activity writes, invalidation on account/link mutations, and follower bypass (`isCacheActive = isLeader`, cleared on leadership handoff) |
 | Profile auto-import | `src/main/kotlin/app/hononeko/miru/auth/AccountProfileAutoImporter.kt`, `src/main/kotlin/app/hononeko/miru/auth/ProfileImportSources.kt` | Imports avatar from a linked media server for email-linked SSO accounts (leaving display name live unless set) and re-syncs server users on manual profile import |
 | Middleware & policy DSL | `src/main/kotlin/app/hononeko/miru/auth/AuthMiddleware.kt` | `installMiruAuth(...)`, `installMiruAuthForTests(...)`, `publicApi(...)`, `requireAuth(...)`, `requireAdmin(...)`, `requireApiKey(...)`, `RouteAuthPolicy`, `requireMiruPrincipal()`, `SESSION_COOKIE_NAME` (`miru_session`) |
 | Route-tree policy audit | `src/main/kotlin/app/hononeko/miru/auth/RouteAuthPolicyAudit.kt` | `inspectApiRouteAuthPolicies(...)` & `verifyApiRouteAuthPolicies(...)` — walks Ktor `RoutingRoot` to enforce exactly one explicit `RouteAuthPolicy` on every leaf HTTP and SSE handler under `/api` |

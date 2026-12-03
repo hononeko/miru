@@ -33,6 +33,7 @@ import app.hononeko.miru.http.SetLinkedMediaUsersRequest
 import app.hononeko.miru.http.SetMediaUserLinkModeRequest
 import app.hononeko.miru.http.UpdateAccountRequest
 import app.hononeko.miru.leadership.LeadershipState
+import app.hononeko.miru.persistence.model.SYSTEM_NOAUTH_ADMIN_ID
 import app.hononeko.miru.miruModule
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle
@@ -748,7 +749,8 @@ class UnclaimedProfilesTest :
                         MiruJson.decodeFromString<AccountListResponse>(
                             client.get("/api/v1/admin/accounts").also { it.status shouldBe HttpStatusCode.OK }.bodyAsText(),
                         )
-                    listed.accounts.map { it.id } shouldContainExactlyInAnyOrder listOf(created.id)
+                    listed.accounts.map { it.id } shouldContainExactlyInAnyOrder
+                        listOf(SYSTEM_NOAUTH_ADMIN_ID, created.id)
 
                     client
                         .patch("/api/v1/admin/accounts/${created.id}") {

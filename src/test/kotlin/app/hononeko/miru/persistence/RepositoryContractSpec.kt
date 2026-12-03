@@ -6106,6 +6106,195 @@ private fun FunSpecRootScope.unifiedViewerProfileTests(ctxProvider: () -> Contra
         }
     }
     unclaimedProfileRepositoryTests(ctxProvider)
+    noAuthAdminRepositoryTests(ctxProvider)
+}
+
+@Suppress("LongMethod")
+private fun FunSpecRootScope.noAuthAdminRepositoryTests(ctxProvider: () -> ContractContext) {
+    test("no-auth admin repository insertIfAbsent, primary login admin lookup, and atomic promotions across SQLite and PostgreSQL") {
+        val ctx = ctxProvider()
+        ctx.servers.upsert(sampleServer("srv-plex")).shouldBeRight()
+        ctx.users.upsert(sampleUser(id = "u-noauth-1", serverId = "srv-plex", username = "owner")).shouldBeRight()
+
+        val noAuthRow =
+            AuthAccountRecord(
+                id = app.hononeko.miru.persistence.model.SYSTEM_NOAUTH_ADMIN_ID,
+                username = app.hononeko.miru.persistence.model.SYSTEM_NOAUTH_ADMIN_USERNAME,
+                usernameNormalized = app.hononeko.miru.persistence.model.SYSTEM_NOAUTH_ADMIN_USERNAME,
+                email = null,
+                passwordHash = "",
+                role = "ADMIN",
+                disabled = false,
+                authProvider = app.hononeko.miru.persistence.model.PROVIDER_NONE,
+                mediaUserLinkMode = "MANUAL",
+                roleMode = "MANUAL",
+                displayName = "Home Owner",
+                createdAtMs = 1_000L,
+                updatedAtMs = 1_000L,
+            )
+
+        // insertIfAbsent is race-safe and idempotent.
+        ctx.authAccounts.insertIfAbsent(noAuthRow).shouldBeRight() shouldBe true
+        ctx.authAccounts.insertIfAbsent(noAuthRow).shouldBeRight() shouldBe false
+
+        // Attach links, avatar, preferences, and an API key to verify preservation across promotion.
+        ctx.authAccounts.replaceLinkedMediaUserIds(noAuthRow.id, setOf("u-noauth-1"), createdAtMs = 1_100L).shouldBeRight()
+        ctx.authAccounts
+            .updateProfile(
+                id = noAuthRow.id,
+                avatar = AvatarMutation.Set(byteArrayOf(9, 8, 7, 6), "image/png", sourceServerId = null, avatarUpdatedAtMs = 1_200L),
+                updatedAtMs = 1_200L,
+            ).shouldBeRight()
+        ctx.userPreferences
+            .upsert(
+                UserPreferencesRecord(
+                    accountId = noAuthRow.id,
+                    theme = "dark",
+                    timeFormat = "12h",
+                    dateFormat = "dmy",
+                    defaultStatsRange = "90d",
+                    relativeTimestamps = false,
+                    timeZone = "Europe/Helsinki",
+                    updatedAtMs = 1_300L,
+                ),
+            ).shouldBeRight()
+        ctx.apiKeys
+            .insert(
+                ApiKeyRecord(
+                    id = "key-noauth-1",
+                    accountId = noAuthRow.id,
+                    name = "NoAuth Key",
+                    keyPrefix = "miru_noau",
+                    keyHash = "hash-noauth-1",
+                    role = "ADMIN",
+                    createdAtMs = 1_400L,
+                ),
+            ).shouldBeRight()
+
+        // PROVIDER_NONE does not count as a login account or login admin.
+        ctx.authAccounts.count().shouldBeRight() shouldBe 1L
+        ctx.authAccounts.countLoginAccounts().shouldBeRight() shouldBe 0L
+        ctx.authAccounts.countAdmins().shouldBeRight() shouldBe 0L
+        ctx.authAccounts.countActiveAdmins().shouldBeRight() shouldBe 0L
+        ctx.authAccounts.findPrimaryActiveLoginAdmin().shouldBeRight().shouldBeNull()
+
+        // Atomic promoteNoAuthToLocal preserves ID, displayName, avatar, links, preferences, and API keys.
+        val promotedLocal =
+            ctx.authAccounts
+                .promoteNoAuthToLocal(
+                    id = noAuthRow.id,
+                    username = "admin",
+                    usernameNormalized = "admin",
+                    email = "admin@miru.local",
+                    passwordHash = "hashed-local-pw",
+                    updatedAtMs = 2_000L,
+                ).shouldBeRight()
+                .shouldNotBeNull()
+        promotedLocal.id shouldBe noAuthRow.id
+        promotedLocal.authProvider shouldBe "LOCAL"
+        promotedLocal.username shouldBe "admin"
+        promotedLocal.email shouldBe "admin@miru.local"
+        promotedLocal.role shouldBe "ADMIN"
+        promotedLocal.disabled shouldBe false
+        promotedLocal.displayName shouldBe "Home Owner"
+        promotedLocal.hasCustomAvatar shouldBe true
+        ctx.authAccounts.findLinkedMediaUserIds(noAuthRow.id).shouldBeRight() shouldBe setOf("u-noauth-1")
+        ctx.userPreferences.findByAccountId(noAuthRow.id).shouldBeRight()?.timeZone shouldBe "Europe/Helsinki"
+        ctx.apiKeys.findById("key-noauth-1").shouldBeRight().shouldNotBeNull().accountId shouldBe noAuthRow.id
+        ctx.authAccounts.countLoginAccounts().shouldBeRight() shouldBe 1L
+        ctx.authAccounts.countAdmins().shouldBeRight() shouldBe 1L
+        ctx.authAccounts.countActiveAdmins().shouldBeRight() shouldBe 1L
+
+        // Second promotion on an already-LOCAL row is a no-op returning null.
+        ctx.authAccounts
+            .promoteNoAuthToLocal(
+                id = noAuthRow.id,
+                username = "admin2",
+                usernameNormalized = "admin2",
+                email = null,
+                passwordHash = "other-hash",
+                updatedAtMs = 2_100L,
+            ).shouldBeRight()
+            .shouldBeNull()
+
+        // Primary login admin lookup respects preferred username and createdAtMs/id ordering while skipping disabled admins.
+        ctx.authAccounts
+            .insert(
+                AuthAccountRecord(
+                    id = "acc-disabled-admin",
+                    username = "disabledadmin",
+                    usernameNormalized = "disabledadmin",
+                    passwordHash = "hash",
+                    role = "ADMIN",
+                    disabled = true,
+                    authProvider = "LOCAL",
+                    createdAtMs = 500L,
+                    updatedAtMs = 500L,
+                ),
+            ).shouldBeRight()
+        ctx.authAccounts
+            .insert(
+                AuthAccountRecord(
+                    id = "acc-second-admin",
+                    username = "secondadmin",
+                    usernameNormalized = "secondadmin",
+                    passwordHash = "hash",
+                    role = "ADMIN",
+                    disabled = false,
+                    authProvider = "LOCAL",
+                    createdAtMs = 3_000L,
+                    updatedAtMs = 3_000L,
+                ),
+            ).shouldBeRight()
+        ctx.authAccounts.findPrimaryActiveLoginAdmin().shouldBeRight()?.id shouldBe noAuthRow.id
+        ctx.authAccounts.findPrimaryActiveLoginAdmin("secondadmin").shouldBeRight()?.id shouldBe "acc-second-admin"
+        ctx.authAccounts.findPrimaryActiveLoginAdmin("disabledadmin").shouldBeRight()?.id shouldBe noAuthRow.id
+
+        // Atomic promoteNoAuthToOidc works on a fresh PROVIDER_NONE row and preserves profile state.
+        val oidcSource =
+            noAuthRow.copy(
+                id = "system-noauth-oidc-test",
+                username = "__miru_noauth_oidc__",
+                usernameNormalized = "__miru_noauth_oidc__",
+                displayName = "SSO Owner",
+            )
+        ctx.authAccounts.insertIfAbsent(oidcSource).shouldBeRight() shouldBe true
+        val promotedOidc =
+            ctx.authAccounts
+                .promoteNoAuthToOidc(
+                    id = oidcSource.id,
+                    username = "sso_owner",
+                    usernameNormalized = "sso_owner",
+                    email = "owner@example.com",
+                    emailVerified = true,
+                    externalSubject = "oidc-sub-1",
+                    mediaUserLinkMode = "MANUAL",
+                    updatedAtMs = 4_000L,
+                ).shouldBeRight()
+                .shouldNotBeNull()
+        promotedOidc.id shouldBe oidcSource.id
+        promotedOidc.authProvider shouldBe "OIDC"
+        promotedOidc.externalSubject shouldBe "oidc-sub-1"
+        promotedOidc.email shouldBe "owner@example.com"
+        promotedOidc.emailVerified shouldBe true
+        promotedOidc.roleMode shouldBe "AUTO"
+        promotedOidc.mediaUserLinkMode shouldBe "MANUAL"
+        promotedOidc.displayName shouldBe "SSO Owner"
+
+        // Second OIDC promotion on already-OIDC row returns null.
+        ctx.authAccounts
+            .promoteNoAuthToOidc(
+                id = oidcSource.id,
+                username = "sso_owner2",
+                usernameNormalized = "sso_owner2",
+                email = null,
+                emailVerified = null,
+                externalSubject = "oidc-sub-2",
+                mediaUserLinkMode = "AUTO",
+                updatedAtMs = 4_100L,
+            ).shouldBeRight()
+            .shouldBeNull()
+    }
 }
 
 private fun FunSpecRootScope.unclaimedProfileRepositoryTests(ctxProvider: () -> ContractContext) {

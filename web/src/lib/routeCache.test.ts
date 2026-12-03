@@ -64,6 +64,15 @@ describe('routeCache', () => {
 		expect(readRouteCache('history:log:all', 1_000)).toBeNull();
 
 		authStore.authMode = 'none';
+		writeRouteCache('history:log:all', { items: ['no-principal'] }, 1_000);
+		expect(readRouteCache('history:log:all', 1_000)).toBeNull();
+
+		authStore.principal = {
+			...makePrincipal('system-noauth-admin', 'ADMIN', []),
+			username: '__miru_noauth_admin__',
+			authSource: 'NO_AUTH',
+			authProvider: 'NONE'
+		};
 		writeRouteCache('history:log:all', { items: ['open'] }, 1_000);
 		expect(readRouteCache('history:log:all', 1_000)).toEqual({ items: ['open'] });
 	});
@@ -109,10 +118,16 @@ describe('routeCache', () => {
 		expect(activeRouteCacheScope()).toBeNull();
 
 		authStore.authMode = 'none';
-		const noneScope = activeRouteCacheScope();
-		expect(noneScope).not.toBeNull();
-		expect(typeof noneScope).toBe('object');
-		expect(activeRouteCacheScope()).toBe(noneScope);
+		expect(activeRouteCacheScope()).toBeNull();
+
+		const noAuthAdmin: PrincipalResponse = {
+			...makePrincipal('system-noauth-admin', 'ADMIN', []),
+			username: '__miru_noauth_admin__',
+			authSource: 'NO_AUTH',
+			authProvider: 'NONE'
+		};
+		authStore.principal = noAuthAdmin;
+		expect(activeRouteCacheScope()).toBe(authStore.principal);
 	});
 
 	it('returns entry timestamps, supports key deletion, prefix invalidation, and clear listeners', () => {

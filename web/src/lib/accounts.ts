@@ -1,16 +1,25 @@
 import type { AccountResponse, MiruRole } from '$api/types';
 
-export function isUnclaimedAccount(
-	acc: Pick<AccountResponse, 'authProvider'> | null | undefined
-): boolean {
+type AccountProviderLike = { authProvider?: string | null };
+type AccountLabelLike = AccountProviderLike & {
+	displayName?: string | null;
+	username: string;
+};
+
+export function isUnclaimedAccount(acc: AccountProviderLike | null | undefined): boolean {
 	return acc?.authProvider?.toUpperCase() === 'UNCLAIMED';
 }
 
-export function accountLabel(
-	acc: Pick<AccountResponse, 'authProvider' | 'displayName' | 'username'>
-): string {
+export function isNoAuthAccount(acc: AccountProviderLike | null | undefined): boolean {
+	return acc?.authProvider?.toUpperCase() === 'NONE';
+}
+
+export function accountLabel(acc: AccountLabelLike): string {
 	if (isUnclaimedAccount(acc)) {
 		return acc.displayName?.trim() || 'Unclaimed profile';
+	}
+	if (isNoAuthAccount(acc)) {
+		return acc.displayName?.trim() || 'Admin';
 	}
 	return acc.displayName?.trim() || acc.username;
 }

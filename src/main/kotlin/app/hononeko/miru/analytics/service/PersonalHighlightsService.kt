@@ -72,8 +72,8 @@ class PersonalHighlightsService(
             val isYirSeason = isYearInReviewSeason(today)
             val yirYear = yearInReviewSpotlightYear(today)
 
-            // Strictly personal: unlinked users and AUTH_MODE=NONE (DEV_BYPASS) receive empty patterns
-            if (principal.authSource == AuthSource.DEV_BYPASS || principal.linkedMediaUserIds.isEmpty()) {
+            // Strictly personal: unlinked callers receive empty patterns until linked to a media user
+            if (principal.linkedMediaUserIds.isEmpty()) {
                 return@either PersonalHighlightsResponse(
                     window = CalendarHighlightWindow.EVERGREEN.key,
                     windowKey = snapshotWindowKey(today, CalendarHighlightWindow.EVERGREEN),
@@ -308,7 +308,6 @@ class PersonalHighlightsService(
         either {
             val explicit = parseTimeZone(tzRaw).bind()
             if (explicit != null) return@either explicit
-            if (principal.authSource == AuthSource.DEV_BYPASS) return@either null
             val repo = userPreferencesRepository ?: return@either null
             val storedTz =
                 repo

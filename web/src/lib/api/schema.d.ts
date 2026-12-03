@@ -232,7 +232,7 @@ export interface paths {
         head?: never;
         /**
          * Update the current authenticated user's profile
-         * @description Sets or clears the caller's Miru `displayName`, or clears their own avatar (upload one with `PUT /api/v1/auth/me/avatar`). Importing from a linked media server is an admin action on `PATCH /api/v1/admin/accounts/{id}`. Rejects `AUTH_MODE=none` with `409 Conflict`.
+         * @description Sets or clears the caller's Miru `displayName`, or clears their own avatar (upload one with `PUT /api/v1/auth/me/avatar`). Importing from a linked media server is an admin action on `PATCH /api/v1/admin/accounts/{id}`.
          */
         patch: operations["updateOwnProfile"];
         trace?: never;
@@ -247,7 +247,7 @@ export interface paths {
         get?: never;
         /**
          * Upload a custom avatar for the current authenticated user
-         * @description Stores a PNG, JPEG, or WebP avatar up to 512 KiB (verified via magic bytes) on the caller's Miru account. Rejects `AUTH_MODE=none` with `409 Conflict`.
+         * @description Stores a PNG, JPEG, or WebP avatar up to 512 KiB (verified via magic bytes) on the caller's Miru account.
          */
         put: operations["uploadOwnAvatar"];
         post?: never;
@@ -1217,7 +1217,7 @@ export interface paths {
         head?: never;
         /**
          * Set or clear a person's name (admin only)
-         * @description A person has one name in Miru, which shows everywhere Miru names them: lists, history, statistics, live streams, the stream audit log, webhooks and the Tautulli API's `friendly_name`. A person with a Miru account keeps it on the account, the same display name they can change in their own profile; anyone else, including every user on an `AUTH_MODE=none` instance, keeps it on their media user. Without one, Miru shows the best of their names on the media servers, which follow renames there, else their username. Linking media users to an account moves a name set on them to the account, unless the account has one.
+         * @description A person has one name in Miru, which shows everywhere Miru names them: lists, history, statistics, live streams, the stream audit log, webhooks and the Tautulli API's `friendly_name`. A person with a Miru account (including the persisted admin in `AUTH_MODE=none`) keeps it on the account, the same display name they can change in their own profile; anyone else keeps it on their media user. Without one, Miru shows the best of their names on the media servers, which follow renames there, else their username. Linking media users to an account moves a name set on them to the account, unless the account has one.
          */
         patch: operations["updateUser"];
         trace?: never;
@@ -1615,7 +1615,7 @@ export interface components {
          */
         RoleMode: "AUTO" | "MANUAL";
         /** @enum {string} */
-        AuthSource: "SESSION_COOKIE" | "API_KEY" | "DEV_BYPASS";
+        AuthSource: "SESSION_COOKIE" | "API_KEY" | "NO_AUTH";
         AuthProvidersResponse: {
             /** @enum {string} */
             authMode: "local" | "oidc" | "none";
@@ -3947,15 +3947,6 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Profile management is disabled when AUTH_MODE=none */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemDetails"];
-                };
-            };
             413: components["responses"]["PayloadTooLarge"];
         };
     };
@@ -4001,15 +3992,6 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Profile management is disabled when AUTH_MODE=none */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemDetails"];
-                };
-            };
         };
     };
     deleteOwnAvatar: {
@@ -4032,15 +4014,6 @@ export interface operations {
             };
             /** @description Missing, invalid, or expired credentials */
             401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemDetails"];
-                };
-            };
-            /** @description Profile management is disabled when AUTH_MODE=none */
-            409: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -16,6 +16,8 @@ import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.model.AuthAccountRecord
+import app.hononeko.miru.persistence.model.SYSTEM_NOAUTH_ADMIN_ID
+import app.hononeko.miru.persistence.model.SYSTEM_NOAUTH_ADMIN_USERNAME
 import app.hononeko.miru.persistence.model.LibrarySectionRecord
 import app.hononeko.miru.persistence.model.MediaItemCacheRecord
 import app.hononeko.miru.persistence.model.MediaMetadataRecord
@@ -242,17 +244,24 @@ class PersonalHighlightsServiceTest :
             unlinkedResp.yearInReviewYear shouldBe 2026
             unlinkedResp.patterns.shouldBeEmpty()
 
-            val devBypass =
+            val noAuthUnlinked =
                 MiruPrincipal(
-                    accountId = "dev-bypass",
-                    username = "admin",
+                    accountId = SYSTEM_NOAUTH_ADMIN_ID,
+                    username = SYSTEM_NOAUTH_ADMIN_USERNAME,
                     role = MiruRole.ADMIN,
-                    linkedMediaUserIds = setOf("u-1"),
-                    authSource = AuthSource.DEV_BYPASS,
+                    linkedMediaUserIds = emptySet(),
+                    authSource = AuthSource.NO_AUTH,
                 )
-            val bypassResp = service.getCurrentHighlights(devBypass).shouldBeRight()
-            bypassResp.patterns.shouldBeEmpty()
-            bypassResp.window shouldBe "evergreen"
+            val noAuthUnlinkedResp = service.getCurrentHighlights(noAuthUnlinked).shouldBeRight()
+            noAuthUnlinkedResp.patterns.shouldBeEmpty()
+            noAuthUnlinkedResp.window shouldBe "evergreen"
+
+            val noAuthLinked =
+                noAuthUnlinked.copy(linkedMediaUserIds = setOf("u-1"))
+            val noAuthLinkedResp = service.getCurrentHighlights(noAuthLinked).shouldBeRight()
+            noAuthLinkedResp.window shouldBe "evergreen"
+            noAuthLinkedResp.isYearInReviewSeason shouldBe true
+            noAuthLinkedResp.yearInReviewYear shouldBe 2026
 
             val invalidTz = service.getCurrentHighlights(unlinked, tzRaw = "Mars/Olympus_Mons").shouldBeLeft()
             invalidTz.shouldBeInstanceOf<MiruError.ValidationError>()

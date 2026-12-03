@@ -83,11 +83,10 @@ export const HIGHLIGHTS_DISMISSED_STORAGE_KEY = 'miru:highlights-dismissed';
 
 /**
  * Resolves the principal-scoped cache key segment for Timely Personal Highlights.
- * Returns `null` when the viewer is unauthenticated, unlinked, has no linked media users,
- * or Miru is running in `AUTH_MODE=none`.
+ * Returns `null` when the viewer is unauthenticated, unlinked, or has no linked media users.
  */
 export function resolvePersonalHighlightsScopeKey(authState: {
-	authMode: string;
+	authMode?: string;
 	authenticated: boolean;
 	isUnlinkedUser: boolean;
 	principal: {
@@ -95,7 +94,7 @@ export function resolvePersonalHighlightsScopeKey(authState: {
 		linkedMediaUserIds?: ReadonlyArray<string> | null;
 	} | null;
 }): string | null {
-	if (authState.authMode === 'none' || !authState.authenticated || authState.isUnlinkedUser) {
+	if (!authState.authenticated || authState.isUnlinkedUser) {
 		return null;
 	}
 	const linkedIds = authState.principal?.linkedMediaUserIds ?? [];

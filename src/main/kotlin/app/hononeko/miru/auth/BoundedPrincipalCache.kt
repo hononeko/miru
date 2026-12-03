@@ -3,6 +3,7 @@ package app.hononeko.miru.auth
 enum class CachedCredentialKind {
     SESSION,
     API_KEY,
+    NO_AUTH,
 }
 
 private data class CredentialCacheKey(
@@ -139,7 +140,9 @@ class BoundedPrincipalCache(
     fun invalidateByAccountId(accountId: String) {
         synchronized(lock) {
             generation++
-            entries.entries.removeIf { it.value.accountId == accountId }
+            entries.entries.removeIf {
+                it.value.accountId == accountId || it.key.kind == CachedCredentialKind.NO_AUTH
+            }
         }
     }
 

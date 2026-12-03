@@ -17,9 +17,14 @@ import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.model.AuthSessionRecord
 import app.hononeko.miru.persistence.model.AvatarMutation
 import app.hononeko.miru.persistence.model.DisplayNameMutation
+import app.hononeko.miru.persistence.model.PROVIDER_NONE
 import app.hononeko.miru.persistence.model.PROVIDER_UNCLAIMED
+import app.hononeko.miru.persistence.model.SYSTEM_NOAUTH_ADMIN_ID
+import app.hononeko.miru.persistence.model.SYSTEM_NOAUTH_ADMIN_USERNAME
 import app.hononeko.miru.persistence.model.UserPreferencesRecord
 import app.hononeko.miru.persistence.model.UserRecord
+import app.hononeko.miru.persistence.model.isLoginAccount
+import app.hononeko.miru.persistence.model.isNoAuth
 import app.hononeko.miru.persistence.model.isUnclaimed
 import app.hononeko.miru.persistence.repository.ApiKeyRepository
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
@@ -112,10 +117,97 @@ class AuthService(
 
     private val logger = LoggerFactory.getLogger(AuthService::class.java)
     private val setupMutex = Mutex()
+    private val noAuthBootstrapMutex = Mutex()
     private val passwordHashSemaphore = Semaphore(maxConcurrentPasswordHashes)
     private val dummyPasswordHash: String by lazy {
         passwordHasher.hash("miru-constant-time-dummy-password")
     }
+
+    /**
+     * Resolves the active persisted `ADMIN` principal for `AUTH_MODE=none`.
+     *
+     * Prefers an existing active login `ADMIN` (`LOCAL`/`OIDC`) so switching `LOCAL`/`OIDC` -> `NONE` -> `LOCAL`/`OIDC`
+     * is lossless; otherwise idempotently bootstraps and returns the dedicated persisted `system-noauth-admin` row.
+     */
+    suspend fun resolveNoAuthAdmin(): Either<MiruError, MiruPrincipal> =
+        either {
+            val now = clock()
+            when (
+                val cached =
+                    principalCache.getAndClaimActivityUpdate(
+                        kind = CachedCredentialKind.NO_AUTH,
+                        hash = NO_AUTH_CACHE_KEY,
+                        nowMs = now,
+                        touchThresholdMs = Long.MAX_VALUE,
+                    )
+            ) {
+                is PrincipalCacheLookup.Hit -> return@either cached.entry.principal
+                is PrincipalCacheLookup.ExpiredCredential, PrincipalCacheLookup.Miss -> Unit
+            }
+
+            val generation = principalCache.currentGeneration()
+            val preferredUsername = authConfig.adminUsername?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+            val existingLoginAdmin = accountRepository.findPrimaryActiveLoginAdmin(preferredUsername).bind()
+            val account = existingLoginAdmin ?: ensureSystemNoAuthAdminAccount().bind()
+            val linkedMediaUserIds = accountRepository.findLinkedMediaUserIds(account.id).bind()
+            val principal = account.toPrincipal(linkedMediaUserIds, AuthSource.NO_AUTH)
+
+            principalCache.putIfGeneration(
+                entry =
+                    CachedAuthEntry(
+                        kind = CachedCredentialKind.NO_AUTH,
+                        credentialHash = NO_AUTH_CACHE_KEY,
+                        credentialId = account.id,
+                        accountId = account.id,
+                        principal = principal,
+                        credentialExpiresAtMs = null,
+                        cachedAtMs = now,
+                        cacheExpiresAtMs = now + principalCacheTtlMs,
+                        lastActivityAtMs = now,
+                    ),
+                expectedGeneration = generation,
+            )
+            principal
+        }
+
+    private suspend fun ensureSystemNoAuthAdminAccount(): Either<MiruError, AuthAccountRecord> =
+        either {
+            val existing = accountRepository.findById(SYSTEM_NOAUTH_ADMIN_ID).bind()
+            if (existing != null) {
+                return@either existing
+            }
+            noAuthBootstrapMutex.withLock {
+                val rechecked = accountRepository.findById(SYSTEM_NOAUTH_ADMIN_ID).bind()
+                if (rechecked != null) {
+                    return@withLock rechecked
+                }
+                val now = clock()
+                val systemAdmin =
+                    AuthAccountRecord(
+                        id = SYSTEM_NOAUTH_ADMIN_ID,
+                        username = SYSTEM_NOAUTH_ADMIN_USERNAME,
+                        usernameNormalized = SYSTEM_NOAUTH_ADMIN_USERNAME,
+                        email = null,
+                        passwordHash = "",
+                        role = MiruRole.ADMIN.name,
+                        disabled = false,
+                        authProvider = PROVIDER_NONE,
+                        externalSubject = null,
+                        mediaUserLinkMode = MediaUserLinkMode.MANUAL.name,
+                        roleMode = RoleMode.MANUAL.name,
+                        emailVerified = null,
+                        displayName = null,
+                        createdAtMs = now,
+                        updatedAtMs = now,
+                    )
+                val inserted = accountRepository.insertIfAbsent(systemAdmin).bind()
+                if (inserted) {
+                    logger.info("Bootstrapped persisted system no-auth admin account '{}'", SYSTEM_NOAUTH_ADMIN_ID)
+                }
+                accountRepository.findById(SYSTEM_NOAUTH_ADMIN_ID).bind()
+                    ?: raise(MiruError.InternalError("Failed to resolve system no-auth admin account after bootstrap"))
+            }
+        }
 
     suspend fun bootstrapAdminIfConfigured(): Either<MiruError, Boolean> =
         either {
@@ -137,21 +229,35 @@ class AuthService(
                     MiruError.Conflict("Username '${validated.username}' already exists")
                 }
 
+                val passwordHash = hashPassword(adminPassword)
                 val now = clock()
-                val record =
-                    AuthAccountRecord(
-                        id = idGenerator(),
+                val promoted =
+                    promoteSystemNoAuthAdminToLocalIfPresent(
                         username = validated.username,
                         usernameNormalized = validated.usernameNormalized,
                         email = null,
-                        passwordHash = hashPassword(adminPassword),
-                        role = MiruRole.ADMIN.name,
-                        disabled = false,
-                        createdAtMs = now,
-                        updatedAtMs = now,
-                    )
-                accountRepository.insert(record).bind()
-                logger.info("Bootstrapped initial local admin account '{}'", validated.username)
+                        passwordHash = passwordHash,
+                        nowMs = now,
+                    ).bind()
+                if (promoted != null) {
+                    principalCache.invalidateByAccountId(promoted.id)
+                    logger.info("Promoted system no-auth admin account in-place to local admin '{}'", validated.username)
+                } else {
+                    val record =
+                        AuthAccountRecord(
+                            id = idGenerator(),
+                            username = validated.username,
+                            usernameNormalized = validated.usernameNormalized,
+                            email = null,
+                            passwordHash = passwordHash,
+                            role = MiruRole.ADMIN.name,
+                            disabled = false,
+                            createdAtMs = now,
+                            updatedAtMs = now,
+                        )
+                    accountRepository.insert(record).bind()
+                    logger.info("Bootstrapped initial local admin account '{}'", validated.username)
+                }
                 true
             }
         }
@@ -191,7 +297,7 @@ class AuthService(
                 MiruError.Conflict("Local authentication is disabled")
             }
 
-            val created =
+            val (created, linkedMediaUserIds) =
                 setupMutex.withLock {
                     ensure(accountRepository.countLoginAccounts().bind() == 0L) {
                         MiruError.Conflict("First-run setup is only available before the first account exists")
@@ -203,24 +309,68 @@ class AuthService(
                         MiruError.Conflict("Username '${validated.username}' already exists")
                     }
 
+                    val passwordHash = hashPassword(password)
                     val now = clock()
-                    val account =
-                        AuthAccountRecord(
-                            id = idGenerator(),
+                    val promoted =
+                        promoteSystemNoAuthAdminToLocalIfPresent(
                             username = validated.username,
                             usernameNormalized = validated.usernameNormalized,
                             email = validated.email,
-                            passwordHash = hashPassword(password),
-                            role = MiruRole.ADMIN.name,
-                            disabled = false,
-                            createdAtMs = now,
-                            updatedAtMs = now,
-                        )
-                    accountRepository.insert(account).bind()
+                            passwordHash = passwordHash,
+                            nowMs = now,
+                        ).bind()
+                    if (promoted != null) {
+                        principalCache.invalidateByAccountId(promoted.id)
+                        val links = accountRepository.findLinkedMediaUserIds(promoted.id).bind()
+                        promoted to links
+                    } else {
+                        val account =
+                            AuthAccountRecord(
+                                id = idGenerator(),
+                                username = validated.username,
+                                usernameNormalized = validated.usernameNormalized,
+                                email = validated.email,
+                                passwordHash = passwordHash,
+                                role = MiruRole.ADMIN.name,
+                                disabled = false,
+                                createdAtMs = now,
+                                updatedAtMs = now,
+                            )
+                        accountRepository.insert(account).bind() to emptySet()
+                    }
                 }
 
             logger.info("Created initial admin account '{}' via first-run setup", created.username)
-            issueSession(created, linkedMediaUserIds = emptySet()).bind()
+            issueSession(created, linkedMediaUserIds = linkedMediaUserIds).bind()
+        }
+
+    private suspend fun promoteSystemNoAuthAdminToLocalIfPresent(
+        username: String,
+        usernameNormalized: String,
+        email: String?,
+        passwordHash: String,
+        nowMs: Long,
+    ): Either<MiruError, AuthAccountRecord?> =
+        either {
+            val existing = accountRepository.findById(SYSTEM_NOAUTH_ADMIN_ID).bind()
+            if (existing == null || !existing.isNoAuth()) {
+                return@either null
+            }
+            accountRepository
+                .promoteNoAuthToLocal(
+                    id = SYSTEM_NOAUTH_ADMIN_ID,
+                    username = username,
+                    usernameNormalized = usernameNormalized,
+                    email = email,
+                    passwordHash = passwordHash,
+                    updatedAtMs = nowMs,
+                ).mapLeft { err ->
+                    if (isUniqueConstraintViolation(err.cause)) {
+                        MiruError.Conflict("Username '$username' already exists")
+                    } else {
+                        err
+                    }
+                }.bind()
         }
 
     suspend fun login(
@@ -235,7 +385,7 @@ class AuthService(
             val normalized = username.trim().lowercase()
             val account = accountRepository.findByNormalizedUsername(normalized).bind()
 
-            if (account == null || account.isUnclaimed() || !account.authProvider.equals("LOCAL", ignoreCase = true)) {
+            if (account == null || !account.isLoginAccount() || !account.authProvider.equals("LOCAL", ignoreCase = true)) {
                 verifyPassword(password, dummyPasswordHash)
                 raise(MiruError.Unauthorized("Invalid username or password"))
             }
@@ -257,8 +407,8 @@ class AuthService(
         linkedMediaUserIds: Set<String>,
     ): Either<MiruError, LoginResult> =
         either {
-            ensure(!account.isUnclaimed()) {
-                MiruError.Unauthorized("Unclaimed profiles cannot sign in")
+            ensure(account.isLoginAccount()) {
+                MiruError.Unauthorized("Non-login accounts cannot sign in")
             }
             ensure(!account.disabled) {
                 MiruError.Unauthorized("Account is disabled")
@@ -338,9 +488,9 @@ class AuthService(
                 raise(MiruError.Unauthorized("Session expired"))
             }
 
-            if (context.account.isUnclaimed()) {
+            if (!context.account.isLoginAccount()) {
                 principalCache.invalidateByAccountId(context.account.id)
-                raise(MiruError.Unauthorized("Unclaimed profiles cannot authenticate"))
+                raise(MiruError.Unauthorized("Non-login accounts cannot authenticate"))
             }
             if (context.account.disabled) {
                 principalCache.invalidateByAccountId(context.account.id)
@@ -420,9 +570,9 @@ class AuthService(
             ensure(context.apiKey.expiresAtMs == null || context.apiKey.expiresAtMs > now) {
                 MiruError.Unauthorized("API key has expired")
             }
-            if (context.account.isUnclaimed()) {
+            if (!context.account.isLoginAccount()) {
                 principalCache.invalidateByAccountId(context.account.id)
-                raise(MiruError.Unauthorized("Unclaimed profiles cannot authenticate"))
+                raise(MiruError.Unauthorized("Non-login accounts cannot authenticate"))
             }
             if (context.account.disabled) {
                 principalCache.invalidateByAccountId(context.account.id)
@@ -530,7 +680,13 @@ class AuthService(
 
     suspend fun listAccounts(): Either<MiruError, List<AccountWithLinks>> =
         transactionRunner.withReadTransaction("auth_list_accounts") {
-            val accounts = accountRepository.findAll().bind()
+            val allAccounts = accountRepository.findAll().bind()
+            val hasActiveLoginAdmin =
+                allAccounts.any { it.isLoginAccount() && parseRole(it.role) == MiruRole.ADMIN && !it.disabled }
+            val accounts =
+                allAccounts.filter { account ->
+                    !account.isNoAuth() || (authConfig.mode == AuthMode.NONE && !hasActiveLoginAdmin)
+                }
             if (accounts.isEmpty()) {
                 return@withReadTransaction emptyList()
             }
@@ -902,8 +1058,8 @@ class AuthService(
         newPassword: String,
     ): Either<MiruError, LoginResult?> =
         either {
-            ensure(authConfig.mode != AuthMode.NONE && principal.authSource != AuthSource.DEV_BYPASS) {
-                MiruError.Conflict("Password management is disabled when authentication is disabled")
+            ensure(authConfig.localLoginEnabled) {
+                MiruError.Conflict("Local authentication is disabled")
             }
 
             val errors = linkedMapOf<String, String>()
@@ -965,9 +1121,6 @@ class AuthService(
         request: UpdateProfileRequest,
     ): Either<MiruError, PrincipalResponse> =
         either {
-            ensure(authConfig.mode != AuthMode.NONE && principal.authSource != AuthSource.DEV_BYPASS) {
-                MiruError.Conflict("Profile management is disabled when authentication is disabled")
-            }
             val hasChange = request.displayName != null || request.clearDisplayName || request.clearAvatar
             ensure(hasChange) {
                 MiruError.ValidationError(
@@ -1013,9 +1166,6 @@ class AuthService(
         declaredContentType: String? = null,
     ): Either<MiruError, PrincipalResponse> =
         either {
-            ensure(authConfig.mode != AuthMode.NONE && principal.authSource != AuthSource.DEV_BYPASS) {
-                MiruError.Conflict("Profile management is disabled when authentication is disabled")
-            }
             val validated = AvatarImageValidator.validate(bytes, declaredContentType).bind()
             val account =
                 accountRepository.findById(principal.accountId).bind()
@@ -1047,9 +1197,6 @@ class AuthService(
 
     suspend fun deleteOwnAvatar(principal: MiruPrincipal): Either<MiruError, PrincipalResponse> =
         either {
-            ensure(authConfig.mode != AuthMode.NONE && principal.authSource != AuthSource.DEV_BYPASS) {
-                MiruError.Conflict("Profile management is disabled when authentication is disabled")
-            }
             val account =
                 accountRepository.findById(principal.accountId).bind()
                     ?: raise(MiruError.NotFound(resource = "Account", id = principal.accountId))
@@ -1220,6 +1367,25 @@ class AuthService(
                 )
             }
 
+            if (target.isNoAuth()) {
+                val hasCoreMutation =
+                    plan.parsedRole != null ||
+                        plan.roleMode != null ||
+                        plan.disabled != null ||
+                        plan.password != null
+                ensure(!hasCoreMutation) {
+                    MiruError.Conflict(
+                        "The no-auth admin account cannot change role, enabled status, or password",
+                    )
+                }
+                return@either ResolvedAccountCoreUpdate(
+                    nextRole = MiruRole.ADMIN,
+                    nextRoleMode = null,
+                    nextDisabled = false,
+                    roleDowngraded = false,
+                )
+            }
+
             if (plan.password != null) {
                 ensure(target.authProvider.equals("LOCAL", ignoreCase = true)) {
                     MiruError.Conflict("Password reset is only supported for local accounts")
@@ -1356,7 +1522,7 @@ class AuthService(
                     val target =
                         accountRepository.findById(id).bind()
                             ?: raise(MiruError.NotFound(resource = "Account", id = id))
-                    if (!target.isUnclaimed() && parseRole(target.role) == MiruRole.ADMIN && !target.disabled) {
+                    if (target.isLoginAccount() && parseRole(target.role) == MiruRole.ADMIN && !target.disabled) {
                         val activeAdminCount = accountRepository.countActiveAdmins().bind()
                         ensure(activeAdminCount > 1L) {
                             MiruError.Conflict("Cannot delete the last remaining active admin account")
@@ -1569,10 +1735,7 @@ class AuthService(
 
     suspend fun getPreferences(principal: MiruPrincipal): Either<MiruError, UserPreferencesResponse> =
         either {
-            if (authConfig.mode == AuthMode.NONE ||
-                principal.authSource == AuthSource.DEV_BYPASS ||
-                preferencesRepository == null
-            ) {
+            if (preferencesRepository == null) {
                 return@either defaultPreferencesResponse()
             }
             val stored = preferencesRepository.findByAccountId(principal.accountId).bind()
@@ -1587,12 +1750,8 @@ class AuthService(
             val current = getPreferences(principal).bind()
             val validated = validatePreferences(request, current).bind()
             val now = clock()
-            val canPersist =
-                authConfig.mode != AuthMode.NONE &&
-                    principal.authSource != AuthSource.DEV_BYPASS &&
-                    preferencesRepository != null
 
-            if (canPersist) {
+            if (preferencesRepository != null) {
                 val account = accountRepository.findById(principal.accountId).bind()
                 if (account != null) {
                     val record =
@@ -1678,6 +1837,8 @@ class AuthService(
                     ownerAccount?.let {
                         if (it.isUnclaimed()) {
                             it.displayName?.takeIf { n -> n.isNotBlank() } ?: "Unclaimed profile"
+                        } else if (it.isNoAuth()) {
+                            it.displayName?.takeIf { n -> n.isNotBlank() } ?: "Admin"
                         } else {
                             it.username
                         }
@@ -1735,6 +1896,10 @@ class AuthService(
             ) {
                 errors["username"] =
                     "must be $MIN_USERNAME_LENGTH-$MAX_USERNAME_LENGTH characters matching [A-Za-z0-9._-]"
+            } else if (trimmedUsername.equals(SYSTEM_NOAUTH_ADMIN_USERNAME, ignoreCase = true) ||
+                trimmedUsername.startsWith(RESERVED_USERNAME_PREFIX, ignoreCase = true)
+            ) {
+                errors["username"] = "is reserved"
             }
             PasswordPolicy.validationError(password)?.let { message ->
                 errors["password"] = message
@@ -2071,6 +2236,11 @@ class AuthService(
 
     companion object {
         const val PROVIDER_UNCLAIMED = app.hononeko.miru.persistence.model.PROVIDER_UNCLAIMED
+        const val PROVIDER_NONE = app.hononeko.miru.persistence.model.PROVIDER_NONE
+        const val SYSTEM_NOAUTH_ADMIN_ID = app.hononeko.miru.persistence.model.SYSTEM_NOAUTH_ADMIN_ID
+        const val SYSTEM_NOAUTH_ADMIN_USERNAME = app.hononeko.miru.persistence.model.SYSTEM_NOAUTH_ADMIN_USERNAME
+        private const val NO_AUTH_CACHE_KEY = "noauth-admin"
+        private const val RESERVED_USERNAME_PREFIX = "__miru_"
         private const val UNCLAIMED_USERNAME_PREFIX = "unclaimed-"
         private const val SYNTHETIC_UNCLAIMED_SUFFIX_LENGTH = 12
         const val MIN_USERNAME_LENGTH = 3

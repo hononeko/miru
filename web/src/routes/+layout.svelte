@@ -60,7 +60,7 @@
 			return;
 		}
 
-		if (authStore.authMode !== 'none' && !authStore.authenticated) {
+		if (!authStore.authenticated) {
 			clearRouteCache();
 			preferencesStore.clearLoadedAccount();
 			serversStore.reset();
@@ -74,7 +74,7 @@
 			return;
 		}
 
-		const accountKey = authStore.principal?.accountId ?? authStore.authMode;
+		const accountKey = authStore.principal?.accountId ?? 'default';
 		if (preferencesStore.loadedAccountId !== accountKey) {
 			void preferencesStore.loadForAccount(accountKey);
 		}

@@ -4,6 +4,7 @@
 	import Check from '@lucide/svelte/icons/check';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 	import Eye from '@lucide/svelte/icons/eye';
+	import Link2 from '@lucide/svelte/icons/link-2';
 	import LogOut from '@lucide/svelte/icons/log-out';
 	import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
 	import Sparkles from '@lucide/svelte/icons/sparkles';
@@ -11,13 +12,15 @@
 	import Upload from '@lucide/svelte/icons/upload';
 	import { api, MiruApiError, unwrap, uploadBinaryAvatar, validateAvatarFile } from '$api/client';
 	import type {
+		AccountResponse,
 		AnalyticsMetricPreference,
 		DateFormatPreference,
 		PersonalHighlightsResponse,
 		PrincipalResponse,
 		StatsRange,
 		TimeFormatPreference,
-		UpdateUserPreferencesRequest
+		UpdateUserPreferencesRequest,
+		UserSummaryDto
 	} from '$api/types';
 	import Button, { buttonVariants } from '$components/ui/Button.svelte';
 	import PageHeader from '$components/ui/PageHeader.svelte';
@@ -27,9 +30,11 @@
 	import HighlightPatternCard, {
 		type HighlightPatternCardMediaRef
 	} from '$components/miru/HighlightPatternCard.svelte';
+	import ManageAccountSheet from '$components/miru/ManageAccountSheet.svelte';
 	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
 	import SignOutConfirmation from '$components/miru/SignOutConfirmation.svelte';
 	import WrappedPatternIcon from '$components/miru/WrappedPatternIcon.svelte';
+	import { accountLabel, isNoAuthAccount } from '$lib/accounts';
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import {
 		createMiruQuery,
@@ -198,29 +203,41 @@
 	let signOutBarEl: HTMLDivElement | undefined = $state();
 	let signOutSectionEl: HTMLDivElement | undefined = $state();
 
-	const showAccountSections = $derived(authStore.authMode !== 'none' && authStore.authenticated);
+	// Admin self-service media links sheet state
+	let mediaLinksSheetOpen = $state(false);
+	let mediaLinksLoading = $state(false);
+	let mediaLinksError = $state<string | null>(null);
+	let mediaLinksAccount = $state<AccountResponse | null>(null);
+	let mediaLinksAccounts = $state<AccountResponse[]>([]);
+	let mediaLinksUsers = $state<UserSummaryDto[]>([]);
+	let mediaLinksEmailLinkingEnabled = $state(false);
+
+	const showAccountSections = $derived(authStore.authenticated);
 
 	const canChangePassword = $derived(
 		showAccountSections &&
+			authStore.localEnabled &&
 			authStore.principal?.authSource !== 'API_KEY' &&
 			authStore.principal?.authProvider === 'LOCAL'
 	);
 
 	const isSsoAccount = $derived(
 		showAccountSections &&
+			authStore.authMode !== 'none' &&
 			authStore.principal?.authSource !== 'API_KEY' &&
 			authStore.principal?.authProvider === 'OIDC'
 	);
 
+	const canSignOut = $derived(authStore.authMode !== 'none' && authStore.authenticated);
+
+	const showSecuritySection = $derived(canChangePassword || isSsoAccount || canSignOut);
+
 	const ssoProviderName = $derived(authStore.oidcDisplayName?.trim() || 'SSO');
 
-	const showYearInReview = $derived(
-		!authStore.isUnlinkedUser && (authStore.authenticated || authStore.authMode === 'none')
-	);
+	const showYearInReview = $derived(!authStore.isUnlinkedUser && authStore.authenticated);
 
 	const yearInReviewSubtitle = $derived(
-		authStore.authMode === 'none' ||
-			(authStore.isAdmin && (authStore.principal?.linkedMediaUserIds?.length ?? 0) === 0)
+		authStore.isAdmin && (authStore.principal?.linkedMediaUserIds?.length ?? 0) === 0
 			? 'View server-wide annual playback highlights'
 			: 'View your annual playback highlights'
 	);
@@ -287,8 +304,10 @@
 	}
 
 	const principalDisplayLabel = $derived(
-		authStore.principal?.displayName || authStore.principal?.username || 'Guest'
+		authStore.principal ? accountLabel(authStore.principal) : 'Guest'
 	);
+
+	const isNoAuthPrincipal = $derived(isNoAuthAccount(authStore.principal));
 
 	const savedOwnDisplayName = $derived(ownDisplayName(authStore.principal));
 
@@ -335,7 +354,7 @@
 
 	const pageSubtitle = $derived(
 		authStore.authMode === 'none'
-			? 'Display preferences and server-wide Year in Review.'
+			? 'Manage your profile identity, media links, and display preferences.'
 			: 'Manage your identity, display preferences, and account security.'
 	);
 
@@ -657,6 +676,42 @@
 			e.preventDefault();
 			void cancelSignOut();
 		}
+	}
+
+	async function openManageMediaLinks() {
+		const principal = authStore.principal;
+		if (!principal || !authStore.isAdmin || mediaLinksLoading) return;
+		mediaLinksLoading = true;
+		mediaLinksError = null;
+		try {
+			const [accRes, usersRes] = await Promise.all([
+				api.GET('/api/v1/admin/accounts'),
+				api.GET('/api/v1/users', { params: { query: { merged: false } } })
+			]);
+			const accData = unwrap(accRes);
+			const usersData = unwrap(usersRes);
+			const selfAccount = accData.accounts.find((a) => a.id === principal.accountId) ?? null;
+			if (!selfAccount) {
+				mediaLinksError = 'Unable to load your admin account details.';
+				return;
+			}
+			mediaLinksAccounts = accData.accounts;
+			mediaLinksEmailLinkingEnabled = accData.emailLinkingEnabled ?? false;
+			mediaLinksUsers = usersData.users;
+			mediaLinksAccount = selfAccount;
+			mediaLinksSheetOpen = true;
+		} catch (err) {
+			mediaLinksError = err instanceof MiruApiError ? err.detail : 'Failed to load media server users';
+		} finally {
+			mediaLinksLoading = false;
+		}
+	}
+
+	async function handleMediaLinksUpdated(updated: AccountResponse) {
+		mediaLinksAccount = updated;
+		mediaLinksAccounts = mediaLinksAccounts.map((a) => (a.id === updated.id ? updated : a));
+		await authStore.refreshPrincipal();
+		await invalidateMiruQueries('users:', 'user:', 'history:users:', 'wrapped:', 'highlights:');
 	}
 </script>
 
@@ -1121,13 +1176,17 @@
 										<Tag tone="primary">Admin</Tag>
 									{/if}
 									<span class="min-w-0 truncate">
-										{[
-											`@${authStore.principal.username}`,
-											authStore.principal.authProvider === 'OIDC' ? 'SSO' : 'Local',
-											authStore.principal.email
-										]
-											.filter(Boolean)
-											.join(' · ')}
+										{#if isNoAuthPrincipal}
+											No-auth admin
+										{:else}
+											{[
+												`@${authStore.principal.username}`,
+												authStore.principal.authProvider === 'OIDC' ? 'SSO' : 'Local',
+												authStore.principal.email
+											]
+												.filter(Boolean)
+												.join(' · ')}
+										{/if}
 									</span>
 								</div>
 							</div>
@@ -1225,7 +1284,7 @@
 									id="profile-display-name"
 									type="text"
 									maxlength={100}
-									placeholder={authStore.principal.displayName || authStore.principal.username || 'Display name'}
+									placeholder={authStore.principal.displayName || (isNoAuthPrincipal ? 'Admin' : authStore.principal.username) || 'Display name'}
 									bind:value={profileDisplayName}
 									oninput={() => {
 										displayNameDirty = true;
@@ -1274,9 +1333,45 @@
 								</div>
 							{/if}
 						</form>
+
+						{#if authStore.isAdmin}
+							{@const linkedCount = authStore.principal.linkedMediaUserIds?.length ?? 0}
+							<div class="flex flex-col gap-2 border-t border-border pt-4">
+								<div class="flex flex-wrap items-center justify-between gap-2">
+									<div class="min-w-0">
+										<p class="font-heading text-xs font-semibold text-fg-primary">
+											Media Server Links
+										</p>
+										<p class="text-xs text-fg-muted">
+											{#if linkedCount > 0}
+												Linked to {linkedCount} {linkedCount === 1 ? 'media server profile' : 'media server profiles'} for Personal Highlights and My Review.
+											{:else}
+												Link your media server profile to unlock Personal Highlights and My Review.
+											{/if}
+										</p>
+									</div>
+									<Button
+										type="button"
+										variant="outline"
+										size="sm"
+										disabled={mediaLinksLoading}
+										onclick={() => void openManageMediaLinks()}
+									>
+										<Link2 class="h-3.5 w-3.5" />
+										{mediaLinksLoading ? 'Loading…' : 'Manage Media Links'}
+									</Button>
+								</div>
+								{#if mediaLinksError}
+									<div role="alert" class="rounded-lg border border-danger/50 bg-danger-soft px-3.5 py-2.5 text-xs text-danger">
+										{mediaLinksError}
+									</div>
+								{/if}
+							</div>
+						{/if}
 					</section>
 				{/if}
 
+				{#if showSecuritySection}
 				<section
 					aria-labelledby="profile-security-heading"
 					class="flex min-w-0 flex-col gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs sm:p-5 dark:shadow-none"
@@ -1366,6 +1461,7 @@
 						</div>
 					{/if}
 
+					{#if canSignOut}
 					<div
 						bind:this={signOutSectionEl}
 						class={cn('flex flex-col gap-3', (canChangePassword || isSsoAccount) && 'border-t border-border pt-4')}
@@ -1412,7 +1508,9 @@
 							{/if}
 						</div>
 					</div>
+					{/if}
 				</section>
+				{/if}
 			</div>
 
 			{@render displayAndAnalyticsSection()}
@@ -1421,3 +1519,15 @@
 		{@render displayAndAnalyticsSection()}
 	{/if}
 </div>
+
+{#if authStore.isAdmin}
+	<ManageAccountSheet
+		bind:open={mediaLinksSheetOpen}
+		account={mediaLinksAccount}
+		accounts={mediaLinksAccounts}
+		mediaUsers={mediaLinksUsers}
+		emailLinkingEnabled={mediaLinksEmailLinkingEnabled}
+		initialTab="links"
+		onupdated={handleMediaLinksUpdated}
+	/>
+{/if}

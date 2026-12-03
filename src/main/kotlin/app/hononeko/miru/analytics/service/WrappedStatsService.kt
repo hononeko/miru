@@ -493,7 +493,7 @@ class WrappedStatsService(
                     resolvedViewerAccountId != null -> resolvedViewerAccountId == principal.accountId
                     else -> viewerId == principal.accountId || viewerId in principal.linkedMediaUserIds
                 }
-            if (!canUseCallerPreference || principal.authSource == AuthSource.DEV_BYPASS) {
+            if (!canUseCallerPreference) {
                 return@either null
             }
 

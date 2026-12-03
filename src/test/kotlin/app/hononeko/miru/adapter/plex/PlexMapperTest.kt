@@ -122,7 +122,8 @@ class PlexMapperTest :
             stream.technical.container shouldBe null
             stream.technical.transcodeContainer shouldBe "mp4"
             stream.technical.subtitleDecision shouldBe "burn"
-            stream.technical.videoResolution shouldBe "4k"
+            stream.technical.videoResolution shouldBe null
+            stream.technical.transcodeVideoResolution shouldBe "4k"
             stream.technical.bitrateKbps shouldBe 4_500
             stream.technical.transcodeProgress shouldBe 42.5
             stream.technical.transcodeSpeed shouldBe 3.4

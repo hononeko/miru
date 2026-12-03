@@ -10,7 +10,12 @@
 	import Search from '@lucide/svelte/icons/search';
 	import X from '@lucide/svelte/icons/x';
 	import { api, MiruApiError, unwrap } from '$api/client';
-	import type { HistoryDetailResponse, HistoryItemDto, UserSummaryDto } from '$api/types';
+	import type {
+		HistoryDetailResponse,
+		HistoryItemDto,
+		TranscodeCauseCode,
+		UserSummaryDto
+	} from '$api/types';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import PageHeader from '$components/ui/PageHeader.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
@@ -22,6 +27,7 @@
 	import Sheet from '$components/ui/Sheet.svelte';
 	import PlayDetailContent from '$components/miru/PlayDetailContent.svelte';
 	import HistoryAnalyticsSection from '$components/miru/HistoryAnalyticsSection.svelte';
+	import type { TranscodeCauseDrilldown } from '$components/miru/TranscodeCausesPanel.svelte';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import ServerFilterBar from '$components/miru/ServerFilterBar.svelte';
 	import UnlinkedUserEmptyState from '$components/miru/UnlinkedUserEmptyState.svelte';
@@ -43,9 +49,11 @@
 		formatIsoDateInTimeZone,
 		formatMediaTitle,
 		formatTimeZoneShortLabel,
+		formatTranscodeCauseLabel,
 		getDecisionMeta,
 		getZonedDateTimeParts,
 		mediaUserLabel,
+		TRANSCODE_CAUSE_LABELS,
 		zonedDateBoundsMs
 	} from '$lib/utils';
 
@@ -112,6 +120,9 @@
 	// Plays stopped within these inclusive ISO-8601 bounds, e.g. one heatmap hour linked from the dashboard
 	let fromIso = $state<string | null>(null);
 	let toIso = $state<string | null>(null);
+	let transcodeCause = $state<TranscodeCauseCode | null>(null);
+	let playerFilter = $state<string | null>(null);
+	let platformFilter = $state<string | null>(null);
 	let sortBy = $state<SortField>('stopped_at');
 	let sortDir = $state<SortDirection>('desc');
 	let pageJumpInput = $state<string | number>('1');
@@ -204,6 +215,9 @@
 		decision = '';
 		fromIso = null;
 		toIso = null;
+		transcodeCause = null;
+		playerFilter = null;
+		platformFilter = null;
 		jumpDate = '';
 		jumpStatus = null;
 		jumpError = null;
@@ -215,6 +229,33 @@
 		toIso = null;
 		jumpStatus = null;
 		pageNum = 1;
+	}
+
+	function clearTranscodeCause() {
+		transcodeCause = null;
+		jumpStatus = null;
+		pageNum = 1;
+	}
+
+	function clearPlayerFilter() {
+		playerFilter = null;
+		jumpStatus = null;
+		pageNum = 1;
+	}
+
+	function clearPlatformFilter() {
+		platformFilter = null;
+		jumpStatus = null;
+		pageNum = 1;
+	}
+
+	function applyTranscodeCauseDrilldown(target: TranscodeCauseDrilldown) {
+		transcodeCause = target.transcodeCause;
+		playerFilter = target.player?.trim() || null;
+		platformFilter = target.platform?.trim() || null;
+		jumpStatus = null;
+		pageNum = 1;
+		scrollToPlaybackLog();
 	}
 
 	function applyHeatmapWindow(window: { from: string; to: string }) {
@@ -330,7 +371,10 @@
 			serverId: selectedServerId || undefined,
 			userId: authStore.isAdmin ? userId || undefined : undefined,
 			mediaType: mediaType || undefined,
-			decision: decision || undefined
+			decision: decision || undefined,
+			transcodeCause: transcodeCause || undefined,
+			player: playerFilter || undefined,
+			platform: platformFilter || undefined
 		};
 
 		jumpingToDate = true;
@@ -438,6 +482,9 @@
 	let lastUrlUserId = $state<string | null>(null);
 	let lastUrlServerId = $state<string | null>(null);
 	let lastUrlWindow = $state<string | null>(null);
+	let lastUrlTranscodeCause = $state<string | null>(null);
+	let lastUrlPlayer = $state<string | null>(null);
+	let lastUrlPlatform = $state<string | null>(null);
 	$effect(() => {
 		const paramFrom = isoParam('from');
 		const paramTo = isoParam('to');
@@ -477,6 +524,33 @@
 			if (paramServerId) {
 				selectedServerId = paramServerId;
 				pageNum = 1;
+			}
+		}
+		const paramCause = page.url.searchParams.get('transcodeCause')?.trim().toLowerCase() || null;
+		if (paramCause !== lastUrlTranscodeCause) {
+			lastUrlTranscodeCause = paramCause;
+			if (paramCause && paramCause in TRANSCODE_CAUSE_LABELS) {
+				transcodeCause = paramCause as TranscodeCauseCode;
+				pageNum = 1;
+				jumpToLog = true;
+			}
+		}
+		const paramPlayer = page.url.searchParams.get('player')?.trim() || null;
+		if (paramPlayer !== lastUrlPlayer) {
+			lastUrlPlayer = paramPlayer;
+			if (paramPlayer) {
+				playerFilter = paramPlayer;
+				pageNum = 1;
+				jumpToLog = true;
+			}
+		}
+		const paramPlatform = page.url.searchParams.get('platform')?.trim() || null;
+		if (paramPlatform !== lastUrlPlatform) {
+			lastUrlPlatform = paramPlatform;
+			if (paramPlatform) {
+				platformFilter = paramPlatform;
+				pageNum = 1;
+				jumpToLog = true;
 			}
 		}
 		if (jumpToLog && playbackLogEl) {
@@ -534,6 +608,9 @@
 			!decision &&
 			!fromIso &&
 			!toIso &&
+			!transcodeCause &&
+			!playerFilter &&
+			!platformFilter &&
 			pageNum === 1 &&
 			pageSize === 25 &&
 			sortBy === 'stopped_at' &&
@@ -549,6 +626,9 @@
 		const curDecision = decision;
 		const curFrom = fromIso;
 		const curTo = toIso;
+		const curCause = transcodeCause;
+		const curPlayer = playerFilter;
+		const curPlatform = platformFilter;
 		const curSortBy = sortBy;
 		const curSortDir = sortDir;
 		const curPage = pageNum;
@@ -557,7 +637,7 @@
 			? queryKeys.historyLog(sid)
 			: queryKeys.historyLogFiltered(
 					sid,
-					`${curQ}|${effectiveUserId ?? ''}|${curMediaType}|${curDecision}|${curFrom ?? ''}|${curTo ?? ''}|${curSortBy}|${curSortDir}|${curPage}|${curPageSize}`
+					`${curQ}|${effectiveUserId ?? ''}|${curMediaType}|${curDecision}|${curFrom ?? ''}|${curTo ?? ''}|${curCause ?? ''}|${curPlayer ?? ''}|${curPlatform ?? ''}|${curSortBy}|${curSortDir}|${curPage}|${curPageSize}`
 				);
 		return {
 			key,
@@ -577,6 +657,9 @@
 								decision: curDecision || undefined,
 								from: curFrom || undefined,
 								to: curTo || undefined,
+								transcodeCause: curCause || undefined,
+								player: curPlayer || undefined,
+								platform: curPlatform || undefined,
 								sortBy: curSortBy,
 								sortDir: curSortDir,
 								page: curPage,
@@ -649,7 +732,19 @@
 
 	// The text as typed, so that Reset is there before the search is applied and for blank searches too
 	const hasActiveFilters = $derived(
-		Boolean(searchInput || q || selectedServerId || userId || mediaType || decision || fromIso || toIso)
+		Boolean(
+			searchInput ||
+				q ||
+				selectedServerId ||
+				userId ||
+				mediaType ||
+				decision ||
+				fromIso ||
+				toIso ||
+				transcodeCause ||
+				playerFilter ||
+				platformFilter
+		)
 	);
 	const canClearFilters = $derived(hasActiveFilters || Boolean(jumpDate || jumpStatus));
 	const paginationItems = $derived(buildPaginationItems(pageNum, totalPages));
@@ -695,7 +790,11 @@
 		}}
 	/>
 
-	<HistoryAnalyticsSection {selectedServerId} onInspectHour={applyHeatmapWindow} />
+	<HistoryAnalyticsSection
+		{selectedServerId}
+		onInspectHour={applyHeatmapWindow}
+		onInspectTranscodeCause={applyTranscodeCauseDrilldown}
+	/>
 
 	<section
 		id="playback-log"
@@ -854,23 +953,76 @@
 		</div>
 	</div>
 
-	{#if fromIso || toIso}
+	{#if fromIso || toIso || transcodeCause || playerFilter || platformFilter}
 		<div class="flex flex-wrap items-center gap-2">
-			<span
-				class="inline-flex items-center gap-1.5 rounded-full border border-cyan/60 bg-cyan-soft py-1 pl-3 pr-1 text-xs text-cyan-hi"
-				data-testid="history-time-window"
-			>
-				<span class="font-medium">Stopped</span>
-				<span class="font-mono tabular-nums">{formatTimeWindow(fromIso, toIso)}</span>
-				<button
-					type="button"
-					onclick={clearTimeWindow}
-					aria-label="Remove the time filter"
-					class="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-full hover:bg-cyan/20"
+			{#if fromIso || toIso}
+				<span
+					class="inline-flex items-center gap-1.5 rounded-full border border-cyan/60 bg-cyan-soft py-1 pl-3 pr-1 text-xs text-cyan-hi"
+					data-testid="history-time-window"
 				>
-					<X class="h-3 w-3" />
-				</button>
-			</span>
+					<span class="font-medium">Stopped</span>
+					<span class="font-mono tabular-nums">{formatTimeWindow(fromIso, toIso)}</span>
+					<button
+						type="button"
+						onclick={clearTimeWindow}
+						aria-label="Remove the time filter"
+						class="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-full hover:bg-cyan/20"
+					>
+						<X class="h-3 w-3" />
+					</button>
+				</span>
+			{/if}
+			{#if transcodeCause}
+				<span
+					class="inline-flex items-center gap-1.5 rounded-full border border-cyan/60 bg-cyan-soft py-1 pl-3 pr-1 text-xs text-cyan-hi"
+					data-testid="history-transcode-cause-chip"
+				>
+					<span class="font-medium">Cause</span>
+					<span>{formatTranscodeCauseLabel(transcodeCause)}</span>
+					<button
+						type="button"
+						onclick={clearTranscodeCause}
+						aria-label="Remove the transcode cause filter"
+						class="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-full hover:bg-cyan/20"
+					>
+						<X class="h-3 w-3" />
+					</button>
+				</span>
+			{/if}
+			{#if playerFilter}
+				<span
+					class="inline-flex items-center gap-1.5 rounded-full border border-cyan/60 bg-cyan-soft py-1 pl-3 pr-1 text-xs text-cyan-hi"
+					data-testid="history-player-chip"
+				>
+					<span class="font-medium">Player</span>
+					<span>{playerFilter}</span>
+					<button
+						type="button"
+						onclick={clearPlayerFilter}
+						aria-label="Remove the player filter"
+						class="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-full hover:bg-cyan/20"
+					>
+						<X class="h-3 w-3" />
+					</button>
+				</span>
+			{/if}
+			{#if platformFilter}
+				<span
+					class="inline-flex items-center gap-1.5 rounded-full border border-cyan/60 bg-cyan-soft py-1 pl-3 pr-1 text-xs text-cyan-hi"
+					data-testid="history-platform-chip"
+				>
+					<span class="font-medium">Platform</span>
+					<span>{platformFilter}</span>
+					<button
+						type="button"
+						onclick={clearPlatformFilter}
+						aria-label="Remove the platform filter"
+						class="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-full hover:bg-cyan/20"
+					>
+						<X class="h-3 w-3" />
+					</button>
+				</span>
+			{/if}
 		</div>
 	{/if}
 

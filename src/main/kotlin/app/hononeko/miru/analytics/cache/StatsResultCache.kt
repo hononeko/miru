@@ -4,6 +4,7 @@ import app.hononeko.miru.MiruJson
 import app.hononeko.miru.analytics.http.ClientStatsResponse
 import app.hononeko.miru.analytics.http.HeatmapStatsResponse
 import app.hononeko.miru.analytics.http.OverviewStatsResponse
+import app.hononeko.miru.analytics.http.TranscodeCausesStatsResponse
 import app.hononeko.miru.analytics.http.UserStatsResponse
 import app.hononeko.miru.analytics.http.WrappedStatsResponse
 import app.hononeko.miru.analytics.service.AnalyticsMetric
@@ -60,6 +61,12 @@ sealed class StatsCacheEndpoint<T : Any>(
         ClientStatsResponse.serializer(),
     )
 
+    object TranscodeCauses : StatsCacheEndpoint<TranscodeCausesStatsResponse>(
+        "transcode_causes",
+        TranscodeCausesStatsResponse::class.java,
+        TranscodeCausesStatsResponse.serializer(),
+    )
+
     object Wrapped : StatsCacheEndpoint<WrappedStatsResponse>(
         "wrapped",
         WrappedStatsResponse::class.java,
@@ -87,6 +94,8 @@ data class StatsCacheKey<T : Any>(
     val utcDay: Long?,
     /** Optional IANA time zone ID (e.g. Wrapped `?tz=`), keeping timezone-dependent payloads isolated. */
     val timeZoneId: String? = null,
+    /** Optional endpoint-specific variant discriminator (e.g. transcode-causes `scope`). */
+    val variant: String? = null,
 )
 
 fun interface StatsCacheListener {

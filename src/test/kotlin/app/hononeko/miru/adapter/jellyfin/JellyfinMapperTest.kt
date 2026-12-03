@@ -170,6 +170,88 @@ class JellyfinMapperTest :
             JellyfinMapper.mapMediaType(JellyfinBaseItemDto(type = "BoxSet")) shouldBe MediaType.UNKNOWN
         }
 
+        test("mapSession captures subtitleCodec, transcodeVideoResolution, audioChannels, hdrToneMapped, and serverTranscodeReasons") {
+            val session =
+                JellyfinSessionDto(
+                    id = "jf-sess-hdr",
+                    userId = "u-1",
+                    userName = "alice",
+                    client = "Jellyfin Web",
+                    deviceName = "Chrome",
+                    deviceId = "dev-1",
+                    remoteEndPoint = "192.168.1.50",
+                    playState =
+                        JellyfinPlayStateDto(
+                            positionTicks = 600_000_000L,
+                            isPaused = false,
+                            playMethod = "Transcode",
+                            mediaSourceId = "src-1",
+                            audioStreamIndex = 1,
+                            subtitleStreamIndex = 2,
+                        ),
+                    transcodingInfo =
+                        JellyfinTranscodingInfoDto(
+                            videoCodec = "h264",
+                            audioCodec = "aac",
+                            container = "ts",
+                            isVideoDirect = false,
+                            isAudioDirect = false,
+                            width = 1920,
+                            height = 1080,
+                            audioChannels = 2,
+                            hardwareAccelerationType = "vaapi",
+                            transcodeReasons = listOf("SubtitleCodecNotSupported", "VideoRangeTypeNotSupported"),
+                        ),
+                    nowPlayingItem =
+                        JellyfinBaseItemDto(
+                            id = "item-hdr",
+                            name = "Blade Runner 2049",
+                            type = "Movie",
+                            mediaSources =
+                                listOf(
+                                    JellyfinMediaSourceDto(
+                                        id = "src-1",
+                                        container = "mkv",
+                                        mediaStreams =
+                                            listOf(
+                                                JellyfinMediaStreamDto(
+                                                    type = "Video",
+                                                    codec = "hevc",
+                                                    width = 3840,
+                                                    height = 2160,
+                                                    videoRange = "HDR",
+                                                    videoRangeType = "HDR10",
+                                                    index = 0,
+                                                ),
+                                                JellyfinMediaStreamDto(
+                                                    type = "Audio",
+                                                    codec = "truehd",
+                                                    channels = 8,
+                                                    index = 1,
+                                                ),
+                                                JellyfinMediaStreamDto(
+                                                    type = "Subtitle",
+                                                    codec = "pgssub",
+                                                    index = 2,
+                                                ),
+                                            ),
+                                    ),
+                                ),
+                        ),
+                )
+
+            val mapped = JellyfinMapper.mapSessions(listOf(session)).single()
+            mapped.technical.subtitleDecision shouldBe "burn"
+            mapped.technical.subtitleCodec shouldBe "pgs"
+            mapped.technical.videoResolution shouldBe "4k"
+            mapped.technical.transcodeVideoResolution shouldBe "1080p"
+            mapped.technical.audioChannels shouldBe 8
+            mapped.technical.transcodeAudioChannels shouldBe 2
+            mapped.technical.hdrToneMapped shouldBe true
+            mapped.technical.serverTranscodeReasons shouldContainExactly
+                listOf("SubtitleCodecNotSupported", "VideoRangeTypeNotSupported")
+        }
+
         test("mapSession covers decision inference, partial transcodes, hwAccel none, subtitles, and stream fallbacks") {
             // 1. Unknown playMethod with transcodingInfo having direct video + transcoded audio -> TRANSCODE, hwAccel="none" -> false
             val partialTranscodeItem =

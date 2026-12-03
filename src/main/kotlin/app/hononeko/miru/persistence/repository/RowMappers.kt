@@ -100,6 +100,12 @@ internal fun ResultRow.toActiveSessionRecord(): ActiveSessionRecord =
                 container = this[ActiveSessionsTable.container],
                 transcodeContainer = this[ActiveSessionsTable.transcodeContainer],
                 subtitleDecision = this[ActiveSessionsTable.subtitleDecision],
+                subtitleCodec = this[ActiveSessionsTable.subtitleCodec],
+                transcodeVideoResolution = this[ActiveSessionsTable.transcodeVideoResolution],
+                audioChannels = this[ActiveSessionsTable.audioChannels],
+                transcodeAudioChannels = this[ActiveSessionsTable.transcodeAudioChannels],
+                hdrToneMapped = this[ActiveSessionsTable.hdrToneMapped],
+                serverTranscodeReasons = this[ActiveSessionsTable.serverTranscodeReasons],
             ),
         player =
             PlayerRecord(
@@ -156,6 +162,12 @@ internal fun ResultRow.toPlaybackHistoryRecord(): PlaybackHistoryRecord =
                 container = this[PlaybackHistoryTable.container],
                 transcodeContainer = this[PlaybackHistoryTable.transcodeContainer],
                 subtitleDecision = this[PlaybackHistoryTable.subtitleDecision],
+                subtitleCodec = this[PlaybackHistoryTable.subtitleCodec],
+                transcodeVideoResolution = this[PlaybackHistoryTable.transcodeVideoResolution],
+                audioChannels = this[PlaybackHistoryTable.audioChannels],
+                transcodeAudioChannels = this[PlaybackHistoryTable.transcodeAudioChannels],
+                hdrToneMapped = this[PlaybackHistoryTable.hdrToneMapped],
+                serverTranscodeReasons = this[PlaybackHistoryTable.serverTranscodeReasons],
             ),
         player =
             PlayerRecord(
@@ -169,6 +181,8 @@ internal fun ResultRow.toPlaybackHistoryRecord(): PlaybackHistoryRecord =
         startedAtMs = this[PlaybackHistoryTable.startedAtMs],
         stoppedAtMs = this[PlaybackHistoryTable.stoppedAtMs],
         liveSessionKey = this[PlaybackHistoryTable.liveSessionKey],
+        primaryTranscodeCause = this[PlaybackHistoryTable.primaryTranscodeCause],
+        transcodeCauses = this[PlaybackHistoryTable.transcodeCauses],
     )
 
 internal fun ResultRow.toPlaybackHistoryStatsRow(): PlaybackHistoryStatsRow =
@@ -201,6 +215,14 @@ internal fun ResultRow.toPlaybackHistoryStatsRow(): PlaybackHistoryStatsRow =
         container = this[PlaybackHistoryTable.container],
         transcodeContainer = this[PlaybackHistoryTable.transcodeContainer],
         subtitleDecision = this[PlaybackHistoryTable.subtitleDecision],
+        subtitleCodec = this[PlaybackHistoryTable.subtitleCodec],
+        transcodeVideoResolution = this[PlaybackHistoryTable.transcodeVideoResolution],
+        audioChannels = this[PlaybackHistoryTable.audioChannels],
+        transcodeAudioChannels = this[PlaybackHistoryTable.transcodeAudioChannels],
+        hdrToneMapped = this[PlaybackHistoryTable.hdrToneMapped],
+        serverTranscodeReasons = this[PlaybackHistoryTable.serverTranscodeReasons],
+        primaryTranscodeCause = this[PlaybackHistoryTable.primaryTranscodeCause],
+        transcodeCauses = this[PlaybackHistoryTable.transcodeCauses],
         serverId = this[PlaybackHistoryTable.serverId],
         durationMs = this[PlaybackHistoryTable.durationMs],
         year = this[PlaybackHistoryTable.year],

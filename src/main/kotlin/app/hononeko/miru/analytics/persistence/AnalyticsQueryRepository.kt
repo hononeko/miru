@@ -58,6 +58,8 @@ import app.hononeko.miru.persistence.model.TopMediaStatsRollup
 import app.hononeko.miru.persistence.model.TopMoviesRankingMode
 import app.hononeko.miru.persistence.model.TopMusicStatsRollup
 import app.hononeko.miru.persistence.model.TopTrackRollupCandidate
+import app.hononeko.miru.persistence.model.TranscodeCauseStatsGroup
+import app.hononeko.miru.persistence.model.TranscodeCauseStatsRow
 import app.hononeko.miru.persistence.repository.toClientStatsRow
 import app.hononeko.miru.persistence.repository.toOverviewStatsRow
 import app.hononeko.miru.persistence.repository.toPlaybackHistoryStatsRow
@@ -204,6 +206,50 @@ interface AnalyticsQueryRepository {
     ): Either<MiruError.PersistenceError, Unit> =
         forEachClientStatsRow(serverId = serverId, userIds = userIds, fromMs = fromMs, toMs = toMs) { row ->
             onGroup(ClientStatsGroup(client = row, playCount = 1L, watchDurationSec = row.watchedDurationSec.toLong()))
+        }
+
+    /** Plays grouped by all telemetry & cause columns needed for root-cause transcode analytics. */
+    suspend fun forEachTranscodeCauseStatsGroup(
+        serverId: String? = null,
+        userIds: Set<String>? = null,
+        fromMs: Long? = null,
+        toMs: Long? = null,
+        onGroup: (TranscodeCauseStatsGroup) -> Unit,
+    ): Either<MiruError.PersistenceError, Unit> =
+        forEachStatsRow(serverId = serverId, userIds = userIds, fromMs = fromMs, toMs = toMs) { row ->
+            onGroup(
+                TranscodeCauseStatsGroup(
+                    row =
+                        TranscodeCauseStatsRow(
+                            streamDecision = row.streamDecision,
+                            videoDecision = row.videoDecision,
+                            audioDecision = row.audioDecision,
+                            hwTranscode = row.hwTranscode,
+                            mediaType = row.mediaType,
+                            subtitleDecision = row.subtitleDecision,
+                            subtitleCodec = row.subtitleCodec,
+                            videoCodec = row.videoCodec,
+                            transcodeVideoCodec = row.transcodeVideoCodec,
+                            videoResolution = row.videoResolution,
+                            transcodeVideoResolution = row.transcodeVideoResolution,
+                            audioCodec = row.audioCodec,
+                            transcodeAudioCodec = row.transcodeAudioCodec,
+                            audioChannels = row.audioChannels,
+                            transcodeAudioChannels = row.transcodeAudioChannels,
+                            container = row.container,
+                            transcodeContainer = row.transcodeContainer,
+                            hdrToneMapped = row.hdrToneMapped,
+                            serverTranscodeReasons = row.serverTranscodeReasons,
+                            primaryTranscodeCause = row.primaryTranscodeCause,
+                            transcodeCauses = row.transcodeCauses,
+                            playerProduct = row.playerProduct,
+                            playerName = row.playerName,
+                            playerPlatform = row.playerPlatform,
+                        ),
+                    playCount = 1L,
+                    watchDurationSec = row.watchedDurationSec.toLong(),
+                ),
+            )
         }
 
     /** Daily play/duration totals (optionally per raw user id) and decision/completion totals across the window. */
@@ -668,6 +714,14 @@ class ExposedAnalyticsQueryRepository(
                     PlaybackHistoryTable.container,
                     PlaybackHistoryTable.transcodeContainer,
                     PlaybackHistoryTable.subtitleDecision,
+                    PlaybackHistoryTable.subtitleCodec,
+                    PlaybackHistoryTable.transcodeVideoResolution,
+                    PlaybackHistoryTable.audioChannels,
+                    PlaybackHistoryTable.transcodeAudioChannels,
+                    PlaybackHistoryTable.hdrToneMapped,
+                    PlaybackHistoryTable.serverTranscodeReasons,
+                    PlaybackHistoryTable.primaryTranscodeCause,
+                    PlaybackHistoryTable.transcodeCauses,
                     PlaybackHistoryTable.durationMs,
                     PlaybackHistoryTable.year,
                 ).where { condition }
@@ -1074,6 +1128,90 @@ class ExposedAnalyticsQueryRepository(
                     onGroup(
                         ClientStatsGroup(
                             client = row.toGroupedClientStatsRow(),
+                            playCount = row[plays],
+                            watchDurationSec = row[watchedSec] ?: 0L,
+                        ),
+                    )
+                }
+        }
+    }
+
+    override suspend fun forEachTranscodeCauseStatsGroup(
+        serverId: String?,
+        userIds: Set<String>?,
+        fromMs: Long?,
+        toMs: Long?,
+        onGroup: (TranscodeCauseStatsGroup) -> Unit,
+    ): Either<MiruError.PersistenceError, Unit> {
+        if (userIds != null && userIds.isEmpty()) {
+            return Either.Right(Unit)
+        }
+
+        return readDatabase.exposedReadQuery("playback_history_group_transcode_cause_stats") {
+            val groupedBy =
+                listOf(
+                    PlaybackHistoryTable.streamDecision,
+                    PlaybackHistoryTable.videoDecision,
+                    PlaybackHistoryTable.audioDecision,
+                    PlaybackHistoryTable.hwTranscode,
+                    PlaybackHistoryTable.mediaType,
+                    PlaybackHistoryTable.subtitleDecision,
+                    PlaybackHistoryTable.subtitleCodec,
+                    PlaybackHistoryTable.videoCodec,
+                    PlaybackHistoryTable.transcodeVideoCodec,
+                    PlaybackHistoryTable.videoResolution,
+                    PlaybackHistoryTable.transcodeVideoResolution,
+                    PlaybackHistoryTable.audioCodec,
+                    PlaybackHistoryTable.transcodeAudioCodec,
+                    PlaybackHistoryTable.audioChannels,
+                    PlaybackHistoryTable.transcodeAudioChannels,
+                    PlaybackHistoryTable.container,
+                    PlaybackHistoryTable.transcodeContainer,
+                    PlaybackHistoryTable.hdrToneMapped,
+                    PlaybackHistoryTable.serverTranscodeReasons,
+                    PlaybackHistoryTable.primaryTranscodeCause,
+                    PlaybackHistoryTable.transcodeCauses,
+                    PlaybackHistoryTable.playerProduct,
+                    PlaybackHistoryTable.playerName,
+                    PlaybackHistoryTable.playerPlatform,
+                )
+            val plays = PlaybackHistoryTable.id.count()
+            val watchedSec = PlaybackHistoryTable.watchedDurationSec.castTo(LongColumnType()).sum()
+            PlaybackHistoryTable
+                .select(groupedBy + plays + watchedSec)
+                .where { buildStatsCondition(serverId, userIds, fromMs, toMs) }
+                .let { query -> groupedBy.fold(query) { grouped, column -> grouped.groupBy(column) } }
+                .fetchSize(STATS_STREAM_FETCH_SIZE)
+                .forEach { row ->
+                    onGroup(
+                        TranscodeCauseStatsGroup(
+                            row =
+                                TranscodeCauseStatsRow(
+                                    streamDecision = row[PlaybackHistoryTable.streamDecision],
+                                    videoDecision = row[PlaybackHistoryTable.videoDecision],
+                                    audioDecision = row[PlaybackHistoryTable.audioDecision],
+                                    hwTranscode = row[PlaybackHistoryTable.hwTranscode],
+                                    mediaType = row[PlaybackHistoryTable.mediaType],
+                                    subtitleDecision = row[PlaybackHistoryTable.subtitleDecision],
+                                    subtitleCodec = row[PlaybackHistoryTable.subtitleCodec],
+                                    videoCodec = row[PlaybackHistoryTable.videoCodec],
+                                    transcodeVideoCodec = row[PlaybackHistoryTable.transcodeVideoCodec],
+                                    videoResolution = row[PlaybackHistoryTable.videoResolution],
+                                    transcodeVideoResolution = row[PlaybackHistoryTable.transcodeVideoResolution],
+                                    audioCodec = row[PlaybackHistoryTable.audioCodec],
+                                    transcodeAudioCodec = row[PlaybackHistoryTable.transcodeAudioCodec],
+                                    audioChannels = row[PlaybackHistoryTable.audioChannels],
+                                    transcodeAudioChannels = row[PlaybackHistoryTable.transcodeAudioChannels],
+                                    container = row[PlaybackHistoryTable.container],
+                                    transcodeContainer = row[PlaybackHistoryTable.transcodeContainer],
+                                    hdrToneMapped = row[PlaybackHistoryTable.hdrToneMapped],
+                                    serverTranscodeReasons = row[PlaybackHistoryTable.serverTranscodeReasons],
+                                    primaryTranscodeCause = row[PlaybackHistoryTable.primaryTranscodeCause],
+                                    transcodeCauses = row[PlaybackHistoryTable.transcodeCauses],
+                                    playerProduct = row[PlaybackHistoryTable.playerProduct],
+                                    playerName = row[PlaybackHistoryTable.playerName],
+                                    playerPlatform = row[PlaybackHistoryTable.playerPlatform],
+                                ),
                             playCount = row[plays],
                             watchDurationSec = row[watchedSec] ?: 0L,
                         ),

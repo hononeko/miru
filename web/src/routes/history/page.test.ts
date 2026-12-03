@@ -1696,7 +1696,6 @@ describe('History Activity Overview & Playback Log layout', () => {
 		expect(screen.getAllByText('Nujabes · Modal Soul').length).toBeGreaterThan(0);
 		expect(screen.getAllByText('Audio Transcode').length).toBeGreaterThan(0);
 		expect(screen.queryByText('SW Transcode')).toBeNull();
-		expect(screen.getByText('Audio FLAC → OPUS')).toBeTruthy();
 
 		// Filter to Music (mediaType = 'track')
 		await fireEvent.click(screen.getByLabelText('Filter by media type'));

@@ -154,6 +154,12 @@ internal data class TautulliHistoryRow(
     val transcodeVideoCodec: String? = null,
     val transcodeAudioCodec: String? = null,
     val streamSubtitleDecision: String? = null,
+    val subtitleCodec: String? = null,
+    val streamSubtitleCodec: String? = null,
+    val audioChannels: Int? = null,
+    val streamAudioChannels: Int? = null,
+    val videoDynamicRange: String? = null,
+    val streamVideoDynamicRange: String? = null,
     val bandwidth: Int?,
     val bitrate: Int?,
 )

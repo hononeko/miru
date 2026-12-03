@@ -17,6 +17,39 @@ data class ClientStatsGroup(
     val watchDurationSec: Long,
 )
 
+data class TranscodeCauseStatsRow(
+    val streamDecision: String,
+    val videoDecision: String? = null,
+    val audioDecision: String? = null,
+    val hwTranscode: Boolean = false,
+    val mediaType: String? = null,
+    val subtitleDecision: String? = null,
+    val subtitleCodec: String? = null,
+    val videoCodec: String? = null,
+    val transcodeVideoCodec: String? = null,
+    val videoResolution: String? = null,
+    val transcodeVideoResolution: String? = null,
+    val audioCodec: String? = null,
+    val transcodeAudioCodec: String? = null,
+    val audioChannels: Int? = null,
+    val transcodeAudioChannels: Int? = null,
+    val container: String? = null,
+    val transcodeContainer: String? = null,
+    val hdrToneMapped: Boolean = false,
+    val serverTranscodeReasons: String? = null,
+    val primaryTranscodeCause: String? = null,
+    val transcodeCauses: String? = null,
+    val playerProduct: String? = null,
+    val playerName: String? = null,
+    val playerPlatform: String? = null,
+)
+
+data class TranscodeCauseStatsGroup(
+    val row: TranscodeCauseStatsRow,
+    val playCount: Long,
+    val watchDurationSec: Long,
+)
+
 /** Metric selector for SQL/rollup-backed top-media and rewatch ranking queries. */
 enum class TopMediaSortMetric {
     PLAYS,

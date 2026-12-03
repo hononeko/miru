@@ -38,6 +38,9 @@ data class HistoryQueryParams(
     val from: String? = null,
     val to: String? = null,
     val q: String? = null,
+    val transcodeCause: String? = null,
+    val player: String? = null,
+    val platform: String? = null,
     val sortBy: String? = null,
     val sortDir: String? = null,
     val page: Int = 1,
@@ -55,6 +58,9 @@ private data class ValidatedHistoryQuery(
     val fromMs: Long?,
     val toMs: Long?,
     val q: String?,
+    val transcodeCause: String?,
+    val player: String?,
+    val platform: String?,
     val sortBy: HistorySortField,
     val sortDir: HistorySortDirection,
     val page: Int,
@@ -102,6 +108,9 @@ class HistoryQueryService(
                             fromMs = validated.fromMs,
                             toMs = validated.toMs,
                             q = validated.q,
+                            transcodeCause = validated.transcodeCause,
+                            player = validated.player,
+                            platform = validated.platform,
                             sortBy = validated.sortBy,
                             sortDir = validated.sortDir,
                             limit = validated.pageSize,
@@ -231,6 +240,13 @@ class HistoryQueryService(
                     }
                 }
 
+            val transcodeCause =
+                params.transcodeCause?.trim()?.takeIf { it.isNotEmpty() }?.lowercase()?.also {
+                    if (it !in TranscodeCause.validCodes) {
+                        fieldErrors["transcodeCause"] = "Must be one of: ${TranscodeCause.validCodes.joinToString(", ")}"
+                    }
+                }
+
             val fromMs = parseInstantMs(params.from, "from", fieldErrors)
             val toMs = parseInstantMs(params.to, "to", fieldErrors)
             if (fromMs != null && toMs != null && fromMs > toMs) {
@@ -279,6 +295,9 @@ class HistoryQueryService(
                 fromMs = fromMs,
                 toMs = toMs,
                 q = params.q?.trim()?.takeIf { it.isNotEmpty() },
+                transcodeCause = transcodeCause,
+                player = params.player?.trim()?.takeIf { it.isNotEmpty() },
+                platform = params.platform?.trim()?.takeIf { it.isNotEmpty() },
                 sortBy = sortBy,
                 sortDir = sortDir,
                 page = page,

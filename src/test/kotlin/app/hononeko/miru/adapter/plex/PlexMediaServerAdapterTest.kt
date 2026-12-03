@@ -285,6 +285,110 @@ class PlexMediaServerAdapterTest :
             requests.count { it.url.encodedPath == "/library/metadata/9002" } shouldBe 0
         }
 
+        test("withSourceSpecs fills source videoResolution, audioChannels, hdrToneMapped, and subtitleCodec for Plex transcodes") {
+            val transcodeSessionJson =
+                """
+                {
+                  "MediaContainer": {
+                    "size": 1,
+                    "Metadata": [
+                      {
+                        "ratingKey": "9100",
+                        "sessionKey": "sess-hdr",
+                        "type": "movie",
+                        "title": "Dune",
+                        "Media": [
+                          {
+                            "id": "500",
+                            "selected": "1",
+                            "videoResolution": "1080",
+                            "container": "mpegts",
+                            "videoCodec": "h264",
+                            "audioCodec": "aac",
+                            "audioChannels": 2,
+                            "Part": [
+                              {
+                                "id": "501",
+                                "selected": "1",
+                                "Stream": [
+                                  { "streamType": 1, "selected": "1", "codec": "h264", "decision": "transcode", "height": 1080 },
+                                  { "streamType": 2, "selected": "1", "codec": "aac", "decision": "transcode", "channels": 2 },
+                                  { "streamType": 3, "selected": "1", "codec": "pgs", "decision": "burn" }
+                                ]
+                              }
+                            ]
+                          }
+                        ],
+                        "TranscodeSession": {
+                          "videoDecision": "transcode",
+                          "audioDecision": "transcode",
+                          "subtitleDecision": "burn",
+                          "videoCodec": "h264",
+                          "audioCodec": "aac",
+                          "audioChannels": 2,
+                          "container": "mpegts"
+                        },
+                        "User": { "id": "10", "title": "alice" },
+                        "Player": { "machineIdentifier": "roku-1", "product": "Plex for Roku", "platform": "Roku", "state": "playing" }
+                      }
+                    ]
+                  }
+                }
+                """.trimIndent()
+            val sourceMetadataJson =
+                """
+                {
+                  "MediaContainer": {
+                    "size": 1,
+                    "Metadata": [
+                      {
+                        "ratingKey": "9100",
+                        "type": "movie",
+                        "title": "Dune",
+                        "Media": [
+                          {
+                            "id": "500",
+                            "container": "mkv",
+                            "videoResolution": "4k",
+                            "videoCodec": "hevc",
+                            "audioCodec": "truehd",
+                            "audioChannels": 8,
+                            "Part": [
+                              {
+                                "id": "501",
+                                "Stream": [
+                                  { "streamType": 1, "codec": "hevc", "colorTrc": "smpte2084", "DOVIPresent": true },
+                                  { "streamType": 2, "codec": "truehd", "channels": 8 }
+                                ]
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                }
+                """.trimIndent()
+
+            val (adapter, _) =
+                adapterWithMock { request ->
+                    when (request.url.encodedPath) {
+                        "/status/sessions" -> respondJson(transcodeSessionJson)
+                        "/library/metadata/9100" -> respondJson(sourceMetadataJson)
+                        else -> error("Unexpected request ${request.url.encodedPath}")
+                    }
+                }
+
+            val stream = adapter.fetchActiveSessions().shouldBeRight().single()
+            stream.technical.videoResolution shouldBe "4k"
+            stream.technical.transcodeVideoResolution shouldBe "1080"
+            stream.technical.audioChannels shouldBe 8
+            stream.technical.transcodeAudioChannels shouldBe 2
+            stream.technical.subtitleCodec shouldBe "pgs"
+            stream.technical.subtitleDecision shouldBe "burn"
+            stream.technical.hdrToneMapped shouldBe true
+        }
+
         test("normalizes local admin User.id == 1 consistently via /accounts and optional plex.tv") {
             val (onlineAdapter, onlineRequests) =
                 adapterWithMock(plexTvBaseUrl = TEST_PLEX_TV_URL) { request ->

@@ -765,31 +765,102 @@ export function formatCodecFlow(
 	return src;
 }
 
-/** Formats a subtitle delivery decision for technical play detail views. */
-export function formatSubtitleDecision(decision: string | null | undefined): string | null {
+/** Human-readable labels for canonical transcode root-cause codes. */
+export const TRANSCODE_CAUSE_LABELS: Record<string, string> = {
+	subtitle_burn_in: 'Subtitle Burn-in',
+	hdr_tone_mapping: 'HDR Tone-Mapping',
+	resolution_or_bitrate: 'Resolution / Bitrate Cap',
+	video_codec: 'Incompatible Video Codec',
+	audio_channels: 'Audio Channel Downmix',
+	audio_codec: 'Audio Codec Transcode',
+	subtitle_transcode: 'Subtitle Conversion',
+	container_remux: 'Container Remux',
+	other: 'Other / Unspecified'
+};
+
+export function formatTranscodeCauseLabel(code: string | null | undefined): string {
+	const key = code?.trim().toLowerCase();
+	if (!key) return '';
+	return TRANSCODE_CAUSE_LABELS[key] ?? key.replace(/_/g, ' ');
+}
+
+export function formatAudioChannels(channels: number | null | undefined): string | null {
+	if (channels == null || channels <= 0) return null;
+	if (channels === 1) return '1.0';
+	if (channels === 2) return '2.0';
+	if (channels === 6) return '5.1';
+	if (channels === 8) return '7.1';
+	return `${channels}ch`;
+}
+
+export function formatResolutionLabel(raw: string | null | undefined): string | null {
+	const cleaned = raw?.trim().toLowerCase();
+	if (!cleaned) return null;
+	if (cleaned === '8k' || cleaned === '4320p' || cleaned === '4320') return '8K';
+	if (cleaned === '4k' || cleaned === '2160p' || cleaned === '2160' || cleaned === 'uhd') return '4K';
+	if (cleaned === 'sd') return 'SD';
+	const numeric = Number.parseInt(cleaned.replace(/[pi]$/, ''), 10);
+	if (Number.isFinite(numeric) && numeric > 0 && /^\d+[pi]?$/.test(cleaned)) {
+		return `${numeric}P`;
+	}
+	return raw!.trim().toUpperCase();
+}
+
+export function formatResolutionFlow(
+	source: string | null | undefined,
+	target: string | null | undefined
+): string | null {
+	const src = formatResolutionLabel(source);
+	const dst = formatResolutionLabel(target);
+	if (src && dst && src !== dst) return `${src} → ${dst}`;
+	if (dst && !src) return `→ ${dst}`;
+	return src;
+}
+
+export function formatAudioChannelFlow(
+	source: number | null | undefined,
+	target: number | null | undefined
+): string | null {
+	const src = formatAudioChannels(source);
+	const dst = formatAudioChannels(target);
+	if (src && dst && src !== dst) return `${src} → ${dst}`;
+	if (dst && !src) return `→ ${dst}`;
+	return src;
+}
+
+/** Formats a subtitle delivery decision (and optional codec, e.g. `Burn-in (PGS)`) for technical play detail views. */
+export function formatSubtitleDecision(
+	decision: string | null | undefined,
+	codec?: string | null | undefined
+): string | null {
 	const raw = decision?.trim().toLowerCase();
-	if (!raw) return null;
-	if (raw === 'burn') return 'Burn-in';
-	if (raw === 'transcode') return 'Transcode';
-	if (raw === 'copy') return 'Copy';
-	return raw;
+	const codecLabel = codec?.trim().toUpperCase() || null;
+	if (!raw) return codecLabel;
+	let decisionLabel = raw;
+	if (raw === 'burn') decisionLabel = 'Burn-in';
+	else if (raw === 'transcode') decisionLabel = 'Transcode';
+	else if (raw === 'copy') decisionLabel = 'Copy';
+	return codecLabel ? `${decisionLabel} (${codecLabel})` : decisionLabel;
 }
 
 export interface StreamTechSummaryInput {
 	videoResolution?: string | null;
+	transcodeVideoResolution?: string | null;
 	videoCodec?: string | null;
 	transcodeVideoCodec?: string | null;
 	videoDecision?: string | null;
 	audioCodec?: string | null;
 	transcodeAudioCodec?: string | null;
+	audioChannels?: number | null;
+	transcodeAudioChannels?: number | null;
 	audioDecision?: string | null;
 }
 
-/** Builds a compact video stream summary (e.g. `1080P · HEVC → H264 · Transcode`). */
+/** Builds a compact video stream summary (e.g. `4K → 1080p · HEVC → H264 · Transcode`). */
 export function formatVideoStreamSummary(streamTech: StreamTechSummaryInput): string {
 	return (
 		[
-			streamTech.videoResolution?.toUpperCase(),
+			formatResolutionFlow(streamTech.videoResolution, streamTech.transcodeVideoResolution),
 			formatCodecFlow(streamTech.videoCodec, streamTech.transcodeVideoCodec),
 			formatStreamDecision(streamTech.videoDecision)
 		]
@@ -798,11 +869,12 @@ export function formatVideoStreamSummary(streamTech: StreamTechSummaryInput): st
 	);
 }
 
-/** Builds a compact audio stream summary (e.g. `EAC3 → AAC · Transcode`). */
+/** Builds a compact audio stream summary (e.g. `TRUEHD → AAC · 7.1 → 2.0 · Transcode`). */
 export function formatAudioStreamSummary(streamTech: StreamTechSummaryInput): string {
 	return (
 		[
 			formatCodecFlow(streamTech.audioCodec, streamTech.transcodeAudioCodec),
+			formatAudioChannelFlow(streamTech.audioChannels, streamTech.transcodeAudioChannels),
 			formatStreamDecision(streamTech.audioDecision)
 		]
 			.filter(Boolean)

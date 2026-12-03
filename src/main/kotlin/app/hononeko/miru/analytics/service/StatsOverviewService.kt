@@ -7,6 +7,7 @@ import app.hononeko.miru.analytics.http.ClientStatsResponse
 import app.hononeko.miru.analytics.http.HeatmapCellDto
 import app.hononeko.miru.analytics.http.HeatmapStatsResponse
 import app.hononeko.miru.analytics.http.OverviewStatsResponse
+import app.hononeko.miru.analytics.http.TranscodeCausesStatsResponse
 import app.hononeko.miru.analytics.http.UserStatsResponse
 import app.hononeko.miru.analytics.persistence.AnalyticsQueryRepository
 import app.hononeko.miru.analytics.rollup.DEFAULT_WATCHED_THRESHOLD_PERCENT
@@ -168,6 +169,40 @@ class StatsOverviewService(
                 period = range.label,
                 metric = parseMetric(metricRaw).bind(),
                 utcDay = scopeSupport.rollingWindowDay(range),
+            )
+        }
+
+    @Suppress("LongParameterList")
+    suspend fun getTranscodeCausesStats(
+        principal: MiruPrincipal,
+        rangeRaw: String?,
+        userId: String? = null,
+        metricRaw: String? = null,
+        scopeRaw: String? = null,
+        serverId: String? = null,
+    ): Either<MiruError, TranscodeCausesStatsResponse> =
+        scopeSupport.cachedStats(
+            compute = { computeTranscodeCausesStats(principal, rangeRaw, userId, metricRaw, scopeRaw, serverId) },
+        ) { generation ->
+            val range = parseStatsRange(rangeRaw, nowMs = clock(), defaultRange = "30d").bind()
+            val scope =
+                TranscodeCausesScope.parse(scopeRaw)
+                    ?: raise(
+                        MiruError.ValidationError(
+                            "Invalid scope parameter",
+                            mapOf("scope" to "Must be one of: video_transcode, all_conversions"),
+                        ),
+                    )
+            StatsCacheKey(
+                generation = generation,
+                endpoint = StatsCacheEndpoint.TranscodeCauses,
+                serverId = normalizeOptionalId(serverId),
+                scopedUserIds = scopeSupport.resolveScopedStatsUserIds(principal, userId).bind(),
+                viewerId = null,
+                period = range.label,
+                metric = parseMetric(metricRaw).bind(),
+                utcDay = scopeSupport.rollingWindowDay(range),
+                variant = scope.code,
             )
         }
 
@@ -601,6 +636,46 @@ class StatsOverviewService(
                 videoCodecs = acc.buildVideoCodecs(metric),
                 audioCodecs = acc.buildAudioCodecs(metric),
                 transcodeReasons = acc.buildTranscodeReasons(metric),
+            )
+        }
+
+    @Suppress("LongParameterList")
+    private suspend fun computeTranscodeCausesStats(
+        principal: MiruPrincipal,
+        rangeRaw: String?,
+        userId: String? = null,
+        metricRaw: String? = null,
+        scopeRaw: String? = null,
+        serverId: String? = null,
+    ): Either<MiruError, TranscodeCausesStatsResponse> =
+        either {
+            val range = parseStatsRange(rangeRaw, nowMs = clock(), defaultRange = "30d").bind()
+            val metric = parseMetric(metricRaw).bind()
+            val scope =
+                TranscodeCausesScope.parse(scopeRaw)
+                    ?: raise(
+                        MiruError.ValidationError(
+                            "Invalid scope parameter",
+                            mapOf("scope" to "Must be one of: video_transcode, all_conversions"),
+                        ),
+                    )
+            val normalizedServerId = normalizeOptionalId(serverId)
+            val scopedUserIds = scopeSupport.resolveScopedStatsUserIds(principal, userId).bind()
+            val acc = TranscodeCausesAccumulator(scope)
+
+            analyticsQueryRepository
+                .forEachTranscodeCauseStatsGroup(
+                    serverId = normalizedServerId,
+                    userIds = scopedUserIds,
+                    fromMs = range.fromMs,
+                ) { group ->
+                    acc.record(group)
+                }.bind()
+
+            acc.buildResponse(
+                rangeLabel = range.label,
+                fromMs = range.fromMs,
+                metric = metric,
             )
         }
 

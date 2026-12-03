@@ -46,6 +46,9 @@ private fun Route.registerHistoryRoutes(historyQueryService: HistoryQueryService
                                 from = qp["from"],
                                 to = qp["to"],
                                 q = qp["q"],
+                                transcodeCause = qp["transcodeCause"],
+                                player = qp["player"],
+                                platform = qp["platform"],
                                 sortBy = qp["sortBy"],
                                 sortDir = qp["sortDir"],
                                 pageRaw = qp["page"],
@@ -118,6 +121,24 @@ private fun Route.registerStatsRoutes(
                         rangeRaw = qp["range"],
                         userId = qp["userId"],
                         metricRaw = qp["metric"],
+                        serverId = qp["serverId"],
+                    ).bind()
+            }
+        call.respondEither(result)
+    }
+
+    get("/stats/transcode-causes") {
+        val result =
+            either {
+                val principal = call.requireMiruPrincipal().bind()
+                val qp = call.request.queryParameters
+                statsOverviewService
+                    .getTranscodeCausesStats(
+                        principal = principal,
+                        rangeRaw = qp["range"],
+                        userId = qp["userId"],
+                        metricRaw = qp["metric"],
+                        scopeRaw = qp["scope"],
                         serverId = qp["serverId"],
                     ).bind()
             }

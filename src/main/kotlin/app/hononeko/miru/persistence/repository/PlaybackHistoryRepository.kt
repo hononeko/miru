@@ -5,7 +5,10 @@ import app.hononeko.miru.analytics.persistence.ExposedAnalyticsQueryRepository
 import app.hononeko.miru.analytics.persistence.buildStatsCondition
 import app.hononeko.miru.analytics.rollup.applyRollupInsertForRecords
 import app.hononeko.miru.analytics.rollup.applyRollupMerge
+import app.hononeko.miru.analytics.rollup.normalizePlatformKey
 import app.hononeko.miru.analytics.rollup.reconcileStatsRollupsInTransaction
+import app.hononeko.miru.analytics.service.TranscodeCause
+import app.hononeko.miru.analytics.service.TranscodeCauseClassifier
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.escapeLikePattern
@@ -490,35 +493,74 @@ class ExposedPlaybackHistoryRepository(
                     HistorySortField.TITLE -> displayTitleSortExpressions()
                 }
 
-            val totalCount =
-                PlaybackHistoryTable
-                    .selectAll()
-                    .where { condition }
-                    .count()
+            val needsPostFilter =
+                !filter.transcodeCause.isNullOrBlank() ||
+                    !filter.player.isNullOrBlank() ||
+                    !filter.platform.isNullOrBlank()
 
-            val items =
-                if (safeLimit == 0) {
-                    emptyList()
-                } else {
-                    val matching = PlaybackHistoryTable.selectAll().where { condition }
-                    sortExpressions
-                        .fold(matching) { query, expression -> query.orderBy(expression to sortOrder) }
-                        // Plays that tie, e.g. rewatches or 100% completions, are listed newest first. Repeating the
-                        // stopped_at_ms key would keep SQLite from reading the default page in index order.
-                        .let { sorted ->
-                            if (filter.sortBy == HistorySortField.STOPPED_AT) {
-                                sorted
-                            } else {
-                                sorted.orderBy(PlaybackHistoryTable.stoppedAtMs to SortOrder.DESC)
-                            }
-                        }.orderBy(PlaybackHistoryTable.id to SortOrder.ASC)
-                        .limit(safeLimit)
-                        .offset(safeOffset.toLong())
-                        .map { it.toPlaybackHistoryRecord() }
+            if (!needsPostFilter) {
+                val totalCount =
+                    PlaybackHistoryTable
+                        .selectAll()
+                        .where { condition }
+                        .count()
+
+                val items =
+                    if (safeLimit == 0) {
+                        emptyList()
+                    } else {
+                        val matching = PlaybackHistoryTable.selectAll().where { condition }
+                        sortExpressions
+                            .fold(matching) { query, expression -> query.orderBy(expression to sortOrder) }
+                            // Plays that tie, e.g. rewatches or 100% completions, are listed newest first. Repeating the
+                            // stopped_at_ms key would keep SQLite from reading the default page in index order.
+                            .let { sorted ->
+                                if (filter.sortBy == HistorySortField.STOPPED_AT) {
+                                    sorted
+                                } else {
+                                    sorted.orderBy(PlaybackHistoryTable.stoppedAtMs to SortOrder.DESC)
+                                }
+                            }.orderBy(PlaybackHistoryTable.id to SortOrder.ASC)
+                            .limit(safeLimit)
+                            .offset(safeOffset.toLong())
+                            .map { it.toPlaybackHistoryRecord() }
+                    }
+
+                return@exposedReadQuery HistoryPage(
+                    items = items,
+                    totalCount = totalCount,
+                    limit = safeLimit,
+                    offset = safeOffset,
+                )
+            }
+
+            val matching = PlaybackHistoryTable.selectAll().where { condition }
+            val ordered =
+                sortExpressions
+                    .fold(matching) { query, expression -> query.orderBy(expression to sortOrder) }
+                    .let { sorted ->
+                        if (filter.sortBy == HistorySortField.STOPPED_AT) {
+                            sorted
+                        } else {
+                            sorted.orderBy(PlaybackHistoryTable.stoppedAtMs to SortOrder.DESC)
+                        }
+                    }.orderBy(PlaybackHistoryTable.id to SortOrder.ASC)
+                    .fetchSize(STATS_STREAM_FETCH_SIZE)
+
+            var totalCount = 0L
+            val pageItems = if (safeLimit > 0) ArrayList<PlaybackHistoryRecord>(safeLimit) else mutableListOf()
+            val endExclusive = safeOffset.toLong() + safeLimit.toLong()
+            for (row in ordered) {
+                val record = row.toPlaybackHistoryRecord()
+                if (!matchesPostFilter(record, filter)) continue
+                if (totalCount >= safeOffset.toLong() && totalCount < endExclusive) {
+                    pageItems += record
                 }
+                totalCount++
+            }
 
             HistoryPage(
-                items = items,
+                items = pageItems,
                 totalCount = totalCount,
                 limit = safeLimit,
                 offset = safeOffset,
@@ -1211,6 +1253,18 @@ class ExposedPlaybackHistoryRepository(
         filter.mediaTypes?.let { predicates += PlaybackHistoryTable.mediaType inList it }
         filter.startedFromMs?.let { predicates += PlaybackHistoryTable.startedAtMs greaterEq it }
         filter.startedBeforeMs?.let { predicates += PlaybackHistoryTable.startedAtMs less it }
+        filter.transcodeCause?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }?.let { causeCode ->
+            val escaped = escapeLikePattern(causeCode)
+            val persistedMatch =
+                (PlaybackHistoryTable.transcodeCauses eq causeCode) or
+                    (PlaybackHistoryTable.transcodeCauses like LikePattern("$escaped,%", escapeChar = '\\')) or
+                    (PlaybackHistoryTable.transcodeCauses like LikePattern("%,$escaped", escapeChar = '\\')) or
+                    (PlaybackHistoryTable.transcodeCauses like LikePattern("%,$escaped,%", escapeChar = '\\'))
+            predicates +=
+                (PlaybackHistoryTable.streamDecision.lowerCase() neq "direct_play") and
+                (PlaybackHistoryTable.streamDecision.lowerCase() neq "directplay") and
+                (PlaybackHistoryTable.transcodeCauses.isNull() or persistedMatch)
+        }
         filter.q?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
             val pattern = LikePattern("%${escapeLikePattern(raw.lowercase())}%", escapeChar = '\\')
             predicates +=
@@ -1301,6 +1355,14 @@ class ExposedPlaybackHistoryRepository(
         stmt[PlaybackHistoryTable.container] = record.streamTech.container
         stmt[PlaybackHistoryTable.transcodeContainer] = record.streamTech.transcodeContainer
         stmt[PlaybackHistoryTable.subtitleDecision] = record.streamTech.subtitleDecision
+        stmt[PlaybackHistoryTable.subtitleCodec] = record.streamTech.subtitleCodec
+        stmt[PlaybackHistoryTable.transcodeVideoResolution] = record.streamTech.transcodeVideoResolution
+        stmt[PlaybackHistoryTable.audioChannels] = record.streamTech.audioChannels
+        stmt[PlaybackHistoryTable.transcodeAudioChannels] = record.streamTech.transcodeAudioChannels
+        stmt[PlaybackHistoryTable.hdrToneMapped] = record.streamTech.hdrToneMapped
+        stmt[PlaybackHistoryTable.serverTranscodeReasons] = record.streamTech.serverTranscodeReasons
+        stmt[PlaybackHistoryTable.primaryTranscodeCause] = record.primaryTranscodeCause
+        stmt[PlaybackHistoryTable.transcodeCauses] = record.transcodeCauses
         stmt[PlaybackHistoryTable.playerName] = record.player.playerName
         stmt[PlaybackHistoryTable.playerPlatform] = record.player.playerPlatform
         stmt[PlaybackHistoryTable.playerProduct] = record.player.playerProduct
@@ -1310,6 +1372,41 @@ class ExposedPlaybackHistoryRepository(
         stmt[PlaybackHistoryTable.startedAtMs] = record.startedAtMs
         stmt[PlaybackHistoryTable.stoppedAtMs] = record.stoppedAtMs
     }
+}
+
+private fun matchesPostFilter(
+    record: PlaybackHistoryRecord,
+    filter: HistoryFilter,
+): Boolean {
+    filter.transcodeCause?.trim()?.takeIf { it.isNotEmpty() }?.let { rawCause ->
+        val expected = TranscodeCause.fromCode(rawCause) ?: return false
+        val causes =
+            if (!record.transcodeCauses.isNullOrBlank()) {
+                TranscodeCauseClassifier.parsePersistedCauses(record.transcodeCauses)
+            } else {
+                TranscodeCauseClassifier.classify(record.streamTech, record.media.mediaType).causes
+            }
+        if (expected !in causes) return false
+    }
+    filter.player?.trim()?.takeIf { it.isNotEmpty() }?.let { expectedPlayer ->
+        val actualPlayer =
+            (
+                record.player.playerProduct?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: record.player.playerName?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: "Unknown"
+            )
+        if (!actualPlayer.equals(expectedPlayer, ignoreCase = true)) return false
+    }
+    filter.platform?.trim()?.takeIf { it.isNotEmpty() }?.let { expectedPlatform ->
+        val actualPlatform =
+            normalizePlatformKey(
+                playerPlatform = record.player.playerPlatform,
+                playerProduct = record.player.playerProduct,
+                playerName = record.player.playerName,
+            )
+        if (!actualPlatform.equals(expectedPlatform, ignoreCase = true)) return false
+    }
+    return true
 }
 
 private fun populateMergeUpdate(
@@ -1335,6 +1432,14 @@ private fun populateMergeUpdate(
     stmt[PlaybackHistoryTable.container] = record.streamTech.container
     stmt[PlaybackHistoryTable.transcodeContainer] = record.streamTech.transcodeContainer
     stmt[PlaybackHistoryTable.subtitleDecision] = record.streamTech.subtitleDecision
+    stmt[PlaybackHistoryTable.subtitleCodec] = record.streamTech.subtitleCodec
+    stmt[PlaybackHistoryTable.transcodeVideoResolution] = record.streamTech.transcodeVideoResolution
+    stmt[PlaybackHistoryTable.audioChannels] = record.streamTech.audioChannels
+    stmt[PlaybackHistoryTable.transcodeAudioChannels] = record.streamTech.transcodeAudioChannels
+    stmt[PlaybackHistoryTable.hdrToneMapped] = record.streamTech.hdrToneMapped
+    stmt[PlaybackHistoryTable.serverTranscodeReasons] = record.streamTech.serverTranscodeReasons
+    stmt[PlaybackHistoryTable.primaryTranscodeCause] = record.primaryTranscodeCause
+    stmt[PlaybackHistoryTable.transcodeCauses] = record.transcodeCauses
     stmt[PlaybackHistoryTable.playerName] = record.player.playerName
     stmt[PlaybackHistoryTable.playerPlatform] = record.player.playerPlatform
     stmt[PlaybackHistoryTable.playerProduct] = record.player.playerProduct

@@ -94,6 +94,18 @@ data class StreamTechRecord(
     val transcodeContainer: String? = null,
     /** Subtitle handling reported by the server (`burn`, `copy`, `transcode`). */
     val subtitleDecision: String? = null,
+    /** Normalized lowercase subtitle codec (`pgs`, `ass`, `vobsub`, `srt`, `dvbsub`, etc.). */
+    val subtitleCodec: String? = null,
+    /** Output video resolution when video is transcoded (e.g. `1080p`, `720p`). */
+    val transcodeVideoResolution: String? = null,
+    /** Source audio channel count (e.g. `6`, `8`, `2`). */
+    val audioChannels: Int? = null,
+    /** Output audio channel count when audio is transcoded. */
+    val transcodeAudioChannels: Int? = null,
+    /** Whether HDR/Dolby Vision source video was tone-mapped to SDR during transcoding. */
+    val hdrToneMapped: Boolean = false,
+    /** Normalized comma-separated upstream transcode reason tokens (e.g. Jellyfin `TranscodeReasons`). */
+    val serverTranscodeReasons: String? = null,
 )
 
 data class PlayerRecord(
@@ -146,6 +158,8 @@ data class PlaybackHistoryRecord(
     val startedAtMs: Long,
     val stoppedAtMs: Long,
     val liveSessionKey: String? = null,
+    val primaryTranscodeCause: String? = null,
+    val transcodeCauses: String? = null,
 )
 
 data class SessionFinalizationRequest(
@@ -262,7 +276,19 @@ fun moreConvertedStreamTech(
 ): StreamTechRecord {
     val earlierRank = streamConversionRank(earlier)
     val laterRank = streamConversionRank(later)
-    return if (earlierRank > laterRank) earlier else later
+    return when {
+        earlierRank > laterRank -> earlier
+        laterRank > earlierRank -> later
+        else ->
+            later.copy(
+                subtitleCodec = later.subtitleCodec ?: earlier.subtitleCodec,
+                transcodeVideoResolution = later.transcodeVideoResolution ?: earlier.transcodeVideoResolution,
+                audioChannels = later.audioChannels ?: earlier.audioChannels,
+                transcodeAudioChannels = later.transcodeAudioChannels ?: earlier.transcodeAudioChannels,
+                hdrToneMapped = later.hdrToneMapped || earlier.hdrToneMapped,
+                serverTranscodeReasons = later.serverTranscodeReasons ?: earlier.serverTranscodeReasons,
+            )
+    }
 }
 
 fun calculateCompletionPercent(
@@ -294,6 +320,10 @@ internal fun mergeHistoryCandidate(
             candidate.completionPercent
         }
     val wasPreviouslyWatched = candidate.isWatched
+    val mergedStreamTech = moreConvertedStreamTech(candidate.streamTech, request.peakStreamTech)
+    val classification =
+        app.hononeko.miru.analytics.service.TranscodeCauseClassifier
+            .classify(mergedStreamTech, mergedMedia.mediaType)
     val merged =
         candidate.copy(
             media = mergedMedia,
@@ -302,10 +332,12 @@ internal fun mergeHistoryCandidate(
             pausedDurationSec = candidate.pausedDurationSec + request.pausedDurationSec,
             completionPercent = mergedCompletion,
             isWatched = wasPreviouslyWatched || mergedCompletion >= request.watchedThresholdPercent.toDouble(),
-            streamTech = moreConvertedStreamTech(candidate.streamTech, request.peakStreamTech),
+            streamTech = mergedStreamTech,
             player = record.player,
             startedAtMs = candidate.startedAtMs,
             stoppedAtMs = maxOf(candidate.stoppedAtMs, request.stoppedAtMs),
+            primaryTranscodeCause = classification.primaryCode,
+            transcodeCauses = classification.serializedCauses,
         )
     return merged to wasPreviouslyWatched
 }
@@ -315,6 +347,9 @@ internal fun buildFinalizedHistoryRecord(
     historyId: String,
 ): PlaybackHistoryRecord {
     val record = request.session
+    val classification =
+        app.hononeko.miru.analytics.service.TranscodeCauseClassifier
+            .classify(request.peakStreamTech, record.media.mediaType)
     return PlaybackHistoryRecord(
         id = historyId,
         serverId = record.serverId,
@@ -331,6 +366,8 @@ internal fun buildFinalizedHistoryRecord(
         startedAtMs = record.startedAtMs,
         stoppedAtMs = request.stoppedAtMs,
         liveSessionKey = record.sessionKey,
+        primaryTranscodeCause = classification.primaryCode,
+        transcodeCauses = classification.serializedCauses,
     )
 }
 
@@ -368,6 +405,12 @@ data class HistoryFilter(
     val startedFromMs: Long? = null,
     /** Plays started before this time. */
     val startedBeforeMs: Long? = null,
+    /** Canonical transcode root-cause code filter (e.g. `subtitle_burn_in`). */
+    val transcodeCause: String? = null,
+    /** Normalized player display name filter (consistent with `ClientStatsAccumulator`). */
+    val player: String? = null,
+    /** Normalized platform filter (consistent with `PlayerPlatformNormalizer`). */
+    val platform: String? = null,
 )
 
 data class HistoryPage(
@@ -504,6 +547,14 @@ data class PlaybackHistoryStatsRow(
     val container: String? = null,
     val transcodeContainer: String? = null,
     val subtitleDecision: String? = null,
+    val subtitleCodec: String? = null,
+    val transcodeVideoResolution: String? = null,
+    val audioChannels: Int? = null,
+    val transcodeAudioChannels: Int? = null,
+    val hdrToneMapped: Boolean = false,
+    val serverTranscodeReasons: String? = null,
+    val primaryTranscodeCause: String? = null,
+    val transcodeCauses: String? = null,
     val serverId: String = "",
     val durationMs: Long = 0L,
     val year: Int? = null,

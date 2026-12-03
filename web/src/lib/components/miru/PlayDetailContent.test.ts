@@ -67,6 +67,46 @@ describe('PlayDetailContent', () => {
 		expect(container.textContent).not.toMatch(/\b(direct_play|direct_stream|transcode)\b/);
 	});
 
+	it('renders root-cause badges, subtitle codec, resolution downscale, audio channel downmix, and HDR tone-mapping', () => {
+		render(PlayDetailContent, {
+			props: {
+				detail: makeDetail({
+					streamTech: {
+						streamDecision: 'transcode',
+						videoDecision: 'transcode',
+						audioDecision: 'transcode',
+						hwTranscode: true,
+						videoCodec: 'hevc',
+						transcodeVideoCodec: 'h264',
+						videoResolution: '4k',
+						transcodeVideoResolution: '1080p',
+						audioCodec: 'truehd',
+						transcodeAudioCodec: 'aac',
+						audioChannels: 8,
+						transcodeAudioChannels: 2,
+						container: 'mkv',
+						transcodeContainer: 'mpegts',
+						subtitleDecision: 'burn',
+						subtitleCodec: 'pgs',
+						hdrToneMapped: true,
+						primaryTranscodeCause: 'subtitle_burn_in',
+						transcodeCauses: ['subtitle_burn_in', 'hdr_tone_mapping', 'resolution_or_bitrate']
+					}
+				}),
+				onopenMedia: () => {}
+			}
+		});
+
+		const causesRow = screen.getByTestId('play-detail-transcode-causes');
+		expect(causesRow.textContent).toContain('Subtitle Burn-in');
+		expect(causesRow.textContent).toContain('HDR Tone-Mapping');
+		expect(causesRow.textContent).toContain('Resolution / Bitrate Cap');
+		expect(screen.getByText('4K → 1080P · HEVC → H264 · Transcode')).toBeTruthy();
+		expect(screen.getByText('TRUEHD → AAC · 7.1 → 2.0 · Transcode')).toBeTruthy();
+		expect(screen.getByText('Burn-in (PGS)')).toBeTruthy();
+		expect(screen.getByTestId('play-detail-hdr-tone-mapped').textContent).toContain('HDR → SDR');
+	});
+
 	it('formats direct_stream and direct_play track decisions without raw snake_case values', () => {
 		const { container } = render(PlayDetailContent, {
 			props: {

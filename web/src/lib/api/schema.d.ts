@@ -3181,6 +3181,34 @@ export interface components {
             /** Format: int64 */
             deletedLibraries: number;
         };
+        MediaRecentPlayDto: {
+            id: string;
+            userId: string;
+            username?: string | null;
+            displayName?: string | null;
+            /** @default false */
+            userDeactivated: boolean;
+            ratingKey: string;
+            mediaType: string;
+            title: string;
+            parentIndex?: number | null;
+            mediaIndex?: number | null;
+            /** Format: int64 */
+            durationMs: number;
+            /** Format: int64 */
+            viewOffsetMs: number;
+            watchedDurationSec: number;
+            pausedDurationSec: number;
+            /** Format: double */
+            completionPercent: number;
+            isWatched: boolean;
+            /** Format: int64 */
+            startedAtMs: number;
+            /** Format: int64 */
+            stoppedAtMs: number;
+            streamTech: components["schemas"]["HistoryStreamTechDto"];
+            player: components["schemas"]["HistoryPlayerDto"];
+        };
         MediaDetailsResponse: {
             serverId?: string | null;
             serverName?: string | null;
@@ -3218,6 +3246,11 @@ export interface components {
             season?: components["schemas"]["SeasonDetailsDto"] | null;
             playSummary: components["schemas"]["MediaPlaySummaryDto"];
             seriesPlaySummary?: components["schemas"]["MediaPlaySummaryDto"] | null;
+            /**
+             * @description Up to 5 most recent RBAC-scoped playback sessions matching this item or container.
+             * @default []
+             */
+            recentPlays: components["schemas"]["MediaRecentPlayDto"][];
             /**
              * @description True when the item is no longer present on the media server and details were reconstructed from Miru's recorded playback history (live metadata, artwork, and technical specs are omitted).
              * @default false

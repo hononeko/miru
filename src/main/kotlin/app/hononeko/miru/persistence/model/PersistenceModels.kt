@@ -432,6 +432,49 @@ data class MediaPlaySummary(
     }
 }
 
+/**
+ * Criteria for matching playback history rows belonging to a media item or container (show, season, album, artist).
+ */
+sealed interface MediaPlayMatchCriteria {
+    data class ExactItem(
+        val ratingKey: String,
+    ) : MediaPlayMatchCriteria
+
+    data class Show(
+        val showRatingKey: String,
+        val seriesTitle: String? = null,
+    ) : MediaPlayMatchCriteria
+
+    data class Season(
+        val seasonRatingKey: String,
+        val showRatingKey: String? = null,
+        val seriesTitle: String? = null,
+        val seasonIndex: Int? = null,
+        val seasonTitle: String? = null,
+    ) : MediaPlayMatchCriteria
+
+    data class Album(
+        val albumRatingKey: String,
+        val albumTitle: String? = null,
+        val artistRatingKey: String? = null,
+        val artistName: String? = null,
+    ) : MediaPlayMatchCriteria
+
+    data class Artist(
+        val artistRatingKey: String,
+        val artistName: String? = null,
+    ) : MediaPlayMatchCriteria
+}
+
+data class MediaPlaySummaryWithRecent(
+    val summary: MediaPlaySummary,
+    val recentPlays: List<PlaybackHistoryRecord>,
+) {
+    companion object {
+        val EMPTY = MediaPlaySummaryWithRecent(MediaPlaySummary.EMPTY, emptyList())
+    }
+}
+
 data class PlaybackHistoryStatsRow(
     val userId: String,
     val mediaType: String,

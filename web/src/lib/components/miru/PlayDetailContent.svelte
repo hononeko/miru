@@ -8,11 +8,16 @@
 	import { authStore } from '$stores/auth.svelte';
 	import { serversStore } from '$stores/servers.svelte';
 	import {
+		formatAudioStreamSummary,
 		formatBandwidthKbps,
 		formatClockMs,
+		formatCodecFlow,
 		formatDurationSec,
 		formatMediaTitle,
-		formatStreamDecision,
+		formatPlayerNetwork,
+		formatPlayerPlatformApp,
+		formatSubtitleDecision,
+		formatVideoStreamSummary,
 		getDecisionMeta,
 		mediaUserLabel
 	} from '$lib/utils';
@@ -54,45 +59,12 @@
 		mediaUserLabel(detail.displayName || detail.username || detail.userId, detail.userDeactivated)
 	);
 
-	function formatCodecFlow(source: string | null | undefined, target: string | null | undefined): string | null {
-		const src = source?.trim().toUpperCase() || null;
-		const dst = target?.trim().toUpperCase() || null;
-		if (src && dst && src !== dst) return `${src} → ${dst}`;
-		if (dst && !src) return `→ ${dst}`;
-		return src;
-	}
-
-	const videoSummary = $derived(
-		[
-			detail.streamTech.videoResolution?.toUpperCase(),
-			formatCodecFlow(detail.streamTech.videoCodec, detail.streamTech.transcodeVideoCodec),
-			formatStreamDecision(detail.streamTech.videoDecision)
-		]
-			.filter(Boolean)
-			.join(' · ') || '—'
-	);
-
-	const audioSummary = $derived(
-		[
-			formatCodecFlow(detail.streamTech.audioCodec, detail.streamTech.transcodeAudioCodec),
-			formatStreamDecision(detail.streamTech.audioDecision)
-		]
-			.filter(Boolean)
-			.join(' · ') || '—'
-	);
-
+	const videoSummary = $derived(formatVideoStreamSummary(detail.streamTech));
+	const audioSummary = $derived(formatAudioStreamSummary(detail.streamTech));
 	const containerSummary = $derived(
 		formatCodecFlow(detail.streamTech.container, detail.streamTech.transcodeContainer)
 	);
-
-	const subtitleSummary = $derived.by(() => {
-		const raw = detail.streamTech.subtitleDecision?.trim().toLowerCase();
-		if (!raw) return null;
-		if (raw === 'burn') return 'Burn-in';
-		if (raw === 'transcode') return 'Transcode';
-		if (raw === 'copy') return 'Copy';
-		return raw;
-	});
+	const subtitleSummary = $derived(formatSubtitleDecision(detail.streamTech.subtitleDecision));
 </script>
 
 <div class="flex flex-col gap-4">
@@ -239,13 +211,13 @@
 			<div class="flex items-center justify-between gap-2">
 				<dt class="text-fg-muted">Platform / App</dt>
 				<dd class="text-xs text-fg-secondary">
-					{[detail.player.playerPlatform, detail.player.playerProduct].filter(Boolean).join(' · ') || '—'}
+					{formatPlayerPlatformApp(detail.player)}
 				</dd>
 			</div>
 			<div class="flex items-center justify-between gap-2">
 				<dt class="text-fg-muted">Network</dt>
 				<dd class="font-mono text-xs text-fg-primary">
-					{[detail.player.location?.toUpperCase(), detail.player.ipAddress].filter(Boolean).join(' · ') || '—'}
+					{formatPlayerNetwork(detail.player)}
 				</dd>
 			</div>
 		</dl>

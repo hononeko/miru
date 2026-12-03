@@ -35,8 +35,10 @@ import app.hononeko.miru.persistence.model.LibrarySnapshotRecord
 import app.hononeko.miru.persistence.model.MediaItemCacheRecord
 import app.hononeko.miru.persistence.model.MediaItemTechRecord
 import app.hononeko.miru.persistence.model.MediaMetadataRecord
+import app.hononeko.miru.persistence.model.MediaPlayMatchCriteria
 import app.hononeko.miru.persistence.model.MediaPlayRow
 import app.hononeko.miru.persistence.model.MediaPlaySummary
+import app.hononeko.miru.persistence.model.MediaPlaySummaryWithRecent
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.MovieTargetLookup
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
@@ -190,6 +192,7 @@ fun repositoryContractSpec(handleProvider: () -> DatabaseHandle): TestFactory =
         livePlayResumeMergeAndRecoveryTests { ctx }
         playbackHistorySummaryTests { ctx }
         mediaPlaySummaryTests { ctx }
+        mediaRecentPlayTests { ctx }
         playbackHistorySortTieTests { ctx }
         playbackHistorySortAndStatsTests { ctx }
         libraryTests { ctx }
@@ -1412,6 +1415,292 @@ private fun FunSpecRootScope.mediaPlaySummaryTests(ctxProvider: () -> ContractCo
                 .shouldBeRight()
             ctx.history.summarizeByRatingKey("ep-54321").shouldBeRight().uniqueUsers shouldBe 2
             ctx.history.summarizeSeriesByTitle("Breaking Bad").shouldBeRight().uniqueUsers shouldBe 2
+        }
+    }
+}
+
+@Suppress("LongMethod")
+private fun FunSpecRootScope.mediaRecentPlayTests(ctxProvider: () -> ContractContext) {
+    context("PlaybackHistoryRepository summarizeAndListRecent") {
+        test("caps leaf plays at limit, respects RBAC/server scope, and matches show/season/album/artist containers") {
+            val ctx = ctxProvider()
+            ctx.servers.upsert(sampleServer(id = "srv-1")).shouldBeRight()
+            ctx.servers.upsert(sampleServer(id = "srv-2", machineId = "mach-2")).shouldBeRight()
+            ctx.users.upsert(sampleUser(id = "u-1", serverId = "srv-1", username = "alice")).shouldBeRight()
+            ctx.users.upsert(sampleUser(id = "u-2", serverId = "srv-1", username = "bob")).shouldBeRight()
+            ctx.users.upsert(sampleUser(id = "u-other", serverId = "srv-2", username = "charlie")).shouldBeRight()
+
+            for (i in 1..6) {
+                ctx.history
+                    .insert(
+                        sampleHistory(
+                            id = "mov-p$i",
+                            serverId = "srv-1",
+                            userId = if (i % 2 == 0) "u-2" else "u-1",
+                            ratingKey = "mov-100",
+                            mediaType = "movie",
+                            title = "Dune",
+                            startedAtMs = 1_000L * i,
+                            stoppedAtMs = 2_000L * i,
+                        ),
+                    ).shouldBeRight()
+            }
+            ctx.history
+                .insert(
+                    sampleHistory(
+                        id = "mov-srv2",
+                        serverId = "srv-2",
+                        userId = "u-other",
+                        ratingKey = "mov-100",
+                        mediaType = "movie",
+                        title = "Dune",
+                        startedAtMs = 99_000L,
+                        stoppedAtMs = 100_000L,
+                    ),
+                ).shouldBeRight()
+
+            val leafAll =
+                ctx.history
+                    .summarizeAndListRecent(
+                        criteria = MediaPlayMatchCriteria.ExactItem("mov-100"),
+                        serverId = "srv-1",
+                        recentLimit = 5,
+                    ).shouldBeRight()
+            leafAll.summary.totalPlays shouldBe 6L
+            leafAll.recentPlays.map { it.id } shouldBe listOf("mov-p6", "mov-p5", "mov-p4", "mov-p3", "mov-p2")
+
+            val leafScoped =
+                ctx.history
+                    .summarizeAndListRecent(
+                        criteria = MediaPlayMatchCriteria.ExactItem("mov-100"),
+                        allowedUserIds = setOf("u-1"),
+                        serverId = "srv-1",
+                        recentLimit = 5,
+                    ).shouldBeRight()
+            leafScoped.summary.totalPlays shouldBe 3L
+            leafScoped.recentPlays.map { it.id } shouldBe listOf("mov-p5", "mov-p3", "mov-p1")
+
+            ctx.history
+                .summarizeAndListRecent(
+                    criteria = MediaPlayMatchCriteria.ExactItem("mov-100"),
+                    allowedUserIds = emptySet(),
+                    serverId = "srv-1",
+                ).shouldBeRight() shouldBe MediaPlaySummaryWithRecent.EMPTY
+
+            ctx.library
+                .upsertMediaItems(
+                    listOf(
+                        MediaItemCacheRecord(
+                            serverId = "srv-1",
+                            ratingKey = "ep-s1e1",
+                            sectionKey = "sec-tv",
+                            mediaType = "episode",
+                            title = "Pilot",
+                            parentTitle = "Season 1",
+                            grandparentTitle = "Andor",
+                            grandparentRatingKey = "show-andor",
+                            addedAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = "srv-1",
+                            ratingKey = "ep-s2e1",
+                            sectionKey = "sec-tv",
+                            mediaType = "episode",
+                            title = "One Year Later",
+                            parentTitle = "Season 2",
+                            grandparentTitle = "Andor",
+                            grandparentRatingKey = "show-andor",
+                            addedAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ),
+                ).shouldBeRight()
+
+            ctx.history
+                .insert(
+                    sampleHistory(
+                        id = "ep-play-1",
+                        serverId = "srv-1",
+                        userId = "u-1",
+                        ratingKey = "ep-s1e1",
+                        mediaType = "episode",
+                        title = "Pilot",
+                        parentTitle = "Season 1",
+                        grandparentTitle = "Andor",
+                        stoppedAtMs = 10_000L,
+                    ).let { it.copy(media = it.media.copy(parentIndex = 1, mediaIndex = 1)) },
+                ).shouldBeRight()
+            ctx.history
+                .insert(
+                    sampleHistory(
+                        id = "ep-play-removed",
+                        serverId = "srv-1",
+                        userId = "u-2",
+                        ratingKey = "ep-s1e2-deleted",
+                        mediaType = "episode",
+                        title = "That Would Be Me",
+                        parentTitle = "Season 1",
+                        grandparentTitle = "Andor",
+                        stoppedAtMs = 20_000L,
+                    ).let { it.copy(media = it.media.copy(parentIndex = 1, mediaIndex = 2)) },
+                ).shouldBeRight()
+            ctx.history
+                .insert(
+                    sampleHistory(
+                        id = "ep-play-s2",
+                        serverId = "srv-1",
+                        userId = "u-1",
+                        ratingKey = "ep-s2e1",
+                        mediaType = "episode",
+                        title = "One Year Later",
+                        parentTitle = "Season 2",
+                        grandparentTitle = "Andor",
+                        stoppedAtMs = 30_000L,
+                    ).let { it.copy(media = it.media.copy(parentIndex = 2, mediaIndex = 1)) },
+                ).shouldBeRight()
+
+            val showResult =
+                ctx.history
+                    .summarizeAndListRecent(
+                        criteria = MediaPlayMatchCriteria.Show(showRatingKey = "show-andor", seriesTitle = "Andor"),
+                        serverId = "srv-1",
+                    ).shouldBeRight()
+            showResult.summary.totalPlays shouldBe 3L
+            showResult.recentPlays.map { it.id } shouldBe listOf("ep-play-s2", "ep-play-removed", "ep-play-1")
+
+            val season1Result =
+                ctx.history
+                    .summarizeAndListRecent(
+                        criteria =
+                            MediaPlayMatchCriteria.Season(
+                                seasonRatingKey = "season-andor-1",
+                                showRatingKey = "show-andor",
+                                seriesTitle = "Andor",
+                                seasonIndex = 1,
+                                seasonTitle = "Season 1",
+                            ),
+                        serverId = "srv-1",
+                    ).shouldBeRight()
+            season1Result.summary.totalPlays shouldBe 2L
+            season1Result.recentPlays.map { it.id } shouldBe listOf("ep-play-removed", "ep-play-1")
+
+            val seasonByTitleResult =
+                ctx.history
+                    .summarizeAndListRecent(
+                        criteria =
+                            MediaPlayMatchCriteria.Season(
+                                seasonRatingKey = "season-andor-2",
+                                showRatingKey = "show-andor",
+                                seriesTitle = "Andor",
+                                seasonIndex = null,
+                                seasonTitle = "Season 2",
+                            ),
+                        serverId = "srv-1",
+                    ).shouldBeRight()
+            seasonByTitleResult.summary.totalPlays shouldBe 1L
+            seasonByTitleResult.recentPlays.map { it.id } shouldBe listOf("ep-play-s2")
+
+            ctx.library
+                .upsertMediaItems(
+                    listOf(
+                        MediaItemCacheRecord(
+                            serverId = "srv-1",
+                            ratingKey = "trk-1",
+                            sectionKey = "sec-music",
+                            mediaType = "track",
+                            title = "Feather",
+                            parentTitle = "Modal Soul",
+                            grandparentTitle = "Nujabes",
+                            grandparentRatingKey = "artist-nujabes",
+                            addedAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = "srv-1",
+                            ratingKey = "trk-2",
+                            sectionKey = "sec-music",
+                            mediaType = "track",
+                            title = "Aruarian Dance",
+                            parentTitle = "Departure",
+                            grandparentTitle = "Nujabes",
+                            grandparentRatingKey = "artist-nujabes",
+                            addedAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ),
+                ).shouldBeRight()
+
+            ctx.history
+                .insert(
+                    sampleHistory(
+                        id = "trk-play-1",
+                        serverId = "srv-1",
+                        userId = "u-1",
+                        ratingKey = "trk-1",
+                        mediaType = "track",
+                        title = "Feather",
+                        parentTitle = "Modal Soul",
+                        grandparentTitle = "Nujabes",
+                        stoppedAtMs = 40_000L,
+                    ).let { it.copy(media = it.media.copy(mediaIndex = 1)) },
+                ).shouldBeRight()
+            ctx.history
+                .insert(
+                    sampleHistory(
+                        id = "trk-play-2",
+                        serverId = "srv-1",
+                        userId = "u-2",
+                        ratingKey = "trk-2",
+                        mediaType = "track",
+                        title = "Aruarian Dance",
+                        parentTitle = "Departure",
+                        grandparentTitle = "Nujabes",
+                        stoppedAtMs = 50_000L,
+                    ).let { it.copy(media = it.media.copy(mediaIndex = 2)) },
+                ).shouldBeRight()
+            ctx.history
+                .insert(
+                    sampleHistory(
+                        id = "trk-play-other-artist",
+                        serverId = "srv-1",
+                        userId = "u-1",
+                        ratingKey = "trk-other",
+                        mediaType = "track",
+                        title = "Other",
+                        parentTitle = "Modal Soul",
+                        grandparentTitle = "Someone Else",
+                        stoppedAtMs = 60_000L,
+                    ).let { it.copy(media = it.media.copy(mediaIndex = 1)) },
+                ).shouldBeRight()
+
+            val albumResult =
+                ctx.history
+                    .summarizeAndListRecent(
+                        criteria =
+                            MediaPlayMatchCriteria.Album(
+                                albumRatingKey = "album-modal-soul",
+                                albumTitle = "Modal Soul",
+                                artistRatingKey = "artist-nujabes",
+                                artistName = "Nujabes",
+                            ),
+                        serverId = "srv-1",
+                    ).shouldBeRight()
+            albumResult.summary.totalPlays shouldBe 1L
+            albumResult.recentPlays.map { it.id } shouldBe listOf("trk-play-1")
+
+            val artistResult =
+                ctx.history
+                    .summarizeAndListRecent(
+                        criteria =
+                            MediaPlayMatchCriteria.Artist(
+                                artistRatingKey = "artist-nujabes",
+                                artistName = "Nujabes",
+                            ),
+                        serverId = "srv-1",
+                    ).shouldBeRight()
+            artistResult.summary.totalPlays shouldBe 2L
+            artistResult.recentPlays.map { it.id } shouldBe listOf("trk-play-2", "trk-play-1")
         }
     }
 }

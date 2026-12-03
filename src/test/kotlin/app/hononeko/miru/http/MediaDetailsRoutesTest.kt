@@ -1545,4 +1545,385 @@ class MediaDetailsRoutesTest :
                 }
             }
         }
+
+        test("returns up to 5 RBAC-scoped recentPlays for leaf, show, season, album, artist, and archived items with viewer identities") {
+            val albumJson =
+                """
+                {
+                  "MediaContainer": {
+                    "size": 1,
+                    "Metadata": [
+                      {
+                        "ratingKey": "70100",
+                        "parentRatingKey": "70000",
+                        "type": "album",
+                        "title": "Modal Soul",
+                        "parentTitle": "Nujabes",
+                        "year": 2005,
+                        "librarySectionID": "3",
+                        "librarySectionTitle": "Music"
+                      }
+                    ]
+                  }
+                }
+                """.trimIndent()
+            val artistJson =
+                """
+                {
+                  "MediaContainer": {
+                    "size": 1,
+                    "Metadata": [
+                      {
+                        "ratingKey": "70000",
+                        "type": "artist",
+                        "title": "Nujabes",
+                        "librarySectionID": "3",
+                        "librarySectionTitle": "Music"
+                      }
+                    ]
+                  }
+                }
+                """.trimIndent()
+
+            createHarness(
+                plexHandler = { path ->
+                    val jsonHeaders = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+                    when (path) {
+                        "/library/metadata/12345" -> respond(PlexFixtures.movieMetadataDetailsJson, HttpStatusCode.OK, jsonHeaders)
+                        "/library/metadata/54000" -> respond(PlexFixtures.showMetadataDetailsJson, HttpStatusCode.OK, jsonHeaders)
+                        "/library/metadata/54300" -> respond(PlexFixtures.seasonMetadataDetailsJson, HttpStatusCode.OK, jsonHeaders)
+                        "/library/metadata/70100" -> respond(albumJson, HttpStatusCode.OK, jsonHeaders)
+                        "/library/metadata/70000" -> respond(artistJson, HttpStatusCode.OK, jsonHeaders)
+                        else -> respond("missing", HttpStatusCode.NotFound)
+                    }
+                },
+            ).use { h ->
+                h.serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-1",
+                            name = "Home Plex",
+                            serverType = "PLEX",
+                            baseUrl = PLEX_SECRET_URL,
+                            machineId = "machine-recent",
+                            createdAtMs = FIXED_NOW_MS,
+                            updatedAtMs = FIXED_NOW_MS,
+                        ),
+                    ).shouldBeRight()
+                h.userRepo
+                    .upsert(
+                        UserRecord(
+                            id = "u-alice",
+                            serverId = "srv-1",
+                            externalUserId = "ext-alice",
+                            username = "alice",
+                            displayName = "Alice",
+                            alias = "Ali",
+                            createdAtMs = FIXED_NOW_MS,
+                            updatedAtMs = FIXED_NOW_MS,
+                        ),
+                    ).shouldBeRight()
+                h.userRepo
+                    .upsert(
+                        UserRecord(
+                            id = "u-deact",
+                            serverId = "srv-1",
+                            externalUserId = "ext-deact",
+                            username = "former_bob",
+                            displayName = "Bob",
+                            deactivatedAtMs = FIXED_NOW_MS - 1_000L,
+                            createdAtMs = FIXED_NOW_MS,
+                            updatedAtMs = FIXED_NOW_MS,
+                        ),
+                    ).shouldBeRight()
+                h.libraryRepo
+                    .replaceUserLibraryAccess(
+                        serverId = "srv-1",
+                        records =
+                            listOf(
+                                UserLibraryAccessRecord(
+                                    serverId = "srv-1",
+                                    externalUserId = "ext-alice",
+                                    allLibraries = true,
+                                    sectionKeys = emptySet(),
+                                    updatedAtMs = FIXED_NOW_MS,
+                                ),
+                            ),
+                    ).shouldBeRight()
+
+                val admin = h.authService.setupInitialAdmin("admin", "AdminPass123!").shouldBeRight()
+                val aliceAccount =
+                    h.authService
+                        .createAccount(
+                            username = "alice_user",
+                            password = "UserPass123!",
+                            role = MiruRole.USER,
+                            linkedMediaUserIds = setOf("u-alice"),
+                        ).shouldBeRight()
+                val aliceLogin = h.authService.login(aliceAccount.account.username, "UserPass123!").shouldBeRight()
+                aliceAccount.account.id.shouldNotBeNull()
+
+                // 6 plays on movie 12345 (3 by Alice, 3 by deactivated Bob)
+                for (i in 1..6) {
+                    val uid = if (i % 2 == 0) "u-deact" else "u-alice"
+                    h.historyRepo
+                        .insert(
+                            PlaybackHistoryRecord(
+                                id = "mov-play-$i",
+                                serverId = "srv-1",
+                                userId = uid,
+                                media =
+                                    MediaMetadataRecord(
+                                        ratingKey = "12345",
+                                        mediaType = "movie",
+                                        title = "Spirited Away",
+                                        year = 2001,
+                                        librarySectionKey = "1",
+                                        durationMs = 7_500_000L,
+                                    ),
+                                viewOffsetMs = 7_000_000L,
+                                watchedDurationSec = 7_000,
+                                pausedDurationSec = 60,
+                                completionPercent = 93.3,
+                                isWatched = true,
+                                streamTech =
+                                    StreamTechRecord(
+                                        streamDecision = if (i == 6) "transcode" else "direct_play",
+                                        videoDecision = if (i == 6) "transcode" else "direct_play",
+                                        audioDecision = "copy",
+                                        hwTranscode = i == 6,
+                                        videoCodec = "hevc",
+                                        audioCodec = "eac3",
+                                        videoResolution = "1080p",
+                                        bandwidthKbps = 12_000,
+                                        transcodeVideoCodec = if (i == 6) "h264" else null,
+                                        container = "mkv",
+                                    ),
+                                player =
+                                    PlayerRecord(
+                                        playerName = "Living Room TV",
+                                        playerPlatform = "tvOS",
+                                        playerProduct = "Plex for Apple TV",
+                                        ipAddress = "192.168.1.50",
+                                        location = "lan",
+                                    ),
+                                startedAtMs = FIXED_NOW_MS - (10 - i) * 60_000L,
+                                stoppedAtMs = FIXED_NOW_MS - (10 - i) * 30_000L,
+                            ),
+                        ).shouldBeRight()
+                }
+
+                // Episode plays for Breaking Bad Season 5 (ratingKey 54300) and Season 4
+                h.historyRepo
+                    .insert(
+                        PlaybackHistoryRecord(
+                            id = "bb-s5e14",
+                            serverId = "srv-1",
+                            userId = "u-alice",
+                            media =
+                                MediaMetadataRecord(
+                                    ratingKey = "54321",
+                                    mediaType = "episode",
+                                    title = "Ozymandias",
+                                    parentTitle = "Season 5",
+                                    grandparentTitle = "Breaking Bad",
+                                    parentIndex = 5,
+                                    mediaIndex = 14,
+                                    librarySectionKey = "2",
+                                    durationMs = 2_820_000L,
+                                ),
+                            viewOffsetMs = 2_820_000L,
+                            watchedDurationSec = 2_820,
+                            pausedDurationSec = 0,
+                            completionPercent = 100.0,
+                            isWatched = true,
+                            streamTech = StreamTechRecord(streamDecision = "direct_play", hwTranscode = false),
+                            player = PlayerRecord(playerName = "Web", playerPlatform = "Chrome", playerProduct = "Plex Web"),
+                            startedAtMs = FIXED_NOW_MS - 20_000L,
+                            stoppedAtMs = FIXED_NOW_MS - 10_000L,
+                        ),
+                    ).shouldBeRight()
+                h.historyRepo
+                    .insert(
+                        PlaybackHistoryRecord(
+                            id = "bb-s4e13",
+                            serverId = "srv-1",
+                            userId = "u-deact",
+                            media =
+                                MediaMetadataRecord(
+                                    ratingKey = "54213",
+                                    mediaType = "episode",
+                                    title = "Face Off",
+                                    parentTitle = "Season 4",
+                                    grandparentTitle = "Breaking Bad",
+                                    parentIndex = 4,
+                                    mediaIndex = 13,
+                                    librarySectionKey = "2",
+                                    durationMs = 3_000_000L,
+                                ),
+                            viewOffsetMs = 3_000_000L,
+                            watchedDurationSec = 3_000,
+                            pausedDurationSec = 0,
+                            completionPercent = 100.0,
+                            isWatched = true,
+                            streamTech = StreamTechRecord(streamDecision = "direct_play", hwTranscode = false),
+                            player = PlayerRecord(playerName = "Web", playerPlatform = "Chrome", playerProduct = "Plex Web"),
+                            startedAtMs = FIXED_NOW_MS - 40_000L,
+                            stoppedAtMs = FIXED_NOW_MS - 30_000L,
+                        ),
+                    ).shouldBeRight()
+
+                // Track plays for Album 70100 (Modal Soul) & Artist 70000 (Nujabes)
+                h.historyRepo
+                    .insert(
+                        PlaybackHistoryRecord(
+                            id = "trk-modal-1",
+                            serverId = "srv-1",
+                            userId = "u-alice",
+                            media =
+                                MediaMetadataRecord(
+                                    ratingKey = "70101",
+                                    mediaType = "track",
+                                    title = "Feather",
+                                    parentTitle = "Modal Soul",
+                                    grandparentTitle = "Nujabes",
+                                    mediaIndex = 1,
+                                    librarySectionKey = "3",
+                                    durationMs = 180_000L,
+                                ),
+                            viewOffsetMs = 180_000L,
+                            watchedDurationSec = 180,
+                            pausedDurationSec = 0,
+                            completionPercent = 100.0,
+                            isWatched = true,
+                            streamTech = StreamTechRecord(streamDecision = "direct_play", hwTranscode = false, audioCodec = "flac"),
+                            player = PlayerRecord(playerName = "Plexamp", playerPlatform = "iOS", playerProduct = "Plexamp"),
+                            startedAtMs = FIXED_NOW_MS - 50_000L,
+                            stoppedAtMs = FIXED_NOW_MS - 45_000L,
+                        ),
+                    ).shouldBeRight()
+
+                // Archived item play
+                h.historyRepo
+                    .insert(
+                        PlaybackHistoryRecord(
+                            id = "arch-play-1",
+                            serverId = "srv-1",
+                            userId = "u-alice",
+                            media =
+                                MediaMetadataRecord(
+                                    ratingKey = "archived-999",
+                                    mediaType = "movie",
+                                    title = "Deleted Classic",
+                                    librarySectionKey = "1",
+                                    durationMs = 5_400_000L,
+                                ),
+                            viewOffsetMs = 5_400_000L,
+                            watchedDurationSec = 5_400,
+                            pausedDurationSec = 0,
+                            completionPercent = 100.0,
+                            isWatched = true,
+                            streamTech = StreamTechRecord(streamDecision = "direct_play", hwTranscode = false),
+                            player = PlayerRecord(playerName = "Apple TV"),
+                            startedAtMs = FIXED_NOW_MS - 90_000L,
+                            stoppedAtMs = FIXED_NOW_MS - 80_000L,
+                        ),
+                    ).shouldBeRight()
+
+                testApplication {
+                    setupApp(h)
+
+                    // 1. Admin viewing movie gets 5 newest plays out of 6, with canonical display names & userDeactivated
+                    val adminMovie =
+                        MiruJson.decodeFromString<MediaDetailsResponse>(
+                            client
+                                .get("/api/v1/media/12345?serverId=srv-1") {
+                                    cookie(SESSION_COOKIE_NAME, admin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    adminMovie.playSummary.totalPlays shouldBe 6L
+                    adminMovie.recentPlays.map { it.id } shouldBe
+                        listOf("mov-play-6", "mov-play-5", "mov-play-4", "mov-play-3", "mov-play-2")
+                    adminMovie.recentPlays[0].userDeactivated shouldBe true
+                    adminMovie.recentPlays[0].displayName shouldBe "Bob"
+                    adminMovie.recentPlays[0].streamTech.hwTranscode shouldBe true
+                    adminMovie.recentPlays[0].player.playerName shouldBe "Living Room TV"
+                    adminMovie.recentPlays[1].userDeactivated shouldBe false
+                    adminMovie.recentPlays[1].displayName shouldBe "Alice"
+
+                    // 2. Scoped USER only sees their own 3 plays
+                    val userMovie =
+                        MiruJson.decodeFromString<MediaDetailsResponse>(
+                            client
+                                .get("/api/v1/media/12345?serverId=srv-1") {
+                                    cookie(SESSION_COOKIE_NAME, aliceLogin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    userMovie.playSummary.totalPlays shouldBe 3L
+                    userMovie.recentPlays.map { it.id } shouldBe listOf("mov-play-5", "mov-play-3", "mov-play-1")
+
+                    // 3. Show container returns all episodes across seasons
+                    val showResp =
+                        MiruJson.decodeFromString<MediaDetailsResponse>(
+                            client
+                                .get("/api/v1/media/54000?serverId=srv-1") {
+                                    cookie(SESSION_COOKIE_NAME, admin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    showResp.playSummary.totalPlays shouldBe 2L
+                    showResp.recentPlays.map { it.id } shouldBe listOf("bb-s5e14", "bb-s4e13")
+
+                    // 4. Season container returns only Season 5 episodes and consistent playSummary
+                    val seasonResp =
+                        MiruJson.decodeFromString<MediaDetailsResponse>(
+                            client
+                                .get("/api/v1/media/54300?serverId=srv-1") {
+                                    cookie(SESSION_COOKIE_NAME, admin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    seasonResp.playSummary.totalPlays shouldBe 1L
+                    seasonResp.recentPlays.map { it.id } shouldBe listOf("bb-s5e14")
+
+                    // 5. Album & Artist containers return matching track plays
+                    val albumResp =
+                        MiruJson.decodeFromString<MediaDetailsResponse>(
+                            client
+                                .get("/api/v1/media/70100?serverId=srv-1") {
+                                    cookie(SESSION_COOKIE_NAME, admin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    albumResp.playSummary.totalPlays shouldBe 1L
+                    albumResp.recentPlays.map { it.id } shouldBe listOf("trk-modal-1")
+
+                    val artistResp =
+                        MiruJson.decodeFromString<MediaDetailsResponse>(
+                            client
+                                .get("/api/v1/media/70000?serverId=srv-1") {
+                                    cookie(SESSION_COOKIE_NAME, admin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    artistResp.playSummary.totalPlays shouldBe 1L
+                    artistResp.recentPlays.map { it.id } shouldBe listOf("trk-modal-1")
+
+                    // 6. Archived item populates recentPlays
+                    val archivedResp =
+                        MiruJson.decodeFromString<MediaDetailsResponse>(
+                            client
+                                .get("/api/v1/media/archived-999?serverId=srv-1&archived=true") {
+                                    cookie(SESSION_COOKIE_NAME, admin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    archivedResp.removedFromServer shouldBe true
+                    archivedResp.playSummary.totalPlays shouldBe 1L
+                    archivedResp.recentPlays.map { it.id } shouldBe listOf("arch-play-1")
+                }
+            }
+        }
     })

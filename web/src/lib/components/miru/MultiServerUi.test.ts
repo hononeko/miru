@@ -258,6 +258,7 @@ describe('Multi-server UI components', () => {
 				transcode: 0,
 				totalWatchDurationSec: 600
 			},
+			recentPlays: [],
 			removedFromServer: false
 		};
 		mediaDetailsModal.isOpen = true;

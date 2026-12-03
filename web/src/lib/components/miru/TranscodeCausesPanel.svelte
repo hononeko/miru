@@ -13,6 +13,7 @@
 	import Tag from '$components/ui/Tag.svelte';
 	import SegmentedBar, { type ShareSegment } from './SegmentedBar.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
+	import { useMediaQuery } from '$lib/viewport';
 	import { cn, formatCount, formatDurationSec, formatStatPercent, statBarWidth } from '$lib/utils';
 
 	export type TranscodeCauseDrilldown = {
@@ -54,6 +55,8 @@
 		onchangeScope,
 		onInspectCause
 	}: Props = $props();
+
+	const isNarrow = useMediaQuery('(max-width: 639px)');
 
 	const CAUSE_COLORS = ['bg-chart-1', 'bg-chart-2', 'bg-chart-3', 'bg-chart-4'];
 	const REMAINING_COLOR = 'bg-fg-muted';
@@ -217,6 +220,8 @@
 			onchange={onchangeScope}
 			label="Transcode analysis scope"
 			idPrefix="transcode-scope"
+			fullWidth={isNarrow.current}
+			class="sm:shrink-0"
 		/>
 	</div>
 

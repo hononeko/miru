@@ -65,6 +65,7 @@
 	import Select, { type SelectOption } from '$components/ui/Select.svelte';
 	import FilterFacetPill from './FilterFacetPill.svelte';
 	import { searchShortcut } from '$lib/actions/searchShortcut';
+	import { useMediaQuery } from '$lib/viewport';
 	import { cn, formatTranscodeCauseLabel } from '$lib/utils';
 
 	type FacetKey = 'user' | 'mediaType' | 'decision' | 'transcodeCause' | 'player' | 'platform';
@@ -166,6 +167,7 @@
 	let pendingFacet = $state<FacetKey | null>(null);
 	let openFacet = $state<FacetKey | null>(null);
 	let suppressMenuCloseFocus = false;
+	const isNarrow = useMediaQuery('(max-width: 639px)');
 
 	const rangeOptions = $derived<ReadonlyArray<SelectOption<PlaybackLogRangePreset>>>([
 		{ value: 'all', label: 'All time' },
@@ -347,53 +349,59 @@
 			{/if}
 		</div>
 
-		<div class="flex flex-wrap items-center gap-2">
-			<Select
-				options={rangeOptions}
-				value={rangePreset}
-				onchange={(next) => {
-					if (next === 'custom') return;
-					onRangeChange(next);
-				}}
-				ariaLabel="Filter by time range"
-				size="md"
-				surface="surface"
-				fullWidth={false}
-				class={cn(
-					rangePreset !== 'all' && 'border-cyan/50 bg-cyan-soft/35 hover:border-cyan/70'
-				)}
-			/>
+		<div class="grid grid-cols-1 gap-2 sm:flex sm:flex-wrap sm:items-center">
+			<div class="grid grid-cols-2 gap-2 sm:contents">
+				<Select
+					options={rangeOptions}
+					value={rangePreset}
+					onchange={(next) => {
+						if (next === 'custom') return;
+						onRangeChange(next);
+					}}
+					ariaLabel="Filter by time range"
+					size="md"
+					surface="surface"
+					fullWidth={isNarrow.current}
+					class={cn(
+						rangePreset !== 'all' && 'border-cyan/50 bg-cyan-soft/35 hover:border-cyan/70'
+					)}
+				/>
 
-			<DropdownMenu.Root bind:open={menuOpen}>
-				<DropdownMenu.Trigger>
-					{#snippet child({ props })}
-						<button
-							{...props}
-							type="button"
-							aria-label="Add filter"
-							data-testid="history-add-filter"
-							class={cn(
-								'inline-flex h-9 cursor-pointer items-center gap-2 rounded-lg border px-3 text-sm font-medium transition-[border-color,background-color] duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
-								activeFacetCount > 0
-									? 'border-cyan/50 bg-cyan-soft/35 text-fg-primary hover:border-cyan/70'
-									: 'border-input-border bg-surface text-fg-primary hover:border-border-strong'
-							)}
-						>
-							<SlidersHorizontal
-								class={cn('h-3.5 w-3.5 shrink-0', activeFacetCount > 0 ? 'text-cyan-hi' : 'text-fg-muted')}
-								aria-hidden="true"
-							/>
-							<span>Filter</span>
-							{#if activeFacetCount > 0}
-								<span
-									class="inline-flex h-5 min-w-5 items-center justify-center rounded bg-cyan-soft px-1 font-mono text-xs font-semibold text-cyan-hi tabular-nums"
-								>
-									{activeFacetCount}
+				<DropdownMenu.Root bind:open={menuOpen}>
+					<DropdownMenu.Trigger>
+						{#snippet child({ props })}
+							<button
+								{...props}
+								type="button"
+								aria-label="Add filter"
+								data-testid="history-add-filter"
+								class={cn(
+									'inline-flex h-9 w-full cursor-pointer items-center justify-between gap-2 rounded-lg border px-3 text-sm font-medium transition-[border-color,background-color] duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:w-auto sm:justify-start',
+									activeFacetCount > 0
+										? 'border-cyan/50 bg-cyan-soft/35 text-fg-primary hover:border-cyan/70'
+										: 'border-input-border bg-surface text-fg-primary hover:border-border-strong'
+								)}
+							>
+								<span class="inline-flex items-center gap-2">
+									<SlidersHorizontal
+										class={cn(
+											'h-3.5 w-3.5 shrink-0',
+											activeFacetCount > 0 ? 'text-cyan-hi' : 'text-fg-muted'
+										)}
+										aria-hidden="true"
+									/>
+									<span>Filter</span>
 								</span>
-							{/if}
-						</button>
-					{/snippet}
-				</DropdownMenu.Trigger>
+								{#if activeFacetCount > 0}
+									<span
+										class="inline-flex h-5 min-w-5 items-center justify-center rounded bg-cyan-soft px-1 font-mono text-xs font-semibold text-cyan-hi tabular-nums"
+									>
+										{activeFacetCount}
+									</span>
+								{/if}
+							</button>
+						{/snippet}
+					</DropdownMenu.Trigger>
 
 				<DropdownMenu.Portal>
 					<DropdownMenu.Content
@@ -493,11 +501,12 @@
 					</DropdownMenu.Content>
 				</DropdownMenu.Portal>
 			</DropdownMenu.Root>
+			</div>
 
 			<span aria-hidden="true" class="hidden h-5 w-px bg-border sm:block"></span>
 
-			<div class="flex items-center gap-1.5">
-				<label for="history-jump-date" class="whitespace-nowrap text-xs font-medium text-fg-muted">
+			<div class="flex items-center gap-2 sm:gap-1.5">
+				<label for="history-jump-date" class="shrink-0 whitespace-nowrap text-xs font-medium text-fg-muted">
 					Jump to date
 				</label>
 				<DatePicker
@@ -507,6 +516,8 @@
 					max={maxJumpDate}
 					today={maxJumpDate}
 					busy={jumpingToDate}
+					fullWidth={isNarrow.current}
+					class="min-w-0 flex-1 sm:flex-none"
 					onopen={onJumpDateOpen}
 					onchange={onJumpDateChange}
 				/>
@@ -521,11 +532,13 @@
 					ariaLabel="Sort by"
 					size="md"
 					surface="surface"
-					fullWidth={false}
+					fullWidth={isNarrow.current}
+					class="min-w-0 flex-1 sm:flex-none"
 				/>
 				<Button
 					variant="outline"
 					size="icon"
+					class="shrink-0"
 					onclick={() => onSortChange(sortBy)}
 					aria-label={sortDir === 'desc'
 						? 'Sorted descending, switch to ascending'
@@ -543,6 +556,7 @@
 				<Button
 					variant="ghost"
 					size="md"
+					class="w-full justify-center sm:w-auto sm:justify-start"
 					onclick={handleClearAll}
 					title="Clear the search and all filters"
 				>

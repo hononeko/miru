@@ -25,6 +25,8 @@
 		placeholder?: string;
 		busy?: boolean;
 		disabled?: boolean;
+		/** Stretch to fill container width (default false for compact inline filter bars). */
+		fullWidth?: boolean;
 		onopen?: () => void;
 		class?: string;
 	};
@@ -80,6 +82,7 @@
 		placeholder,
 		busy = false,
 		disabled = false,
+		fullWidth = false,
 		onopen,
 		class: className = ''
 	}: Props = $props();
@@ -338,7 +341,8 @@
 <Popover.Root bind:open>
 	<div
 		class={cn(
-			'relative inline-flex h-9 items-center rounded-lg border border-input-border bg-surface transition-[border-color,box-shadow] duration-150 focus-within:border-focus-ring focus-within:ring-2 focus-within:ring-focus-ring',
+			'relative h-9 items-center rounded-lg border border-input-border bg-surface transition-[border-color,box-shadow] duration-150 focus-within:border-focus-ring focus-within:ring-2 focus-within:ring-focus-ring',
+			fullWidth ? 'flex w-full' : 'inline-flex',
 			disabled && 'opacity-50',
 			className
 		)}
@@ -364,7 +368,7 @@
 			onkeydown={handleInputKeydown}
 			class={cn(
 				'h-full bg-transparent py-1 pr-1 pl-2.5 font-mono text-sm tabular-nums text-fg-primary placeholder:text-fg-muted focus:outline-none',
-				resolvedDateFormat === 'mdy' ? 'w-[8.5rem]' : 'w-[7.5rem]'
+				fullWidth ? 'min-w-0 flex-1' : resolvedDateFormat === 'mdy' ? 'w-[8.5rem]' : 'w-[7.5rem]'
 			)}
 		/>
 		<Popover.Trigger

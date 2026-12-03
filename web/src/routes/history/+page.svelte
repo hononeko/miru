@@ -69,7 +69,12 @@
 		'365d': 365
 	};
 
-	const COLUMNS: ReadonlyArray<{ label: string; sort?: SortField; alignRight?: boolean; srOnly?: boolean }> = [
+	const COLUMNS: ReadonlyArray<{
+		label: string;
+		sort?: SortField;
+		alignRight?: boolean;
+		srOnly?: boolean;
+	}> = [
 		{ label: 'When', sort: 'stopped_at' },
 		{ label: 'User' },
 		{ label: 'Media', sort: 'title' },
@@ -984,10 +989,10 @@
 		</div>
 	{/if}
 
-	<!-- DESKTOP TABLE (>= md) -->
+	<!-- DESKTOP TABLE (>= xl) -->
 	<div
 		class={cn(
-			'hidden md:block overflow-hidden rounded-xl border border-border bg-surface shadow-xs transition-opacity duration-150 dark:shadow-none',
+			'hidden xl:block overflow-hidden rounded-xl border border-border bg-surface shadow-xs transition-opacity duration-150 dark:shadow-none',
 			refreshing && items.length > 0 && 'opacity-65'
 		)}
 	>
@@ -1034,16 +1039,37 @@
 				</thead>
 				<tbody class="divide-y divide-border text-xs">
 					{#if loading && items.length === 0}
-						<tr>
-							<td colspan={visibleColumns.length} class="px-4 py-12 text-center text-xs text-fg-muted">
-								Loading playback history…
+						<tr aria-busy="true">
+							<td colspan={visibleColumns.length} class="p-0">
+								<span class="sr-only">Loading playback history…</span>
+								<div class="divide-y divide-border">
+									{#each [0, 1, 2, 3, 4] as idx (idx)}
+										<div class="flex items-center gap-4 px-4 py-3">
+											<span class="h-3.5 w-28 shrink-0 animate-pulse rounded bg-elevated motion-reduce:animate-none"></span>
+											{#if authStore.isAdmin}
+												<span class="h-3.5 w-24 shrink-0 animate-pulse rounded bg-elevated motion-reduce:animate-none"></span>
+											{/if}
+											<span class="h-3.5 flex-1 animate-pulse rounded bg-elevated motion-reduce:animate-none"></span>
+											<span class="h-3.5 w-20 shrink-0 animate-pulse rounded bg-elevated motion-reduce:animate-none"></span>
+											<span class="h-5 w-24 shrink-0 animate-pulse rounded-full bg-elevated motion-reduce:animate-none"></span>
+											<span class="h-3.5 w-14 shrink-0 animate-pulse rounded bg-elevated motion-reduce:animate-none"></span>
+											<span class="h-3.5 w-10 shrink-0 animate-pulse rounded bg-elevated motion-reduce:animate-none"></span>
+										</div>
+									{/each}
+								</div>
 							</td>
 						</tr>
 					{:else if !error && items.length === 0}
 						<tr>
 							<td colspan={visibleColumns.length}>
 								{#if hasActiveFilters}
-									<EmptyState compact title="No plays match these filters" action={{ label: 'Clear filters', onclick: clearFilters }} class="py-12" />
+									<EmptyState
+										compact
+										title="No plays match these filters"
+										description="Try widening the time range or removing a filter above."
+										action={{ label: 'Clear filters', onclick: clearFilters }}
+										class="py-12"
+									/>
 								{:else}
 									<EmptyState compact title="No playback history yet" description="Completed playback sessions appear here automatically." class="py-12" />
 								{/if}
@@ -1057,6 +1083,8 @@
 								audioDecision: item.audioDecision,
 								mediaType: item.mediaType
 							})}
+							{@const userLabel = mediaUserLabel(item.displayName || item.username || item.userId, item.userDeactivated)}
+							{@const playerLabel = item.playerName || item.playerProduct || item.playerPlatform || '—'}
 							{@const selected = selectedId === item.id && detailOpen}
 							<tr
 								onclick={() => openDetail(item.id)}
@@ -1069,11 +1097,14 @@
 									<Timestamp at={item.stoppedAtMs} />
 								</td>
 								{#if authStore.isAdmin}
-									<td class="whitespace-nowrap px-4 py-3 font-heading text-xs font-semibold text-fg-primary">
-										{mediaUserLabel(item.displayName || item.username || item.userId, item.userDeactivated)}
+									<td
+										title={userLabel}
+										class="max-w-[12.5rem] truncate whitespace-nowrap px-4 py-3 font-heading text-xs font-semibold text-fg-primary"
+									>
+										{userLabel}
 									</td>
 								{/if}
-								<td class="max-w-[300px] px-4 py-3">
+								<td class="max-w-[19rem] px-4 py-3">
 									<button
 										type="button"
 										onclick={(e) => {
@@ -1087,7 +1118,7 @@
 												anchorEl: e.currentTarget
 											});
 										}}
-										class="inline-flex min-h-6 max-w-full cursor-pointer items-center text-left text-fg-primary hover:text-cyan-hi hover:underline"
+										class="inline-flex min-h-6 max-w-full cursor-pointer items-center text-left text-fg-primary hover:text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
 									>
 										<span class="block truncate font-heading text-xs font-semibold">
 											{titles.primary}
@@ -1104,8 +1135,11 @@
 										{/if}
 									</div>
 								</td>
-								<td class="whitespace-nowrap px-4 py-3 text-fg-secondary">
-									{item.playerName || item.playerProduct || item.playerPlatform || '—'}
+								<td
+									title={playerLabel}
+									class="max-w-[9rem] truncate whitespace-nowrap px-4 py-3 text-fg-secondary"
+								>
+									{playerLabel}
 								</td>
 								<td class="whitespace-nowrap px-4 py-3">
 									<div class="flex flex-col items-start gap-0.5">
@@ -1137,7 +1171,7 @@
 										}}
 										aria-label="Play details"
 										title={`View play details for ${titles.primary}`}
-										class="inline-flex min-h-6 cursor-pointer items-center rounded-sm font-heading text-xs font-semibold text-cyan-hi hover:underline"
+										class="inline-flex min-h-6 cursor-pointer items-center rounded-sm font-heading text-xs font-semibold text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
 									>
 										Details
 									</button>
@@ -1150,15 +1184,34 @@
 		</div>
 	</div>
 
-	<!-- MOBILE COMPACT CARDS (< md) -->
-	<div class={cn('flex flex-col gap-2.5 transition-opacity duration-150 md:hidden', refreshing && items.length > 0 && 'opacity-65')}>
+	<!-- COMPACT CARDS (< xl: phone, tablet & narrow desktop) -->
+	<div class={cn('flex flex-col gap-2.5 transition-opacity duration-150 xl:hidden', refreshing && items.length > 0 && 'opacity-65')}>
 		{#if loading && items.length === 0}
-			<div class="rounded-xl border border-border bg-surface p-8 text-center text-xs text-fg-muted">
-				Loading playback history…
+			<div aria-busy="true" class="flex flex-col gap-2.5">
+				<span class="sr-only">Loading playback history…</span>
+				{#each [0, 1, 2] as idx (idx)}
+					<div class="flex flex-col gap-2.5 rounded-xl border border-border bg-surface p-3">
+						<div class="flex items-start justify-between gap-2">
+							<div class="flex flex-1 flex-col gap-1.5">
+								<span class="h-4 w-40 animate-pulse rounded bg-elevated motion-reduce:animate-none"></span>
+								<span class="h-3 w-56 max-w-full animate-pulse rounded bg-elevated motion-reduce:animate-none"></span>
+							</div>
+							<span class="h-3.5 w-10 animate-pulse rounded bg-elevated motion-reduce:animate-none"></span>
+						</div>
+						<div class="flex items-center justify-between gap-2">
+							<span class="h-5 w-24 animate-pulse rounded-full bg-elevated motion-reduce:animate-none"></span>
+							<span class="h-3 w-28 animate-pulse rounded bg-elevated motion-reduce:animate-none"></span>
+						</div>
+					</div>
+				{/each}
 			</div>
 		{:else if !error && items.length === 0}
 			{#if hasActiveFilters}
-				<EmptyState title="No plays match these filters" action={{ label: 'Clear filters', onclick: clearFilters }} />
+				<EmptyState
+					title="No plays match these filters"
+					description="Try widening the time range or removing a filter above."
+					action={{ label: 'Clear filters', onclick: clearFilters }}
+				/>
 			{:else}
 				<EmptyState title="No playback history yet" description="Completed playback sessions appear here automatically." />
 			{/if}
@@ -1169,6 +1222,9 @@
 					showUser={authStore.isAdmin}
 					showServer={serversStore.hasMultipleServers || serversStore.isDisconnected(item.serverId)}
 					selected={selectedId === item.id && detailOpen}
+					causeHint={transcodeCause && item.primaryTranscodeCause && item.primaryTranscodeCause !== transcodeCause
+						? `Primary: ${formatTranscodeCauseLabel(item.primaryTranscodeCause)}`
+						: null}
 					onopen={() => openDetail(item.id)}
 				/>
 			{/each}

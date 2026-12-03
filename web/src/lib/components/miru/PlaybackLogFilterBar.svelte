@@ -512,8 +512,8 @@
 				/>
 			</div>
 
-			<!-- The compact cards below md have no column headers to sort by -->
-			<div class="flex items-center gap-2 md:hidden">
+			<!-- The compact cards below xl have no column headers to sort by -->
+			<div class="flex items-center gap-2 xl:hidden">
 				<Select
 					options={SORT_OPTIONS}
 					value={sortBy}
@@ -565,7 +565,7 @@
 					class="inline-flex h-8 items-center rounded-md border border-cyan/35 bg-cyan-soft/70 text-xs"
 					data-testid="history-time-window"
 				>
-					<span class="shrink-0 select-none pl-2.5 pr-2 font-medium text-fg-muted">Stopped</span>
+					<span class="shrink-0 select-none pl-2.5 pr-2 font-medium text-fg-secondary">Stopped</span>
 					<span aria-hidden="true" class="h-3.5 w-px shrink-0 bg-cyan/25"></span>
 					<span class="px-2 font-mono font-semibold text-cyan-hi tabular-nums">
 						{customWindowLabel}

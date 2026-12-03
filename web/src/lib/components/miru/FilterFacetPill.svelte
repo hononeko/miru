@@ -66,7 +66,12 @@
 			: 'border-border-strong bg-surface'
 	)}
 >
-	<span class="shrink-0 select-none pl-2.5 pr-2 font-medium text-fg-muted">
+	<span
+		class={cn(
+			'shrink-0 select-none pl-2.5 pr-2 font-medium',
+			value ? 'text-fg-secondary' : 'text-fg-muted'
+		)}
+	>
 		{label}
 	</span>
 	<span aria-hidden="true" class={cn('h-3.5 w-px shrink-0', value ? 'bg-cyan/25' : 'bg-border')}></span>

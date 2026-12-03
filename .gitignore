@@ -3,6 +3,7 @@
 build/
 !gradle/wrapper/gradle-wrapper.jar
 !gradle/wrapper/gradle-wrapper.properties
+bin/
 
 # IntelliJ IDEA
 .idea/
@@ -43,3 +44,7 @@ web/blob-report/
 
 # CI prebuilt container artifacts
 .ci-prebuilt/
+
+# Local AI artifacts
+.agents/
+.gemini/

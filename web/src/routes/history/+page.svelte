@@ -67,7 +67,7 @@
 		{ value: 'live_tv', label: 'Live TV' }
 	];
 
-	const DECISION_OPTIONS: ReadonlyArray<SelectOption<string>> = [
+	const DECISION_OPTIONS: ReadonlyArray<SelectOption<DecisionFilter>> = [
 		{ value: '', label: 'All Decisions' },
 		{ value: 'direct_play', label: 'Direct Play' },
 		{ value: 'direct_stream', label: 'Direct Stream' },
@@ -75,8 +75,42 @@
 		{ value: 'audio_transcode', label: 'Audio Transcode' }
 	];
 	type DecisionFilter = '' | 'direct_play' | 'direct_stream' | 'transcode' | 'audio_transcode';
+	type TranscodeCauseFilter = '' | TranscodeCauseCode;
 	type SortField = 'stopped_at' | 'title' | 'watched_duration' | 'completion_percent';
 	type SortDirection = 'asc' | 'desc';
+
+	const VIDEO_ONLY_CAUSES = new Set<TranscodeCauseCode>([
+		'subtitle_burn_in',
+		'hdr_tone_mapping',
+		'resolution_or_bitrate',
+		'video_codec'
+	]);
+
+	const AUDIO_TRANSCODE_CAUSES = new Set<TranscodeCauseCode>([
+		'audio_channels',
+		'audio_codec',
+		'container_remux',
+		'other'
+	]);
+
+	const ALL_CAUSE_CODES: readonly TranscodeCauseCode[] = [
+		'subtitle_burn_in',
+		'hdr_tone_mapping',
+		'resolution_or_bitrate',
+		'video_codec',
+		'audio_channels',
+		'audio_codec',
+		'subtitle_transcode',
+		'container_remux',
+		'other'
+	];
+
+	function isCauseCompatibleWithDecision(cause: TranscodeCauseCode, dec: DecisionFilter): boolean {
+		if (dec === 'direct_play') return false;
+		if (dec === 'direct_stream') return !VIDEO_ONLY_CAUSES.has(cause);
+		if (dec === 'audio_transcode') return AUDIO_TRANSCODE_CAUSES.has(cause);
+		return true;
+	}
 
 	const COLUMNS: ReadonlyArray<{ label: string; sort?: SortField; alignRight?: boolean; srOnly?: boolean }> = [
 		{ label: 'When', sort: 'stopped_at' },
@@ -117,9 +151,10 @@
 	let userId = $state('');
 	let mediaType = $state<MediaFilter>('');
 	let decision = $state<DecisionFilter>('');
-	// Plays stopped within these inclusive ISO-8601 bounds, e.g. one heatmap hour linked from the dashboard
+	// Plays stopped within these inclusive ISO-8601 bounds, e.g. one heatmap hour or an analytics range drill-down
 	let fromIso = $state<string | null>(null);
 	let toIso = $state<string | null>(null);
+	let fromRangeLabel = $state<string | null>(null);
 	let transcodeCause = $state<TranscodeCauseCode | null>(null);
 	let playerFilter = $state<string | null>(null);
 	let platformFilter = $state<string | null>(null);
@@ -215,6 +250,7 @@
 		decision = '';
 		fromIso = null;
 		toIso = null;
+		fromRangeLabel = null;
 		transcodeCause = null;
 		playerFilter = null;
 		platformFilter = null;
@@ -227,12 +263,26 @@
 	function clearTimeWindow() {
 		fromIso = null;
 		toIso = null;
+		fromRangeLabel = null;
 		jumpStatus = null;
 		pageNum = 1;
 	}
 
-	function clearTranscodeCause() {
-		transcodeCause = null;
+	function onDecisionChange(next: DecisionFilter) {
+		decision = next;
+		if (transcodeCause && !isCauseCompatibleWithDecision(transcodeCause, next)) {
+			transcodeCause = null;
+		}
+		jumpStatus = null;
+		pageNum = 1;
+	}
+
+	function onTranscodeCauseChange(next: TranscodeCauseFilter) {
+		const cause = next || null;
+		transcodeCause = cause;
+		if (cause && !isCauseCompatibleWithDecision(cause, decision)) {
+			decision = VIDEO_ONLY_CAUSES.has(cause) ? 'transcode' : '';
+		}
 		jumpStatus = null;
 		pageNum = 1;
 	}
@@ -250,18 +300,55 @@
 	}
 
 	function applyTranscodeCauseDrilldown(target: TranscodeCauseDrilldown) {
-		transcodeCause = target.transcodeCause;
-		playerFilter = target.player?.trim() || null;
-		platformFilter = target.platform?.trim() || null;
+		if (debounceTimer) clearTimeout(debounceTimer);
+		abortJumpRequest();
+		jumpingToDate = false;
+		searchInput = '';
+		q = '';
+		userId = '';
+		mediaType = '';
+		jumpDate = '';
 		jumpStatus = null;
+		jumpError = null;
+
+		decision = target.scope === 'video_transcode' ? 'transcode' : '';
+		transcodeCause = target.transcodeCause;
+
+		const nextPlayer = target.player?.trim() || null;
+		const rawPlatform = target.platform?.trim() || null;
+		playerFilter = nextPlayer;
+		platformFilter =
+			rawPlatform && (!nextPlayer || rawPlatform.toLowerCase() !== nextPlayer.toLowerCase())
+				? rawPlatform
+				: null;
+
+		fromIso = target.fromMs != null ? new Date(target.fromMs).toISOString() : null;
+		toIso = null;
+		fromRangeLabel =
+			target.fromMs != null && target.range && target.range !== 'all' ? `Last ${target.range}` : null;
+
 		pageNum = 1;
 		scrollToPlaybackLog();
 	}
 
 	function applyHeatmapWindow(window: { from: string; to: string }) {
+		if (debounceTimer) clearTimeout(debounceTimer);
+		abortJumpRequest();
+		jumpingToDate = false;
+		searchInput = '';
+		q = '';
+		userId = '';
+		mediaType = '';
+		decision = '';
+		transcodeCause = null;
+		playerFilter = null;
+		platformFilter = null;
+		jumpDate = '';
+		jumpStatus = null;
+		jumpError = null;
 		fromIso = window.from;
 		toIso = window.to;
-		jumpStatus = null;
+		fromRangeLabel = null;
 		pageNum = 1;
 		scrollToPlaybackLog();
 	}
@@ -409,6 +496,7 @@
 
 			fromIso = null;
 			toIso = null;
+			fromRangeLabel = null;
 			sortBy = 'stopped_at';
 			sortDir = targetSortDir;
 			pageNum = targetPage;
@@ -495,6 +583,7 @@
 			if (paramFrom || paramTo) {
 				fromIso = paramFrom;
 				toIso = paramTo;
+				fromRangeLabel = null;
 				pageNum = 1;
 				jumpToLog = true;
 			}
@@ -530,7 +619,11 @@
 		if (paramCause !== lastUrlTranscodeCause) {
 			lastUrlTranscodeCause = paramCause;
 			if (paramCause && paramCause in TRANSCODE_CAUSE_LABELS) {
-				transcodeCause = paramCause as TranscodeCauseCode;
+				const parsedCause = paramCause as TranscodeCauseCode;
+				transcodeCause = parsedCause;
+				if (!isCauseCompatibleWithDecision(parsedCause, decision)) {
+					decision = '';
+				}
 				pageNum = 1;
 				jumpToLog = true;
 			}
@@ -746,10 +839,31 @@
 				platformFilter
 		)
 	);
-	const hasActiveChips = $derived(
-		Boolean(fromIso || toIso || transcodeCause || playerFilter || platformFilter)
+	const showCauseFilter = $derived(
+		decision === 'transcode' ||
+			decision === 'direct_stream' ||
+			decision === 'audio_transcode' ||
+			transcodeCause !== null
 	);
+	const causeOptions = $derived<ReadonlyArray<SelectOption<TranscodeCauseFilter>>>([
+		{ value: '', label: 'All Causes' },
+		...ALL_CAUSE_CODES.filter((code) => isCauseCompatibleWithDecision(code, decision)).map((code) => ({
+			value: code,
+			label: formatTranscodeCauseLabel(code)
+		}))
+	]);
+	const hasActiveChips = $derived(Boolean(fromIso || toIso || playerFilter || platformFilter));
 	const canClearFilters = $derived(hasActiveFilters || Boolean(jumpDate || jumpStatus));
+	const activeTranscodeFilter = $derived(
+		transcodeCause
+			? {
+					transcodeCause,
+					player: playerFilter,
+					platform: platformFilter,
+					decision
+				}
+			: null
+	);
 	const paginationItems = $derived(buildPaginationItems(pageNum, totalPages));
 </script>
 
@@ -795,6 +909,7 @@
 
 	<HistoryAnalyticsSection
 		{selectedServerId}
+		{activeTranscodeFilter}
 		onInspectHour={applyHeatmapWindow}
 		onInspectTranscodeCause={applyTranscodeCauseDrilldown}
 	/>
@@ -815,8 +930,8 @@
 		</div>
 
 	<!-- Filter Toolbar -->
-	<div class="flex flex-col gap-2.5 lg:flex-row lg:items-center">
-		<div class="relative flex-1">
+	<div class="flex flex-col gap-2.5 lg:flex-row lg:flex-wrap lg:items-center">
+		<div class="relative min-w-[13rem] flex-1">
 			<Search class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-fg-muted" />
 			<input
 				type="search"
@@ -869,6 +984,7 @@
 					size="md"
 					surface="surface"
 					fullWidth={false}
+					class={cn(userId && 'border-cyan/50 bg-cyan-soft/35 hover:border-cyan/70')}
 				/>
 			{/if}
 
@@ -883,20 +999,35 @@
 				size="md"
 				surface="surface"
 				fullWidth={false}
+				class={cn(mediaType && 'border-cyan/50 bg-cyan-soft/35 hover:border-cyan/70')}
 			/>
 
 			<Select
 				options={DECISION_OPTIONS}
-				bind:value={decision}
-				onchange={() => {
-					jumpStatus = null;
-					pageNum = 1;
-				}}
+				value={decision}
+				onchange={onDecisionChange}
 				ariaLabel="Filter by stream decision"
 				size="md"
 				surface="surface"
 				fullWidth={false}
+				class={cn(decision && 'border-cyan/50 bg-cyan-soft/35 hover:border-cyan/70')}
 			/>
+
+			{#if showCauseFilter}
+				<Select
+					options={causeOptions}
+					value={transcodeCause ?? ''}
+					onchange={onTranscodeCauseChange}
+					ariaLabel="Filter by transcode cause"
+					size="md"
+					surface="surface"
+					fullWidth={false}
+					class={cn(
+						'max-w-[14.5rem]',
+						transcodeCause && 'border-cyan/50 bg-cyan-soft/35 hover:border-cyan/70'
+					)}
+				/>
+			{/if}
 
 			<span aria-hidden="true" class="hidden h-5 w-px bg-border sm:block"></span>
 
@@ -944,7 +1075,7 @@
 				</Button>
 			</div>
 
-			{#if canClearFilters && !hasActiveChips}
+			{#if canClearFilters}
 				<Button
 					variant="ghost"
 					size="md"
@@ -964,37 +1095,22 @@
 			aria-label="Active playback log filters"
 			data-testid="history-active-filters"
 		>
-			<span class="text-xs font-medium text-fg-muted">Filtered by</span>
+			<span class="text-xs font-medium text-fg-muted">Scoped to</span>
 			{#if fromIso || toIso}
 				<span
 					class="inline-flex items-center gap-1.5 rounded-md border border-cyan/35 bg-cyan-soft/80 py-0.5 pl-2.5 pr-1 text-xs"
+					title={fromRangeLabel ? formatTimeWindow(fromIso, toIso) : undefined}
 					data-testid="history-time-window"
 				>
-					<span class="font-medium text-fg-muted">Stopped</span>
+					<span class="font-medium text-fg-muted">{fromRangeLabel ? 'Range' : 'Stopped'}</span>
 					<span aria-hidden="true" class="h-3 w-px bg-cyan/25"></span>
-					<span class="font-mono font-semibold text-cyan-hi tabular-nums">{formatTimeWindow(fromIso, toIso)}</span>
+					<span class="font-mono font-semibold text-cyan-hi tabular-nums">
+						{fromRangeLabel ?? formatTimeWindow(fromIso, toIso)}
+					</span>
 					<button
 						type="button"
 						onclick={clearTimeWindow}
 						aria-label="Remove the time filter"
-						class="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded text-cyan-hi/80 transition-colors hover:bg-cyan/20 hover:text-cyan-hi focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
-					>
-						<X class="h-3 w-3" />
-					</button>
-				</span>
-			{/if}
-			{#if transcodeCause}
-				<span
-					class="inline-flex items-center gap-1.5 rounded-md border border-cyan/35 bg-cyan-soft/80 py-0.5 pl-2.5 pr-1 text-xs"
-					data-testid="history-transcode-cause-chip"
-				>
-					<span class="font-medium text-fg-muted">Cause</span>
-					<span aria-hidden="true" class="h-3 w-px bg-cyan/25"></span>
-					<span class="font-semibold text-cyan-hi">{formatTranscodeCauseLabel(transcodeCause)}</span>
-					<button
-						type="button"
-						onclick={clearTranscodeCause}
-						aria-label="Remove the transcode cause filter"
 						class="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded text-cyan-hi/80 transition-colors hover:bg-cyan/20 hover:text-cyan-hi focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
 					>
 						<X class="h-3 w-3" />
@@ -1037,16 +1153,6 @@
 					</button>
 				</span>
 			{/if}
-			<Button
-				variant="ghost"
-				size="sm"
-				onclick={clearFilters}
-				title="Clear the search and all filters"
-				class="ml-auto"
-			>
-				<X class="h-3.5 w-3.5" />
-				Clear filters
-			</Button>
 		</div>
 	{/if}
 
@@ -1186,7 +1292,14 @@
 									{item.playerName || item.playerProduct || item.playerPlatform || '—'}
 								</td>
 								<td class="whitespace-nowrap px-4 py-3">
-									<StatusBadge tone={dec.tone}>{dec.shortLabel}</StatusBadge>
+									<div class="flex flex-col items-start gap-0.5">
+										<StatusBadge tone={dec.tone}>{dec.shortLabel}</StatusBadge>
+										{#if transcodeCause && item.primaryTranscodeCause && item.primaryTranscodeCause !== transcodeCause}
+											<span class="text-xs text-fg-muted">
+												Primary: {formatTranscodeCauseLabel(item.primaryTranscodeCause)}
+											</span>
+										{/if}
+									</div>
 								</td>
 								<td class="whitespace-nowrap px-4 py-3 text-right font-mono text-xs text-fg-primary tabular-nums">
 									{formatDurationSec(item.watchedDurationSec)}

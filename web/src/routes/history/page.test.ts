@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { replaceState } from '$app/navigation';
 import { api } from '$api/client';
@@ -6,7 +6,8 @@ import type {
 	ClientStatsResponse,
 	HeatmapStatsResponse,
 	HistoryItemDto,
-	OverviewStatsResponse
+	OverviewStatsResponse,
+	TranscodeCausesStatsResponse
 } from '$api/types';
 import { authStore } from '$stores/auth.svelte';
 import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
@@ -1725,5 +1726,292 @@ describe('History Activity Overview & Playback Log layout', () => {
 		expect(dialog.textContent).toContain('FLAC → OPUS · Transcode');
 		expect(dialog.textContent).not.toContain('Watched ·');
 		expect(dialog.textContent).not.toContain('Hardware Accel');
+	});
+});
+
+describe('Transcode Root Causes drill-down and Playback Log filter coordination', () => {
+	const TRANSCODE_FROM_MS = 1_793_732_137_693;
+	const TRANSCODE_FROM_ISO = new Date(TRANSCODE_FROM_MS).toISOString();
+
+	function makeTranscodeCauses(scope: 'video_transcode' | 'all_conversions'): TranscodeCausesStatsResponse {
+		return {
+			range: '30d',
+			fromMs: TRANSCODE_FROM_MS,
+			scope,
+			totalPlays: 20,
+			analyzedPlays: scope === 'video_transcode' ? 3 : 6,
+			analyzedWatchDurationSec: 1_200,
+			videoTranscodePlays: 3,
+			hwTranscodePlays: 3,
+			swTranscodePlays: 0,
+			lightweightConversionPlays: 3,
+			takeaways: [
+				{
+					text: '67% of video transcodes were Incompatible Video Codec (MPEG4 → H.264) on Plex Web.',
+					cause: 'video_codec',
+					player: 'Plex Web',
+					platform: 'Chrome'
+				}
+			],
+			causes: [
+				{
+					cause: 'video_codec',
+					label: 'Incompatible Video Codec',
+					playCount: 2,
+					watchDurationSec: 800,
+					percent: 66.7,
+					hwCount: 2,
+					swCount: 0,
+					topDetails: [{ label: 'MPEG4 → H.264', playCount: 2, watchDurationSec: 800 }],
+					topPlayers: ['Plex Web']
+				},
+				{
+					cause: 'audio_codec',
+					label: 'Audio Codec Transcode',
+					playCount: 1,
+					watchDurationSec: 400,
+					percent: 33.3,
+					hwCount: 1,
+					swCount: 0,
+					topDetails: [{ label: 'AC3', playCount: 1, watchDurationSec: 400 }],
+					topPlayers: ['Plex Web']
+				}
+			],
+			clientCauses: [
+				{
+					player: 'Plex Web',
+					platform: 'Chrome',
+					cause: 'video_codec',
+					causeLabel: 'Incompatible Video Codec',
+					playCount: 2,
+					watchDurationSec: 800,
+					percent: 66.7,
+					topDetail: 'MPEG4 → H.264'
+				},
+				{
+					player: 'Jellyfin Web',
+					platform: 'Jellyfin Web',
+					cause: 'audio_codec',
+					causeLabel: 'Audio Codec Transcode',
+					playCount: 1,
+					watchDurationSec: 400,
+					percent: 33.3,
+					topDetail: 'EAC3 → AAC'
+				}
+			],
+			affectedFormats: []
+		};
+	}
+
+	beforeEach(() => {
+		authStore.loading = false;
+		preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES, timeZone: 'UTC' };
+		authStore.principal = {
+			accountId: 'acc-1',
+			username: 'admin',
+			email: null,
+			role: 'ADMIN',
+			linkedMediaUserIds: [],
+			authSource: 'SESSION_COOKIE',
+			authProvider: 'LOCAL',
+			avatarUrl: null
+		};
+	});
+
+	afterEach(() => {
+		vi.restoreAllMocks();
+		cleanup();
+		authStore.principal = null;
+		preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES };
+		pageState.url = new URL('http://localhost/history');
+	});
+
+	function mockHistoryAndStats() {
+		return vi.spyOn(api, 'GET').mockImplementation((async (
+			url: string,
+			init?: { params?: { query?: Record<string, unknown> } }
+		) => {
+			if (url === '/api/v1/stats/transcode-causes') {
+				const scope =
+					init?.params?.query?.scope === 'all_conversions' ? 'all_conversions' : 'video_transcode';
+				return {
+					data: makeTranscodeCauses(scope),
+					response: new Response(null, { status: 200 })
+				};
+			}
+			const stats = analyticsMockResponse(url);
+			if (stats) return stats;
+			if (url === '/api/v1/users') {
+				return {
+					data: {
+						users: [
+							{
+								id: 'u-1',
+								serverId: 'srv-1',
+								username: 'alice',
+								displayName: 'Alice',
+								totalPlays: 5,
+								totalWatchDurationSec: 3600
+							}
+						]
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
+			return {
+				data: { items: [], page: 1, pageSize: 25, totalCount: 0, totalPages: 0 },
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
+	}
+
+	function lastHistoryQuery(spy: ReturnType<typeof mockHistoryAndStats>) {
+		const calls = (spy.mock.calls as unknown as Array<[string, { params: { query: Record<string, unknown> } }]>)
+			.filter(([url]) => url === '/api/v1/history')
+			.map(([, init]) => init.params.query);
+		return calls.at(-1);
+	}
+
+	it('syncs decision, cause select, range chip, and clears stale filters on video_transcode drill-down', async () => {
+		const spy = mockHistoryAndStats();
+		render(HistoryPage);
+
+		// Start with conflicting Playback Log filters (Direct Play + Movies + Search)
+		await fireEvent.input(screen.getByLabelText('Search playback history'), { target: { value: 'Dune' } });
+		await fireEvent.click(screen.getByLabelText('Filter by media type'));
+		await fireEvent.pointerUp(await screen.findByRole('option', { name: 'Movies' }));
+		await fireEvent.click(screen.getByLabelText('Filter by stream decision'));
+		await fireEvent.pointerUp(await screen.findByRole('option', { name: 'Direct Play' }));
+		expect(screen.queryByLabelText('Filter by transcode cause')).toBeNull();
+
+		// Click takeaway in Transcode Root Causes (video_transcode scope, 30d)
+		const takeawayBtn = within(await screen.findByTestId('transcode-takeaways')).getByRole('button');
+		await fireEvent.click(takeawayBtn);
+
+		await waitFor(() =>
+			expect(lastHistoryQuery(spy)).toEqual(
+				expect.objectContaining({
+					q: undefined,
+					mediaType: undefined,
+					decision: 'transcode',
+					transcodeCause: 'video_codec',
+					player: 'Plex Web',
+					platform: 'Chrome',
+					from: TRANSCODE_FROM_ISO,
+					to: undefined
+				})
+			)
+		);
+
+		// Decision select now shows Transcode, Cause select is visible and shows Incompatible Video Codec
+		expect(screen.getByLabelText('Filter by stream decision').textContent).toContain('Transcode');
+		expect(screen.getByLabelText('Filter by transcode cause').textContent).toContain('Incompatible Video Codec');
+
+		// Scoped chip bar shows Range: Last 30d, Player: Plex Web, Platform: Chrome (without duplicating Cause)
+		const chipBar = screen.getByTestId('history-active-filters');
+		expect(within(chipBar).getByTestId('history-time-window').textContent).toContain('Last 30d');
+		expect(within(chipBar).getByTestId('history-player-chip').textContent).toContain('Plex Web');
+		expect(within(chipBar).getByTestId('history-platform-chip').textContent).toContain('Chrome');
+		expect(screen.queryByTestId('history-transcode-cause-chip')).toBeNull();
+
+		// Switching Cause directly inside Playback Log updates the query
+		await fireEvent.click(screen.getByLabelText('Filter by transcode cause'));
+		await fireEvent.pointerUp(await screen.findByRole('option', { name: 'Audio Codec Transcode' }));
+		await waitFor(() =>
+			expect(lastHistoryQuery(spy)).toEqual(
+				expect.objectContaining({
+					decision: 'transcode',
+					transcodeCause: 'audio_codec'
+				})
+			)
+		);
+
+		// Switching Decision to Direct Stream keeps compatible cause (audio_codec)
+		await fireEvent.click(screen.getByLabelText('Filter by stream decision'));
+		await fireEvent.pointerUp(await screen.findByRole('option', { name: 'Direct Stream' }));
+		await waitFor(() =>
+			expect(lastHistoryQuery(spy)).toEqual(
+				expect.objectContaining({
+					decision: 'direct_stream',
+					transcodeCause: 'audio_codec'
+				})
+			)
+		);
+
+		// Switching Decision to Direct Play automatically clears transcodeCause and hides Cause select
+		await fireEvent.click(screen.getByLabelText('Filter by stream decision'));
+		await fireEvent.pointerUp(await screen.findByRole('option', { name: 'Direct Play' }));
+		await waitFor(() =>
+			expect(lastHistoryQuery(spy)).toEqual(
+				expect.objectContaining({
+					decision: 'direct_play',
+					transcodeCause: undefined
+				})
+			)
+		);
+		expect(screen.queryByLabelText('Filter by transcode cause')).toBeNull();
+	});
+
+	it('clears incompatible video-only cause when switching from Transcode to Direct Stream', async () => {
+		const spy = mockHistoryAndStats();
+		render(HistoryPage);
+
+		// Pick Transcode directly in Playback Log -> Cause select appears
+		await fireEvent.click(screen.getByLabelText('Filter by stream decision'));
+		await fireEvent.pointerUp(await screen.findByRole('option', { name: 'Transcode' }));
+		const causeTrigger = await screen.findByLabelText('Filter by transcode cause');
+		expect(causeTrigger.textContent).toContain('All Causes');
+
+		await fireEvent.click(causeTrigger);
+		await fireEvent.pointerUp(await screen.findByRole('option', { name: 'Incompatible Video Codec' }));
+		await waitFor(() =>
+			expect(lastHistoryQuery(spy)).toEqual(
+				expect.objectContaining({ decision: 'transcode', transcodeCause: 'video_codec' })
+			)
+		);
+
+		// Switch Decision to Direct Stream -> video_codec is incompatible and clears automatically
+		await fireEvent.click(screen.getByLabelText('Filter by stream decision'));
+		await fireEvent.pointerUp(await screen.findByRole('option', { name: 'Direct Stream' }));
+		await waitFor(() =>
+			expect(lastHistoryQuery(spy)).toEqual(
+				expect.objectContaining({ decision: 'direct_stream', transcodeCause: undefined })
+			)
+		);
+		expect(screen.getByLabelText('Filter by transcode cause').textContent).toContain('All Causes');
+	});
+
+	it('keeps All Decisions on all_conversions drill-down and avoids duplicate player/platform chips', async () => {
+		const spy = mockHistoryAndStats();
+		render(HistoryPage);
+
+		// Switch Transcode Root Causes to All Conversions scope
+		const allConvRadio = await screen.findByRole('radio', { name: /All Conversions/ });
+		await fireEvent.click(allConvRadio);
+
+		// Click Jellyfin Web (player === platform === "Jellyfin Web")
+		const jellyfinBtn = await waitFor(() => {
+			const buttons = within(screen.getByTestId('transcode-client-causes')).getAllByRole('button');
+			const match = buttons.find((btn) => btn.textContent?.includes('Jellyfin Web'));
+			expect(match).toBeTruthy();
+			return match!;
+		});
+		await fireEvent.click(jellyfinBtn);
+
+		await waitFor(() =>
+			expect(lastHistoryQuery(spy)).toEqual(
+				expect.objectContaining({
+					decision: undefined,
+					transcodeCause: 'audio_codec',
+					player: 'Jellyfin Web',
+					platform: undefined,
+					from: TRANSCODE_FROM_ISO
+				})
+			)
+		);
+		expect(screen.getByLabelText('Filter by stream decision').textContent).toContain('All Decisions');
+		expect(screen.getByLabelText('Filter by transcode cause').textContent).toContain('Audio Codec Transcode');
+		expect(screen.getByTestId('history-player-chip').textContent).toContain('Jellyfin Web');
+		expect(screen.queryByTestId('history-platform-chip')).toBeNull();
 	});
 });

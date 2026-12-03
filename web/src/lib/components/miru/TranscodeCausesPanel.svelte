@@ -19,6 +19,16 @@
 		transcodeCause: TranscodeCauseCode;
 		player?: string | null;
 		platform?: string | null;
+		scope: TranscodeCausesScope;
+		range?: TranscodeCausesStatsResponse['range'];
+		fromMs?: number | null;
+	};
+
+	export type ActiveTranscodeFilter = {
+		transcodeCause: TranscodeCauseCode | null;
+		player: string | null;
+		platform: string | null;
+		decision: string;
 	};
 
 	type Props = {
@@ -28,6 +38,7 @@
 		loading?: boolean;
 		refreshing?: boolean;
 		error?: string | null;
+		activeFilter?: ActiveTranscodeFilter | null;
 		onchangeScope: (scope: TranscodeCausesScope) => void;
 		onInspectCause?: (target: TranscodeCauseDrilldown) => void;
 	};
@@ -39,6 +50,7 @@
 		loading = false,
 		refreshing = false,
 		error = null,
+		activeFilter = null,
 		onchangeScope,
 		onInspectCause
 	}: Props = $props();
@@ -114,8 +126,63 @@
 		];
 	});
 
-	function inspect(target: TranscodeCauseDrilldown) {
-		onInspectCause?.(target);
+	function distinctPlatform(player?: string | null, platform?: string | null): string | null {
+		const p = player?.trim() || null;
+		const plat = platform?.trim() || null;
+		if (!plat) return null;
+		if (p && p.toLowerCase() === plat.toLowerCase()) return null;
+		return plat;
+	}
+
+	function sameFilterText(a?: string | null, b?: string | null): boolean {
+		const left = a?.trim().toLowerCase() || null;
+		const right = b?.trim().toLowerCase() || null;
+		return left === right;
+	}
+
+	function activeMatchesScope(): boolean {
+		if (!activeFilter?.transcodeCause) return false;
+		if (scope === 'video_transcode') return activeFilter.decision === 'transcode';
+		return activeFilter.decision !== 'direct_play';
+	}
+
+	function isCauseRowActive(cause: TranscodeCauseCode): boolean {
+		return (
+			activeMatchesScope() &&
+			activeFilter?.transcodeCause === cause &&
+			!activeFilter.player &&
+			!activeFilter.platform
+		);
+	}
+
+	function isClientCauseRowActive(
+		cause: TranscodeCauseCode,
+		player?: string | null,
+		platform?: string | null
+	): boolean {
+		return (
+			activeMatchesScope() &&
+			activeFilter?.transcodeCause === cause &&
+			sameFilterText(activeFilter.player, player) &&
+			sameFilterText(activeFilter.platform, distinctPlatform(player, platform))
+		);
+	}
+
+	function inspect(target: {
+		transcodeCause: TranscodeCauseCode;
+		player?: string | null;
+		platform?: string | null;
+	}) {
+		const player = target.player?.trim() || null;
+		const platform = distinctPlatform(player, target.platform);
+		onInspectCause?.({
+			transcodeCause: target.transcodeCause,
+			...(player ? { player } : {}),
+			...(platform ? { platform } : {}),
+			scope,
+			...(stats?.range ? { range: stats.range } : {}),
+			...(stats?.fromMs != null ? { fromMs: stats.fromMs } : {})
+		});
 	}
 </script>
 
@@ -216,11 +283,18 @@
 				<h4 class="font-heading text-xs font-semibold text-fg-secondary">Primary Causes</h4>
 				<div class="flex flex-col gap-1.5" data-testid="transcode-causes-list">
 					{#each causes as item, idx (item.cause)}
+						{@const active = isCauseRowActive(item.cause)}
 						<button
 							type="button"
 							data-cause-row={item.cause}
+							aria-current={active ? 'true' : undefined}
 							onclick={() => inspect({ transcodeCause: item.cause })}
-							class="group flex w-full cursor-pointer flex-col gap-1.5 rounded-lg bg-elevated/55 px-3 py-2.5 text-left transition-[background-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-elevated active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
+							class={cn(
+								'group flex w-full cursor-pointer flex-col gap-1.5 rounded-lg px-3 py-2.5 text-left transition-[background-color,box-shadow,transform] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100',
+								active
+									? 'bg-cyan-soft/60 ring-1 ring-inset ring-cyan/40 hover:bg-cyan-soft/80'
+									: 'bg-elevated/55 hover:bg-elevated'
+							)}
 						>
 							<div class="flex items-center justify-between gap-2 text-xs">
 								<div class="flex min-w-0 items-center gap-2">
@@ -231,7 +305,12 @@
 											CAUSE_COLORS[idx] ?? REMAINING_COLOR
 										)}
 									></span>
-									<span class="truncate font-medium text-fg-primary transition-colors group-hover:text-cyan-hi">
+									<span
+										class={cn(
+											'truncate font-medium transition-colors group-hover:text-cyan-hi',
+											active ? 'text-cyan-hi' : 'text-fg-primary'
+										)}
+									>
 										{item.label}
 									</span>
 									{#if item.hwCount > 0 || item.swCount > 0}
@@ -291,24 +370,37 @@
 						<h4 class="font-heading text-xs font-semibold text-fg-secondary">Top Clients × Cause</h4>
 						<div class="flex flex-col gap-1" data-testid="transcode-client-causes">
 							{#each clientCauses.slice(0, 6) as cc (`${cc.player}-${cc.platform ?? ''}-${cc.cause}`)}
+								{@const active = isClientCauseRowActive(cc.cause, cc.player, cc.platform)}
+								{@const displayPlatform = distinctPlatform(cc.player, cc.platform)}
 								<button
 									type="button"
+									aria-current={active ? 'true' : undefined}
 									onclick={() =>
 										inspect({
 											transcodeCause: cc.cause,
 											player: cc.player,
 											platform: cc.platform
 										})}
-									class="group flex min-h-10 w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-[background-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-elevated active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
+									class={cn(
+										'group flex min-h-10 w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-[background-color,box-shadow,transform] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100',
+										active
+											? 'bg-cyan-soft/60 ring-1 ring-inset ring-cyan/40 hover:bg-cyan-soft/80'
+											: 'hover:bg-elevated'
+									)}
 								>
 									<div class="min-w-0">
-										<p class="truncate font-medium text-fg-primary transition-colors group-hover:text-cyan-hi">
+										<p
+											class={cn(
+												'truncate font-medium transition-colors group-hover:text-cyan-hi',
+												active ? 'text-cyan-hi' : 'text-fg-primary'
+											)}
+										>
 											{cc.player}
 											<span class="font-normal text-fg-muted">· {cc.causeLabel}</span>
 										</p>
-										{#if cc.topDetail || cc.platform}
+										{#if cc.topDetail || displayPlatform}
 											<p class="truncate text-xs text-fg-muted">
-												{#if cc.platform}{cc.platform}{/if}{#if cc.platform && cc.topDetail}{' · '}{/if}{#if cc.topDetail}<span class="font-mono">{cc.topDetail}</span>{/if}
+												{#if displayPlatform}{displayPlatform}{/if}{#if displayPlatform && cc.topDetail}{' · '}{/if}{#if cc.topDetail}<span class="font-mono">{cc.topDetail}</span>{/if}
 											</p>
 										{/if}
 									</div>

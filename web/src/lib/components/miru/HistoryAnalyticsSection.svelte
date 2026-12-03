@@ -28,16 +28,25 @@
 	import ClientsCodecsPanel from './ClientsCodecsPanel.svelte';
 	import DailyActivityPanel from './DailyActivityPanel.svelte';
 	import TopWatchedPanel from './TopWatchedPanel.svelte';
-	import TranscodeCausesPanel, { type TranscodeCauseDrilldown } from './TranscodeCausesPanel.svelte';
+	import TranscodeCausesPanel, {
+		type ActiveTranscodeFilter,
+		type TranscodeCauseDrilldown
+	} from './TranscodeCausesPanel.svelte';
 	import ViewingHeatmap from './ViewingHeatmap.svelte';
 
 	type Props = {
 		selectedServerId: string | null;
+		activeTranscodeFilter?: ActiveTranscodeFilter | null;
 		onInspectHour?: (window: { from: string; to: string }) => void;
 		onInspectTranscodeCause?: (target: TranscodeCauseDrilldown) => void;
 	};
 
-	let { selectedServerId, onInspectHour, onInspectTranscodeCause }: Props = $props();
+	let {
+		selectedServerId,
+		activeTranscodeFilter = null,
+		onInspectHour,
+		onInspectTranscodeCause
+	}: Props = $props();
 
 	function normalizeRange(r: StatsRange): StatsRange {
 		return r === 'all' ? '30d' : r;
@@ -333,6 +342,7 @@
 				loading={loadingTranscodeCauses && !transcodeCauses}
 				refreshing={refreshingTranscodeCauses}
 				error={transcodeCausesQuery.error}
+				activeFilter={activeTranscodeFilter}
 				onchangeScope={(next) => (transcodeCausesScope = next)}
 				onInspectCause={onInspectTranscodeCause}
 			/>

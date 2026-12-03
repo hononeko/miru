@@ -103,25 +103,36 @@ describe('TranscodeCausesPanel', () => {
 		expect(screen.getByText(/60% of video transcodes were Subtitle Burn-in/)).toBeTruthy();
 		expect(screen.getByText('HW 4 / SW 6 (40% HW)', { exact: false })).toBeTruthy();
 
-		// Clicking takeaway drills down with cause + player + platform
+		// Clicking takeaway drills down with cause + player + platform + scope + range + fromMs
 		await fireEvent.click(within(screen.getByTestId('transcode-takeaways')).getByRole('button'));
 		expect(onInspectCause).toHaveBeenCalledWith({
 			transcodeCause: 'subtitle_burn_in',
 			player: 'Plex for Roku',
-			platform: 'Roku'
+			platform: 'Roku',
+			scope: 'video_transcode',
+			range: '30d',
+			fromMs: 1_700_000_000_000
 		});
 
-		// Clicking a primary cause row drills down by cause
+		// Clicking a primary cause row drills down by cause + scope + range + fromMs
 		const codecBtn = screen.getByTestId('transcode-causes-list').querySelector('[data-cause-row="video_codec"]')!;
 		await fireEvent.click(codecBtn);
-		expect(onInspectCause).toHaveBeenCalledWith({ transcodeCause: 'video_codec' });
+		expect(onInspectCause).toHaveBeenCalledWith({
+			transcodeCause: 'video_codec',
+			scope: 'video_transcode',
+			range: '30d',
+			fromMs: 1_700_000_000_000
+		});
 
-		// Clicking a client x cause row drills down with player & platform
+		// Clicking a client x cause row drills down with player & platform + scope + range + fromMs
 		await fireEvent.click(within(screen.getByTestId('transcode-client-causes')).getByRole('button'));
 		expect(onInspectCause).toHaveBeenLastCalledWith({
 			transcodeCause: 'subtitle_burn_in',
 			player: 'Plex for Roku',
-			platform: 'Roku'
+			platform: 'Roku',
+			scope: 'video_transcode',
+			range: '30d',
+			fromMs: 1_700_000_000_000
 		});
 
 		// Offending formats render
@@ -178,5 +189,48 @@ describe('TranscodeCausesPanel', () => {
 		expect(screen.getByText('Zero video transcodes')).toBeTruthy();
 		await fireEvent.click(screen.getByRole('button', { name: 'Inspect All Conversions' }));
 		expect(onchangeScope).toHaveBeenCalledWith('all_conversions');
+	});
+
+	it('deduplicates identical player/platform labels and highlights active drill-down rows', async () => {
+		const onInspectCause = vi.fn();
+		render(TranscodeCausesPanel, {
+			props: {
+				stats: makeStats({
+					clientCauses: [
+						{
+							player: 'Jellyfin Web',
+							platform: 'Jellyfin Web',
+							cause: 'video_codec',
+							causeLabel: 'Incompatible Video Codec',
+							playCount: 4,
+							watchDurationSec: 6_000,
+							percent: 40.0,
+							topDetail: 'HEVC → H.264'
+						}
+					]
+				}),
+				scope: 'video_transcode',
+				activeFilter: {
+					transcodeCause: 'video_codec',
+					player: 'Jellyfin Web',
+					platform: null,
+					decision: 'transcode'
+				},
+				onchangeScope: vi.fn(),
+				onInspectCause
+			}
+		});
+
+		const clientBtn = within(screen.getByTestId('transcode-client-causes')).getByRole('button');
+		expect(clientBtn.getAttribute('aria-current')).toBe('true');
+
+		await fireEvent.click(clientBtn);
+		expect(onInspectCause).toHaveBeenCalledWith({
+			transcodeCause: 'video_codec',
+			player: 'Jellyfin Web',
+			scope: 'video_transcode',
+			range: '30d',
+			fromMs: 1_700_000_000_000
+		});
 	});
 });

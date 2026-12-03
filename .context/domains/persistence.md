@@ -49,6 +49,7 @@ PostgreSQL, and dual-DB repository tests. Adding a schema change: `flows/add-db-
 | `webhook_deliveries` | `WebhookDeliveriesTable` (`WebhookTables.kt`) | `WebhookRepository.kt` (`WebhookDeliveryRepository`) | Delivery log (status, attempts, HTTP status, duration, redacted error) |
 | `scheduled_jobs` | `ScheduledJobsTable` (`ScheduledJobTables.kt`) | `ScheduledJobRepository.kt` | PK `job_id`, enabled flag, optional UTC cron override, last run status/duration/summary/error, `next_run_at_ms` |
 | `scheduled_job_runs` | `ScheduledJobRunsTable` (`ScheduledJobTables.kt`) | `ScheduledJobRepository.kt` | PK `id`, FK `job_id` (`ON DELETE CASCADE`), trigger type (`CRON`/`MANUAL`/`STARTUP`), status, duration, summary/error, indexed `(job_id, started_at_ms DESC)` |
+| `release_check_state` | `ReleaseCheckStateTable` (`Tables.kt`) | `ReleaseCheckStateRepository.kt` | Singleton (`id = 1`) persisted latest GitHub release snapshot & `checked_at_ms` written by leader's `release_update_check` job for non-blocking HA reads |
 
 Exact paths for table files:
 - `src/main/kotlin/app/hononeko/miru/persistence/table/Tables.kt`

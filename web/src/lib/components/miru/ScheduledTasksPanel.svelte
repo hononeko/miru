@@ -18,7 +18,7 @@
 	import Tag from '$components/ui/Tag.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
 	import type { BadgeTone } from '$components/ui/badgeTones';
-	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
+	import { createMiruQuery, invalidateMiruQueries, queryKeys } from '$lib/query/createMiruQuery.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { cn, formatTimeZoneShortLabel } from '$lib/utils';
 
@@ -207,6 +207,9 @@
 				notice = run.summary ? `${job.name}: ${run.summary}` : `${job.name} completed.`;
 			}
 			await jobsQuery.refetch();
+			if (job.id === 'release_update_check' && run.status === 'SUCCEEDED') {
+				void invalidateMiruQueries(queryKeys.adminSystemUpdate());
+			}
 			if (historyOpen && historyTarget?.id === job.id) {
 				await historyQuery.refetch();
 			}

@@ -357,3 +357,17 @@ object PersonalHighlightsSnapshotsTable : Table("personal_highlights_snapshots")
 
     override val primaryKey = PrimaryKey(viewerScopeKey, windowKey, timeZoneId)
 }
+
+object ReleaseCheckStateTable : Table("release_check_state") {
+    val id = integer("id")
+    val latestVersion = text("latest_version")
+    val latestTagName = text("latest_tag_name")
+    val latestName = text("latest_name")
+    val latestBody = text("latest_body")
+    val latestHtmlUrl = text("latest_html_url")
+    val latestPublishedAtMs = long("latest_published_at_ms").nullable()
+    val checkedAtMs = long("checked_at_ms")
+    val updatedAtMs = long("updated_at_ms")
+
+    override val primaryKey = PrimaryKey(id)
+}

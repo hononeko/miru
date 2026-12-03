@@ -4,6 +4,8 @@ import app.hononeko.miru.MiruJson
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.http.ReleaseInfoDto
 import app.hononeko.miru.http.SystemUpdateStatusResponse
+import app.hononeko.miru.persistence.model.ReleaseCheckStateRecord
+import app.hononeko.miru.persistence.repository.ReleaseCheckStateRepository
 import arrow.core.Either
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.HttpClientEngine
@@ -23,7 +25,6 @@ import org.slf4j.LoggerFactory
 import java.time.Instant
 import kotlin.math.min
 import kotlin.time.Duration
-import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
 
 private val logger = LoggerFactory.getLogger("app.hononeko.miru.service.ReleaseCheckService")
@@ -162,20 +163,23 @@ class ReleaseCheckService(
     private val currentVersion: String,
     private val enabled: Boolean,
     private val httpClientProvider: () -> HttpClient,
+    private val stateRepository: ReleaseCheckStateRepository? = null,
     private val releaseApiUrl: String = DEFAULT_RELEASE_API_URL,
-    private val successCacheTtl: Duration = DEFAULT_SUCCESS_CACHE_TTL,
-    private val failureCacheTtl: Duration = DEFAULT_FAILURE_CACHE_TTL,
+    private val cronCooldown: Duration = DEFAULT_CRON_COOLDOWN,
     private val clockMs: () -> Long = System::currentTimeMillis,
 ) {
-    private data class CachedResult(
-        val response: SystemUpdateStatusResponse,
-        val expiresAtMs: Long,
-    )
+    val isEnabled: Boolean get() = enabled
 
     private val mutex = Mutex()
-    private var cached: CachedResult? = null
 
-    suspend fun checkForUpdate(): Either<MiruError, SystemUpdateStatusResponse> {
+    @Volatile
+    private var lastState: ReleaseCheckStateRecord? = null
+
+    /**
+     * Serves the latest leader-checked release status from persistence (or in-memory fallback)
+     * without making outbound GitHub HTTP calls during admin page loads.
+     */
+    suspend fun getUpdateStatus(): Either<MiruError, SystemUpdateStatusResponse> {
         if (!enabled) {
             return Either.Right(
                 SystemUpdateStatusResponse(
@@ -185,58 +189,123 @@ class ReleaseCheckService(
             )
         }
 
-        return mutex.withLock {
-            val nowMs = clockMs()
-            val currentCache = cached
-            if (currentCache != null && nowMs < currentCache.expiresAtMs) {
-                return@withLock Either.Right(currentCache.response)
-            }
-
-            val fetched = fetchLatestRelease()
-            val storeNowMs = clockMs()
-            if (fetched == null) {
-                val fallback =
-                    SystemUpdateStatusResponse(
-                        currentVersion = currentVersion,
-                        updateAvailable = false,
-                        latestRelease = null,
-                        checkedAtMs = storeNowMs,
-                    )
-                cached = CachedResult(fallback, storeNowMs + failureCacheTtl.inWholeMilliseconds)
-                return@withLock Either.Right(fallback)
-            }
-
-            val (latestSemVer, dto) = fetched
-            val currentSemVer = SemVer.parse(currentVersion)
-            val updateAvailable = currentSemVer != null && latestSemVer > currentSemVer
-            val latestRelease =
-                if (updateAvailable) {
-                    val trimmedTag = dto.tagName.trim()
-                    ReleaseInfoDto(
-                        version = latestSemVer.normalizedCore(),
-                        tagName = trimmedTag,
-                        name = dto.name?.trim()?.takeIf { it.isNotEmpty() } ?: trimmedTag,
-                        body = dto.body.orEmpty().take(MAX_RELEASE_NOTES_CHARS),
-                        htmlUrl = sanitizeHtmlUrl(dto.htmlUrl),
-                        publishedAtMs = parsePublishedAtMs(dto.publishedAt),
-                    )
-                } else {
-                    null
-                }
-
-            val response =
+        val state = readCurrentState()
+        return Either.Right(
+            if (state == null) {
                 SystemUpdateStatusResponse(
                     currentVersion = currentVersion,
-                    updateAvailable = updateAvailable,
-                    latestRelease = latestRelease,
-                    checkedAtMs = storeNowMs,
+                    updateAvailable = false,
                 )
-            cached = CachedResult(response, storeNowMs + successCacheTtl.inWholeMilliseconds)
-            Either.Right(response)
+            } else {
+                toStatusResponse(state)
+            },
+        )
+    }
+
+    /**
+     * Queries GitHub Releases for the latest stable release, persists the snapshot for leader/follower
+     * consistency, and returns a human-readable summary for the scheduled job run log.
+     *
+     * When [force] is `false` (scheduled cron runs), enforces [cronCooldown] against overly aggressive
+     * custom schedules; when [force] is `true` (manual Run Now or cold-start), bypasses the cooldown.
+     */
+    suspend fun refreshUpdateStatus(force: Boolean = false): Either<MiruError, String> {
+        if (!enabled) {
+            return Either.Right("Release update checks are disabled")
+        }
+
+        return mutex.withLock {
+            val nowMs = clockMs()
+            val existing = readCurrentState()
+            if (!force && existing != null) {
+                val elapsedMs = nowMs - existing.checkedAtMs
+                if (elapsedMs in 0 until cronCooldown.inWholeMilliseconds) {
+                    return@withLock Either.Right("Skipped (checked recently; ${formatSummary(existing)})")
+                }
+            }
+
+            when (val fetched = fetchLatestRelease()) {
+                is Either.Left -> Either.Left(fetched.value)
+                is Either.Right -> {
+                    val (latestSemVer, dto) = fetched.value
+                    val storeNowMs = clockMs()
+                    val trimmedTag = dto.tagName.trim()
+                    val record =
+                        ReleaseCheckStateRecord(
+                            latestVersion = latestSemVer.normalizedCore(),
+                            latestTagName = trimmedTag,
+                            latestName = dto.name?.trim()?.takeIf { it.isNotEmpty() } ?: trimmedTag,
+                            latestBody = dto.body.orEmpty().take(MAX_RELEASE_NOTES_CHARS),
+                            latestHtmlUrl = sanitizeHtmlUrl(dto.htmlUrl),
+                            latestPublishedAtMs = parsePublishedAtMs(dto.publishedAt),
+                            checkedAtMs = storeNowMs,
+                            updatedAtMs = storeNowMs,
+                        )
+                    lastState = record
+                    stateRepository?.upsert(record)?.onLeft { error ->
+                        logger.warn("Failed to persist release check state: {}", error.message)
+                    }
+                    Either.Right(formatSummary(record))
+                }
+            }
         }
     }
 
-    private suspend fun fetchLatestRelease(): Pair<SemVer, GitHubLatestReleaseDto>? =
+    private suspend fun readCurrentState(): ReleaseCheckStateRecord? =
+        stateRepository?.get()?.fold(
+            ifLeft = { error ->
+                logger.warn("Failed to read persisted release check state: {}", error.message)
+                lastState
+            },
+            ifRight = { persisted ->
+                if (persisted != null) {
+                    lastState = persisted
+                    persisted
+                } else {
+                    lastState
+                }
+            },
+        ) ?: lastState
+
+    private fun toStatusResponse(state: ReleaseCheckStateRecord): SystemUpdateStatusResponse {
+        val latestSemVer = SemVer.parse(state.latestVersion)
+        val currentSemVer = SemVer.parse(currentVersion)
+        val updateAvailable = latestSemVer != null && currentSemVer != null && latestSemVer > currentSemVer
+        val latestRelease =
+            if (updateAvailable) {
+                ReleaseInfoDto(
+                    version = state.latestVersion,
+                    tagName = state.latestTagName,
+                    name = state.latestName,
+                    body = state.latestBody,
+                    htmlUrl = state.latestHtmlUrl,
+                    publishedAtMs = state.latestPublishedAtMs,
+                )
+            } else {
+                null
+            }
+        return SystemUpdateStatusResponse(
+            currentVersion = currentVersion,
+            updateAvailable = updateAvailable,
+            latestRelease = latestRelease,
+            checkedAtMs = state.checkedAtMs,
+        )
+    }
+
+    private fun formatSummary(state: ReleaseCheckStateRecord): String {
+        val latestSemVer = SemVer.parse(state.latestVersion)
+        val currentSemVer = SemVer.parse(currentVersion)
+        return when {
+            latestSemVer != null && currentSemVer != null && latestSemVer > currentSemVer ->
+                "Update available: ${state.latestVersion}"
+            currentSemVer != null ->
+                "Up to date (${currentSemVer.normalizedCore()})"
+            else ->
+                "Up to date ($currentVersion; latest ${state.latestVersion})"
+        }
+    }
+
+    private suspend fun fetchLatestRelease(): Either<MiruError.UpstreamUnavailable, Pair<SemVer, GitHubLatestReleaseDto>> =
         try {
             val response =
                 httpClientProvider().get(releaseApiUrl) {
@@ -245,28 +314,32 @@ class ReleaseCheckService(
                     header(HttpHeaders.UserAgent, "Miru/$currentVersion")
                 }
             if (!response.status.isSuccess()) {
-                logger.debug("GitHub release check returned HTTP {}", response.status.value)
-                null
+                val message = "GitHub release check returned HTTP ${response.status.value}"
+                logger.debug(message)
+                Either.Left(MiruError.UpstreamUnavailable(provider = "github", message = message))
             } else {
                 val dto = MiruJson.decodeFromString<GitHubLatestReleaseDto>(response.bodyAsText())
                 if (dto.draft || dto.prerelease) {
-                    logger.debug("Ignoring draft or prerelease GitHub release '{}'", dto.tagName)
-                    null
+                    val message = "Latest GitHub release '${dto.tagName}' is a draft or prerelease"
+                    logger.debug(message)
+                    Either.Left(MiruError.UpstreamUnavailable(provider = "github", message = message))
                 } else {
                     val parsed = SemVer.parse(dto.tagName)
                     if (parsed == null) {
-                        logger.debug("Ignoring GitHub release with non-SemVer tag '{}'", dto.tagName)
-                        null
+                        val message = "Latest GitHub release '${dto.tagName}' is not a valid SemVer tag"
+                        logger.debug(message)
+                        Either.Left(MiruError.UpstreamUnavailable(provider = "github", message = message))
                     } else {
-                        parsed to dto
+                        Either.Right(parsed to dto)
                     }
                 }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            logger.debug("GitHub release check failed: {}", e.message ?: e::class.simpleName)
-            null
+            val message = "GitHub release check failed: ${e.message ?: e::class.simpleName}"
+            logger.debug(message)
+            Either.Left(MiruError.UpstreamUnavailable(provider = "github", message = message))
         }
 
     private fun sanitizeHtmlUrl(raw: String?): String {
@@ -287,7 +360,6 @@ class ReleaseCheckService(
         private const val GITHUB_ACCEPT_HEADER = "application/vnd.github+json"
         private const val GITHUB_API_VERSION_HEADER = "X-GitHub-Api-Version"
         private const val GITHUB_API_VERSION = "2022-11-28"
-        val DEFAULT_SUCCESS_CACHE_TTL: Duration = 6.hours
-        val DEFAULT_FAILURE_CACHE_TTL: Duration = 15.minutes
+        val DEFAULT_CRON_COOLDOWN: Duration = 5.minutes
     }
 }

@@ -346,6 +346,9 @@ class SystemRoutesTest :
                         enabled = true,
                         httpClientProvider = { releaseClient },
                     )
+                runBlocking {
+                    releaseService.refreshUpdateStatus(force = true).shouldBeRight()
+                }
                 val localConfig = testConfig.copy(auth = localAuthConfig)
 
                 testApplication {

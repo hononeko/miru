@@ -97,6 +97,7 @@ import app.hononeko.miru.persistence.repository.ExposedGuardrailRuleRepository
 import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
 import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
+import app.hononeko.miru.persistence.repository.ExposedReleaseCheckStateRepository
 import app.hononeko.miru.persistence.repository.ExposedScheduledJobRepository
 import app.hononeko.miru.persistence.repository.ExposedStreamTerminationAuditRepository
 import app.hononeko.miru.persistence.repository.ExposedUserPreferencesRepository
@@ -696,7 +697,8 @@ internal fun createCoreServiceWiring(
         )
     val tautulliCompatService =
         createTautulliCompatService(playbackHistoryRepository, userRepository, libraryRepository, plexRuntimeManager, accountRepository)
-    val (releaseCheckHttpClient, releaseCheckService) = createReleaseCheckServices(appConfig, appVersion)
+    val (releaseCheckHttpClient, releaseCheckService) =
+        createReleaseCheckServices(appConfig, appVersion, ExposedReleaseCheckStateRepository(databaseHandle))
     val syncServices =
         createSyncServices(
             plexRuntimeManager = plexRuntimeManager,
@@ -714,6 +716,7 @@ internal fun createCoreServiceWiring(
             scheduledJobRepository = ExposedScheduledJobRepository(databaseHandle),
             refreshWrappedPatterns = refreshWrappedPatterns,
             refreshPersonalHighlights = refreshPersonalHighlights,
+            releaseCheckService = releaseCheckService,
         ) {
             emailLinker.relinkAll().onLeft { error ->
                 logger.warn("Linking SSO accounts by email after the user sync failed: {}", error.message)
@@ -746,6 +749,7 @@ internal fun createCoreServiceWiring(
 private fun createReleaseCheckServices(
     appConfig: AppConfig,
     appVersion: String,
+    stateRepository: ExposedReleaseCheckStateRepository,
 ): Pair<LazyCloseableHttpClient, ReleaseCheckService> {
     val httpClient = LazyCloseableHttpClient { createReleaseCheckHttpClient() }
     val service =
@@ -753,6 +757,7 @@ private fun createReleaseCheckServices(
             currentVersion = appVersion,
             enabled = appConfig.updateCheck.enabled,
             httpClientProvider = { httpClient.client },
+            stateRepository = stateRepository,
         )
     return httpClient to service
 }
@@ -1166,6 +1171,7 @@ internal fun createSyncServices(
     scheduledJobRepository: ScheduledJobRepository? = null,
     refreshWrappedPatterns: (suspend () -> Either<MiruError, String>)? = null,
     refreshPersonalHighlights: (suspend () -> Either<MiruError, String>)? = null,
+    releaseCheckService: ReleaseCheckService? = null,
     afterUserSync: suspend () -> Unit = {},
 ): SyncServices {
     val webhookEmitter: WebhookEmitter = webhookRail ?: WebhookEmitter.Noop
@@ -1297,6 +1303,7 @@ internal fun createSyncServices(
                         mediaServerRegistry = mediaServerRegistry,
                         refreshWrappedPatterns = refreshWrappedPatterns,
                         refreshPersonalHighlights = refreshPersonalHighlights,
+                        releaseCheckService = releaseCheckService,
                     ),
                 scope = scheduledJobScope,
             )

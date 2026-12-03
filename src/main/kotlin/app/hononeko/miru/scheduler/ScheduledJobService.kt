@@ -39,8 +39,13 @@ data class ScheduledJobDefinition(
     val category: String,
     val defaultCron: String,
     val supportsManualRun: Boolean = true,
-    val action: suspend () -> Either<MiruError, String>,
-)
+    val runOnColdStart: Boolean = false,
+    val action: suspend () -> Either<MiruError, String> = { Either.Right("") },
+    val triggeredAction: (suspend (ScheduledJobTriggerType) -> Either<MiruError, String>)? = null,
+) {
+    internal suspend fun execute(triggerType: ScheduledJobTriggerType): Either<MiruError, String> =
+        triggeredAction?.invoke(triggerType) ?: action()
+}
 
 data class ScheduledJobView(
     val id: String,
@@ -188,8 +193,16 @@ class ScheduledJobService(
         }
 
     private suspend fun runSchedulerLoop() {
-        reconcileAllJobs()
+        val coldStartJobs = reconcileAllJobs()
         supervisorScope {
+            for (definition in coldStartJobs) {
+                launch(CoroutineName("scheduled-job-startup-${definition.id}")) {
+                    executeJob(definition, ScheduledJobTriggerType.STARTUP, failOnConflict = false)
+                        .onLeft { error ->
+                            logger.warn("Startup run for scheduled job '{}' failed: {}", definition.id, error.message)
+                        }
+                }
+            }
             while (true) {
                 val nowMs = clock()
                 val storedById =
@@ -247,13 +260,22 @@ class ScheduledJobService(
         }
     }
 
-    private suspend fun reconcileAllJobs() {
+    private suspend fun reconcileAllJobs(): List<ScheduledJobDefinition> {
         val nowMs = clock()
+        val coldStartJobs = mutableListOf<ScheduledJobDefinition>()
         for (definition in definitionsById.values) {
-            ensureSeeded(definition, nowMs).onLeft { error ->
-                logger.warn("Failed to reconcile scheduled job '{}': {}", definition.id, error.message)
-            }
+            ensureSeeded(definition, nowMs).fold(
+                ifLeft = { error ->
+                    logger.warn("Failed to reconcile scheduled job '{}': {}", definition.id, error.message)
+                },
+                ifRight = { record ->
+                    if (definition.runOnColdStart && record.enabled && record.lastRunAtMs == null) {
+                        coldStartJobs += definition
+                    }
+                },
+            )
         }
+        return coldStartJobs
     }
 
     private suspend fun ensureSeeded(
@@ -328,7 +350,7 @@ class ScheduledJobService(
         try {
             val outcome =
                 try {
-                    definition.action()
+                    definition.execute(triggerType)
                 } catch (e: CancellationException) {
                     val cancelledAtMs = clock()
                     val cancelledRun =

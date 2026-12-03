@@ -300,7 +300,6 @@ internal class AnalyticsScopeSupport(
         either {
             val explicit = parseTimeZone(tzRaw).bind()
             if (explicit != null) return@either explicit
-            if (principal.authSource == AuthSource.DEV_BYPASS) return@either null
             val repo = userPreferencesRepository ?: return@either null
             val storedTz =
                 repo

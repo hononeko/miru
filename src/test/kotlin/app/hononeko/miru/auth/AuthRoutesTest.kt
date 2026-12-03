@@ -33,6 +33,9 @@ import app.hononeko.miru.miruModule
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.model.AuthAccountRecord
+import app.hononeko.miru.persistence.model.PROVIDER_NONE
+import app.hononeko.miru.persistence.model.SYSTEM_NOAUTH_ADMIN_ID
+import app.hononeko.miru.persistence.model.SYSTEM_NOAUTH_ADMIN_USERNAME
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
@@ -1012,7 +1015,7 @@ class AuthRoutesTest :
             }
         }
 
-        test("AUTH_MODE=none bypasses auth as DEV_BYPASS admin and system endpoints remain unauthenticated") {
+        test("AUTH_MODE=none resolves a persisted NO_AUTH admin and system endpoints remain unauthenticated") {
             createHarness(mode = AuthMode.NONE, sessionSecret = "").use { harness ->
                 testApplication {
                     application {
@@ -1033,16 +1036,17 @@ class AuthRoutesTest :
                     val meResp = client.get("/api/v1/auth/me")
                     meResp.status shouldBe HttpStatusCode.OK
                     val principal = MiruJson.decodeFromString<PrincipalResponse>(meResp.bodyAsText())
-                    principal.accountId shouldBe "dev-admin"
+                    principal.accountId shouldBe SYSTEM_NOAUTH_ADMIN_ID
                     principal.role shouldBe MiruRole.ADMIN
-                    principal.authSource shouldBe AuthSource.DEV_BYPASS
+                    principal.authSource shouldBe AuthSource.NO_AUTH
+                    principal.authProvider shouldBe PROVIDER_NONE
 
                     val adminResp = client.get("/api/v1/admin/accounts")
                     adminResp.status shouldBe HttpStatusCode.OK
 
                     val customResp = client.get("/test/protected")
                     customResp.status shouldBe HttpStatusCode.OK
-                    customResp.bodyAsText() shouldContain "local-dev"
+                    customResp.bodyAsText() shouldContain SYSTEM_NOAUTH_ADMIN_USERNAME
                 }
             }
 
@@ -1517,6 +1521,11 @@ class AuthRoutesTest :
                     updated.dateFormat shouldBe "dmy"
                     updated.defaultStatsRange shouldBe "90d"
                     updated.relativeTimestamps shouldBe false
+                    updated.updatedAtMs.shouldNotBeNull()
+
+                    val persistedGet = client.get("/api/v1/auth/me/preferences")
+                    persistedGet.status shouldBe HttpStatusCode.OK
+                    MiruJson.decodeFromString<UserPreferencesResponse>(persistedGet.bodyAsText()) shouldBe updated
 
                     val invalidPut =
                         client.put("/api/v1/auth/me/preferences") {

@@ -195,13 +195,33 @@ describe('PersonalHighlightsPeek', () => {
 		expect(getSpy).not.toHaveBeenCalled();
 		cleanup();
 
-		// AUTH_MODE=none hides without fetching
+		// AUTH_MODE=none: unlinked no-auth admin hides without fetching, while linked no-auth admin fetches normally
 		authStore.authMode = 'none';
-		authStore.principal = { ...linkedPrincipal };
+		authStore.principal = {
+			...linkedPrincipal,
+			accountId: 'system-noauth-admin',
+			username: '__miru_noauth_admin__',
+			role: 'ADMIN',
+			linkedMediaUserIds: [],
+			authSource: 'NO_AUTH',
+			authProvider: 'NONE'
+		};
 		render(PersonalHighlightsPeek, { selectedServerId: null });
 		expect(screen.queryByTestId('personal-highlights-peek')).toBeNull();
 		expect(getSpy).not.toHaveBeenCalled();
 		cleanup();
+
+		authStore.principal = {
+			...authStore.principal,
+			linkedMediaUserIds: ['u-plex-1']
+		};
+		getSpy.mockResolvedValueOnce(ok(makeHighlights()));
+		render(PersonalHighlightsPeek, { selectedServerId: null });
+		await waitFor(() => expect(getSpy).toHaveBeenCalledTimes(1));
+		expect(await screen.findByTestId('personal-highlights-peek')).toBeTruthy();
+		cleanup();
+		clearRouteCache();
+		getSpy.mockClear();
 
 		// Empty patterns hides cleanly
 		authStore.authMode = 'local';

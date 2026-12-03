@@ -34,6 +34,7 @@
 		deleteAccountDescription,
 		deleteAccountGuardReason,
 		disableToggleGuardReason,
+		isNoAuthAccount,
 		isUnclaimedAccount,
 		roleChangeGuardReason,
 		roleChoice,
@@ -56,6 +57,8 @@
 		emailLinkingEnabled?: boolean;
 		/** Optional media user ID to pre-select when opening to link a viewer to this account. */
 		preselectMediaUserId?: string | null;
+		/** Optional initial tab when opening without a preselected media user. */
+		initialTab?: ManageTab;
 		/** Called whenever the account changes (profile, role, links, status, or password). */
 		onupdated?: (updated: AccountResponse, notice: string) => void | Promise<void>;
 		/** Called after the account is permanently deleted. */
@@ -69,6 +72,7 @@
 		mediaUsers,
 		emailLinkingEnabled = false,
 		preselectMediaUserId = null,
+		initialTab = 'profile',
 		onupdated,
 		ondeleted
 	}: Props = $props();
@@ -131,6 +135,8 @@
 	const activatePwdChecks = $derived(getPasswordChecks(activatePassword));
 
 	const isUnclaimed = $derived(isUnclaimedAccount(target));
+	const isNoAuth = $derived(isNoAuthAccount(target));
+	const hideSecurityTab = $derived(isNoAuth || authStore.authMode === 'none');
 	const targetLabel = $derived(target ? accountLabel(target) : '');
 	const realAccounts = $derived(
 		accounts.filter((a) => !isUnclaimedAccount(a) && a.id !== target?.id)
@@ -146,7 +152,7 @@
 		target ? !sameIdSet(selectedMediaUserIds, target.linkedMediaUserIds) : false
 	);
 	const securityDirty = $derived.by(() => {
-		if (!target || isUnclaimed) return false;
+		if (!target || isUnclaimed || hideSecurityTab) return false;
 		return (
 			manageRole !== roleChoice(target) ||
 			manageDisabled !== target.disabled ||
@@ -165,17 +171,25 @@
 					},
 					{ value: 'actions', label: 'Promote & Danger' }
 				]
-			: [
-					{ value: 'profile', label: profileDirty ? 'Profile •' : 'Profile' },
-					{
-						value: 'links',
-						label: `Media Links (${selectedMediaUserIds.length})${linksChanged ? ' •' : ''}`
-					},
-					{
-						value: 'security',
-						label: securityDirty ? 'Access & Security •' : 'Access & Security'
-					}
-				]
+			: hideSecurityTab
+				? [
+						{ value: 'profile', label: profileDirty ? 'Profile •' : 'Profile' },
+						{
+							value: 'links',
+							label: `Media Links (${selectedMediaUserIds.length})${linksChanged ? ' •' : ''}`
+						}
+					]
+				: [
+						{ value: 'profile', label: profileDirty ? 'Profile •' : 'Profile' },
+						{
+							value: 'links',
+							label: `Media Links (${selectedMediaUserIds.length})${linksChanged ? ' •' : ''}`
+						},
+						{
+							value: 'security',
+							label: securityDirty ? 'Access & Security •' : 'Access & Security'
+						}
+					]
 	);
 
 	const selectedMergeTarget = $derived(
@@ -183,7 +197,9 @@
 	);
 	const selectedMergeTargetLabel = $derived(
 		selectedMergeTarget
-			? selectedMergeTarget.displayName || `@${selectedMergeTarget.username}`
+			? isNoAuthAccount(selectedMergeTarget)
+				? accountLabel(selectedMergeTarget)
+				: selectedMergeTarget.displayName || `@${selectedMergeTarget.username}`
 			: ''
 	);
 	const mergeConflictingServerNames = $derived.by(() => {
@@ -243,7 +259,17 @@
 			nextSelectedIds = initialIds;
 		}
 		selectedMediaUserIds = nextSelectedIds;
-		activeTab = preselectId || hasLegacyServerConflict(nextSelectedIds) ? 'links' : 'profile';
+		const canUseInitialTab =
+			initialTab === 'profile' ||
+			initialTab === 'links' ||
+			(initialTab === 'actions' && isUnclaimedAccount(acc)) ||
+			(initialTab === 'security' && !isUnclaimedAccount(acc) && !isNoAuthAccount(acc) && authStore.authMode !== 'none');
+		activeTab =
+			preselectId || hasLegacyServerConflict(nextSelectedIds)
+				? 'links'
+				: canUseInitialTab
+					? initialTab
+					: 'profile';
 
 		const linked = mediaUsers.filter((mu) => acc.linkedMediaUserIds.includes(mu.id));
 		manageImportServerId = linked[0]?.serverId ?? '';
@@ -485,7 +511,7 @@
 		confirmDiscardOpen = false;
 
 		const patchBody: UpdateAccountRequest = {};
-		if (!isUnclaimed) {
+		if (!isUnclaimed && !hideSecurityTab) {
 			if (manageRole !== roleChoice(target)) {
 				if (manageRole === 'AUTO') patchBody.roleMode = 'AUTO';
 				else patchBody.role = manageRole;
@@ -503,7 +529,7 @@
 				patchBody.clearDisplayName = true;
 			}
 		}
-		if (!isUnclaimed && managePassword.length > 0) {
+		if (!isUnclaimed && !hideSecurityTab && managePassword.length > 0) {
 			const pwdError = validatePassword(managePassword);
 			if (pwdError) {
 				formError = pwdError;
@@ -551,7 +577,9 @@
 			await syncSelfPrincipalIfNeeded(latest.id);
 			const updatedNotice = isUnclaimedAccount(latest)
 				? `Updated unclaimed profile '${accountLabel(latest)}'.`
-				: `Updated account '${latest.username}'.`;
+				: isNoAuthAccount(latest)
+					? `Updated admin profile '${accountLabel(latest)}'.`
+					: `Updated account '${latest.username}'.`;
 			await onupdated?.(latest, updatedNotice);
 			open = false;
 			resetTransientOnClose();
@@ -914,17 +942,24 @@
 									>
 										{isUnclaimed
 											? `Manage Unclaimed Profile · ${targetLabel}`
-											: `Manage Account · ${target.displayName || target.username}`}
+											: isNoAuth
+												? `Manage Admin Profile · ${targetLabel}`
+												: `Manage Account · ${target.displayName || target.username}`}
 									</Dialog.Title>
 									<Dialog.Description class="mt-0.5 hidden text-xs text-fg-secondary sm:block">
 										{isUnclaimed
 											? 'Links media-server users across servers without Miru sign-in. Activate or merge into a real account later.'
-											: 'Update profile, linked media-server users, Miru role, and account security'}
+											: hideSecurityTab
+												? 'Update display name, avatar, and linked media-server profiles.'
+												: 'Update profile, linked media-server users, Miru role, and account security'}
 									</Dialog.Description>
 									<div class="mt-2 flex flex-wrap items-center gap-1.5">
 										{#if isUnclaimed}
 											<Tag tone="neutral">Unclaimed</Tag>
 											<Tag tone="neutral">No Miru sign-in</Tag>
+										{:else if isNoAuth}
+											<Tag tone="primary">Miru Admin</Tag>
+											<Tag tone="neutral">No-auth</Tag>
 										{:else}
 											<Tag tone="neutral" mono>@{target.username}</Tag>
 											<Tag tone={target.authProvider === 'OIDC' ? 'cyan' : 'neutral'}>
@@ -1072,7 +1107,7 @@
 												id="manage-account-display-name"
 												type="text"
 												maxlength={100}
-												placeholder={isUnclaimed ? 'Shared viewer name' : target.username}
+												placeholder={isUnclaimed ? 'Shared viewer name' : isNoAuth ? 'Admin' : target.username}
 												bind:value={manageDisplayName}
 												class="min-w-0 flex-1 rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 											/>
@@ -1284,7 +1319,7 @@
 														{reassignedMediaUsers
 															.map(
 																({ user, owner }) =>
-																	`${user.displayName || user.username} from ${isUnclaimedAccount(owner) ? accountLabel(owner) : `@${owner.username}`}`
+																	`${user.displayName || user.username} from ${isUnclaimedAccount(owner) || isNoAuthAccount(owner) ? accountLabel(owner) : `@${owner.username}`}`
 															)
 															.join(', ')} to {targetLabel}.
 													</span>
@@ -1310,7 +1345,7 @@
 										ownerById={mediaUserOwnerById}
 									/>
 								</div>
-							{:else if activeTab === 'security' && !isUnclaimed}
+							{:else if activeTab === 'security' && !isUnclaimed && !hideSecurityTab}
 								<div
 									role="tabpanel"
 									id="manage-account-panel-security"
@@ -1739,7 +1774,9 @@
 																		openUpOnMobile
 																		options={realAccounts.map((acc) => ({
 																			value: acc.id,
-																			label: `${acc.displayName ? `${acc.displayName} (@${acc.username})` : `@${acc.username}`} (${acc.authProvider})`
+																			label: isNoAuthAccount(acc)
+																				? `${accountLabel(acc)} (No-auth)`
+																				: `${acc.displayName ? `${acc.displayName} (@${acc.username})` : `@${acc.username}`} (${acc.authProvider})`
 																		}))}
 																		bind:value={mergeTargetId}
 																		onchange={() => {

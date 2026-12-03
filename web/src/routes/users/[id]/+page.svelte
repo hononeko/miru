@@ -36,6 +36,7 @@
 	import Link2 from '@lucide/svelte/icons/link-2';
 	import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
 	import X from '@lucide/svelte/icons/x';
+	import { isNoAuthAccount } from '$lib/accounts';
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import {
 		createMiruQuery,
@@ -90,7 +91,7 @@
 	let createOpen = $state(false);
 	let linkSheetOpen = $state(false);
 
-	const accountsEnabled = $derived(authStore.isAdmin && authStore.authMode !== 'none');
+	const accountsEnabled = $derived(authStore.isAdmin);
 
 	$effect(() => {
 		const nextDefault = preferencesStore.prefs.defaultStatsRange;
@@ -503,7 +504,9 @@
 			{/snippet}
 			{#snippet meta()}
 				<p class="text-xs text-fg-secondary">
-					{#if linkedAccount && linkedAccount.authProvider !== 'UNCLAIMED'}
+					{#if linkedAccount && isNoAuthAccount(linkedAccount)}
+						No-auth admin ·
+					{:else if linkedAccount && linkedAccount.authProvider !== 'UNCLAIMED'}
 						@{linkedAccount.username}{linkedAccount.email ? ` · ${linkedAccount.email}` : ''} ·
 					{/if}
 					{#if linkedProfiles.length > 1}
@@ -798,11 +801,13 @@
 		ondeleted={handleAccountDeleted}
 	/>
 
-	<CreateAccountSheet
-		bind:open={createOpen}
-		initialLinkedMediaUser={detail.user}
-		oncreated={handleAccountCreated}
-	/>
+	{#if authStore.localEnabled}
+		<CreateAccountSheet
+			bind:open={createOpen}
+			initialLinkedMediaUser={detail.user}
+			oncreated={handleAccountCreated}
+		/>
+	{/if}
 
 	<LinkMediaUserSheet
 		bind:open={linkSheetOpen}

@@ -16,7 +16,7 @@
 	const canRedirect = $derived(
 		!authStore.loading &&
 			!(authStore.setupRequired && authStore.localEnabled) &&
-			(authStore.authMode === 'none' || authStore.authenticated)
+			authStore.authenticated
 	);
 
 	$effect(() => {

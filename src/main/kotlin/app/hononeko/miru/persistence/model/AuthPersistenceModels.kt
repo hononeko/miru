@@ -3,7 +3,20 @@ package app.hononeko.miru.persistence.model
 /** Stored `auth_accounts.auth_provider` value for non-login cross-server viewer profiles. */
 const val PROVIDER_UNCLAIMED = "UNCLAIMED"
 
+/** Stored `auth_accounts.auth_provider` value for the persisted single-admin account in `AUTH_MODE=none`. */
+const val PROVIDER_NONE = "NONE"
+
+/** Deterministic account ID for the persisted no-auth admin row created in fresh `AUTH_MODE=none` deployments. */
+const val SYSTEM_NOAUTH_ADMIN_ID = "system-noauth-admin"
+
+/** Reserved non-colliding username for the persisted no-auth admin row so `"admin"` remains free for upgrades. */
+const val SYSTEM_NOAUTH_ADMIN_USERNAME = "__miru_noauth_admin__"
+
 fun AuthAccountRecord.isUnclaimed(): Boolean = authProvider.equals(PROVIDER_UNCLAIMED, ignoreCase = true)
+
+fun AuthAccountRecord.isNoAuth(): Boolean = authProvider.equals(PROVIDER_NONE, ignoreCase = true)
+
+fun AuthAccountRecord.isLoginAccount(): Boolean = !isUnclaimed() && !isNoAuth()
 
 data class AuthAccountRecord(
     val id: String,

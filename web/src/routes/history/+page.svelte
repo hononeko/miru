@@ -486,7 +486,7 @@
 
 	let handledUrlMedia: string | null = null;
 	$effect(() => {
-		if ((authStore.authMode !== 'none' && !authStore.authenticated) || authStore.isUnlinkedUser) {
+		if (!authStore.authenticated || authStore.isUnlinkedUser) {
 			return;
 		}
 

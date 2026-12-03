@@ -166,12 +166,21 @@ describe('Users page', () => {
 		await waitFor(() => expect(screen.getByRole('heading', { name: 'Connect Account · Guest Plex' })).toBeTruthy());
 	});
 
-	it('hides local account creation chrome when AUTH_MODE=none while allowing unclaimed profile management', async () => {
+	it('hides local account creation chrome when AUTH_MODE=none while allowing persisted no-auth admin and unclaimed profile management', async () => {
 		authStore.authMode = 'none';
 		authStore.localEnabled = false;
+		const noAuthAdmin = makeAccount('system-noauth-admin', '__miru_noauth_admin__', 'ADMIN', {
+			authProvider: 'NONE',
+			email: null,
+			displayName: null,
+			linkedMediaUserIds: []
+		});
 		const getSpy = vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
 			if (url === '/api/v1/admin/accounts') {
-				return { data: { accounts: [], emailLinkingEnabled: false }, response: new Response(null, { status: 200 }) };
+				return {
+					data: { accounts: [noAuthAdmin], emailLinkingEnabled: false },
+					response: new Response(null, { status: 200 })
+				};
 			}
 			return { data: { users: [makeUser('alice', true, 0)] }, response: new Response(null, { status: 200 }) };
 		}) as never);
@@ -180,10 +189,18 @@ describe('Users page', () => {
 		await screen.findByRole('heading', { name: 'alice' });
 
 		expect(screen.queryByRole('button', { name: 'Create Account' })).toBeNull();
-		expect(screen.queryByRole('radiogroup', { name: 'Filter by account status' })).toBeNull();
-		expect(screen.queryByRole('button', { name: /Manage/ })).toBeNull();
+		expect(screen.getByRole('radiogroup', { name: 'Filter by account status' })).toBeTruthy();
 		await waitFor(() => expect(screen.getByRole('button', { name: 'Create Unclaimed Profile' })).toBeTruthy());
 		expect(screen.getByRole('button', { name: /Connect account for alice/ })).toBeTruthy();
+		expect(screen.queryByText(/__miru_noauth_admin__/)).toBeNull();
+		expect(screen.getByText('No-auth admin')).toBeTruthy();
+
+		// Opening Manage on the persisted no-auth admin hides Access & Security tab
+		await fireEvent.click(screen.getByRole('button', { name: /Manage/ }));
+		await waitFor(() => expect(screen.getByRole('heading', { name: 'Manage Admin Profile · Admin' })).toBeTruthy());
+		expect(screen.queryByRole('tab', { name: /Access & Security/ })).toBeNull();
+		expect(screen.getByRole('tab', { name: /Profile/ })).toBeTruthy();
+		expect(screen.getByRole('tab', { name: /Media Links/ })).toBeTruthy();
 		expect(getSpy).toHaveBeenCalledWith('/api/v1/admin/accounts', {
 			signal: expect.any(AbortSignal)
 		});

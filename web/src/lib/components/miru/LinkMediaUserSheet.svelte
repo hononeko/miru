@@ -12,7 +12,7 @@
 	import Tag from '$components/ui/Tag.svelte';
 	import ProxiedImage from './ProxiedImage.svelte';
 	import ServerBadge from './ServerBadge.svelte';
-	import { accountLabel, isUnclaimedAccount } from '$lib/accounts';
+	import { accountLabel, isNoAuthAccount, isUnclaimedAccount } from '$lib/accounts';
 	import { authStore } from '$stores/auth.svelte';
 
 	type Props = {
@@ -275,6 +275,8 @@
 														<p class="truncate text-xs text-fg-muted">
 															{#if unclaimed}
 																No Miru sign-in · {acc.linkedMediaUserIds.length} {acc.linkedMediaUserIds.length === 1 ? 'server' : 'servers'}
+															{:else if isNoAuthAccount(acc)}
+																No-auth admin
 															{:else}
 																@{acc.username}{acc.email ? ` · ${acc.email}` : ''}
 															{/if}

@@ -5,9 +5,7 @@ export const ROUTE_CACHE_TTL_MS = 5 * 60 * 1000;
 export const ROUTE_CACHE_MAX_ENTRIES = 64;
 const IMAGE_CACHE_MAX_ENTRIES = 256;
 
-const NONE_MODE_SCOPE = Object.freeze({ __miruNoneScope: true });
-
-export type RouteCacheScope = PrincipalResponse | typeof NONE_MODE_SCOPE;
+export type RouteCacheScope = PrincipalResponse;
 
 export interface RouteCacheEntry<T = unknown> {
 	value: T;
@@ -15,24 +13,18 @@ export interface RouteCacheEntry<T = unknown> {
 }
 
 let principalEntries = new WeakMap<PrincipalResponse, Map<string, RouteCacheEntry>>();
-const noneModeEntries = new Map<string, RouteCacheEntry>();
 const loadedImageUrls = new Set<string>();
 const clearListeners = new Set<() => void>();
 
 /** Returns the active cache isolation scope token, or `null` when caching is disabled for this session state. */
 export function activeRouteCacheScope(): RouteCacheScope | null {
 	if (authStore.isUnlinkedUser) return null;
-	if (authStore.principal !== null) return authStore.principal;
-	if (authStore.authMode === 'none') return NONE_MODE_SCOPE;
-	return null;
+	return authStore.principal;
 }
 
 function activeStore(create: boolean): Map<string, RouteCacheEntry> | null {
 	const scope = activeRouteCacheScope();
 	if (scope === null) return null;
-	if ('__miruNoneScope' in scope) {
-		return noneModeEntries;
-	}
 	let map = principalEntries.get(scope);
 	if (!map && create) {
 		map = new Map<string, RouteCacheEntry>();
@@ -128,7 +120,6 @@ export function evictCachedImageUrl(url: string): void {
 /** Clears all cached route snapshots and loaded image URLs (called on sign-out or session reset). */
 export function clearRouteCache(): void {
 	principalEntries = new WeakMap<PrincipalResponse, Map<string, RouteCacheEntry>>();
-	noneModeEntries.clear();
 	loadedImageUrls.clear();
 	for (const listener of [...clearListeners]) {
 		listener();

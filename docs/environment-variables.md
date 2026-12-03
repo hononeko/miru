@@ -136,7 +136,7 @@ Automated stream guardrails default to `disabled`. Setting a rule's mode to `war
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `AUTH_MODE` | `local` | `local` (username and password), `oidc` (single sign-on) or `none` (no login at all; only for local development or trusted networks). |
+| `AUTH_MODE` | `local` | `local` (username and password), `oidc` (single sign-on) or `none` (no login; only for local development or trusted networks). In `none` mode Miru backs requests with a persisted single-admin account (reusing an existing active admin when switching from `local`/`oidc`, or auto-provisioning one that promotes in-place when you later enable `local` or `oidc`), so API keys, preferences, display name, avatar, media links, and personal highlights persist seamlessly across mode changes. |
 | `AUTH_SESSION_SECRET` 🔒 | *(none)* | Key that signs session cookies. At least 32 characters, for example `openssl rand -base64 48`. **Required** unless `AUTH_MODE=none`. Changing it signs everyone out. |
 | `AUTH_ALLOW_LOCAL_LOGIN` | `true` | With `AUTH_MODE=local`, `false` turns off username and password logins, leaving single sign-on (which then must be enabled with `OIDC_ENABLED=true`). Local logins are always off with `AUTH_MODE=oidc`. |
 | `MIRU_ADMIN_USERNAME` | *(none)* | Creates this admin account on startup if there is no admin, as an alternative to the first-run setup page, which is only available before the first account exists. Set it together with `MIRU_ADMIN_PASSWORD`. Ignored when local logins are off. |

@@ -97,6 +97,7 @@ describe('Profile page (/profile)', () => {
 		vi.spyOn(api, 'GET').mockResolvedValue(ok(makeHighlightsResponse()));
 		authStore.loading = false;
 		authStore.authMode = 'local';
+		authStore.localEnabled = true;
 		authStore.oidcEnabled = false;
 		authStore.oidcDisplayName = 'SSO';
 		authStore.oidcLogoutUrl = null;
@@ -176,28 +177,48 @@ describe('Profile page (/profile)', () => {
 		expect(screen.queryByRole('link', { name: /Year in Review/ })).toBeNull();
 		expect(screen.queryByRole('switch', { name: 'Show highlights on Live Activity' })).toBeNull();
 
-		// AUTH_MODE=none sees server-wide subtitle, hides Identity & Security sections, hides Live Activity highlights toggle, and renders full-width single-column Display & Analytics
+		// AUTH_MODE=none with persisted no-auth admin shows Identity & Media Links + Display & Analytics, hides Security & Session, and unlocks personal highlights once linked
 		cleanup();
 		authStore.authMode = 'none';
+		authStore.localEnabled = false;
 		authStore.principal = {
 			...linkedUserPrincipal,
+			accountId: 'system-noauth-admin',
+			username: '__miru_noauth_admin__',
+			displayName: null,
+			hasCustomDisplayName: false,
+			email: null,
 			role: 'ADMIN',
 			linkedMediaUserIds: [],
-			authSource: 'DEV_BYPASS',
+			authSource: 'NO_AUTH',
 			authProvider: 'NONE'
 		};
-		const { container: noneContainer } = render(ProfilePage);
+		render(ProfilePage);
 		expect(screen.getByRole('link', { name: /Year in Review/ }).textContent).toContain(
 			'View server-wide annual playback highlights'
 		);
-		expect(screen.queryByRole('heading', { name: 'Identity & Account' })).toBeNull();
+		const noAuthIdentity = screen.getByRole('region', { name: 'Identity & Account' });
+		expect(noAuthIdentity.textContent).toContain('Admin');
+		expect(noAuthIdentity.textContent).toContain('No-auth admin');
+		expect(noAuthIdentity.textContent).not.toContain('__miru_noauth_admin__');
+		expect(screen.getByRole('button', { name: 'Manage Media Links' })).toBeTruthy();
 		expect(screen.queryByRole('heading', { name: 'Security & Session' })).toBeNull();
 		expect(screen.queryByRole('button', { name: 'Sign Out' })).toBeNull();
 		expect(screen.queryByRole('switch', { name: 'Show highlights on Live Activity' })).toBeNull();
 		expect(screen.getByRole('heading', { name: 'Display & Analytics' })).toBeTruthy();
-		expect(noneContainer.querySelector('.max-w-3xl')).toBeNull();
-		expect(noneContainer.querySelector('.xl\\:grid-cols-2')).toBeNull();
 		expect(screen.getByRole('button', { name: /Appearance & Motion/ })).toBeTruthy();
+
+		// Once linked in AUTH_MODE=none, personal Year in Review subtitle & Live Activity highlights toggle unlock
+		cleanup();
+		authStore.principal = {
+			...authStore.principal,
+			linkedMediaUserIds: ['u-plex-1']
+		};
+		render(ProfilePage);
+		expect(screen.getByRole('link', { name: /Year in Review/ }).textContent).toContain(
+			'View your annual playback highlights'
+		);
+		expect(screen.getByRole('switch', { name: 'Show highlights on Live Activity' })).toBeTruthy();
 	});
 
 	it('renders calm resting identity row and updates or resets Display name while preserving linked placeholder semantics', async () => {

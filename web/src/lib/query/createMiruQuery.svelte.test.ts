@@ -331,9 +331,14 @@ describe('createMiruQuery', () => {
 		expect(q2.value.data).toBeNull();
 		expect(q2.value.loading).toBe(false);
 
-		// 4. NONE auth mode caches and works cleanly
-		authStore.principal = null;
+		// 4. NONE auth mode with persisted no-auth admin principal caches and works cleanly
 		authStore.authMode = 'none';
+		authStore.principal = {
+			...makePrincipal('system-noauth-admin', 'ADMIN', []),
+			username: '__miru_noauth_admin__',
+			authProvider: 'NONE',
+			authSource: 'NO_AUTH'
+		};
 		const noneFetcher = vi.fn(async () => 'none-data');
 		const qNone = mount(() =>
 			createMiruQuery<string>(() => ({

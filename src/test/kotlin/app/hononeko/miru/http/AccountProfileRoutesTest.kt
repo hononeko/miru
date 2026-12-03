@@ -25,6 +25,7 @@ import app.hononeko.miru.miruModule
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.model.MediaServerRecord
+import app.hononeko.miru.persistence.model.SYSTEM_NOAUTH_ADMIN_ID
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
 import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
@@ -761,15 +762,32 @@ class AccountProfileRoutesTest :
             }
         }
 
-        test("profile changes are refused when authentication is disabled") {
+        test("profile and avatar changes persist for the no-auth admin when AUTH_MODE=none") {
             createProfileHarness(mode = AuthMode.NONE).use { harness ->
                 testApplication {
                     setupProfileApp(harness)
-                    client
-                        .patch("/api/v1/auth/me/profile") { jsonBody("""{"displayName":"Dev"}""") }
-                        .status shouldBe HttpStatusCode.Conflict
-                    client.put("/api/v1/auth/me/avatar") { imageBody(UPLOADED_PNG) }.status shouldBe HttpStatusCode.Conflict
-                    client.delete("/api/v1/auth/me/avatar").status shouldBe HttpStatusCode.Conflict
+                    val renamedResp = client.patch("/api/v1/auth/me/profile") { jsonBody("""{"displayName":"Home Admin"}""") }
+                    renamedResp.status shouldBe HttpStatusCode.OK
+                    val renamed = MiruJson.decodeFromString<PrincipalResponse>(renamedResp.bodyAsText())
+                    renamed.accountId shouldBe SYSTEM_NOAUTH_ADMIN_ID
+                    renamed.displayName shouldBe "Home Admin"
+                    renamed.hasCustomDisplayName shouldBe true
+
+                    val avatarPut = client.put("/api/v1/auth/me/avatar") { imageBody(UPLOADED_PNG) }
+                    avatarPut.status shouldBe HttpStatusCode.OK
+                    val withAvatar = MiruJson.decodeFromString<PrincipalResponse>(avatarPut.bodyAsText())
+                    withAvatar.hasCustomAvatar shouldBe true
+                    withAvatar.avatarUrl.shouldNotBeNull()
+                    client.get(withAvatar.avatarUrl).status shouldBe HttpStatusCode.OK
+
+                    val meAfter = MiruJson.decodeFromString<PrincipalResponse>(client.get("/api/v1/auth/me").bodyAsText())
+                    meAfter.displayName shouldBe "Home Admin"
+                    meAfter.hasCustomAvatar shouldBe true
+
+                    val avatarDelete = client.delete("/api/v1/auth/me/avatar")
+                    avatarDelete.status shouldBe HttpStatusCode.OK
+                    val cleared = MiruJson.decodeFromString<PrincipalResponse>(avatarDelete.bodyAsText())
+                    cleared.hasCustomAvatar shouldBe false
                 }
             }
         }

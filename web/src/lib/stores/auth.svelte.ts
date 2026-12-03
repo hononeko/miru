@@ -25,7 +25,6 @@ export class AuthStore {
 
 	get isUnlinkedUser(): boolean {
 		return (
-			this.authMode !== 'none' &&
 			this.principal !== null &&
 			this.principal.role !== 'ADMIN' &&
 			this.principal.linkedMediaUserIds.length === 0

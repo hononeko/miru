@@ -8,7 +8,7 @@
 	import Button from '$components/ui/Button.svelte';
 	import ProxiedImage from './ProxiedImage.svelte';
 	import ServerBadge from './ServerBadge.svelte';
-	import { accountLabel, isUnclaimedAccount } from '$lib/accounts';
+	import { accountLabel, isNoAuthAccount, isUnclaimedAccount } from '$lib/accounts';
 	import { cn } from '$lib/utils';
 
 	type ServerGroup = {
@@ -187,7 +187,7 @@
 									mu.username.toLowerCase() !== mu.displayName?.toLowerCase()}
 								{@const shortExternalId = formatExternalId(mu.externalUserId)}
 								{@const ownerName = otherOwner
-									? isUnclaimedAccount(otherOwner)
+									? isUnclaimedAccount(otherOwner) || isNoAuthAccount(otherOwner)
 										? accountLabel(otherOwner)
 										: `@${otherOwner.username}`
 									: null}

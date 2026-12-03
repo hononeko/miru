@@ -377,6 +377,14 @@ describe('MediaDetailsModalStore', () => {
 
 	it('hydrates repeat opens synchronously from routeCache and revalidates in the background', async () => {
 		authStore.authMode = 'none';
+		authStore.principal = {
+			accountId: 'system-noauth-admin',
+			username: '__miru_noauth_admin__',
+			role: 'ADMIN',
+			linkedMediaUserIds: [],
+			authSource: 'NO_AUTH',
+			authProvider: 'NONE'
+		};
 		let calls = 0;
 		const revalidation = deferred<MediaDetailsResponse>();
 		const store = new MediaDetailsModalStore(async (key) => {

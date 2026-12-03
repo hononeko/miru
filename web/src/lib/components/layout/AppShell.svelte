@@ -49,6 +49,7 @@
 	import { serversStore } from '$stores/servers.svelte';
 	import { streamsStore } from '$stores/streams.svelte';
 	import { themeStore } from '$stores/theme.svelte';
+	import { accountLabel } from '$lib/accounts';
 	import { cn } from '$lib/utils';
 	import { hasOpenDialog, isEditableElement } from '$lib/actions/searchShortcut';
 	import { smoothResize } from '$lib/actions/smoothResize';
@@ -534,7 +535,7 @@
 		};
 	});
 
-	const principalLabel = $derived(authStore.principal?.displayName || authStore.principal?.username || 'Guest');
+	const principalLabel = $derived(authStore.principal ? accountLabel(authStore.principal) : 'Guest');
 
 	function handleSignOutOpenChange(open: boolean) {
 		if (!authStore.loggingOut) signOutOpen = open;

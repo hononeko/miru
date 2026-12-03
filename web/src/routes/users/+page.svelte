@@ -27,7 +27,7 @@
 	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import ServerFilterBar from '$components/miru/ServerFilterBar.svelte';
-	import { accountLabel, isUnclaimedAccount } from '$lib/accounts';
+	import { accountLabel, isNoAuthAccount, isUnclaimedAccount } from '$lib/accounts';
 	import {
 		createMiruQuery,
 		invalidateMiruQueries,
@@ -119,7 +119,7 @@
 		return seg === 'all' ? null : seg;
 	});
 
-	const accountsEnabled = $derived(authStore.authMode !== 'none');
+	const accountsEnabled = true;
 	const realAccountsCount = $derived(accounts.filter((a) => !isUnclaimedAccount(a)).length);
 	const hasUnlinkedMediaUsers = $derived.by(() => {
 		const claimed = new Set<string>();
@@ -232,7 +232,7 @@
 						);
 					const matchesAccount =
 						account !== null &&
-						((!isUnclaimedAccount(account) && account.username.toLowerCase().includes(q)) ||
+						((!isUnclaimedAccount(account) && !isNoAuthAccount(account) && account.username.toLowerCase().includes(q)) ||
 							(account.displayName ?? '').toLowerCase().includes(q) ||
 							(account.email ?? '').toLowerCase().includes(q));
 					if (!matchesUser && !matchesAccount) continue;
@@ -247,7 +247,7 @@
 				if (accessFilter === 'accounts' && isUnclaimedAccount(acc)) continue;
 				if (q) {
 					const matches =
-						(!isUnclaimedAccount(acc) && acc.username.toLowerCase().includes(q)) ||
+						(!isUnclaimedAccount(acc) && !isNoAuthAccount(acc) && acc.username.toLowerCase().includes(q)) ||
 						(acc.displayName ?? '').toLowerCase().includes(q) ||
 						(acc.email ?? '').toLowerCase().includes(q);
 					if (!matches) continue;
@@ -264,11 +264,13 @@
 	const totalPeopleCount = $derived(users.length + (selectedServerId ? 0 : unlinkedAccounts.length));
 
 	const activeProviderLabel = $derived(
-		authStore.authMode === 'oidc'
-			? authStore.oidcDisplayName || 'OIDC'
-			: authStore.oidcEnabled
-				? `Local + ${authStore.oidcDisplayName || 'OIDC'}`
-				: 'Local'
+		authStore.authMode === 'none'
+			? 'None'
+			: authStore.authMode === 'oidc'
+				? authStore.oidcDisplayName || 'OIDC'
+				: authStore.oidcEnabled
+					? `Local + ${authStore.oidcDisplayName || 'OIDC'}`
+					: 'Local'
 	);
 
 	function openCreateAccount(mediaUser: UserSummaryDto | null = null) {
@@ -346,7 +348,7 @@
 		>
 			{#snippet actions()}
 				<div class="flex flex-wrap items-center gap-2">
-					{#if accountsEnabled}
+					{#if authStore.authMode !== 'none'}
 						<Tag tone="neutral">Auth: {activeProviderLabel}</Tag>
 					{/if}
 					{#if hasUnlinkedMediaUsers}
@@ -359,7 +361,7 @@
 							Create Unclaimed Profile
 						</Button>
 					{/if}
-					{#if accountsEnabled && authStore.localEnabled}
+					{#if authStore.localEnabled}
 						<Button variant="primary" size="sm" onclick={() => openCreateAccount(null)}>
 							<Plus class="h-3.5 w-3.5" />
 							Create Account
@@ -524,7 +526,7 @@
 											</a>
 										</h2>
 										<p class="truncate text-xs text-fg-muted">
-											{#if account && !unclaimed}@{account.username}{:else if unclaimed && profiles.length > 1}{profiles.length} linked servers{:else}@{user.username}{/if} · {#if user.isStreaming}Active now{:else}<Timestamp at={user.lastSeenAtMs} />{/if}
+											{#if account && !unclaimed && !isNoAuthAccount(account)}@{account.username}{:else if (unclaimed || isNoAuthAccount(account)) && profiles.length > 1}{profiles.length} linked servers{:else}@{user.username}{/if} · {#if user.isStreaming}Active now{:else}<Timestamp at={user.lastSeenAtMs} />{/if}
 										</p>
 									</div>
 								</div>
@@ -641,6 +643,8 @@
 										<p class="truncate text-xs text-fg-muted">
 											{#if unclaimed}
 												No Miru sign-in
+											{:else if isNoAuthAccount(account)}
+												No-auth admin
 											{:else}
 												@{account.username}{account.email ? ` · ${account.email}` : ''}
 											{/if}
@@ -667,7 +671,7 @@
 							<div class="flex flex-wrap items-center gap-1.5">
 								{#if !unclaimed}
 									<Tag tone={account.authProvider === 'OIDC' ? 'cyan' : 'neutral'}>
-										{account.authProvider}
+										{isNoAuthAccount(account) ? 'No-auth' : account.authProvider}
 									</Tag>
 								{/if}
 								<Tag tone="neutral">
@@ -699,7 +703,7 @@
 </div>
 
 {#if authStore.isAdmin}
-	{#if accountsEnabled && authStore.localEnabled}
+	{#if authStore.localEnabled}
 		<CreateAccountSheet
 			bind:open={createOpen}
 			initialLinkedMediaUser={createInitialMediaUser}

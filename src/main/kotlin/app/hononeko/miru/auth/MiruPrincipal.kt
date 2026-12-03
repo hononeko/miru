@@ -11,7 +11,7 @@ enum class MiruRole {
 enum class AuthSource {
     SESSION_COOKIE,
     API_KEY,
-    DEV_BYPASS,
+    NO_AUTH,
 }
 
 data class MiruPrincipal(

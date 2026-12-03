@@ -3277,6 +3277,7 @@
 				id="new-api-key-expiry"
 				options={API_KEY_EXPIRY_PRESETS}
 				bind:value={newKeyExpiryPreset}
+				openUpOnMobile
 			/>
 			<span class="text-xs text-fg-muted">
 				{#if newKeyExpiryPreview.timestamp}

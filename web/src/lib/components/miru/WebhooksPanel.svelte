@@ -28,6 +28,7 @@
 	import ActionMenu, { type ActionMenuItem } from '$components/ui/ActionMenu.svelte';
 	import ConfirmDialog from '$components/ui/ConfirmDialog.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
+	import Select from '$components/ui/Select.svelte';
 	import { createLogArrivalsTracker } from '$lib/logArrivals.svelte';
 	import { easeOutQuart, logEventIn, logEventOut, modalBanner, motionDuration } from '$lib/motion';
 	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
@@ -668,17 +669,18 @@
 				/>
 
 				{#if targets.length > 0}
-					<select
-						aria-label="Filter deliveries by target"
+					<Select
+						ariaLabel="Filter deliveries by target"
+						size="sm"
+						surface="canvas"
+						fullWidth={false}
+						options={[
+							{ value: 'ALL', label: 'All targets' },
+							...targets.map((t) => ({ value: t.id, label: t.name }))
+						]}
 						value={deliveryTargetFilter}
-						onchange={(e) => void loadDeliveries(deliveryStatusFilter, e.currentTarget.value, 0)}
-						class="h-8 rounded-lg border border-input-border bg-canvas px-2 py-1 text-xs text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
-					>
-						<option value="ALL">All targets</option>
-						{#each targets as t (t.id)}
-							<option value={t.id}>{t.name}</option>
-						{/each}
-					</select>
+						onchange={(next) => void loadDeliveries(deliveryStatusFilter, next, 0)}
+					/>
 				{/if}
 
 				<Button

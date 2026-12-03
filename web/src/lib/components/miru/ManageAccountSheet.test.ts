@@ -302,8 +302,12 @@ describe('ManageAccountSheet', () => {
 		expect((screen.getByLabelText('Display Name') as HTMLInputElement).value).toBe('Bob B');
 		expect(screen.queryByRole('button', { name: 'Remove Avatar' })).toBeNull();
 
-		const serverSelect = screen.getByLabelText('Import avatar from server') as HTMLSelectElement;
-		expect(Array.from(serverSelect.options, (o) => o.textContent?.trim())).toEqual(['Home Plex (Bob)']);
+		const serverSelect = screen.getByLabelText('Import avatar from server');
+		expect(serverSelect.textContent?.trim()).toBe('Home Plex (Bob)');
+		await fireEvent.click(serverSelect);
+		const serverOptions = await screen.findAllByRole('option');
+		expect(serverOptions.map((o) => o.textContent?.trim())).toEqual(['Home Plex (Bob)']);
+		await fireEvent.pointerUp(serverOptions[0]);
 
 		await fireEvent.click(screen.getByRole('button', { name: 'Import Avatar' }));
 		await waitFor(() => {

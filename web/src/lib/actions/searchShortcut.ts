@@ -10,7 +10,8 @@ export function isEditableElement(target: EventTarget | null): boolean {
 		return true;
 	}
 	const role = target.getAttribute('role');
-	return role !== null && EDITABLE_ROLES.has(role);
+	if (role !== null && EDITABLE_ROLES.has(role)) return true;
+	return target.getAttribute('aria-haspopup') === 'listbox';
 }
 
 /** Returns true when a modal dialog or drawer is open and should own keyboard input. */

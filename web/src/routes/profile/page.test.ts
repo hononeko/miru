@@ -384,10 +384,10 @@ describe('Profile page (/profile)', () => {
 
 		// Edit all 6 Display & Analytics fields on /profile (including explicit Timezone)
 		await fireEvent.click(within(section).getByRole('radio', { name: '12-hour' }));
-		await fireEvent.change(within(section).getByLabelText('Date layout'), { target: { value: 'mdy' } });
-		await fireEvent.change(within(section).getByLabelText('Timezone'), {
-			target: { value: 'America/New_York' }
-		});
+		await fireEvent.click(within(section).getByLabelText('Date layout'));
+		await fireEvent.pointerUp(await screen.findByRole('option', { name: 'MMM D, YYYY (US)' }));
+		await fireEvent.click(within(section).getByLabelText('Timezone'));
+		await fireEvent.pointerUp(await screen.findByRole('option', { name: 'America/New_York' }));
 		await fireEvent.click(within(section).getByRole('switch', { name: 'Relative Timestamps' }));
 		expect(previewRow.textContent).not.toContain('ago');
 		await fireEvent.click(within(section).getByRole('radio', { name: '90d' }));
@@ -432,7 +432,8 @@ describe('Profile page (/profile)', () => {
 		expect(preferencesStore.prefs.timeZone).toBe('America/New_York');
 
 		// Switching Timezone back to Auto sends timeZone: "" to clear server value back to null
-		await fireEvent.change(within(section).getByLabelText('Timezone'), { target: { value: '' } });
+		await fireEvent.click(within(section).getByLabelText('Timezone'));
+		await fireEvent.pointerUp(await screen.findByRole('option', { name: /^Auto/i }));
 		await fireEvent.click(within(section).getByRole('button', { name: 'Save Preferences' }));
 		await waitFor(() => {
 			expect(putSpy).toHaveBeenLastCalledWith('/api/v1/auth/me/preferences', {

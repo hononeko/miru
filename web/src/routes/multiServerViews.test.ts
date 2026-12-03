@@ -424,14 +424,11 @@ describe('Multi-server Admin & Users views', () => {
 			};
 		}) as never);
 		render(HistoryPage);
-		const userSelect = (await screen.findByLabelText('Filter by user')) as HTMLSelectElement;
-		await waitFor(() => {
-			expect(Array.from(userSelect.options).map((o) => o.value)).toEqual(['', 'acc-elena']);
-		});
-		const elenaOpt = Array.from(userSelect.options).find((o) => o.value === 'acc-elena');
-		if (elenaOpt) elenaOpt.selected = true;
-		userSelect.value = 'acc-elena';
-		await fireEvent.change(userSelect, { target: { value: 'acc-elena' } });
+		const userSelect = await screen.findByLabelText('Filter by user');
+		await fireEvent.click(userSelect);
+		const elenaOption = await screen.findByRole('option', { name: 'Elena' });
+		expect(screen.getAllByRole('option').map((o) => o.textContent?.trim())).toEqual(['All Users', 'Elena']);
+		await fireEvent.pointerUp(elenaOption);
 		await waitFor(() => {
 			expect(historyGetSpy).toHaveBeenCalledWith('/api/v1/history', {
 				params: {

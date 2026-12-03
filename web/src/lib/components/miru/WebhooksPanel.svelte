@@ -651,7 +651,10 @@
 	</section>
 
 	<!-- Recent Deliveries -->
-	<section class="overflow-hidden rounded-xl border border-border bg-surface shadow-xs dark:shadow-none">
+	<section
+		use:smoothResize={{ duration: 220 }}
+		class="overflow-hidden rounded-xl border border-border bg-surface shadow-xs dark:shadow-none"
+	>
 		<div class="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3.5">
 			<div class="flex items-center gap-2">
 				<h3 class="font-heading text-sm font-semibold text-fg-primary">Recent Deliveries</h3>
@@ -718,7 +721,6 @@
 			</div>
 		{:else}
 			<div
-				use:smoothResize={{ enabled: deliveryArrivals.hasArrivals }}
 				class={cn('divide-y divide-border transition-opacity duration-150', refreshingDeliveries && 'opacity-65')}
 			>
 				{#each deliveries as item (item.id)}
@@ -790,7 +792,7 @@
 						</div>
 
 						{#if item.errorMessage}
-							<div id={`webhook-delivery-error-${item.id}`} use:smoothResize={{ duration: 200 }}>
+							<div id={`webhook-delivery-error-${item.id}`}>
 								{#if errorExpanded}
 									<p class="animate-panel-in rounded-lg bg-danger-soft px-3 py-1.5 font-mono text-xs text-danger">
 										{item.errorMessage}

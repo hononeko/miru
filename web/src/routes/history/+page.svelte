@@ -17,6 +17,7 @@
 	import Timestamp from '$components/ui/Timestamp.svelte';
 	import PlayRow from '$components/miru/PlayRow.svelte';
 	import Button, { buttonVariants } from '$components/ui/Button.svelte';
+	import DatePicker from '$components/ui/DatePicker.svelte';
 	import Select, { type SelectOption } from '$components/ui/Select.svelte';
 	import Sheet from '$components/ui/Sheet.svelte';
 	import PlayDetailContent from '$components/miru/PlayDetailContent.svelte';
@@ -115,7 +116,6 @@
 	let pageJumpInput = $state<string | number>('1');
 	let jumpDate = $state('');
 	let maxJumpDate = $state(formatLocalIsoDate());
-	let jumpDateInputEl: HTMLInputElement | undefined = $state();
 	let jumpingToDate = $state(false);
 	let jumpStatus = $state<string | null>(null);
 	let playbackLogEl: HTMLElement | undefined = $state();
@@ -313,7 +313,6 @@
 		if (trimmed > today) {
 			abortJumpRequest();
 			jumpingToDate = false;
-			if (jumpDateInputEl) jumpDateInputEl.value = jumpDate;
 			jumpStatus = 'Select today or an earlier date';
 			return;
 		}
@@ -800,18 +799,15 @@
 				<label for="history-jump-date" class="whitespace-nowrap text-xs font-medium text-fg-muted">
 					Jump to date
 				</label>
-				<input
+				<DatePicker
 					id="history-jump-date"
-					bind:this={jumpDateInputEl}
-					type="date"
-					max={maxJumpDate}
+					ariaLabel="Jump to date"
 					value={jumpDate}
-					aria-busy={jumpingToDate || undefined}
-					onfocus={() => (maxJumpDate = formatLocalIsoDate())}
-					onpointerdown={() => (maxJumpDate = formatLocalIsoDate())}
-					onchange={(e) => void jumpToDate(e.currentTarget.value)}
-					aria-label="Jump to date"
-					class="h-9 rounded-lg border border-input-border bg-surface px-2.5 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+					max={maxJumpDate}
+					today={maxJumpDate}
+					busy={jumpingToDate}
+					onopen={() => (maxJumpDate = formatLocalIsoDate())}
+					onchange={(next) => void jumpToDate(next)}
 				/>
 			</div>
 

@@ -1,5 +1,7 @@
 package app.hononeko.miru.service
 
+import app.hononeko.miru.adapter.MediaItemDetails
+import app.hononeko.miru.adapter.plex.PlexMediaServerAdapter
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.GrandparentItemRecord
 import app.hononeko.miru.persistence.model.HistoryFilter
@@ -16,6 +18,7 @@ import app.hononeko.miru.service.ViewerIdentityResolver.withShownName
 import arrow.core.Either
 import arrow.core.raise.Raise
 import arrow.core.raise.either
+import arrow.core.raise.ensureNotNull
 import java.time.LocalDate
 import java.time.ZoneOffset
 
@@ -80,6 +83,8 @@ data class TautulliHistoryQuery(
     val sortDir: HistorySortDirection = HistorySortDirection.DESC,
     val start: Int = 0,
     val length: Int = 25,
+    val parentRatingKeys: Set<String>? = null,
+    val grandparentRatingKeys: Set<String>? = null,
 )
 
 data class TautulliHistory(
@@ -124,6 +129,7 @@ class TautulliCompatService(
     private val clock: () -> Long = System::currentTimeMillis,
     /** Names users by their account's name, like the rest of Miru does; it is what `friendly_name` answers. */
     private val authAccountRepository: AuthAccountRepository? = null,
+    private val plexAdapter: () -> PlexMediaServerAdapter? = { null },
 ) {
     suspend fun homeStats(query: TautulliHomeStatsQuery): Either<MiruError, List<TautulliHomeStat>> =
         either {
@@ -159,11 +165,17 @@ class TautulliCompatService(
     suspend fun history(query: TautulliHistoryQuery): Either<MiruError, TautulliHistory> =
         either {
             val serverId = serverIdProvider().bind()
+            val ratingKeys =
+                listOfNotNull(
+                    query.ratingKeys,
+                    query.parentRatingKeys?.let { descendantKeys(it, allLeaves = false) },
+                    query.grandparentRatingKeys?.let { descendantKeys(it, allLeaves = true) },
+                ).reduceOrNull { left, right -> left.intersect(right) }
             val filter =
                 HistoryFilter(
                     serverId = serverId,
                     userIds = query.userIds?.let { resolveUserIds(serverId, it) },
-                    ratingKeys = query.ratingKeys,
+                    ratingKeys = ratingKeys,
                     librarySectionKeys = query.sectionIds,
                     mediaTypes = query.mediaTypes,
                     startedFromMs = query.after?.startOfDayMs(),
@@ -194,6 +206,28 @@ class TautulliCompatService(
                 totalCount = total,
             )
         }
+
+    private fun Raise<MiruError>.requirePlex(): PlexMediaServerAdapter =
+        ensureNotNull(plexAdapter()) { MiruError.UpstreamUnavailable("plex", "Plex media hierarchy is unavailable") }
+
+    private suspend fun Raise<MiruError>.descendantKeys(
+        keys: Set<String>,
+        allLeaves: Boolean,
+    ): Set<String> {
+        val adapter = requirePlex()
+        return keys.flatMapTo(linkedSetOf()) { key ->
+            adapter.fetchMediaChildren(key, allLeaves).bind().map { it.ratingKey }
+        }
+    }
+
+    suspend fun metadata(ratingKey: String): Either<MiruError, MediaItemDetails> =
+        either { requirePlex().fetchMediaDetails(ratingKey).bind() }
+
+    suspend fun children(ratingKey: String): Either<MiruError, List<MediaItemDetails>> =
+        either { requirePlex().fetchMediaChildren(ratingKey).bind() }
+
+    suspend fun users(): Either<MiruError, List<UserRecord>> =
+        either { userRepository.findByServer(serverIdProvider().bind()).bind() }
 
     /**
      * The watch time of an item in each window of [queryDays]. The item is a movie, episode or track by its own rating

@@ -1,6 +1,8 @@
 package app.hononeko.miru.http
 
+import app.hononeko.miru.adapter.MediaItemDetails
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
+import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.service.TautulliHistory
 import app.hononeko.miru.service.TautulliHistoryRow
 import app.hononeko.miru.service.TautulliHomeStat
@@ -227,3 +229,33 @@ private fun PlaybackHistoryRecord.tautulliWatchedStatus(watchedThresholdPercent:
     val quarters = (completionPercent / (watchedThresholdPercent * QUARTER)).toInt().coerceIn(0, 3)
     return if (quarters == 0) JsonPrimitive(0) else JsonPrimitive(quarters * QUARTER)
 }
+
+
+internal fun MediaItemDetails.toTautulliMetadata(): JsonObject =
+    buildJsonObject {
+        put("rating_key", ratingKey)
+        put("parent_rating_key", parentRatingKey.orEmpty())
+        put("grandparent_rating_key", grandparentRatingKey.orEmpty())
+        put("media_type", mediaType.name.lowercase())
+        put("title", title)
+        put("added_at", addedAtEpochSeconds?.toString())
+    }
+
+internal fun List<MediaItemDetails>.toTautulliChildren(): JsonObject =
+    buildJsonObject {
+        put("children_count", size)
+        put("children_list", JsonArray(map { it.toTautulliMetadata() }))
+    }
+
+internal fun List<UserRecord>.toTautulliUsers(): JsonArray =
+    buildJsonArray {
+        for (user in this@toTautulliUsers) {
+            add(
+                buildJsonObject {
+                    put("user_id", tautulliId(user.externalUserId))
+                    put("username", user.username)
+                    put("friendly_name", user.shownName)
+                },
+            )
+        }
+    }

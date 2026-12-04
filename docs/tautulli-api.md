@@ -66,7 +66,7 @@ request that fails or returns an incomplete page fails the API request.
 | Command | Parameters | Used by |
 | --- | --- | --- |
 | `get_home_stats` | `time_range` (days, default 30), `stats_count` (default 10, up to 10,000), `stats_start`, `stats_type` (`plays` or `duration`), `stat_id`, `section_id`, `user_id` | Kometa |
-| `get_history` | `section_id`, `user_id`, `rating_key`, `parent_rating_key`, `grandparent_rating_key`, `media_type`, `after`, `before`, `order_column` (`date`, `started`, `stopped`, `duration` or `full_title`), `order_dir`, `start`, `length` (default 25, up to 1,000), `draw` | Kometa, Seerr |
+| `get_history` | `section_id`, `user_id`, `rating_key`, `parent_rating_key`, `grandparent_rating_key`, `media_type`, `after`, `before`, `order_column` (`date`, `started`, `stopped`, `duration` or `full_title`), `order_dir`, `start`, `length` (default 25, up to 1,000), `draw` | Kometa, Seerr, Maintainerr |
 | `get_metadata` | `rating_key` (required) | Maintainerr |
 | `get_children_metadata` | `rating_key` (required) | Maintainerr |
 | `get_users` | | Maintainerr |

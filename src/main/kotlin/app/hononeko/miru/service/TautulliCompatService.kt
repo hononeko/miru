@@ -227,7 +227,11 @@ class TautulliCompatService(
         either { requirePlex().fetchMediaChildren(ratingKey).bind() }
 
     suspend fun users(): Either<MiruError, List<UserRecord>> =
-        either { userRepository.findByServer(serverIdProvider().bind()).bind() }
+        either {
+            val users = userRepository.findByServer(serverIdProvider().bind()).bind()
+            val named = namedUsers(users.map { it.id }).bind()
+            users.map { named[it.id] ?: it }
+        }
 
     /**
      * The watch time of an item in each window of [queryDays]. The item is a movie, episode or track by its own rating

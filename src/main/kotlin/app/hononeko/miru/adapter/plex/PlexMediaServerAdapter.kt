@@ -562,6 +562,7 @@ class PlexMediaServerAdapter(
                         notFoundResource = "Media",
                         notFoundId = ratingKey,
                     ) {
+                        if (!allLeaves) parameter("excludeAllLeaves", 1)
                         parameter("X-Plex-Container-Start", offset)
                         parameter("X-Plex-Container-Size", pageSize)
                     }.bind().mediaContainer

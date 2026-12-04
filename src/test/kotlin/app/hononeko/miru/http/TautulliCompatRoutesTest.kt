@@ -970,19 +970,45 @@ class TautulliCompatRoutesTest :
                 harness.play("201", "First", mediaType = "episode")
                 harness.play("202", "Second", mediaType = "episode")
                 harness.play("999", "Unrelated")
+                harness.users.upsert(
+                    UserRecord(
+                        id = "u-fallback",
+                        serverId = SERVER_ID,
+                        externalUserId = "1004",
+                        username = "fallback",
+                        createdAtMs = 1_000L,
+                        updatedAtMs = 1_000L,
+                    ),
+                ).shouldBeRight()
+                harness.accounts.insert(
+                    AuthAccountRecord(
+                        id = "acc-alice",
+                        username = "alice-account",
+                        usernameNormalized = "alice-account",
+                        passwordHash = "",
+                        role = "USER",
+                        displayName = "Alice Liddell",
+                        createdAtMs = 1_000L,
+                        updatedAtMs = 1_000L,
+                    ),
+                ).shouldBeRight()
+                harness.accounts.replaceLinkedMediaUserIds("acc-alice", setOf("u-1"), createdAtMs = 3_000L).shouldBeRight()
                 val engine =
                     MockEngine { request ->
                         val body =
                             when (request.url.encodedPath) {
+                                "/library/metadata/404" -> return@MockEngine respond("", HttpStatusCode.NotFound)
                                 "/library/metadata/200" ->
                                     """
                                     {"MediaContainer":{"Metadata":[{"ratingKey":"200","type":"show",
                                     "title":"Series","addedAt":1750000000}]}}
                                     """.trimIndent()
-                                "/library/metadata/200/children" ->
+                                "/library/metadata/200/children" -> {
+                                    request.url.parameters["excludeAllLeaves"] shouldBe "1"
                                     """
                                     {"MediaContainer":{"totalSize":1,"Metadata":[{"ratingKey":"210","type":"season","title":"Season 1"}]}}
                                     """.trimIndent()
+                                }
                                 "/library/metadata/210/children" ->
                                     """
                                     {"MediaContainer":{"totalSize":1,"Metadata":[{"ratingKey":"201","type":"episode","title":"First"}]}}
@@ -1011,19 +1037,56 @@ class TautulliCompatRoutesTest :
                         children.getValue("children_count") shouldBe JsonPrimitive(1)
                         val child = children.getValue("children_list").jsonArray.single().jsonObject
                         child.getValue("rating_key") shouldBe JsonPrimitive("210")
-                        call("get_users").envelope().data.jsonArray
-                            .map { it.jsonObject.getValue("user_id").jsonPrimitive.int }
-                            .sorted() shouldBe listOf(1001, 1002, 1003)
+                        child.getValue("added_at") shouldBe JsonPrimitive("")
+                        call("get_metadata", "rating_key" to "404").status shouldBe HttpStatusCode.NotFound
+                        val users =
+                            call("get_users").envelope().data.jsonArray.associate {
+                                val user = it.jsonObject
+                                user.getValue("user_id").jsonPrimitive.int to user.getValue("friendly_name")
+                            }
+                        users.keys shouldBe setOf(1001, 1002, 1003, 1004)
+                        users[1001] shouldBe JsonPrimitive("Alice Liddell")
+                        users[1004] shouldBe JsonPrimitive("fallback")
                         val show = call("get_history", "grandparent_rating_key" to "200").envelope().data.jsonObject
                         show.getValue("recordsFiltered") shouldBe JsonPrimitive(2)
                         val season = call("get_history", "parent_rating_key" to "210").envelope().data.jsonObject
                         season.getValue("data").jsonArray.single().jsonObject.getValue("rating_key") shouldBe JsonPrimitive(201)
+                        for ((ratingKey, expectedCount) in listOf("201" to 1, "202" to 0)) {
+                            val combined =
+                                call(
+                                    "get_history",
+                                    "rating_key" to ratingKey,
+                                    "parent_rating_key" to "210",
+                                    "grandparent_rating_key" to "200",
+                                ).envelope().data.jsonObject
+                            combined.getValue("recordsFiltered") shouldBe JsonPrimitive(expectedCount)
+                        }
                         val failure = call("get_history", "grandparent_rating_key" to "300")
                         failure.status.isSuccess() shouldBe false
                         failure.envelope().result shouldBe "error"
                         val incomplete = call("get_history", "grandparent_rating_key" to "301")
                         incomplete.status shouldBe HttpStatusCode.BadGateway
                         incomplete.envelope().result shouldBe "error"
+                    }
+                }
+            }
+        }
+
+        test("returns bad gateway for commands that require a disconnected Plex adapter") {
+            createTautulliHarness().use { harness ->
+                testApplication {
+                    setupTautulliApp(harness)
+                    val commands =
+                        listOf(
+                            "get_metadata" to "rating_key",
+                            "get_children_metadata" to "rating_key",
+                            "get_history" to "parent_rating_key",
+                            "get_history" to "grandparent_rating_key",
+                        )
+                    for ((command, parameter) in commands) {
+                        val answer = client.tautulli("apikey" to harness.adminKey, "cmd" to command, parameter to "200")
+                        answer.status shouldBe HttpStatusCode.BadGateway
+                        answer.envelope().result shouldBe "error"
                     }
                 }
             }
@@ -1079,6 +1142,10 @@ class TautulliCompatRoutesTest :
                             "get_history" to ("length" to "1001"),
                             "get_history" to ("start" to "-1"),
                             "get_history" to ("after" to "yesterday"),
+                            "get_history" to ("parent_rating_key" to "210,invalid"),
+                            "get_history" to ("grandparent_rating_key" to "invalid"),
+                            "get_history" to ("parent_rating_key" to (1..51).joinToString(",")),
+                            "get_history" to ("grandparent_rating_key" to (1..51).joinToString(",")),
                             "get_history" to ("order_column" to "ip_address"),
                             "get_history" to ("order_dir" to "up"),
                         )

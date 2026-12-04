@@ -238,7 +238,7 @@ internal fun MediaItemDetails.toTautulliMetadata(): JsonObject =
         put("grandparent_rating_key", grandparentRatingKey.orEmpty())
         put("media_type", mediaType.name.lowercase())
         put("title", title)
-        put("added_at", addedAtEpochSeconds?.toString())
+        put("added_at", addedAtEpochSeconds?.toString().orEmpty())
     }
 
 internal fun List<MediaItemDetails>.toTautulliChildren(): JsonObject =
@@ -254,7 +254,7 @@ internal fun List<UserRecord>.toTautulliUsers(): JsonArray =
                 buildJsonObject {
                     put("user_id", tautulliId(user.externalUserId))
                     put("username", user.username)
-                    put("friendly_name", user.shownName)
+                    put("friendly_name", user.shownName ?: user.username)
                 },
             )
         }

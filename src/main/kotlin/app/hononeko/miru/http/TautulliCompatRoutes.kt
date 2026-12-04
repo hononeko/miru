@@ -36,6 +36,7 @@ private val tautulliLogger = LoggerFactory.getLogger("app.hononeko.miru.http.Tau
 
 private const val MAX_DAYS = 36_500
 private const val MAX_QUERY_DAYS_COUNT = 50
+private const val MAX_HIERARCHY_KEYS_COUNT = 50
 private const val MAX_STATS_COUNT = 10_000
 private const val MAX_HISTORY_LENGTH = 1_000
 private const val DEFAULT_HISTORY_LENGTH = 25
@@ -293,6 +294,9 @@ private fun Raise<MiruError>.hierarchyKeys(
     name: String,
 ): Set<String>? =
     params.list(name)?.also { keys ->
+        ensure(keys.size <= MAX_HIERARCHY_KEYS_COUNT) {
+            MiruError.ValidationError("$name may contain at most $MAX_HIERARCHY_KEYS_COUNT distinct rating keys")
+        }
         ensure(keys.all { key -> key.all { it in '0'..'9' } }) {
             MiruError.ValidationError("$name must contain numeric rating keys")
         }

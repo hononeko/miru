@@ -4907,12 +4907,12 @@ paths:
             type: string
         - name: parent_rating_key
           in: query
-          description: Plex season rating key, or comma-separated season keys (get_history).
+          description: Plex season rating key, or up to 50 distinct comma-separated season keys (get_history).
           schema:
             type: string
         - name: grandparent_rating_key
           in: query
-          description: Plex show rating key, or comma-separated show keys (get_history).
+          description: Plex show rating key, or up to 50 distinct comma-separated show keys (get_history).
           schema:
             type: string
         - name: media_type

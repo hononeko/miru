@@ -8829,9 +8829,9 @@ export interface operations {
                 user_id?: string;
                 /** @description Rating key of an item, or several separated by commas in get_history. Required by get_item_watch_time_stats and get_item_user_stats, which take the key of a movie, episode, track, show or artist. Also required by get_metadata and get_children_metadata. */
                 rating_key?: string;
-                /** @description Plex season rating key, or comma-separated season keys (get_history). */
+                /** @description Plex season rating key, or up to 50 distinct comma-separated season keys (get_history). */
                 parent_rating_key?: string;
-                /** @description Plex show rating key, or comma-separated show keys (get_history). */
+                /** @description Plex show rating key, or up to 50 distinct comma-separated show keys (get_history). */
                 grandparent_rating_key?: string;
                 /** @description movie, episode, track, clip, live or all, or several separated by commas (get_history). The item commands refuse collection and playlist and ignore other values. */
                 media_type?: string;

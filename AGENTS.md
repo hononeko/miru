@@ -1,6 +1,6 @@
 # Agent & Contributor Guidelines (`AGENTS.md`)
 
-**Miru** (見る) is a media server telemetry, live stream monitor, playback history, and library analytics service for Plex and Jellyfin (Kotlin/Ktor + Arrow-kt, SQLite & PostgreSQL, SvelteKit 5 PWA in `web/`). All agents and contributors must follow these rules.
+**Miru** (見る) is a media server telemetry, live stream monitor, playback history, and library analytics service for Plex and Jellyfin (Kotlin/Ktor + Arrow-kt, SQLite & PostgreSQL, SvelteKit 5 PWA in `web/`). All agents and contributors must follow these rules; conventions here, in `web/AGENTS.md`, and in `.context/` override generic agent skill defaults.
 
 ## Context Graph & Fast Routing
 
@@ -16,7 +16,7 @@
 | `.context/domains/auth-and-security.md` | Auth modes (`LOCAL`/`OIDC`/`NONE`), RBAC, principal cache, OIDC PKCE/JWT, email linking, Argon2id/AES-GCM, rate limits, CSP, body limits, SSRF |
 | `.context/domains/persistence.md` | `DatabaseFactory` (SQLite WAL read pool / PostgreSQL), Exposed tables/models/repositories/snapshots, Flyway migrations, dual-DB tests |
 | `.context/domains/http-api-and-services.md` | REST/SSE routes, DTOs, OpenAPI, services, stats cache, viewer identity, guardrails, outbound webhooks, Tautulli importer & API v2 compat |
-| `.context/domains/frontend-web.md` | SvelteKit 5 PWA (`web/`), generated OpenAPI client/types, routes, Rune stores, components, service worker, Vitest/Playwright, `DESIGN.md`/`PRODUCT.md` |
+| `.context/domains/frontend-web.md` | SvelteKit 5 PWA (`web/`), generated OpenAPI client/types, routes, Rune stores, `$components/ui` & domain widgets, service worker, Vitest/Playwright, `DESIGN.md`/`PRODUCT.md` |
 | `.context/domains/build-deploy-and-ci.md` | Gradle/Detekt/Kover, `Dockerfile`, Helm chart (`charts/miru/`), GitHub Actions workflows & actions, Renovate, docs |
 | `.context/flows/add-api-endpoint.md` | Adding or modifying an HTTP/SSE endpoint end-to-end (service -> route -> OpenAPI -> web types -> tests) |
 | `.context/flows/add-db-migration.md` | Adding or modifying tables, columns, indexes, or repositories with SQLite + PostgreSQL parity |
@@ -25,23 +25,23 @@
 
 ## 1. Quality Gates
 
-Run checks matching your changes against CI (`.github/workflows/validate.yml`) before committing or opening a PR:
+Run checks matching your changes against CI (`.github/workflows/validate.yml`) before committing or opening a PR. Use the `gradle-run` skill wrapper when available (otherwise `./gradlew`), and use `bun` (never `npm`/`npx`) inside `web/`:
 
-```bash
-./gradlew check test koverXmlReport koverVerify shadowJar
-./gradlew integrationTest   # persistence, migration, or leader-election changes (needs Docker)
-```
+* **Fast iteration:** `./gradlew test --tests "app.hononeko.miru.*"` for backend; `cd web && bun run check && bun run test` for `web/`.
+* **Backend pre-PR gate:** `./gradlew check koverXmlReport koverVerify` (add `shadowJar` when changing packaging, `Dockerfile`, or running Playwright E2E; run `./gradlew integrationTest` with Docker for persistence, migration, or leader-election changes).
+* **Frontend / API pre-PR gate:** `cd web && bun run api:check && bun run check && bun run test && bun run build` (plus Playwright E2E for UI flow or accessibility changes).
 
-PRs touching `src/` or Gradle scripts must meet CI's **>= 80% changed-line unit-test coverage** gate (`build/reports/kover/report.xml`; `integrationTest` is excluded from Kover). For frontend (`api:check`/`check`/`test`/`build`), Playwright E2E, Helm (`lint`/`helm-unittest`/`kubeconform`), and `.context/sync-inventory.mjs --check`, see `.context/flows/testing-and-release.md`.
+PRs touching `src/` or Gradle scripts must meet CI's **>= 80% changed-line unit-test coverage** gate (`build/reports/kover/report.xml`; `integrationTest` is excluded from Kover). For Helm (`lint`/`helm-unittest`/`kubeconform`), Playwright E2E setup, and `.context/sync-inventory.mjs --check`, see `.context/flows/testing-and-release.md`.
 
 ## 2. Rules
 
-* **Arrow-kt typed errors:** Use `Either<MiruError, T>` and `Raise<MiruError>` (`either { ... }`) across adapters, repositories, and services. Avoid exception-driven domain flow; map `MiruError` to RFC 7807 Problem Details at the Ktor boundary.
+* **Arrow-kt typed errors:** Use `Either<MiruError, T>` and `Raise<MiruError>` (`either { ... }`) across adapters, repositories, and services. Avoid exception-driven domain flow; map `MiruError` to RFC 7807 Problem Details at the Ktor boundary. At throwing I/O boundaries, wrap calls with `Either.catch { ... }` or `arrow.core.raise.catch(...)`—never `runCatching` or bare `catch (e: Exception)`, which swallow both coroutine `CancellationException` and Arrow's `Raise` short-circuiting.
 * **Kotest for all tests:** Use **Kotest** (`FunSpec` / `kotest-assertions-core` / `kotest-assertions-arrow`) for all unit and integration tests. Do not add JUnit Jupiter `@Test` suites.
 * **Dual-DB parity:** All persistence changes must ship matching migrations and passing tests for both **SQLite** and **PostgreSQL**.
 * **Expand/contract migrations:** Keep migrations backward-compatible with the previous release's code (additive nullable/defaulted columns first; defer drops/renames to a later release so rolling-update pods stay safe). Build large PostgreSQL indexes with `CREATE INDEX CONCURRENTLY` and Flyway `executeInTransaction=false` (`<script>.sql.conf`).
 * **No secrets in code or logs:** Credentials come from env vars or encrypted DB storage, must be redacted in `toString()`, and are never logged or returned in API responses.
-* **Keep OpenAPI in sync:** Any HTTP endpoint change updates `src/main/resources/openapi/openapi.yaml` and regenerates `web/src/lib/api/schema.d.ts` (`cd web && bun run api:gen`).
+* **Keep OpenAPI in sync:** Any HTTP endpoint change updates `src/main/resources/openapi/openapi.yaml` and regenerates `web/src/lib/api/schema.d.ts` (`cd web && bun run api:gen`); never hand-edit `schema.d.ts`.
+* **Frontend (`web/`):** Follow `web/AGENTS.md` and `.context/domains/frontend-web.md` whenever reading or modifying files under `web/`.
 * **Pinned dependencies:** Pin third-party GitHub Actions by commit SHA with a version comment.
 
 ## 3. Commits & Releases

@@ -471,8 +471,16 @@ class ExposedPlaybackHistoryRepository(
         val safeLimit = filter.limit.coerceAtLeast(0)
         val safeOffset = filter.offset.coerceAtLeast(0)
         val hasEmptySet =
-            listOfNotNull(filter.userIds, filter.ratingKeys, filter.librarySectionKeys, filter.mediaTypes)
-                .any { it.isEmpty() }
+            listOfNotNull(
+                filter.userIds,
+                filter.ratingKeys,
+                filter.librarySectionKeys,
+                filter.mediaTypes,
+                filter.streamDecisions,
+                filter.transcodeCauses,
+                filter.players,
+                filter.platforms,
+            ).any { it.isEmpty() }
         if (hasEmptySet) {
             return Either.Right(HistoryPage(emptyList(), 0L, safeLimit, safeOffset))
         }
@@ -493,10 +501,7 @@ class ExposedPlaybackHistoryRepository(
                     HistorySortField.TITLE -> displayTitleSortExpressions()
                 }
 
-            val needsPostFilter =
-                !filter.transcodeCause.isNullOrBlank() ||
-                    !filter.player.isNullOrBlank() ||
-                    !filter.platform.isNullOrBlank()
+            val needsPostFilter = hasPostFilterCriteria(filter)
 
             if (!needsPostFilter) {
                 val totalCount =
@@ -1246,6 +1251,9 @@ class ExposedPlaybackHistoryRepository(
         filter.mediaType?.let { predicates += PlaybackHistoryTable.mediaType eq it }
         filter.librarySectionKey?.let { predicates += PlaybackHistoryTable.librarySectionKey eq it }
         filter.streamDecision?.let { predicates += buildStreamDecisionCondition(it) }
+        filter.streamDecisions?.takeIf { it.isNotEmpty() }?.let { decisions ->
+            predicates += decisions.map(::buildStreamDecisionCondition).reduce { acc, next -> acc or next }
+        }
         filter.fromMs?.let { predicates += PlaybackHistoryTable.stoppedAtMs greaterEq it }
         filter.toMs?.let { predicates += PlaybackHistoryTable.stoppedAtMs lessEq it }
         filter.ratingKeys?.let { predicates += PlaybackHistoryTable.ratingKey inList it }
@@ -1253,18 +1261,8 @@ class ExposedPlaybackHistoryRepository(
         filter.mediaTypes?.let { predicates += PlaybackHistoryTable.mediaType inList it }
         filter.startedFromMs?.let { predicates += PlaybackHistoryTable.startedAtMs greaterEq it }
         filter.startedBeforeMs?.let { predicates += PlaybackHistoryTable.startedAtMs less it }
-        filter.transcodeCause?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }?.let { causeCode ->
-            val escaped = escapeLikePattern(causeCode)
-            val persistedMatch =
-                (PlaybackHistoryTable.transcodeCauses eq causeCode) or
-                    (PlaybackHistoryTable.transcodeCauses like LikePattern("$escaped,%", escapeChar = '\\')) or
-                    (PlaybackHistoryTable.transcodeCauses like LikePattern("%,$escaped", escapeChar = '\\')) or
-                    (PlaybackHistoryTable.transcodeCauses like LikePattern("%,$escaped,%", escapeChar = '\\'))
-            predicates +=
-                (PlaybackHistoryTable.streamDecision.lowerCase() neq "direct_play") and
-                (PlaybackHistoryTable.streamDecision.lowerCase() neq "directplay") and
-                (PlaybackHistoryTable.transcodeCauses.isNull() or persistedMatch)
-        }
+        filter.transcodeCause?.let { buildTranscodeCausePreFilter(listOf(it)) }?.let { predicates += it }
+        filter.transcodeCauses?.let { buildTranscodeCausePreFilter(it) }?.let { predicates += it }
         filter.q?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
             val pattern = LikePattern("%${escapeLikePattern(raw.lowercase())}%", escapeChar = '\\')
             predicates +=
@@ -1374,39 +1372,88 @@ class ExposedPlaybackHistoryRepository(
     }
 }
 
+private fun buildTranscodeCausePreFilter(rawCauseCodes: Collection<String>): Op<Boolean>? {
+    val normalized = rawCauseCodes.mapNotNull { it.trim().lowercase().takeIf { s -> s.isNotEmpty() } }.distinct()
+    if (normalized.isEmpty()) return null
+    val persistedMatch =
+        normalized
+            .map { causeCode ->
+                val escaped = escapeLikePattern(causeCode)
+                (PlaybackHistoryTable.transcodeCauses eq causeCode) or
+                    (PlaybackHistoryTable.transcodeCauses like LikePattern("$escaped,%", escapeChar = '\\')) or
+                    (PlaybackHistoryTable.transcodeCauses like LikePattern("%,$escaped", escapeChar = '\\')) or
+                    (PlaybackHistoryTable.transcodeCauses like LikePattern("%,$escaped,%", escapeChar = '\\'))
+            }.reduce { acc, next -> acc or next }
+    return (PlaybackHistoryTable.streamDecision.lowerCase() neq "direct_play") and
+        (PlaybackHistoryTable.streamDecision.lowerCase() neq "directplay") and
+        (PlaybackHistoryTable.transcodeCauses.isNull() or persistedMatch)
+}
+
+private fun hasPostFilterCriteria(filter: HistoryFilter): Boolean =
+    !filter.transcodeCause.isNullOrBlank() ||
+        !filter.transcodeCauses.isNullOrEmpty() ||
+        !filter.player.isNullOrBlank() ||
+        !filter.players.isNullOrEmpty() ||
+        !filter.platform.isNullOrBlank() ||
+        !filter.platforms.isNullOrEmpty()
+
 private fun matchesPostFilter(
     record: PlaybackHistoryRecord,
     filter: HistoryFilter,
+): Boolean =
+    matchesTranscodeCauseFilter(record, filter.transcodeCause?.let(::listOf)) &&
+        matchesTranscodeCauseFilter(record, filter.transcodeCauses) &&
+        matchesPlayerFilter(record, filter.player?.let(::listOf)) &&
+        matchesPlayerFilter(record, filter.players) &&
+        matchesPlatformFilter(record, filter.platform?.let(::listOf)) &&
+        matchesPlatformFilter(record, filter.platforms)
+
+private fun matchesTranscodeCauseFilter(
+    record: PlaybackHistoryRecord,
+    rawCauses: Collection<String>?,
 ): Boolean {
-    filter.transcodeCause?.trim()?.takeIf { it.isNotEmpty() }?.let { rawCause ->
-        val expected = TranscodeCause.fromCode(rawCause) ?: return false
-        val causes =
-            if (!record.transcodeCauses.isNullOrBlank()) {
-                TranscodeCauseClassifier.parsePersistedCauses(record.transcodeCauses)
-            } else {
-                TranscodeCauseClassifier.classify(record.streamTech, record.media.mediaType).causes
-            }
-        if (expected !in causes) return false
-    }
-    filter.player?.trim()?.takeIf { it.isNotEmpty() }?.let { expectedPlayer ->
-        val actualPlayer =
-            (
-                record.player.playerProduct?.trim()?.takeIf { it.isNotEmpty() }
-                    ?: record.player.playerName?.trim()?.takeIf { it.isNotEmpty() }
-                    ?: "Unknown"
-            )
-        if (!actualPlayer.equals(expectedPlayer, ignoreCase = true)) return false
-    }
-    filter.platform?.trim()?.takeIf { it.isNotEmpty() }?.let { expectedPlatform ->
-        val actualPlatform =
-            normalizePlatformKey(
-                playerPlatform = record.player.playerPlatform,
-                playerProduct = record.player.playerProduct,
-                playerName = record.player.playerName,
-            )
-        if (!actualPlatform.equals(expectedPlatform, ignoreCase = true)) return false
-    }
-    return true
+    if (rawCauses == null) return true
+    val trimmed = rawCauses.mapNotNull { it.trim().takeIf { s -> s.isNotEmpty() } }
+    if (trimmed.isEmpty()) return true
+    val expected = trimmed.mapNotNull { TranscodeCause.fromCode(it) }.toSet()
+    if (expected.isEmpty()) return false
+    val actual =
+        if (!record.transcodeCauses.isNullOrBlank()) {
+            TranscodeCauseClassifier.parsePersistedCauses(record.transcodeCauses)
+        } else {
+            TranscodeCauseClassifier.classify(record.streamTech, record.media.mediaType).causes
+        }
+    return actual.any { it in expected }
+}
+
+private fun matchesPlayerFilter(
+    record: PlaybackHistoryRecord,
+    rawPlayers: Collection<String>?,
+): Boolean {
+    if (rawPlayers == null) return true
+    val expected = rawPlayers.mapNotNull { it.trim().takeIf { s -> s.isNotEmpty() } }
+    if (expected.isEmpty()) return true
+    val actualPlayer =
+        record.player.playerProduct?.trim()?.takeIf { it.isNotEmpty() }
+            ?: record.player.playerName?.trim()?.takeIf { it.isNotEmpty() }
+            ?: "Unknown"
+    return expected.any { actualPlayer.equals(it, ignoreCase = true) }
+}
+
+private fun matchesPlatformFilter(
+    record: PlaybackHistoryRecord,
+    rawPlatforms: Collection<String>?,
+): Boolean {
+    if (rawPlatforms == null) return true
+    val expected = rawPlatforms.mapNotNull { it.trim().takeIf { s -> s.isNotEmpty() } }
+    if (expected.isEmpty()) return true
+    val actualPlatform =
+        normalizePlatformKey(
+            playerPlatform = record.player.playerPlatform,
+            playerProduct = record.player.playerProduct,
+            playerName = record.player.playerName,
+        )
+    return expected.any { actualPlatform.equals(it, ignoreCase = true) }
 }
 
 private fun populateMergeUpdate(

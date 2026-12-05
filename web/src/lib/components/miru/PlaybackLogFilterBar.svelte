@@ -1,9 +1,10 @@
 <script lang="ts" module>
 	import type { TranscodeCauseCode } from '$api/types';
+	import type { DecisionValue, MediaTypeValue } from '$lib/historySearchShorthand';
 
 	export type PlaybackLogRangePreset = 'all' | '7d' | '30d' | '90d' | '365d' | 'custom';
-	export type MediaFilter = '' | 'movie' | 'episode' | 'track' | 'clip' | 'live_tv';
-	export type DecisionFilter = '' | 'direct_play' | 'direct_stream' | 'transcode' | 'audio_transcode';
+	export type MediaFilter = '' | MediaTypeValue;
+	export type DecisionFilter = '' | DecisionValue;
 	export type SortField = 'stopped_at' | 'title' | 'watched_duration' | 'completion_percent';
 	export type SortDirection = 'asc' | 'desc';
 
@@ -41,6 +42,14 @@
 		if (dec === 'direct_stream') return !VIDEO_ONLY_CAUSES.has(cause);
 		if (dec === 'audio_transcode') return AUDIO_TRANSCODE_CAUSES.has(cause);
 		return true;
+	}
+
+	export function isCauseCompatibleWithDecisions(
+		cause: TranscodeCauseCode,
+		decisions: ReadonlyArray<DecisionValue>
+	): boolean {
+		if (decisions.length === 0) return true;
+		return decisions.some((dec) => isCauseCompatibleWithDecision(cause, dec));
 	}
 </script>
 
@@ -112,6 +121,7 @@
 	type Props = {
 		searchInput: string;
 		onSearchInput: (val: string) => void;
+		onSearchCommit: () => void;
 		onClearSearch: () => void;
 		rangePreset: PlaybackLogRangePreset;
 		customWindowLabel: string | null;
@@ -119,20 +129,20 @@
 		onClearTimeWindow: () => void;
 		showUserFilter: boolean;
 		users: ReadonlyArray<UserSummaryDto>;
-		userId: string;
-		onUserChange: (next: string) => void;
-		mediaType: MediaFilter;
-		onMediaTypeChange: (next: MediaFilter) => void;
-		decision: DecisionFilter;
-		onDecisionChange: (next: DecisionFilter) => void;
-		transcodeCause: TranscodeCauseCode | null;
-		onTranscodeCauseChange: (next: TranscodeCauseCode | null) => void;
+		userIds: ReadonlyArray<string>;
+		onUsersChange: (next: string[]) => void;
+		mediaTypes: ReadonlyArray<MediaTypeValue>;
+		onMediaTypesChange: (next: MediaTypeValue[]) => void;
+		decisions: ReadonlyArray<DecisionValue>;
+		onDecisionsChange: (next: DecisionValue[]) => void;
+		transcodeCauses: ReadonlyArray<TranscodeCauseCode>;
+		onTranscodeCausesChange: (next: TranscodeCauseCode[]) => void;
 		availablePlayers: ReadonlyArray<string>;
-		playerFilter: string | null;
-		onPlayerChange: (next: string | null) => void;
+		playerFilters: ReadonlyArray<string>;
+		onPlayersChange: (next: string[]) => void;
 		availablePlatforms: ReadonlyArray<string>;
-		platformFilter: string | null;
-		onPlatformChange: (next: string | null) => void;
+		platformFilters: ReadonlyArray<string>;
+		onPlatformsChange: (next: string[]) => void;
 		jumpDate: string;
 		maxJumpDate: string;
 		jumpingToDate: boolean;
@@ -148,6 +158,7 @@
 	let {
 		searchInput,
 		onSearchInput,
+		onSearchCommit,
 		onClearSearch,
 		rangePreset,
 		customWindowLabel,
@@ -155,20 +166,20 @@
 		onClearTimeWindow,
 		showUserFilter,
 		users,
-		userId,
-		onUserChange,
-		mediaType,
-		onMediaTypeChange,
-		decision,
-		onDecisionChange,
-		transcodeCause,
-		onTranscodeCauseChange,
+		userIds,
+		onUsersChange,
+		mediaTypes,
+		onMediaTypesChange,
+		decisions,
+		onDecisionsChange,
+		transcodeCauses,
+		onTranscodeCausesChange,
 		availablePlayers,
-		playerFilter,
-		onPlayerChange,
+		playerFilters,
+		onPlayersChange,
 		availablePlatforms,
-		platformFilter,
-		onPlatformChange,
+		platformFilters,
+		onPlatformsChange,
 		jumpDate,
 		maxJumpDate,
 		jumpingToDate,
@@ -201,14 +212,15 @@
 			value: u.id,
 			label: u.displayName || u.username
 		}));
-		if (userId && !list.some((opt) => opt.value === userId)) {
-			return [{ value: userId, label: userId }, ...list];
-		}
-		return list;
+		const knownIds = new Set(list.map((opt) => opt.value));
+		const extra = userIds
+			.filter((id) => id && !knownIds.has(id))
+			.map((id) => ({ value: id, label: id }));
+		return extra.length > 0 ? [...extra, ...list] : list;
 	});
 
 	const causeOptions = $derived<ReadonlyArray<SelectOption<TranscodeCauseCode>>>(
-		ALL_CAUSE_CODES.filter((code) => isCauseCompatibleWithDecision(code, decision)).map((code) => ({
+		ALL_CAUSE_CODES.filter((code) => isCauseCompatibleWithDecisions(code, decisions)).map((code) => ({
 			value: code,
 			label: formatTranscodeCauseLabel(code)
 		}))
@@ -216,7 +228,7 @@
 
 	function buildDistinctTextOptions(
 		values: ReadonlyArray<string>,
-		current: string | null
+		current: ReadonlyArray<string>
 	): ReadonlyArray<SelectOption<string>> {
 		const seen = new Set<string>();
 		const out: SelectOption<string>[] = [];
@@ -228,48 +240,48 @@
 			seen.add(key);
 			out.push({ value: trimmed, label: trimmed });
 		};
-		if (current) add(current);
+		for (const item of current) add(item);
 		for (const item of values) add(item);
 		return out;
 	}
 
-	const playerOptions = $derived(buildDistinctTextOptions(availablePlayers, playerFilter));
-	const platformOptions = $derived(buildDistinctTextOptions(availablePlatforms, platformFilter));
+	const playerOptions = $derived(buildDistinctTextOptions(availablePlayers, playerFilters));
+	const platformOptions = $derived(buildDistinctTextOptions(availablePlatforms, platformFilters));
 
 	const activeFacetCount = $derived(
-		(showUserFilter && userId ? 1 : 0) +
-			(mediaType ? 1 : 0) +
-			(decision ? 1 : 0) +
-			(transcodeCause ? 1 : 0) +
-			(playerFilter ? 1 : 0) +
-			(platformFilter ? 1 : 0)
+		(showUserFilter && userIds.length > 0 ? 1 : 0) +
+			(mediaTypes.length > 0 ? 1 : 0) +
+			(decisions.length > 0 ? 1 : 0) +
+			(transcodeCauses.length > 0 ? 1 : 0) +
+			(playerFilters.length > 0 ? 1 : 0) +
+			(platformFilters.length > 0 ? 1 : 0)
 	);
 
 	const hasCustomWindowChip = $derived(rangePreset === 'custom' && Boolean(customWindowLabel));
 	const hasFacetRow = $derived(
-		hasCustomWindowChip || activeFacetCount > 0 || pendingFacet !== null
+		hasCustomWindowChip || activeFacetCount > 0 || pendingFacet !== null || openFacet !== null
 	);
 
 	function isFacetActive(key: FacetKey): boolean {
 		switch (key) {
 			case 'user':
-				return Boolean(userId);
+				return userIds.length > 0;
 			case 'mediaType':
-				return Boolean(mediaType);
+				return mediaTypes.length > 0;
 			case 'decision':
-				return Boolean(decision);
+				return decisions.length > 0;
 			case 'transcodeCause':
-				return Boolean(transcodeCause);
+				return transcodeCauses.length > 0;
 			case 'player':
-				return Boolean(playerFilter);
+				return playerFilters.length > 0;
 			case 'platform':
-				return Boolean(platformFilter);
+				return platformFilters.length > 0;
 		}
 	}
 
 	async function activateFacet(key: FacetKey) {
-		if (key === 'transcodeCause' && decision === 'direct_play') {
-			onDecisionChange('');
+		if (key === 'transcodeCause' && decisions.length > 0 && decisions.every((d) => d === 'direct_play')) {
+			onDecisionsChange([]);
 		}
 		suppressMenuCloseFocus = true;
 		menuOpen = false;
@@ -298,22 +310,22 @@
 		if (pendingFacet === key) pendingFacet = null;
 		switch (key) {
 			case 'user':
-				onUserChange('');
+				onUsersChange([]);
 				break;
 			case 'mediaType':
-				onMediaTypeChange('');
+				onMediaTypesChange([]);
 				break;
 			case 'decision':
-				onDecisionChange('');
+				onDecisionsChange([]);
 				break;
 			case 'transcodeCause':
-				onTranscodeCauseChange(null);
+				onTranscodeCausesChange([]);
 				break;
 			case 'player':
-				onPlayerChange(null);
+				onPlayersChange([]);
 				break;
 			case 'platform':
-				onPlatformChange(null);
+				onPlatformsChange([]);
 				break;
 		}
 	}
@@ -337,11 +349,29 @@
 				type="search"
 				use:searchShortcut
 				value={searchInput}
-				oninput={(e) => onSearchInput(e.currentTarget.value)}
-				placeholder="Search title, show, artist…"
+				oninput={(e) => {
+					const input = e.currentTarget;
+					onSearchInput(input.value);
+					if (input.value !== searchInput) {
+						input.value = searchInput;
+					}
+				}}
+				onkeydown={(e) => {
+					if (e.key === 'Enter') {
+						e.preventDefault();
+						const input = e.currentTarget;
+						onSearchCommit();
+						if (input.value !== searchInput) {
+							input.value = searchInput;
+						}
+					}
+				}}
+				placeholder={isNarrow.current
+					? 'Search title, show, artist…'
+					: 'Search title, show, artist… or decision:transcode'}
 				aria-label="Search playback history"
 				aria-keyshortcuts="/"
-				title="Press / to focus search"
+				title="Press / to focus · Shorthand: decision:, type:, cause:, player:, platform:"
 				class={cn(
 					'h-9 w-full rounded-lg border border-input-border bg-surface pl-9 text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring [&::-webkit-search-cancel-button]:hidden',
 					searchInput ? 'pr-9' : 'pr-3 sm:pr-10'
@@ -447,7 +477,11 @@
 									<User class="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
 									<span>User</span>
 								</span>
-								{#if userId}
+								{#if userIds.length > 1}
+									<span class="inline-flex h-4 min-w-4 items-center justify-center rounded bg-cyan-soft px-1 font-mono text-[11px] font-semibold text-cyan-hi tabular-nums">
+										{userIds.length}
+									</span>
+								{:else if userIds.length === 1}
 									<Check class="h-3.5 w-3.5 shrink-0 text-cyan-hi" aria-hidden="true" />
 								{/if}
 							</DropdownMenu.Item>
@@ -461,7 +495,11 @@
 								<Film class="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
 								<span>Media Type</span>
 							</span>
-							{#if mediaType}
+							{#if mediaTypes.length > 1}
+								<span class="inline-flex h-4 min-w-4 items-center justify-center rounded bg-cyan-soft px-1 font-mono text-[11px] font-semibold text-cyan-hi tabular-nums">
+									{mediaTypes.length}
+								</span>
+							{:else if mediaTypes.length === 1}
 								<Check class="h-3.5 w-3.5 shrink-0 text-cyan-hi" aria-hidden="true" />
 							{/if}
 						</DropdownMenu.Item>
@@ -474,7 +512,11 @@
 								<Layers class="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
 								<span>Stream Decision</span>
 							</span>
-							{#if decision}
+							{#if decisions.length > 1}
+								<span class="inline-flex h-4 min-w-4 items-center justify-center rounded bg-cyan-soft px-1 font-mono text-[11px] font-semibold text-cyan-hi tabular-nums">
+									{decisions.length}
+								</span>
+							{:else if decisions.length === 1}
 								<Check class="h-3.5 w-3.5 shrink-0 text-cyan-hi" aria-hidden="true" />
 							{/if}
 						</DropdownMenu.Item>
@@ -489,7 +531,11 @@
 								<Cpu class="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
 								<span>Transcode Cause</span>
 							</span>
-							{#if transcodeCause}
+							{#if transcodeCauses.length > 1}
+								<span class="inline-flex h-4 min-w-4 items-center justify-center rounded bg-cyan-soft px-1 font-mono text-[11px] font-semibold text-cyan-hi tabular-nums">
+									{transcodeCauses.length}
+								</span>
+							{:else if transcodeCauses.length === 1}
 								<Check class="h-3.5 w-3.5 shrink-0 text-cyan-hi" aria-hidden="true" />
 							{/if}
 						</DropdownMenu.Item>
@@ -502,7 +548,11 @@
 								<Monitor class="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
 								<span>Player</span>
 							</span>
-							{#if playerFilter}
+							{#if playerFilters.length > 1}
+								<span class="inline-flex h-4 min-w-4 items-center justify-center rounded bg-cyan-soft px-1 font-mono text-[11px] font-semibold text-cyan-hi tabular-nums">
+									{playerFilters.length}
+								</span>
+							{:else if playerFilters.length === 1}
 								<Check class="h-3.5 w-3.5 shrink-0 text-cyan-hi" aria-hidden="true" />
 							{/if}
 						</DropdownMenu.Item>
@@ -515,7 +565,11 @@
 								<Smartphone class="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
 								<span>Platform</span>
 							</span>
-							{#if platformFilter}
+							{#if platformFilters.length > 1}
+								<span class="inline-flex h-4 min-w-4 items-center justify-center rounded bg-cyan-soft px-1 font-mono text-[11px] font-semibold text-cyan-hi tabular-nums">
+									{platformFilters.length}
+								</span>
+							{:else if platformFilters.length === 1}
 								<Check class="h-3.5 w-3.5 shrink-0 text-cyan-hi" aria-hidden="true" />
 							{/if}
 						</DropdownMenu.Item>
@@ -622,14 +676,14 @@
 				</span>
 			{/if}
 
-			{#if showUserFilter && (userId || pendingFacet === 'user')}
+			{#if showUserFilter && (userIds.length > 0 || pendingFacet === 'user' || openFacet === 'user')}
 				<FilterFacetPill
 					label="User"
-					value={userId}
+					values={userIds}
 					options={userOptions}
 					onchange={(next) => {
-						pendingFacet = null;
-						onUserChange(next);
+						if (next.length > 0) pendingFacet = null;
+						onUsersChange(next);
 					}}
 					onremove={() => removeFacet('user')}
 					open={openFacet === 'user'}
@@ -642,14 +696,14 @@
 				/>
 			{/if}
 
-			{#if mediaType || pendingFacet === 'mediaType'}
+			{#if mediaTypes.length > 0 || pendingFacet === 'mediaType' || openFacet === 'mediaType'}
 				<FilterFacetPill
 					label="Type"
-					value={mediaType}
+					values={mediaTypes}
 					options={MEDIA_TYPE_OPTIONS}
 					onchange={(next) => {
-						pendingFacet = null;
-						onMediaTypeChange(next);
+						if (next.length > 0) pendingFacet = null;
+						onMediaTypesChange(next);
 					}}
 					onremove={() => removeFacet('mediaType')}
 					open={openFacet === 'mediaType'}
@@ -661,14 +715,14 @@
 				/>
 			{/if}
 
-			{#if decision || pendingFacet === 'decision'}
+			{#if decisions.length > 0 || pendingFacet === 'decision' || openFacet === 'decision'}
 				<FilterFacetPill
 					label="Decision"
-					value={decision}
+					values={decisions}
 					options={DECISION_OPTIONS}
 					onchange={(next) => {
-						pendingFacet = null;
-						onDecisionChange(next);
+						if (next.length > 0) pendingFacet = null;
+						onDecisionsChange(next);
 					}}
 					onremove={() => removeFacet('decision')}
 					open={openFacet === 'decision'}
@@ -680,14 +734,14 @@
 				/>
 			{/if}
 
-			{#if transcodeCause || pendingFacet === 'transcodeCause'}
+			{#if transcodeCauses.length > 0 || pendingFacet === 'transcodeCause' || openFacet === 'transcodeCause'}
 				<FilterFacetPill
 					label="Cause"
-					value={transcodeCause ?? ''}
+					values={transcodeCauses}
 					options={causeOptions}
 					onchange={(next) => {
-						pendingFacet = null;
-						onTranscodeCauseChange(next ? (next as TranscodeCauseCode) : null);
+						if (next.length > 0) pendingFacet = null;
+						onTranscodeCausesChange(next);
 					}}
 					onremove={() => removeFacet('transcodeCause')}
 					open={openFacet === 'transcodeCause'}
@@ -699,14 +753,14 @@
 				/>
 			{/if}
 
-			{#if playerFilter || pendingFacet === 'player'}
+			{#if playerFilters.length > 0 || pendingFacet === 'player' || openFacet === 'player'}
 				<FilterFacetPill
 					label="Player"
-					value={playerFilter ?? ''}
+					values={playerFilters}
 					options={playerOptions}
 					onchange={(next) => {
-						pendingFacet = null;
-						onPlayerChange(next || null);
+						if (next.length > 0) pendingFacet = null;
+						onPlayersChange(next);
 					}}
 					onremove={() => removeFacet('player')}
 					open={openFacet === 'player'}
@@ -719,14 +773,14 @@
 				/>
 			{/if}
 
-			{#if platformFilter || pendingFacet === 'platform'}
+			{#if platformFilters.length > 0 || pendingFacet === 'platform' || openFacet === 'platform'}
 				<FilterFacetPill
 					label="Platform"
-					value={platformFilter ?? ''}
+					values={platformFilters}
 					options={platformOptions}
 					onchange={(next) => {
-						pendingFacet = null;
-						onPlatformChange(next || null);
+						if (next.length > 0) pendingFacet = null;
+						onPlatformsChange(next);
 					}}
 					onremove={() => removeFacet('platform')}
 					open={openFacet === 'platform'}

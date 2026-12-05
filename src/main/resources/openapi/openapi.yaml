@@ -3727,15 +3727,33 @@ paths:
         - name: userId
           in: query
           required: false
-          description: Canonical Miru `accountId` or media server `users.id`; linked accounts match across all linked media user profiles
+          style: form
+          explode: true
+          description: >-
+            Canonical Miru `accountId` or media server `users.id` (may be repeated up to 50 times, matched with OR);
+            linked accounts match across all linked media user profiles
           schema:
-            type: string
+            oneOf:
+              - type: string
+              - type: array
+                maxItems: 50
+                items:
+                  type: string
         - name: mediaType
           in: query
           required: false
+          style: form
+          explode: true
+          description: Media type filter (may be repeated up to 50 times, matched with OR)
           schema:
-            type: string
-            enum: [movie, episode, track, clip, live_tv]
+            oneOf:
+              - type: string
+                enum: [movie, episode, track, clip, live_tv]
+              - type: array
+                maxItems: 50
+                items:
+                  type: string
+                  enum: [movie, episode, track, clip, live_tv]
         - name: libraryId
           in: query
           required: false
@@ -3744,9 +3762,18 @@ paths:
         - name: decision
           in: query
           required: false
+          style: form
+          explode: true
+          description: Effective stream decision filter (may be repeated up to 50 times, matched with OR)
           schema:
-            type: string
-            enum: [direct_play, direct_stream, audio_transcode, transcode]
+            oneOf:
+              - type: string
+                enum: [direct_play, direct_stream, audio_transcode, transcode]
+              - type: array
+                maxItems: 50
+                items:
+                  type: string
+                  enum: [direct_play, direct_stream, audio_transcode, transcode]
         - name: from
           in: query
           required: false
@@ -3770,21 +3797,44 @@ paths:
         - name: transcodeCause
           in: query
           required: false
-          description: Filter by canonical transcode root-cause code (matches persisted causes and legacy rows)
+          style: form
+          explode: true
+          description: >-
+            Filter by canonical transcode root-cause code (may be repeated up to 50 times, matched with OR; matches
+            persisted causes and legacy rows)
           schema:
-            $ref: '#/components/schemas/TranscodeCauseCode'
+            oneOf:
+              - $ref: '#/components/schemas/TranscodeCauseCode'
+              - type: array
+                maxItems: 50
+                items:
+                  $ref: '#/components/schemas/TranscodeCauseCode'
         - name: player
           in: query
           required: false
-          description: Filter by normalized player display name (consistent with client stats)
+          style: form
+          explode: true
+          description: Filter by normalized player display name (may be repeated up to 50 times, matched with OR; consistent with client stats)
           schema:
-            type: string
+            oneOf:
+              - type: string
+              - type: array
+                maxItems: 50
+                items:
+                  type: string
         - name: platform
           in: query
           required: false
-          description: Filter by normalized platform / OS name
+          style: form
+          explode: true
+          description: Filter by normalized platform / OS name (may be repeated up to 50 times, matched with OR)
           schema:
-            type: string
+            oneOf:
+              - type: string
+              - type: array
+                maxItems: 50
+                items:
+                  type: string
         - name: sortBy
           in: query
           required: false

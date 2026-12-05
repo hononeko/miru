@@ -25,14 +25,17 @@
 	import PlayDetailContent from '$components/miru/PlayDetailContent.svelte';
 	import HistoryAnalyticsSection from '$components/miru/HistoryAnalyticsSection.svelte';
 	import PlaybackLogFilterBar, {
-		isCauseCompatibleWithDecision,
+		isCauseCompatibleWithDecisions,
 		VIDEO_ONLY_CAUSES,
-		type DecisionFilter,
-		type MediaFilter,
 		type PlaybackLogRangePreset,
 		type SortDirection,
 		type SortField
 	} from '$components/miru/PlaybackLogFilterBar.svelte';
+	import {
+		extractHistorySearchTokens,
+		type DecisionValue,
+		type MediaTypeValue
+	} from '$lib/historySearchShorthand';
 	import type { TranscodeCauseDrilldown } from '$components/miru/TranscodeCausesPanel.svelte';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import ServerFilterBar from '$components/miru/ServerFilterBar.svelte';
@@ -103,6 +106,44 @@
 		totalPages: number;
 	}
 
+	const SEARCH_DEBOUNCE_MS = 500;
+	const VALID_MEDIA_TYPES = new Set<MediaTypeValue>(['movie', 'episode', 'track', 'clip', 'live_tv']);
+	const VALID_DECISIONS = new Set<DecisionValue>([
+		'direct_play',
+		'direct_stream',
+		'audio_transcode',
+		'transcode'
+	]);
+
+	function toQueryParam<T extends string>(values: ReadonlyArray<T>): T | T[] | undefined {
+		if (values.length === 0) return undefined;
+		return values.length === 1 ? values[0] : [...values];
+	}
+
+	function mergeUnique<T extends string>(
+		current: ReadonlyArray<T>,
+		added: ReadonlyArray<T>,
+		caseInsensitive = false
+	): T[] {
+		const next = [...current];
+		for (const item of added) {
+			const trimmed = item.trim() as T;
+			if (!trimmed) continue;
+			const exists = caseInsensitive
+				? next.some((existing) => existing.toLowerCase() === trimmed.toLowerCase())
+				: next.includes(trimmed);
+			if (!exists) next.push(trimmed);
+		}
+		return next;
+	}
+
+	function normalizeDistinctStrings(
+		values: ReadonlyArray<string>,
+		caseInsensitive = false
+	): string[] {
+		return mergeUnique([], values, caseInsensitive);
+	}
+
 	let pageNum = $state(1);
 	let pageSize = $state(25);
 	let jumpError = $state<string | null>(null);
@@ -110,16 +151,16 @@
 	let searchInput = $state('');
 	let q = $state('');
 	let selectedServerId = $state<string | null>(null);
-	let userId = $state('');
-	let mediaType = $state<MediaFilter>('');
-	let decision = $state<DecisionFilter>('');
+	let userIds = $state<string[]>([]);
+	let mediaTypes = $state<MediaTypeValue[]>([]);
+	let decisions = $state<DecisionValue[]>([]);
 	// Plays stopped within these inclusive ISO-8601 bounds, e.g. a range preset, analytics drill-down, or heatmap hour
 	let rangePreset = $state<PlaybackLogRangePreset>('all');
 	let fromIso = $state<string | null>(null);
 	let toIso = $state<string | null>(null);
-	let transcodeCause = $state<TranscodeCauseCode | null>(null);
-	let playerFilter = $state<string | null>(null);
-	let platformFilter = $state<string | null>(null);
+	let transcodeCauses = $state<TranscodeCauseCode[]>([]);
+	let playerFilters = $state<string[]>([]);
+	let platformFilters = $state<string[]>([]);
 	let sortBy = $state<SortField>('stopped_at');
 	let sortDir = $state<SortDirection>('desc');
 	let pageJumpInput = $state<string | number>('1');
@@ -171,14 +212,99 @@
 		cancelPlaybackLogScroll = null;
 	});
 
+	function reconcileDecisionsForCauses(
+		nextCauses: ReadonlyArray<TranscodeCauseCode>,
+		currentDecisions: ReadonlyArray<DecisionValue>
+	): DecisionValue[] {
+		if (nextCauses.length === 0 || currentDecisions.length === 0) {
+			return [...currentDecisions];
+		}
+		const allCompatible = nextCauses.every((cause) =>
+			isCauseCompatibleWithDecisions(cause, currentDecisions)
+		);
+		if (allCompatible) return [...currentDecisions];
+		const withoutDirectPlay = currentDecisions.filter((d) => d !== 'direct_play');
+		if (
+			withoutDirectPlay.length > 0 &&
+			nextCauses.every((cause) => isCauseCompatibleWithDecisions(cause, withoutDirectPlay))
+		) {
+			return withoutDirectPlay;
+		}
+		if (nextCauses.some((cause) => VIDEO_ONLY_CAUSES.has(cause))) {
+			return mergeUnique(withoutDirectPlay, ['transcode']);
+		}
+		return [];
+	}
+
+	function applySearchShorthand(raw: string, mode: 'typing' | 'commit'): boolean {
+		const parsed = extractHistorySearchTokens(raw, {
+			mode,
+			allowUserFilter: authStore.isAdmin,
+			users,
+			availablePlayers,
+			availablePlatforms
+		});
+		if (!parsed.hasPromotion) return false;
+
+		if (debounceTimer) {
+			clearTimeout(debounceTimer);
+			debounceTimer = null;
+		}
+		const { promoted } = parsed;
+		if (promoted.userIds.length > 0) {
+			userIds = mergeUnique(userIds, promoted.userIds);
+		}
+		if (promoted.mediaTypes.length > 0) {
+			mediaTypes = mergeUnique(mediaTypes, promoted.mediaTypes);
+		}
+		let nextDecisions = decisions;
+		if (promoted.decisions.length > 0) {
+			nextDecisions = mergeUnique(decisions, promoted.decisions);
+		}
+		let nextCauses = transcodeCauses;
+		if (promoted.transcodeCauses.length > 0) {
+			nextCauses = mergeUnique(transcodeCauses, promoted.transcodeCauses);
+			nextDecisions = reconcileDecisionsForCauses(nextCauses, nextDecisions);
+		} else if (promoted.decisions.length > 0) {
+			nextCauses = nextCauses.filter((cause) =>
+				isCauseCompatibleWithDecisions(cause, nextDecisions)
+			);
+		}
+		decisions = nextDecisions;
+		transcodeCauses = nextCauses;
+		if (promoted.players.length > 0) {
+			playerFilters = mergeUnique(playerFilters, promoted.players, true);
+		}
+		if (promoted.platforms.length > 0) {
+			platformFilters = mergeUnique(platformFilters, promoted.platforms, true);
+		}
+		searchInput = parsed.remainingText;
+		q = parsed.remainingText.trim();
+		jumpStatus = null;
+		pageNum = 1;
+		return true;
+	}
+
 	function onSearchInput(val: string) {
+		if (applySearchShorthand(val, 'typing')) return;
 		searchInput = val;
 		jumpStatus = null;
 		if (debounceTimer) clearTimeout(debounceTimer);
 		debounceTimer = setTimeout(() => {
 			q = val.trim();
 			pageNum = 1;
-		}, 250);
+		}, SEARCH_DEBOUNCE_MS);
+	}
+
+	function onSearchCommit() {
+		if (debounceTimer) {
+			clearTimeout(debounceTimer);
+			debounceTimer = null;
+		}
+		if (applySearchShorthand(searchInput, 'commit')) return;
+		q = searchInput.trim();
+		jumpStatus = null;
+		pageNum = 1;
 	}
 
 	function sortByField(field: SortField) {
@@ -207,15 +333,15 @@
 		searchInput = '';
 		q = '';
 		selectedServerId = null;
-		userId = '';
-		mediaType = '';
-		decision = '';
+		userIds = [];
+		mediaTypes = [];
+		decisions = [];
 		rangePreset = 'all';
 		fromIso = null;
 		toIso = null;
-		transcodeCause = null;
-		playerFilter = null;
-		platformFilter = null;
+		transcodeCauses = [];
+		playerFilters = [];
+		platformFilters = [];
 		jumpDate = '';
 		jumpStatus = null;
 		jumpError = null;
@@ -248,32 +374,32 @@
 		pageNum = 1;
 	}
 
-	function onDecisionChange(next: DecisionFilter) {
-		decision = next;
-		if (transcodeCause && !isCauseCompatibleWithDecision(transcodeCause, next)) {
-			transcodeCause = null;
+	function onDecisionsChange(next: DecisionValue[]) {
+		decisions = [...next];
+		transcodeCauses = transcodeCauses.filter((cause) =>
+			isCauseCompatibleWithDecisions(cause, next)
+		);
+		jumpStatus = null;
+		pageNum = 1;
+	}
+
+	function onTranscodeCausesChange(next: TranscodeCauseCode[]) {
+		transcodeCauses = [...next];
+		if (next.length > 0) {
+			decisions = reconcileDecisionsForCauses(next, decisions);
 		}
 		jumpStatus = null;
 		pageNum = 1;
 	}
 
-	function onTranscodeCauseChange(next: TranscodeCauseCode | null) {
-		transcodeCause = next;
-		if (next && !isCauseCompatibleWithDecision(next, decision)) {
-			decision = VIDEO_ONLY_CAUSES.has(next) ? 'transcode' : '';
-		}
+	function onPlayersChange(next: string[]) {
+		playerFilters = normalizeDistinctStrings(next, true);
 		jumpStatus = null;
 		pageNum = 1;
 	}
 
-	function onPlayerChange(next: string | null) {
-		playerFilter = next?.trim() || null;
-		jumpStatus = null;
-		pageNum = 1;
-	}
-
-	function onPlatformChange(next: string | null) {
-		platformFilter = next?.trim() || null;
+	function onPlatformsChange(next: string[]) {
+		platformFilters = normalizeDistinctStrings(next, true);
 		jumpStatus = null;
 		pageNum = 1;
 	}
@@ -284,22 +410,22 @@
 		jumpingToDate = false;
 		searchInput = '';
 		q = '';
-		userId = '';
-		mediaType = '';
+		userIds = [];
+		mediaTypes = [];
 		jumpDate = '';
 		jumpStatus = null;
 		jumpError = null;
 
-		decision = target.scope === 'video_transcode' ? 'transcode' : '';
-		transcodeCause = target.transcodeCause;
+		decisions = target.scope === 'video_transcode' ? ['transcode'] : [];
+		transcodeCauses = [target.transcodeCause];
 
 		const nextPlayer = target.player?.trim() || null;
 		const rawPlatform = target.platform?.trim() || null;
-		playerFilter = nextPlayer;
-		platformFilter =
+		playerFilters = nextPlayer ? [nextPlayer] : [];
+		platformFilters =
 			rawPlatform && (!nextPlayer || rawPlatform.toLowerCase() !== nextPlayer.toLowerCase())
-				? rawPlatform
-				: null;
+				? [rawPlatform]
+				: [];
 
 		fromIso = target.fromMs != null ? new Date(target.fromMs).toISOString() : null;
 		toIso = null;
@@ -321,12 +447,12 @@
 		jumpingToDate = false;
 		searchInput = '';
 		q = '';
-		userId = '';
-		mediaType = '';
-		decision = '';
-		transcodeCause = null;
-		playerFilter = null;
-		platformFilter = null;
+		userIds = [];
+		mediaTypes = [];
+		decisions = [];
+		transcodeCauses = [];
+		playerFilters = [];
+		platformFilters = [];
 		jumpDate = '';
 		jumpStatus = null;
 		jumpError = null;
@@ -430,6 +556,10 @@
 			return;
 		}
 
+		if (liveSearchParsed.impossibleMatch) {
+			jumpStatus = 'No matching plays to jump to';
+			return;
+		}
 		jumpDate = dateStr;
 
 		abortJumpRequest();
@@ -438,14 +568,14 @@
 		const targetSortDir: SortDirection = sortBy === 'stopped_at' ? sortDir : 'desc';
 		const hadTimeWindow = Boolean(fromIso || toIso);
 		const sharedFilters = {
-			q: q || undefined,
+			q: effectiveQ || undefined,
 			serverId: selectedServerId || undefined,
-			userId: authStore.isAdmin ? userId || undefined : undefined,
-			mediaType: mediaType || undefined,
-			decision: decision || undefined,
-			transcodeCause: transcodeCause || undefined,
-			player: playerFilter || undefined,
-			platform: platformFilter || undefined
+			userId: authStore.isAdmin ? toQueryParam(effectiveUserIds) : undefined,
+			mediaType: toQueryParam(effectiveMediaTypes),
+			decision: toQueryParam(effectiveDecisions),
+			transcodeCause: toQueryParam(effectiveTranscodeCauses),
+			player: toQueryParam(effectivePlayers),
+			platform: toQueryParam(effectivePlatforms)
 		};
 
 		jumpingToDate = true;
@@ -551,12 +681,14 @@
 	});
 
 	let lastUrlQ = $state<string | null>(null);
-	let lastUrlUserId = $state<string | null>(null);
+	let lastUrlUserIds = $state<string | null>(null);
+	let lastUrlMediaTypes = $state<string | null>(null);
+	let lastUrlDecisions = $state<string | null>(null);
 	let lastUrlServerId = $state<string | null>(null);
 	let lastUrlWindow = $state<string | null>(null);
-	let lastUrlTranscodeCause = $state<string | null>(null);
-	let lastUrlPlayer = $state<string | null>(null);
-	let lastUrlPlatform = $state<string | null>(null);
+	let lastUrlTranscodeCauses = $state<string | null>(null);
+	let lastUrlPlayers = $state<string | null>(null);
+	let lastUrlPlatforms = $state<string | null>(null);
 	$effect(() => {
 		const paramFrom = isoParam('from');
 		const paramTo = isoParam('to');
@@ -582,11 +714,39 @@
 				jumpToLog = true;
 			}
 		}
-		const paramUserId = page.url.searchParams.get('userId')?.trim() ?? '';
-		if (paramUserId !== lastUrlUserId) {
-			lastUrlUserId = paramUserId;
-			if (paramUserId && authStore.isAdmin) {
-				userId = paramUserId;
+		const paramUserIds = normalizeDistinctStrings(page.url.searchParams.getAll('userId'));
+		const userIdsKey = paramUserIds.join('\u0000');
+		if (userIdsKey !== lastUrlUserIds) {
+			lastUrlUserIds = userIdsKey;
+			if (paramUserIds.length > 0 && authStore.isAdmin) {
+				userIds = paramUserIds;
+				pageNum = 1;
+				jumpToLog = true;
+			}
+		}
+		const paramMediaTypes = normalizeDistinctStrings(
+			page.url.searchParams.getAll('mediaType').map((v) => v.trim().toLowerCase())
+		).filter((v): v is MediaTypeValue => VALID_MEDIA_TYPES.has(v as MediaTypeValue));
+		const mediaTypesKey = paramMediaTypes.join('\u0000');
+		if (mediaTypesKey !== lastUrlMediaTypes) {
+			lastUrlMediaTypes = mediaTypesKey;
+			if (paramMediaTypes.length > 0) {
+				mediaTypes = paramMediaTypes;
+				pageNum = 1;
+				jumpToLog = true;
+			}
+		}
+		const paramDecisions = normalizeDistinctStrings(
+			page.url.searchParams.getAll('decision').map((v) => v.trim().toLowerCase())
+		).filter((v): v is DecisionValue => VALID_DECISIONS.has(v as DecisionValue));
+		const decisionsKey = paramDecisions.join('\u0000');
+		if (decisionsKey !== lastUrlDecisions) {
+			lastUrlDecisions = decisionsKey;
+			if (paramDecisions.length > 0) {
+				decisions = paramDecisions;
+				transcodeCauses = transcodeCauses.filter((cause) =>
+					isCauseCompatibleWithDecisions(cause, paramDecisions)
+				);
 				pageNum = 1;
 				jumpToLog = true;
 			}
@@ -599,33 +759,38 @@
 				pageNum = 1;
 			}
 		}
-		const paramCause = page.url.searchParams.get('transcodeCause')?.trim().toLowerCase() || null;
-		if (paramCause !== lastUrlTranscodeCause) {
-			lastUrlTranscodeCause = paramCause;
-			if (paramCause && paramCause in TRANSCODE_CAUSE_LABELS) {
-				const parsedCause = paramCause as TranscodeCauseCode;
-				transcodeCause = parsedCause;
-				if (!isCauseCompatibleWithDecision(parsedCause, decision)) {
-					decision = '';
-				}
+		const paramCauses = normalizeDistinctStrings(
+			page.url.searchParams.getAll('transcodeCause').map((v) => v.trim().toLowerCase())
+		).filter((v): v is TranscodeCauseCode => v in TRANSCODE_CAUSE_LABELS);
+		const causesKey = paramCauses.join('\u0000');
+		if (causesKey !== lastUrlTranscodeCauses) {
+			lastUrlTranscodeCauses = causesKey;
+			if (paramCauses.length > 0) {
+				transcodeCauses = paramCauses;
+				decisions = reconcileDecisionsForCauses(paramCauses, decisions);
 				pageNum = 1;
 				jumpToLog = true;
 			}
 		}
-		const paramPlayer = page.url.searchParams.get('player')?.trim() || null;
-		if (paramPlayer !== lastUrlPlayer) {
-			lastUrlPlayer = paramPlayer;
-			if (paramPlayer) {
-				playerFilter = paramPlayer;
+		const paramPlayers = normalizeDistinctStrings(page.url.searchParams.getAll('player'), true);
+		const playersKey = paramPlayers.join('\u0000');
+		if (playersKey !== lastUrlPlayers) {
+			lastUrlPlayers = playersKey;
+			if (paramPlayers.length > 0) {
+				playerFilters = paramPlayers;
 				pageNum = 1;
 				jumpToLog = true;
 			}
 		}
-		const paramPlatform = page.url.searchParams.get('platform')?.trim() || null;
-		if (paramPlatform !== lastUrlPlatform) {
-			lastUrlPlatform = paramPlatform;
-			if (paramPlatform) {
-				platformFilter = paramPlatform;
+		const paramPlatforms = normalizeDistinctStrings(
+			page.url.searchParams.getAll('platform'),
+			true
+		);
+		const platformsKey = paramPlatforms.join('\u0000');
+		if (platformsKey !== lastUrlPlatforms) {
+			lastUrlPlatforms = platformsKey;
+			if (paramPlatforms.length > 0) {
+				platformFilters = paramPlatforms;
 				pageNum = 1;
 				jumpToLog = true;
 			}
@@ -669,95 +834,13 @@
 	$effect(() => {
 		if (selectedServerId && serversStore.loaded && !serversStore.byId(selectedServerId)) {
 			selectedServerId = null;
-			userId = '';
+			userIds = [];
 			pageNum = 1;
 		}
 	});
 
 	$effect(() => {
 		pageJumpInput = String(pageNum);
-	});
-
-	const isDefaultLogQuery = $derived(
-		!q &&
-			!userId &&
-			!mediaType &&
-			!decision &&
-			!fromIso &&
-			!toIso &&
-			!transcodeCause &&
-			!playerFilter &&
-			!platformFilter &&
-			pageNum === 1 &&
-			pageSize === 25 &&
-			sortBy === 'stopped_at' &&
-			sortDir === 'desc'
-	);
-
-	const historyLogQuery = createMiruQuery<HistoryLogSnapshot>(() => {
-		const sid = selectedServerId;
-		const isDefault = isDefaultLogQuery;
-		const effectiveUserId = authStore.isAdmin ? userId || undefined : undefined;
-		const curQ = q;
-		const curMediaType = mediaType;
-		const curDecision = decision;
-		const curFrom = fromIso;
-		const curTo = toIso;
-		const curCause = transcodeCause;
-		const curPlayer = playerFilter;
-		const curPlatform = platformFilter;
-		const curSortBy = sortBy;
-		const curSortDir = sortDir;
-		const curPage = pageNum;
-		const curPageSize = pageSize;
-		const key = isDefault
-			? queryKeys.historyLog(sid)
-			: queryKeys.historyLogFiltered(
-					sid,
-					`${curQ}|${effectiveUserId ?? ''}|${curMediaType}|${curDecision}|${curFrom ?? ''}|${curTo ?? ''}|${curCause ?? ''}|${curPlayer ?? ''}|${curPlatform ?? ''}|${curSortBy}|${curSortDir}|${curPage}|${curPageSize}`
-				);
-		return {
-			key,
-			cache: isDefault,
-			enabled: !authStore.isUnlinkedUser,
-			keepPreviousData: true,
-			fallbackError: 'Failed to load playback history',
-			fetcher: (signal) =>
-				api
-					.GET('/api/v1/history', {
-						params: {
-							query: {
-								q: curQ || undefined,
-								serverId: sid || undefined,
-								userId: effectiveUserId,
-								mediaType: curMediaType || undefined,
-								decision: curDecision || undefined,
-								from: curFrom || undefined,
-								to: curTo || undefined,
-								transcodeCause: curCause || undefined,
-								player: curPlayer || undefined,
-								platform: curPlatform || undefined,
-								sortBy: curSortBy,
-								sortDir: curSortDir,
-								page: curPage,
-								pageSize: curPageSize
-							}
-						},
-						signal
-					})
-					.then(unwrap)
-					.then((res) => ({
-						items: res.items,
-						totalCount: res.totalCount,
-						totalPages: res.totalPages
-					})),
-			onSuccess: (res) => {
-				jumpError = null;
-				if (res.totalPages > 0 && pageNum > res.totalPages) {
-					pageNum = res.totalPages;
-				}
-			}
-		};
 	});
 
 	const historyUsersQuery = createMiruQuery<UserSummaryDto[]>(() => {
@@ -797,6 +880,129 @@
 		};
 	});
 
+	const users = $derived(authStore.isAdmin ? (historyUsersQuery.data ?? []) : []);
+	const availablePlayers = $derived(
+		(historyClientOptionsQuery.data?.players ?? [])
+			.map((p) => p.name)
+			.filter((name) => Boolean(name && name !== 'Unknown'))
+	);
+	const availablePlatforms = $derived(
+		(historyClientOptionsQuery.data?.platforms ?? [])
+			.map((p) => p.name)
+			.filter((name) => Boolean(name && name !== 'Unknown'))
+	);
+
+	const liveSearchParsed = $derived.by(() =>
+		extractHistorySearchTokens(q, {
+			mode: 'live',
+			allowUserFilter: authStore.isAdmin,
+			users,
+			availablePlayers,
+			availablePlatforms
+		})
+	);
+	const effectiveQ = $derived(liveSearchParsed.remainingText.trim());
+	const effectiveUserIds = $derived(
+		authStore.isAdmin ? mergeUnique(userIds, liveSearchParsed.promoted.userIds) : []
+	);
+	const effectiveMediaTypes = $derived(
+		mergeUnique(mediaTypes, liveSearchParsed.promoted.mediaTypes)
+	);
+	const effectiveDecisions = $derived(
+		mergeUnique(decisions, liveSearchParsed.promoted.decisions)
+	);
+	const effectiveTranscodeCauses = $derived(
+		mergeUnique(transcodeCauses, liveSearchParsed.promoted.transcodeCauses)
+	);
+	const effectivePlayers = $derived(
+		mergeUnique(playerFilters, liveSearchParsed.promoted.players, true)
+	);
+	const effectivePlatforms = $derived(
+		mergeUnique(platformFilters, liveSearchParsed.promoted.platforms, true)
+	);
+
+	const isDefaultLogQuery = $derived(
+		!effectiveQ &&
+			effectiveUserIds.length === 0 &&
+			effectiveMediaTypes.length === 0 &&
+			effectiveDecisions.length === 0 &&
+			!fromIso &&
+			!toIso &&
+			effectiveTranscodeCauses.length === 0 &&
+			effectivePlayers.length === 0 &&
+			effectivePlatforms.length === 0 &&
+			pageNum === 1 &&
+			pageSize === 25 &&
+			sortBy === 'stopped_at' &&
+			sortDir === 'desc'
+	);
+
+	const historyLogQuery = createMiruQuery<HistoryLogSnapshot>(() => {
+		const sid = selectedServerId;
+		const isDefault = isDefaultLogQuery;
+		const curUserIds = effectiveUserIds;
+		const curQ = effectiveQ;
+		const curMediaTypes = effectiveMediaTypes;
+		const curDecisions = effectiveDecisions;
+		const curFrom = fromIso;
+		const curTo = toIso;
+		const curCauses = effectiveTranscodeCauses;
+		const curPlayers = effectivePlayers;
+		const curPlatforms = effectivePlatforms;
+		const curSortBy = sortBy;
+		const curSortDir = sortDir;
+		const curPage = pageNum;
+		const curPageSize = pageSize;
+		const key = isDefault
+			? queryKeys.historyLog(sid)
+			: queryKeys.historyLogFiltered(
+					sid,
+					`${curQ}|${curUserIds.join(',')}|${curMediaTypes.join(',')}|${curDecisions.join(',')}|${curFrom ?? ''}|${curTo ?? ''}|${curCauses.join(',')}|${curPlayers.join(',')}|${curPlatforms.join(',')}|${curSortBy}|${curSortDir}|${curPage}|${curPageSize}`
+				);
+		return {
+			key,
+			cache: isDefault,
+			enabled: !authStore.isUnlinkedUser && !liveSearchParsed.impossibleMatch,
+			keepPreviousData: true,
+			fallbackError: 'Failed to load playback history',
+			fetcher: (signal) =>
+				api
+					.GET('/api/v1/history', {
+						params: {
+							query: {
+								q: curQ || undefined,
+								serverId: sid || undefined,
+								userId: toQueryParam(curUserIds),
+								mediaType: toQueryParam(curMediaTypes),
+								decision: toQueryParam(curDecisions),
+								from: curFrom || undefined,
+								to: curTo || undefined,
+								transcodeCause: toQueryParam(curCauses),
+								player: toQueryParam(curPlayers),
+								platform: toQueryParam(curPlatforms),
+								sortBy: curSortBy,
+								sortDir: curSortDir,
+								page: curPage,
+								pageSize: curPageSize
+							}
+						},
+						signal
+					})
+					.then(unwrap)
+					.then((res) => ({
+						items: res.items,
+						totalCount: res.totalCount,
+						totalPages: res.totalPages
+					})),
+			onSuccess: (res) => {
+				jumpError = null;
+				if (res.totalPages > 0 && pageNum > res.totalPages) {
+					pageNum = res.totalPages;
+				}
+			}
+		};
+	});
+
 	const detailQuery = createMiruQuery<HistoryDetailResponse>(() => {
 		const id = selectedId;
 		return {
@@ -815,23 +1021,22 @@
 		};
 	});
 
-	const items = $derived(historyLogQuery.data?.items ?? []);
-	const totalCount = $derived(historyLogQuery.data?.totalCount ?? 0);
-	const totalPages = $derived(historyLogQuery.data?.totalPages ?? 0);
-	const hasLoaded = $derived(authStore.isUnlinkedUser || historyLogQuery.hasLoaded);
-	const loading = $derived(historyLogQuery.loading);
-	const refreshing = $derived(historyLogQuery.refreshing);
-	const error = $derived(jumpError ?? historyLogQuery.error);
-	const users = $derived(authStore.isAdmin ? (historyUsersQuery.data ?? []) : []);
-	const availablePlayers = $derived(
-		(historyClientOptionsQuery.data?.players ?? [])
-			.map((p) => p.name)
-			.filter((name) => Boolean(name && name !== 'Unknown'))
+	const items = $derived(liveSearchParsed.impossibleMatch ? [] : (historyLogQuery.data?.items ?? []));
+	const totalCount = $derived(
+		liveSearchParsed.impossibleMatch ? 0 : (historyLogQuery.data?.totalCount ?? 0)
 	);
-	const availablePlatforms = $derived(
-		(historyClientOptionsQuery.data?.platforms ?? [])
-			.map((p) => p.name)
-			.filter((name) => Boolean(name && name !== 'Unknown'))
+	const totalPages = $derived(
+		liveSearchParsed.impossibleMatch ? 0 : (historyLogQuery.data?.totalPages ?? 0)
+	);
+	const hasLoaded = $derived(
+		authStore.isUnlinkedUser || liveSearchParsed.impossibleMatch || historyLogQuery.hasLoaded
+	);
+	const loading = $derived(liveSearchParsed.impossibleMatch ? false : historyLogQuery.loading);
+	const refreshing = $derived(
+		liveSearchParsed.impossibleMatch ? false : historyLogQuery.refreshing
+	);
+	const error = $derived(
+		liveSearchParsed.impossibleMatch ? jumpError : (jumpError ?? historyLogQuery.error)
 	);
 	const customWindowLabel = $derived(
 		rangePreset === 'custom' && (fromIso || toIso) ? formatTimeWindow(fromIso, toIso) : null
@@ -847,24 +1052,24 @@
 			searchInput ||
 				q ||
 				selectedServerId ||
-				userId ||
-				mediaType ||
-				decision ||
+				userIds.length > 0 ||
+				mediaTypes.length > 0 ||
+				decisions.length > 0 ||
 				fromIso ||
 				toIso ||
-				transcodeCause ||
-				playerFilter ||
-				platformFilter
+				transcodeCauses.length > 0 ||
+				playerFilters.length > 0 ||
+				platformFilters.length > 0
 		)
 	);
 	const canClearFilters = $derived(hasActiveFilters || Boolean(jumpDate || jumpStatus));
 	const activeTranscodeFilter = $derived(
-		transcodeCause
+		transcodeCauses.length === 1
 			? {
-					transcodeCause,
-					player: playerFilter,
-					platform: platformFilter,
-					decision
+					transcodeCause: transcodeCauses[0],
+					player: playerFilters.length === 1 ? playerFilters[0] : null,
+					platform: platformFilters.length === 1 ? platformFilters[0] : null,
+					decision: decisions.length === 1 ? decisions[0] : ''
 				}
 			: null
 	);
@@ -905,7 +1110,7 @@
 		{selectedServerId}
 		onchange={(serverId) => {
 			selectedServerId = serverId;
-			userId = '';
+			userIds = [];
 			jumpStatus = null;
 			pageNum = 1;
 		}}
@@ -936,6 +1141,7 @@
 	<PlaybackLogFilterBar
 		{searchInput}
 		{onSearchInput}
+		{onSearchCommit}
 		onClearSearch={clearSearch}
 		{rangePreset}
 		{customWindowLabel}
@@ -943,28 +1149,28 @@
 		onClearTimeWindow={clearTimeWindow}
 		showUserFilter={authStore.isAdmin}
 		{users}
-		{userId}
-		onUserChange={(next) => {
-			userId = next;
+		{userIds}
+		onUsersChange={(next) => {
+			userIds = [...next];
 			jumpStatus = null;
 			pageNum = 1;
 		}}
-		{mediaType}
-		onMediaTypeChange={(next) => {
-			mediaType = next;
+		{mediaTypes}
+		onMediaTypesChange={(next) => {
+			mediaTypes = [...next];
 			jumpStatus = null;
 			pageNum = 1;
 		}}
-		{decision}
-		{onDecisionChange}
-		{transcodeCause}
-		{onTranscodeCauseChange}
+		{decisions}
+		{onDecisionsChange}
+		{transcodeCauses}
+		{onTranscodeCausesChange}
 		{availablePlayers}
-		{playerFilter}
-		{onPlayerChange}
+		{playerFilters}
+		{onPlayersChange}
 		{availablePlatforms}
-		{platformFilter}
-		{onPlatformChange}
+		{platformFilters}
+		{onPlatformsChange}
 		{jumpDate}
 		{maxJumpDate}
 		{jumpingToDate}
@@ -1144,7 +1350,7 @@
 								<td class="whitespace-nowrap px-4 py-3">
 									<div class="flex flex-col items-start gap-0.5">
 										<StatusBadge tone={dec.tone}>{dec.shortLabel}</StatusBadge>
-										{#if transcodeCause && item.primaryTranscodeCause && item.primaryTranscodeCause !== transcodeCause}
+										{#if transcodeCauses.length > 0 && item.primaryTranscodeCause && !transcodeCauses.includes(item.primaryTranscodeCause)}
 											<span class="text-xs text-fg-muted">
 												Primary: {formatTranscodeCauseLabel(item.primaryTranscodeCause)}
 											</span>
@@ -1222,7 +1428,9 @@
 					showUser={authStore.isAdmin}
 					showServer={serversStore.hasMultipleServers || serversStore.isDisconnected(item.serverId)}
 					selected={selectedId === item.id && detailOpen}
-					causeHint={transcodeCause && item.primaryTranscodeCause && item.primaryTranscodeCause !== transcodeCause
+					causeHint={transcodeCauses.length > 0 &&
+					item.primaryTranscodeCause &&
+					!transcodeCauses.includes(item.primaryTranscodeCause)
 						? `Primary: ${formatTranscodeCauseLabel(item.primaryTranscodeCause)}`
 						: null}
 					onopen={() => openDetail(item.id)}

@@ -1422,9 +1422,10 @@ describe('History Activity Overview & Playback Log layout', () => {
 		expect(openSpy).toHaveBeenCalledWith('rk-sev', expect.objectContaining({ preferSeries: true }));
 
 		await fireEvent.click(screen.getByRole('tab', { name: 'Movies' }));
-		expect(screen.getByText('05')).toBeTruthy();
-		expect(screen.getByRole('button', { name: /Akira/ })).toBeTruthy();
-		expect(screen.queryByText('Overflow Sixth')).toBeNull();
+		const moviesPanel = screen.getByRole('tabpanel', { name: 'Movies' });
+		expect(within(moviesPanel).getByText('05')).toBeTruthy();
+		expect(within(moviesPanel).getByRole('button', { name: /Akira/ })).toBeTruthy();
+		expect(within(moviesPanel).queryByText('Overflow Sixth')).toBeNull();
 
 		const movieBtn = screen.getByRole('button', { name: /Dune/ });
 		await fireEvent.click(movieBtn);

@@ -1,10 +1,11 @@
 # Tautulli API
 
-Miru can answer the part of [Tautulli's API](https://docs.tautulli.com/extending-tautulli/api-reference) that [Kometa](https://kometa.wiki) and [Seerr](https://docs.seerr.dev) use, so that they can read from Miru instead of Tautulli. It is off by default.
+Miru can answer the part of [Tautulli's API](https://docs.tautulli.com/extending-tautulli/api-reference) that [Kometa](https://kometa.wiki), [Seerr](https://docs.seerr.dev) and Maintainerr use, so that they can read from Miru instead of Tautulli. It is off by default.
 
 - [Setup](#setup)
   - [Kometa](#kometa)
   - [Seerr](#seerr)
+  - [Maintainerr](#maintainerr)
 - [Commands](#commands)
 - [Differences from Tautulli](#differences-from-tautulli)
 
@@ -47,6 +48,17 @@ Seerr then shows how often a movie or show was played and by whom in its media p
 
 Seerr uses **External URL** for its "Open in Tautulli" button, linking to `{External URL}/info?rating_key=…`. Miru handles `/info?rating_key=…` and opens the item's media details modal on the Playback History page (preserving the destination across login if needed).
 
+### Maintainerr
+
+In Maintainerr's Tautulli settings, enter the direct Miru URL and an
+administrator API key. Use a Miru instance connected to the same Plex server
+as Maintainerr. Verify watch-based rule results with deletion disabled before
+relying on them.
+
+Show and season history follows the current Plex episode hierarchy. Episodes
+removed from Plex may be absent from these grouped results. A Plex hierarchy
+request that fails or returns an incomplete page fails the API request.
+
 ## Commands
 
 `GET /api/v2?apikey=<key>&cmd=<command>`, with answers like `{"response": {"result": "success", "message": null, "data": …}}`.
@@ -54,7 +66,10 @@ Seerr uses **External URL** for its "Open in Tautulli" button, linking to `{Exte
 | Command | Parameters | Used by |
 | --- | --- | --- |
 | `get_home_stats` | `time_range` (days, default 30), `stats_count` (default 10, up to 10,000), `stats_start`, `stats_type` (`plays` or `duration`), `stat_id`, `section_id`, `user_id` | Kometa |
-| `get_history` | `section_id`, `user_id`, `rating_key`, `media_type`, `after`, `before`, `order_column` (`date`, `started`, `stopped`, `duration` or `full_title`), `order_dir`, `start`, `length` (default 25, up to 1,000), `draw` | Kometa, Seerr |
+| `get_history` | `section_id`, `user_id`, `rating_key`, `parent_rating_key`, `grandparent_rating_key`, `media_type`, `after`, `before`, `order_column` (`date`, `started`, `stopped`, `duration` or `full_title`), `order_dir`, `start`, `length` (default 25, up to 1,000), `draw` | Kometa, Seerr, Maintainerr |
+| `get_metadata` | `rating_key` (required) | Maintainerr |
+| `get_children_metadata` | `rating_key` (required) | Maintainerr |
+| `get_users` | | Maintainerr |
 | `get_item_watch_time_stats` | `rating_key` (required), `query_days` | Seerr |
 | `get_item_user_stats` | `rating_key` (required) | Seerr |
 | `get_user_watch_time_stats` | `user_id` (required), `query_days` | Seerr |
@@ -70,7 +85,7 @@ Seerr uses **External URL** for its "Open in Tautulli" button, linking to `{Exte
 
 ## Differences from Tautulli
 
-- **Refused parameters:** a filter that Tautulli has and Miru does not, such as `grandparent_rating_key`, `user` or `search` in `get_history`, or `media_type=collection` in the item commands, is an error (400). Without it, the answer would be about more plays than the tool asked for.
+- **Refused parameters:** a filter that Tautulli has and Miru does not, such as `user` or `search` in `get_history`, or `media_type=collection` in the item commands, is an error (400). Without it, the answer would be about more plays than the tool asked for.
 - **Media server:** answers are about the Plex server Miru is connected to.
 - **Plays:** Miru keeps a resumed play as one, so `grouping` has no effect and `group_count` is always 1. `include_archived` has no effect either, as Miru does not archive users or libraries.
 - **Watch time:** `total_time` and `total_duration` are the time a play was watched. Tautulli's `total_time` is the time from start to stop without the time paused, which is usually close.

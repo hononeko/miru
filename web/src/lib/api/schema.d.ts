@@ -1535,7 +1535,7 @@ export interface paths {
         };
         /**
          * Answer a command of Tautulli's API (administrator API keys only)
-         * @description Only there with ENABLE_TAUTULLI_COMPAT_API=true. Errors have Tautulli's format instead of Problem Details. Filters of Tautulli that Miru does not support are refused rather than ignored. Kometa and Seerr use it. See https://github.com/hononeko/miru/blob/main/docs/tautulli-api.md.
+         * @description Only there with ENABLE_TAUTULLI_COMPAT_API=true. Errors have Tautulli's format instead of Problem Details. Filters of Tautulli that Miru does not support are refused rather than ignored. Kometa, Seerr and Maintainerr use it. See https://github.com/hononeko/miru/blob/main/docs/tautulli-api.md.
          */
         get: operations["tautulliApi"];
         put?: never;
@@ -8812,7 +8812,7 @@ export interface operations {
     tautulliApi: {
         parameters: {
             query: {
-                cmd: "arnold" | "get_history" | "get_home_stats" | "get_item_user_stats" | "get_item_watch_time_stats" | "get_tautulli_info" | "get_user_watch_time_stats" | "status";
+                cmd: "arnold" | "get_children_metadata" | "get_history" | "get_home_stats" | "get_item_user_stats" | "get_item_watch_time_stats" | "get_metadata" | "get_tautulli_info" | "get_user_watch_time_stats" | "get_users" | "status";
                 /** @description Days (get_home_stats) */
                 time_range?: number;
                 /** @description Rows per statistic (get_home_stats) */
@@ -8827,8 +8827,12 @@ export interface operations {
                 section_id?: string;
                 /** @description ID of a Plex account, or several separated by commas. Required by get_user_watch_time_stats, which takes one. */
                 user_id?: string;
-                /** @description Rating key of an item, or several separated by commas in get_history. Required by get_item_watch_time_stats and get_item_user_stats, which take the key of a movie, episode, track, show or artist. */
+                /** @description Rating key of an item, or several separated by commas in get_history. Required by get_item_watch_time_stats and get_item_user_stats, which take the key of a movie, episode, track, show or artist. Also required by get_metadata and get_children_metadata. */
                 rating_key?: string;
+                /** @description Plex season rating key, or up to 50 distinct comma-separated season keys (get_history). */
+                parent_rating_key?: string;
+                /** @description Plex show rating key, or up to 50 distinct comma-separated show keys (get_history). */
+                grandparent_rating_key?: string;
                 /** @description movie, episode, track, clip, live or all, or several separated by commas (get_history). The item commands refuse collection and playlist and ignore other values. */
                 media_type?: string;
                 /** @description Days of each watch time window, separated by commas, where 0 is all time (get_item_watch_time_stats, get_user_watch_time_stats). Each is from 0 to 36500, with at most 50 values. */
@@ -8894,7 +8898,7 @@ export interface operations {
                     "application/json": components["schemas"]["TautulliResponse"];
                 };
             };
-            /** @description The Tautulli API is not enabled */
+            /** @description The Tautulli API is disabled, or the requested Plex item was not found */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -8910,7 +8914,7 @@ export interface operations {
                     "application/json": components["schemas"]["TautulliResponse"];
                 };
             };
-            /** @description The media server is not connected */
+            /** @description The media server is unavailable or returned an incomplete media hierarchy */
             502: {
                 headers: {
                     [name: string]: unknown;

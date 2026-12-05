@@ -21,6 +21,7 @@ import arrow.core.Either
 import arrow.core.left
 import arrow.core.raise.either
 import arrow.core.raise.ensure
+import arrow.core.raise.ensureNotNull
 import arrow.core.right
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.HttpClientEngine
@@ -541,6 +542,48 @@ class PlexMediaServerAdapter(
                 parentSeason = parentSeason,
                 grandparentSeries = grandparentSeries,
             )
+        }
+
+    suspend fun fetchMediaChildren(
+        ratingKey: String,
+        allLeaves: Boolean = false,
+    ): Either<MiruError, List<MediaItemDetails>> =
+        either {
+            validateRatingKey(ratingKey).bind()
+            val path = if (allLeaves) "allLeaves" else "children"
+            val pageSize = 200
+            val children = linkedMapOf<String, MediaItemDetails>()
+            var offset = 0
+            do {
+                val container =
+                    executeJsonGet<PlexLibraryItemsResponse>(
+                        url = "$baseUrl/library/metadata/$ratingKey/$path",
+                        operation = "fetch media children",
+                        notFoundResource = "Media",
+                        notFoundId = ratingKey,
+                    ) {
+                        if (!allLeaves) parameter("excludeAllLeaves", 1)
+                        parameter("X-Plex-Container-Start", offset)
+                        parameter("X-Plex-Container-Size", pageSize)
+                    }.bind().mediaContainer
+                val page = container.metadata.orEmpty()
+                val total = container.totalSize
+                ensure(page.isNotEmpty() || (total ?: offset) <= offset) {
+                    MiruError.UpstreamUnavailable("plex", "Plex returned an incomplete media hierarchy")
+                }
+                for (entry in page) {
+                    val key = ensureNotNull(entry.ratingKey?.takeIf { it.isNotBlank() }) {
+                        MiruError.UpstreamUnavailable("plex", "Plex returned a media child without a rating key")
+                    }
+                    ensure(key !in children) {
+                        MiruError.UpstreamUnavailable("plex", "Plex repeated a child while paging the media hierarchy")
+                    }
+                    children[key] = PlexMapper.mapMediaItemDetails(entry)
+                }
+                offset += page.size
+                val hasMore = if (total == null) page.size >= pageSize else offset < total
+            } while (hasMore)
+            children.values.toList()
         }
 
     override suspend fun fetchMediaSectionKey(ratingKey: String): Either<MiruError, String?> =

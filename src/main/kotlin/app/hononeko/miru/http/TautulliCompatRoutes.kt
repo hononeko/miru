@@ -36,6 +36,7 @@ private val tautulliLogger = LoggerFactory.getLogger("app.hononeko.miru.http.Tau
 
 private const val MAX_DAYS = 36_500
 private const val MAX_QUERY_DAYS_COUNT = 50
+private const val MAX_HIERARCHY_KEYS_COUNT = 50
 private const val MAX_STATS_COUNT = 10_000
 private const val MAX_HISTORY_LENGTH = 1_000
 private const val DEFAULT_HISTORY_LENGTH = 25
@@ -43,12 +44,15 @@ private const val DEFAULT_HISTORY_LENGTH = 25
 private val COMMANDS =
     listOf(
         "arnold",
+        "get_children_metadata",
         "get_history",
         "get_home_stats",
         "get_item_user_stats",
         "get_item_watch_time_stats",
+        "get_metadata",
         "get_tautulli_info",
         "get_user_watch_time_stats",
+        "get_users",
         "status",
     )
 
@@ -64,8 +68,6 @@ private val UNSUPPORTED_PARAMETERS =
         "get_history" to
             listOf(
                 "user",
-                "parent_rating_key",
-                "grandparent_rating_key",
                 "start_date",
                 "transcode_decision",
                 "guid",
@@ -115,6 +117,11 @@ fun Route.tautulliCompatRoutes(
                         rejectUnsupported(command, params)
                         when (command) {
                             "get_tautulli_info" -> TautulliAnswer(tautulliInfoJson(appVersion))
+                            "get_metadata" ->
+                                TautulliAnswer(tautulliCompatService.metadata(requiredId(params, "rating_key")).bind().toTautulliMetadata())
+                            "get_children_metadata" ->
+                                TautulliAnswer(tautulliCompatService.children(requiredId(params, "rating_key")).bind().toTautulliChildren())
+                            "get_users" -> TautulliAnswer(tautulliCompatService.users().bind().toTautulliUsers())
                             "get_home_stats" -> homeStats(params, tautulliCompatService)
                             "get_history" -> history(params, tautulliCompatService, watchedThresholdPercent)
                             "get_item_watch_time_stats" -> itemWatchTimeStats(params, tautulliCompatService)
@@ -213,6 +220,8 @@ private suspend fun Raise<MiruError>.history(
         TautulliHistoryQuery(
             userIds = params.list("user_id"),
             ratingKeys = params.list("rating_key"),
+            parentRatingKeys = hierarchyKeys(params, "parent_rating_key"),
+            grandparentRatingKeys = hierarchyKeys(params, "grandparent_rating_key"),
             sectionIds = params.list("section_id"),
             mediaTypes = mediaTypes?.mapTo(LinkedHashSet()) { if (it == "live") "live_tv" else it },
             after = date(params, "after"),
@@ -279,6 +288,19 @@ private fun Raise<MiruError>.queryDays(params: Parameters): List<Int> {
         days
     }
 }
+
+private fun Raise<MiruError>.hierarchyKeys(
+    params: Parameters,
+    name: String,
+): Set<String>? =
+    params.list(name)?.also { keys ->
+        ensure(keys.size <= MAX_HIERARCHY_KEYS_COUNT) {
+            MiruError.ValidationError("$name may contain at most $MAX_HIERARCHY_KEYS_COUNT distinct rating keys")
+        }
+        ensure(keys.all { key -> key.all { it in '0'..'9' } }) {
+            MiruError.ValidationError("$name must contain numeric rating keys")
+        }
+    }
 
 private fun Parameters.text(name: String): String? = this[name]?.trim()?.takeIf { it.isNotEmpty() }
 

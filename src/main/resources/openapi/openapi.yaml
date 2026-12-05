@@ -4825,7 +4825,7 @@ paths:
       summary: Answer a command of Tautulli's API (administrator API keys only)
       description: >-
         Only there with ENABLE_TAUTULLI_COMPAT_API=true. Errors have Tautulli's format instead of Problem Details.
-        Filters of Tautulli that Miru does not support are refused rather than ignored. Kometa and Seerr use it. See
+        Filters of Tautulli that Miru does not support are refused rather than ignored. Kometa, Seerr and Maintainerr use it. See
         https://github.com/hononeko/miru/blob/main/docs/tautulli-api.md.
       security:
         - TautulliApiKey: []
@@ -4838,12 +4838,15 @@ paths:
             type: string
             enum:
               - arnold
+              - get_children_metadata
               - get_history
               - get_home_stats
               - get_item_user_stats
               - get_item_watch_time_stats
+              - get_metadata
               - get_tautulli_info
               - get_user_watch_time_stats
+              - get_users
               - status
         - name: time_range
           in: query
@@ -4898,7 +4901,18 @@ paths:
           in: query
           description: >-
             Rating key of an item, or several separated by commas in get_history. Required by get_item_watch_time_stats
-            and get_item_user_stats, which take the key of a movie, episode, track, show or artist.
+            and get_item_user_stats, which take the key of a movie, episode, track, show or artist. Also required by
+            get_metadata and get_children_metadata.
+          schema:
+            type: string
+        - name: parent_rating_key
+          in: query
+          description: Plex season rating key, or up to 50 distinct comma-separated season keys (get_history).
+          schema:
+            type: string
+        - name: grandparent_rating_key
+          in: query
+          description: Plex show rating key, or up to 50 distinct comma-separated show keys (get_history).
           schema:
             type: string
         - name: media_type
@@ -5002,7 +5016,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/TautulliResponse'
         '404':
-          description: The Tautulli API is not enabled
+          description: The Tautulli API is disabled, or the requested Plex item was not found
         '500':
           description: Internal error
           content:
@@ -5010,7 +5024,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/TautulliResponse'
         '502':
-          description: The media server is not connected
+          description: The media server is unavailable or returned an incomplete media hierarchy
           content:
             application/json:
               schema:

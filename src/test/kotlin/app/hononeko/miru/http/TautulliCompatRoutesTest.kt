@@ -1,6 +1,8 @@
 package app.hononeko.miru.http
 
 import app.hononeko.miru.MiruJson
+import app.hononeko.miru.adapter.plex.PlexMediaServerAdapter
+import app.hononeko.miru.adapter.plex.createPlexHttpClient
 import app.hononeko.miru.auth.Argon2Params
 import app.hononeko.miru.auth.Argon2idPasswordHasher
 import app.hononeko.miru.auth.AuthService
@@ -50,14 +52,18 @@ import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
 import io.ktor.client.request.cookie
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.parameter
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.headersOf
 import io.ktor.http.isSuccess
 import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
@@ -97,6 +103,7 @@ private class TautulliHarness(
     val users = ExposedUserRepository(dbHandle)
     val accounts = ExposedAuthAccountRepository(dbHandle)
     var serverId: Either<MiruError, String> = SERVER_ID.right()
+    var plexAdapter: PlexMediaServerAdapter? = null
     private val ids = AtomicInteger()
 
     val service =
@@ -107,6 +114,7 @@ private class TautulliHarness(
             serverIdProvider = { serverId },
             clock = { NOW_MS },
             authAccountRepository = accounts,
+            plexAdapter = { plexAdapter },
         )
 
     @Suppress("LongParameterList")
@@ -957,6 +965,133 @@ class TautulliCompatRoutesTest :
             }
         }
 
+        test("serves Maintainerr metadata, children, users and scoped show history") {
+            createTautulliHarness().use { harness ->
+                harness.play("201", "First", mediaType = "episode")
+                harness.play("202", "Second", mediaType = "episode")
+                harness.play("999", "Unrelated")
+                harness.users.upsert(
+                    UserRecord(
+                        id = "u-fallback",
+                        serverId = SERVER_ID,
+                        externalUserId = "1004",
+                        username = "fallback",
+                        createdAtMs = 1_000L,
+                        updatedAtMs = 1_000L,
+                    ),
+                ).shouldBeRight()
+                harness.accounts.insert(
+                    AuthAccountRecord(
+                        id = "acc-alice",
+                        username = "alice-account",
+                        usernameNormalized = "alice-account",
+                        passwordHash = "",
+                        role = "USER",
+                        displayName = "Alice Liddell",
+                        createdAtMs = 1_000L,
+                        updatedAtMs = 1_000L,
+                    ),
+                ).shouldBeRight()
+                harness.accounts.replaceLinkedMediaUserIds("acc-alice", setOf("u-1"), createdAtMs = 3_000L).shouldBeRight()
+                val engine =
+                    MockEngine { request ->
+                        val body =
+                            when (request.url.encodedPath) {
+                                "/library/metadata/404" -> return@MockEngine respond("", HttpStatusCode.NotFound)
+                                "/library/metadata/200" ->
+                                    """
+                                    {"MediaContainer":{"Metadata":[{"ratingKey":"200","type":"show",
+                                    "title":"Series","addedAt":1750000000}]}}
+                                    """.trimIndent()
+                                "/library/metadata/200/children" -> {
+                                    request.url.parameters["excludeAllLeaves"] shouldBe "1"
+                                    """
+                                    {"MediaContainer":{"totalSize":1,"Metadata":[{"ratingKey":"210","type":"season","title":"Season 1"}]}}
+                                    """.trimIndent()
+                                }
+                                "/library/metadata/210/children" ->
+                                    """
+                                    {"MediaContainer":{"totalSize":1,"Metadata":[{"ratingKey":"201","type":"episode","title":"First"}]}}
+                                    """.trimIndent()
+                                "/library/metadata/200/allLeaves" ->
+                                    when (request.url.parameters["X-Plex-Container-Start"]) {
+                                        "0" -> """{"MediaContainer":{"totalSize":2,"Metadata":[{"ratingKey":"201","type":"episode"}]}}"""
+                                        else -> """{"MediaContainer":{"totalSize":2,"Metadata":[{"ratingKey":"202","type":"episode"}]}}"""
+                                    }
+                                "/library/metadata/301/allLeaves" -> """{"MediaContainer":{"totalSize":2,"Metadata":[]}}"""
+                                else -> return@MockEngine respond("", HttpStatusCode.ServiceUnavailable)
+                            }
+                        respond(body, headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()))
+                    }
+                createPlexHttpClient(engine = engine).use { plexClient ->
+                    harness.plexAdapter =
+                        PlexMediaServerAdapter(PlexConfig(baseUrl = "http://plex.local:32400", token = "test-key"), plexClient)
+                    testApplication {
+                        setupTautulliApp(harness)
+                        suspend fun call(command: String, vararg parameters: Pair<String, Any>) =
+                            client.tautulli("apikey" to harness.adminKey, "cmd" to command, *parameters)
+                        val metadata = call("get_metadata", "rating_key" to "200").envelope().data.jsonObject
+                        metadata.getValue("media_type") shouldBe JsonPrimitive("show")
+                        metadata.getValue("added_at") shouldBe JsonPrimitive("1750000000")
+                        val children = call("get_children_metadata", "rating_key" to "200").envelope().data.jsonObject
+                        children.getValue("children_count") shouldBe JsonPrimitive(1)
+                        val child = children.getValue("children_list").jsonArray.single().jsonObject
+                        child.getValue("rating_key") shouldBe JsonPrimitive("210")
+                        child.getValue("added_at") shouldBe JsonPrimitive("")
+                        call("get_metadata", "rating_key" to "404").status shouldBe HttpStatusCode.NotFound
+                        val users =
+                            call("get_users").envelope().data.jsonArray.associate {
+                                val user = it.jsonObject
+                                user.getValue("user_id").jsonPrimitive.int to user.getValue("friendly_name")
+                            }
+                        users.keys shouldBe setOf(1001, 1002, 1003, 1004)
+                        users[1001] shouldBe JsonPrimitive("Alice Liddell")
+                        users[1004] shouldBe JsonPrimitive("fallback")
+                        val show = call("get_history", "grandparent_rating_key" to "200").envelope().data.jsonObject
+                        show.getValue("recordsFiltered") shouldBe JsonPrimitive(2)
+                        val season = call("get_history", "parent_rating_key" to "210").envelope().data.jsonObject
+                        season.getValue("data").jsonArray.single().jsonObject.getValue("rating_key") shouldBe JsonPrimitive(201)
+                        for ((ratingKey, expectedCount) in listOf("201" to 1, "202" to 0)) {
+                            val combined =
+                                call(
+                                    "get_history",
+                                    "rating_key" to ratingKey,
+                                    "parent_rating_key" to "210",
+                                    "grandparent_rating_key" to "200",
+                                ).envelope().data.jsonObject
+                            combined.getValue("recordsFiltered") shouldBe JsonPrimitive(expectedCount)
+                        }
+                        val failure = call("get_history", "grandparent_rating_key" to "300")
+                        failure.status.isSuccess() shouldBe false
+                        failure.envelope().result shouldBe "error"
+                        val incomplete = call("get_history", "grandparent_rating_key" to "301")
+                        incomplete.status shouldBe HttpStatusCode.BadGateway
+                        incomplete.envelope().result shouldBe "error"
+                    }
+                }
+            }
+        }
+
+        test("returns bad gateway for commands that require a disconnected Plex adapter") {
+            createTautulliHarness().use { harness ->
+                testApplication {
+                    setupTautulliApp(harness)
+                    val commands =
+                        listOf(
+                            "get_metadata" to "rating_key",
+                            "get_children_metadata" to "rating_key",
+                            "get_history" to "parent_rating_key",
+                            "get_history" to "grandparent_rating_key",
+                        )
+                    for ((command, parameter) in commands) {
+                        val answer = client.tautulli("apikey" to harness.adminKey, "cmd" to command, parameter to "200")
+                        answer.status shouldBe HttpStatusCode.BadGateway
+                        answer.envelope().result shouldBe "error"
+                    }
+                }
+            }
+        }
+
         test("refuses filters that Miru does not support instead of answering more than asked for") {
             createTautulliHarness().use { harness ->
                 harness.play("11", "Akira", year = 1988)
@@ -964,8 +1099,6 @@ class TautulliCompatRoutesTest :
                     setupTautulliApp(harness)
                     val refused =
                         listOf(
-                            "get_history" to ("grandparent_rating_key" to "200"),
-                            "get_history" to ("parent_rating_key" to "200"),
                             "get_history" to ("user" to "alice"),
                             "get_history" to ("search" to "Akira"),
                             "get_history" to ("guid" to "plex://movie/1"),
@@ -1009,6 +1142,10 @@ class TautulliCompatRoutesTest :
                             "get_history" to ("length" to "1001"),
                             "get_history" to ("start" to "-1"),
                             "get_history" to ("after" to "yesterday"),
+                            "get_history" to ("parent_rating_key" to "210,invalid"),
+                            "get_history" to ("grandparent_rating_key" to "invalid"),
+                            "get_history" to ("parent_rating_key" to (1..51).joinToString(",")),
+                            "get_history" to ("grandparent_rating_key" to (1..51).joinToString(",")),
                             "get_history" to ("order_column" to "ip_address"),
                             "get_history" to ("order_dir" to "up"),
                         )

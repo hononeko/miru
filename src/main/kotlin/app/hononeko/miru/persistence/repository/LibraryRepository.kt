@@ -20,6 +20,7 @@ import app.hononeko.miru.persistence.model.ShowTargetLookup
 import app.hononeko.miru.persistence.model.StaleMediaItemRecord
 import app.hononeko.miru.persistence.model.StaleMediaReportRecord
 import app.hononeko.miru.persistence.model.StaleMediaSort
+import app.hononeko.miru.persistence.model.StorageRoiBucketRecord
 import app.hononeko.miru.persistence.model.TrackTargetLookup
 import app.hononeko.miru.persistence.model.UserLibraryAccessRecord
 import app.hononeko.miru.persistence.table.ActiveSessionsTable
@@ -154,6 +155,12 @@ interface LibraryRepository {
         unwatchedCutoffMs: Long?,
         neverPlayedOnly: Boolean = false,
     ): Either<MiruError.PersistenceError, List<SectionStaleSummaryRecord>> = Either.Right(emptyList())
+
+    suspend fun summarizeStorageRoi(
+        serverId: String? = null,
+        sectionKey: String? = null,
+        fromMs: Long? = null,
+    ): Either<MiruError.PersistenceError, List<StorageRoiBucketRecord>> = Either.Right(emptyList())
 
     suspend fun deleteItemsNotIn(
         serverId: String,
@@ -818,6 +825,101 @@ class ExposedLibraryRepository(
                         )
                 }
                 summaries
+            }.orEmpty()
+        }
+
+    override suspend fun summarizeStorageRoi(
+        serverId: String?,
+        sectionKey: String?,
+        fromMs: Long?,
+    ): Either<MiruError.PersistenceError, List<StorageRoiBucketRecord>> =
+        readDatabase.exposedReadQuery("library_summarize_storage_roi") {
+            val args = mutableListOf<Pair<IColumnType<*>, Any?>>()
+            val normalizedServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
+            val normalizedSectionKey = sectionKey?.trim()?.takeIf { it.isNotEmpty() }
+
+            val historyPredicates = mutableListOf<String>()
+            if (normalizedServerId != null) {
+                args += TextColumnType() to normalizedServerId
+                historyPredicates += "server_id = ?"
+            }
+            if (fromMs != null) {
+                args += LongColumnType() to fromMs
+                historyPredicates += "stopped_at_ms >= ?"
+            }
+            val historyWhere =
+                if (historyPredicates.isEmpty()) {
+                    ""
+                } else {
+                    "WHERE ${historyPredicates.joinToString(" AND ")}"
+                }
+
+            val mediaPredicates = mutableListOf<String>()
+            if (normalizedServerId != null) {
+                args += TextColumnType() to normalizedServerId
+                mediaPredicates += "m.server_id = ?"
+            }
+            if (normalizedSectionKey != null) {
+                args += TextColumnType() to normalizedSectionKey
+                mediaPredicates += "m.section_key = ?"
+            }
+            val mediaWhere =
+                if (mediaPredicates.isEmpty()) {
+                    ""
+                } else {
+                    "WHERE ${mediaPredicates.joinToString(" AND ")}"
+                }
+
+            val sql =
+                """
+                SELECT
+                    m.server_id,
+                    m.section_key,
+                    m.video_resolution,
+                    COUNT(*) AS item_count,
+                    COALESCE(SUM(CASE WHEN m.file_size_bytes > 0 THEN m.file_size_bytes ELSE 0 END), 0) AS total_size_bytes,
+                    COALESCE(
+                        SUM(CASE WHEN COALESCE(p.play_count, 0) > 0 AND m.file_size_bytes > 0 THEN m.file_size_bytes ELSE 0 END),
+                        0
+                    ) AS active_size_bytes,
+                    COALESCE(
+                        SUM(CASE WHEN COALESCE(p.play_count, 0) = 0 AND m.file_size_bytes > 0 THEN m.file_size_bytes ELSE 0 END),
+                        0
+                    ) AS dormant_size_bytes,
+                    COALESCE(SUM(COALESCE(p.play_count, 0)), 0) AS play_count,
+                    COALESCE(SUM(COALESCE(p.watch_duration_sec, 0)), 0) AS watch_duration_sec
+                FROM media_items_cache m
+                LEFT JOIN (
+                    SELECT
+                        server_id,
+                        rating_key,
+                        COUNT(*) AS play_count,
+                        COALESCE(SUM(CASE WHEN watched_duration_sec > 0 THEN watched_duration_sec ELSE 0 END), 0) AS watch_duration_sec
+                    FROM playback_history
+                    $historyWhere
+                    GROUP BY server_id, rating_key
+                ) p ON p.server_id = m.server_id AND p.rating_key = m.rating_key
+                $mediaWhere
+                GROUP BY m.server_id, m.section_key, m.video_resolution
+                ORDER BY m.server_id ASC, m.section_key ASC, COALESCE(m.video_resolution, '') ASC
+                """.trimIndent()
+            exec(sql, args = args, explicitStatementType = StatementType.SELECT) { rs ->
+                val buckets = mutableListOf<StorageRoiBucketRecord>()
+                while (rs.next()) {
+                    buckets +=
+                        StorageRoiBucketRecord(
+                            serverId = rs.getString("server_id"),
+                            sectionKey = rs.getString("section_key"),
+                            videoResolution = rs.getString("video_resolution"),
+                            itemCount = rs.getInt("item_count"),
+                            totalSizeBytes = rs.getLong("total_size_bytes"),
+                            activeSizeBytes = rs.getLong("active_size_bytes"),
+                            dormantSizeBytes = rs.getLong("dormant_size_bytes"),
+                            playCount = rs.getLong("play_count"),
+                            watchDurationSec = rs.getLong("watch_duration_sec"),
+                        )
+                }
+                buckets
             }.orEmpty()
         }
 

@@ -104,6 +104,7 @@ import app.hononeko.miru.persistence.repository.ExposedUserPreferencesRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
 import app.hononeko.miru.persistence.repository.ExposedWebhookDeliveryRepository
 import app.hononeko.miru.persistence.repository.ExposedWebhookTargetRepository
+import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.ScheduledJobRepository
@@ -223,7 +224,7 @@ internal data class CoreServiceWiring(
     val plexRuntimeManager: PlexRuntimeManager,
     val jellyfinRuntimeManager: JellyfinRuntimeManager,
     val mediaServerRegistry: MediaServerRegistry,
-    val libraryRepository: ExposedLibraryRepository,
+    val libraryRepository: LibraryRepository,
     val plexOAuthHttpClient: LazyCloseableHttpClient,
     val plexOAuthService: PlexOAuthService,
     val jellyfinQuickConnectHttpClient: LazyCloseableHttpClient,
@@ -353,7 +354,7 @@ internal fun createServerRuntime(
         )
     val sessionRepository = ExposedAuthSessionRepository(databaseHandle)
     val userPreferencesRepository = ExposedUserPreferencesRepository(databaseHandle)
-    val libraryRepository = ExposedLibraryRepository(databaseHandle)
+    val libraryRepository = ExposedLibraryRepository(databaseHandle).invalidatingStats(statsCache)
     val wrappedPatternsService =
         WrappedPatternsService(
             analyticsQueryRepository = playbackHistoryRepository,
@@ -402,6 +403,8 @@ internal fun createServerRuntime(
             transactionRunner = transactionRunner,
             refreshWrappedPatterns = { wrappedPatternsService.refreshCurrentYearSnapshots() },
             refreshPersonalHighlights = { personalHighlightsService.refreshCurrentSnapshots() },
+            statsCache = statsCache,
+            libraryRepository = libraryRepository,
         )
     val (oidcClient, oidcAuthService) =
         initOidcServices(appConfig, authService, accountRepository, emailLinker, wiring.webhookBundle.rail)
@@ -614,8 +617,12 @@ internal fun createCoreServiceWiring(
     transactionRunner: DatabaseTransactionRunner = ExposedTransactionRunner(databaseHandle),
     refreshWrappedPatterns: (suspend () -> Either<MiruError, String>)? = null,
     refreshPersonalHighlights: (suspend () -> Either<MiruError, String>)? = null,
+    statsCache: StatsResultCache? = null,
+    libraryRepository: LibraryRepository =
+        ExposedLibraryRepository(databaseHandle).let { repo ->
+            if (statsCache != null) repo.invalidatingStats(statsCache) else repo
+        },
 ): CoreServiceWiring {
-    val libraryRepository = ExposedLibraryRepository(databaseHandle)
     val (plexRuntimeManager, jellyfinRuntimeManager, mediaServerRegistry) =
         createMediaServerRuntimes(
             appConfig,
@@ -683,7 +690,12 @@ internal fun createCoreServiceWiring(
             accountRepository,
             webhookBundle.rail,
         )
-    val libraryQueryService = LibraryQueryService(libraryRepository = libraryRepository, mediaServerRepository = mediaServerRepository)
+    val libraryQueryService =
+        LibraryQueryService(
+            libraryRepository = libraryRepository,
+            mediaServerRepository = mediaServerRepository,
+            statsCache = statsCache,
+        )
     val mediaDetailsService =
         createMediaDetailsService(
             plexRuntimeManager,
@@ -829,7 +841,7 @@ private fun createMediaServerRuntimes(
 private fun createMediaDetailsService(
     plexRuntimeManager: PlexRuntimeManager,
     playbackHistoryRepository: PlaybackHistoryRepository,
-    libraryRepository: ExposedLibraryRepository,
+    libraryRepository: LibraryRepository,
     sectionAccessChecker: MediaSectionAccessChecker,
     mediaServerRegistry: MediaServerRegistry,
     mediaServerRepository: MediaServerRepository,
@@ -975,7 +987,7 @@ private fun createWebhookServices(
 internal fun createArtworkProxyService(
     plexRuntimeManager: PlexRuntimeManager,
     userRepository: UserRepository,
-    libraryRepository: ExposedLibraryRepository,
+    libraryRepository: LibraryRepository,
     sectionAccessChecker: MediaSectionAccessChecker,
     mediaServerRegistry: MediaServerRegistry? = null,
     authAccountRepository: AuthAccountRepository? = null,
@@ -1080,7 +1092,7 @@ private fun createStreamsAndUsersService(
     mediaServerRegistry: MediaServerRegistry,
     authAccountRepository: AuthAccountRepository? = null,
     onAccountProfileChanged: (String) -> Unit = {},
-    libraryRepository: ExposedLibraryRepository? = null,
+    libraryRepository: LibraryRepository? = null,
     transactionRunner: DatabaseTransactionRunner = DatabaseTransactionRunner.Noop,
 ): StreamsAndUsersService =
     StreamsAndUsersService(

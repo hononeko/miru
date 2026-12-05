@@ -1,0 +1,112 @@
+<script lang="ts">
+	import type { StorageRoiQualityTierResponse } from '$api/types';
+	import Tag from '$components/ui/Tag.svelte';
+	import {
+		formatRoiActivePercent,
+		formatRoiWatchTime,
+		formatWatchHoursPerTiB
+	} from '$lib/storageRoi';
+	import { cn, formatBytes, formatCount, formatStatPercent, statBarScale } from '$lib/utils';
+
+	type Props = {
+		tiers: ReadonlyArray<StorageRoiQualityTierResponse>;
+		title?: string;
+		subtitle?: string;
+		compact?: boolean;
+		class?: string;
+	};
+
+	let {
+		tiers,
+		title = 'Video Quality Tiers',
+		subtitle = 'Disk share vs. watch-time share across video resolutions',
+		compact = false,
+		class: className = ''
+	}: Props = $props();
+</script>
+
+{#if tiers.length > 0}
+	<div class={cn('flex flex-col gap-3', className)}>
+		<div class="flex flex-wrap items-center justify-between gap-2">
+			<div class="min-w-0">
+				<h3 class="font-heading text-xs font-semibold text-fg-primary sm:text-sm">
+					{title}
+				</h3>
+				{#if !compact && subtitle}
+					<p class="text-xs text-fg-muted">{subtitle}</p>
+				{/if}
+			</div>
+
+			<div class="flex shrink-0 items-center gap-3 text-xs text-fg-secondary">
+				<span class="inline-flex items-center gap-1.5">
+					<span class="h-2 w-2 rounded-full bg-chart-1" aria-hidden="true"></span>
+					Disk share
+				</span>
+				<span class="inline-flex items-center gap-1.5">
+					<span class="h-2 w-2 rounded-full bg-chart-2" aria-hidden="true"></span>
+					Watch share
+				</span>
+			</div>
+		</div>
+
+		<div class="flex flex-col divide-y divide-border rounded-lg border border-border bg-elevated/40">
+			{#each tiers as tier (tier.tier)}
+				<div class={cn('flex flex-col gap-2', compact ? 'px-3 py-2.5' : 'px-3.5 py-3')}>
+					<div class="flex flex-wrap items-center justify-between gap-2">
+						<div class="flex flex-wrap items-center gap-2">
+							<Tag tone="neutral" mono class="px-2 py-0.5 font-semibold">
+								{tier.tier}
+							</Tag>
+							<span class="font-mono text-xs text-fg-secondary tabular-nums">
+								{formatBytes(tier.sizeBytes)}
+							</span>
+							<span class="text-xs text-fg-muted">
+								· {formatCount(tier.itemCount, 'item', 'items')}
+							</span>
+						</div>
+
+						<div class="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-xs tabular-nums">
+							<span class="font-semibold text-fg-primary">
+								{formatWatchHoursPerTiB(tier.watchHoursPerTiB)}
+							</span>
+							<span class="text-fg-secondary">
+								{formatRoiWatchTime(tier.watchDurationSec)} watched
+							</span>
+							<span class="text-fg-muted">
+								{formatRoiActivePercent(tier.activePercent)} active
+							</span>
+						</div>
+					</div>
+
+					<div class="flex flex-col gap-1.5">
+						<div class="flex items-center gap-2.5">
+							<span class="w-12 shrink-0 text-xs font-medium text-fg-muted">Disk</span>
+							<div aria-hidden="true" class="h-2 flex-1 overflow-hidden rounded-full bg-subtle">
+								<div
+									class="h-full w-full origin-left rounded-full bg-chart-1 transition-transform duration-300 ease-[var(--ease-out-quart)] motion-reduce:transition-none"
+									style:transform={statBarScale(tier.sizeSharePercent)}
+								></div>
+							</div>
+							<span class="w-12 shrink-0 text-right font-mono text-xs font-medium text-fg-secondary tabular-nums">
+								{formatStatPercent(tier.sizeSharePercent, 1)}
+							</span>
+						</div>
+
+						<div class="flex items-center gap-2.5">
+							<span class="w-12 shrink-0 text-xs font-medium text-fg-muted">Watch</span>
+							<div aria-hidden="true" class="h-2 flex-1 overflow-hidden rounded-full bg-subtle">
+								<div
+									class="h-full w-full origin-left rounded-full bg-chart-2 transition-transform duration-300 ease-[var(--ease-out-quart)] motion-reduce:transition-none"
+									style:transform={statBarScale(tier.watchSharePercent)}
+								></div>
+							</div>
+							<span class="w-12 shrink-0 text-right font-mono text-xs font-medium text-fg-secondary tabular-nums">
+								{formatStatPercent(tier.watchSharePercent, 1)}
+							</span>
+						</div>
+					</div>
+				</div>
+			{/each}
+		</div>
+	</div>
+{/if}

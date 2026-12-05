@@ -643,6 +643,18 @@ data class SectionStaleSummaryRecord(
     val neverPlayedCount: Int,
 )
 
+data class StorageRoiBucketRecord(
+    val serverId: String,
+    val sectionKey: String,
+    val videoResolution: String?,
+    val itemCount: Int,
+    val totalSizeBytes: Long,
+    val activeSizeBytes: Long,
+    val dormantSizeBytes: Long,
+    val playCount: Long,
+    val watchDurationSec: Long,
+)
+
 data class LibrarySectionRecord(
     val serverId: String,
     val sectionKey: String,

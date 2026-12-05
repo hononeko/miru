@@ -9,6 +9,8 @@ import app.hononeko.miru.analytics.http.UserStatsResponse
 import app.hononeko.miru.analytics.http.WrappedStatsResponse
 import app.hononeko.miru.analytics.service.AnalyticsMetric
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.http.LibraryStorageRoiResponse
+import app.hononeko.miru.http.SectionStorageRoiResponse
 import arrow.core.Either
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -71,6 +73,18 @@ sealed class StatsCacheEndpoint<T : Any>(
         "wrapped",
         WrappedStatsResponse::class.java,
         WrappedStatsResponse.serializer(),
+    )
+
+    object LibraryStorageRoi : StatsCacheEndpoint<LibraryStorageRoiResponse>(
+        "library_storage_roi",
+        LibraryStorageRoiResponse::class.java,
+        LibraryStorageRoiResponse.serializer(),
+    )
+
+    object SectionStorageRoi : StatsCacheEndpoint<SectionStorageRoiResponse>(
+        "section_storage_roi",
+        SectionStorageRoiResponse::class.java,
+        SectionStorageRoiResponse.serializer(),
     )
 }
 

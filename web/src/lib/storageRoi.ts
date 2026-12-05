@@ -1,0 +1,99 @@
+import type { SectionStorageRoiSummaryResponse, StorageRoiRange } from '$api/types';
+import type { SegmentOption } from '$components/ui/SegmentedControl.svelte';
+import { formatDurationSec, formatStatPercent } from '$lib/utils';
+
+export type StorageRoiSortField = 'title' | 'size' | 'watch' | 'roi' | 'active';
+export type StorageRoiSortDirection = 'asc' | 'desc';
+
+export const STORAGE_ROI_RANGE_OPTIONS: ReadonlyArray<SegmentOption<StorageRoiRange>> = [
+	{ value: '30d', label: '30d' },
+	{ value: '90d', label: '90d' },
+	{ value: '365d', label: '365d' },
+	{ value: 'all', label: 'All' }
+];
+
+export const INITIAL_STORAGE_ROI_SORT_DIR: Record<StorageRoiSortField, StorageRoiSortDirection> = {
+	title: 'asc',
+	size: 'desc',
+	watch: 'desc',
+	roi: 'desc',
+	active: 'desc'
+};
+
+export function formatStorageRoiWindowLabel(range: StorageRoiRange): string {
+	switch (range) {
+		case '30d':
+			return 'Last 30 days';
+		case '90d':
+			return 'Last 90 days';
+		case '365d':
+			return 'Last 365 days';
+		case 'all':
+			return 'All time';
+	}
+}
+
+export function formatWatchHoursPerTiB(value: number | null | undefined): string {
+	if (value == null || !Number.isFinite(value) || value < 0) return '—';
+	if (value === 0) return '0 hrs/TiB';
+	if (value < 0.1) return '<0.1 hrs/TiB';
+	if (value < 100) return `${value.toFixed(1)} hrs/TiB`;
+	return `${Math.round(value).toLocaleString('en-US')} hrs/TiB`;
+}
+
+export function formatRoiActivePercent(value: number | null | undefined): string {
+	if (value == null || !Number.isFinite(value) || value < 0) return '—';
+	return formatStatPercent(value, 0);
+}
+
+export function formatRoiWatchTime(seconds: number | null | undefined): string {
+	if (seconds == null || !Number.isFinite(seconds) || seconds <= 0) return '—';
+	return formatDurationSec(seconds);
+}
+
+function compareNullableNumbers(
+	a: number | null | undefined,
+	b: number | null | undefined,
+	direction: StorageRoiSortDirection
+): number {
+	const aValid = a != null && Number.isFinite(a);
+	const bValid = b != null && Number.isFinite(b);
+	if (!aValid && !bValid) return 0;
+	if (!aValid) return 1;
+	if (!bValid) return -1;
+	const diff = a - b;
+	return direction === 'asc' ? diff : -diff;
+}
+
+export function sortStorageRoiSections(
+	sections: ReadonlyArray<SectionStorageRoiSummaryResponse>,
+	field: StorageRoiSortField,
+	direction: StorageRoiSortDirection
+): SectionStorageRoiSummaryResponse[] {
+	const factor = direction === 'asc' ? 1 : -1;
+	return [...sections].sort((a, b) => {
+		let primary = 0;
+		switch (field) {
+			case 'title':
+				primary = a.title.localeCompare(b.title, undefined, { sensitivity: 'base' }) * factor;
+				break;
+			case 'size':
+				primary = (a.totalSizeBytes - b.totalSizeBytes) * factor;
+				break;
+			case 'watch':
+				primary = (a.watchDurationSec - b.watchDurationSec) * factor;
+				break;
+			case 'roi':
+				primary = compareNullableNumbers(a.watchHoursPerTiB, b.watchHoursPerTiB, direction);
+				break;
+			case 'active':
+				primary = compareNullableNumbers(a.activePercent, b.activePercent, direction);
+				break;
+		}
+		if (primary !== 0) return primary;
+		if (b.totalSizeBytes !== a.totalSizeBytes) return b.totalSizeBytes - a.totalSizeBytes;
+		const titleCmp = a.title.localeCompare(b.title, undefined, { sensitivity: 'base' });
+		if (titleCmp !== 0) return titleCmp;
+		return a.sectionKey.localeCompare(b.sectionKey);
+	});
+}

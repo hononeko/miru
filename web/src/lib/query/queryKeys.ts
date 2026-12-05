@@ -3,6 +3,7 @@ import type {
 	HeatmapRange,
 	StaleMediaSort,
 	StatsRange,
+	StorageRoiRange,
 	TerminationAuditSource,
 	TranscodeCausesScope,
 	WebhookDeliveryStatus
@@ -86,8 +87,17 @@ export const queryKeys = {
 
 	librariesHygiene: (serverId: string | null) => `libraries:hygiene:${serverId ?? 'all'}`,
 
+	librariesStorageRoi: (range: StorageRoiRange, serverId: string | null) =>
+		`libraries:storage-roi:${range}:${serverId ?? 'all'}`,
+
 	librarySection: (key: string, serverId: string | null) =>
 		`libraries:section:${serverId ?? 'default'}:${key}`,
+
+	librarySectionStorageRoi: (
+		key: string,
+		serverId: string | null,
+		range: StorageRoiRange
+	) => `libraries:section-storage-roi:${serverId ?? 'default'}:${key}:${range}`,
 
 	libraryStale: (
 		key: string,

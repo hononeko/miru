@@ -54,6 +54,7 @@ import app.hononeko.miru.persistence.model.ShowTargetLookup
 import app.hononeko.miru.persistence.model.StaleMediaItemRecord
 import app.hononeko.miru.persistence.model.StaleMediaReportRecord
 import app.hononeko.miru.persistence.model.StaleMediaSort
+import app.hononeko.miru.persistence.model.StorageRoiBucketRecord
 import app.hononeko.miru.persistence.model.StreamTechRecord
 import app.hononeko.miru.persistence.model.StreamTerminationAuditRecord
 import app.hononeko.miru.persistence.model.TerminationAuditAction
@@ -207,6 +208,7 @@ fun repositoryContractSpec(handleProvider: () -> DatabaseHandle): TestFactory =
         staleMediaOrderingTests { ctx }
         crossLibraryRecentTests { ctx }
         sectionHygieneSummaryTests { ctx }
+        storageRoiSummaryTests { ctx }
         queryIndexTests { ctx }
         cascadeTests { ctx }
         disconnectAndRemoveCascadeTests { ctx }
@@ -3689,6 +3691,224 @@ private fun FunSpecRootScope.sectionHygieneSummaryTests(ctxProvider: () -> Contr
                 .shouldBeEmpty()
         }
     }
+}
+
+private fun FunSpecRootScope.storageRoiSummaryTests(ctxProvider: () -> ContractContext) {
+    context("LibraryRepository storage ROI summary") {
+        test("summarizeStorageRoi aggregates disk footprint, active/dormant bytes, and watch duration") {
+            val ctx = ctxProvider()
+            val dayMs = 86_400_000L
+            val nowMs = 2_000L * dayMs
+            val window90dFromMs = nowMs - 90L * dayMs
+            seedStorageRoiFixtures(ctx, nowMs, dayMs)
+
+            // 90d window across all servers: m-1080-old is dormant in 90d
+            ctx.library.summarizeStorageRoi(fromMs = window90dFromMs).shouldBeRight() shouldContainExactly
+                listOf(
+                    StorageRoiBucketRecord(
+                        serverId = "srv-1",
+                        sectionKey = "sec-movies",
+                        videoResolution = null,
+                        itemCount = 1,
+                        totalSizeBytes = 0L,
+                        activeSizeBytes = 0L,
+                        dormantSizeBytes = 0L,
+                        playCount = 0L,
+                        watchDurationSec = 0L,
+                    ),
+                    StorageRoiBucketRecord(
+                        serverId = "srv-1",
+                        sectionKey = "sec-movies",
+                        videoResolution = "1080",
+                        itemCount = 1,
+                        totalSizeBytes = 10_000_000_000L,
+                        activeSizeBytes = 0L,
+                        dormantSizeBytes = 10_000_000_000L,
+                        playCount = 0L,
+                        watchDurationSec = 0L,
+                    ),
+                    StorageRoiBucketRecord(
+                        serverId = "srv-1",
+                        sectionKey = "sec-movies",
+                        videoResolution = "4k",
+                        itemCount = 2,
+                        totalSizeBytes = 80_000_000_000L,
+                        activeSizeBytes = 50_000_000_000L,
+                        dormantSizeBytes = 30_000_000_000L,
+                        playCount = 2L,
+                        watchDurationSec = 7_200L,
+                    ),
+                    StorageRoiBucketRecord(
+                        serverId = "srv-2",
+                        sectionKey = "sec-music",
+                        videoResolution = null,
+                        itemCount = 1,
+                        totalSizeBytes = 50_000_000L,
+                        activeSizeBytes = 50_000_000L,
+                        dormantSizeBytes = 0L,
+                        playCount = 1L,
+                        watchDurationSec = 300L,
+                    ),
+                )
+
+            // All-time window filtered to srv-1 / sec-movies: m-1080-old becomes active
+            ctx.library
+                .summarizeStorageRoi(serverId = "srv-1", sectionKey = "sec-movies", fromMs = null)
+                .shouldBeRight() shouldContainExactly
+                listOf(
+                    StorageRoiBucketRecord(
+                        serverId = "srv-1",
+                        sectionKey = "sec-movies",
+                        videoResolution = null,
+                        itemCount = 1,
+                        totalSizeBytes = 0L,
+                        activeSizeBytes = 0L,
+                        dormantSizeBytes = 0L,
+                        playCount = 0L,
+                        watchDurationSec = 0L,
+                    ),
+                    StorageRoiBucketRecord(
+                        serverId = "srv-1",
+                        sectionKey = "sec-movies",
+                        videoResolution = "1080",
+                        itemCount = 1,
+                        totalSizeBytes = 10_000_000_000L,
+                        activeSizeBytes = 10_000_000_000L,
+                        dormantSizeBytes = 0L,
+                        playCount = 1L,
+                        watchDurationSec = 5_400L,
+                    ),
+                    StorageRoiBucketRecord(
+                        serverId = "srv-1",
+                        sectionKey = "sec-movies",
+                        videoResolution = "4k",
+                        itemCount = 2,
+                        totalSizeBytes = 80_000_000_000L,
+                        activeSizeBytes = 50_000_000_000L,
+                        dormantSizeBytes = 30_000_000_000L,
+                        playCount = 2L,
+                        watchDurationSec = 7_200L,
+                    ),
+                )
+
+            // Unknown server returns empty list
+            ctx.library.summarizeStorageRoi(serverId = "srv-missing", fromMs = null).shouldBeRight().shouldBeEmpty()
+        }
+    }
+}
+
+private suspend fun seedStorageRoiFixtures(
+    ctx: ContractContext,
+    nowMs: Long,
+    dayMs: Long,
+) {
+    ctx.servers.upsert(sampleServer(id = "srv-1")).shouldBeRight()
+    ctx.servers.upsert(sampleServer(id = "srv-2")).shouldBeRight()
+    ctx.users.upsert(sampleUser(id = "u-1", serverId = "srv-1", externalUserId = "ext-1")).shouldBeRight()
+    ctx.users.upsert(sampleUser(id = "u-2", serverId = "srv-2", externalUserId = "ext-2")).shouldBeRight()
+
+    ctx.library.upsertMediaItems(
+        listOf(
+            // srv-1 / sec-movies: active + dormant 4K, old-play 1080p, and null-size unknown
+            MediaItemCacheRecord(
+                serverId = "srv-1",
+                ratingKey = "m-4k-active",
+                sectionKey = "sec-movies",
+                mediaType = "movie",
+                title = "Dune 4K",
+                tech = MediaItemTechRecord(fileSizeBytes = 50_000_000_000L, videoResolution = "4k"),
+                addedAtMs = nowMs - 200L * dayMs,
+                updatedAtMs = nowMs,
+            ),
+            MediaItemCacheRecord(
+                serverId = "srv-1",
+                ratingKey = "m-4k-dormant",
+                sectionKey = "sec-movies",
+                mediaType = "movie",
+                title = "Unwatched 4K",
+                tech = MediaItemTechRecord(fileSizeBytes = 30_000_000_000L, videoResolution = "4k"),
+                addedAtMs = nowMs - 200L * dayMs,
+                updatedAtMs = nowMs,
+            ),
+            MediaItemCacheRecord(
+                serverId = "srv-1",
+                ratingKey = "m-1080-old",
+                sectionKey = "sec-movies",
+                mediaType = "movie",
+                title = "Old Play 1080p",
+                tech = MediaItemTechRecord(fileSizeBytes = 10_000_000_000L, videoResolution = "1080"),
+                addedAtMs = nowMs - 400L * dayMs,
+                updatedAtMs = nowMs,
+            ),
+            MediaItemCacheRecord(
+                serverId = "srv-1",
+                ratingKey = "m-unknown-zero",
+                sectionKey = "sec-movies",
+                mediaType = "movie",
+                title = "Unknown Size",
+                tech = MediaItemTechRecord(fileSizeBytes = null, videoResolution = null),
+                addedAtMs = nowMs - 10L * dayMs,
+                updatedAtMs = nowMs,
+            ),
+            MediaItemCacheRecord(
+                serverId = "srv-2",
+                ratingKey = "t-flac-1",
+                sectionKey = "sec-music",
+                mediaType = "track",
+                title = "Track One",
+                tech = MediaItemTechRecord(fileSizeBytes = 50_000_000L, videoResolution = null, audioCodec = "flac"),
+                addedAtMs = nowMs - 50L * dayMs,
+                updatedAtMs = nowMs,
+            ),
+        ),
+    ).shouldBeRight() shouldBe 5
+
+    // Two plays on m-4k-active within 90d (total 7200s) — file size must NOT be double counted
+    ctx.history.insert(
+        sampleHistory(
+            id = "h-1",
+            serverId = "srv-1",
+            userId = "u-1",
+            ratingKey = "m-4k-active",
+            sectionKey = "sec-movies",
+            startedAtMs = nowMs - 10L * dayMs,
+            stoppedAtMs = nowMs - 10L * dayMs + 3_600_000L,
+        ).copy(watchedDurationSec = 3_600),
+    ).shouldBeRight()
+    ctx.history.insert(
+        sampleHistory(
+            id = "h-2",
+            serverId = "srv-1",
+            userId = "u-1",
+            ratingKey = "m-4k-active",
+            sectionKey = "sec-movies",
+            startedAtMs = nowMs - 5L * dayMs,
+            stoppedAtMs = nowMs - 5L * dayMs + 3_600_000L,
+        ).copy(watchedDurationSec = 3_600),
+    ).shouldBeRight()
+    ctx.history.insert(
+        sampleHistory(
+            id = "h-3",
+            serverId = "srv-1",
+            userId = "u-1",
+            ratingKey = "m-1080-old",
+            sectionKey = "sec-movies",
+            startedAtMs = nowMs - 200L * dayMs,
+            stoppedAtMs = nowMs - 200L * dayMs + 5_400_000L,
+        ).copy(watchedDurationSec = 5_400),
+    ).shouldBeRight()
+    ctx.history.insert(
+        sampleHistory(
+            id = "h-4",
+            serverId = "srv-2",
+            userId = "u-2",
+            ratingKey = "t-flac-1",
+            sectionKey = "sec-music",
+            mediaType = "track",
+            startedAtMs = nowMs - 2L * dayMs,
+            stoppedAtMs = nowMs - 2L * dayMs + 300_000L,
+        ).copy(watchedDurationSec = 300),
+    ).shouldBeRight()
 }
 
 private fun buildStaleOrderingItems(

@@ -17,7 +17,6 @@ import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.importer.TautulliImporterService
 import app.hononeko.miru.persistence.DatabaseTransactionRunner
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
-import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
@@ -33,7 +32,7 @@ import app.hononeko.miru.service.TautulliCompatService
 internal fun createTautulliCompatService(
     playbackHistoryRepository: PlaybackHistoryRepository,
     userRepository: UserRepository,
-    libraryRepository: ExposedLibraryRepository,
+    libraryRepository: LibraryRepository,
     plexRuntimeManager: PlexRuntimeManager,
     authAccountRepository: AuthAccountRepository?,
 ): TautulliCompatService =

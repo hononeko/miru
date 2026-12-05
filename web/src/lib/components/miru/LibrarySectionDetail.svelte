@@ -12,9 +12,11 @@
 	import type {
 		LibraryStatsResponse,
 		RecentMediaItemResponse,
+		SectionStorageRoiResponse,
 		StaleMediaItemResponse,
 		StaleMediaListResponse,
-		StaleMediaSort
+		StaleMediaSort,
+		StorageRoiRange
 	} from '$api/types';
 	import Tag from '$components/ui/Tag.svelte';
 	import Button from '$components/ui/Button.svelte';
@@ -26,9 +28,17 @@
 	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
 	import SegmentedBar, { type ShareSegment } from '$components/miru/SegmentedBar.svelte';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
+	import StorageRoiQualityTiers from '$components/miru/StorageRoiQualityTiers.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
 	import { groupRecentMediaItems } from '$lib/recentMedia';
+	import {
+		formatRoiActivePercent,
+		formatRoiWatchTime,
+		formatStorageRoiWindowLabel,
+		formatWatchHoursPerTiB,
+		STORAGE_ROI_RANGE_OPTIONS
+	} from '$lib/storageRoi';
 	import {
 		buildStaleMediaCsv,
 		formatStaleDisplayTitle,
@@ -77,9 +87,13 @@
 	// The hygiene report covers the whole server's playback and is only useful to someone who can delete media.
 	const showHygiene = $derived(authStore.isAdmin && activeTab === 'hygiene');
 	const isMusicSection = $derived(stats.section.sectionType.toLowerCase() === 'artist');
+	const isVideoSection = $derived(
+		!isMusicSection && stats.section.sectionType.toLowerCase() !== 'photo'
+	);
 	const STALE_PAGE_SIZE = 100;
 	const STALE_EXPORT_BATCH_SIZE = 500;
 
+	let roiRange = $state<StorageRoiRange>('90d');
 	let unwatchedDays = $state<number>(180);
 	let staleSort = $state<StaleMediaSort>('size_desc');
 	let staleView = $state<StaleViewMode>('table');
@@ -260,6 +274,45 @@
 		const nextParts = nextKey.split(':');
 		return prevParts[2] === nextParts[2] && prevParts[3] === nextParts[3];
 	}
+
+	function sameRoiSection(prevKey: string, nextKey: string): boolean {
+		// libraries:section-storage-roi:<serverId>:<sectionKey>:<range>
+		const prevParts = prevKey.split(':');
+		const nextParts = nextKey.split(':');
+		return prevParts[2] === nextParts[2] && prevParts[3] === nextParts[3];
+	}
+
+	const sectionRoiQuery = createMiruQuery<SectionStorageRoiResponse>(() => {
+		const sectionKey = stats.section.sectionKey;
+		const normalizedServerId = stats.section.serverId?.trim() || null;
+		const range = roiRange;
+		return {
+			key:
+				showHygiene && sectionKey
+					? queryKeys.librarySectionStorageRoi(sectionKey, normalizedServerId, range)
+					: null,
+			enabled: showHygiene && Boolean(sectionKey),
+			keepPreviousData: sameRoiSection,
+			fallbackError: 'Failed to load section storage ROI',
+			fetcher: (signal) =>
+				api
+					.GET('/api/v1/libraries/{id}/storage-roi', {
+						params: {
+							path: { id: sectionKey },
+							query: {
+								range,
+								...(normalizedServerId ? { serverId: normalizedServerId } : {})
+							}
+						},
+						signal
+					})
+					.then(unwrap)
+		};
+	});
+
+	const sectionRoi = $derived(sectionRoiQuery.data);
+	const loadingSectionRoi = $derived(sectionRoiQuery.fetching);
+	const sectionRoiError = $derived(sectionRoiQuery.error);
 
 	const staleQuery = createMiruQuery<StaleMediaListResponse>(() => {
 		const sectionKey = stats.section.sectionKey;
@@ -641,8 +694,79 @@
 		role="tabpanel"
 		id="library-section-panel-hygiene"
 		aria-labelledby="library-section-tab-hygiene"
-		class={cn('flex flex-col gap-4', animateTabPanel && 'animate-panel-in')}
+		class={cn('flex flex-col gap-5', animateTabPanel && 'animate-panel-in')}
 	>
+		<!-- Section Storage ROI Card -->
+		<section
+			use:smoothResize
+			aria-label="Section storage ROI"
+			class="flex flex-col gap-3.5 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none"
+		>
+			<div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+				<div class="min-w-0">
+					<h2 class="font-heading text-sm font-semibold text-fg-primary">
+						Storage ROI · {stats.section.title}
+					</h2>
+					<p class="text-xs text-fg-muted text-pretty">
+						Watch hours vs. disk footprint · {formatStorageRoiWindowLabel(roiRange)}
+					</p>
+				</div>
+				<SegmentedControl
+					options={STORAGE_ROI_RANGE_OPTIONS}
+					value={roiRange}
+					onchange={(next) => (roiRange = next)}
+					label="Section storage ROI watch window"
+					mono
+				/>
+			</div>
+
+			{#if sectionRoiError}
+				<div role="alert" class="rounded-lg border border-danger/50 bg-danger-soft px-3.5 py-2.5 text-xs text-danger">
+					{sectionRoiError}
+				</div>
+			{:else if loadingSectionRoi && !sectionRoi}
+				<div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+					{#each [0, 1, 2] as idx (idx)}
+						<div class="flex flex-col gap-2 rounded-xl border border-border bg-elevated/40 p-3.5">
+							<div class="h-3.5 w-24 animate-pulse rounded bg-subtle"></div>
+							<div class="h-7 w-28 animate-pulse rounded bg-subtle"></div>
+							<div class="h-3.5 w-36 animate-pulse rounded bg-subtle"></div>
+						</div>
+					{/each}
+				</div>
+			{:else if sectionRoi}
+				<div class={cn('flex flex-col gap-3.5 transition-opacity duration-150', loadingSectionRoi && 'opacity-65')}>
+					<div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+						<KpiCard
+							label="Watch Efficiency"
+							value={formatWatchHoursPerTiB(sectionRoi.watchHoursPerTiB)}
+							subtitle={sectionRoi.totalSizeBytes > 0
+								? `${formatBytes(sectionRoi.totalSizeBytes)} across ${formatCount(sectionRoi.itemCount, 'item', 'items')}`
+								: 'Run a deep sync to populate file sizes'}
+						/>
+						<KpiCard
+							label="Active Storage"
+							value={formatRoiActivePercent(sectionRoi.activePercent)}
+							subtitle={sectionRoi.totalSizeBytes > 0
+								? `${formatBytes(sectionRoi.activeSizeBytes)} watched · ${formatBytes(sectionRoi.dormantSizeBytes)} dormant`
+								: 'No cached media footprint yet'}
+						/>
+						<KpiCard
+							label="Watch Time"
+							value={formatRoiWatchTime(sectionRoi.watchDurationSec)}
+							subtitle={sectionRoi.playCount > 0
+								? `${formatCount(sectionRoi.playCount, 'play', 'plays')} in ${formatStorageRoiWindowLabel(sectionRoi.range).toLowerCase()}`
+								: `No plays recorded in ${formatStorageRoiWindowLabel(sectionRoi.range).toLowerCase()}`}
+						/>
+					</div>
+
+					{#if isVideoSection && sectionRoi.qualityTiers.length > 0}
+						<StorageRoiQualityTiers tiers={sectionRoi.qualityTiers} compact />
+					{/if}
+				</div>
+			{/if}
+		</section>
+
 		<!-- Reclaimable Storage KPI Strip -->
 		<div class={cn('grid grid-cols-1 gap-3 transition-opacity duration-150 sm:grid-cols-3', loadingStale && staleReport && 'opacity-65')}>
 			<KpiCard

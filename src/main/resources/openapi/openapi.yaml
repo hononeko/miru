@@ -4511,6 +4511,55 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
 
+  /api/v1/libraries/storage-roi:
+    get:
+      tags: [Libraries]
+      operationId: getLibraryStorageRoi
+      summary: Summarize storage footprint vs. watch hours and video quality-tier ROI across libraries (ADMIN only)
+      description: >-
+        Correlates cached media disk footprint with playback watch time over the selected window,
+        returning aggregate totals, per-library ROI metrics, and video-only quality-tier breakdowns.
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: range
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/StorageRoiRange'
+        - name: serverId
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Aggregate, per-section, and video quality-tier storage ROI summary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LibraryStorageRoiResponse'
+        '400':
+          description: Invalid query parameter
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
   /api/v1/libraries/{id}:
     get:
       tags: [Libraries]
@@ -4699,6 +4748,72 @@ paths:
                 $ref: '#/components/schemas/ProblemDetails'
         '403':
           description: Access to the requested library section is forbidden
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Library section not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Ambiguous section key across multiple servers
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/libraries/{id}/storage-roi:
+    get:
+      tags: [Libraries]
+      operationId: getSectionStorageRoi
+      summary: Get storage ROI and video-only quality-tier breakdown for a single library section (ADMIN only)
+      description: >-
+        Correlates cached media disk footprint with playback watch time for one library section.
+        Video quality tiers are populated for video sections and omitted (empty array) for music or photo sections.
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: range
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/StorageRoiRange'
+        - name: serverId
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Section storage ROI and video quality-tier breakdown
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SectionStorageRoiResponse'
+        '400':
+          description: Invalid query or path parameter
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
           content:
             application/problem+json:
               schema:
@@ -8201,6 +8316,224 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/SectionHygieneSummaryResponse'
+
+    StorageRoiRange:
+      type: string
+      enum: [30d, 90d, 365d, all]
+      default: 90d
+
+    StorageRoiQualityTierResponse:
+      type: object
+      required:
+        - tier
+        - itemCount
+        - sizeBytes
+        - sizeSharePercent
+        - watchDurationSec
+        - watchSharePercent
+        - playCount
+        - activeSizeBytes
+        - dormantSizeBytes
+      properties:
+        tier:
+          type: string
+          enum: [4K, 1080p, 720p, SD, Unknown]
+        itemCount:
+          type: integer
+        sizeBytes:
+          type: integer
+          format: int64
+        sizeSharePercent:
+          type: number
+          format: double
+        watchDurationSec:
+          type: integer
+          format: int64
+        watchSharePercent:
+          type: number
+          format: double
+        playCount:
+          type: integer
+          format: int64
+        watchHoursPerTiB:
+          type: number
+          format: double
+          nullable: true
+        activeSizeBytes:
+          type: integer
+          format: int64
+        dormantSizeBytes:
+          type: integer
+          format: int64
+        activePercent:
+          type: number
+          format: double
+          nullable: true
+
+    SectionStorageRoiSummaryResponse:
+      type: object
+      required:
+        - serverId
+        - sectionKey
+        - title
+        - sectionType
+        - itemCount
+        - totalSizeBytes
+        - watchDurationSec
+        - playCount
+        - activeSizeBytes
+        - dormantSizeBytes
+      properties:
+        serverId:
+          type: string
+        serverName:
+          type: string
+          nullable: true
+        serverType:
+          type: string
+          nullable: true
+        sectionKey:
+          type: string
+        title:
+          type: string
+        sectionType:
+          type: string
+        itemCount:
+          type: integer
+        totalSizeBytes:
+          type: integer
+          format: int64
+        watchDurationSec:
+          type: integer
+          format: int64
+        playCount:
+          type: integer
+          format: int64
+        watchHoursPerTiB:
+          type: number
+          format: double
+          nullable: true
+        activeSizeBytes:
+          type: integer
+          format: int64
+        dormantSizeBytes:
+          type: integer
+          format: int64
+        activePercent:
+          type: number
+          format: double
+          nullable: true
+
+    LibraryStorageRoiResponse:
+      type: object
+      required:
+        - range
+        - totalSizeBytes
+        - itemCount
+        - watchDurationSec
+        - playCount
+        - activeSizeBytes
+        - dormantSizeBytes
+        - sections
+        - qualityTiers
+      properties:
+        range:
+          $ref: '#/components/schemas/StorageRoiRange'
+        totalSizeBytes:
+          type: integer
+          format: int64
+        itemCount:
+          type: integer
+        watchDurationSec:
+          type: integer
+          format: int64
+        playCount:
+          type: integer
+          format: int64
+        watchHoursPerTiB:
+          type: number
+          format: double
+          nullable: true
+        activeSizeBytes:
+          type: integer
+          format: int64
+        dormantSizeBytes:
+          type: integer
+          format: int64
+        activePercent:
+          type: number
+          format: double
+          nullable: true
+        sections:
+          type: array
+          items:
+            $ref: '#/components/schemas/SectionStorageRoiSummaryResponse'
+        qualityTiers:
+          type: array
+          items:
+            $ref: '#/components/schemas/StorageRoiQualityTierResponse'
+
+    SectionStorageRoiResponse:
+      type: object
+      required:
+        - range
+        - serverId
+        - sectionKey
+        - title
+        - sectionType
+        - itemCount
+        - totalSizeBytes
+        - watchDurationSec
+        - playCount
+        - activeSizeBytes
+        - dormantSizeBytes
+        - qualityTiers
+      properties:
+        range:
+          $ref: '#/components/schemas/StorageRoiRange'
+        serverId:
+          type: string
+        serverName:
+          type: string
+          nullable: true
+        serverType:
+          type: string
+          nullable: true
+        sectionKey:
+          type: string
+        title:
+          type: string
+        sectionType:
+          type: string
+        itemCount:
+          type: integer
+        totalSizeBytes:
+          type: integer
+          format: int64
+        watchDurationSec:
+          type: integer
+          format: int64
+        playCount:
+          type: integer
+          format: int64
+        watchHoursPerTiB:
+          type: number
+          format: double
+          nullable: true
+        activeSizeBytes:
+          type: integer
+          format: int64
+        dormantSizeBytes:
+          type: integer
+          format: int64
+        activePercent:
+          type: number
+          format: double
+          nullable: true
+        qualityTiers:
+          type: array
+          items:
+            $ref: '#/components/schemas/StorageRoiQualityTierResponse'
 
     StaleMediaItemResponse:
       type: object

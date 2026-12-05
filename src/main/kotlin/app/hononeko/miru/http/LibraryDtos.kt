@@ -128,6 +128,74 @@ data class LibraryHygieneSummaryResponse(
 )
 
 @Serializable
+data class StorageRoiQualityTierResponse(
+    val tier: String,
+    val itemCount: Int,
+    val sizeBytes: Long,
+    val sizeSharePercent: Double,
+    val watchDurationSec: Long,
+    val watchSharePercent: Double,
+    val playCount: Long,
+    val watchHoursPerTiB: Double? = null,
+    val activeSizeBytes: Long,
+    val dormantSizeBytes: Long,
+    val activePercent: Double? = null,
+)
+
+@Serializable
+data class SectionStorageRoiSummaryResponse(
+    val serverId: String,
+    val serverName: String? = null,
+    val serverType: String? = null,
+    val sectionKey: String,
+    val title: String,
+    val sectionType: String,
+    val itemCount: Int,
+    val totalSizeBytes: Long,
+    val watchDurationSec: Long,
+    val playCount: Long,
+    val watchHoursPerTiB: Double? = null,
+    val activeSizeBytes: Long,
+    val dormantSizeBytes: Long,
+    val activePercent: Double? = null,
+)
+
+@Serializable
+data class LibraryStorageRoiResponse(
+    val range: String,
+    val totalSizeBytes: Long,
+    val itemCount: Int,
+    val watchDurationSec: Long,
+    val playCount: Long,
+    val watchHoursPerTiB: Double? = null,
+    val activeSizeBytes: Long,
+    val dormantSizeBytes: Long,
+    val activePercent: Double? = null,
+    val sections: List<SectionStorageRoiSummaryResponse>,
+    val qualityTiers: List<StorageRoiQualityTierResponse>,
+)
+
+@Serializable
+data class SectionStorageRoiResponse(
+    val range: String,
+    val serverId: String,
+    val serverName: String? = null,
+    val serverType: String? = null,
+    val sectionKey: String,
+    val title: String,
+    val sectionType: String,
+    val itemCount: Int,
+    val totalSizeBytes: Long,
+    val watchDurationSec: Long,
+    val playCount: Long,
+    val watchHoursPerTiB: Double? = null,
+    val activeSizeBytes: Long,
+    val dormantSizeBytes: Long,
+    val activePercent: Double? = null,
+    val qualityTiers: List<StorageRoiQualityTierResponse>,
+)
+
+@Serializable
 data class StaleMediaItemResponse(
     val ratingKey: String,
     val serverId: String? = null,

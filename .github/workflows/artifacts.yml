@@ -13,10 +13,6 @@ on:
         description: Build and upload the static PWA bundle (web-build)
         type: boolean
         default: true
-      ref:
-        description: Optional git ref or commit SHA to check out; empty uses the workflow default
-        type: string
-        default: ""
 
 jobs:
   build-web:
@@ -33,7 +29,6 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-          ref: ${{ inputs.ref }}
 
       - name: Set up Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
@@ -65,7 +60,6 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-          ref: ${{ inputs.ref }}
 
       - name: Set up Gradle & JDK
         uses: hononeko/actions/gradle-setup@v1

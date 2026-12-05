@@ -26,21 +26,28 @@ import java.time.OffsetDateTime
 
 private const val DEFAULT_PAGE_SIZE = 50
 private const val MAX_PAGE_SIZE = 100
+private const val MAX_MULTI_FILTER_VALUES = 50
 private val VALID_MEDIA_TYPES = setOf("movie", "episode", "track", "clip", "live_tv")
 private val VALID_DECISIONS = setOf("direct_play", "direct_stream", "audio_transcode", "transcode")
 
 data class HistoryQueryParams(
     val serverId: String? = null,
     val userId: String? = null,
+    val userIds: List<String> = emptyList(),
     val mediaType: String? = null,
+    val mediaTypes: List<String> = emptyList(),
     val libraryId: String? = null,
     val decision: String? = null,
+    val decisions: List<String> = emptyList(),
     val from: String? = null,
     val to: String? = null,
     val q: String? = null,
     val transcodeCause: String? = null,
+    val transcodeCauses: List<String> = emptyList(),
     val player: String? = null,
+    val players: List<String> = emptyList(),
     val platform: String? = null,
+    val platforms: List<String> = emptyList(),
     val sortBy: String? = null,
     val sortDir: String? = null,
     val page: Int = 1,
@@ -51,16 +58,16 @@ data class HistoryQueryParams(
 
 private data class ValidatedHistoryQuery(
     val serverId: String?,
-    val userId: String?,
-    val mediaType: String?,
+    val userIds: Set<String>,
+    val mediaTypes: Set<String>,
     val librarySectionKey: String?,
-    val streamDecision: String?,
+    val streamDecisions: Set<String>,
     val fromMs: Long?,
     val toMs: Long?,
     val q: String?,
-    val transcodeCause: String?,
-    val player: String?,
-    val platform: String?,
+    val transcodeCauses: Set<String>,
+    val players: Set<String>,
+    val platforms: Set<String>,
     val sortBy: HistorySortField,
     val sortDir: HistorySortDirection,
     val page: Int,
@@ -82,15 +89,20 @@ class HistoryQueryService(
     ): Either<MiruError, HistoryListResponse> =
         either {
             val validated = validateHistoryQuery(params).bind()
-            if (validated.userId != null) {
-                ViewerIdentityResolver.requireTargetViewerAccess(principal, validated.userId).bind()
+            for (requestedUserId in validated.userIds) {
+                ViewerIdentityResolver.requireTargetViewerAccess(principal, requestedUserId).bind()
             }
 
             transactionRunner
                 .withReadTransaction("history_query") {
                     val scopedUserIds =
-                        if (validated.userId != null) {
-                            ViewerIdentityResolver.resolveScopedFilterUserIds(authAccountRepository, validated.userId).bind()
+                        if (validated.userIds.isNotEmpty()) {
+                            validated.userIds
+                                .flatMapTo(LinkedHashSet()) { requestedUserId ->
+                                    ViewerIdentityResolver
+                                        .resolveScopedFilterUserIds(authAccountRepository, requestedUserId)
+                                        .bind()
+                                }
                         } else if (!principal.isAdmin()) {
                             principal.linkedMediaUserIds
                         } else {
@@ -102,15 +114,15 @@ class HistoryQueryService(
                             serverId = validated.serverId,
                             userId = null,
                             userIds = scopedUserIds,
-                            mediaType = validated.mediaType,
+                            mediaTypes = validated.mediaTypes.takeIf { it.isNotEmpty() },
                             librarySectionKey = validated.librarySectionKey,
-                            streamDecision = validated.streamDecision,
+                            streamDecisions = validated.streamDecisions.takeIf { it.isNotEmpty() },
                             fromMs = validated.fromMs,
                             toMs = validated.toMs,
                             q = validated.q,
-                            transcodeCause = validated.transcodeCause,
-                            player = validated.player,
-                            platform = validated.platform,
+                            transcodeCauses = validated.transcodeCauses.takeIf { it.isNotEmpty() },
+                            players = validated.players.takeIf { it.isNotEmpty() },
+                            platforms = validated.platforms.takeIf { it.isNotEmpty() },
                             sortBy = validated.sortBy,
                             sortDir = validated.sortDir,
                             limit = validated.pageSize,
@@ -226,26 +238,54 @@ class HistoryQueryService(
                 fieldErrors["pageSize"] = "Must be between 1 and $MAX_PAGE_SIZE"
             }
 
-            val mediaType =
-                params.mediaType?.trim()?.takeIf { it.isNotEmpty() }?.lowercase()?.also {
-                    if (it !in VALID_MEDIA_TYPES) {
-                        fieldErrors["mediaType"] = "Must be one of: ${VALID_MEDIA_TYPES.joinToString(", ")}"
-                    }
-                }
-
-            val decision =
-                params.decision?.trim()?.takeIf { it.isNotEmpty() }?.lowercase()?.also {
-                    if (it !in VALID_DECISIONS) {
-                        fieldErrors["decision"] = "Must be one of: ${VALID_DECISIONS.joinToString(", ")}"
-                    }
-                }
-
-            val transcodeCause =
-                params.transcodeCause?.trim()?.takeIf { it.isNotEmpty() }?.lowercase()?.also {
-                    if (it !in TranscodeCause.validCodes) {
-                        fieldErrors["transcodeCause"] = "Must be one of: ${TranscodeCause.validCodes.joinToString(", ")}"
-                    }
-                }
+            val userIds =
+                parseMultiStringFilter(
+                    single = params.userId,
+                    many = params.userIds,
+                    field = "userId",
+                    caseInsensitiveDedupe = false,
+                    fieldErrors = fieldErrors,
+                )
+            val mediaTypes =
+                parseMultiEnumFilter(
+                    single = params.mediaType,
+                    many = params.mediaTypes,
+                    field = "mediaType",
+                    allowedValues = VALID_MEDIA_TYPES,
+                    fieldErrors = fieldErrors,
+                )
+            val decisions =
+                parseMultiEnumFilter(
+                    single = params.decision,
+                    many = params.decisions,
+                    field = "decision",
+                    allowedValues = VALID_DECISIONS,
+                    fieldErrors = fieldErrors,
+                )
+            val transcodeCauses =
+                parseMultiEnumFilter(
+                    single = params.transcodeCause,
+                    many = params.transcodeCauses,
+                    field = "transcodeCause",
+                    allowedValues = TranscodeCause.validCodes,
+                    fieldErrors = fieldErrors,
+                )
+            val players =
+                parseMultiStringFilter(
+                    single = params.player,
+                    many = params.players,
+                    field = "player",
+                    caseInsensitiveDedupe = true,
+                    fieldErrors = fieldErrors,
+                )
+            val platforms =
+                parseMultiStringFilter(
+                    single = params.platform,
+                    many = params.platforms,
+                    field = "platform",
+                    caseInsensitiveDedupe = true,
+                    fieldErrors = fieldErrors,
+                )
 
             val fromMs = parseInstantMs(params.from, "from", fieldErrors)
             val toMs = parseInstantMs(params.to, "to", fieldErrors)
@@ -288,22 +328,76 @@ class HistoryQueryService(
 
             ValidatedHistoryQuery(
                 serverId = normalizeOptionalId(params.serverId),
-                userId = params.userId?.trim()?.takeIf { it.isNotEmpty() },
-                mediaType = mediaType,
+                userIds = userIds,
+                mediaTypes = mediaTypes,
                 librarySectionKey = params.libraryId?.trim()?.takeIf { it.isNotEmpty() },
-                streamDecision = decision,
+                streamDecisions = decisions,
                 fromMs = fromMs,
                 toMs = toMs,
                 q = params.q?.trim()?.takeIf { it.isNotEmpty() },
-                transcodeCause = transcodeCause,
-                player = params.player?.trim()?.takeIf { it.isNotEmpty() },
-                platform = params.platform?.trim()?.takeIf { it.isNotEmpty() },
+                transcodeCauses = transcodeCauses,
+                players = players,
+                platforms = platforms,
                 sortBy = sortBy,
                 sortDir = sortDir,
                 page = page,
                 pageSize = pageSize,
                 offset = offsetLong.toInt(),
             )
+        }
+
+    private fun parseMultiEnumFilter(
+        single: String?,
+        many: List<String>,
+        field: String,
+        allowedValues: Set<String>,
+        fieldErrors: MutableMap<String, String>,
+    ): Set<String> {
+        val raw = buildRawFilterValues(single, many)
+        if (raw.size > MAX_MULTI_FILTER_VALUES) {
+            fieldErrors[field] = "Must contain at most $MAX_MULTI_FILTER_VALUES values"
+            return emptySet()
+        }
+        val normalized = raw.mapTo(LinkedHashSet()) { it.lowercase() }
+        if (normalized.any { it !in allowedValues }) {
+            fieldErrors[field] = "Must be one of: ${allowedValues.joinToString(", ")}"
+            return emptySet()
+        }
+        return normalized
+    }
+
+    private fun parseMultiStringFilter(
+        single: String?,
+        many: List<String>,
+        field: String,
+        caseInsensitiveDedupe: Boolean,
+        fieldErrors: MutableMap<String, String>,
+    ): Set<String> {
+        val raw = buildRawFilterValues(single, many)
+        if (raw.size > MAX_MULTI_FILTER_VALUES) {
+            fieldErrors[field] = "Must contain at most $MAX_MULTI_FILTER_VALUES values"
+            return emptySet()
+        }
+        if (!caseInsensitiveDedupe) return raw.toCollection(LinkedHashSet())
+        val seen = HashSet<String>(raw.size)
+        val out = LinkedHashSet<String>(raw.size)
+        for (value in raw) {
+            if (seen.add(value.lowercase())) {
+                out += value
+            }
+        }
+        return out
+    }
+
+    private fun buildRawFilterValues(
+        single: String?,
+        many: List<String>,
+    ): List<String> =
+        buildList(many.size + if (single != null) 1 else 0) {
+            single?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
+            for (item in many) {
+                item.trim().takeIf { it.isNotEmpty() }?.let(::add)
+            }
         }
 
     private fun parsePositiveInt(

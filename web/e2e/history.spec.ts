@@ -128,6 +128,7 @@ test.describe('Playback History filtering, search, pagination, sorting & detail 
 		await page.getByLabel('Add filter').click();
 		await page.getByRole('menuitem', { name: 'User' }).click();
 		await page.getByRole('option', { name: 'Bob Viewer' }).click();
+		await page.keyboard.press('Escape');
 		await expect(page.getByTestId('page-header')).toContainText('13 plays');
 		await expect(desktopRows).toHaveCount(13);
 
@@ -135,6 +136,7 @@ test.describe('Playback History filtering, search, pagination, sorting & detail 
 		await page.getByLabel('Add filter').click();
 		await page.getByRole('menuitem', { name: 'Media Type' }).click();
 		await page.getByRole('option', { name: 'Episodes' }).click();
+		await page.keyboard.press('Escape');
 		await expect(page.getByTestId('page-header')).toContainText('4 plays');
 		await expect(desktopRows).toHaveCount(4);
 
@@ -144,9 +146,10 @@ test.describe('Playback History filtering, search, pagination, sorting & detail 
 		await page.getByRole('option', { name: 'Direct Play' }).click();
 		await expect(page.locator('table').getByText('No plays match these filters')).toBeVisible();
 
-		// Edit Stream Decision facet pill directly in place to Transcode
-		await page.getByLabel('Filter by stream decision').click();
+		// Multi-select: add Transcode alongside Direct Play (OR within facet -> 4 plays, +1 badge)
 		await page.getByRole('option', { name: 'Transcode', exact: true }).click();
+		await page.keyboard.press('Escape');
+		await expect(page.getByLabel('Filter by stream decision')).toContainText('+1');
 		await expect(page.getByTestId('page-header')).toContainText('4 plays');
 
 		// Clear all filters
@@ -183,9 +186,18 @@ test.describe('Playback History filtering, search, pagination, sorting & detail 
 		await page.getByLabel('Add filter').click();
 		await page.getByRole('menuitem', { name: 'Media Type' }).click();
 		await page.getByRole('option', { name: 'Movies' }).click();
+		await page.keyboard.press('Escape');
 		await page.getByRole('button', { name: 'Clear filters' }).click();
 		await expect(page.getByTestId('page-header')).toContainText('30 plays');
 		await expect(header('Media')).toHaveAttribute('aria-sort', 'ascending');
+
+		// Search-bar key:value shorthand promotes into structured multi-select pills
+		const historySearch = page.getByLabel('Search playback history');
+		await historySearch.fill('decision:direct_play,transcode ');
+		await expect(historySearch).toHaveValue('');
+		await expect(page.getByLabel('Filter by stream decision')).toContainText('+1');
+		await page.getByRole('button', { name: 'Clear filters' }).click();
+		await expect(page.getByTestId('page-header')).toContainText('30 plays');
 
 		// A slow response for an earlier sort is aborted or ignored and never replaces the rows of the current one
 		await page.route(/\/api\/v1\/history\?.*sortBy=title&sortDir=desc/, async (route) => {

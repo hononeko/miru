@@ -405,12 +405,20 @@ data class HistoryFilter(
     val startedFromMs: Long? = null,
     /** Plays started before this time. */
     val startedBeforeMs: Long? = null,
+    /** Multi-value effective stream decisions matched with OR. */
+    val streamDecisions: Set<String>? = null,
     /** Canonical transcode root-cause code filter (e.g. `subtitle_burn_in`). */
     val transcodeCause: String? = null,
+    /** Multi-value canonical transcode root-cause codes matched with OR. */
+    val transcodeCauses: Set<String>? = null,
     /** Normalized player display name filter (consistent with `ClientStatsAccumulator`). */
     val player: String? = null,
+    /** Multi-value normalized player display names matched with OR. */
+    val players: Set<String>? = null,
     /** Normalized platform filter (consistent with `PlayerPlatformNormalizer`). */
     val platform: String? = null,
+    /** Multi-value normalized platforms matched with OR. */
+    val platforms: Set<String>? = null,
 )
 
 data class HistoryPage(

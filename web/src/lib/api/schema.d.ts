@@ -7829,23 +7829,25 @@ export interface operations {
         parameters: {
             query?: {
                 serverId?: string;
-                /** @description Canonical Miru `accountId` or media server `users.id`; linked accounts match across all linked media user profiles */
-                userId?: string;
-                mediaType?: "movie" | "episode" | "track" | "clip" | "live_tv";
+                /** @description Canonical Miru `accountId` or media server `users.id` (may be repeated up to 50 times, matched with OR); linked accounts match across all linked media user profiles */
+                userId?: string | string[];
+                /** @description Media type filter (may be repeated up to 50 times, matched with OR) */
+                mediaType?: ("movie" | "episode" | "track" | "clip" | "live_tv") | ("movie" | "episode" | "track" | "clip" | "live_tv")[];
                 libraryId?: string;
-                decision?: "direct_play" | "direct_stream" | "audio_transcode" | "transcode";
+                /** @description Effective stream decision filter (may be repeated up to 50 times, matched with OR) */
+                decision?: ("direct_play" | "direct_stream" | "audio_transcode" | "transcode") | ("direct_play" | "direct_stream" | "audio_transcode" | "transcode")[];
                 /** @description Inclusive ISO-8601 UTC start timestamp */
                 from?: string;
                 /** @description Inclusive ISO-8601 UTC end timestamp */
                 to?: string;
                 /** @description Case-insensitive title, season, or series search query */
                 q?: string;
-                /** @description Filter by canonical transcode root-cause code (matches persisted causes and legacy rows) */
-                transcodeCause?: components["schemas"]["TranscodeCauseCode"];
-                /** @description Filter by normalized player display name (consistent with client stats) */
-                player?: string;
-                /** @description Filter by normalized platform / OS name */
-                platform?: string;
+                /** @description Filter by canonical transcode root-cause code (may be repeated up to 50 times, matched with OR; matches persisted causes and legacy rows) */
+                transcodeCause?: components["schemas"]["TranscodeCauseCode"] | components["schemas"]["TranscodeCauseCode"][];
+                /** @description Filter by normalized player display name (may be repeated up to 50 times, matched with OR; consistent with client stats) */
+                player?: string | string[];
+                /** @description Filter by normalized platform / OS name (may be repeated up to 50 times, matched with OR) */
+                platform?: string | string[];
                 /** @description Sort field; title orders episodes by show, then season and episode number */
                 sortBy?: "stopped_at" | "started_at" | "watched_duration" | "completion_percent" | "title";
                 sortDir?: "asc" | "desc";

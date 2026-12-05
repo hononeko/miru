@@ -298,6 +298,62 @@ class TranscodeCausesRoutesTest :
                             cookie(SESSION_COOKIE_NAME, adminSetup.signedToken)
                         }.status shouldBe HttpStatusCode.BadRequest
 
+                    // 5b. Multi-value repeated query params (OR within facet, AND across facets, RBAC & count caps)
+                    val multiDecisionRes =
+                        client.get("/api/v1/history?decision=direct_stream&decision=transcode") {
+                            cookie(SESSION_COOKIE_NAME, adminSetup.signedToken)
+                        }
+                    multiDecisionRes.status shouldBe HttpStatusCode.OK
+                    MiruJson
+                        .decodeFromString<HistoryListResponse>(multiDecisionRes.bodyAsText())
+                        .items
+                        .map { it.id }
+                        .toSet() shouldBe setOf("h-burn", "h-remux")
+
+                    val multiPostFilterRes =
+                        client.get(
+                            "/api/v1/history?transcodeCause=subtitle_burn_in&transcodeCause=container_remux" +
+                                "&player=plex+for+roku&player=Plex+for+Apple+TV&platform=roku&platform=tvos" +
+                                "&userId=u-1&userId=u-2&mediaType=movie&mediaType=episode",
+                        ) {
+                            cookie(SESSION_COOKIE_NAME, adminSetup.signedToken)
+                        }
+                    multiPostFilterRes.status shouldBe HttpStatusCode.OK
+                    MiruJson
+                        .decodeFromString<HistoryListResponse>(multiPostFilterRes.bodyAsText())
+                        .items
+                        .map { it.id }
+                        .toSet() shouldBe setOf("h-burn", "h-remux")
+
+                    // Non-admin mixing own + another userId must fail closed with 403
+                    client
+                        .get("/api/v1/history?userId=u-1&userId=u-2") {
+                            cookie(SESSION_COOKIE_NAME, userLogin.signedToken)
+                        }.status shouldBe HttpStatusCode.Forbidden
+
+                    // Invalid value among valid multi-values returns 400
+                    client
+                        .get("/api/v1/history?decision=transcode&decision=bogus") {
+                            cookie(SESSION_COOKIE_NAME, adminSetup.signedToken)
+                        }.status shouldBe HttpStatusCode.BadRequest
+
+                    // Exceeding the 50-value per-facet cap returns 400; exactly 50 succeeds
+                    val fiftyPlayers = (1..50).joinToString("&") { "player=Player$it" }
+                    client
+                        .get("/api/v1/history?$fiftyPlayers") {
+                            cookie(SESSION_COOKIE_NAME, adminSetup.signedToken)
+                        }.status shouldBe HttpStatusCode.OK
+                    val fiftyOnePlayers = (1..51).joinToString("&") { "player=Player$it" }
+                    client
+                        .get("/api/v1/history?$fiftyOnePlayers") {
+                            cookie(SESSION_COOKIE_NAME, adminSetup.signedToken)
+                        }.status shouldBe HttpStatusCode.BadRequest
+                    val fiftyOneDecisions = (1..51).joinToString("&") { "decision=transcode" }
+                    client
+                        .get("/api/v1/history?$fiftyOneDecisions") {
+                            cookie(SESSION_COOKIE_NAME, adminSetup.signedToken)
+                        }.status shouldBe HttpStatusCode.BadRequest
+
                     // 6. Expanded GET /api/v1/history/{id}
                     val detailRes =
                         client.get("/api/v1/history/h-burn") {

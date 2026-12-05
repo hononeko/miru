@@ -1933,9 +1933,11 @@ describe('Transcode Root Causes drill-down and Playback Log filter coordination'
 		expect(screen.getByLabelText('Filter by player').textContent).toContain('Plex Web');
 		expect(screen.getByLabelText('Filter by platform').textContent).toContain('Chrome');
 
-		// Switch Cause and Player directly in place via their facet pills
+		// Toggle additional Cause and Player values in place via their multi-select facet pills
 		await fireEvent.click(screen.getByLabelText('Filter by transcode cause'));
 		await fireEvent.pointerUp(await screen.findByRole('option', { name: 'Audio Codec Transcode' }));
+		await fireEvent.pointerUp(await screen.findByRole('option', { name: 'Incompatible Video Codec' }));
+		await fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
 		await waitFor(() =>
 			expect(lastHistoryQuery(spy)).toEqual(
 				expect.objectContaining({
@@ -1947,6 +1949,8 @@ describe('Transcode Root Causes drill-down and Playback Log filter coordination'
 
 		await fireEvent.click(screen.getByLabelText('Filter by player'));
 		await fireEvent.pointerUp(await screen.findByRole('option', { name: 'Plezy' }));
+		await fireEvent.pointerUp(await screen.findByRole('option', { name: 'Plex Web' }));
+		await fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
 		await waitFor(() =>
 			expect(lastHistoryQuery(spy)).toEqual(
 				expect.objectContaining({
@@ -1955,9 +1959,10 @@ describe('Transcode Root Causes drill-down and Playback Log filter coordination'
 			)
 		);
 
-		// Switching Decision to Direct Stream keeps compatible cause (audio_codec)
+		// Switching Decision from Transcode to Direct Stream keeps compatible cause (audio_codec)
 		await fireEvent.click(screen.getByLabelText('Filter by stream decision'));
 		await fireEvent.pointerUp(await screen.findByRole('option', { name: 'Direct Stream' }));
+		await fireEvent.pointerUp(await screen.findByRole('option', { name: 'Transcode' }));
 		await waitFor(() =>
 			expect(lastHistoryQuery(spy)).toEqual(
 				expect.objectContaining({
@@ -1967,9 +1972,10 @@ describe('Transcode Root Causes drill-down and Playback Log filter coordination'
 			)
 		);
 
-		// Switching Decision to Direct Play automatically clears transcodeCause and removes the Cause pill
-		await fireEvent.click(screen.getByLabelText('Filter by stream decision'));
+		// Switching Decision to Direct Play only automatically clears transcodeCause and removes the Cause pill
 		await fireEvent.pointerUp(await screen.findByRole('option', { name: 'Direct Play' }));
+		await fireEvent.pointerUp(await screen.findByRole('option', { name: 'Direct Stream' }));
+		await fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
 		await waitFor(() =>
 			expect(lastHistoryQuery(spy)).toEqual(
 				expect.objectContaining({
@@ -1981,7 +1987,7 @@ describe('Transcode Root Causes drill-down and Playback Log filter coordination'
 		expect(screen.queryByTestId('history-transcode-cause-facet')).toBeNull();
 	});
 
-	it('lets users add Range, Cause, Player, and Platform directly in Playback Log and clears incompatible causes', async () => {
+	it('lets users add multi-select facets, keeps causes compatible with any selected decision, and clears incompatible causes', async () => {
 		const spy = mockHistoryAndStats();
 		render(HistoryPage);
 
@@ -2007,9 +2013,25 @@ describe('Transcode Root Causes drill-down and Playback Log filter coordination'
 			)
 		);
 
-		// Switch Decision to Direct Stream -> video_codec is incompatible and clears automatically
+		// Adding Direct Stream alongside Transcode keeps video_codec (compatible with Transcode) and sends both decisions
 		await fireEvent.click(screen.getByLabelText('Filter by stream decision'));
 		await fireEvent.pointerUp(await screen.findByRole('option', { name: 'Direct Stream' }));
+		await waitFor(() =>
+			expect(lastHistoryQuery(spy)).toEqual(
+				expect.objectContaining({
+					decision: ['transcode', 'direct_stream'],
+					transcodeCause: 'video_codec'
+				})
+			)
+		);
+		const decisionTrigger = screen.getByLabelText('Filter by stream decision');
+		expect(decisionTrigger.textContent).toContain('Transcode');
+		expect(decisionTrigger.textContent).toContain('+1');
+		expect(decisionTrigger.getAttribute('title')).toBe('Transcode, Direct Stream');
+
+		// Unselecting Transcode leaves only Direct Stream -> video_codec is incompatible and clears automatically
+		await fireEvent.pointerUp(await screen.findByRole('option', { name: 'Transcode' }));
+		await fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
 		await waitFor(() =>
 			expect(lastHistoryQuery(spy)).toEqual(
 				expect.objectContaining({ decision: 'direct_stream', transcodeCause: undefined })
@@ -2024,6 +2046,96 @@ describe('Transcode Root Causes drill-down and Playback Log filter coordination'
 				expect.objectContaining({ player: 'Plezy', platform: undefined })
 			)
 		);
+	});
+
+	it('promotes recognized key:value search shorthand into multi-select facet pills while leaving movie titles with colons untouched', async () => {
+		const spy = mockHistoryAndStats();
+		render(HistoryPage);
+
+		const searchBox = screen.getByLabelText('Search playback history') as HTMLInputElement;
+
+		// Typing a whitespace-terminated multi-value token promotes straight into Decision pill
+		await fireEvent.input(searchBox, { target: { value: 'decision:direct_stream,transcode ' } });
+		await waitFor(() =>
+			expect(lastHistoryQuery(spy)).toEqual(
+				expect.objectContaining({
+					decision: ['direct_stream', 'transcode'],
+					q: undefined
+				})
+			)
+		);
+		expect(searchBox.value).toBe('');
+		expect(screen.getByLabelText('Filter by stream decision').textContent).toContain('Direct Stream');
+		expect(screen.getByLabelText('Filter by stream decision').textContent).toContain('+1');
+
+		// Pressing Enter on combined shorthand + literal title promotes tokens and keeps the literal title
+		await fireEvent.input(searchBox, { target: { value: 'type:movie,episode Star Wars: Episode IV' } });
+		await fireEvent.keyDown(searchBox, { key: 'Enter' });
+		await waitFor(() =>
+			expect(lastHistoryQuery(spy)).toEqual(
+				expect.objectContaining({
+					decision: ['direct_stream', 'transcode'],
+					mediaType: ['movie', 'episode'],
+					q: 'Star Wars: Episode IV'
+				})
+			)
+		);
+		expect(searchBox.value).toBe('Star Wars: Episode IV');
+		expect(screen.getByLabelText('Filter by media type').textContent).toContain('Movies');
+		expect(screen.getByLabelText('Filter by media type').textContent).toContain('+1');
+	});
+
+	it('filters live after the typing cooldown on >=2-char partial shorthand without mutating the search input', async () => {
+		const spy = mockHistoryAndStats();
+		render(HistoryPage);
+
+		const searchBox = screen.getByLabelText('Search playback history') as HTMLInputElement;
+
+		// Typing `decision:tr` without space/Enter filters after cooldown while leaving input intact
+		await fireEvent.input(searchBox, { target: { value: 'decision:tr' } });
+		expect(searchBox.value).toBe('decision:tr');
+		await waitFor(
+			() =>
+				expect(lastHistoryQuery(spy)).toEqual(
+					expect.objectContaining({
+						decision: 'transcode',
+						q: undefined
+					})
+				),
+			{ timeout: 1500 }
+		);
+		expect(searchBox.value).toBe('decision:tr');
+
+		// Pressing Enter promotes the live filter cleanly into the structured Decision pill
+		await fireEvent.keyDown(searchBox, { key: 'Enter' });
+		expect(searchBox.value).toBe('');
+		expect(screen.getByLabelText('Filter by stream decision').textContent).toContain('Transcode');
+
+		// Typing an impossible closed-set value (e.g. user:blablabla) yields 0 plays instead of all plays
+		await fireEvent.input(searchBox, { target: { value: 'user:blablabla' } });
+		await fireEvent.keyDown(searchBox, { key: 'Enter' });
+		await waitFor(() =>
+			expect(screen.getByTestId('page-header').textContent).toContain('0 plays')
+		);
+	});
+
+	it('hydrates multi-value URL filters from repeated query parameters', async () => {
+		const spy = mockHistoryAndStats();
+		pageState.url = new URL(
+			'http://localhost/history?decision=direct_stream&decision=transcode&mediaType=movie&mediaType=episode'
+		);
+		render(HistoryPage);
+
+		await waitFor(() =>
+			expect(lastHistoryQuery(spy)).toEqual(
+				expect.objectContaining({
+					decision: ['direct_stream', 'transcode'],
+					mediaType: ['movie', 'episode']
+				})
+			)
+		);
+		expect(screen.getByLabelText('Filter by stream decision').textContent).toContain('+1');
+		expect(screen.getByLabelText('Filter by media type').textContent).toContain('+1');
 	});
 
 	it('omits Decision pill on all_conversions drill-down and avoids duplicate player/platform pills', async () => {

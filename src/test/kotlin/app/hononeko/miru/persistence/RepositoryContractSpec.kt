@@ -1286,6 +1286,32 @@ private fun FunSpecRootScope.playbackHistorySummaryTests(ctxProvider: () -> Cont
                 .map { it.id }
                 .toSet() shouldBe setOf("track-audio", "vid-hw", "vid-sw", "legacy-tc")
 
+            // Multi-value streamDecisions: direct_stream OR transcode combines both sets and excludes direct_play
+            ctx.history
+                .query(HistoryFilter(streamDecisions = setOf("direct_stream", "transcode")))
+                .shouldBeRight()
+                .items
+                .map { it.id }
+                .toSet() shouldBe setOf("ds-remux", "ds-audio", "ds-copy-audio", "track-audio", "vid-hw", "vid-sw", "legacy-tc")
+
+            // Multi-value AND across facets: (movie OR episode) AND (direct_play OR direct_stream)
+            ctx.history
+                .query(
+                    HistoryFilter(
+                        mediaTypes = setOf("movie", "episode"),
+                        streamDecisions = setOf("direct_play", "direct_stream"),
+                    ),
+                ).shouldBeRight()
+                .items
+                .map { it.id }
+                .toSet() shouldBe setOf("dp", "ds-remux", "ds-audio", "ds-copy-audio")
+
+            // Empty multi-value sets short-circuit to 0 results
+            ctx.history.query(HistoryFilter(streamDecisions = emptySet())).shouldBeRight().totalCount shouldBe 0L
+            ctx.history.query(HistoryFilter(transcodeCauses = emptySet())).shouldBeRight().totalCount shouldBe 0L
+            ctx.history.query(HistoryFilter(players = emptySet())).shouldBeRight().totalCount shouldBe 0L
+            ctx.history.query(HistoryFilter(platforms = emptySet())).shouldBeRight().totalCount shouldBe 0L
+
             // Media summary on rk-1: 1 direct_play, 2 direct_stream (ds-remux + ds-audio), 2 transcode (vid-hw + vid-sw)
             val summary = ctx.history.summarizeByRatingKey(ratingKey = "rk-1", serverId = "srv-1").shouldBeRight()
             summary.directPlayCount shouldBe 1L

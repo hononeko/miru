@@ -43,7 +43,7 @@ All four claims hold together; future work should not trade one away for another
 
 **Capabilities:**
 - Live Activity: active streams across servers, bandwidth (LAN/WAN), stream decisions, progress, terminating a stream, and explicit browser-connection and per-server staleness/offline status.
-- History: searchable, filterable (by server, user, stream decision and date range) and sortable plays, with resume sessions merged.
+- History: searchable, filterable (multi-select pills and `key:value` search shorthand across user, media type, stream decision, transcode cause, player and platform, plus server and date range) and sortable plays, with resume sessions merged.
 - Users & accounts: synced per-server user rosters (Plex and Jellyfin), Miru-specific unified display names (aliases), manual or verified-email cross-server account linking, and deactivated-user handling that preserves historical plays while marking former users.
 - Stats: plays per day, top watched, clients and codecs, 7d/30d viewing heatmaps with per-hour play drill-down into History, and per-user Year in Review ("Wrapped" in code).
 - Libraries: sections by resolution and codec, library growth, and the admin-only Stale Media cleanup report.
@@ -74,7 +74,7 @@ All four claims hold together; future work should not trade one away for another
 - **Benchmarks:** `docs/benchmarks.md`, a reproducible side-by-side against Tautulli v2.19.1 on a 10,000-play dataset (`2026-11-28`, `d3a940a`). Treat it as the source of truth for figures; downstream copies such as the external landing page can lag behind (for example, quoting an older 68.0 MiB image size against the current 73.5 MiB), so cite `docs/benchmarks.md`, not copies.
 - **Security profile:** `docs/security.md`, verified against the source.
 - **Screenshots:** `docs/screenshots/` (`dashboard_web.webp`, `dashboard_mobile_dark.png`, `dashboard_mobile_light.png`, `history_analytics_web.png`, `history_web.png`, `admin_web.png`, `libraries_stale_web.png`, `wrapped_web.png` — desktop and mobile, both themes).
-- **API and configuration contracts:** `src/main/resources/openapi/openapi.yaml`, `docs/compatibility.md`, `docs/webhooks.md`, `docs/tautulli-api.md`, `docs/environment-variables.md`.
+- **API and configuration contracts:** `src/main/resources/openapi/openapi.yaml`, `docs/compatibility.md`, `docs/history-filtering.md`, `docs/webhooks.md`, `docs/tautulli-api.md`, `docs/environment-variables.md`.
 - **Absent, do not fabricate:** user counts, install numbers, testimonials, named adopters, press coverage, and Emby or other server support.
 
 ## Product Principles

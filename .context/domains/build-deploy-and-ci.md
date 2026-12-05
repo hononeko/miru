@@ -63,4 +63,4 @@ publishing RCs (`main.yml`) or releases (`cd.yml`) to `oci://ghcr.io/hononeko/ch
 ## Docs
 
 - Root design/product guides: `PRODUCT.md`, `DESIGN.md`, `README.md`, `SECURITY.md`.
-- Technical references: `docs/environment-variables.md`, `docs/security.md`, `docs/compatibility.md`, `docs/webhooks.md`, `docs/tautulli-api.md`, `docs/benchmarks.md`, `docs/docker-compose.yml`, `charts/miru/README.md`.
+- Technical references: `docs/environment-variables.md`, `docs/security.md`, `docs/compatibility.md`, `docs/history-filtering.md`, `docs/webhooks.md`, `docs/tautulli-api.md`, `docs/benchmarks.md`, `docs/docker-compose.yml`, `charts/miru/README.md`.

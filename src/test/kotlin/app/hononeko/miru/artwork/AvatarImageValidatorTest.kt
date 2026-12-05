@@ -1,11 +1,13 @@
 package app.hononeko.miru.artwork
 
+import app.hononeko.miru.domain.error.MiruError
 import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.maps.shouldContainKey
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldNotContain
+import io.kotest.matchers.types.shouldBeInstanceOf
 
 private val PNG_BYTES = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00)
 private val JPEG_BYTES = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(), 0x00)
@@ -24,30 +26,53 @@ class AvatarImageValidatorTest :
         }
 
         test("rejects empty, oversized, unsupported, and disguised images") {
-            AvatarImageValidator.validate(ByteArray(0)).shouldBeLeft().fieldErrors shouldContainKey "avatar"
+            AvatarImageValidator
+                .validate(ByteArray(0))
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.ValidationError>()
+                .fieldErrors shouldContainKey "avatar"
 
             val oversized = PNG_BYTES + ByteArray(AvatarImageValidator.MAX_AVATAR_BYTES)
-            AvatarImageValidator.validate(oversized, "image/png").shouldBeLeft().fieldErrors shouldContainKey "avatar"
+            val oversizedError =
+                AvatarImageValidator
+                    .validate(oversized, "image/png")
+                    .shouldBeLeft()
+                    .shouldBeInstanceOf<MiruError.PayloadTooLarge>()
+            oversizedError.field shouldBe "avatar"
+            oversizedError.maxBytes shouldBe AvatarImageValidator.MAX_AVATAR_BYTES.toLong()
+            oversizedError.message shouldBe "Avatar image exceeds maximum allowed size of 512 KiB"
+
             AvatarImageValidator
                 .validate(PNG_BYTES + ByteArray(AvatarImageValidator.MAX_AVATAR_BYTES - PNG_BYTES.size), "image/png")
                 .shouldBeRight()
 
             // Imports may be larger than uploads, and the message names the limit that applied
             val overUploadLimit = PNG_BYTES + ByteArray(AvatarImageValidator.MAX_AVATAR_BYTES)
-            AvatarImageValidator.validate(overUploadLimit).shouldBeLeft().message shouldBe
-                "Avatar image exceeds maximum allowed size of 512 KiB"
             AvatarImageValidator.validate(overUploadLimit, maxBytes = AvatarImageValidator.MAX_IMPORTED_AVATAR_BYTES).shouldBeRight()
             val overImportLimit = PNG_BYTES + ByteArray(AvatarImageValidator.MAX_IMPORTED_AVATAR_BYTES)
-            AvatarImageValidator
-                .validate(overImportLimit, maxBytes = AvatarImageValidator.MAX_IMPORTED_AVATAR_BYTES)
-                .shouldBeLeft()
-                .message shouldBe "Avatar image exceeds maximum allowed size of 4 MiB"
+            val importError =
+                AvatarImageValidator
+                    .validate(overImportLimit, maxBytes = AvatarImageValidator.MAX_IMPORTED_AVATAR_BYTES)
+                    .shouldBeLeft()
+                    .shouldBeInstanceOf<MiruError.PayloadTooLarge>()
+            importError.field shouldBe "avatar"
+            importError.maxBytes shouldBe AvatarImageValidator.MAX_IMPORTED_AVATAR_BYTES.toLong()
+            importError.message shouldBe "Avatar image exceeds maximum allowed size of 4 MiB"
 
-            AvatarImageValidator.validate(GIF_BYTES, "image/gif").shouldBeLeft().fieldErrors shouldContainKey "contentType"
-            AvatarImageValidator.validate(GIF_BYTES, null).shouldBeLeft().fieldErrors shouldContainKey "avatar"
+            AvatarImageValidator
+                .validate(GIF_BYTES, "image/gif")
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.ValidationError>()
+                .fieldErrors shouldContainKey "contentType"
+            AvatarImageValidator
+                .validate(GIF_BYTES, null)
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.ValidationError>()
+                .fieldErrors shouldContainKey "avatar"
             AvatarImageValidator
                 .validate("<svg xmlns=\"http://www.w3.org/2000/svg\"/>".toByteArray(), "image/png")
                 .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.ValidationError>()
                 .fieldErrors shouldContainKey "avatar"
             // Too short to carry a full signature
             AvatarImageValidator.validate(PNG_BYTES.copyOf(4), "image/png").shouldBeLeft()

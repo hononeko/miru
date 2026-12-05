@@ -1178,6 +1178,11 @@ class TautulliCompatRoutesTest :
                             "get_history" to ("draw" to "${Int.MAX_VALUE}"),
                             "get_history" to ("after" to "0001-01-01"),
                             "get_history" to ("before" to "9999-12-31"),
+                            "get_home_stats" to ("user_id" to (1..100).joinToString(",")),
+                            "get_history" to ("user_id" to (1..100).joinToString(",")),
+                            "get_history" to ("rating_key" to (1..100).joinToString(",")),
+                            "get_history" to ("section_id" to (1..100).joinToString(",")),
+                            "get_history" to ("media_type" to List(100) { "movie" }.joinToString(",")),
                         )
                     for ((command, param) in accepted) {
                         client.tautulli("apikey" to harness.adminKey, "cmd" to command, param).shouldHaveStatus(HttpStatusCode.OK)
@@ -1189,6 +1194,13 @@ class TautulliCompatRoutesTest :
                             "get_home_stats" to ("stats_start" to "-1"),
                             "get_home_stats" to ("stats_start" to "10001"),
                             "get_home_stats" to ("stats_count" to "-1"),
+                            "get_home_stats" to ("user_id" to (1..101).joinToString(",")),
+                            "get_history" to ("user_id" to (1..101).joinToString(",")),
+                            "get_history" to ("rating_key" to (1..101).joinToString(",")),
+                            "get_history" to ("section_id" to (1..101).joinToString(",")),
+                            "get_history" to ("media_type" to List(101) { "movie" }.joinToString(",")),
+                            "get_history" to ("parent_rating_key" to List(51) { "100" }.joinToString(",")),
+                            "get_history" to ("grandparent_rating_key" to List(51) { "200" }.joinToString(",")),
                             "get_history" to ("start" to "2147483648"),
                             "get_history" to ("draw" to "-1"),
                             "get_history" to ("length" to "1.5"),

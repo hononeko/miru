@@ -402,7 +402,7 @@ class RequestBodyLimitTest :
             }
         }
 
-        test("avatar PUT endpoints keep their 512 KiB bound and 400 errors.avatar contract, while similar paths stay 64 KiB-bounded") {
+        test("avatar PUT endpoints keep their 512 KiB bound and 413 errors.avatar contract, while similar paths stay 64 KiB-bounded") {
             createBodyLimitHarness().use { harness ->
                 val admin = harness.authService.setupInitialAdmin("admin", "Admin-password-1234").shouldBeRight()
                 val adminKey =
@@ -443,7 +443,7 @@ class RequestBodyLimitTest :
                                     header("X-Api-Key", adminKey)
                                     contentType(ContentType.Image.PNG)
                                     if (declareLength) setBody(tooBigPng) else setBody(ByteReadChannel(tooBigPng))
-                                }.shouldBeProblem(status = HttpStatusCode.BadRequest, field = "avatar")
+                                }.shouldBeProblem(status = HttpStatusCode.PayloadTooLarge, field = "avatar")
                         }
                     }
 

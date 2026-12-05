@@ -23,7 +23,7 @@ private const val AVATAR_SUFFIX = "/avatar"
 /**
  * Enforces bounded request bodies across all routes: [jsonMaxBodyBytes] by default, the Tautulli
  * multipart ceiling on `/api/v1/admin/imports/tautulli`, and `Long.MAX_VALUE` on avatar PUT routes
- * so [receiveBoundedAvatarBytes] preserves its 512 KiB validation contract.
+ * so [receiveBoundedAvatarBytes] preserves its 512 KiB `413 Payload Too Large` + `errors.avatar` contract.
  */
 internal fun Application.installRequestBodyLimit(
     jsonMaxBodyBytes: Long,

@@ -727,7 +727,7 @@ class AuthService(
         either {
             val validated = validateCredentials(username, password, email).bind()
             val validatedDisplayName = validateOptionalDisplayName(displayName).bind()
-            val normalizedLinks = linkedMediaUserIds.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+            val normalizedLinks = normalizeAndValidateLinkedMediaUserIds(linkedMediaUserIds).bind()
             // Hash password before opening the DB transaction so CPU-bound Argon2id never holds a DB connection.
             val passwordHash = hashPassword(password)
 
@@ -780,7 +780,7 @@ class AuthService(
     ): Either<MiruError, AccountWithLinks> =
         either {
             val validatedDisplayName = validateExplicitDisplayName(displayName).bind()
-            val normalizedLinks = linkedMediaUserIds.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+            val normalizedLinks = normalizeAndValidateLinkedMediaUserIds(linkedMediaUserIds).bind()
             ensure(normalizedLinks.isNotEmpty()) {
                 MiruError.ValidationError(
                     message = "At least one media user must be linked to an unclaimed profile",
@@ -1546,7 +1546,7 @@ class AuthService(
         profileImport: ProfileImportSources? = null,
     ): Either<MiruError, AccountWithLinks> =
         either {
-            val normalizedLinks = mediaUserIds.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+            val normalizedLinks = normalizeAndValidateLinkedMediaUserIds(mediaUserIds).bind()
             val (updated, hadPreviousLinks) =
                 transactionRunner
                     .withTransaction("auth_set_linked_media_users") {
@@ -1800,6 +1800,19 @@ class AuthService(
                 signedToken = signedToken,
                 expiresAtMs = expiresAtMs,
             )
+        }
+
+    private fun normalizeAndValidateLinkedMediaUserIds(
+        linkedMediaUserIds: Collection<String>,
+    ): Either<MiruError.ValidationError, Set<String>> =
+        either {
+            ensure(linkedMediaUserIds.size <= MAX_LINKED_MEDIA_USER_IDS) {
+                MiruError.ValidationError(
+                    message = "linkedMediaUserIds may contain at most $MAX_LINKED_MEDIA_USER_IDS entries",
+                    fieldErrors = mapOf("linkedMediaUserIds" to "must contain at most $MAX_LINKED_MEDIA_USER_IDS entries"),
+                )
+            }
+            linkedMediaUserIds.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
         }
 
     /**
@@ -2246,6 +2259,7 @@ class AuthService(
         const val MIN_USERNAME_LENGTH = 3
         const val MAX_USERNAME_LENGTH = 64
         const val MAX_DISPLAY_NAME_LENGTH = 100
+        const val MAX_LINKED_MEDIA_USER_IDS = 50
         const val DEFAULT_MAX_CONCURRENT_PASSWORD_HASHES = 4
         const val MIN_PASSWORD_LENGTH = PasswordPolicy.MIN_LENGTH
         const val MAX_API_KEY_NAME_LENGTH = 100

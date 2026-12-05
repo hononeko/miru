@@ -119,6 +119,7 @@ fun limitBoundaryContractSpec(handleProvider: () -> DatabaseHandle): TestFactory
         textLengthLimitTests { ctx }
         webhookAndAuditLimitTests { ctx }
         libraryWindowLimitTests { ctx }
+        idListLimitTests { ctx }
     }
 
 private fun FunSpecRootScope.historyPagingLimitTests(ctxProvider: () -> LimitContext) {
@@ -324,6 +325,78 @@ private fun FunSpecRootScope.libraryWindowLimitTests(ctxProvider: () -> LimitCon
                         .totalStaleCount shouldBe 0
                 }
             }
+        }
+    }
+}
+
+private fun FunSpecRootScope.idListLimitTests(ctxProvider: () -> LimitContext) {
+    context("ID-list count limits at the database") {
+        test("accepts linkedMediaUserIds at MAX_LINKED_MEDIA_USER_IDS and rejects one past it across account flows") {
+            val ctx = ctxProvider()
+            val maxLinks = AuthService.MAX_LINKED_MEDIA_USER_IDS
+            val allUserIds =
+                (1..maxLinks)
+                    .map { i ->
+                        val serverId = "srv-cap-$i"
+                        val userId = "u-cap-$i"
+                        ctx.servers.upsert(sampleServer(id = serverId, machineId = "machine-cap-$i")).shouldBeRight()
+                        ctx.users
+                            .upsert(sampleUser(id = userId, serverId = serverId, externalUserId = "ext-$i", username = "user$i"))
+                            .shouldBeRight()
+                        userId
+                    }.toSet()
+            val overLimitIds = (1..(maxLinks + 1)).map { "u-cap-$it" }.toSet()
+
+            // createAccount: at limit succeeds; one past limit returns 400 ValidationError before lookup
+            ctx.authService
+                .createAccount("at-limit", "Strong-pass-1234", linkedMediaUserIds = allUserIds)
+                .shouldBeRight()
+                .linkedMediaUserIds shouldHaveSize maxLinks
+            ctx.authService
+                .createAccount("over-limit", "Strong-pass-1234", linkedMediaUserIds = overLimitIds)
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.ValidationError>()
+                .fieldErrors shouldContainKey "linkedMediaUserIds"
+
+            // setLinkedMediaUsers: one past limit fails before lookup
+            val account =
+                ctx.authService
+                    .createAccount("relink-target", "Strong-pass-1234")
+                    .shouldBeRight()
+                    .account
+            ctx.authService
+                .setLinkedMediaUsers(account.id, overLimitIds)
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.ValidationError>()
+                .fieldErrors shouldContainKey "linkedMediaUserIds"
+
+            // createUnclaimedProfile: one past limit fails even with duplicate entries
+            val overLimitDuplicates = List(maxLinks + 1) { "u-cap-1" }
+            ctx.authService
+                .createUnclaimedProfile("Too Many Links", overLimitDuplicates)
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.ValidationError>()
+                .fieldErrors shouldContainKey "linkedMediaUserIds"
+        }
+
+        test("executes history IN-list filters at the 100-ID Tautulli boundary on SQLite and PostgreSQL") {
+            val ctx = ctxProvider()
+            ctx.seedPlays()
+            val hundredUserIds = setOf("u-1") + (2..100).map { "u-missing-$it" }
+            val hundredRatingKeys = setOf("rk-0") + (2..100).map { "rk-missing-$it" }
+            val hundredSections = setOf("sec-1") + (2..100).map { "sec-missing-$it" }
+
+            val page =
+                ctx.history
+                    .query(
+                        HistoryFilter(
+                            serverId = "srv-1",
+                            userIds = hundredUserIds,
+                            ratingKeys = hundredRatingKeys,
+                            librarySectionKeys = hundredSections,
+                        ),
+                    ).shouldBeRight()
+            page.items.map { it.id } shouldContainExactly listOf("play-0")
         }
     }
 }

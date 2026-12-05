@@ -1821,7 +1821,7 @@ export interface components {
         };
         CreateUnclaimedProfileRequest: {
             displayName: string;
-            /** @description One or more unlinked media user IDs (at most one per media server). */
+            /** @description One or more unlinked media user IDs (at most 50 entries and at most one per media server). */
             linkedMediaUserIds: string[];
         };
         ActivateUnclaimedProfileRequest: {
@@ -1843,7 +1843,7 @@ export interface components {
             replaceConflictingServerLinks: boolean;
         };
         SetLinkedMediaUsersRequest: {
-            /** @description At most one media user on each media server */
+            /** @description At most 50 entries and at most one media user on each media server */
             linkedMediaUserIds: string[];
         };
         SetMediaUserLinkModeRequest: {
@@ -4121,7 +4121,7 @@ export interface operations {
                     "application/json": components["schemas"]["PrincipalResponse"];
                 };
             };
-            /** @description Unsupported image format, invalid content type, or payload exceeds 512 KiB */
+            /** @description Empty body, unsupported image format, or invalid content type */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -4139,6 +4139,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            413: components["responses"]["PayloadTooLarge"];
         };
     };
     deleteOwnAvatar: {
@@ -4795,7 +4796,7 @@ export interface operations {
                     "application/json": components["schemas"]["AccountResponse"];
                 };
             };
-            /** @description Unsupported image format, invalid content type, or payload exceeds 512 KiB */
+            /** @description Empty body, unsupported image format, or invalid content type */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -4831,6 +4832,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            413: components["responses"]["PayloadTooLarge"];
         };
     };
     deleteAccountAvatar: {
@@ -8825,17 +8827,17 @@ export interface operations {
                 stats_type?: "plays" | "duration";
                 /** @description Answer only this statistic (get_home_stats) */
                 stat_id?: "top_movies" | "popular_movies" | "top_tv" | "popular_tv" | "top_music" | "popular_music";
-                /** @description Key of a library section; several separated by commas in get_history */
+                /** @description Key of a library section; up to 100 values separated by commas in get_history */
                 section_id?: string;
-                /** @description ID of a Plex account, or several separated by commas. Required by get_user_watch_time_stats, which takes one. */
+                /** @description ID of a Plex account, or up to 100 values separated by commas. Required by get_user_watch_time_stats, which takes one. */
                 user_id?: string;
-                /** @description Rating key of an item, or several separated by commas in get_history. Required by get_item_watch_time_stats and get_item_user_stats, which take the key of a movie, episode, track, show or artist. Also required by get_metadata and get_children_metadata. */
+                /** @description Rating key of an item, or up to 100 values separated by commas in get_history. Required by get_item_watch_time_stats and get_item_user_stats, which take the key of a movie, episode, track, show or artist. Also required by get_metadata and get_children_metadata. */
                 rating_key?: string;
-                /** @description Plex season rating key, or up to 50 distinct comma-separated season keys (get_history). */
+                /** @description Plex season rating key, or up to 50 comma-separated season keys (get_history). */
                 parent_rating_key?: string;
-                /** @description Plex show rating key, or up to 50 distinct comma-separated show keys (get_history). */
+                /** @description Plex show rating key, or up to 50 comma-separated show keys (get_history). */
                 grandparent_rating_key?: string;
-                /** @description movie, episode, track, clip, live or all, or several separated by commas (get_history). The item commands refuse collection and playlist and ignore other values. */
+                /** @description movie, episode, track, clip, live or all, or up to 100 values separated by commas (get_history). The item commands refuse collection and playlist and ignore other values. */
                 media_type?: string;
                 /** @description Days of each watch time window, separated by commas, where 0 is all time (get_item_watch_time_stats, get_user_watch_time_stats). Each is from 0 to 36500, with at most 50 values. */
                 query_days?: string;

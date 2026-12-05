@@ -37,6 +37,7 @@ private val tautulliLogger = LoggerFactory.getLogger("app.hononeko.miru.http.Tau
 private const val MAX_DAYS = 36_500
 private const val MAX_QUERY_DAYS_COUNT = 50
 private const val MAX_HIERARCHY_KEYS_COUNT = 50
+private const val MAX_ID_LIST_COUNT = 100
 private const val MAX_STATS_COUNT = 10_000
 private const val MAX_HISTORY_LENGTH = 1_000
 private const val DEFAULT_HISTORY_LENGTH = 25
@@ -193,7 +194,7 @@ private suspend fun Raise<MiruError>.homeStats(
             count = int(params, "stats_count", default = 10, range = 0..MAX_STATS_COUNT),
             byDuration = byDuration,
             sectionId = params.text("section_id"),
-            userIds = params.list("user_id"),
+            userIds = boundedList(params, "user_id"),
         )
     return TautulliAnswer(service.homeStats(query).bind().toTautulliJson(byDuration))
 }
@@ -214,15 +215,15 @@ private suspend fun Raise<MiruError>.history(
             "desc" -> HistorySortDirection.DESC
             else -> raise(MiruError.ValidationError("order_dir must be asc or desc"))
         }
-    val mediaTypes = params.list("media_type")?.takeUnless { "all" in it }
+    val mediaTypes = boundedList(params, "media_type")?.takeUnless { "all" in it }
     ensure(mediaTypes == null || mediaTypes.none { it == "collection" || it == "playlist" }) { unsupported("media_type") }
     val query =
         TautulliHistoryQuery(
-            userIds = params.list("user_id"),
-            ratingKeys = params.list("rating_key"),
+            userIds = boundedList(params, "user_id"),
+            ratingKeys = boundedList(params, "rating_key"),
             parentRatingKeys = hierarchyKeys(params, "parent_rating_key"),
             grandparentRatingKeys = hierarchyKeys(params, "grandparent_rating_key"),
-            sectionIds = params.list("section_id"),
+            sectionIds = boundedList(params, "section_id"),
             mediaTypes = mediaTypes?.mapTo(LinkedHashSet()) { if (it == "live") "live_tv" else it },
             after = date(params, "after"),
             before = date(params, "before"),
@@ -289,22 +290,34 @@ private fun Raise<MiruError>.queryDays(params: Parameters): List<Int> {
     }
 }
 
+private fun Raise<MiruError>.boundedList(
+    params: Parameters,
+    name: String,
+    max: Int = MAX_ID_LIST_COUNT,
+): Set<String>? {
+    val raw = params.values(name) ?: return null
+    ensure(raw.size <= max) {
+        MiruError.ValidationError("$name may contain at most $max values")
+    }
+    return raw.toSet()
+}
+
 private fun Raise<MiruError>.hierarchyKeys(
     params: Parameters,
     name: String,
-): Set<String>? =
-    params.list(name)?.also { keys ->
-        ensure(keys.size <= MAX_HIERARCHY_KEYS_COUNT) {
-            MiruError.ValidationError("$name may contain at most $MAX_HIERARCHY_KEYS_COUNT distinct rating keys")
-        }
+): Set<String>? {
+    val raw = params.values(name) ?: return null
+    ensure(raw.size <= MAX_HIERARCHY_KEYS_COUNT) {
+        MiruError.ValidationError("$name may contain at most $MAX_HIERARCHY_KEYS_COUNT distinct rating keys")
+    }
+    return raw.toSet().also { keys ->
         ensure(keys.all { key -> key.all { it in '0'..'9' } }) {
             MiruError.ValidationError("$name must contain numeric rating keys")
         }
     }
+}
 
 private fun Parameters.text(name: String): String? = this[name]?.trim()?.takeIf { it.isNotEmpty() }
-
-private fun Parameters.list(name: String): Set<String>? = values(name)?.toSet()
 
 /** The comma-separated values of [name] in their order, or null without any. */
 private fun Parameters.values(name: String): List<String>? =

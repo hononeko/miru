@@ -102,7 +102,11 @@ export function validateTautulliImportFile(
 export async function uploadBinaryAvatar<T>(path: string, file: File): Promise<T> {
 	const validationError = validateAvatarFile(file);
 	if (validationError) {
-		throw new MiruApiError(400, { title: 'Invalid avatar image', detail: validationError });
+		const isTooLarge = file.size > AVATAR_MAX_BYTES;
+		throw new MiruApiError(isTooLarge ? 413 : 400, {
+			title: isTooLarge ? 'Payload Too Large' : 'Invalid avatar image',
+			detail: validationError
+		});
 	}
 	const res = await fetch(path, {
 		method: 'PUT',

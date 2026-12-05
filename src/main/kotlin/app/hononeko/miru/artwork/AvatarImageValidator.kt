@@ -76,7 +76,7 @@ object AvatarImageValidator {
         bytes: ByteArray,
         declaredContentType: String? = null,
         maxBytes: Int = MAX_AVATAR_BYTES,
-    ): Either<MiruError.ValidationError, ValidatedAvatarImage> =
+    ): Either<MiruError, ValidatedAvatarImage> =
         either {
             ensure(bytes.isNotEmpty()) {
                 MiruError.ValidationError(
@@ -85,9 +85,10 @@ object AvatarImageValidator {
                 )
             }
             ensure(bytes.size <= maxBytes) {
-                MiruError.ValidationError(
+                MiruError.PayloadTooLarge(
+                    maxBytes = maxBytes.toLong(),
                     message = "Avatar image exceeds maximum allowed size of ${sizeLabel(maxBytes)}",
-                    fieldErrors = mapOf("avatar" to "must be at most $maxBytes bytes"),
+                    field = "avatar",
                 )
             }
 

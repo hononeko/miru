@@ -410,7 +410,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/PrincipalResponse'
         '400':
-          description: Unsupported image format, invalid content type, or payload exceeds 512 KiB
+          description: Empty body, unsupported image format, or invalid content type
           content:
             application/problem+json:
               schema:
@@ -421,6 +421,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
     delete:
       tags: [Auth]
       operationId: deleteOwnAvatar
@@ -988,7 +990,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/AccountResponse'
         '400':
-          description: Unsupported image format, invalid content type, or payload exceeds 512 KiB
+          description: Empty body, unsupported image format, or invalid content type
           content:
             application/problem+json:
               schema:
@@ -1011,6 +1013,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
     delete:
       tags: [Admin]
       operationId: deleteAccountAvatar
@@ -4937,39 +4941,39 @@ paths:
             enum: [top_movies, popular_movies, top_tv, popular_tv, top_music, popular_music]
         - name: section_id
           in: query
-          description: Key of a library section; several separated by commas in get_history
+          description: Key of a library section; up to 100 values separated by commas in get_history
           schema:
             type: string
         - name: user_id
           in: query
           description: >-
-            ID of a Plex account, or several separated by commas. Required by get_user_watch_time_stats, which takes
-            one.
+            ID of a Plex account, or up to 100 values separated by commas. Required by get_user_watch_time_stats, which
+            takes one.
           schema:
             type: string
         - name: rating_key
           in: query
           description: >-
-            Rating key of an item, or several separated by commas in get_history. Required by get_item_watch_time_stats
-            and get_item_user_stats, which take the key of a movie, episode, track, show or artist. Also required by
-            get_metadata and get_children_metadata.
+            Rating key of an item, or up to 100 values separated by commas in get_history. Required by
+            get_item_watch_time_stats and get_item_user_stats, which take the key of a movie, episode, track, show or
+            artist. Also required by get_metadata and get_children_metadata.
           schema:
             type: string
         - name: parent_rating_key
           in: query
-          description: Plex season rating key, or up to 50 distinct comma-separated season keys (get_history).
+          description: Plex season rating key, or up to 50 comma-separated season keys (get_history).
           schema:
             type: string
         - name: grandparent_rating_key
           in: query
-          description: Plex show rating key, or up to 50 distinct comma-separated show keys (get_history).
+          description: Plex show rating key, or up to 50 comma-separated show keys (get_history).
           schema:
             type: string
         - name: media_type
           in: query
           description: >-
-            movie, episode, track, clip, live or all, or several separated by commas (get_history). The item commands
-            refuse collection and playlist and ignore other values.
+            movie, episode, track, clip, live or all, or up to 100 values separated by commas (get_history). The item
+            commands refuse collection and playlist and ignore other values.
           schema:
             type: string
         - name: query_days
@@ -5616,6 +5620,7 @@ components:
           $ref: '#/components/schemas/MiruRole'
         linkedMediaUserIds:
           type: array
+          maxItems: 50
           items:
             type: string
 
@@ -5630,7 +5635,8 @@ components:
         linkedMediaUserIds:
           type: array
           minItems: 1
-          description: One or more unlinked media user IDs (at most one per media server).
+          maxItems: 50
+          description: One or more unlinked media user IDs (at most 50 entries and at most one per media server).
           items:
             type: string
 
@@ -5669,8 +5675,9 @@ components:
       required: [linkedMediaUserIds]
       properties:
         linkedMediaUserIds:
-          description: At most one media user on each media server
+          description: At most 50 entries and at most one media user on each media server
           type: array
+          maxItems: 50
           items:
             type: string
 

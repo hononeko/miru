@@ -601,21 +601,23 @@ private fun Route.adminAccountLifecycleAndLinkRoutes(
     }
 }
 
-private suspend fun ApplicationCall.receiveBoundedAvatarBytes(): Either<MiruError.ValidationError, ByteArray> =
+private suspend fun ApplicationCall.receiveBoundedAvatarBytes(): Either<MiruError.PayloadTooLarge, ByteArray> =
     either {
         val declaredLength = request.contentLength()
         ensure(declaredLength == null || declaredLength <= AvatarImageValidator.MAX_AVATAR_BYTES) {
-            MiruError.ValidationError(
+            MiruError.PayloadTooLarge(
+                maxBytes = AvatarImageValidator.MAX_AVATAR_BYTES.toLong(),
                 message = "Avatar image exceeds maximum allowed size of 512 KiB",
-                fieldErrors = mapOf("avatar" to "must be at most ${AvatarImageValidator.MAX_AVATAR_BYTES} bytes"),
+                field = "avatar",
             )
         }
         val packet = receiveChannel().readBuffer((AvatarImageValidator.MAX_AVATAR_BYTES + 1).toLong())
         val bytes = packet.readByteArray()
         ensure(bytes.size <= AvatarImageValidator.MAX_AVATAR_BYTES) {
-            MiruError.ValidationError(
+            MiruError.PayloadTooLarge(
+                maxBytes = AvatarImageValidator.MAX_AVATAR_BYTES.toLong(),
                 message = "Avatar image exceeds maximum allowed size of 512 KiB",
-                fieldErrors = mapOf("avatar" to "must be at most ${AvatarImageValidator.MAX_AVATAR_BYTES} bytes"),
+                field = "avatar",
             )
         }
         bytes

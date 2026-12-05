@@ -342,7 +342,7 @@ class AccountProfileRoutesTest :
                     for (declareLength in listOf(true, false)) {
                         putAvatar(png(marker = 5, size = AvatarImageValidator.MAX_AVATAR_BYTES), declareLength).shouldHaveStatus()
                         putAvatar(png(marker = 6, size = AvatarImageValidator.MAX_AVATAR_BYTES + 1), declareLength)
-                            .shouldBeProblem(field = "avatar")
+                            .shouldBeProblem(status = HttpStatusCode.PayloadTooLarge, field = "avatar")
                     }
                     putAvatar(ByteArray(0), declareLength = true).shouldBeProblem(field = "avatar")
                 }
@@ -410,7 +410,8 @@ class AccountProfileRoutesTest :
                     // Uploads are checked by their bytes and size, not the declared type alone
                     putAvatar(png(marker = 9).copyOf(4)).fieldErrors() shouldContainKey "avatar"
                     putAvatar("GIF89a-not-allowed".toByteArray(), type = "image/gif").fieldErrors() shouldContainKey "contentType"
-                    putAvatar(png(marker = 9, size = AvatarImageValidator.MAX_AVATAR_BYTES + 1)).fieldErrors() shouldContainKey "avatar"
+                    putAvatar(png(marker = 9, size = AvatarImageValidator.MAX_AVATAR_BYTES + 1))
+                        .shouldBeProblem(status = HttpStatusCode.PayloadTooLarge, field = "avatar")
                     me().hasCustomAvatar shouldBe false
 
                     harness.nowMs.set(2_000_000L)

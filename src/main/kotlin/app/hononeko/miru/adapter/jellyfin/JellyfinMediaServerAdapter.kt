@@ -3,6 +3,7 @@ package app.hononeko.miru.adapter.jellyfin
 import app.hononeko.miru.MiruJson
 import app.hononeko.miru.adapter.ActiveStreamSnapshot
 import app.hononeko.miru.adapter.ArtworkData
+import app.hononeko.miru.adapter.LibraryItemType
 import app.hononeko.miru.adapter.LibraryItemsPage
 import app.hononeko.miru.adapter.LibrarySectionInfo
 import app.hononeko.miru.adapter.LibrarySectionType
@@ -186,17 +187,17 @@ class JellyfinMediaServerAdapter(
 
     override suspend fun fetchLibraryCount(
         sectionKey: String,
-        mediaTypeCode: Int?,
+        itemType: LibraryItemType?,
     ): Either<MiruError, Int> =
         either {
             validateId(sectionKey, "sectionKey").bind()
-            if (mediaTypeCode == PLEX_TYPE_ARTIST) {
+            if (itemType == LibraryItemType.ARTIST) {
                 val albumArtistCount = countAlbumArtists(sectionKey)
                 if (albumArtistCount != null && albumArtistCount > 0) {
                     return@either albumArtistCount
                 }
             }
-            val includeTypes = mapIncludeItemTypes(mediaTypeCode).bind() ?: titleTypesFor(sectionKey)
+            val includeTypes = mapIncludeItemTypes(itemType) ?: titleTypesFor(sectionKey)
             countItems(sectionKey, includeTypes).bind()
         }
 
@@ -236,13 +237,13 @@ class JellyfinMediaServerAdapter(
         sectionKey: String,
         start: Int,
         size: Int,
-        mediaTypeCode: Int?,
+        itemType: LibraryItemType?,
     ): Either<MiruError, LibraryItemsPage> =
         fetchLibraryItemsPage(
             sectionKey = sectionKey,
             start = start,
             size = size,
-            mediaTypeCode = mediaTypeCode,
+            itemType = itemType,
             sortBy = null,
             sortOrder = null,
         )
@@ -251,13 +252,13 @@ class JellyfinMediaServerAdapter(
         sectionKey: String,
         start: Int,
         size: Int,
-        mediaTypeCode: Int?,
+        itemType: LibraryItemType?,
     ): Either<MiruError, LibraryItemsPage> =
         fetchLibraryItemsPage(
             sectionKey = sectionKey,
             start = start,
             size = size,
-            mediaTypeCode = mediaTypeCode,
+            itemType = itemType,
             sortBy = "DateCreated",
             sortOrder = "Descending",
         )
@@ -266,7 +267,7 @@ class JellyfinMediaServerAdapter(
         sectionKey: String,
         start: Int,
         size: Int,
-        mediaTypeCode: Int?,
+        itemType: LibraryItemType?,
         sortBy: String?,
         sortOrder: String?,
     ): Either<MiruError, LibraryItemsPage> =
@@ -284,7 +285,7 @@ class JellyfinMediaServerAdapter(
                     fieldErrors = mapOf("size" to "must be greater than 0"),
                 )
             }
-            val includeTypes = mapIncludeItemTypes(mediaTypeCode).bind() ?: titleTypesFor(sectionKey)
+            val includeTypes = mapIncludeItemTypes(itemType) ?: titleTypesFor(sectionKey)
             val response =
                 executeJsonGet<JellyfinItemsQueryResponse>(
                     url = "$baseUrl/Items",
@@ -510,25 +511,16 @@ class JellyfinMediaServerAdapter(
                 ancestor.type.equals("UserView", ignoreCase = true)
         }
 
-    private fun mapIncludeItemTypes(mediaTypeCode: Int?): Either<MiruError.ValidationError, String?> =
-        when (mediaTypeCode) {
-            null -> null.right()
-            PLEX_TYPE_MOVIE -> "Movie".right()
-            PLEX_TYPE_SHOW -> "Series".right()
-            PLEX_TYPE_SEASON -> "Season".right()
-            PLEX_TYPE_EPISODE -> "Episode".right()
-            PLEX_TYPE_ARTIST -> "MusicArtist".right()
-            PLEX_TYPE_ALBUM -> "MusicAlbum".right()
-            PLEX_TYPE_TRACK -> "Audio".right()
-            else ->
-                if (mediaTypeCode > 0) {
-                    null.right()
-                } else {
-                    MiruError.ValidationError(
-                        message = "Invalid media type code",
-                        fieldErrors = mapOf("mediaTypeCode" to "must be greater than 0"),
-                    ).left()
-                }
+    private fun mapIncludeItemTypes(itemType: LibraryItemType?): String? =
+        when (itemType) {
+            null -> null
+            LibraryItemType.MOVIE -> "Movie"
+            LibraryItemType.SHOW -> "Series"
+            LibraryItemType.SEASON -> "Season"
+            LibraryItemType.EPISODE -> "Episode"
+            LibraryItemType.ARTIST -> "MusicArtist"
+            LibraryItemType.ALBUM -> "MusicAlbum"
+            LibraryItemType.TRACK -> "Audio"
         }
 
     private suspend inline fun <reified T> executeJsonGet(
@@ -754,13 +746,6 @@ class JellyfinMediaServerAdapter(
         private const val MAX_TERMINATION_SESSION_ID_LENGTH = 256
         private const val MAX_TERMINATION_REASON_LENGTH = 500
         private const val MIXED_TITLE_ITEM_TYPES = "Movie,Series"
-        private const val PLEX_TYPE_MOVIE = 1
-        private const val PLEX_TYPE_SHOW = 2
-        private const val PLEX_TYPE_SEASON = 3
-        private const val PLEX_TYPE_EPISODE = 4
-        private const val PLEX_TYPE_ARTIST = 8
-        private const val PLEX_TYPE_ALBUM = 9
-        private const val PLEX_TYPE_TRACK = 10
         private val ID_REGEX = Regex("^[A-Za-z0-9_-]+$")
         private val SAFE_IMAGE_PATH_REGEX =
             Regex("^/(?:Items|Users)/[A-Za-z0-9_-]+/Images/[A-Za-z0-9_-]+(?:/[0-9]+)?$")

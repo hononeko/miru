@@ -2,6 +2,8 @@
 
 package app.hononeko.miru.adapter.plex
 
+import app.hononeko.miru.adapter.BackoffPolicy
+import app.hononeko.miru.adapter.ConnectionState
 import app.hononeko.miru.adapter.MediaServerEvent
 import app.hononeko.miru.config.PlexConfig
 import ch.qos.logback.classic.Logger

@@ -3,7 +3,7 @@ package app.hononeko.miru.adapter
 import app.hononeko.miru.CoreServiceWiring
 import app.hononeko.miru.MetricsRuntime
 import app.hononeko.miru.MiruJson
-import app.hononeko.miru.adapter.plex.ConnectionState
+import app.hononeko.miru.adapter.ConnectionState
 import app.hononeko.miru.auth.Argon2Params
 import app.hononeko.miru.auth.Argon2idPasswordHasher
 import app.hononeko.miru.auth.AuthService
@@ -230,7 +230,7 @@ private suspend fun bootstrapAndSync(env: PipelineItEnv): PipelineItSessionConte
     val jfSid = jfRuntime.serverIdProvider().shouldBeRight()
 
     env.wiring.syncServices.compositeLibrarySyncTrigger.triggerSync(deep = true, sectionKey = null, serverId = null).shouldBeRight()
-    env.wiring.syncServices.plexUserSyncService.syncOnce().shouldBeRight()
+    env.wiring.syncServices.mediaUserSyncService.syncOnce().shouldBeRight()
     env.wiring.syncServices.additionalUserSyncServices.forEach { it.syncOnce().shouldBeRight() }
 
     val allUsers = env.userRepo.findAll().shouldBeRight()

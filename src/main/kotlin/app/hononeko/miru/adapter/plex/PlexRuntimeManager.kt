@@ -1,26 +1,20 @@
 package app.hononeko.miru.adapter.plex
 
-import app.hononeko.miru.adapter.ActiveStreamSnapshot
-import app.hononeko.miru.adapter.ArtworkData
-import app.hononeko.miru.adapter.LibraryItemsPage
-import app.hononeko.miru.adapter.LibrarySectionInfo
+import app.hononeko.miru.adapter.ConnectionState
+import app.hononeko.miru.adapter.CredentialSource
+import app.hononeko.miru.adapter.DelegatingMediaServerAdapter
 import app.hononeko.miru.adapter.ManagedMediaServerRuntime
-import app.hononeko.miru.adapter.MediaItemDetails
-import app.hononeko.miru.adapter.MediaServerAdapter
-import app.hononeko.miru.adapter.MediaServerEvent
-import app.hononeko.miru.adapter.MediaUser
-import app.hononeko.miru.adapter.MediaUserLibraryAccess
-import app.hononeko.miru.adapter.MediaUserRoster
 import app.hononeko.miru.adapter.RealtimeConnectionSignal
+import app.hononeko.miru.adapter.RealtimeLifecycle
 import app.hononeko.miru.adapter.ReconcileHealthSignal
 import app.hononeko.miru.adapter.ServerIdentity
 import app.hononeko.miru.adapter.ServerSummary
+import app.hononeko.miru.adapter.toRealtimeConnectionSignal
 import app.hononeko.miru.auth.CredentialCrypto
 import app.hononeko.miru.auth.CredentialPurpose
 import app.hononeko.miru.config.PlexConfig
 import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.http.PlexCredentialSource
 import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.DatabaseTransactionRunner
 import app.hononeko.miru.persistence.ExposedTransactionRunner
@@ -69,128 +63,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.slf4j.LoggerFactory
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicReference
 import kotlin.time.Duration.Companion.seconds
 
 private val runtimeLogger = LoggerFactory.getLogger("app.hononeko.miru.adapter.plex.PlexRuntimeManager")
-
-/**
- * Thread-safe delegating [MediaServerAdapter] with a stable [events] flow so downstream consumers
- * ([SessionStateEngine], [app.hononeko.miru.library.LibraryStatsCollector], SSE routes) stay subscribed across hot-reloads.
- */
-class DelegatingMediaServerAdapter(
-    initialDelegate: MediaServerAdapter? = null,
-    override val serverType: String = PLEX_SERVER_TYPE,
-) : MediaServerAdapter {
-    private val delegateRef = AtomicReference<MediaServerAdapter?>(initialDelegate)
-    private val _events =
-        MutableSharedFlow<MediaServerEvent>(
-            extraBufferCapacity = EVENT_BUFFER_CAPACITY,
-            onBufferOverflow = BufferOverflow.DROP_OLDEST,
-        )
-
-    fun setDelegate(adapter: MediaServerAdapter?) {
-        delegateRef.set(adapter)
-    }
-
-    fun currentDelegate(): MediaServerAdapter? = delegateRef.get()
-
-    suspend fun emitEvent(event: MediaServerEvent) {
-        _events.emit(event)
-    }
-
-    override suspend fun checkHealth(): Either<MiruError, ServerIdentity> =
-        withDelegate { it.checkHealth() }
-
-    override suspend fun fetchActiveSessions(): Either<MiruError, List<ActiveStreamSnapshot>> =
-        withDelegate { it.fetchActiveSessions() }
-
-    override suspend fun fetchUsers(): Either<MiruError, List<MediaUser>> =
-        withDelegate { it.fetchUsers() }
-
-    override suspend fun fetchUserRoster(): Either<MiruError, MediaUserRoster> =
-        withDelegate { it.fetchUserRoster() }
-
-    override suspend fun fetchUserLibraryAccess(): Either<MiruError, List<MediaUserLibraryAccess>> =
-        withDelegate { it.fetchUserLibraryAccess() }
-
-    override suspend fun fetchLibrarySections(): Either<MiruError, List<LibrarySectionInfo>> =
-        withDelegate { it.fetchLibrarySections() }
-
-    override suspend fun fetchLibraryCount(
-        sectionKey: String,
-        mediaTypeCode: Int?,
-    ): Either<MiruError, Int> =
-        withDelegate { it.fetchLibraryCount(sectionKey, mediaTypeCode) }
-
-    override suspend fun fetchLibraryItems(
-        sectionKey: String,
-        start: Int,
-        size: Int,
-        mediaTypeCode: Int?,
-    ): Either<MiruError, LibraryItemsPage> =
-        withDelegate { it.fetchLibraryItems(sectionKey, start, size, mediaTypeCode) }
-
-    override suspend fun fetchRecentLibraryItems(
-        sectionKey: String,
-        start: Int,
-        size: Int,
-        mediaTypeCode: Int?,
-    ): Either<MiruError, LibraryItemsPage> =
-        withDelegate { it.fetchRecentLibraryItems(sectionKey, start, size, mediaTypeCode) }
-
-    override suspend fun fetchMediaDetails(ratingKey: String): Either<MiruError, MediaItemDetails> =
-        withDelegate { it.fetchMediaDetails(ratingKey) }
-
-    override suspend fun fetchMediaSectionKey(ratingKey: String): Either<MiruError, String?> =
-        withDelegate { it.fetchMediaSectionKey(ratingKey) }
-
-    override fun mediaArtworkPath(
-        ratingKey: String,
-        isBackdrop: Boolean,
-    ): String = delegateRef.get()?.mediaArtworkPath(ratingKey, isBackdrop) ?: super.mediaArtworkPath(ratingKey, isBackdrop)
-
-    override suspend fun fetchArtwork(
-        path: String,
-        width: Int?,
-        height: Int?,
-    ): Either<MiruError, ArtworkData> =
-        withDelegate { it.fetchArtwork(path, width, height) }
-
-    override suspend fun fetchScaledImage(
-        source: String,
-        maxDimension: Int,
-    ): Either<MiruError, ArtworkData> = withDelegate { it.fetchScaledImage(source, maxDimension) }
-
-    override suspend fun terminateSession(
-        sessionId: String,
-        reason: String,
-    ): Either<MiruError, Unit> =
-        withDelegate { it.terminateSession(sessionId, reason) }
-
-    override fun events(): Flow<MediaServerEvent> = _events.asSharedFlow()
-
-    private inline fun <T> withDelegate(block: (MediaServerAdapter) -> Either<MiruError, T>): Either<MiruError, T> {
-        val current = delegateRef.get() ?: return notConfiguredError().left()
-        return block(current)
-    }
-
-    private fun notConfiguredError(): MiruError.UpstreamUnavailable =
-        MiruError.UpstreamUnavailable(
-            provider = serverType,
-            message =
-                if (serverType == PLEX_SERVER_TYPE) {
-                    "Plex server is not configured"
-                } else {
-                    "Media server ($serverType) is not configured"
-                },
-        )
-
-    private companion object {
-        const val PLEX_SERVER_TYPE = "plex"
-        const val EVENT_BUFFER_CAPACITY = 256
-    }
-}
 
 /**
  * Manages the active Plex adapter, WebSocket listener, and [SessionReconciler] lifecycle,
@@ -203,6 +78,7 @@ class PlexRuntimeManager(
     private val mediaServerRepository: MediaServerRepository = ExposedMediaServerRepository(databaseHandle),
     private val httpClientEngineFactory: () -> HttpClientEngine = { Java.create() },
     private val wsClientFactory: (() -> HttpClient)? = null,
+    private val encryptionKey: String? = null,
     private val plexTvBaseUrl: String? = plexConfig.plexTvBaseUrl,
     private val clock: () -> Long = System::currentTimeMillis,
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
@@ -289,7 +165,7 @@ class PlexRuntimeManager(
     private var latestReconcileHealth: ReconcileHealthSignal? = null
 
     @Volatile
-    private var activeCredentialSource: PlexCredentialSource = PlexCredentialSource.NOT_CONFIGURED
+    private var activeCredentialSource: CredentialSource = CredentialSource.NOT_CONFIGURED
 
     @Volatile
     private var onReloadLibrarySync: (suspend () -> Unit)? = null
@@ -329,7 +205,7 @@ class PlexRuntimeManager(
 
     override fun cachedServerIdOrNull(): String? = cachedServerId
 
-    fun currentCredentialSource(): PlexCredentialSource = activeCredentialSource
+    override fun currentCredentialSource(): CredentialSource = activeCredentialSource
 
     override fun isConfigured(): Boolean = adapter.currentDelegate() != null
 
@@ -378,7 +254,7 @@ class PlexRuntimeManager(
                     baseUrl = plexConfig.baseUrl,
                     token = plexConfig.token,
                     machineId = null,
-                    source = PlexCredentialSource.ENV_OVERRIDE,
+                    source = CredentialSource.ENV_OVERRIDE,
                     triggerSync = true,
                 )
                 true.right()
@@ -400,7 +276,7 @@ class PlexRuntimeManager(
         baseUrl: String,
         token: String,
         machineId: String? = null,
-        source: PlexCredentialSource = PlexCredentialSource.STORED_ENCRYPTED,
+        source: CredentialSource = CredentialSource.STORED_ENCRYPTED,
     ) {
         reloadMutex.withLock {
             reloadLocked(
@@ -470,7 +346,7 @@ class PlexRuntimeManager(
         activeMachineId = null
         cachedServerId = null
         latestReconcileHealth = null
-        activeCredentialSource = PlexCredentialSource.NOT_CONFIGURED
+        activeCredentialSource = CredentialSource.NOT_CONFIGURED
         _websocketConnected.value = false
     }
 
@@ -488,7 +364,7 @@ class PlexRuntimeManager(
                 CredentialCrypto
                     .decrypt(
                         encrypted = encrypted,
-                        encryptionKey = plexConfig.encryptionKey,
+                        encryptionKey = encryptionKey,
                         purpose = CredentialPurpose.MEDIA_SERVER_TOKEN,
                         recordId = stored.machineId,
                     ).fold(
@@ -508,7 +384,7 @@ class PlexRuntimeManager(
                 baseUrl = stored.baseUrl,
                 token = decrypted,
                 machineId = stored.machineId,
-                source = PlexCredentialSource.STORED_ENCRYPTED,
+                source = CredentialSource.STORED_ENCRYPTED,
                 triggerSync = triggerSync,
             )
             true
@@ -518,7 +394,7 @@ class PlexRuntimeManager(
         baseUrl: String,
         token: String,
         machineId: String?,
-        source: PlexCredentialSource,
+        source: CredentialSource,
         triggerSync: Boolean,
     ) {
         stopActivePipelineLocked()

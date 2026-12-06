@@ -1,4 +1,4 @@
-package app.hononeko.miru.adapter.plex
+package app.hononeko.miru.adapter
 
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec

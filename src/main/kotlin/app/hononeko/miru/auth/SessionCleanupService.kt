@@ -1,6 +1,6 @@
 package app.hononeko.miru.auth
 
-import app.hononeko.miru.adapter.plex.RealtimeLifecycle
+import app.hononeko.miru.adapter.RealtimeLifecycle
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.repository.AuthSessionRepository
 import arrow.core.Either

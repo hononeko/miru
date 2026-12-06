@@ -44,7 +44,7 @@ Exact paths for route modules: `src/main/kotlin/app/hononeko/miru/http/<File>.kt
 | `WebhookService.kt` | Admin webhook target CRUD, test dispatch, delivery history |
 | `TautulliCompatService.kt` | Tautulli-compatible `get_home_stats`, history, watch-time, user and Plex hierarchy queries |
 | `ReleaseCheckService.kt` | Leader-scheduled GitHub Releases SemVer check (`UPDATE_CHECK_ENABLED`, fail-open) persisted in `release_check_state` for non-blocking leader/follower reads |
-| `MediaServerManagementService.kt`, `PlexUserSyncService.kt`, `MediaSectionAccessChecker.kt` | Covered in `media-servers-and-realtime.md` |
+| `MediaServerManagementService.kt`, `MediaUserSyncService.kt`, `MediaSectionAccessChecker.kt` | Covered in `media-servers-and-realtime.md` |
 
 ## Outbound Webhooks & Tautulli Importer
 

@@ -72,7 +72,7 @@ object PlexNotificationParser {
         MediaServerEvent.TimelineEvent(
             itemId = dto.itemID,
             sectionId = dto.sectionID,
-            mediaTypeCode = dto.type,
+            itemType = PlexMediaServerAdapter.libraryItemTypeFromPlexCode(dto.type),
             title = dto.title,
             state = dto.state,
             metadataState = dto.metadataState,

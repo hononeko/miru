@@ -2,6 +2,7 @@ package app.hononeko.miru.service
 
 import app.hononeko.miru.adapter.ActiveStreamSnapshot
 import app.hononeko.miru.adapter.ArtworkData
+import app.hononeko.miru.adapter.LibraryItemType
 import app.hononeko.miru.adapter.LibraryItemsPage
 import app.hononeko.miru.adapter.LibrarySectionInfo
 import app.hononeko.miru.adapter.MediaItemDetails
@@ -130,14 +131,14 @@ private class FakeUserAdapter(
 
     override suspend fun fetchLibraryCount(
         sectionKey: String,
-        mediaTypeCode: Int?,
+        itemType: LibraryItemType?,
     ): Either<MiruError, Int> = 0.right()
 
     override suspend fun fetchLibraryItems(
         sectionKey: String,
         start: Int,
         size: Int,
-        mediaTypeCode: Int?,
+        itemType: LibraryItemType?,
     ): Either<MiruError, LibraryItemsPage> = LibraryItemsPage(0, 0, emptyList()).right()
 
     override suspend fun fetchArtwork(
@@ -158,7 +159,7 @@ private class FakeUserAdapter(
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
-class PlexUserSyncServiceTest :
+class MediaUserSyncServiceTest :
     FunSpec({
         test("syncOnce upserts users, refreshes thumbUrl/displayName/email/username/isAdmin, and preserves omitted fields") {
             val dir = Files.createTempDirectory("miru-user-sync-test-")
@@ -221,7 +222,7 @@ class PlexUserSyncServiceTest :
 
                 val adapter = FakeUserAdapter { currentUsers.right() }
                 val service =
-                    PlexUserSyncService(
+                    MediaUserSyncService(
                         adapter = adapter,
                         serverIdProvider = { "srv-1".right() },
                         userRepository = userRepo,
@@ -320,7 +321,7 @@ class PlexUserSyncServiceTest :
                         ).right()
                     }
                 val service =
-                    PlexUserSyncService(
+                    MediaUserSyncService(
                         adapter = adapter,
                         serverIdProvider = { "srv-1".right() },
                         userRepository = userRepo,
@@ -412,7 +413,7 @@ class PlexUserSyncServiceTest :
                 )
             val nowMs = AtomicLong(100_000L)
             val service =
-                PlexUserSyncService(
+                MediaUserSyncService(
                     adapter = adapter,
                     serverIdProvider = { "srv-1".right() },
                     userRepository = userRepo,
@@ -469,7 +470,7 @@ class PlexUserSyncServiceTest :
             val adapter = FakeUserAdapter(nextResult = { listed.right() }, rosterComplete = true)
             val nowMs = AtomicLong(10_000L)
             val service =
-                PlexUserSyncService(
+                MediaUserSyncService(
                     adapter = adapter,
                     serverIdProvider = { "srv-1".right() },
                     userRepository = userRepo,
@@ -528,7 +529,7 @@ class PlexUserSyncServiceTest :
                     ).right()
                 }
             val service =
-                PlexUserSyncService(
+                MediaUserSyncService(
                     adapter = adapter,
                     serverIdProvider = { "srv-1".right() },
                     userRepository = userRepo,
@@ -543,7 +544,7 @@ class PlexUserSyncServiceTest :
             // Offline server with no resolved Plex admin yet still allows local owner id 1.
             val offlineRepo = InMemorySyncUserRepository()
             val offlineService =
-                PlexUserSyncService(
+                MediaUserSyncService(
                     adapter = adapter,
                     serverIdProvider = { "srv-offline".right() },
                     userRepository = offlineRepo,
@@ -576,7 +577,7 @@ class PlexUserSyncServiceTest :
 
                 var afterSyncRuns = 0
                 val service =
-                    PlexUserSyncService(
+                    MediaUserSyncService(
                         adapter = adapter,
                         serverIdProvider = {
                             if (!configured) {

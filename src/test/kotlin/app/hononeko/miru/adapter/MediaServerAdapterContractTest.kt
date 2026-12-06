@@ -2,16 +2,18 @@ package app.hononeko.miru.adapter
 
 import app.hononeko.miru.adapter.jellyfin.JellyfinMediaServerAdapter
 import app.hononeko.miru.adapter.jellyfin.createJellyfinHttpClient
-import app.hononeko.miru.adapter.plex.DelegatingMediaServerAdapter
 import app.hononeko.miru.adapter.plex.PlexMediaServerAdapter
 import app.hononeko.miru.adapter.plex.createPlexHttpClient
 import app.hononeko.miru.config.JellyfinConfig
 import app.hononeko.miru.config.PlexConfig
+import app.hononeko.miru.domain.error.MiruError
+import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.types.shouldBeInstanceOf
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockRequestHandleScope
 import io.ktor.client.engine.mock.respond
@@ -363,13 +365,17 @@ class MediaServerAdapterContractTest :
         include(MediaServerAdapterContractSpec.tests("Plex", PlexContractHarness))
         include(MediaServerAdapterContractSpec.tests("Jellyfin", JellyfinContractHarness))
 
-        test("DelegatingMediaServerAdapter forwards fetchRecentLibraryItems to its active delegate") {
+        test("DelegatingMediaServerAdapter forwards fetchRecentLibraryItems and fetchMediaChildren to its active delegate") {
             val (plexDelegate, recorded) = PlexContractHarness.createHealthyAdapter()
             val delegating = DelegatingMediaServerAdapter(initialDelegate = plexDelegate)
 
-            val page = delegating.fetchRecentLibraryItems("2", start = 5, size = 2, mediaTypeCode = 4).shouldBeRight()
+            val page = delegating.fetchRecentLibraryItems("2", start = 5, size = 2, itemType = LibraryItemType.EPISODE).shouldBeRight()
             page.totalSize shouldBe 25
             PlexContractHarness.assertRecentItemsQueryParams(recorded().last())
+
+            val (jfDelegate, _) = JellyfinContractHarness.createHealthyAdapter()
+            val jfDelegating = DelegatingMediaServerAdapter(initialDelegate = jfDelegate, serverType = "jellyfin")
+            jfDelegating.fetchMediaChildren("show-1").shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
         }
     })
 

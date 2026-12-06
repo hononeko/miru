@@ -1,19 +1,12 @@
 package app.hononeko.miru.adapter
 
-import app.hononeko.miru.adapter.jellyfin.JellyfinRuntimeManager
-import app.hononeko.miru.adapter.plex.ConnectionState
-import app.hononeko.miru.adapter.plex.DelegatingMediaServerAdapter
-import app.hononeko.miru.adapter.plex.PlexRuntimeManager
-import app.hononeko.miru.adapter.plex.RealtimeLifecycle
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.config.JellyfinConfig
-import app.hononeko.miru.config.PlexConfig
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.http.AdminServerStatusDto
 import app.hononeko.miru.http.AdminServersResponse
 import app.hononeko.miru.http.MediaServerSummaryDto
 import app.hononeko.miru.http.MediaServersResponse
-import app.hononeko.miru.http.PlexCredentialSource
 import app.hononeko.miru.http.ServerDataSummaryDto
 import app.hononeko.miru.persistence.model.ActiveSessionKey
 import app.hononeko.miru.persistence.model.ActiveSessionRecord
@@ -69,6 +62,8 @@ interface ManagedMediaServerRuntime : RealtimeLifecycle {
     fun websocketEnabled(): Boolean
 
     fun isEnvConfigured(): Boolean = false
+
+    fun currentCredentialSource(): CredentialSource = CredentialSource.NOT_CONFIGURED
 
     fun connectionState(): ConnectionState
 
@@ -496,7 +491,7 @@ class MediaServerRegistry(
 
         val envManaged =
             (matchedRecord != null && isEnvManaged(matchedRecord)) ||
-                credentialSource == PlexCredentialSource.ENV_OVERRIDE
+                credentialSource == CredentialSource.ENV_OVERRIDE
         val hasStoredToken = matchedRecord != null && !matchedRecord.encryptedToken.isNullOrBlank()
         val canDisconnect = matchedRecord != null && !envManaged && (configured || hasStoredToken)
         val canRemove = matchedRecord != null && !envManaged && !configured && !hasStoredToken
@@ -534,9 +529,9 @@ class MediaServerRegistry(
             configured = false,
             credentialSource =
                 when {
-                    envManaged -> PlexCredentialSource.ENV_OVERRIDE
-                    hasStoredToken -> PlexCredentialSource.STORED_ENCRYPTED
-                    else -> PlexCredentialSource.NOT_CONFIGURED
+                    envManaged -> CredentialSource.ENV_OVERRIDE
+                    hasStoredToken -> CredentialSource.STORED_ENCRYPTED
+                    else -> CredentialSource.NOT_CONFIGURED
                 },
             machineId = record.machineId,
             baseUrl = record.baseUrl,
@@ -598,27 +593,15 @@ class MediaServerRegistry(
     private fun resolveCredentialSource(
         runtime: ManagedMediaServerRuntime,
         matchedRecord: MediaServerRecord?,
-    ): PlexCredentialSource =
-        when (runtime) {
-            is PlexRuntimeManager -> runtime.currentCredentialSource()
-            is JellyfinRuntimeManager ->
-                if (jellyfinConfig.isConfigured) {
-                    PlexCredentialSource.ENV_OVERRIDE
-                } else if (runtime.isConfigured()) {
-                    runtime.currentCredentialSource()
-                } else if (matchedRecord != null && !matchedRecord.encryptedToken.isNullOrBlank()) {
-                    PlexCredentialSource.STORED_ENCRYPTED
-                } else {
-                    runtime.currentCredentialSource()
-                }
-            else ->
-                if (runtime.serverType.equals("jellyfin", ignoreCase = true) && jellyfinConfig.isConfigured) {
-                    PlexCredentialSource.ENV_OVERRIDE
-                } else if (matchedRecord != null && !matchedRecord.encryptedToken.isNullOrBlank()) {
-                    PlexCredentialSource.STORED_ENCRYPTED
-                } else {
-                    PlexCredentialSource.NOT_CONFIGURED
-                }
+    ): CredentialSource =
+        if (runtime.serverType.equals("jellyfin", ignoreCase = true) && jellyfinConfig.isConfigured) {
+            CredentialSource.ENV_OVERRIDE
+        } else if (runtime.isConfigured()) {
+            runtime.currentCredentialSource()
+        } else if (matchedRecord != null && !matchedRecord.encryptedToken.isNullOrBlank()) {
+            CredentialSource.STORED_ENCRYPTED
+        } else {
+            runtime.currentCredentialSource()
         }
 
     private fun unconfiguredStatusMessage(

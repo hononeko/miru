@@ -39,6 +39,16 @@ enum class LibrarySectionType {
     OTHER,
 }
 
+enum class LibraryItemType {
+    MOVIE,
+    SHOW,
+    SEASON,
+    EPISODE,
+    ARTIST,
+    ALBUM,
+    TRACK,
+}
+
 data class ServerIdentity(
     val machineIdentifier: String,
     val friendlyName: String,
@@ -299,7 +309,7 @@ sealed interface MediaServerEvent {
     data class TimelineEvent(
         val itemId: String,
         val sectionId: String? = null,
-        val mediaTypeCode: Int? = null,
+        val itemType: LibraryItemType? = null,
         val title: String? = null,
         val state: Int? = null,
         val metadataState: String? = null,

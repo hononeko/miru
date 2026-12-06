@@ -4,8 +4,8 @@ package app.hononeko.miru.adapter.jellyfin
 
 import app.hononeko.miru.adapter.MediaServerEvent
 import app.hononeko.miru.adapter.PlaybackState
-import app.hononeko.miru.adapter.plex.BackoffPolicy
-import app.hononeko.miru.adapter.plex.ConnectionState
+import app.hononeko.miru.adapter.BackoffPolicy
+import app.hononeko.miru.adapter.ConnectionState
 import app.hononeko.miru.domain.error.MiruError
 import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight

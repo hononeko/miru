@@ -1,6 +1,7 @@
 package app.hononeko.miru.adapter.plex
 
 import app.hononeko.miru.adapter.MediaServerAdapter
+import app.hononeko.miru.adapter.RealtimeLifecycle
 import app.hononeko.miru.config.PlexConfig
 import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.domain.error.MiruError
@@ -36,13 +37,6 @@ import java.util.UUID
 import kotlin.time.Duration.Companion.seconds
 
 private val logger = LoggerFactory.getLogger("app.hononeko.miru.adapter.plex.PlexRealtime")
-
-/** Lifecycle of the real-time pipeline (notification listener + session reconciler). */
-interface RealtimeLifecycle {
-    fun start()
-
-    suspend fun stop()
-}
 
 class PlexRealtime(
     private val listener: PlexNotificationListener?,

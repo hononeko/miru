@@ -1,5 +1,7 @@
 package app.hononeko.miru.adapter.plex
 
+import app.hononeko.miru.adapter.BackoffPolicy
+import app.hononeko.miru.adapter.ConnectionState
 import app.hononeko.miru.adapter.MediaServerEvent
 import app.hononeko.miru.config.PlexConfig
 import io.ktor.client.HttpClient
@@ -104,64 +106,6 @@ class KtorPlexNotificationConnector(
         }
     }
 }
-
-sealed interface ConnectionState {
-    data object Disconnected : ConnectionState
-
-    data class Connecting(
-        val attempt: Int,
-    ) : ConnectionState
-
-    data object Connected : ConnectionState
-
-    data class Backoff(
-        val attempt: Int,
-        val delay: Duration,
-    ) : ConnectionState
-
-    data object Stopped : ConnectionState
-}
-
-internal fun ConnectionState.toRealtimeConnectionSignal(
-    timestampMs: Long,
-    serverId: String?,
-): app.hononeko.miru.adapter.RealtimeConnectionSignal? =
-    when (this) {
-        ConnectionState.Connected ->
-            app.hononeko.miru.adapter.RealtimeConnectionSignal(
-                connected = true,
-                stateLabel = "CONNECTED",
-                timestampMs = timestampMs,
-                serverId = serverId,
-                reconnectAttempt = 0,
-            )
-
-        is ConnectionState.Backoff ->
-            app.hononeko.miru.adapter.RealtimeConnectionSignal(
-                connected = false,
-                stateLabel = "BACKOFF",
-                timestampMs = timestampMs,
-                serverId = serverId,
-                reconnectAttempt = attempt,
-            )
-
-        is ConnectionState.Connecting ->
-            if (attempt > 1) {
-                app.hononeko.miru.adapter.RealtimeConnectionSignal(
-                    connected = false,
-                    stateLabel = "CONNECTING",
-                    timestampMs = timestampMs,
-                    serverId = serverId,
-                    reconnectAttempt = attempt,
-                )
-            } else {
-                null
-            }
-
-        ConnectionState.Disconnected,
-        ConnectionState.Stopped,
-        -> null
-    }
 
 /**
  * Consumes Plex's real-time notification WebSocket, exposing parsed [MediaServerEvent]s as a hot flow and

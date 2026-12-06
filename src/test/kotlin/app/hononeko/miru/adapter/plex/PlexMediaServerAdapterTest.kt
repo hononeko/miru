@@ -2,6 +2,7 @@ package app.hononeko.miru.adapter.plex
 
 import app.hononeko.miru.adapter.ActiveStreamSnapshot
 import app.hononeko.miru.adapter.ArtworkData
+import app.hononeko.miru.adapter.LibraryItemType
 import app.hononeko.miru.adapter.LibraryItemsPage
 import app.hononeko.miru.adapter.LibrarySectionInfo
 import app.hononeko.miru.adapter.MediaItemDetails
@@ -774,25 +775,20 @@ class PlexMediaServerAdapterTest :
             sections shouldHaveSize 5
 
             adapter.fetchLibraryCount("1").shouldBeRight() shouldBe 412
-            adapter.fetchLibraryCount("2", mediaTypeCode = 4).shouldBeRight() shouldBe 87
+            adapter.fetchLibraryCount("2", itemType = LibraryItemType.EPISODE).shouldBeRight() shouldBe 87
 
             val page = adapter.fetchLibraryItems("1", start = 20, size = 50).shouldBeRight()
             page.totalSize shouldBe 412
             page.offset shouldBe 20
             page.items shouldHaveSize 2
 
-            val episodePage = adapter.fetchLibraryItems("2", start = 0, size = 25, mediaTypeCode = 4).shouldBeRight()
+            val episodePage = adapter.fetchLibraryItems("2", start = 0, size = 25, itemType = LibraryItemType.EPISODE).shouldBeRight()
             episodePage.items shouldHaveSize 2
             requests shouldHaveSize 5
 
             adapter.fetchLibraryCount("../bad").shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
-            adapter.fetchLibraryCount("1", mediaTypeCode = 0).shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
             adapter.fetchLibraryItems("1", start = -1, size = 10).shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
             adapter.fetchLibraryItems("1", start = 0, size = 0).shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
-            adapter
-                .fetchLibraryItems("1", start = 0, size = 10, mediaTypeCode = 0)
-                .shouldBeLeft()
-                .shouldBeInstanceOf<MiruError.ValidationError>()
         }
 
         test("fetchScaledImage has Plex's documented photo transcoder fetch and scale a server path or HTTPS image as PNG") {
@@ -934,7 +930,7 @@ class PlexMediaServerAdapterTest :
             errTimeout.message shouldNotContain TEST_TOKEN
         }
 
-        test("events delegates to injectable eventSource and PlexReadinessCheck reports health") {
+        test("events delegates to injectable eventSource and checkHealth reports health") {
             val sampleEvent =
                 MediaServerEvent.PlayingEvent(
                     sessionKey = "11",
@@ -952,11 +948,11 @@ class PlexMediaServerAdapterTest :
                 )
 
             healthyAdapter.events().toList() shouldBe listOf(sampleEvent)
-            PlexReadinessCheck(healthyAdapter).check().shouldBeRight() shouldBe Unit
+            healthyAdapter.checkHealth().shouldBeRight()
 
             val (unhealthyAdapter, _) = adapterWithMock { respond("bad token", HttpStatusCode.Unauthorized) }
             unhealthyAdapter.events().toList().shouldBeEmpty()
-            PlexReadinessCheck(unhealthyAdapter).check().shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamAuthError>()
+            unhealthyAdapter.checkHealth().shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamAuthError>()
 
             val strictClient =
                 HttpClient(MockEngine { respond("forbidden", HttpStatusCode.Forbidden) }) {
@@ -1217,14 +1213,14 @@ class PlexMediaServerAdapterTest :
 
                     override suspend fun fetchLibraryCount(
                         sectionKey: String,
-                        mediaTypeCode: Int?,
+                        itemType: LibraryItemType?,
                     ): Either<MiruError, Int> = error("unused")
 
                     override suspend fun fetchLibraryItems(
                         sectionKey: String,
                         start: Int,
                         size: Int,
-                        mediaTypeCode: Int?,
+                        itemType: LibraryItemType?,
                     ): Either<MiruError, LibraryItemsPage> = error("unused")
 
                     override suspend fun fetchMediaDetails(ratingKey: String): Either<MiruError, MediaItemDetails> =

@@ -92,7 +92,7 @@ enum class ArtworkKind(
 }
 
 sealed interface AvatarTarget {
-    data class PlexPath(
+    data class ServerPath(
         val path: String,
     ) : AvatarTarget
 
@@ -362,7 +362,7 @@ class ArtworkProxyService(
                 // Only the user's media server can scale its picture, fetching one hosted elsewhere (plex.tv) itself
                 val source =
                     when (target) {
-                        is AvatarTarget.PlexPath -> target.path
+                        is AvatarTarget.ServerPath -> target.path
                         is AvatarTarget.ExternalHttpsUrl -> target.url
                     }
                 val targetAdapter = adapterForUser(user, requestId).bind()
@@ -371,7 +371,7 @@ class ArtworkProxyService(
             }
 
             when (target) {
-                is AvatarTarget.PlexPath -> {
+                is AvatarTarget.ServerPath -> {
                     val targetAdapter = adapterForUser(user, requestId).bind()
                     val artwork = targetAdapter.fetchArtwork(target.path).bind()
                     cacheUpstreamAvatar(targetAdapter, artwork, cacheKey).bind()
@@ -426,10 +426,10 @@ class ArtworkProxyService(
             ensure(!trimmed.contains('#')) { invalidAvatarTargetError("Avatar URL must not contain fragments") }
 
             if (trimmed.startsWith("/")) {
-                ensure(isSafeRelativePlexPath(trimmed)) {
+                ensure(isSafeRelativeServerPath(trimmed)) {
                     invalidAvatarTargetError("Avatar path is not a safe relative path")
                 }
-                return@either AvatarTarget.PlexPath(trimmed)
+                return@either AvatarTarget.ServerPath(trimmed)
             }
 
             val uri =
@@ -457,11 +457,11 @@ class ArtworkProxyService(
 
             val origin = NormalizedOrigin(scheme = scheme, host = host, port = effectivePort(scheme, uri.port))
             if (origin in currentServerOrigins()) {
-                val plexPath = uri.rawPath?.takeIf { it.isNotEmpty() } ?: "/"
-                ensure(isSafeRelativePlexPath(plexPath)) {
+                val serverPath = uri.rawPath?.takeIf { it.isNotEmpty() } ?: "/"
+                ensure(isSafeRelativeServerPath(serverPath)) {
                     invalidAvatarTargetError("Media server avatar path is not a safe relative path")
                 }
-                return@either AvatarTarget.PlexPath(plexPath)
+                return@either AvatarTarget.ServerPath(serverPath)
             }
 
             ensure(scheme == "https") {
@@ -671,7 +671,7 @@ class ArtworkProxyService(
             normalizedAllowedHosts.any { allowed -> host.endsWith(".$allowed") }
     }
 
-    private fun isSafeRelativePlexPath(path: String): Boolean =
+    private fun isSafeRelativeServerPath(path: String): Boolean =
         path.startsWith("/") &&
             !path.startsWith("//") &&
             !path.contains("://") &&

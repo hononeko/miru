@@ -6,6 +6,7 @@ import app.hononeko.miru.MiruJson
 import app.hononeko.miru.adapter.ActiveStreamSnapshot
 import app.hononeko.miru.adapter.ArtworkData
 import app.hononeko.miru.adapter.LibraryItemInfo
+import app.hononeko.miru.adapter.LibraryItemType
 import app.hononeko.miru.adapter.LibraryItemsPage
 import app.hononeko.miru.adapter.LibrarySectionInfo
 import app.hononeko.miru.adapter.LibrarySectionType
@@ -104,12 +105,12 @@ private suspend fun createCollectorHarness(): CollectorHarness {
 private class FakeMediaServerAdapter(
     var sectionsResult: Either<MiruError, List<LibrarySectionInfo>> = emptyList<LibrarySectionInfo>().right(),
     var libraryAccessResult: Either<MiruError, List<MediaUserLibraryAccess>> = emptyList<MediaUserLibraryAccess>().right(),
-    var countHandler: suspend (sectionKey: String, mediaTypeCode: Int?) -> Either<MiruError, Int> = { _, _ -> 0.right() },
+    var countHandler: suspend (sectionKey: String, itemType: LibraryItemType?) -> Either<MiruError, Int> = { _, _ -> 0.right() },
     var itemsHandler: suspend (
         sectionKey: String,
         start: Int,
         size: Int,
-        mediaTypeCode: Int?,
+        itemType: LibraryItemType?,
     ) -> Either<MiruError, LibraryItemsPage> = { _, _, _, _ ->
         LibraryItemsPage(totalSize = 0, offset = 0, items = emptyList()).right()
     },
@@ -118,16 +119,16 @@ private class FakeMediaServerAdapter(
             sectionKey: String,
             start: Int,
             size: Int,
-            mediaTypeCode: Int?,
+            itemType: LibraryItemType?,
         ) -> Either<MiruError, LibraryItemsPage>
     )? = null,
     val eventsFlow: MutableSharedFlow<MediaServerEvent> = MutableSharedFlow(extraBufferCapacity = 32),
 ) : MediaServerAdapter {
     override val serverType: String = "plex"
 
-    val countCalls = mutableListOf<Pair<String, Int?>>()
-    val itemsCalls = mutableListOf<Triple<String, Int, Int?>>()
-    val recentItemsCalls = mutableListOf<Triple<String, Int, Int?>>()
+    val countCalls = mutableListOf<Pair<String, LibraryItemType?>>()
+    val itemsCalls = mutableListOf<Triple<String, Int, LibraryItemType?>>()
+    val recentItemsCalls = mutableListOf<Triple<String, Int, LibraryItemType?>>()
 
     override suspend fun fetchLibrarySections(): Either<MiruError, List<LibrarySectionInfo>> = sectionsResult
 
@@ -135,34 +136,34 @@ private class FakeMediaServerAdapter(
 
     override suspend fun fetchLibraryCount(
         sectionKey: String,
-        mediaTypeCode: Int?,
+        itemType: LibraryItemType?,
     ): Either<MiruError, Int> {
-        countCalls += sectionKey to mediaTypeCode
-        return countHandler(sectionKey, mediaTypeCode)
+        countCalls += sectionKey to itemType
+        return countHandler(sectionKey, itemType)
     }
 
     override suspend fun fetchLibraryItems(
         sectionKey: String,
         start: Int,
         size: Int,
-        mediaTypeCode: Int?,
+        itemType: LibraryItemType?,
     ): Either<MiruError, LibraryItemsPage> {
-        itemsCalls += Triple(sectionKey, start, mediaTypeCode)
-        return itemsHandler(sectionKey, start, size, mediaTypeCode)
+        itemsCalls += Triple(sectionKey, start, itemType)
+        return itemsHandler(sectionKey, start, size, itemType)
     }
 
     override suspend fun fetchRecentLibraryItems(
         sectionKey: String,
         start: Int,
         size: Int,
-        mediaTypeCode: Int?,
+        itemType: LibraryItemType?,
     ): Either<MiruError, LibraryItemsPage> {
-        recentItemsCalls += Triple(sectionKey, start, mediaTypeCode)
+        recentItemsCalls += Triple(sectionKey, start, itemType)
         val custom = recentItemsHandler
         return if (custom != null) {
-            custom(sectionKey, start, size, mediaTypeCode)
+            custom(sectionKey, start, size, itemType)
         } else {
-            fetchLibraryItems(sectionKey, start, size, mediaTypeCode)
+            fetchLibraryItems(sectionKey, start, size, itemType)
         }
     }
 
@@ -382,17 +383,17 @@ class LibraryStatsCollectorTest :
                                     LibrarySectionInfo("3", "Music", LibrarySectionType.ARTIST),
                                     LibrarySectionInfo("4", "Photos", LibrarySectionType.PHOTO),
                                 ).right(),
-                            countHandler = { sectionKey, typeCode ->
-                                when (sectionKey to typeCode) {
+                            countHandler = { sectionKey, itemType ->
+                                when (sectionKey to itemType) {
                                     "1" to null -> 250.right()
-                                    "2" to 2 -> 42.right()
-                                    "2" to 3 -> 115.right()
-                                    "2" to 4 -> 1_240.right()
-                                    "3" to 8 -> 80.right()
-                                    "3" to 9 -> 310.right()
-                                    "3" to 10 -> 3_500.right()
+                                    "2" to LibraryItemType.SHOW -> 42.right()
+                                    "2" to LibraryItemType.SEASON -> 115.right()
+                                    "2" to LibraryItemType.EPISODE -> 1_240.right()
+                                    "3" to LibraryItemType.ARTIST -> 80.right()
+                                    "3" to LibraryItemType.ALBUM -> 310.right()
+                                    "3" to LibraryItemType.TRACK -> 3_500.right()
                                     "4" to null -> 600.right()
-                                    else -> error("Unexpected count query: $sectionKey / $typeCode")
+                                    else -> error("Unexpected count query: $sectionKey / $itemType")
                                 }
                             },
                         )
@@ -416,12 +417,12 @@ class LibraryStatsCollectorTest :
                     adapter.countCalls shouldContainExactly
                         listOf(
                             "1" to null,
-                            "2" to 2,
-                            "2" to 3,
-                            "2" to 4,
-                            "3" to 8,
-                            "3" to 9,
-                            "3" to 10,
+                            "2" to LibraryItemType.SHOW,
+                            "2" to LibraryItemType.SEASON,
+                            "2" to LibraryItemType.EPISODE,
+                            "3" to LibraryItemType.ARTIST,
+                            "3" to LibraryItemType.ALBUM,
+                            "3" to LibraryItemType.TRACK,
                             "4" to null,
                         )
 
@@ -497,31 +498,31 @@ class LibraryStatsCollectorTest :
                                     LibrarySectionInfo("2", "TV Shows", LibrarySectionType.SHOW),
                                     LibrarySectionInfo("3", "Music", LibrarySectionType.ARTIST),
                                 ).right(),
-                            countHandler = { key, typeCode ->
-                                when (key to typeCode) {
+                            countHandler = { key, itemType ->
+                                when (key to itemType) {
                                     "1" to null -> movieItems.size.right()
-                                    "2" to 2 -> 1.right()
-                                    "2" to 3 -> 1.right()
-                                    "2" to 4 -> episodeItems.size.right()
-                                    "3" to 8 -> 1.right()
-                                    "3" to 9 -> 1.right()
-                                    "3" to 10 -> trackItems.size.right()
+                                    "2" to LibraryItemType.SHOW -> 1.right()
+                                    "2" to LibraryItemType.SEASON -> 1.right()
+                                    "2" to LibraryItemType.EPISODE -> episodeItems.size.right()
+                                    "3" to LibraryItemType.ARTIST -> 1.right()
+                                    "3" to LibraryItemType.ALBUM -> 1.right()
+                                    "3" to LibraryItemType.TRACK -> trackItems.size.right()
                                     else -> 0.right()
                                 }
                             },
-                            itemsHandler = { key, start, size, typeCode ->
+                            itemsHandler = { key, start, size, itemType ->
                                 when (key) {
                                     "1" -> {
-                                        typeCode shouldBe null
+                                        itemType shouldBe null
                                         val slice = movieItems.drop(start).take(size)
                                         LibraryItemsPage(totalSize = movieItems.size, offset = start, items = slice).right()
                                     }
                                     "2" -> {
-                                        typeCode shouldBe 4
+                                        itemType shouldBe LibraryItemType.EPISODE
                                         LibraryItemsPage(totalSize = episodeItems.size, offset = start, items = episodeItems).right()
                                     }
                                     "3" -> {
-                                        typeCode shouldBe 10
+                                        itemType shouldBe LibraryItemType.TRACK
                                         LibraryItemsPage(totalSize = trackItems.size, offset = start, items = trackItems).right()
                                     }
                                     else -> error("Unexpected section $key")
@@ -548,14 +549,14 @@ class LibraryStatsCollectorTest :
                     summary.snapshotsCreated shouldBe 3
                     summary.prunedItems shouldBe 0
 
-                    // Movies paginated 0, 2, 4; TV used type=4; Music used type=10
+                    // Movies paginated 0, 2, 4; TV used EPISODE; Music used TRACK
                     adapter.itemsCalls shouldContainExactly
                         listOf(
                             Triple("1", 0, null),
                             Triple("1", 2, null),
                             Triple("1", 4, null),
-                            Triple("2", 0, 4),
-                            Triple("3", 0, 10),
+                            Triple("2", 0, LibraryItemType.EPISODE),
+                            Triple("3", 0, LibraryItemType.TRACK),
                         )
 
                     val moviesSection = harness.libraryRepository.findSection(harness.serverId, "1").shouldBeRight().shouldNotBeNull()

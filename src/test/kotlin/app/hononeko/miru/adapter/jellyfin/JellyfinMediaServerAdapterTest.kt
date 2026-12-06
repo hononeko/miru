@@ -1,5 +1,6 @@
 package app.hononeko.miru.adapter.jellyfin
 
+import app.hononeko.miru.adapter.LibraryItemType
 import app.hononeko.miru.adapter.LibrarySectionType
 import app.hononeko.miru.adapter.MediaType
 import app.hononeko.miru.adapter.PlaybackState
@@ -352,8 +353,8 @@ class JellyfinMediaServerAdapterTest :
             sections.map { it.type } shouldContainExactly
                 listOf(LibrarySectionType.MOVIE, LibrarySectionType.SHOW, LibrarySectionType.ARTIST, LibrarySectionType.PHOTO)
 
-            adapter.fetchLibraryCount("lib-shows", mediaTypeCode = 4).shouldBeRight() shouldBe 42
-            val page = adapter.fetchLibraryItems("lib-shows", start = 0, size = 2, mediaTypeCode = 4).shouldBeRight()
+            adapter.fetchLibraryCount("lib-shows", itemType = LibraryItemType.EPISODE).shouldBeRight() shouldBe 42
+            val page = adapter.fetchLibraryItems("lib-shows", start = 0, size = 2, itemType = LibraryItemType.EPISODE).shouldBeRight()
             page.totalSize shouldBe 42
             page.items shouldHaveSize 1
             page.items[0].ratingKey shouldBe "item-1"
@@ -425,8 +426,8 @@ class JellyfinMediaServerAdapterTest :
             adapter.fetchLibraryCount("lib-both").shouldBeRight() shouldBe 5
             adapter.fetchLibraryCount("lib-collections").shouldBeRight() shouldBe 66
             // A mixed library of shows is counted like a TV library
-            adapter.fetchLibraryCount("lib-anime", mediaTypeCode = 2).shouldBeRight() shouldBe 46
-            adapter.fetchLibraryCount("lib-anime", mediaTypeCode = 4).shouldBeRight() shouldBe 3681
+            adapter.fetchLibraryCount("lib-anime", itemType = LibraryItemType.SHOW).shouldBeRight() shouldBe 46
+            adapter.fetchLibraryCount("lib-anime", itemType = LibraryItemType.EPISODE).shouldBeRight() shouldBe 3681
             adapter.fetchLibraryItems("lib-movies", start = 0, size = 50).shouldBeRight()
 
             seenTypes["lib-movies"] shouldContainExactly listOf("Movie", "Movie")
@@ -714,7 +715,7 @@ class JellyfinMediaServerAdapterTest :
             seriesDetails.series?.seasonCount shouldBe null
         }
 
-        test("buildMediaBrowserAuthHeader sanitizes values and adapter handles mediaTypeCode, season, section fallback, and quiet stop") {
+        test("buildMediaBrowserAuthHeader sanitizes values and adapter handles LibraryItemType, season, section fallback, and quiet stop") {
             val sanitized = buildMediaBrowserAuthHeader(apiKey = "tok\"en\n1", deviceId = "  ", version = " ")
             sanitized shouldContain """DeviceId="miru""""
             sanitized shouldContain """Version="1.0.0""""
@@ -781,11 +782,20 @@ class JellyfinMediaServerAdapterTest :
                     }
                 }
 
-            // Exercise every mediaTypeCode branch: 2, 3, 4, 8, 9, 10, 1, an unmapped positive code, null, and invalid 0.
+            // Exercise every LibraryItemType branch plus null.
             // Without a type, an unknown library (its sections can't be listed here) counts generic titles,
             // never "IsFolder=false", which Jellyfin answers with folders too
-            listOf(2, 3, 4, 8, 9, 10, 1, 12, null).forEach { code ->
-                adapter.fetchLibraryCount("lib-all", mediaTypeCode = code).shouldBeRight() shouldBe 7
+            listOf(
+                LibraryItemType.SHOW,
+                LibraryItemType.SEASON,
+                LibraryItemType.EPISODE,
+                LibraryItemType.ARTIST,
+                LibraryItemType.ALBUM,
+                LibraryItemType.TRACK,
+                LibraryItemType.MOVIE,
+                null,
+            ).forEach { itemType ->
+                adapter.fetchLibraryCount("lib-all", itemType = itemType).shouldBeRight() shouldBe 7
             }
             seenIncludeTypes shouldContainExactly
                 listOf(
@@ -797,10 +807,9 @@ class JellyfinMediaServerAdapterTest :
                     "Audio",
                     "Movie",
                     JellyfinMapper.GENERIC_TITLE_ITEM_TYPES,
-                    JellyfinMapper.GENERIC_TITLE_ITEM_TYPES,
                 )
             seenIsFolder.filterNotNull() shouldHaveSize 0
-            adapter.fetchLibraryCount("lib-all", mediaTypeCode = 0).shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
+            adapter.fetchMediaChildren("show-5").shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
 
             // Season details fetches parent series via parentId even when ancestors call fails
             val seasonDetails = adapter.fetchMediaDetails("season-5").shouldBeRight()
@@ -842,7 +851,7 @@ class JellyfinMediaServerAdapterTest :
             roster.users.map { it.externalId } shouldContainExactly listOf("jf-1")
         }
 
-        test("fetchLibraryCount for PLEX_TYPE_ARTIST queries /Artists/AlbumArtists first and falls back to MusicArtist") {
+        test("fetchLibraryCount for LibraryItemType.ARTIST queries /Artists/AlbumArtists first and falls back to MusicArtist") {
             var albumArtistStatus = HttpStatusCode.OK
             var albumArtistCount = 42
             val seenPaths = mutableListOf<String>()
@@ -867,19 +876,19 @@ class JellyfinMediaServerAdapterTest :
                 }
 
             // Primary path: /Artists/AlbumArtists returns > 0
-            adapter.fetchLibraryCount("lib-music", mediaTypeCode = 8).shouldBeRight() shouldBe 42
+            adapter.fetchLibraryCount("lib-music", itemType = LibraryItemType.ARTIST).shouldBeRight() shouldBe 42
             seenPaths shouldContainExactly listOf("/Artists/AlbumArtists")
 
             // Fallback when /Artists/AlbumArtists returns 0
             seenPaths.clear()
             albumArtistCount = 0
-            adapter.fetchLibraryCount("lib-music", mediaTypeCode = 8).shouldBeRight() shouldBe 19
+            adapter.fetchLibraryCount("lib-music", itemType = LibraryItemType.ARTIST).shouldBeRight() shouldBe 19
             seenPaths shouldContainExactly listOf("/Artists/AlbumArtists", "/Items")
 
             // Fallback when /Artists/AlbumArtists errors
             seenPaths.clear()
             albumArtistStatus = HttpStatusCode.NotFound
-            adapter.fetchLibraryCount("lib-music", mediaTypeCode = 8).shouldBeRight() shouldBe 19
+            adapter.fetchLibraryCount("lib-music", itemType = LibraryItemType.ARTIST).shouldBeRight() shouldBe 19
             seenPaths shouldContainExactly listOf("/Artists/AlbumArtists", "/Items")
         }
     })

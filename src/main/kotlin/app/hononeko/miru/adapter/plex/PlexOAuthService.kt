@@ -1,5 +1,6 @@
 package app.hononeko.miru.adapter.plex
 
+import app.hononeko.miru.adapter.CredentialSource
 import app.hononeko.miru.adapter.MediaServerExternalUrl
 import app.hononeko.miru.adapter.MediaServerUrlSafety
 import app.hononeko.miru.artwork.DnsResolver
@@ -11,7 +12,6 @@ import app.hononeko.miru.config.PlexConfig
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.http.PlexConnectionOptionDto
 import app.hononeko.miru.http.PlexConnectionStatus
-import app.hononeko.miru.http.PlexCredentialSource
 import app.hononeko.miru.http.PlexDiscoveredServerDto
 import app.hononeko.miru.http.PlexDiscoveredServersResponse
 import app.hononeko.miru.http.PlexOAuthPinStatus
@@ -46,6 +46,7 @@ class PlexOAuthService(
     private val oauthClient: PlexOAuthClient,
     private val mediaServerRepository: MediaServerRepository,
     private val runtimeManager: PlexRuntimeManager,
+    private val encryptionKey: String? = null,
     private val clock: () -> Long = System::currentTimeMillis,
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
     private val dnsResolver: DnsResolver = SystemDnsResolver,
@@ -73,21 +74,21 @@ class PlexOAuthService(
 
     suspend fun getConnectionStatus(): Either<MiruError, PlexConnectionStatus> =
         either {
-            val encryptionKeyConfigured = CredentialCrypto.isValidKey(plexConfig.encryptionKey)
+            val encryptionKeyConfigured = CredentialCrypto.isValidKey(encryptionKey)
             val allServers = mediaServerRepository.findAll().bind()
             val storedServer = allServers.findActiveStoredServer("plex")
 
             val source =
                 when {
-                    plexConfig.isStaticConfigured -> PlexCredentialSource.ENV_OVERRIDE
-                    storedServer != null -> PlexCredentialSource.STORED_ENCRYPTED
-                    else -> PlexCredentialSource.NOT_CONFIGURED
+                    plexConfig.isStaticConfigured -> CredentialSource.ENV_OVERRIDE
+                    storedServer != null -> CredentialSource.STORED_ENCRYPTED
+                    else -> CredentialSource.NOT_CONFIGURED
                 }
 
-            if (source == PlexCredentialSource.NOT_CONFIGURED) {
+            if (source == CredentialSource.NOT_CONFIGURED) {
                 return@either PlexConnectionStatus(
                     configured = false,
-                    credentialSource = PlexCredentialSource.NOT_CONFIGURED,
+                    credentialSource = CredentialSource.NOT_CONFIGURED,
                     encryptionKeyConfigured = encryptionKeyConfigured,
                     reachable = false,
                     statusMessage = "No Plex server configured",
@@ -96,7 +97,7 @@ class PlexOAuthService(
 
             val activeUrl =
                 runtimeManager.currentBaseUrl()
-                    ?: if (source == PlexCredentialSource.ENV_OVERRIDE) plexConfig.baseUrl else storedServer?.baseUrl
+                    ?: if (source == CredentialSource.ENV_OVERRIDE) plexConfig.baseUrl else storedServer?.baseUrl
             val matchingDbServer =
                 storedServer
                     ?: runtimeManager.currentMachineId()?.let { mid ->
@@ -108,7 +109,7 @@ class PlexOAuthService(
                             server.baseUrl.trimEnd('/') == activeUrl.trimEnd('/')
                     }
 
-            if (source == PlexCredentialSource.STORED_ENCRYPTED && !encryptionKeyConfigured) {
+            if (source == CredentialSource.STORED_ENCRYPTED && !encryptionKeyConfigured) {
                 return@either PlexConnectionStatus(
                     configured = true,
                     credentialSource = source,
@@ -151,7 +152,7 @@ class PlexOAuthService(
                         externalUrl = statusRecord?.externalUrl,
                         reachable = true,
                         statusMessage =
-                            if (source == PlexCredentialSource.ENV_OVERRIDE) {
+                            if (source == CredentialSource.ENV_OVERRIDE) {
                                 "Connected via environment variables (ENV_OVERRIDE)"
                             } else {
                                 "Connected via stored encrypted credentials"
@@ -348,7 +349,7 @@ class PlexOAuthService(
                             fieldErrors = mapOf("pinId" to "must be a positive integer"),
                         ),
                     )
-            val encryptionKey = CredentialCrypto.validateKey(plexConfig.encryptionKey).bind()
+            val validEncryptionKey = CredentialCrypto.validateKey(encryptionKey).bind()
             val (resolvedPinId, authToken, clientIdentifier) = resolveAuthorizedSession(validPinId, ownerAccountId).bind()
 
             val cachedServers =
@@ -391,7 +392,7 @@ class PlexOAuthService(
                 CredentialCrypto
                     .encrypt(
                         plaintext = tokenToStore,
-                        encryptionKey = encryptionKey,
+                        encryptionKey = validEncryptionKey,
                         purpose = CredentialPurpose.MEDIA_SERVER_TOKEN,
                         recordId = selectedServer.machineId,
                     ).bind()
@@ -448,7 +449,7 @@ class PlexOAuthService(
                         serverName = savedRecord.name,
                         machineId = savedRecord.machineId,
                         baseUrl = savedRecord.baseUrl,
-                        credentialSource = PlexCredentialSource.ENV_OVERRIDE,
+                        credentialSource = CredentialSource.ENV_OVERRIDE,
                     )
                 } else {
                     val reloaded = runtimeManager.reloadFromStoredCredentials().bind()
@@ -467,7 +468,7 @@ class PlexOAuthService(
                         serverName = activatedRecord.name,
                         machineId = activatedRecord.machineId,
                         baseUrl = activatedRecord.baseUrl,
-                        credentialSource = PlexCredentialSource.STORED_ENCRYPTED,
+                        credentialSource = CredentialSource.STORED_ENCRYPTED,
                     )
                 }
             }

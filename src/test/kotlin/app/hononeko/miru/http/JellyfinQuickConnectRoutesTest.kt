@@ -1,6 +1,7 @@
 package app.hononeko.miru.http
 
 import app.hononeko.miru.MiruJson
+import app.hononeko.miru.adapter.CredentialSource
 import app.hononeko.miru.adapter.jellyfin.JellyfinQuickConnectClient
 import app.hononeko.miru.adapter.jellyfin.JellyfinQuickConnectService
 import app.hononeko.miru.adapter.jellyfin.JellyfinRuntimeManager
@@ -19,6 +20,7 @@ import app.hononeko.miru.config.AuthMode
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.config.JellyfinConfig
 import app.hononeko.miru.config.PlexConfig
+import app.hononeko.miru.config.SecurityConfig
 import app.hononeko.miru.config.ServerConfig
 import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.miruModule
@@ -334,10 +336,11 @@ private fun createQuickConnectHarness(
         AppConfig(
             server = ServerConfig(host = "127.0.0.1", port = 8080),
             database = DatabaseConfig.Sqlite(dbPath),
-            plex = PlexConfig(websocketEnabled = false, encryptionKey = encryptionKey),
+            plex = PlexConfig(websocketEnabled = false),
             jellyfin = jellyfinConfig,
             session = SessionConfig(),
             auth = authConfig,
+            security = SecurityConfig(encryptionKey = encryptionKey),
         )
     return QuickConnectTestHarness(
         tempDir = dir,
@@ -436,7 +439,7 @@ class JellyfinQuickConnectRoutesTest :
                                 client.get("/api/v1/admin/jellyfin/status") { header("X-Api-Key", adminKey) }.bodyAsText(),
                             )
                         initialStatus.configured shouldBe false
-                        initialStatus.credentialSource shouldBe PlexCredentialSource.NOT_CONFIGURED
+                        initialStatus.credentialSource shouldBe CredentialSource.NOT_CONFIGURED
                         initialStatus.encryptionKeyConfigured shouldBe true
                         initialStatus.reachable shouldBe false
 
@@ -488,7 +491,7 @@ class JellyfinQuickConnectRoutesTest :
                         completed.baseUrl shouldBe MOCK_JF_URL
                         completed.hotReloaded shouldBe true
                         completed.envOverrideActive shouldBe false
-                        completed.credentialSource shouldBe PlexCredentialSource.STORED_ENCRYPTED
+                        completed.credentialSource shouldBe CredentialSource.STORED_ENCRYPTED
 
                         // Temporary session logged out
                         state.logoutCalls.get() shouldBe 1
@@ -507,7 +510,7 @@ class JellyfinQuickConnectRoutesTest :
                         // Runtime hot-reloaded without restart
                         harness.runtimeManager.isConfigured() shouldBe true
                         harness.runtimeManager.currentBaseUrl() shouldBe MOCK_JF_URL
-                        harness.runtimeManager.currentCredentialSource() shouldBe PlexCredentialSource.STORED_ENCRYPTED
+                        harness.runtimeManager.currentCredentialSource() shouldBe CredentialSource.STORED_ENCRYPTED
 
                         // /status reflects connected server + version
                         val finalStatus =
@@ -518,7 +521,7 @@ class JellyfinQuickConnectRoutesTest :
                         finalStatus.reachable shouldBe true
                         finalStatus.serverName shouldBe "Studio Jellyfin"
                         finalStatus.version shouldBe "10.10.3"
-                        finalStatus.credentialSource shouldBe PlexCredentialSource.STORED_ENCRYPTED
+                        finalStatus.credentialSource shouldBe CredentialSource.STORED_ENCRYPTED
 
                         // Repeated poll returns cached AUTHORIZED without calling Jellyfin again
                         val cachedResp =
@@ -544,7 +547,7 @@ class JellyfinQuickConnectRoutesTest :
                     restartedManager.isConfigured() shouldBe true
                     restartedManager.currentBaseUrl() shouldBe MOCK_JF_URL
                     restartedManager.currentMachineId() shouldBe "jf-mach-1"
-                    restartedManager.currentCredentialSource() shouldBe PlexCredentialSource.STORED_ENCRYPTED
+                    restartedManager.currentCredentialSource() shouldBe CredentialSource.STORED_ENCRYPTED
                     restartedManager.adapter.checkHealth().shouldBeRight().friendlyName shouldBe "Studio Jellyfin"
                     restartedManager.stop()
                 }
@@ -943,7 +946,7 @@ class JellyfinQuickConnectRoutesTest :
                         MiruJson.decodeFromString<JellyfinConnectionStatus>(
                             client.get("/api/v1/admin/jellyfin/status") { header("X-Api-Key", adminKey) }.bodyAsText(),
                         )
-                    status.credentialSource shouldBe PlexCredentialSource.ENV_OVERRIDE
+                    status.credentialSource shouldBe CredentialSource.ENV_OVERRIDE
                     status.reachable shouldBe true
                     status.baseUrl shouldBe "http://env-jellyfin.local:8096"
 
@@ -965,7 +968,7 @@ class JellyfinQuickConnectRoutesTest :
                     poll.status shouldBe JellyfinQuickConnectStatus.AUTHORIZED
                     poll.envOverrideActive shouldBe true
                     poll.hotReloaded shouldBe false
-                    poll.credentialSource shouldBe PlexCredentialSource.ENV_OVERRIDE
+                    poll.credentialSource shouldBe CredentialSource.ENV_OVERRIDE
                     envHarness.runtimeManager.currentBaseUrl() shouldBe "http://env-jellyfin.local:8096"
                     envHarness.runtimeManager.reloadFromStoredCredentials().shouldBeRight() shouldBe false
                 }

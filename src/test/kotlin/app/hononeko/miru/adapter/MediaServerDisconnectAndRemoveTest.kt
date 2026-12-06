@@ -18,12 +18,13 @@ import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.config.JellyfinConfig
 import app.hononeko.miru.config.MetricsConfig
 import app.hononeko.miru.config.PlexConfig
+import app.hononeko.miru.config.SecurityConfig
 import app.hononeko.miru.config.ServerConfig
 import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.http.AdminServersResponse
 import app.hononeko.miru.http.DisconnectServerResponse
 import app.hononeko.miru.http.MediaServersResponse
-import app.hononeko.miru.http.PlexCredentialSource
+import app.hononeko.miru.adapter.CredentialSource
 import app.hononeko.miru.http.ProblemDetails
 import app.hononeko.miru.http.RemoveServerResponse
 import app.hononeko.miru.metrics.MiruMetricsService
@@ -180,6 +181,7 @@ internal class DisconnectHarness(
             sessionConfig = sessionConfig,
             mediaServerRepository = serverRepo,
             httpClientEngineFactory = { plexEngine },
+            encryptionKey = MGMT_ENCRYPTION_KEY,
             plexTvBaseUrl = "https://plex.tv",
             clock = { nowMs.get() },
         )
@@ -233,6 +235,7 @@ internal class DisconnectHarness(
             jellyfin = jfConfig,
             session = sessionConfig,
             auth = AuthConfig(mode = AuthMode.LOCAL, sessionSecret = MGMT_SESSION_SECRET),
+            security = SecurityConfig(encryptionKey = MGMT_ENCRYPTION_KEY),
             metrics = MetricsConfig(enabled = false),
         )
 
@@ -281,7 +284,7 @@ internal class DisconnectHarness(
 }
 
 private fun sqliteHarness(
-    plexConfig: PlexConfig = PlexConfig(encryptionKey = MGMT_ENCRYPTION_KEY, websocketEnabled = false),
+    plexConfig: PlexConfig = PlexConfig(websocketEnabled = false),
     jfConfig: JellyfinConfig = JellyfinConfig(websocketEnabled = false),
 ): DisconnectHarness {
     val dir = Files.createTempDirectory("miru-disconnect-test-")
@@ -481,7 +484,7 @@ class MediaServerDisconnectAndRemoveTest :
                             )
                         val jfAdm = adm.servers.first { it.id == jfServerId }
                         jfAdm.configured shouldBe false
-                        jfAdm.credentialSource shouldBe PlexCredentialSource.NOT_CONFIGURED
+                        jfAdm.credentialSource shouldBe CredentialSource.NOT_CONFIGURED
                         jfAdm.canDisconnect shouldBe false
                         jfAdm.canRemove shouldBe true
                         jfAdm.dataSummary?.plays shouldBe 1L
@@ -667,9 +670,10 @@ class MediaServerDisconnectAndRemoveTest :
                     // Fresh Plex runtime after disconnect stays dormant
                     val restartedPlex =
                         PlexRuntimeManager(
-                            plexConfig = PlexConfig(encryptionKey = MGMT_ENCRYPTION_KEY, websocketEnabled = false),
+                            plexConfig = PlexConfig(websocketEnabled = false),
                             databaseHandle = harness.handle,
                             mediaServerRepository = harness.serverRepo,
+                            encryptionKey = MGMT_ENCRYPTION_KEY,
                         )
                     restartedPlex.initialize().shouldBeRight() shouldBe false
                     restartedPlex.stop()
@@ -698,7 +702,7 @@ class MediaServerDisconnectAndRemoveTest :
                             client.get("/api/v1/admin/servers") { header("X-Api-Key", adminKey) }.bodyAsText(),
                         )
                     adm.servers.forEach {
-                        it.credentialSource shouldBe PlexCredentialSource.ENV_OVERRIDE
+                        it.credentialSource shouldBe CredentialSource.ENV_OVERRIDE
                         it.canDisconnect shouldBe false
                         it.canRemove shouldBe false
                     }

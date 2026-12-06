@@ -123,7 +123,10 @@ jobs:
             --set networkPolicy.enabled=true \
             --set metrics.enabled=true \
             --set database.engine=postgres \
-            --set jellyfin.url=http://jellyfin:8096
+            --set 'mediaServers.servers[0].key=STUDIO' \
+            --set 'mediaServers.servers[0].type=jellyfin' \
+            --set 'mediaServers.servers[0].url=http://jellyfin:8096' \
+            --set 'mediaServers.servers[0].token=ci-jf-token'
 
           check "${secret[@]}" \
             --set service.type=LoadBalancer \
@@ -237,7 +240,9 @@ jobs:
           expect_failure --set auth.sessionSecret=too-short
           expect_failure --set 'auth.sessionSecret=                                '
           expect_failure "${secret[@]}" --set security.encryptionKey=too-short
-          expect_failure --set existingSecret=miru-secrets --set plex.token=token
+          expect_failure --set existingSecret=miru-secrets --set 'mediaServers.servers[0].key=HOME' --set 'mediaServers.servers[0].type=plex' --set 'mediaServers.servers[0].url=http://plex:32400' --set 'mediaServers.servers[0].token=token'
+          expect_failure "${secret[@]}" --set plex.url=http://plex:32400
+          expect_failure "${secret[@]}" --set jellyfin.url=http://jellyfin:8096
           expect_failure "${secret[@]}" --set auth.allowLocalLogin=false
           expect_failure "${secret[@]}" --set strategy.type=RollingUpdate
           expect_failure "${secret[@]}" --set leaderElection.enabled=true

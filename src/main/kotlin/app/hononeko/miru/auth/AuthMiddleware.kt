@@ -335,6 +335,42 @@ private suspend fun resolveApiKeyPrincipal(
     }
 }
 
+internal data class RequestCredentialIdentity(
+    val kind: CachedCredentialKind,
+    val credentialHash: String,
+)
+
+internal fun extractRequestCredentialIdentity(
+    call: ApplicationCall,
+    authContext: MiruAuthContext,
+): RequestCredentialIdentity? {
+    if (authContext.authMode == AuthMode.NONE) {
+        return null
+    }
+    val apiKeyHeader = call.request.headers["X-Api-Key"]?.trim()?.takeIf { it.isNotEmpty() }
+    if (apiKeyHeader != null) {
+        return RequestCredentialIdentity(CachedCredentialKind.API_KEY, TokenCrypto.sha256Hex(apiKeyHeader))
+    }
+    val authHeader = call.request.headers[HttpHeaders.Authorization]?.trim()?.takeIf { it.isNotEmpty() }
+    if (authHeader != null) {
+        val bearerToken = extractBearerToken(authHeader) ?: return null
+        return RequestCredentialIdentity(CachedCredentialKind.API_KEY, TokenCrypto.sha256Hex(bearerToken))
+    }
+    val sessionCookie = call.request.cookies[SESSION_COOKIE_NAME]?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val rawToken = TokenCrypto.verifySignedSessionToken(sessionCookie, authContext.authConfig.sessionSecret) ?: return null
+    return RequestCredentialIdentity(CachedCredentialKind.SESSION, TokenCrypto.sha256Hex(rawToken))
+}
+
+internal suspend fun revalidateCallPrincipal(
+    call: ApplicationCall,
+    authContext: MiruAuthContext,
+): Either<MiruError, MiruPrincipal> =
+    if (authContext.authMode == AuthMode.NONE) {
+        authContext.authService.resolveNoAuthAdmin()
+    } else {
+        resolvePrincipal(call, authContext.authService)
+    }
+
 private suspend fun resolvePrincipal(
     call: ApplicationCall,
     authService: AuthService,

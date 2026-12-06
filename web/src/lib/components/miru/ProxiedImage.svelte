@@ -146,13 +146,7 @@
 		loading={eager ? 'eager' : 'lazy'}
 		{fetchpriority}
 		decoding="async"
-		onload={(e) => {
-			const el = e.currentTarget as HTMLImageElement;
-			if (isDegenerateImage(el)) {
-				if (safeSrc) evictCachedImageUrl(safeSrc);
-				if (safeSrc) failedSrc = safeSrc;
-				return;
-			}
+		onload={() => {
 			if (safeSrc) markCachedImageUrl(safeSrc);
 		}}
 		onerror={() => {

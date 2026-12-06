@@ -1053,7 +1053,7 @@
 	}
 
 	async function handleConfirmServerSelection() {
-		if (!selectedMachineId || !selectedConnectionUri.trim()) return;
+		if (!oauthPinId || !selectedMachineId || !selectedConnectionUri.trim()) return;
 		wizardStep = 'saving';
 		wizardError = null;
 		const trimmedExternalUrl = plexExternalUrlInput.trim();

@@ -2,9 +2,11 @@ package app.hononeko.miru.http
 
 import app.hononeko.miru.adapter.plex.PlexOAuthService
 import app.hononeko.miru.auth.requireAdmin
+import app.hononeko.miru.auth.requireMiruPrincipal
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.leadership.LeadershipState
 import arrow.core.Either
+import arrow.core.raise.either
 import io.ktor.server.request.receive
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.get
@@ -27,29 +29,30 @@ fun Route.plexOAuthRoutes(
                     "during a rolling update; please retry shortly.",
             ) {
                 post("/oauth/start") {
-                    call.respondEither(plexOAuthService.startOAuth())
+                    val result =
+                        either {
+                            val principal = call.requireMiruPrincipal().bind()
+                            plexOAuthService.startOAuth(ownerAccountId = principal.accountId).bind()
+                        }
+                    call.respondEither(result)
                 }
 
                 get("/oauth/poll/{pinId}") {
-                    val pinId = parsePositivePinId(call.parameters["pinId"], "pinId")
                     val result =
-                        pinId.fold(
-                            ifLeft = { Either.Left(it) },
-                            ifRight = { id -> plexOAuthService.pollOAuth(id) },
-                        )
+                        either {
+                            val principal = call.requireMiruPrincipal().bind()
+                            val pinId = parsePositivePinId(call.parameters["pinId"], "pinId").bind()
+                            plexOAuthService.pollOAuth(pinId = pinId, ownerAccountId = principal.accountId).bind()
+                        }
                     call.respondEither(result)
                 }
 
                 get("/oauth/servers") {
-                    val rawPinId = call.request.queryParameters["pinId"]?.takeIf { it.isNotBlank() }
                     val result =
-                        if (rawPinId == null) {
-                            plexOAuthService.discoverServers(pinId = null)
-                        } else {
-                            parsePositivePinId(rawPinId, "pinId").fold(
-                                ifLeft = { Either.Left(it) },
-                                ifRight = { id -> plexOAuthService.discoverServers(pinId = id) },
-                            )
+                        either {
+                            val principal = call.requireMiruPrincipal().bind()
+                            val pinId = parsePositivePinId(call.request.queryParameters["pinId"], "pinId").bind()
+                            plexOAuthService.discoverServers(pinId = pinId, ownerAccountId = principal.accountId).bind()
                         }
                     call.respondEither(result)
                 }
@@ -57,12 +60,17 @@ fun Route.plexOAuthRoutes(
                 post("/oauth/select") {
                     val request = call.receive<PlexSelectServerRequest>()
                     val result =
-                        plexOAuthService.selectServer(
-                            pinId = request.pinId,
-                            machineId = request.machineId,
-                            connectionUri = request.connectionUri,
-                            externalUrl = request.externalUrl,
-                        )
+                        either {
+                            val principal = call.requireMiruPrincipal().bind()
+                            plexOAuthService
+                                .selectServer(
+                                    pinId = request.pinId,
+                                    machineId = request.machineId,
+                                    connectionUri = request.connectionUri,
+                                    externalUrl = request.externalUrl,
+                                    ownerAccountId = principal.accountId,
+                                ).bind()
+                        }
                     call.respondEither(result)
                 }
             }

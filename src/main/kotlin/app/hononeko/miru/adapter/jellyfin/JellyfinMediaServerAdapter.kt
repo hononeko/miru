@@ -61,6 +61,7 @@ fun createJellyfinHttpClient(
 ): HttpClient =
     HttpClient(engine) {
         expectSuccess = false
+        followRedirects = false
         install(ContentNegotiation) {
             json(MiruJson)
         }

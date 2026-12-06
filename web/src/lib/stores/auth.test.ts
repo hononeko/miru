@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api } from '$api/client';
 import type { AuthProvidersResponse, PrincipalResponse } from '$api/types';
+import { HIGHLIGHTS_DISMISSED_STORAGE_KEY } from '$lib/wrappedHighlights';
 import { AuthStore } from './auth.svelte';
+import { mediaDetailsModal } from './mediaDetails.svelte';
+import { DEFAULT_USER_PREFERENCES, preferencesStore } from './preferences.svelte';
 
 function jsonResponse(status: number): Response {
 	return new Response(null, { status });
@@ -180,5 +183,75 @@ describe('AuthStore provider initialization and logout', () => {
 		};
 		expect(store.isAdmin).toBe(true);
 		expect(store.isUnlinkedUser).toBe(false);
+	});
+
+	it('clears mediaDetailsModal, preferencesStore, and localStorage state on both local and OIDC logout', async () => {
+		const store = new AuthStore();
+		store.oidcEnabled = false;
+		store.oidcLogoutUrl = null;
+		store.principal = {
+			accountId: 'acc-1',
+			username: 'admin',
+			email: null,
+			role: 'ADMIN',
+			linkedMediaUserIds: [],
+			authSource: 'SESSION_COOKIE',
+			authProvider: 'LOCAL',
+			avatarUrl: null
+		};
+		mediaDetailsModal.isOpen = true;
+		mediaDetailsModal.ratingKey = 'rk-1';
+		mediaDetailsModal.serverId = 'srv-1';
+		preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES, timeZone: 'Asia/Tokyo', theme: 'light' };
+		preferencesStore.loadedAccountId = 'acc-1';
+		localStorage.setItem('miru-user-preferences', JSON.stringify(preferencesStore.prefs));
+		localStorage.setItem(HIGHLIGHTS_DISMISSED_STORAGE_KEY, '2026-10:halloween');
+
+		vi.spyOn(api, 'POST').mockResolvedValueOnce({ response: jsonResponse(204) } as never);
+		await store.logout();
+
+		expect(store.principal).toBeNull();
+		expect(mediaDetailsModal.isOpen).toBe(false);
+		expect(mediaDetailsModal.ratingKey).toBeNull();
+		expect(mediaDetailsModal.serverId).toBeNull();
+		expect(preferencesStore.prefs).toEqual(DEFAULT_USER_PREFERENCES);
+		expect(preferencesStore.loadedAccountId).toBeNull();
+		expect(localStorage.getItem('miru-user-preferences')).toBeNull();
+		expect(localStorage.getItem(HIGHLIGHTS_DISMISSED_STORAGE_KEY)).toBeNull();
+
+		// OIDC logout clears state before redirecting away
+		const assignSpy = vi.fn();
+		vi.stubGlobal('location', { ...window.location, assign: assignSpy });
+		try {
+			store.oidcEnabled = true;
+			store.oidcLogoutUrl = '/api/v1/auth/oidc/logout';
+			store.principal = {
+				accountId: 'acc-oidc',
+				username: 'sso-user',
+				email: null,
+				role: 'USER',
+				linkedMediaUserIds: ['mu-1'],
+				authSource: 'SESSION_COOKIE',
+				authProvider: 'OIDC',
+				avatarUrl: null
+			};
+			mediaDetailsModal.isOpen = true;
+			mediaDetailsModal.ratingKey = 'rk-oidc';
+			preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES, timeZone: 'Europe/London' };
+			localStorage.setItem('miru-user-preferences', JSON.stringify(preferencesStore.prefs));
+			localStorage.setItem(HIGHLIGHTS_DISMISSED_STORAGE_KEY, '2026-12:festive');
+
+			await store.logout();
+
+			expect(store.principal).toBeNull();
+			expect(mediaDetailsModal.isOpen).toBe(false);
+			expect(mediaDetailsModal.ratingKey).toBeNull();
+			expect(preferencesStore.prefs).toEqual(DEFAULT_USER_PREFERENCES);
+			expect(localStorage.getItem('miru-user-preferences')).toBeNull();
+			expect(localStorage.getItem(HIGHLIGHTS_DISMISSED_STORAGE_KEY)).toBeNull();
+			expect(assignSpy).toHaveBeenCalledWith('/api/v1/auth/oidc/logout');
+		} finally {
+			vi.unstubAllGlobals();
+		}
 	});
 });

@@ -1,6 +1,12 @@
 import { api, MiruApiError, unwrap } from '$api/client';
 import type { MediaDetailsResponse } from '$api/types';
-import { readRouteCache, writeRouteCache } from '$lib/routeCache';
+import {
+	activeRouteCacheScope,
+	onRouteCacheClear,
+	readRouteCache,
+	writeRouteCache,
+	type RouteCacheScope
+} from '$lib/routeCache';
 
 export type MediaDetailsFetcher = (
 	ratingKey: string,
@@ -160,6 +166,15 @@ export class MediaDetailsModalStore {
 		return `${serverId ?? ''}:${ratingKey}`;
 	}
 
+	private isStaleRequest(token: number, requestScope: RouteCacheScope | null): boolean {
+		if (token !== this.requestToken) return true;
+		if (activeRouteCacheScope() !== requestScope) {
+			this.reset();
+			return true;
+		}
+		return false;
+	}
+
 	async open(ratingKey: string, options?: MediaDetailsOpenOptions): Promise<void> {
 		const trimmed = ratingKey.trim();
 		if (!trimmed) return;
@@ -199,6 +214,7 @@ export class MediaDetailsModalStore {
 		}
 
 		const token = ++this.requestToken;
+		const requestScope = activeRouteCacheScope();
 		const wasOpen = this.isOpen;
 		this.unavailable = null;
 		const rawCached = this.readCached(trimmed, requestedServerId, preferSeries, archivedOnly);
@@ -231,7 +247,8 @@ export class MediaDetailsModalStore {
 				} else {
 					this.openRevealTimer = setTimeout(() => {
 						this.openRevealTimer = null;
-						if (token === this.requestToken && this.loading) {
+						if (this.isStaleRequest(token, requestScope)) return;
+						if (this.loading) {
 							this.isOpen = true;
 						}
 					}, this.loadingRevealDelayMs);
@@ -240,7 +257,8 @@ export class MediaDetailsModalStore {
 				// Keep the current item visible while navigating to its series/season to prevent height collapse.
 				this.refreshDimTimer = setTimeout(() => {
 					this.refreshDimTimer = null;
-					if (token === this.requestToken && this.loading) {
+					if (this.isStaleRequest(token, requestScope)) return;
+					if (this.loading) {
 						this.refreshing = true;
 					}
 				}, this.refreshDimDelayMs);
@@ -251,7 +269,7 @@ export class MediaDetailsModalStore {
 			const response = archivedOnly
 				? await this.fetcher(trimmed, requestedServerId, { archived: true })
 				: await this.fetcher(trimmed, requestedServerId);
-			if (token !== this.requestToken) return;
+			if (this.isStaleRequest(token, requestScope)) return;
 			const resolvedServerId = response.serverId?.trim() || requestedServerId;
 			const seriesKey = response.series?.ratingKey?.trim();
 			let resolvedResponse = response;
@@ -265,10 +283,10 @@ export class MediaDetailsModalStore {
 			) {
 				try {
 					const seriesResponse = await this.fetcher(seriesKey, resolvedServerId);
-					if (token !== this.requestToken) return;
+					if (this.isStaleRequest(token, requestScope)) return;
 					resolvedResponse = seriesResponse;
 				} catch {
-					if (token !== this.requestToken) return;
+					if (this.isStaleRequest(token, requestScope)) return;
 					resolvedResponse = response;
 				}
 			}
@@ -293,7 +311,7 @@ export class MediaDetailsModalStore {
 			this.isOpen = true;
 			this.writeCached(trimmed, requestedServerId, preferSeries, resolvedResponse, archivedOnly);
 		} catch (err) {
-			if (token !== this.requestToken) return;
+			if (this.isStaleRequest(token, requestScope)) return;
 			this.clearTimers();
 			if (err instanceof MiruApiError && err.status === 404) {
 				this.missingKeys.add(key);
@@ -354,9 +372,28 @@ export class MediaDetailsModalStore {
 		this.unavailable = null;
 	}
 
+	reset(): void {
+		this.clearTimers();
+		this.requestToken++;
+		this.isOpen = false;
+		this.ratingKey = null;
+		this.serverId = null;
+		this.loading = false;
+		this.refreshing = false;
+		this.error = null;
+		this.errorRetryable = true;
+		this.data = null;
+		this.unavailable = null;
+		this.missingKeys.clear();
+	}
+
 	clearMissingCache(): void {
 		this.missingKeys.clear();
 	}
 }
 
 export const mediaDetailsModal = new MediaDetailsModalStore();
+
+onRouteCacheClear(() => {
+	mediaDetailsModal.reset();
+});

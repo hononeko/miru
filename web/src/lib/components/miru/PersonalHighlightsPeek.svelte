@@ -31,6 +31,15 @@
 	const highlightsScopeKey = $derived(resolvePersonalHighlightsScopeKey(authStore));
 	const effectiveTimeZone = $derived(resolveEffectiveTimeZone(preferencesStore.prefs.timeZone));
 
+	let lastScopeKey: string | null | undefined = undefined;
+	$effect(() => {
+		const scopeKey = highlightsScopeKey;
+		if (lastScopeKey !== undefined && scopeKey !== lastScopeKey) {
+			dismissedWindowKey = readDismissedHighlightsWindowKey();
+		}
+		lastScopeKey = scopeKey;
+	});
+
 	const highlightsQuery = createMiruQuery<PersonalHighlightsResponse>(() => {
 		const scopeKey = highlightsScopeKey;
 		const tz = effectiveTimeZone;

@@ -2,7 +2,9 @@ import { cleanup, render, waitFor } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { goto } from '$app/navigation';
 import { consumePendingAuthRedirect, savePendingAuthRedirect } from '$lib/authRedirect';
+import { HIGHLIGHTS_DISMISSED_STORAGE_KEY } from '$lib/wrappedHighlights';
 import { authStore } from '$stores/auth.svelte';
+import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 import { DEFAULT_USER_PREFERENCES, preferencesStore } from '$stores/preferences.svelte';
 import { serversStore } from '$stores/servers.svelte';
 import { streamsStore } from '$stores/streams.svelte';
@@ -188,5 +190,52 @@ describe('Root layout auth redirect preservation', () => {
 			]
 		});
 		expect(serversStore.servers).toHaveLength(0);
+	});
+
+	it('resets mediaDetailsModal, preferencesStore, and dismissed highlights on unauthenticated transitions', async () => {
+		mediaDetailsModal.isOpen = true;
+		mediaDetailsModal.ratingKey = 'rk-leaked';
+		mediaDetailsModal.serverId = 'srv-1';
+		preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES, timeZone: 'Asia/Tokyo' };
+		preferencesStore.loadedAccountId = 'acc-prev';
+		localStorage.setItem('miru-user-preferences', JSON.stringify(preferencesStore.prefs));
+		localStorage.setItem(HIGHLIGHTS_DISMISSED_STORAGE_KEY, '2026-10:halloween');
+
+		pageState.url = new URL('http://localhost/');
+		render(RootLayout);
+
+		await waitFor(() => {
+			expect(goto).toHaveBeenCalledWith('/login');
+		});
+		expect(mediaDetailsModal.isOpen).toBe(false);
+		expect(mediaDetailsModal.ratingKey).toBeNull();
+		expect(mediaDetailsModal.serverId).toBeNull();
+		expect(mediaDetailsModal.data).toBeNull();
+		expect(preferencesStore.prefs).toEqual(DEFAULT_USER_PREFERENCES);
+		expect(preferencesStore.loadedAccountId).toBeNull();
+		expect(localStorage.getItem('miru-user-preferences')).toBeNull();
+		expect(localStorage.getItem(HIGHLIGHTS_DISMISSED_STORAGE_KEY)).toBeNull();
+	});
+
+	it('resets mediaDetailsModal, preferencesStore, and dismissed highlights on setupRequired transition', async () => {
+		authStore.setupRequired = true;
+		authStore.localEnabled = true;
+		mediaDetailsModal.isOpen = true;
+		mediaDetailsModal.ratingKey = 'rk-setup';
+		preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES, timeZone: 'Europe/Berlin' };
+		localStorage.setItem('miru-user-preferences', JSON.stringify(preferencesStore.prefs));
+		localStorage.setItem(HIGHLIGHTS_DISMISSED_STORAGE_KEY, '2026-10:halloween');
+
+		pageState.url = new URL('http://localhost/');
+		render(RootLayout);
+
+		await waitFor(() => {
+			expect(goto).toHaveBeenCalledWith('/setup');
+		});
+		expect(mediaDetailsModal.isOpen).toBe(false);
+		expect(mediaDetailsModal.ratingKey).toBeNull();
+		expect(preferencesStore.prefs).toEqual(DEFAULT_USER_PREFERENCES);
+		expect(localStorage.getItem('miru-user-preferences')).toBeNull();
+		expect(localStorage.getItem(HIGHLIGHTS_DISMISSED_STORAGE_KEY)).toBeNull();
 	});
 });

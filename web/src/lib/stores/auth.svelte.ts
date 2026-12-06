@@ -1,6 +1,8 @@
 import { api, MiruApiError, unwrap } from '$api/client';
 import type { AuthProvidersResponse, PrincipalResponse } from '$api/types';
 import { clearRouteCache } from '$lib/routeCache';
+import { clearDismissedHighlightsWindowKey } from '$lib/wrappedHighlights';
+import { preferencesStore } from './preferences.svelte';
 
 export class AuthStore {
 	loading = $state(true);
@@ -63,12 +65,22 @@ export class AuthStore {
 		}
 	}
 
+	private resetClientSessionState(): void {
+		clearRouteCache();
+		preferencesStore.clearLoadedAccount();
+		clearDismissedHighlightsWindowKey();
+	}
+
 	async login(username: string, password: string): Promise<PrincipalResponse> {
 		const principal = unwrap(
 			await api.POST('/api/v1/auth/login', {
 				body: { username, password }
 			})
 		);
+		if (this.principal !== null && this.principal.accountId !== principal.accountId) {
+			this.principal = null;
+			this.resetClientSessionState();
+		}
 		this.principal = principal;
 		this.setupRequired = false;
 		this.error = null;
@@ -81,6 +93,10 @@ export class AuthStore {
 				body: { username, password, email: email?.trim() || null }
 			})
 		);
+		if (this.principal !== null && this.principal.accountId !== principal.accountId) {
+			this.principal = null;
+			this.resetClientSessionState();
+		}
 		this.principal = principal;
 		this.setupRequired = false;
 		this.error = null;
@@ -104,8 +120,8 @@ export class AuthStore {
 	async logout(): Promise<void> {
 		if (this.loggingOut) return;
 		if (this.oidcEnabled && this.oidcLogoutUrl) {
-			clearRouteCache();
 			this.principal = null;
+			this.resetClientSessionState();
 			if (typeof window !== 'undefined') {
 				window.location.assign(this.oidcLogoutUrl);
 			}
@@ -116,8 +132,8 @@ export class AuthStore {
 			await api.POST('/api/v1/auth/logout');
 		} finally {
 			this.loggingOut = false;
-			clearRouteCache();
 			this.principal = null;
+			this.resetClientSessionState();
 		}
 	}
 }

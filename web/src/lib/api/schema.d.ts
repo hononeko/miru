@@ -1012,6 +1012,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/servers/connect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Connect a Plex or Jellyfin media server manually using its base URL and token or API key (admin only)
+         * @description Validates the base URL against SSRF targets, verifies credentials and server identity against the upstream server, encrypts the token at rest with `MIRU_ENCRYPTION_KEY`, persists the server (updating in place when reconnecting an existing `machineId` while preserving its `id` and `slug` unless explicitly changed), and hot-activates the server runtime without a restart. Raw tokens are never logged or returned.
+         */
+        post: operations["connectAdminServer"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/servers/{id}/disconnect": {
         parameters: {
             query?: never;
@@ -3450,6 +3470,35 @@ export interface components {
             externalUrl?: string | null;
             /** @description Custom persistent URL-safe slug (lowercase alphanumeric and internal hyphens; reserved segments rejected). */
             slug?: string;
+        };
+        ConnectMediaServerRequest: {
+            /** @enum {string} */
+            serverType: "plex" | "jellyfin";
+            /** @description Internal http:// or https:// base URL of the media server (validated against SSRF metadata/link-local targets). */
+            baseUrl: string;
+            /**
+             * Format: password
+             * @description Plex access token or Jellyfin API key (encrypted at rest; never logged or returned).
+             */
+            token: string;
+            /** @description Optional public/external web URL used for viewer links. */
+            externalUrl?: string | null;
+            /** @description Optional custom persistent URL-safe slug (auto-generated when omitted on new servers; preserved on reconnect unless changed). */
+            slug?: string | null;
+            /** @description Optional display-name override (defaults to the upstream server friendly name). */
+            name?: string | null;
+        };
+        ConnectMediaServerResponse: {
+            serverId: string;
+            slug: string;
+            serverName: string;
+            /** @enum {string} */
+            serverType: "plex" | "jellyfin";
+            machineId: string;
+            baseUrl: string;
+            externalUrl?: string | null;
+            hotReloaded: boolean;
+            reachable: boolean;
         };
         DisconnectServerResponse: {
             serverId: string;
@@ -7182,6 +7231,87 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+        };
+    };
+    connectAdminServer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConnectMediaServerRequest"];
+            };
+        };
+        responses: {
+            /** @description Media server verified, persisted, and activated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectMediaServerResponse"];
+                };
+            };
+            /** @description Invalid server type, URL, SSRF-blocked target, token, slug, name, or missing/invalid `MIRU_ENCRYPTION_KEY` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Requested slug is already in use by another media server */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            413: components["responses"]["PayloadTooLarge"];
+            /** @description Rate limit exceeded for admin outbound server probes */
+            429: {
+                headers: {
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Upstream server rejected the credentials or could not be reached */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     disconnectAdminServer: {

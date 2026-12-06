@@ -33,6 +33,7 @@ import app.hononeko.miru.analytics.service.AnalyticsMetric
 import app.hononeko.miru.createAnalyticsServices
 import app.hononeko.miru.createMediaServerManagementService
 import app.hononeko.miru.createTautulliImporterService
+import app.hononeko.miru.http.ConnectMediaServerRequest
 import app.hononeko.miru.http.JellyfinQuickConnectStartRequest
 import app.hononeko.miru.http.PlexSelectServerRequest
 import app.hononeko.miru.http.ProblemDetails
@@ -462,6 +463,7 @@ class FollowerModeRoutesTest :
                             mediaServerStatusService = wiring.mediaServerStatusService,
                             mediaServerManagementService =
                                 createMediaServerManagementService(appConfig, wiring, serverRepo, null, authService),
+                            mediaServerOnboardingService = wiring.mediaServerOnboardingService,
                             leadershipState = leadership,
                         )
                     }
@@ -478,6 +480,11 @@ class FollowerModeRoutesTest :
                         listOf(
                             client.post("/api/v1/libraries/sync") { cookie(SESSION_COOKIE_NAME, userCookie) },
                             client.post("/api/v1/admin/servers/srv-1/disconnect") { cookie(SESSION_COOKIE_NAME, userCookie) },
+                            client.post("/api/v1/admin/servers/connect") {
+                                cookie(SESSION_COOKIE_NAME, userCookie)
+                                header(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+                                setBody(MiruJson.encodeToString(ConnectMediaServerRequest("plex", "http://plex.local:32400", "tok")))
+                            },
                             client.post("/api/v1/streams/s1/terminate") { cookie(SESSION_COOKIE_NAME, userCookie) },
                             client.post("/api/v1/admin/plex/oauth/start") { cookie(SESSION_COOKIE_NAME, userCookie) },
                             client.post("/api/v1/admin/jellyfin/quick-connect") {
@@ -523,6 +530,11 @@ class FollowerModeRoutesTest :
 
                     client.post("/api/v1/libraries/sync") { cookie(SESSION_COOKIE_NAME, adminCookie) }.shouldBeStandby503()
                     client.post("/api/v1/admin/servers/srv-1/disconnect") { cookie(SESSION_COOKIE_NAME, adminCookie) }.shouldBeStandby503()
+                    client.post("/api/v1/admin/servers/connect") {
+                        cookie(SESSION_COOKIE_NAME, adminCookie)
+                        header(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+                        setBody(MiruJson.encodeToString(ConnectMediaServerRequest("plex", "http://plex.local:32400", "tok")))
+                    }.shouldBeStandby503()
                     client.post("/api/v1/streams/s1/terminate") { cookie(SESSION_COOKIE_NAME, adminCookie) }.shouldBeStandby503()
 
                     client.post("/api/v1/admin/plex/oauth/start") { cookie(SESSION_COOKIE_NAME, adminCookie) }.shouldBeStandby503()

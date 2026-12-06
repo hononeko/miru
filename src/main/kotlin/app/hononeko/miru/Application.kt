@@ -120,6 +120,7 @@ import app.hononeko.miru.service.LibrarySyncTrigger
 import app.hononeko.miru.service.MediaDetailsService
 import app.hononeko.miru.service.MediaSectionAccessChecker
 import app.hononeko.miru.service.MediaServerManagementService
+import app.hononeko.miru.service.MediaServerOnboardingService
 import app.hononeko.miru.service.MediaServerStatusService
 import app.hononeko.miru.service.MediaUserSyncService
 import app.hononeko.miru.service.PlexOAuthService
@@ -227,6 +228,7 @@ internal data class CoreServiceWiring(
     val jellyfinRuntimeManager: ServerInstanceRuntime,
     val mediaServerRegistry: MediaServerRegistry,
     val mediaServerStatusService: MediaServerStatusService,
+    val mediaServerOnboardingService: MediaServerOnboardingService,
     val libraryRepository: LibraryRepository,
     val plexOAuthHttpClient: LazyCloseableHttpClient,
     val plexOAuthService: PlexOAuthService,
@@ -590,6 +592,7 @@ internal fun buildMainServer(
             mediaServerRegistry = wiring.mediaServerRegistry,
             mediaServerStatusService = wiring.mediaServerStatusService,
             mediaServerManagementService = mediaServerManagementService,
+            mediaServerOnboardingService = wiring.mediaServerOnboardingService,
             syncServerUsers = { serverId -> wiring.mediaServerRegistry.syncUsersOf(serverId) },
             leadershipState = leadershipState,
             webhookEmitter = wiring.webhookBundle.rail,
@@ -643,6 +646,12 @@ internal fun createCoreServiceWiring(
             mediaServerRepository = mediaServerRepository,
             userRepository = userRepository,
         )
+    val mediaServerOnboardingService =
+        MediaServerOnboardingService(
+            mediaServerRegistry = mediaServerRegistry,
+            mediaServerRepository = mediaServerRepository,
+            encryptionKey = appConfig.security.encryptionKey,
+        )
     val sectionAccessChecker =
         MediaSectionAccessChecker(
             libraryRepository = libraryRepository,
@@ -651,9 +660,22 @@ internal fun createCoreServiceWiring(
     val plexOAuthHttpClient =
         LazyCloseableHttpClient { createPlexHttpClient(engine = mediaServerHttpEngine.engine) }
     val plexOAuthService =
-        createPlexOAuthService(appConfig, plexOAuthHttpClient, appVersion, mediaServerRepository, plexRuntimeManager)
+        createPlexOAuthService(
+            appConfig = appConfig,
+            plexOAuthHttpClient = plexOAuthHttpClient,
+            appVersion = appVersion,
+            mediaServerRepository = mediaServerRepository,
+            plexRuntimeManager = plexRuntimeManager,
+            onboardingService = mediaServerOnboardingService,
+        )
     val jellyfinQuickConnectService =
-        createJellyfinQuickConnectService(appConfig, jellyfinQuickConnectClient, mediaServerRepository, jellyfinRuntimeManager)
+        createJellyfinQuickConnectService(
+            appConfig = appConfig,
+            jellyfinQuickConnectClient = jellyfinQuickConnectClient,
+            mediaServerRepository = mediaServerRepository,
+            jellyfinRuntimeManager = jellyfinRuntimeManager,
+            onboardingService = mediaServerOnboardingService,
+        )
     val artworkProxyService =
         createArtworkProxyService(
             adapterResolver = mediaServerRegistry,
@@ -746,6 +768,7 @@ internal fun createCoreServiceWiring(
         jellyfinRuntimeManager = jellyfinRuntimeManager,
         mediaServerRegistry = mediaServerRegistry,
         mediaServerStatusService = mediaServerStatusService,
+        mediaServerOnboardingService = mediaServerOnboardingService,
         libraryRepository = libraryRepository,
         plexOAuthHttpClient = plexOAuthHttpClient,
         plexOAuthService = plexOAuthService,
@@ -879,12 +902,14 @@ private fun createMediaDetailsService(
         authAccountRepository = authAccountRepository,
     )
 
+@Suppress("LongParameterList")
 private fun createPlexOAuthService(
     appConfig: AppConfig,
     plexOAuthHttpClient: LazyCloseableHttpClient,
     appVersion: String,
     mediaServerRepository: MediaServerRepository,
     plexRuntimeManager: ServerInstanceRuntime,
+    onboardingService: MediaServerOnboardingService,
 ): PlexOAuthService =
     PlexOAuthService(
         plexConfig = appConfig.plex,
@@ -892,6 +917,7 @@ private fun createPlexOAuthService(
         mediaServerRepository = mediaServerRepository,
         runtimeManager = plexRuntimeManager,
         encryptionKey = appConfig.security.encryptionKey,
+        onboardingService = onboardingService,
     )
 
 private fun createJellyfinQuickConnectService(
@@ -899,6 +925,7 @@ private fun createJellyfinQuickConnectService(
     jellyfinQuickConnectClient: JellyfinQuickConnectClient,
     mediaServerRepository: MediaServerRepository,
     jellyfinRuntimeManager: ServerInstanceRuntime,
+    onboardingService: MediaServerOnboardingService,
 ): JellyfinQuickConnectService =
     JellyfinQuickConnectService(
         jellyfinConfig = appConfig.jellyfin,
@@ -906,6 +933,7 @@ private fun createJellyfinQuickConnectService(
         quickConnectClient = jellyfinQuickConnectClient,
         mediaServerRepository = mediaServerRepository,
         runtimeManager = jellyfinRuntimeManager,
+        onboardingService = onboardingService,
     )
 
 internal data class WebhookServicesBundle(
@@ -1465,6 +1493,7 @@ fun Application.miruModule(
     mediaServerRegistry: MediaServerRegistry? = null,
     mediaServerStatusService: MediaServerStatusService? = null,
     mediaServerManagementService: MediaServerManagementService? = null,
+    mediaServerOnboardingService: MediaServerOnboardingService? = null,
     syncServerUsers: (suspend (serverId: String) -> Unit)? = null,
     tautulliMaxUploadBytes: Long = MAX_TAUTULLI_UPLOAD_BYTES,
     tautulliTempDir: Path? = null,
@@ -1565,6 +1594,7 @@ fun Application.miruModule(
                 mediaServerRegistry = mediaServerRegistry,
                 mediaServerStatusService = mediaServerStatusService,
                 mediaServerManagementService = mediaServerManagementService,
+                mediaServerOnboardingService = mediaServerOnboardingService,
                 syncServerUsers = syncServerUsers,
                 tautulliMaxUploadBytes = tautulliMaxUploadBytes,
                 tautulliTempDir = tautulliTempDir,
@@ -1607,6 +1637,7 @@ private fun io.ktor.server.routing.Routing.registerAuthenticatedRoutes(
     mediaServerRegistry: MediaServerRegistry?,
     mediaServerStatusService: MediaServerStatusService?,
     mediaServerManagementService: MediaServerManagementService?,
+    mediaServerOnboardingService: MediaServerOnboardingService?,
     syncServerUsers: (suspend (serverId: String) -> Unit)?,
     tautulliMaxUploadBytes: Long,
     tautulliTempDir: Path?,
@@ -1641,6 +1672,7 @@ private fun io.ktor.server.routing.Routing.registerAuthenticatedRoutes(
         serverRoutes(
             mediaServerStatusService = mediaServerStatusService,
             mediaServerManagementService = mediaServerManagementService,
+            mediaServerOnboardingService = mediaServerOnboardingService,
             leadershipState = leadershipState,
         )
     }

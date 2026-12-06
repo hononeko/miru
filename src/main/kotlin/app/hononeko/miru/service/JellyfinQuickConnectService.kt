@@ -2,6 +2,7 @@ package app.hononeko.miru.service
 
 import app.hononeko.miru.adapter.CredentialSource
 import app.hononeko.miru.adapter.MediaServerExternalUrl
+import app.hononeko.miru.adapter.MediaServerRegistry
 import app.hononeko.miru.adapter.MediaServerUrlSafety
 import app.hononeko.miru.adapter.ServerInstanceRuntime
 import app.hononeko.miru.adapter.jellyfin.JellyfinMediaServerAdapter
@@ -18,7 +19,6 @@ import app.hononeko.miru.http.JellyfinConnectionStatus
 import app.hononeko.miru.http.JellyfinQuickConnectPollResponse
 import app.hononeko.miru.http.JellyfinQuickConnectStartResponse
 import app.hononeko.miru.http.JellyfinQuickConnectStatus
-import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.webhook.WebhookUrlSafety
 import arrow.core.Either
@@ -58,7 +58,18 @@ class JellyfinQuickConnectService(
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
     private val dnsResolver: DnsResolver = SystemDnsResolver,
     private val probeRateLimiter: AdminProbeRateLimiter = AdminProbeRateLimiter(),
+    onboardingService: MediaServerOnboardingService? = null,
 ) {
+    private val onboarding: MediaServerOnboardingService =
+        onboardingService ?: MediaServerOnboardingService(
+            mediaServerRegistry = MediaServerRegistry(listOf(runtimeManager), mediaServerRepository),
+            mediaServerRepository = mediaServerRepository,
+            encryptionKey = encryptionKey,
+            clock = clock,
+            idGenerator = idGenerator,
+            dnsResolver = dnsResolver,
+            probeRateLimiter = probeRateLimiter,
+        )
     private data class PendingAttempt(
         val attemptId: String,
         val ownerAccountId: String,
@@ -201,7 +212,7 @@ class JellyfinQuickConnectService(
     ): Either<MiruError, JellyfinQuickConnectStartResponse> =
         either {
             probeRateLimiter.checkAndRecord(JELLYFIN_QC_START_SCOPE, ownerAccountId).bind()
-            CredentialCrypto.validateKey(encryptionKey).bind()
+            onboarding.validateEncryptionKey().bind()
             val normalizedUrl =
                 MediaServerUrlSafety
                     .validateAndResolveBaseUrl(
@@ -429,19 +440,7 @@ class JellyfinQuickConnectService(
         validEncryptionKey: String,
     ): Either<MiruError, JellyfinQuickConnectPollResponse> =
         either {
-            val encryptedToken =
-                CredentialCrypto
-                    .encrypt(
-                        plaintext = newApiKey,
-                        encryptionKey = validEncryptionKey,
-                        purpose = CredentialPurpose.MEDIA_SERVER_TOKEN,
-                        recordId = attempt.machineId,
-                    ).bind()
-            val allServers = mediaServerRepository.findAll().bind()
-            val existingSameServer =
-                allServers.firstOrNull { it.machineId == attempt.machineId }
-                    ?: mediaServerRepository.findByMachineId(attempt.machineId).bind()
-
+            val existingSameServer = mediaServerRepository.findByMachineId(attempt.machineId).bind()
             val previousKeyToDelete =
                 existingSameServer
                     ?.takeIf {
@@ -459,55 +458,21 @@ class JellyfinQuickConnectService(
                     }
                     ?.takeIf { it.isNotBlank() && it != newApiKey }
 
-            val nowMs = clock()
-            val savedRecord =
-                mediaServerRepository
-                    .upsert(
-                        MediaServerRecord(
-                            id = existingSameServer?.id ?: idGenerator(),
-                            name = attempt.serverName,
+            val activated =
+                onboarding
+                    .persistAndActivate(
+                        PersistServerCommand(
                             serverType = JellyfinMediaServerAdapter.PROVIDER_NAME,
                             machineId = attempt.machineId,
+                            serverName = attempt.serverName,
                             baseUrl = attempt.baseUrl,
                             externalUrl = attempt.externalUrl,
-                            encryptedToken = encryptedToken,
+                            plaintextToken = newApiKey,
                             clientIdentifier = attempt.deviceId,
-                            createdAtMs = existingSameServer?.createdAtMs ?: nowMs,
-                            updatedAtMs = nowMs,
+                            runtime = runtimeManager,
+                            envOverrideActive = jellyfinConfig.isConfigured,
                         ),
                     ).bind()
-
-            // Clear stored tokens on any other Jellyfin server records so switching servers never boots the old server on restart.
-            allServers
-                .filter { other ->
-                    other.id != savedRecord.id &&
-                        other.serverType.equals(JellyfinMediaServerAdapter.PROVIDER_NAME, ignoreCase = true) &&
-                        !other.encryptedToken.isNullOrBlank()
-                }.forEach { other ->
-                    mediaServerRepository
-                        .updateCredentials(
-                            id = other.id,
-                            name = other.name,
-                            baseUrl = other.baseUrl,
-                            encryptedToken = null,
-                            clientIdentifier = other.clientIdentifier,
-                            updatedAtMs = nowMs,
-                        ).bind()
-                }
-
-            val envOverrideActive = jellyfinConfig.isConfigured
-            val hotReloaded =
-                if (envOverrideActive) {
-                    false
-                } else {
-                    runtimeManager.reloadFromStoredCredentials().bind()
-                }
-            val credentialSource =
-                if (envOverrideActive) {
-                    CredentialSource.ENV_OVERRIDE
-                } else {
-                    CredentialSource.STORED_ENCRYPTED
-                }
 
             if (previousKeyToDelete != null) {
                 val previousBaseUrl = existingSameServer.baseUrl.trim().takeIf { it.isNotEmpty() }
@@ -536,13 +501,13 @@ class JellyfinQuickConnectService(
                 attemptId = attempt.attemptId,
                 status = JellyfinQuickConnectStatus.AUTHORIZED,
                 expiresAtMs = attempt.expiresAtMs,
-                serverName = savedRecord.name,
+                serverName = activated.record.name,
                 serverVersion = attempt.serverVersion,
-                machineId = savedRecord.machineId,
-                baseUrl = savedRecord.baseUrl,
-                hotReloaded = hotReloaded,
-                envOverrideActive = envOverrideActive,
-                credentialSource = credentialSource,
+                machineId = activated.record.machineId,
+                baseUrl = activated.record.baseUrl,
+                hotReloaded = activated.hotReloaded,
+                envOverrideActive = activated.envOverrideActive,
+                credentialSource = activated.credentialSource,
             ).also { attempt.cachedResponse = it }
         }
 
@@ -583,22 +548,7 @@ class JellyfinQuickConnectService(
             )
 
     private suspend fun resolveDeviceId(): Either<MiruError, String> =
-        either {
-            val fromConfig = jellyfinConfig.clientIdentifier?.trim()?.takeIf { it.isNotEmpty() }
-            if (fromConfig != null) return@either fromConfig
-
-            val fromDb =
-                mediaServerRepository
-                    .findAll()
-                    .bind()
-                    .firstOrNull {
-                        it.serverType.equals(JellyfinMediaServerAdapter.PROVIDER_NAME, ignoreCase = true) &&
-                            !it.clientIdentifier.isNullOrBlank()
-                    }?.clientIdentifier
-                    ?.trim()
-                    ?.takeIf { it.isNotEmpty() }
-            fromDb ?: "miru-${idGenerator()}"
-        }
+        onboarding.resolveClientIdentifier(JellyfinMediaServerAdapter.PROVIDER_NAME, jellyfinConfig.clientIdentifier)
 
     private fun evictOwnOverflowLocked(ownerAccountId: String) {
         val ownKeys =

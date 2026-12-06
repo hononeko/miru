@@ -2,10 +2,17 @@ package app.hononeko.miru.http
 
 import app.hononeko.miru.MiruJson
 import app.hononeko.miru.adapter.MediaServerRegistry
+import app.hononeko.miru.auth.AuthInvalidationEvent
+import app.hononeko.miru.auth.AuthSource
+import app.hononeko.miru.auth.MiruAuthContext
 import app.hononeko.miru.auth.MiruPrincipal
+import app.hononeko.miru.auth.RequestCredentialIdentity
+import app.hononeko.miru.auth.extractRequestCredentialIdentity
+import app.hononeko.miru.auth.miruAuthContextOrNull
 import app.hononeko.miru.auth.requireAdmin
 import app.hononeko.miru.auth.requireAuth
 import app.hononeko.miru.auth.requireMiruPrincipal
+import app.hononeko.miru.auth.revalidateCallPrincipal
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.ensureSseShutdownJob
 import app.hononeko.miru.leadership.LeadershipState
@@ -39,6 +46,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import org.slf4j.LoggerFactory
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
@@ -86,6 +94,10 @@ fun Route.streamsAndUsersRoutes(
                             },
                             ifRight = { it },
                         )
+                    val authContext = application.miruAuthContextOrNull()
+                    val credentialIdentity = authContext?.let { extractRequestCredentialIdentity(call, it) }
+                    val revalidatePrincipal: (suspend () -> Either<MiruError, MiruPrincipal>)? =
+                        authContext?.let { ctx -> { revalidateCallPrincipal(call, ctx) } }
                     streamEventsSse(
                         principal = principal,
                         streamsAndUsersService = streamsAndUsersService,
@@ -94,6 +106,9 @@ fun Route.streamsAndUsersRoutes(
                         keepaliveInterval = keepaliveInterval,
                         shutdownJob = sseShutdownJob,
                         serverId = serverId,
+                        authContext = authContext,
+                        credentialIdentity = credentialIdentity,
+                        revalidatePrincipal = revalidatePrincipal,
                     )
                 }
             }
@@ -156,6 +171,7 @@ private fun JsonObject.requiredDisplayName(): Either<MiruError.ValidationError, 
     }
 }
 
+@Suppress("LongParameterList", "LongMethod")
 private suspend fun ServerSSESession.streamEventsSse(
     principal: MiruPrincipal,
     streamsAndUsersService: StreamsAndUsersService,
@@ -164,6 +180,9 @@ private suspend fun ServerSSESession.streamEventsSse(
     keepaliveInterval: Duration,
     shutdownJob: Job,
     serverId: String? = null,
+    authContext: MiruAuthContext? = null,
+    credentialIdentity: RequestCredentialIdentity? = null,
+    revalidatePrincipal: (suspend () -> Either<MiruError, MiruPrincipal>)? = null,
     clock: () -> Long = System::currentTimeMillis,
 ) {
     if (shutdownJob.isCompleted) {
@@ -183,83 +202,135 @@ private suspend fun ServerSSESession.streamEventsSse(
     }
 
     coroutineScope {
-        lateinit var eventsJob: Job
-        lateinit var pingJob: Job
+        var eventsJob: Job? = null
+        var pingJob: Job? = null
         var serverStatusJob: Job? = null
+        val closed = AtomicBoolean(false)
         val cancelStream = {
-            eventsJob.cancel()
-            pingJob.cancel()
-            serverStatusJob?.cancel()
-        }
-
-        eventsJob =
-            launch {
-                if (sessionEventFrames == null) {
-                    awaitCancellation()
-                } else {
-                    sessionEventFrames.frames.collect { frame ->
-                        // Frames are shared by every client, so this check is what keeps each one to its own streams.
-                        if (frame.isVisibleTo(principal, serverId) && !trySendEvent(frame.event)) {
-                            cancelStream()
-                        }
-                    }
-                }
+            if (closed.compareAndSet(false, true)) {
+                eventsJob?.cancel()
+                pingJob?.cancel()
+                serverStatusJob?.cancel()
             }
-
-        pingJob =
-            launch {
-                while (isActive) {
-                    delay(keepaliveInterval)
-                    val heartbeat = HeartbeatEventDto(serverTimeMs = clock())
-                    if (!trySendEvent(ServerSentEvent(data = MiruJson.encodeToString(heartbeat), event = "heartbeat"))) {
-                        cancelStream()
-                        break
-                    }
-                }
-            }
-
-        val canObserveServers = principal.isAdmin() || principal.linkedMediaUserIds.isNotEmpty()
-        if (serverStatusFrames != null && canObserveServers) {
-            serverStatusJob =
-                launch {
-                    var lastSentServers: List<MediaServerSummaryDto>? = null
-                    serverStatusFrames.snapshots
-                        .onSubscription {
-                            val initial = serverStatusFrames.currentFor(principal, serverId)
-                            if (initial != null) {
-                                lastSentServers = initial
-                                if (!trySendEvent(serverStatusFrames.encodeEvent(initial))) {
-                                    cancelStream()
-                                }
-                            }
-                        }.collect { statusSnap ->
-                            val (scoped, event) =
-                                serverStatusFrames.resolveVisibleServers(statusSnap, principal, serverId)
-                                    ?: return@collect
-                            if (scoped != lastSentServers) {
-                                lastSentServers = scoped
-                                if (!trySendEvent(event)) {
-                                    cancelStream()
-                                }
-                            }
-                        }
-                }
         }
-
-        val shutdownWatcher =
-            launch {
-                shutdownJob.join()
-                cancelStream()
+        val unregisterAuthListener =
+            authContext?.authService?.addInvalidationListener { event ->
+                if (shouldTerminateSseOnInvalidation(event, principal, credentialIdentity)) {
+                    cancelStream()
+                }
             }
 
         try {
-            eventsJob.join()
+            eventsJob =
+                launch {
+                    if (sessionEventFrames == null) {
+                        awaitCancellation()
+                    } else {
+                        sessionEventFrames.frames.collect { frame ->
+                            // Frames are shared by every client, so this check is what keeps each one to its own streams.
+                            if (frame.isVisibleTo(principal, serverId) && !trySendEvent(frame.event)) {
+                                cancelStream()
+                            }
+                        }
+                    }
+                }
+
+            pingJob =
+                launch {
+                    while (isActive) {
+                        delay(keepaliveInterval)
+                        if (revalidatePrincipal != null && !isPrincipalStillAuthorized(principal, revalidatePrincipal)) {
+                            cancelStream()
+                            break
+                        }
+                        val heartbeat = HeartbeatEventDto(serverTimeMs = clock())
+                        if (!trySendEvent(ServerSentEvent(data = MiruJson.encodeToString(heartbeat), event = "heartbeat"))) {
+                            cancelStream()
+                            break
+                        }
+                    }
+                }
+
+            val canObserveServers = principal.isAdmin() || principal.linkedMediaUserIds.isNotEmpty()
+            if (serverStatusFrames != null && canObserveServers) {
+                serverStatusJob =
+                    launch {
+                        var lastSentServers: List<MediaServerSummaryDto>? = null
+                        serverStatusFrames.snapshots
+                            .onSubscription {
+                                val initial = serverStatusFrames.currentFor(principal, serverId)
+                                if (initial != null) {
+                                    lastSentServers = initial
+                                    if (!trySendEvent(serverStatusFrames.encodeEvent(initial))) {
+                                        cancelStream()
+                                    }
+                                }
+                            }.collect { statusSnap ->
+                                val (scoped, event) =
+                                    serverStatusFrames.resolveVisibleServers(statusSnap, principal, serverId)
+                                        ?: return@collect
+                                if (scoped != lastSentServers) {
+                                    lastSentServers = scoped
+                                    if (!trySendEvent(event)) {
+                                        cancelStream()
+                                    }
+                                }
+                            }
+                    }
+            }
+
+            if (closed.get()) {
+                eventsJob.cancel()
+                pingJob.cancel()
+                serverStatusJob?.cancel()
+            }
+
+            val shutdownWatcher =
+                launch {
+                    shutdownJob.join()
+                    cancelStream()
+                }
+
+            try {
+                eventsJob.join()
+            } finally {
+                shutdownWatcher.cancel()
+                cancelStream()
+            }
         } finally {
-            shutdownWatcher.cancel()
-            cancelStream()
+            unregisterAuthListener?.invoke()
         }
     }
 }
+
+private fun shouldTerminateSseOnInvalidation(
+    event: AuthInvalidationEvent,
+    principal: MiruPrincipal,
+    credentialIdentity: RequestCredentialIdentity?,
+): Boolean =
+    when (event) {
+        AuthInvalidationEvent.AllInvalidated -> true
+        is AuthInvalidationEvent.AccountChanged -> event.accountId == principal.accountId
+        is AuthInvalidationEvent.AccountSessionsRevoked ->
+            event.accountId == principal.accountId && principal.authSource == AuthSource.SESSION_COOKIE
+        is AuthInvalidationEvent.CredentialRevoked ->
+            credentialIdentity != null &&
+                credentialIdentity.kind == event.kind &&
+                credentialIdentity.credentialHash == event.credentialHash
+    }
+
+private suspend fun isPrincipalStillAuthorized(
+    initial: MiruPrincipal,
+    revalidate: suspend () -> Either<MiruError, MiruPrincipal>,
+): Boolean =
+    revalidate().fold(
+        ifLeft = { false },
+        ifRight = { refreshed ->
+            refreshed.accountId == initial.accountId &&
+                refreshed.role == initial.role &&
+                refreshed.linkedMediaUserIds == initial.linkedMediaUserIds
+        },
+    )
 
 private suspend fun ServerSSESession.trySendEvent(event: ServerSentEvent): Boolean =
     try {

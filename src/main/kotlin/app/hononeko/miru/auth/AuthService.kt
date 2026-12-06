@@ -45,6 +45,7 @@ import org.slf4j.LoggerFactory
 import java.sql.SQLException
 import java.time.ZoneId
 import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
 
 data class LoginResult(
     val principal: MiruPrincipal,
@@ -77,6 +78,23 @@ data class AuthProvidersInfo(
     val oidcLogoutUrl: String?,
     val setupRequired: Boolean,
 )
+
+sealed interface AuthInvalidationEvent {
+    data class CredentialRevoked(
+        val kind: CachedCredentialKind,
+        val credentialHash: String,
+    ) : AuthInvalidationEvent
+
+    data class AccountSessionsRevoked(
+        val accountId: String,
+    ) : AuthInvalidationEvent
+
+    data class AccountChanged(
+        val accountId: String,
+    ) : AuthInvalidationEvent
+
+    data object AllInvalidated : AuthInvalidationEvent
+}
 
 @Suppress("LongParameterList", "TooManyFunctions")
 class AuthService(
@@ -119,6 +137,18 @@ class AuthService(
     private val setupMutex = Mutex()
     private val noAuthBootstrapMutex = Mutex()
     private val passwordHashSemaphore = Semaphore(maxConcurrentPasswordHashes)
+    private val invalidationListeners = CopyOnWriteArrayList<(AuthInvalidationEvent) -> Unit>()
+
+    fun addInvalidationListener(listener: (AuthInvalidationEvent) -> Unit): () -> Unit {
+        invalidationListeners += listener
+        return { invalidationListeners -= listener }
+    }
+
+    private fun emitInvalidation(event: AuthInvalidationEvent) {
+        for (listener in invalidationListeners) {
+            listener(event)
+        }
+    }
     private val dummyPasswordHash: String by lazy {
         passwordHasher.hash("miru-constant-time-dummy-password")
     }
@@ -418,6 +448,7 @@ class AuthService(
 
     fun invalidateAccount(accountId: String) {
         principalCache.invalidateByAccountId(accountId)
+        emitInvalidation(AuthInvalidationEvent.AccountChanged(accountId))
     }
 
     fun evictExpiredSessions(nowMs: Long = clock()) {
@@ -426,6 +457,7 @@ class AuthService(
 
     fun invalidateAll() {
         principalCache.invalidateAll()
+        emitInvalidation(AuthInvalidationEvent.AllInvalidated)
     }
 
     internal fun principalCacheSize(): Int = principalCache.size()
@@ -441,6 +473,7 @@ class AuthService(
             val tokenHash = TokenCrypto.sha256Hex(rawToken)
             sessionRepository.deleteByTokenHash(tokenHash).bind()
             principalCache.invalidateByKey(CachedCredentialKind.SESSION, tokenHash)
+            emitInvalidation(AuthInvalidationEvent.CredentialRevoked(CachedCredentialKind.SESSION, tokenHash))
         }
 
     suspend fun authenticateCookie(signedToken: String): Either<MiruError, MiruPrincipal> =
@@ -916,6 +949,7 @@ class AuthService(
                     }.bind()
 
             principalCache.invalidateByAccountId(id)
+            emitInvalidation(AuthInvalidationEvent.AccountChanged(id))
             logger.info("Activated unclaimed profile '{}' as local account '{}'", id, activated.account.username)
             activated
         }
@@ -1023,6 +1057,8 @@ class AuthService(
 
             principalCache.invalidateByAccountId(sourceId)
             principalCache.invalidateByAccountId(trimmedTargetId)
+            emitInvalidation(AuthInvalidationEvent.AccountChanged(sourceId))
+            emitInvalidation(AuthInvalidationEvent.AccountChanged(trimmedTargetId))
             logger.info("Merged unclaimed profile '{}' into account '{}'", sourceId, merged.account.username)
             if (!hadTargetPreviousLinks) autoImportAvatarBestEffort(merged, profileImport) else merged
         }
@@ -1119,6 +1155,7 @@ class AuthService(
                     }.bind()
 
             principalCache.invalidateSessionsByAccountId(account.id)
+            emitInvalidation(AuthInvalidationEvent.AccountSessionsRevoked(account.id))
             logger.info("Password changed for local account '{}'", updated.username)
             loginResult
         }
@@ -1316,6 +1353,9 @@ class AuthService(
                     }.bind()
 
             principalCache.invalidateByAccountId(id)
+            if (hasCoreChange) {
+                emitInvalidation(AuthInvalidationEvent.AccountChanged(id))
+            }
             updatedWithLinks
         }
 
@@ -1542,6 +1582,7 @@ class AuthService(
                     }
                 }.bind()
             principalCache.invalidateByAccountId(id)
+            emitInvalidation(AuthInvalidationEvent.AccountChanged(id))
         }
 
     /**
@@ -1575,6 +1616,7 @@ class AuthService(
                         ) to previousLinks.isNotEmpty()
                     }.bind()
             principalCache.invalidateByAccountId(accountId)
+            emitInvalidation(AuthInvalidationEvent.AccountChanged(accountId))
             if (!hadPreviousLinks) autoImportAvatarBestEffort(updated, profileImport) else updated
         }
 
@@ -1600,6 +1642,7 @@ class AuthService(
                 accountRepository.updateMediaUserLinkMode(accountId, mode.name, clock()).bind()
                     ?: raise(MiruError.NotFound(resource = "Account", id = accountId))
             principalCache.invalidateByAccountId(accountId)
+            emitInvalidation(AuthInvalidationEvent.AccountChanged(accountId))
             val links =
                 if (mode == MediaUserLinkMode.AUTO && emailLinker != null) {
                     emailLinker.relink(updated).bind()
@@ -1739,6 +1782,7 @@ class AuthService(
                 apiKeyRepository.revoke(id, clock()).bind()
             }
             principalCache.invalidateByKey(CachedCredentialKind.API_KEY, existing.keyHash)
+            emitInvalidation(AuthInvalidationEvent.CredentialRevoked(CachedCredentialKind.API_KEY, existing.keyHash))
         }
 
     suspend fun getPreferences(principal: MiruPrincipal): Either<MiruError, UserPreferencesResponse> =

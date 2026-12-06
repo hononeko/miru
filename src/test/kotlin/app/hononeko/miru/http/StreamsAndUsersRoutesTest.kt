@@ -1559,4 +1559,140 @@ class StreamsAndUsersRoutesTest :
                 }
             }
         }
+
+        test("GET /api/v1/streams/events terminates SSE streams on auth revocation, permission change, and keepalive check") {
+            createStreamsUsersHarness().use { harness ->
+                seedTestFixtureData(harness)
+                val noCacheAuthService =
+                    AuthService(
+                        accountRepository = ExposedAuthAccountRepository(harness.dbHandle),
+                        sessionRepository = ExposedAuthSessionRepository(harness.dbHandle),
+                        apiKeyRepository = ExposedApiKeyRepository(harness.dbHandle),
+                        userRepository = harness.userRepo,
+                        passwordHasher = Argon2idPasswordHasher(Argon2Params(memoryKb = 1024, iterations = 1, parallelism = 1)),
+                        authConfig = harness.appConfig.auth,
+                        principalCacheActive = { false },
+                    )
+                val adminLogin = noCacheAuthService.setupInitialAdmin("admin", "Admin-password-123").shouldBeRight()
+                val admin2 =
+                    noCacheAuthService
+                        .createAccount(
+                            username = "admin2",
+                            password = "Admin2-password-123",
+                            role = MiruRole.ADMIN,
+                            linkedMediaUserIds = setOf("mu-alice"),
+                        ).shouldBeRight()
+                val admin2Login = noCacheAuthService.login("admin2", "Admin2-password-123").shouldBeRight()
+                val admin2Key =
+                    noCacheAuthService
+                        .createApiKey(admin2.account.id, "sse-key", MiruRole.ADMIN)
+                        .shouldBeRight()
+                val bob =
+                    noCacheAuthService
+                        .createAccount(
+                            username = "bobuser",
+                            password = "Bob-password-123",
+                            role = MiruRole.USER,
+                            linkedMediaUserIds = setOf("mu-bob"),
+                        ).shouldBeRight()
+                val bobLogin = noCacheAuthService.login("bobuser", "Bob-password-123").shouldBeRight()
+
+                testApplication {
+                    application {
+                        miruModule(
+                            config = harness.appConfig,
+                            authService = noCacheAuthService,
+                            streamsAndUsersService = harness.service,
+                            sessionEvents = harness.sessionEvents,
+                            sseKeepaliveInterval = 150.milliseconds,
+                        )
+                    }
+
+                    fun io.ktor.client.HttpClient.openSseUntilClosed(
+                        configure: io.ktor.client.request.HttpRequestBuilder.() -> Unit,
+                    ): Pair<CompletableDeferred<Unit>, kotlinx.coroutines.Deferred<Unit>> {
+                        val connected = CompletableDeferred<Unit>()
+                        val done =
+                            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).async {
+                                prepareGet("/api/v1/streams/events") {
+                                    header(HttpHeaders.Accept, ContentType.Text.EventStream.toString())
+                                    configure()
+                                }.execute { response ->
+                                    val channel = response.bodyAsChannel()
+                                    while (!channel.isClosedForRead) {
+                                        val line = channel.readLine() ?: break
+                                        if (line.startsWith("event:") && line.removePrefix("event:").trim() == "snapshot") {
+                                            connected.complete(Unit)
+                                        }
+                                    }
+                                }
+                            }
+                        return connected to done
+                    }
+
+                    // 1. Session logout closes only that session's SSE stream immediately
+                    val (logoutConnected, logoutDone) =
+                        client.openSseUntilClosed { cookie(SESSION_COOKIE_NAME, admin2Login.signedToken) }
+                    val (bobConnected, bobDone) =
+                        client.openSseUntilClosed { cookie(SESSION_COOKIE_NAME, bobLogin.signedToken) }
+                    withTimeout(5_000L) {
+                        logoutConnected.await()
+                        bobConnected.await()
+                    }
+                    noCacheAuthService.logout(admin2Login.signedToken).shouldBeRight()
+                    withTimeout(5_000L) { logoutDone.await() }
+                    bobDone.isCompleted shouldBe false
+
+                    // 2. Unlinking Bob's media users terminates Bob's active SSE stream immediately
+                    noCacheAuthService.setLinkedMediaUsers(bob.account.id, emptySet()).shouldBeRight()
+                    withTimeout(5_000L) { bobDone.await() }
+
+                    // 3. API key revocation terminates active API-key SSE stream immediately
+                    val (keyConnected, keyDone) =
+                        client.openSseUntilClosed { header("X-Api-Key", admin2Key.rawKey) }
+                    withTimeout(5_000L) { keyConnected.await() }
+                    noCacheAuthService.revokeApiKey(admin2Key.record.id).shouldBeRight()
+                    withTimeout(5_000L) { keyDone.await() }
+
+                    // 4. Role demotion (ADMIN -> USER) terminates active SSE stream immediately
+                    val admin2Login2 = noCacheAuthService.login("admin2", "Admin2-password-123").shouldBeRight()
+                    val (demoteConnected, demoteDone) =
+                        client.openSseUntilClosed { cookie(SESSION_COOKIE_NAME, admin2Login2.signedToken) }
+                    withTimeout(5_000L) { demoteConnected.await() }
+                    noCacheAuthService
+                        .updateAccount(
+                            id = admin2.account.id,
+                            actingAccountId = adminLogin.principal.accountId,
+                            role = "USER",
+                        ).shouldBeRight()
+                    withTimeout(5_000L) { demoteDone.await() }
+
+                    // 5. Account disable terminates active SSE stream immediately
+                    val admin2Login3 = noCacheAuthService.login("admin2", "Admin2-password-123").shouldBeRight()
+                    val (disableConnected, disableDone) =
+                        client.openSseUntilClosed { cookie(SESSION_COOKIE_NAME, admin2Login3.signedToken) }
+                    withTimeout(5_000L) { disableConnected.await() }
+                    noCacheAuthService
+                        .updateAccount(
+                            id = admin2.account.id,
+                            actingAccountId = adminLogin.principal.accountId,
+                            disabled = true,
+                        ).shouldBeRight()
+                    withTimeout(5_000L) { disableDone.await() }
+
+                    // 6. Keepalive re-validation terminates SSE stream on out-of-band DB revocation (HA follower scenario)
+                    val freshAdminKey =
+                        noCacheAuthService
+                            .createApiKey(adminLogin.principal.accountId, "oob-key", MiruRole.ADMIN)
+                            .shouldBeRight()
+                    val (oobConnected, oobDone) =
+                        client.openSseUntilClosed { header("X-Api-Key", freshAdminKey.rawKey) }
+                    withTimeout(5_000L) { oobConnected.await() }
+                    ExposedApiKeyRepository(harness.dbHandle)
+                        .revoke(freshAdminKey.record.id, System.currentTimeMillis())
+                        .shouldBeRight()
+                    withTimeout(5_000L) { oobDone.await() }
+                }
+            }
+        }
     })

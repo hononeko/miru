@@ -67,6 +67,9 @@ docker compose up -d
 
 Open <http://localhost:8080>, complete first-run admin setup, and connect one or more Plex or Jellyfin servers from **Admin** (or declare them via `MEDIA_SERVER_<KEY>_TYPE`, `MEDIA_SERVER_<KEY>_URL`, and `MEDIA_SERVER_<KEY>_TOKEN`).
 
+> [!IMPORTANT]
+> **Upgrading from Miru 1.x to 2.0?** Read [`docs/upgrading/2.0.md`](docs/upgrading/2.0.md) first — Miru 2.0 removes legacy `PLEX_*`/`JELLYFIN_*` env vars, Helm `plex.*`/`jellyfin.*` values, bare `/api/v2` Tautulli routes (now `/tautulli/<slug>/api/v2`), and `/api/v1/admin/{plex,jellyfin}/status`.
+
 ### Kubernetes & Configuration
 
 - **Kubernetes:** `helm install miru oci://ghcr.io/hononeko/charts/miru` installs the [Helm chart](charts/miru/README.md), published with every release, with `restricted` PSS defaults and optional Gateway API `HTTPRoute`, Ingress, `NetworkPolicy`, `ServiceMonitor`, and Grafana dashboard.

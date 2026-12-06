@@ -14,6 +14,9 @@ Miru can answer the part of [Tautulli's API](https://docs.tautulli.com/extending
 
 ## Setup
 
+> [!IMPORTANT]
+> **Upgrading from Miru 1.x?** Bare `/api/v2` was removed in Miru 2.0. Update every client (Kometa, Seerr, Maintainerr, Homepage, Homarr, Home Assistant) and any reverse-proxy bypass rules to use each Plex server's `/tautulli/<slug>` base path — see [`docs/upgrading/2.0.md`](upgrading/2.0.md#1-tautulli-compatibility-api-kometa-seerr-maintainerr-homepage-homarr-home-assistant).
+
 1. Set `ENABLE_TAUTULLI_COMPAT_API=true` and restart Miru.
 2. Create an API key with the role `ADMIN` on the Admin page. Keys with the role `USER` are refused, because tools take the answers to be about everyone.
 3. Find each Plex server's persistent **slug** (e.g. `plex-main`) and copyable base path (`/tautulli/<slug>`) on the **Admin → Servers** page (you can customize a stored server's slug via **Edit**). You can also address a server by its immutable UUID (`/tautulli/<id>`).

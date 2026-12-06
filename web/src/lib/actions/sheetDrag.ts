@@ -76,7 +76,24 @@ export function sheetDrag(node: HTMLElement, initialOptions: SheetDragOptions) {
 	let lastTime = 0;
 	let offsetY = 0;
 	let velocity = 0;
+	let windowPointerAttached = false;
 	let snapBackTimer: ReturnType<typeof setTimeout> | null = null;
+
+	function attachWindowPointerListeners() {
+		if (windowPointerAttached) return;
+		windowPointerAttached = true;
+		window.addEventListener('pointermove', onPointerMove, { passive: false });
+		window.addEventListener('pointerup', onPointerUp);
+		window.addEventListener('pointercancel', onPointerCancel);
+	}
+
+	function detachWindowPointerListeners() {
+		if (!windowPointerAttached) return;
+		windowPointerAttached = false;
+		window.removeEventListener('pointermove', onPointerMove);
+		window.removeEventListener('pointerup', onPointerUp);
+		window.removeEventListener('pointercancel', onPointerCancel);
+	}
 
 	function clearSnapBackTimer() {
 		if (snapBackTimer !== null) {
@@ -93,6 +110,7 @@ export function sheetDrag(node: HTMLElement, initialOptions: SheetDragOptions) {
 	}
 
 	function resetGestureState() {
+		detachWindowPointerListeners();
 		tracking = false;
 		active = false;
 		startOnHandle = false;
@@ -241,6 +259,7 @@ export function sheetDrag(node: HTMLElement, initialOptions: SheetDragOptions) {
 		if (!isMobileViewport(maxWidth)) return;
 		if (!(e.target instanceof Element) || !e.target.closest('[data-sheet-drag-handle]')) return;
 		beginTracking(e.clientX, e.clientY, e.target, e.pointerId);
+		attachWindowPointerListeners();
 	}
 
 	function onPointerMove(e: PointerEvent) {
@@ -272,9 +291,6 @@ export function sheetDrag(node: HTMLElement, initialOptions: SheetDragOptions) {
 	node.addEventListener('touchcancel', onTouchCancel, { passive: true });
 	node.addEventListener('pointerdown', onPointerDown);
 	node.addEventListener('transitionend', onTransitionEnd);
-	window.addEventListener('pointermove', onPointerMove, { passive: false });
-	window.addEventListener('pointerup', onPointerUp);
-	window.addEventListener('pointercancel', onPointerCancel);
 
 	return {
 		update(nextOptions: SheetDragOptions) {
@@ -289,9 +305,6 @@ export function sheetDrag(node: HTMLElement, initialOptions: SheetDragOptions) {
 			node.removeEventListener('touchcancel', onTouchCancel);
 			node.removeEventListener('pointerdown', onPointerDown);
 			node.removeEventListener('transitionend', onTransitionEnd);
-			window.removeEventListener('pointermove', onPointerMove);
-			window.removeEventListener('pointerup', onPointerUp);
-			window.removeEventListener('pointercancel', onPointerCancel);
 		}
 	};
 }

@@ -15,6 +15,10 @@ import { DEFAULT_USER_PREFERENCES, preferencesStore } from '$stores/preferences.
 import { serversStore } from '$stores/servers.svelte';
 import HistoryPage from './+page.svelte';
 
+beforeEach(() => {
+	(window as unknown as { happyDOM?: { setInnerWidth?: (w: number) => void } }).happyDOM?.setInnerWidth?.(1440);
+});
+
 const EMPTY_OVERVIEW: OverviewStatsResponse = {
 	range: '30d',
 	fromMs: 1_700_000_000_000,
@@ -364,25 +368,50 @@ describe('History rows for users who lost access', () => {
 			};
 		}) as never);
 
-		const { container } = render(HistoryPage);
+		const { container, unmount } = render(HistoryPage);
 
-		// Desktop table cell and mobile PlayRow both render "Direct Stream" and "HW Transcode"
+		// Desktop table renders "Direct Stream" and "HW Transcode" without mounting duplicate mobile cards
 		await waitFor(() => {
-			// 1 in desktop table + 1 in mobile PlayRow = 2 (closed Select dropdown does not mount options)
-			expect(screen.getAllByText('Direct Stream').length).toBe(2);
-			expect(screen.getAllByText('HW Transcode').length).toBe(2);
+			expect(screen.getAllByText('Direct Stream').length).toBe(1);
+			expect(screen.getAllByText('HW Transcode').length).toBe(1);
 		});
 
 		const desktopBadges = Array.from(container.querySelectorAll('table [data-badge="status"]')).map((el) =>
 			el.textContent?.trim()
 		);
-		const mobileBadges = Array.from(container.querySelectorAll('[data-testid="play-row"] [data-badge="status"]')).map(
-			(el) => el.textContent?.trim()
-		);
 		expect(desktopBadges).toEqual(['Direct Stream', 'HW Transcode']);
-		expect(mobileBadges).toEqual(desktopBadges);
+		expect(container.querySelectorAll('[data-testid="play-row"]')).toHaveLength(0);
 		expect(container.textContent).not.toContain('REMUX');
 		expect(container.textContent).not.toMatch(/\b(direct_play|direct_stream|transcode)\b/);
+		unmount();
+
+		// Compact viewport (< xl) renders PlayRow cards with matching badges without mounting the desktop table
+		const matchMediaSpy = vi.spyOn(window, 'matchMedia').mockImplementation(
+			(query: string) =>
+				({
+					matches: query.includes('1279px'),
+					media: query,
+					onchange: null,
+					addEventListener: vi.fn(),
+					removeEventListener: vi.fn(),
+					addListener: vi.fn(),
+					removeListener: vi.fn(),
+					dispatchEvent: vi.fn()
+				}) as unknown as MediaQueryList
+		);
+		try {
+			const mobileRender = render(HistoryPage);
+			await waitFor(() => {
+				expect(mobileRender.container.querySelectorAll('[data-testid="play-row"]')).toHaveLength(2);
+			});
+			const mobileBadges = Array.from(
+				mobileRender.container.querySelectorAll('[data-testid="play-row"] [data-badge="status"]')
+			).map((el) => el.textContent?.trim());
+			expect(mobileBadges).toEqual(desktopBadges);
+			expect(mobileRender.container.querySelector('table')).toBeNull();
+		} finally {
+			matchMediaSpy.mockRestore();
+		}
 	});
 });
 

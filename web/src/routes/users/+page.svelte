@@ -34,10 +34,10 @@
 		queryKeys,
 		setMiruQueryData
 	} from '$lib/query/createMiruQuery.svelte';
+	import { ROUTE_CACHE_TTL_MS } from '$lib/routeCache';
 	import { authStore } from '$stores/auth.svelte';
 	import { serversStore } from '$stores/servers.svelte';
 	import { searchShortcut } from '$lib/actions/searchShortcut';
-	import { smoothResize } from '$lib/actions/smoothResize';
 	import { cn, formatCount, formatDurationSec } from '$lib/utils';
 
 	type AccessFilter = 'all' | 'accounts' | 'media-only' | 'unlinked';
@@ -55,13 +55,17 @@
 
 	// Account management sheets
 	let createOpen = $state(false);
+	let createMounted = $state(false);
 	let createInitialMediaUser = $state<UserSummaryDto | null>(null);
 	let createUnclaimedOpen = $state(false);
+	let createUnclaimedMounted = $state(false);
 	let createUnclaimedInitialMediaUser = $state<UserSummaryDto | null>(null);
 	let manageOpen = $state(false);
+	let manageMounted = $state(false);
 	let manageAccount = $state<AccountResponse | null>(null);
 	let managePreselectMediaUserId = $state<string | null>(null);
 	let linkSheetOpen = $state(false);
+	let linkSheetMounted = $state(false);
 	let linkMediaUser = $state<UserSummaryDto | null>(null);
 
 	const usersQuery = createMiruQuery<UserSummaryDto[]>(() => {
@@ -84,6 +88,7 @@
 	const accountsMetaQuery = createMiruQuery<AccountsCacheSnapshot>(() => ({
 		key: queryKeys.usersAccountsMeta(),
 		enabled: authStore.isAdmin,
+		staleTimeMs: ROUTE_CACHE_TTL_MS,
 		fetcher: async (signal): Promise<AccountsCacheSnapshot> => {
 			const [accRes, unmergedRes] = await Promise.all([
 				api.GET('/api/v1/admin/accounts', { signal }),
@@ -225,10 +230,14 @@
 					const matchesUser =
 						u.username.toLowerCase().includes(q) ||
 						(u.displayName ?? '').toLowerCase().includes(q) ||
-						getLinkedProfiles(u).some(
-							(p) =>
-								p.username.toLowerCase().includes(q) ||
-								(p.displayName ?? '').toLowerCase().includes(q)
+						Boolean(
+							u.linkedProfiles &&
+								u.linkedProfiles.length > 0 &&
+								u.linkedProfiles.some(
+									(p) =>
+										p.username.toLowerCase().includes(q) ||
+										(p.displayName ?? '').toLowerCase().includes(q)
+								)
 						);
 					const matchesAccount =
 						account !== null &&
@@ -275,22 +284,26 @@
 
 	function openCreateAccount(mediaUser: UserSummaryDto | null = null) {
 		createInitialMediaUser = mediaUser;
+		createMounted = true;
 		createOpen = true;
 	}
 
 	function openCreateUnclaimedProfile(mediaUser: UserSummaryDto | null = null) {
 		createUnclaimedInitialMediaUser = mediaUser;
+		createUnclaimedMounted = true;
 		createUnclaimedOpen = true;
 	}
 
 	function openManageAccount(acc: AccountResponse, preselectMediaUserId: string | null = null) {
 		manageAccount = acc;
 		managePreselectMediaUserId = preselectMediaUserId;
+		manageMounted = true;
 		manageOpen = true;
 	}
 
 	function openLinkMediaUser(user: UserSummaryDto) {
 		linkMediaUser = user;
+		linkSheetMounted = true;
 		linkSheetOpen = true;
 	}
 
@@ -483,7 +496,6 @@
 			</div>
 		{:else}
 			<div
-				use:smoothResize
 				class={cn(
 					'grid grid-cols-1 gap-3.5 transition-opacity duration-150 md:grid-cols-2 xl:grid-cols-3',
 					refreshing && 'opacity-65'
@@ -703,7 +715,7 @@
 </div>
 
 {#if authStore.isAdmin}
-	{#if authStore.localEnabled}
+	{#if authStore.localEnabled && (createMounted || createOpen)}
 		<CreateAccountSheet
 			bind:open={createOpen}
 			initialLinkedMediaUser={createInitialMediaUser}
@@ -711,32 +723,38 @@
 		/>
 	{/if}
 
-	<CreateUnclaimedProfileSheet
-		bind:open={createUnclaimedOpen}
-		{accounts}
-		mediaUsers={unmergedMediaUsers}
-		initialLinkedMediaUser={createUnclaimedInitialMediaUser}
-		oncreated={handleUnclaimedCreated}
-	/>
+	{#if createUnclaimedMounted || createUnclaimedOpen}
+		<CreateUnclaimedProfileSheet
+			bind:open={createUnclaimedOpen}
+			{accounts}
+			mediaUsers={unmergedMediaUsers}
+			initialLinkedMediaUser={createUnclaimedInitialMediaUser}
+			oncreated={handleUnclaimedCreated}
+		/>
+	{/if}
 
-	<ManageAccountSheet
-		bind:open={manageOpen}
-		account={manageAccount}
-		{accounts}
-		mediaUsers={unmergedMediaUsers}
-		{emailLinkingEnabled}
-		preselectMediaUserId={managePreselectMediaUserId}
-		onupdated={handleAccountUpdated}
-		ondeleted={handleAccountDeleted}
-	/>
+	{#if manageMounted || manageOpen}
+		<ManageAccountSheet
+			bind:open={manageOpen}
+			account={manageAccount}
+			{accounts}
+			mediaUsers={unmergedMediaUsers}
+			{emailLinkingEnabled}
+			preselectMediaUserId={managePreselectMediaUserId}
+			onupdated={handleAccountUpdated}
+			ondeleted={handleAccountDeleted}
+		/>
+	{/if}
 
-	<LinkMediaUserSheet
-		bind:open={linkSheetOpen}
-		mediaUser={linkMediaUser}
-		{accounts}
-		mediaUsers={unmergedMediaUsers}
-		onselectaccount={(acc, mu) => openManageAccount(acc, mu.id)}
-		oncreateaccount={(mu) => openCreateAccount(mu)}
-		oncreateunclaimed={(mu) => openCreateUnclaimedProfile(mu)}
-	/>
+	{#if linkSheetMounted || linkSheetOpen}
+		<LinkMediaUserSheet
+			bind:open={linkSheetOpen}
+			mediaUser={linkMediaUser}
+			{accounts}
+			mediaUsers={unmergedMediaUsers}
+			onselectaccount={(acc, mu) => openManageAccount(acc, mu.id)}
+			oncreateaccount={(mu) => openCreateAccount(mu)}
+			oncreateunclaimed={(mu) => openCreateUnclaimedProfile(mu)}
+		/>
+	{/if}
 {/if}

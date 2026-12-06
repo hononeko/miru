@@ -1,5 +1,11 @@
+<script lang="ts" module>
+	let cachedManageAccountSheet:
+		| typeof import('$components/miru/ManageAccountSheet.svelte').default
+		| null = null;
+</script>
+
 <script lang="ts">
-	import { tick } from 'svelte';
+	import { tick, untrack } from 'svelte';
 	import Camera from '@lucide/svelte/icons/camera';
 	import Check from '@lucide/svelte/icons/check';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
@@ -30,7 +36,6 @@
 	import HighlightPatternCard, {
 		type HighlightPatternCardMediaRef
 	} from '$components/miru/HighlightPatternCard.svelte';
-	import ManageAccountSheet from '$components/miru/ManageAccountSheet.svelte';
 	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
 	import SignOutConfirmation from '$components/miru/SignOutConfirmation.svelte';
 	import WrappedPatternIcon from '$components/miru/WrappedPatternIcon.svelte';
@@ -202,12 +207,22 @@
 
 	// Admin self-service media links sheet state
 	let mediaLinksSheetOpen = $state(false);
+	let ManageAccountSheetComponent = $state.raw(cachedManageAccountSheet);
 	let mediaLinksLoading = $state(false);
 	let mediaLinksError = $state<string | null>(null);
-	let mediaLinksAccount = $state<AccountResponse | null>(null);
-	let mediaLinksAccounts = $state<AccountResponse[]>([]);
-	let mediaLinksUsers = $state<UserSummaryDto[]>([]);
+	let mediaLinksAccount = $state.raw<AccountResponse | null>(null);
+	let mediaLinksAccounts = $state.raw<AccountResponse[]>([]);
+	let mediaLinksUsers = $state.raw<UserSummaryDto[]>([]);
 	let mediaLinksEmailLinkingEnabled = $state(false);
+
+	$effect(() => {
+		if (mediaLinksSheetOpen && !ManageAccountSheetComponent) {
+			void import('$components/miru/ManageAccountSheet.svelte').then((mod) => {
+				cachedManageAccountSheet = mod.default;
+				ManageAccountSheetComponent = mod.default;
+			});
+		}
+	});
 
 	const showAccountSections = $derived(authStore.authenticated);
 
@@ -340,11 +355,19 @@
 		}
 	});
 
+	function principalSyncKey(p: PrincipalResponse | null): string {
+		return `${p?.accountId ?? ''}:${p?.hasCustomDisplayName ? (p.displayName ?? '') : ''}`;
+	}
+
+	function prefsSyncKey(p: typeof preferencesStore.prefs): string {
+		return `${p.timeFormat}|${p.dateFormat}|${p.defaultStatsRange}|${p.relativeTimestamps}|${p.analyticsMetric}|${p.showDashboardHighlights}|${p.timeZone ?? ''}`;
+	}
+
 	// Sync display name if principal loads or changes externally while user hasn't edited it.
-	let lastPrincipalKey = '';
+	let lastPrincipalKey = untrack(() => principalSyncKey(authStore.principal));
 	$effect(() => {
 		const p = authStore.principal;
-		const key = `${p?.accountId ?? ''}:${p?.hasCustomDisplayName ? (p.displayName ?? '') : ''}`;
+		const key = principalSyncKey(p);
 		if (key !== lastPrincipalKey) {
 			lastPrincipalKey = key;
 			if (!displayNameDirty) {
@@ -354,18 +377,9 @@
 	});
 
 	// Sync display preferences draft when preferencesStore loads or updates externally while clean.
-	let lastPrefsKey = '';
+	let lastPrefsKey = untrack(() => prefsSyncKey(preferencesStore.prefs));
 	$effect(() => {
-		const p = preferencesStore.prefs;
-		const key = JSON.stringify([
-			p.timeFormat,
-			p.dateFormat,
-			p.defaultStatsRange,
-			p.relativeTimestamps,
-			p.analyticsMetric,
-			p.showDashboardHighlights,
-			p.timeZone ?? ''
-		]);
+		const key = prefsSyncKey(preferencesStore.prefs);
 		if (key !== lastPrefsKey) {
 			lastPrefsKey = key;
 			if (!dirtyPrefs) {
@@ -1434,8 +1448,8 @@
 	{/if}
 </div>
 
-{#if authStore.isAdmin}
-	<ManageAccountSheet
+{#if authStore.isAdmin && ManageAccountSheetComponent}
+	<ManageAccountSheetComponent
 		bind:open={mediaLinksSheetOpen}
 		account={mediaLinksAccount}
 		accounts={mediaLinksAccounts}

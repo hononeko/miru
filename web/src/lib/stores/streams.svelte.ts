@@ -22,7 +22,6 @@ export const HEARTBEAT_INTERVAL_MS = 15_000;
  * that stopped forwarding, or a network that dropped without closing the socket. The UI then stops claiming it is live.
  */
 export const STALL_AFTER_MS = 2 * HEARTBEAT_INTERVAL_MS + 2_000;
-const STALL_CHECK_INTERVAL_MS = 1_000;
 
 export class StreamsStore {
 	streams = $state<ActiveStreamDto[]>([]);
@@ -34,7 +33,8 @@ export class StreamsStore {
 
 	private es: EventSource | null = null;
 	private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-	private stallTimer: ReturnType<typeof setInterval> | null = null;
+	private stallTimer: ReturnType<typeof setTimeout> | null = null;
+	private visibilityHandler: (() => void) | null = null;
 	private openedAtMs = 0;
 	private attempt = 0;
 	private active = false;
@@ -87,7 +87,15 @@ export class StreamsStore {
 		this.active = true;
 		this.attempt = 0;
 		this.openEventSource();
-		this.stallTimer = setInterval(() => this.checkForStall(), STALL_CHECK_INTERVAL_MS);
+		if (typeof document !== 'undefined' && !this.visibilityHandler) {
+			const onVisibility = () => {
+				if (document.visibilityState === 'visible') {
+					this.checkForStall();
+				}
+			};
+			document.addEventListener('visibilitychange', onVisibility);
+			this.visibilityHandler = onVisibility;
+		}
 	}
 
 	disconnect(): void {
@@ -96,9 +104,10 @@ export class StreamsStore {
 			clearTimeout(this.reconnectTimer);
 			this.reconnectTimer = null;
 		}
-		if (this.stallTimer !== null) {
-			clearInterval(this.stallTimer);
-			this.stallTimer = null;
+		this.clearStallTimer();
+		if (this.visibilityHandler && typeof document !== 'undefined') {
+			document.removeEventListener('visibilitychange', this.visibilityHandler);
+			this.visibilityHandler = null;
 		}
 		if (this.es) {
 			this.es.close();
@@ -153,20 +162,42 @@ export class StreamsStore {
 	}
 
 	/**
-	 * Replaces a stream that has gone quiet for longer than two heartbeats with a new one. Runs every second while
-	 * connected; a connection that opened but never sent its snapshot counts as quiet from the moment it opened.
+	 * Replaces a stream that has gone quiet for longer than two heartbeats with a new one.
+	 * A connection that opened but never sent its snapshot counts as quiet from the moment it opened.
 	 */
 	checkForStall(nowMs: number = Date.now()): void {
 		if (!this.active || this.es === null) return;
 		const lastSignOfLife = Math.max(this.lastEventAtMs ?? 0, this.openedAtMs);
-		if (nowMs - lastSignOfLife <= STALL_AFTER_MS) return;
+		const elapsed = nowMs - lastSignOfLife;
+		if (elapsed <= STALL_AFTER_MS) {
+			this.scheduleStallTimer(STALL_AFTER_MS - elapsed + 1);
+			return;
+		}
+		this.clearStallTimer();
 		this.es.close();
 		this.es = null;
 		this.scheduleReconnect();
 	}
 
+	private clearStallTimer(): void {
+		if (this.stallTimer !== null) {
+			clearTimeout(this.stallTimer);
+			this.stallTimer = null;
+		}
+	}
+
+	private scheduleStallTimer(delayMs: number = STALL_AFTER_MS + 1): void {
+		this.clearStallTimer();
+		if (!this.active || this.es === null) return;
+		this.stallTimer = setTimeout(() => {
+			this.stallTimer = null;
+			this.checkForStall();
+		}, Math.max(1, delayMs));
+	}
+
 	private markEvent(): void {
 		this.lastEventAtMs = Date.now();
+		this.scheduleStallTimer();
 	}
 
 	private openEventSource(): void {
@@ -180,6 +211,7 @@ export class StreamsStore {
 		const es = new EventSource('/api/v1/streams/events', { withCredentials: true });
 		this.es = es;
 		this.openedAtMs = Date.now();
+		this.scheduleStallTimer();
 
 		// Live only once the snapshot arrives: a proxy can accept the connection and still forward nothing
 		es.addEventListener('snapshot', (ev) => {
@@ -274,13 +306,13 @@ export class StreamsStore {
 export const streamsStore = new StreamsStore();
 
 function patchFlatFields<T extends Record<string, unknown>>(target: T, source: T): void {
-	for (const k of Object.keys(source) as Array<keyof T>) {
-		if (target[k] !== source[k]) {
+	for (const k in source) {
+		if (Object.prototype.hasOwnProperty.call(source, k) && target[k] !== source[k]) {
 			target[k] = source[k];
 		}
 	}
-	for (const k of Object.keys(target) as Array<keyof T>) {
-		if (!(k in source)) {
+	for (const k in target) {
+		if (Object.prototype.hasOwnProperty.call(target, k) && !(k in source)) {
 			delete target[k];
 		}
 	}

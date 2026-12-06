@@ -28,6 +28,9 @@
 	const resolvedName = $derived.by(() => {
 		if (!resolvedRawName) return '';
 		if (!resolvedServer) return resolvedRawName;
+		if (resolvedRawName === resolvedServer.name.trim()) {
+			return serversStore.disambiguatedNamesById.get(resolvedServer.id) ?? resolvedRawName;
+		}
 		return formatDisambiguatedServerName(
 			{ id: resolvedServer.id, slug: resolvedServer.slug, name: resolvedRawName },
 			serversStore.servers

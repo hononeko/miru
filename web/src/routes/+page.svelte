@@ -248,25 +248,28 @@
 			? streamsStore.streams.filter((s) => s.serverId === selectedServerId)
 			: streamsStore.streams
 	);
-	const visibleTotalBandwidthKbps = $derived(
-		selectedServerId
-			? visibleStreams.reduce((sum, s) => sum + (s.technical.bandwidthKbps ?? 0), 0)
-			: streamsStore.totalBandwidthKbps
-	);
-	const visibleLanBandwidthKbps = $derived(
-		selectedServerId
-			? visibleStreams
-					.filter((s) => (s.player.location ?? 'lan').toLowerCase() !== 'wan')
-					.reduce((sum, s) => sum + (s.technical.bandwidthKbps ?? 0), 0)
-			: streamsStore.lanBandwidthKbps
-	);
-	const visibleWanBandwidthKbps = $derived(
-		selectedServerId
-			? visibleStreams
-					.filter((s) => (s.player.location ?? 'lan').toLowerCase() === 'wan')
-					.reduce((sum, s) => sum + (s.technical.bandwidthKbps ?? 0), 0)
-			: streamsStore.wanBandwidthKbps
-	);
+	const visibleBandwidth = $derived.by(() => {
+		if (!selectedServerId) {
+			return {
+				total: streamsStore.totalBandwidthKbps,
+				lan: streamsStore.lanBandwidthKbps,
+				wan: streamsStore.wanBandwidthKbps
+			};
+		}
+		let total = 0;
+		let lan = 0;
+		let wan = 0;
+		for (const s of visibleStreams) {
+			const kbps = s.technical.bandwidthKbps ?? 0;
+			total += kbps;
+			if ((s.player.location ?? 'lan').toLowerCase() === 'wan') wan += kbps;
+			else lan += kbps;
+		}
+		return { total, lan, wan };
+	});
+	const visibleTotalBandwidthKbps = $derived(visibleBandwidth.total);
+	const visibleLanBandwidthKbps = $derived(visibleBandwidth.lan);
+	const visibleWanBandwidthKbps = $derived(visibleBandwidth.wan);
 
 	const connection = $derived(describeLiveConnection(streamsStore.status));
 	const pageConnectionBadge = $derived(
@@ -286,14 +289,28 @@
 	);
 	let nowMs = $state(Date.now());
 
-	// Ticks only while the page is not live, to say how old what it shows is
+	// Ticks only while the page is not live and visible, to say how old what it shows is
 	$effect(() => {
 		if (connection.live) return;
 		nowMs = Date.now();
 		const timer = setInterval(() => {
+			if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
 			nowMs = Date.now();
 		}, 1_000);
-		return () => clearInterval(timer);
+		const onVisibility = () => {
+			if (document.visibilityState === 'visible') {
+				nowMs = Date.now();
+			}
+		};
+		if (typeof document !== 'undefined') {
+			document.addEventListener('visibilitychange', onVisibility);
+		}
+		return () => {
+			clearInterval(timer);
+			if (typeof document !== 'undefined') {
+				document.removeEventListener('visibilitychange', onVisibility);
+			}
+		};
 	});
 
 	const lastUpdateLabel = $derived(

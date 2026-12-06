@@ -5,14 +5,15 @@ import app.hononeko.miru.adapter.MediaServerProvider
 import app.hononeko.miru.adapter.OpenedServerConnection
 import app.hononeko.miru.adapter.ServerInstanceConnectionConfig
 import app.hononeko.miru.adapter.ServerRuntimeOptions
+import app.hononeko.miru.adapter.SharedMediaServerHttpEngine
 import app.hononeko.miru.adapter.StaticServerConfig
+import app.hononeko.miru.adapter.webSocketAllowedOrigins
 import app.hononeko.miru.config.JellyfinConfig
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import arrow.core.Either
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.HttpClientEngine
-import io.ktor.client.engine.java.Java
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.emptyFlow
 import org.slf4j.LoggerFactory
@@ -42,7 +43,7 @@ fun JellyfinConfig.toRuntimeOptions(): ServerRuntimeOptions =
  * [MediaServerProvider] implementation for Jellyfin Media Server.
  */
 class JellyfinMediaServerProvider(
-    private val httpClientEngineFactory: () -> HttpClientEngine = { Java.create() },
+    private val httpClientEngineFactory: (() -> HttpClientEngine)? = null,
     private val wsClientFactory: (() -> HttpClient)? = null,
     private val revokeApiKey: suspend (baseUrl: String, apiKey: String, deviceId: String) -> Either<MiruError, Unit> = {
         _,
@@ -52,6 +53,7 @@ class JellyfinMediaServerProvider(
         Either.Left(MiruError.UpstreamUnavailable(JellyfinMediaServerAdapter.PROVIDER_NAME, "Revocation client is not configured"))
     },
     private val defaultDeviceId: String = "miru",
+    private val sharedHttpEngine: SharedMediaServerHttpEngine? = null,
 ) : MediaServerProvider {
     override val serverType: String = JellyfinMediaServerAdapter.PROVIDER_NAME
     override val displayName: String = DISPLAY_NAME
@@ -68,10 +70,19 @@ class JellyfinMediaServerProvider(
                 websocketEnabled = config.websocketEnabled,
                 clientIdentifier = config.clientIdentifier ?: defaultDeviceId,
             )
-        val restClient = createJellyfinHttpClient(engine = httpClientEngineFactory())
+        val restEngine = httpClientEngineFactory?.invoke() ?: sharedHttpEngine?.engine
+        val restClient =
+            createJellyfinHttpClient(
+                engine = restEngine,
+                allowedOrigins = jellyfinAllowedRestOrigins(runtimeConfig.baseUrl),
+            )
         val wsClient =
             if (runtimeConfig.websocketEnabled) {
-                wsClientFactory?.invoke() ?: createJellyfinWebSocketClient()
+                wsClientFactory?.invoke()
+                    ?: createJellyfinWebSocketClient(
+                        engine = sharedHttpEngine?.engine,
+                        allowedOrigins = webSocketAllowedOrigins(runtimeConfig.baseUrl),
+                    )
             } else {
                 null
             }

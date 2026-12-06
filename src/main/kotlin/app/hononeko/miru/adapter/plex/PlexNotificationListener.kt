@@ -4,10 +4,13 @@ import app.hononeko.miru.adapter.BackoffPolicy
 import app.hononeko.miru.adapter.ConnectionState
 import app.hononeko.miru.adapter.MediaServerEvent
 import app.hononeko.miru.adapter.MediaServerNotificationSource
+import app.hononeko.miru.adapter.ServerOrigin
+import app.hononeko.miru.adapter.ServerOriginGuard
+import app.hononeko.miru.adapter.createHardenedMediaServerHttpClient
+import app.hononeko.miru.adapter.ensureWebSocketOriginAllowed
 import app.hononeko.miru.config.PlexConfig
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.HttpClientEngine
-import io.ktor.client.engine.java.Java
 import io.ktor.client.plugins.ResponseException
 import io.ktor.client.plugins.websocket.WebSockets
 import io.ktor.client.plugins.websocket.webSocket
@@ -53,15 +56,20 @@ private const val PLEX_TOKEN_HEADER = "X-Plex-Token"
  * request timeout never terminates a healthy WebSocket session.
  */
 fun createPlexWebSocketClient(
-    engine: HttpClientEngine =
-        Java.create {
-            config {
-                connectTimeout(java.time.Duration.ofMillis(WS_CONNECT_TIMEOUT_MS))
-            }
-        },
+    engine: HttpClientEngine? = null,
+    allowedOrigins: Set<ServerOrigin>? = null,
 ): HttpClient =
-    HttpClient(engine) {
+    createHardenedMediaServerHttpClient(
+        engine = engine,
+        connectTimeoutMs = WS_CONNECT_TIMEOUT_MS,
+    ) {
         expectSuccess = false
+        followRedirects = false
+        if (allowedOrigins != null) {
+            install(ServerOriginGuard) {
+                this.allowedOrigins = allowedOrigins
+            }
+        }
         install(WebSockets) {
             pingIntervalMillis = WS_PING_INTERVAL_MS
         }
@@ -90,6 +98,7 @@ class KtorPlexNotificationConnector(
     private val httpClient: HttpClient,
     config: PlexConfig,
 ) : PlexNotificationConnector {
+    private val allowedOrigin = ServerOrigin.fromWebSocketBaseUrl(config.baseUrl)
     private val url = plexNotificationsUrl(config.baseUrl)
     private val token = config.token
 
@@ -97,6 +106,7 @@ class KtorPlexNotificationConnector(
         onConnected: suspend () -> Unit,
         onFrame: suspend (String) -> Unit,
     ) {
+        ensureWebSocketOriginAllowed(url, allowedOrigin)
         httpClient.webSocket(urlString = url, request = { header(PLEX_TOKEN_HEADER, token) }) {
             onConnected()
             for (frame in incoming) {

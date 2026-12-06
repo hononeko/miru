@@ -15,6 +15,11 @@ import app.hononeko.miru.adapter.MediaUser
 import app.hononeko.miru.adapter.MediaUserLibraryAccess
 import app.hononeko.miru.adapter.MediaUserRoster
 import app.hononeko.miru.adapter.ServerIdentity
+import app.hononeko.miru.adapter.ServerOrigin
+import app.hononeko.miru.adapter.ServerOriginGuard
+import app.hononeko.miru.adapter.ServerOriginViolationException
+import app.hononeko.miru.adapter.createHardenedMediaServerHttpClient
+import app.hononeko.miru.adapter.validateHttpOriginBeforeCredentials
 import app.hononeko.miru.config.JellyfinConfig
 import app.hononeko.miru.domain.error.MiruError
 import arrow.core.Either
@@ -24,7 +29,6 @@ import arrow.core.raise.ensure
 import arrow.core.right
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.HttpClientEngine
-import io.ktor.client.engine.java.Java
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.ResponseException
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
@@ -55,14 +59,26 @@ import java.util.concurrent.ConcurrentHashMap
 private const val DEFAULT_REQUEST_TIMEOUT_MS = 15_000L
 private const val DEFAULT_CONNECT_TIMEOUT_MS = 5_000L
 
+internal fun jellyfinAllowedRestOrigins(baseUrl: String): Set<ServerOrigin> =
+    setOfNotNull(ServerOrigin.fromHttpUrl(baseUrl))
+
 fun createJellyfinHttpClient(
-    engine: HttpClientEngine = Java.create(),
+    engine: HttpClientEngine? = null,
     requestTimeoutMs: Long = DEFAULT_REQUEST_TIMEOUT_MS,
     connectTimeoutMs: Long = DEFAULT_CONNECT_TIMEOUT_MS,
+    allowedOrigins: Set<ServerOrigin>? = null,
 ): HttpClient =
-    HttpClient(engine) {
+    createHardenedMediaServerHttpClient(
+        engine = engine,
+        connectTimeoutMs = connectTimeoutMs,
+    ) {
         expectSuccess = false
         followRedirects = false
+        if (allowedOrigins != null) {
+            install(ServerOriginGuard) {
+                this.allowedOrigins = allowedOrigins
+            }
+        }
         install(ContentNegotiation) {
             json(MiruJson)
         }
@@ -97,6 +113,7 @@ class JellyfinMediaServerAdapter(
 
     private val logger = LoggerFactory.getLogger(JellyfinMediaServerAdapter::class.java)
     private val baseUrl: String = config.baseUrl.trimEnd('/')
+    private val allowedOrigins: Set<ServerOrigin> = jellyfinAllowedRestOrigins(baseUrl)
     private val deviceId: String = config.clientIdentifier?.trim()?.takeIf { it.isNotEmpty() } ?: DEFAULT_DEVICE_ID
     private val authHeaderValue: String = buildMediaBrowserAuthHeader(config.apiKey, deviceId, appVersion)
 
@@ -587,6 +604,14 @@ class JellyfinMediaServerAdapter(
         method: HttpMethod = HttpMethod.Get,
         crossinline block: HttpRequestBuilder.() -> Unit = {},
     ): Either<MiruError, HttpResponse> {
+        validateHttpOriginBeforeCredentials(url, allowedOrigins)?.let { violation ->
+            return MiruError
+                .UpstreamUnavailable(
+                    provider = PROVIDER_NAME,
+                    message = "Jellyfin request blocked during $operation: ${sanitizeMessage(violation.message)}",
+                    cause = violation,
+                ).left()
+        }
         val response =
             try {
                 httpClient.request(url) {
@@ -597,6 +622,13 @@ class JellyfinMediaServerAdapter(
                 }
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: ServerOriginViolationException) {
+                return MiruError
+                    .UpstreamUnavailable(
+                        provider = PROVIDER_NAME,
+                        message = "Jellyfin request blocked during $operation: ${sanitizeMessage(e.message)}",
+                        cause = e,
+                    ).left()
             } catch (e: ResponseException) {
                 return mapErrorStatus(e.response.status, operation, notFoundResource, notFoundId).left()
             } catch (e: Exception) {

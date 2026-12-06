@@ -268,7 +268,9 @@ class ApplicationShutdownTest :
                     tautulliImportJobManager = importJobManager,
                     wiring.plexOAuthHttpClient,
                     wiring.jellyfinQuickConnectHttpClient,
+                    wiring.mediaServerHttpEngine,
                 )
+                wiring.mediaServerHttpEngine.isClosed shouldBe true
                 Files.list(stagingDir).use { it.count() } shouldBe 0L
             } finally {
                 dir.toFile().deleteRecursively()
@@ -557,6 +559,7 @@ class ApplicationShutdownTest :
                 val stopElapsedMs = System.currentTimeMillis() - stopStartMs
                 // SSE stream closes on ApplicationStopPreparing, so Netty shuts down within grace+budget rather than hanging.
                 stopElapsedMs shouldBeLessThan 4_000L
+                wiring.mediaServerHttpEngine.isClosed shouldBe true
             } finally {
                 httpClient.close()
                 handle.close()

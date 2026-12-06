@@ -5,13 +5,14 @@ import app.hononeko.miru.adapter.MediaServerProvider
 import app.hononeko.miru.adapter.OpenedServerConnection
 import app.hononeko.miru.adapter.ServerInstanceConnectionConfig
 import app.hononeko.miru.adapter.ServerRuntimeOptions
+import app.hononeko.miru.adapter.SharedMediaServerHttpEngine
 import app.hononeko.miru.adapter.StaticServerConfig
+import app.hononeko.miru.adapter.webSocketAllowedOrigins
 import app.hononeko.miru.config.PlexConfig
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import arrow.core.Either
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.HttpClientEngine
-import io.ktor.client.engine.java.Java
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.emptyFlow
 import org.slf4j.LoggerFactory
@@ -40,9 +41,10 @@ fun PlexConfig.toRuntimeOptions(): ServerRuntimeOptions =
  * [MediaServerProvider] implementation for Plex Media Server.
  */
 class PlexMediaServerProvider(
-    private val httpClientEngineFactory: () -> HttpClientEngine = { Java.create() },
+    private val httpClientEngineFactory: (() -> HttpClientEngine)? = null,
     private val wsClientFactory: (() -> HttpClient)? = null,
     private val plexTvBaseUrl: String? = PlexConfig.DEFAULT_PLEX_TV_BASE_URL,
+    private val sharedHttpEngine: SharedMediaServerHttpEngine? = null,
 ) : MediaServerProvider {
     override val serverType: String = PROVIDER_NAME
     override val displayName: String = DISPLAY_NAME
@@ -60,10 +62,19 @@ class PlexMediaServerProvider(
                 clientIdentifier = config.clientIdentifier,
                 plexTvBaseUrl = plexTvBaseUrl ?: PlexConfig.DEFAULT_PLEX_TV_BASE_URL,
             )
-        val restClient = createPlexHttpClient(engine = httpClientEngineFactory())
+        val restEngine = httpClientEngineFactory?.invoke() ?: sharedHttpEngine?.engine
+        val restClient =
+            createPlexHttpClient(
+                engine = restEngine,
+                allowedOrigins = plexAllowedRestOrigins(runtimePlexConfig.baseUrl, plexTvBaseUrl),
+            )
         val wsClient =
             if (runtimePlexConfig.websocketEnabled) {
-                wsClientFactory?.invoke() ?: createPlexWebSocketClient()
+                wsClientFactory?.invoke()
+                    ?: createPlexWebSocketClient(
+                        engine = sharedHttpEngine?.engine,
+                        allowedOrigins = webSocketAllowedOrigins(runtimePlexConfig.baseUrl),
+                    )
             } else {
                 null
             }

@@ -15,7 +15,7 @@ import java.net.UnknownHostException
 class WebhookUrlSafetyTest :
     FunSpec({
         context("validateUrl") {
-            test("accepts public, LAN RFC 1918, Kubernetes internal, IPv6 ULA, and loopback URLs") {
+            test("accepts public, LAN RFC 1918, Kubernetes internal, and IPv6 ULA URLs") {
                 val allowed =
                     listOf(
                         "https://hooks.example.com/miru",
@@ -24,8 +24,6 @@ class WebhookUrlSafetyTest :
                         "http://10.0.0.12:8080/hook",
                         "http://172.16.4.20/hook",
                         "http://100.64.0.5:8080/tailscale",
-                        "http://127.0.0.1:8080/local",
-                        "http://[::1]:8080/local-v6",
                         "http://[fd00::10]:8080/ula",
                     )
                 for (url in allowed) {
@@ -33,7 +31,7 @@ class WebhookUrlSafetyTest :
                 }
             }
 
-            test("rejects invalid schemes, credentials, whitespace, control chars, and blocked SSRF literals") {
+            test("rejects invalid schemes, credentials, whitespace, loopback, non-canonical IPs, and SSRF literals") {
                 val rejected =
                     listOf(
                         "",
@@ -46,8 +44,20 @@ class WebhookUrlSafetyTest :
                         "https://example.com/hook\nX-Injected: 1",
                         "https://" + "a".repeat(2050),
                         "http://",
+                        "http://127.0.0.1:8080/local",
+                        "http://127.0.0.2/local",
+                        "http://[::1]:8080/local-v6",
+                        "http://localhost:8080/local",
+                        "http://metrics.localhost:9090/metrics",
+                        "http://2130706433/decimal-loopback",
+                        "http://0x7f000001/hex-loopback",
+                        "http://0177.0.0.1/octal-loopback",
+                        "http://169.254.43518/short-imds",
                         "http://169.254.169.254/latest/meta-data/",
                         "http://169.254.170.2/v2/credentials",
+                        "http://100.100.100.200/latest/meta-data/",
+                        "http://[fd00:ec2::254]/latest/meta-data/",
+                        "http://[64:ff9b:1::169.254.169.254]/local-nat64",
                         "http://0.0.0.0:8080/hook",
                         "http://0.1.2.3/hook",
                         "http://224.0.0.1/multicast",
@@ -56,6 +66,7 @@ class WebhookUrlSafetyTest :
                         "http://[::]/unspecified",
                         "http://[ff02::1]/multicast",
                         "http://[::ffff:169.254.169.254]/mapped-imds",
+                        "http://[::ffff:127.0.0.1]/mapped-loopback",
                         "http://metadata.google.internal/computeMetadata/v1/",
                         "http://metadata.google.internal./computeMetadata/v1/",
                     )
@@ -78,7 +89,12 @@ class WebhookUrlSafetyTest :
 
                 val blockedIps =
                     listOf(
+                        "127.0.0.1",
+                        "127.1.2.3",
+                        "::1",
                         "169.254.169.254",
+                        "100.100.100.200",
+                        "fd00:ec2::254",
                         "0.0.0.0",
                         "224.0.0.1",
                         "240.0.0.1",
@@ -86,7 +102,10 @@ class WebhookUrlSafetyTest :
                         "::",
                         "ff02::1",
                         "::ffff:169.254.169.254",
+                        "::ffff:127.0.0.1",
                         "64:ff9b::169.254.169.254",
+                        "64:ff9b:1::169.254.169.254",
+                        "64:ff9b:1::127.0.0.1",
                         "2002:a9fe:a9fe::1",
                     )
                 for (ip in blockedIps) {
@@ -98,8 +117,16 @@ class WebhookUrlSafetyTest :
                 }
 
                 // Handles bracketed IPv6 host from java.net.URI.host
-                val ipv6Resolver = DnsResolver { listOf(InetAddress.getByName("::1")) }
-                WebhookUrlSafety.resolveAndValidateHost("[::1]", ipv6Resolver).shouldBeRight()
+                val ipv6Resolver = DnsResolver { listOf(InetAddress.getByName("fd00::10")) }
+                WebhookUrlSafety.resolveAndValidateHost("[fd00::10]", ipv6Resolver).shouldBeRight()
+                WebhookUrlSafety
+                    .resolveAndValidateHost("[::1]", DnsResolver { listOf(InetAddress.getByName("::1")) })
+                    .shouldBeLeft()
+                    .shouldBeInstanceOf<MiruError.ValidationError>()
+                WebhookUrlSafety
+                    .resolveAndValidateHost("localhost", allowedResolver)
+                    .shouldBeLeft()
+                    .shouldBeInstanceOf<MiruError.ValidationError>()
             }
 
             test("maps DNS failures to typed errors") {

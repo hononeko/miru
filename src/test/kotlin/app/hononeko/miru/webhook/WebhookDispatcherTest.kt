@@ -35,6 +35,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
 import java.io.IOException
 import java.net.InetAddress
+import java.net.ServerSocket
 import java.net.UnknownHostException
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
@@ -406,6 +407,137 @@ class WebhookDispatcherTest :
                 httpClient.close()
                 db.close()
                 dir.toFile().deleteRecursively()
+            }
+        }
+
+        test("passes trimmed URL and resolved pinned addresses to WebhookHttpPoster and blocks loopback DNS resolution") {
+            val dir = Files.createTempDirectory("miru-wh-pinned-dispatch-")
+            val db = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dir.resolve("miru.db").toString())).shouldBeRight()
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            var capturedRequest: WebhookHttpRequest? = null
+            var capturedPinned: List<InetAddress>? = null
+            var posterCalls = 0
+            val poster =
+                WebhookHttpPoster { request, pinned ->
+                    posterCalls++
+                    capturedRequest = request
+                    capturedPinned = pinned
+                    WebhookHttpResponse(statusCode = 200, bodySnippet = "")
+                }
+
+            try {
+                val deliveryRepo = ExposedWebhookDeliveryRepository(db)
+                val target =
+                    WebhookTargetRecord(
+                        id = "wh-trim",
+                        name = "Trimmed",
+                        url = "  http://notifier.local:8080/hook  ",
+                        subscribedEvents = listOf(WebhookEventType.PLAYBACK_STARTED),
+                        createdAtMs = 1_000L,
+                        updatedAtMs = 1_000L,
+                    )
+                ExposedWebhookTargetRepository(db).insert(target).shouldBeRight()
+
+                val dispatcher =
+                    WebhookDispatcher(
+                        deliveryRepository = deliveryRepo,
+                        encryptionKey = DISPATCHER_TEST_ENC_KEY,
+                        appVersion = "1.0.0",
+                        scope = scope,
+                        dnsResolver = LAN_DNS,
+                        httpPoster = poster,
+                    )
+                val payload = buildTestWebhookPayload(WebhookServerPayload("srv-1", "Plex"), 1_000L, eventId = "evt-1")
+                val result = dispatcher.dispatchTest(target, payload).shouldBeRight()
+                result.status shouldBe WebhookDeliveryStatus.DELIVERED
+                capturedRequest?.url shouldBe "http://notifier.local:8080/hook"
+                capturedPinned shouldContainExactly listOf(InetAddress.getByName("192.168.1.50"))
+
+                val loopbackDispatcher =
+                    WebhookDispatcher(
+                        deliveryRepository = deliveryRepo,
+                        encryptionKey = DISPATCHER_TEST_ENC_KEY,
+                        appVersion = "1.0.0",
+                        scope = scope,
+                        dnsResolver = DnsResolver { listOf(InetAddress.getByName("127.0.0.1")) },
+                        httpPoster = poster,
+                    )
+                val blocked = loopbackDispatcher.dispatchTest(target, payload).shouldBeRight()
+                blocked.status shouldBe WebhookDeliveryStatus.FAILED
+                blocked.errorMessage.shouldNotBeNull().shouldContain("loopback")
+                posterCalls shouldBe 1
+            } finally {
+                scope.cancel()
+                db.close()
+                dir.toFile().deleteRecursively()
+            }
+        }
+
+        test("PinnedWebhookHttpPoster connects directly to pinned IP, preserves Host header, and truncates chunked/plain error bodies") {
+            val poster = PinnedWebhookHttpPoster(connectTimeoutMs = 2_000, requestTimeoutMs = 2_000)
+
+            ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { server ->
+                val port = server.localPort
+                val receivedRaw = CompletableDeferred<String>()
+                val serverThread =
+                    Thread {
+                        server.accept().use { client ->
+                            val input = client.getInputStream().bufferedReader(Charsets.ISO_8859_1)
+                            val requestLines = StringBuilder()
+                            var contentLength = 0
+                            while (true) {
+                                val line = input.readLine() ?: break
+                                requestLines.append(line).append("\r\n")
+                                if (line.isEmpty()) break
+                                if (line.startsWith("Content-Length:", ignoreCase = true)) {
+                                    contentLength = line.substringAfter(':').trim().toInt()
+                                }
+                            }
+                            val bodyChars = CharArray(contentLength)
+                            var offset = 0
+                            while (offset < contentLength) {
+                                val n = input.read(bodyChars, offset, contentLength - offset)
+                                if (n < 0) break
+                                offset += n
+                            }
+                            requestLines.append(String(bodyChars, 0, offset))
+                            receivedRaw.complete(requestLines.toString())
+
+                            val chunkPayload = "bad-request-body-" + "x".repeat(200)
+                            val hexSize = chunkPayload.length.toString(16)
+                            val httpResp =
+                                "HTTP/1.1 502 Bad Gateway\r\n" +
+                                    "Transfer-Encoding: chunked\r\n" +
+                                    "Connection: close\r\n\r\n" +
+                                    "$hexSize\r\n$chunkPayload\r\n0\r\n\r\n"
+                            client.getOutputStream().write(httpResp.toByteArray(Charsets.ISO_8859_1))
+                            client.getOutputStream().flush()
+                        }
+                    }.apply { start() }
+
+                val response =
+                    poster.post(
+                        request =
+                            WebhookHttpRequest(
+                                url = "http://unresolvable.webhook.invalid:$port/events?a=1",
+                                body = """{"hello":"world"}""",
+                                headers = mapOf("X-Miru-Event" to "webhook.test", "Authorization" to "Bearer tok"),
+                                maxErrorSnippetBytes = 32,
+                            ),
+                        pinnedAddresses = listOf(InetAddress.getLoopbackAddress()),
+                    )
+                serverThread.join(2_000L)
+
+                response.statusCode shouldBe 502
+                response.bodySnippet.length shouldBe 32
+                response.bodySnippet shouldContain "bad-request-body-"
+
+                val rawRequest = receivedRaw.await()
+                rawRequest shouldContain "POST /events?a=1 HTTP/1.1"
+                rawRequest shouldContain "Host: unresolvable.webhook.invalid:$port"
+                rawRequest shouldContain "X-Miru-Event: webhook.test"
+                rawRequest shouldContain "Authorization: Bearer tok"
+                rawRequest shouldContain """{"hello":"world"}"""
             }
         }
     })

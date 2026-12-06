@@ -694,7 +694,6 @@ class LeaderElectionCoordinatorTest :
                             tautulliImportJobManager = importManager,
                             wiring.plexOAuthHttpClient,
                             wiring.jellyfinQuickConnectHttpClient,
-                            wiring.webhookBundle.httpClient,
                             leaderElectionCoordinator = coordinator,
                         )
                         miruModule(
@@ -758,7 +757,6 @@ class LeaderElectionCoordinatorTest :
                     tautulliImportJobManager = importManager2,
                     wiring2.plexOAuthHttpClient,
                     wiring2.jellyfinQuickConnectHttpClient,
-                    wiring2.webhookBundle.httpClient,
                     leaderElectionCoordinator = coordinator2,
                 )
                 fakeToken2.releaseCalls.get() shouldBe 1

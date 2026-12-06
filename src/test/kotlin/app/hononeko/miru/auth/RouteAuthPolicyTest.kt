@@ -312,7 +312,6 @@ class RouteAuthPolicyTest :
                     oidcClient?.close()
                     wiring.plexOAuthHttpClient.close()
                     wiring.jellyfinQuickConnectHttpClient.close()
-                    wiring.webhookBundle.httpClient.close()
                     wiring.releaseCheckHttpClient.close()
                 }
             } finally {

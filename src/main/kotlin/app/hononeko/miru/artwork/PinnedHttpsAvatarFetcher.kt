@@ -340,11 +340,21 @@ internal class PinnedIpSSLSocketFactory(
 
     internal fun configureSsl(socket: SSLSocket): SSLSocket {
         val params = socket.sslParameters
-        if (expectedHost.isNotBlank()) {
+        if (expectedHost.isNotBlank() && !isIpLiteralForSni(expectedHost)) {
             params.serverNames = listOf(SNIHostName(expectedHost))
         }
         params.endpointIdentificationAlgorithm = "HTTPS"
         socket.sslParameters = params
         return socket
+    }
+
+    private fun isIpLiteralForSni(host: String): Boolean {
+        val unbracketed =
+            if (host.startsWith('[') && host.endsWith(']')) {
+                host.substring(1, host.length - 1)
+            } else {
+                host
+            }
+        return unbracketed.contains(':') || unbracketed.all { it.isDigit() || it == '.' }
     }
 }

@@ -627,14 +627,14 @@ class WebhookService(
             ensure(
                 rawValue.isNotBlank() &&
                     rawValue.length <= MAX_AUTH_HEADER_VALUE_LENGTH &&
-                    rawValue.none(::isControlChar),
+                    rawValue.all(::isPrintableAscii),
             ) {
                 MiruError.ValidationError(
                     message = "Invalid auth header value",
                     fieldErrors =
                         mapOf(
                             "authHeaderValue" to
-                                "must be 1..$MAX_AUTH_HEADER_VALUE_LENGTH characters without control characters",
+                                "must be 1..$MAX_AUTH_HEADER_VALUE_LENGTH printable ASCII characters",
                         ),
                 )
             }
@@ -756,6 +756,8 @@ class WebhookService(
         }
 
     private fun isControlChar(ch: Char): Boolean = ch.code < ASCII_SPACE || ch.code == ASCII_DEL
+
+    private fun isPrintableAscii(ch: Char): Boolean = ch.code in ASCII_SPACE until ASCII_DEL
 
     private fun WebhookTargetRecord.toDto(): WebhookTargetDto =
         WebhookTargetDto(

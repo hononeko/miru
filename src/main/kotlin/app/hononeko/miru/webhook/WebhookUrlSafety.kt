@@ -29,6 +29,10 @@ private val BLOCKED_METADATA_HOSTS =
         "metadata.goog",
         "instance-data",
     )
+private const val LOCALHOST_HOSTNAME = "localhost"
+private const val LOCALHOST_SUFFIX = ".localhost"
+private val OCTAL_OR_HEX_OR_DECIMAL_LABEL_REGEX = Regex("^(?:0[xX][0-9a-fA-F]+|[0-9]+)$")
+private val CANONICAL_IPV4_OCTET_REGEX = Regex("^(?:0|[1-9][0-9]{0,2})$")
 private val FORBIDDEN_AUTH_HEADER_NAMES =
     setOf(
         "host",
@@ -46,8 +50,9 @@ private val FORBIDDEN_AUTH_HEADER_NAMES =
 /**
  * URL validation, SSRF IP filtering, secret/query redaction, and HMAC-SHA256 payload signing for outbound webhooks.
  *
- * Blocks cloud metadata / link-local (`169.254.0.0/16`, `fe80::/10`), unspecified (`0.0.0.0/8`, `::`), and
- * multicast/reserved ranges while intentionally permitting RFC 1918 LAN and Kubernetes cluster-internal hosts.
+ * Blocks loopback (`127.0.0.0/8`, `::1`, `localhost`), cloud metadata / link-local (`169.254.0.0/16`, `fe80::/10`,
+ * `fd00:ec2::254`, `100.100.100.200`), unspecified (`0.0.0.0/8`, `::`), and multicast/reserved ranges while
+ * intentionally permitting RFC 1918 LAN and Kubernetes cluster-internal hosts.
  */
 object WebhookUrlSafety {
     fun validateUrl(raw: String): Either<MiruError.ValidationError, String> =
@@ -83,13 +88,16 @@ object WebhookUrlSafety {
             }
 
             val normalizedHost = host.lowercase().trimEnd('.')
-            ensure(normalizedHost !in BLOCKED_METADATA_HOSTS) {
+            ensure(!isBlockedHostname(normalizedHost)) {
                 urlError("host '$host' is blocked for SSRF protection")
+            }
+            ensure(!isNonCanonicalNumericIpv4Host(normalizedHost)) {
+                urlError("ambiguous numeric IPv4 host '$host' is not allowed")
             }
 
             parseLiteralIpAddress(host)?.let { literalIp ->
                 ensure(isAllowedWebhookAddress(literalIp)) {
-                    urlError("target IP address is in a blocked link-local, metadata, multicast, or unspecified range")
+                    urlError("target IP address is in a blocked loopback, link-local, metadata, multicast, or unspecified range")
                 }
             }
 
@@ -108,10 +116,16 @@ object WebhookUrlSafety {
                     host
                 }
             val normalizedHost = lookupHost.lowercase().trimEnd('.')
-            ensure(normalizedHost !in BLOCKED_METADATA_HOSTS) {
+            ensure(!isBlockedHostname(normalizedHost)) {
                 MiruError.ValidationError(
                     message = "Webhook target host '$host' is blocked for SSRF protection",
                     fieldErrors = mapOf("url" to "host is blocked for SSRF protection"),
+                )
+            }
+            ensure(!isNonCanonicalNumericIpv4Host(normalizedHost)) {
+                MiruError.ValidationError(
+                    message = "Webhook target host '$host' is an ambiguous numeric IPv4 literal",
+                    fieldErrors = mapOf("url" to "ambiguous numeric IPv4 host is not allowed"),
                 )
             }
 
@@ -144,7 +158,8 @@ object WebhookUrlSafety {
 
             ensure(resolved.all(::isAllowedWebhookAddress)) {
                 MiruError.ValidationError(
-                    message = "Webhook target host '$host' resolved to a disallowed link-local, metadata, multicast, or unspecified IP",
+                    message =
+                        "Webhook target host '$host' resolved to a disallowed loopback, link-local, metadata, multicast, or unspecified IP",
                     fieldErrors = mapOf("url" to "resolved to a blocked IP range"),
                 )
             }
@@ -153,7 +168,11 @@ object WebhookUrlSafety {
         }
 
     fun isAllowedWebhookAddress(address: InetAddress): Boolean {
-        if (address.isAnyLocalAddress || address.isLinkLocalAddress || address.isMulticastAddress) {
+        val disallowedFlag =
+            address.isAnyLocalAddress ||
+                address.isLoopbackAddress ||
+                address.isLinkLocalAddress
+        if (disallowedFlag || address.isMulticastAddress) {
             return false
         }
         return when (address) {
@@ -246,33 +265,67 @@ object WebhookUrlSafety {
         return if (cleaned.length <= MAX_ERROR_LENGTH) cleaned else cleaned.take(MAX_ERROR_LENGTH - 1) + "…"
     }
 
+    @Suppress("MagicNumber")
     private fun isAllowedIpv4(raw: ByteArray): Boolean {
         if (raw.size != 4) return false
         val b0 = raw[0].toInt() and 0xFF
         val b1 = raw[1].toInt() and 0xFF
+        val b2 = raw[2].toInt() and 0xFF
+        val b3 = raw[3].toInt() and 0xFF
         val disallowed =
             when {
                 b0 == 0 -> true // 0.0.0.0/8 unspecified
+                b0 == 127 -> true // 127.0.0.0/8 loopback
                 b0 == 169 && b1 == 254 -> true // 169.254.0.0/16 link-local / cloud metadata IMDS
+                b0 == 100 && b1 == 100 && b2 == 100 && b3 == 200 -> true // 100.100.100.200 Alibaba Cloud IMDS
                 b0 >= 224 -> true // 224.0.0.0/4 multicast + 240.0.0.0/4 reserved / broadcast
                 else -> false
             }
         return !disallowed
     }
 
+    @Suppress("MagicNumber")
     private fun isAllowedIpv6(raw: ByteArray): Boolean {
         if (raw.size != 16) return false
         val b = IntArray(16) { idx -> raw[idx].toInt() and 0xFF }
-        val isUnspecified = isAllZero(b, 0, 16)
-        val isMulticast = b[0] == 0xFF
-        // Link-local fe80::/10
-        val isLinkLocal = b[0] == 0xFE && (b[1] and 0xC0) == 0x80
-        if (isUnspecified || isMulticast || isLinkLocal) return false
+        if (hasDisallowedIpv6Prefix(b)) return false
 
         val embeddedIpv4 = extractEmbeddedIpv4(raw, b)
         return embeddedIpv4 == null || isAllowedIpv4(embeddedIpv4)
     }
 
+    @Suppress("MagicNumber")
+    private fun hasDisallowedIpv6Prefix(b: IntArray): Boolean =
+        when {
+            // Unspecified ::/128 or loopback ::1/128
+            isAllZero(b, 0, 15) && (b[15] == 0 || b[15] == 1) -> true
+            // Multicast ff00::/8
+            b[0] == 0xFF -> true
+            // Link-local fe80::/10
+            b[0] == 0xFE && (b[1] and 0xC0) == 0x80 -> true
+            // AWS EC2 IPv6 IMDS fd00:ec2::254
+            isAwsIpv6Imds(b) -> true
+            else -> false
+        }
+
+    @Suppress("MagicNumber")
+    private fun isAwsIpv6Imds(b: IntArray): Boolean =
+        hasBytesPrefix(b, 0xFD, 0x00, 0x0E, 0xC2) &&
+            isAllZero(b, 4, 14) &&
+            b[14] == 0x02 &&
+            b[15] == 0x54
+
+    private fun hasBytesPrefix(
+        b: IntArray,
+        vararg expected: Int,
+    ): Boolean {
+        for (i in expected.indices) {
+            if (b[i] != expected[i]) return false
+        }
+        return true
+    }
+
+    @Suppress("MagicNumber")
     private fun extractEmbeddedIpv4(
         raw: ByteArray,
         b: IntArray,
@@ -284,10 +337,33 @@ object WebhookUrlSafety {
             isAllZero(b, 0, 12) && !(b[12] == 0 && b[13] == 0 && b[14] == 0 && b[15] <= 1) -> raw.copyOfRange(12, 16)
             // Well-known NAT64 64:ff9b::/96
             b[0] == 0x00 && b[1] == 0x64 && b[2] == 0xFF && b[3] == 0x9B && isAllZero(b, 4, 12) -> raw.copyOfRange(12, 16)
+            // Local-use NAT64 64:ff9b:1::/48 (RFC 8215)
+            b[0] == 0x00 && b[1] == 0x64 && b[2] == 0xFF && b[3] == 0x9B && b[4] == 0x00 && b[5] == 0x01 -> raw.copyOfRange(12, 16)
             // 6to4 2002::/16
             b[0] == 0x20 && b[1] == 0x02 -> raw.copyOfRange(2, 6)
             else -> null
         }
+
+    private fun isBlockedHostname(normalizedHost: String): Boolean =
+        normalizedHost in BLOCKED_METADATA_HOSTS ||
+            normalizedHost == LOCALHOST_HOSTNAME ||
+            normalizedHost.endsWith(LOCALHOST_SUFFIX)
+
+    private fun isNonCanonicalNumericIpv4Host(normalizedHost: String): Boolean {
+        val unbracketed =
+            if (normalizedHost.startsWith('[') && normalizedHost.endsWith(']')) {
+                normalizedHost.substring(1, normalizedHost.length - 1)
+            } else {
+                normalizedHost
+            }
+        if (unbracketed.isEmpty() || unbracketed.contains(':')) return false
+        val labels = unbracketed.split('.')
+        if (!labels.all { OCTAL_OR_HEX_OR_DECIMAL_LABEL_REGEX.matches(it) }) return false
+        if (labels.size != 4) return true
+        return !labels.all { label ->
+            CANONICAL_IPV4_OCTET_REGEX.matches(label) && (label.toIntOrNull()?.let { it in 0..255 } == true)
+        }
+    }
 
     private fun isAllZero(
         b: IntArray,
@@ -310,7 +386,7 @@ object WebhookUrlSafety {
         val looksLikeIpv6 = unbracketed.contains(':')
         val looksLikeIpv4 = unbracketed.all { it.isDigit() || it == '.' } && unbracketed.contains('.')
         if (!looksLikeIpv6 && !looksLikeIpv4) return null
-        return runCatching { InetAddress.getByName(unbracketed) }.getOrNull()
+        return Either.catch { InetAddress.getByName(unbracketed) }.getOrNull()
     }
 
     private fun redactFallbackUrl(raw: String): String {

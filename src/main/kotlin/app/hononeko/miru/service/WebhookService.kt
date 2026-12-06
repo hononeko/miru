@@ -2,6 +2,7 @@ package app.hononeko.miru.service
 
 import app.hononeko.miru.auth.AdminProbeRateLimiter
 import app.hononeko.miru.auth.CredentialCrypto
+import app.hononeko.miru.auth.CredentialPurpose
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.http.CreateWebhookTargetRequest
@@ -84,14 +85,15 @@ class WebhookService(
             ).bind()
 
             val (serverScope, serverIds) = resolveCreateServerScope(request.serverScope, request.serverIds).bind()
-            val encryptedSecret = encryptOptionalSigningSecret(request.signingSecret).bind()
+            val targetId = idGenerator()
+            val encryptedSecret = encryptOptionalSigningSecret(request.signingSecret, targetId).bind()
             val (headerName, encryptedHeaderValue) =
-                resolveCreateAuthHeader(request.authHeaderName, request.authHeaderValue).bind()
+                resolveCreateAuthHeader(request.authHeaderName, request.authHeaderValue, targetId).bind()
 
             val nowMs = clock()
             val record =
                 WebhookTargetRecord(
-                    id = idGenerator(),
+                    id = targetId,
                     name = name,
                     url = url,
                     enabled = request.enabled,
@@ -335,7 +337,16 @@ class WebhookService(
             when {
                 request.clearSigningSecret -> null
                 newSecret != null -> validateOptionalSigningSecret(newSecret).bind()
-                else -> existing?.encryptedSigningSecret?.let { CredentialCrypto.decrypt(it, encryptionKey).bind() }
+                else ->
+                    existing?.encryptedSigningSecret?.let {
+                        CredentialCrypto
+                            .decrypt(
+                                encrypted = it,
+                                encryptionKey = encryptionKey,
+                                purpose = CredentialPurpose.WEBHOOK_SIGNING_SECRET,
+                                recordId = existing.id,
+                            ).bind()
+                    }
             }
         }
 
@@ -357,7 +368,15 @@ class WebhookService(
             }
             if (requestedName == null && requestedValue == null) {
                 val existingValue =
-                    existing?.encryptedAuthHeaderValue?.let { CredentialCrypto.decrypt(it, encryptionKey).bind() }
+                    existing?.encryptedAuthHeaderValue?.let {
+                        CredentialCrypto
+                            .decrypt(
+                                encrypted = it,
+                                encryptionKey = encryptionKey,
+                                purpose = CredentialPurpose.WEBHOOK_AUTH_HEADER,
+                                recordId = existing.id,
+                            ).bind()
+                    }
                 return@either existing?.authHeaderName to existingValue
             }
             val effectiveName =
@@ -376,7 +395,15 @@ class WebhookService(
                 if (requestedValue != null) {
                     validateAuthHeaderValue(requestedValue).bind()
                 } else {
-                    existing?.encryptedAuthHeaderValue?.let { CredentialCrypto.decrypt(it, encryptionKey).bind() }
+                    existing?.encryptedAuthHeaderValue?.let {
+                        CredentialCrypto
+                            .decrypt(
+                                encrypted = it,
+                                encryptionKey = encryptionKey,
+                                purpose = CredentialPurpose.WEBHOOK_AUTH_HEADER,
+                                recordId = existing.id,
+                            ).bind()
+                    }
                         ?: raise(
                             MiruError.ValidationError(
                                 message = "Auth header value is required when auth header name is set",
@@ -533,10 +560,18 @@ class WebhookService(
             secret
         }
 
-    private fun encryptOptionalSigningSecret(rawSecret: String?): Either<MiruError, String?> =
+    private fun encryptOptionalSigningSecret(
+        rawSecret: String?,
+        targetId: String,
+    ): Either<MiruError, String?> =
         either {
             val secret = validateOptionalSigningSecret(rawSecret).bind() ?: return@either null
-            encryptSecretField(secret, fieldName = "signingSecret").bind()
+            encryptSecretField(
+                plaintext = secret,
+                fieldName = "signingSecret",
+                purpose = CredentialPurpose.WEBHOOK_SIGNING_SECRET,
+                recordId = targetId,
+            ).bind()
         }
 
     private fun validateOptionalAuthHeader(
@@ -569,13 +604,20 @@ class WebhookService(
     private fun resolveCreateAuthHeader(
         rawName: String?,
         rawValue: String?,
+        targetId: String,
     ): Either<MiruError, Pair<String?, String?>> =
         either {
             val (validName, validValue) = validateOptionalAuthHeader(rawName, rawValue).bind()
             if (validName == null || validValue == null) {
                 return@either null to null
             }
-            val encryptedValue = encryptSecretField(validValue, fieldName = "authHeaderValue").bind()
+            val encryptedValue =
+                encryptSecretField(
+                    plaintext = validValue,
+                    fieldName = "authHeaderValue",
+                    purpose = CredentialPurpose.WEBHOOK_AUTH_HEADER,
+                    recordId = targetId,
+                ).bind()
             validName to encryptedValue
         }
 
@@ -593,7 +635,7 @@ class WebhookService(
             }
             when {
                 request.clearSigningSecret -> null
-                newSecret != null -> encryptOptionalSigningSecret(newSecret).bind()
+                newSecret != null -> encryptOptionalSigningSecret(newSecret, existing.id).bind()
                 else -> existing.encryptedSigningSecret
             }
         }
@@ -632,7 +674,12 @@ class WebhookService(
             val effectiveEncryptedValue =
                 if (requestedValue != null) {
                     val validValue = validateAuthHeaderValue(requestedValue).bind()
-                    encryptSecretField(validValue, fieldName = "authHeaderValue").bind()
+                    encryptSecretField(
+                        plaintext = validValue,
+                        fieldName = "authHeaderValue",
+                        purpose = CredentialPurpose.WEBHOOK_AUTH_HEADER,
+                        recordId = existing.id,
+                    ).bind()
                 } else {
                     existing.encryptedAuthHeaderValue
                         ?: raise(
@@ -699,6 +746,8 @@ class WebhookService(
     private fun encryptSecretField(
         plaintext: String,
         fieldName: String,
+        purpose: CredentialPurpose,
+        recordId: String,
     ): Either<MiruError, String> =
         either {
             ensure(CredentialCrypto.isValidKey(encryptionKey)) {
@@ -713,7 +762,7 @@ class WebhookService(
                         ),
                 )
             }
-            CredentialCrypto.encrypt(plaintext, encryptionKey).bind()
+            CredentialCrypto.encrypt(plaintext, encryptionKey, purpose = purpose, recordId = recordId).bind()
         }
 
     private suspend fun resolveCreateServerScope(

@@ -3,6 +3,7 @@ package app.hononeko.miru.service
 import app.hononeko.miru.adapter.MediaServerExternalUrl
 import app.hononeko.miru.adapter.MediaServerRegistry
 import app.hononeko.miru.auth.CredentialCrypto
+import app.hononeko.miru.auth.CredentialPurpose
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.http.AdminServerStatusDto
@@ -64,7 +65,13 @@ class MediaServerManagementService(
             val encryptedToken = record.encryptedToken
             val jellyfinPlainApiKey =
                 if (record.serverType.equals("jellyfin", ignoreCase = true) && !encryptedToken.isNullOrBlank()) {
-                    CredentialCrypto.decrypt(encryptedToken, encryptionKey).getOrNull()
+                    CredentialCrypto
+                        .decrypt(
+                            encrypted = encryptedToken,
+                            encryptionKey = encryptionKey,
+                            purpose = CredentialPurpose.MEDIA_SERVER_TOKEN,
+                            recordId = record.machineId,
+                        ).getOrNull()
                 } else {
                     null
                 }

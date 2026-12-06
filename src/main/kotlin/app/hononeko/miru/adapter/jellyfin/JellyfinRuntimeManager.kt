@@ -10,6 +10,7 @@ import app.hononeko.miru.adapter.plex.DelegatingMediaServerAdapter
 import app.hononeko.miru.adapter.plex.toRealtimeConnectionSignal
 import app.hononeko.miru.adapter.plex.RealtimeLifecycle
 import app.hononeko.miru.auth.CredentialCrypto
+import app.hononeko.miru.auth.CredentialPurpose
 import app.hononeko.miru.config.JellyfinConfig
 import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.domain.error.MiruError
@@ -345,7 +346,13 @@ class JellyfinRuntimeManager(
 
             val encrypted = stored.encryptedToken ?: return@either false
             val decrypted =
-                CredentialCrypto.decrypt(encrypted, encryptionKey).fold(
+                CredentialCrypto
+                    .decrypt(
+                        encrypted = encrypted,
+                        encryptionKey = encryptionKey,
+                        purpose = CredentialPurpose.MEDIA_SERVER_TOKEN,
+                        recordId = stored.machineId,
+                    ).fold(
                     ifLeft = { error ->
                         jellyfinRuntimeLogger.warn(
                             "Found stored Jellyfin credentials for '{}' but failed to decrypt ({}); " +

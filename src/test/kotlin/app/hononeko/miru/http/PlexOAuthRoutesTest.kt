@@ -13,6 +13,7 @@ import app.hononeko.miru.auth.Argon2Params
 import app.hononeko.miru.auth.Argon2idPasswordHasher
 import app.hononeko.miru.auth.AuthService
 import app.hononeko.miru.auth.CredentialCrypto
+import app.hononeko.miru.auth.CredentialPurpose
 import app.hononeko.miru.auth.MiruRole
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
@@ -404,9 +405,11 @@ class PlexOAuthRoutesTest :
                     // Verify DB has encrypted token + clientIdentifier
                     val dbServer = harness.serverRepo.findByMachineId("mach-plex-1").shouldBeRight().shouldNotBeNull()
                     val encToken = dbServer.encryptedToken.shouldNotBeNull()
-                    encToken shouldStartWith "v1:"
+                    encToken shouldStartWith "v2:"
                     encToken shouldNotContain RAW_SERVER_TOKEN
-                    CredentialCrypto.decrypt(encToken, ENCRYPTION_KEY).shouldBeRight() shouldBe RAW_SERVER_TOKEN
+                    CredentialCrypto
+                        .decrypt(encToken, ENCRYPTION_KEY, CredentialPurpose.MEDIA_SERVER_TOKEN, recordId = "mach-plex-1")
+                        .shouldBeRight() shouldBe RAW_SERVER_TOKEN
                     dbServer.clientIdentifier.shouldNotBeNull()
                     dbServer.toString() shouldNotContain encToken
 
@@ -485,7 +488,10 @@ class PlexOAuthRoutesTest :
                     status.reachable shouldBe true
                     status.baseUrl shouldBe "http://env-plex.local:32400"
 
-                    val encryptedOld = CredentialCrypto.encrypt("old-stored-token", ENCRYPTION_KEY).shouldBeRight()
+                    val encryptedOld =
+                        CredentialCrypto
+                            .encrypt("old-stored-token", ENCRYPTION_KEY, CredentialPurpose.MEDIA_SERVER_TOKEN, recordId = "mach-old-env")
+                            .shouldBeRight()
                     harness.serverRepo.upsert(
                         app.hononeko.miru.persistence.model.MediaServerRecord(
                             id = "srv-old-env",
@@ -689,7 +695,10 @@ class PlexOAuthRoutesTest :
         test("reports status for inactive runtime, missing encryption key on stored server, and unreachable server") {
             createOAuthHarness(plexServerReachable = { false }).use { harness ->
                 val (adminKey, _) = seedKeys(harness)
-                val encrypted = CredentialCrypto.encrypt(RAW_SERVER_TOKEN, ENCRYPTION_KEY).shouldBeRight()
+                val encrypted =
+                    CredentialCrypto
+                        .encrypt(RAW_SERVER_TOKEN, ENCRYPTION_KEY, CredentialPurpose.MEDIA_SERVER_TOKEN, recordId = "mach-status")
+                        .shouldBeRight()
                 harness.serverRepo
                     .upsert(
                         app.hononeko.miru.persistence.model.MediaServerRecord(
@@ -1016,7 +1025,13 @@ class PlexOAuthRoutesTest :
                     val srvAAfter = serverRepo.findById(srvA.id).shouldBeRight().shouldNotBeNull()
                     srvAAfter.encryptedToken.shouldBeNull()
                     val srvB = serverRepo.findByMachineId("mach-plex-b").shouldBeRight().shouldNotBeNull()
-                    CredentialCrypto.decrypt(srvB.encryptedToken.shouldNotBeNull(), ENCRYPTION_KEY).shouldBeRight() shouldBe tokenB
+                    CredentialCrypto
+                        .decrypt(
+                            srvB.encryptedToken.shouldNotBeNull(),
+                            ENCRYPTION_KEY,
+                            CredentialPurpose.MEDIA_SERVER_TOKEN,
+                            recordId = "mach-plex-b",
+                        ).shouldBeRight() shouldBe tokenB
                     userRepo.findByServer(srvA.id).shouldBeRight() shouldHaveSize 1
                     libraryRepo.findSectionsByServer(srvA.id).shouldBeRight() shouldHaveSize 1
                     historyRepo.query(HistoryFilter(serverId = srvA.id)).shouldBeRight().totalCount shouldBe 1L

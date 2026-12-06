@@ -6,6 +6,7 @@ import app.hononeko.miru.artwork.DnsResolver
 import app.hononeko.miru.artwork.SystemDnsResolver
 import app.hononeko.miru.auth.AdminProbeRateLimiter
 import app.hononeko.miru.auth.CredentialCrypto
+import app.hononeko.miru.auth.CredentialPurpose
 import app.hononeko.miru.config.PlexConfig
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.http.PlexConnectionOptionDto
@@ -386,7 +387,14 @@ class PlexOAuthService(
             val tokenToStore =
                 selectedServer.accessToken?.takeIf { it.isNotBlank() }
                     ?: authToken
-            val encryptedToken = CredentialCrypto.encrypt(tokenToStore, encryptionKey).bind()
+            val encryptedToken =
+                CredentialCrypto
+                    .encrypt(
+                        plaintext = tokenToStore,
+                        encryptionKey = encryptionKey,
+                        purpose = CredentialPurpose.MEDIA_SERVER_TOKEN,
+                        recordId = selectedServer.machineId,
+                    ).bind()
 
             persistAndActivateSelection(
                 resolvedPinId = resolvedPinId,

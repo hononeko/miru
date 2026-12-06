@@ -21,6 +21,7 @@ import app.hononeko.miru.adapter.StreamTechnicalInfo
 import app.hononeko.miru.adapter.StreamUser
 import app.hononeko.miru.artwork.DnsResolver
 import app.hononeko.miru.auth.CredentialCrypto
+import app.hononeko.miru.auth.CredentialPurpose
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.auth.MiruRole
 import app.hononeko.miru.config.DatabaseConfig
@@ -186,7 +187,14 @@ class WebhookEndToEndIntegrationTest :
                         ),
                     ).shouldBeRight()
 
-                val encSecret = CredentialCrypto.encrypt("e2e-signing-secret", E2E_ENC_KEY).shouldBeRight()
+                val encSecretAll =
+                    CredentialCrypto
+                        .encrypt("e2e-signing-secret", E2E_ENC_KEY, CredentialPurpose.WEBHOOK_SIGNING_SECRET, "wh-e2e")
+                        .shouldBeRight()
+                val encSecretJf =
+                    CredentialCrypto
+                        .encrypt("e2e-signing-secret", E2E_ENC_KEY, CredentialPurpose.WEBHOOK_SIGNING_SECRET, "wh-jf-only")
+                        .shouldBeRight()
                 targetRepo
                     .insert(
                         WebhookTargetRecord(
@@ -194,7 +202,7 @@ class WebhookEndToEndIntegrationTest :
                             name = "All Events",
                             url = "http://notifier.local:8080/events",
                             subscribedEvents = WebhookEventType.entries,
-                            encryptedSigningSecret = encSecret,
+                            encryptedSigningSecret = encSecretAll,
                             cooldownSeconds = 0,
                             concurrentStreamThreshold = 2,
                             bufferingSpikeThreshold = 2,
@@ -210,7 +218,7 @@ class WebhookEndToEndIntegrationTest :
                             name = "Jellyfin Only",
                             url = "http://notifier.local:8080/jf-only",
                             subscribedEvents = WebhookEventType.entries,
-                            encryptedSigningSecret = encSecret,
+                            encryptedSigningSecret = encSecretJf,
                             cooldownSeconds = 0,
                             concurrentStreamThreshold = 2,
                             bufferingSpikeThreshold = 2,

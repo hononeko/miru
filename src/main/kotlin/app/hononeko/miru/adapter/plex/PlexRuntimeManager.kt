@@ -16,6 +16,7 @@ import app.hononeko.miru.adapter.ReconcileHealthSignal
 import app.hononeko.miru.adapter.ServerIdentity
 import app.hononeko.miru.adapter.ServerSummary
 import app.hononeko.miru.auth.CredentialCrypto
+import app.hononeko.miru.auth.CredentialPurpose
 import app.hononeko.miru.config.PlexConfig
 import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.domain.error.MiruError
@@ -484,7 +485,13 @@ class PlexRuntimeManager(
 
             val encrypted = stored.encryptedToken ?: return@either false
             val decrypted =
-                CredentialCrypto.decrypt(encrypted, plexConfig.encryptionKey).fold(
+                CredentialCrypto
+                    .decrypt(
+                        encrypted = encrypted,
+                        encryptionKey = plexConfig.encryptionKey,
+                        purpose = CredentialPurpose.MEDIA_SERVER_TOKEN,
+                        recordId = stored.machineId,
+                    ).fold(
                     ifLeft = { error ->
                         runtimeLogger.warn(
                             "Found stored Plex credentials for '{}' but failed to decrypt ({}); " +

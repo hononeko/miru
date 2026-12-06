@@ -1601,7 +1601,7 @@ class OidcAuthRoutesTest :
                     txSetCookieHeader shouldContain "Max-Age=600"
                     txSetCookieHeader shouldContain "Path=/api/v1/auth/oidc"
                     rawSetCookieValue = extractCookieValue(setCookies, "miru_oidc_tx").shouldNotBeNull()
-                    io.ktor.http.parseServerSetCookieHeader(txSetCookieHeader).value.startsWith("v1:") shouldBe true
+                    io.ktor.http.parseServerSetCookieHeader(txSetCookieHeader).value.startsWith("v2:") shouldBe true
                 }
 
                 // Instance B starts fresh with empty in-memory maps against the same DB & encryption key

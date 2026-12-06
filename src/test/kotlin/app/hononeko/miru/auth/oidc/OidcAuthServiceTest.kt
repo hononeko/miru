@@ -4,6 +4,7 @@ import app.hononeko.miru.auth.Argon2Params
 import app.hononeko.miru.auth.Argon2idPasswordHasher
 import app.hononeko.miru.auth.AuthService
 import app.hononeko.miru.auth.CredentialCrypto
+import app.hononeko.miru.auth.CredentialPurpose
 import app.hononeko.miru.auth.EmailMediaUserLinker
 import app.hononeko.miru.auth.LoginResult
 import app.hononeko.miru.auth.MiruPrincipal
@@ -186,7 +187,7 @@ class OidcAuthServiceTest :
                 val instanceA = h.createService(encryptionKey = TEST_ENCRYPTION_KEY)
                 val start = instanceA.startAuthorization().shouldBeRight()
 
-                start.txCookieValue shouldStartWith "v1:"
+                start.txCookieValue shouldStartWith "v2:"
                 start.txCookieValue shouldNotContain start.state
                 start.txCookieValue shouldNotContain TEST_ENCRYPTION_KEY
 
@@ -257,27 +258,52 @@ class OidcAuthServiceTest :
                     val start = instanceA.startAuthorization().shouldBeRight()
                     val url = Url(start.authorizationUrl)
                     val nonce = url.parameters["nonce"]!!
-                    val decryptedJson = CredentialCrypto.decrypt(start.txCookieValue, TEST_ENCRYPTION_KEY).shouldBeRight()
+                    val decryptedJson =
+                        CredentialCrypto
+                            .decrypt(
+                                encrypted = start.txCookieValue,
+                                encryptionKey = TEST_ENCRYPTION_KEY,
+                                purpose = CredentialPurpose.OIDC_TRANSACTION_COOKIE,
+                            ).shouldBeRight()
                     val decodedPayload = app.hononeko.miru.MiruJson.decodeFromString<OidcStatelessTransaction>(decryptedJson)
 
-                    val payloadPart = start.txCookieValue.removePrefix("v1:")
+                    val payloadPart = start.txCookieValue.removePrefix("v2:")
                     val dotIdx = payloadPart.indexOf('.')
                     val ivSeg = payloadPart.substring(0, dotIdx)
                     val ctBytes = Base64.getUrlDecoder().decode(payloadPart.substring(dotIdx + 1))
                     ctBytes[0] = (ctBytes[0].toInt() xor 0x01).toByte()
-                    val tamperedCookie = "v1:$ivSeg.${Base64.getUrlEncoder().withoutPadding().encodeToString(ctBytes)}"
+                    val tamperedCookie = "v2:$ivSeg.${Base64.getUrlEncoder().withoutPadding().encodeToString(ctBytes)}"
 
-                    val nonJsonEncrypted = CredentialCrypto.encrypt("not-valid-json", TEST_ENCRYPTION_KEY).shouldBeRight()
+                    val nonJsonEncrypted =
+                        CredentialCrypto
+                            .encrypt(
+                                plaintext = "not-valid-json",
+                                encryptionKey = TEST_ENCRYPTION_KEY,
+                                purpose = CredentialPurpose.OIDC_TRANSACTION_COOKIE,
+                            ).shouldBeRight()
                     val missingFieldEncrypted =
-                        CredentialCrypto.encrypt("""{"state":"${start.state}"}""", TEST_ENCRYPTION_KEY).shouldBeRight()
+                        CredentialCrypto
+                            .encrypt(
+                                plaintext = """{"state":"${start.state}"}""",
+                                encryptionKey = TEST_ENCRYPTION_KEY,
+                                purpose = CredentialPurpose.OIDC_TRANSACTION_COOKIE,
+                            ).shouldBeRight()
+                    val crossPurposeEncrypted =
+                        CredentialCrypto
+                            .encrypt(
+                                plaintext = decryptedJson,
+                                encryptionKey = TEST_ENCRYPTION_KEY,
+                                purpose = CredentialPurpose.MEDIA_SERVER_TOKEN,
+                            ).shouldBeRight()
 
                     val malformedInputs =
                         listOf(
                             tamperedCookie,
-                            "v1:malformed-no-dot",
+                            "v2:malformed-no-dot",
                             "v1:not!base64.also!bad",
                             nonJsonEncrypted,
                             missingFieldEncrypted,
+                            crossPurposeEncrypted,
                         )
                     for (badCookie in malformedInputs) {
                         val err =
@@ -615,8 +641,11 @@ class OidcAuthServiceTest :
                         )
                     val wrongKeyCookie =
                         CredentialCrypto
-                            .encrypt(app.hononeko.miru.MiruJson.encodeToString(payload), OTHER_ENCRYPTION_KEY)
-                            .shouldBeRight()
+                            .encrypt(
+                                plaintext = app.hononeko.miru.MiruJson.encodeToString(payload),
+                                encryptionKey = OTHER_ENCRYPTION_KEY,
+                                purpose = CredentialPurpose.OIDC_TRANSACTION_COOKIE,
+                            ).shouldBeRight()
                     val err =
                         wiredService!!
                             .handleCallback(
@@ -633,8 +662,11 @@ class OidcAuthServiceTest :
                     // (decryption + replay cache pass, reaching oidcClient.exchangeCode which fails upstream)
                     val validKeyCookie =
                         CredentialCrypto
-                            .encrypt(app.hononeko.miru.MiruJson.encodeToString(payload), TEST_ENCRYPTION_KEY)
-                            .shouldBeRight()
+                            .encrypt(
+                                plaintext = app.hononeko.miru.MiruJson.encodeToString(payload),
+                                encryptionKey = TEST_ENCRYPTION_KEY,
+                                purpose = CredentialPurpose.OIDC_TRANSACTION_COOKIE,
+                            ).shouldBeRight()
                     // Replaying the same valid-key cookie after it passes decryption/state/replay checks fails with Unauthorized replay
                     wiredService
                         .handleCallback(

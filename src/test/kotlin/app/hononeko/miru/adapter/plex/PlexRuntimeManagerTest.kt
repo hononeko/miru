@@ -14,6 +14,7 @@ import app.hononeko.miru.adapter.MediaUserLibraryAccess
 import app.hononeko.miru.adapter.PlaybackState
 import app.hononeko.miru.adapter.ServerIdentity
 import app.hononeko.miru.auth.CredentialCrypto
+import app.hononeko.miru.auth.CredentialPurpose
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.config.PlexConfig
 import app.hononeko.miru.config.SessionConfig
@@ -239,7 +240,10 @@ class PlexRuntimeManagerTest :
                 manager.currentServerName().shouldBeNull()
 
                 // Encrypted DB record with missing key returns Left on initialize
-                val encrypted = CredentialCrypto.encrypt("tok-stored", TEST_ENC_KEY).shouldBeRight()
+                val encrypted =
+                    CredentialCrypto
+                        .encrypt("tok-stored", TEST_ENC_KEY, CredentialPurpose.MEDIA_SERVER_TOKEN, recordId = "mach-stored")
+                        .shouldBeRight()
                 serverRepo
                     .upsert(
                         MediaServerRecord(
@@ -360,8 +364,14 @@ class PlexRuntimeManagerTest :
                 val dbPath = tempDir.resolve("switch.db").toString()
                 val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dbPath)).shouldBeRight()
                 val serverRepo = ExposedMediaServerRepository(handle)
-                val encA = CredentialCrypto.encrypt("tok-a", TEST_ENC_KEY).shouldBeRight()
-                val encB = CredentialCrypto.encrypt("tok-b", TEST_ENC_KEY).shouldBeRight()
+                val encA =
+                    CredentialCrypto
+                        .encrypt("tok-a", TEST_ENC_KEY, CredentialPurpose.MEDIA_SERVER_TOKEN, recordId = "mach-a")
+                        .shouldBeRight()
+                val encB =
+                    CredentialCrypto
+                        .encrypt("tok-b", TEST_ENC_KEY, CredentialPurpose.MEDIA_SERVER_TOKEN, recordId = "mach-b")
+                        .shouldBeRight()
 
                 // Seed legacy multi-token Plex rows (A older, B newer)
                 serverRepo.upsert(

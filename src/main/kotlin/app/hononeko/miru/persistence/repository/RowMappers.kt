@@ -44,6 +44,7 @@ internal fun ResultRow.toMediaServerRecord(): MediaServerRecord =
         createdAtMs = this[MediaServersTable.createdAtMs],
         updatedAtMs = this[MediaServersTable.updatedAtMs],
         externalUrl = this[MediaServersTable.externalUrl],
+        slug = this[MediaServersTable.slug],
     )
 
 internal fun ResultRow.toUserRecord(): UserRecord =

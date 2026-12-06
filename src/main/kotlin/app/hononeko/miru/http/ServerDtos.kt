@@ -6,6 +6,7 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class MediaServerSummaryDto(
     val id: String,
+    val slug: String? = null,
     val name: String,
     val serverType: String,
     val configured: Boolean,
@@ -30,6 +31,7 @@ data class ServerDataSummaryDto(
 @Serializable
 data class AdminServerStatusDto(
     val id: String? = null,
+    val slug: String? = null,
     val name: String,
     val serverType: String,
     val configured: Boolean,
@@ -55,6 +57,7 @@ data class AdminServersResponse(
 @Serializable
 data class UpdateMediaServerRequest(
     val externalUrl: String? = null,
+    val slug: String? = null,
 )
 
 @Serializable

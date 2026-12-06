@@ -52,7 +52,9 @@ class MediaServerStatusService(
         val summaries = mutableListOf<MediaServerSummaryDto>()
 
         for (runtime in mediaServerRegistry.runtimes) {
-            val matchedRecord = mediaServerRegistry.matchRecordForRuntime(runtime, dbServers)
+            val matchedRecord =
+                mediaServerRegistry.matchRecordForRuntime(runtime, dbServers)
+                    ?: runtime.cachedServerIdOrNull()?.let { id -> dbServers.firstOrNull { it.id == id } }
             val resolvedId = runtime.cachedServerIdOrNull() ?: matchedRecord?.id
             if (!runtime.isConfigured() && resolvedId == null) {
                 continue
@@ -74,6 +76,7 @@ class MediaServerStatusService(
             summaries +=
                 MediaServerSummaryDto(
                     id = resolvedId ?: runtime.serverType,
+                    slug = matchedRecord?.slug?.takeIf { it.isNotBlank() },
                     name = matchedRecord?.name ?: runtime.displayName,
                     serverType = runtime.serverType,
                     configured = configured,
@@ -89,6 +92,7 @@ class MediaServerStatusService(
                 summaries +=
                     MediaServerSummaryDto(
                         id = record.id,
+                        slug = record.slug.takeIf { it.isNotBlank() },
                         name = record.name,
                         serverType = record.serverType.lowercase(),
                         configured = false,
@@ -110,7 +114,9 @@ class MediaServerStatusService(
         val items = mutableListOf<AdminServerStatusDto>()
 
         for (runtime in mediaServerRegistry.runtimes) {
-            val matchedRecord = mediaServerRegistry.matchRecordForRuntime(runtime, dbServers)
+            val matchedRecord =
+                mediaServerRegistry.matchRecordForRuntime(runtime, dbServers)
+                    ?: runtime.cachedServerIdOrNull()?.let { id -> dbServers.firstOrNull { it.id == id } }
             val resolvedId = runtime.cachedServerIdOrNull() ?: matchedRecord?.id
             if (resolvedId != null) {
                 matchedIds += resolvedId
@@ -183,6 +189,7 @@ class MediaServerStatusService(
 
         return AdminServerStatusDto(
             id = resolvedId,
+            slug = matchedRecord?.slug?.takeIf { it.isNotBlank() },
             name = serverName,
             serverType = runtime.serverType,
             configured = configured,
@@ -209,6 +216,7 @@ class MediaServerStatusService(
         val hasStoredToken = !record.encryptedToken.isNullOrBlank()
         return AdminServerStatusDto(
             id = record.id,
+            slug = record.slug.takeIf { it.isNotBlank() },
             name = record.name,
             serverType = record.serverType.lowercase(),
             configured = false,

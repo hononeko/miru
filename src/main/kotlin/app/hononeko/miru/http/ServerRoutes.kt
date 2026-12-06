@@ -5,6 +5,8 @@ import app.hononeko.miru.auth.requireAuth
 import app.hononeko.miru.auth.requireMiruPrincipal
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.leadership.LeadershipState
+import app.hononeko.miru.persistence.model.ExternalUrlUpdate
+import app.hononeko.miru.persistence.model.SlugUpdate
 import app.hononeko.miru.service.MediaServerManagementService
 import app.hononeko.miru.service.MediaServerStatusService
 import arrow.core.Either
@@ -17,6 +19,9 @@ import io.ktor.server.routing.delete
 import io.ktor.server.routing.get
 import io.ktor.server.routing.patch
 import io.ktor.server.routing.post
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 fun Route.serverRoutes(
     mediaServerStatusService: MediaServerStatusService,
@@ -78,10 +83,63 @@ fun Route.serverRoutes(
             val result =
                 either {
                     val principal = call.requireMiruPrincipal().bind()
-                    val request = call.receive<UpdateMediaServerRequest>()
-                    service.updateExternalUrl(principal, call.parameters["id"].orEmpty(), request.externalUrl).bind()
+                    val body = call.receive<JsonObject>()
+                    val (externalUrl, slug) = parseServerPatch(body).bind()
+                    service
+                        .updateServer(
+                            principal = principal,
+                            serverId = call.parameters["id"].orEmpty(),
+                            externalUrl = externalUrl,
+                            slug = slug,
+                        ).bind()
                 }
             call.respondEither(result)
         }
     }
 }
+
+private fun parseServerPatch(body: JsonObject): Either<MiruError.ValidationError, Pair<ExternalUrlUpdate, SlugUpdate>> =
+    either {
+        val externalUrl =
+            if ("externalUrl" !in body) {
+                ExternalUrlUpdate.Unchanged
+            } else {
+                when (val elem = body["externalUrl"]) {
+                    null, JsonNull -> ExternalUrlUpdate.Set(null)
+                    is JsonPrimitive if elem.isString -> ExternalUrlUpdate.Set(elem.content)
+                    else ->
+                        raise(
+                            MiruError.ValidationError(
+                                message = "Invalid external URL: must be a string or null",
+                                fieldErrors = mapOf("externalUrl" to "must be a string or null"),
+                            ),
+                        )
+                }
+            }
+
+        val slug =
+            if ("slug" !in body) {
+                SlugUpdate.Unchanged
+            } else {
+                when (val elem = body["slug"]) {
+                    null, JsonNull ->
+                        raise(
+                            MiruError.ValidationError(
+                                message = "Invalid slug: must not be empty",
+                                fieldErrors = mapOf("slug" to "must not be empty"),
+                            ),
+                        )
+
+                    is JsonPrimitive if elem.isString -> SlugUpdate.Set(elem.content)
+                    else ->
+                        raise(
+                            MiruError.ValidationError(
+                                message = "Invalid slug: must be a string",
+                                fieldErrors = mapOf("slug" to "must be a string"),
+                            ),
+                        )
+                }
+            }
+
+        externalUrl to slug
+    }

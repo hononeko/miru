@@ -5,6 +5,7 @@ import org.jetbrains.exposed.v1.core.Table
 
 object MediaServersTable : Table("media_servers") {
     val id = text("id")
+    val slug = text("slug").uniqueIndex()
     val name = text("name")
     val serverType = text("server_type")
     val machineId = text("machine_id").uniqueIndex()

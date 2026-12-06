@@ -22,6 +22,7 @@ import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.model.AuthSessionRecord
 import app.hononeko.miru.persistence.model.AvatarMutation
 import app.hononeko.miru.persistence.model.DisplayNameMutation
+import app.hononeko.miru.persistence.model.ExternalUrlUpdate
 import app.hononeko.miru.persistence.model.GrandparentItemRecord
 import app.hononeko.miru.persistence.model.GuardrailMode
 import app.hononeko.miru.persistence.model.GuardrailRuleRecord
@@ -51,6 +52,7 @@ import app.hononeko.miru.persistence.model.SectionStaleSummaryRecord
 import app.hononeko.miru.persistence.model.SessionFinalizationOutcome
 import app.hononeko.miru.persistence.model.SessionFinalizationRequest
 import app.hononeko.miru.persistence.model.ShowTargetLookup
+import app.hononeko.miru.persistence.model.SlugUpdate
 import app.hononeko.miru.persistence.model.StaleMediaItemRecord
 import app.hononeko.miru.persistence.model.StaleMediaReportRecord
 import app.hononeko.miru.persistence.model.StaleMediaSort
@@ -185,6 +187,8 @@ fun repositoryContractSpec(handleProvider: () -> DatabaseHandle): TestFactory =
         mediaServerTests { ctx }
         mediaServerExclusiveCredentialTests { ctx }
         mediaServerExternalUrlTests { ctx }
+        mediaServerSlugGenerationTests { ctx }
+        mediaServerSlugUpdateTests { ctx }
         userTests { ctx }
         userAliasInvariantTests { ctx }
         activeSessionTests { ctx }
@@ -248,17 +252,19 @@ private fun FunSpecRootScope.mediaServerTests(ctxProvider: () -> ContractContext
             val ctx = ctxProvider()
             val s1 = sampleServer(id = "srv-1", name = "Home Plex", machineId = "mach-1", createdAtMs = 100L, updatedAtMs = 100L)
             val s2 = sampleServer(id = "srv-2", name = "Backup Plex", machineId = "mach-2", createdAtMs = 200L, updatedAtMs = 200L)
+            val expectedS1 = s1.copy(slug = "home-plex")
+            val expectedS2 = s2.copy(slug = "backup-plex")
 
-            ctx.servers.upsert(s1).shouldBeRight() shouldBe s1
-            ctx.servers.upsert(s2).shouldBeRight() shouldBe s2
+            ctx.servers.upsert(s1).shouldBeRight() shouldBe expectedS1
+            ctx.servers.upsert(s2).shouldBeRight() shouldBe expectedS2
 
-            ctx.servers.findById("srv-1").shouldBeRight() shouldBe s1
-            ctx.servers.findByMachineId("mach-2").shouldBeRight() shouldBe s2
-            ctx.servers.findAll().shouldBeRight() shouldContainExactly listOf(s1, s2)
+            ctx.servers.findById("srv-1").shouldBeRight() shouldBe expectedS1
+            ctx.servers.findByMachineId("mach-2").shouldBeRight() shouldBe expectedS2
+            ctx.servers.findAll().shouldBeRight() shouldContainExactly listOf(expectedS1, expectedS2)
 
             val renamed = s1.copy(name = "Renamed Plex", baseUrl = "https://plex.internal:32400", updatedAtMs = 500L)
             val updated = ctx.servers.upsert(renamed).shouldBeRight()
-            updated shouldBe renamed
+            updated shouldBe renamed.copy(slug = "home-plex")
 
             val duplicateMachine =
                 sampleServer(
@@ -294,8 +300,9 @@ private fun FunSpecRootScope.mediaServerTests(ctxProvider: () -> ContractContext
                 )
             withCreds.toString() shouldNotContain "v1:ivdata.ciphertextdata"
 
-            ctx.servers.upsert(withCreds).shouldBeRight() shouldBe withCreds
-            ctx.servers.findById("srv-cred").shouldBeRight() shouldBe withCreds
+            val expectedWithCreds = withCreds.copy(slug = "oauth-plex")
+            ctx.servers.upsert(withCreds).shouldBeRight() shouldBe expectedWithCreds
+            ctx.servers.findById("srv-cred").shouldBeRight() shouldBe expectedWithCreds
 
             // Routine health/metadata upsert by same id with null creds must preserve stored credentials
             val metadataUpsertById =
@@ -373,7 +380,8 @@ private fun FunSpecRootScope.mediaServerExternalUrlTests(ctxProvider: () -> Cont
                     encryptedToken = "v1:iv.ct",
                     clientIdentifier = "cid-ext",
                 )
-            ctx.servers.upsert(initial).shouldBeRight() shouldBe initial
+            val expectedInitial = initial.copy(slug = "external-server")
+            ctx.servers.upsert(initial).shouldBeRight() shouldBe expectedInitial
             ctx.servers.findById("srv-ext").shouldBeRight()?.externalUrl shouldBe "https://media.example.com/plex"
 
             // Upsert by same id with null externalUrl preserves existing externalUrl
@@ -437,6 +445,165 @@ private fun FunSpecRootScope.mediaServerExternalUrlTests(ctxProvider: () -> Cont
             ctx.servers.findById("srv-ext").shouldBeRight()?.externalUrl.shouldBeNull()
 
             ctx.servers.updateExternalUrl("missing-srv", "https://plex.example.com", updatedAtMs = 700L).shouldBeRight().shouldBeNull()
+        }
+    }
+}
+
+private fun FunSpecRootScope.mediaServerSlugGenerationTests(ctxProvider: () -> ContractContext) {
+    context("MediaServerRepository slug lifecycle") {
+        test("auto-generates unique slugs, preserves them across renames and reconnects, and supports slug/id lookups") {
+            val ctx = ctxProvider()
+            val first =
+                ctx.servers
+                    .upsert(
+                        sampleServer(
+                            id = "srv-a",
+                            name = "Living Room Plex",
+                            machineId = "m-a",
+                            createdAtMs = 100L,
+                            updatedAtMs = 100L,
+                        ),
+                    ).shouldBeRight()
+            val second =
+                ctx.servers
+                    .upsert(
+                        sampleServer(
+                            id = "srv-b",
+                            name = "Living Room Plex",
+                            machineId = "m-b",
+                            createdAtMs = 200L,
+                            updatedAtMs = 200L,
+                        ),
+                    ).shouldBeRight()
+            val nonAscii =
+                ctx.servers
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-cjk",
+                            name = "日本語メディア",
+                            serverType = "JELLYFIN",
+                            machineId = "m-cjk",
+                            baseUrl = "http://jf.local:8096",
+                            createdAtMs = 300L,
+                            updatedAtMs = 300L,
+                        ),
+                    ).shouldBeRight()
+            val explicit =
+                ctx.servers
+                    .upsert(
+                        sampleServer(id = "srv-exp", name = "Ignored Name", machineId = "m-exp", createdAtMs = 400L, updatedAtMs = 400L)
+                            .copy(slug = "custom-plex"),
+                    ).shouldBeRight()
+
+            first.slug shouldBe "living-room-plex"
+            second.slug shouldBe "living-room-plex-2"
+            nonAscii.slug shouldBe "jellyfin"
+            explicit.slug shouldBe "custom-plex"
+            first.toString() shouldBe
+                "MediaServerRecord(id=srv-a, slug=living-room-plex, name=Living Room Plex, serverType=PLEX, " +
+                "machineId=m-a, baseUrl=http://plex.local:32400, externalUrl=null, encryptedToken=null, " +
+                "clientIdentifier=null, createdAtMs=100, updatedAtMs=100)"
+
+            // Reconnect by machineId with new id and renamed display name preserves both id and slug.
+            val reconnected =
+                ctx.servers
+                    .upsertExclusiveStoredCredentials(
+                        sampleServer(id = "srv-ignored", name = "Brand New Name", machineId = "m-a", createdAtMs = 999L, updatedAtMs = 500L)
+                            .copy(slug = "should-not-overwrite", encryptedToken = "enc-tok"),
+                    ).shouldBeRight()
+            reconnected.id shouldBe "srv-a"
+            reconnected.slug shouldBe "living-room-plex"
+            reconnected.name shouldBe "Brand New Name"
+
+            // Explicit duplicate slug on a brand-new server fails unique constraint.
+            val dupErr =
+                ctx.servers
+                    .upsert(
+                        sampleServer(id = "srv-dup", name = "Another", machineId = "m-dup", createdAtMs = 600L, updatedAtMs = 600L)
+                            .copy(slug = "custom-plex"),
+                    ).shouldBeLeft()
+            isUniqueConstraintViolation(dupErr.cause) shouldBe true
+
+            // Lookup by slug and by id-or-slug (case-insensitive for slug, blank returns null).
+            ctx.servers.findBySlug("living-room-plex").shouldBeRight()?.id shouldBe "srv-a"
+            ctx.servers.findBySlug("  LIVING-ROOM-PLEX-2 ").shouldBeRight()?.id shouldBe "srv-b"
+            ctx.servers.findBySlug("   ").shouldBeRight().shouldBeNull()
+            ctx.servers.findBySlug("missing").shouldBeRight().shouldBeNull()
+
+            ctx.servers.findByIdOrSlug("srv-a").shouldBeRight()?.id shouldBe "srv-a"
+            ctx.servers.findByIdOrSlug("CUSTOM-PLEX").shouldBeRight()?.id shouldBe "srv-exp"
+            ctx.servers.findByIdOrSlug("   ").shouldBeRight().shouldBeNull()
+            ctx.servers.findByIdOrSlug("nonexistent").shouldBeRight().shouldBeNull()
+        }
+    }
+}
+
+private fun FunSpecRootScope.mediaServerSlugUpdateTests(ctxProvider: () -> ContractContext) {
+    context("MediaServerRepository slug updates") {
+        test("updateSlug and updateSettings perform partial and combined updates and reject duplicate slugs") {
+            val ctx = ctxProvider()
+            val s1 =
+                ctx.servers
+                    .upsert(
+                        sampleServer(id = "srv-u1", name = "Main Plex", machineId = "m-u1", createdAtMs = 100L, updatedAtMs = 100L)
+                            .copy(externalUrl = "https://plex.example.com"),
+                    ).shouldBeRight()
+            val s2 =
+                ctx.servers
+                    .upsert(sampleServer(id = "srv-u2", name = "Backup Plex", machineId = "m-u2", createdAtMs = 200L, updatedAtMs = 200L))
+                    .shouldBeRight()
+
+            s1.slug shouldBe "main-plex"
+            s2.slug shouldBe "backup-plex"
+
+            // Updating slug alone preserves externalUrl.
+            val slugOnly = ctx.servers.updateSlug("srv-u1", "plex-primary", 300L).shouldBeRight().shouldNotBeNull()
+            slugOnly.slug shouldBe "plex-primary"
+            slugOnly.externalUrl shouldBe "https://plex.example.com"
+            ctx.servers.findBySlug("main-plex").shouldBeRight().shouldBeNull()
+            ctx.servers.findBySlug("plex-primary").shouldBeRight()?.id shouldBe "srv-u1"
+
+            // Updating externalUrl alone via updateSettings preserves customized slug.
+            val extOnly =
+                ctx.servers
+                    .updateSettings(
+                        id = "srv-u1",
+                        externalUrl = ExternalUrlUpdate.Set("https://plex2.example.com"),
+                        slug = SlugUpdate.Unchanged,
+                        updatedAtMs = 400L,
+                    ).shouldBeRight()
+                    .shouldNotBeNull()
+            extOnly.slug shouldBe "plex-primary"
+            extOnly.externalUrl shouldBe "https://plex2.example.com"
+
+            // Combined update changes both atomically (including clearing externalUrl).
+            val both =
+                ctx.servers
+                    .updateSettings(
+                        id = "srv-u1",
+                        externalUrl = ExternalUrlUpdate.Set(null),
+                        slug = SlugUpdate.Set("plex-prod"),
+                        updatedAtMs = 500L,
+                    ).shouldBeRight()
+                    .shouldNotBeNull()
+            both.slug shouldBe "plex-prod"
+            both.externalUrl.shouldBeNull()
+
+            // No-op updateSettings returns current record without mutating.
+            val noop =
+                ctx.servers
+                    .updateSettings("srv-u1", ExternalUrlUpdate.Unchanged, SlugUpdate.Unchanged, 600L)
+                    .shouldBeRight()
+                    .shouldNotBeNull()
+            noop.slug shouldBe "plex-prod"
+            noop.updatedAtMs shouldBe 500L
+
+            // Missing id returns null.
+            ctx.servers.updateSlug("srv-missing", "fresh-slug", 700L).shouldBeRight().shouldBeNull()
+
+            // Duplicate slug raises unique constraint violation.
+            val conflictErr = ctx.servers.updateSlug("srv-u2", "plex-prod", 800L).shouldBeLeft()
+            isUniqueConstraintViolation(conflictErr.cause) shouldBe true
         }
     }
 }

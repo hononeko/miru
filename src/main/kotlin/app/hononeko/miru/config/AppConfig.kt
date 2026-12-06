@@ -13,6 +13,7 @@ import org.slf4j.LoggerFactory
 import java.net.URI
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.attribute.PosixFilePermissions
 
 enum class AuthMode {
     LOCAL,
@@ -345,13 +346,15 @@ fun resolveTautulliImportStagingDir(config: AppConfig): Path {
 
 private val artworkCacheDirLogger = LoggerFactory.getLogger("app.hononeko.miru.config.ArtworkDiskCacheDir")
 private const val TMPFS_FILESYSTEM_TYPE = "tmpfs"
+private val OWNER_ONLY_DIR_ATTR = PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------"))
+private val OWNER_ONLY_FILE_ATTR = PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------"))
 
 /**
  * Resolves the directory used for Miru's L2 bounded disk artwork cache.
  *
  * Returns `null` when `ARTWORK_CACHE_DISK_MAX_MB == 0` or when no writable non-`tmpfs` directory
  * can be found (preventing unreclaimable `shmem` cgroup OOMs on Docker Compose PostgreSQL setups
- * with `read_only: true` and `tmpfs: /tmp`).
+ * with `read_only: true` and `tmpfs: /tmp`, and avoiding shared system temp directories).
  */
 fun resolveArtworkDiskCacheDir(
     config: AppConfig,
@@ -390,16 +393,10 @@ fun resolveArtworkDiskCacheDir(
     }
 
     // PostgreSQL (or in-memory SQLite): prefer K8s disk-backed /data emptyDir so /tmp stays free
-    // for Tautulli DB staging, then non-tmpfs java.io.tmpdir; never auto-default to tmpfs.
-    val candidates =
-        listOf(
-            defaultDataDir.toAbsolutePath().normalize().resolve("cache").resolve("artwork"),
-            Path.of(System.getProperty("java.io.tmpdir")).toAbsolutePath().normalize().resolve("miru-artwork-cache"),
-        )
-    for (candidate in candidates) {
-        if (canUseNonTmpfsCacheDir(candidate, fileStoreTypeResolver)) {
-            return candidate
-        }
+    // for Tautulli DB staging; never auto-default to tmpfs or the shared system temp directory.
+    val defaultDataCandidate = defaultDataDir.toAbsolutePath().normalize().resolve("cache").resolve("artwork")
+    if (canUseNonTmpfsCacheDir(defaultDataCandidate, fileStoreTypeResolver)) {
+        return defaultDataCandidate
     }
 
     artworkCacheDirLogger.info(
@@ -437,14 +434,23 @@ private fun canUseNonTmpfsCacheDir(
         return false
     }
     return try {
-        Files.createDirectories(candidate)
+        try {
+            Files.createDirectories(candidate, OWNER_ONLY_DIR_ATTR)
+        } catch (_: UnsupportedOperationException) {
+            Files.createDirectories(candidate)
+        }
         if (!Files.isDirectory(candidate) || !Files.isWritable(candidate)) {
             return false
         }
         if (isTmpfsMount(candidate, fileStoreTypeResolver)) {
             return false
         }
-        val probe = Files.createTempFile(candidate, ".write-probe-", ".tmp")
+        val probe =
+            try {
+                Files.createTempFile(candidate, ".write-probe-", ".tmp", OWNER_ONLY_FILE_ATTR)
+            } catch (_: UnsupportedOperationException) {
+                Files.createTempFile(candidate, ".write-probe-", ".tmp")
+            }
         Files.deleteIfExists(probe)
         true
     } catch (_: Exception) {

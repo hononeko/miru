@@ -15,6 +15,7 @@ import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import java.nio.file.Files
 import java.nio.file.attribute.FileTime
+import java.nio.file.attribute.PosixFilePermissions
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.time.Duration.Companion.seconds
@@ -352,14 +353,28 @@ class DiskAndTieredArtworkCacheTest :
                     fileStoreTypeResolver = { "ext4" },
                 ) shouldBe sqliteDir.resolve("cache").resolve("artwork").toAbsolutePath().normalize()
 
-                // PostgreSQL prefers non-tmpfs defaultDataDir/cache/artwork
+                // PostgreSQL prefers non-tmpfs defaultDataDir/cache/artwork with owner-only permissions
                 val pgDataDir = tempRoot.resolve("pg-data")
                 Files.createDirectories(pgDataDir)
+                val pgCacheDir =
+                    resolveArtworkDiskCacheDir(
+                        appConfig(db = DatabaseConfig.Postgres("jdbc:postgresql://pg/miru", "miru", "pw")),
+                        fileStoreTypeResolver = { "ext4" },
+                        defaultDataDir = pgDataDir,
+                    )
+                pgCacheDir shouldBe pgDataDir.resolve("cache").resolve("artwork").toAbsolutePath().normalize()
+                if (pgCacheDir != null && pgCacheDir.fileSystem.supportedFileAttributeViews().contains("posix")) {
+                    Files.getPosixFilePermissions(pgCacheDir) shouldBe PosixFilePermissions.fromString("rwx------")
+                }
+
+                // PostgreSQL refuses auto-defaulting when defaultDataDir is not writable (never falls back to java.io.tmpdir)
+                val blockedDataPath = tempRoot.resolve("blocked-data-file")
+                Files.writeString(blockedDataPath, "not-a-directory")
                 resolveArtworkDiskCacheDir(
                     appConfig(db = DatabaseConfig.Postgres("jdbc:postgresql://pg/miru", "miru", "pw")),
                     fileStoreTypeResolver = { "ext4" },
-                    defaultDataDir = pgDataDir,
-                ) shouldBe pgDataDir.resolve("cache").resolve("artwork").toAbsolutePath().normalize()
+                    defaultDataDir = blockedDataPath,
+                ).shouldBeNull()
 
                 // PostgreSQL refuses auto-defaulting when every candidate is tmpfs
                 resolveArtworkDiskCacheDir(
@@ -367,6 +382,31 @@ class DiskAndTieredArtworkCacheTest :
                     fileStoreTypeResolver = { "tmpfs" },
                     defaultDataDir = pgDataDir,
                 ).shouldBeNull()
+
+                // DiskArtworkCache creates root dir, shard dirs, and cache files with owner-only POSIX perms
+                val permsRoot = tempRoot.resolve("posix-perms-cache")
+                val disk =
+                    DiskArtworkCache
+                        .open(
+                            rootDir = permsRoot,
+                            maxBytes = 1024 * 1024,
+                            ttlMs = 60_000L,
+                            clock = { 1_000_000L },
+                        ).shouldNotBeNull()
+                try {
+                    disk.put("media:srv-1:42:thumb:w=320", sampleEntry())
+                    if (permsRoot.fileSystem.supportedFileAttributeViews().contains("posix")) {
+                        Files.getPosixFilePermissions(permsRoot) shouldBe PosixFilePermissions.fromString("rwx------")
+                        val macFile =
+                            Files.walk(permsRoot).use { stream ->
+                                stream.filter { it.fileName.toString().endsWith(".mac") }.findFirst().orElse(null)
+                            }.shouldNotBeNull()
+                        Files.getPosixFilePermissions(macFile.parent) shouldBe PosixFilePermissions.fromString("rwx------")
+                        Files.getPosixFilePermissions(macFile) shouldBe PosixFilePermissions.fromString("rw-------")
+                    }
+                } finally {
+                    disk.close()
+                }
             } finally {
                 tempRoot.toFile().deleteRecursively()
             }

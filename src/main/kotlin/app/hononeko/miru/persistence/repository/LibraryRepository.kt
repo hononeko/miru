@@ -1273,7 +1273,7 @@ class ExposedLibraryRepository(
                         UsersTable.serverId,
                         UsersTable.externalUserId,
                         UsersTable.isAdmin,
-                    ).where { UsersTable.id inList mediaUserIds }
+                    ).where { (UsersTable.id inList mediaUserIds) and UsersTable.deactivatedAtMs.isNull() }
                     .toList()
 
             if (userRows.isEmpty()) {
@@ -1336,7 +1336,8 @@ class ExposedLibraryRepository(
             return Either.Right(emptySet())
         }
         return readDatabase.exposedReadQuery("library_find_sections_by_rating_key") {
-            val result = linkedSetOf<Pair<String, String>>()
+            val livePairs = linkedSetOf<Pair<String, String>>()
+            val liveServerIds = linkedSetOf<String>()
 
             MediaItemsCacheTable
                 .select(MediaItemsCacheTable.serverId, MediaItemsCacheTable.sectionKey)
@@ -1345,7 +1346,8 @@ class ExposedLibraryRepository(
                     val serverId = row[MediaItemsCacheTable.serverId].trim()
                     val sectionKey = row[MediaItemsCacheTable.sectionKey].trim()
                     if (serverId.isNotEmpty() && sectionKey.isNotEmpty()) {
-                        result += serverId to sectionKey
+                        livePairs += serverId to sectionKey
+                        liveServerIds += serverId
                     }
                 }
 
@@ -1356,6 +1358,24 @@ class ExposedLibraryRepository(
                     val serverId = row[MediaItemsCacheTable.serverId].trim()
                     val sectionKey = row[MediaItemsCacheTable.sectionKey].trim()
                     if (serverId.isNotEmpty() && sectionKey.isNotEmpty()) {
+                        livePairs += serverId to sectionKey
+                        liveServerIds += serverId
+                    }
+                }
+
+            val result = linkedSetOf<Pair<String, String>>()
+            result.addAll(livePairs)
+
+            // Only consult active sessions and playback history for servers that have no authoritative
+            // live media_items_cache row for this ratingKey, so moving/recycling keys into a restricted
+            // library section cannot inherit stale shared-section authorization from history.
+            ActiveSessionsTable
+                .select(ActiveSessionsTable.serverId, ActiveSessionsTable.librarySectionKey)
+                .where { ActiveSessionsTable.ratingKey eq trimmedKey }
+                .forEach { row ->
+                    val serverId = row[ActiveSessionsTable.serverId].trim()
+                    val sectionKey = row[ActiveSessionsTable.librarySectionKey]?.trim().orEmpty()
+                    if (serverId.isNotEmpty() && sectionKey.isNotEmpty() && serverId !in liveServerIds) {
                         result += serverId to sectionKey
                     }
                 }
@@ -1366,18 +1386,7 @@ class ExposedLibraryRepository(
                 .forEach { row ->
                     val serverId = row[PlaybackHistoryTable.serverId].trim()
                     val sectionKey = row[PlaybackHistoryTable.librarySectionKey]?.trim().orEmpty()
-                    if (serverId.isNotEmpty() && sectionKey.isNotEmpty()) {
-                        result += serverId to sectionKey
-                    }
-                }
-
-            ActiveSessionsTable
-                .select(ActiveSessionsTable.serverId, ActiveSessionsTable.librarySectionKey)
-                .where { ActiveSessionsTable.ratingKey eq trimmedKey }
-                .forEach { row ->
-                    val serverId = row[ActiveSessionsTable.serverId].trim()
-                    val sectionKey = row[ActiveSessionsTable.librarySectionKey]?.trim().orEmpty()
-                    if (serverId.isNotEmpty() && sectionKey.isNotEmpty()) {
+                    if (serverId.isNotEmpty() && sectionKey.isNotEmpty() && serverId !in liveServerIds) {
                         result += serverId to sectionKey
                     }
                 }

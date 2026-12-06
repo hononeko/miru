@@ -80,17 +80,20 @@ class MediaDetailsService(
                         raise(accessResult.value)
                     }
                 }
-            if (archivedOnly) {
-                return@either buildArchivedFallback(
-                    principal = principal,
+            tryEarlyArchivedOrRejectServer(
+                principal = principal,
+                ratingKey = ratingKey,
+                requestedServerId = normalizedServerId,
+                archivedOnly = archivedOnly,
+                preloadedAccess = preloadedAccess,
+            ).bind()?.let { return@either it }
+
+            val fetched =
+                fetchDetailsAcrossServers(
                     ratingKey = ratingKey,
                     requestedServerId = normalizedServerId,
                     preloadedAccess = preloadedAccess,
-                ).bind()
-            }
-
-            val fetched =
-                fetchDetailsAcrossServers(ratingKey = ratingKey, requestedServerId = normalizedServerId)
+                )
             val (resolvedServerId, details) =
                 when (fetched) {
                     is Either.Right -> fetched.value
@@ -393,9 +396,38 @@ class MediaDetailsService(
             )
         }
 
+    private suspend fun tryEarlyArchivedOrRejectServer(
+        principal: MiruPrincipal,
+        ratingKey: String,
+        requestedServerId: String?,
+        archivedOnly: Boolean,
+        preloadedAccess: ResolvedLibraryAccess?,
+    ): Either<MiruError, MediaDetailsResponse?> =
+        either {
+            if (archivedOnly) {
+                return@either buildArchivedFallback(
+                    principal = principal,
+                    ratingKey = ratingKey,
+                    requestedServerId = requestedServerId,
+                    preloadedAccess = preloadedAccess,
+                ).bind()
+            }
+            if (preloadedAccess == null || requestedServerId == null || preloadedAccess.hasAnyAccessToServer(requestedServerId)) {
+                return@either null
+            }
+            val archived =
+                tryArchivedFallbackWithoutLiveAccess(
+                    principal = principal,
+                    ratingKey = ratingKey,
+                    requestedServerId = requestedServerId,
+                ).bind()
+            archived ?: raise(MiruError.Forbidden("Access to media '$ratingKey' is forbidden"))
+        }
+
     private suspend fun fetchDetailsAcrossServers(
         ratingKey: String,
         requestedServerId: String?,
+        preloadedAccess: ResolvedLibraryAccess? = null,
     ): Either<MiruError, Pair<String?, MediaItemDetails>> =
         either {
             if (requestedServerId != null) {
@@ -417,6 +449,7 @@ class MediaDetailsService(
                         .orEmpty()
                         .map { it.first }
                         .distinct()
+                        .filter { serverId -> preloadedAccess == null || preloadedAccess.hasAnyAccessToServer(serverId) }
                 for (dbServerId in dbServerIds) {
                     val candidateAdapter = adapterForServer(dbServerId) ?: continue
                     val result = candidateAdapter.fetchMediaDetails(ratingKey)
@@ -426,9 +459,17 @@ class MediaDetailsService(
                 }
             }
 
-            val candidates =
+            val allCandidates =
                 allServerAdaptersProvider?.invoke()?.takeIf { it.isNotEmpty() }
                     ?: listOf(null to mediaServerAdapter)
+            val candidates =
+                if (preloadedAccess != null) {
+                    allCandidates.filter { (candidateServerId, _) ->
+                        candidateServerId == null || preloadedAccess.hasAnyAccessToServer(candidateServerId)
+                    }
+                } else {
+                    allCandidates
+                }
             var lastError: MiruError? = null
             var nonNotFoundError: MiruError? = null
             for ((candidateServerId, candidateAdapter) in candidates) {

@@ -564,7 +564,7 @@ class WrappedHighlightsCalculatorTest :
             val dto = result.toDto(mapOf(("srv-1" to "m-all") to true), fallbackServerId = null).shouldNotBeNull()
             dto.standoutPick.shouldNotBeNull().let {
                 it.mediaAvailable shouldBe true
-                it.thumbUrl shouldBe "/api/v1/media/m-all/thumb?serverId=srv-1"
+                it.thumbUrl shouldBe "/api/v1/media/m-all/thumb?serverId=srv-1&v=6b86b273ff34"
             }
             dto.instantWatch.shouldNotBeNull().mediaAvailable shouldBe true
             dto.longestUnbroken.shouldNotBeNull().mediaAvailable shouldBe true

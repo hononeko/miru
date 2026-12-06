@@ -518,6 +518,17 @@
         "tmpDir": { "type": "string" }
       }
     },
+    "artworkCache": {
+      "type": "object",
+      "properties": {
+        "memoryMaxMb": { "type": "integer", "minimum": 0, "maximum": 512 },
+        "memoryTtlSeconds": { "type": "integer", "minimum": 60, "maximum": 604800 },
+        "negativeTtlSeconds": { "type": "integer", "minimum": 0, "maximum": 3600 },
+        "diskMaxMb": { "type": "integer", "minimum": 0, "maximum": 4096 },
+        "diskTtlSeconds": { "type": "integer", "minimum": 60, "maximum": 2592000 },
+        "diskDir": { "type": "string" }
+      }
+    },
     "metrics": {
       "type": "object",
       "properties": {

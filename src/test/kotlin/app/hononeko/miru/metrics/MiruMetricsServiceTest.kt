@@ -15,6 +15,9 @@ import app.hononeko.miru.adapter.MediaUserLibraryAccess
 import app.hononeko.miru.adapter.ServerIdentity
 import app.hononeko.miru.adapter.ServerWebsocketReconnectEvent
 import app.hononeko.miru.adapter.ServerWebsocketStateEvent
+import app.hononeko.miru.artwork.ArtworkCacheLookupResult
+import app.hononeko.miru.artwork.ArtworkCacheTier
+import app.hononeko.miru.artwork.ArtworkCacheTierStats
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.library.LibraryStatsCollector
@@ -561,6 +564,35 @@ class MiruMetricsServiceTest :
             }
         }
 
+        test("counts artwork cache lookups and reports live per-tier bytes and entries gauges") {
+            val stats =
+                mutableMapOf(
+                    ArtworkCacheTier.L1 to ArtworkCacheTierStats(bytes = 4_096L, entries = 3),
+                    ArtworkCacheTier.L2 to ArtworkCacheTierStats(bytes = 65_536L, entries = 12),
+                )
+            val service = MiruMetricsService(artworkCacheStatsProvider = { tier -> stats.getValue(tier) })
+            try {
+                service.recordArtworkCacheLookup(ArtworkCacheTier.L1, ArtworkCacheLookupResult.HIT)
+                service.recordArtworkCacheLookup(ArtworkCacheTier.L1, ArtworkCacheLookupResult.MISS)
+                service.recordArtworkCacheLookup(ArtworkCacheTier.L1, ArtworkCacheLookupResult.NEGATIVE_HIT)
+                service.recordArtworkCacheLookup(ArtworkCacheTier.L2, ArtworkCacheLookupResult.HIT)
+                service.recordArtworkCacheLookup(ArtworkCacheTier.L2, ArtworkCacheLookupResult.ERROR)
+
+                val out = service.scrape()
+                out shouldContain """miru_artwork_cache_requests_total{result="hit",tier="l1"} 1.0"""
+                out shouldContain """miru_artwork_cache_requests_total{result="miss",tier="l1"} 1.0"""
+                out shouldContain """miru_artwork_cache_requests_total{result="negative_hit",tier="l1"} 1.0"""
+                out shouldContain """miru_artwork_cache_requests_total{result="hit",tier="l2"} 1.0"""
+                out shouldContain """miru_artwork_cache_requests_total{result="error",tier="l2"} 1.0"""
+                out shouldContain """miru_artwork_cache_bytes{tier="l1"} 4096.0"""
+                out shouldContain """miru_artwork_cache_bytes{tier="l2"} 65536.0"""
+                out shouldContain """miru_artwork_cache_entries{tier="l1"} 3.0"""
+                out shouldContain """miru_artwork_cache_entries{tier="l2"} 12.0"""
+            } finally {
+                service.close()
+            }
+        }
+
         test("classifies video-copy audio-only transcodes as direct_stream and track audio transcodes without hw_transcode") {
             val service = MiruMetricsService(serverNameByIdProvider = { "Home Plex" })
             try {
@@ -649,6 +681,9 @@ class MiruMetricsServiceTest :
                     MiruMetricsService.METRIC_WEBSOCKET_RECONNECTS_TOTAL,
                     MiruMetricsService.METRIC_STATS_CACHE_HITS_TOTAL,
                     MiruMetricsService.METRIC_STATS_CACHE_MISSES_TOTAL,
+                    MiruMetricsService.METRIC_ARTWORK_CACHE_REQUESTS_TOTAL,
+                    MiruMetricsService.METRIC_ARTWORK_CACHE_BYTES,
+                    MiruMetricsService.METRIC_ARTWORK_CACHE_ENTRIES,
                 )
             val referencedMiruMetrics =
                 Regex("""\bmiru_[a-z0-9_]+\b""")

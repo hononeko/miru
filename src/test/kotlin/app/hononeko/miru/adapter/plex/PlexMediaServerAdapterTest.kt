@@ -2,6 +2,7 @@ package app.hononeko.miru.adapter.plex
 
 import app.hononeko.miru.adapter.ActiveStreamSnapshot
 import app.hononeko.miru.adapter.ArtworkData
+import app.hononeko.miru.adapter.ArtworkFetchOptions
 import app.hononeko.miru.adapter.LibraryItemType
 import app.hononeko.miru.adapter.LibraryItemsPage
 import app.hononeko.miru.adapter.LibrarySectionInfo
@@ -914,6 +915,31 @@ class PlexMediaServerAdapterTest :
             requests[1].url.parameters["height"] shouldBe "240"
             requests[1].url.parameters["minSize"] shouldBe "0"
             requests[1].url.parameters["upscale"] shouldBe "0"
+        }
+
+        test("fetchArtwork forwards WebP-first Accept header when preferWebp is enabled without format query param") {
+            val webpBytes = byteArrayOf(0x52, 0x49, 0x46, 0x46)
+            val (adapter, requests) =
+                adapterWithMock { request ->
+                    respond(
+                        content = webpBytes,
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "image/webp"),
+                    )
+                }
+
+            adapter
+                .fetchArtwork(
+                    path = "/library/metadata/10345/thumb",
+                    width = 320,
+                    height = null,
+                    options = ArtworkFetchOptions(preferWebp = true, quality = 78),
+                ).shouldBeRight()
+                .contentType shouldBe "image/webp"
+
+            requests shouldHaveSize 1
+            requests[0].headers[HttpHeaders.Accept] shouldBe "image/webp, image/jpeg, image/*;q=0.8"
+            requests[0].url.parameters["format"] shouldBe null
         }
 
         test("maps 401, 403, 404, 500, timeouts, and malformed JSON without leaking X-Plex-Token") {

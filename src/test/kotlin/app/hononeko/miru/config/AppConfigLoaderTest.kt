@@ -1171,4 +1171,59 @@ class AppConfigLoaderTest :
                 }
             }
         }
+
+        test("parses and validates ARTWORK_CACHE_* settings with defaults and bounds") {
+            val baseEnv =
+                mapOf(
+                    "AUTH_MODE" to "none",
+                )
+            val defaults = AppConfigLoader.load(env = baseEnv).shouldBeRight().artworkCache
+            defaults.maxMegabytes shouldBe ArtworkCacheConfig.DEFAULT_MAX_MEGABYTES
+            defaults.ttlSeconds shouldBe ArtworkCacheConfig.DEFAULT_TTL_SECONDS
+            defaults.negativeTtlSeconds shouldBe ArtworkCacheConfig.DEFAULT_NEGATIVE_TTL_SECONDS
+            defaults.diskMaxMegabytes shouldBe ArtworkCacheConfig.DEFAULT_DISK_MAX_MEGABYTES
+            defaults.diskTtlSeconds shouldBe ArtworkCacheConfig.DEFAULT_DISK_TTL_SECONDS
+            defaults.diskDir shouldBe null
+
+            val custom =
+                AppConfigLoader
+                    .load(
+                        env =
+                            baseEnv +
+                                mapOf(
+                                    "ARTWORK_CACHE_MAX_MB" to "32",
+                                    "ARTWORK_CACHE_TTL_SECONDS" to "3600",
+                                    "ARTWORK_CACHE_NEGATIVE_TTL_SECONDS" to "120",
+                                    "ARTWORK_CACHE_DISK_MAX_MB" to "256",
+                                    "ARTWORK_CACHE_DISK_TTL_SECONDS" to "86400",
+                                    "ARTWORK_CACHE_DISK_DIR" to "/var/cache/miru-art",
+                                ),
+                    ).shouldBeRight()
+                    .artworkCache
+            custom.maxMegabytes shouldBe 32
+            custom.ttlSeconds shouldBe 3600
+            custom.negativeTtlSeconds shouldBe 120
+            custom.diskMaxMegabytes shouldBe 256
+            custom.diskTtlSeconds shouldBe 86400
+            custom.diskDir shouldBe "/var/cache/miru-art"
+
+            val invalid =
+                AppConfigLoader
+                    .load(
+                        env =
+                            baseEnv +
+                                mapOf(
+                                    "ARTWORK_CACHE_MAX_MB" to "9999",
+                                    "ARTWORK_CACHE_TTL_SECONDS" to "5",
+                                    "ARTWORK_CACHE_NEGATIVE_TTL_SECONDS" to "-1",
+                                    "ARTWORK_CACHE_DISK_MAX_MB" to "5000",
+                                    "ARTWORK_CACHE_DISK_TTL_SECONDS" to "10",
+                                ),
+                    ).shouldBeLeft()
+            invalid.fieldErrors shouldContainKey "ARTWORK_CACHE_MAX_MB"
+            invalid.fieldErrors shouldContainKey "ARTWORK_CACHE_TTL_SECONDS"
+            invalid.fieldErrors shouldContainKey "ARTWORK_CACHE_NEGATIVE_TTL_SECONDS"
+            invalid.fieldErrors shouldContainKey "ARTWORK_CACHE_DISK_MAX_MB"
+            invalid.fieldErrors shouldContainKey "ARTWORK_CACHE_DISK_TTL_SECONDS"
+        }
     })

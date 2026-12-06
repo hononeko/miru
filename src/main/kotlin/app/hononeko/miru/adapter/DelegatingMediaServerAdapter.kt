@@ -99,6 +99,14 @@ class DelegatingMediaServerAdapter(
     ): Either<MiruError, ArtworkData> =
         withDelegate { it.fetchArtwork(path, width, height) }
 
+    override suspend fun fetchArtwork(
+        path: String,
+        width: Int?,
+        height: Int?,
+        options: ArtworkFetchOptions,
+    ): Either<MiruError, ArtworkData> =
+        withDelegate { it.fetchArtwork(path, width, height, options) }
+
     override suspend fun fetchScaledImage(
         source: String,
         maxDimension: Int,

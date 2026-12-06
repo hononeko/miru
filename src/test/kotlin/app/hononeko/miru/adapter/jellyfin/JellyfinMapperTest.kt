@@ -446,7 +446,7 @@ class JellyfinMapperTest :
             episodeFallback.studio shouldBe "Netflix"
             episodeFallback.genres shouldContainExactly listOf("Sci-Fi")
             episodeFallback.directors shouldContainExactly listOf("Baran bo Odar")
-            episodeFallback.thumbPath shouldBe "/Items/sr-9/Images/Primary"
+            episodeFallback.thumbPath shouldBe "/Items/sr-9/Images/Primary?tag=sp-tag"
             episodeFallback.artPath shouldBe "/Items/sr-9/Images/Backdrop"
             episodeFallback.technical.shouldBeNull()
             episodeFallback.series.shouldNotBeNull().apply {

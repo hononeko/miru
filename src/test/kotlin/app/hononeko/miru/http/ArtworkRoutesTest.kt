@@ -11,7 +11,9 @@ import app.hononeko.miru.adapter.plex.createPlexHttpClient
 import app.hononeko.miru.artwork.ArtworkKind
 import app.hononeko.miru.artwork.ArtworkProxyService
 import app.hononeko.miru.artwork.BoundedArtworkCache
+import app.hononeko.miru.artwork.DiskArtworkCache
 import app.hononeko.miru.artwork.DnsResolver
+import app.hononeko.miru.artwork.TieredArtworkCache
 import app.hononeko.miru.artwork.createAvatarHttpClient
 import app.hononeko.miru.auth.Argon2Params
 import app.hononeko.miru.auth.Argon2idPasswordHasher
@@ -346,12 +348,29 @@ class ArtworkRoutesTest :
                     firstThumb.status shouldBe HttpStatusCode.OK
                     firstThumb.bodyAsBytes() shouldBe thumbBytes
                     firstThumb.headers[HttpHeaders.ContentType] shouldBe "image/jpeg"
-                    firstThumb.headers[HttpHeaders.CacheControl] shouldBe "private, max-age=3600"
+                    firstThumb.headers[HttpHeaders.CacheControl] shouldBe "private, max-age=86400, stale-while-revalidate=604800"
+                    firstThumb.headers[HttpHeaders.Vary] shouldBe HttpHeaders.Accept
                     firstThumb.headers["X-Content-Type-Options"] shouldBe "nosniff"
                     val etag = firstThumb.headers[HttpHeaders.ETag].shouldNotBeNull()
                     harness.plexRequests shouldHaveSize 1
 
-                    // Second thumb request is served from cache
+                    // Versioned request emits long-lived immutable Cache-Control and Vary: Accept
+                    val versionedThumb =
+                        client.get("/api/v1/media/42/thumb?w=300&h=450&v=abcdef012345") {
+                            header("X-Api-Key", userKey)
+                        }
+                    versionedThumb.status shouldBe HttpStatusCode.OK
+                    versionedThumb.headers[HttpHeaders.CacheControl] shouldBe "private, max-age=2592000, immutable"
+                    versionedThumb.headers[HttpHeaders.Vary] shouldBe HttpHeaders.Accept
+                    harness.plexRequests shouldHaveSize 2
+
+                    // Invalid version parameter fails validation with 400
+                    client
+                        .get("/api/v1/media/42/thumb?v=../bad") {
+                            header("X-Api-Key", userKey)
+                        }.status shouldBe HttpStatusCode.BadRequest
+
+                    // Second unversioned thumb request is served from cache
                     val cachedThumb =
                         client.get("/api/v1/media/42/thumb?w=300&h=450") {
                             header("X-Api-Key", userKey)
@@ -359,7 +378,7 @@ class ArtworkRoutesTest :
                     cachedThumb.status shouldBe HttpStatusCode.OK
                     cachedThumb.bodyAsBytes() shouldBe thumbBytes
                     cachedThumb.headers[HttpHeaders.ETag] shouldBe etag
-                    harness.plexRequests shouldHaveSize 1
+                    harness.plexRequests shouldHaveSize 2
 
                     // Conditional request returns 304 Not Modified with empty body
                     val notModified =
@@ -369,9 +388,10 @@ class ArtworkRoutesTest :
                         }
                     notModified.status shouldBe HttpStatusCode.NotModified
                     notModified.headers[HttpHeaders.ETag] shouldBe etag
-                    notModified.headers[HttpHeaders.CacheControl] shouldBe "private, max-age=3600"
+                    notModified.headers[HttpHeaders.CacheControl] shouldBe "private, max-age=86400, stale-while-revalidate=604800"
+                    notModified.headers[HttpHeaders.Vary] shouldBe HttpHeaders.Accept
                     notModified.bodyAsBytes().size shouldBe 0
-                    harness.plexRequests shouldHaveSize 1
+                    harness.plexRequests shouldHaveSize 2
 
                     // Non-matching If-None-Match returns 200 OK
                     val mismatched =
@@ -390,7 +410,7 @@ class ArtworkRoutesTest :
                     artResp.status shouldBe HttpStatusCode.OK
                     artResp.bodyAsBytes() shouldBe artBytes
                     artResp.headers[HttpHeaders.ContentType] shouldBe "image/png"
-                    harness.plexRequests shouldHaveSize 2
+                    harness.plexRequests shouldHaveSize 3
                 }
             }
         }
@@ -1155,6 +1175,131 @@ class ArtworkRoutesTest :
                 } finally {
                     kotlinx.coroutines.runBlocking { runtimeManager.stop() }
                 }
+            }
+        }
+
+        test("negative-caches 404 misses, serves L2 disk hits after L1 wipe behind RBAC, and negotiates upstream WebP") {
+            val webpBytes = byteArrayOf(0x52, 0x49, 0x46, 0x46, 0x01, 0x02)
+            val jpegBytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte())
+            val diskDir = Files.createTempDirectory("miru-art-route-l2-")
+            try {
+                createArtworkHarness(
+                    plexHandler = { request ->
+                        when (request.url.encodedPath) {
+                            "/library/metadata/missing404/thumb" -> respond("not found", HttpStatusCode.NotFound)
+                            "/library/metadata/42/thumb" -> {
+                                val wantsWebp = request.headers[HttpHeaders.Accept]?.contains("image/webp") == true
+                                if (wantsWebp) {
+                                    respond(webpBytes, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "image/webp"))
+                                } else {
+                                    respond(jpegBytes, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "image/jpeg"))
+                                }
+                            }
+                            else -> respond("", HttpStatusCode.NotFound)
+                        }
+                    },
+                ).use { harness ->
+                    val (adminKey, _) = seedAuthAndUsers(harness)
+                    val l1 = BoundedArtworkCache(maxBytes = 1024 * 1024L, ttlMs = 60_000L, negativeTtlMs = 60_000L)
+                    val l2 = DiskArtworkCache.open(rootDir = diskDir, maxBytes = 1024 * 1024L, ttlMs = 600_000L).shouldNotBeNull()
+                    val tiered = TieredArtworkCache(l1 = l1, l2 = l2)
+                    val plexAdapter =
+                        PlexMediaServerAdapter(
+                            config = PlexConfig(baseUrl = TEST_PLEX_URL, token = TEST_PLEX_TOKEN),
+                            httpClient =
+                                createPlexHttpClient(
+                                    engine =
+                                        MockEngine { request ->
+                                            harness.plexRequests += request
+                                            when (request.url.encodedPath) {
+                                                "/library/metadata/missing404/thumb" -> respond("not found", HttpStatusCode.NotFound)
+                                                "/library/metadata/42/thumb" -> {
+                                                    val wantsWebp = request.headers[HttpHeaders.Accept]?.contains("image/webp") == true
+                                                    val (body, ct) =
+                                                        if (wantsWebp) webpBytes to "image/webp" else jpegBytes to "image/jpeg"
+                                                    respond(body, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, ct))
+                                                }
+                                                else -> respond("", HttpStatusCode.NotFound)
+                                            }
+                                        },
+                                ),
+                        )
+                    val service =
+                        ArtworkProxyService(
+                            adapter = plexAdapter,
+                            userRepository = harness.userRepo,
+                            libraryRepository = harness.libraryRepo,
+                            tieredCache = tiered,
+                        )
+                    try {
+                        testApplication {
+                            application {
+                                miruModule(
+                                    config = harness.appConfig,
+                                    authService = harness.authService,
+                                    artworkProxyService = service,
+                                )
+                            }
+
+                            // 1. Upstream 404 is negative-cached: second request must not hit Plex again
+                            client
+                                .get("/api/v1/media/missing404/thumb") {
+                                    header("X-Api-Key", adminKey)
+                                }.status shouldBe HttpStatusCode.NotFound
+                            harness.plexRequests shouldHaveSize 1
+
+                            client
+                                .get("/api/v1/media/missing404/thumb") {
+                                    header("X-Api-Key", adminKey)
+                                }.status shouldBe HttpStatusCode.NotFound
+                            harness.plexRequests shouldHaveSize 1
+
+                            // 2. WebP negotiation hits upstream with WebP Accept header; JPEG hits separately
+                            val webpResp =
+                                client.get("/api/v1/media/42/thumb?v=rev123") {
+                                    header("X-Api-Key", adminKey)
+                                    header(HttpHeaders.Accept, "image/webp,image/*;q=0.8")
+                                }
+                            webpResp.status shouldBe HttpStatusCode.OK
+                            webpResp.bodyAsBytes() shouldBe webpBytes
+                            webpResp.headers[HttpHeaders.ContentType] shouldBe "image/webp"
+                            webpResp.headers[HttpHeaders.CacheControl] shouldBe "private, max-age=2592000, immutable"
+                            webpResp.headers[HttpHeaders.Vary] shouldBe HttpHeaders.Accept
+                            harness.plexRequests shouldHaveSize 2
+
+                            val jpegResp =
+                                client.get("/api/v1/media/42/thumb?v=rev123") {
+                                    header("X-Api-Key", adminKey)
+                                    header(HttpHeaders.Accept, "image/jpeg")
+                                }
+                            jpegResp.status shouldBe HttpStatusCode.OK
+                            jpegResp.bodyAsBytes() shouldBe jpegBytes
+                            jpegResp.headers[HttpHeaders.ContentType] shouldBe "image/jpeg"
+                            harness.plexRequests shouldHaveSize 3
+
+                            // 3. Wipe L1 RAM -> next WebP request serves from L2 disk without hitting Plex
+                            l1.clear()
+                            val fromL2 =
+                                client.get("/api/v1/media/42/thumb?v=rev123") {
+                                    header("X-Api-Key", adminKey)
+                                    header(HttpHeaders.Accept, "image/webp")
+                                }
+                            fromL2.status shouldBe HttpStatusCode.OK
+                            fromL2.bodyAsBytes() shouldBe webpBytes
+                            harness.plexRequests shouldHaveSize 3
+
+                            // 4. Invalid ?v= on avatar endpoint returns 400
+                            client
+                                .get("/api/v1/users/u-1/avatar?v=bad/val") {
+                                    header("X-Api-Key", adminKey)
+                                }.status shouldBe HttpStatusCode.BadRequest
+                        }
+                    } finally {
+                        tiered.close()
+                    }
+                }
+            } finally {
+                diskDir.toFile().deleteRecursively()
             }
         }
     })

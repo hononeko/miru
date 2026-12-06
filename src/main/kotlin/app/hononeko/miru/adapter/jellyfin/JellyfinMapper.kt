@@ -582,7 +582,11 @@ private fun mapStreamMedia(
     val grandparentThumbPath =
         when {
             !item.seriesId.isNullOrBlank() && !item.seriesPrimaryImageTag.isNullOrBlank() ->
-                "/Items/${item.seriesId.trim()}/Images/Primary"
+                buildJellyfinImagePath(
+                    itemId = item.seriesId.trim(),
+                    imageType = "Primary",
+                    tag = item.seriesPrimaryImageTag,
+                )
             mediaType == MediaType.TRACK -> {
                 val artistId =
                     item.albumArtists?.firstOrNull { !it.id.isNullOrBlank() }?.id?.trim()
@@ -797,15 +801,15 @@ private fun resolveSubtitleDecision(
 private fun resolvePrimaryImagePath(item: JellyfinBaseItemDto): String? {
     val id = item.id?.trim()?.takeIf { it.isNotEmpty() } ?: return null
     if (item.imageTags?.containsKey("Primary") == true) {
-        return "/Items/$id/Images/Primary"
+        return buildJellyfinImagePath(itemId = id, imageType = "Primary", tag = item.imageTags["Primary"])
     }
     val seriesId = item.seriesId?.trim()?.takeIf { it.isNotEmpty() }
     if (seriesId != null && !item.seriesPrimaryImageTag.isNullOrBlank()) {
-        return "/Items/$seriesId/Images/Primary"
+        return buildJellyfinImagePath(itemId = seriesId, imageType = "Primary", tag = item.seriesPrimaryImageTag)
     }
     val albumId = item.albumId?.trim()?.takeIf { it.isNotEmpty() }
     if (albumId != null && !item.albumPrimaryImageTag.isNullOrBlank()) {
-        return "/Items/$albumId/Images/Primary"
+        return buildJellyfinImagePath(itemId = albumId, imageType = "Primary", tag = item.albumPrimaryImageTag)
     }
     return null
 }
@@ -813,17 +817,35 @@ private fun resolvePrimaryImagePath(item: JellyfinBaseItemDto): String? {
 private fun resolveBackdropImagePath(item: JellyfinBaseItemDto): String? {
     val id = item.id?.trim()?.takeIf { it.isNotEmpty() } ?: return null
     if (!item.backdropImageTags.isNullOrEmpty()) {
-        return "/Items/$id/Images/Backdrop"
+        return buildJellyfinImagePath(itemId = id, imageType = "Backdrop", tag = item.backdropImageTags.firstOrNull())
     }
     val parentBackdropId = item.parentBackdropItemId?.trim()?.takeIf { it.isNotEmpty() }
     if (parentBackdropId != null && !item.parentBackdropImageTags.isNullOrEmpty()) {
-        return "/Items/$parentBackdropId/Images/Backdrop"
+        return buildJellyfinImagePath(
+            itemId = parentBackdropId,
+            imageType = "Backdrop",
+            tag = item.parentBackdropImageTags.firstOrNull(),
+        )
     }
     val seriesId = item.seriesId?.trim()?.takeIf { it.isNotEmpty() }
     if (seriesId != null) {
         return "/Items/$seriesId/Images/Backdrop"
     }
     return null
+}
+
+private fun buildJellyfinImagePath(
+    itemId: String,
+    imageType: String,
+    tag: String?,
+): String {
+    val trimmedTag = tag?.trim()?.takeIf { it.isNotEmpty() }
+    return if (trimmedTag != null) {
+        val encoded = java.net.URLEncoder.encode(trimmedTag, java.nio.charset.StandardCharsets.UTF_8)
+        "/Items/$itemId/Images/$imageType?tag=$encoded"
+    } else {
+        "/Items/$itemId/Images/$imageType"
+    }
 }
 
 private fun selectMediaSource(

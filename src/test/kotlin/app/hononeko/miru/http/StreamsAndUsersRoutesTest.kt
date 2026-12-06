@@ -402,7 +402,7 @@ class StreamsAndUsersRoutesTest :
                     epDto.media.grandparentTitle shouldBe "Frieren"
                     epDto.media.parentIndex shouldBe 1
                     epDto.media.mediaIndex shouldBe 1
-                    epDto.media.thumbUrl shouldBe "/api/v1/media/ep-99/thumb?serverId=srv-1"
+                    epDto.media.thumbUrl shouldBe "/api/v1/media/ep-99/thumb?serverId=srv-1&v=${shortArtworkVersionHash("1")}"
                     epDto.user.id shouldBe "mu-bob"
                     epDto.user.avatarUrl.shouldBeNull()
                     epDto.player.ipAddress shouldBe "198.51.100.42"
@@ -413,7 +413,7 @@ class StreamsAndUsersRoutesTest :
 
                     val movDto = adminBody.streams[1]
                     movDto.media.mediaType shouldBe "movie"
-                    movDto.media.thumbUrl shouldBe "/api/v1/media/mov-55/thumb?serverId=srv-1"
+                    movDto.media.thumbUrl shouldBe "/api/v1/media/mov-55/thumb?serverId=srv-1&v=${shortArtworkVersionHash("1")}"
                     movDto.user.id shouldBe "mu-alice"
                     movDto.user.avatarUrl shouldBe "/api/v1/users/mu-alice/avatar"
                     movDto.player.ipAddress shouldBe "10.10.1.25"
@@ -1136,7 +1136,7 @@ class StreamsAndUsersRoutesTest :
                     resp.status shouldBe HttpStatusCode.OK
                     val stream = MiruJson.decodeFromString<ActiveStreamsResponse>(resp.bodyAsText()).streams.single()
                     stream.user.displayName.shouldBeNull()
-                    stream.media.thumbUrl shouldBe "/api/v1/media/77000/thumb?serverId=srv-1"
+                    stream.media.thumbUrl shouldBe "/api/v1/media/77000/thumb?serverId=srv-1&v=${shortArtworkVersionHash("1700000200")}"
                     stream.technical.container shouldBe "mkv"
                     stream.technical.transcodeVideoCodec shouldBe "h264"
                     stream.technical.transcodeAudioCodec shouldBe "aac"

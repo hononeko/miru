@@ -6,6 +6,15 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 
 /**
+ * Optional upstream artwork format/quality hints passed to [MediaServerAdapter.fetchArtwork]
+ * when local transcoding is not used.
+ */
+data class ArtworkFetchOptions(
+    val preferWebp: Boolean = false,
+    val quality: Int? = null,
+)
+
+/**
  * Canonical contract for communicating with an upstream media server (e.g. Plex).
  *
  * All operations return [Either] with typed [MiruError] failures rather than throwing exceptions.
@@ -72,6 +81,14 @@ interface MediaServerAdapter {
         width: Int? = null,
         height: Int? = null,
     ): Either<MiruError, ArtworkData>
+
+    suspend fun fetchArtwork(
+        path: String,
+        width: Int? = null,
+        height: Int? = null,
+        options: ArtworkFetchOptions,
+    ): Either<MiruError, ArtworkData> =
+        fetchArtwork(path = path, width = width, height = height)
 
     /**
      * Has the media server scale the image at [source] (a path on the server, or an absolute HTTPS URL

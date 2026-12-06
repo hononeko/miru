@@ -68,6 +68,26 @@ data:
   TAUTULLI_IMPORT_TMP_DIR: {{ .tmpDir | quote }}
   {{- end }}
   {{- end }}
+  {{- with .Values.artworkCache }}
+  {{- if not (kindIs "invalid" .memoryMaxMb) }}
+  ARTWORK_CACHE_MAX_MB: {{ .memoryMaxMb | int | quote }}
+  {{- end }}
+  {{- if not (kindIs "invalid" .memoryTtlSeconds) }}
+  ARTWORK_CACHE_TTL_SECONDS: {{ .memoryTtlSeconds | int | quote }}
+  {{- end }}
+  {{- if not (kindIs "invalid" .negativeTtlSeconds) }}
+  ARTWORK_CACHE_NEGATIVE_TTL_SECONDS: {{ .negativeTtlSeconds | int | quote }}
+  {{- end }}
+  {{- if not (kindIs "invalid" .diskMaxMb) }}
+  ARTWORK_CACHE_DISK_MAX_MB: {{ .diskMaxMb | int | quote }}
+  {{- end }}
+  {{- if not (kindIs "invalid" .diskTtlSeconds) }}
+  ARTWORK_CACHE_DISK_TTL_SECONDS: {{ .diskTtlSeconds | int | quote }}
+  {{- end }}
+  {{- if .diskDir }}
+  ARTWORK_CACHE_DISK_DIR: {{ .diskDir | quote }}
+  {{- end }}
+  {{- end }}
   METRICS_ENABLED: {{ .Values.metrics.enabled | quote }}
   METRICS_HOST: {{ .Values.metrics.host | quote }}
   METRICS_PORT: {{ .Values.metrics.port | int | quote }}

@@ -1,5 +1,6 @@
 package app.hononeko.miru.adapter.jellyfin
 
+import app.hononeko.miru.adapter.ArtworkFetchOptions
 import app.hononeko.miru.adapter.LibraryItemType
 import app.hononeko.miru.adapter.LibrarySectionType
 import app.hononeko.miru.adapter.MediaType
@@ -214,8 +215,8 @@ class JellyfinMediaServerAdapterTest :
             dp.media.mediaType shouldBe MediaType.MOVIE
             dp.media.title shouldBe "Dune"
             dp.media.durationMs shouldBe 9_300_000L
-            dp.media.thumbPath shouldBe "/Items/movie-1/Images/Primary"
-            dp.media.artPath shouldBe "/Items/movie-1/Images/Backdrop"
+            dp.media.thumbPath shouldBe "/Items/movie-1/Images/Primary?tag=img1"
+            dp.media.artPath shouldBe "/Items/movie-1/Images/Backdrop?tag=bg1"
             dp.user.externalId shouldBe "u1"
             dp.user.thumbUrl shouldBe "/Users/u1/Images/Primary"
             dp.player.location shouldBe StreamLocation.LAN
@@ -231,7 +232,7 @@ class JellyfinMediaServerAdapterTest :
             tc.media.mediaType shouldBe MediaType.EPISODE
             tc.media.grandparentTitle shouldBe "Severance"
             tc.media.parentTitle shouldBe "Season 1"
-            tc.media.grandparentThumbPath shouldBe "/Items/series-1/Images/Primary"
+            tc.media.grandparentThumbPath shouldBe "/Items/series-1/Images/Primary?tag=sp1"
             tc.player.location shouldBe StreamLocation.WAN
             tc.player.isLocal shouldBe false
             tc.technical.decision shouldBe StreamDecision.TRANSCODE
@@ -593,6 +594,50 @@ class JellyfinMediaServerAdapterTest :
             requests.any { it.url.encodedPath == "/Sessions/sess1/Playing/Stop" } shouldBe true
         }
 
+        test("fetchArtwork sends format=Webp and quality when preferWebp is enabled and falls back cleanly on upstream error") {
+            val seen = mutableListOf<io.ktor.client.request.HttpRequestData>()
+            val (adapter, _) =
+                adapterWithMock { request ->
+                    seen += request
+                    if (request.url.encodedPath == "/Items/fallback-item/Images/Primary" && request.url.parameters["format"] == "Webp") {
+                        respond("unsupported format", status = HttpStatusCode.BadRequest)
+                    } else {
+                        val ct = if (request.url.parameters["format"] == "Webp") "image/webp" else "image/jpeg"
+                        respond(
+                            content = byteArrayOf(1, 2, 3, 4),
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, ct),
+                        )
+                    }
+                }
+
+            val webp =
+                adapter
+                    .fetchArtwork(
+                        path = "/Items/m1/Images/Primary",
+                        width = 320,
+                        height = 480,
+                        options = ArtworkFetchOptions(preferWebp = true, quality = 78),
+                    ).shouldBeRight()
+            webp.contentType shouldBe "image/webp"
+            seen.last().url.parameters["format"] shouldBe "Webp"
+            seen.last().url.parameters["quality"] shouldBe "78"
+            seen.last().headers[HttpHeaders.Accept] shouldBe "image/webp, image/jpeg, image/*;q=0.8"
+
+            // Fallback when Jellyfin rejects format=Webp with 400
+            val fallback =
+                adapter
+                    .fetchArtwork(
+                        path = "/Items/fallback-item/Images/Primary",
+                        width = 256,
+                        height = null,
+                        options = ArtworkFetchOptions(preferWebp = true, quality = 80),
+                    ).shouldBeRight()
+            fallback.contentType shouldBe "image/jpeg"
+            seen.last().url.parameters["format"] shouldBe null
+            seen.last().url.parameters["quality"] shouldBe null
+        }
+
         test("maps 401/403, 404, malformed JSON, and network IOException cleanly") {
             val (authErrAdapter, _) = adapterWithMock { respond("", status = HttpStatusCode.Unauthorized) }
             authErrAdapter.checkHealth().shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamAuthError>()
@@ -656,7 +701,7 @@ class JellyfinMediaServerAdapterTest :
             libTrack.grandparentTitle shouldBe "Composer"
             libTrack.grandparentRatingKey shouldBe "art-99"
             libTrack.parentTitle shouldBe "OST"
-            libTrack.thumbPath shouldBe "/Items/alb-1/Images/Primary"
+            libTrack.thumbPath shouldBe "/Items/alb-1/Images/Primary?tag=ap1"
             libTrack.videoResolution shouldBe "8k"
 
             val trackDetails =
@@ -711,7 +756,7 @@ class JellyfinMediaServerAdapterTest :
                         ),
                 )
             seriesDetails.viewedLeafCount shouldBe 15
-            seriesDetails.artPath shouldBe "/Items/sr-1/Images/Backdrop"
+            seriesDetails.artPath shouldBe "/Items/sr-1/Images/Backdrop?tag=bd"
             seriesDetails.series?.seasonCount shouldBe null
         }
 

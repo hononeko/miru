@@ -229,6 +229,30 @@ data class StatsCacheConfig(
     }
 }
 
+data class ArtworkCacheConfig(
+    val maxMegabytes: Int = DEFAULT_MAX_MEGABYTES,
+    val ttlSeconds: Int = DEFAULT_TTL_SECONDS,
+    val negativeTtlSeconds: Int = DEFAULT_NEGATIVE_TTL_SECONDS,
+    val diskMaxMegabytes: Int = DEFAULT_DISK_MAX_MEGABYTES,
+    val diskTtlSeconds: Int = DEFAULT_DISK_TTL_SECONDS,
+    val diskDir: String? = null,
+) {
+    companion object {
+        const val DEFAULT_MAX_MEGABYTES = 16
+        const val MAX_MEGABYTES = 512
+        const val DEFAULT_TTL_SECONDS = 86_400
+        const val MIN_TTL_SECONDS = 60
+        const val MAX_TTL_SECONDS = 604_800
+        const val DEFAULT_NEGATIVE_TTL_SECONDS = 300
+        const val MAX_NEGATIVE_TTL_SECONDS = 3_600
+        const val DEFAULT_DISK_MAX_MEGABYTES = 128
+        const val MAX_DISK_MAX_MEGABYTES = 4_096
+        const val DEFAULT_DISK_TTL_SECONDS = 604_800
+        const val MIN_DISK_TTL_SECONDS = 60
+        const val MAX_DISK_TTL_SECONDS = 2_592_000
+    }
+}
+
 data class TautulliImportConfig(
     val maxUploadBytes: Long = DEFAULT_MAX_UPLOAD_BYTES,
     val tmpDir: String? = null,
@@ -269,6 +293,7 @@ data class AppConfig(
     val tautulliCompat: TautulliCompatConfig = TautulliCompatConfig(),
     val metrics: MetricsConfig = MetricsConfig(),
     val statsCache: StatsCacheConfig = StatsCacheConfig(),
+    val artworkCache: ArtworkCacheConfig = ArtworkCacheConfig(),
     val tautulliImport: TautulliImportConfig = TautulliImportConfig(),
     val leaderElection: LeaderElectionConfig = LeaderElectionConfig(),
     val updateCheck: UpdateCheckConfig = UpdateCheckConfig(),
@@ -318,6 +343,115 @@ fun resolveTautulliImportStagingDir(config: AppConfig): Path {
     }
 }
 
+private val artworkCacheDirLogger = LoggerFactory.getLogger("app.hononeko.miru.config.ArtworkDiskCacheDir")
+private const val TMPFS_FILESYSTEM_TYPE = "tmpfs"
+
+/**
+ * Resolves the directory used for Miru's L2 bounded disk artwork cache.
+ *
+ * Returns `null` when `ARTWORK_CACHE_DISK_MAX_MB == 0` or when no writable non-`tmpfs` directory
+ * can be found (preventing unreclaimable `shmem` cgroup OOMs on Docker Compose PostgreSQL setups
+ * with `read_only: true` and `tmpfs: /tmp`).
+ */
+fun resolveArtworkDiskCacheDir(
+    config: AppConfig,
+    fileStoreTypeResolver: (Path) -> String? = ::defaultFileStoreType,
+    defaultDataDir: Path = Path.of("/data"),
+): Path? {
+    if (config.artworkCache.diskMaxMegabytes <= 0) {
+        return null
+    }
+
+    val explicit = config.artworkCache.diskDir?.trim()?.takeIf { it.isNotEmpty() }
+    if (explicit != null) {
+        val explicitPath = Path.of(explicit).toAbsolutePath().normalize()
+        if (isTmpfsMount(explicitPath, fileStoreTypeResolver)) {
+            artworkCacheDirLogger.warn(
+                "ARTWORK_CACHE_DISK_DIR '{}' is mounted on tmpfs (RAM-backed shmem); " +
+                    "cached artwork will count toward container memory limits",
+                explicitPath,
+            )
+        }
+        return explicitPath
+    }
+
+    val sqliteDb = config.database as? DatabaseConfig.Sqlite
+    if (sqliteDb != null) {
+        val trimmed = sqliteDb.path.trim()
+        if (!DatabaseFactory.isInMemorySqlite(trimmed) && !trimmed.lowercase().startsWith("file:")) {
+            val parent = Path.of(trimmed).toAbsolutePath().normalize().parent
+            if (parent != null) {
+                val sqliteCacheDir = parent.resolve("cache").resolve("artwork")
+                if (canUseNonTmpfsCacheDir(sqliteCacheDir, fileStoreTypeResolver)) {
+                    return sqliteCacheDir
+                }
+            }
+        }
+    }
+
+    // PostgreSQL (or in-memory SQLite): prefer K8s disk-backed /data emptyDir so /tmp stays free
+    // for Tautulli DB staging, then non-tmpfs java.io.tmpdir; never auto-default to tmpfs.
+    val candidates =
+        listOf(
+            defaultDataDir.toAbsolutePath().normalize().resolve("cache").resolve("artwork"),
+            Path.of(System.getProperty("java.io.tmpdir")).toAbsolutePath().normalize().resolve("miru-artwork-cache"),
+        )
+    for (candidate in candidates) {
+        if (canUseNonTmpfsCacheDir(candidate, fileStoreTypeResolver)) {
+            return candidate
+        }
+    }
+
+    artworkCacheDirLogger.info(
+        "Artwork disk cache disabled: no writable non-tmpfs directory found (set ARTWORK_CACHE_DISK_DIR to enable)",
+    )
+    return null
+}
+
+private fun defaultFileStoreType(path: Path): String? =
+    try {
+        val probe = nearestExistingAncestor(path) ?: return null
+        Files.getFileStore(probe).type()
+    } catch (_: Exception) {
+        null
+    }
+
+private fun nearestExistingAncestor(path: Path): Path? {
+    var current: Path? = path.toAbsolutePath().normalize()
+    while (current != null && !Files.exists(current)) {
+        current = current.parent
+    }
+    return current
+}
+
+private fun isTmpfsMount(
+    path: Path,
+    fileStoreTypeResolver: (Path) -> String?,
+): Boolean = fileStoreTypeResolver(path)?.equals(TMPFS_FILESYSTEM_TYPE, ignoreCase = true) == true
+
+private fun canUseNonTmpfsCacheDir(
+    candidate: Path,
+    fileStoreTypeResolver: (Path) -> String?,
+): Boolean {
+    if (isTmpfsMount(candidate, fileStoreTypeResolver)) {
+        return false
+    }
+    return try {
+        Files.createDirectories(candidate)
+        if (!Files.isDirectory(candidate) || !Files.isWritable(candidate)) {
+            return false
+        }
+        if (isTmpfsMount(candidate, fileStoreTypeResolver)) {
+            return false
+        }
+        val probe = Files.createTempFile(candidate, ".write-probe-", ".tmp")
+        Files.deleteIfExists(probe)
+        true
+    } catch (_: Exception) {
+        false
+    }
+}
+
 data class DatabaseAndSessionConfig(
     val database: DatabaseConfig,
     val session: SessionConfig,
@@ -347,6 +481,7 @@ object AppConfigLoader {
             val tautulliCompat = parseTautulliCompatConfig(get, errors)
             val metrics = parseMetricsConfig(get, errors)
             val statsCache = parseStatsCacheConfig(get, errors)
+            val artworkCache = parseArtworkCacheConfig(get, errors)
             val tautulliImport = parseTautulliImportConfig(get, errors)
             val leaderElection = parseLeaderElectionConfig(get, database, errors)
             val updateCheck = parseUpdateCheckConfig(get, errors)
@@ -369,6 +504,7 @@ object AppConfigLoader {
                 tautulliCompat = tautulliCompat,
                 metrics = metrics,
                 statsCache = statsCache,
+                artworkCache = artworkCache,
                 tautulliImport = tautulliImport,
                 leaderElection = leaderElection,
                 updateCheck = updateCheck,
@@ -589,6 +725,71 @@ object AppConfigLoader {
         return StatsCacheConfig(
             maxMegabytes = maxMegabytes ?: StatsCacheConfig.DEFAULT_MAX_MEGABYTES,
             ttlSeconds = ttlSeconds ?: StatsCacheConfig.DEFAULT_TTL_SECONDS,
+        )
+    }
+
+    private fun parseArtworkCacheConfig(
+        get: (String, String, String?) -> String?,
+        errors: MutableMap<String, String>,
+    ): ArtworkCacheConfig {
+        val maxMegabytes =
+            parseBoundedInt(
+                envKey = "ARTWORK_CACHE_MAX_MB",
+                hoconPath = "miru.artworkCache.maxMb",
+                default = ArtworkCacheConfig.DEFAULT_MAX_MEGABYTES,
+                min = 0,
+                max = ArtworkCacheConfig.MAX_MEGABYTES,
+                get = get,
+                errors = errors,
+            )
+        val ttlSeconds =
+            parseBoundedInt(
+                envKey = "ARTWORK_CACHE_TTL_SECONDS",
+                hoconPath = "miru.artworkCache.ttlSeconds",
+                default = ArtworkCacheConfig.DEFAULT_TTL_SECONDS,
+                min = ArtworkCacheConfig.MIN_TTL_SECONDS,
+                max = ArtworkCacheConfig.MAX_TTL_SECONDS,
+                get = get,
+                errors = errors,
+            )
+        val negativeTtlSeconds =
+            parseBoundedInt(
+                envKey = "ARTWORK_CACHE_NEGATIVE_TTL_SECONDS",
+                hoconPath = "miru.artworkCache.negativeTtlSeconds",
+                default = ArtworkCacheConfig.DEFAULT_NEGATIVE_TTL_SECONDS,
+                min = 0,
+                max = ArtworkCacheConfig.MAX_NEGATIVE_TTL_SECONDS,
+                get = get,
+                errors = errors,
+            )
+        val diskMaxMegabytes =
+            parseBoundedInt(
+                envKey = "ARTWORK_CACHE_DISK_MAX_MB",
+                hoconPath = "miru.artworkCache.diskMaxMb",
+                default = ArtworkCacheConfig.DEFAULT_DISK_MAX_MEGABYTES,
+                min = 0,
+                max = ArtworkCacheConfig.MAX_DISK_MAX_MEGABYTES,
+                get = get,
+                errors = errors,
+            )
+        val diskTtlSeconds =
+            parseBoundedInt(
+                envKey = "ARTWORK_CACHE_DISK_TTL_SECONDS",
+                hoconPath = "miru.artworkCache.diskTtlSeconds",
+                default = ArtworkCacheConfig.DEFAULT_DISK_TTL_SECONDS,
+                min = ArtworkCacheConfig.MIN_DISK_TTL_SECONDS,
+                max = ArtworkCacheConfig.MAX_DISK_TTL_SECONDS,
+                get = get,
+                errors = errors,
+            )
+        val diskDir = get("ARTWORK_CACHE_DISK_DIR", "miru.artworkCache.diskDir", null)
+        return ArtworkCacheConfig(
+            maxMegabytes = maxMegabytes,
+            ttlSeconds = ttlSeconds,
+            negativeTtlSeconds = negativeTtlSeconds,
+            diskMaxMegabytes = diskMaxMegabytes,
+            diskTtlSeconds = diskTtlSeconds,
+            diskDir = diskDir,
         )
     }
 

@@ -4236,9 +4236,11 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Logged out and session cookie cleared */
+            /** @description Logged out, session cookie cleared, and private browser cache purged */
             204: {
                 headers: {
+                    /** @description Emits `"cache"` so private artwork cached by the browser is cleared on sign-out */
+                    "Clear-Site-Data"?: string;
                     [name: string]: unknown;
                 };
                 content?: never;
@@ -7509,6 +7511,8 @@ export interface operations {
                 w?: number;
                 /** @description Optional requested height in pixels (1-2000) */
                 h?: number;
+                /** @description Optional content revision tag enabling long-lived immutable browser caching */
+                v?: string;
             };
             header?: {
                 "If-None-Match"?: string;
@@ -7525,6 +7529,7 @@ export interface operations {
                 headers: {
                     ETag?: string;
                     "Cache-Control"?: string;
+                    Vary?: string;
                     "X-Content-Type-Options"?: string;
                     [name: string]: unknown;
                 };
@@ -7596,6 +7601,8 @@ export interface operations {
                 w?: number;
                 /** @description Optional requested height in pixels (1-2000) */
                 h?: number;
+                /** @description Optional content revision tag enabling long-lived immutable browser caching */
+                v?: string;
             };
             header?: {
                 "If-None-Match"?: string;
@@ -7612,6 +7619,7 @@ export interface operations {
                 headers: {
                     ETag?: string;
                     "Cache-Control"?: string;
+                    Vary?: string;
                     "X-Content-Type-Options"?: string;
                     [name: string]: unknown;
                 };
@@ -7676,7 +7684,10 @@ export interface operations {
     };
     getUserAvatar: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Optional content revision tag enabling long-lived immutable browser caching */
+                v?: string;
+            };
             header?: {
                 "If-None-Match"?: string;
             };
@@ -7692,6 +7703,7 @@ export interface operations {
                 headers: {
                     ETag?: string;
                     "Cache-Control"?: string;
+                    Vary?: string;
                     "X-Content-Type-Options"?: string;
                     [name: string]: unknown;
                 };

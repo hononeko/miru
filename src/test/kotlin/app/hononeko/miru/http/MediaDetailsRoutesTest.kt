@@ -369,8 +369,8 @@ class MediaDetailsRoutesTest :
                     movie.mediaType shouldBe "movie"
                     movie.title shouldBe "Spirited Away"
                     movie.librarySectionKey shouldBe "1"
-                    movie.thumbUrl shouldBe "/api/v1/media/12345/thumb"
-                    movie.artUrl shouldBe "/api/v1/media/12345/art"
+                    movie.thumbUrl shouldBe "/api/v1/media/12345/thumb?v=${shortArtworkVersionHash("1700000000")}"
+                    movie.artUrl shouldBe "/api/v1/media/12345/art?v=${shortArtworkVersionHash("1700000000")}"
                     movie.addedAtMs shouldBe 1_700_000_000_000L
                     movie.series.shouldBeNull()
                     movie.season.shouldBeNull()
@@ -397,9 +397,9 @@ class MediaDetailsRoutesTest :
                     episode.mediaType shouldBe "episode"
                     episode.parentIndex shouldBe 5
                     episode.mediaIndex shouldBe 14
-                    episode.thumbUrl shouldBe "/api/v1/media/54321/thumb"
+                    episode.thumbUrl shouldBe "/api/v1/media/54321/thumb?v=${shortArtworkVersionHash("1700000100")}"
                     // An episode's art is its show's (/library/metadata/54000/art/...), so the URL names the show.
-                    episode.artUrl shouldBe "/api/v1/media/54000/art"
+                    episode.artUrl shouldBe "/api/v1/media/54000/art?v=${shortArtworkVersionHash("1700000010")}"
                     episode.series.shouldNotBeNull().let { s ->
                         s.ratingKey shouldBe "54000"
                         s.title shouldBe "Breaking Bad"

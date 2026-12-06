@@ -1,6 +1,7 @@
 package app.hononeko.miru.artwork
 
 import app.hononeko.miru.adapter.ArtworkData
+import app.hononeko.miru.adapter.ArtworkFetchOptions
 import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.auth.MiruPrincipal
@@ -129,6 +130,7 @@ class ArtworkProxyService(
         externalAvatarClient?.let(::HttpClientExternalAvatarFetcher) ?: PinnedHttpsAvatarFetcher(),
     private val authAccountRepository: AuthAccountRepository? = null,
     private val imageTranscoder: ImageTranscoder = NoOpImageTranscoder,
+    private val tieredCache: TieredArtworkCache = TieredArtworkCache(l1 = cache),
 ) {
     val isLocalTranscodingEnabled: Boolean
         get() = imageTranscoder.isAvailable
@@ -149,6 +151,7 @@ class ArtworkProxyService(
             externalAvatarClient?.let(::HttpClientExternalAvatarFetcher) ?: PinnedHttpsAvatarFetcher(),
         authAccountRepository: AuthAccountRepository? = null,
         imageTranscoder: ImageTranscoder = NoOpImageTranscoder,
+        tieredCache: TieredArtworkCache = TieredArtworkCache(l1 = cache),
     ) : this(
         adapterResolver = ServerAdapterResolver.single(adapter = adapter, baseUrlProvider = plexBaseUrlProvider),
         userRepository = userRepository,
@@ -161,6 +164,7 @@ class ArtworkProxyService(
         externalAvatarFetcher = externalAvatarFetcher,
         authAccountRepository = authAccountRepository,
         imageTranscoder = imageTranscoder,
+        tieredCache = tieredCache,
     )
 
     @Suppress("LongParameterList")
@@ -207,10 +211,18 @@ class ArtworkProxyService(
 
     private suspend fun coalesceInFlight(
         key: String,
+        notFoundResource: String,
+        notFoundId: String,
+        cacheNegativeNotFound: Boolean = true,
         fetch: suspend () -> Either<MiruError, CachedArtwork>,
     ): Either<MiruError, CachedArtwork> {
         while (true) {
-            cache.get(key)?.let { return Either.Right(it) }
+            when (val cached = tieredCache.get(key)) {
+                is TieredArtworkCache.LookupOutcome.Hit -> return Either.Right(cached.artwork)
+                TieredArtworkCache.LookupOutcome.NegativeHit ->
+                    return Either.Left(MiruError.NotFound(resource = notFoundResource, id = notFoundId))
+                TieredArtworkCache.LookupOutcome.Miss -> Unit
+            }
             val mine = CompletableDeferred<Either<MiruError, CachedArtwork>>()
             val running = inFlight.putIfAbsent(key, mine)
             if (running != null) {
@@ -223,6 +235,9 @@ class ArtworkProxyService(
             }
             return try {
                 val result = fetch()
+                if (cacheNegativeNotFound && result is Either.Left && result.value is MiruError.NotFound) {
+                    tieredCache.putNegative(key)
+                }
                 mine.complete(result)
                 result
             } catch (e: Throwable) {
@@ -242,24 +257,43 @@ class ArtworkProxyService(
         height: Int? = null,
         serverId: String? = null,
         preferredFormat: ImageOutputFormat? = null,
+        version: String? = null,
     ): Either<MiruError, CachedArtwork> =
         either {
-            validateMediaArtworkRequest(ratingKey = ratingKey, width = width, height = height).bind()
+            val normalizedVersion = version?.trim()?.takeIf { it.isNotEmpty() }
+            validateMediaArtworkRequest(
+                ratingKey = ratingKey,
+                width = width,
+                height = height,
+                version = normalizedVersion,
+            ).bind()
             val normalizedServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
             val localFormat = preferredFormat?.takeIf { imageTranscoder.isAvailable }
             sectionAccessChecker
                 .requireAccessForRatingKey(principal = principal, ratingKey = ratingKey, serverId = normalizedServerId)
                 .bind()
 
-            // Fast warm-hit path before touching DB target resolution.
+            // Fast warm-hit path before touching DB target resolution (RBAC already enforced above).
             if (normalizedServerId != null) {
-                val primaryCacheKey = buildMediaCacheKey(normalizedServerId, ratingKey, kind, width, height, localFormat)
-                cache.get(primaryCacheKey)?.let { return@either it }
+                val primaryCacheKey =
+                    buildMediaCacheKey(normalizedServerId, ratingKey, kind, width, height, preferredFormat, normalizedVersion)
+                when (val l1 = tieredCache.getL1Only(primaryCacheKey)) {
+                    is TieredArtworkCache.LookupOutcome.Hit -> return@either l1.artwork
+                    TieredArtworkCache.LookupOutcome.NegativeHit ->
+                        raise(MiruError.NotFound(resource = "Artwork", id = ratingKey))
+                    TieredArtworkCache.LookupOutcome.Miss -> Unit
+                }
             } else if (principal.isAdmin()) {
                 val singleActiveServerId = adapterResolver.activeServerAdapters().singleOrNull()?.first?.trim()?.takeIf { it.isNotEmpty() }
                 if (singleActiveServerId != null) {
-                    val primaryCacheKey = buildMediaCacheKey(singleActiveServerId, ratingKey, kind, width, height, localFormat)
-                    cache.get(primaryCacheKey)?.let { return@either it }
+                    val primaryCacheKey =
+                        buildMediaCacheKey(singleActiveServerId, ratingKey, kind, width, height, preferredFormat, normalizedVersion)
+                    when (val l1 = tieredCache.getL1Only(primaryCacheKey)) {
+                        is TieredArtworkCache.LookupOutcome.Hit -> return@either l1.artwork
+                        TieredArtworkCache.LookupOutcome.NegativeHit ->
+                            raise(MiruError.NotFound(resource = "Artwork", id = ratingKey))
+                        TieredArtworkCache.LookupOutcome.Miss -> Unit
+                    }
                 }
             }
 
@@ -267,8 +301,14 @@ class ArtworkProxyService(
             val hasMultipleTargets = targetServers.size > 1
             if (normalizedServerId != null || (principal.isAdmin() && !hasMultipleTargets)) {
                 val cachePrefix = normalizedServerId ?: targetServers.singleOrNull()?.first
-                val primaryCacheKey = buildMediaCacheKey(cachePrefix, ratingKey, kind, width, height, localFormat)
-                cache.get(primaryCacheKey)?.let { return@either it }
+                val primaryCacheKey =
+                    buildMediaCacheKey(cachePrefix, ratingKey, kind, width, height, preferredFormat, normalizedVersion)
+                when (val l1 = tieredCache.getL1Only(primaryCacheKey)) {
+                    is TieredArtworkCache.LookupOutcome.Hit -> return@either l1.artwork
+                    TieredArtworkCache.LookupOutcome.NegativeHit ->
+                        raise(MiruError.NotFound(resource = "Artwork", id = ratingKey))
+                    TieredArtworkCache.LookupOutcome.Miss -> Unit
+                }
             }
 
             var lastError: MiruError? = null
@@ -290,11 +330,17 @@ class ArtworkProxyService(
                 val cacheScope =
                     resolvedServerId
                         ?: if (hasMultipleTargets) "runtime:${System.identityHashCode(targetAdapter)}" else null
-                val scopedCacheKey = buildMediaCacheKey(cacheScope, ratingKey, kind, width, height, localFormat)
+                val scopedCacheKey =
+                    buildMediaCacheKey(cacheScope, ratingKey, kind, width, height, preferredFormat, normalizedVersion)
                 val fetched =
-                    coalesceInFlight(scopedCacheKey) {
+                    coalesceInFlight(
+                        key = scopedCacheKey,
+                        notFoundResource = "Artwork",
+                        notFoundId = ratingKey,
+                    ) {
                         either {
                             val artworkPath = targetAdapter.mediaArtworkPath(ratingKey, isBackdrop = kind == ArtworkKind.ART)
+                            val quality = mediaTranscodeQuality(width, height)
                             val artwork =
                                 fetchUpstreamMediaArtwork(
                                     targetAdapter = targetAdapter,
@@ -302,6 +348,8 @@ class ArtworkProxyService(
                                     width = width,
                                     height = height,
                                     localFormat = localFormat,
+                                    preferredFormat = preferredFormat,
+                                    quality = quality,
                                 ).bind()
                             val (finalBytes, finalContentType) =
                                 maybeTranscodeArtwork(
@@ -310,9 +358,9 @@ class ArtworkProxyService(
                                     maxWidth = width,
                                     maxHeight = height,
                                     format = localFormat,
-                                    quality = mediaTranscodeQuality(width, height),
+                                    quality = quality,
                                 )
-                            cache.put(key = scopedCacheKey, bytes = finalBytes, contentType = finalContentType)
+                            tieredCache.put(key = scopedCacheKey, bytes = finalBytes, contentType = finalContentType)
                         }
                     }
                 when (fetched) {
@@ -333,6 +381,8 @@ class ArtworkProxyService(
         width: Int?,
         height: Int?,
         localFormat: ImageOutputFormat?,
+        preferredFormat: ImageOutputFormat?,
+        quality: Int,
     ): Either<MiruError, ArtworkData> =
         either {
             val raw =
@@ -344,7 +394,14 @@ class ArtworkProxyService(
                         originalResult.bind()
                     }
                 } else {
-                    targetAdapter.fetchArtwork(artworkPath, width = width, height = height).bind()
+                    fetchUpstreamWithOptionalWebp(
+                        targetAdapter = targetAdapter,
+                        artworkPath = artworkPath,
+                        width = width,
+                        height = height,
+                        preferredFormat = preferredFormat,
+                        quality = quality,
+                    ).bind()
                 }
             ensure(raw.bytes.isNotEmpty()) {
                 MiruError.UpstreamUnavailable(
@@ -359,6 +416,25 @@ class ArtworkProxyService(
                 )
             }
             raw
+        }
+
+    private suspend fun fetchUpstreamWithOptionalWebp(
+        targetAdapter: MediaServerAdapter,
+        artworkPath: String,
+        width: Int?,
+        height: Int?,
+        preferredFormat: ImageOutputFormat?,
+        quality: Int,
+    ): Either<MiruError, ArtworkData> =
+        if (preferredFormat == ImageOutputFormat.WEBP) {
+            targetAdapter.fetchArtwork(
+                path = artworkPath,
+                width = width,
+                height = height,
+                options = ArtworkFetchOptions(preferWebp = true, quality = quality),
+            )
+        } else {
+            targetAdapter.fetchArtwork(artworkPath, width = width, height = height)
         }
 
     private suspend fun maybeTranscodeArtwork(
@@ -455,10 +531,12 @@ class ArtworkProxyService(
         width: Int?,
         height: Int?,
         format: ImageOutputFormat? = null,
+        version: String? = null,
     ): String {
         val scope = serverId?.let { "$it:" }.orEmpty()
         val formatSuffix = format?.let { ":f=${it.cacheKeyToken}" }.orEmpty()
-        return "media:$scope$ratingKey:${kind.pathSegment}:w=${width ?: 0}:h=${height ?: 0}$formatSuffix"
+        val versionSuffix = version?.let { ":v=$it" }.orEmpty()
+        return "media:$scope$ratingKey:${kind.pathSegment}:w=${width ?: 0}:h=${height ?: 0}$formatSuffix$versionSuffix"
     }
 
     suspend fun getUserAvatar(
@@ -485,7 +563,7 @@ class ArtworkProxyService(
                 return@either fetchMediaUserAvatar(
                     user = directUser,
                     requestId = trimmedUserId,
-                    preferredFormat = preferredFormat?.takeIf { imageTranscoder.isAvailable },
+                    preferredFormat = preferredFormat,
                 ).bind()
             }
 
@@ -496,12 +574,17 @@ class ArtworkProxyService(
             val avatarVersion = account.avatarUpdatedAtMs
             if (avatarVersion != null) {
                 val accountAvatarKey = "account-avatar:${account.id}:$avatarVersion"
-                return@either coalesceInFlight(accountAvatarKey) {
+                return@either coalesceInFlight(
+                    key = accountAvatarKey,
+                    notFoundResource = "User avatar",
+                    notFoundId = trimmedUserId,
+                    cacheNegativeNotFound = false,
+                ) {
                     either {
                         val storedAvatar =
                             accounts.findAvatarById(account.id).bind()
                                 ?: raise(MiruError.NotFound(resource = "User avatar", id = trimmedUserId))
-                        cache.put(
+                        tieredCache.put(
                             key = accountAvatarKey,
                             bytes = storedAvatar.bytes,
                             contentType = sanitizeImageContentType(storedAvatar.contentType),
@@ -513,11 +596,15 @@ class ArtworkProxyService(
                 accounts.findAvatarById(account.id).bind()
                     ?: raise(MiruError.NotFound(resource = "User avatar", id = trimmedUserId))
             val fallbackKey = "account-avatar:${account.id}:${storedAvatar.updatedAtMs}"
-            cache.get(fallbackKey) ?: cache.put(
-                key = fallbackKey,
-                bytes = storedAvatar.bytes,
-                contentType = sanitizeImageContentType(storedAvatar.contentType),
-            )
+            when (val existing = tieredCache.get(fallbackKey)) {
+                is TieredArtworkCache.LookupOutcome.Hit -> existing.artwork
+                else ->
+                    tieredCache.put(
+                        key = fallbackKey,
+                        bytes = storedAvatar.bytes,
+                        contentType = sanitizeImageContentType(storedAvatar.contentType),
+                    )
+            }
         }
 
     /**
@@ -579,7 +666,11 @@ class ArtworkProxyService(
             val formatScope = preferredFormat?.let { ":f=${it.cacheKeyToken}" }.orEmpty()
             val cacheKey =
                 "avatar:${user.id}$sizeScope$formatScope:${BoundedArtworkCache.sha256Hex(rawThumbUrl).take(AVATAR_CACHE_KEY_HASH_LEN)}"
-            coalesceInFlight(cacheKey) {
+            coalesceInFlight(
+                key = cacheKey,
+                notFoundResource = "User avatar",
+                notFoundId = requestId,
+            ) {
                 either {
                     if (maxDimension != null) {
                         // Only the user's media server can scale its picture, fetching one hosted elsewhere (plex.tv) itself
@@ -596,8 +687,19 @@ class ArtworkProxyService(
                     when (target) {
                         is AvatarTarget.ServerPath -> {
                             val targetAdapter = adapterForUser(user, requestId).bind()
-                            val artwork = targetAdapter.fetchArtwork(target.path).bind()
-                            cacheUpstreamAvatar(targetAdapter, artwork, cacheKey, preferredFormat = preferredFormat).bind()
+                            val localFormat = preferredFormat?.takeIf { imageTranscoder.isAvailable }
+                            val artwork =
+                                if (localFormat == null && preferredFormat == ImageOutputFormat.WEBP) {
+                                    targetAdapter.fetchArtwork(
+                                        path = target.path,
+                                        width = null,
+                                        height = null,
+                                        options = ArtworkFetchOptions(preferWebp = true, quality = AVATAR_TRANSCODE_QUALITY),
+                                    ).bind()
+                                } else {
+                                    targetAdapter.fetchArtwork(target.path).bind()
+                                }
+                            cacheUpstreamAvatar(targetAdapter, artwork, cacheKey, preferredFormat = localFormat).bind()
                         }
 
                         is AvatarTarget.ExternalHttpsUrl -> {
@@ -605,7 +707,7 @@ class ArtworkProxyService(
                                 url = target.url,
                                 userId = requestId,
                                 cacheKey = cacheKey,
-                                preferredFormat = preferredFormat,
+                                preferredFormat = preferredFormat?.takeIf { imageTranscoder.isAvailable },
                             ).bind()
                         }
                     }
@@ -655,7 +757,7 @@ class ArtworkProxyService(
                     format = preferredFormat,
                     quality = AVATAR_TRANSCODE_QUALITY,
                 )
-            cache.put(key = cacheKey, bytes = finalBytes, contentType = finalContentType)
+            tieredCache.put(key = cacheKey, bytes = finalBytes, contentType = finalContentType)
         }
 
     internal fun validateAvatarTarget(rawUrl: String): Either<MiruError.ValidationError, AvatarTarget> =
@@ -779,7 +881,7 @@ class ArtworkProxyService(
                     format = preferredFormat,
                     quality = AVATAR_TRANSCODE_QUALITY,
                 )
-            cache.put(key = cacheKey, bytes = finalBytes, contentType = finalContentType)
+            tieredCache.put(key = cacheKey, bytes = finalBytes, contentType = finalContentType)
         }
 
     private suspend fun executeExternalAvatarGetWithRedirects(
@@ -883,6 +985,7 @@ class ArtworkProxyService(
         ratingKey: String,
         width: Int?,
         height: Int?,
+        version: String? = null,
     ): Either<MiruError.ValidationError, Unit> =
         either {
             val errors = linkedMapOf<String, String>()
@@ -894,6 +997,9 @@ class ArtworkProxyService(
             }
             if (height != null && height !in 1..MAX_ARTWORK_DIMENSION) {
                 errors["h"] = "must be between 1 and $MAX_ARTWORK_DIMENSION"
+            }
+            if (version != null && !VERSION_TAG_REGEX.matches(version)) {
+                errors["v"] = "must match ^[A-Za-z0-9_-]{1,32}$"
             }
             ensure(errors.isEmpty()) {
                 MiruError.ValidationError(
@@ -981,6 +1087,7 @@ class ArtworkProxyService(
     companion object {
         private const val EXTERNAL_AVATAR_PROVIDER = "avatar"
         private val RATING_KEY_REGEX = Regex("^[A-Za-z0-9_-]+$")
+        private val VERSION_TAG_REGEX = Regex("^[A-Za-z0-9_-]{1,32}$")
         private val IPV4_REGEX = Regex("^\\d{1,3}(\\.\\d{1,3}){3}$")
         private val HOSTNAME_REGEX = Regex("^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$")
 

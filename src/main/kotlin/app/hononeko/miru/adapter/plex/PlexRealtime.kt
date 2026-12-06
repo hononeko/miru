@@ -2,6 +2,8 @@ package app.hononeko.miru.adapter.plex
 
 import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.RealtimeLifecycle
+import app.hononeko.miru.adapter.SharedMediaServerHttpEngine
+import app.hononeko.miru.adapter.webSocketAllowedOrigins
 import app.hononeko.miru.config.PlexConfig
 import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.domain.error.MiruError
@@ -21,7 +23,7 @@ import arrow.core.flatMap
 import arrow.core.left
 import arrow.core.right
 import io.ktor.client.engine.HttpClientEngine
-import io.ktor.client.engine.java.Java
+import io.ktor.client.plugins.websocket.WebSocketCapability
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -79,8 +81,28 @@ fun buildPlexRuntime(
     plexTvBaseUrl: String? = PlexMediaServerAdapter.DEFAULT_PLEX_TV_BASE_URL,
 ): PlexRuntime {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("plex-realtime"))
-    val restClient = createPlexHttpClient(engine = httpClientEngine ?: Java.create())
-    val wsClient = if (config.websocketEnabled) createPlexWebSocketClient() else null
+    val ownedSharedEngine = if (httpClientEngine == null) SharedMediaServerHttpEngine() else null
+    val resolvedRestEngine = httpClientEngine ?: ownedSharedEngine?.engine
+    val resolvedWsEngine =
+        when {
+            ownedSharedEngine != null -> ownedSharedEngine.engine
+            httpClientEngine != null && WebSocketCapability in httpClientEngine.supportedCapabilities -> httpClientEngine
+            else -> null
+        }
+    val restClient =
+        createPlexHttpClient(
+            engine = resolvedRestEngine,
+            allowedOrigins = plexAllowedRestOrigins(config.baseUrl, plexTvBaseUrl),
+        )
+    val wsClient =
+        if (config.websocketEnabled) {
+            createPlexWebSocketClient(
+                engine = resolvedWsEngine,
+                allowedOrigins = webSocketAllowedOrigins(config.baseUrl),
+            )
+        } else {
+            null
+        }
 
     val listener =
         wsClient?.let {
@@ -139,6 +161,8 @@ fun buildPlexRuntime(
                     .onFailure { logger.debug("Failed to close Plex WebSocket client: {}", it.message) }
                 runCatching { restClient.close() }
                     .onFailure { logger.debug("Failed to close Plex HTTP client: {}", it.message) }
+                runCatching { ownedSharedEngine?.close() }
+                    .onFailure { logger.debug("Failed to close owned Plex HTTP engine: {}", it.message) }
             },
         )
     return PlexRuntime(

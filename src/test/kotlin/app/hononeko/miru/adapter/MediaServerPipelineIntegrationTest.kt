@@ -93,6 +93,8 @@ private data class PipelineItEnv(
         wiring.syncServices.sessionCleanupScope?.cancel()
         wiring.mediaServerRegistry.stop()
         wiring.plexOAuthHttpClient.close()
+        wiring.jellyfinQuickConnectHttpClient.close()
+        wiring.mediaServerHttpEngine.close()
         handle.close()
         plexServer.close()
         jfServer.close()

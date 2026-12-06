@@ -4,6 +4,7 @@ import app.hononeko.miru.adapter.MediaServerRegistry
 import app.hononeko.miru.adapter.RealtimeLifecycle
 import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.adapter.ServerInstanceRuntime
+import app.hononeko.miru.adapter.SharedMediaServerHttpEngine
 import app.hononeko.miru.adapter.jellyfin.JellyfinMediaServerProvider
 import app.hononeko.miru.adapter.jellyfin.JellyfinQuickConnectClient
 import app.hononeko.miru.adapter.jellyfin.createJellyfinHttpClient
@@ -221,6 +222,7 @@ fun main(args: Array<String>) {
 }
 
 internal data class CoreServiceWiring(
+    val mediaServerHttpEngine: SharedMediaServerHttpEngine,
     val plexRuntimeManager: ServerInstanceRuntime,
     val jellyfinRuntimeManager: ServerInstanceRuntime,
     val mediaServerRegistry: MediaServerRegistry,
@@ -288,6 +290,7 @@ private fun runServer() {
             tautulliImportJobManager = runtime.tautulliImportJobManager,
             runtime.wiring.plexOAuthHttpClient,
             runtime.wiring.jellyfinQuickConnectHttpClient,
+            runtime.wiring.mediaServerHttpEngine,
             runtime.wiring.releaseCheckHttpClient,
             runtime.oidcClient,
             leaderElectionCoordinator = runtime.leaderElectionCoordinator,
@@ -556,6 +559,7 @@ internal fun buildMainServer(
             tautulliImportJobManager = tautulliImportJobManager,
             wiring.plexOAuthHttpClient,
             wiring.jellyfinQuickConnectHttpClient,
+            wiring.mediaServerHttpEngine,
             wiring.releaseCheckHttpClient,
             oidcClient,
             leaderElectionCoordinator = leaderElectionCoordinator,
@@ -618,7 +622,9 @@ internal fun createCoreServiceWiring(
             if (statsCache != null) repo.invalidatingStats(statsCache) else repo
         },
 ): CoreServiceWiring {
-    val jellyfinQuickConnectHttpClient = LazyCloseableHttpClient { createJellyfinHttpClient() }
+    val mediaServerHttpEngine = SharedMediaServerHttpEngine()
+    val jellyfinQuickConnectHttpClient =
+        LazyCloseableHttpClient { createJellyfinHttpClient(engine = mediaServerHttpEngine.engine) }
     val jellyfinQuickConnectClient = JellyfinQuickConnectClient({ jellyfinQuickConnectHttpClient.client }, appVersion)
     val (plexRuntimeManager, jellyfinRuntimeManager, mediaServerRegistry) =
         createMediaServerRuntimes(
@@ -628,6 +634,7 @@ internal fun createCoreServiceWiring(
             userRepository = userRepository,
             playbackHistoryRepository = playbackHistoryRepository,
             jellyfinQuickConnectClient = jellyfinQuickConnectClient,
+            mediaServerHttpEngine = mediaServerHttpEngine,
             transactionRunner = transactionRunner,
         )
     val mediaServerStatusService =
@@ -641,7 +648,8 @@ internal fun createCoreServiceWiring(
             libraryRepository = libraryRepository,
             adapterResolver = mediaServerRegistry,
         )
-    val plexOAuthHttpClient = LazyCloseableHttpClient { createPlexHttpClient() }
+    val plexOAuthHttpClient =
+        LazyCloseableHttpClient { createPlexHttpClient(engine = mediaServerHttpEngine.engine) }
     val plexOAuthService =
         createPlexOAuthService(appConfig, plexOAuthHttpClient, appVersion, mediaServerRepository, plexRuntimeManager)
     val jellyfinQuickConnectService =
@@ -733,6 +741,7 @@ internal fun createCoreServiceWiring(
             }
         }
     return CoreServiceWiring(
+        mediaServerHttpEngine = mediaServerHttpEngine,
         plexRuntimeManager = plexRuntimeManager,
         jellyfinRuntimeManager = jellyfinRuntimeManager,
         mediaServerRegistry = mediaServerRegistry,
@@ -801,16 +810,22 @@ private fun createMediaServerRuntimes(
     userRepository: UserRepository,
     playbackHistoryRepository: PlaybackHistoryRepository,
     jellyfinQuickConnectClient: JellyfinQuickConnectClient,
+    mediaServerHttpEngine: SharedMediaServerHttpEngine,
     transactionRunner: DatabaseTransactionRunner = ExposedTransactionRunner(databaseHandle),
 ): Triple<ServerInstanceRuntime, ServerInstanceRuntime, MediaServerRegistry> {
     val secretDecryptor = mediaServerSecretDecryptor(appConfig.security.encryptionKey)
-    val plexProvider = PlexMediaServerProvider(plexTvBaseUrl = appConfig.plex.plexTvBaseUrl)
+    val plexProvider =
+        PlexMediaServerProvider(
+            plexTvBaseUrl = appConfig.plex.plexTvBaseUrl,
+            sharedHttpEngine = mediaServerHttpEngine,
+        )
     val jellyfinProvider =
         JellyfinMediaServerProvider(
             revokeApiKey = { baseUrl, apiKey, deviceId ->
                 jellyfinQuickConnectClient.deleteApiKey(baseUrl, apiKey, apiKey, deviceId)
             },
             defaultDeviceId = appConfig.jellyfin.clientIdentifier ?: "miru",
+            sharedHttpEngine = mediaServerHttpEngine,
         )
     val plexRuntimeManager =
         ServerInstanceRuntime(

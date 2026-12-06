@@ -15,7 +15,12 @@ import app.hononeko.miru.adapter.MediaUser
 import app.hononeko.miru.adapter.MediaUserLibraryAccess
 import app.hononeko.miru.adapter.MediaUserRoster
 import app.hononeko.miru.adapter.ServerIdentity
+import app.hononeko.miru.adapter.ServerOrigin
+import app.hononeko.miru.adapter.ServerOriginGuard
+import app.hononeko.miru.adapter.ServerOriginViolationException
 import app.hononeko.miru.adapter.StreamDecision
+import app.hononeko.miru.adapter.createHardenedMediaServerHttpClient
+import app.hononeko.miru.adapter.validateHttpOriginBeforeCredentials
 import app.hononeko.miru.config.PlexConfig
 import app.hononeko.miru.domain.error.MiruError
 import arrow.core.Either
@@ -26,7 +31,6 @@ import arrow.core.raise.ensureNotNull
 import arrow.core.right
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.HttpClientEngine
-import io.ktor.client.engine.java.Java
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.ResponseException
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
@@ -71,14 +75,32 @@ private const val ASCII_DEL = 0x7F
 
 private fun hasControlChars(value: String): Boolean = value.any { ch -> ch.code < ASCII_SPACE || ch.code == ASCII_DEL }
 
+internal fun plexAllowedRestOrigins(
+    baseUrl: String,
+    plexTvBaseUrl: String?,
+): Set<ServerOrigin> {
+    val primary = ServerOrigin.fromHttpUrl(baseUrl) ?: return emptySet()
+    val plexTv = plexTvBaseUrl?.trim()?.takeIf { it.isNotEmpty() }?.let(ServerOrigin::fromHttpUrl)
+    return if (plexTv != null) setOf(primary, plexTv) else setOf(primary)
+}
+
 fun createPlexHttpClient(
-    engine: HttpClientEngine = Java.create(),
+    engine: HttpClientEngine? = null,
     requestTimeoutMs: Long = DEFAULT_REQUEST_TIMEOUT_MS,
     connectTimeoutMs: Long = DEFAULT_CONNECT_TIMEOUT_MS,
+    allowedOrigins: Set<ServerOrigin>? = null,
 ): HttpClient =
-    HttpClient(engine) {
+    createHardenedMediaServerHttpClient(
+        engine = engine,
+        connectTimeoutMs = connectTimeoutMs,
+    ) {
         expectSuccess = false
         followRedirects = false
+        if (allowedOrigins != null) {
+            install(ServerOriginGuard) {
+                this.allowedOrigins = allowedOrigins
+            }
+        }
         install(ContentNegotiation) {
             json(MiruJson)
         }
@@ -102,6 +124,7 @@ class PlexMediaServerAdapter(
     private val baseUrl: String = config.baseUrl.trimEnd('/')
     private val normalizedPlexTvBaseUrl: String? =
         plexTvBaseUrl?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() }
+    private val allowedOrigins: Set<ServerOrigin> = plexAllowedRestOrigins(baseUrl, normalizedPlexTvBaseUrl)
 
     private val ownerMutex = Mutex()
     private val machineIdMutex = Mutex()
@@ -878,6 +901,14 @@ class PlexMediaServerAdapter(
         noinline mapStatus: (HttpStatusCode) -> MiruError? = { null },
         crossinline block: HttpRequestBuilder.() -> Unit = {},
     ): Either<MiruError, HttpResponse> {
+        validateHttpOriginBeforeCredentials(url, allowedOrigins)?.let { violation ->
+            return MiruError
+                .UpstreamUnavailable(
+                    provider = PROVIDER_NAME,
+                    message = "Plex request blocked during $operation: ${sanitizeMessage(violation.message)}",
+                    cause = violation,
+                ).left()
+        }
         val response =
             try {
                 httpClient.request(url) {
@@ -888,6 +919,13 @@ class PlexMediaServerAdapter(
                 }
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: ServerOriginViolationException) {
+                return MiruError
+                    .UpstreamUnavailable(
+                        provider = PROVIDER_NAME,
+                        message = "Plex request blocked during $operation: ${sanitizeMessage(e.message)}",
+                        cause = e,
+                    ).left()
             } catch (e: ResponseException) {
                 val error =
                     mapStatus(e.response.status)

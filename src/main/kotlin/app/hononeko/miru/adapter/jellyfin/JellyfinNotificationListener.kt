@@ -5,11 +5,14 @@ import app.hononeko.miru.adapter.BackoffPolicy
 import app.hononeko.miru.adapter.ConnectionState
 import app.hononeko.miru.adapter.MediaServerEvent
 import app.hononeko.miru.adapter.MediaServerNotificationSource
+import app.hononeko.miru.adapter.ServerOrigin
+import app.hononeko.miru.adapter.ServerOriginGuard
+import app.hononeko.miru.adapter.createHardenedMediaServerHttpClient
+import app.hononeko.miru.adapter.ensureWebSocketOriginAllowed
 import app.hononeko.miru.config.JellyfinConfig
 import app.hononeko.miru.logging.kv
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.HttpClientEngine
-import io.ktor.client.engine.java.Java
 import io.ktor.client.plugins.ResponseException
 import io.ktor.client.plugins.websocket.WebSockets
 import io.ktor.client.plugins.websocket.webSocket
@@ -53,15 +56,20 @@ private const val SOCKET_PATH = "/socket"
 private const val DEFAULT_SESSIONS_START_DATA = "0,1500"
 
 fun createJellyfinWebSocketClient(
-    engine: HttpClientEngine =
-        Java.create {
-            config {
-                connectTimeout(java.time.Duration.ofMillis(WS_CONNECT_TIMEOUT_MS))
-            }
-        },
+    engine: HttpClientEngine? = null,
+    allowedOrigins: Set<ServerOrigin>? = null,
 ): HttpClient =
-    HttpClient(engine) {
+    createHardenedMediaServerHttpClient(
+        engine = engine,
+        connectTimeoutMs = WS_CONNECT_TIMEOUT_MS,
+    ) {
         expectSuccess = false
+        followRedirects = false
+        if (allowedOrigins != null) {
+            install(ServerOriginGuard) {
+                this.allowedOrigins = allowedOrigins
+            }
+        }
         install(WebSockets) {
             pingIntervalMillis = WS_PING_INTERVAL_MS
         }
@@ -112,6 +120,7 @@ class KtorJellyfinNotificationConnector(
     config: JellyfinConfig,
     appVersion: String = "1.0.0",
 ) : JellyfinNotificationConnector {
+    private val allowedOrigin = ServerOrigin.fromWebSocketBaseUrl(config.baseUrl)
     private val deviceId = config.clientIdentifier?.trim()?.takeIf { it.isNotEmpty() } ?: "miru"
     private val url = jellyfinWebSocketUrl(config.baseUrl)
     private val authHeaderValue = buildMediaBrowserAuthHeader(config.apiKey, deviceId, appVersion)
@@ -120,6 +129,7 @@ class KtorJellyfinNotificationConnector(
         onConnected: suspend (sendText: suspend (String) -> Unit) -> Unit,
         onFrame: suspend (String, suspend (String) -> Unit) -> Unit,
     ) {
+        ensureWebSocketOriginAllowed(url, allowedOrigin)
         httpClient.webSocket(
             urlString = url,
             request = {

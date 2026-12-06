@@ -349,3 +349,38 @@ tests:
       - template: templates/secret.yaml
         isNotNull:
           path: data.MEDIA_SERVER_STUDIO_TOKEN
+
+  - it: renders artworkCache configuration in ConfigMap
+    set:
+      artworkCache:
+        memoryMaxMb: 24
+        memoryTtlSeconds: 43200
+        negativeTtlSeconds: 180
+        diskMaxMb: 256
+        diskTtlSeconds: 1209600
+        diskDir: /data/custom-art-cache
+    asserts:
+      - template: templates/configmap.yaml
+        equal:
+          path: data.ARTWORK_CACHE_MAX_MB
+          value: "24"
+      - template: templates/configmap.yaml
+        equal:
+          path: data.ARTWORK_CACHE_TTL_SECONDS
+          value: "43200"
+      - template: templates/configmap.yaml
+        equal:
+          path: data.ARTWORK_CACHE_NEGATIVE_TTL_SECONDS
+          value: "180"
+      - template: templates/configmap.yaml
+        equal:
+          path: data.ARTWORK_CACHE_DISK_MAX_MB
+          value: "256"
+      - template: templates/configmap.yaml
+        equal:
+          path: data.ARTWORK_CACHE_DISK_TTL_SECONDS
+          value: "1209600"
+      - template: templates/configmap.yaml
+        equal:
+          path: data.ARTWORK_CACHE_DISK_DIR
+          value: /data/custom-art-cache

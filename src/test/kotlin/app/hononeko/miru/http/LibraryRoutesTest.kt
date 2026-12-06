@@ -406,7 +406,7 @@ class LibraryRoutesTest :
                     recent.items.map { it.ratingKey to it.thumbUrl } shouldContainExactly
                         listOf(
                             "rk-2" to null,
-                            "rk-1" to "/api/v1/media/rk-1/thumb?serverId=srv-1",
+                            "rk-1" to "/api/v1/media/rk-1/thumb?serverId=srv-1&v=${shortArtworkVersionHash("1700000000")}",
                         )
 
                     // Stale endpoint returns unwatched items sorted by size_desc or age_desc with proxied thumbUrl
@@ -429,7 +429,7 @@ class LibraryRoutesTest :
                     stale.items.map { it.ratingKey to it.thumbUrl } shouldContainExactly
                         listOf(
                             "rk-2" to null,
-                            "rk-1" to "/api/v1/media/rk-1/thumb?serverId=srv-1",
+                            "rk-1" to "/api/v1/media/rk-1/thumb?serverId=srv-1&v=${shortArtworkVersionHash("1700000000")}",
                         )
 
                     val staleAgeResp =

@@ -574,6 +574,7 @@ class AuthRoutesTest :
                             cookie(SESSION_COOKIE_NAME, cookieVal2)
                         }
                     logoutResp.status shouldBe HttpStatusCode.NoContent
+                    logoutResp.headers["Clear-Site-Data"] shouldBe "\"cache\""
                     val clearedHeader = logoutResp.headers[HttpHeaders.SetCookie].shouldNotBeNull()
                     clearedHeader shouldContain "Max-Age=0"
 

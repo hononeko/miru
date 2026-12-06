@@ -26,6 +26,7 @@ import io.ktor.server.application.ApplicationCall
 import io.ktor.server.request.contentLength
 import io.ktor.server.request.receive
 import io.ktor.server.request.receiveChannel
+import io.ktor.server.response.header
 import io.ktor.server.response.respond
 import io.ktor.server.response.respondRedirect
 import io.ktor.server.routing.Route
@@ -256,6 +257,7 @@ private fun Route.publicAuthRoutes(
                     val secure = call.shouldUseSecureCookies(cookieSecureMode)
                     call.clearSessionCookie(secure = secure)
                     call.clearOidcHintCookie(secure = secure)
+                    call.response.header("Clear-Site-Data", "\"cache\"")
                     call.respond(HttpStatusCode.NoContent)
                 },
             )
@@ -465,6 +467,7 @@ private fun Route.oidcRoutes(
                 authService.logout(signedToken)
                 call.clearSessionCookie(secure = secure)
                 call.clearOidcHintCookie(secure = secure)
+                call.response.header("Clear-Site-Data", "\"cache\"")
                 val endSessionUrl = oidcAuthService?.buildEndSessionUrl(idTokenHint)
                 call.respondRedirect(endSessionUrl ?: "/login", permanent = false)
             }

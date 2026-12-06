@@ -694,6 +694,7 @@ class OidcAuthRoutesTest :
                             cookie("miru_oidc_hint", aliceHint)
                         }
                     logoutResp.status shouldBe HttpStatusCode.Found
+                    logoutResp.headers["Clear-Site-Data"] shouldBe "\"cache\""
                     val logoutLocation = Url(logoutResp.headers[HttpHeaders.Location].shouldNotBeNull())
                     logoutLocation.host shouldBe "idp.miru.test"
                     logoutLocation.encodedPath shouldBe "/o/miru/end-session"

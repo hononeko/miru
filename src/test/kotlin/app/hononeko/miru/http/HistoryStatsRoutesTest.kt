@@ -1273,7 +1273,7 @@ class HistoryStatsRoutesTest :
                     val detail = MiruJson.decodeFromString<HistoryDetailResponse>(detailResp.bodyAsText())
                     detail.username shouldBe "blankuser"
                     detail.displayName.shouldBeNull()
-                    detail.media.thumbUrl shouldBe "/api/v1/media/77000/thumb?serverId=srv-1"
+                    detail.media.thumbUrl shouldBe "/api/v1/media/77000/thumb?serverId=srv-1&v=f9b8eda1cc76"
                     detail.streamTech.transcodeVideoCodec shouldBe "h264"
                     detail.streamTech.transcodeAudioCodec shouldBe "aac"
                     detail.streamTech.container shouldBe "mkv"

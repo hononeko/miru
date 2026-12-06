@@ -3,6 +3,7 @@ package app.hononeko.miru.adapter.jellyfin
 import app.hononeko.miru.MiruJson
 import app.hononeko.miru.adapter.ActiveStreamSnapshot
 import app.hononeko.miru.adapter.ArtworkData
+import app.hononeko.miru.adapter.ArtworkFetchOptions
 import app.hononeko.miru.adapter.LibraryItemType
 import app.hononeko.miru.adapter.LibraryItemsPage
 import app.hononeko.miru.adapter.LibrarySectionInfo
@@ -133,6 +134,7 @@ private fun mapJellyfinErrorStatus(
             )
     }
 
+@Suppress("TooManyFunctions")
 class JellyfinMediaServerAdapter(
     private val config: JellyfinConfig,
     private val httpClient: HttpClient = createJellyfinHttpClient(),
@@ -428,35 +430,65 @@ class JellyfinMediaServerAdapter(
         width: Int?,
         height: Int?,
     ): Either<MiruError, ArtworkData> =
+        fetchArtwork(path = path, width = width, height = height, options = ArtworkFetchOptions())
+
+    override suspend fun fetchArtwork(
+        path: String,
+        width: Int?,
+        height: Int?,
+        options: ArtworkFetchOptions,
+    ): Either<MiruError, ArtworkData> =
         either {
             validateArtworkParams(path = path, width = width, height = height).bind()
-            executeStreamingRequest(
-                url = "$baseUrl$path",
-                acceptHeader = ARTWORK_ACCEPT_HEADER,
-                operation = "fetch artwork",
-                notFoundResource = "Artwork",
-                notFoundId = path,
-                onResponse = { response ->
-                    either {
-                        val bytes =
-                            readBoundedArtworkBytes(
-                                response = response,
-                                provider = PROVIDER_NAME,
-                                sanitizeMessage = ::sanitizeMessage,
-                            ).bind()
-                        val contentType =
-                            response.contentType()?.withoutParameters()?.toString() ?: DEFAULT_ARTWORK_CONTENT_TYPE
-                        ArtworkData(bytes = bytes, contentType = contentType)
+
+            suspend fun fetchOnce(
+                preferWebp: Boolean,
+                quality: Int?,
+            ): Either<MiruError, ArtworkData> =
+                executeStreamingRequest(
+                    url = "$baseUrl$path",
+                    acceptHeader = if (preferWebp) ARTWORK_WEBP_ACCEPT_HEADER else ARTWORK_ACCEPT_HEADER,
+                    operation = "fetch artwork",
+                    notFoundResource = "Artwork",
+                    notFoundId = path,
+                    onResponse = { response ->
+                        either {
+                            val bytes =
+                                readBoundedArtworkBytes(
+                                    response = response,
+                                    provider = PROVIDER_NAME,
+                                    sanitizeMessage = ::sanitizeMessage,
+                                ).bind()
+                            val contentType =
+                                response.contentType()?.withoutParameters()?.toString() ?: DEFAULT_ARTWORK_CONTENT_TYPE
+                            ArtworkData(bytes = bytes, contentType = contentType)
+                        }
+                    },
+                ) {
+                    if (width != null) {
+                        parameter("maxWidth", width)
                     }
-                },
-            ) {
-                if (width != null) {
-                    parameter("maxWidth", width)
+                    if (height != null) {
+                        parameter("maxHeight", height)
+                    }
+                    if (preferWebp) {
+                        parameter("format", "Webp")
+                    }
+                    if (quality != null) {
+                        parameter("quality", quality.coerceIn(MIN_ARTWORK_QUALITY, MAX_ARTWORK_QUALITY))
+                    }
                 }
-                if (height != null) {
-                    parameter("maxHeight", height)
-                }
-            }.bind()
+
+            val primaryAttempt = fetchOnce(preferWebp = options.preferWebp, quality = options.quality)
+            val fallbackAllowed =
+                primaryAttempt is Either.Left &&
+                    options.preferWebp &&
+                    (primaryAttempt.value is MiruError.UpstreamUnavailable || primaryAttempt.value is MiruError.ValidationError)
+            if (fallbackAllowed) {
+                fetchOnce(preferWebp = false, quality = null).bind()
+            } else {
+                primaryAttempt.bind()
+            }
         }
 
     override suspend fun terminateSession(
@@ -819,6 +851,9 @@ class JellyfinMediaServerAdapter(
         const val PROVIDER_NAME = "jellyfin"
         private const val DEFAULT_DEVICE_ID = "miru"
         private const val ARTWORK_ACCEPT_HEADER = "image/*, */*;q=0.8"
+        private const val ARTWORK_WEBP_ACCEPT_HEADER = "image/webp, image/jpeg, image/*;q=0.8"
+        private const val MIN_ARTWORK_QUALITY = 1
+        private const val MAX_ARTWORK_QUALITY = 100
         private const val DEFAULT_ARTWORK_CONTENT_TYPE = "application/octet-stream"
         private const val ITEM_QUERY_FIELDS = "MediaSources,MediaStreams,DateCreated,Overview,Genres,Studios,People,ParentId"
         private const val DETAILS_QUERY_FIELDS =

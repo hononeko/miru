@@ -326,6 +326,21 @@ tautulliImport:
   # -- Optional staging directory for chunked uploads (defaults to /data/.miru-import-tmp on SQLite, or /tmp/miru-import-tmp on PostgreSQL).
   tmpDir: ""
 
+# -- Multi-layer artwork thumbnail cache (L1 in-memory LRU + L2 bounded on-disk LRU).
+artworkCache:
+  # -- L1 in-memory artwork cache size in MiB (0..512; 0 disables L1 caching).
+  memoryMaxMb: 16
+  # -- L1 in-memory artwork cache TTL in seconds (60..604800; default 24 hours).
+  memoryTtlSeconds: 86400
+  # -- Short TTL in seconds for negative-caching upstream 404 artwork misses (0..3600; 0 disables negative caching).
+  negativeTtlSeconds: 300
+  # -- L2 on-disk LRU artwork cache size in MiB (0..4096; 0 disables disk caching).
+  diskMaxMb: 128
+  # -- L2 on-disk LRU artwork cache TTL in seconds (60..2592000; default 7 days).
+  diskTtlSeconds: 604800
+  # -- Optional override directory for the L2 disk cache (auto-resolves to /data/cache/artwork on SQLite/K8s disk emptyDir).
+  diskDir: ""
+
 # -- Prometheus metrics endpoint & monitoring resources.
 metrics:
   enabled: false

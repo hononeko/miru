@@ -7,6 +7,9 @@ import app.hononeko.miru.adapter.ServerWebsocketReconnectEvent
 import app.hononeko.miru.adapter.ServerWebsocketStateEvent
 import app.hononeko.miru.adapter.StreamDecision
 import app.hononeko.miru.adapter.StreamLocation
+import app.hononeko.miru.artwork.ArtworkCacheLookupResult
+import app.hononeko.miru.artwork.ArtworkCacheTier
+import app.hononeko.miru.artwork.ArtworkCacheTierStats
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.library.LibrarySyncSummary
 import app.hononeko.miru.persistence.model.ActiveSessionKey
@@ -17,6 +20,7 @@ import app.hononeko.miru.persistence.model.classifyStreamDecision
 import app.hononeko.miru.session.SessionEvent
 import arrow.core.Either
 import io.micrometer.core.instrument.Counter
+import io.micrometer.core.instrument.Gauge
 import io.micrometer.core.instrument.MultiGauge
 import io.micrometer.core.instrument.Tags
 import io.micrometer.prometheusmetrics.PrometheusConfig
@@ -58,6 +62,7 @@ class MiruMetricsService(
     private val websocketStateEvents: Flow<ServerWebsocketStateEvent>? = null,
     private val websocketReconnectEvents: Flow<ServerWebsocketReconnectEvent>? = null,
     private val currentWebsocketStatesProvider: (suspend () -> List<ServerWebsocketStateEvent>)? = null,
+    private val artworkCacheStatsProvider: ((ArtworkCacheTier) -> ArtworkCacheTierStats)? = null,
     private val scope: CoroutineScope? = null,
 ) : RealtimeLifecycle,
     AutoCloseable {
@@ -126,6 +131,23 @@ class MiruMetricsService(
             .builder(METRIC_WEBSOCKET_CONNECTED)
             .description("Media server real-time WebSocket connection status (1=connected, 0=disconnected)")
             .register(registry)
+
+    init {
+        artworkCacheStatsProvider?.let { provider ->
+            ArtworkCacheTier.entries.forEach { tier ->
+                Gauge
+                    .builder(METRIC_ARTWORK_CACHE_BYTES) { provider(tier).bytes.toDouble() }
+                    .description("Current stored size in bytes for each artwork cache tier")
+                    .tag(TAG_TIER, tier.label)
+                    .register(registry)
+                Gauge
+                    .builder(METRIC_ARTWORK_CACHE_ENTRIES) { provider(tier).entries.toDouble() }
+                    .description("Current stored entry count for each artwork cache tier")
+                    .tag(TAG_TIER, tier.label)
+                    .register(registry)
+            }
+        }
+    }
 
     fun scrape(): String = synchronized(gaugePublishLock) { registry.scrape() }
 
@@ -414,6 +436,19 @@ class MiruMetricsService(
         builder.tag(TAG_ENDPOINT, endpoint).register(registry).increment()
     }
 
+    /** Counts an artwork cache lookup outcome for a fixed cache [tier] and [result]. */
+    fun recordArtworkCacheLookup(
+        tier: ArtworkCacheTier,
+        result: ArtworkCacheLookupResult,
+    ) {
+        Counter
+            .builder(METRIC_ARTWORK_CACHE_REQUESTS_TOTAL)
+            .description("Artwork cache lookups by tier and outcome (hit, miss, negative_hit, error)")
+            .tags(TAG_TIER, tier.label, TAG_RESULT, result.label)
+            .register(registry)
+            .increment()
+    }
+
     private suspend fun updateActiveSessionGaugesLocked() {
         if (trackedSessions.isEmpty()) {
             synchronized(gaugePublishLock) {
@@ -657,6 +692,9 @@ class MiruMetricsService(
         const val METRIC_WEBSOCKET_RECONNECTS_TOTAL = "miru_websocket_reconnects_total"
         const val METRIC_STATS_CACHE_HITS_TOTAL = "miru_stats_cache_hits_total"
         const val METRIC_STATS_CACHE_MISSES_TOTAL = "miru_stats_cache_misses_total"
+        const val METRIC_ARTWORK_CACHE_REQUESTS_TOTAL = "miru_artwork_cache_requests_total"
+        const val METRIC_ARTWORK_CACHE_BYTES = "miru_artwork_cache_bytes"
+        const val METRIC_ARTWORK_CACHE_ENTRIES = "miru_artwork_cache_entries"
 
         const val TAG_SERVER = "server"
         const val TAG_DECISION = "decision"
@@ -665,6 +703,8 @@ class MiruMetricsService(
         const val TAG_HW_TRANSCODE = "hw_transcode"
         const val TAG_LIBRARY = "library"
         const val TAG_ENDPOINT = "endpoint"
+        const val TAG_TIER = "tier"
+        const val TAG_RESULT = "result"
 
         private const val DEFAULT_SERVER_LABEL = "plex"
         private const val UNKNOWN_VALUE = "unknown"

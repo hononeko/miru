@@ -12,10 +12,14 @@ import app.hononeko.miru.adapter.jellyfin.createJellyfinHttpClient
 import app.hononeko.miru.adapter.plex.PlexMediaServerProvider
 import app.hononeko.miru.adapter.plex.PlexOAuthClient
 import app.hononeko.miru.adapter.plex.createPlexHttpClient
+import app.hononeko.miru.artwork.ArtworkCacheMetricsListener
+import app.hononeko.miru.artwork.ArtworkCacheTier
+import app.hononeko.miru.artwork.ArtworkCacheTierStats
 import app.hononeko.miru.artwork.ArtworkProxyService
 import app.hononeko.miru.artwork.ImageTranscoder
 import app.hononeko.miru.artwork.NativeImageTranscoder
 import app.hononeko.miru.artwork.NoOpImageTranscoder
+import app.hononeko.miru.artwork.TieredArtworkCache
 import app.hononeko.miru.auth.AccountProfileAutoImporter
 import app.hononeko.miru.auth.Argon2idPasswordHasher
 import app.hononeko.miru.auth.AuthRateLimiter
@@ -239,6 +243,7 @@ internal data class CoreServiceWiring(
     val jellyfinQuickConnectHttpClient: LazyCloseableHttpClient,
     val jellyfinQuickConnectClient: JellyfinQuickConnectClient,
     val jellyfinQuickConnectService: JellyfinQuickConnectService,
+    val artworkCache: TieredArtworkCache,
     val artworkProxyService: ArtworkProxyService,
     val sectionAccessChecker: MediaSectionAccessChecker,
     val liveActiveSessionRepository: LiveActiveSessionRepository,
@@ -492,8 +497,12 @@ internal fun createServerRuntime(
             mediaServerRepository = mediaServerRepository,
             mediaServerRegistry = wiring.mediaServerRegistry,
             librarySyncEvents = wiring.mediaServerRegistry.librarySyncEvents(),
+            artworkCacheStatsProvider = wiring.artworkCache::statsFor,
         )
-    metricsRuntime?.service?.let { statsCache.listener = it.statsCacheListener() }
+    metricsRuntime?.service?.let { metrics ->
+        statsCache.listener = metrics.statsCacheListener()
+        wiring.artworkCache.metricsListener = ArtworkCacheMetricsListener(metrics::recordArtworkCacheLookup)
+    }
     val mediaServerManagementService =
         createMediaServerManagementService(
             appConfig = appConfig,
@@ -608,6 +617,7 @@ internal fun buildMainServer(
             wiring.jellyfinQuickConnectHttpClient,
             wiring.mediaServerHttpEngine,
             wiring.releaseCheckHttpClient,
+            wiring.artworkCache,
             oidcClient,
             leaderElectionCoordinator = leaderElectionCoordinator,
             authActivityScope = authActivityScope,
@@ -724,6 +734,7 @@ internal fun createCoreServiceWiring(
             onboardingService = mediaServerOnboardingService,
         )
     val imageTranscoder = NativeImageTranscoder.tryLoad()
+    val artworkCache = TieredArtworkCache.fromConfig(appConfig)
     val artworkProxyService =
         createArtworkProxyService(
             adapterResolver = mediaServerRegistry,
@@ -732,6 +743,7 @@ internal fun createCoreServiceWiring(
             sectionAccessChecker = sectionAccessChecker,
             authAccountRepository = accountRepository,
             imageTranscoder = imageTranscoder,
+            tieredCache = artworkCache,
         )
     val activeSessionRepository = ExposedActiveSessionRepository(databaseHandle)
     val liveActiveSessionRepository =
@@ -832,6 +844,7 @@ internal fun createCoreServiceWiring(
         jellyfinQuickConnectHttpClient = jellyfinQuickConnectHttpClient,
         jellyfinQuickConnectClient = jellyfinQuickConnectClient,
         jellyfinQuickConnectService = jellyfinQuickConnectService,
+        artworkCache = artworkCache,
         artworkProxyService = artworkProxyService,
         sectionAccessChecker = sectionAccessChecker,
         liveActiveSessionRepository = liveActiveSessionRepository,
@@ -1086,6 +1099,7 @@ internal fun createArtworkProxyService(
     sectionAccessChecker: MediaSectionAccessChecker,
     authAccountRepository: AuthAccountRepository? = null,
     imageTranscoder: ImageTranscoder = NoOpImageTranscoder,
+    tieredCache: TieredArtworkCache = TieredArtworkCache(),
 ): ArtworkProxyService =
     ArtworkProxyService(
         adapterResolver = adapterResolver,
@@ -1094,6 +1108,7 @@ internal fun createArtworkProxyService(
         sectionAccessChecker = sectionAccessChecker,
         authAccountRepository = authAccountRepository,
         imageTranscoder = imageTranscoder,
+        tieredCache = tieredCache,
     )
 
 private fun MiruMetricsService.statsCacheListener(): StatsCacheListener =
@@ -1375,6 +1390,7 @@ internal fun createMetricsRuntime(
     mediaServerRepository: MediaServerRepository,
     mediaServerRegistry: MediaServerRegistry,
     librarySyncEvents: Flow<LibrarySyncSummary> = mediaServerRegistry.librarySyncEvents(),
+    artworkCacheStatsProvider: ((ArtworkCacheTier) -> ArtworkCacheTierStats)? = null,
 ): MetricsRuntime? {
     if (!appConfig.metrics.enabled) return null
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("miru-metrics"))
@@ -1400,6 +1416,7 @@ internal fun createMetricsRuntime(
             websocketStateEvents = mediaServerRegistry.websocketStateChanges,
             websocketReconnectEvents = mediaServerRegistry.websocketReconnected,
             currentWebsocketStatesProvider = { mediaServerRegistry.currentWebsocketStates() },
+            artworkCacheStatsProvider = artworkCacheStatsProvider,
             scope = scope,
         )
     val dedicatedServer =

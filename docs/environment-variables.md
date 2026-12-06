@@ -103,6 +103,19 @@ Miru keeps the results of stats requests (overview, user, heatmap, clients and w
 | `STATS_CACHE_MAX_MB` | `16` | Memory, in MiB, for cached stats results, estimated from their size. From 0 to 1024; `0` turns the cache off. A single result larger than a quarter of this is not cached. |
 | `STATS_CACHE_TTL_SECONDS` | `300` | The longest, in seconds, that a cached stats result is kept, from 1 to 86400. It bounds how far rolling ranges such as the last 7 days lag behind the clock, and how soon changes made outside the running server show, such as the `import` command run against its database. |
 
+## Artwork cache
+
+Miru caches proxied and locally compressed artwork thumbnails in a bounded in-memory L1 cache backed by an optional bounded on-disk L2 LRU cache. Access checks always run before any cache read.
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `ARTWORK_CACHE_MAX_MB` | `16` | In-memory L1 artwork cache budget in MiB (0 to 512; `0` disables L1 caching). |
+| `ARTWORK_CACHE_TTL_SECONDS` | `86400` | L1 in-memory artwork cache TTL in seconds (60 to 604800; default 24 hours). |
+| `ARTWORK_CACHE_NEGATIVE_TTL_SECONDS` | `300` | Short TTL in seconds for negative-caching upstream `404 Not Found` artwork misses (0 to 3600; `0` disables negative caching). |
+| `ARTWORK_CACHE_DISK_MAX_MB` | `128` | On-disk L2 artwork cache budget in MiB (0 to 4096; `0` disables disk caching). |
+| `ARTWORK_CACHE_DISK_TTL_SECONDS` | `604800` | On-disk L2 artwork cache TTL in seconds (60 to 2592000; default 7 days). |
+| `ARTWORK_CACHE_DISK_DIR` | *(auto)* | Optional directory for the L2 disk cache. Defaults to `<sqlite-dir>/cache/artwork` on SQLite (persistent on `/data`), or a writable non-`tmpfs` `/data/cache/artwork` (or temp dir) on PostgreSQL. Never auto-defaults to `tmpfs`. |
+
 ## Tautulli API
 
 | Variable | Default | Description |

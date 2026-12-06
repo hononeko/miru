@@ -3,6 +3,7 @@ package app.hononeko.miru.adapter.plex
 import app.hononeko.miru.MiruJson
 import app.hononeko.miru.adapter.ActiveStreamSnapshot
 import app.hononeko.miru.adapter.ArtworkData
+import app.hononeko.miru.adapter.ArtworkFetchOptions
 import app.hononeko.miru.adapter.LibraryItemType
 import app.hononeko.miru.adapter.LibraryItemsPage
 import app.hononeko.miru.adapter.LibrarySectionInfo
@@ -654,6 +655,14 @@ class PlexMediaServerAdapter(
         width: Int?,
         height: Int?,
     ): Either<MiruError, ArtworkData> =
+        fetchArtwork(path = path, width = width, height = height, options = ArtworkFetchOptions())
+
+    override suspend fun fetchArtwork(
+        path: String,
+        width: Int?,
+        height: Int?,
+        options: ArtworkFetchOptions,
+    ): Either<MiruError, ArtworkData> =
         either {
             validateArtworkParams(path = path, width = width, height = height).bind()
 
@@ -662,7 +671,7 @@ class PlexMediaServerAdapter(
 
             executeStreamingRequest(
                 url = requestUrl,
-                acceptHeader = ARTWORK_ACCEPT_HEADER,
+                acceptHeader = if (options.preferWebp) ARTWORK_WEBP_ACCEPT_HEADER else ARTWORK_ACCEPT_HEADER,
                 operation = "fetch artwork",
                 notFoundResource = "Artwork",
                 notFoundId = path,
@@ -1192,6 +1201,7 @@ class PlexMediaServerAdapter(
         private const val PLEX_PRODUCT_NAME = "Miru"
         private const val LOCAL_OWNER_USER_ID = "1"
         private const val ARTWORK_ACCEPT_HEADER = "image/*, */*;q=0.8"
+        private const val ARTWORK_WEBP_ACCEPT_HEADER = "image/webp, image/jpeg, image/*;q=0.8"
         private const val DEFAULT_ARTWORK_CONTENT_TYPE = "application/octet-stream"
         private const val MAX_TERMINATION_SESSION_ID_LENGTH = 256
         private const val MAX_TERMINATION_REASON_LENGTH = 500

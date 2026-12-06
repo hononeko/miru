@@ -21,7 +21,9 @@ import io.ktor.server.routing.Route
 import io.ktor.server.routing.get
 import io.ktor.server.routing.route
 
-private const val CACHE_CONTROL_VALUE = "private, max-age=3600"
+internal const val ARTWORK_CACHE_CONTROL_IMMUTABLE = "private, max-age=2592000, immutable"
+internal const val ARTWORK_CACHE_CONTROL_UNVERSIONED = "private, max-age=86400, stale-while-revalidate=604800"
+private val VERSION_QUERY_REGEX = Regex("^[A-Za-z0-9_-]{1,32}$")
 
 fun Route.artworkRoutes(artworkProxyService: ArtworkProxyService) {
     requireAuth {
@@ -36,10 +38,19 @@ fun Route.artworkRoutes(artworkProxyService: ArtworkProxyService) {
 
             get("/users/{id}/avatar") {
                 val userId = call.parameters["id"].orEmpty()
-                val preferredFormat = call.negotiatePreferredFormat(artworkProxyService)
+                val version = call.request.queryParameters["v"]?.trim()?.takeIf { it.isNotEmpty() }
+                val preferredFormat = ImageOutputFormat.negotiate(call.request.headers[HttpHeaders.Accept])
                 val result: Either<MiruError, CachedArtwork> =
                     either {
                         val principal = call.requireMiruPrincipal().bind()
+                        if (version != null) {
+                            ensure(VERSION_QUERY_REGEX.matches(version)) {
+                                MiruError.ValidationError(
+                                    message = "Invalid artwork version parameter",
+                                    fieldErrors = mapOf("v" to "must match ^[A-Za-z0-9_-]{1,32}$"),
+                                )
+                            }
+                        }
                         artworkProxyService
                             .getUserAvatar(
                                 principal = principal,
@@ -47,20 +58,11 @@ fun Route.artworkRoutes(artworkProxyService: ArtworkProxyService) {
                                 preferredFormat = preferredFormat,
                             ).bind()
                     }
-                call.respondArtworkEither(result, varyByAccept = preferredFormat != null)
+                call.respondArtworkEither(result, versioned = version != null)
             }
         }
     }
 }
-
-private fun ApplicationCall.negotiatePreferredFormat(
-    artworkProxyService: ArtworkProxyService,
-): ImageOutputFormat? =
-    if (artworkProxyService.isLocalTranscodingEnabled) {
-        ImageOutputFormat.negotiate(request.headers[HttpHeaders.Accept])
-    } else {
-        null
-    }
 
 private suspend fun ApplicationCall.handleMediaArtwork(
     artworkProxyService: ArtworkProxyService,
@@ -70,7 +72,8 @@ private suspend fun ApplicationCall.handleMediaArtwork(
     val widthRaw = request.queryParameters["w"]
     val heightRaw = request.queryParameters["h"]
     val serverId = request.queryParameters["serverId"]
-    val preferredFormat = negotiatePreferredFormat(artworkProxyService)
+    val version = request.queryParameters["v"]?.trim()?.takeIf { it.isNotEmpty() }
+    val preferredFormat = ImageOutputFormat.negotiate(request.headers[HttpHeaders.Accept])
 
     val result: Either<MiruError, CachedArtwork> =
         either {
@@ -85,9 +88,10 @@ private suspend fun ApplicationCall.handleMediaArtwork(
                     height = height,
                     serverId = serverId,
                     preferredFormat = preferredFormat,
+                    version = version,
                 ).bind()
         }
-    respondArtworkEither(result, varyByAccept = preferredFormat != null)
+    respondArtworkEither(result, versioned = version != null)
 }
 
 private fun parseDimensions(
@@ -123,16 +127,16 @@ private fun parseDimensions(
 
 private suspend fun ApplicationCall.respondArtworkEither(
     result: Either<MiruError, CachedArtwork>,
-    varyByAccept: Boolean = false,
+    versioned: Boolean = false,
 ) {
     result.fold(
         ifLeft = { error -> respondError(error) },
         ifRight = { cached ->
+            val cacheControl =
+                if (versioned) ARTWORK_CACHE_CONTROL_IMMUTABLE else ARTWORK_CACHE_CONTROL_UNVERSIONED
             response.header(HttpHeaders.ETag, cached.etag)
-            response.header(HttpHeaders.CacheControl, CACHE_CONTROL_VALUE)
-            if (varyByAccept) {
-                response.header(HttpHeaders.Vary, HttpHeaders.Accept)
-            }
+            response.header(HttpHeaders.CacheControl, cacheControl)
+            response.header(HttpHeaders.Vary, HttpHeaders.Accept)
 
             val ifNoneMatch = request.headers[HttpHeaders.IfNoneMatch]
             if (ArtworkProxyService.matchesIfNoneMatch(ifNoneMatch, cached.etag)) {

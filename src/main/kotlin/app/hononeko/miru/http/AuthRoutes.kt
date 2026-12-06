@@ -132,29 +132,14 @@ fun Route.authRoutes(
         }
 
         requireAuth(AuthCapability.LOCAL_LOGIN) {
-            post("/me/password") {
-                val request = call.receive<ChangePasswordRequest>()
-                val result =
-                    either {
-                        val principal = call.requireMiruPrincipal().bind()
-                        authService
-                            .changeOwnPassword(
-                                principal = principal,
-                                currentPassword = request.currentPassword,
-                                newPassword = request.newPassword,
-                            ).bind()
-                    }
-                result.fold(
-                    ifLeft = { call.respondError(it) },
-                    ifRight = { rotatedLogin ->
-                        if (rotatedLogin != null) {
-                            val secure = call.shouldUseSecureCookies(cookieSecureMode)
-                            call.appendSessionCookie(rotatedLogin.signedToken, sessionMaxAgeSeconds, secure = secure)
-                        }
-                        call.respond(HttpStatusCode.NoContent)
-                    },
-                )
-            }
+            passwordChangeRoutes(
+                authService = authService,
+                sessionMaxAgeSeconds = sessionMaxAgeSeconds,
+                cookieSecureMode = cookieSecureMode,
+                authRateLimiter = authRateLimiter,
+                trustProxyHeaders = trustProxyHeaders,
+                webhookEmitter = webhookEmitter,
+            )
         }
     }
 
@@ -168,6 +153,81 @@ fun Route.authRoutes(
             adminApiKeyRoutes(authService = authService)
         }
     }
+}
+
+@Suppress("LongParameterList")
+private fun Route.passwordChangeRoutes(
+    authService: AuthService,
+    sessionMaxAgeSeconds: Int,
+    cookieSecureMode: CookieSecureMode,
+    authRateLimiter: AuthRateLimiter,
+    trustProxyHeaders: Boolean,
+    webhookEmitter: WebhookEmitter,
+) {
+    post("/me/password") {
+        val principal =
+            call.requireMiruPrincipal().fold(
+                ifLeft = {
+                    call.respondError(it)
+                    return@post
+                },
+                ifRight = { it },
+            )
+        val clientIp = AuthRateLimiter.resolveClientIp(call, trustProxyHeaders)
+        authRateLimiter.checkAndConsumePasswordChangeIpAttempt(clientIp).onLeft { err ->
+            webhookEmitter.emitRateLimited("password_change", "ip", clientIp, principal.username, err)
+            call.respondError(err)
+            return@post
+        }
+        authRateLimiter.checkPasswordChangeAccountAllowed(principal.accountId).onLeft { err ->
+            webhookEmitter.emitRateLimited("password_change", "account", clientIp, principal.username, err)
+            call.respondError(err)
+            return@post
+        }
+
+        val request = call.receive<ChangePasswordRequest>()
+        val result =
+            authService.changeOwnPassword(
+                principal = principal,
+                currentPassword = request.currentPassword,
+                newPassword = request.newPassword,
+            )
+        result.fold(
+            ifLeft = { err ->
+                if (err is MiruError.Unauthorized) {
+                    authRateLimiter.recordPasswordChangeFailure(principal.accountId)
+                }
+                call.respondError(err)
+            },
+            ifRight = { rotatedLogin ->
+                authRateLimiter.recordPasswordChangeSuccess(principal.accountId)
+                if (rotatedLogin != null) {
+                    val secure = call.shouldUseSecureCookies(cookieSecureMode)
+                    call.appendSessionCookie(rotatedLogin.signedToken, sessionMaxAgeSeconds, secure = secure)
+                }
+                call.respond(HttpStatusCode.NoContent)
+            },
+        )
+    }
+}
+
+private fun WebhookEmitter.emitRateLimited(
+    endpoint: String,
+    limitType: String,
+    clientIp: String,
+    username: String? = null,
+    error: MiruError.TooManyRequests,
+) {
+    emit(
+        WebhookEvent.AuthRateLimited(
+            endpoint = endpoint,
+            limitType = limitType,
+            clientIp = clientIp,
+            username = username,
+            retryAfterSeconds = error.retryAfterSeconds.toInt(),
+            timestampMs = System.currentTimeMillis(),
+        ),
+    )
 }
 
 private fun Route.publicAuthRoutes(
@@ -294,18 +354,39 @@ private fun Route.publicAuthRoutes(
         oidcAuthService = oidcAuthService,
         sessionMaxAgeSeconds = sessionMaxAgeSeconds,
         cookieSecureMode = cookieSecureMode,
+        authRateLimiter = authRateLimiter,
+        trustProxyHeaders = trustProxyHeaders,
+        webhookEmitter = webhookEmitter,
     )
 }
 
+@Suppress("LongParameterList")
 private fun Route.oidcRoutes(
     authService: AuthService,
     oidcAuthService: OidcAuthService?,
     sessionMaxAgeSeconds: Int,
     cookieSecureMode: CookieSecureMode,
+    authRateLimiter: AuthRateLimiter,
+    trustProxyHeaders: Boolean,
+    webhookEmitter: WebhookEmitter,
 ) {
     route("/oidc") {
         publicApi(AuthCapability.OIDC) {
             get("/login") {
+                val clientIp = AuthRateLimiter.resolveClientIp(call, trustProxyHeaders)
+                authRateLimiter.checkAndConsumeOidcLoginAttempt(clientIp).onLeft { err ->
+                    webhookEmitter.emit(
+                        WebhookEvent.AuthRateLimited(
+                            endpoint = "oidc_login",
+                            limitType = "ip",
+                            clientIp = clientIp,
+                            retryAfterSeconds = err.retryAfterSeconds.toInt(),
+                            timestampMs = System.currentTimeMillis(),
+                        ),
+                    )
+                    call.respondError(err)
+                    return@get
+                }
                 if (oidcAuthService == null) {
                     call.respondError(MiruError.Conflict("OIDC authentication is disabled"))
                     return@get
@@ -323,6 +404,20 @@ private fun Route.oidcRoutes(
 
         publicApi(AuthCapability.OIDC, onError = { call, error -> call.respondOidcFailure(error) }) {
             get("/callback") {
+                val clientIp = AuthRateLimiter.resolveClientIp(call, trustProxyHeaders)
+                authRateLimiter.checkAndConsumeOidcCallbackAttempt(clientIp).onLeft { err ->
+                    webhookEmitter.emit(
+                        WebhookEvent.AuthRateLimited(
+                            endpoint = "oidc_callback",
+                            limitType = "ip",
+                            clientIp = clientIp,
+                            retryAfterSeconds = err.retryAfterSeconds.toInt(),
+                            timestampMs = System.currentTimeMillis(),
+                        ),
+                    )
+                    call.respondError(err)
+                    return@get
+                }
                 if (oidcAuthService == null) {
                     call.respondOidcFailure(MiruError.Conflict("OIDC authentication is disabled"))
                     return@get

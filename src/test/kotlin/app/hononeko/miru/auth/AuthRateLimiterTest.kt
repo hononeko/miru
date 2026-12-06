@@ -126,6 +126,120 @@ class AuthRateLimiterTest :
                         header("X-Real-IP", "192.0.2.77")
                     }
                 trustedRealIp.bodyAsText() shouldBe "192.0.2.77"
+
+                // Multiple separate X-Forwarded-For headers: rightmost entry across ALL headers wins
+                val multiHeaderXff =
+                    client.get("/trusted") {
+                        headers.append(HttpHeaders.XForwardedFor, "203.0.113.1, 203.0.113.2")
+                        headers.append(HttpHeaders.XForwardedFor, "198.51.100.77")
+                    }
+                multiHeaderXff.bodyAsText() shouldBe "198.51.100.77"
+
+                // Multiple X-Forwarded-For headers where the last one is blank still picks rightmost non-empty
+                val multiHeaderTrailingBlank =
+                    client.get("/trusted") {
+                        headers.append(HttpHeaders.XForwardedFor, "203.0.113.10")
+                        headers.append(HttpHeaders.XForwardedFor, " , ")
+                    }
+                multiHeaderTrailingBlank.bodyAsText() shouldBe "203.0.113.10"
+
+                // Multiple X-Real-IP headers: rightmost non-empty value wins
+                val multiRealIp =
+                    client.get("/trusted") {
+                        headers.append("X-Real-IP", "203.0.113.99")
+                        headers.append("X-Real-IP", "192.0.2.88")
+                    }
+                multiRealIp.bodyAsText() shouldBe "192.0.2.88"
             }
+        }
+
+        test("isolates endpoint category buckets and preserves locked accounts under bogus-key flooding") {
+            val nowMs = AtomicLong(10_000L)
+            val limiter =
+                AuthRateLimiter(
+                    config =
+                        AuthRateLimitConfig(
+                            enabled = true,
+                            windowSeconds = 60,
+                            loginMaxPerIp = 2,
+                            loginMaxFailuresPerAccount = 2,
+                            setupMaxPerIp = 1,
+                        ),
+                    clock = { nowMs.get() },
+                    maxTrackedKeys = 4,
+                )
+
+            // Lock setup IP, login IP, and admin login account
+            limiter.checkAndConsumeSetupAttempt("198.51.100.1").shouldBeRight()
+            limiter.checkAndConsumeSetupAttempt("198.51.100.1").shouldBeLeft()
+
+            limiter.checkAndConsumeLoginIpAttempt("198.51.100.2").shouldBeRight()
+            limiter.checkAndConsumeLoginIpAttempt("198.51.100.2").shouldBeRight()
+            limiter.checkAndConsumeLoginIpAttempt("198.51.100.2").shouldBeLeft()
+
+            limiter.recordLoginFailure("admin")
+            limiter.recordLoginFailure("admin")
+            limiter.checkLoginAccountAllowed("admin").shouldBeLeft()
+
+            // Flood 20 distinct bogus usernames (5x maxTrackedKeys) with 1 failure each
+            for (i in 1..20) {
+                nowMs.addAndGet(10L)
+                limiter.recordLoginFailure("bogus-user-$i")
+            }
+
+            // Active admin lockout AND isolated IP/setup lockouts survive the username flood
+            limiter.checkLoginAccountAllowed("admin").shouldBeLeft()
+            limiter.checkAndConsumeLoginIpAttempt("198.51.100.2").shouldBeLeft()
+            limiter.checkAndConsumeSetupAttempt("198.51.100.1").shouldBeLeft()
+
+            // When all entries in a bucket are actively locked, fallback LRU eviction still bounds capacity
+            for (i in 1..6) {
+                nowMs.addAndGet(10L)
+                limiter.recordLoginFailure("locked-$i")
+                limiter.recordLoginFailure("locked-$i")
+            }
+            // Most recently locked entries stay locked
+            limiter.checkLoginAccountAllowed("locked-6").shouldBeLeft()
+            limiter.checkLoginAccountAllowed("locked-5").shouldBeLeft()
+        }
+
+        test("enforces isolated IP and account limits for password change and OIDC login/callback") {
+            val nowMs = AtomicLong(50_000L)
+            val limiter =
+                AuthRateLimiter(
+                    config =
+                        AuthRateLimitConfig(
+                            enabled = true,
+                            windowSeconds = 60,
+                            loginMaxPerIp = 2,
+                            loginMaxFailuresPerAccount = 2,
+                            setupMaxPerIp = 1,
+                        ),
+                    clock = { nowMs.get() },
+                )
+
+            // Password change IP limit is independent from login IP limit
+            limiter.checkAndConsumePasswordChangeIpAttempt("203.0.113.5").shouldBeRight()
+            limiter.checkAndConsumePasswordChangeIpAttempt("203.0.113.5").shouldBeRight()
+            limiter.checkAndConsumePasswordChangeIpAttempt("203.0.113.5").shouldBeLeft().retryAfterSeconds shouldBe 60L
+            limiter.checkAndConsumeLoginIpAttempt("203.0.113.5").shouldBeRight()
+
+            // Password change per-account failure lockout resets on success
+            limiter.checkPasswordChangeAccountAllowed("acc-1").shouldBeRight()
+            limiter.recordPasswordChangeFailure("acc-1")
+            limiter.checkPasswordChangeAccountAllowed("acc-1").shouldBeRight()
+            limiter.recordPasswordChangeFailure("acc-1")
+            limiter.checkPasswordChangeAccountAllowed("acc-1").shouldBeLeft().retryAfterSeconds shouldBe 60L
+            limiter.recordPasswordChangeSuccess("acc-1")
+            limiter.checkPasswordChangeAccountAllowed("acc-1").shouldBeRight()
+
+            // OIDC login and callback have isolated per-IP limits
+            limiter.checkAndConsumeOidcLoginAttempt("203.0.113.5").shouldBeRight()
+            limiter.checkAndConsumeOidcLoginAttempt("203.0.113.5").shouldBeRight()
+            limiter.checkAndConsumeOidcLoginAttempt("203.0.113.5").shouldBeLeft().retryAfterSeconds shouldBe 60L
+
+            limiter.checkAndConsumeOidcCallbackAttempt("203.0.113.5").shouldBeRight()
+            limiter.checkAndConsumeOidcCallbackAttempt("203.0.113.5").shouldBeRight()
+            limiter.checkAndConsumeOidcCallbackAttempt("203.0.113.5").shouldBeLeft().retryAfterSeconds shouldBe 60L
         }
     })

@@ -2265,4 +2265,100 @@ class AuthRoutesTest :
                 }
             }
         }
+
+        test("POST /api/v1/auth/me/password enforces per-account failure lockout and per-IP rate limits") {
+            createHarness().use { harness ->
+                harness.authService.setupInitialAdmin("admin", "Admin-strong-password-1").shouldBeRight()
+                val alice =
+                    harness.authService
+                        .createAccount(
+                            username = "alice",
+                            password = "Alice-strong-password-1",
+                            role = MiruRole.USER,
+                        ).shouldBeRight()
+                val aliceSession = harness.authService.login("alice", "Alice-strong-password-1").shouldBeRight()
+
+                val rateLimiter =
+                    AuthRateLimiter(
+                        config =
+                            AuthRateLimitConfig(
+                                enabled = true,
+                                windowSeconds = 60,
+                                loginMaxPerIp = 5,
+                                loginMaxFailuresPerAccount = 2,
+                                setupMaxPerIp = 5,
+                            ),
+                        clock = { harness.nowMs.get() },
+                    )
+                val configWithProxy =
+                    harness.appConfig.copy(
+                        server = harness.appConfig.server.copy(trustProxyHeaders = true),
+                    )
+
+                testApplication {
+                    application {
+                        miruModule(
+                            config = configWithProxy,
+                            authService = harness.authService,
+                            authRateLimiter = rateLimiter,
+                        )
+                    }
+
+                    // Two wrong passwords from different IPs trigger per-account lockout
+                    repeat(2) { idx ->
+                        val resp =
+                            client.post("/api/v1/auth/me/password") {
+                                cookie(SESSION_COOKIE_NAME, aliceSession.signedToken)
+                                header(HttpHeaders.XForwardedFor, "198.51.100.${idx + 1}")
+                                contentType(ContentType.Application.Json)
+                                setBody(MiruJson.encodeToString(ChangePasswordRequest("Wrong-pass-$idx", "New-strong-password-2")))
+                            }
+                        resp.status shouldBe HttpStatusCode.Unauthorized
+                    }
+
+                    val acctLimited =
+                        client.post("/api/v1/auth/me/password") {
+                            cookie(SESSION_COOKIE_NAME, aliceSession.signedToken)
+                            header(HttpHeaders.XForwardedFor, "198.51.100.99")
+                            contentType(ContentType.Application.Json)
+                            setBody(MiruJson.encodeToString(ChangePasswordRequest("Alice-strong-password-1", "New-strong-password-2")))
+                        }
+                    acctLimited.status shouldBe HttpStatusCode.TooManyRequests
+                    acctLimited.headers[HttpHeaders.RetryAfter] shouldBe "60"
+
+                    // After window expires, IP limit still throttles repeated probes from a single IP
+                    harness.nowMs.addAndGet(61_000L)
+                    val bob =
+                        harness.authService
+                            .createAccount(
+                                username = "bob",
+                                password = "Bob-strong-password-1",
+                                role = MiruRole.USER,
+                            ).shouldBeRight()
+                    val bobSession = harness.authService.login("bob", "Bob-strong-password-1").shouldBeRight()
+                    repeat(5) {
+                        client
+                            .post("/api/v1/auth/me/password") {
+                                cookie(SESSION_COOKIE_NAME, bobSession.signedToken)
+                                headers.append(HttpHeaders.XForwardedFor, "203.0.113.1")
+                                headers.append(HttpHeaders.XForwardedFor, "203.0.113.50")
+                                contentType(ContentType.Application.Json)
+                                setBody(MiruJson.encodeToString(ChangePasswordRequest("", "weak")))
+                            }.status shouldBe HttpStatusCode.BadRequest
+                    }
+                    val ipLimited =
+                        client.post("/api/v1/auth/me/password") {
+                            cookie(SESSION_COOKIE_NAME, bobSession.signedToken)
+                            headers.append(HttpHeaders.XForwardedFor, "203.0.113.99")
+                            headers.append(HttpHeaders.XForwardedFor, "203.0.113.50")
+                            contentType(ContentType.Application.Json)
+                            setBody(MiruJson.encodeToString(ChangePasswordRequest("Bob-strong-password-1", "Bob-strong-password-2")))
+                        }
+                    ipLimited.status shouldBe HttpStatusCode.TooManyRequests
+                    ipLimited.headers[HttpHeaders.RetryAfter] shouldBe "60"
+                    alice.account.id.isNotEmpty() shouldBe true
+                    bob.account.id.isNotEmpty() shouldBe true
+                }
+            }
+        }
     })

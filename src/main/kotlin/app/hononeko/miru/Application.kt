@@ -731,7 +731,15 @@ internal fun createCoreServiceWiring(
             authAccountRepository = accountRepository,
         )
     val tautulliCompatService =
-        createTautulliCompatService(playbackHistoryRepository, userRepository, libraryRepository, mediaServerRegistry, accountRepository)
+        createTautulliCompatService(
+            playbackHistoryRepository = playbackHistoryRepository,
+            userRepository = userRepository,
+            libraryRepository = libraryRepository,
+            mediaServerRegistry = mediaServerRegistry,
+            authAccountRepository = accountRepository,
+            activeSessionRepository = liveActiveSessionRepository,
+            mediaServerRepository = mediaServerRepository,
+        )
     val (releaseCheckHttpClient, releaseCheckService) =
         createReleaseCheckServices(appConfig, appVersion, ExposedReleaseCheckStateRepository(databaseHandle))
     val syncServices =

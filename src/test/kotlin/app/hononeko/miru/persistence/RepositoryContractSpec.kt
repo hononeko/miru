@@ -31,6 +31,7 @@ import app.hononeko.miru.persistence.model.HistoryFilter
 import app.hononeko.miru.persistence.model.HistorySortDirection
 import app.hononeko.miru.persistence.model.HistorySortField
 import app.hononeko.miru.persistence.model.LibraryGrowthDayRecord
+import app.hononeko.miru.persistence.model.LibrarySectionPlaySummary
 import app.hononeko.miru.persistence.model.LibrarySectionRecord
 import app.hononeko.miru.persistence.model.LibrarySnapshotRecord
 import app.hononeko.miru.persistence.model.MediaItemCacheRecord
@@ -226,6 +227,7 @@ fun repositoryContractSpec(handleProvider: () -> DatabaseHandle): TestFactory =
         wrappedPatternsPersistenceTests { ctx }
         personalHighlightsPersistenceTests { ctx }
         releaseCheckStatePersistenceTests { ctx }
+        librarySectionPlaySummaryTests { ctx }
         enrichedMetadataPersistenceTests { ctx }
         userDetailParityTests { ctx.handle }
         authSessionTests { ctx }
@@ -7462,6 +7464,142 @@ private fun FunSpecRootScope.releaseCheckStatePersistenceTests(ctxProvider: () -
                 )
             repo.upsert(updated).shouldBeRight() shouldBe updated
             repo.get().shouldBeRight() shouldBe updated
+        }
+    }
+}
+
+private fun FunSpecRootScope.librarySectionPlaySummaryTests(ctxProvider: () -> ContractContext) {
+    context("Library section play summaries") {
+        test("summarizeByLibrarySection aggregates plays, duration and latest play per server across SQLite and PostgreSQL") {
+            val ctx = ctxProvider()
+            val srv1 =
+                ctx.servers
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-lib-sum-1",
+                            name = "Plex 1",
+                            serverType = "plex",
+                            machineId = "mach-lib-sum-1",
+                            baseUrl = "http://plex1:32400",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+            val srv2 =
+                ctx.servers
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-lib-sum-2",
+                            name = "Plex 2",
+                            serverType = "plex",
+                            machineId = "mach-lib-sum-2",
+                            baseUrl = "http://plex2:32400",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+            val u1 =
+                ctx.users
+                    .upsert(
+                        UserRecord(
+                            id = "u-lib-sum-1",
+                            serverId = srv1.id,
+                            externalUserId = "101",
+                            username = "alice",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+            val u2 =
+                ctx.users
+                    .upsert(
+                        UserRecord(
+                            id = "u-lib-sum-2",
+                            serverId = srv2.id,
+                            externalUserId = "101",
+                            username = "alice",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+
+            ctx.history.summarizeByLibrarySection(srv1.id).shouldBeRight() shouldBe emptyMap()
+
+            fun record(
+                id: String,
+                serverId: String,
+                userId: String,
+                sectionKey: String?,
+                ratingKey: String,
+                mediaType: String,
+                title: String,
+                grandparentTitle: String? = null,
+                watchedSec: Int,
+                startedAtMs: Long,
+                stoppedAtMs: Long,
+            ) = PlaybackHistoryRecord(
+                id = id,
+                serverId = serverId,
+                userId = userId,
+                media =
+                    MediaMetadataRecord(
+                        ratingKey = ratingKey,
+                        mediaType = mediaType,
+                        title = title,
+                        grandparentTitle = grandparentTitle,
+                        librarySectionKey = sectionKey,
+                        durationMs = 3_600_000L,
+                    ),
+                viewOffsetMs = 3_600_000L,
+                watchedDurationSec = watchedSec,
+                completionPercent = 100.0,
+                isWatched = true,
+                streamTech = StreamTechRecord(streamDecision = "direct_play"),
+                player = PlayerRecord(playerName = "Apple TV", location = "lan"),
+                startedAtMs = startedAtMs,
+                stoppedAtMs = stoppedAtMs,
+            )
+
+            ctx.history.insert(record("p-1", srv1.id, u1.id, "1", "10", "movie", "Akira", null, 300, 10_000L, 10_300L)).shouldBeRight()
+            ctx.history.insert(record("p-2", srv1.id, u1.id, "1", "11", "movie", "Heat", null, 700, 20_000L, 20_700L)).shouldBeRight()
+            // Tie on started_at_ms resolved by stopped_at_ms DESC, then id DESC
+            ctx.history
+                .insert(record("p-3a", srv1.id, u1.id, "2", "20", "episode", "Ep 1", "Severance", 400, 30_000L, 30_400L))
+                .shouldBeRight()
+            ctx.history
+                .insert(record("p-3b", srv1.id, u1.id, "2", "21", "episode", "Ep 2", "Severance", 500, 30_000L, 30_500L))
+                .shouldBeRight()
+            // Null and blank library_section_key must be ignored
+            ctx.history.insert(record("p-null", srv1.id, u1.id, null, "90", "live_tv", "News", null, 999, 40_000L, 40_999L)).shouldBeRight()
+            ctx.history.insert(record("p-blank", srv1.id, u1.id, "", "91", "movie", "Blank", null, 999, 41_000L, 41_999L)).shouldBeRight()
+            // Other server plays in section "1" must not bleed into srv1
+            ctx.history.insert(record("p-other", srv2.id, u2.id, "1", "99", "movie", "Other", null, 9999, 99_000L, 99_999L)).shouldBeRight()
+
+            ctx.history.summarizeByLibrarySection(srv1.id).shouldBeRight() shouldBe
+                mapOf(
+                    "1" to
+                        LibrarySectionPlaySummary(
+                            sectionKey = "1",
+                            plays = 2L,
+                            durationSec = 1000L,
+                            lastStartedAtMs = 20_000L,
+                            lastRatingKey = "11",
+                            lastMediaType = "movie",
+                            lastTitle = "Heat",
+                            lastGrandparentTitle = null,
+                        ),
+                    "2" to
+                        LibrarySectionPlaySummary(
+                            sectionKey = "2",
+                            plays = 2L,
+                            durationSec = 900L,
+                            lastStartedAtMs = 30_000L,
+                            lastRatingKey = "21",
+                            lastMediaType = "episode",
+                            lastTitle = "Ep 2",
+                            lastGrandparentTitle = "Severance",
+                        ),
+                )
         }
     }
 }

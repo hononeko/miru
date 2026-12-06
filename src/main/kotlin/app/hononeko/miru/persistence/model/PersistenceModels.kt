@@ -454,6 +454,18 @@ data class UserPlaybackSummary(
     val totalWatchDurationSec: Long,
 )
 
+/** Per-library-section playback history totals and latest play details for a single server. */
+data class LibrarySectionPlaySummary(
+    val sectionKey: String,
+    val plays: Long,
+    val durationSec: Long,
+    val lastStartedAtMs: Long,
+    val lastRatingKey: String,
+    val lastMediaType: String,
+    val lastTitle: String,
+    val lastGrandparentTitle: String?,
+)
+
 /**
  * The plays of a user that share one combination of stored values, as recorded and before any labelling, so
  * callers can group them the way they need without loading the plays themselves.

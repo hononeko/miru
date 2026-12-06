@@ -133,6 +133,9 @@ jobs:
                 Dockerfile|.dockerignore)
                   run_docker_lint=true
                   ;;
+                native/*)
+                  run_docs_check=true
+                  ;;
                 charts/miru/files/*)
                   run_helm=true
                   run_docs_check=true

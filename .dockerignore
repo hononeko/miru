@@ -2,6 +2,7 @@
 **/.gradle/
 **/node_modules/
 **/.svelte-kit/
+native/miru-img/target/
 .context/
 .git/
 .github/

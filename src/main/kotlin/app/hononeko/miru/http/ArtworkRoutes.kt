@@ -3,6 +3,7 @@ package app.hononeko.miru.http
 import app.hononeko.miru.artwork.ArtworkKind
 import app.hononeko.miru.artwork.ArtworkProxyService
 import app.hononeko.miru.artwork.CachedArtwork
+import app.hononeko.miru.artwork.ImageOutputFormat
 import app.hononeko.miru.auth.requireAuth
 import app.hononeko.miru.auth.requireMiruPrincipal
 import app.hononeko.miru.domain.error.MiruError
@@ -35,16 +36,31 @@ fun Route.artworkRoutes(artworkProxyService: ArtworkProxyService) {
 
             get("/users/{id}/avatar") {
                 val userId = call.parameters["id"].orEmpty()
+                val preferredFormat = call.negotiatePreferredFormat(artworkProxyService)
                 val result: Either<MiruError, CachedArtwork> =
                     either {
                         val principal = call.requireMiruPrincipal().bind()
-                        artworkProxyService.getUserAvatar(principal = principal, userId = userId).bind()
+                        artworkProxyService
+                            .getUserAvatar(
+                                principal = principal,
+                                userId = userId,
+                                preferredFormat = preferredFormat,
+                            ).bind()
                     }
-                call.respondArtworkEither(result)
+                call.respondArtworkEither(result, varyByAccept = preferredFormat != null)
             }
         }
     }
 }
+
+private fun ApplicationCall.negotiatePreferredFormat(
+    artworkProxyService: ArtworkProxyService,
+): ImageOutputFormat? =
+    if (artworkProxyService.isLocalTranscodingEnabled) {
+        ImageOutputFormat.negotiate(request.headers[HttpHeaders.Accept])
+    } else {
+        null
+    }
 
 private suspend fun ApplicationCall.handleMediaArtwork(
     artworkProxyService: ArtworkProxyService,
@@ -54,6 +70,7 @@ private suspend fun ApplicationCall.handleMediaArtwork(
     val widthRaw = request.queryParameters["w"]
     val heightRaw = request.queryParameters["h"]
     val serverId = request.queryParameters["serverId"]
+    val preferredFormat = negotiatePreferredFormat(artworkProxyService)
 
     val result: Either<MiruError, CachedArtwork> =
         either {
@@ -67,9 +84,10 @@ private suspend fun ApplicationCall.handleMediaArtwork(
                     width = width,
                     height = height,
                     serverId = serverId,
+                    preferredFormat = preferredFormat,
                 ).bind()
         }
-    respondArtworkEither(result)
+    respondArtworkEither(result, varyByAccept = preferredFormat != null)
 }
 
 private fun parseDimensions(
@@ -103,12 +121,18 @@ private fun parseDimensions(
         width to height
     }
 
-private suspend fun ApplicationCall.respondArtworkEither(result: Either<MiruError, CachedArtwork>) {
+private suspend fun ApplicationCall.respondArtworkEither(
+    result: Either<MiruError, CachedArtwork>,
+    varyByAccept: Boolean = false,
+) {
     result.fold(
         ifLeft = { error -> respondError(error) },
         ifRight = { cached ->
             response.header(HttpHeaders.ETag, cached.etag)
             response.header(HttpHeaders.CacheControl, CACHE_CONTROL_VALUE)
+            if (varyByAccept) {
+                response.header(HttpHeaders.Vary, HttpHeaders.Accept)
+            }
 
             val ifNoneMatch = request.headers[HttpHeaders.IfNoneMatch]
             if (ArtworkProxyService.matchesIfNoneMatch(ifNoneMatch, cached.etag)) {

@@ -48,3 +48,6 @@ web/blob-report/
 # Local AI artifacts
 .agents/
 .gemini/
+
+# Native Rust build artifacts
+native/miru-img/target/

@@ -16,12 +16,13 @@ under `charts/miru/`, GitHub Actions workflows & local actions, Renovate, and do
 
 ## Container Image (`Dockerfile`)
 
-Five-stage multi-arch build (`amd64` + `arm64`, nonroot UID/GID `10001`), plus optional `prebuilt-web` / `prebuilt-backend` CI fast-path stages selected via `WEB_STAGE` / `BACKEND_STAGE` build args:
+Six-stage multi-arch build (`amd64` + `arm64`, nonroot UID/GID `10001`), plus optional `prebuilt-web` / `prebuilt-backend` CI fast-path stages selected via `WEB_STAGE` / `BACKEND_STAGE` build args:
 1. `web-build` (Bun Alpine) -> builds precompressed static PWA (`web/build`)
 2. `build` (JDK) -> `downloadDependencies` cached layer, then `./gradlew shadowJar`
 3. `app-prepare` -> extracts arch-specific `libsqlitejdbc.so` to `/opt/miru/native` and strips other native libs so `/tmp` can mount `noexec,nosuid,nodev`
 4. `jre-build` -> trimmed `jlink` runtime
-5. Final runtime: Distroless `base-nossl-debian13:nonroot`, G1GC periodic heap-uncommit flags, `STATIC_WEB_DIR=/opt/miru/static`, `SQLITE_PATH=/data/miru.db`
+5. `native-img-build` (Rust Debian 13) -> compiles `native/miru-img/` into `/opt/miru/native/libmiru_img.so` (+ `libgcc_s.so.1` via `RPATH=$ORIGIN`)
+6. Final runtime: Distroless `base-nossl-debian13:nonroot`, G1GC periodic heap-uncommit flags, `STATIC_WEB_DIR=/opt/miru/static`, `SQLITE_PATH=/data/miru.db`, `-Dmiru.image.lib.path=/opt/miru/native/libmiru_img.so`
 
 ## Helm Chart (`charts/miru/`)
 

@@ -82,6 +82,20 @@ RUN jlink \
     && mkdir -p /data \
     && chmod 0755 /data
 
+# Compile Miru's native image downscaler / WebP-JPEG encoder natively for TARGETARCH.
+# Bundles libgcc_s.so.1 with RPATH=$ORIGIN so base-nossl-debian13 stays OpenSSL-free and minimal.
+FROM rust:1.100.1-trixie AS native-img-build
+SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
+WORKDIR /native
+COPY native/miru-img/Cargo.toml native/miru-img/Cargo.lock ./
+COPY native/miru-img/src/ src/
+RUN RUSTFLAGS="-C link-arg=-Wl,-rpath,\$ORIGIN" cargo build --locked --release \
+    && mkdir -p /out/native \
+    && cp target/release/libmiru_img.so /out/native/libmiru_img.so \
+    && cp "$(ldd target/release/libmiru_img.so | awk '/libgcc_s\.so\.1/{print $3}')" /out/native/libgcc_s.so.1 \
+    && chmod 0555 /out/native/* \
+    && rm -rf target /usr/local/cargo/registry /usr/local/cargo/git
+
 # Hardened shell-less, package-manager-less, OpenSSL-less Distroless glibc base (7 Debian 13 packages).
 # Pinned by multi-arch OCI index digest (amd64 + arm64).
 FROM gcr.io/distroless/base-nossl-debian13:nonroot@sha256:4006ac92504be607b70de01d1f64f38288c69fcd8faa820f6d3aed266ea32ac5
@@ -109,10 +123,11 @@ COPY --from=jre-build --chown=0:0 /opt/jre /opt/java/openjdk
 COPY --from=jre-build --chown=10001:10001 /data /data
 COPY --from=app-prepare --chown=0:0 /out/miru-all.jar /opt/miru/miru-all.jar
 COPY --from=app-prepare --chown=0:0 /out/native /opt/miru/native
+COPY --from=native-img-build --chown=0:0 /out/native /opt/miru/native
 COPY --from=web-artifacts --chown=0:0 /web/build /opt/miru/static
 
 USER 10001:10001
 WORKDIR /data
 EXPOSE 8080
 
-ENTRYPOINT ["/opt/java/openjdk/bin/java", "--enable-native-access=ALL-UNNAMED", "-Dorg.sqlite.lib.path=/opt/miru/native", "-Dorg.sqlite.lib.name=libsqlitejdbc.so", "-jar", "/opt/miru/miru-all.jar"]
+ENTRYPOINT ["/opt/java/openjdk/bin/java", "--enable-native-access=ALL-UNNAMED", "-Dorg.sqlite.lib.path=/opt/miru/native", "-Dorg.sqlite.lib.name=libsqlitejdbc.so", "-Dmiru.image.lib.path=/opt/miru/native/libmiru_img.so", "-jar", "/opt/miru/miru-all.jar"]

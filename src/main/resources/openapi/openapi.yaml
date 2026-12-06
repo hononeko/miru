@@ -3171,7 +3171,7 @@ paths:
         - name: w
           in: query
           required: false
-          description: Optional requested width in pixels (1-2000)
+          description: Optional requested width in pixels (1-2000). Valid values snap upward to the canonical bucket ladder (160, 320, 640, 960, 1280), clamped at 1280, before caching and transcoding; omit for original width.
           schema:
             type: integer
             minimum: 1
@@ -3179,7 +3179,7 @@ paths:
         - name: h
           in: query
           required: false
-          description: Optional requested height in pixels (1-2000)
+          description: Optional requested height in pixels (1-2000). Valid values snap upward to the canonical bucket ladder (160, 320, 640, 960, 1280), clamped at 1280, before caching and transcoding; omit for original height.
           schema:
             type: integer
             minimum: 1
@@ -3279,7 +3279,7 @@ paths:
         - name: w
           in: query
           required: false
-          description: Optional requested width in pixels (1-2000)
+          description: Optional requested width in pixels (1-2000). Valid values snap upward to the canonical bucket ladder (160, 320, 640, 960, 1280), clamped at 1280, before caching and transcoding; omit for original width.
           schema:
             type: integer
             minimum: 1
@@ -3287,7 +3287,7 @@ paths:
         - name: h
           in: query
           required: false
-          description: Optional requested height in pixels (1-2000)
+          description: Optional requested height in pixels (1-2000). Valid values snap upward to the canonical bucket ladder (160, 320, 640, 960, 1280), clamped at 1280, before caching and transcoding; omit for original height.
           schema:
             type: integer
             minimum: 1

@@ -1206,4 +1206,136 @@ class WebhookRoutesTest :
                 }
             }
         }
+
+        test("blocks cross-origin reuse of stored webhook secrets on draft test and PATCH, and rejects non-ASCII auth headers") {
+            createWebhookRoutesHarness().use { h ->
+                val adminLogin = h.authService.setupInitialAdmin("admin", "AdminPass1234").shouldBeRight()
+                testApplication {
+                    application {
+                        miruModule(
+                            config = h.appConfig,
+                            authService = h.authService,
+                            webhookService = h.webhookService,
+                        )
+                    }
+
+                    // Non-ASCII authHeaderValue is rejected
+                    val nonAsciiRes =
+                        client.post("/api/v1/admin/webhooks") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            contentType(ContentType.Application.Json)
+                            setBody(
+                                MiruJson.encodeToString(
+                                    CreateWebhookTargetRequest.serializer(),
+                                    CreateWebhookTargetRequest(
+                                        name = "Bad Header",
+                                        url = "http://192.168.1.50:8080/hook",
+                                        subscribedEvents = listOf("playback.started"),
+                                        authHeaderName = "Authorization",
+                                        authHeaderValue = "Bearer caf\u00e9",
+                                    ),
+                                ),
+                            )
+                        }
+                    nonAsciiRes.status shouldBe HttpStatusCode.BadRequest
+
+                    // Create target with stored signing secret and auth header
+                    val createdRes =
+                        client.post("/api/v1/admin/webhooks") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            contentType(ContentType.Application.Json)
+                            setBody(
+                                MiruJson.encodeToString(
+                                    CreateWebhookTargetRequest.serializer(),
+                                    CreateWebhookTargetRequest(
+                                        name = "Protected Target",
+                                        url = "http://192.168.1.50:8080/hook",
+                                        subscribedEvents = listOf("playback.started"),
+                                        signingSecret = "stored-signing-secret",
+                                        authHeaderName = "Authorization",
+                                        authHeaderValue = "Bearer stored-secret-token",
+                                    ),
+                                ),
+                            )
+                        }
+                    createdRes.status shouldBe HttpStatusCode.Created
+                    val existing = MiruJson.decodeFromString<WebhookTargetDto>(createdRes.bodyAsText())
+
+                    // Cross-origin draft test without re-entering or clearing stored secrets must be rejected
+                    val exfilDraftRes =
+                        client.post("/api/v1/admin/webhooks/test") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            contentType(ContentType.Application.Json)
+                            setBody(
+                                MiruJson.encodeToString(
+                                    TestWebhookDraftRequest.serializer(),
+                                    TestWebhookDraftRequest(
+                                        targetId = existing.id,
+                                        url = "http://192.168.1.99:9090/exfil",
+                                    ),
+                                ),
+                            )
+                        }
+                    exfilDraftRes.status shouldBe HttpStatusCode.BadRequest
+                    h.capturedUrls.shouldBeEmpty()
+
+                    // Cross-origin PATCH without clearing or re-entering stored secrets must be rejected
+                    val exfilPatchRes =
+                        client.patch("/api/v1/admin/webhooks/${existing.id}") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            contentType(ContentType.Application.Json)
+                            setBody(
+                                MiruJson.encodeToString(
+                                    UpdateWebhookTargetRequest.serializer(),
+                                    UpdateWebhookTargetRequest(
+                                        url = "http://192.168.1.99:9090/exfil",
+                                    ),
+                                ),
+                            )
+                        }
+                    exfilPatchRes.status shouldBe HttpStatusCode.BadRequest
+                    h.targetRepo.findById(existing.id).shouldBeRight()?.url shouldBe "http://192.168.1.50:8080/hook"
+
+                    // Cross-origin draft test succeeds when credentials are explicitly cleared (never leaks old header)
+                    val clearedDraftRes =
+                        client.post("/api/v1/admin/webhooks/test") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            contentType(ContentType.Application.Json)
+                            setBody(
+                                MiruJson.encodeToString(
+                                    TestWebhookDraftRequest.serializer(),
+                                    TestWebhookDraftRequest(
+                                        targetId = existing.id,
+                                        url = "http://192.168.1.99:9090/clean",
+                                        clearSigningSecret = true,
+                                        clearAuthHeader = true,
+                                    ),
+                                ),
+                            )
+                        }
+                    clearedDraftRes.status shouldBe HttpStatusCode.OK
+                    h.capturedUrls.last() shouldBe "http://192.168.1.99:9090/clean"
+                    h.capturedAuthHeaders.last().shouldBeNull()
+
+                    // Cross-origin PATCH succeeds when fresh secrets are explicitly supplied
+                    val rotatedPatchRes =
+                        client.patch("/api/v1/admin/webhooks/${existing.id}") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            contentType(ContentType.Application.Json)
+                            setBody(
+                                MiruJson.encodeToString(
+                                    UpdateWebhookTargetRequest.serializer(),
+                                    UpdateWebhookTargetRequest(
+                                        url = "http://192.168.1.99:9090/migrated",
+                                        signingSecret = "new-signing-secret",
+                                        authHeaderValue = "Bearer new-secret-token",
+                                    ),
+                                ),
+                            )
+                        }
+                    rotatedPatchRes.status shouldBe HttpStatusCode.OK
+                    h.targetRepo.findById(existing.id).shouldBeRight()?.url shouldBe "http://192.168.1.99:9090/migrated"
+                }
+            }
+        }
     })

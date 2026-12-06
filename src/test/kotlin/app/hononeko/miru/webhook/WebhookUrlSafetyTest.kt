@@ -199,5 +199,12 @@ class WebhookUrlSafetyTest :
                 sanitized shouldContain "https://hooks.example.com/hook?***"
                 (sanitized.length <= 500) shouldBe true
             }
+            test("compares HTTP/HTTPS URL origins across default ports and case") {
+                WebhookUrlSafety.isSameOrigin("https://Hooks.Example.com/old", "https://hooks.example.com:443/new") shouldBe true
+                WebhookUrlSafety.isSameOrigin("http://192.168.1.50:80/a", "http://192.168.1.50/b") shouldBe true
+                WebhookUrlSafety.isSameOrigin("http://192.168.1.50:8080/a", "http://192.168.1.50:8081/a") shouldBe false
+                WebhookUrlSafety.isSameOrigin("http://192.168.1.50/a", "https://192.168.1.50/a") shouldBe false
+                WebhookUrlSafety.isSameOrigin("http://192.168.1.50:8080/a", "http://192.168.1.99:8080/a") shouldBe false
+            }
         }
     })

@@ -11,6 +11,7 @@ import app.hononeko.miru.http.JellyfinQuickConnectStatus
 import app.hononeko.miru.http.PlexCredentialSource
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.repository.MediaServerRepository
+import app.hononeko.miru.webhook.WebhookUrlSafety
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
@@ -462,12 +463,23 @@ class JellyfinQuickConnectService(
                 }
 
             if (previousKeyToDelete != null) {
-                quickConnectClient.deleteApiKeyBestEffort(
-                    baseUrl = attempt.baseUrl,
-                    workingApiKey = newApiKey,
-                    keyToDelete = previousKeyToDelete,
-                    deviceId = attempt.deviceId,
-                )
+                val previousBaseUrl = existingSameServer.baseUrl.trim().takeIf { it.isNotEmpty() }
+                if (previousBaseUrl != null && WebhookUrlSafety.isSameOrigin(previousBaseUrl, attempt.baseUrl)) {
+                    quickConnectClient.deleteApiKeyBestEffort(
+                        baseUrl = attempt.baseUrl,
+                        workingApiKey = newApiKey,
+                        keyToDelete = previousKeyToDelete,
+                        deviceId = attempt.deviceId,
+                    )
+                } else if (previousBaseUrl != null) {
+                    // Origin changed: never transmit the previous server's stored API key to the new URL.
+                    quickConnectClient.deleteApiKeyBestEffort(
+                        baseUrl = previousBaseUrl,
+                        workingApiKey = previousKeyToDelete,
+                        keyToDelete = previousKeyToDelete,
+                        deviceId = existingSameServer.clientIdentifier ?: attempt.deviceId,
+                    )
+                }
             }
 
             attempt.secret = null

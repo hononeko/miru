@@ -546,10 +546,12 @@ class ServerStatusSseTest :
                 }
 
                 // Plex starts offline -> bringing HTTP + WS up triggers initial WS connect reconcile and flips reachable=true
+                val plexInitialReconcile = async { plexRuntime.reconcileHealth.first { it.reachable } }
                 plexHttpOnline.set(true)
                 plexWsEnabled.set(true)
                 plexRuntime.recordHealthCheck(Either.Right(ServerIdentity("plex-rt-mid", "Restart Plex", "1.40")))
                 withTimeout(5.seconds) {
+                    plexInitialReconcile.await()
                     while (plexRuntime.connectionState() != ConnectionState.Connected ||
                         plexRuntime.lastReconcileHealth()?.reachable != true
                     ) {
@@ -558,6 +560,7 @@ class ServerStatusSseTest :
                 }
 
                 // recordHealthCheck failure flips reachable=false
+                plexHttpOnline.set(false)
                 plexRuntime.recordHealthCheck(Either.Left(MiruError.UpstreamUnavailable("plex", "rebooting")))
                 plexRuntime.lastReconcileHealth()?.reachable shouldBe false
             } finally {

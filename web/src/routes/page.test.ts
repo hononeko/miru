@@ -257,7 +257,7 @@ describe('Live Activity page', () => {
 
 		await waitFor(() => {
 			expect(postSpy).toHaveBeenCalledWith('/api/v1/streams/{sessionId}/terminate', {
-				params: { path: { sessionId: 's-1' } },
+				params: { path: { sessionId: 's-1' }, query: { serverId: 'srv-1' } },
 				body: { reason: 'Custom maintenance stop' }
 			});
 			expect(screen.getByRole('status').textContent).toContain('Termination requested for Vehkiya');

@@ -299,13 +299,18 @@ class PlexMediaServerAdapter(
                 )
             }
 
+            // When shared_servers fails on a multi-Plex account, fall back to <Server machineIdentifier="..."/>
+            // tags embedded in /api/users XML so sibling Plex servers' friends are not imported into this server.
+            val effectiveSharedUserIds =
+                sharedUserIds ?: deriveSharedUserIdsFromFriendsXml(plexTvFriends)
+
             MediaUserRoster(
                 users =
                     PlexMapper.mapUsers(
                         accounts = accounts,
                         plexTvUser = plexTvUser,
                         plexTvFriends = plexTvFriends,
-                        sharedUserIds = sharedUserIds,
+                        sharedUserIds = effectiveSharedUserIds,
                         fallbackOwner = effectiveFallbackOwner,
                         allowLocalOwnerFallback = normalizedPlexTvBaseUrl == null,
                     ),
@@ -400,6 +405,16 @@ class PlexMediaServerAdapter(
                 )
             }
         }
+
+    private suspend fun deriveSharedUserIdsFromFriendsXml(friends: List<PlexTvFriendDto>?): Set<Long>? {
+        if (friends.isNullOrEmpty() || friends.none { it.serverMachineIds.isNotEmpty() }) {
+            return null
+        }
+        val machineId = resolveMachineIdentifier().getOrNull()?.takeIf { it.isNotEmpty() } ?: return null
+        return friends
+            .filter { friend -> machineId in friend.serverMachineIds }
+            .mapTo(linkedSetOf()) { it.id }
+    }
 
     private suspend fun resolveMachineIdentifier(): Either<MiruError, String> {
         cachedMachineId?.let { return it.right() }

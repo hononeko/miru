@@ -23,7 +23,8 @@ private const val MILLIS_PER_SECOND = 1_000L
 internal fun buildArtUrl(
     ratingKey: String,
     artPath: String?,
-): String? = buildMediaArtworkUrl(ratingKey = ratingKey, artworkPath = artPath, kind = "art")
+    serverId: String? = null,
+): String? = buildMediaArtworkUrl(ratingKey = ratingKey, artworkPath = artPath, kind = "art", serverId = serverId)
 
 @Serializable
 data class MediaTechnicalSpecsDto(
@@ -155,7 +156,7 @@ internal fun MediaTechnicalSpecs.toDto(): MediaTechnicalSpecsDto =
         subtitleLanguages = subtitleLanguages,
     )
 
-internal fun SeriesOverviewInfo.toDto(): SeriesOverviewDto =
+internal fun SeriesOverviewInfo.toDto(serverId: String? = null): SeriesOverviewDto =
     SeriesOverviewDto(
         ratingKey = ratingKey,
         title = title,
@@ -166,10 +167,10 @@ internal fun SeriesOverviewInfo.toDto(): SeriesOverviewDto =
         genres = genres,
         seasonCount = seasonCount,
         episodeCount = episodeCount,
-        thumbUrl = if (hasThumb && ratingKey.isNotBlank()) "/api/v1/media/$ratingKey/thumb" else null,
+        thumbUrl = if (hasThumb && ratingKey.isNotBlank()) buildDirectMediaArtworkUrl(ratingKey, "thumb", serverId) else null,
     )
 
-internal fun SeasonDetailsInfo.toDto(): SeasonDetailsDto =
+internal fun SeasonDetailsInfo.toDto(serverId: String? = null): SeasonDetailsDto =
     SeasonDetailsDto(
         ratingKey = ratingKey,
         title = title,
@@ -178,7 +179,7 @@ internal fun SeasonDetailsInfo.toDto(): SeasonDetailsDto =
         summary = summary,
         episodeCount = episodeCount,
         currentEpisodeIndex = currentEpisodeIndex,
-        thumbUrl = if (hasThumb && ratingKey.isNotBlank()) "/api/v1/media/$ratingKey/thumb" else null,
+        thumbUrl = if (hasThumb && ratingKey.isNotBlank()) buildDirectMediaArtworkUrl(ratingKey, "thumb", serverId) else null,
     )
 
 internal fun MediaPlaySummary.toDto(): MediaPlaySummaryDto =
@@ -280,11 +281,11 @@ internal fun MediaItemDetails.toResponse(
         childCount = childCount,
         leafCount = leafCount,
         viewedLeafCount = viewedLeafCount,
-        thumbUrl = buildThumbUrl(ratingKey, thumbPath),
-        artUrl = buildArtUrl(ratingKey, artPath),
+        thumbUrl = buildThumbUrl(ratingKey, thumbPath, server?.id),
+        artUrl = buildArtUrl(ratingKey, artPath, server?.id),
         technical = technical?.toDto(),
-        series = series?.toDto(),
-        season = season?.toDto(),
+        series = series?.toDto(server?.id),
+        season = season?.toDto(server?.id),
         playSummary = playSummary.toDto(),
         seriesPlaySummary = seriesPlaySummary?.toDto(),
         recentPlays = recentPlays,

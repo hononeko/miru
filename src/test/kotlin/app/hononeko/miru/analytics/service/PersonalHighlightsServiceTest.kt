@@ -431,7 +431,7 @@ class PersonalHighlightsServiceTest :
             mediaRef.ratingKey shouldBe "show-mentalist"
             mediaRef.serverId shouldBe "srv-1"
             mediaRef.mediaAvailable shouldBe true
-            mediaRef.thumbUrl shouldBe "/api/v1/media/show-mentalist/thumb"
+            mediaRef.thumbUrl shouldBe "/api/v1/media/show-mentalist/thumb?serverId=srv-1"
             mediaRef.thumbPath.shouldBeNull()
         }
     })

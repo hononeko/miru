@@ -243,6 +243,7 @@ class MiruMetricsService(
 
     suspend fun handleSessionEvent(event: SessionEvent) {
         stateMutex.withLock {
+            refreshServerNameCacheLocked()
             when (event) {
                 is SessionEvent.SessionStarted -> {
                     trackedSessions[event.key] = event.session
@@ -567,9 +568,22 @@ class MiruMetricsService(
             }
             return
         }
+        val states = trackedWebsocketStates.values.toList()
+        val rawLabelsByKey = linkedMapOf<String, String>()
+        val keyByRuntimeKey = linkedMapOf<String, String>()
+        for (state in states) {
+            val disambigKey =
+                state.serverId?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: state.runtimeKey.removePrefix("env:").trim().ifEmpty { state.runtimeKey }
+            val uniqueKey = if (disambigKey in rawLabelsByKey) state.runtimeKey else disambigKey
+            keyByRuntimeKey[state.runtimeKey] = uniqueKey
+            rawLabelsByKey[uniqueKey] = resolveWebsocketEventLabelLocked(state.serverId, state.serverName, state.runtimeKey)
+        }
+        val finalLabels = disambiguateServerLabels(rawLabelsByKey)
         val rows =
-            trackedWebsocketStates.values.map { state ->
-                val label = resolveWebsocketEventLabelLocked(state.serverId, state.serverName, state.runtimeKey)
+            states.map { state ->
+                val uniqueKey = keyByRuntimeKey[state.runtimeKey] ?: state.runtimeKey
+                val label = finalLabels[uniqueKey] ?: DEFAULT_SERVER_LABEL
                 val value = if (state.connected) 1.0 else 0.0
                 MultiGauge.Row.of(Tags.of(TAG_SERVER, label), value)
             }

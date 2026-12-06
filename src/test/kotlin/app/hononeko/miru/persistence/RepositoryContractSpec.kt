@@ -1403,6 +1403,7 @@ private fun FunSpecRootScope.playbackHistorySummaryTests(ctxProvider: () -> Cont
                         mediaType = "movie",
                         videoDecision = null,
                         audioDecision = null,
+                        serverId = "srv-1",
                     ),
                 )
             ctx.history.summarizeUserPlaybackBreakdown(setOf("u-1"), serverId = "srv-other").shouldBeRight().shouldBeEmpty()
@@ -5346,7 +5347,7 @@ private fun FunSpecRootScope.historyAndStatsServiceTests(ctxProvider: () -> Cont
             page1.totalPages shouldBe 2
             page1.items.map { it.id } shouldContainExactly listOf("p-2", "p-1")
             page1.items[0].username shouldBe "alice"
-            page1.items[0].thumbUrl shouldBe "/api/v1/media/ep-10/thumb"
+            page1.items[0].thumbUrl shouldBe "/api/v1/media/ep-10/thumb?serverId=srv-1"
 
             // RBAC scoping for non-admin
             val aliceHistory = service.history.queryHistory(userAlice, HistoryQueryParams()).shouldBeRight()
@@ -5371,7 +5372,7 @@ private fun FunSpecRootScope.historyAndStatsServiceTests(ctxProvider: () -> Cont
             stats30d.activeUsers shouldBe 2
             stats30d.topMovies.first().ratingKey shouldBe "mov-10"
             stats30d.topMovies.first().playCount shouldBe 2L
-            stats30d.topMovies.first().thumbUrl shouldBe "/api/v1/media/mov-10/thumb"
+            stats30d.topMovies.first().thumbUrl shouldBe "/api/v1/media/mov-10/thumb?serverId=srv-1"
             stats30d.topShows.first().title shouldBe "Severance"
 
             val statsAll = service.statsOverview.getOverviewStats(admin, "all").shouldBeRight()

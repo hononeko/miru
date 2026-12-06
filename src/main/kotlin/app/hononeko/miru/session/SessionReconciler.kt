@@ -197,8 +197,8 @@ class SessionReconciler(
                     notifyReconcileOutcome(error.left())
                 },
                 ifRight = { snapshots ->
-                    notifyReconcileOutcome(Unit.right())
                     sink.onSnapshots(snapshots, trigger, stopped)
+                    notifyReconcileOutcome(Unit.right())
                     // A stop is kept for as long as the server still lists the session.
                     stopped
                         .filterNot { stop -> snapshots.any { stop.matches(it.sessionKey, it.media.ratingKey) } }

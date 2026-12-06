@@ -187,7 +187,7 @@ class ServerInstanceRuntime(
         cachedServerId?.right()
             ?: serverIdMutex.withLock {
                 cachedServerId?.right()
-                    ?: resolveCurrentServerId().onRight { resolved -> cachedServerId = resolved }
+                    ?: resolveCurrentServerId()
             }
     }
 
@@ -267,18 +267,17 @@ class ServerInstanceRuntime(
         val baseUrl = activeBaseUrl?.trimEnd('/')
         val servers = mediaServerRepository.findAll().getOrNull().orEmpty()
         val matched =
-            serverId?.let { sid -> servers.firstOrNull { it.id == sid } }
-                ?: machineId?.let { mid -> servers.firstOrNull { it.machineId == mid } }
-                ?: baseUrl?.let { url ->
+            when {
+                serverId != null -> servers.firstOrNull { it.id == serverId }
+                machineId != null -> servers.firstOrNull { it.machineId == machineId }
+                baseUrl != null ->
                     servers.firstOrNull {
-                        it.serverType.equals(serverType, ignoreCase = true) && it.baseUrl.trimEnd('/') == url
+                        it.serverType.equals(serverType, ignoreCase = true) && it.baseUrl.trimEnd('/').equals(baseUrl, ignoreCase = true)
                     }
-                }
-                ?: if (targetServerId == null && options.staticConfig == null) {
+                targetServerId == null && options.staticConfig == null ->
                     servers.firstOrNull { it.serverType.equals(serverType, ignoreCase = true) }
-                } else {
-                    null
-                }
+                else -> null
+            }
         val id = serverId ?: matched?.id ?: return null
         val name = matched?.name?.trim()?.takeIf { it.isNotEmpty() } ?: options.staticConfig?.name
         val externalUrl = matched?.externalUrl?.trim()?.takeIf { it.isNotEmpty() } ?: options.staticConfig?.externalUrl
@@ -728,9 +727,19 @@ class ServerInstanceRuntime(
 
         return adapter.checkHealth().fold(
             ifRight = { identity ->
-                activeMachineId = identity.machineIdentifier
+                val resolvedMachineId = identity.machineIdentifier.trim()
+                if (resolvedMachineId.isEmpty() || resolvedMachineId.equals(UNKNOWN_MACHINE_ID, ignoreCase = true)) {
+                    return@fold MiruError
+                        .UpstreamUnavailable(serverType, "$displayName server did not report a valid machineIdentifier")
+                        .left()
+                }
+                activeMachineId = resolvedMachineId
                 val nowMs = clock()
-                val existing = mediaServerRepository.findByMachineId(identity.machineIdentifier).getOrNull()
+                val existing =
+                    mediaServerRepository
+                        .findByMachineId(resolvedMachineId)
+                        .getOrNull()
+                        ?.takeIf { it.serverType.equals(adapter.serverType, ignoreCase = true) }
                 val staticConfig = options.staticConfig
                 val effectiveName =
                     when {
@@ -746,7 +755,7 @@ class ServerInstanceRuntime(
                         slug = staticConfig?.slug ?: existing?.slug.orEmpty(),
                         name = effectiveName,
                         serverType = adapter.serverType,
-                        machineId = identity.machineIdentifier,
+                        machineId = resolvedMachineId,
                         baseUrl = normalizedBaseUrl,
                         externalUrl = staticConfig?.externalUrl ?: existing?.externalUrl,
                         pollIntervalSeconds = staticConfig?.pollIntervalOverrideSeconds ?: existing?.pollIntervalSeconds,
@@ -755,6 +764,7 @@ class ServerInstanceRuntime(
                         updatedAtMs = nowMs,
                     )
                 mediaServerRepository.upsert(record).map { saved ->
+                    cachedServerId = saved.id
                     val explicitEnvSlug = staticConfig?.slug
                     if (existing != null && explicitEnvSlug != null && saved.slug != explicitEnvSlug) {
                         mediaServerRepository.updateSlug(saved.id, explicitEnvSlug, nowMs).onLeft { err ->
@@ -767,20 +777,28 @@ class ServerInstanceRuntime(
                             )
                         }
                     }
-                    onServerIdResolved?.invoke(runtimeKey, saved.id, identity.machineIdentifier)
+                    onServerIdResolved?.invoke(runtimeKey, saved.id, resolvedMachineId)
                     saved.id
                 }
             },
             ifLeft = { healthError ->
                 mediaServerRepository.findAll().flatMap { servers ->
-                    val matching =
+                    val verifiedMatch =
                         targetServerId?.let { sid -> servers.firstOrNull { it.id == sid } }
                             ?: activeMachineId?.let { mid -> servers.firstOrNull { it.machineId == mid } }
-                            ?: servers.firstOrNull { server ->
-                                server.serverType.equals(adapter.serverType, ignoreCase = true) &&
-                                    server.baseUrl.trimEnd('/') == normalizedBaseUrl
-                            }
-                    matching?.id?.right() ?: healthError.left()
+                    if (verifiedMatch != null) {
+                        cachedServerId = verifiedMatch.id
+                        return@flatMap verifiedMatch.id.right()
+                    }
+                    // Unverified baseUrl fallback is NOT cached into cachedServerId so once the server comes online
+                    // its real machineIdentifier is verified (preventing permanent attribution to an old server on IP reuse).
+                    val baseUrlMatch =
+                        servers.firstOrNull { server ->
+                            server.serverType.equals(adapter.serverType, ignoreCase = true) &&
+                                server.baseUrl.trimEnd('/').equals(normalizedBaseUrl, ignoreCase = true) &&
+                                (options.staticConfig != null || !server.encryptedToken.isNullOrBlank())
+                        }
+                    baseUrlMatch?.id?.right() ?: healthError.left()
                 }
             },
         )
@@ -796,5 +814,6 @@ class ServerInstanceRuntime(
     private companion object {
         const val RECONCILE_HEALTH_BUFFER_CAPACITY = 64
         const val WS_RECONNECT_BUFFER_CAPACITY = 16
+        const val UNKNOWN_MACHINE_ID = "unknown"
     }
 }

@@ -676,7 +676,7 @@
 							<EmptyState compact title="Nothing watched twice in this range" />
 						{:else}
 							<div class="flex flex-col gap-2">
-								{#each stats.mostRewatched.slice(0, 4) as item, idx (item.ratingKey)}
+								{#each stats.mostRewatched.slice(0, 4) as item, idx (`${item.serverId ?? ''}:${item.ratingKey}:${idx}`)}
 									<button
 										type="button"
 										onclick={(e) => {

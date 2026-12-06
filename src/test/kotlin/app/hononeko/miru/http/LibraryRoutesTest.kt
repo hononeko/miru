@@ -406,7 +406,7 @@ class LibraryRoutesTest :
                     recent.items.map { it.ratingKey to it.thumbUrl } shouldContainExactly
                         listOf(
                             "rk-2" to null,
-                            "rk-1" to "/api/v1/media/rk-1/thumb",
+                            "rk-1" to "/api/v1/media/rk-1/thumb?serverId=srv-1",
                         )
 
                     // Stale endpoint returns unwatched items sorted by size_desc or age_desc with proxied thumbUrl
@@ -429,7 +429,7 @@ class LibraryRoutesTest :
                     stale.items.map { it.ratingKey to it.thumbUrl } shouldContainExactly
                         listOf(
                             "rk-2" to null,
-                            "rk-1" to "/api/v1/media/rk-1/thumb",
+                            "rk-1" to "/api/v1/media/rk-1/thumb?serverId=srv-1",
                         )
 
                     val staleAgeResp =
@@ -1062,7 +1062,7 @@ class LibraryRoutesTest :
                         )
                     recent.items.first().serverName shouldBe "KerrLab Jellyfin"
                     recent.items.first().serverType shouldBe "jellyfin"
-                    recent.items.first().thumbUrl shouldBe "/api/v1/media/jf-ep-1/thumb"
+                    recent.items.first().thumbUrl shouldBe "/api/v1/media/jf-ep-1/thumb?serverId=srv-2"
 
                     // Server filter scopes cross-library recent additions
                     val recentSrv1 =

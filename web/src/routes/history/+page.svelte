@@ -811,17 +811,19 @@
 			handledUrlMedia = null;
 			return;
 		}
+		const paramServerId = page.url.searchParams.get('serverId')?.trim() || '';
 
 		// Wait for an active /api/v1/servers fetch so multi-server Plex routing has server metadata,
 		// without deadlocking when serversStore is not actively loading (e.g. unit tests or failed fetch).
 		if (!serversStore.loaded && serversStore.loading) return;
-		if (paramMedia === handledUrlMedia) return;
+		const urlMediaKey = `${paramServerId}:${paramMedia}`;
+		if (urlMediaKey === handledUrlMedia) return;
 
-		handledUrlMedia = paramMedia;
+		handledUrlMedia = urlMediaKey;
 		const configured = serversStore.configuredServers;
 		const plexServers = configured.filter((server) => server.serverType.toLowerCase() === 'plex');
 		const targetServerId =
-			configured.length > 1 && plexServers.length === 1 ? plexServers[0].id : undefined;
+			paramServerId || (configured.length > 1 && plexServers.length === 1 ? plexServers[0].id : undefined);
 
 		void mediaDetailsModal.open(paramMedia, targetServerId ? { serverId: targetServerId } : undefined);
 

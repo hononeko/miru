@@ -79,7 +79,7 @@ class StreamsAndUsersService(
         val breakdown: List<UserPlaybackBreakdownRow>,
         val recentPlays: List<PlaybackHistoryRecord>,
         val recentPlaysAvailability: Map<Pair<String?, String>, Boolean>,
-        val sectionTitlesByKey: Map<String, String>,
+        val sectionTitlesByServerAndKey: Map<Pair<String, String>, String>,
     )
 
     suspend fun listActiveStreams(
@@ -139,8 +139,21 @@ class StreamsAndUsersService(
             val serverName =
                 if (principal.isAdmin()) {
                     val selectedServer = normalizedServerId?.let { serversById[it] }
-                    selectedServer?.name?.normalizedDisplayName()
-                        ?: serverNameProvider()?.trim()?.takeIf { it.isNotEmpty() }
+                    if (normalizedServerId != null) {
+                        selectedServer?.name?.normalizedDisplayName()
+                            ?: serverNameProvider()?.trim()?.takeIf { it.isNotEmpty() }
+                    } else {
+                        val allServerNames =
+                            serversById.values
+                                .mapNotNull { it.name.normalizedDisplayName() }
+                                .distinct()
+                        when {
+                            allServerNames.size > 1 -> allServerNames.joinToString(" · ")
+                            else ->
+                                serverNameProvider()?.trim()?.takeIf { it.isNotEmpty() }
+                                    ?: allServerNames.firstOrNull()
+                        }
+                    }
                 } else {
                     val accessibleServerIds = dbSnapshot.accessibleServerIds.orEmpty()
                     if (normalizedServerId != null) {
@@ -231,7 +244,7 @@ class StreamsAndUsersService(
                     parentIndex = session.media.parentIndex,
                     mediaIndex = session.media.mediaIndex,
                     year = session.media.year,
-                    thumbUrl = buildThumbUrl(session.media.ratingKey, session.media.thumbPath),
+                    thumbUrl = buildThumbUrl(session.media.ratingKey, session.media.thumbPath, session.serverId),
                     librarySectionKey = session.media.librarySectionKey,
                     durationMs = durationMs,
                 ),
@@ -424,7 +437,7 @@ class StreamsAndUsersService(
                             } else {
                                 (resolved.scopedProfiles.ifEmpty { resolved.allProfiles }).map { it.serverId }.toSet()
                             }
-                        val sectionTitlesByKey = loadLibrarySectionTitlesByKey(scopedServerIds)
+                        val sectionTitlesByServerAndKey = loadLibrarySectionTitlesByServerAndKey(scopedServerIds)
                         UserDetailDbSnapshot(
                             resolved = resolved,
                             serversById = serversById,
@@ -432,7 +445,7 @@ class StreamsAndUsersService(
                             breakdown = breakdown,
                             recentPlays = recentPlays,
                             recentPlaysAvailability = recentPlaysAvailability,
-                            sectionTitlesByKey = sectionTitlesByKey,
+                            sectionTitlesByServerAndKey = sectionTitlesByServerAndKey,
                         )
                     }.bind()
 
@@ -486,7 +499,7 @@ class StreamsAndUsersService(
                 topClients = aggregateUsage(dbSnapshot.breakdown) { it.clientName ?: UNKNOWN_LABEL },
                 topPlatforms = aggregateUsage(dbSnapshot.breakdown, ::platformKeyForBreakdown),
                 decisionBreakdown = computeDecisionBreakdown(dbSnapshot.breakdown, totalPlays),
-                libraryBreakdown = computeLibraryBreakdown(dbSnapshot.breakdown, totalPlays, dbSnapshot.sectionTitlesByKey),
+                libraryBreakdown = computeLibraryBreakdown(dbSnapshot.breakdown, totalPlays, dbSnapshot.sectionTitlesByServerAndKey),
             )
         }
 
@@ -571,7 +584,7 @@ class StreamsAndUsersService(
             parentIndex = media.parentIndex,
             mediaIndex = media.mediaIndex,
             year = media.year,
-            thumbUrl = buildThumbUrl(media.ratingKey, media.thumbPath),
+            thumbUrl = buildThumbUrl(media.ratingKey, media.thumbPath, serverId),
             librarySectionKey = media.librarySectionKey,
             durationMs = media.durationMs,
             viewOffsetMs = viewOffsetMs,
@@ -667,7 +680,7 @@ class StreamsAndUsersService(
         )
     }
 
-    private suspend fun loadLibrarySectionTitlesByKey(serverIds: Set<String>): Map<String, String> {
+    private suspend fun loadLibrarySectionTitlesByServerAndKey(serverIds: Set<String>): Map<Pair<String, String>, String> {
         val repo = libraryRepository ?: return emptyMap()
         if (serverIds.isEmpty()) return emptyMap()
         val sections =
@@ -676,26 +689,34 @@ class StreamsAndUsersService(
             } else {
                 repo.findAllSections().getOrNull().orEmpty().filter { it.serverId in serverIds }
             }
-        return sections
-            .groupBy { it.sectionKey }
-            .mapNotNull { (key, list) ->
-                val distinctTitles = list.map { it.title }.distinct()
-                if (distinctTitles.size == 1) key to distinctTitles.first() else null
-            }.toMap()
+        return sections.associate { (it.serverId to it.sectionKey) to it.title }
     }
 
     private fun computeLibraryBreakdown(
         breakdown: List<UserPlaybackBreakdownRow>,
         total: Long,
-        sectionTitlesByKey: Map<String, String> = emptyMap(),
+        sectionTitlesByServerAndKey: Map<Pair<String, String>, String> = emptyMap(),
     ): List<LibraryBreakdownDto> =
         breakdown
-            .groupBy { row -> row.librarySectionKey?.takeIf { it.isNotBlank() } }
-            .map { (sectionKey, rows) ->
+            .groupBy { row -> row.serverId to row.librarySectionKey?.takeIf { it.isNotBlank() } }
+            .map { (serverAndSectionKey, rows) ->
+                val (serverId, sectionKey) = serverAndSectionKey
                 val playCount = rows.sumOf { it.playCount }
+                val resolvedTitle =
+                    if (sectionKey != null && serverId != null) {
+                        sectionTitlesByServerAndKey[serverId to sectionKey]
+                    } else if (sectionKey != null) {
+                        sectionTitlesByServerAndKey.entries
+                            .filter { it.key.second == sectionKey }
+                            .map { it.value }
+                            .distinct()
+                            .singleOrNull()
+                    } else {
+                        null
+                    }
                 LibraryBreakdownDto(
                     librarySectionKey = sectionKey,
-                    librarySectionTitle = sectionKey?.let { sectionTitlesByKey[it] },
+                    librarySectionTitle = resolvedTitle,
                     playCount = playCount,
                     watchDurationSec = rows.sumOf { it.watchDurationSec },
                     percent = computeStatsPercent(playCount, total),

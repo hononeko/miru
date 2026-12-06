@@ -140,10 +140,21 @@ class StreamControlService(
                     .findAll()
                     .bind()
                     .filter { normalizedServerId == null || it.serverId == normalizedServerId }
+            val matchingSessions =
+                sessions
+                    .filter { it.sessionId == trimmedSessionId }
+                    .ifEmpty { sessions.filter { it.sessionKey == trimmedSessionId } }
             val session =
-                sessions.firstOrNull { it.sessionId == trimmedSessionId }
-                    ?: sessions.firstOrNull { it.sessionKey == trimmedSessionId }
-                    ?: raise(MiruError.NotFound(resource = "Stream session", id = trimmedSessionId))
+                when (matchingSessions.size) {
+                    0 -> raise(MiruError.NotFound(resource = "Stream session", id = trimmedSessionId))
+                    1 -> matchingSessions.single()
+                    else ->
+                        raise(
+                            MiruError.Conflict(
+                                message = "Multiple active sessions match '$trimmedSessionId'; specify serverId",
+                            ),
+                        )
+                }
 
             val outcome = terminateOnServer(session, effectiveReason)
             val targetUsername = shownNamesOf(listOf(session.userId))[session.userId]

@@ -56,6 +56,13 @@ internal object PlexTvUsersXmlParser {
             val isGuest = guest == "1" || guest.equals("true", ignoreCase = true)
             if (isGuest && username == null && title == null) continue
 
+            val serverMachineIds = linkedSetOf<String>()
+            val serverNodes = element.getElementsByTagName("Server")
+            for (j in 0 until serverNodes.length) {
+                val serverEl = serverNodes.item(j) as? Element ?: continue
+                serverEl.attrOrNull("machineIdentifier")?.let { serverMachineIds += it }
+            }
+
             friends +=
                 PlexTvFriendDto(
                     id = id,
@@ -65,6 +72,7 @@ internal object PlexTvUsersXmlParser {
                     email = element.attrOrNull("email"),
                     thumb = element.attrOrNull("thumb"),
                     home = element.attrOrNull("home").let { it == "1" || it.equals("true", ignoreCase = true) },
+                    serverMachineIds = serverMachineIds,
                 )
         }
         return friends

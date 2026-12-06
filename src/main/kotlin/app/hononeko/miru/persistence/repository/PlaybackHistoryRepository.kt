@@ -113,6 +113,11 @@ interface PlaybackHistoryRepository : AnalyticsQueryRepository {
 
     suspend fun findExistingImportKeys(keys: Set<String>): Either<MiruError.PersistenceError, Set<String>>
 
+    suspend fun findExistingImportKeysForServer(
+        serverId: String,
+        keys: Set<String>,
+    ): Either<MiruError.PersistenceError, Set<String>> = findExistingImportKeys(keys)
+
     suspend fun findById(id: String): Either<MiruError.PersistenceError, PlaybackHistoryRecord?>
 
     suspend fun findLatestMergeCandidate(
@@ -336,6 +341,29 @@ class ExposedPlaybackHistoryRepository(
                     .select(PlaybackHistoryTable.externalImportKey)
                     .where { PlaybackHistoryTable.externalImportKey inList chunk }
                     .forEach { row ->
+                        row[PlaybackHistoryTable.externalImportKey]?.let { existing.add(it) }
+                    }
+            }
+            existing
+        }
+    }
+
+    override suspend fun findExistingImportKeysForServer(
+        serverId: String,
+        keys: Set<String>,
+    ): Either<MiruError.PersistenceError, Set<String>> {
+        if (keys.isEmpty()) {
+            return Either.Right(emptySet())
+        }
+        return readDatabase.exposedReadQuery("playback_history_find_existing_import_keys_for_server") {
+            val existing = linkedSetOf<String>()
+            for (chunk in keys.chunked(IMPORT_KEY_QUERY_CHUNK_SIZE)) {
+                PlaybackHistoryTable
+                    .select(PlaybackHistoryTable.externalImportKey)
+                    .where {
+                        (PlaybackHistoryTable.serverId eq serverId) and
+                            (PlaybackHistoryTable.externalImportKey inList chunk)
+                    }.forEach { row ->
                         row[PlaybackHistoryTable.externalImportKey]?.let { existing.add(it) }
                     }
             }
@@ -1197,6 +1225,7 @@ class ExposedPlaybackHistoryRepository(
             // casing, because SQL's LOWER() and TRIM() do not match Kotlin's lowercase() and isBlank() on every engine
             PlaybackHistoryTable
                 .select(
+                    PlaybackHistoryTable.serverId,
                     PlaybackHistoryTable.playerProduct,
                     PlaybackHistoryTable.playerName,
                     PlaybackHistoryTable.playerPlatform,
@@ -1210,6 +1239,7 @@ class ExposedPlaybackHistoryRepository(
                     watchDurationExpr,
                 ).where { condition }
                 .groupBy(
+                    PlaybackHistoryTable.serverId,
                     PlaybackHistoryTable.playerProduct,
                     PlaybackHistoryTable.playerName,
                     PlaybackHistoryTable.playerPlatform,
@@ -1235,6 +1265,7 @@ class ExposedPlaybackHistoryRepository(
                         mediaType = row[PlaybackHistoryTable.mediaType],
                         videoDecision = row[PlaybackHistoryTable.videoDecision],
                         audioDecision = row[PlaybackHistoryTable.audioDecision],
+                        serverId = row[PlaybackHistoryTable.serverId],
                     )
                 }
         }

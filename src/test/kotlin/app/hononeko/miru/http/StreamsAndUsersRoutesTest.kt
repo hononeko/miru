@@ -402,7 +402,7 @@ class StreamsAndUsersRoutesTest :
                     epDto.media.grandparentTitle shouldBe "Frieren"
                     epDto.media.parentIndex shouldBe 1
                     epDto.media.mediaIndex shouldBe 1
-                    epDto.media.thumbUrl shouldBe "/api/v1/media/ep-99/thumb"
+                    epDto.media.thumbUrl shouldBe "/api/v1/media/ep-99/thumb?serverId=srv-1"
                     epDto.user.id shouldBe "mu-bob"
                     epDto.user.avatarUrl.shouldBeNull()
                     epDto.player.ipAddress shouldBe "198.51.100.42"
@@ -413,7 +413,7 @@ class StreamsAndUsersRoutesTest :
 
                     val movDto = adminBody.streams[1]
                     movDto.media.mediaType shouldBe "movie"
-                    movDto.media.thumbUrl shouldBe "/api/v1/media/mov-55/thumb"
+                    movDto.media.thumbUrl shouldBe "/api/v1/media/mov-55/thumb?serverId=srv-1"
                     movDto.user.id shouldBe "mu-alice"
                     movDto.user.avatarUrl shouldBe "/api/v1/users/mu-alice/avatar"
                     movDto.player.ipAddress shouldBe "10.10.1.25"
@@ -945,7 +945,7 @@ class StreamsAndUsersRoutesTest :
                     detail.totalWatchDurationSec shouldBe 7_800L
                     detail.recentPlays shouldHaveSize 10
                     detail.recentPlays.first().id shouldBe "hist-12"
-                    detail.recentPlays.first().thumbUrl shouldBe "/api/v1/media/item-12/thumb"
+                    detail.recentPlays.first().thumbUrl shouldBe "/api/v1/media/item-12/thumb?serverId=srv-1"
                     detail.recentPlays.last().id shouldBe "hist-3"
 
                     detail.topClients.map { it.name } shouldContain "Plex for Apple TV"
@@ -1136,7 +1136,7 @@ class StreamsAndUsersRoutesTest :
                     resp.status shouldBe HttpStatusCode.OK
                     val stream = MiruJson.decodeFromString<ActiveStreamsResponse>(resp.bodyAsText()).streams.single()
                     stream.user.displayName.shouldBeNull()
-                    stream.media.thumbUrl shouldBe "/api/v1/media/77000/thumb"
+                    stream.media.thumbUrl shouldBe "/api/v1/media/77000/thumb?serverId=srv-1"
                     stream.technical.container shouldBe "mkv"
                     stream.technical.transcodeVideoCodec shouldBe "h264"
                     stream.technical.transcodeAudioCodec shouldBe "aac"
@@ -1552,8 +1552,12 @@ class StreamsAndUsersRoutesTest :
                                 cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
                             }.bodyAsText(),
                         )
-                    multiDetail.libraryBreakdown.associate { it.librarySectionKey to it.librarySectionTitle } shouldBe
-                        mapOf("1" to null, "3" to "Documentaries")
+                    multiDetail.libraryBreakdown.map { Triple(it.librarySectionKey, it.librarySectionTitle, it.playCount) } shouldBe
+                        listOf(
+                            Triple("3", "Documentaries", 1L),
+                            Triple("1", "Jellyfin Anime", 1L),
+                            Triple("1", "Plex Movies", 1L),
+                        )
                 }
             }
         }

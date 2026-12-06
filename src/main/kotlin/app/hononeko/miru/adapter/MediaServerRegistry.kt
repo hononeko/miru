@@ -405,16 +405,41 @@ class MediaServerRegistry(
         if (active.isEmpty()) {
             return collectors.first().second.triggerSync(deep = deep, sectionKey = sectionKey)
         }
-        val results = active.map { (_, collector) -> collector.triggerSync(deep = deep, sectionKey = sectionKey) }
-        if (results.size == 1) return results.first()
+        val normalizedSectionKey = sectionKey?.trim()?.takeIf { it.isNotEmpty() }
+        if (normalizedSectionKey != null && active.size > 1) {
+            return Either.Left(
+                MiruError.Conflict(
+                    message =
+                        "Multiple media servers are configured; specify serverId when syncing section '$normalizedSectionKey'",
+                ),
+            )
+        }
+        val results = active.map { (runtime, collector) -> runtime to collector.triggerSync(deep = deep, sectionKey = sectionKey) }
+        if (results.size == 1) return results.first().second
 
-        val successes = results.mapNotNull { it.getOrNull() }
-        if (successes.isEmpty()) return results.first()
+        val successes = mutableListOf<LibrarySyncSummary>()
+        var failedServers = 0
+        var firstFailure: Either<MiruError, LibrarySyncSummary>? = null
+        for ((runtime, outcome) in results) {
+            outcome.fold(
+                ifLeft = { err ->
+                    failedServers++
+                    if (firstFailure == null) firstFailure = outcome
+                    registryLogger.warn(
+                        "Library sync failed for server runtime '{}': {}",
+                        runtime.runtimeKey,
+                        err.message,
+                    )
+                },
+                ifRight = { summary -> successes += summary },
+            )
+        }
+        if (successes.isEmpty()) return firstFailure ?: results.first().second
         return Either.Right(
             LibrarySyncSummary(
                 mode = if (deep) LibrarySyncMode.DEEP else LibrarySyncMode.FAST,
                 syncedSections = successes.sumOf { it.syncedSections },
-                failedSections = successes.sumOf { it.failedSections },
+                failedSections = successes.sumOf { it.failedSections } + failedServers,
                 totalItemsSynced = successes.sumOf { it.totalItemsSynced },
                 snapshotsCreated = successes.sumOf { it.snapshotsCreated },
                 prunedItems = successes.sumOf { it.prunedItems },
@@ -474,7 +499,6 @@ class MediaServerRegistry(
             if (requireStarted && !started) return
             val targetScope = synchronized(scopeLock) { ensureScopeLocked() }
             val claimedUrls = hashSetOf<Pair<String, String>>()
-            val claimedSlugs = hashSetOf<String>()
             val claimedServerIds = hashSetOf<String>()
 
             for (declared in mediaServersConfig.servers) {
@@ -488,7 +512,6 @@ class MediaServerRegistry(
                     continue
                 }
                 claimedUrls += declared.serverType.lowercase(Locale.ROOT) to declared.baseUrl.trimEnd('/').lowercase(Locale.ROOT)
-                declared.slug?.let { claimedSlugs += it.lowercase(Locale.ROOT) }
 
                 val runtimeKey = envRuntimeKey(declared.key)
                 val existingEnv = activeRuntimes[runtimeKey]
@@ -535,7 +558,7 @@ class MediaServerRegistry(
 
             for (record in dbServers) {
                 if (record.encryptedToken.isNullOrBlank()) continue
-                if (isClaimedByDeclaredServer(record, claimedServerIds, claimedUrls, claimedSlugs)) {
+                if (isClaimedByDeclaredServer(record, claimedServerIds, claimedUrls)) {
                     registryLogger.info(
                         "Stored server '{}' ({}) matches declarative MEDIA_SERVER_* configuration; env configuration takes precedence",
                         record.name,
@@ -604,6 +627,16 @@ class MediaServerRegistry(
                 if (started) {
                     runtime.libraryStatsCollector?.start()
                     runtime.userSyncService?.start()
+                }
+                if (runtime.isConfigured()) {
+                    _websocketStateChanges.tryEmit(
+                        ServerWebsocketStateEvent(
+                            runtimeKey = runtime.runtimeKey,
+                            serverId = runtime.cachedServerIdOrNull() ?: record.id,
+                            serverName = runtime.currentServerName() ?: record.name,
+                            connected = runtime.websocketConnected.value,
+                        ),
+                    )
                 }
                 topologyVersionCounter.incrementAndGet()
                 _serverStatusChanges.tryEmit(Unit)
@@ -778,14 +811,16 @@ class MediaServerRegistry(
             return matchedEnvRuntime.envKey() ?: "ENV"
         }
         val recordUrl = record.baseUrl.trimEnd('/')
-        val recordSlug = record.slug.trim().lowercase(Locale.ROOT)
         val matchedDeclared =
             mediaServersConfig.servers.firstOrNull { declared ->
-                declared.serverType.equals(record.serverType, ignoreCase = true) &&
-                    (
-                        declared.baseUrl.trimEnd('/').equals(recordUrl, ignoreCase = true) ||
-                            (recordSlug.isNotEmpty() && declared.slug?.equals(recordSlug, ignoreCase = true) == true)
-                        )
+                if (!declared.serverType.equals(record.serverType, ignoreCase = true)) return@firstOrNull false
+                if (!declared.baseUrl.trimEnd('/').equals(recordUrl, ignoreCase = true)) return@firstOrNull false
+                val envRuntime = activeRuntimes[envRuntimeKey(declared.key)]
+                val resolvedId = envRuntime?.cachedServerIdOrNull()
+                val resolvedMid = envRuntime?.currentMachineId()
+                // If this env runtime already proved its identity belongs to a DIFFERENT server, don't claim this record.
+                (resolvedId == null || resolvedId == record.id) &&
+                    (resolvedMid == null || resolvedMid == record.machineId)
             }
         return matchedDeclared?.key
     }
@@ -798,20 +833,25 @@ class MediaServerRegistry(
         val normalizedUrl = baseUrl.trimEnd('/')
         val runtimeMatch =
             runtimes.firstOrNull { runtime ->
-                runtime.isEnvConfigured() &&
-                    runtime.serverType.equals(serverType, ignoreCase = true) &&
-                    (
-                        runtime.currentMachineId() == machineId ||
-                            runtime.configuredEnvBaseUrl()?.equals(normalizedUrl, ignoreCase = true) == true
-                        )
+                if (!runtime.isEnvConfigured() || !runtime.serverType.equals(serverType, ignoreCase = true)) {
+                    return@firstOrNull false
+                }
+                val resolvedMid = runtime.currentMachineId()
+                if (resolvedMid != null) {
+                    resolvedMid == machineId
+                } else {
+                    runtime.configuredEnvBaseUrl()?.equals(normalizedUrl, ignoreCase = true) == true
+                }
             }
         if (runtimeMatch != null) {
             return runtimeMatch.envKey() ?: "ENV"
         }
         val declaredMatch =
             mediaServersConfig.servers.firstOrNull { declared ->
-                declared.serverType.equals(serverType, ignoreCase = true) &&
-                    declared.baseUrl.trimEnd('/').equals(normalizedUrl, ignoreCase = true)
+                if (!declared.serverType.equals(serverType, ignoreCase = true)) return@firstOrNull false
+                if (!declared.baseUrl.trimEnd('/').equals(normalizedUrl, ignoreCase = true)) return@firstOrNull false
+                val resolvedMid = activeRuntimes[envRuntimeKey(declared.key)]?.currentMachineId()
+                resolvedMid == null || resolvedMid == machineId
             }
         return declaredMatch?.key
     }
@@ -856,13 +896,15 @@ class MediaServerRegistry(
         val baseUrl = runtime.currentBaseUrl()?.trimEnd('/')
         val type = runtime.serverType
         val directMatch =
-            cachedId?.let { id -> dbServers.firstOrNull { it.id == id } }
-                ?: machineId?.let { mid -> dbServers.firstOrNull { it.machineId == mid } }
-                ?: baseUrl?.let { url ->
+            when {
+                cachedId != null -> dbServers.firstOrNull { it.id == cachedId }
+                machineId != null -> dbServers.firstOrNull { it.machineId == machineId }
+                baseUrl != null ->
                     dbServers.firstOrNull {
-                        it.serverType.equals(type, ignoreCase = true) && it.baseUrl.trimEnd('/').equals(url, ignoreCase = true)
+                        it.serverType.equals(type, ignoreCase = true) && it.baseUrl.trimEnd('/').equals(baseUrl, ignoreCase = true)
                     }
-                }
+                else -> null
+            }
         if (directMatch != null || isDynamic || runtime.isEnvConfigured()) {
             return directMatch
         }
@@ -881,9 +923,24 @@ class MediaServerRegistry(
         serverId: String,
         machineId: String?,
     ) {
-        if (!isDynamic || !runtimeKey.startsWith(ENV_RUNTIME_KEY_PREFIX)) return
+        val targetScope = synchronized(scopeLock) { if (started) ensureScopeLocked() else null }
+        activeRuntimes[runtimeKey]?.let { resolvedRuntime ->
+            if (resolvedRuntime.isConfigured()) {
+                _websocketStateChanges.tryEmit(
+                    ServerWebsocketStateEvent(
+                        runtimeKey = runtimeKey,
+                        serverId = serverId,
+                        serverName =
+                            resolvedRuntime.currentServerName()
+                                ?: resolvedRuntime.configuredEnvName()
+                                ?: resolvedRuntime.displayName,
+                        connected = resolvedRuntime.websocketConnected.value,
+                    ),
+                )
+            }
+        }
+        if (!isDynamic || !runtimeKey.startsWith(ENV_RUNTIME_KEY_PREFIX) || targetScope == null) return
         // Launch asynchronously so this callback never re-enters lifecycleMutex if triggered during boot.
-        val targetScope = synchronized(scopeLock) { if (started) ensureScopeLocked() else null } ?: return
         targetScope.launch(CoroutineName("registry-dedup-$serverId")) {
             lifecycleMutex.withLock {
                 val superseded = activeRuntimes[serverId]
@@ -906,13 +963,10 @@ class MediaServerRegistry(
         record: MediaServerRecord,
         claimedServerIds: Set<String>,
         claimedUrls: Set<Pair<String, String>>,
-        claimedSlugs: Set<String>,
     ): Boolean {
         if (record.id in claimedServerIds) return true
         val urlKey = record.serverType.lowercase(Locale.ROOT) to record.baseUrl.trimEnd('/').lowercase(Locale.ROOT)
-        if (urlKey in claimedUrls) return true
-        val slugKey = record.slug.trim().lowercase(Locale.ROOT)
-        return slugKey.isNotEmpty() && slugKey in claimedSlugs
+        return urlKey in claimedUrls
     }
 
     private suspend fun registerAndStartRuntimeLocked(
@@ -1040,14 +1094,12 @@ class MediaServerRegistry(
         record: MediaServerRecord,
     ): Boolean {
         val cachedId = runtime.cachedServerIdOrNull()
-        if (cachedId != null && cachedId == record.id) return true
+        if (cachedId != null) return cachedId == record.id
         val mid = runtime.currentMachineId()
-        if (mid != null && mid == record.machineId) return true
+        if (mid != null) return mid == record.machineId
         if (!runtime.serverType.equals(record.serverType, ignoreCase = true)) return false
         val base = runtime.currentBaseUrl()?.trimEnd('/') ?: runtime.configuredEnvBaseUrl()?.trimEnd('/')
-        if (base != null && base.equals(record.baseUrl.trimEnd('/'), ignoreCase = true)) return true
-        val envSlug = runtime.configuredEnvSlug()
-        return envSlug != null && record.slug.equals(envSlug, ignoreCase = true)
+        return base != null && base.equals(record.baseUrl.trimEnd('/'), ignoreCase = true)
     }
 
     private fun findRuntimeByCachedId(serverId: String): ManagedMediaServerRuntime? =

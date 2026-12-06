@@ -205,7 +205,8 @@ class ArtworkProxyService(
                 .bind()
 
             val targetServers = resolveArtworkTargets(ratingKey = ratingKey, requestedServerId = normalizedServerId).bind()
-            if (normalizedServerId != null || principal.isAdmin()) {
+            val hasMultipleTargets = targetServers.size > 1
+            if (normalizedServerId != null || (principal.isAdmin() && !hasMultipleTargets)) {
                 val cachePrefix = normalizedServerId ?: targetServers.singleOrNull()?.first
                 val primaryCacheKey = buildMediaCacheKey(cachePrefix, ratingKey, kind, width, height)
                 cache.get(primaryCacheKey)?.let { return@either it }
@@ -227,7 +228,10 @@ class ArtworkProxyService(
                         continue
                     }
                 }
-                val scopedCacheKey = buildMediaCacheKey(resolvedServerId, ratingKey, kind, width, height)
+                val cacheScope =
+                    resolvedServerId
+                        ?: if (hasMultipleTargets) "runtime:${System.identityHashCode(targetAdapter)}" else null
+                val scopedCacheKey = buildMediaCacheKey(cacheScope, ratingKey, kind, width, height)
                 cache.get(scopedCacheKey)?.let { return@either it }
 
                 val artworkPath = targetAdapter.mediaArtworkPath(ratingKey, isBackdrop = kind == ArtworkKind.ART)
@@ -270,7 +274,9 @@ class ArtworkProxyService(
                 return@either listOf(requestedServerId to targetAdapter)
             }
 
-            val targets = linkedMapOf<String?, MediaServerAdapter>()
+            val targets = mutableListOf<Pair<String?, MediaServerAdapter>>()
+            val seenServerIds = hashSetOf<String>()
+            val seenAdapters = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<MediaServerAdapter, Boolean>())
             val dbServerIds =
                 libraryRepository
                     ?.findSectionKeysByRatingKey(ratingKey)
@@ -279,10 +285,22 @@ class ArtworkProxyService(
                     .map { it.first }
                     .distinct()
             for (dbServerId in dbServerIds) {
-                adapterResolver.adapterForServer(dbServerId)?.let { targets[dbServerId] = it }
+                val candidateAdapter = adapterResolver.adapterForServer(dbServerId) ?: continue
+                if (seenServerIds.add(dbServerId)) {
+                    seenAdapters += candidateAdapter
+                    targets += dbServerId to candidateAdapter
+                }
             }
             adapterResolver.activeServerAdapters().forEach { (sid, candidateAdapter) ->
-                targets.putIfAbsent(sid, candidateAdapter)
+                val normalizedSid = sid?.trim()?.takeIf { it.isNotEmpty() }
+                if (normalizedSid != null) {
+                    if (seenServerIds.add(normalizedSid)) {
+                        seenAdapters += candidateAdapter
+                        targets += normalizedSid to candidateAdapter
+                    }
+                } else if (seenAdapters.add(candidateAdapter)) {
+                    targets += null to candidateAdapter
+                }
             }
             if (targets.isEmpty()) {
                 raise(
@@ -292,7 +310,7 @@ class ArtworkProxyService(
                     ),
                 )
             }
-            targets.entries.map { it.key to it.value }
+            targets
         }
 
     private fun buildMediaCacheKey(

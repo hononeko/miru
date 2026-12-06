@@ -393,10 +393,10 @@ private fun legacyDecisionBreakdown(history: List<PlaybackHistoryRecord>): Decis
 
 private fun legacyLibraryBreakdown(history: List<PlaybackHistoryRecord>): List<LibraryBreakdownDto> =
     history
-        .groupBy { record -> record.media.librarySectionKey?.takeIf { it.isNotBlank() } }
-        .map { (sectionKey, records) ->
+        .groupBy { record -> record.serverId to record.media.librarySectionKey?.takeIf { it.isNotBlank() } }
+        .map { (serverAndSectionKey, records) ->
             LibraryBreakdownDto(
-                librarySectionKey = sectionKey,
+                librarySectionKey = serverAndSectionKey.second,
                 playCount = records.size.toLong(),
                 watchDurationSec = records.sumOf { it.watchedDurationSec.toLong() },
                 percent = computeStatsPercent(records.size.toLong(), history.size.toLong()),
@@ -404,7 +404,7 @@ private fun legacyLibraryBreakdown(history: List<PlaybackHistoryRecord>): List<L
         }.sortedWith(
             compareByDescending<LibraryBreakdownDto> { it.playCount }
                 .thenByDescending { it.watchDurationSec }
-                .thenBy { it.librarySectionKey.orEmpty() },
+                .thenBy { (it.librarySectionTitle ?: it.librarySectionKey).orEmpty() },
         )
 
 private fun PlaybackHistoryRecord.toLegacyRecentPlayDto(server: MediaServerRecord?): UserRecentPlayDto =
@@ -421,7 +421,7 @@ private fun PlaybackHistoryRecord.toLegacyRecentPlayDto(server: MediaServerRecor
         parentIndex = media.parentIndex,
         mediaIndex = media.mediaIndex,
         year = media.year,
-        thumbUrl = buildThumbUrl(media.ratingKey, media.thumbPath),
+        thumbUrl = buildThumbUrl(media.ratingKey, media.thumbPath, serverId = serverId),
         librarySectionKey = media.librarySectionKey,
         durationMs = media.durationMs,
         viewOffsetMs = viewOffsetMs,

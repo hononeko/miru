@@ -537,7 +537,7 @@
 						</h3>
 						<span class="text-xs text-fg-muted">{topMoviesModeCaption(topMoviesMode)}</span>
 					</div>
-					{#each sheetTopMovies as movie, idx (movie.ratingKey)}
+					{#each sheetTopMovies as movie, idx (`${movie.serverId ?? ''}:${movie.ratingKey}:${idx}`)}
 						{@const movieLabel = formatMediaTitleWithYear(movie, sheetMovieDuplicates)}
 						<button
 							type="button"
@@ -566,7 +566,7 @@
 							<span class="text-xs text-fg-muted">Balanced by viewers &amp; activity</span>
 						{/if}
 					</div>
-					{#each sheetTopShows as show, idx (show.ratingKey || show.title)}
+					{#each sheetTopShows as show, idx (`${show.serverId ?? ''}:${show.ratingKey || show.title}:${idx}`)}
 						{@const showLabel = formatMediaTitleWithYear(show, sheetShowDuplicates)}
 						<button
 							type="button"
@@ -592,7 +592,7 @@
 					<h3 class="font-heading text-xs font-semibold text-fg-primary">
 						Most Rewatched ({wrapped.year})
 					</h3>
-					{#each wrapped.mostRewatched.slice(0, 3) as item (item.ratingKey)}
+					{#each wrapped.mostRewatched.slice(0, 3) as item, idx (`${item.serverId ?? ''}:${item.ratingKey}:${idx}`)}
 						<button
 							type="button"
 							onclick={() => void openMediaFromSheet(item, item.mediaType === 'show')}

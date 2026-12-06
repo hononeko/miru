@@ -537,7 +537,7 @@
 							<EmptyState compact title="No movies watched this year" />
 						{:else}
 							<div class="flex flex-col gap-2">
-								{#each visibleTopMovies as movie, idx (movie.ratingKey)}
+								{#each visibleTopMovies as movie, idx (`${movie.serverId ?? ''}:${movie.ratingKey}:${idx}`)}
 									{@const movieLabel = formatMediaTitleWithYear(movie, movieDuplicateTitles)}
 									<button
 										type="button"
@@ -582,7 +582,7 @@
 							<EmptyState compact title="No shows watched this year" />
 						{:else}
 							<div class="flex flex-col gap-2">
-								{#each visibleTopShows as show, idx (show.ratingKey || show.title)}
+								{#each visibleTopShows as show, idx (`${show.serverId ?? ''}:${show.ratingKey || show.title}:${idx}`)}
 									{@const showLabel = formatMediaTitleWithYear(show, showDuplicateTitles)}
 									<button
 										type="button"
@@ -620,7 +620,7 @@
 							<EmptyState compact title="Nothing watched twice this year" />
 						{:else}
 							<div class="flex flex-col gap-2">
-								{#each wrapped.mostRewatched.slice(0, 5) as item, idx (item.ratingKey)}
+								{#each wrapped.mostRewatched.slice(0, 5) as item, idx (`${item.serverId ?? ''}:${item.ratingKey}:${idx}`)}
 									<button
 										type="button"
 										onclick={(e) => openMedia(item, item.mediaType === 'show', e.currentTarget)}

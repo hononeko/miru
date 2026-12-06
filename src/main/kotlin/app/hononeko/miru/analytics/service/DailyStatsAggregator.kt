@@ -44,7 +44,7 @@ internal class DailyMediaAccumulator(
             when {
                 isEpisode -> "show:${displayTitle.lowercase()}"
                 isTrack -> "track:${normalizeTrackKey(artist, row.title)}"
-                else -> "${row.mediaType.lowercase()}:${row.ratingKey}"
+                else -> "${row.mediaType.lowercase()}:${row.serverId}:${row.ratingKey}"
             }
 
         val mediaBucket =

@@ -1,16 +1,21 @@
 package app.hononeko.miru.http
 
 import app.hononeko.miru.MiruJson
+import app.hononeko.miru.adapter.ConnectionState
 import app.hononeko.miru.adapter.MediaServerRegistry
 import app.hononeko.miru.adapter.ServerIdentity
-import app.hononeko.miru.adapter.jellyfin.JellyfinRuntimeManager
-import app.hononeko.miru.adapter.ConnectionState
-import app.hononeko.miru.adapter.plex.PlexRuntimeManager
+import app.hononeko.miru.adapter.ServerInstanceRuntime
+import app.hononeko.miru.adapter.jellyfin.JellyfinMediaServerProvider
+import app.hononeko.miru.adapter.jellyfin.toRuntimeOptions
+import app.hononeko.miru.adapter.plex.PlexMediaServerProvider
+import app.hononeko.miru.adapter.plex.toRuntimeOptions
 import app.hononeko.miru.auth.Argon2Params
 import app.hononeko.miru.auth.Argon2idPasswordHasher
 import app.hononeko.miru.auth.AuthService
 import app.hononeko.miru.auth.MiruRole
 import app.hononeko.miru.auth.SESSION_COOKIE_NAME
+import app.hononeko.miru.auth.mediaServerSecretDecryptor
+import app.hononeko.miru.service.MediaServerStatusService
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
 import app.hononeko.miru.config.AuthMode
@@ -106,9 +111,10 @@ private class ServerStatusSseHarness(
     val handle: DatabaseHandle,
     val plexOnline: AtomicBoolean,
     val jfOnline: AtomicBoolean,
-    val plexRuntime: PlexRuntimeManager,
-    val jfRuntime: JellyfinRuntimeManager,
+    val plexRuntime: ServerInstanceRuntime,
+    val jfRuntime: ServerInstanceRuntime,
     val registry: MediaServerRegistry,
+    val statusService: MediaServerStatusService,
     val authService: AuthService,
     val userRepo: ExposedUserRepository,
     val streamsService: StreamsAndUsersService,
@@ -182,26 +188,27 @@ private fun createServerStatusSseHarness(): ServerStatusSseHarness {
             websocketEnabled = false,
         )
     val plexRuntime =
-        PlexRuntimeManager(
-            plexConfig = plexConfig,
+        ServerInstanceRuntime(
+            provider = PlexMediaServerProvider(httpClientEngineFactory = { createPlexEngine() }),
+            options = plexConfig.toRuntimeOptions(),
             databaseHandle = handle,
             mediaServerRepository = serverRepo,
-            httpClientEngineFactory = { createPlexEngine() },
-            encryptionKey = SSE_ENC_KEY,
+            secretDecryptor = mediaServerSecretDecryptor(SSE_ENC_KEY),
             userRepository = userRepo,
             playbackHistoryRepository = historyRepo,
         )
     val jfRuntime =
-        JellyfinRuntimeManager(
-            jellyfinConfig = jfConfig,
+        ServerInstanceRuntime(
+            provider = JellyfinMediaServerProvider(httpClientEngineFactory = { createJfEngine() }),
+            options = jfConfig.toRuntimeOptions(),
             databaseHandle = handle,
             mediaServerRepository = serverRepo,
-            httpClientEngineFactory = { createJfEngine() },
-            encryptionKey = SSE_ENC_KEY,
+            secretDecryptor = mediaServerSecretDecryptor(SSE_ENC_KEY),
             userRepository = userRepo,
             playbackHistoryRepository = historyRepo,
         )
-    val registry = MediaServerRegistry(listOf(plexRuntime, jfRuntime), serverRepo, jfConfig, userRepo)
+    val registry = MediaServerRegistry(listOf(plexRuntime, jfRuntime), serverRepo)
+    val statusService = MediaServerStatusService(registry, serverRepo, userRepo)
     val authConfig = AuthConfig(mode = AuthMode.LOCAL, sessionSecret = SSE_SESSION_SECRET)
     val authService =
         AuthService(
@@ -220,7 +227,7 @@ private fun createServerStatusSseHarness(): ServerStatusSseHarness {
             mediaServerRepository = serverRepo,
             authAccountRepository = accountRepo,
         )
-    val managementService = MediaServerManagementService(registry, serverRepo, encryptionKey = SSE_ENC_KEY)
+    val managementService = MediaServerManagementService(registry, serverRepo, statusService, encryptionKey = SSE_ENC_KEY)
     val appConfig =
         AppConfig(
             server = ServerConfig(host = "127.0.0.1", port = 0),
@@ -231,7 +238,7 @@ private fun createServerStatusSseHarness(): ServerStatusSseHarness {
             auth = authConfig,
         )
     return ServerStatusSseHarness(
-        dir, handle, plexOnline, jfOnline, plexRuntime, jfRuntime, registry,
+        dir, handle, plexOnline, jfOnline, plexRuntime, jfRuntime, registry, statusService,
         authService, userRepo, streamsService, managementService, appConfig,
     )
 }
@@ -382,6 +389,7 @@ class ServerStatusSseTest :
                                 sessionEvents = MutableSharedFlow<SessionEvent>(extraBufferCapacity = 16),
                                 sseKeepaliveInterval = 30.seconds,
                                 mediaServerRegistry = h.registry,
+                                mediaServerStatusService = h.statusService,
                                 mediaServerManagementService = h.managementService,
                             )
                         }
@@ -419,7 +427,7 @@ class ServerStatusSseTest :
                             val webhookSignals = mutableListOf<Boolean>()
                             val webhookCollector = launch { h.registry.reconcileHealth.collect { webhookSignals += it.reachable } }
                             h.jfOnline.set(false)
-                            h.registry.listAdminServers()
+                            h.statusService.listAdminServers()
                             delay(50.milliseconds)
                             webhookSignals shouldHaveSize 0
                             webhookCollector.cancel()
@@ -482,30 +490,36 @@ class ServerStatusSseTest :
                 ).shouldBeRight()
 
             val jfRuntime =
-                JellyfinRuntimeManager(
-                    jellyfinConfig =
+                ServerInstanceRuntime(
+                    provider =
+                        JellyfinMediaServerProvider(
+                            wsClientFactory = { HttpClient { install(ClientWebSockets) } },
+                        ),
+                    options =
                         JellyfinConfig(
                             baseUrl = "http://127.0.0.1:$jfPort",
                             apiKey = "jf-rt-key",
                             pollIntervalSeconds = 60,
                             websocketEnabled = true,
-                        ),
+                        ).toRuntimeOptions(),
                     databaseHandle = handle,
                     mediaServerRepository = serverRepo,
-                    wsClientFactory = { HttpClient { install(ClientWebSockets) } },
                 )
             val plexRuntime =
-                PlexRuntimeManager(
-                    plexConfig =
+                ServerInstanceRuntime(
+                    provider =
+                        PlexMediaServerProvider(
+                            wsClientFactory = { HttpClient { install(ClientWebSockets) } },
+                        ),
+                    options =
                         PlexConfig(
                             baseUrl = "http://127.0.0.1:$plexPort",
                             token = "plex-rt-token",
                             pollIntervalSeconds = 60,
                             websocketEnabled = true,
-                        ),
+                        ).toRuntimeOptions(),
                     databaseHandle = handle,
                     mediaServerRepository = serverRepo,
-                    wsClientFactory = { HttpClient { install(ClientWebSockets) } },
                 )
             val registry = MediaServerRegistry(listOf(plexRuntime, jfRuntime), serverRepo)
 

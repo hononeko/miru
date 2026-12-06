@@ -12,7 +12,10 @@ import app.hononeko.miru.adapter.MediaUser
 import app.hononeko.miru.adapter.MediaUserRoster
 import app.hononeko.miru.adapter.ServerIdentity
 import app.hononeko.miru.adapter.plex.PlexMediaServerAdapter
-import app.hononeko.miru.adapter.plex.PlexRuntimeManager
+import app.hononeko.miru.adapter.MediaServerRegistry
+import app.hononeko.miru.adapter.ServerInstanceRuntime
+import app.hononeko.miru.adapter.plex.PlexMediaServerProvider
+import app.hononeko.miru.adapter.plex.toRuntimeOptions
 import app.hononeko.miru.adapter.plex.createPlexHttpClient
 import app.hononeko.miru.cleanupOnStartupFailure
 import app.hononeko.miru.config.DatabaseConfig
@@ -656,18 +659,22 @@ class MediaUserSyncServiceTest :
                 val libraryRepo = ExposedLibraryRepository(handle)
                 val userRepo = ExposedUserRepository(handle)
                 val runtimeManager =
-                    PlexRuntimeManager(
-                        plexConfig = PlexConfig(baseUrl = "", token = ""),
+                    ServerInstanceRuntime(
+                        provider = PlexMediaServerProvider(),
+                        options = PlexConfig(baseUrl = "", token = "").toRuntimeOptions(),
                         databaseHandle = handle,
                         mediaServerRepository = mediaServerRepo,
                     )
+                val registry = MediaServerRegistry(listOf(runtimeManager), mediaServerRepo)
 
-                val syncServices = createSyncServices(runtimeManager, libraryRepo, userRepo)
+                val syncServices = createSyncServices(registry, libraryRepo, userRepo)
                 testApplication {
                     application {
                         registerLifecycleHandlers(
                             syncServices = syncServices,
                             databaseHandle = handle,
+                            metricsRuntime = null,
+                            realtime = registry,
                             AutoCloseable { },
                             null,
                         )
@@ -677,21 +684,24 @@ class MediaUserSyncServiceTest :
 
                 // Also verify cleanupOnStartupFailure closes resources safely when startup fails
                 val handle2 = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dir.resolve("wiring2.db").toString())).shouldBeRight()
+                val serverRepo2 = ExposedMediaServerRepository(handle2)
                 val runtimeManager2 =
-                    PlexRuntimeManager(
-                        plexConfig = PlexConfig(baseUrl = "", token = ""),
+                    ServerInstanceRuntime(
+                        provider = PlexMediaServerProvider(),
+                        options = PlexConfig(baseUrl = "", token = "").toRuntimeOptions(),
                         databaseHandle = handle2,
-                        mediaServerRepository = ExposedMediaServerRepository(handle2),
+                        mediaServerRepository = serverRepo2,
                     )
+                val registry2 = MediaServerRegistry(listOf(runtimeManager2), serverRepo2)
                 val syncServices2 =
                     createSyncServices(
-                        runtimeManager2,
+                        registry2,
                         ExposedLibraryRepository(handle2),
                         ExposedUserRepository(handle2),
                     )
                 cleanupOnStartupFailure(
                     syncServices = syncServices2,
-                    plexRuntimeManager = runtimeManager2,
+                    plexRuntimeManager = registry2,
                     databaseHandle = handle2,
                     AutoCloseable { throw IllegalStateException("close error") },
                     null,

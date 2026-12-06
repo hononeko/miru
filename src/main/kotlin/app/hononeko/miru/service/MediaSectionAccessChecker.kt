@@ -1,6 +1,7 @@
 package app.hononeko.miru.service
 
 import app.hononeko.miru.adapter.MediaServerAdapter
+import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.ResolvedLibraryAccess
@@ -19,12 +20,24 @@ import kotlinx.coroutines.sync.withLock
  */
 class MediaSectionAccessChecker(
     private val libraryRepository: LibraryRepository?,
-    private val adapter: MediaServerAdapter,
+    private val adapterResolver: ServerAdapterResolver,
     private val clock: () -> Long = System::currentTimeMillis,
     private val cacheTtlMs: Long = DEFAULT_CACHE_TTL_MS,
     maxCacheEntries: Int = DEFAULT_MAX_CACHE_ENTRIES,
-    private val adapterForServer: suspend (String?) -> MediaServerAdapter? = { adapter },
 ) {
+    constructor(
+        libraryRepository: LibraryRepository?,
+        adapter: MediaServerAdapter,
+        clock: () -> Long = System::currentTimeMillis,
+        cacheTtlMs: Long = DEFAULT_CACHE_TTL_MS,
+        maxCacheEntries: Int = DEFAULT_MAX_CACHE_ENTRIES,
+    ) : this(
+        libraryRepository = libraryRepository,
+        adapterResolver = ServerAdapterResolver.single(adapter),
+        clock = clock,
+        cacheTtlMs = cacheTtlMs,
+        maxCacheEntries = maxCacheEntries,
+    )
     private data class CachedSection(
         val sectionKey: String?,
         val cachedAtMs: Long,
@@ -164,17 +177,48 @@ class MediaSectionAccessChecker(
                 return@either cached.sectionKey
             }
 
-            val targetAdapter =
+            val fetched =
                 if (serverId != null) {
-                    adapterForServer(serverId) ?: return@either null
+                    val targetAdapter = adapterResolver.adapterForServer(serverId) ?: return@either null
+                    targetAdapter.fetchMediaSectionKey(ratingKey).bind()?.trim()?.takeIf { it.isNotEmpty() }
                 } else {
-                    adapter
+                    resolveSectionKeyAcrossActiveServers(ratingKey).bind()
                 }
-            val fetched = targetAdapter.fetchMediaSectionKey(ratingKey).bind()?.trim()?.takeIf { it.isNotEmpty() }
             mutex.withLock {
                 sectionCache[cacheKey] = CachedSection(sectionKey = fetched, cachedAtMs = clock())
             }
             fetched
+        }
+
+    private suspend fun resolveSectionKeyAcrossActiveServers(ratingKey: String): Either<MiruError, String?> =
+        either {
+            val candidates = adapterResolver.activeServerAdapters()
+            if (candidates.isEmpty()) return@either null
+            var sawRight = false
+            var lastError: MiruError? = null
+            var nonNotFoundError: MiruError? = null
+            for ((_, candidateAdapter) in candidates) {
+                when (val result = candidateAdapter.fetchMediaSectionKey(ratingKey)) {
+                    is Either.Right -> {
+                        sawRight = true
+                        val key = result.value?.trim()?.takeIf { it.isNotEmpty() }
+                        if (key != null) {
+                            return@either key
+                        }
+                    }
+
+                    is Either.Left -> {
+                        lastError = result.value
+                        if (result.value !is MiruError.NotFound && nonNotFoundError == null) {
+                            nonNotFoundError = result.value
+                        }
+                    }
+                }
+            }
+            if (sawRight) return@either null
+            if (nonNotFoundError != null) raise(nonNotFoundError)
+            if (lastError != null) raise(lastError)
+            null
         }
 
     private fun sectionCacheKey(

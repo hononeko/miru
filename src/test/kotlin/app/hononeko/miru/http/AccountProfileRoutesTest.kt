@@ -1,6 +1,7 @@
 package app.hononeko.miru.http
 
 import app.hononeko.miru.MiruJson
+import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.adapter.jellyfin.JellyfinMediaServerAdapter
 import app.hononeko.miru.adapter.jellyfin.createJellyfinHttpClient
 import app.hononeko.miru.adapter.plex.PlexMediaServerAdapter
@@ -231,11 +232,14 @@ private fun createProfileHarness(
     val plexAdapter = PlexMediaServerAdapter(config = appConfig.plex, httpClient = plexClient)
     val artworkProxyService =
         ArtworkProxyService(
-            adapter = plexAdapter,
-            adapterForServer = { serverId -> if (serverId == "srv-jelly") jellyfinAdapter else plexAdapter },
+            adapterResolver =
+                ServerAdapterResolver.of(
+                    adapterForServer = { serverId -> if (serverId == "srv-jelly") jellyfinAdapter else plexAdapter },
+                    activeServerAdapters = { listOf("srv-plex" to plexAdapter, "srv-jelly" to jellyfinAdapter) },
+                    configuredBaseUrls = { listOf(PROFILE_PLEX_URL) },
+                ),
             userRepository = userRepo,
             externalAvatarClient = externalClient,
-            plexBaseUrlProvider = { PROFILE_PLEX_URL },
             dnsResolver = DnsResolver { listOf(InetAddress.getByName("93.184.216.34")) },
             authAccountRepository = accountRepo,
         )

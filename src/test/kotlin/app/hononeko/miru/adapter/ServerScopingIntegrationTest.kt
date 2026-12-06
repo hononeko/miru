@@ -1,8 +1,11 @@
 package app.hononeko.miru.adapter
 
 import app.hononeko.miru.MiruJson
-import app.hononeko.miru.adapter.jellyfin.JellyfinRuntimeManager
-import app.hononeko.miru.adapter.plex.PlexRuntimeManager
+import app.hononeko.miru.adapter.jellyfin.JellyfinMediaServerProvider
+import app.hononeko.miru.adapter.jellyfin.toRuntimeOptions
+import app.hononeko.miru.adapter.plex.PlexMediaServerProvider
+import app.hononeko.miru.adapter.plex.toRuntimeOptions
+import app.hononeko.miru.service.MediaServerStatusService
 import app.hononeko.miru.auth.Argon2Params
 import app.hononeko.miru.auth.Argon2idPasswordHasher
 import app.hononeko.miru.auth.AuthService
@@ -84,18 +87,18 @@ class ServerScopingIntegrationTest :
             val plexConfig = PlexConfig(baseUrl = "http://plex.local:32400", token = "plex-secret", websocketEnabled = false)
             val jfConfig = JellyfinConfig(baseUrl = "http://jf.local:8096", apiKey = "jf-secret", websocketEnabled = false)
             val plexRuntime =
-                PlexRuntimeManager(
-                    plexConfig = plexConfig,
+                ServerInstanceRuntime(
+                    provider = PlexMediaServerProvider(httpClientEngineFactory = { plexEngine }),
+                    options = plexConfig.toRuntimeOptions(),
                     databaseHandle = handle,
                     mediaServerRepository = serverRepo,
-                    httpClientEngineFactory = { plexEngine },
                 )
             val jfRuntime =
-                JellyfinRuntimeManager(
-                    jellyfinConfig = jfConfig,
+                ServerInstanceRuntime(
+                    provider = JellyfinMediaServerProvider(httpClientEngineFactory = { jfEngine }),
+                    options = jfConfig.toRuntimeOptions(),
                     databaseHandle = handle,
                     mediaServerRepository = serverRepo,
-                    httpClientEngineFactory = { jfEngine },
                 )
 
             try {
@@ -121,7 +124,11 @@ class ServerScopingIntegrationTest :
                     MediaServerRegistry(
                         runtimes = listOf(plexRuntime, jfRuntime),
                         mediaServerRepository = serverRepo,
-                        jellyfinConfig = jfConfig,
+                    )
+                val statusService =
+                    MediaServerStatusService(
+                        mediaServerRegistry = registry,
+                        mediaServerRepository = serverRepo,
                         userRepository = userRepo,
                     )
                 val authConfig = AuthConfig(mode = AuthMode.LOCAL, sessionSecret = "pg-server-scoping-session-secret-32!")
@@ -180,6 +187,7 @@ class ServerScopingIntegrationTest :
                             authService = authService,
                             streamsAndUsersService = streamsUsers,
                             mediaServerRegistry = registry,
+                            mediaServerStatusService = statusService,
                         )
                     }
 

@@ -41,7 +41,7 @@ All workers stop with a bounded timeout on `ApplicationStopping` and cancel thei
 scopes (with HTTP clients + DB closed on `ApplicationStopped` or in `cleanupOnStartupFailure`):
 
 - **Always-on (`ApplicationStarted`/`ApplicationStopping`):** HTTP server, `/healthz`/`/readyz`, and `MiruMetricsService`.
-- **Leader-gated** (started on `ApplicationStarted` when `LEADER_ELECTION_ENABLED=false`, or managed by `LeaderElectionCoordinator` acquire/loss callbacks on PostgreSQL when `true`): `MediaServerRegistry` (merges `sessionEvents` + `reconcileHealth`, runs Plex & Jellyfin runtimes), `LibraryStatsCollector`, `MediaUserSyncService` (plus `onReloadLibrarySync`), `StreamGuardrailRunner`, `WebhookSourceRunner`, `WebhookRail`, `WebhookDispatcher`, `SessionCleanupService`, `ScheduledJobService`, and `TautulliImportJobManager`.
+- **Leader-gated** (started on `ApplicationStarted` when `LEADER_ELECTION_ENABLED=false`, or managed by `LeaderElectionCoordinator` acquire/loss callbacks on PostgreSQL when `true`): `MediaServerRegistry` (merges `sessionEvents` + `reconcileHealth`, runs `ServerInstanceRuntime` instances owning each server's `LibraryStatsCollector` + `MediaUserSyncService` + post-reload sync), `StreamGuardrailRunner`, `WebhookSourceRunner`, `WebhookRail`, `WebhookDispatcher`, `SessionCleanupService`, `ScheduledJobService`, and `TautulliImportJobManager`.
 - **Leadership transitions:** `Application.kt` resets/cancels SSE streams and runs `invalidateAllCaches()` across `AuthService`, `StatsResultCache`, `CachingMediaServerRepository`, `CachingWebhookTargetRepository`, and `LiveActiveSessionRepository`, stopping leader workers before releasing the PostgreSQL advisory lock.
 
 ## Metrics Listener Contract

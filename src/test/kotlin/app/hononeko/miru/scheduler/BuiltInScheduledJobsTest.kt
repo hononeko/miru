@@ -89,12 +89,6 @@ class BuiltInScheduledJobsTest :
                         runtimes = emptyList(),
                         mediaServerRepository = serverRepo,
                     )
-                registry.bindScheduledSyncActions(
-                    deepLibraryScanAll = { "Scanned 2 servers (4 libraries, 120 items)".right() },
-                    libraryAccessSyncAll = { "Synced library access for 5 users across 2 servers".right() },
-                    userSyncAll = { "Synced 6 users across 2 servers".right() },
-                    libraryMetadataEnrichAll = { "Enriched metadata across 2 servers (120 items)".right() },
-                )
 
                 val defs = createBuiltInScheduledJobDefinitions(sessionCleanup, registry)
                 defs.map { it.id } shouldContainExactly
@@ -142,12 +136,12 @@ class BuiltInScheduledJobsTest :
                     ).shouldBeRight()
 
                 defs[0].action().shouldBeRight() shouldBe "Removed 2 expired sessions"
-                defs[1].action().shouldBeRight() shouldBe "Scanned 2 servers (4 libraries, 120 items)"
-                defs[2].action().shouldBeRight() shouldBe "Enriched metadata across 2 servers (120 items)"
-                defs[3].action().shouldBeRight() shouldBe "Synced library access for 5 users across 2 servers"
-                defs[4].action().shouldBeRight() shouldBe "Synced 6 users across 2 servers"
+                defs[1].action().shouldBeRight() shouldBe "No configured media servers"
+                defs[2].action().shouldBeRight() shouldBe "No configured media servers"
+                defs[3].action().shouldBeRight() shouldBe "No configured media servers"
+                defs[4].action().shouldBeRight() shouldBe "No configured media servers"
 
-                // Unbound registry defaults cleanly
+                // Empty registry defaults cleanly
                 val unbound = MediaServerRegistry(runtimes = emptyList(), mediaServerRepository = serverRepo)
                 unbound.runDeepLibraryScanAll().shouldBeRight() shouldBe "No configured media servers"
                 unbound.runLibraryMetadataEnrichAll().shouldBeRight() shouldBe "No configured media servers"

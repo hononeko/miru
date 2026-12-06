@@ -1,6 +1,9 @@
 package app.hononeko.miru.http
 
-import app.hononeko.miru.adapter.plex.PlexRuntimeManager
+import app.hononeko.miru.adapter.MediaServerRegistry
+import app.hononeko.miru.adapter.ServerInstanceRuntime
+import app.hononeko.miru.adapter.plex.PlexMediaServerProvider
+import app.hononeko.miru.adapter.plex.toRuntimeOptions
 import app.hononeko.miru.cleanupOnStartupFailure
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
@@ -120,30 +123,30 @@ class MetricsRoutesTest :
                 val libraryRepo = ExposedLibraryRepository(handle)
                 val userRepo = ExposedUserRepository(handle)
                 val runtimeManager =
-                    PlexRuntimeManager(
-                        plexConfig = PlexConfig(baseUrl = "", token = ""),
+                    ServerInstanceRuntime(
+                        provider = PlexMediaServerProvider(),
+                        options = PlexConfig(baseUrl = "", token = "").toRuntimeOptions(),
                         databaseHandle = handle,
                         mediaServerRepository = mediaServerRepo,
                     )
-                val syncServices = createSyncServices(runtimeManager, libraryRepo, userRepo)
+                val registry = MediaServerRegistry(listOf(runtimeManager), mediaServerRepo)
+                val syncServices = createSyncServices(registry, libraryRepo, userRepo)
 
                 val disabledRuntime =
                     createMetricsRuntime(
                         appConfig = baseConfig(MetricsConfig(enabled = false)),
-                        plexRuntimeManager = runtimeManager,
                         libraryRepository = libraryRepo,
                         mediaServerRepository = mediaServerRepo,
-                        libraryStatsCollector = syncServices.libraryStatsCollector,
+                        mediaServerRegistry = registry,
                     )
                 disabledRuntime.shouldBeNull()
 
                 val sharedPortRuntime =
                     createMetricsRuntime(
                         appConfig = baseConfig(MetricsConfig(enabled = true, host = "127.0.0.1", port = 8080)),
-                        plexRuntimeManager = runtimeManager,
                         libraryRepository = libraryRepo,
                         mediaServerRepository = mediaServerRepo,
-                        libraryStatsCollector = syncServices.libraryStatsCollector,
+                        mediaServerRegistry = registry,
                     ).shouldNotBeNull()
                 sharedPortRuntime.dedicatedServer.shouldBeNull()
                 sharedPortRuntime.scope.cancel()
@@ -152,10 +155,9 @@ class MetricsRoutesTest :
                 val dedicatedRuntime =
                     createMetricsRuntime(
                         appConfig = baseConfig(MetricsConfig(enabled = true, host = "127.0.0.1", port = freePort)),
-                        plexRuntimeManager = runtimeManager,
                         libraryRepository = libraryRepo,
                         mediaServerRepository = mediaServerRepo,
-                        libraryStatsCollector = syncServices.libraryStatsCollector,
+                        mediaServerRegistry = registry,
                     ).shouldNotBeNull()
                 val dedicatedServer = dedicatedRuntime.dedicatedServer.shouldNotBeNull()
 
@@ -194,26 +196,28 @@ class MetricsRoutesTest :
                         .createAndMigrate(DatabaseConfig.Sqlite(dir.resolve("metrics2.db").toString()))
                         .shouldBeRight()
                 val freePort2 = ServerSocket(0).use { it.localPort }
+                val serverRepo2 = ExposedMediaServerRepository(handle2)
                 val runtimeManager2 =
-                    PlexRuntimeManager(
-                        plexConfig = PlexConfig(baseUrl = "", token = ""),
+                    ServerInstanceRuntime(
+                        provider = PlexMediaServerProvider(),
+                        options = PlexConfig(baseUrl = "", token = "").toRuntimeOptions(),
                         databaseHandle = handle2,
-                        mediaServerRepository = ExposedMediaServerRepository(handle2),
+                        mediaServerRepository = serverRepo2,
                     )
+                val registry2 = MediaServerRegistry(listOf(runtimeManager2), serverRepo2)
                 val libraryRepo2 = ExposedLibraryRepository(handle2)
-                val syncServices2 = createSyncServices(runtimeManager2, libraryRepo2, ExposedUserRepository(handle2))
+                val syncServices2 = createSyncServices(registry2, libraryRepo2, ExposedUserRepository(handle2))
                 val metricsRuntime2 =
                     createMetricsRuntime(
                         appConfig = baseConfig(MetricsConfig(enabled = true, host = "127.0.0.1", port = freePort2)),
-                        plexRuntimeManager = runtimeManager2,
                         libraryRepository = libraryRepo2,
-                        mediaServerRepository = ExposedMediaServerRepository(handle2),
-                        libraryStatsCollector = syncServices2.libraryStatsCollector,
+                        mediaServerRepository = serverRepo2,
+                        mediaServerRegistry = registry2,
                     ).shouldNotBeNull()
                 metricsRuntime2.dedicatedServer.shouldNotBeNull().start(wait = false)
                 cleanupOnStartupFailure(
                     syncServices = syncServices2,
-                    plexRuntimeManager = runtimeManager2,
+                    plexRuntimeManager = registry2,
                     databaseHandle = handle2,
                     metricsRuntime = metricsRuntime2,
                 )

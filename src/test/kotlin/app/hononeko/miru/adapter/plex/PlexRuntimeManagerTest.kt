@@ -14,14 +14,16 @@ import app.hononeko.miru.adapter.MediaUserRoster
 import app.hononeko.miru.adapter.MediaUserLibraryAccess
 import app.hononeko.miru.adapter.PlaybackState
 import app.hononeko.miru.adapter.ServerIdentity
+import app.hononeko.miru.adapter.CredentialSource
+import app.hononeko.miru.adapter.DelegatingMediaServerAdapter
+import app.hononeko.miru.adapter.ServerInstanceRuntime
 import app.hononeko.miru.auth.CredentialCrypto
 import app.hononeko.miru.auth.CredentialPurpose
+import app.hononeko.miru.auth.mediaServerSecretDecryptor
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.config.PlexConfig
 import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.adapter.CredentialSource
-import app.hononeko.miru.adapter.DelegatingMediaServerAdapter
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
@@ -194,13 +196,13 @@ class PlexRuntimeManagerTest :
                     }
 
                 val manager =
-                    PlexRuntimeManager(
-                        plexConfig = PlexConfig(websocketEnabled = false),
+                    ServerInstanceRuntime(
+                        provider = PlexMediaServerProvider(httpClientEngineFactory = { mockEngine }),
+                        options = PlexConfig(websocketEnabled = false).toRuntimeOptions(),
                         databaseHandle = handle,
                         sessionConfig = SessionConfig(),
                         mediaServerRepository = serverRepo,
-                        httpClientEngineFactory = { mockEngine },
-                        encryptionKey = TEST_ENC_KEY,
+                        secretDecryptor = mediaServerSecretDecryptor(TEST_ENC_KEY),
                     )
 
                 // Zero-config state
@@ -216,7 +218,7 @@ class PlexRuntimeManagerTest :
                     syncCalled.complete(Unit)
                     error("simulated sync failure")
                 }
-                manager.reload(baseUrl = "http://plex.local:32400", token = "tok-1", machineId = "mach-1")
+                manager.reload(baseUrl = "http://plex.local:32400", secret = "tok-1", machineId = "mach-1")
                 withTimeout(2_000) { syncCalled.await() }
                 manager.isConfigured() shouldBe true
                 manager.currentBaseUrl() shouldBe "http://plex.local:32400"
@@ -233,7 +235,7 @@ class PlexRuntimeManagerTest :
 
                 // Reload while Plex unreachable exercises DB fallback for serverIdProvider
                 reachable.set(false)
-                manager.reload(baseUrl = "http://plex.local:32400/", token = "tok-2", machineId = "mach-1")
+                manager.reload(baseUrl = "http://plex.local:32400/", secret = "tok-2", machineId = "mach-1")
                 manager.serverIdProvider().shouldBeRight() shouldBe resolvedId
 
                 manager.stop()
@@ -263,29 +265,29 @@ class PlexRuntimeManagerTest :
                     ).shouldBeRight()
 
                 val noKeyManager =
-                    PlexRuntimeManager(
-                        plexConfig = PlexConfig(websocketEnabled = false),
+                    ServerInstanceRuntime(
+                        provider = PlexMediaServerProvider(httpClientEngineFactory = { mockEngine }),
+                        options = PlexConfig(websocketEnabled = false).toRuntimeOptions(),
                         databaseHandle = handle,
                         mediaServerRepository = serverRepo,
-                        httpClientEngineFactory = { mockEngine },
-                        encryptionKey = null,
+                        secretDecryptor = mediaServerSecretDecryptor(null),
                     )
                 noKeyManager.initialize().shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
                 noKeyManager.stop()
 
                 // Static env config ignores reloadFromStoredCredentials and activates via start()
                 val staticManager =
-                    PlexRuntimeManager(
-                        plexConfig =
+                    ServerInstanceRuntime(
+                        provider = PlexMediaServerProvider(httpClientEngineFactory = { mockEngine }),
+                        options =
                             PlexConfig(
                                 baseUrl = "http://env.local:32400",
                                 token = "env-tok",
                                 websocketEnabled = false,
-                            ),
+                            ).toRuntimeOptions(),
                         databaseHandle = handle,
                         mediaServerRepository = serverRepo,
-                        httpClientEngineFactory = { mockEngine },
-                        encryptionKey = TEST_ENC_KEY,
+                        secretDecryptor = mediaServerSecretDecryptor(TEST_ENC_KEY),
                     )
                 val staticSynced = CompletableDeferred<Unit>()
                 staticManager.setOnReloadLibrarySync { staticSynced.complete(Unit) }
@@ -295,9 +297,9 @@ class PlexRuntimeManagerTest :
                 staticManager.currentCredentialSource() shouldBe CredentialSource.ENV_OVERRIDE
                 staticManager.reloadFromStoredCredentials().shouldBeRight() shouldBe false
                 // machineId=null matches baseUrl first, then unmatched baseUrl falls back to oldest plex serverType row
-                staticManager.reload(baseUrl = "http://plex.local:32400", token = "tok-p", machineId = null)
+                staticManager.reload(baseUrl = "http://plex.local:32400", secret = "tok-p", machineId = null)
                 staticManager.currentServerName() shouldBe "Plex 1"
-                staticManager.reload(baseUrl = "http://other.local:32400", token = "tok-o", machineId = null)
+                staticManager.reload(baseUrl = "http://other.local:32400", secret = "tok-o", machineId = null)
                 staticManager.currentServerName() shouldBe "Stored Plex"
                 staticManager.stop()
 
@@ -332,16 +334,17 @@ class PlexRuntimeManagerTest :
             try {
                 val port = wsServer.engine.resolvedConnectors().first().port
                 val manager =
-                    PlexRuntimeManager(
-                        plexConfig = PlexConfig(websocketEnabled = true),
+                    ServerInstanceRuntime(
+                        provider = PlexMediaServerProvider(),
+                        options = PlexConfig(websocketEnabled = true).toRuntimeOptions(),
                         databaseHandle = handle,
                         mediaServerRepository = ExposedMediaServerRepository(handle),
-                        encryptionKey = TEST_ENC_KEY,
+                        secretDecryptor = mediaServerSecretDecryptor(TEST_ENC_KEY),
                     )
                 manager.websocketConnected.value shouldBe false
 
                 val reconnected = async { manager.websocketReconnected.first() }
-                manager.reload(baseUrl = "http://127.0.0.1:$port", token = "ws-tok", machineId = "mach-ws")
+                manager.reload(baseUrl = "http://127.0.0.1:$port", secret = "ws-tok", machineId = "mach-ws")
 
                 withTimeout(10_000) {
                     reconnected.await()
@@ -349,7 +352,7 @@ class PlexRuntimeManagerTest :
                 }
 
                 // Hot-reload cleanly resets and re-establishes websocketConnected without leaking old pipeline
-                manager.reload(baseUrl = "http://127.0.0.1:$port", token = "ws-tok-2", machineId = "mach-ws")
+                manager.reload(baseUrl = "http://127.0.0.1:$port", secret = "ws-tok-2", machineId = "mach-ws")
                 withTimeout(5_000) {
                     manager.websocketConnected.first { it } shouldBe true
                 }
@@ -421,12 +424,12 @@ class PlexRuntimeManagerTest :
                     }
 
                 val manager =
-                    PlexRuntimeManager(
-                        plexConfig = PlexConfig(websocketEnabled = false),
+                    ServerInstanceRuntime(
+                        provider = PlexMediaServerProvider(httpClientEngineFactory = { mockEngine }),
+                        options = PlexConfig(websocketEnabled = false).toRuntimeOptions(),
                         databaseHandle = handle,
                         mediaServerRepository = serverRepo,
-                        httpClientEngineFactory = { mockEngine },
-                        encryptionKey = TEST_ENC_KEY,
+                        secretDecryptor = mediaServerSecretDecryptor(TEST_ENC_KEY),
                     )
                 manager.initialize().shouldBeRight() shouldBe true
                 manager.currentBaseUrl() shouldBe "http://plex-b.local:32400"
@@ -450,12 +453,12 @@ class PlexRuntimeManagerTest :
                 serverRepo.findById("srv-a").shouldBeRight()?.encryptedToken.shouldBeNull()
 
                 val restarted =
-                    PlexRuntimeManager(
-                        plexConfig = PlexConfig(websocketEnabled = false),
+                    ServerInstanceRuntime(
+                        provider = PlexMediaServerProvider(httpClientEngineFactory = { mockEngine }),
+                        options = PlexConfig(websocketEnabled = false).toRuntimeOptions(),
                         databaseHandle = handle,
                         mediaServerRepository = serverRepo,
-                        httpClientEngineFactory = { mockEngine },
-                        encryptionKey = TEST_ENC_KEY,
+                        secretDecryptor = mediaServerSecretDecryptor(TEST_ENC_KEY),
                     )
                 restarted.initialize().shouldBeRight() shouldBe true
                 restarted.currentBaseUrl() shouldBe "http://plex-b.local:32400"

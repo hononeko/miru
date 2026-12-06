@@ -8,6 +8,7 @@ import app.hononeko.miru.adapter.LibraryItemsPage
 import app.hononeko.miru.adapter.LibrarySectionInfo
 import app.hononeko.miru.adapter.MediaItemDetails
 import app.hononeko.miru.adapter.MediaServerAdapter
+import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.adapter.MediaType
 import app.hononeko.miru.adapter.MediaUser
 import app.hononeko.miru.adapter.PlaybackState
@@ -295,7 +296,11 @@ class WebhookEndToEndIntegrationTest :
                 val jfAdapter = E2eStubAdapter("jellyfin")
                 val streamControl =
                     StreamControlService(
-                        adapter = plexAdapter,
+                        adapterResolver =
+                            ServerAdapterResolver.of(
+                                adapterForServer = { sid -> if (sid == "srv-jf") jfAdapter else plexAdapter },
+                                activeServerAdapters = { listOf("srv-plex" to plexAdapter, "srv-jf" to jfAdapter) },
+                            ),
                         activeSessionRepository = activeRepo,
                         userRepository = userRepo,
                         guardrailRuleRepository = ExposedGuardrailRuleRepository(db),
@@ -306,7 +311,6 @@ class WebhookEndToEndIntegrationTest :
                                 transcode4kMessage = "No 4K transcoding",
                             ),
                         clock = { clockMs.get() },
-                        adapterForServer = { sid -> if (sid == "srv-jf") jfAdapter else plexAdapter },
                         authAccountRepository = accountRepo,
                         webhookEmitter = rail,
                     )

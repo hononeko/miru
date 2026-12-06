@@ -1,8 +1,10 @@
 package app.hononeko.miru.adapter
 
 import app.hononeko.miru.MiruJson
-import app.hononeko.miru.adapter.jellyfin.JellyfinRuntimeManager
-import app.hononeko.miru.adapter.plex.PlexRuntimeManager
+import app.hononeko.miru.adapter.jellyfin.JellyfinMediaServerProvider
+import app.hononeko.miru.adapter.jellyfin.toRuntimeOptions
+import app.hononeko.miru.adapter.plex.PlexMediaServerProvider
+import app.hononeko.miru.adapter.plex.toRuntimeOptions
 import app.hononeko.miru.artwork.ArtworkKind
 import app.hononeko.miru.artwork.ArtworkProxyService
 import app.hononeko.miru.artwork.BoundedArtworkCache
@@ -24,7 +26,6 @@ import app.hononeko.miru.config.MetricsConfig
 import app.hononeko.miru.config.PlexConfig
 import app.hononeko.miru.config.ServerConfig
 import app.hononeko.miru.config.SessionConfig
-import app.hononeko.miru.createCompositeLibrarySyncTrigger
 import app.hononeko.miru.createCoreServiceWiring
 import app.hononeko.miru.createMetricsRuntime
 import app.hononeko.miru.createSyncServices
@@ -213,16 +214,19 @@ private suspend fun createArtworkRbacContext(): ArtworkRbacContext {
     coEvery { plexAdapter.fetchMediaSectionKey("42") } returns Either.Right("sec-a")
     coEvery { jfAdapter.fetchMediaSectionKey("42") } returns Either.Right("sec-b")
     val adapters = mapOf("srv-a" to plexAdapter, "srv-b" to jfAdapter)
-    val accessChecker = MediaSectionAccessChecker(libraryRepo, plexAdapter, adapterForServer = { sid -> adapters[sid] })
+    val resolver =
+        ServerAdapterResolver.of(
+            adapterForServer = { sid -> adapters[sid] },
+            activeServerAdapters = { listOf("srv-a" to plexAdapter, "srv-b" to jfAdapter) },
+        )
+    val accessChecker = MediaSectionAccessChecker(libraryRepo, resolver)
     val service =
         ArtworkProxyService(
-            adapter = plexAdapter,
+            adapterResolver = resolver,
             userRepository = userRepo,
             cache = BoundedArtworkCache(),
             libraryRepository = libraryRepo,
             sectionAccessChecker = accessChecker,
-            adapterForServer = { sid -> adapters[sid] },
-            allServerAdaptersProvider = { listOf("srv-a" to plexAdapter, "srv-b" to jfAdapter) },
         )
     return ArtworkRbacContext(dir, handle, plexAdapter, jfAdapter, service)
 }
@@ -355,45 +359,38 @@ class MultiServerWiringAndSecurityTest :
             val guardrailRepo = ExposedGuardrailRuleRepository(handle)
             val auditRepo = ExposedStreamTerminationAuditRepository(handle)
             val plexRuntime =
-                PlexRuntimeManager(
-                    plexConfig = plexConfig,
+                ServerInstanceRuntime(
+                    provider = PlexMediaServerProvider(httpClientEngineFactory = { createPlexSyncEngine() }),
+                    options = plexConfig.toRuntimeOptions(),
                     databaseHandle = handle,
                     mediaServerRepository = serverRepo,
-                    httpClientEngineFactory = { createPlexSyncEngine() },
                 )
             val jfRuntime =
-                JellyfinRuntimeManager(
-                    jellyfinConfig = jfConfig,
+                ServerInstanceRuntime(
+                    provider = JellyfinMediaServerProvider(httpClientEngineFactory = { createJellyfinSyncEngine(terminateCalls) }),
+                    options = jfConfig.toRuntimeOptions(),
                     databaseHandle = handle,
                     mediaServerRepository = serverRepo,
-                    httpClientEngineFactory = { createJellyfinSyncEngine(terminateCalls) },
                 )
             plexRuntime.initialize().shouldBeRight()
             jfRuntime.initialize().shouldBeRight()
             val jfSid = jfRuntime.serverIdProvider().shouldBeRight()
-            val registry = MediaServerRegistry(listOf(plexRuntime, jfRuntime), serverRepo, jfConfig)
+            val registry = MediaServerRegistry(listOf(plexRuntime, jfRuntime), serverRepo)
             val streamControlService =
                 StreamControlService(
-                    adapter = plexRuntime.adapter,
+                    adapterResolver = registry,
                     activeSessionRepository = ExposedActiveSessionRepository(handle),
                     userRepository = userRepo,
                     guardrailRuleRepository = guardrailRepo,
                     auditRepository = auditRepo,
-                    adapterForServer = { sid -> registry.adapterForServer(sid) },
                 )
             val syncServices =
                 createSyncServices(
-                    plexRuntimeManager = plexRuntime,
+                    mediaServerRegistry = registry,
                     libraryRepository = libraryRepo,
                     userRepository = userRepo,
                     streamControlService = streamControlService,
-                    mediaServerRegistry = registry,
-                    additionalRuntimes = listOf(jfRuntime),
                 )
-            val metricsEvents =
-                (listOf(syncServices.libraryStatsCollector) + syncServices.additionalLibraryCollectors)
-                    .map { it.syncEvents }
-                    .merge()
             val metricsConfig =
                 AppConfig(
                     server = ServerConfig("127.0.0.1", 8080),
@@ -407,12 +404,10 @@ class MultiServerWiringAndSecurityTest :
             val metricsRuntime =
                 createMetricsRuntime(
                     appConfig = metricsConfig,
-                    plexRuntimeManager = plexRuntime,
                     libraryRepository = libraryRepo,
                     mediaServerRepository = serverRepo,
-                    libraryStatsCollector = syncServices.libraryStatsCollector,
                     mediaServerRegistry = registry,
-                    librarySyncEvents = metricsEvents,
+                    primaryRuntime = plexRuntime,
                 ).shouldNotBeNull()
 
             try {
@@ -431,7 +426,13 @@ class MultiServerWiringAndSecurityTest :
                 aggSync.syncedSections shouldBe 2
                 aggSync.totalItemsSynced shouldBe 2
 
-                val dormantPlex = PlexRuntimeManager(PlexConfig(), handle, mediaServerRepository = serverRepo)
+                val dormantPlex =
+                    ServerInstanceRuntime(
+                        provider = PlexMediaServerProvider(),
+                        options = PlexConfig().toRuntimeOptions(),
+                        databaseHandle = handle,
+                        mediaServerRepository = serverRepo,
+                    )
                 val dormantCollector =
                     LibraryStatsCollector(
                         dormantPlex.adapter,
@@ -439,7 +440,8 @@ class MultiServerWiringAndSecurityTest :
                         libraryRepo,
                         syncServices.libraryCollectorScope,
                     )
-                createCompositeLibrarySyncTrigger(listOf(dormantPlex to dormantCollector))
+                dormantPlex.attachSyncWorkers(libraryStatsCollector = dormantCollector, userSyncService = null)
+                MediaServerRegistry(listOf(dormantPlex), serverRepo)
                     .triggerSync(deep = false, sectionKey = null)
                     .shouldBeLeft()
                     .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
@@ -588,6 +590,7 @@ class MultiServerWiringAndSecurityTest :
                             plexOAuthService = wiring.plexOAuthService,
                             jellyfinQuickConnectService = wiring.jellyfinQuickConnectService,
                             mediaServerRegistry = wiring.mediaServerRegistry,
+                            mediaServerStatusService = wiring.mediaServerStatusService,
                         )
                     }
 

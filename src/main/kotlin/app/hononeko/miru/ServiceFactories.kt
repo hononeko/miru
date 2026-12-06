@@ -1,6 +1,6 @@
 package app.hononeko.miru
 
-import app.hononeko.miru.adapter.plex.PlexRuntimeManager
+import app.hononeko.miru.adapter.ManagedMediaServerRuntime
 import app.hononeko.miru.analytics.cache.StatsResultCache
 import app.hononeko.miru.analytics.persistence.AnalyticsQueryRepository
 import app.hononeko.miru.analytics.persistence.PersonalHighlightsSnapshotRepository
@@ -32,7 +32,7 @@ internal fun createTautulliCompatService(
     playbackHistoryRepository: PlaybackHistoryRepository,
     userRepository: UserRepository,
     libraryRepository: LibraryRepository,
-    plexRuntimeManager: PlexRuntimeManager,
+    plexRuntimeManager: ManagedMediaServerRuntime,
     authAccountRepository: AuthAccountRepository?,
 ): TautulliCompatService =
     TautulliCompatService(

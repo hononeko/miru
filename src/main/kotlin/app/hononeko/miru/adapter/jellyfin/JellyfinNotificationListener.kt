@@ -4,6 +4,7 @@ import app.hononeko.miru.MiruJson
 import app.hononeko.miru.adapter.BackoffPolicy
 import app.hononeko.miru.adapter.ConnectionState
 import app.hononeko.miru.adapter.MediaServerEvent
+import app.hononeko.miru.adapter.MediaServerNotificationSource
 import app.hononeko.miru.config.JellyfinConfig
 import app.hononeko.miru.logging.kv
 import io.ktor.client.HttpClient
@@ -150,7 +151,7 @@ class JellyfinNotificationListener(
     private val timeSource: TimeSource = TimeSource.Monotonic,
     private val secretToRedact: String? = null,
     private val sessionsStartData: String = DEFAULT_SESSIONS_START_DATA,
-) {
+) : MediaServerNotificationSource {
     private val logger = LoggerFactory.getLogger(JellyfinNotificationListener::class.java)
     private val lock = Any()
     private var job: Job? = null
@@ -161,31 +162,31 @@ class JellyfinNotificationListener(
             extraBufferCapacity = EVENT_BUFFER_CAPACITY,
             onBufferOverflow = BufferOverflow.DROP_OLDEST,
         )
-    val events: SharedFlow<MediaServerEvent> = _events.asSharedFlow()
+    override val events: SharedFlow<MediaServerEvent> = _events.asSharedFlow()
 
     private val _reconnected =
         MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
-    val reconnected: Flow<Unit> = _reconnected.asSharedFlow()
+    override val reconnected: Flow<Unit> = _reconnected.asSharedFlow()
 
     private val _state = MutableStateFlow<ConnectionState>(ConnectionState.Disconnected)
-    val connectionState: StateFlow<ConnectionState> = _state.asStateFlow()
+    override val connectionState: StateFlow<ConnectionState> = _state.asStateFlow()
 
     private val wakeupChannel = Channel<Unit>(Channel.CONFLATED)
 
     /** Interrupts an active backoff sleep so the listener retries immediately when HTTP health recovers. */
-    fun wakeUp() {
+    override fun wakeUp() {
         if (_state.value is ConnectionState.Backoff) {
             wakeupChannel.trySend(Unit)
         }
     }
 
-    fun start(): Job =
+    override fun start(): Job =
         synchronized(lock) {
             job?.takeIf { it.isActive }
                 ?: scope.launch(CoroutineName("jellyfin-ws-listener")) { runLoop() }.also { job = it }
         }
 
-    suspend fun stop() {
+    override suspend fun stop() {
         val current = synchronized(lock) { job.also { job = null } }
         current?.cancelAndJoin()
         val stillStopped = synchronized(lock) { job == null }

@@ -6,12 +6,12 @@ management/sync services. Adding a new server type: `flows/add-media-server-adap
 ## Multi-Server Pipeline
 
 ```
-PlexRuntimeManager    ──┐ (ManagedMediaServerRuntime: DelegatingMediaServerAdapter + SessionReconciler + SessionStateEngine)
-                        ├─> MediaServerRegistry (merges sessionEvents & reconcileHealth; resolves adapterForServer)
-JellyfinRuntimeManager ─┘     ├──> SessionEventFrames -> StreamsAndUsersRoutes (SSE /api/v1/streams/events)
-                              ├──> StreamGuardrailRunner (4K / paused / concurrent caps)
-                              ├──> WebhookSourceRunner -> WebhookRail (outbound webhooks)
-                              └──> MiruMetricsService (live stream gauges & counters)
+ServerInstanceRuntime (Plex)     ──┐ (ManagedMediaServerRuntime: MediaServerProvider + DelegatingMediaServerAdapter + SessionReconciler + SessionStateEngine + sync workers)
+                                   ├─> MediaServerRegistry (merges sessionEvents & reconcileHealth; ServerAdapterResolver; LibrarySyncTrigger)
+ServerInstanceRuntime (Jellyfin) ──┘     ├──> SessionEventFrames & ServerStatusFrames (via MediaServerStatusService -> SSE /api/v1/streams/events)
+                                         ├──> StreamGuardrailRunner (4K / paused / concurrent caps)
+                                         ├──> WebhookSourceRunner -> WebhookRail (outbound webhooks)
+                                         └──> MiruMetricsService (live stream gauges & counters)
 ```
 
 ## Adapters & Runtimes (`src/main/kotlin/app/hononeko/miru/adapter/`)
@@ -20,13 +20,14 @@ JellyfinRuntimeManager ─┘     ├──> SessionEventFrames -> StreamsAndUse
 |---|---|---|
 | Adapter contract | `src/main/kotlin/app/hononeko/miru/adapter/MediaServerAdapter.kt` | Upstream contract returning `Either<MiruError, T>` (health, active sessions, users, library access/sections/items via `LibraryItemType`, media details/children, artwork, terminate, WS events) |
 | Shared adapter primitives | `src/main/kotlin/app/hononeko/miru/adapter/DelegatingMediaServerAdapter.kt`, `src/main/kotlin/app/hononeko/miru/adapter/RealtimeLifecycle.kt`, `src/main/kotlin/app/hononeko/miru/adapter/BackoffPolicy.kt`, `src/main/kotlin/app/hononeko/miru/adapter/CredentialSource.kt` | Provider-agnostic `DelegatingMediaServerAdapter`, `RealtimeLifecycle`, `ConnectionState` + `toRealtimeConnectionSignal`, exponential `BackoffPolicy`, and `CredentialSource` |
+| Provider plugin & resolver ports | `src/main/kotlin/app/hononeko/miru/adapter/MediaServerProvider.kt`, `src/main/kotlin/app/hononeko/miru/adapter/ServerAdapterResolver.kt`, `src/main/kotlin/app/hononeko/miru/adapter/ServerInstanceRuntime.kt` | `MediaServerProvider` + `MediaServerNotificationSource` + `SecretDecryptor` plugin contract, `ServerAdapterResolver` port, and unified `ServerInstanceRuntime` owning adapter/WS/reconciler/sessionEngine/sync workers |
 | Domain models & external URLs | `src/main/kotlin/app/hononeko/miru/adapter/MediaServerModels.kt`, `src/main/kotlin/app/hononeko/miru/adapter/MediaServerExternalUrl.kt`, `src/main/kotlin/app/hononeko/miru/adapter/MediaServerUrlSafety.kt`, `src/main/kotlin/app/hononeko/miru/adapter/PlayerPlatformNormalizer.kt` | Canonical server-agnostic DTOs (`ServerSummary`, `ReconcileHealthSignal`, `ActiveStreamSnapshot`, `StreamTechnicalInfo`, `MediaUser`, `LibrarySectionInfo`, `LibraryItemType`, `MediaItemDetails`, `MediaServerEvent`), optional external URL normalization/validation, onboarding SSRF URL validation, and generic/framework player platform-to-OS resolution |
-| Multi-server registry | `src/main/kotlin/app/hononeko/miru/adapter/MediaServerRegistry.kt` | `ManagedMediaServerRuntime` contract + `MediaServerRegistry` (merges flows, maps `serverId -> MediaServerAdapter`, env-managed detection, public/admin status views) |
-| Plex adapter & runtime | `src/main/kotlin/app/hononeko/miru/adapter/plex` | `PlexMediaServerAdapter`, `PlexRuntimeManager` (env or encrypted DB token), `PlexNotificationListener`/`Parser`/`Dtos`, `PlexMapper`/`Dtos`, `PlexTvUsersXmlParser`, `PlexTvSharedServersXmlParser`, `PlexRealtime` |
-| Plex OAuth | `src/main/kotlin/app/hononeko/miru/adapter/plex/PlexOAuthService.kt` | PIN flow against `plex.tv` via `PlexOAuthClient.kt`; encrypts selected token with `CredentialCrypto` and hot-reloads `PlexRuntimeManager` |
-| Jellyfin adapter & runtime | `src/main/kotlin/app/hononeko/miru/adapter/jellyfin` | `JellyfinMediaServerAdapter`, `JellyfinRuntimeManager` (env or encrypted DB API key), `JellyfinNotificationListener`/`Parser`, `JellyfinMapper`/`Dtos` |
-| Jellyfin Quick Connect | `src/main/kotlin/app/hononeko/miru/adapter/jellyfin/JellyfinQuickConnectService.kt` | Quick Connect onboarding via `JellyfinQuickConnectClient.kt`; persists encrypted API key and hot-reloads `JellyfinRuntimeManager` |
-| Disconnect & remove | `src/main/kotlin/app/hononeko/miru/service/MediaServerManagementService.kt` | Disconnects UI-configured servers (stops runtime, closes active sessions into history, revokes Jellyfin API key, keeps history) or permanently deletes disconnected records |
+| Multi-server registry | `src/main/kotlin/app/hononeko/miru/adapter/MediaServerRegistry.kt` | `ManagedMediaServerRuntime` contract + `MediaServerRegistry` (implements `ServerAdapterResolver` & `LibrarySyncTrigger`, merges flows, dispatches cross-server syncs, env-managed detection; zero `http/`/`auth/` imports) |
+| Plex provider & adapter | `src/main/kotlin/app/hononeko/miru/adapter/plex` | `PlexMediaServerProvider`, `PlexMediaServerAdapter`, `PlexNotificationListener`/`Parser`/`Dtos`, `PlexMapper`/`Dtos`, `PlexOAuthClient`, `PlexTvUsersXmlParser`, `PlexTvSharedServersXmlParser`, `PlexRealtime` |
+| Plex OAuth | `src/main/kotlin/app/hononeko/miru/service/PlexOAuthService.kt` | PIN flow against `plex.tv` via `PlexOAuthClient.kt`; encrypts selected token with `CredentialCrypto` and hot-reloads `ServerInstanceRuntime` |
+| Jellyfin provider & adapter | `src/main/kotlin/app/hononeko/miru/adapter/jellyfin` | `JellyfinMediaServerProvider`, `JellyfinMediaServerAdapter`, `JellyfinNotificationListener`/`Parser`, `JellyfinQuickConnectClient`, `JellyfinMapper`/`Dtos` |
+| Jellyfin Quick Connect | `src/main/kotlin/app/hononeko/miru/service/JellyfinQuickConnectService.kt` | Quick Connect onboarding via `JellyfinQuickConnectClient.kt`; persists encrypted API key and hot-reloads `ServerInstanceRuntime` |
+| Server status & management | `src/main/kotlin/app/hononeko/miru/service/MediaServerStatusService.kt`, `src/main/kotlin/app/hononeko/miru/service/MediaServerManagementService.kt` | Projects public/admin server status DTOs from `MediaServerRegistry` and handles disconnect (provider-delegated credential revocation, closing sessions, keeping history), external URL updates, and removal |
 
 ## Session State, Library Sync, User Sync & Artwork
 

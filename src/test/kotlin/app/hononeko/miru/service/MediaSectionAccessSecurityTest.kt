@@ -7,6 +7,7 @@ import app.hononeko.miru.adapter.LibraryItemsPage
 import app.hononeko.miru.adapter.LibrarySectionInfo
 import app.hononeko.miru.adapter.MediaItemDetails
 import app.hononeko.miru.adapter.MediaServerAdapter
+import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.adapter.MediaServerEvent
 import app.hononeko.miru.adapter.MediaType
 import app.hononeko.miru.adapter.MediaUser
@@ -219,20 +220,22 @@ class MediaSectionAccessSecurityTest :
                         serverType = "plex",
                         artworkLookup = { ArtworkData(byteArrayOf(9, 9, 9, 9), "image/jpeg").right() },
                     )
+                val restrictedResolver =
+                    ServerAdapterResolver.of(
+                        adapterForServer = { sid -> if (sid == "srv-2") restrictedAdapter else null },
+                        activeServerAdapters = { listOf("srv-2" to restrictedAdapter) },
+                    )
                 val checker =
                     MediaSectionAccessChecker(
                         libraryRepository = libraryRepo,
-                        adapter = restrictedAdapter,
-                        adapterForServer = { sid -> if (sid == "srv-2") restrictedAdapter else null },
+                        adapterResolver = restrictedResolver,
                     )
                 val proxy =
                     ArtworkProxyService(
-                        adapter = restrictedAdapter,
+                        adapterResolver = restrictedResolver,
                         userRepository = userRepo,
                         cache = BoundedArtworkCache(maxBytes = 1024 * 1024),
                         sectionAccessChecker = checker,
-                        adapterForServer = { sid -> if (sid == "srv-2") restrictedAdapter else null },
-                        allServerAdaptersProvider = { listOf("srv-2" to restrictedAdapter) },
                         libraryRepository = libraryRepo,
                     )
 
@@ -364,8 +367,11 @@ class MediaSectionAccessSecurityTest :
                 val checker =
                     MediaSectionAccessChecker(
                         libraryRepository = libraryRepo,
-                        adapter = adapter,
-                        adapterForServer = { sid -> if (sid == "srv-1") adapter else null },
+                        adapterResolver =
+                            ServerAdapterResolver.of(
+                                adapterForServer = { sid -> if (sid == "srv-1") adapter else null },
+                                activeServerAdapters = { listOf("srv-1" to adapter) },
+                            ),
                     )
                 val alice = MiruPrincipal("acc-alice", "alice", null, MiruRole.USER, setOf("u-alice"), AuthSource.SESSION_COOKIE)
 
@@ -484,32 +490,28 @@ class MediaSectionAccessSecurityTest :
                             ).right()
                         },
                     )
+                val twoServerResolver =
+                    ServerAdapterResolver.of(
+                        adapterForServer = { sid ->
+                            when (sid) {
+                                "srv-1" -> adapter1
+                                "srv-2" -> adapter2
+                                else -> null
+                            }
+                        },
+                        activeServerAdapters = { listOf("srv-1" to adapter1, "srv-2" to adapter2) },
+                    )
                 val checker =
                     MediaSectionAccessChecker(
                         libraryRepository = libraryRepo,
-                        adapter = adapter1,
-                        adapterForServer = { sid ->
-                            when (sid) {
-                                "srv-1" -> adapter1
-                                "srv-2" -> adapter2
-                                else -> null
-                            }
-                        },
+                        adapterResolver = twoServerResolver,
                     )
                 val detailsService =
                     MediaDetailsService(
-                        mediaServerAdapter = adapter1,
+                        adapterResolver = twoServerResolver,
                         playbackHistoryRepository = historyRepo,
                         libraryRepository = libraryRepo,
                         sectionAccessChecker = checker,
-                        adapterForServer = { sid ->
-                            when (sid) {
-                                "srv-1" -> adapter1
-                                "srv-2" -> adapter2
-                                else -> null
-                            }
-                        },
-                        allServerAdaptersProvider = { listOf("srv-1" to adapter1, "srv-2" to adapter2) },
                     )
                 val alice = MiruPrincipal("acc-alice", "alice", null, MiruRole.USER, setOf("u-alice"), AuthSource.SESSION_COOKIE)
 

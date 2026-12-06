@@ -2,9 +2,9 @@ package app.hononeko.miru.leadership
 
 import app.hononeko.miru.MiruJson
 import app.hononeko.miru.adapter.jellyfin.JellyfinQuickConnectClient
-import app.hononeko.miru.adapter.jellyfin.JellyfinQuickConnectService
 import app.hononeko.miru.adapter.plex.PlexOAuthClient
-import app.hononeko.miru.adapter.plex.PlexOAuthService
+import app.hononeko.miru.service.JellyfinQuickConnectService
+import app.hononeko.miru.service.PlexOAuthService
 import app.hononeko.miru.auth.Argon2Params
 import app.hononeko.miru.auth.Argon2idPasswordHasher
 import app.hononeko.miru.auth.AuthService
@@ -459,6 +459,7 @@ class FollowerModeRoutesTest :
                             plexOAuthService = plexOAuthService,
                             jellyfinQuickConnectService = jfQuickConnectService,
                             mediaServerRegistry = wiring.mediaServerRegistry,
+                            mediaServerStatusService = wiring.mediaServerStatusService,
                             mediaServerManagementService =
                                 createMediaServerManagementService(appConfig, wiring, serverRepo, null, authService),
                             leadershipState = leadership,

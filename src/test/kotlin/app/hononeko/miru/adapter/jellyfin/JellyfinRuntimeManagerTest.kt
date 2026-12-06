@@ -1,8 +1,9 @@
 package app.hononeko.miru.adapter.jellyfin
 
+import app.hononeko.miru.adapter.ConnectionState
 import app.hononeko.miru.adapter.MediaServerEvent
 import app.hononeko.miru.adapter.PlaybackState
-import app.hononeko.miru.adapter.ConnectionState
+import app.hononeko.miru.adapter.ServerInstanceRuntime
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.config.JellyfinConfig
 import app.hononeko.miru.config.SessionConfig
@@ -55,7 +56,13 @@ class JellyfinRuntimeManagerTest :
             val serverRepo = ExposedMediaServerRepository(handle)
             try {
                 // 1. Dormant when unconfigured
-                val dormant = JellyfinRuntimeManager(JellyfinConfig(), handle, mediaServerRepository = serverRepo)
+                val dormant =
+                    ServerInstanceRuntime(
+                        provider = JellyfinMediaServerProvider(),
+                        options = JellyfinConfig().toRuntimeOptions(),
+                        databaseHandle = handle,
+                        mediaServerRepository = serverRepo,
+                    )
                 dormant.initialize().shouldBeRight() shouldBe false
                 dormant.isConfigured() shouldBe false
                 dormant.currentBaseUrl().shouldBeNull()
@@ -88,18 +95,18 @@ class JellyfinRuntimeManagerTest :
                     }
 
                 val manager =
-                    JellyfinRuntimeManager(
-                        jellyfinConfig =
+                    ServerInstanceRuntime(
+                        provider = JellyfinMediaServerProvider(httpClientEngineFactory = { mockEngine }),
+                        options =
                             JellyfinConfig(
                                 baseUrl = "http://jellyfin.local:8096/",
                                 apiKey = RUNTIME_JF_KEY,
                                 pollIntervalSeconds = 1,
                                 websocketEnabled = false,
-                            ),
+                            ).toRuntimeOptions(),
                         databaseHandle = handle,
                         sessionConfig = SessionConfig(minPlayDurationSeconds = 0, resumeMergeWindowSeconds = 0),
                         mediaServerRepository = serverRepo,
-                        httpClientEngineFactory = { mockEngine },
                     )
                 val syncCalled = CompletableDeferred<Unit>()
                 manager.setOnReloadLibrarySync {
@@ -143,16 +150,16 @@ class JellyfinRuntimeManagerTest :
                 // 3. Unreachable Jellyfin falls back to persisted MediaServerRecord matching serverType + baseUrl
                 reachable.set(false)
                 val fallbackManager =
-                    JellyfinRuntimeManager(
-                        jellyfinConfig =
+                    ServerInstanceRuntime(
+                        provider = JellyfinMediaServerProvider(httpClientEngineFactory = { mockEngine }),
+                        options =
                             JellyfinConfig(
                                 baseUrl = "http://jellyfin.local:8096",
                                 apiKey = RUNTIME_JF_KEY,
                                 websocketEnabled = false,
-                            ),
+                            ).toRuntimeOptions(),
                         databaseHandle = handle,
                         mediaServerRepository = serverRepo,
-                        httpClientEngineFactory = { mockEngine },
                     )
                 fallbackManager.initialize().shouldBeRight() shouldBe true
                 fallbackManager.serverIdProvider().shouldBeRight() shouldBe resolvedId
@@ -172,16 +179,16 @@ class JellyfinRuntimeManagerTest :
                         ),
                     ).shouldBeRight()
                 val unknownManager =
-                    JellyfinRuntimeManager(
-                        jellyfinConfig =
+                    ServerInstanceRuntime(
+                        provider = JellyfinMediaServerProvider(httpClientEngineFactory = { mockEngine }),
+                        options =
                             JellyfinConfig(
                                 baseUrl = "http://unknown-jf.local:8096",
                                 apiKey = RUNTIME_JF_KEY,
                                 websocketEnabled = false,
-                            ),
+                            ).toRuntimeOptions(),
                         databaseHandle = handle,
                         mediaServerRepository = serverRepo,
-                        httpClientEngineFactory = { mockEngine },
                     )
                 unknownManager.initialize().shouldBeRight() shouldBe true
                 unknownManager.serverIdProvider().shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
@@ -258,15 +265,16 @@ class JellyfinRuntimeManagerTest :
             try {
                 val port = server.engine.resolvedConnectors().first().port
                 val manager =
-                    JellyfinRuntimeManager(
-                        jellyfinConfig =
+                    ServerInstanceRuntime(
+                        provider = JellyfinMediaServerProvider(),
+                        options =
                             JellyfinConfig(
                                 baseUrl = "http://127.0.0.1:$port",
                                 apiKey = RUNTIME_JF_KEY,
                                 clientIdentifier = "miru-ws-dev",
                                 pollIntervalSeconds = 5,
                                 websocketEnabled = true,
-                            ),
+                            ).toRuntimeOptions(),
                         databaseHandle = handle,
                         sessionConfig = SessionConfig(minPlayDurationSeconds = 0, resumeMergeWindowSeconds = 0),
                     )

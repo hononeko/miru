@@ -114,9 +114,21 @@
 		}
 
 		let active = true;
+		let rafId: number | null = null;
 		const updatePosition = () => {
 			if (!active) return;
 			coords = computeAnchorCoords();
+		};
+		const scheduleUpdatePosition = () => {
+			if (!active || rafId !== null) return;
+			if (typeof requestAnimationFrame === 'function') {
+				rafId = requestAnimationFrame(() => {
+					rafId = null;
+					updatePosition();
+				});
+			} else {
+				updatePosition();
+			}
 		};
 
 		coords = computeAnchorCoords();
@@ -144,15 +156,19 @@
 
 		window.addEventListener('keydown', onKeyDown);
 		window.addEventListener('pointerdown', onPointerDown);
-		window.addEventListener('resize', updatePosition);
-		window.addEventListener('scroll', updatePosition, true);
+		window.addEventListener('resize', scheduleUpdatePosition, { passive: true });
+		window.addEventListener('scroll', scheduleUpdatePosition, { passive: true, capture: true });
 
 		return () => {
 			active = false;
+			if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+				cancelAnimationFrame(rafId);
+				rafId = null;
+			}
 			window.removeEventListener('keydown', onKeyDown);
 			window.removeEventListener('pointerdown', onPointerDown);
-			window.removeEventListener('resize', updatePosition);
-			window.removeEventListener('scroll', updatePosition, true);
+			window.removeEventListener('resize', scheduleUpdatePosition);
+			window.removeEventListener('scroll', scheduleUpdatePosition, true);
 		};
 	});
 

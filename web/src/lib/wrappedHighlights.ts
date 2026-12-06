@@ -295,6 +295,42 @@ const FALLBACK_IANA_TIME_ZONES: ReadonlyArray<string> = [
 	'Pacific/Auckland'
 ];
 
+let cachedSupportedTimeZonesFn: ((key: string) => string[]) | undefined | null = null;
+let cachedBaseTimeZones: string[] | null = null;
+let cachedBaseTimeZoneSet: Set<string> | null = null;
+
+function compareTimeZoneAscii(a: string, b: string): number {
+	return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function getBaseSupportedTimeZones(): { sorted: string[]; set: Set<string> } {
+	const intlWithSupported = Intl as typeof Intl & {
+		supportedValuesOf?: (key: string) => string[];
+	};
+	const currentFn =
+		typeof intlWithSupported.supportedValuesOf === 'function'
+			? intlWithSupported.supportedValuesOf
+			: undefined;
+	if (cachedBaseTimeZones !== null && cachedBaseTimeZoneSet !== null && cachedSupportedTimeZonesFn === currentFn) {
+		return { sorted: cachedBaseTimeZones, set: cachedBaseTimeZoneSet };
+	}
+
+	let base: readonly string[];
+	try {
+		const values = currentFn ? currentFn.call(Intl, 'timeZone') : [];
+		base = values.length > 0 ? values : FALLBACK_IANA_TIME_ZONES;
+	} catch {
+		base = FALLBACK_IANA_TIME_ZONES;
+	}
+	const set = new Set<string>(base);
+	set.add('UTC');
+	const sorted = Array.from(set).sort(compareTimeZoneAscii);
+	cachedSupportedTimeZonesFn = currentFn;
+	cachedBaseTimeZones = sorted;
+	cachedBaseTimeZoneSet = set;
+	return { sorted, set };
+}
+
 /**
  * Returns a sorted list of supported IANA time zone identifiers using `Intl.supportedValuesOf('timeZone')`
  * when available, falling back to a curated list in older runtimes. Always includes any non-empty
@@ -303,28 +339,19 @@ const FALLBACK_IANA_TIME_ZONES: ReadonlyArray<string> = [
 export function getSupportedTimeZones(
 	extraZones: ReadonlyArray<string | null | undefined> = []
 ): string[] {
-	let base: string[];
-	try {
-		const intlWithSupported = Intl as typeof Intl & {
-			supportedValuesOf?: (key: string) => string[];
-		};
-		const values =
-			typeof intlWithSupported.supportedValuesOf === 'function'
-				? intlWithSupported.supportedValuesOf('timeZone')
-				: [];
-		base = values.length > 0 ? [...values] : [...FALLBACK_IANA_TIME_ZONES];
-	} catch {
-		base = [...FALLBACK_IANA_TIME_ZONES];
-	}
-	const set = new Set<string>(base);
-	set.add('UTC');
+	const { sorted, set } = getBaseSupportedTimeZones();
+	let missing: string[] | null = null;
 	for (const zone of extraZones) {
 		const trimmed = typeof zone === 'string' ? zone.trim() : '';
-		if (trimmed.length > 0) {
-			set.add(trimmed);
+		if (trimmed.length > 0 && !set.has(trimmed)) {
+			if (missing === null) missing = [];
+			if (!missing.includes(trimmed)) missing.push(trimmed);
 		}
 	}
-	return Array.from(set).sort((a, b) => a.localeCompare(b));
+	if (missing === null) {
+		return sorted;
+	}
+	return [...sorted, ...missing].sort(compareTimeZoneAscii);
 }
 
 export function formatArrivalDeltaSec(deltaSec: number): string {

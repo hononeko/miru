@@ -25,6 +25,7 @@
 	let dragStartScrollY = 0;
 	let activePointerId: number | null = null;
 	let rafId: number | null = null;
+	let metricsDirty = true;
 	let hideTimer: ReturnType<typeof setTimeout> | null = null;
 
 	const visible = $derived(enabled && scrollable && !scrollLocked && (scrolling || hovering || dragging));
@@ -78,15 +79,32 @@
 		thumbTop = INSET_PX + Math.round((clampedY / nextMax) * trackRange);
 	}
 
-	function scheduleSync() {
+	function syncThumbPosition() {
+		if (!scrollable || maxScroll <= 0) return;
+		const clampedY = Math.min(maxScroll, Math.max(0, window.scrollY));
+		thumbTop = INSET_PX + Math.round((clampedY / maxScroll) * trackRange);
+	}
+
+	function scheduleSync(fullMetrics = true) {
+		if (fullMetrics) metricsDirty = true;
 		if (rafId !== null) return;
 		if (typeof requestAnimationFrame === 'function') {
 			rafId = requestAnimationFrame(() => {
 				rafId = null;
-				syncMetrics();
+				if (metricsDirty) {
+					metricsDirty = false;
+					syncMetrics();
+				} else {
+					syncThumbPosition();
+				}
 			});
 		} else {
-			syncMetrics();
+			if (metricsDirty) {
+				metricsDirty = false;
+				syncMetrics();
+			} else {
+				syncThumbPosition();
+			}
 		}
 	}
 
@@ -125,7 +143,7 @@
 			Math.max(0, dragStartScrollY + (deltaY / trackRange) * maxScroll)
 		);
 		window.scrollTo({ top: nextScrollY, behavior: 'instant' });
-		syncMetrics();
+		thumbTop = INSET_PX + Math.round((nextScrollY / maxScroll) * trackRange);
 	}
 
 	function endDrag(event: PointerEvent) {
@@ -168,7 +186,7 @@
 				scrolling = true;
 				if (!dragging) scheduleHide();
 			}
-			scheduleSync();
+			scheduleSync(false);
 		};
 
 		const onResize = () => {

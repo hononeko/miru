@@ -14,9 +14,13 @@ class Clock {
 
 	/** Starts ticking for one more user; call the returned function when that user goes away */
 	use(): () => void {
-		this.now = Date.now();
-		if (this.users++ === 0 && browser) {
-			this.timer = setInterval(() => (this.now = Date.now()), TICK_MS);
+		if (this.users++ === 0) {
+			this.now = Date.now();
+			if (browser) {
+				this.timer = setInterval(() => (this.now = Date.now()), TICK_MS);
+			}
+		} else if (Date.now() - this.now >= TICK_MS) {
+			this.now = Date.now();
 		}
 		let released = false;
 		return () => {

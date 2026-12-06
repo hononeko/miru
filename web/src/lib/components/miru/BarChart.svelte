@@ -55,10 +55,23 @@
 	let openKey = $state<string | null>(null);
 	let openAnchor = $state<PopoverAnchorTarget | null>(null);
 	let openAnchorKey = $state<string | null>(null);
+	let openTriggerEl = $state.raw<HTMLElement | null>(null);
+	let refocusTriggerEl: HTMLElement | null = null;
 	let activeIdx = $state(0);
 	let scrollEl: HTMLDivElement | undefined = $state();
 	let canScrollLeft = $state(false);
 	let canScrollRight = $state(false);
+
+	const openEntry = $derived.by(() => {
+		if (openKey === null) return null;
+		for (let i = 0; i < points.length; i++) {
+			const pt = points[i];
+			if (pointKey(pt, i) === openKey) {
+				return { point: pt, idx: i, key: openKey };
+			}
+		}
+		return null;
+	});
 
 	const MIN_SIDE_PCT = 12;
 	const MODERATE_DENSE_THRESHOLD = 14;
@@ -150,16 +163,47 @@
 		return point.id ?? `${idx}:${point.label}`;
 	}
 
+	function closePopover() {
+		openKey = null;
+		openAnchor = null;
+		openAnchorKey = null;
+		openTriggerEl = null;
+	}
+
+	function toggleBarPopover(
+		point: BarPoint,
+		idx: number,
+		trigger: HTMLElement,
+		event: MouseEvent | null = null
+	) {
+		const key = pointKey(point, idx);
+		activeIdx = idx;
+		if (openKey === key) {
+			closePopover();
+			return;
+		}
+		openKey = key;
+		openTriggerEl = trigger;
+		if (event && (event.clientX !== 0 || event.clientY !== 0)) {
+			openAnchorKey = key;
+			openAnchor = createPointerAxisAnchor(trigger, event);
+		} else {
+			openAnchorKey = key;
+			openAnchor = trigger;
+		}
+	}
+
 	/** Scrolls a bar into view, focuses it, and opens its detail popover. */
 	export function openPointById(id: string) {
 		const idx = points.findIndex((p) => p.id === id);
 		if (idx < 0) return;
 		const key = pointKey(points[idx], idx);
+		const btn = scrollEl?.querySelector<HTMLButtonElement>(`[data-bar-idx="${idx}"]`) ?? null;
 		activeIdx = idx;
-		openAnchor = null;
-		openAnchorKey = null;
+		openTriggerEl = btn;
+		openAnchor = btn;
+		openAnchorKey = btn ? key : null;
 		openKey = key;
-		const btn = scrollEl?.querySelector<HTMLButtonElement>(`[data-bar-idx="${idx}"]`);
 		btn?.scrollIntoView?.({
 			behavior: prefersReducedMotion() ? 'auto' : 'smooth',
 			inline: 'center',
@@ -168,10 +212,11 @@
 		btn?.focus();
 	}
 
-	function handleBarKeydown(e: KeyboardEvent, idx: number) {
+	function handleBarKeydown(e: KeyboardEvent, point: BarPoint, idx: number) {
 		if (e.key === 'Enter' || e.key === ' ') {
-			openAnchor = null;
-			openAnchorKey = null;
+			e.preventDefault();
+			const trigger = e.currentTarget as HTMLElement;
+			toggleBarPopover(point, idx, trigger, null);
 			return;
 		}
 		if (points.length === 0) return;
@@ -188,9 +233,7 @@
 		if (nextIdx === null) return;
 		e.preventDefault();
 		if (nextIdx !== idx) {
-			openKey = null;
-			openAnchor = null;
-			openAnchorKey = null;
+			closePopover();
 			activeIdx = nextIdx;
 			scrollEl?.querySelector<HTMLButtonElement>(`[data-bar-idx="${nextIdx}"]`)?.focus();
 		}
@@ -209,9 +252,7 @@
 
 	$effect(() => {
 		void points;
-		openKey = null;
-		openAnchor = null;
-		openAnchorKey = null;
+		closePopover();
 		activeIdx = 0;
 		if (scrollEl) {
 			scrollEl.scrollLeft = 0;
@@ -318,177 +359,175 @@
 						{@const hasUpperBar = point.value > 0 || negativeValue === 0}
 						{@const showLabel = shouldShowLabel(idx)}
 						{@const isTabStop = idx === effectiveActiveIdx}
-						<Popover.Root
-							open={isOpen}
-							onOpenChange={(next) => {
-								if (next) {
-									openKey = key;
-									activeIdx = idx;
-								} else {
-									if (openKey === key) {
-										openKey = null;
-									}
-									if (openAnchorKey === key) {
-										openAnchor = null;
-										openAnchorKey = null;
-									}
-								}
-							}}
-						>
-							<Popover.Trigger
-								type="button"
-								data-bar-idx={idx}
-								tabindex={isTabStop ? 0 : -1}
-								aria-label={accessibleName(point, idx)}
-								onpointerdown={(e) => {
+						<button
+							type="button"
+							data-bar-idx={idx}
+							tabindex={isTabStop ? 0 : -1}
+							aria-label={accessibleName(point, idx)}
+							aria-haspopup="dialog"
+							aria-expanded={isOpen}
+							onpointerdown={(e) => {
+								if (openKey !== key) {
 									openAnchorKey = key;
 									openAnchor = createPointerAxisAnchor(e.currentTarget, e);
-								}}
-								onclick={(e) => {
-									activeIdx = idx;
-									if (openKey !== key && (e.clientX !== 0 || e.clientY !== 0) && openAnchorKey !== key) {
-										openAnchorKey = key;
-										openAnchor = createPointerAxisAnchor(e.currentTarget, e);
-									}
-								}}
-								onfocus={() => (activeIdx = idx)}
-								onkeydown={(e) => handleBarKeydown(e, idx)}
+								}
+							}}
+							onclick={(e) => {
+								toggleBarPopover(point, idx, e.currentTarget, e);
+							}}
+							onfocus={() => (activeIdx = idx)}
+							onkeydown={(e) => handleBarKeydown(e, point, idx)}
+							class={cn(
+								'group flex h-full flex-1 cursor-pointer flex-col items-center justify-end gap-1 rounded-t-md transition-colors duration-150 hover:bg-elevated/55 focus-visible:outline-none',
+								isOpen && 'bg-elevated/70',
+								barWidthClass,
+								barClass
+							)}
+						>
+							<div class="relative w-full flex-1">
+								{#if activeSegments.length > 0}
+									<div
+										class="animate-segments-reveal absolute inset-x-0 flex flex-col-reverse overflow-hidden rounded-t-sm transition-[height,opacity] duration-300 ease-[var(--ease-out-quart)] motion-reduce:transition-none"
+										style:animation-delay={`${Math.min(idx * 4, 80)}ms`}
+										style:bottom={`${baselinePct}%`}
+										style:height={`${barHeightPct(point.value)}%`}
+									>
+										{#each activeSegments as seg, segIdx (seg.id ?? `${seg.label}:${segIdx}`)}
+											{@const segPct = point.value > 0 ? (seg.value / point.value) * 100 : 0}
+											{@const isDimmed =
+												highlightSegment !== null && (seg.id ?? seg.label) !== highlightSegment && seg.label !== highlightSegment}
+											<div
+												class={cn(
+													'min-h-[2px] w-full transition-opacity duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
+													seg.colorClass,
+													isDimmed ? 'opacity-20' : 'group-hover:opacity-90'
+												)}
+												style:height={`${segPct}%`}
+											></div>
+										{/each}
+									</div>
+								{:else if hasUpperBar}
+									<div
+										class={cn(
+											'absolute inset-x-0 rounded-t-sm transition-[height,background-color,opacity] duration-300 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
+											point.value <= 0
+												? 'bg-border-strong/55 group-hover:bg-border-strong'
+												: isPeak
+													? 'bg-chart-1 group-hover:bg-chart-1/85'
+													: 'bg-chart-2/85 group-hover:bg-chart-2'
+										)}
+										style:bottom={`${baselinePct}%`}
+										style:height={`${barHeightPct(point.value)}%`}
+									></div>
+								{/if}
+								{#if maxNegative > 0}
+									<div
+										class="absolute -inset-x-[3px] h-px bg-border-strong sm:-inset-x-1"
+										style:bottom={`${baselinePct}%`}
+									></div>
+								{/if}
+								{#if point.negative && negativeValue > 0}
+									<div
+										class={cn(
+											'absolute inset-x-0 rounded-b-sm transition-[height,opacity] duration-300 ease-[var(--ease-out-quart)] group-hover:opacity-90 motion-reduce:transition-none',
+											point.negative.colorClass
+										)}
+										style:top={`${100 - baselinePct}%`}
+										style:height={`${barHeightPct(negativeValue)}%`}
+									></div>
+								{/if}
+								<!-- One outline around the bars above and below the baseline -->
+								<div
+									data-testid="bar-outline"
+									class={cn(
+										'pointer-events-none absolute inset-x-0 transition-[top,bottom,box-shadow] duration-300 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
+										'group-focus-visible:ring-2 group-focus-visible:ring-focus-ring group-focus-visible:ring-offset-1 group-focus-visible:ring-offset-surface',
+										hasUpperBar && 'rounded-t-sm',
+										negativeValue > 0 && 'rounded-b-sm',
+										isOpen && 'ring-2 ring-focus-ring ring-offset-1 ring-offset-surface'
+									)}
+									style:top={`${100 - baselinePct - (hasUpperBar ? barHeightPct(point.value) : 0)}%`}
+									style:bottom={`${baselinePct - (negativeValue > 0 ? barHeightPct(negativeValue) : 0)}%`}
+								></div>
+							</div>
+
+							<div
+								data-testid="bar-label-group"
 								class={cn(
-									'group flex h-full flex-1 cursor-pointer flex-col items-center justify-end gap-1 rounded-t-md transition-colors duration-150 hover:bg-elevated/55 focus-visible:outline-none',
-									isOpen && 'bg-elevated/70',
-									barWidthClass,
-									barClass
+									'flex w-full min-w-0 flex-col leading-tight',
+									isDense && idx === 0
+										? 'items-start'
+										: isDense && idx === points.length - 1
+											? 'items-end'
+											: 'items-center'
 								)}
 							>
-								<div class="relative w-full flex-1">
-									{#if activeSegments.length > 0}
-										<div
-											class="animate-segments-reveal absolute inset-x-0 flex flex-col-reverse overflow-hidden rounded-t-sm transition-[height,opacity] duration-300 ease-[var(--ease-out-quart)] motion-reduce:transition-none"
-											style:animation-delay={`${Math.min(idx * 4, 80)}ms`}
-											style:bottom={`${baselinePct}%`}
-											style:height={`${barHeightPct(point.value)}%`}
-										>
-											{#each activeSegments as seg, segIdx (seg.id ?? `${seg.label}:${segIdx}`)}
-												{@const segPct = point.value > 0 ? (seg.value / point.value) * 100 : 0}
-												{@const isDimmed =
-													highlightSegment !== null && (seg.id ?? seg.label) !== highlightSegment && seg.label !== highlightSegment}
-												<div
-													class={cn(
-														'min-h-[2px] w-full transition-opacity duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
-														seg.colorClass,
-														isDimmed ? 'opacity-20' : 'group-hover:opacity-90'
-													)}
-													style:height={`${segPct}%`}
-												></div>
-											{/each}
-										</div>
-									{:else if hasUpperBar}
-										<div
-											class={cn(
-												'absolute inset-x-0 rounded-t-sm transition-[height,background-color,opacity] duration-300 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
-												point.value <= 0
-													? 'bg-border-strong/55 group-hover:bg-border-strong'
-													: isPeak
-														? 'bg-chart-1 group-hover:bg-chart-1/85'
-														: 'bg-chart-2/85 group-hover:bg-chart-2'
-											)}
-											style:bottom={`${baselinePct}%`}
-											style:height={`${barHeightPct(point.value)}%`}
-										></div>
-									{/if}
-									{#if maxNegative > 0}
-										<div
-											class="absolute -inset-x-[3px] h-px bg-border-strong sm:-inset-x-1"
-											style:bottom={`${baselinePct}%`}
-										></div>
-									{/if}
-									{#if point.negative && negativeValue > 0}
-										<div
-											class={cn(
-												'absolute inset-x-0 rounded-b-sm transition-[height,opacity] duration-300 ease-[var(--ease-out-quart)] group-hover:opacity-90 motion-reduce:transition-none',
-												point.negative.colorClass
-											)}
-											style:top={`${100 - baselinePct}%`}
-											style:height={`${barHeightPct(negativeValue)}%`}
-										></div>
-									{/if}
-									<!-- One outline around the bars above and below the baseline -->
-									<div
-										data-testid="bar-outline"
-										class={cn(
-											'pointer-events-none absolute inset-x-0 transition-[top,bottom,box-shadow] duration-300 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
-											'group-focus-visible:ring-2 group-focus-visible:ring-focus-ring group-focus-visible:ring-offset-1 group-focus-visible:ring-offset-surface',
-											hasUpperBar && 'rounded-t-sm',
-											negativeValue > 0 && 'rounded-b-sm',
-											isOpen && 'ring-2 ring-focus-ring ring-offset-1 ring-offset-surface'
-										)}
-										style:top={`${100 - baselinePct - (hasUpperBar ? barHeightPct(point.value) : 0)}%`}
-										style:bottom={`${baselinePct - (negativeValue > 0 ? barHeightPct(negativeValue) : 0)}%`}
-									></div>
-								</div>
-
-								<div
-									data-testid="bar-label-group"
+								<span
 									class={cn(
-										'flex w-full min-w-0 flex-col leading-tight',
-										isDense && idx === 0
-											? 'items-start'
-											: isDense && idx === points.length - 1
-												? 'items-end'
-												: 'items-center'
+										'h-3.5 whitespace-nowrap font-mono text-[length:var(--text-chart-tick)] tabular-nums',
+										isOpen || isPeak ? 'font-semibold text-fg-primary' : 'text-fg-muted'
 									)}
 								>
-									<span
-										class={cn(
-											'h-3.5 whitespace-nowrap font-mono text-[length:var(--text-chart-tick)] tabular-nums',
-											isOpen || isPeak ? 'font-semibold text-fg-primary' : 'text-fg-muted'
-										)}
-									>
-										{showLabel ? point.label : ''}
+									{showLabel ? point.label : ''}
+								</span>
+								{#if hasSubLabels}
+									<span class="h-3.5 whitespace-nowrap font-mono text-[length:var(--text-chart-tick)] text-fg-muted">
+										{showLabel ? (point.subLabel ?? '') : ''}
 									</span>
-									{#if hasSubLabels}
-										<span class="h-3.5 whitespace-nowrap font-mono text-[length:var(--text-chart-tick)] text-fg-muted">
-											{showLabel ? (point.subLabel ?? '') : ''}
-										</span>
-									{/if}
-								</div>
-							</Popover.Trigger>
-
-							<Popover.Portal>
-								<Popover.Content
-									customAnchor={isOpen && openAnchorKey === key ? openAnchor : null}
-									side="top"
-									sideOffset={8}
-									collisionPadding={12}
-									class="miru-popover z-50 w-72 max-w-[calc(100vw-1.5rem)] rounded-xl border border-border-strong bg-surface p-3 text-fg-primary shadow-xl outline-none"
-								>
-									<Popover.Arrow class="text-border-strong" width={10} height={5} />
-									{#if detail}
-										{@render detail(point, idx, () => {
-											openKey = null;
-											if (openAnchorKey === key) {
-												openAnchor = null;
-												openAnchorKey = null;
-											}
-										})}
-									{:else}
-										<div class="flex flex-col gap-1">
-											<span class="font-mono text-xs font-semibold text-cyan-hi">
-												{point.label}{point.subLabel ? ` · ${point.subLabel}` : ''}
-											</span>
-											<p class="text-xs text-fg-secondary">
-												{point.tooltip ?? String(point.value)}
-											</p>
-										</div>
-									{/if}
-								</Popover.Content>
-							</Popover.Portal>
-						</Popover.Root>
+								{/if}
+							</div>
+						</button>
 					{/each}
 				</div>
 			</div>
 		</div>
 	</div>
+
+	<Popover.Root
+		open={openEntry !== null}
+		onOpenChange={(next) => {
+			if (!next) closePopover();
+		}}
+	>
+		<Popover.Portal>
+			<Popover.Content
+				customAnchor={openEntry && openAnchorKey === openEntry.key ? openAnchor : openTriggerEl}
+				side="top"
+				sideOffset={8}
+				collisionPadding={12}
+				onInteractOutside={(e) => {
+					if (openTriggerEl && e.target instanceof Node && openTriggerEl.contains(e.target)) {
+						e.preventDefault();
+					}
+				}}
+				onEscapeKeydown={() => {
+					refocusTriggerEl = openTriggerEl;
+				}}
+				onCloseAutoFocus={(e) => {
+					e.preventDefault();
+					refocusTriggerEl?.focus();
+					refocusTriggerEl = null;
+				}}
+				class="miru-popover z-50 w-72 max-w-[calc(100vw-1.5rem)] rounded-xl border border-border-strong bg-surface p-3 text-fg-primary shadow-xl outline-none"
+			>
+				<Popover.Arrow class="text-border-strong" width={10} height={5} />
+				{#if openEntry}
+					{#if detail}
+						{@render detail(openEntry.point, openEntry.idx, closePopover)}
+					{:else}
+						<div class="flex flex-col gap-1">
+							<span class="font-mono text-xs font-semibold text-cyan-hi">
+								{openEntry.point.label}{openEntry.point.subLabel ? ` · ${openEntry.point.subLabel}` : ''}
+							</span>
+							<p class="text-xs text-fg-secondary">
+								{openEntry.point.tooltip ?? String(openEntry.point.value)}
+							</p>
+						</div>
+					{/if}
+				{/if}
+			</Popover.Content>
+		</Popover.Portal>
+	</Popover.Root>
 
 	{#if canScrollLeft || canScrollRight}
 		<p data-testid="bar-chart-scroll-cue" class="mt-1 px-1 text-right text-xs text-fg-muted">

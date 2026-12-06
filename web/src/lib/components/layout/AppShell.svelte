@@ -660,7 +660,7 @@
 				data-sveltekit-preload-code="viewport"
 				class="flex w-full flex-col gap-1"
 			>
-				{#each navItems as item}
+				{#each navItems as item (item.href)}
 					{@const active = isActive(item.href, page.url.pathname)}
 					{@const Icon = item.icon}
 					{@const collapsedTitle =
@@ -1081,7 +1081,7 @@
 	<div class="flex min-w-0 flex-1 flex-col">
 		<!-- COMPACT MOBILE PWA TOP APP BAR (<768px) -->
 		<header
-			class="sticky top-0 z-30 flex h-14 items-center justify-between gap-2 border-b border-border bg-surface/95 px-3 backdrop-blur-md sm:px-4 md:hidden"
+			class="sticky top-0 z-30 flex h-14 items-center justify-between gap-2 border-b border-border bg-surface px-3 sm:px-4 md:hidden"
 		>
 			<div class="flex min-w-0 items-center gap-2">
 				<a href="/" class="group flex shrink-0 items-center gap-1.5">
@@ -1150,9 +1150,9 @@
 		<nav
 			aria-label="Mobile navigation"
 			data-sveltekit-preload-code="viewport"
-			class="fixed inset-x-0 bottom-0 z-40 flex items-center justify-around gap-0.5 border-t border-border bg-surface/95 px-1.5 pt-1.5 shadow-[0_-1px_3px_rgb(0_0_0/0.04)] backdrop-blur-md dark:shadow-none md:hidden safe-pb"
+			class="fixed inset-x-0 bottom-0 z-40 flex items-center justify-around gap-0.5 border-t border-border bg-surface px-1.5 pt-1.5 shadow-[0_-1px_3px_rgb(0_0_0/0.04)] dark:shadow-none md:hidden safe-pb"
 		>
-			{#each mobileNavItems as item}
+			{#each mobileNavItems as item (item.href)}
 				{@const active = isActive(item.href, page.url.pathname)}
 				{@const Icon = item.icon}
 				<a

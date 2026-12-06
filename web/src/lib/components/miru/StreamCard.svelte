@@ -223,6 +223,8 @@
 				fallbackLabel={titles.primary}
 				variant="poster"
 				width={160}
+				eager
+				fetchpriority="high"
 				class={cn(
 					isTrack
 						? 'h-20 w-20 transition-transform duration-200 ease-[var(--ease-out-quart)] group-hover:scale-[1.03] motion-reduce:transition-none motion-reduce:group-hover:scale-100 sm:h-[88px] sm:w-[88px]'
@@ -289,6 +291,7 @@
 						alt={displayUser}
 						fallbackLabel={displayUser}
 						variant="avatar"
+						eager
 						class="h-6 w-6 text-xs"
 					/>
 					<span class="truncate font-heading text-xs font-semibold text-fg-primary">
@@ -378,7 +381,9 @@
 						: 'transition-[transform,background-color] duration-500 ease-[var(--ease-out-quart)]',
 					isPaused || stale ? 'bg-fg-muted' : 'stream-progress-live bg-primary'
 				)}
-				style:transform={`scaleX(${(displayedProgressPct / 100).toFixed(5)})`}
+				style:transform={smoothProgressActive
+					? undefined
+					: `scaleX(${(displayedProgressPct / 100).toFixed(5)})`}
 			></div>
 		</div>
 		<div class="flex flex-wrap items-center justify-between gap-2">

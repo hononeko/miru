@@ -441,12 +441,11 @@ export function getCalendarDateAxisParts(
 	return { dayLabel };
 }
 
-function formatDatePart(
-	timestampMs: number,
-	dateFormat: DateFormatPreference = 'iso',
-	timeZone?: string | null
+function formatDateFromParts(
+	parts: ZonedDateTimeParts,
+	dateFormat: DateFormatPreference = 'iso'
 ): string {
-	const { year, month, day } = getZonedDateTimeParts(timestampMs, timeZone);
+	const { year, month, day } = parts;
 	if (dateFormat === 'mdy') {
 		return `${MONTH_SHORT[month - 1]} ${day}, ${year}`;
 	}
@@ -456,12 +455,11 @@ function formatDatePart(
 	return `${year}-${pad2(month)}-${pad2(day)}`;
 }
 
-function formatTimePart(
-	timestampMs: number,
-	timeFormat: TimeFormatPreference = '24h',
-	timeZone?: string | null
+function formatTimeFromParts(
+	parts: ZonedDateTimeParts,
+	timeFormat: TimeFormatPreference = '24h'
 ): string {
-	const { hour, minute } = getZonedDateTimeParts(timestampMs, timeZone);
+	const { hour, minute } = parts;
 	const minutes = pad2(minute);
 	if (timeFormat === '12h') {
 		const period = hour >= 12 ? 'PM' : 'AM';
@@ -469,6 +467,14 @@ function formatTimePart(
 		return `${hour12}:${minutes} ${period}`;
 	}
 	return `${pad2(hour)}:${minutes}`;
+}
+
+function formatDatePart(
+	timestampMs: number,
+	dateFormat: DateFormatPreference = 'iso',
+	timeZone?: string | null
+): string {
+	return formatDateFromParts(getZonedDateTimeParts(timestampMs, timeZone), dateFormat);
 }
 
 export function cn(...inputs: ClassValue[]): string {
@@ -574,7 +580,8 @@ export function formatDateTime(
 	prefs?: UserDateTimePrefs
 ): string {
 	if (!timestampMs) return '—';
-	return `${formatDatePart(timestampMs, prefs?.dateFormat, prefs?.timeZone)} ${formatTimePart(timestampMs, prefs?.timeFormat, prefs?.timeZone)}`;
+	const parts = getZonedDateTimeParts(timestampMs, prefs?.timeZone);
+	return `${formatDateFromParts(parts, prefs?.dateFormat)} ${formatTimeFromParts(parts, prefs?.timeFormat)}`;
 }
 
 export function formatRelativeTime(

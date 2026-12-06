@@ -14,7 +14,7 @@
 	import SegmentedBar, { type ShareSegment } from './SegmentedBar.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import { useMediaQuery } from '$lib/viewport';
-	import { cn, formatCount, formatDurationSec, formatStatPercent, statBarWidth } from '$lib/utils';
+	import { cn, formatCount, formatDurationSec, formatStatPercent, statBarScale } from '$lib/utils';
 
 	export type TranscodeCauseDrilldown = {
 		transcodeCause: TranscodeCauseCode;
@@ -338,11 +338,10 @@
 							<div class="h-1.5 w-full overflow-hidden rounded-full bg-subtle">
 								<div
 									class={cn(
-										'h-full rounded-full transition-[width] duration-500 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
-										CAUSE_COLORS[idx] ?? REMAINING_COLOR,
-										item.percent > 0 && 'min-w-0.5'
+										'h-full w-full origin-left rounded-full transition-transform duration-500 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
+										CAUSE_COLORS[idx] ?? REMAINING_COLOR
 									)}
-									style:width={statBarWidth(item.percent)}
+									style:transform={statBarScale(item.percent)}
 								></div>
 							</div>
 

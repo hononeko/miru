@@ -218,6 +218,7 @@
 	const accountsMetaQuery = createMiruQuery<AccountsCacheSnapshot>(() => ({
 		key: queryKeys.usersAccountsMeta(),
 		enabled: accountsEnabled && Boolean(userId),
+		staleTimeMs: ROUTE_CACHE_TTL_MS,
 		fetcher: async (signal): Promise<AccountsCacheSnapshot> => {
 			const [accRes, unmergedRes] = await Promise.all([
 				api.GET('/api/v1/admin/accounts', { signal }),
@@ -242,6 +243,14 @@
 	}));
 
 	const detail = $derived(detailQuery.data);
+	const recentPlaysWithServer = $derived(
+		detail
+			? detail.recentPlays.slice(0, 6).map((play) => ({
+					...play,
+					serverId: play.serverId ?? detail.user.serverId
+				}))
+			: []
+	);
 	const stats = $derived(statsQuery.data);
 	const loading = $derived(detailQuery.loading || statsQuery.loading);
 	const refreshing = $derived(detailQuery.refreshing || statsQuery.refreshing);
@@ -724,7 +733,7 @@
 						{#if topPlayerPlatforms.length === 0}
 							<EmptyState compact title="No plays in this range" />
 						{:else}
-							{#each topPlayerPlatforms.slice(0, 4) as entry, idx}
+							{#each topPlayerPlatforms.slice(0, 4) as entry, idx (`${entry.player}:${entry.platform ?? ''}:${idx}`)}
 								{@const label = formatPlayerPlatformRow(entry)}
 								<div class="flex flex-col gap-1">
 									<div class="flex items-center justify-between gap-2 text-xs">
@@ -751,7 +760,7 @@
 
 					{#if stats.libraryBreakdown.length > 0}
 						<div class="flex flex-wrap gap-1.5 border-t border-border pt-3">
-							{#each stats.libraryBreakdown as lib}
+							{#each stats.libraryBreakdown as lib (`${lib.librarySectionTitle ?? ''}:${lib.playCount}`)}
 								<Tag tone="neutral">
 									{lib.librarySectionTitle || 'Unknown library'} · {formatStatPercent(lib.percent, 0)}
 								</Tag>
@@ -773,13 +782,13 @@
 					</a>
 				</div>
 
-				{#if detail.recentPlays.length === 0}
+				{#if recentPlaysWithServer.length === 0}
 					<EmptyState compact title="No plays yet" />
 				{:else}
 					<div class="flex flex-col gap-2">
-						{#each detail.recentPlays.slice(0, 6) as play (play.id)}
+						{#each recentPlaysWithServer as play (play.id)}
 							<PlayRow
-								play={{ ...play, serverId: play.serverId ?? detail.user.serverId }}
+								{play}
 								showUser={false}
 								showServer={serversStore.hasMultipleServers ||
 									linkedProfiles.length > 1 ||
@@ -796,18 +805,20 @@
 </div>
 
 {#if accountsEnabled && detail}
-	<ManageAccountSheet
-		bind:open={manageOpen}
-		account={manageAccount}
-		{accounts}
-		mediaUsers={unmergedMediaUsers}
-		{emailLinkingEnabled}
-		preselectMediaUserId={managePreselectMediaUserId}
-		onupdated={handleAccountUpdated}
-		ondeleted={handleAccountDeleted}
-	/>
+	{#if manageOpen}
+		<ManageAccountSheet
+			bind:open={manageOpen}
+			account={manageAccount}
+			{accounts}
+			mediaUsers={unmergedMediaUsers}
+			{emailLinkingEnabled}
+			preselectMediaUserId={managePreselectMediaUserId}
+			onupdated={handleAccountUpdated}
+			ondeleted={handleAccountDeleted}
+		/>
+	{/if}
 
-	{#if authStore.localEnabled}
+	{#if authStore.localEnabled && createOpen}
 		<CreateAccountSheet
 			bind:open={createOpen}
 			initialLinkedMediaUser={detail.user}
@@ -815,12 +826,14 @@
 		/>
 	{/if}
 
-	<LinkMediaUserSheet
-		bind:open={linkSheetOpen}
-		mediaUser={detail.user}
-		{accounts}
-		mediaUsers={unmergedMediaUsers}
-		onselectaccount={(acc, mu) => openManageAccount(acc, mu.id)}
-		oncreateaccount={() => (createOpen = true)}
-	/>
+	{#if linkSheetOpen}
+		<LinkMediaUserSheet
+			bind:open={linkSheetOpen}
+			mediaUser={detail.user}
+			{accounts}
+			mediaUsers={unmergedMediaUsers}
+			onselectaccount={(acc, mu) => openManageAccount(acc, mu.id)}
+			oncreateaccount={() => (createOpen = true)}
+		/>
+	{/if}
 {/if}

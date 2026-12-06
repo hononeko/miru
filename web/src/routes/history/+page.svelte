@@ -46,6 +46,8 @@
 	import { serversStore } from '$stores/servers.svelte';
 	import { quickScrollToElement } from '$lib/motion';
 	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
+	import { ROUTE_CACHE_TTL_MS } from '$lib/routeCache';
+	import { useMediaQuery } from '$lib/viewport';
 	import {
 		buildPaginationItems,
 		cn,
@@ -681,15 +683,17 @@
 		return () => window.removeEventListener('hashchange', scrollIfHashMatches);
 	});
 
-	let lastUrlQ = $state<string | null>(null);
-	let lastUrlUserIds = $state<string | null>(null);
-	let lastUrlMediaTypes = $state<string | null>(null);
-	let lastUrlDecisions = $state<string | null>(null);
-	let lastUrlServerId = $state<string | null>(null);
-	let lastUrlWindow = $state<string | null>(null);
-	let lastUrlTranscodeCauses = $state<string | null>(null);
-	let lastUrlPlayers = $state<string | null>(null);
-	let lastUrlPlatforms = $state<string | null>(null);
+	const isCompactLog = useMediaQuery('(max-width: 1279px)');
+
+	let lastUrlQ: string | null = null;
+	let lastUrlUserIds: string | null = null;
+	let lastUrlMediaTypes: string | null = null;
+	let lastUrlDecisions: string | null = null;
+	let lastUrlServerId: string | null = null;
+	let lastUrlWindow: string | null = null;
+	let lastUrlTranscodeCauses: string | null = null;
+	let lastUrlPlayers: string | null = null;
+	let lastUrlPlatforms: string | null = null;
 	$effect(() => {
 		const paramFrom = isoParam('from');
 		const paramTo = isoParam('to');
@@ -867,6 +871,7 @@
 		return {
 			key: queryKeys.historyClients('all', 'plays', sid),
 			enabled: !authStore.isUnlinkedUser,
+			staleTimeMs: ROUTE_CACHE_TTL_MS,
 			fetcher: (signal) =>
 				api
 					.GET('/api/v1/stats/clients', {
@@ -1198,10 +1203,11 @@
 		</div>
 	{/if}
 
+	{#if !isCompactLog.current}
 	<!-- DESKTOP TABLE (>= xl) -->
 	<div
 		class={cn(
-			'hidden xl:block overflow-hidden rounded-xl border border-border bg-surface shadow-xs transition-opacity duration-150 dark:shadow-none',
+			'overflow-hidden rounded-xl border border-border bg-surface shadow-xs transition-opacity duration-150 dark:shadow-none',
 			refreshing && items.length > 0 && 'opacity-65'
 		)}
 	>
@@ -1393,8 +1399,9 @@
 		</div>
 	</div>
 
+	{:else}
 	<!-- COMPACT CARDS (< xl: phone, tablet & narrow desktop) -->
-	<div class={cn('flex flex-col gap-2.5 transition-opacity duration-150 xl:hidden', refreshing && items.length > 0 && 'opacity-65')}>
+	<div class={cn('flex flex-col gap-2.5 transition-opacity duration-150', refreshing && items.length > 0 && 'opacity-65')}>
 		{#if loading && items.length === 0}
 			<div aria-busy="true" class="flex flex-col gap-2.5">
 				<span class="sr-only">Loading playback history…</span>
@@ -1441,6 +1448,7 @@
 			{/each}
 		{/if}
 	</div>
+	{/if}
 
 	<!-- Pagination Footer -->
 	{#if totalPages > 0}

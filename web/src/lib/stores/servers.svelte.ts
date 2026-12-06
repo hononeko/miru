@@ -1,16 +1,57 @@
 import { api } from '$api/client';
 import type { MediaServerSummaryDto } from '$api/types';
+import { formatDisambiguatedServerName } from '$lib/serverLabels';
 
 /** How often the shell refreshes server status while the app is visible */
 export const SERVER_STATUS_POLL_INTERVAL_MS = 30_000;
 
+function sameServerSummary(a: MediaServerSummaryDto, b: MediaServerSummaryDto): boolean {
+	return (
+		a.id === b.id &&
+		a.slug === b.slug &&
+		a.name === b.name &&
+		a.serverType === b.serverType &&
+		a.configured === b.configured &&
+		a.reachable === b.reachable &&
+		a.websocketEnabled === b.websocketEnabled &&
+		a.websocketState === b.websocketState &&
+		a.externalUrl === b.externalUrl
+	);
+}
+
+function sameServerList(
+	prev: ReadonlyArray<MediaServerSummaryDto>,
+	next: ReadonlyArray<MediaServerSummaryDto>
+): boolean {
+	if (prev === next) return true;
+	if (prev.length !== next.length) return false;
+	for (let i = 0; i < prev.length; i++) {
+		if (!sameServerSummary(prev[i], next[i])) return false;
+	}
+	return true;
+}
+
 export class ServersStore {
-	servers = $state<MediaServerSummaryDto[]>([]);
+	servers = $state.raw<MediaServerSummaryDto[]>([]);
 	loading = $state(false);
 	loaded = $state(false);
 	/** True when the last refresh failed, so the loaded statuses may be out of date */
 	stale = $state(false);
 
+	readonly serversById = $derived.by(() => {
+		const map = new Map<string, MediaServerSummaryDto>();
+		for (const server of this.servers) {
+			map.set(server.id, server);
+		}
+		return map;
+	});
+	readonly disambiguatedNamesById = $derived.by(() => {
+		const map = new Map<string, string>();
+		for (const server of this.servers) {
+			map.set(server.id, formatDisambiguatedServerName(server, this.servers));
+		}
+		return map;
+	});
 	readonly configuredServers = $derived(this.servers.filter((server) => server.configured));
 	readonly hasMultipleServers = $derived(this.configuredServers.length > 1);
 	readonly allOffline = $derived(
@@ -30,7 +71,7 @@ export class ServersStore {
 	byId(serverId: string | null | undefined): MediaServerSummaryDto | null {
 		const id = serverId?.trim();
 		if (!id) return null;
-		return this.servers.find((server) => server.id === id) ?? null;
+		return this.serversById.get(id) ?? null;
 	}
 
 	isDisconnected(serverId: string | null | undefined): boolean {
@@ -41,7 +82,9 @@ export class ServersStore {
 	/** Applies an authoritative server status snapshot pushed over SSE, superseding older in-flight polls. */
 	applyServers(servers: MediaServerSummaryDto[]): void {
 		this.version += 1;
-		this.servers = servers;
+		if (!sameServerList(this.servers, servers)) {
+			this.servers = servers;
+		}
 		this.loaded = true;
 		this.stale = false;
 	}
@@ -58,7 +101,9 @@ export class ServersStore {
 				const res = await api.GET('/api/v1/servers');
 				if (generation !== this.generation || requestVersion !== this.version) return;
 				if (res.data && Array.isArray(res.data.servers)) {
-					this.servers = res.data.servers;
+					if (!sameServerList(this.servers, res.data.servers)) {
+						this.servers = res.data.servers;
+					}
 					this.loaded = true;
 					this.stale = false;
 				} else if (this.loaded) {

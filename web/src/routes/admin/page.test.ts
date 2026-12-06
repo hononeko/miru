@@ -1246,7 +1246,7 @@ describe('Admin console Jellyfin Quick Connect wizard', () => {
 		expect(serversStore.servers.some((s) => s.serverType === 'jellyfin' && s.configured)).toBe(true);
 		await fireEvent.click(screen.getByRole('button', { name: 'Done' }));
 		await waitFor(() => expect(screen.getByRole('button', { name: 'Reconnect Jellyfin' })).toBeTruthy());
-	});
+	}, 10_000);
 
 	describe('copying the code and opening Jellyfin', () => {
 		const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');

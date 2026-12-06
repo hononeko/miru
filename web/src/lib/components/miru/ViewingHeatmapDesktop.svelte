@@ -140,10 +140,29 @@
 
 	const days = $derived(groupHeatmapDays(heatmap?.cells ?? []));
 
+	// Fast path: when oldest and newest timestamps share the same short TZ label (no DST change in window),
+	// reuse a single string across all 720 cells instead of running Intl.DateTimeFormat.formatToParts 720 times.
+	const uniformZoneLabel = $derived.by(() => {
+		const cells = heatmap?.cells;
+		if (!cells || cells.length === 0) return tzLabel;
+		let firstMs: number | null = null;
+		for (let i = 0; i < cells.length; i++) {
+			const ms = cells[i].fromMs ?? cells[i].toMs;
+			if (typeof ms === 'number') {
+				firstMs = ms;
+				break;
+			}
+		}
+		if (firstMs === null) return tzLabel;
+		const firstLabel = formatHeatmapZoneLabel(heatmapTimeZone, firstMs);
+		return firstLabel === tzLabel ? tzLabel : null;
+	});
+
 	function cellZoneLabel(
 		cell: Pick<HeatmapCellDto, 'date' | 'fromMs' | 'toMs'> | null | undefined,
 		fallbackCells?: ReadonlyArray<Pick<HeatmapCellDto, 'fromMs' | 'toMs'>>
 	): string {
+		if (uniformZoneLabel !== null) return uniformZoneLabel;
 		const directMs = cell?.fromMs ?? cell?.toMs;
 		if (typeof directMs === 'number') {
 			return formatHeatmapZoneLabel(heatmapTimeZone, directMs);
@@ -153,6 +172,42 @@
 		const atMs = fallbackCell?.fromMs ?? fallbackCell?.toMs ?? tzAnchorMs;
 		return formatHeatmapZoneLabel(heatmapTimeZone, atMs);
 	}
+
+	const dayIndexByDate = $derived.by(() => {
+		const map = new Map<string, number>();
+		for (let i = 0; i < days.length; i++) {
+			map.set(days[i].date, i);
+		}
+		return map;
+	});
+
+	const CELL_BASE_CLASS =
+		'h-6 w-full cursor-pointer rounded-[4px] border transition-[border-color,box-shadow] duration-150 focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-focus-ring';
+	const POPOVER_RING_CLASS = 'ring-2 ring-focus-ring ring-offset-1 ring-offset-surface';
+
+	let highlightedCellEl: HTMLElement | null = null;
+
+	// Update hover/selection ring in O(1) on at most 2 DOM nodes instead of re-evaluating all 720 cells on mouseenter.
+	$effect(() => {
+		const target = shownCell;
+		const open = popoverCell;
+		const root = gridEl;
+		const prev = highlightedCellEl;
+		let next: HTMLElement | null = null;
+		if (root && target && (!open || !isSameCell(open, target))) {
+			const rowIdx = dayIndexByDate.get(target.date);
+			if (rowIdx !== undefined) {
+				next = root.querySelector<HTMLElement>(`[data-row="${rowIdx}"][data-hour="${target.hour}"]`);
+			}
+		}
+		if (prev && prev !== next) {
+			prev.classList.remove('ring-1', 'ring-fg-primary');
+		}
+		if (next) {
+			next.classList.add('ring-1', 'ring-fg-primary');
+		}
+		highlightedCellEl = next;
+	});
 
 	const peakTzLabel = $derived.by(() => {
 		if (!heatmap?.peakDate || heatmap.peakHour == null) return tzLabel;
@@ -310,7 +365,6 @@
 								{#each quadrant as hour (hour)}
 									{@const cell = day.cells[hour]}
 									{#if cell}
-										{@const isShown = isSameCell(shownCell, cell)}
 										{@const isTabStop = activeCell
 											? isSameCell(activeCell, cell)
 											: row === 0 && cell.hour === 0}
@@ -329,13 +383,7 @@
 											onfocus={() => selectCell(cell)}
 											onclick={(e) => toggleCellPopover(cell, e.currentTarget, e)}
 											onkeydown={(e) => moveFocus(e, row, cell.hour)}
-											class={cn(
-												'h-6 w-full cursor-pointer rounded-[4px] border transition-[border-color,box-shadow] duration-150 focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-focus-ring',
-												heatmapCellIntensityClass(cell, heatmap, metric),
-												isPopoverCell
-													? 'ring-2 ring-focus-ring ring-offset-1 ring-offset-surface'
-													: isShown && 'ring-1 ring-fg-primary'
-											)}
+											class={`${CELL_BASE_CLASS} ${heatmapCellIntensityClass(cell, heatmap, metric)}${isPopoverCell ? ` ${POPOVER_RING_CLASS}` : ''}`}
 										></button>
 									{/if}
 								{/each}

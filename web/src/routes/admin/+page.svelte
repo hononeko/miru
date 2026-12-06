@@ -1,3 +1,11 @@
+<script lang="ts" module>
+	let cachedAddServerModal: typeof import('$components/miru/AddServerModal.svelte').default | null = null;
+	let cachedWebhooksPanel: typeof import('$components/miru/WebhooksPanel.svelte').default | null = null;
+	let cachedScheduledTasksPanel:
+		| typeof import('$components/miru/ScheduledTasksPanel.svelte').default
+		| null = null;
+</script>
+
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
 	import { flip } from 'svelte/animate';
@@ -83,10 +91,8 @@
 	import { normalizeServerSlug, validateServerSlug } from '$lib/serverSlug';
 	import ActionMenu, { type ActionMenuItem } from '$components/ui/ActionMenu.svelte';
 	import ConfirmDestructiveButton from '$components/ui/ConfirmDestructiveButton.svelte';
-	import AddServerModal, { type AddServerMode } from '$components/miru/AddServerModal.svelte';
+	import type { AddServerMode } from '$components/miru/AddServerModal.svelte';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
-	import ScheduledTasksPanel from '$components/miru/ScheduledTasksPanel.svelte';
-	import WebhooksPanel from '$components/miru/WebhooksPanel.svelte';
 	import { authStore } from '$stores/auth.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { serversStore } from '$stores/servers.svelte';
@@ -144,14 +150,47 @@
 	const initialSection = readSectionFromUrl();
 	let activeSection = $state<AdminSectionId>(initialSection);
 	let animateTabPanel = $state(false);
+	let guardrailsMounted = $state(initialSection === 'guardrails');
 	let webhooksMounted = $state(initialSection === 'webhooks');
 	let tasksMounted = $state(initialSection === 'tasks');
+	let AddServerModalComponent = $state.raw(cachedAddServerModal);
+	let WebhooksPanelComponent = $state.raw(cachedWebhooksPanel);
+	let ScheduledTasksPanelComponent = $state.raw(cachedScheduledTasksPanel);
 
 	$effect(() => {
-		if (activeSection === 'webhooks') {
+		if (activeSection === 'guardrails') {
+			guardrailsMounted = true;
+		} else if (activeSection === 'webhooks') {
 			webhooksMounted = true;
 		} else if (activeSection === 'tasks') {
 			tasksMounted = true;
+		}
+	});
+
+	$effect(() => {
+		if (addServerOpen && !AddServerModalComponent) {
+			void import('$components/miru/AddServerModal.svelte').then((mod) => {
+				cachedAddServerModal = mod.default;
+				AddServerModalComponent = mod.default;
+			});
+		}
+	});
+
+	$effect(() => {
+		if (webhooksMounted && !WebhooksPanelComponent) {
+			void import('$components/miru/WebhooksPanel.svelte').then((mod) => {
+				cachedWebhooksPanel = mod.default;
+				WebhooksPanelComponent = mod.default;
+			});
+		}
+	});
+
+	$effect(() => {
+		if (tasksMounted && !ScheduledTasksPanelComponent) {
+			void import('$components/miru/ScheduledTasksPanel.svelte').then((mod) => {
+				cachedScheduledTasksPanel = mod.default;
+				ScheduledTasksPanelComponent = mod.default;
+			});
 		}
 	});
 
@@ -160,7 +199,9 @@
 			animateTabPanel = true;
 		}
 		activeSection = section;
-		if (section === 'webhooks') {
+		if (section === 'guardrails') {
+			guardrailsMounted = true;
+		} else if (section === 'webhooks') {
 			webhooksMounted = true;
 		} else if (section === 'tasks') {
 			tasksMounted = true;
@@ -265,7 +306,7 @@
 		const isDefault = sourceFilter === 'ALL' && offset === 0;
 		return {
 			key: queryKeys.adminAudit(sourceFilter, offset),
-			enabled: !legacyAccountsRedirect,
+			enabled: !legacyAccountsRedirect && guardrailsMounted,
 			cache: isDefault,
 			keepPreviousData: true,
 			fallbackError: 'Failed to load termination audit log',
@@ -323,7 +364,9 @@
 	const readiness = $derived(adminConsoleQuery.data?.readiness ?? null);
 	const systemUpdate = $derived(systemUpdateQuery.data ?? null);
 	const latestRelease = $derived(systemUpdate?.updateAvailable ? (systemUpdate.latestRelease ?? null) : null);
-	const releaseNotesBlocks = $derived(latestRelease ? parseReleaseNotes(latestRelease.body) : []);
+	const releaseNotesBlocks = $derived(
+		releaseNotesOpen && latestRelease ? parseReleaseNotes(latestRelease.body) : []
+	);
 	const releaseSheetDescription = $derived.by(() => {
 		if (!latestRelease) return undefined;
 		const installed = health?.version ?? systemUpdate?.currentVersion;
@@ -488,7 +531,7 @@
 	let selectedImportServerId = $state<string>('');
 	let importSubmitting = $state(false);
 	let importError = $state<string | null>(null);
-	let importReport = $state<TautulliImportResponse | null>(null);
+	let importReport = $state.raw<TautulliImportResponse | null>(null);
 	let warningsOpen = $state(false);
 	let largeDbTipsOpen = $state(false);
 	let importFileInvalid = $state(false);
@@ -496,7 +539,7 @@
 	let stagedUploadFile = $state<File | null>(null);
 	let uploadProgress = $state<TautulliUploadProgress | null>(null);
 	let importJobProgress = $state<TautulliImportProgress | null>(null);
-	let importAbortController = $state<AbortController | null>(null);
+	let importAbortController: AbortController | null = null;
 	let slimCmdCopied = $state(false);
 	let cliCmdCopied = $state(false);
 
@@ -1233,7 +1276,7 @@
 		</div>
 	{/if}
 
-	<div class="sticky top-14 z-20 -mx-4 bg-canvas/95 px-4 py-2 backdrop-blur-md md:top-0 md:mx-0 md:px-0">
+	<div class="sticky top-14 z-20 -mx-4 bg-canvas px-4 py-2 md:top-0 md:mx-0 md:px-0">
 		<SegmentedControl
 			role="tablist"
 			idPrefix="admin"
@@ -2238,11 +2281,13 @@
 									inert={!warningsOpen}
 								>
 									<div class="miru-collapse-inner">
-										<ul class="flex flex-col gap-1 pt-1.5 font-mono text-xs text-fg-muted">
-											{#each importReport.warnings as warning}
-												<li>• {warning}</li>
-											{/each}
-										</ul>
+										{#if warningsOpen}
+											<ul class="flex flex-col gap-1 pt-1.5 font-mono text-xs text-fg-muted">
+												{#each importReport.warnings as warning, idx (`${idx}:${warning}`)}
+													<li>• {warning}</li>
+												{/each}
+											</ul>
+										{/if}
 									</div>
 								</div>
 							</div>
@@ -2320,7 +2365,7 @@
 	{/key}
 	{/if}
 
-	{#if webhooksMounted}
+	{#if webhooksMounted && WebhooksPanelComponent}
 		<div
 			role="tabpanel"
 			id="admin-panel-webhooks"
@@ -2333,11 +2378,11 @@
 				: 'hidden'}
 		>
 			<!-- Outbound Webhooks -->
-			<WebhooksPanel servers={adminServers} />
+			<WebhooksPanelComponent servers={adminServers} />
 		</div>
 	{/if}
 
-	{#if tasksMounted}
+	{#if tasksMounted && ScheduledTasksPanelComponent}
 		<div
 			role="tabpanel"
 			id="admin-panel-tasks"
@@ -2350,23 +2395,25 @@
 				: 'hidden'}
 		>
 			<!-- Scheduled Tasks -->
-			<ScheduledTasksPanel />
+			<ScheduledTasksPanelComponent />
 		</div>
 	{/if}
 </div>
 
 <!-- Add / Reconnect Media Server Modal -->
-<AddServerModal
-	bind:open={addServerOpen}
-	mode={addServerMode}
-	existingServers={adminServers}
-	{maxServers}
-	activeCount={activeServerCount}
-	onOpenChange={(nextOpen) => {
-		addServerOpen = nextOpen;
-	}}
-	onConnected={handleServerConnected}
-/>
+{#if AddServerModalComponent}
+	<AddServerModalComponent
+		bind:open={addServerOpen}
+		mode={addServerMode}
+		existingServers={adminServers}
+		{maxServers}
+		activeCount={activeServerCount}
+		onOpenChange={(nextOpen) => {
+			addServerOpen = nextOpen;
+		}}
+		onConnected={handleServerConnected}
+	/>
+{/if}
 
 <!-- Create API Key Modal -->
 <Modal

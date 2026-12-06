@@ -28,6 +28,7 @@
 	let dragStartScrollTop = 0;
 	let activePointerId: number | null = null;
 	let rafId: number | null = null;
+	let metricsDirty = true;
 	let hideTimer: ReturnType<typeof setTimeout> | null = null;
 
 	const visible = $derived(enabled && scrollable && (scrolling || hovering || dragging));
@@ -75,15 +76,32 @@
 		thumbTop = INSET_PX + Math.round((clamped / nextMax) * trackRange);
 	}
 
-	function scheduleSync(el: HTMLElement) {
+	function syncThumbPosition(el: HTMLElement) {
+		if (!scrollable || maxScroll <= 0) return;
+		const clamped = Math.min(maxScroll, Math.max(0, el.scrollTop));
+		thumbTop = INSET_PX + Math.round((clamped / maxScroll) * trackRange);
+	}
+
+	function scheduleSync(el: HTMLElement, fullMetrics = true) {
+		if (fullMetrics) metricsDirty = true;
 		if (rafId !== null) return;
 		if (typeof requestAnimationFrame === 'function') {
 			rafId = requestAnimationFrame(() => {
 				rafId = null;
-				syncMetrics(el);
+				if (metricsDirty) {
+					metricsDirty = false;
+					syncMetrics(el);
+				} else {
+					syncThumbPosition(el);
+				}
 			});
 		} else {
-			syncMetrics(el);
+			if (metricsDirty) {
+				metricsDirty = false;
+				syncMetrics(el);
+			} else {
+				syncThumbPosition(el);
+			}
 		}
 	}
 
@@ -166,14 +184,14 @@
 
 		const onScroll = () => {
 			if (!enabled) return;
-			syncMetrics(el);
+			scheduleSync(el, false);
 			scrolling = true;
 			if (!dragging && !hovering) scheduleHide();
 		};
 
 		const onResize = () => {
 			if (!enabled) return;
-			scheduleSync(el);
+			scheduleSync(el, true);
 		};
 
 		mq.addEventListener?.('change', updateEnabled);
@@ -183,18 +201,10 @@
 		let resizeObserver: ResizeObserver | null = null;
 		if (typeof ResizeObserver !== 'undefined') {
 			resizeObserver = new ResizeObserver(() => {
-				if (enabled) scheduleSync(el);
+				if (enabled) scheduleSync(el, true);
 			});
 			resizeObserver.observe(el);
 			if (el.firstElementChild) resizeObserver.observe(el.firstElementChild);
-		}
-
-		let mutationObserver: MutationObserver | null = null;
-		if (typeof MutationObserver !== 'undefined') {
-			mutationObserver = new MutationObserver(() => {
-				if (enabled) scheduleSync(el);
-			});
-			mutationObserver.observe(el, { childList: true, subtree: true });
 		}
 
 		return () => {
@@ -207,7 +217,6 @@
 			el.removeEventListener('scroll', onScroll);
 			window.removeEventListener('resize', onResize);
 			resizeObserver?.disconnect();
-			mutationObserver?.disconnect();
 		};
 	});
 </script>

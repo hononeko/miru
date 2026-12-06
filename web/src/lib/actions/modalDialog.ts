@@ -9,9 +9,12 @@ export interface ModalDialogOptions {
 function scrollsContent(target: EventTarget | null, dialog: HTMLDialogElement): boolean {
 	for (let el = target instanceof Element ? target : null; el && el !== dialog.parentElement; el = el.parentElement) {
 		if (el.matches('input, select, textarea')) return true;
+		const canScrollY = el.scrollHeight > el.clientHeight;
+		const canScrollX = el.scrollWidth > el.clientWidth;
+		if (!canScrollY && !canScrollX) continue;
 		const style = getComputedStyle(el);
-		if (el.scrollHeight > el.clientHeight && /auto|scroll/.test(style.overflowY)) return true;
-		if (el.scrollWidth > el.clientWidth && /auto|scroll/.test(style.overflowX)) return true;
+		if (canScrollY && /auto|scroll/.test(style.overflowY)) return true;
+		if (canScrollX && /auto|scroll/.test(style.overflowX)) return true;
 	}
 	return false;
 }

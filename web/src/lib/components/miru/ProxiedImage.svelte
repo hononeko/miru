@@ -12,6 +12,8 @@
 		width?: number;
 		/** Load immediately (e.g. inside an opening modal whose poster is likely already cached). */
 		eager?: boolean;
+		/** Optional browser fetch priority hint for above-the-fold artwork. */
+		fetchpriority?: 'high' | 'low' | 'auto';
 		class?: string;
 	};
 
@@ -31,12 +33,12 @@
 		variant = 'poster',
 		width,
 		eager = false,
+		fetchpriority,
 		class: className = ''
 	}: Props = $props();
 
 	let failedSrc = $state<string | null>(null);
 	let loadedSrc = $state<string | null>(null);
-	let imgEl = $state<HTMLImageElement | null>(null);
 
 	// Security guard: only allow same-origin Miru artwork/avatar proxy URLs
 	const resolvedSrc = $derived.by(() => {
@@ -71,20 +73,27 @@
 		return img.naturalWidth === 1 && img.naturalHeight === 1;
 	}
 
-	$effect(() => {
-		const target = safeSrc;
-		if (!target || !imgEl) return;
-		if (imgEl.complete && imgEl.naturalWidth > 0) {
-			if (isDegenerateImage(imgEl)) {
-				evictCachedImageUrl(target);
-				failedSrc = target;
-				if (loadedSrc === target) loadedSrc = null;
-			} else {
-				markCachedImageUrl(target);
-				loadedSrc = target;
+	function syncCompleteAvatar(node: HTMLImageElement, target: string | null) {
+		const check = (url: string | null) => {
+			if (!url) return;
+			if (node.complete && node.naturalWidth > 0) {
+				if (isDegenerateImage(node)) {
+					evictCachedImageUrl(url);
+					failedSrc = url;
+					if (loadedSrc === url) loadedSrc = null;
+				} else {
+					markCachedImageUrl(url);
+					loadedSrc = url;
+				}
 			}
-		}
-	});
+		};
+		check(target);
+		return {
+			update(next: string | null) {
+				check(next);
+			}
+		};
+	}
 </script>
 
 {#if variant === 'avatar'}
@@ -100,10 +109,11 @@
 		{/if}
 		{#if safeSrc}
 			<img
-				bind:this={imgEl}
+				use:syncCompleteAvatar={safeSrc}
 				src={safeSrc}
 				{alt}
-				loading="lazy"
+				loading={eager ? 'eager' : 'lazy'}
+				{fetchpriority}
 				decoding="async"
 				onload={(e) => {
 					const el = e.currentTarget as HTMLImageElement;
@@ -134,6 +144,7 @@
 		src={safeSrc}
 		{alt}
 		loading={eager ? 'eager' : 'lazy'}
+		{fetchpriority}
 		decoding="async"
 		onload={() => {
 			if (safeSrc) markCachedImageUrl(safeSrc);

@@ -4,13 +4,10 @@ import app.hononeko.miru.MiruJson
 import app.hononeko.miru.adapter.CredentialSource
 import app.hononeko.miru.adapter.MediaServerRegistry
 import app.hononeko.miru.adapter.ServerInstanceRuntime
+import app.hononeko.miru.adapter.ServerRuntimeFactory
 import app.hononeko.miru.adapter.plex.PlexMediaServerProvider
 import app.hononeko.miru.adapter.plex.PlexOAuthClient
 import app.hononeko.miru.adapter.plex.createPlexHttpClient
-import app.hononeko.miru.adapter.plex.toRuntimeOptions
-import app.hononeko.miru.auth.mediaServerSecretDecryptor
-import app.hononeko.miru.service.MediaServerStatusService
-import app.hononeko.miru.service.PlexOAuthService
 import app.hononeko.miru.artwork.ArtworkProxyService
 import app.hononeko.miru.artwork.DnsResolver
 import app.hononeko.miru.artwork.createAvatarHttpClient
@@ -20,11 +17,13 @@ import app.hononeko.miru.auth.AuthService
 import app.hononeko.miru.auth.CredentialCrypto
 import app.hononeko.miru.auth.CredentialPurpose
 import app.hononeko.miru.auth.MiruRole
+import app.hononeko.miru.auth.mediaServerSecretDecryptor
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
 import app.hononeko.miru.config.AuthMode
 import app.hononeko.miru.config.DatabaseConfig
-import app.hononeko.miru.config.PlexConfig
+import app.hononeko.miru.config.DeclaredMediaServerConfig
+import app.hononeko.miru.config.MediaServersConfig
 import app.hononeko.miru.config.SecurityConfig
 import app.hononeko.miru.config.ServerConfig
 import app.hononeko.miru.config.SessionConfig
@@ -34,6 +33,7 @@ import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.model.HistoryFilter
 import app.hononeko.miru.persistence.model.LibrarySectionRecord
 import app.hononeko.miru.persistence.model.MediaMetadataRecord
+import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.PlayerRecord
 import app.hononeko.miru.persistence.model.StreamTechRecord
@@ -45,13 +45,17 @@ import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
 import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
+import app.hononeko.miru.service.MediaServerOnboardingService
+import app.hononeko.miru.service.MediaServerStatusService
+import app.hononeko.miru.service.PlexOAuthService
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.maps.shouldContainKey
-import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import io.kotest.matchers.string.shouldStartWith
 import io.ktor.client.engine.mock.MockEngine
@@ -84,21 +88,26 @@ private class OAuthTestHarness(
     val tempDir: Path,
     val dbHandle: DatabaseHandle,
     val serverRepo: ExposedMediaServerRepository,
+    val userRepo: ExposedUserRepository,
     val authService: AuthService,
-    val runtimeManager: ServerInstanceRuntime,
+    val registry: MediaServerRegistry,
+    val statusService: MediaServerStatusService,
+    val onboardingService: MediaServerOnboardingService,
     val oauthService: PlexOAuthService,
     val artworkProxyService: ArtworkProxyService,
     val appConfig: AppConfig,
 ) : AutoCloseable {
     override fun close() {
-        runCatching { kotlinx.coroutines.runBlocking { runtimeManager.stop() } }
+        runCatching { kotlinx.coroutines.runBlocking { registry.stop() } }
         dbHandle.close()
         tempDir.toFile().deleteRecursively()
     }
 }
 
 private fun createPlexServerMockEngine(
-    plexConfig: PlexConfig,
+    expectedTokenByHost: Map<String, String> = mapOf("192.168.1.50:32400" to RAW_SERVER_TOKEN),
+    machineIdByHost: Map<String, String> = mapOf("192.168.1.50:32400" to "mach-plex-1"),
+    friendlyNameByHost: Map<String, String> = mapOf("192.168.1.50:32400" to "Living Room Plex"),
     plexServerReachable: () -> Boolean,
 ): MockEngine {
     val jsonHeaders = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
@@ -106,17 +115,21 @@ private fun createPlexServerMockEngine(
         if (!plexServerReachable()) {
             respond("Unavailable", HttpStatusCode.ServiceUnavailable)
         } else {
+            val host = "${req.url.host}:${req.url.port}"
+            val machineId = machineIdByHost[host] ?: "mach-plex-1"
+            val friendlyName = friendlyNameByHost[host] ?: "Living Room Plex"
             when (req.url.encodedPath) {
                 "/" -> {
-                    req.headers["X-Plex-Token"] shouldBe
-                        if (plexConfig.isStaticConfigured) plexConfig.token else RAW_SERVER_TOKEN
+                    expectedTokenByHost[host]?.let { expected ->
+                        req.headers["X-Plex-Token"] shouldBe expected
+                    }
                     respond(
                         content =
                             """
                             {
                               "MediaContainer": {
-                                "machineIdentifier": "mach-plex-1",
-                                "friendlyName": "Living Room Plex",
+                                "machineIdentifier": "$machineId",
+                                "friendlyName": "$friendlyName",
                                 "version": "1.41.0",
                                 "platform": "Linux"
                               }
@@ -186,10 +199,13 @@ private fun createPlexTvMockEngine(pinAuthorized: () -> Boolean): MockEngine {
 }
 
 private fun createOAuthHarness(
-    plexConfig: PlexConfig = PlexConfig(websocketEnabled = false),
+    mediaServersConfig: MediaServersConfig = MediaServersConfig(websocketEnabled = false),
     encryptionKey: String? = ENCRYPTION_KEY,
     pinAuthorized: () -> Boolean = { true },
     plexServerReachable: () -> Boolean = { true },
+    expectedTokenByHost: Map<String, String> = mapOf("192.168.1.50:32400" to RAW_SERVER_TOKEN),
+    machineIdByHost: Map<String, String> = mapOf("192.168.1.50:32400" to "mach-plex-1"),
+    friendlyNameByHost: Map<String, String> = mapOf("192.168.1.50:32400" to "Living Room Plex"),
 ): OAuthTestHarness {
     val dir = Files.createTempDirectory("miru-plex-oauth-test-")
     val dbPath = dir.resolve("miru-oauth.db").toString()
@@ -208,17 +224,52 @@ private fun createOAuthHarness(
             authConfig = authConfig,
             clock = { nowMs.get() },
         )
-    val plexServerEngine = createPlexServerMockEngine(plexConfig, plexServerReachable)
+    val plexServerEngine =
+        createPlexServerMockEngine(
+            expectedTokenByHost = expectedTokenByHost,
+            machineIdByHost = machineIdByHost,
+            friendlyNameByHost = friendlyNameByHost,
+            plexServerReachable = plexServerReachable,
+        )
     val plexTvEngine = createPlexTvMockEngine(pinAuthorized)
 
-    val runtimeManager =
-        ServerInstanceRuntime(
-            provider = PlexMediaServerProvider(httpClientEngineFactory = { plexServerEngine }),
-            options = plexConfig.toRuntimeOptions(),
-            databaseHandle = handle,
-            sessionConfig = SessionConfig(),
+    val secretDecryptor = mediaServerSecretDecryptor(encryptionKey)
+    val plexProvider = PlexMediaServerProvider(httpClientEngineFactory = { plexServerEngine })
+    val registry =
+        MediaServerRegistry(
             mediaServerRepository = serverRepo,
-            secretDecryptor = mediaServerSecretDecryptor(encryptionKey),
+            providers = mapOf(plexProvider.serverType to plexProvider),
+            mediaServersConfig = mediaServersConfig,
+            runtimeFactory =
+                ServerRuntimeFactory { provider, runtimeKey, options, targetServerId, onServerIdResolved ->
+                    ServerInstanceRuntime(
+                        provider = provider,
+                        options = options,
+                        databaseHandle = handle,
+                        sessionConfig = SessionConfig(),
+                        mediaServerRepository = serverRepo,
+                        secretDecryptor = secretDecryptor,
+                        clock = { nowMs.get() },
+                        targetServerId = targetServerId,
+                        runtimeKey = runtimeKey,
+                        onServerIdResolved = onServerIdResolved,
+                    )
+                },
+        )
+    val statusService =
+        MediaServerStatusService(
+            mediaServerRegistry = registry,
+            mediaServerRepository = serverRepo,
+            userRepository = userRepo,
+            encryptionKey = encryptionKey,
+        )
+    val onboardingService =
+        MediaServerOnboardingService(
+            mediaServerRegistry = registry,
+            mediaServerRepository = serverRepo,
+            encryptionKey = encryptionKey,
+            clock = { nowMs.get() },
+            dnsResolver = DnsResolver { listOf(InetAddress.getByName("192.168.1.50")) },
         )
     val oauthClient =
         PlexOAuthClient(
@@ -227,27 +278,23 @@ private fun createOAuthHarness(
         )
     val oauthService =
         PlexOAuthService(
-            plexConfig = plexConfig,
             oauthClient = oauthClient,
-            mediaServerRepository = serverRepo,
-            runtimeManager = runtimeManager,
-            encryptionKey = encryptionKey,
+            onboarding = onboardingService,
             clock = { nowMs.get() },
             dnsResolver = DnsResolver { listOf(InetAddress.getByName("192.168.1.50")) },
         )
     val artworkProxyService =
         ArtworkProxyService(
-            adapter = runtimeManager.adapter,
+            adapterResolver = registry,
             userRepository = userRepo,
             externalAvatarClient = createAvatarHttpClient(engine = MockEngine { respond(ByteArray(0), HttpStatusCode.NotFound) }),
-            plexBaseUrlProvider = { runtimeManager.currentBaseUrl() },
             dnsResolver = DnsResolver { listOf(InetAddress.getByName("93.184.216.34")) },
         )
     val appConfig =
         AppConfig(
             server = ServerConfig(host = "127.0.0.1", port = 8080),
             database = DatabaseConfig.Sqlite(dbPath),
-            plex = plexConfig,
+            mediaServers = mediaServersConfig,
             session = SessionConfig(),
             auth = authConfig,
             security = SecurityConfig(encryptionKey = encryptionKey),
@@ -256,8 +303,11 @@ private fun createOAuthHarness(
         tempDir = dir,
         dbHandle = handle,
         serverRepo = serverRepo,
+        userRepo = userRepo,
         authService = authService,
-        runtimeManager = runtimeManager,
+        registry = registry,
+        statusService = statusService,
+        onboardingService = onboardingService,
         oauthService = oauthService,
         artworkProxyService = artworkProxyService,
         appConfig = appConfig,
@@ -290,24 +340,24 @@ private fun ApplicationTestBuilder.setupApp(harness: OAuthTestHarness) {
             authService = harness.authService,
             artworkProxyService = harness.artworkProxyService,
             plexOAuthService = harness.oauthService,
+            mediaServerRegistry = harness.registry,
+            mediaServerStatusService = harness.statusService,
+            mediaServerOnboardingService = harness.onboardingService,
         )
     }
 }
 
 class PlexOAuthRoutesTest :
     FunSpec({
-        test("enforces ADMIN RBAC on all /api/v1/admin/plex/* endpoints") {
+        test("enforces ADMIN RBAC on all /api/v1/admin/plex/* endpoints and removed singleton status returns 404") {
             createOAuthHarness().use { harness ->
-                val (_, userKey) = seedKeys(harness)
+                val (adminKey, userKey) = seedKeys(harness)
                 testApplication {
                     setupApp(harness)
 
-                    client.get("/api/v1/admin/plex/status").status shouldBe HttpStatusCode.Unauthorized
                     client.post("/api/v1/admin/plex/oauth/start").status shouldBe HttpStatusCode.Unauthorized
+                    client.get("/api/v1/admin/plex/status") { header("X-Api-Key", adminKey) }.status shouldBe HttpStatusCode.NotFound
 
-                    client
-                        .get("/api/v1/admin/plex/status") { header("X-Api-Key", userKey) }
-                        .status shouldBe HttpStatusCode.Forbidden
                     client
                         .post("/api/v1/admin/plex/oauth/start") { header("X-Api-Key", userKey) }
                         .status shouldBe HttpStatusCode.Forbidden
@@ -327,22 +377,21 @@ class PlexOAuthRoutesTest :
             }
         }
 
-        test("completes full PIN OAuth flow, encrypts token at rest, hot-reloads runtime, and never leaks raw tokens") {
+        test("completes full PIN OAuth flow, encrypts token at rest, activates runtime, and never leaks raw tokens") {
             var authorized = false
             createOAuthHarness(pinAuthorized = { authorized }).use { harness ->
                 val (adminKey, _) = seedKeys(harness)
                 testApplication {
                     setupApp(harness)
 
-                    // Initial status: NOT_CONFIGURED
+                    // Initial /api/v1/admin/servers has no configured servers
                     val initialResp =
-                        client.get("/api/v1/admin/plex/status") { header("X-Api-Key", adminKey) }
+                        client.get("/api/v1/admin/servers") { header("X-Api-Key", adminKey) }
                     initialResp.status shouldBe HttpStatusCode.OK
-                    val initialStatus = MiruJson.decodeFromString<PlexConnectionStatus>(initialResp.bodyAsText())
-                    initialStatus.configured shouldBe false
-                    initialStatus.credentialSource shouldBe CredentialSource.NOT_CONFIGURED
+                    val initialStatus = MiruJson.decodeFromString<AdminServersResponse>(initialResp.bodyAsText())
+                    initialStatus.servers shouldHaveSize 0
+                    initialStatus.activeCount shouldBe 0
                     initialStatus.encryptionKeyConfigured shouldBe true
-                    initialStatus.reachable shouldBe false
 
                     // Start PIN
                     val startResp =
@@ -386,7 +435,7 @@ class PlexOAuthRoutesTest :
                     discovered.servers shouldHaveSize 1
                     discovered.servers.single().machineId shouldBe "mach-plex-1"
 
-                    // Select server & hot-reload
+                    // Select server & activate dynamic runtime
                     val selectResp =
                         client.post("/api/v1/admin/plex/oauth/select") {
                             header("X-Api-Key", adminKey)
@@ -408,9 +457,10 @@ class PlexOAuthRoutesTest :
                     val selected = MiruJson.decodeFromString<PlexSelectServerResponse>(selectBody)
                     selected.saved shouldBe true
                     selected.hotReloaded shouldBe true
-                    selected.envOverrideActive shouldBe false
                     selected.credentialSource shouldBe CredentialSource.STORED_ENCRYPTED
                     selected.baseUrl shouldBe MOCK_SERVER_URL
+                    selected.serverId.shouldNotBeNull()
+                    selected.slug shouldBe "living-room-plex"
 
                     // Verify DB has encrypted token + clientIdentifier
                     val dbServer = harness.serverRepo.findByMachineId("mach-plex-1").shouldBeRight().shouldNotBeNull()
@@ -423,28 +473,29 @@ class PlexOAuthRoutesTest :
                     dbServer.clientIdentifier.shouldNotBeNull()
                     dbServer.toString() shouldNotContain encToken
 
-                    // Verify runtime manager is hot-reloaded and /status reports reachable
-                    harness.runtimeManager.isConfigured() shouldBe true
-                    harness.runtimeManager.currentBaseUrl() shouldBe MOCK_SERVER_URL
+                    // Verify dynamic runtime is active and /api/v1/admin/servers reports reachable
+                    val activeRuntime = harness.registry.runtimeForServerId(dbServer.id).shouldNotBeNull()
+                    activeRuntime.isConfigured() shouldBe true
+                    activeRuntime.currentBaseUrl() shouldBe MOCK_SERVER_URL
 
                     val finalStatusResp =
-                        client.get("/api/v1/admin/plex/status") { header("X-Api-Key", adminKey) }
+                        client.get("/api/v1/admin/servers") { header("X-Api-Key", adminKey) }
                     finalStatusResp.status shouldBe HttpStatusCode.OK
-                    val finalStatus = MiruJson.decodeFromString<PlexConnectionStatus>(finalStatusResp.bodyAsText())
-                    finalStatus.configured shouldBe true
-                    finalStatus.credentialSource shouldBe CredentialSource.STORED_ENCRYPTED
-                    finalStatus.reachable shouldBe true
-                    finalStatus.serverName shouldBe "Living Room Plex"
-                    finalStatus.baseUrl shouldBe MOCK_SERVER_URL
+                    val finalStatus = MiruJson.decodeFromString<AdminServersResponse>(finalStatusResp.bodyAsText())
+                    finalStatus.activeCount shouldBe 1
+                    val srvDto = finalStatus.servers.single()
+                    srvDto.configured shouldBe true
+                    srvDto.credentialSource shouldBe CredentialSource.STORED_ENCRYPTED
+                    srvDto.envManaged shouldBe false
+                    srvDto.reachable shouldBe true
+                    srvDto.name shouldBe "Living Room Plex"
+                    srvDto.baseUrl shouldBe MOCK_SERVER_URL
                 }
             }
         }
 
         test("rejects selectServer with 400 ProblemDetails when MIRU_ENCRYPTION_KEY is missing") {
-            createOAuthHarness(
-                plexConfig = PlexConfig(websocketEnabled = false),
-                encryptionKey = null,
-            ).use { harness ->
+            createOAuthHarness(encryptionKey = null).use { harness ->
                 val (adminKey, _) = seedKeys(harness)
                 testApplication {
                     setupApp(harness)
@@ -477,43 +528,41 @@ class PlexOAuthRoutesTest :
             }
         }
 
-        test("preserves ENV_OVERRIDE precedence and reports hotReloaded=false on select") {
+        test("rejects OAuth select with 409 Conflict when target server is env-managed via MEDIA_SERVER_<KEY>_*") {
             val envConfig =
-                PlexConfig(
-                    baseUrl = "http://env-plex.local:32400",
-                    token = "env-override-token",
+                MediaServersConfig(
                     websocketEnabled = false,
+                    servers =
+                        listOf(
+                            DeclaredMediaServerConfig(
+                                key = "HOME",
+                                serverType = "plex",
+                                baseUrl = "http://env-plex.local:32400",
+                                token = "env-override-token",
+                            ),
+                        ),
                 )
-            createOAuthHarness(plexConfig = envConfig).use { harness ->
-                harness.runtimeManager.initialize().shouldBeRight() shouldBe true
+            createOAuthHarness(
+                mediaServersConfig = envConfig,
+                expectedTokenByHost = mapOf("env-plex.local:32400" to "env-override-token"),
+                machineIdByHost = mapOf("env-plex.local:32400" to "mach-plex-1"),
+                friendlyNameByHost = mapOf("env-plex.local:32400" to "Living Room Plex"),
+            ).use { harness ->
+                harness.registry.bootConfiguredServers()
                 val (adminKey, _) = seedKeys(harness)
                 testApplication {
                     setupApp(harness)
 
-                    val status =
-                        MiruJson.decodeFromString<PlexConnectionStatus>(
-                            client.get("/api/v1/admin/plex/status") { header("X-Api-Key", adminKey) }.bodyAsText(),
+                    val adminServers =
+                        MiruJson.decodeFromString<AdminServersResponse>(
+                            client.get("/api/v1/admin/servers") { header("X-Api-Key", adminKey) }.bodyAsText(),
                         )
-                    status.credentialSource shouldBe CredentialSource.ENV_OVERRIDE
-                    status.reachable shouldBe true
-                    status.baseUrl shouldBe "http://env-plex.local:32400"
-
-                    val encryptedOld =
-                        CredentialCrypto
-                            .encrypt("old-stored-token", ENCRYPTION_KEY, CredentialPurpose.MEDIA_SERVER_TOKEN, recordId = "mach-old-env")
-                            .shouldBeRight()
-                    harness.serverRepo.upsert(
-                        app.hononeko.miru.persistence.model.MediaServerRecord(
-                            id = "srv-old-env",
-                            name = "Old Stored Plex",
-                            serverType = "plex",
-                            machineId = "mach-old-env",
-                            baseUrl = "http://old-plex.local:32400",
-                            encryptedToken = encryptedOld,
-                            createdAtMs = 1_000L,
-                            updatedAtMs = 1_000L,
-                        ),
-                    ).shouldBeRight()
+                    val envServer = adminServers.servers.single()
+                    envServer.credentialSource shouldBe CredentialSource.ENV_OVERRIDE
+                    envServer.envManaged shouldBe true
+                    envServer.envKey shouldBe "HOME"
+                    envServer.reachable shouldBe true
+                    envServer.baseUrl shouldBe "http://env-plex.local:32400"
 
                     val start =
                         MiruJson.decodeFromString<PlexOAuthStartResponse>(
@@ -535,14 +584,9 @@ class PlexOAuthRoutesTest :
                                 ),
                             )
                         }
-                    selectResp.status shouldBe HttpStatusCode.OK
-                    val selected = MiruJson.decodeFromString<PlexSelectServerResponse>(selectResp.bodyAsText())
-                    selected.saved shouldBe true
-                    selected.hotReloaded shouldBe false
-                    selected.envOverrideActive shouldBe true
-                    selected.credentialSource shouldBe CredentialSource.ENV_OVERRIDE
-                    harness.runtimeManager.currentBaseUrl() shouldBe "http://env-plex.local:32400"
-                    harness.serverRepo.findById("srv-old-env").shouldBeRight()?.encryptedToken.shouldBeNull()
+                    selectResp.status shouldBe HttpStatusCode.Conflict
+                    val problem = MiruJson.decodeFromString<ProblemDetails>(selectResp.bodyAsText())
+                    problem.detail shouldContain "MEDIA_SERVER_HOME_*"
                 }
             }
         }
@@ -594,11 +638,8 @@ class PlexOAuthRoutesTest :
                     }
                 val edgeOAuth =
                     PlexOAuthService(
-                        plexConfig = harness.appConfig.plex,
                         oauthClient = PlexOAuthClient(httpClient = createPlexHttpClient(edgeTvEngine), clock = { nowMs.get() }),
-                        mediaServerRepository = harness.serverRepo,
-                        runtimeManager = harness.runtimeManager,
-                        encryptionKey = harness.appConfig.security.encryptionKey,
+                        onboarding = harness.onboardingService,
                         clock = { nowMs.get() },
                         dnsResolver = DnsResolver { listOf(InetAddress.getByName("192.168.1.50")) },
                     )
@@ -703,7 +744,7 @@ class PlexOAuthRoutesTest :
             }
         }
 
-        test("reports status for inactive runtime, missing encryption key on stored server, and unreachable server") {
+        test("reports unreachable status on /api/v1/admin/servers for stored server when upstream is down") {
             createOAuthHarness(plexServerReachable = { false }).use { harness ->
                 val (adminKey, _) = seedKeys(harness)
                 val encrypted =
@@ -712,7 +753,7 @@ class PlexOAuthRoutesTest :
                         .shouldBeRight()
                 harness.serverRepo
                     .upsert(
-                        app.hononeko.miru.persistence.model.MediaServerRecord(
+                        MediaServerRecord(
                             id = "srv-status",
                             name = "Stored Plex",
                             serverType = "plex",
@@ -725,54 +766,28 @@ class PlexOAuthRoutesTest :
                         ),
                     ).shouldBeRight()
 
-                val noKeyOAuth =
-                    PlexOAuthService(
-                        plexConfig = PlexConfig(websocketEnabled = false),
-                        oauthClient =
-                            PlexOAuthClient(
-                                httpClient = createPlexHttpClient(engine = MockEngine { error("unused") }),
-                            ),
-                        mediaServerRepository = harness.serverRepo,
-                        runtimeManager = harness.runtimeManager,
-                        encryptionKey = null,
-                    )
-
-                noKeyOAuth.getConnectionStatus().shouldBeRight().let { st ->
-                    st.configured shouldBe true
-                    st.credentialSource shouldBe CredentialSource.STORED_ENCRYPTED
-                    st.encryptionKeyConfigured shouldBe false
-                    st.reachable shouldBe false
-                }
-
-                // Encrypted server stored, encryption key configured, but runtimeManager is inactive
-                harness.oauthService.getConnectionStatus().shouldBeRight().let { st ->
-                    st.configured shouldBe true
-                    st.encryptionKeyConfigured shouldBe true
-                    st.reachable shouldBe false
-                }
-
-                // Active runtime where checkHealth fails
                 testApplication {
                     setupApp(harness)
-                    harness.runtimeManager.initialize().shouldBeRight() shouldBe true
-                    val body = client.get("/api/v1/admin/plex/status") { header("X-Api-Key", adminKey) }.bodyAsText()
-                    val status = MiruJson.decodeFromString<PlexConnectionStatus>(body)
-                    status.configured shouldBe true
-                    status.reachable shouldBe false
+                    harness.registry.bootConfiguredServers()
+                    val body = client.get("/api/v1/admin/servers") { header("X-Api-Key", adminKey) }.bodyAsText()
+                    val adminServers = MiruJson.decodeFromString<AdminServersResponse>(body)
+                    val srv = adminServers.servers.single()
+                    srv.configured shouldBe true
+                    srv.reachable shouldBe false
+                    srv.credentialSource shouldBe CredentialSource.STORED_ENCRYPTED
                 }
             }
         }
 
-        test("switching to a different Plex server via OAuth activates the new server, survives restart, and preserves history") {
-            val dir = Files.createTempDirectory("miru-plex-switch-test-")
-            val dbPath = dir.resolve("switch-oauth.db").toString()
+        test("connecting a second Plex server via OAuth keeps BOTH servers active concurrently and survives restart") {
+            val dir = Files.createTempDirectory("miru-plex-multi-oauth-test-")
+            val dbPath = dir.resolve("multi-oauth.db").toString()
             val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dbPath)).shouldBeRight()
             val nowMs = AtomicLong(1_700_000_000_000L)
             val serverRepo = ExposedMediaServerRepository(handle)
             val userRepo = ExposedUserRepository(handle)
             val libraryRepo = ExposedLibraryRepository(handle)
             val historyRepo = ExposedPlaybackHistoryRepository(handle)
-            val plexConfig = PlexConfig(websocketEnabled = false)
             val authConfig = AuthConfig(mode = AuthMode.LOCAL, sessionSecret = SESSION_SECRET)
             val authService =
                 AuthService(
@@ -868,35 +883,61 @@ class PlexOAuthRoutesTest :
                     }
                 }
 
-            val runtimeManager =
-                ServerInstanceRuntime(
-                    provider = PlexMediaServerProvider(httpClientEngineFactory = { plexServerEngine }),
-                    options = plexConfig.toRuntimeOptions(),
-                    databaseHandle = handle,
-                    sessionConfig = SessionConfig(),
+            val mediaServersConfig = MediaServersConfig(websocketEnabled = false)
+            val multiDecryptor = mediaServerSecretDecryptor(ENCRYPTION_KEY)
+            val multiPlexProvider = PlexMediaServerProvider(httpClientEngineFactory = { plexServerEngine })
+            val multiRuntimeFactory =
+                ServerRuntimeFactory { provider, runtimeKey, options, targetServerId, onServerIdResolved ->
+                    ServerInstanceRuntime(
+                        provider = provider,
+                        options = options,
+                        databaseHandle = handle,
+                        sessionConfig = SessionConfig(),
+                        mediaServerRepository = serverRepo,
+                        secretDecryptor = multiDecryptor,
+                        clock = { nowMs.get() },
+                        targetServerId = targetServerId,
+                        runtimeKey = runtimeKey,
+                        onServerIdResolved = onServerIdResolved,
+                    )
+                }
+            val registry =
+                MediaServerRegistry(
                     mediaServerRepository = serverRepo,
-                    secretDecryptor = mediaServerSecretDecryptor(ENCRYPTION_KEY),
-                    clock = { nowMs.get() },
+                    providers = mapOf(multiPlexProvider.serverType to multiPlexProvider),
+                    mediaServersConfig = mediaServersConfig,
+                    runtimeFactory = multiRuntimeFactory,
                 )
-            val oauthService =
-                PlexOAuthService(
-                    plexConfig = plexConfig,
-                    oauthClient = PlexOAuthClient(createPlexHttpClient(plexTvEngine), clock = { nowMs.get() }),
+            val statusService =
+                MediaServerStatusService(
+                    mediaServerRegistry = registry,
                     mediaServerRepository = serverRepo,
-                    runtimeManager = runtimeManager,
+                    userRepository = userRepo,
+                    encryptionKey = ENCRYPTION_KEY,
+                )
+            val onboardingService =
+                MediaServerOnboardingService(
+                    mediaServerRegistry = registry,
+                    mediaServerRepository = serverRepo,
                     encryptionKey = ENCRYPTION_KEY,
                     clock = { nowMs.get() },
                     dnsResolver = DnsResolver { listOf(InetAddress.getByName("192.168.1.50")) },
                 )
-            val registry = MediaServerRegistry(listOf(runtimeManager), serverRepo)
-            val statusService = MediaServerStatusService(registry, serverRepo, userRepo)
+            val oauthService =
+                PlexOAuthService(
+                    oauthClient = PlexOAuthClient(createPlexHttpClient(plexTvEngine), clock = { nowMs.get() }),
+                    onboarding = onboardingService,
+                    clock = { nowMs.get() },
+                    dnsResolver = DnsResolver { listOf(InetAddress.getByName("192.168.1.50")) },
+                )
             val appConfig =
                 AppConfig(
                     server = ServerConfig(host = "127.0.0.1", port = 8080),
                     database = DatabaseConfig.Sqlite(dbPath),
-                    plex = plexConfig,
+                    mediaServers = mediaServersConfig,
                     session = SessionConfig(),
                     auth = authConfig,
+                    security = SecurityConfig(encryptionKey = ENCRYPTION_KEY),
                 )
 
             try {
@@ -912,6 +953,7 @@ class PlexOAuthRoutesTest :
                             plexOAuthService = oauthService,
                             mediaServerRegistry = registry,
                             mediaServerStatusService = statusService,
+                            mediaServerOnboardingService = onboardingService,
                         )
                     }
 
@@ -936,8 +978,6 @@ class PlexOAuthRoutesTest :
                     selectedA.machineId shouldBe "mach-plex-a"
                     selectedA.baseUrl shouldBe urlA
                     selectedA.hotReloaded shouldBe true
-                    runtimeManager.currentBaseUrl() shouldBe urlA
-                    runtimeManager.currentMachineId() shouldBe "mach-plex-a"
 
                     // Seed user, library section, and playback history on Plex Alpha
                     val srvA = serverRepo.findByMachineId("mach-plex-a").shouldBeRight().shouldNotBeNull()
@@ -979,7 +1019,7 @@ class PlexOAuthRoutesTest :
                         ),
                     ).shouldBeRight()
 
-                    // 2. Advance clock and switch to Plex Beta via a second OAuth flow
+                    // 2. Connect Plex Beta via a second OAuth flow — BOTH Plex servers remain active concurrently!
                     nowMs.addAndGet(5_000L)
                     val startB =
                         MiruJson.decodeFromString<PlexOAuthStartResponse>(
@@ -1004,42 +1044,33 @@ class PlexOAuthRoutesTest :
                     selectedB.machineId shouldBe "mach-plex-b"
                     selectedB.baseUrl shouldBe urlB
 
-                    // Immediately active runtime must be Plex Beta
-                    runtimeManager.currentBaseUrl() shouldBe urlB
-                    runtimeManager.currentMachineId() shouldBe "mach-plex-b"
+                    // Both runtimes are active simultaneously
+                    registry.runtimes shouldHaveSize 2
 
-                    val statusB =
-                        MiruJson.decodeFromString<PlexConnectionStatus>(
-                            client.get("/api/v1/admin/plex/status") { header("X-Api-Key", adminKey) }.bodyAsText(),
-                        )
-                    statusB.configured shouldBe true
-                    statusB.reachable shouldBe true
-                    statusB.serverName shouldBe "Plex Beta"
-                    statusB.machineId shouldBe "mach-plex-b"
-                    statusB.baseUrl shouldBe urlB
-
-                    // /api/v1/servers and /api/v1/admin/servers report only Plex Beta as configured=true, and Alpha as historical
                     val pubServers =
                         MiruJson.decodeFromString<MediaServersResponse>(
                             client.get("/api/v1/servers") { header("X-Api-Key", adminKey) }.bodyAsText(),
                         )
-                    pubServers.servers.filter { it.configured }.map { it.name } shouldBe listOf("Plex Beta")
-                    pubServers.servers.first { it.id == srvA.id }.configured shouldBe false
+                    pubServers.servers.filter { it.configured }.map { it.name } shouldContainExactlyInAnyOrder
+                        listOf("Plex Alpha", "Plex Beta")
 
                     val admServers =
                         MiruJson.decodeFromString<AdminServersResponse>(
                             client.get("/api/v1/admin/servers") { header("X-Api-Key", adminKey) }.bodyAsText(),
                         )
-                    admServers.servers.filter { it.configured }.map { it.machineId } shouldBe listOf("mach-plex-b")
-                    admServers.servers.first { it.id == srvA.id }.let { oldRow ->
-                        oldRow.configured shouldBe false
-                        oldRow.credentialSource shouldBe CredentialSource.NOT_CONFIGURED
-                        oldRow.statusMessage shouldBe "Historical or unconfigured server record"
-                    }
+                    admServers.activeCount shouldBe 2
+                    admServers.servers.filter { it.configured && it.reachable }.map { it.machineId } shouldContainExactlyInAnyOrder
+                        listOf("mach-plex-a", "mach-plex-b")
 
-                    // Plex Alpha's row, history, users, and libraries remain intact; only its stored credential was cleared
+                    // Both stored tokens and Alpha's history/users/libraries remain intact
                     val srvAAfter = serverRepo.findById(srvA.id).shouldBeRight().shouldNotBeNull()
-                    srvAAfter.encryptedToken.shouldBeNull()
+                    CredentialCrypto
+                        .decrypt(
+                            srvAAfter.encryptedToken.shouldNotBeNull(),
+                            ENCRYPTION_KEY,
+                            CredentialPurpose.MEDIA_SERVER_TOKEN,
+                            recordId = "mach-plex-a",
+                        ).shouldBeRight() shouldBe tokenA
                     val srvB = serverRepo.findByMachineId("mach-plex-b").shouldBeRight().shouldNotBeNull()
                     CredentialCrypto
                         .decrypt(
@@ -1053,24 +1084,21 @@ class PlexOAuthRoutesTest :
                     historyRepo.query(HistoryFilter(serverId = srvA.id)).shouldBeRight().totalCount shouldBe 1L
                 }
 
-                // 3. Simulating restart: fresh ServerInstanceRuntime initializes to Plex Beta
-                val restartedRuntime =
-                    ServerInstanceRuntime(
-                        provider = PlexMediaServerProvider(httpClientEngineFactory = { plexServerEngine }),
-                        options = plexConfig.toRuntimeOptions(),
-                        databaseHandle = handle,
-                        sessionConfig = SessionConfig(),
+                // 3. Simulating restart: fresh MediaServerRegistry boots BOTH stored Plex servers concurrently
+                val restartedRegistry =
+                    MediaServerRegistry(
                         mediaServerRepository = serverRepo,
-                        secretDecryptor = mediaServerSecretDecryptor(ENCRYPTION_KEY),
-                        clock = { nowMs.get() },
+                        providers = mapOf(multiPlexProvider.serverType to multiPlexProvider),
+                        mediaServersConfig = mediaServersConfig,
+                        runtimeFactory = multiRuntimeFactory,
                     )
                 try {
-                    restartedRuntime.initialize().shouldBeRight() shouldBe true
-                    restartedRuntime.currentBaseUrl() shouldBe urlB
-                    restartedRuntime.currentMachineId() shouldBe "mach-plex-b"
-                    restartedRuntime.adapter.checkHealth().shouldBeRight().machineIdentifier shouldBe "mach-plex-b"
+                    restartedRegistry.bootConfiguredServers()
+                    restartedRegistry.runtimes shouldHaveSize 2
+                    restartedRegistry.runtimes.map { it.currentMachineId() } shouldContainExactlyInAnyOrder
+                        listOf("mach-plex-a", "mach-plex-b")
                 } finally {
-                    restartedRuntime.stop()
+                    restartedRegistry.stop()
                 }
             } finally {
                 runCatching { kotlinx.coroutines.runBlocking { registry.stop() } }
@@ -1079,8 +1107,11 @@ class PlexOAuthRoutesTest :
             }
         }
 
-        test("POST /api/v1/admin/plex/oauth/select validates externalUrl, persists it, exposes it on status, and preserves when omitted") {
-            createOAuthHarness(plexConfig = PlexConfig(websocketEnabled = false)).use { harness ->
+        test(
+            "POST /api/v1/admin/plex/oauth/select validates externalUrl, persists it, " +
+                "exposes it on /admin/servers, and preserves when omitted",
+        ) {
+            createOAuthHarness().use { harness ->
                 val (adminKey, _) = seedKeys(harness)
 
                 testApplication {
@@ -1132,11 +1163,11 @@ class PlexOAuthRoutesTest :
                         }
                     validSelect.status shouldBe HttpStatusCode.OK
 
-                    val statusAfterSet =
-                        MiruJson.decodeFromString<PlexConnectionStatus>(
-                            client.get("/api/v1/admin/plex/status") { header("X-Api-Key", adminKey) }.bodyAsText(),
+                    val adminAfterSet =
+                        MiruJson.decodeFromString<AdminServersResponse>(
+                            client.get("/api/v1/admin/servers") { header("X-Api-Key", adminKey) }.bodyAsText(),
                         )
-                    statusAfterSet.externalUrl shouldBe "https://plex.example.com"
+                    adminAfterSet.servers.single().externalUrl shouldBe "https://plex.example.com"
 
                     // Reconnect without externalUrl must preserve existing externalUrl
                     val startAgain =

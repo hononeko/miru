@@ -32,6 +32,7 @@
 		validateTautulliImportFile
 	} from '$api/client';
 	import type {
+		AdminServersResponse,
 		AdminServerStatusDto,
 		ApiKeyResponse,
 		DisconnectServerResponse,
@@ -39,11 +40,10 @@
 		GuardrailRuleDto,
 		GuardrailRuleType,
 		HealthResponse,
-		JellyfinConnectionStatus,
 		JellyfinQuickConnectPollResponse,
 		MiruRole,
 		PlexConnectionOptionDto,
-		PlexConnectionStatus,
+		PlexCredentialSource,
 		PlexDiscoveredServerDto,
 		PlexSelectServerResponse,
 		ProblemDetails,
@@ -180,9 +180,7 @@
 		apiKeys: ApiKeyResponse[];
 		health: HealthResponse | null;
 		readiness: ReadinessResponse | null;
-		plexStatus: PlexConnectionStatus | null;
-		jellyfinStatus: JellyfinConnectionStatus | null;
-		adminServers: AdminServerStatusDto[];
+		adminServersResponse: AdminServersResponse | null;
 		guardrails: GuardrailRuleDto[];
 		guardrailError: string | null;
 	}
@@ -237,14 +235,12 @@
 		enabled: !legacyAccountsRedirect,
 		fallbackError: 'Failed to load admin console',
 		fetcher: async (signal) => {
-			const [keyRes, healthRes, readyRes, plexRes, jellyfinRes, srvRes, guardrailsRes] =
+			const [keyRes, healthRes, readyRes, srvRes, guardrailsRes] =
 				await Promise.all([
 					api.GET('/api/v1/admin/api-keys', { signal }),
 					api.GET('/healthz', { signal }),
 					api.GET('/readyz', { signal }),
-					api.GET('/api/v1/admin/plex/status', { signal }),
-					api.GET('/api/v1/admin/jellyfin/status', { signal }).catch(() => ({ data: undefined })),
-					api.GET('/api/v1/admin/servers', { signal }).catch(() => ({ data: undefined })),
+					api.GET('/api/v1/admin/servers', { signal }),
 					api.GET('/api/v1/admin/guardrails', { signal })
 				]);
 			let nextGuardrailError: string | null = null;
@@ -258,9 +254,7 @@
 				apiKeys: unwrap(keyRes).apiKeys,
 				health: healthRes.data ?? null,
 				readiness: readyRes.data ?? null,
-				plexStatus: plexRes.data ?? null,
-				jellyfinStatus: jellyfinRes?.data ?? null,
-				adminServers: Array.isArray(srvRes?.data?.servers) ? srvRes.data.servers : [],
+				adminServersResponse: srvRes.data ?? null,
 				guardrails: nextGuardrails,
 				guardrailError: nextGuardrailError
 			};
@@ -345,9 +339,63 @@
 	const releaseGitHubHref = $derived(
 		safeHttpUrl(latestRelease?.htmlUrl) ?? 'https://github.com/hononeko/miru/releases'
 	);
-	const plexStatus = $derived(adminConsoleQuery.data?.plexStatus ?? null);
-	const jellyfinStatus = $derived(adminConsoleQuery.data?.jellyfinStatus ?? null);
-	const adminServers = $derived(adminConsoleQuery.data?.adminServers ?? []);
+	const adminServersResponse = $derived(adminConsoleQuery.data?.adminServersResponse ?? null);
+	const adminServers = $derived(adminServersResponse?.servers ?? []);
+	const encryptionKeyConfigured = $derived(adminServersResponse?.encryptionKeyConfigured ?? true);
+	const envManagedServers = $derived(adminServers.filter((srv) => isEnvManagedServer(srv)));
+	const displayAdminServers = $derived.by<AdminServerStatusDto[]>(() => {
+		if (!adminServersResponse) return [];
+		const list = [...adminServers];
+		if (!list.some((s) => s.serverType === 'plex')) {
+			list.push({
+				id: null,
+				slug: null,
+				name: 'Plex',
+				serverType: 'plex',
+				configured: false,
+				credentialSource: 'NOT_CONFIGURED',
+				envManaged: false,
+				envKey: null,
+				machineId: null,
+				baseUrl: null,
+				externalUrl: null,
+				pollIntervalSeconds: null,
+				reachable: false,
+				websocketEnabled: false,
+				websocketState: 'DISCONNECTED',
+				statusMessage: null,
+				lastCheckedAtMs: null,
+				canDisconnect: false,
+				canRemove: false,
+				dataSummary: null
+			});
+		}
+		if (!list.some((s) => s.serverType === 'jellyfin')) {
+			list.push({
+				id: null,
+				slug: null,
+				name: 'Jellyfin',
+				serverType: 'jellyfin',
+				configured: false,
+				credentialSource: 'NOT_CONFIGURED',
+				envManaged: false,
+				envKey: null,
+				machineId: null,
+				baseUrl: null,
+				externalUrl: null,
+				pollIntervalSeconds: null,
+				reachable: false,
+				websocketEnabled: false,
+				websocketState: 'DISCONNECTED',
+				statusMessage: null,
+				lastCheckedAtMs: null,
+				canDisconnect: false,
+				canRemove: false,
+				dataSummary: null
+			});
+		}
+		return list;
+	});
 	const guardrails = $derived(adminConsoleQuery.data?.guardrails ?? []);
 	const auditEntries = $derived(auditQuery.data?.items ?? []);
 	const auditTotalCount = $derived(auditQuery.data?.totalCount ?? 0);
@@ -392,7 +440,7 @@
 		envManaged: boolean,
 		excludeRemove = false
 	): ActionMenuItem[] {
-		if (!srv.id) return [];
+		if (!srv.id || envManaged) return [];
 		const items: ActionMenuItem[] = [
 			{
 				id: 'edit-external-url',
@@ -402,28 +450,26 @@
 				onselect: () => openEditExternalUrlSheet(srv)
 			}
 		];
-		if (!envManaged) {
-			if (srv.canDisconnect) {
-				items.push({
-					id: 'disconnect',
-					label: 'Disconnect',
-					icon: Unplug,
-					separatorBefore: true,
-					opensDialog: true,
-					onselect: () => openDisconnectSheet(srv)
-				});
-			}
-			if (srv.canRemove && !excludeRemove) {
-				items.push({
-					id: 'remove',
-					label: 'Remove',
-					icon: Trash2,
-					tone: 'danger',
-					separatorBefore: true,
-					opensDialog: true,
-					onselect: () => openRemoveSheet(srv)
-				});
-			}
+		if (srv.canDisconnect) {
+			items.push({
+				id: 'disconnect',
+				label: 'Disconnect',
+				icon: Unplug,
+				separatorBefore: true,
+				opensDialog: true,
+				onselect: () => openDisconnectSheet(srv)
+			});
+		}
+		if (srv.canRemove && !excludeRemove) {
+			items.push({
+				id: 'remove',
+				label: 'Remove',
+				icon: Trash2,
+				tone: 'danger',
+				separatorBefore: true,
+				opensDialog: true,
+				onselect: () => openRemoveSheet(srv)
+			});
 		}
 		return items;
 	}
@@ -1111,11 +1157,12 @@
 		}
 	}
 
-	function openJellyfinWizard(reconnecting = false) {
+	function openJellyfinWizard(reconnecting = false, server?: AdminServerStatusDto) {
 		stopJellyfinTimers();
 		jellyfinWizardReconnecting = reconnecting;
-		jellyfinUrlInput = jellyfinStatus?.baseUrl ?? '';
-		jellyfinExternalUrlInput = jellyfinStatus?.externalUrl ?? '';
+		const existing = server ?? adminServers.find((s) => s.serverType === 'jellyfin' && s.configured) ?? null;
+		jellyfinUrlInput = existing?.baseUrl ?? '';
+		jellyfinExternalUrlInput = existing?.externalUrl ?? '';
 		jellyfinWizardError = null;
 		jellyfinAttemptId = null;
 		jellyfinCode = '';
@@ -1257,7 +1304,7 @@
 		return 'Remote';
 	}
 
-	function credentialSourceLabel(source: PlexConnectionStatus['credentialSource']): string {
+	function credentialSourceLabel(source: PlexCredentialSource): string {
 		switch (source) {
 			case 'ENV_OVERRIDE':
 				return 'Env override';
@@ -1309,10 +1356,7 @@
 	}
 
 	function isEnvManagedServer(server: AdminServerStatusDto): boolean {
-		if (server.credentialSource === 'ENV_OVERRIDE') return true;
-		if (server.serverType === 'plex' && plexStatus?.credentialSource === 'ENV_OVERRIDE') return true;
-		if (server.serverType === 'jellyfin' && jellyfinStatus?.credentialSource === 'ENV_OVERRIDE') return true;
-		return false;
+		return server.envManaged || server.credentialSource === 'ENV_OVERRIDE';
 	}
 
 	function hasAnotherConfiguredServerOfType(server: AdminServerStatusDto): boolean {
@@ -1565,20 +1609,6 @@
 							Media Servers &amp; Readiness
 						</h2>
 					</div>
-					{#if adminServers.length === 0 && plexStatus}
-						<div class="flex flex-wrap items-center gap-1.5">
-							<StatusBadge
-								tone={plexStatus.reachable ? 'success' : plexStatus.configured ? 'warning' : 'neutral'}
-							>
-								{plexStatus.reachable ? 'Connected' : plexStatus.configured ? 'Unreachable' : 'Not configured'}
-							</StatusBadge>
-							<Tag
-								tone={plexStatus.credentialSource === 'ENV_OVERRIDE' ? 'cyan' : 'neutral'}
-							>
-								{credentialSourceLabel(plexStatus.credentialSource)}
-							</Tag>
-						</div>
-					{/if}
 				</div>
 
 				{#if serverNotice}
@@ -1598,32 +1628,20 @@
 					</div>
 				{/if}
 
-				{#if adminServers.length > 0 || plexStatus || jellyfinStatus}
-					{#if plexStatus?.credentialSource === 'ENV_OVERRIDE'}
+				{#if adminServersResponse}
+					{#if envManagedServers.length > 0}
 						<div class="flex items-start gap-2.5 border-b border-border bg-cyan-soft/50 px-4 py-2.5 text-xs text-fg-secondary">
 							<AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-cyan-hi" />
 							<div>
-								<p class="font-heading font-semibold text-cyan-hi">Environment override active (PLEX_URL / PLEX_TOKEN)</p>
+								<p class="font-heading font-semibold text-cyan-hi">Environment-managed server configuration active (MEDIA_SERVER_*)</p>
 								<p class="mt-0.5 text-xs text-pretty">
-									You can still run Plex OAuth to save encrypted credentials in the database, but Miru will continue using environment variables until they are removed.
+									Servers declared via <code class="font-mono text-fg-primary">MEDIA_SERVER_&lt;KEY&gt;_*</code> are read-only in the Admin UI. Update or remove those environment variables to change them.
 								</p>
 							</div>
 						</div>
 					{/if}
 
-					{#if jellyfinStatus?.credentialSource === 'ENV_OVERRIDE'}
-						<div class="flex items-start gap-2.5 border-b border-border bg-cyan-soft/50 px-4 py-2.5 text-xs text-fg-secondary">
-							<AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-cyan-hi" />
-							<div>
-								<p class="font-heading font-semibold text-cyan-hi">Environment override active (JELLYFIN_URL / JELLYFIN_API_KEY)</p>
-								<p class="mt-0.5 text-xs text-pretty">
-									Jellyfin is managed via environment variables. Remove them to configure or reconnect Jellyfin from the Admin UI with Quick Connect.
-								</p>
-							</div>
-						</div>
-					{/if}
-
-					{#if (plexStatus && !plexStatus.encryptionKeyConfigured) || (jellyfinStatus && !jellyfinStatus.encryptionKeyConfigured)}
+					{#if !encryptionKeyConfigured}
 						<div class="flex items-start gap-2.5 border-b border-border bg-warning-soft px-4 py-2.5 text-xs text-fg-secondary">
 							<AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-warning" />
 							<div>
@@ -1636,9 +1654,9 @@
 					{/if}
 				{/if}
 
-				{#if adminServers.length > 0}
+				{#if displayAdminServers.length > 0}
 					<div class="divide-y divide-border">
-						{#each adminServers as srv (srv.id ?? `${srv.serverType}:${srv.name}`)}
+						{#each displayAdminServers as srv (srv.id ?? `${srv.serverType}:${srv.envKey ?? srv.name}`)}
 							{@const wsBadge = websocketReadinessBadge(srv)}
 							{@const connBadge = serverConnectionBadge(srv)}
 							{@const envManaged = isEnvManagedServer(srv)}
@@ -1656,7 +1674,7 @@
 										</StatusBadge>
 										<StatusBadge tone={wsBadge.tone}>{wsBadge.label}</StatusBadge>
 										<Tag
-											tone={srv.credentialSource === 'ENV_OVERRIDE' ? 'cyan' : 'neutral'}
+											tone={envManaged ? 'cyan' : 'neutral'}
 										>
 											{credentialSourceLabel(srv.credentialSource)}
 										</Tag>
@@ -1696,8 +1714,16 @@
 									{#if envManaged}
 										<Tag tone="cyan">Env managed</Tag>
 									{/if}
-									{#if srv.serverType === 'plex' && !secondaryHistorical}
-										<Button variant={srv.configured ? 'outline' : 'secondary'} size="sm" onclick={() => startPlexOAuthWizard(srv.configured)}>
+									{#if srv.serverType === 'plex' && !envManaged && !secondaryHistorical}
+										<Button
+											variant={srv.configured ? 'outline' : 'secondary'}
+											size="sm"
+											disabled={!encryptionKeyConfigured}
+											title={!encryptionKeyConfigured
+												? 'MIRU_ENCRYPTION_KEY must be configured (>= 32 characters)'
+												: undefined}
+											onclick={() => startPlexOAuthWizard(srv.configured)}
+										>
 											<Link2 class="h-3.5 w-3.5" />
 											{srv.configured ? 'Reconnect Plex' : 'Connect with Plex'}
 										</Button>
@@ -1705,11 +1731,11 @@
 										<Button
 											variant={srv.configured ? 'outline' : 'secondary'}
 											size="sm"
-											disabled={jellyfinStatus !== null && !jellyfinStatus.encryptionKeyConfigured}
-											title={jellyfinStatus && !jellyfinStatus.encryptionKeyConfigured
+											disabled={!encryptionKeyConfigured}
+											title={!encryptionKeyConfigured
 												? 'MIRU_ENCRYPTION_KEY must be configured (>= 32 characters)'
 												: undefined}
-											onclick={() => openJellyfinWizard(srv.configured)}
+											onclick={() => openJellyfinWizard(srv.configured, srv)}
 										>
 											<Link2 class="h-3.5 w-3.5" />
 											{srv.configured ? 'Reconnect Jellyfin' : 'Connect Jellyfin'}
@@ -1733,110 +1759,6 @@
 								</div>
 							</div>
 						{/each}
-					</div>
-				{:else if plexStatus || jellyfinStatus}
-					<div class="divide-y divide-border">
-						{#if plexStatus}
-							<div class="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
-								<div class="min-w-0">
-									<div class="flex flex-wrap items-center gap-1.5">
-										<p class="font-heading text-sm font-semibold text-fg-primary">
-											{plexStatus.serverName || (plexStatus.configured ? 'Plex Media Server' : 'No Plex server connected')}
-										</p>
-										<ServerBadge serverType="plex" compact />
-									</div>
-									{#if plexStatus.baseUrl}
-										<p class="mt-0.5 truncate font-mono text-xs text-fg-muted">
-											{#if plexStatus.externalUrl}
-												<span class="font-sans font-medium text-fg-secondary">Internal:</span>
-											{/if}
-											{plexStatus.baseUrl}{plexStatus.machineId ? ` · ${plexStatus.machineId}` : ''}
-										</p>
-										{#if plexStatus.externalUrl}
-											<p class="mt-0.5 truncate font-mono text-xs text-fg-muted">
-												<span class="font-sans font-medium text-fg-secondary">External:</span>
-												{plexStatus.externalUrl}
-											</p>
-										{/if}
-									{:else}
-										<p class="mt-0.5 text-xs text-fg-muted text-pretty">
-											Use Plex PIN OAuth to sign in and auto-discover your server without extracting X-Plex-Token manually.
-										</p>
-									{/if}
-									{#if plexStatus.statusMessage && !plexStatus.reachable}
-										<p class="mt-1 text-xs text-fg-secondary">{plexStatus.statusMessage}</p>
-									{/if}
-								</div>
-								<div class="flex shrink-0 items-center gap-1.5">
-									<Button variant={plexStatus.configured ? 'outline' : 'secondary'} size="sm" onclick={() => startPlexOAuthWizard(plexStatus.configured)}>
-										<Link2 class="h-3.5 w-3.5" />
-										{plexStatus.configured ? 'Reconnect Plex' : 'Connect with Plex'}
-									</Button>
-								</div>
-							</div>
-						{/if}
-
-						{#if jellyfinStatus}
-							<div class="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
-								<div class="min-w-0">
-									<div class="flex flex-wrap items-center gap-1.5">
-										<p class="font-heading text-sm font-semibold text-fg-primary">
-											{jellyfinStatus.serverName || (jellyfinStatus.configured ? 'Jellyfin Server' : 'No Jellyfin server connected')}
-										</p>
-										<ServerBadge serverType="jellyfin" compact />
-										<StatusBadge
-											tone={jellyfinStatus.reachable ? 'success' : jellyfinStatus.configured ? 'warning' : 'neutral'}
-										>
-											{jellyfinStatus.reachable ? 'Connected' : jellyfinStatus.configured ? 'Unreachable' : 'Not configured'}
-										</StatusBadge>
-										<Tag
-											tone={jellyfinStatus.credentialSource === 'ENV_OVERRIDE' ? 'cyan' : 'neutral'}
-										>
-											{credentialSourceLabel(jellyfinStatus.credentialSource)}
-										</Tag>
-									</div>
-									{#if jellyfinStatus.baseUrl}
-										<p class="mt-0.5 truncate font-mono text-xs text-fg-muted">
-											{#if jellyfinStatus.externalUrl}
-												<span class="font-sans font-medium text-fg-secondary">Internal:</span>
-											{/if}
-											{jellyfinStatus.baseUrl}{jellyfinStatus.machineId ? ` · ${jellyfinStatus.machineId}` : ''}{jellyfinStatus.version ? ` · v${jellyfinStatus.version}` : ''}
-										</p>
-										{#if jellyfinStatus.externalUrl}
-											<p class="mt-0.5 truncate font-mono text-xs text-fg-muted">
-												<span class="font-sans font-medium text-fg-secondary">External:</span>
-												{jellyfinStatus.externalUrl}
-											</p>
-										{/if}
-									{:else}
-										<p class="mt-0.5 text-xs text-fg-muted text-pretty">
-											Connect your Jellyfin server with Quick Connect — enter your server URL and approve the code as a Jellyfin administrator.
-										</p>
-									{/if}
-									{#if jellyfinStatus.statusMessage && !jellyfinStatus.reachable}
-										<p class="mt-1 text-xs text-fg-secondary">{jellyfinStatus.statusMessage}</p>
-									{/if}
-								</div>
-								<div class="flex shrink-0 items-center gap-1.5">
-									{#if jellyfinStatus.credentialSource === 'ENV_OVERRIDE'}
-										<Tag tone="cyan">Env managed</Tag>
-									{:else}
-										<Button
-											variant={jellyfinStatus.configured ? 'outline' : 'secondary'}
-											size="sm"
-											disabled={!jellyfinStatus.encryptionKeyConfigured}
-											title={!jellyfinStatus.encryptionKeyConfigured
-												? 'MIRU_ENCRYPTION_KEY must be configured (>= 32 characters)'
-												: undefined}
-											onclick={() => openJellyfinWizard(jellyfinStatus.configured)}
-										>
-											<Link2 class="h-3.5 w-3.5" />
-											{jellyfinStatus.configured ? 'Reconnect Jellyfin' : 'Connect Jellyfin'}
-										</Button>
-									{/if}
-								</div>
-							</div>
-						{/if}
 					</div>
 				{:else if loading}
 					<p class="px-4 py-6 text-center text-xs text-fg-muted">Checking media server connections…</p>
@@ -2903,9 +2825,7 @@
 				</p>
 				<p class="mt-1 font-mono text-xs text-fg-secondary">{selectResult.baseUrl}</p>
 				<p class="mt-2 text-xs text-fg-secondary text-pretty">
-					{#if selectResult.envOverrideActive}
-						Encrypted credentials were saved to the database, but static environment variables remain active.
-					{:else if selectResult.hotReloaded}
+					{#if selectResult.hotReloaded}
 						Miru hot-reloaded the live Plex pipeline without restarting.
 					{:else}
 						Credentials saved.
@@ -3136,9 +3056,7 @@
 					{/if}
 				</p>
 				<p class="mt-2 text-xs text-fg-secondary text-pretty">
-					{#if jellyfinConnectResult.envOverrideActive}
-						Encrypted credentials were saved to the database, but static environment variables remain active.
-					{:else if jellyfinConnectResult.hotReloaded}
+					{#if jellyfinConnectResult.hotReloaded}
 						Miru hot-reloaded the live Jellyfin pipeline without restarting.
 					{:else}
 						Credentials saved.

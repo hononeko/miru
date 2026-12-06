@@ -2,9 +2,11 @@ package app.hononeko.miru.metrics
 
 import app.hononeko.miru.adapter.LibrarySectionType
 import app.hononeko.miru.adapter.MediaType
+import app.hononeko.miru.adapter.RealtimeLifecycle
+import app.hononeko.miru.adapter.ServerWebsocketReconnectEvent
+import app.hononeko.miru.adapter.ServerWebsocketStateEvent
 import app.hononeko.miru.adapter.StreamDecision
 import app.hononeko.miru.adapter.StreamLocation
-import app.hononeko.miru.adapter.RealtimeLifecycle
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.library.LibrarySyncSummary
 import app.hononeko.miru.persistence.model.ActiveSessionKey
@@ -39,9 +41,9 @@ import org.slf4j.LoggerFactory
 
 /**
  * Exposes bounded-cardinality Prometheus telemetry for Miru sessions, libraries, playback completions,
- * and Plex notification WebSocket health using Micrometer's [PrometheusMeterRegistry].
+ * and media server real-time WebSocket health using Micrometer's [PrometheusMeterRegistry].
  */
-@Suppress("LongParameterList")
+@Suppress("LongParameterList", "TooManyFunctions")
 class MiruMetricsService(
     private val registry: PrometheusMeterRegistry = PrometheusMeterRegistry(PrometheusConfig.DEFAULT),
     private val sessionEvents: Flow<SessionEvent> = emptyFlow(),
@@ -52,6 +54,10 @@ class MiruMetricsService(
     private val websocketReconnected: Flow<Unit> = emptyFlow(),
     private val serverNameByIdProvider: suspend (String) -> String? = { null },
     private val activeWebsocketServerLabelProvider: suspend () -> String? = { null },
+    private val allServerNamesProvider: (suspend () -> Map<String, String>)? = null,
+    private val websocketStateEvents: Flow<ServerWebsocketStateEvent>? = null,
+    private val websocketReconnectEvents: Flow<ServerWebsocketReconnectEvent>? = null,
+    private val currentWebsocketStatesProvider: (suspend () -> List<ServerWebsocketStateEvent>)? = null,
     private val scope: CoroutineScope? = null,
 ) : RealtimeLifecycle,
     AutoCloseable {
@@ -85,8 +91,11 @@ class MiruMetricsService(
     private val stateMutex = Mutex()
     private val trackedSessions = linkedMapOf<ActiveSessionKey, ActiveSessionRecord>()
     private val serverNameCache = linkedMapOf<String, String>()
+    private val trackedWebsocketStates = linkedMapOf<String, ServerWebsocketStateEvent>()
     private var collectorJob: Job? = null
     private var lastWebsocketConnected: Boolean = websocketConnected.value
+    private val useMultiServerWebsocket: Boolean =
+        websocketStateEvents != null || currentWebsocketStatesProvider != null || websocketReconnectEvents != null
 
     private val activeStreamsGauge: MultiGauge =
         MultiGauge
@@ -115,7 +124,7 @@ class MiruMetricsService(
     private val websocketConnectedGauge: MultiGauge =
         MultiGauge
             .builder(METRIC_WEBSOCKET_CONNECTED)
-            .description("Plex notification WebSocket connection status (1=connected, 0=disconnected)")
+            .description("Media server real-time WebSocket connection status (1=connected, 0=disconnected)")
             .register(registry)
 
     fun scrape(): String = synchronized(gaugePublishLock) { registry.scrape() }
@@ -172,18 +181,36 @@ class MiruMetricsService(
                     }
             }
 
-            launch(CoroutineName("miru-metrics-ws-state")) {
-                websocketConnected.collect { connected ->
-                    safeRun("refreshWebsocketState") { refreshWebsocketState(connected) }
+            if (useMultiServerWebsocket) {
+                launch(CoroutineName("miru-metrics-multi-ws-state")) {
+                    safeRun("refreshAllWebsocketStates") { refreshAllWebsocketStates() }
+                    websocketStateEvents
+                        ?.catch { e -> logger.warn("Metrics multi-server websocket state stream failed: {}", e.message) }
+                        ?.collect { event ->
+                            safeRun("handleWebsocketStateEvent") { handleWebsocketStateEvent(event) }
+                        }
                 }
-            }
-
-            launch(CoroutineName("miru-metrics-ws-reconnects")) {
-                websocketReconnected
-                    .catch { e -> logger.warn("Metrics websocket reconnect stream failed: {}", e.message) }
-                    .collect {
-                        safeRun("recordWebsocketReconnect") { recordWebsocketReconnect() }
+                launch(CoroutineName("miru-metrics-multi-ws-reconnects")) {
+                    websocketReconnectEvents
+                        ?.catch { e -> logger.warn("Metrics multi-server websocket reconnect stream failed: {}", e.message) }
+                        ?.collect { event ->
+                            safeRun("recordServerWebsocketReconnect") { recordServerWebsocketReconnect(event) }
+                        }
+                }
+            } else {
+                launch(CoroutineName("miru-metrics-ws-state")) {
+                    websocketConnected.collect { connected ->
+                        safeRun("refreshWebsocketState") { refreshWebsocketState(connected) }
                     }
+                }
+
+                launch(CoroutineName("miru-metrics-ws-reconnects")) {
+                    websocketReconnected
+                        .catch { e -> logger.warn("Metrics websocket reconnect stream failed: {}", e.message) }
+                        .collect {
+                            safeRun("recordWebsocketReconnect") { recordWebsocketReconnect() }
+                        }
+                }
             }
         }
     }
@@ -204,12 +231,13 @@ class MiruMetricsService(
     suspend fun refreshActiveSessions() {
         val sessions = activeSessionsProvider()
         stateMutex.withLock {
+            refreshServerNameCacheLocked()
             trackedSessions.clear()
             for (session in sessions) {
                 trackedSessions[session.key] = session
             }
             updateActiveSessionGaugesLocked()
-            updateWebsocketGaugeLocked(lastWebsocketConnected)
+            publishWebsocketGaugesLocked()
         }
     }
 
@@ -219,7 +247,7 @@ class MiruMetricsService(
                 is SessionEvent.SessionStarted -> {
                     trackedSessions[event.key] = event.session
                     updateActiveSessionGaugesLocked()
-                    updateWebsocketGaugeLocked(lastWebsocketConnected)
+                    publishWebsocketGaugesLocked()
                 }
 
                 is SessionEvent.SessionUpdated -> {
@@ -271,26 +299,85 @@ class MiruMetricsService(
             )
         stateMutex.withLock {
             serverNameCache.clear()
+            refreshServerNameCacheLocked()
             updateLibraryGaugesLocked(sections)
-            updateWebsocketGaugeLocked(lastWebsocketConnected)
+            publishWebsocketGaugesLocked()
         }
     }
 
     suspend fun refreshWebsocketState(connected: Boolean) {
         stateMutex.withLock {
             lastWebsocketConnected = connected
-            updateWebsocketGaugeLocked(connected)
+            publishWebsocketGaugesLocked()
         }
     }
 
-    suspend fun onServerDisconnected() {
+    suspend fun refreshAllWebsocketStates() {
+        val snapshot = currentWebsocketStatesProvider?.invoke().orEmpty()
+        stateMutex.withLock {
+            refreshServerNameCacheLocked()
+            trackedWebsocketStates.clear()
+            for (entry in snapshot) {
+                if (!entry.removed) {
+                    trackedWebsocketStates[entry.runtimeKey] = entry
+                }
+            }
+            publishMultiServerWebsocketGaugeLocked()
+        }
+    }
+
+    suspend fun handleWebsocketStateEvent(event: ServerWebsocketStateEvent) {
+        stateMutex.withLock {
+            if (event.removed) {
+                trackedWebsocketStates.remove(event.runtimeKey)
+            } else {
+                trackedWebsocketStates[event.runtimeKey] = event
+            }
+            refreshServerNameCacheLocked()
+            publishMultiServerWebsocketGaugeLocked()
+        }
+    }
+
+    suspend fun recordServerWebsocketReconnect(event: ServerWebsocketReconnectEvent) {
+        stateMutex.withLock {
+            refreshServerNameCacheLocked()
+            val server = resolveWebsocketEventLabelLocked(event.serverId, event.serverName, event.runtimeKey)
+            Counter
+                .builder(METRIC_WEBSOCKET_RECONNECTS_TOTAL)
+                .description("Total media server real-time WebSocket reconnections")
+                .tag(TAG_SERVER, server)
+                .register(registry)
+                .increment()
+        }
+    }
+
+    suspend fun onServerDisconnected(serverId: String? = null) {
+        if (useMultiServerWebsocket) {
+            stateMutex.withLock {
+                if (!serverId.isNullOrBlank()) {
+                    val trimmed = serverId.trim()
+                    trackedWebsocketStates.entries.removeAll { (key, state) ->
+                        key == trimmed || state.serverId == trimmed
+                    }
+                }
+            }
+            refreshAllWebsocketStates()
+        } else {
+            refreshWebsocketState(websocketConnected.value)
+        }
         refreshActiveSessions()
-        refreshWebsocketState(websocketConnected.value)
     }
 
     suspend fun onServerRemoved(serverId: String) {
+        val trimmed = serverId.trim()
         stateMutex.withLock {
-            serverNameCache.remove(serverId.trim())
+            serverNameCache.remove(trimmed)
+            trackedWebsocketStates.entries.removeAll { (key, state) ->
+                key == trimmed || state.serverId == trimmed
+            }
+        }
+        if (useMultiServerWebsocket) {
+            refreshAllWebsocketStates()
         }
         refreshActiveSessions()
         refreshLibraryStats()
@@ -301,7 +388,7 @@ class MiruMetricsService(
             val server = resolveActiveWebsocketServerLabelLocked()
             Counter
                 .builder(METRIC_WEBSOCKET_RECONNECTS_TOTAL)
-                .description("Total Plex notification WebSocket reconnections")
+                .description("Total media server real-time WebSocket reconnections")
                 .tag(TAG_SERVER, server)
                 .register(registry)
                 .increment()
@@ -465,6 +552,46 @@ class MiruMetricsService(
         }
     }
 
+    private suspend fun publishWebsocketGaugesLocked() {
+        if (useMultiServerWebsocket) {
+            publishMultiServerWebsocketGaugeLocked()
+        } else {
+            updateWebsocketGaugeLocked(lastWebsocketConnected)
+        }
+    }
+
+    private suspend fun publishMultiServerWebsocketGaugeLocked() {
+        if (trackedWebsocketStates.isEmpty()) {
+            synchronized(gaugePublishLock) {
+                websocketConnectedGauge.register(emptyList(), true)
+            }
+            return
+        }
+        val rows =
+            trackedWebsocketStates.values.map { state ->
+                val label = resolveWebsocketEventLabelLocked(state.serverId, state.serverName, state.runtimeKey)
+                val value = if (state.connected) 1.0 else 0.0
+                MultiGauge.Row.of(Tags.of(TAG_SERVER, label), value)
+            }
+        synchronized(gaugePublishLock) {
+            websocketConnectedGauge.register(rows, true)
+        }
+    }
+
+    private suspend fun resolveWebsocketEventLabelLocked(
+        serverId: String?,
+        serverName: String?,
+        runtimeKey: String,
+    ): String {
+        val trimmedId = serverId?.trim()?.takeIf { it.isNotEmpty() }
+        if (trimmedId != null) {
+            return resolveServerLabelLocked(trimmedId)
+        }
+        return serverName?.trim()?.takeIf { it.isNotEmpty() }
+            ?: runtimeKey.trim().takeIf { it.isNotEmpty() }
+            ?: DEFAULT_SERVER_LABEL
+    }
+
     private suspend fun updateWebsocketGaugeLocked(connected: Boolean) {
         val server = resolveActiveWebsocketServerLabelLocked()
         val value = if (connected) 1.0 else 0.0
@@ -476,9 +603,20 @@ class MiruMetricsService(
         }
     }
 
+    private suspend fun refreshServerNameCacheLocked() {
+        val provider = allServerNamesProvider ?: return
+        val disambiguated = disambiguateServerLabels(provider())
+        serverNameCache.clear()
+        serverNameCache.putAll(disambiguated)
+    }
+
     private suspend fun resolveServerLabelLocked(serverId: String): String {
         val normalizedId = serverId.trim().ifEmpty { DEFAULT_SERVER_LABEL }
         serverNameCache[normalizedId]?.let { return it }
+        if (allServerNamesProvider != null) {
+            refreshServerNameCacheLocked()
+            serverNameCache[normalizedId]?.let { return it }
+        }
         val resolved =
             serverNameByIdProvider(normalizedId)
                 ?.trim()
@@ -541,6 +679,33 @@ class MiruMetricsService(
         internal fun normalizeSectionType(raw: String?): String {
             val candidate = raw?.trim()?.lowercase().orEmpty()
             return if (candidate in VALID_SECTION_TYPES) candidate else OTHER_VALUE
+        }
+
+        internal fun disambiguateServerLabels(serverNamesById: Map<String, String>): Map<String, String> {
+            val trimmedById =
+                serverNamesById.mapValues { (id, name) ->
+                    name.trim().ifEmpty { id.trim().ifEmpty { DEFAULT_SERVER_LABEL } }
+                }
+            val idsByName = linkedMapOf<String, MutableList<String>>()
+            for ((id, name) in trimmedById) {
+                idsByName.getOrPut(name) { mutableListOf() } += id
+            }
+            val result = linkedMapOf<String, String>()
+            for ((name, ids) in idsByName) {
+                if (ids.size == 1) {
+                    result[ids.first()] = name
+                } else {
+                    val sortedIds = ids.sorted()
+                    var prefixLen = 4
+                    while (prefixLen < 36 && sortedIds.map { it.take(prefixLen) }.distinct().size < sortedIds.size) {
+                        prefixLen += 4
+                    }
+                    for (id in sortedIds) {
+                        result[id] = "$name (${id.take(prefixLen)})"
+                    }
+                }
+            }
+            return result
         }
 
         internal fun normalizeLibraryLabel(

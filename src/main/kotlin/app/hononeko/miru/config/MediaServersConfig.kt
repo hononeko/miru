@@ -1,0 +1,374 @@
+package app.hononeko.miru.config
+
+import app.hononeko.miru.adapter.MediaServerExternalUrl
+import app.hononeko.miru.persistence.model.MediaServerSlug
+import java.util.Locale
+
+private const val MEDIA_SERVER_ENV_PREFIX = "MEDIA_SERVER_"
+private const val MIN_POLL_INTERVAL_SECONDS = 5
+private const val MAX_TOKEN_LENGTH = 4096
+private const val MAX_NAME_LENGTH = 128
+private const val ASCII_SPACE = 0x20
+private const val ASCII_DEL = 0x7F
+private const val UPGRADE_GUIDE_REF = "See docs/upgrading/2.0.md"
+
+private val VALID_SERVER_KEY_REGEX = Regex("^[A-Z0-9]+(?:_[A-Z0-9]+)*$")
+private val SUPPORTED_SERVER_TYPES = setOf("plex", "jellyfin")
+
+private enum class DeclaredServerField(
+    val suffix: String,
+) {
+    POLL_INTERVAL_SECONDS("_POLL_INTERVAL_SECONDS"),
+    WEBSOCKET_ENABLED("_WEBSOCKET_ENABLED"),
+    CLIENT_IDENTIFIER("_CLIENT_IDENTIFIER"),
+    EXTERNAL_URL("_EXTERNAL_URL"),
+    TOKEN("_TOKEN"),
+    TYPE("_TYPE"),
+    SLUG("_SLUG"),
+    NAME("_NAME"),
+    URL("_URL"),
+}
+
+private val FIELDS_LONGEST_FIRST = DeclaredServerField.entries.sortedByDescending { it.suffix.length }
+
+private val REMOVED_V1_SERVER_ENV_VARS: Map<String, String> =
+    linkedMapOf(
+        "PLEX_URL" to
+            "removed in Miru 2.0; use MEDIA_SERVER_<KEY>_TYPE=plex, MEDIA_SERVER_<KEY>_URL, and " +
+            "MEDIA_SERVER_<KEY>_TOKEN (or connect from Admin UI). $UPGRADE_GUIDE_REF",
+        "PLEX_TOKEN" to
+            "removed in Miru 2.0; use MEDIA_SERVER_<KEY>_TYPE=plex, MEDIA_SERVER_<KEY>_URL, and " +
+            "MEDIA_SERVER_<KEY>_TOKEN (or connect from Admin UI). $UPGRADE_GUIDE_REF",
+        "PLEX_POLL_INTERVAL_SECONDS" to
+            "removed in Miru 2.0; use MEDIA_SERVERS_POLL_INTERVAL_SECONDS (global) or " +
+            "MEDIA_SERVER_<KEY>_POLL_INTERVAL_SECONDS (per server). $UPGRADE_GUIDE_REF",
+        "PLEX_WEBSOCKET_ENABLED" to
+            "removed in Miru 2.0; use MEDIA_SERVERS_WEBSOCKET_ENABLED (global) or " +
+            "MEDIA_SERVER_<KEY>_WEBSOCKET_ENABLED (per server). $UPGRADE_GUIDE_REF",
+        "PLEX_CLIENT_IDENTIFIER" to
+            "removed in Miru 2.0; use MEDIA_SERVER_<KEY>_CLIENT_IDENTIFIER (optional). $UPGRADE_GUIDE_REF",
+        "JELLYFIN_URL" to
+            "removed in Miru 2.0; use MEDIA_SERVER_<KEY>_TYPE=jellyfin, MEDIA_SERVER_<KEY>_URL, and " +
+            "MEDIA_SERVER_<KEY>_TOKEN (or connect from Admin UI). $UPGRADE_GUIDE_REF",
+        "JELLYFIN_API_KEY" to
+            "removed in Miru 2.0; use MEDIA_SERVER_<KEY>_TYPE=jellyfin, MEDIA_SERVER_<KEY>_URL, and " +
+            "MEDIA_SERVER_<KEY>_TOKEN (or connect from Admin UI). $UPGRADE_GUIDE_REF",
+        "JELLYFIN_POLL_INTERVAL_SECONDS" to
+            "removed in Miru 2.0; use MEDIA_SERVERS_POLL_INTERVAL_SECONDS (global) or " +
+            "MEDIA_SERVER_<KEY>_POLL_INTERVAL_SECONDS (per server). $UPGRADE_GUIDE_REF",
+        "JELLYFIN_WEBSOCKET_ENABLED" to
+            "removed in Miru 2.0; use MEDIA_SERVERS_WEBSOCKET_ENABLED (global) or " +
+            "MEDIA_SERVER_<KEY>_WEBSOCKET_ENABLED (per server). $UPGRADE_GUIDE_REF",
+        "JELLYFIN_CLIENT_IDENTIFIER" to
+            "removed in Miru 2.0; use MEDIA_SERVER_<KEY>_CLIENT_IDENTIFIER (optional). $UPGRADE_GUIDE_REF",
+    )
+
+/**
+ * A declaratively configured media server declared via keyed `MEDIA_SERVER_<KEY>_*` environment variables.
+ */
+data class DeclaredMediaServerConfig(
+    val key: String,
+    val serverType: String,
+    val baseUrl: String,
+    val token: String,
+    val name: String? = null,
+    val slug: String? = null,
+    val externalUrl: String? = null,
+    val pollIntervalSeconds: Int? = null,
+    val websocketEnabled: Boolean? = null,
+    val clientIdentifier: String? = null,
+) {
+    override fun toString(): String =
+        "DeclaredMediaServerConfig(key=$key, serverType=$serverType, baseUrl=$baseUrl, token=***, " +
+            "name=$name, slug=$slug, externalUrl=$externalUrl, " +
+            "pollIntervalSeconds=$pollIntervalSeconds, websocketEnabled=$websocketEnabled, " +
+            "clientIdentifier=$clientIdentifier)"
+}
+
+/**
+ * Global media server defaults, server limit, Plex.tv discovery base URL, and optional keyed
+ * declarative server definitions (`MEDIA_SERVER_<KEY>_*`).
+ */
+data class MediaServersConfig(
+    val pollIntervalSeconds: Int = DEFAULT_POLL_INTERVAL_SECONDS,
+    val websocketEnabled: Boolean = true,
+    val maxServers: Int = DEFAULT_MAX_SERVERS,
+    val plexTvBaseUrl: String = PlexConfig.DEFAULT_PLEX_TV_BASE_URL,
+    val servers: List<DeclaredMediaServerConfig> = emptyList(),
+) {
+    companion object {
+        const val DEFAULT_POLL_INTERVAL_SECONDS = 20
+        const val DEFAULT_MAX_SERVERS = 10
+        const val MIN_MAX_SERVERS = 1
+        const val MAX_MAX_SERVERS = 50
+    }
+}
+
+internal fun parseMediaServersConfig(
+    env: Map<String, String>,
+    get: (String, String, String?) -> String?,
+    isValidHttpUrl: (String) -> Boolean,
+    errors: MutableMap<String, String>,
+): MediaServersConfig {
+    rejectRemovedV1ServerEnvVars(env, errors)
+
+    val pollRaw =
+        get("MEDIA_SERVERS_POLL_INTERVAL_SECONDS", "miru.mediaServers.pollIntervalSeconds", null)
+            ?: MediaServersConfig.DEFAULT_POLL_INTERVAL_SECONDS.toString()
+    val pollSeconds = pollRaw.toIntOrNull()
+    if (pollSeconds == null || pollSeconds < MIN_POLL_INTERVAL_SECONDS) {
+        errors["MEDIA_SERVERS_POLL_INTERVAL_SECONDS"] = "must be an integer >= $MIN_POLL_INTERVAL_SECONDS"
+    }
+
+    val wsRaw = get("MEDIA_SERVERS_WEBSOCKET_ENABLED", "miru.mediaServers.websocketEnabled", null) ?: "true"
+    val wsEnabled = wsRaw.toBooleanStrictOrNull()
+    if (wsEnabled == null) {
+        errors["MEDIA_SERVERS_WEBSOCKET_ENABLED"] = "must be 'true' or 'false'"
+    }
+
+    val maxRaw =
+        get("MIRU_MAX_MEDIA_SERVERS", "miru.mediaServers.maxServers", null)
+            ?: MediaServersConfig.DEFAULT_MAX_SERVERS.toString()
+    val maxServers = maxRaw.toIntOrNull()
+    if (maxServers == null || maxServers !in MediaServersConfig.MIN_MAX_SERVERS..MediaServersConfig.MAX_MAX_SERVERS) {
+        errors["MIRU_MAX_MEDIA_SERVERS"] =
+            "must be an integer between ${MediaServersConfig.MIN_MAX_SERVERS} and ${MediaServersConfig.MAX_MAX_SERVERS}"
+    }
+
+    val plexTvBaseUrl =
+        (get("PLEX_TV_BASE_URL", "miru.mediaServers.plexTvBaseUrl", null) ?: PlexConfig.DEFAULT_PLEX_TV_BASE_URL)
+            .trimEnd('/')
+    if (!isValidHttpUrl(plexTvBaseUrl)) {
+        errors["PLEX_TV_BASE_URL"] = "must be a valid http:// or https:// URL"
+    }
+
+    val effectiveMaxServers = maxServers ?: MediaServersConfig.DEFAULT_MAX_SERVERS
+    val declaredServers = parseDeclaredServers(env, isValidHttpUrl, errors)
+    if (declaredServers.size > effectiveMaxServers) {
+        errors["MIRU_MAX_MEDIA_SERVERS"] =
+            "declared ${declaredServers.size} MEDIA_SERVER_* server(s), which exceeds MIRU_MAX_MEDIA_SERVERS ($effectiveMaxServers)"
+    }
+
+    return MediaServersConfig(
+        pollIntervalSeconds = pollSeconds ?: MediaServersConfig.DEFAULT_POLL_INTERVAL_SECONDS,
+        websocketEnabled = wsEnabled ?: true,
+        maxServers = effectiveMaxServers,
+        plexTvBaseUrl = plexTvBaseUrl,
+        servers = declaredServers,
+    )
+}
+
+private fun rejectRemovedV1ServerEnvVars(
+    env: Map<String, String>,
+    errors: MutableMap<String, String>,
+) {
+    // Scan env.entries directly rather than env[key] so RecordingEnvMap tests only track active config keys.
+    for ((key, rawValue) in env.entries) {
+        if (rawValue.isBlank()) continue
+        val message = REMOVED_V1_SERVER_ENV_VARS[key] ?: continue
+        errors[key] = message
+    }
+}
+
+private fun parseDeclaredServers(
+    env: Map<String, String>,
+    isValidHttpUrl: (String) -> Boolean,
+    errors: MutableMap<String, String>,
+): List<DeclaredMediaServerConfig> {
+    val fieldsByKey = linkedMapOf<String, MutableMap<DeclaredServerField, String>>()
+    val validSuffixesText = DeclaredServerField.entries.joinToString(", ") { it.suffix }
+
+    for ((envName, rawValue) in env.entries.sortedBy { it.key }) {
+        if (!envName.startsWith(MEDIA_SERVER_ENV_PREFIX) || rawValue.isBlank()) continue
+        val remainder = envName.removePrefix(MEDIA_SERVER_ENV_PREFIX)
+        val matchedField = FIELDS_LONGEST_FIRST.firstOrNull { remainder.endsWith(it.suffix) }
+        if (matchedField == null) {
+            errors[envName] = "unknown MEDIA_SERVER_* property; valid suffixes are: $validSuffixesText"
+            continue
+        }
+        val serverKey = remainder.removeSuffix(matchedField.suffix)
+        if (!VALID_SERVER_KEY_REGEX.matches(serverKey)) {
+            errors[envName] =
+                "invalid server key '$serverKey'; use uppercase letters, digits, and single underscores (e.g. MEDIA_SERVER_HOME_URL)"
+            continue
+        }
+        fieldsByKey.getOrPut(serverKey) { linkedMapOf() }[matchedField] = rawValue
+    }
+
+    val seenSlugs = linkedMapOf<String, String>()
+    val seenTypeUrls = linkedMapOf<Pair<String, String>, String>()
+    val parsedServers = mutableListOf<DeclaredMediaServerConfig>()
+
+    for ((serverKey, fields) in fieldsByKey) {
+        val parsed = parseSingleDeclaredServer(serverKey, fields, isValidHttpUrl, seenSlugs, seenTypeUrls, errors)
+        if (parsed != null) {
+            parsedServers += parsed
+        }
+    }
+
+    return parsedServers
+}
+
+@Suppress("LongParameterList")
+private fun parseSingleDeclaredServer(
+    serverKey: String,
+    fields: Map<DeclaredServerField, String>,
+    isValidHttpUrl: (String) -> Boolean,
+    seenSlugs: MutableMap<String, String>,
+    seenTypeUrls: MutableMap<Pair<String, String>, String>,
+    errors: MutableMap<String, String>,
+): DeclaredMediaServerConfig? {
+    fun varName(field: DeclaredServerField): String = "$MEDIA_SERVER_ENV_PREFIX$serverKey${field.suffix}"
+
+    var valid = true
+    val rawType = fields[DeclaredServerField.TYPE]?.trim()?.lowercase(Locale.ROOT).orEmpty()
+    if (rawType !in SUPPORTED_SERVER_TYPES) {
+        errors[varName(DeclaredServerField.TYPE)] =
+            "is required and must be one of: ${SUPPORTED_SERVER_TYPES.joinToString(", ")}"
+        valid = false
+    }
+
+    val rawUrl = fields[DeclaredServerField.URL]?.trim()?.trimEnd('/').orEmpty()
+    if (rawUrl.isEmpty() || !isValidHttpUrl(rawUrl)) {
+        errors[varName(DeclaredServerField.URL)] = "is required and must be a valid http:// or https:// URL"
+        valid = false
+    }
+
+    val rawToken = fields[DeclaredServerField.TOKEN].orEmpty()
+    val trimmedToken = rawToken.trim()
+    val invalidToken = trimmedToken.isEmpty() || trimmedToken.length > MAX_TOKEN_LENGTH || hasControlChars(rawToken)
+    if (invalidToken) {
+        errors[varName(DeclaredServerField.TOKEN)] = "is required and must be 1..$MAX_TOKEN_LENGTH characters without control characters"
+        valid = false
+    }
+
+    val name = parseDeclaredName(varName(DeclaredServerField.NAME), fields[DeclaredServerField.NAME], errors)
+    val slug = parseDeclaredSlug(varName(DeclaredServerField.SLUG), serverKey, fields[DeclaredServerField.SLUG], seenSlugs, errors)
+    val externalUrl = parseDeclaredExternalUrl(varName(DeclaredServerField.EXTERNAL_URL), fields[DeclaredServerField.EXTERNAL_URL], errors)
+    val pollIntervalSeconds =
+        parseDeclaredPollInterval(
+            varName(DeclaredServerField.POLL_INTERVAL_SECONDS),
+            fields[DeclaredServerField.POLL_INTERVAL_SECONDS],
+            errors,
+        )
+    val websocketEnabled =
+        parseDeclaredWebsocketEnabled(
+            varName(DeclaredServerField.WEBSOCKET_ENABLED),
+            fields[DeclaredServerField.WEBSOCKET_ENABLED],
+            errors,
+        )
+    val clientIdentifier = fields[DeclaredServerField.CLIENT_IDENTIFIER]?.trim()?.takeIf { it.isNotEmpty() }
+
+    if (valid) {
+        val typeUrlKey = rawType to rawUrl.lowercase(Locale.ROOT)
+        val previousKey = seenTypeUrls.putIfAbsent(typeUrlKey, serverKey)
+        if (previousKey != null) {
+            errors[varName(DeclaredServerField.URL)] =
+                "duplicate $rawType server URL (already declared by MEDIA_SERVER_${previousKey}_URL)"
+            valid = false
+        }
+    }
+
+    return if (valid) {
+        DeclaredMediaServerConfig(
+            key = serverKey,
+            serverType = rawType,
+            baseUrl = rawUrl,
+            token = trimmedToken,
+            name = name,
+            slug = slug,
+            externalUrl = externalUrl,
+            pollIntervalSeconds = pollIntervalSeconds,
+            websocketEnabled = websocketEnabled,
+            clientIdentifier = clientIdentifier,
+        )
+    } else {
+        null
+    }
+}
+
+private fun parseDeclaredName(
+    envName: String,
+    raw: String?,
+    errors: MutableMap<String, String>,
+): String? {
+    if (raw == null) return null
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return null
+    if (trimmed.length > MAX_NAME_LENGTH || hasControlChars(raw)) {
+        errors[envName] = "must be at most $MAX_NAME_LENGTH characters without control characters"
+        return null
+    }
+    return trimmed
+}
+
+private fun parseDeclaredSlug(
+    envName: String,
+    serverKey: String,
+    raw: String?,
+    seenSlugs: MutableMap<String, String>,
+    errors: MutableMap<String, String>,
+): String? {
+    if (raw == null) return null
+    return MediaServerSlug.validate(raw).fold(
+        ifLeft = { err ->
+            errors[envName] = err.fieldErrors["slug"] ?: err.message
+            null
+        },
+        ifRight = { normalized ->
+            val previous = seenSlugs.putIfAbsent(normalized, serverKey)
+            if (previous != null) {
+                errors[envName] = "duplicate slug '$normalized' (already declared by MEDIA_SERVER_${previous}_SLUG)"
+                null
+            } else {
+                normalized
+            }
+        },
+    )
+}
+
+private fun parseDeclaredExternalUrl(
+    envName: String,
+    raw: String?,
+    errors: MutableMap<String, String>,
+): String? {
+    if (raw == null) return null
+    return MediaServerExternalUrl.validate(raw).fold(
+        ifLeft = { err ->
+            errors[envName] = err.fieldErrors["externalUrl"] ?: err.message
+            null
+        },
+        ifRight = { it },
+    )
+}
+
+private fun parseDeclaredPollInterval(
+    envName: String,
+    raw: String?,
+    errors: MutableMap<String, String>,
+): Int? {
+    if (raw == null) return null
+    val parsed = raw.trim().toIntOrNull()
+    if (parsed == null || parsed < MIN_POLL_INTERVAL_SECONDS) {
+        errors[envName] = "must be an integer >= $MIN_POLL_INTERVAL_SECONDS"
+        return null
+    }
+    return parsed
+}
+
+private fun parseDeclaredWebsocketEnabled(
+    envName: String,
+    raw: String?,
+    errors: MutableMap<String, String>,
+): Boolean? {
+    if (raw == null) return null
+    val parsed = raw.trim().toBooleanStrictOrNull()
+    if (parsed == null) {
+        errors[envName] = "must be 'true' or 'false'"
+        return null
+    }
+    return parsed
+}
+
+private fun hasControlChars(value: String): Boolean =
+    value.any { ch -> ch.code < ASCII_SPACE || ch.code == ASCII_DEL }

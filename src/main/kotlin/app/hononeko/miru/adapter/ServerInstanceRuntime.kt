@@ -56,7 +56,7 @@ private val runtimeLogger = LoggerFactory.getLogger("app.hononeko.miru.adapter.S
  * [SessionReconciler], [SessionStateEngine], and attached sync workers ([LibraryStatsCollector] and
  * [MediaUserSyncService]), supporting zero-config startup, stored encrypted credentials, and live hot-reload.
  */
-@Suppress("LongParameterList")
+@Suppress("LongParameterList", "TooManyFunctions")
 class ServerInstanceRuntime(
     override val provider: MediaServerProvider,
     private val options: ServerRuntimeOptions = ServerRuntimeOptions(),
@@ -73,6 +73,10 @@ class ServerInstanceRuntime(
     userRepository: UserRepository = ExposedUserRepository(databaseHandle),
     playbackHistoryRepository: PlaybackHistoryRepository = ExposedPlaybackHistoryRepository(databaseHandle),
     transactionRunner: DatabaseTransactionRunner = ExposedTransactionRunner(databaseHandle),
+    private val targetServerId: String? = null,
+    override val runtimeKey: String =
+        options.staticConfig?.envKey?.let { "env:$it" } ?: targetServerId ?: provider.serverType,
+    private val onServerIdResolved: (suspend (runtimeKey: String, serverId: String, machineId: String?) -> Unit)? = null,
 ) : RealtimeLifecycle,
     ManagedMediaServerRuntime {
     private data class ActivePipeline(
@@ -145,7 +149,13 @@ class ServerInstanceRuntime(
     private var activeMachineId: String? = null
 
     @Volatile
-    private var cachedServerId: String? = null
+    private var cachedServerId: String? = targetServerId
+
+    @Volatile
+    private var activePollIntervalSeconds: Int = options.pollIntervalSeconds
+
+    @Volatile
+    private var activeWebsocketEnabled: Boolean = options.websocketEnabled
 
     @Volatile
     private var latestReconcileHealth: ReconcileHealthSignal? = null
@@ -227,11 +237,19 @@ class ServerInstanceRuntime(
 
     override fun isConfigured(): Boolean = adapter.currentDelegate() != null
 
-    override fun websocketEnabled(): Boolean = options.websocketEnabled
+    override fun websocketEnabled(): Boolean = activeWebsocketEnabled
+
+    override fun pollIntervalSeconds(): Int = activePollIntervalSeconds
 
     override fun isEnvConfigured(): Boolean = options.staticConfig != null
 
+    override fun envKey(): String? = options.staticConfig?.envKey
+
     override fun configuredEnvBaseUrl(): String? = options.staticConfig?.baseUrl?.trim()?.trimEnd('/')
+
+    override fun configuredEnvName(): String? = options.staticConfig?.name
+
+    override fun configuredEnvSlug(): String? = options.staticConfig?.slug
 
     override fun defaultClientIdentifier(): String? = options.defaultClientIdentifier
 
@@ -240,25 +258,30 @@ class ServerInstanceRuntime(
 
     override fun lastReconcileHealth(): ReconcileHealthSignal? = latestReconcileHealth
 
-    override suspend fun currentServerName(): String? = currentServerSummary()?.name
+    override suspend fun currentServerName(): String? = currentServerSummary()?.name ?: options.staticConfig?.name
 
     override suspend fun currentServerSummary(): ServerSummary? {
         if (!isConfigured()) return null
+        val serverId = cachedServerId ?: targetServerId
         val machineId = activeMachineId
         val baseUrl = activeBaseUrl?.trimEnd('/')
         val servers = mediaServerRepository.findAll().getOrNull().orEmpty()
         val matched =
-            machineId?.let { mid -> servers.firstOrNull { it.machineId == mid } }
+            serverId?.let { sid -> servers.firstOrNull { it.id == sid } }
+                ?: machineId?.let { mid -> servers.firstOrNull { it.machineId == mid } }
                 ?: baseUrl?.let { url ->
                     servers.firstOrNull {
                         it.serverType.equals(serverType, ignoreCase = true) && it.baseUrl.trimEnd('/') == url
                     }
                 }
-                ?: baseUrl?.let { url -> servers.firstOrNull { it.baseUrl.trimEnd('/') == url } }
-                ?: servers.firstOrNull { it.serverType.equals(serverType, ignoreCase = true) }
-        val id = cachedServerId ?: matched?.id ?: return null
-        val name = matched?.name?.trim()?.takeIf { it.isNotEmpty() }
-        val externalUrl = matched?.externalUrl?.trim()?.takeIf { it.isNotEmpty() }
+                ?: if (targetServerId == null && options.staticConfig == null) {
+                    servers.firstOrNull { it.serverType.equals(serverType, ignoreCase = true) }
+                } else {
+                    null
+                }
+        val id = serverId ?: matched?.id ?: return null
+        val name = matched?.name?.trim()?.takeIf { it.isNotEmpty() } ?: options.staticConfig?.name
+        val externalUrl = matched?.externalUrl?.trim()?.takeIf { it.isNotEmpty() } ?: options.staticConfig?.externalUrl
         return ServerSummary(id = id, name = name, externalUrl = externalUrl)
     }
 
@@ -279,7 +302,7 @@ class ServerInstanceRuntime(
         userSync?.start()
     }
 
-    suspend fun initialize(): Either<MiruError, Boolean> =
+    override suspend fun initialize(): Either<MiruError, Boolean> =
         reloadMutex.withLock {
             val staticConfig = options.staticConfig
             if (staticConfig != null) {
@@ -290,6 +313,8 @@ class ServerInstanceRuntime(
                     clientIdentifier = staticConfig.clientIdentifier ?: options.defaultClientIdentifier,
                     source = CredentialSource.ENV_OVERRIDE,
                     triggerSync = true,
+                    pollIntervalSeconds = options.pollIntervalSeconds,
+                    websocketEnabled = options.websocketEnabled,
                 )
                 true.right()
             } else {
@@ -433,16 +458,25 @@ class ServerInstanceRuntime(
         adapter.setDelegate(null)
         activeBaseUrl = null
         activeMachineId = null
-        cachedServerId = null
+        cachedServerId = targetServerId
         latestReconcileHealth = null
         activeCredentialSource = CredentialSource.NOT_CONFIGURED
+        activePollIntervalSeconds = options.pollIntervalSeconds
+        activeWebsocketEnabled = options.websocketEnabled
         _websocketConnected.value = false
     }
 
     private suspend fun loadAndActivateStoredLocked(triggerSync: Boolean): Either<MiruError, Boolean> =
         either {
-            val servers = mediaServerRepository.findAll().bind()
-            val stored = servers.findActiveStoredServer(serverType)
+            val stored =
+                if (targetServerId != null) {
+                    mediaServerRepository
+                        .findById(targetServerId)
+                        .bind()
+                        ?.takeIf { !it.encryptedToken.isNullOrBlank() }
+                } else {
+                    mediaServerRepository.findAll().bind().findActiveStoredServer(serverType)
+                }
             if (stored == null) {
                 runtimeLogger.debug("No {} server configured yet; runtime remains dormant", displayName)
                 return@either false
@@ -472,6 +506,8 @@ class ServerInstanceRuntime(
                 source = CredentialSource.STORED_ENCRYPTED,
                 triggerSync = triggerSync,
                 serverId = stored.id,
+                pollIntervalSeconds = stored.pollIntervalSeconds ?: options.pollIntervalSeconds,
+                websocketEnabled = stored.websocketEnabled ?: options.websocketEnabled,
             )
             true
         }
@@ -485,6 +521,8 @@ class ServerInstanceRuntime(
         source: CredentialSource,
         triggerSync: Boolean,
         serverId: String? = null,
+        pollIntervalSeconds: Int = options.pollIntervalSeconds,
+        websocketEnabled: Boolean = options.websocketEnabled,
     ) {
         stopActivePipelineLocked()
 
@@ -493,11 +531,11 @@ class ServerInstanceRuntime(
             ServerInstanceConnectionConfig(
                 baseUrl = normalizedBaseUrl,
                 secret = secret,
-                pollIntervalSeconds = options.pollIntervalSeconds,
-                websocketEnabled = options.websocketEnabled,
+                pollIntervalSeconds = pollIntervalSeconds,
+                websocketEnabled = websocketEnabled,
                 clientIdentifier = clientIdentifier ?: options.defaultClientIdentifier,
             )
-        val pipelineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("$serverType-realtime"))
+        val pipelineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("$serverType-realtime-$runtimeKey"))
         val connection = provider.openConnection(connectionConfig, pipelineScope)
         val notificationSource = connection.notificationSource
         val wsDisconnectSignals =
@@ -518,6 +556,7 @@ class ServerInstanceRuntime(
                 notificationSource = notificationSource,
                 wsDisconnectSignals = wsDisconnectSignals,
                 wsConnectSignals = wsConnectSignals,
+                pollIntervalSeconds = pollIntervalSeconds,
             )
 
         activePipeline =
@@ -531,6 +570,8 @@ class ServerInstanceRuntime(
         activeBaseUrl = normalizedBaseUrl
         activeMachineId = machineId
         activeCredentialSource = source
+        activePollIntervalSeconds = pollIntervalSeconds
+        activeWebsocketEnabled = websocketEnabled
         cachedServerId = serverId
         latestReconcileHealth = null
         adapter.setDelegate(connection.adapter)
@@ -627,12 +668,13 @@ class ServerInstanceRuntime(
         notificationSource: MediaServerNotificationSource?,
         wsDisconnectSignals: MutableSharedFlow<Unit>,
         wsConnectSignals: MutableSharedFlow<Unit>,
+        pollIntervalSeconds: Int = options.pollIntervalSeconds,
     ): SessionReconciler =
         SessionReconciler(
             adapter = concreteAdapter,
             sink = sink,
             scope = pipelineScope,
-            interval = options.pollIntervalSeconds.seconds,
+            interval = pollIntervalSeconds.seconds,
             reconnectSignals = notificationSource?.let { merge(it.reconnected, wsConnectSignals) } ?: emptyFlow(),
             disconnectSignals = if (notificationSource != null) wsDisconnectSignals else emptyFlow(),
             onReconcileOutcome = { outcome ->
@@ -689,28 +731,51 @@ class ServerInstanceRuntime(
                 activeMachineId = identity.machineIdentifier
                 val nowMs = clock()
                 val existing = mediaServerRepository.findByMachineId(identity.machineIdentifier).getOrNull()
+                val staticConfig = options.staticConfig
                 val effectiveName =
-                    if (activeCredentialSource == CredentialSource.STORED_ENCRYPTED && existing != null && existing.name.isNotBlank()) {
-                        existing.name
-                    } else {
-                        identity.friendlyName
+                    when {
+                        activeCredentialSource == CredentialSource.ENV_OVERRIDE && !staticConfig?.name.isNullOrBlank() ->
+                            staticConfig.name
+                        activeCredentialSource == CredentialSource.STORED_ENCRYPTED && existing != null && existing.name.isNotBlank() ->
+                            existing.name
+                        else -> identity.friendlyName
                     }
                 val record =
                     MediaServerRecord(
-                        id = existing?.id ?: idGenerator(),
+                        id = existing?.id ?: targetServerId ?: idGenerator(),
+                        slug = staticConfig?.slug ?: existing?.slug.orEmpty(),
                         name = effectiveName,
                         serverType = adapter.serverType,
                         machineId = identity.machineIdentifier,
                         baseUrl = normalizedBaseUrl,
+                        externalUrl = staticConfig?.externalUrl ?: existing?.externalUrl,
+                        pollIntervalSeconds = staticConfig?.pollIntervalOverrideSeconds ?: existing?.pollIntervalSeconds,
+                        websocketEnabled = staticConfig?.websocketEnabledOverride ?: existing?.websocketEnabled,
                         createdAtMs = existing?.createdAtMs ?: nowMs,
                         updatedAtMs = nowMs,
                     )
-                mediaServerRepository.upsert(record).map { it.id }
+                mediaServerRepository.upsert(record).map { saved ->
+                    val explicitEnvSlug = staticConfig?.slug
+                    if (existing != null && explicitEnvSlug != null && saved.slug != explicitEnvSlug) {
+                        mediaServerRepository.updateSlug(saved.id, explicitEnvSlug, nowMs).onLeft { err ->
+                            runtimeLogger.warn(
+                                "Failed to apply configured slug '{}' for {} server '{}': {}",
+                                explicitEnvSlug,
+                                displayName,
+                                saved.name,
+                                err.message,
+                            )
+                        }
+                    }
+                    onServerIdResolved?.invoke(runtimeKey, saved.id, identity.machineIdentifier)
+                    saved.id
+                }
             },
             ifLeft = { healthError ->
                 mediaServerRepository.findAll().flatMap { servers ->
                     val matching =
-                        activeMachineId?.let { mid -> servers.firstOrNull { it.machineId == mid } }
+                        targetServerId?.let { sid -> servers.firstOrNull { it.id == sid } }
+                            ?: activeMachineId?.let { mid -> servers.firstOrNull { it.machineId == mid } }
                             ?: servers.firstOrNull { server ->
                                 server.serverType.equals(adapter.serverType, ignoreCase = true) &&
                                     server.baseUrl.trimEnd('/') == normalizedBaseUrl

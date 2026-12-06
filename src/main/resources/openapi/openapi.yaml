@@ -2194,35 +2194,6 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
 
-  /api/v1/admin/plex/status:
-    get:
-      tags: [Admin]
-      operationId: getPlexConnectionStatus
-      summary: Get current Plex connection status and credential source
-      security:
-        - CookieAuth: []
-        - ApiKeyAuth: []
-        - BearerAuth: []
-      responses:
-        '200':
-          description: Plex connection status
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/PlexConnectionStatus'
-        '401':
-          description: Authentication required
-          content:
-            application/problem+json:
-              schema:
-                $ref: '#/components/schemas/ProblemDetails'
-        '403':
-          description: Administrator role required
-          content:
-            application/problem+json:
-              schema:
-                $ref: '#/components/schemas/ProblemDetails'
-
   /api/v1/admin/plex/oauth/start:
     post:
       tags: [Admin]
@@ -2448,35 +2419,6 @@ paths:
                 $ref: '#/components/schemas/ProblemDetails'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
-
-  /api/v1/admin/jellyfin/status:
-    get:
-      tags: [Admin]
-      operationId: getJellyfinConnectionStatus
-      summary: Get current Jellyfin connection status and credential source
-      security:
-        - CookieAuth: []
-        - ApiKeyAuth: []
-        - BearerAuth: []
-      responses:
-        '200':
-          description: Jellyfin connection status
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/JellyfinConnectionStatus'
-        '401':
-          description: Authentication required
-          content:
-            application/problem+json:
-              schema:
-                $ref: '#/components/schemas/ProblemDetails'
-        '403':
-          description: Administrator role required
-          content:
-            application/problem+json:
-              schema:
-                $ref: '#/components/schemas/ProblemDetails'
 
   /api/v1/admin/jellyfin/quick-connect:
     post:
@@ -8975,34 +8917,6 @@ components:
       type: string
       enum: [PENDING, AUTHORIZED, EXPIRED]
 
-    PlexConnectionStatus:
-      type: object
-      required: [configured, credentialSource, encryptionKeyConfigured, reachable]
-      properties:
-        configured:
-          type: boolean
-        credentialSource:
-          $ref: '#/components/schemas/PlexCredentialSource'
-        encryptionKeyConfigured:
-          type: boolean
-        serverName:
-          type: string
-          nullable: true
-        machineId:
-          type: string
-          nullable: true
-        baseUrl:
-          type: string
-          nullable: true
-        externalUrl:
-          type: string
-          nullable: true
-        reachable:
-          type: boolean
-        statusMessage:
-          type: string
-          nullable: true
-
     PlexOAuthStartResponse:
       type: object
       required: [pinId, authUrl, expiresAtMs]
@@ -9094,16 +9008,24 @@ components:
           type: string
           maxLength: 2048
           nullable: true
+        slug:
+          type: string
+          minLength: 1
+          maxLength: 63
+          pattern: '^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$'
+          nullable: true
 
     PlexSelectServerResponse:
       type: object
-      required: [saved, hotReloaded, envOverrideActive, serverName, machineId, baseUrl, credentialSource]
+      required: [serverId, slug, saved, hotReloaded, serverName, machineId, baseUrl, credentialSource]
       properties:
+        serverId:
+          type: string
+        slug:
+          type: string
         saved:
           type: boolean
         hotReloaded:
-          type: boolean
-        envOverrideActive:
           type: boolean
         serverName:
           type: string
@@ -9118,37 +9040,6 @@ components:
       type: string
       enum: [PENDING, AUTHORIZED, EXPIRED, NOT_ADMIN, FAILED]
 
-    JellyfinConnectionStatus:
-      type: object
-      required: [configured, credentialSource, encryptionKeyConfigured, reachable]
-      properties:
-        configured:
-          type: boolean
-        credentialSource:
-          $ref: '#/components/schemas/PlexCredentialSource'
-        encryptionKeyConfigured:
-          type: boolean
-        serverName:
-          type: string
-          nullable: true
-        machineId:
-          type: string
-          nullable: true
-        baseUrl:
-          type: string
-          nullable: true
-        externalUrl:
-          type: string
-          nullable: true
-        version:
-          type: string
-          nullable: true
-        reachable:
-          type: boolean
-        statusMessage:
-          type: string
-          nullable: true
-
     JellyfinQuickConnectStartRequest:
       type: object
       required: [baseUrl]
@@ -9158,6 +9049,12 @@ components:
         externalUrl:
           type: string
           maxLength: 2048
+          nullable: true
+        slug:
+          type: string
+          minLength: 1
+          maxLength: 63
+          pattern: '^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$'
           nullable: true
 
     JellyfinQuickConnectStartResponse:
@@ -9191,6 +9088,12 @@ components:
         message:
           type: string
           nullable: true
+        serverId:
+          type: string
+          nullable: true
+        slug:
+          type: string
+          nullable: true
         serverName:
           type: string
           nullable: true
@@ -9204,9 +9107,6 @@ components:
           type: string
           nullable: true
         hotReloaded:
-          type: boolean
-          nullable: true
-        envOverrideActive:
           type: boolean
           nullable: true
         credentialSource:
@@ -9402,7 +9302,7 @@ components:
 
     AdminServerStatusDto:
       type: object
-      required: [name, serverType, configured, credentialSource, reachable, websocketEnabled, websocketState, canDisconnect, canRemove]
+      required: [name, serverType, configured, credentialSource, envManaged, reachable, websocketEnabled, websocketState, canDisconnect, canRemove]
       properties:
         id:
           type: string
@@ -9422,6 +9322,13 @@ components:
           type: boolean
         credentialSource:
           $ref: '#/components/schemas/PlexCredentialSource'
+        envManaged:
+          type: boolean
+          description: True when the server is declared via MEDIA_SERVER_<KEY>_* environment variables (read-only in Admin UI).
+        envKey:
+          type: string
+          nullable: true
+          description: Normalized environment variable key (<KEY> in MEDIA_SERVER_<KEY>_*) when envManaged is true.
         machineId:
           type: string
           nullable: true
@@ -9431,6 +9338,10 @@ components:
         externalUrl:
           type: string
           nullable: true
+        pollIntervalSeconds:
+          type: integer
+          nullable: true
+          description: Effective or overridden session poll interval in seconds.
         reachable:
           type: boolean
         websocketEnabled:
@@ -9455,12 +9366,21 @@ components:
 
     AdminServersResponse:
       type: object
-      required: [servers]
+      required: [servers, maxServers, activeCount, encryptionKeyConfigured]
       properties:
         servers:
           type: array
           items:
             $ref: '#/components/schemas/AdminServerStatusDto'
+        maxServers:
+          type: integer
+          description: Maximum number of simultaneously monitored media servers (MIRU_MAX_MEDIA_SERVERS).
+        activeCount:
+          type: integer
+          description: Current number of active monitored media servers (declarative + stored).
+        encryptionKeyConfigured:
+          type: boolean
+          description: True when MIRU_ENCRYPTION_KEY is configured and valid (>= 32 chars) for storing UI-added credentials.
 
     UpdateMediaServerRequest:
       type: object

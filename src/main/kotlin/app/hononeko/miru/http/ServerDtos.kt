@@ -36,9 +36,12 @@ data class AdminServerStatusDto(
     val serverType: String,
     val configured: Boolean,
     val credentialSource: CredentialSource,
+    val envManaged: Boolean = false,
+    val envKey: String? = null,
     val machineId: String? = null,
     val baseUrl: String? = null,
     val externalUrl: String? = null,
+    val pollIntervalSeconds: Int? = null,
     val reachable: Boolean,
     val websocketEnabled: Boolean,
     val websocketState: String,
@@ -52,6 +55,9 @@ data class AdminServerStatusDto(
 @Serializable
 data class AdminServersResponse(
     val servers: List<AdminServerStatusDto>,
+    val maxServers: Int = 10,
+    val activeCount: Int = 0,
+    val encryptionKeyConfigured: Boolean = false,
 )
 
 @Serializable

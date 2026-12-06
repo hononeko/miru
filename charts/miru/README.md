@@ -55,13 +55,36 @@ Open <http://127.0.0.1:8080>, create the first admin account, and connect your P
 
 ### 1. External Secret (External Secrets, Sealed Secrets, SOPS)
 
-Create a Secret containing `AUTH_SESSION_SECRET`, `MIRU_ENCRYPTION_KEY`, and any optional credentials (`PLEX_TOKEN`, `JELLYFIN_API_KEY`, `DATABASE_PASSWORD`, `OIDC_CLIENT_SECRET`, `MIRU_ADMIN_PASSWORD`), then reference it via `existingSecret`:
+Create a Secret containing `AUTH_SESSION_SECRET`, `MIRU_ENCRYPTION_KEY`, and any optional credentials (`MEDIA_SERVER_<KEY>_TOKEN`, `DATABASE_PASSWORD`, `OIDC_CLIENT_SECRET`, `MIRU_ADMIN_PASSWORD`), then reference it via `existingSecret`:
 
 ```yaml
 existingSecret: miru-secrets
 ```
 
-When `existingSecret` is set, the chart creates no `Secret` of its own, and it refuses to render if one of the secret values above is also set in your values, since it would be ignored. Settings that aren't secret (`database.postgres.url`, `database.postgres.user`, `auth.adminUsername`) still come from your values and go into the `ConfigMap`. A key in your Secret overrides the `ConfigMap`, so a `DATABASE_URL` kept in the Secret still works.
+When `existingSecret` is set, the chart creates no `Secret` of its own, and it refuses to render if one of the secret values above is also set in your values, since it would be ignored. Settings that aren't secret (`database.postgres.url`, `database.postgres.user`, `auth.adminUsername`, `mediaServers.servers[].url`) still come from your values and go into the `ConfigMap`. A key in your Secret overrides the `ConfigMap`, so a `DATABASE_URL` kept in the Secret still works.
+
+#### Declarative multi-server configuration
+
+To declare one or more Plex or Jellyfin servers declaratively (coexisting with UI-connected servers; read-only in the Admin UI), populate `mediaServers.servers`. Put tokens directly in `token` (rendered into the chart-managed `Secret`) or omit `token` and provide `MEDIA_SERVER_<KEY>_TOKEN` in `existingSecret`:
+
+```yaml
+existingSecret: miru-secrets # provides AUTH_SESSION_SECRET, MEDIA_SERVER_HOME_TOKEN, MEDIA_SERVER_STUDIO_TOKEN
+
+mediaServers:
+  pollIntervalSeconds: 20
+  websocketEnabled: true
+  maxServers: 10
+  servers:
+    - key: home
+      type: plex
+      url: http://plex.media.svc.cluster.local:32400
+      name: Home Plex
+      slug: home
+    - key: studio
+      type: jellyfin
+      url: http://jellyfin.media.svc.cluster.local:8096
+      slug: studio
+```
 
 ### 2. PostgreSQL
 

@@ -224,8 +224,6 @@ private fun createServerRoutesHarness(
         AppConfig(
             server = ServerConfig(host = "127.0.0.1", port = 8080),
             database = DatabaseConfig.Sqlite(":memory:"),
-            plex = plexConfig,
-            jellyfin = jfConfig,
             session = SessionConfig(),
             auth = AuthConfig(mode = AuthMode.LOCAL, sessionSecret = SRV_SESSION_SECRET),
             security = SecurityConfig(encryptionKey = SRV_ENC_KEY),
@@ -325,39 +323,34 @@ class ServerRoutesTest :
                         val problem = MiruJson.decodeFromString<ProblemDetails>(invalidResp.bodyAsText())
                         problem.errors.shouldNotBeNull() shouldContainKey "externalUrl"
 
-                        // 5. Env-managed Plex server IS editable via PATCH (normalization strips trailing /)
+                        // 5. Env-managed Plex server rejects PATCH with 409 Conflict (strict GitOps)
                         val envUpdateResp =
                             client.patch("/api/v1/admin/servers/$plexId") {
                                 header("X-Api-Key", adminKey)
                                 contentType(ContentType.Application.Json)
                                 setBody("""{"externalUrl":"  https://app.plex.tv/  "}""")
                             }
-                        envUpdateResp.status shouldBe HttpStatusCode.OK
-                        val updatedEnv = MiruJson.decodeFromString<AdminServerStatusDto>(envUpdateResp.bodyAsText())
-                        updatedEnv.id shouldBe plexId
-                        updatedEnv.credentialSource shouldBe CredentialSource.ENV_OVERRIDE
-                        updatedEnv.baseUrl shouldBe ENV_PLEX_URL
-                        updatedEnv.externalUrl shouldBe "https://app.plex.tv"
+                        envUpdateResp.status shouldBe HttpStatusCode.Conflict
 
-                        // 6. UI-configured Jellyfin server accepts reverse-proxy path prefix
+                        // 6. UI-configured Jellyfin server accepts reverse-proxy path prefix (normalization strips trailing /)
                         val jfUpdateResp =
                             client.patch("/api/v1/admin/servers/srv-jf-ui") {
                                 header("X-Api-Key", adminKey)
                                 contentType(ContentType.Application.Json)
-                                setBody("""{"externalUrl":"https://media.example.com/jellyfin/"}""")
+                                setBody("""{"externalUrl":"  https://media.example.com/jellyfin/  "}""")
                             }
                         jfUpdateResp.status shouldBe HttpStatusCode.OK
                         val updatedJf = MiruJson.decodeFromString<AdminServerStatusDto>(jfUpdateResp.bodyAsText())
                         updatedJf.externalUrl shouldBe "https://media.example.com/jellyfin"
 
-                        // 7. GET /api/v1/admin/servers shows both baseUrl and externalUrl
+                        // 7. GET /api/v1/admin/servers shows baseUrl, envManaged, and externalUrl
                         val adminListResp =
                             client.get("/api/v1/admin/servers") {
                                 header("X-Api-Key", adminKey)
                             }
                         adminListResp.status shouldBe HttpStatusCode.OK
                         val adminList = MiruJson.decodeFromString<AdminServersResponse>(adminListResp.bodyAsText())
-                        adminList.servers.first { it.id == plexId }.externalUrl shouldBe "https://app.plex.tv"
+                        adminList.servers.first { it.id == plexId }.envManaged shouldBe true
                         adminList.servers.first { it.id == "srv-jf-ui" }.externalUrl shouldBe "https://media.example.com/jellyfin"
 
                         // 8. GET /api/v1/servers returns externalUrl without leaking baseUrl or machineId
@@ -372,7 +365,6 @@ class ServerRoutesTest :
                         publicBody shouldNotContain "plex-env-mid"
                         publicBody shouldNotContain "jf-mid-1"
                         val publicList = MiruJson.decodeFromString<MediaServersResponse>(publicBody)
-                        publicList.servers.first { it.id == plexId }.externalUrl shouldBe "https://app.plex.tv"
                         publicList.servers.first { it.id == "srv-jf-ui" }.externalUrl shouldBe "https://media.example.com/jellyfin"
 
                         // 9. Clearing externalUrl via blank string or null removes it and omits from JSON
@@ -398,8 +390,8 @@ class ServerRoutesTest :
                     val auditMessages = logAppender.list.map { it.formattedMessage }
                     auditMessages.any {
                         it.contains("action=update_external_url") &&
-                            it.contains("serverId=$plexId") &&
-                            it.contains("externalUrl=https://app.plex.tv")
+                            it.contains("serverId=srv-jf-ui") &&
+                            it.contains("externalUrl=https://media.example.com/jellyfin")
                     } shouldBe true
                     auditMessages.any {
                         it.contains("action=update_external_url") &&
@@ -412,7 +404,7 @@ class ServerRoutesTest :
             }
         }
 
-        test("GET /api/v1/servers scopes externalUrl to linked servers for USER and allows editing env-managed Jellyfin") {
+        test("GET /api/v1/servers scopes externalUrl to linked servers for USER and rejects PATCH on env-managed Jellyfin") {
             val envJfConfig = JellyfinConfig(baseUrl = ENV_JF_URL, apiKey = ENV_JF_KEY, websocketEnabled = false)
             createServerRoutesHarness(
                 plexConfig = PlexConfig(websocketEnabled = false),
@@ -421,6 +413,8 @@ class ServerRoutesTest :
                 val (adminKey, viewerKey, viewerAccountId) = harness.seedAdminAndViewerKeys()
                 harness.jfRuntime.initialize().shouldBeRight()
                 val jfId = harness.jfRuntime.serverIdProvider().shouldBeRight()
+                // Simulate externalUrl populated declaratively via env config in DB
+                harness.serverRepo.updateExternalUrl(jfId, "https://jf.example.com", 1_500L).shouldBeRight()
 
                 val jfUser =
                     UserRecord(
@@ -443,10 +437,7 @@ class ServerRoutesTest :
                             contentType(ContentType.Application.Json)
                             setBody("""{"externalUrl":"https://jf.example.com/"}""")
                         }
-                    patchResp.status shouldBe HttpStatusCode.OK
-                    val updated = MiruJson.decodeFromString<AdminServerStatusDto>(patchResp.bodyAsText())
-                    updated.credentialSource shouldBe CredentialSource.ENV_OVERRIDE
-                    updated.externalUrl shouldBe "https://jf.example.com"
+                    patchResp.status shouldBe HttpStatusCode.Conflict
 
                     val viewerServersResp =
                         client.get("/api/v1/servers") {
@@ -479,10 +470,28 @@ class ServerRoutesTest :
             "PATCH /api/v1/admin/servers/{id} updates slug independently or with externalUrl, " +
                 "validates format/reserved/conflicts, and notifies status listeners",
         ) {
-            createServerRoutesHarness().use { harness ->
+            createServerRoutesHarness(plexConfig = PlexConfig(websocketEnabled = false)).use { harness ->
                 val (adminKey, _, _) = harness.seedAdminAndViewerKeys()
-                harness.plexRuntime.initialize().shouldBeRight()
-                val plexId = harness.plexRuntime.serverIdProvider().shouldBeRight()
+                val encryptedPlex =
+                    CredentialCrypto
+                        .encrypt("plex-token-slug", SRV_ENC_KEY, CredentialPurpose.MEDIA_SERVER_TOKEN, recordId = "plex-env-mid")
+                        .shouldBeRight()
+                harness.serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-plex-slug",
+                            name = "Env Plex",
+                            serverType = "plex",
+                            machineId = "plex-env-mid",
+                            baseUrl = ENV_PLEX_URL,
+                            encryptedToken = encryptedPlex,
+                            clientIdentifier = "miru-plex",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                harness.plexRuntime.reloadFromStoredCredentials().shouldBeRight()
+                val plexId = "srv-plex-slug"
 
                 val encryptedJf =
                     CredentialCrypto

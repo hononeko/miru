@@ -590,7 +590,7 @@ private fun FunSpecRootScope.statsCacheWriteCoverageTests(envProvider: () -> Sta
                     },
                     "server credentials" to {
                         env.servers
-                            .upsertExclusiveStoredCredentials(
+                            .upsert(
                                 MediaServerRecord(
                                     id = "srv-2",
                                     name = "Renamed",

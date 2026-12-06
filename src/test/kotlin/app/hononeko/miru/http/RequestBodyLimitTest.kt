@@ -143,7 +143,6 @@ private fun createBodyLimitHarness(): BodyLimitHarness {
         AppConfig(
             server = ServerConfig(host = "127.0.0.1", port = 8080),
             database = DatabaseConfig.Sqlite(dbPath),
-            plex = PlexConfig(baseUrl = "http://plex.local:32400", token = "test-plex-token"),
             session = SessionConfig(),
             auth = authConfig,
             security = SecurityConfig(encryptionKey = TEST_ENCRYPTION_KEY),
@@ -168,7 +167,7 @@ private fun createBodyLimitHarness(): BodyLimitHarness {
     val plexClient = createPlexHttpClient(MockEngine { respond("", HttpStatusCode.OK) })
     val streamControlService =
         StreamControlService(
-            adapter = PlexMediaServerAdapter(appConfig.plex, plexClient),
+            adapter = PlexMediaServerAdapter(PlexConfig(baseUrl = "http://plex.local:32400", token = "test-plex-token"), plexClient),
             activeSessionRepository = ExposedActiveSessionRepository(handle),
             userRepository = userRepo,
             guardrailRuleRepository = ExposedGuardrailRuleRepository(handle),
@@ -181,7 +180,6 @@ private fun createBodyLimitHarness(): BodyLimitHarness {
             mediaServerRepository = serverRepo,
             userRepository = userRepo,
             playbackHistoryRepository = historyRepo,
-            fallbackBaseUrl = appConfig.plex.baseUrl,
         )
     return BodyLimitHarness(
         tempDir = dir,

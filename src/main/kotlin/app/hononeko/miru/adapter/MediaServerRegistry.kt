@@ -1,5 +1,7 @@
 package app.hononeko.miru.adapter
 
+import app.hononeko.miru.config.DeclaredMediaServerConfig
+import app.hononeko.miru.config.MediaServersConfig
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.library.LibraryStatsCollector
 import app.hononeko.miru.library.LibrarySyncMode
@@ -18,6 +20,7 @@ import app.hononeko.miru.service.MediaUserSyncService
 import app.hononeko.miru.session.SessionEvent
 import app.hononeko.miru.session.SessionStateEngine
 import arrow.core.Either
+import arrow.core.raise.either
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -38,16 +41,51 @@ import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.slf4j.LoggerFactory
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 private val registryLogger = LoggerFactory.getLogger("app.hononeko.miru.adapter.MediaServerRegistry")
 private val DEFAULT_DISCONNECTED_STATE: StateFlow<Boolean> = MutableStateFlow(false).asStateFlow()
+
+/** Per-server real-time WebSocket connectivity snapshot emitted by [MediaServerRegistry]. */
+data class ServerWebsocketStateEvent(
+    val runtimeKey: String,
+    val serverId: String?,
+    val serverName: String?,
+    val connected: Boolean,
+    val removed: Boolean = false,
+)
+
+/** Per-server real-time WebSocket reconnection notification emitted by [MediaServerRegistry]. */
+data class ServerWebsocketReconnectEvent(
+    val runtimeKey: String,
+    val serverId: String?,
+    val serverName: String?,
+)
+
+/** Factory creating a new [ManagedMediaServerRuntime] for a dynamic server instance. */
+fun interface ServerRuntimeFactory {
+    fun create(
+        provider: MediaServerProvider,
+        runtimeKey: String,
+        options: ServerRuntimeOptions,
+        targetServerId: String?,
+        onServerIdResolved: suspend (runtimeKey: String, serverId: String, machineId: String?) -> Unit,
+    ): ManagedMediaServerRuntime
+}
 
 /**
  * Runtime contract shared by managed media server instances so [MediaServerRegistry] can manage
  * lifecycles, event streams, sync workers, and server-scoped routing uniformly.
  */
+@Suppress("TooManyFunctions")
 interface ManagedMediaServerRuntime : RealtimeLifecycle {
+    val runtimeKey: String
+        get() = cachedServerIdOrNull() ?: serverType
     val serverType: String
     val provider: MediaServerProvider?
         get() = null
@@ -80,9 +118,17 @@ interface ManagedMediaServerRuntime : RealtimeLifecycle {
 
     fun websocketEnabled(): Boolean
 
+    fun pollIntervalSeconds(): Int = ServerRuntimeOptions.DEFAULT_POLL_INTERVAL_SECONDS
+
     fun isEnvConfigured(): Boolean = false
 
+    fun envKey(): String? = null
+
     fun configuredEnvBaseUrl(): String? = null
+
+    fun configuredEnvName(): String? = null
+
+    fun configuredEnvSlug(): String? = null
 
     fun defaultClientIdentifier(): String? = null
 
@@ -103,6 +149,8 @@ interface ManagedMediaServerRuntime : RealtimeLifecycle {
 
     fun setOnReloadLibrarySync(callback: (suspend () -> Unit)?)
 
+    suspend fun initialize(): Either<MiruError, Boolean> = reloadFromStoredCredentials()
+
     suspend fun reloadFromStoredCredentials(): Either<MiruError, Boolean> = Either.Right(false)
 
     suspend fun disconnect(serverId: String? = null): Either<MiruError, Int> = Either.Right(0)
@@ -115,18 +163,93 @@ interface ManagedMediaServerRuntime : RealtimeLifecycle {
 }
 
 /**
- * Coordinates all configured media server runtimes, merges their session and health event streams,
- * resolves server-scoped [MediaServerAdapter] instances, and dispatches cross-server sync operations.
+ * Dynamic multi-instance supervisor coordinating all configured media server runtimes (both
+ * declarative `MEDIA_SERVER_<KEY>_*` and stored encrypted DB servers), merging their session,
+ * health, library sync, and WebSocket telemetry flows, resolving server-scoped [MediaServerAdapter]
+ * instances, and dispatching cross-server sync operations.
  */
+@Suppress("TooManyFunctions")
 class MediaServerRegistry(
-    val runtimes: List<ManagedMediaServerRuntime>,
     private val mediaServerRepository: MediaServerRepository,
+    providers: Map<String, MediaServerProvider> = emptyMap(),
+    private val mediaServersConfig: MediaServersConfig = MediaServersConfig(),
+    private val runtimeFactory: ServerRuntimeFactory? = null,
+    private val staticRuntimes: List<ManagedMediaServerRuntime> = emptyList(),
 ) : RealtimeLifecycle,
     ServerAdapterResolver,
     LibrarySyncTrigger {
-    private var scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("media-server-registry"))
-    private val lock = Any()
-    private val collectorJobs = mutableListOf<Job>()
+    constructor(
+        runtimes: List<ManagedMediaServerRuntime>,
+        mediaServerRepository: MediaServerRepository,
+        mediaServersConfig: MediaServersConfig = MediaServersConfig(),
+    ) : this(
+        mediaServerRepository = mediaServerRepository,
+        providers = runtimes.mapNotNull { rt -> rt.provider?.let { it.serverType.lowercase(Locale.ROOT) to it } }.toMap(),
+        mediaServersConfig = mediaServersConfig,
+        runtimeFactory = null,
+        staticRuntimes = runtimes,
+    )
+
+    private val providersByType: Map<String, MediaServerProvider> =
+        providers.entries.associate { (k, v) -> k.lowercase(Locale.ROOT) to v }
+    private val isDynamic: Boolean = runtimeFactory != null
+
+    private var scope = newRegistryScope()
+    private val scopeLock = Any()
+    private val lifecycleMutex = Mutex()
+    private val activeRuntimes = ConcurrentHashMap<String, ManagedMediaServerRuntime>()
+    private val runtimeCollectorJobs = ConcurrentHashMap<String, List<Job>>()
+    private val topologyVersionCounter = AtomicLong(0L)
+
+    @Volatile
+    private var started = false
+
+    @Volatile
+    private var bootJob: Job? = null
+
+    @Volatile
+    private var syncWorkerAttacher: ((ManagedMediaServerRuntime) -> Unit)? = null
+
+    init {
+        for (runtime in staticRuntimes) {
+            activeRuntimes[runtime.runtimeKey] = runtime
+        }
+    }
+
+    val runtimes: List<ManagedMediaServerRuntime>
+        get() =
+            if (isDynamic) {
+                activeRuntimes.entries
+                    .sortedWith(
+                        compareBy<Map.Entry<String, ManagedMediaServerRuntime>>(
+                            {
+                                when (it.value.serverType.lowercase(Locale.ROOT)) {
+                                    "plex" -> 0
+                                    "jellyfin" -> 1
+                                    else -> 2
+                                }
+                            },
+                            { it.key },
+                        ),
+                    ).map { it.value }
+            } else {
+                staticRuntimes
+            }
+
+    val maxServers: Int
+        get() = mediaServersConfig.maxServers
+
+    val declaredServers: List<DeclaredMediaServerConfig>
+        get() = mediaServersConfig.servers
+
+    fun topologyVersion(): Long = topologyVersionCounter.get()
+
+    fun setSyncWorkerAttacher(attacher: (ManagedMediaServerRuntime) -> Unit) {
+        syncWorkerAttacher = attacher
+        for (runtime in activeRuntimes.values) {
+            attacher(runtime)
+        }
+    }
 
     private val _sessionEvents =
         MutableSharedFlow<SessionEvent>(
@@ -156,8 +279,45 @@ class MediaServerRegistry(
         )
     val serverStatusChanges: SharedFlow<Unit> = _serverStatusChanges.asSharedFlow()
 
+    private val _librarySyncEvents =
+        MutableSharedFlow<LibrarySyncSummary>(
+            extraBufferCapacity = MERGED_HEALTH_BUFFER_CAPACITY,
+            onBufferOverflow = BufferOverflow.DROP_OLDEST,
+        )
+
     fun librarySyncEvents(): Flow<LibrarySyncSummary> =
-        runtimes.mapNotNull { it.libraryStatsCollector?.syncEvents }.merge()
+        if (!isDynamic && !started) {
+            val flows = staticRuntimes.mapNotNull { it.libraryStatsCollector?.syncEvents }
+            if (flows.isEmpty()) _librarySyncEvents.asSharedFlow() else flows.merge()
+        } else {
+            _librarySyncEvents.asSharedFlow()
+        }
+
+    private val _websocketStateChanges =
+        MutableSharedFlow<ServerWebsocketStateEvent>(
+            extraBufferCapacity = MERGED_HEALTH_BUFFER_CAPACITY,
+            onBufferOverflow = BufferOverflow.DROP_OLDEST,
+        )
+    val websocketStateChanges: SharedFlow<ServerWebsocketStateEvent> = _websocketStateChanges.asSharedFlow()
+
+    private val _websocketReconnected =
+        MutableSharedFlow<ServerWebsocketReconnectEvent>(
+            extraBufferCapacity = MERGED_HEALTH_BUFFER_CAPACITY,
+            onBufferOverflow = BufferOverflow.DROP_OLDEST,
+        )
+    val websocketReconnected: SharedFlow<ServerWebsocketReconnectEvent> = _websocketReconnected.asSharedFlow()
+
+    suspend fun currentWebsocketStates(): List<ServerWebsocketStateEvent> =
+        activeRuntimes.values
+            .filter { it.isConfigured() }
+            .map { runtime ->
+                ServerWebsocketStateEvent(
+                    runtimeKey = runtime.runtimeKey,
+                    serverId = runtime.cachedServerIdOrNull(),
+                    serverName = runtime.currentServerName() ?: runtime.configuredEnvName() ?: runtime.displayName,
+                    connected = runtime.websocketConnected.value,
+                )
+            }
 
     suspend fun runDeepLibraryScanAll(): Either<MiruError, String> {
         val collectors = runtimes.mapNotNull { runtime -> runtime.libraryStatsCollector?.let { runtime to it } }
@@ -197,7 +357,8 @@ class MediaServerRegistry(
 
     /** Re-syncs the users of the media server [serverId] now, logging (not failing on) upstream errors. */
     suspend fun syncUsersOf(serverId: String) {
-        for (runtime in runtimes) {
+        val candidates = runtimeForServerId(serverId)?.let { listOf(it) } ?: runtimes
+        for (runtime in candidates) {
             val userSync = runtime.userSyncService ?: continue
             val served =
                 userSync.syncIfServes(serverId).fold(
@@ -267,58 +428,244 @@ class MediaServerRegistry(
     }
 
     override fun start() {
-        synchronized(lock) {
-            if (!scope.isActive) {
-                scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("media-server-registry"))
+        val targetScope =
+            synchronized(scopeLock) {
+                started = true
+                ensureScopeLocked()
             }
-            if (collectorJobs.isEmpty()) {
-                for (runtime in runtimes) {
-                    collectorJobs +=
-                        scope.launch(CoroutineName("registry-sessions-${runtime.serverType}")) {
-                            runtime.sessionEngine.sessionEvents.collect { event ->
-                                _sessionEvents.emit(event)
-                            }
-                        }
-                    collectorJobs +=
-                        scope.launch(CoroutineName("registry-health-${runtime.serverType}")) {
-                            runtime.reconcileHealth.collect { signal ->
-                                _reconcileHealth.emit(signal)
-                            }
-                        }
-                    runtime.realtimeConnection?.let { rtFlow ->
-                        collectorJobs +=
-                            scope.launch(CoroutineName("registry-realtime-${runtime.serverType}")) {
-                                rtFlow.collect { signal ->
-                                    _realtimeConnection.emit(signal)
-                                }
-                            }
-                    }
-                    collectorJobs +=
-                        scope.launch(CoroutineName("registry-status-${runtime.serverType}")) {
-                            runtime.statusChanges.collect {
-                                _serverStatusChanges.emit(Unit)
-                            }
+        if (isDynamic) {
+            synchronized(scopeLock) {
+                if (bootJob?.isActive != true) {
+                    bootJob =
+                        targetScope.launch(CoroutineName("registry-boot-servers")) {
+                            bootConfiguredServersInternal(requireStarted = true, awaitInitialize = false)
                         }
                 }
             }
+        } else {
+            for (runtime in activeRuntimes.values) {
+                attachCollectors(runtime, targetScope)
+                runtime.start()
+            }
         }
-        runtimes.forEach { it.start() }
     }
 
-    override suspend fun stop() {
-        val jobs =
-            synchronized(lock) {
-                collectorJobs.toList().also { collectorJobs.clear() }
+    /**
+     * Boots runtimes for every declaratively configured `MEDIA_SERVER_<KEY>_*` entry and every
+     * database server row with stored encrypted credentials. Safe to call repeatedly; already-active
+     * runtimes are preserved. When [awaitInitialize] is `true`, awaits each runtime's initial
+     * connection/credential setup synchronously before returning.
+     */
+    suspend fun bootConfiguredServers(awaitInitialize: Boolean = true) {
+        synchronized(scopeLock) {
+            started = true
+            ensureScopeLocked()
+        }
+        bootConfiguredServersInternal(requireStarted = false, awaitInitialize = awaitInitialize)
+    }
+
+    private suspend fun bootConfiguredServersInternal(
+        requireStarted: Boolean,
+        awaitInitialize: Boolean,
+    ) {
+        if (!isDynamic) return
+        val factory = runtimeFactory ?: return
+        lifecycleMutex.withLock {
+            if (requireStarted && !started) return
+            val targetScope = synchronized(scopeLock) { ensureScopeLocked() }
+            val claimedUrls = hashSetOf<Pair<String, String>>()
+            val claimedSlugs = hashSetOf<String>()
+            val claimedServerIds = hashSetOf<String>()
+
+            for (declared in mediaServersConfig.servers) {
+                val provider = providersByType[declared.serverType.lowercase(Locale.ROOT)]
+                if (provider == null) {
+                    registryLogger.warn(
+                        "Skipping declared MEDIA_SERVER_{}_*: unsupported serverType '{}'",
+                        declared.key,
+                        declared.serverType,
+                    )
+                    continue
+                }
+                claimedUrls += declared.serverType.lowercase(Locale.ROOT) to declared.baseUrl.trimEnd('/').lowercase(Locale.ROOT)
+                declared.slug?.let { claimedSlugs += it.lowercase(Locale.ROOT) }
+
+                val runtimeKey = envRuntimeKey(declared.key)
+                val existingEnv = activeRuntimes[runtimeKey]
+                if (existingEnv != null) {
+                    existingEnv.cachedServerIdOrNull()?.let { claimedServerIds += it }
+                    continue
+                }
+
+                val options =
+                    ServerRuntimeOptions(
+                        pollIntervalSeconds = declared.pollIntervalSeconds ?: mediaServersConfig.pollIntervalSeconds,
+                        websocketEnabled = declared.websocketEnabled ?: mediaServersConfig.websocketEnabled,
+                        defaultClientIdentifier = declared.clientIdentifier,
+                        staticConfig =
+                            StaticServerConfig(
+                                baseUrl = declared.baseUrl,
+                                secret = declared.token,
+                                clientIdentifier = declared.clientIdentifier,
+                                envKey = declared.key,
+                                name = declared.name,
+                                slug = declared.slug,
+                                externalUrl = declared.externalUrl,
+                                pollIntervalOverrideSeconds = declared.pollIntervalSeconds,
+                                websocketEnabledOverride = declared.websocketEnabled,
+                            ),
+                    )
+                val runtime = factory.create(provider, runtimeKey, options, null, ::handleServerIdResolved)
+                registerAndStartRuntimeLocked(runtime, targetScope, awaitInitialize = awaitInitialize)
+                if (awaitInitialize) {
+                    runtime.serverIdProvider().onRight { resolvedId ->
+                        claimedServerIds += resolvedId
+                    }
+                }
             }
-        jobs.forEach { it.cancel() }
-        jobs.forEach { it.cancelAndJoin() }
-        coroutineScope {
-            for (runtime in runtimes) {
-                launch { runtime.stop() }
+
+            val dbServers =
+                mediaServerRepository.findAll().fold(
+                    ifLeft = { err ->
+                        registryLogger.warn("Failed to load stored media servers on startup: {}", err.message)
+                        emptyList()
+                    },
+                    ifRight = { it },
+                )
+
+            for (record in dbServers) {
+                if (record.encryptedToken.isNullOrBlank()) continue
+                if (isClaimedByDeclaredServer(record, claimedServerIds, claimedUrls, claimedSlugs)) {
+                    registryLogger.info(
+                        "Stored server '{}' ({}) matches declarative MEDIA_SERVER_* configuration; env configuration takes precedence",
+                        record.name,
+                        record.id,
+                    )
+                    continue
+                }
+                if (activeRuntimes.containsKey(record.id)) continue
+                val provider = providersByType[record.serverType.lowercase(Locale.ROOT)] ?: continue
+                val options =
+                    ServerRuntimeOptions(
+                        pollIntervalSeconds = record.pollIntervalSeconds ?: mediaServersConfig.pollIntervalSeconds,
+                        websocketEnabled = record.websocketEnabled ?: mediaServersConfig.websocketEnabled,
+                        defaultClientIdentifier = record.clientIdentifier,
+                    )
+                val runtime = factory.create(provider, record.id, options, record.id, ::handleServerIdResolved)
+                registerAndStartRuntimeLocked(runtime, targetScope, awaitInitialize = awaitInitialize)
+            }
+
+            topologyVersionCounter.incrementAndGet()
+            _serverStatusChanges.tryEmit(Unit)
+        }
+    }
+
+    /**
+     * Dynamically spawns or reloads the runtime for a stored [MediaServerRecord] without affecting
+     * sibling servers of the same type.
+     */
+    suspend fun activateStoredServer(record: MediaServerRecord): Either<MiruError, Boolean> =
+        lifecycleMutex.withLock {
+            either {
+                if (!isDynamic) {
+                    val staticRuntime = runtimeForRecord(record) ?: runtimeForServerType(record.serverType)
+                    return@either staticRuntime?.reloadFromStoredCredentials()?.bind() ?: false
+                }
+                val factory = runtimeFactory ?: return@either false
+                val existing = activeRuntimes[record.id]
+                if (existing != null) {
+                    val reloaded = existing.reloadFromStoredCredentials().bind()
+                    topologyVersionCounter.incrementAndGet()
+                    _serverStatusChanges.tryEmit(Unit)
+                    return@either reloaded
+                }
+                val provider =
+                    providersByType[record.serverType.lowercase(Locale.ROOT)]
+                        ?: raise(MiruError.InternalError("Media server provider '${record.serverType}' is not registered"))
+                val targetScope = synchronized(scopeLock) { ensureScopeLocked() }
+                val options =
+                    ServerRuntimeOptions(
+                        pollIntervalSeconds = record.pollIntervalSeconds ?: mediaServersConfig.pollIntervalSeconds,
+                        websocketEnabled = record.websocketEnabled ?: mediaServersConfig.websocketEnabled,
+                        defaultClientIdentifier = record.clientIdentifier,
+                    )
+                val runtime = factory.create(provider, record.id, options, record.id, ::handleServerIdResolved)
+                syncWorkerAttacher?.invoke(runtime)
+                activeRuntimes[runtime.runtimeKey] = runtime
+                attachCollectors(runtime, targetScope)
+                val initialized =
+                    runtime.initialize().fold(
+                        ifLeft = { err ->
+                            detachAndStopRuntimeLocked(runtime.runtimeKey)
+                            raise(err)
+                        },
+                        ifRight = { it },
+                    )
+                if (started) {
+                    runtime.libraryStatsCollector?.start()
+                    runtime.userSyncService?.start()
+                }
+                topologyVersionCounter.incrementAndGet()
+                _serverStatusChanges.tryEmit(Unit)
+                initialized
             }
         }
-        synchronized(lock) {
-            scope.cancel()
+
+    /**
+     * Disconnects only the runtime monitoring [serverId] (closing its active sessions into history)
+     * and tears down its dynamic collectors and sync workers without affecting sibling servers.
+     */
+    suspend fun disconnectServer(serverId: String): Either<MiruError, Int> =
+        lifecycleMutex.withLock {
+            either {
+                val runtime = runtimeForServerId(serverId) ?: return@either 0
+                val closedSessions = runtime.disconnect(serverId).bind()
+                if (isDynamic) {
+                    detachAndStopRuntimeLocked(runtime.runtimeKey, serverId = serverId)
+                } else {
+                    _websocketStateChanges.tryEmit(
+                        ServerWebsocketStateEvent(
+                            runtimeKey = runtime.runtimeKey,
+                            serverId = serverId,
+                            serverName = null,
+                            connected = false,
+                            removed = true,
+                        ),
+                    )
+                }
+                topologyVersionCounter.incrementAndGet()
+                _serverStatusChanges.tryEmit(Unit)
+                closedSessions
+            }
+        }
+
+    override suspend fun stop() {
+        val pendingBoot =
+            synchronized(scopeLock) {
+                started = false
+                bootJob.also { bootJob = null }
+            }
+        pendingBoot?.cancelAndJoin()
+
+        lifecycleMutex.withLock {
+            val allJobs = runtimeCollectorJobs.values.flatten()
+            runtimeCollectorJobs.clear()
+            allJobs.forEach { it.cancel() }
+            allJobs.forEach { it.cancelAndJoin() }
+
+            val toStop = activeRuntimes.values.toList()
+            coroutineScope {
+                for (runtime in toStop) {
+                    launch { runtime.stop() }
+                }
+            }
+            if (isDynamic) {
+                activeRuntimes.clear()
+                topologyVersionCounter.incrementAndGet()
+            }
+            synchronized(scopeLock) {
+                scope.cancel()
+            }
         }
     }
 
@@ -376,6 +723,9 @@ class MediaServerRegistry(
 
     suspend fun serverSummaryById(serverId: String?): ServerSummary? {
         val normalizedId = serverId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        runtimeForServerId(normalizedId)?.currentServerSummary()?.let { summary ->
+            if (summary.id == normalizedId) return summary
+        }
         for (runtime in runtimes) {
             val summary = runtime.currentServerSummary()
             if (summary != null && summary.id == normalizedId) {
@@ -399,29 +749,102 @@ class MediaServerRegistry(
         }
     }
 
+    fun supportedServerTypes(): List<String> {
+        val types = linkedSetOf<String>()
+        types += providersByType.keys
+        runtimes.mapNotNullTo(types) { it.provider?.serverType?.lowercase(Locale.ROOT) }
+        return types.toList()
+    }
+
     fun runtimeForServerType(serverType: String): ManagedMediaServerRuntime? =
         runtimes.firstOrNull { it.serverType.equals(serverType, ignoreCase = true) }
 
-    fun providerForType(serverType: String): MediaServerProvider? =
-        runtimeForServerType(serverType)?.provider
+    fun runtimeForServerId(serverId: String): ManagedMediaServerRuntime? =
+        activeRuntimes[serverId]
+            ?: runtimes.firstOrNull { it.cachedServerIdOrNull() == serverId }
 
-    fun isEnvManaged(record: MediaServerRecord): Boolean {
-        val matchedRuntime = runtimeForServerType(record.serverType) ?: return false
-        if (!matchedRuntime.isEnvConfigured()) return false
-        if (matchesRuntimeRecord(matchedRuntime, record)) return true
-        val envBaseUrl = matchedRuntime.configuredEnvBaseUrl()?.trimEnd('/')
-        return envBaseUrl != null && record.baseUrl.trimEnd('/') == envBaseUrl
+    fun runtimeForRecord(record: MediaServerRecord): ManagedMediaServerRuntime? =
+        activeRuntimes[record.id]
+            ?: runtimes.firstOrNull { matchesRuntimeRecord(it, record) }
+
+    fun providerForType(serverType: String): MediaServerProvider? =
+        providersByType[serverType.lowercase(Locale.ROOT)]
+            ?: runtimeForServerType(serverType)?.provider
+
+    fun envKeyForRecord(record: MediaServerRecord): String? {
+        val matchedEnvRuntime =
+            runtimes.firstOrNull { it.isEnvConfigured() && matchesRuntimeRecord(it, record) }
+        if (matchedEnvRuntime != null) {
+            return matchedEnvRuntime.envKey() ?: "ENV"
+        }
+        val recordUrl = record.baseUrl.trimEnd('/')
+        val recordSlug = record.slug.trim().lowercase(Locale.ROOT)
+        val matchedDeclared =
+            mediaServersConfig.servers.firstOrNull { declared ->
+                declared.serverType.equals(record.serverType, ignoreCase = true) &&
+                    (
+                        declared.baseUrl.trimEnd('/').equals(recordUrl, ignoreCase = true) ||
+                            (recordSlug.isNotEmpty() && declared.slug?.equals(recordSlug, ignoreCase = true) == true)
+                        )
+            }
+        return matchedDeclared?.key
     }
 
+    fun envKeyForMachineId(
+        machineId: String,
+        serverType: String,
+        baseUrl: String,
+    ): String? {
+        val normalizedUrl = baseUrl.trimEnd('/')
+        val runtimeMatch =
+            runtimes.firstOrNull { runtime ->
+                runtime.isEnvConfigured() &&
+                    runtime.serverType.equals(serverType, ignoreCase = true) &&
+                    (
+                        runtime.currentMachineId() == machineId ||
+                            runtime.configuredEnvBaseUrl()?.equals(normalizedUrl, ignoreCase = true) == true
+                        )
+            }
+        if (runtimeMatch != null) {
+            return runtimeMatch.envKey() ?: "ENV"
+        }
+        val declaredMatch =
+            mediaServersConfig.servers.firstOrNull { declared ->
+                declared.serverType.equals(serverType, ignoreCase = true) &&
+                    declared.baseUrl.trimEnd('/').equals(normalizedUrl, ignoreCase = true)
+            }
+        return declaredMatch?.key
+    }
+
+    fun isEnvManaged(record: MediaServerRecord): Boolean = envKeyForRecord(record) != null
+
     fun isRuntimeActiveForRecord(record: MediaServerRecord): Boolean {
-        val runtime = runtimeForServerType(record.serverType) ?: return false
-        if (!runtime.isConfigured()) return false
-        val cachedId = runtime.cachedServerIdOrNull()
-        if (cachedId != null) return cachedId == record.id
-        val mid = runtime.currentMachineId()
-        if (mid != null) return mid == record.machineId
-        val base = runtime.currentBaseUrl()?.trimEnd('/')
-        return base != null && base == record.baseUrl.trimEnd('/')
+        val runtime = runtimeForRecord(record) ?: return false
+        return runtime.isConfigured()
+    }
+
+    /**
+     * Counts distinct active media servers (declarative env servers plus active stored DB servers
+     * not already shadowed by an env server). Optionally excludes [excludingMachineId] when checking
+     * whether reconnecting an existing server stays within [maxServers].
+     */
+    fun activeServerCount(
+        dbServers: List<MediaServerRecord>,
+        excludingMachineId: String? = null,
+    ): Int {
+        val envRuntimesCount =
+            if (mediaServersConfig.servers.isNotEmpty()) {
+                mediaServersConfig.servers.size
+            } else {
+                runtimes.count { it.isEnvConfigured() }
+            }
+        val storedNotEnv =
+            dbServers.count { record ->
+                !record.encryptedToken.isNullOrBlank() &&
+                    record.machineId != excludingMachineId &&
+                    !isEnvManaged(record)
+            }
+        return envRuntimesCount + storedNotEnv
     }
 
     fun matchRecordForRuntime(
@@ -432,14 +855,18 @@ class MediaServerRegistry(
         val machineId = runtime.currentMachineId()
         val baseUrl = runtime.currentBaseUrl()?.trimEnd('/')
         val type = runtime.serverType
-        return cachedId?.let { id -> dbServers.firstOrNull { it.id == id } }
-            ?: machineId?.let { mid -> dbServers.firstOrNull { it.machineId == mid } }
-            ?: baseUrl?.let { url ->
-                dbServers.firstOrNull {
-                    it.serverType.equals(type, ignoreCase = true) && it.baseUrl.trimEnd('/') == url
+        val directMatch =
+            cachedId?.let { id -> dbServers.firstOrNull { it.id == id } }
+                ?: machineId?.let { mid -> dbServers.firstOrNull { it.machineId == mid } }
+                ?: baseUrl?.let { url ->
+                    dbServers.firstOrNull {
+                        it.serverType.equals(type, ignoreCase = true) && it.baseUrl.trimEnd('/').equals(url, ignoreCase = true)
+                    }
                 }
-            }
-            ?: dbServers.findActiveStoredServer(type)
+        if (directMatch != null || isDynamic || runtime.isEnvConfigured()) {
+            return directMatch
+        }
+        return dbServers.findActiveStoredServer(type)
             ?: dbServers
                 .filter { it.serverType.equals(type, ignoreCase = true) }
                 .maxWithOrNull(
@@ -449,6 +876,165 @@ class MediaServerRegistry(
                 )
     }
 
+    private suspend fun handleServerIdResolved(
+        runtimeKey: String,
+        serverId: String,
+        machineId: String?,
+    ) {
+        if (!isDynamic || !runtimeKey.startsWith(ENV_RUNTIME_KEY_PREFIX)) return
+        // Launch asynchronously so this callback never re-enters lifecycleMutex if triggered during boot.
+        val targetScope = synchronized(scopeLock) { if (started) ensureScopeLocked() else null } ?: return
+        targetScope.launch(CoroutineName("registry-dedup-$serverId")) {
+            lifecycleMutex.withLock {
+                val superseded = activeRuntimes[serverId]
+                if (superseded != null && superseded.runtimeKey != runtimeKey && !superseded.isEnvConfigured()) {
+                    registryLogger.info(
+                        "Declarative runtime '{}' resolved to serverId={} (machineId={}); stopping superseded stored runtime",
+                        runtimeKey,
+                        serverId,
+                        machineId,
+                    )
+                    detachAndStopRuntimeLocked(superseded.runtimeKey, serverId = serverId)
+                    topologyVersionCounter.incrementAndGet()
+                    _serverStatusChanges.tryEmit(Unit)
+                }
+            }
+        }
+    }
+
+    private fun isClaimedByDeclaredServer(
+        record: MediaServerRecord,
+        claimedServerIds: Set<String>,
+        claimedUrls: Set<Pair<String, String>>,
+        claimedSlugs: Set<String>,
+    ): Boolean {
+        if (record.id in claimedServerIds) return true
+        val urlKey = record.serverType.lowercase(Locale.ROOT) to record.baseUrl.trimEnd('/').lowercase(Locale.ROOT)
+        if (urlKey in claimedUrls) return true
+        val slugKey = record.slug.trim().lowercase(Locale.ROOT)
+        return slugKey.isNotEmpty() && slugKey in claimedSlugs
+    }
+
+    private suspend fun registerAndStartRuntimeLocked(
+        runtime: ManagedMediaServerRuntime,
+        targetScope: CoroutineScope,
+        awaitInitialize: Boolean,
+    ) {
+        syncWorkerAttacher?.invoke(runtime)
+        activeRuntimes[runtime.runtimeKey] = runtime
+        attachCollectors(runtime, targetScope)
+        if (awaitInitialize) {
+            runtime.initialize().onLeft { err ->
+                registryLogger.warn("Runtime '{}' initialization failed: {}", runtime.runtimeKey, err.message)
+            }
+            runtime.libraryStatsCollector?.start()
+            runtime.userSyncService?.start()
+        } else {
+            runtime.start()
+        }
+    }
+
+    private suspend fun detachAndStopRuntimeLocked(
+        runtimeKey: String,
+        serverId: String? = null,
+    ) {
+        val jobs = runtimeCollectorJobs.remove(runtimeKey).orEmpty()
+        jobs.forEach { it.cancel() }
+        jobs.forEach { it.cancelAndJoin() }
+        val removed = activeRuntimes.remove(runtimeKey)
+        val resolvedId = serverId ?: removed?.cachedServerIdOrNull()
+        removed?.stop()
+        _websocketStateChanges.tryEmit(
+            ServerWebsocketStateEvent(
+                runtimeKey = runtimeKey,
+                serverId = resolvedId,
+                serverName = null,
+                connected = false,
+                removed = true,
+            ),
+        )
+    }
+
+    private fun attachCollectors(
+        runtime: ManagedMediaServerRuntime,
+        targetScope: CoroutineScope,
+    ) {
+        if (runtimeCollectorJobs.containsKey(runtime.runtimeKey)) return
+        val key = runtime.runtimeKey
+        val jobs = mutableListOf<Job>()
+        jobs +=
+            targetScope.launch(CoroutineName("registry-sessions-$key")) {
+                runtime.sessionEngine.sessionEvents.collect { event ->
+                    _sessionEvents.emit(event)
+                }
+            }
+        jobs +=
+            targetScope.launch(CoroutineName("registry-health-$key")) {
+                runtime.reconcileHealth.collect { signal ->
+                    _reconcileHealth.emit(signal)
+                }
+            }
+        runtime.realtimeConnection?.let { rtFlow ->
+            jobs +=
+                targetScope.launch(CoroutineName("registry-realtime-$key")) {
+                    rtFlow.collect { signal ->
+                        _realtimeConnection.emit(signal)
+                    }
+                }
+        }
+        jobs +=
+            targetScope.launch(CoroutineName("registry-status-$key")) {
+                runtime.statusChanges.collect {
+                    _serverStatusChanges.emit(Unit)
+                }
+            }
+        runtime.libraryStatsCollector?.let { collector ->
+            jobs +=
+                targetScope.launch(CoroutineName("registry-library-sync-$key")) {
+                    collector.syncEvents.collect { summary ->
+                        _librarySyncEvents.emit(summary)
+                    }
+                }
+        }
+        jobs +=
+            targetScope.launch(CoroutineName("registry-ws-state-$key")) {
+                runtime.websocketConnected.collect { connected ->
+                    if (!runtime.isConfigured() && !connected) return@collect
+                    _websocketStateChanges.emit(
+                        ServerWebsocketStateEvent(
+                            runtimeKey = key,
+                            serverId = runtime.cachedServerIdOrNull(),
+                            serverName = runtime.currentServerName() ?: runtime.configuredEnvName() ?: runtime.displayName,
+                            connected = connected,
+                        ),
+                    )
+                }
+            }
+        jobs +=
+            targetScope.launch(CoroutineName("registry-ws-reconnect-$key")) {
+                runtime.websocketReconnected.collect {
+                    _websocketReconnected.emit(
+                        ServerWebsocketReconnectEvent(
+                            runtimeKey = key,
+                            serverId = runtime.cachedServerIdOrNull(),
+                            serverName = runtime.currentServerName() ?: runtime.configuredEnvName() ?: runtime.displayName,
+                        ),
+                    )
+                }
+            }
+        runtimeCollectorJobs[key] = jobs
+    }
+
+    private fun ensureScopeLocked(): CoroutineScope {
+        if (!scope.isActive) {
+            scope = newRegistryScope()
+        }
+        return scope
+    }
+
+    private fun newRegistryScope(): CoroutineScope =
+        CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("media-server-registry"))
+
     private fun matchesRuntimeRecord(
         runtime: ManagedMediaServerRuntime,
         record: MediaServerRecord,
@@ -457,29 +1043,31 @@ class MediaServerRegistry(
         if (cachedId != null && cachedId == record.id) return true
         val mid = runtime.currentMachineId()
         if (mid != null && mid == record.machineId) return true
-        val base = runtime.currentBaseUrl()?.trimEnd('/')
-        return base != null && base == record.baseUrl.trimEnd('/')
+        if (!runtime.serverType.equals(record.serverType, ignoreCase = true)) return false
+        val base = runtime.currentBaseUrl()?.trimEnd('/') ?: runtime.configuredEnvBaseUrl()?.trimEnd('/')
+        if (base != null && base.equals(record.baseUrl.trimEnd('/'), ignoreCase = true)) return true
+        val envSlug = runtime.configuredEnvSlug()
+        return envSlug != null && record.slug.equals(envSlug, ignoreCase = true)
     }
 
     private fun findRuntimeByCachedId(serverId: String): ManagedMediaServerRuntime? =
-        runtimes.firstOrNull { it.isConfigured() && it.cachedServerIdOrNull() == serverId }
+        activeRuntimes[serverId]?.takeIf { it.isConfigured() }
+            ?: runtimes.firstOrNull { it.isConfigured() && it.cachedServerIdOrNull() == serverId }
 
     private fun findRuntimeForRecord(record: MediaServerRecord): ManagedMediaServerRuntime? {
-        val normalizedType = record.serverType.lowercase()
-        val normalizedUrl = record.baseUrl.trimEnd('/')
-        return runtimes.firstOrNull { runtime ->
-            runtime.isConfigured() &&
-                runtime.serverType.equals(normalizedType, ignoreCase = true) &&
-                (
-                    (runtime.currentMachineId() != null && runtime.currentMachineId() == record.machineId) ||
-                        runtime.currentBaseUrl()?.trimEnd('/') == normalizedUrl
-                    )
-        } ?: runtimes.firstOrNull { it.isConfigured() && it.serverType.equals(normalizedType, ignoreCase = true) }
+        val direct = runtimeForRecord(record)?.takeIf { it.isConfigured() }
+        if (direct != null) return direct
+        if (isDynamic) return null
+        val sameType = runtimes.filter { it.isConfigured() && it.serverType.equals(record.serverType, ignoreCase = true) }
+        return if (sameType.size == 1) sameType.first() else null
     }
 
-    private companion object {
-        const val MERGED_EVENT_BUFFER_CAPACITY = 256
-        const val MERGED_HEALTH_BUFFER_CAPACITY = 64
-        const val NO_CONFIGURED_SERVERS_MESSAGE = "No configured media servers"
+    companion object {
+        private const val MERGED_EVENT_BUFFER_CAPACITY = 256
+        private const val MERGED_HEALTH_BUFFER_CAPACITY = 64
+        private const val NO_CONFIGURED_SERVERS_MESSAGE = "No configured media servers"
+        private const val ENV_RUNTIME_KEY_PREFIX = "env:"
+
+        fun envRuntimeKey(envKey: String): String = "$ENV_RUNTIME_KEY_PREFIX$envKey"
     }
 }

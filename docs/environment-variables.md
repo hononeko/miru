@@ -45,39 +45,46 @@ When `DB_ENGINE=postgres`, enabling leader election lets a new pod start up and 
 | `LEADER_ELECTION_RETRY_INTERVAL_SECONDS` | `1` | Seconds a standby follower waits between attempts to acquire the advisory lock (`1` to `60`). |
 | `LEADER_ELECTION_HEALTH_CHECK_INTERVAL_SECONDS` | `5` | Seconds the active leader waits between verifying that its PostgreSQL session still holds the advisory lock (`1` to `60`). |
 
-## Plex
+## Media servers
 
-Miru connects to Plex in one of two ways:
+Miru can monitor multiple Plex and Jellyfin servers concurrently up to `MIRU_MAX_MEDIA_SERVERS`, combining servers in either or both ways:
 
-- **Plex sign-in (default).** Leave `PLEX_URL` and `PLEX_TOKEN` unset and sign in to Plex from the Admin UI. Miru discovers your servers and saves the credentials encrypted with `MIRU_ENCRYPTION_KEY`.
-- **Static token.** Set `PLEX_URL` and `PLEX_TOKEN` together.
+- **Admin UI / API (default).** Sign in with Plex PIN OAuth, Jellyfin Quick Connect, or manual token/API-key connect (`POST /api/v1/admin/servers/connect`). Miru saves credentials encrypted with `MIRU_ENCRYPTION_KEY`.
+- **Declarative environment variables (`MEDIA_SERVER_<KEY>_*`).** Declare one or more servers using a unique uppercase `<KEY>` (`[A-Z0-9_]+`, e.g. `HOME`, `PLEX_4K`, `STUDIO`). Declarative servers coexist with UI-added servers, keep their tokens out of the database (so declarative-only setups do not require `MIRU_ENCRYPTION_KEY`), and are read-only in the Admin UI (`PATCH`, disconnect, remove, and credential overwrites return `409 Conflict`).
+
+> [!NOTE]
+> Legacy 1.x singleton variables (`PLEX_URL`, `PLEX_TOKEN`, `JELLYFIN_URL`, `JELLYFIN_API_KEY`, and `PLEX_*`/`JELLYFIN_*` poll/WebSocket/client-ID variables) were removed in Miru 2.0 and now fail startup with a migration error. See [`docs/upgrading/2.0.md`](upgrading/2.0.md).
+
+### Global media server defaults
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `PLEX_URL` | *(none)* | Base URL of the Plex Media Server, for example `http://plex:32400`. Must be an `http://` or `https://` URL. Set it together with `PLEX_TOKEN`. |
-| `PLEX_TOKEN` 🔒 | *(none)* | Plex token for `PLEX_URL`. Set it together with `PLEX_URL`. |
-| `PLEX_POLL_INTERVAL_SECONDS` | `20` | How often, in seconds, Miru re-fetches active sessions when the notification socket has been quiet. Catches clients that stop without telling Plex. At least 5. |
-| `PLEX_WEBSOCKET_ENABLED` | `true` | `true` to receive live updates over the Plex notification socket. `false` runs Miru in polling-only mode. |
-| `PLEX_CLIENT_IDENTIFIER` | *(generated)* | Client identifier Miru presents to plex.tv when you sign in to Plex. When unset, Miru reuses the one saved with an already connected server, or generates a new `miru-…` identifier. |
+| `MEDIA_SERVERS_POLL_INTERVAL_SECONDS` | `20` | Default interval, in seconds, at which Miru re-fetches active sessions when a server's notification socket has been quiet. At least 5. Can be overridden per server. |
+| `MEDIA_SERVERS_WEBSOCKET_ENABLED` | `true` | `true` to receive live updates over each server's real-time WebSocket. `false` runs servers in polling-only mode by default. Can be overridden per server. |
+| `MIRU_MAX_MEDIA_SERVERS` | `10` | Maximum number of simultaneously monitored media servers (declarative + UI-connected combined), from `1` to `50`. Exceeding this limit fails startup for declarative servers and returns `409 Conflict` when adding servers via the Admin UI/API. |
 | `PLEX_TV_BASE_URL` | `https://plex.tv` | Base URL of the plex.tv API, used for sign-in, server discovery, users and avatars. Change it only to route plex.tv traffic through a proxy or a test double. |
 
-## Jellyfin
+### Declarative media servers (`MEDIA_SERVER_<KEY>_*`)
 
-Miru can monitor a Jellyfin server alongside Plex or standalone. Set `JELLYFIN_URL` and `JELLYFIN_API_KEY` together.
+Repeat these variables with any unique `<KEY>` (uppercase letters, digits, and single underscores, e.g. `MEDIA_SERVER_HOME_TYPE`, `MEDIA_SERVER_STUDIO_TYPE`). Unknown `MEDIA_SERVER_*` suffixes fail startup immediately.
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `JELLYFIN_URL` | *(none)* | Base URL of the Jellyfin server, for example `http://jellyfin:8096`. Must be an `http://` or `https://` URL. Set it together with `JELLYFIN_API_KEY`. |
-| `JELLYFIN_API_KEY` 🔒 | *(none)* | Jellyfin API key for `JELLYFIN_URL` (created under Dashboard → API Keys). Set it together with `JELLYFIN_URL`. |
-| `JELLYFIN_POLL_INTERVAL_SECONDS` | `20` | How often, in seconds, Miru polls active sessions when the Jellyfin WebSocket has been quiet. At least 5. |
-| `JELLYFIN_WEBSOCKET_ENABLED` | `true` | `true` to receive real-time session updates over Jellyfin's `/socket` WebSocket. `false` runs Jellyfin in polling-only mode. |
-| `JELLYFIN_CLIENT_IDENTIFIER` | `miru` | `DeviceId` sent in Jellyfin's `Authorization: MediaBrowser` header for HTTP and WebSocket requests. |
+| `MEDIA_SERVER_<KEY>_TYPE` | *(required)* | Server provider type: `plex` or `jellyfin`. |
+| `MEDIA_SERVER_<KEY>_URL` | *(required)* | Base URL of the media server, for example `http://plex:32400` or `http://jellyfin:8096`. Must be an `http://` or `https://` URL. |
+| `MEDIA_SERVER_<KEY>_TOKEN` 🔒 | *(required)* | Authentication token (Plex `X-Plex-Token` or Jellyfin API key). Kept in memory only and never persisted to the database. |
+| `MEDIA_SERVER_<KEY>_NAME` | *(upstream name)* | Optional display name override (max 128 characters). Defaults to the server's friendly name. |
+| `MEDIA_SERVER_<KEY>_SLUG` | *(auto-generated)* | Optional persistent URL-safe slug (`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`) for external integrations. Must be unique across servers. |
+| `MEDIA_SERVER_<KEY>_EXTERNAL_URL` | *(none)* | Optional public `http://` or `https://` URL shown in deep links and webhook payloads. |
+| `MEDIA_SERVER_<KEY>_POLL_INTERVAL_SECONDS` | `MEDIA_SERVERS_POLL_INTERVAL_SECONDS` | Optional per-server polling interval override, in seconds. At least 5. |
+| `MEDIA_SERVER_<KEY>_WEBSOCKET_ENABLED` | `MEDIA_SERVERS_WEBSOCKET_ENABLED` | Optional per-server WebSocket toggle (`true` or `false`). |
+| `MEDIA_SERVER_<KEY>_CLIENT_IDENTIFIER` | *(generated / `miru`)* | Optional client/device identifier presented to the media server. |
 
 ## Security
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `MIRU_ENCRYPTION_KEY` 🔒 | *(none)* | Key that encrypts the Plex credentials saved when you sign in to Plex from the Admin UI. At least 32 characters when set, for example `openssl rand -base64 48`. Plex sign-in can't save credentials without it. Keep it stable: credentials saved with one key can't be read with another. |
+| `MIRU_ENCRYPTION_KEY` 🔒 | *(none)* | Key that encrypts media server credentials saved from the Admin UI, webhook secrets, and stateless OIDC transaction cookies. At least 32 characters when set, for example `openssl rand -base64 48`. Keep it stable: credentials saved with one key can't be read with another. |
 
 ## Playback history
 

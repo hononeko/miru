@@ -261,9 +261,30 @@ class TautulliImporterService(
             }
 
             val servers = mediaServerRepository.findAll().bind()
+            val plexServers = servers.filter { it.serverType.equals("plex", ignoreCase = true) }
+            if (plexServers.size > 1) {
+                raise(
+                    MiruError.ValidationError(
+                        message =
+                            "Multiple Plex servers exist (${plexServers.size}); specify serverId to select the import target",
+                        fieldErrors = mapOf("serverId" to "required when multiple Plex servers are configured"),
+                    ),
+                )
+            }
             val preferred =
-                servers.firstOrNull { it.serverType.equals("plex", ignoreCase = true) }
-                    ?: servers.firstOrNull()
+                plexServers.firstOrNull()
+                    ?: when (servers.size) {
+                        0 -> null
+                        1 -> servers.first()
+                        else ->
+                            raise(
+                                MiruError.ValidationError(
+                                    message =
+                                        "Multiple media servers exist (${servers.size}); specify serverId to select the import target",
+                                    fieldErrors = mapOf("serverId" to "required when multiple media servers are configured"),
+                                ),
+                            )
+                    }
             if (preferred != null) {
                 return@either preferred.id
             }

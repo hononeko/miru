@@ -180,10 +180,32 @@ private fun createServerStatusSseHarness(): ServerStatusSseHarness {
             pollIntervalSeconds = 60,
             websocketEnabled = false,
         )
+    val encryptedJf =
+        kotlinx.coroutines.runBlocking {
+            app.hononeko.miru.auth.CredentialCrypto
+                .encrypt("jf-key", SSE_ENC_KEY, app.hononeko.miru.auth.CredentialPurpose.MEDIA_SERVER_TOKEN, recordId = "jf-mid")
+                .shouldBeRight()
+        }
+    kotlinx.coroutines.runBlocking {
+        serverRepo
+            .upsert(
+                MediaServerRecord(
+                    id = "srv-jf-sse",
+                    name = "Studio Jellyfin",
+                    serverType = "jellyfin",
+                    machineId = "jf-mid",
+                    baseUrl = "http://jellyfin.local:8096",
+                    encryptedToken = encryptedJf,
+                    clientIdentifier = "miru-jf-sse",
+                    createdAtMs = 1_000L,
+                    updatedAtMs = 1_000L,
+                ),
+            ).shouldBeRight()
+    }
     val jfConfig =
         JellyfinConfig(
-            baseUrl = "http://jellyfin.local:8096",
-            apiKey = "jf-key",
+            baseUrl = "",
+            apiKey = "",
             pollIntervalSeconds = 60,
             websocketEnabled = false,
         )
@@ -232,8 +254,6 @@ private fun createServerStatusSseHarness(): ServerStatusSseHarness {
         AppConfig(
             server = ServerConfig(host = "127.0.0.1", port = 0),
             database = DatabaseConfig.Sqlite(dbPath),
-            plex = plexConfig,
-            jellyfin = jfConfig,
             session = SessionConfig(),
             auth = authConfig,
         )

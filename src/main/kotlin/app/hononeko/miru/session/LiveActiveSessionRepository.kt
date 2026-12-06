@@ -24,11 +24,25 @@ private const val MAX_CONSISTENT_READ_ATTEMPTS = 3
  */
 class LiveActiveSessionRepository(
     private val delegate: ActiveSessionRepository,
-    private val engines: List<SessionStateEngine>,
+    private val enginesProvider: () -> List<SessionStateEngine>,
     private val mediaServerRepository: MediaServerRepository? = null,
     private val useLiveEngines: () -> Boolean = { true },
+    private val topologyVersionProvider: () -> Long = { 0L },
 ) : ActiveSessionRepository by delegate {
+    constructor(
+        delegate: ActiveSessionRepository,
+        engines: List<SessionStateEngine>,
+        mediaServerRepository: MediaServerRepository? = null,
+        useLiveEngines: () -> Boolean = { true },
+    ) : this(
+        delegate = delegate,
+        enginesProvider = { engines },
+        mediaServerRepository = mediaServerRepository,
+        useLiveEngines = useLiveEngines,
+    )
+
     private class Unloaded(
+        val topologyVersion: Long,
         val versions: List<Long>,
         val rows: List<ActiveSessionRecord>,
     )
@@ -45,15 +59,18 @@ class LiveActiveSessionRepository(
         }
         return either {
             repeat(MAX_CONSISTENT_READ_ATTEMPTS) { _ ->
-                val versions = versions()
-                val cached = unloaded.get()?.takeIf { it.versions == versions }
+                val topologyBefore = topologyVersionProvider()
+                val engines = enginesProvider()
+                val versions = versions(engines)
+                val cached =
+                    unloaded.get()?.takeIf { it.topologyVersion == topologyBefore && it.versions == versions }
                 val persisted = if (cached == null) delegate.findAll().bind() else null
                 val live = engines.flatMap { it.currentSessions() }
-                // A session that started or ended between the two reads would be missing from one of them.
-                if (versions() == versions) {
+                // A session or runtime topology that changed between the two reads would be inconsistent.
+                if (topologyVersionProvider() == topologyBefore && versions(engines) == versions) {
                     val liveKeys = live.mapTo(HashSet(live.size)) { it.key }
                     val rows = cached?.rows ?: persisted.orEmpty().filter { it.key !in liveKeys }
-                    if (cached == null) unloaded.set(Unloaded(versions, rows))
+                    if (cached == null) unloaded.set(Unloaded(topologyBefore, versions, rows))
                     return@either merge(live, withExistingServers(rows), liveKeys)
                 }
             }
@@ -62,7 +79,7 @@ class LiveActiveSessionRepository(
         }
     }
 
-    private fun versions(): List<Long> = engines.map { it.sessionSetVersion() }
+    private fun versions(engines: List<SessionStateEngine>): List<Long> = engines.map { it.sessionSetVersion() }
 
     private suspend fun Raise<MiruError.PersistenceError>.withExistingServers(
         rows: List<ActiveSessionRecord>,
@@ -78,7 +95,7 @@ class LiveActiveSessionRepository(
         liveKeys: Set<ActiveSessionKey>,
     ): List<ActiveSessionRecord> = (live + unloadedRows.filter { it.key !in liveKeys }).sortedWith(ACTIVE_SESSION_ORDER)
 
-    override fun toString(): String = "LiveActiveSessionRepository(engines=${engines.size})"
+    override fun toString(): String = "LiveActiveSessionRepository(engines=${enginesProvider().size})"
 
     private companion object {
         // The order ExposedActiveSessionRepository.findAll sorts by.

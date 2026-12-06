@@ -42,6 +42,11 @@ class WebhookSourceRunner(
                 ?: scope.launch(CoroutineName("webhook-sources")) { run() }.also { job = it }
         }
 
+    suspend fun onServerDisconnected(serverId: String) {
+        healthSource.clearServerState(serverId)
+        realtimeConnectionSource?.clearServerState(serverId)
+    }
+
     suspend fun stop() {
         val current = synchronized(lock) { job.also { job = null } }
         current?.cancelAndJoin()

@@ -11,19 +11,6 @@ enum class PlexOAuthPinStatus {
 }
 
 @Serializable
-data class PlexConnectionStatus(
-    val configured: Boolean,
-    val credentialSource: CredentialSource,
-    val encryptionKeyConfigured: Boolean,
-    val serverName: String? = null,
-    val machineId: String? = null,
-    val baseUrl: String? = null,
-    val externalUrl: String? = null,
-    val reachable: Boolean,
-    val statusMessage: String? = null,
-)
-
-@Serializable
 data class PlexOAuthStartResponse(
     val pinId: Long,
     val authUrl: String,
@@ -69,13 +56,15 @@ data class PlexSelectServerRequest(
     val machineId: String,
     val connectionUri: String,
     val externalUrl: String? = null,
+    val slug: String? = null,
 )
 
 @Serializable
 data class PlexSelectServerResponse(
+    val serverId: String,
+    val slug: String,
     val saved: Boolean,
     val hotReloaded: Boolean,
-    val envOverrideActive: Boolean,
     val serverName: String,
     val machineId: String,
     val baseUrl: String,

@@ -189,8 +189,6 @@ class ApplicationShutdownTest :
                     AppConfig(
                         server = ServerConfig("127.0.0.1", 8080),
                         database = DatabaseConfig.Sqlite(dbPath),
-                        plex = PlexConfig("", ""),
-                        jellyfin = JellyfinConfig("", ""),
                         session = SessionConfig(),
                         auth = AuthConfig(mode = AuthMode.NONE),
                         metrics = MetricsConfig(enabled = true, host = "127.0.0.1", port = 8080),
@@ -212,7 +210,6 @@ class ApplicationShutdownTest :
                         libraryRepository = libraryRepo,
                         mediaServerRepository = mediaServerRepo,
                         mediaServerRegistry = wiring.mediaServerRegistry,
-                        primaryRuntime = plexRuntime,
                     )
 
                 val tasks =
@@ -311,7 +308,6 @@ class ApplicationShutdownTest :
                     AppConfig(
                         server = ServerConfig("127.0.0.1", 8080),
                         database = DatabaseConfig.Sqlite(dbPath),
-                        plex = PlexConfig("", ""),
                         session = SessionConfig(),
                         auth = AuthConfig(mode = AuthMode.NONE),
                     )
@@ -385,7 +381,6 @@ class ApplicationShutdownTest :
                     AppConfig(
                         server = ServerConfig("127.0.0.1", 8080),
                         database = DatabaseConfig.Sqlite(dbPath),
-                        plex = PlexConfig("", ""),
                         session = SessionConfig(),
                         auth = authConfig,
                     )
@@ -458,8 +453,6 @@ class ApplicationShutdownTest :
                     AppConfig(
                         server = ServerConfig(host = "127.0.0.1", port = 0),
                         database = DatabaseConfig.Sqlite(dbPath),
-                        plex = PlexConfig("", ""),
-                        jellyfin = JellyfinConfig("", ""),
                         session = SessionConfig(),
                         auth = authConfig,
                         metrics = MetricsConfig(enabled = false),

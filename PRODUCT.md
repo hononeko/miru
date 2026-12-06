@@ -56,7 +56,7 @@ All four claims hold together; future work should not trade one away for another
 **Constraints:**
 - The UI never opens browser tabs or windows by itself. It may do the helpful part automatically (copying a Quick Connect code, for example), then offers a clear button or link.
 - Media-server integrations follow each server's official API documentation over the behaviour of third-party clients such as Tautulli.
-- Secrets (`PLEX_TOKEN`, `JELLYFIN_API_KEY`, `DATABASE_PASSWORD`, `AUTH_SESSION_SECRET`, `MIRU_ADMIN_PASSWORD`, `MIRU_ENCRYPTION_KEY`, `OIDC_CLIENT_SECRET`, plus saved server tokens and webhook secrets) are never shown in the UI, logged, or returned by the API.
+- Secrets (`MEDIA_SERVER_<KEY>_TOKEN`, `DATABASE_PASSWORD`, `AUTH_SESSION_SECRET`, `MIRU_ADMIN_PASSWORD`, `MIRU_ENCRYPTION_KEY`, `OIDC_CLIENT_SECRET`, plus saved server tokens and webhook secrets) are never shown in the UI, logged, or returned by the API.
 - The web app and `/api/v2` are not covered by the semver compatibility promise; `/api/v1`, live update events, webhooks and configuration are (`docs/compatibility.md`).
 - Every persistence change ships migrations and passing tests for both SQLite and PostgreSQL.
 

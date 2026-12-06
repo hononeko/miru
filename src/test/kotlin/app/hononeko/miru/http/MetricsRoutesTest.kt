@@ -50,7 +50,6 @@ class MetricsRoutesTest :
             AppConfig(
                 server = ServerConfig(host = "127.0.0.1", port = 8080),
                 database = DatabaseConfig.Sqlite(":memory:"),
-                plex = PlexConfig(baseUrl = "", token = ""),
                 session = SessionConfig(),
                 auth = AuthConfig(mode = AuthMode.NONE),
                 metrics = metrics,
@@ -125,10 +124,16 @@ class MetricsRoutesTest :
                 val runtimeManager =
                     ServerInstanceRuntime(
                         provider = PlexMediaServerProvider(),
-                        options = PlexConfig(baseUrl = "", token = "").toRuntimeOptions(),
+                        options =
+                            PlexConfig(
+                                baseUrl = "http://plex.local:32400",
+                                token = "tok",
+                                websocketEnabled = false,
+                            ).toRuntimeOptions(),
                         databaseHandle = handle,
                         mediaServerRepository = mediaServerRepo,
                     )
+                runtimeManager.initialize().shouldBeRight()
                 val registry = MediaServerRegistry(listOf(runtimeManager), mediaServerRepo)
                 val syncServices = createSyncServices(registry, libraryRepo, userRepo)
 

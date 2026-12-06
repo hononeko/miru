@@ -3,16 +3,18 @@ package app.hononeko.miru.leadership
 import app.hononeko.miru.MiruJson
 import app.hononeko.miru.ServerRuntime
 import app.hononeko.miru.adapter.EmbeddedPlexTestServer
+import app.hononeko.miru.auth.CredentialCrypto
+import app.hononeko.miru.auth.CredentialPurpose
 import app.hononeko.miru.auth.MiruRole
 import app.hononeko.miru.auth.SESSION_COOKIE_NAME
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
 import app.hononeko.miru.config.AuthMode
 import app.hononeko.miru.config.DatabaseConfig
-import app.hononeko.miru.config.JellyfinConfig
 import app.hononeko.miru.config.LeaderElectionConfig
+import app.hononeko.miru.config.MediaServersConfig
 import app.hononeko.miru.config.MetricsConfig
-import app.hononeko.miru.config.PlexConfig
+import app.hononeko.miru.config.SecurityConfig
 import app.hononeko.miru.config.ServerConfig
 import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.config.TautulliImportConfig
@@ -38,7 +40,9 @@ import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.SharedPostgresContainer
 import app.hononeko.miru.persistence.model.GuardrailMode
 import app.hononeko.miru.persistence.model.HistoryFilter
+import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.WebhookEventType
+import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.ExposedStreamTerminationAuditRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
@@ -239,15 +243,13 @@ private fun buildItAppConfig(
     AppConfig(
         server = ServerConfig(host = "127.0.0.1", port = 0),
         database = pgConfig,
-        plex =
-            PlexConfig(
-                baseUrl = plexServer.baseUrl,
-                token = plexServer.token,
-                plexTvBaseUrl = plexServer.baseUrl,
+        mediaServers =
+            MediaServersConfig(
                 pollIntervalSeconds = 5,
                 websocketEnabled = true,
+                plexTvBaseUrl = plexServer.baseUrl,
             ),
-        jellyfin = JellyfinConfig(),
+        security = SecurityConfig(encryptionKey = "ha-it-encryption-key-at-least-32-chars!!"),
         session = SessionConfig(minPlayDurationSeconds = 0, resumeMergeWindowSeconds = 0, watchedThresholdPercent = 85),
         auth =
             AuthConfig(
@@ -580,6 +582,29 @@ class PostgresLeaderElectionIntegrationTest :
             val rt2Ref = AtomicReference<ServerRuntime?>(null)
 
             try {
+                val encryptedPlexToken =
+                    CredentialCrypto
+                        .encrypt(
+                            plaintext = plexServer.token,
+                            encryptionKey = "ha-it-encryption-key-at-least-32-chars!!",
+                            purpose = CredentialPurpose.MEDIA_SERVER_TOKEN,
+                            recordId = plexServer.machineId,
+                        ).shouldBeRight()
+                ExposedMediaServerRepository(handle1)
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-ha-plex",
+                            name = plexServer.serverName,
+                            serverType = "plex",
+                            machineId = plexServer.machineId,
+                            baseUrl = plexServer.baseUrl,
+                            encryptedToken = encryptedPlexToken,
+                            clientIdentifier = "miru-ha-it",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+
                 val rt1 = createServerRuntime(buildItAppConfig(pgConfig, plexServer, lockKey, tempDir1.toString()), "1.0.0-ha-it", handle1)
                 rt1Ref.set(rt1)
                 rt1.server.start(wait = false)
@@ -591,7 +616,7 @@ class PostgresLeaderElectionIntegrationTest :
                 }
                 plexServer.waitForWsConnected(1)
                 pollUntilIt {
-                    rt1.wiring.plexRuntimeManager.cachedServerIdOrNull() != null &&
+                    rt1.wiring.mediaServerRegistry.runtimes.firstOrNull()?.cachedServerIdOrNull() != null &&
                         ExposedUserRepository(handle1).findAll().shouldBeRight().size >= 2
                 }
 
@@ -620,7 +645,7 @@ class PostgresLeaderElectionIntegrationTest :
                         url1 = url1,
                         url2 = url2,
                         adminCookie = loginCookie(http, url1, "admin", IT_ADMIN_PASSWORD),
-                        serverId = rt1.wiring.plexRuntimeManager.cachedServerIdOrNull()!!,
+                        serverId = rt1.wiring.mediaServerRegistry.runtimes.first().cachedServerIdOrNull()!!,
                     )
 
                 val createdHook = configureLeaderGuardrailAndWebhook(ctx)

@@ -5,7 +5,6 @@ import app.hononeko.miru.config.AppConfigLoader
 import app.hononeko.miru.config.AuthConfig
 import app.hononeko.miru.config.AuthMode
 import app.hononeko.miru.config.DatabaseConfig
-import app.hononeko.miru.config.PlexConfig
 import app.hononeko.miru.config.ServerConfig
 import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.miruModule
@@ -36,7 +35,6 @@ class StaticWebRoutesTest :
             AppConfig(
                 server = ServerConfig(host = "127.0.0.1", port = 8080, staticWebDir = staticWebDir),
                 database = DatabaseConfig.Sqlite(path = ":memory:"),
-                plex = PlexConfig(baseUrl = "http://plex.local:32400", token = "test-token"),
                 session = SessionConfig(),
                 auth = AuthConfig(mode = AuthMode.NONE),
             )
@@ -246,8 +244,6 @@ class StaticWebRoutesTest :
                     .load(
                         env =
                             mapOf(
-                                "PLEX_URL" to "http://plex.local:32400",
-                                "PLEX_TOKEN" to "secret-token",
                                 "AUTH_MODE" to "none",
                                 "STATIC_WEB_DIR" to "/opt/miru/static",
                             ),

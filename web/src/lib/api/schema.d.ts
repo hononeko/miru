@@ -754,23 +754,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/admin/plex/status": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Get current Plex connection status and credential source */
-        get: operations["getPlexConnectionStatus"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/admin/plex/oauth/start": {
         parameters: {
             query?: never;
@@ -833,23 +816,6 @@ export interface paths {
         put?: never;
         /** Persist encrypted Plex credentials for the selected server and hot-reload runtime */
         post: operations["selectPlexServer"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/admin/jellyfin/status": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Get current Jellyfin connection status and credential source */
-        get: operations["getJellyfinConnectionStatus"];
-        put?: never;
-        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -3264,17 +3230,6 @@ export interface components {
         PlexCredentialSource: "ENV_OVERRIDE" | "STORED_ENCRYPTED" | "NOT_CONFIGURED";
         /** @enum {string} */
         PlexOAuthPinStatus: "PENDING" | "AUTHORIZED" | "EXPIRED";
-        PlexConnectionStatus: {
-            configured: boolean;
-            credentialSource: components["schemas"]["PlexCredentialSource"];
-            encryptionKeyConfigured: boolean;
-            serverName?: string | null;
-            machineId?: string | null;
-            baseUrl?: string | null;
-            externalUrl?: string | null;
-            reachable: boolean;
-            statusMessage?: string | null;
-        };
         PlexOAuthStartResponse: {
             /** Format: int64 */
             pinId: number;
@@ -3316,11 +3271,13 @@ export interface components {
             machineId: string;
             connectionUri: string;
             externalUrl?: string | null;
+            slug?: string | null;
         };
         PlexSelectServerResponse: {
+            serverId: string;
+            slug: string;
             saved: boolean;
             hotReloaded: boolean;
-            envOverrideActive: boolean;
             serverName: string;
             machineId: string;
             baseUrl: string;
@@ -3328,21 +3285,10 @@ export interface components {
         };
         /** @enum {string} */
         JellyfinQuickConnectStatus: "PENDING" | "AUTHORIZED" | "EXPIRED" | "NOT_ADMIN" | "FAILED";
-        JellyfinConnectionStatus: {
-            configured: boolean;
-            credentialSource: components["schemas"]["PlexCredentialSource"];
-            encryptionKeyConfigured: boolean;
-            serverName?: string | null;
-            machineId?: string | null;
-            baseUrl?: string | null;
-            externalUrl?: string | null;
-            version?: string | null;
-            reachable: boolean;
-            statusMessage?: string | null;
-        };
         JellyfinQuickConnectStartRequest: {
             baseUrl: string;
             externalUrl?: string | null;
+            slug?: string | null;
         };
         JellyfinQuickConnectStartResponse: {
             attemptId: string;
@@ -3358,12 +3304,13 @@ export interface components {
             /** Format: int64 */
             expiresAtMs: number;
             message?: string | null;
+            serverId?: string | null;
+            slug?: string | null;
             serverName?: string | null;
             serverVersion?: string | null;
             machineId?: string | null;
             baseUrl?: string | null;
             hotReloaded?: boolean | null;
-            envOverrideActive?: boolean | null;
             credentialSource?: components["schemas"]["PlexCredentialSource"];
         };
         MediaTechnicalSpecsDto: {
@@ -3450,9 +3397,15 @@ export interface components {
             serverType: string;
             configured: boolean;
             credentialSource: components["schemas"]["PlexCredentialSource"];
+            /** @description True when the server is declared via MEDIA_SERVER_<KEY>_* environment variables (read-only in Admin UI). */
+            envManaged: boolean;
+            /** @description Normalized environment variable key (<KEY> in MEDIA_SERVER_<KEY>_*) when envManaged is true. */
+            envKey?: string | null;
             machineId?: string | null;
             baseUrl?: string | null;
             externalUrl?: string | null;
+            /** @description Effective or overridden session poll interval in seconds. */
+            pollIntervalSeconds?: number | null;
             reachable: boolean;
             websocketEnabled: boolean;
             websocketState: string;
@@ -3465,6 +3418,12 @@ export interface components {
         };
         AdminServersResponse: {
             servers: components["schemas"]["AdminServerStatusDto"][];
+            /** @description Maximum number of simultaneously monitored media servers (MIRU_MAX_MEDIA_SERVERS). */
+            maxServers: number;
+            /** @description Current number of active monitored media servers (declarative + stored). */
+            activeCount: number;
+            /** @description True when MIRU_ENCRYPTION_KEY is configured and valid (>= 32 chars) for storing UI-added credentials. */
+            encryptionKeyConfigured: boolean;
         };
         UpdateMediaServerRequest: {
             externalUrl?: string | null;
@@ -6379,44 +6338,6 @@ export interface operations {
             };
         };
     };
-    getPlexConnectionStatus: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Plex connection status */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["PlexConnectionStatus"];
-                };
-            };
-            /** @description Authentication required */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemDetails"];
-                };
-            };
-            /** @description Administrator role required */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemDetails"];
-                };
-            };
-        };
-    };
     startPlexOAuth: {
         parameters: {
             query?: never;
@@ -6698,44 +6619,6 @@ export interface operations {
                 };
             };
             503: components["responses"]["ServiceUnavailable"];
-        };
-    };
-    getJellyfinConnectionStatus: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Jellyfin connection status */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["JellyfinConnectionStatus"];
-                };
-            };
-            /** @description Authentication required */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemDetails"];
-                };
-            };
-            /** @description Administrator role required */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemDetails"];
-                };
-            };
         };
     };
     startJellyfinQuickConnect: {

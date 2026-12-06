@@ -13,6 +13,8 @@ object MediaServersTable : Table("media_servers") {
     val externalUrl = text("external_url").nullable()
     val encryptedToken = text("encrypted_token").nullable()
     val clientIdentifier = text("client_identifier").nullable()
+    val pollIntervalSeconds = integer("poll_interval_seconds").nullable()
+    val websocketEnabled = bool("websocket_enabled").nullable()
     val createdAtMs = long("created_at_ms")
     val updatedAtMs = long("updated_at_ms")
 

@@ -26,24 +26,34 @@ data:
   DATABASE_MAX_POOL_SIZE: {{ .Values.database.postgres.maxPoolSize | int | quote }}
   {{- end }}
   LEADER_ELECTION_ENABLED: {{ .Values.leaderElection.enabled | quote }}
-  {{- if .Values.plex.url }}
-  PLEX_URL: {{ .Values.plex.url | quote }}
+  MEDIA_SERVERS_POLL_INTERVAL_SECONDS: {{ .Values.mediaServers.pollIntervalSeconds | int | quote }}
+  MEDIA_SERVERS_WEBSOCKET_ENABLED: {{ .Values.mediaServers.websocketEnabled | quote }}
+  MIRU_MAX_MEDIA_SERVERS: {{ .Values.mediaServers.maxServers | int | quote }}
+  {{- if .Values.mediaServers.plexTvBaseUrl }}
+  PLEX_TV_BASE_URL: {{ .Values.mediaServers.plexTvBaseUrl | quote }}
   {{- end }}
-  PLEX_POLL_INTERVAL_SECONDS: {{ .Values.plex.pollIntervalSeconds | int | quote }}
-  PLEX_WEBSOCKET_ENABLED: {{ .Values.plex.websocketEnabled | quote }}
-  {{- if .Values.plex.clientIdentifier }}
-  PLEX_CLIENT_IDENTIFIER: {{ .Values.plex.clientIdentifier | quote }}
+  {{- range $srv := (.Values.mediaServers.servers | default list) }}
+  {{- $k := upper (trim $srv.key) }}
+  MEDIA_SERVER_{{ $k }}_TYPE: {{ lower (trim $srv.type) | quote }}
+  MEDIA_SERVER_{{ $k }}_URL: {{ trim $srv.url | quote }}
+  {{- if $srv.name }}
+  MEDIA_SERVER_{{ $k }}_NAME: {{ $srv.name | quote }}
   {{- end }}
-  {{- if .Values.plex.tvBaseUrl }}
-  PLEX_TV_BASE_URL: {{ .Values.plex.tvBaseUrl | quote }}
+  {{- if $srv.slug }}
+  MEDIA_SERVER_{{ $k }}_SLUG: {{ $srv.slug | quote }}
   {{- end }}
-  {{- if .Values.jellyfin.url }}
-  JELLYFIN_URL: {{ .Values.jellyfin.url | quote }}
+  {{- if $srv.externalUrl }}
+  MEDIA_SERVER_{{ $k }}_EXTERNAL_URL: {{ $srv.externalUrl | quote }}
   {{- end }}
-  JELLYFIN_POLL_INTERVAL_SECONDS: {{ .Values.jellyfin.pollIntervalSeconds | int | quote }}
-  JELLYFIN_WEBSOCKET_ENABLED: {{ .Values.jellyfin.websocketEnabled | quote }}
-  {{- if .Values.jellyfin.clientIdentifier }}
-  JELLYFIN_CLIENT_IDENTIFIER: {{ .Values.jellyfin.clientIdentifier | quote }}
+  {{- if not (kindIs "invalid" $srv.pollIntervalSeconds) }}
+  MEDIA_SERVER_{{ $k }}_POLL_INTERVAL_SECONDS: {{ $srv.pollIntervalSeconds | int | quote }}
+  {{- end }}
+  {{- if not (kindIs "invalid" $srv.websocketEnabled) }}
+  MEDIA_SERVER_{{ $k }}_WEBSOCKET_ENABLED: {{ $srv.websocketEnabled | quote }}
+  {{- end }}
+  {{- if $srv.clientIdentifier }}
+  MEDIA_SERVER_{{ $k }}_CLIENT_IDENTIFIER: {{ $srv.clientIdentifier | quote }}
+  {{- end }}
   {{- end }}
   MIN_PLAY_DURATION_SECONDS: {{ .Values.session.minPlayDurationSeconds | int | quote }}
   RESUME_MERGE_WINDOW_SECONDS: {{ .Values.session.resumeMergeWindowSeconds | int | quote }}

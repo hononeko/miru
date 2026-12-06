@@ -261,14 +261,13 @@ data class LeaderElectionConfig(
 data class AppConfig(
     val server: ServerConfig,
     val database: DatabaseConfig,
-    val plex: PlexConfig,
     val session: SessionConfig,
     val auth: AuthConfig,
+    val mediaServers: MediaServersConfig = MediaServersConfig(),
     val security: SecurityConfig = SecurityConfig(),
     val guardrails: GuardrailsConfig = GuardrailsConfig(),
     val tautulliCompat: TautulliCompatConfig = TautulliCompatConfig(),
     val metrics: MetricsConfig = MetricsConfig(),
-    val jellyfin: JellyfinConfig = JellyfinConfig(),
     val statsCache: StatsCacheConfig = StatsCacheConfig(),
     val tautulliImport: TautulliImportConfig = TautulliImportConfig(),
     val leaderElection: LeaderElectionConfig = LeaderElectionConfig(),
@@ -327,7 +326,6 @@ data class DatabaseAndSessionConfig(
 @Suppress("TooManyFunctions")
 object AppConfigLoader {
     private const val MIN_SESSION_SECRET_LENGTH = 32
-    private const val MIN_POLL_INTERVAL_SECONDS = 5
     private const val MAX_PORT = 65_535
     private const val MAX_PERCENT = 100
 
@@ -342,8 +340,7 @@ object AppConfigLoader {
             val server = parseServerConfig(get, errors)
             val database = parseDatabaseConfig(get, errors)
             val security = parseSecurityConfig(get, errors)
-            val plex = parsePlexConfig(get, errors)
-            val jellyfin = parseJellyfinConfig(get, errors)
+            val mediaServers = parseMediaServersConfig(env, get, ::isValidHttpUrl, errors)
             val session = parseSessionConfig(get, errors)
             val auth = parseAuthConfig(get, errors)
             val guardrails = parseGuardrailsConfig(get, errors)
@@ -364,14 +361,13 @@ object AppConfigLoader {
             AppConfig(
                 server = server,
                 database = database,
-                plex = plex,
                 session = session,
                 auth = auth,
+                mediaServers = mediaServers,
                 security = security,
                 guardrails = guardrails,
                 tautulliCompat = tautulliCompat,
                 metrics = metrics,
-                jellyfin = jellyfin,
                 statsCache = statsCache,
                 tautulliImport = tautulliImport,
                 leaderElection = leaderElection,
@@ -520,91 +516,6 @@ object AppConfigLoader {
             errors["MIRU_ENCRYPTION_KEY"] = "must be at least ${CredentialCrypto.MIN_KEY_LENGTH} characters when set"
         }
         return SecurityConfig(encryptionKey = encryptionKey)
-    }
-
-    private fun parsePlexConfig(
-        get: (String, String, String?) -> String?,
-        errors: MutableMap<String, String>,
-    ): PlexConfig {
-        val baseUrl = get("PLEX_URL", "miru.plex.url", null).orEmpty().trimEnd('/')
-        val token = get("PLEX_TOKEN", "miru.plex.token", null).orEmpty()
-
-        if (baseUrl.isNotBlank() && !isValidHttpUrl(baseUrl)) {
-            errors["PLEX_URL"] = "must be a valid http:// or https:// URL"
-        }
-        if (baseUrl.isNotBlank() && token.isBlank()) {
-            errors["PLEX_TOKEN"] = "is required when PLEX_URL is set"
-        } else if (baseUrl.isBlank() && token.isNotBlank()) {
-            errors["PLEX_URL"] = "is required when PLEX_TOKEN is set"
-        }
-
-        val pollRaw = get("PLEX_POLL_INTERVAL_SECONDS", "miru.plex.pollIntervalSeconds", null) ?: "20"
-        val pollSeconds = pollRaw.toIntOrNull()
-        if (pollSeconds == null || pollSeconds < MIN_POLL_INTERVAL_SECONDS) {
-            errors["PLEX_POLL_INTERVAL_SECONDS"] = "must be an integer >= $MIN_POLL_INTERVAL_SECONDS"
-        }
-
-        val wsRaw = get("PLEX_WEBSOCKET_ENABLED", "miru.plex.websocketEnabled", null) ?: "true"
-        val wsEnabled = wsRaw.toBooleanStrictOrNull()
-        if (wsEnabled == null) {
-            errors["PLEX_WEBSOCKET_ENABLED"] = "must be 'true' or 'false'"
-        }
-
-        val clientIdentifier = get("PLEX_CLIENT_IDENTIFIER", "miru.plex.clientIdentifier", null)
-        val plexTvBaseUrl =
-            (get("PLEX_TV_BASE_URL", "miru.plex.plexTvBaseUrl", null) ?: PlexConfig.DEFAULT_PLEX_TV_BASE_URL)
-                .trimEnd('/')
-        if (!isValidHttpUrl(plexTvBaseUrl)) {
-            errors["PLEX_TV_BASE_URL"] = "must be a valid http:// or https:// URL"
-        }
-
-        return PlexConfig(
-            baseUrl = baseUrl,
-            token = token,
-            pollIntervalSeconds = pollSeconds ?: 20,
-            websocketEnabled = wsEnabled ?: true,
-            clientIdentifier = clientIdentifier,
-            plexTvBaseUrl = plexTvBaseUrl,
-        )
-    }
-
-    private fun parseJellyfinConfig(
-        get: (String, String, String?) -> String?,
-        errors: MutableMap<String, String>,
-    ): JellyfinConfig {
-        val baseUrl = get("JELLYFIN_URL", "miru.jellyfin.url", null).orEmpty().trimEnd('/')
-        val apiKey = get("JELLYFIN_API_KEY", "miru.jellyfin.apiKey", null).orEmpty()
-
-        if (baseUrl.isNotBlank() && !isValidHttpUrl(baseUrl)) {
-            errors["JELLYFIN_URL"] = "must be a valid http:// or https:// URL"
-        }
-        if (baseUrl.isNotBlank() && apiKey.isBlank()) {
-            errors["JELLYFIN_API_KEY"] = "is required when JELLYFIN_URL is set"
-        } else if (baseUrl.isBlank() && apiKey.isNotBlank()) {
-            errors["JELLYFIN_URL"] = "is required when JELLYFIN_API_KEY is set"
-        }
-
-        val pollRaw = get("JELLYFIN_POLL_INTERVAL_SECONDS", "miru.jellyfin.pollIntervalSeconds", null) ?: "20"
-        val pollSeconds = pollRaw.toIntOrNull()
-        if (pollSeconds == null || pollSeconds < MIN_POLL_INTERVAL_SECONDS) {
-            errors["JELLYFIN_POLL_INTERVAL_SECONDS"] = "must be an integer >= $MIN_POLL_INTERVAL_SECONDS"
-        }
-
-        val wsRaw = get("JELLYFIN_WEBSOCKET_ENABLED", "miru.jellyfin.websocketEnabled", null) ?: "true"
-        val wsEnabled = wsRaw.toBooleanStrictOrNull()
-        if (wsEnabled == null) {
-            errors["JELLYFIN_WEBSOCKET_ENABLED"] = "must be 'true' or 'false'"
-        }
-
-        val clientIdentifier = get("JELLYFIN_CLIENT_IDENTIFIER", "miru.jellyfin.clientIdentifier", null)
-
-        return JellyfinConfig(
-            baseUrl = baseUrl,
-            apiKey = apiKey,
-            pollIntervalSeconds = pollSeconds ?: 20,
-            websocketEnabled = wsEnabled ?: true,
-            clientIdentifier = clientIdentifier,
-        )
     }
 
     private fun parseTautulliCompatConfig(

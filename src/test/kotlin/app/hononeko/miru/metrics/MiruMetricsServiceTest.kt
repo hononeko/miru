@@ -13,6 +13,8 @@ import app.hononeko.miru.adapter.MediaType
 import app.hononeko.miru.adapter.MediaUser
 import app.hononeko.miru.adapter.MediaUserLibraryAccess
 import app.hononeko.miru.adapter.ServerIdentity
+import app.hononeko.miru.adapter.ServerWebsocketReconnectEvent
+import app.hononeko.miru.adapter.ServerWebsocketStateEvent
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.library.LibraryStatsCollector
@@ -35,7 +37,9 @@ import arrow.core.Either
 import arrow.core.left
 import arrow.core.right
 import io.kotest.assertions.arrow.core.shouldBeRight
+import io.kotest.assertions.nondeterministic.eventually
 import io.kotest.core.spec.style.FunSpec
+import kotlin.time.Duration.Companion.seconds
 import io.kotest.matchers.collections.shouldBeIn
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
@@ -654,6 +658,83 @@ class MiruMetricsServiceTest :
             referencedMiruMetrics.isNotEmpty() shouldBe true
             referencedMiruMetrics.forEach { metric ->
                 metric shouldBeIn exposedMetricNames
+            }
+        }
+
+        test("disambiguateServerLabels keeps unique names unchanged and appends short server ID suffix on duplicates") {
+            MiruMetricsService.disambiguateServerLabels(
+                mapOf("srv-1" to "Home Plex", "srv-2" to "Studio Jellyfin"),
+            ) shouldBe mapOf("srv-1" to "Home Plex", "srv-2" to "Studio Jellyfin")
+
+            MiruMetricsService.disambiguateServerLabels(
+                mapOf(
+                    "abcd1234-first" to "Media Server",
+                    "efgh5678-second" to "Media Server",
+                    "ijkl9999-unique" to "Unique Plex",
+                ),
+            ) shouldBe
+                mapOf(
+                    "abcd1234-first" to "Media Server (abcd)",
+                    "efgh5678-second" to "Media Server (efgh)",
+                    "ijkl9999-unique" to "Unique Plex",
+                )
+        }
+
+        test("tracks multi-server WebSocket gauges and reconnect counters across Plex and Jellyfin and clears on disconnect") {
+            val wsStates = MutableSharedFlow<ServerWebsocketStateEvent>(extraBufferCapacity = 16)
+            val wsReconnects = MutableSharedFlow<ServerWebsocketReconnectEvent>(extraBufferCapacity = 16)
+            val names =
+                mutableMapOf(
+                    "aaaa1111" to "Media",
+                    "bbbb2222" to "Media",
+                    "cccc3333" to "Studio Jellyfin",
+                )
+            val metricsScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val currentStates =
+                mutableListOf(
+                    ServerWebsocketStateEvent("rt-1", "aaaa1111", "Media", connected = true),
+                    ServerWebsocketStateEvent("rt-2", "bbbb2222", "Media", connected = false),
+                    ServerWebsocketStateEvent("rt-3", "cccc3333", "Studio Jellyfin", connected = true),
+                )
+            val service =
+                MiruMetricsService(
+                    allServerNamesProvider = { names.toMap() },
+                    serverNameByIdProvider = { id -> names[id] },
+                    websocketStateEvents = wsStates,
+                    websocketReconnectEvents = wsReconnects,
+                    currentWebsocketStatesProvider = { currentStates.toList() },
+                    scope = metricsScope,
+                )
+            service.start()
+            try {
+                eventually(2.seconds) {
+                    val out = service.scrape()
+                    out shouldContain """miru_websocket_connected{server="Media (aaaa)"} 1.0"""
+                    out shouldContain """miru_websocket_connected{server="Media (bbbb)"} 0.0"""
+                    out shouldContain """miru_websocket_connected{server="Studio Jellyfin"} 1.0"""
+                }
+
+                wsReconnects.emit(ServerWebsocketReconnectEvent("rt-3", "cccc3333", "Studio Jellyfin"))
+                eventually(2.seconds) {
+                    service.scrape() shouldContain """miru_websocket_reconnects_total{server="Studio Jellyfin"} 1.0"""
+                }
+
+                // Disconnecting cccc3333 removes its websocket gauge cleanly
+                currentStates.removeIf { it.serverId == "cccc3333" }
+                service.onServerDisconnected("cccc3333")
+                val afterDisconnect = service.scrape()
+                afterDisconnect shouldNotContain """miru_websocket_connected{server="Studio Jellyfin"}"""
+                afterDisconnect shouldContain """miru_websocket_connected{server="Media (aaaa)"} 1.0"""
+
+                // Removal event via flow drops bbbb2222 too
+                wsStates.emit(ServerWebsocketStateEvent("rt-2", "bbbb2222", null, connected = false, removed = true))
+                eventually(2.seconds) {
+                    service.scrape() shouldNotContain """miru_websocket_connected{server="Media (bbbb)"}"""
+                }
+            } finally {
+                service.stop()
+                service.close()
+                metricsScope.cancel()
             }
         }
     })

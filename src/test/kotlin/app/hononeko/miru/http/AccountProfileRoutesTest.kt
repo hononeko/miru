@@ -182,7 +182,6 @@ private fun createProfileHarness(
         AppConfig(
             server = ServerConfig(host = "127.0.0.1", port = 8080),
             database = DatabaseConfig.Sqlite(dbPath),
-            plex = PlexConfig(baseUrl = PROFILE_PLEX_URL, token = "profile-plex-token"),
             session = SessionConfig(),
             auth = authConfig,
         )
@@ -229,7 +228,11 @@ private fun createProfileHarness(
                     }
                 },
         )
-    val plexAdapter = PlexMediaServerAdapter(config = appConfig.plex, httpClient = plexClient)
+    val plexAdapter =
+        PlexMediaServerAdapter(
+            config = PlexConfig(baseUrl = PROFILE_PLEX_URL, token = "profile-plex-token"),
+            httpClient = plexClient,
+        )
     val artworkProxyService =
         ArtworkProxyService(
             adapterResolver =

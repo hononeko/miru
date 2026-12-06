@@ -181,11 +181,6 @@ private fun createUnclaimedHarness(
         AppConfig(
             server = ServerConfig(host = "127.0.0.1", port = 0),
             database = DatabaseConfig.Sqlite(dbPath),
-            plex =
-                PlexConfig(
-                    baseUrl = "http://plex.local:32400",
-                    token = "plex-secret-token",
-                ),
             session = SessionConfig(),
             auth = authConfig,
             security = SecurityConfig(encryptionKey = "test-encryption-key-at-least-32-bytes"),

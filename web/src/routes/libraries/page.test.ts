@@ -94,9 +94,9 @@ describe('Libraries page', () => {
 			url: string,
 			opts?: { params?: { query?: { serverId?: string } } }
 		) => {
-			if (url === '/api/v1/admin/plex/status') {
+			if (url === '/api/v1/admin/servers') {
 				return Promise.resolve({
-					data: { configured: true, connected: true, credentialSource: 'OAUTH' },
+					data: { servers: [], maxServers: 10, activeCount: 1, encryptionKeyConfigured: true },
 					response: new Response(null, { status: 200 })
 				});
 			}
@@ -348,9 +348,9 @@ describe('Libraries page', () => {
 			url: string,
 			opts?: { params?: { query?: { range?: '30d' | '90d' | '365d' | 'all' } } }
 		) => {
-			if (url === '/api/v1/admin/plex/status') {
+			if (url === '/api/v1/admin/servers') {
 				return Promise.resolve({
-					data: { configured: true, connected: true, credentialSource: 'OAUTH' },
+					data: { servers: [], maxServers: 10, activeCount: 1, encryptionKeyConfigured: true },
 					response: new Response(null, { status: 200 })
 				});
 			}
@@ -527,9 +527,9 @@ describe('Libraries page', () => {
 		});
 
 		vi.spyOn(api, 'GET').mockImplementation(((url: string) => {
-			if (url === '/api/v1/admin/plex/status') {
+			if (url === '/api/v1/admin/servers') {
 				return Promise.resolve({
-					data: { configured: true, connected: true, credentialSource: 'OAUTH' },
+					data: { servers: [], maxServers: 10, activeCount: 1, encryptionKeyConfigured: true },
 					response: new Response(null, { status: 200 })
 				});
 			}

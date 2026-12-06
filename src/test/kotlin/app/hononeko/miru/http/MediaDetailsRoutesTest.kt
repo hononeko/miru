@@ -144,7 +144,6 @@ private fun createHarness(
         AppConfig(
             server = ServerConfig(host = "127.0.0.1", port = 8080),
             database = DatabaseConfig.Sqlite(dbPath),
-            plex = plexConfig,
             session = SessionConfig(),
             auth = authConfig,
         )

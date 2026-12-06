@@ -134,7 +134,6 @@ private fun createArtworkHarness(
         AppConfig(
             server = ServerConfig(host = "127.0.0.1", port = 8080),
             database = DatabaseConfig.Sqlite(dbPath),
-            plex = PlexConfig(baseUrl = TEST_PLEX_URL, token = TEST_PLEX_TOKEN),
             session = SessionConfig(),
             auth = authConfig,
         )
@@ -150,7 +149,7 @@ private fun createArtworkHarness(
         )
     val adapter =
         PlexMediaServerAdapter(
-            config = appConfig.plex,
+            config = PlexConfig(baseUrl = TEST_PLEX_URL, token = TEST_PLEX_TOKEN),
             httpClient = plexClient,
         )
 
@@ -1077,9 +1076,10 @@ class ArtworkRoutesTest :
                         ),
                     ).shouldBeRight()
 
+                val plexConfig = PlexConfig(baseUrl = TEST_PLEX_URL, token = TEST_PLEX_TOKEN)
                 val plexAdapter =
                     PlexMediaServerAdapter(
-                        config = harness.appConfig.plex,
+                        config = plexConfig,
                         httpClient =
                             createPlexHttpClient(
                                 engine =
@@ -1135,7 +1135,7 @@ class ArtworkRoutesTest :
                 val runtimeManager =
                     ServerInstanceRuntime(
                         provider = PlexMediaServerProvider(),
-                        options = harness.appConfig.plex.toRuntimeOptions(),
+                        options = plexConfig.toRuntimeOptions(),
                         databaseHandle = harness.dbHandle,
                         mediaServerRepository = harness.serverRepo,
                     )

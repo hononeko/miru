@@ -2,13 +2,12 @@ package app.hononeko.miru.http
 
 import app.hononeko.miru.MiruJson
 import app.hononeko.miru.adapter.CredentialSource
+import app.hononeko.miru.adapter.MediaServerRegistry
 import app.hononeko.miru.adapter.ServerInstanceRuntime
+import app.hononeko.miru.adapter.ServerRuntimeFactory
 import app.hononeko.miru.adapter.jellyfin.JellyfinMediaServerProvider
 import app.hononeko.miru.adapter.jellyfin.JellyfinQuickConnectClient
 import app.hononeko.miru.adapter.jellyfin.createJellyfinHttpClient
-import app.hononeko.miru.adapter.jellyfin.toRuntimeOptions
-import app.hononeko.miru.auth.mediaServerSecretDecryptor
-import app.hononeko.miru.service.JellyfinQuickConnectService
 import app.hononeko.miru.artwork.DnsResolver
 import app.hononeko.miru.auth.AdminProbeRateLimiter
 import app.hononeko.miru.auth.Argon2Params
@@ -17,12 +16,13 @@ import app.hononeko.miru.auth.AuthService
 import app.hononeko.miru.auth.CredentialCrypto
 import app.hononeko.miru.auth.CredentialPurpose
 import app.hononeko.miru.auth.MiruRole
+import app.hononeko.miru.auth.mediaServerSecretDecryptor
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
 import app.hononeko.miru.config.AuthMode
 import app.hononeko.miru.config.DatabaseConfig
-import app.hononeko.miru.config.JellyfinConfig
-import app.hononeko.miru.config.PlexConfig
+import app.hononeko.miru.config.DeclaredMediaServerConfig
+import app.hononeko.miru.config.MediaServersConfig
 import app.hononeko.miru.config.SecurityConfig
 import app.hononeko.miru.config.ServerConfig
 import app.hononeko.miru.config.SessionConfig
@@ -35,6 +35,9 @@ import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
 import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
 import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
+import app.hononeko.miru.service.JellyfinQuickConnectService
+import app.hononeko.miru.service.MediaServerOnboardingService
+import app.hononeko.miru.service.MediaServerStatusService
 import ch.qos.logback.classic.Level
 import ch.qos.logback.classic.Logger
 import ch.qos.logback.classic.spi.ILoggingEvent
@@ -42,9 +45,9 @@ import ch.qos.logback.core.read.ListAppender
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldContain
+import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.maps.shouldContainKey
-import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
@@ -121,14 +124,16 @@ private class QuickConnectTestHarness(
     val dbHandle: DatabaseHandle,
     val serverRepo: ExposedMediaServerRepository,
     val authService: AuthService,
-    val runtimeManager: ServerInstanceRuntime,
+    val registry: MediaServerRegistry,
+    val statusService: MediaServerStatusService,
+    val onboardingService: MediaServerOnboardingService,
     val quickConnectService: JellyfinQuickConnectService,
     val appConfig: AppConfig,
     val mockEngine: MockEngine,
     val nowMs: AtomicLong,
 ) : AutoCloseable {
     override fun close() {
-        runCatching { runBlocking { runtimeManager.stop() } }
+        runCatching { runBlocking { registry.stop() } }
         dbHandle.close()
         tempDir.toFile().deleteRecursively()
     }
@@ -289,7 +294,7 @@ private fun io.ktor.client.engine.mock.MockRequestHandleScope.handleMockAuthKeys
     }
 
 private fun createQuickConnectHarness(
-    jellyfinConfig: JellyfinConfig = JellyfinConfig(websocketEnabled = false),
+    mediaServersConfig: MediaServersConfig = MediaServersConfig(websocketEnabled = false),
     encryptionKey: String? = JF_TEST_ENCRYPTION_KEY,
     state: MockJellyfinQuickConnectState = MockJellyfinQuickConnectState(),
 ): QuickConnectTestHarness {
@@ -310,15 +315,43 @@ private fun createQuickConnectHarness(
             clock = { state.nowMs.get() },
         )
     val engine = createMockJellyfinEngine(state)
-    val runtimeManager =
-        ServerInstanceRuntime(
-            provider = JellyfinMediaServerProvider(httpClientEngineFactory = { engine }),
-            options = jellyfinConfig.toRuntimeOptions(),
-            databaseHandle = handle,
-            sessionConfig = SessionConfig(),
+    val secretDecryptor = mediaServerSecretDecryptor(encryptionKey)
+    val jfProvider = JellyfinMediaServerProvider(httpClientEngineFactory = { engine })
+    val registry =
+        MediaServerRegistry(
             mediaServerRepository = serverRepo,
-            secretDecryptor = mediaServerSecretDecryptor(encryptionKey),
+            providers = mapOf(jfProvider.serverType to jfProvider),
+            mediaServersConfig = mediaServersConfig,
+            runtimeFactory =
+                ServerRuntimeFactory { provider, runtimeKey, options, targetServerId, onServerIdResolved ->
+                    ServerInstanceRuntime(
+                        provider = provider,
+                        options = options,
+                        databaseHandle = handle,
+                        sessionConfig = SessionConfig(),
+                        mediaServerRepository = serverRepo,
+                        secretDecryptor = secretDecryptor,
+                        clock = { state.nowMs.get() },
+                        targetServerId = targetServerId,
+                        runtimeKey = runtimeKey,
+                        onServerIdResolved = onServerIdResolved,
+                    )
+                },
+        )
+    val statusService =
+        MediaServerStatusService(
+            mediaServerRegistry = registry,
+            mediaServerRepository = serverRepo,
+            userRepository = userRepo,
+            encryptionKey = encryptionKey,
+        )
+    val onboardingService =
+        MediaServerOnboardingService(
+            mediaServerRegistry = registry,
+            mediaServerRepository = serverRepo,
+            encryptionKey = encryptionKey,
             clock = { state.nowMs.get() },
+            dnsResolver = DnsResolver { listOf(InetAddress.getByName("192.168.1.75")) },
         )
     val qcClient =
         JellyfinQuickConnectClient(
@@ -327,11 +360,10 @@ private fun createQuickConnectHarness(
         )
     val qcService =
         JellyfinQuickConnectService(
-            jellyfinConfig = jellyfinConfig,
             encryptionKey = encryptionKey,
             quickConnectClient = qcClient,
             mediaServerRepository = serverRepo,
-            runtimeManager = runtimeManager,
+            onboarding = onboardingService,
             clock = { state.nowMs.get() },
             dnsResolver = DnsResolver { listOf(InetAddress.getByName("192.168.1.75")) },
         )
@@ -339,8 +371,7 @@ private fun createQuickConnectHarness(
         AppConfig(
             server = ServerConfig(host = "127.0.0.1", port = 8080),
             database = DatabaseConfig.Sqlite(dbPath),
-            plex = PlexConfig(websocketEnabled = false),
-            jellyfin = jellyfinConfig,
+            mediaServers = mediaServersConfig,
             session = SessionConfig(),
             auth = authConfig,
             security = SecurityConfig(encryptionKey = encryptionKey),
@@ -351,7 +382,9 @@ private fun createQuickConnectHarness(
         dbHandle = handle,
         serverRepo = serverRepo,
         authService = authService,
-        runtimeManager = runtimeManager,
+        registry = registry,
+        statusService = statusService,
+        onboardingService = onboardingService,
         quickConnectService = qcService,
         appConfig = appConfig,
         mockEngine = engine,
@@ -384,28 +417,29 @@ private fun ApplicationTestBuilder.setupQcApp(harness: QuickConnectTestHarness) 
             config = harness.appConfig,
             authService = harness.authService,
             jellyfinQuickConnectService = harness.quickConnectService,
+            mediaServerRegistry = harness.registry,
+            mediaServerStatusService = harness.statusService,
+            mediaServerOnboardingService = harness.onboardingService,
         )
     }
 }
 
 class JellyfinQuickConnectRoutesTest :
     FunSpec({
-        test("enforces ADMIN RBAC on all /api/v1/admin/jellyfin/* endpoints") {
+        test("enforces ADMIN RBAC on all /api/v1/admin/jellyfin/* endpoints and removed singleton status returns 404") {
             createQuickConnectHarness().use { harness ->
-                val (_, userKey) = seedAdminAndUserKeys(harness)
+                val (adminKey, userKey) = seedAdminAndUserKeys(harness)
                 testApplication {
                     setupQcApp(harness)
 
-                    client.get("/api/v1/admin/jellyfin/status").status shouldBe HttpStatusCode.Unauthorized
+                    client.get("/api/v1/admin/jellyfin/status") { header("X-Api-Key", adminKey) }.status shouldBe
+                        HttpStatusCode.NotFound
                     client
                         .post("/api/v1/admin/jellyfin/quick-connect") {
                             contentType(ContentType.Application.Json)
                             setBody("""{"baseUrl":"$MOCK_JF_URL"}""")
                         }.status shouldBe HttpStatusCode.Unauthorized
 
-                    client
-                        .get("/api/v1/admin/jellyfin/status") { header("X-Api-Key", userKey) }
-                        .status shouldBe HttpStatusCode.Forbidden
                     client
                         .post("/api/v1/admin/jellyfin/quick-connect") {
                             header("X-Api-Key", userKey)
@@ -436,15 +470,14 @@ class JellyfinQuickConnectRoutesTest :
                     testApplication {
                         setupQcApp(harness)
 
-                        // Initial status: NOT_CONFIGURED
+                        // Initial /api/v1/admin/servers has no configured servers
                         val initialStatus =
-                            MiruJson.decodeFromString<JellyfinConnectionStatus>(
-                                client.get("/api/v1/admin/jellyfin/status") { header("X-Api-Key", adminKey) }.bodyAsText(),
+                            MiruJson.decodeFromString<AdminServersResponse>(
+                                client.get("/api/v1/admin/servers") { header("X-Api-Key", adminKey) }.bodyAsText(),
                             )
-                        initialStatus.configured shouldBe false
-                        initialStatus.credentialSource shouldBe CredentialSource.NOT_CONFIGURED
+                        initialStatus.servers shouldHaveSize 0
+                        initialStatus.activeCount shouldBe 0
                         initialStatus.encryptionKeyConfigured shouldBe true
-                        initialStatus.reachable shouldBe false
 
                         // Start Quick Connect
                         val startResp =
@@ -493,8 +526,9 @@ class JellyfinQuickConnectRoutesTest :
                         completed.machineId shouldBe "jf-mach-1"
                         completed.baseUrl shouldBe MOCK_JF_URL
                         completed.hotReloaded shouldBe true
-                        completed.envOverrideActive shouldBe false
                         completed.credentialSource shouldBe CredentialSource.STORED_ENCRYPTED
+                        completed.serverId.shouldNotBeNull()
+                        completed.slug shouldBe "studio-jellyfin"
 
                         // Temporary session logged out
                         state.logoutCalls.get() shouldBe 1
@@ -510,21 +544,25 @@ class JellyfinQuickConnectRoutesTest :
                         saved.clientIdentifier.shouldNotBeNull()
                         saved.toString() shouldNotContain encToken
 
-                        // Runtime hot-reloaded without restart
-                        harness.runtimeManager.isConfigured() shouldBe true
-                        harness.runtimeManager.currentBaseUrl() shouldBe MOCK_JF_URL
-                        harness.runtimeManager.currentCredentialSource() shouldBe CredentialSource.STORED_ENCRYPTED
+                        // Runtime hot-activated without restart
+                        val activeRuntime = harness.registry.runtimeForServerId(saved.id).shouldNotBeNull()
+                        activeRuntime.isConfigured() shouldBe true
+                        activeRuntime.currentBaseUrl() shouldBe MOCK_JF_URL
+                        activeRuntime.currentCredentialSource() shouldBe CredentialSource.STORED_ENCRYPTED
 
-                        // /status reflects connected server + version
+                        // /api/v1/admin/servers reflects connected server + version
                         val finalStatus =
-                            MiruJson.decodeFromString<JellyfinConnectionStatus>(
-                                client.get("/api/v1/admin/jellyfin/status") { header("X-Api-Key", adminKey) }.bodyAsText(),
+                            MiruJson.decodeFromString<AdminServersResponse>(
+                                client.get("/api/v1/admin/servers") { header("X-Api-Key", adminKey) }.bodyAsText(),
                             )
-                        finalStatus.configured shouldBe true
-                        finalStatus.reachable shouldBe true
-                        finalStatus.serverName shouldBe "Studio Jellyfin"
-                        finalStatus.version shouldBe "10.10.3"
-                        finalStatus.credentialSource shouldBe CredentialSource.STORED_ENCRYPTED
+                        finalStatus.activeCount shouldBe 1
+                        val srvDto = finalStatus.servers.single()
+                        srvDto.configured shouldBe true
+                        srvDto.reachable shouldBe true
+                        srvDto.name shouldBe "Studio Jellyfin"
+                        srvDto.baseUrl shouldBe MOCK_JF_URL
+                        srvDto.credentialSource shouldBe CredentialSource.STORED_ENCRYPTED
+                        srvDto.envManaged shouldBe false
 
                         // Repeated poll returns cached AUTHORIZED without calling Jellyfin again
                         val cachedResp =
@@ -537,22 +575,37 @@ class JellyfinQuickConnectRoutesTest :
                         state.logoutCalls.get() shouldBe 1
                     }
 
-                    // Simulated restart: fresh ServerInstanceRuntime with zero env vars loads stored encrypted key
-                    val restartedManager =
-                        ServerInstanceRuntime(
-                            provider = JellyfinMediaServerProvider(httpClientEngineFactory = { harness.mockEngine }),
-                            options = JellyfinConfig(websocketEnabled = false).toRuntimeOptions(),
-                            databaseHandle = harness.dbHandle,
+                    // Simulated restart: fresh MediaServerRegistry with zero env vars boots stored encrypted key
+                    val restartDecryptor = mediaServerSecretDecryptor(JF_TEST_ENCRYPTION_KEY)
+                    val restartProvider = JellyfinMediaServerProvider(httpClientEngineFactory = { harness.mockEngine })
+                    val restartedRegistry =
+                        MediaServerRegistry(
                             mediaServerRepository = harness.serverRepo,
-                            secretDecryptor = mediaServerSecretDecryptor(JF_TEST_ENCRYPTION_KEY),
+                            providers = mapOf(restartProvider.serverType to restartProvider),
+                            mediaServersConfig = MediaServersConfig(websocketEnabled = false),
+                            runtimeFactory =
+                                ServerRuntimeFactory { provider, runtimeKey, options, targetServerId, onServerIdResolved ->
+                                    ServerInstanceRuntime(
+                                        provider = provider,
+                                        options = options,
+                                        databaseHandle = harness.dbHandle,
+                                        sessionConfig = SessionConfig(),
+                                        mediaServerRepository = harness.serverRepo,
+                                        secretDecryptor = restartDecryptor,
+                                        targetServerId = targetServerId,
+                                        runtimeKey = runtimeKey,
+                                        onServerIdResolved = onServerIdResolved,
+                                    )
+                                },
                         )
-                    restartedManager.initialize().shouldBeRight() shouldBe true
+                    restartedRegistry.bootConfiguredServers()
+                    val restartedManager = restartedRegistry.runtimes.single()
                     restartedManager.isConfigured() shouldBe true
                     restartedManager.currentBaseUrl() shouldBe MOCK_JF_URL
                     restartedManager.currentMachineId() shouldBe "jf-mach-1"
                     restartedManager.currentCredentialSource() shouldBe CredentialSource.STORED_ENCRYPTED
                     restartedManager.adapter.checkHealth().shouldBeRight().friendlyName shouldBe "Studio Jellyfin"
-                    restartedManager.stop()
+                    restartedRegistry.stop()
                 }
 
                 val logOutput = appender.list.joinToString("\n") { it.formattedMessage }
@@ -566,7 +619,7 @@ class JellyfinQuickConnectRoutesTest :
             }
         }
 
-        test("reconnect deletes previous stored Jellyfin API key and switching servers clears old encrypted token") {
+        test("reconnect deletes previous stored Jellyfin API key and connecting a second Jellyfin keeps BOTH active") {
             val state = MockJellyfinQuickConnectState(includeOlderMiruKey = false, issuedApiKey = "rotated-jf-key-2")
             createQuickConnectHarness(state = state).use { harness ->
                 val (adminKey, _) = seedAdminAndUserKeys(harness)
@@ -613,7 +666,7 @@ class JellyfinQuickConnectRoutesTest :
                     poll1.status shouldBe JellyfinQuickConnectStatus.AUTHORIZED
                     state.deletedKeys shouldContain RAW_OLD_API_KEY
 
-                    // 2. Switch to a second Jellyfin server (jf-mach-2) -> clears encrypted_token on jf-mach-1
+                    // 2. Connect a second Jellyfin server (jf-mach-2) -> BOTH servers retain encrypted tokens & active runtimes!
                     state.machineId = "jf-mach-2"
                     state.serverName = "Second Jellyfin"
                     state.issuedApiKey = "second-server-key"
@@ -635,25 +688,46 @@ class JellyfinQuickConnectRoutesTest :
                     poll2.status shouldBe JellyfinQuickConnectStatus.AUTHORIZED
                     poll2.machineId shouldBe "jf-mach-2"
 
-                    harness.serverRepo.findByMachineId("jf-mach-1").shouldBeRight().shouldNotBeNull().encryptedToken.shouldBeNull()
+                    val server1Enc =
+                        harness.serverRepo.findByMachineId("jf-mach-1").shouldBeRight().shouldNotBeNull().encryptedToken.shouldNotBeNull()
+                    CredentialCrypto
+                        .decrypt(server1Enc, JF_TEST_ENCRYPTION_KEY, CredentialPurpose.MEDIA_SERVER_TOKEN, recordId = "jf-mach-1")
+                        .shouldBeRight() shouldBe "rotated-jf-key-2"
                     val server2Enc =
                         harness.serverRepo.findByMachineId("jf-mach-2").shouldBeRight().shouldNotBeNull().encryptedToken.shouldNotBeNull()
                     CredentialCrypto
                         .decrypt(server2Enc, JF_TEST_ENCRYPTION_KEY, CredentialPurpose.MEDIA_SERVER_TOKEN, recordId = "jf-mach-2")
                         .shouldBeRight() shouldBe "second-server-key"
+                    harness.registry.runtimes shouldHaveSize 2
                 }
 
-                // Restart loads jf-mach-2 (not jf-mach-1)
+                // Restart boots BOTH jf-mach-1 and jf-mach-2 concurrently
+                val restartDecryptor = mediaServerSecretDecryptor(JF_TEST_ENCRYPTION_KEY)
+                val restartProvider = JellyfinMediaServerProvider(httpClientEngineFactory = { harness.mockEngine })
                 val restarted =
-                    ServerInstanceRuntime(
-                        provider = JellyfinMediaServerProvider(httpClientEngineFactory = { harness.mockEngine }),
-                        options = JellyfinConfig(websocketEnabled = false).toRuntimeOptions(),
-                        databaseHandle = harness.dbHandle,
+                    MediaServerRegistry(
                         mediaServerRepository = harness.serverRepo,
-                        secretDecryptor = mediaServerSecretDecryptor(JF_TEST_ENCRYPTION_KEY),
+                        providers = mapOf(restartProvider.serverType to restartProvider),
+                        mediaServersConfig = MediaServersConfig(websocketEnabled = false),
+                        runtimeFactory =
+                            ServerRuntimeFactory { provider, runtimeKey, options, targetServerId, onServerIdResolved ->
+                                ServerInstanceRuntime(
+                                    provider = provider,
+                                    options = options,
+                                    databaseHandle = harness.dbHandle,
+                                    sessionConfig = SessionConfig(),
+                                    mediaServerRepository = harness.serverRepo,
+                                    secretDecryptor = restartDecryptor,
+                                    targetServerId = targetServerId,
+                                    runtimeKey = runtimeKey,
+                                    onServerIdResolved = onServerIdResolved,
+                                )
+                            },
                     )
-                restarted.initialize().shouldBeRight() shouldBe true
-                restarted.currentMachineId() shouldBe "jf-mach-2"
+                restarted.bootConfiguredServers()
+                restarted.runtimes shouldHaveSize 2
+                restarted.runtimes.map { it.currentMachineId() } shouldContainExactlyInAnyOrder
+                    listOf("jf-mach-1", "jf-mach-2")
                 restarted.stop()
             }
         }
@@ -686,7 +760,7 @@ class JellyfinQuickConnectRoutesTest :
 
                     state.logoutCalls.get() shouldBe 1
                     harness.serverRepo.findAll().shouldBeRight() shouldHaveSize 0
-                    harness.runtimeManager.isConfigured() shouldBe false
+                    harness.registry.runtimes shouldHaveSize 0
                 }
             }
         }
@@ -908,18 +982,18 @@ class JellyfinQuickConnectRoutesTest :
             }
         }
 
-        test("disables Quick Connect setup without MIRU_ENCRYPTION_KEY and preserves ENV_OVERRIDE precedence") {
+        test("disables Quick Connect setup without MIRU_ENCRYPTION_KEY and rejects env-managed server overwrite with 409") {
             createQuickConnectHarness(encryptionKey = null).use { noKeyHarness ->
                 val (adminKey, _) = seedAdminAndUserKeys(noKeyHarness)
                 testApplication {
                     setupQcApp(noKeyHarness)
 
                     val status =
-                        MiruJson.decodeFromString<JellyfinConnectionStatus>(
-                            client.get("/api/v1/admin/jellyfin/status") { header("X-Api-Key", adminKey) }.bodyAsText(),
+                        MiruJson.decodeFromString<AdminServersResponse>(
+                            client.get("/api/v1/admin/servers") { header("X-Api-Key", adminKey) }.bodyAsText(),
                         )
                     status.encryptionKeyConfigured shouldBe false
-                    status.configured shouldBe false
+                    status.servers shouldHaveSize 0
 
                     val startResp =
                         client.post("/api/v1/admin/jellyfin/quick-connect") {
@@ -933,25 +1007,35 @@ class JellyfinQuickConnectRoutesTest :
             }
 
             val envConfig =
-                JellyfinConfig(
-                    baseUrl = "http://env-jellyfin.local:8096",
-                    apiKey = "env-jf-key",
+                MediaServersConfig(
                     websocketEnabled = false,
+                    servers =
+                        listOf(
+                            DeclaredMediaServerConfig(
+                                key = "STUDIO",
+                                serverType = "jellyfin",
+                                baseUrl = "http://env-jellyfin.local:8096",
+                                token = "env-jf-key",
+                            ),
+                        ),
                 )
             val envState = MockJellyfinQuickConnectState(authenticated = true)
-            createQuickConnectHarness(jellyfinConfig = envConfig, state = envState).use { envHarness ->
-                envHarness.runtimeManager.initialize().shouldBeRight() shouldBe true
+            createQuickConnectHarness(mediaServersConfig = envConfig, state = envState).use { envHarness ->
+                envHarness.registry.bootConfiguredServers()
                 val (adminKey, _) = seedAdminAndUserKeys(envHarness)
                 testApplication {
                     setupQcApp(envHarness)
 
-                    val status =
-                        MiruJson.decodeFromString<JellyfinConnectionStatus>(
-                            client.get("/api/v1/admin/jellyfin/status") { header("X-Api-Key", adminKey) }.bodyAsText(),
+                    val adminServers =
+                        MiruJson.decodeFromString<AdminServersResponse>(
+                            client.get("/api/v1/admin/servers") { header("X-Api-Key", adminKey) }.bodyAsText(),
                         )
-                    status.credentialSource shouldBe CredentialSource.ENV_OVERRIDE
-                    status.reachable shouldBe true
-                    status.baseUrl shouldBe "http://env-jellyfin.local:8096"
+                    val envServer = adminServers.servers.single()
+                    envServer.credentialSource shouldBe CredentialSource.ENV_OVERRIDE
+                    envServer.envManaged shouldBe true
+                    envServer.envKey shouldBe "STUDIO"
+                    envServer.reachable shouldBe true
+                    envServer.baseUrl shouldBe "http://env-jellyfin.local:8096"
 
                     val started =
                         MiruJson.decodeFromString<JellyfinQuickConnectStartResponse>(
@@ -962,18 +1046,15 @@ class JellyfinQuickConnectRoutesTest :
                                     setBody("""{"baseUrl":"$MOCK_JF_URL"}""")
                                 }.bodyAsText(),
                         )
-                    val poll =
-                        MiruJson.decodeFromString<JellyfinQuickConnectPollResponse>(
-                            client.get("/api/v1/admin/jellyfin/quick-connect/${started.attemptId}") {
-                                header("X-Api-Key", adminKey)
-                            }.bodyAsText(),
-                        )
-                    poll.status shouldBe JellyfinQuickConnectStatus.AUTHORIZED
-                    poll.envOverrideActive shouldBe true
-                    poll.hotReloaded shouldBe false
-                    poll.credentialSource shouldBe CredentialSource.ENV_OVERRIDE
-                    envHarness.runtimeManager.currentBaseUrl() shouldBe "http://env-jellyfin.local:8096"
-                    envHarness.runtimeManager.reloadFromStoredCredentials().shouldBeRight() shouldBe false
+                    val pollResp =
+                        client.get("/api/v1/admin/jellyfin/quick-connect/${started.attemptId}") {
+                            header("X-Api-Key", adminKey)
+                        }
+                    pollResp.status shouldBe HttpStatusCode.Conflict
+                    MiruJson.decodeFromString<ProblemDetails>(pollResp.bodyAsText()).detail shouldContain
+                        "MEDIA_SERVER_STUDIO_*"
+                    // Newly minted Jellyfin API key was cleaned up when persistAndActivate rejected the overwrite
+                    envState.deletedKeys shouldContain RAW_NEW_API_KEY
                 }
             }
         }
@@ -1014,10 +1095,10 @@ class JellyfinQuickConnectRoutesTest :
                     poll.status shouldBe JellyfinQuickConnectStatus.AUTHORIZED
 
                     val statusAfterConnect =
-                        MiruJson.decodeFromString<JellyfinConnectionStatus>(
-                            client.get("/api/v1/admin/jellyfin/status") { header("X-Api-Key", adminKey) }.bodyAsText(),
+                        MiruJson.decodeFromString<AdminServersResponse>(
+                            client.get("/api/v1/admin/servers") { header("X-Api-Key", adminKey) }.bodyAsText(),
                         )
-                    statusAfterConnect.externalUrl shouldBe "https://media.example.com/jellyfin"
+                    statusAfterConnect.servers.single().externalUrl shouldBe "https://media.example.com/jellyfin"
 
                     // Reconnect without externalUrl must preserve existing externalUrl
                     state.authenticated = false

@@ -76,9 +76,11 @@ export function inspectMiruPgImage() {
 export function commonMiruEnvArgs() {
 	return [
 		'-e',
-		'PLEX_URL=http://mock-plex:32400',
+		'MEDIA_SERVER_PLEX_TYPE=plex',
 		'-e',
-		`PLEX_TOKEN=${DEFAULTS.plexToken}`,
+		'MEDIA_SERVER_PLEX_URL=http://mock-plex:32400',
+		'-e',
+		`MEDIA_SERVER_PLEX_TOKEN=${DEFAULTS.plexToken}`,
 		'-e',
 		'PLEX_TV_BASE_URL=http://mock-plex:32400',
 		'-e',

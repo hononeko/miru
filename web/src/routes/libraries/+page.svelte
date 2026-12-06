@@ -17,10 +17,10 @@
 	import Tv from '@lucide/svelte/icons/tv';
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type {
+		AdminServersResponse,
 		LibraryHygieneSummaryResponse,
 		LibrarySectionResponse,
 		LibraryStorageRoiResponse,
-		PlexConnectionStatus,
 		RecentMediaItemResponse,
 		SectionHygieneSummaryResponse,
 		StorageRoiRange
@@ -95,10 +95,10 @@
 	let syncNotice = $state<string | null>(null);
 	let syncError = $state<string | null>(null);
 
-	const plexStatusQuery = createMiruQuery<PlexConnectionStatus>(() => ({
+	const adminServersQuery = createMiruQuery<AdminServersResponse>(() => ({
 		key: queryKeys.livePlexStatus(),
 		enabled: authStore.isAdmin,
-		fetcher: (signal) => api.GET('/api/v1/admin/plex/status', { signal }).then(unwrap)
+		fetcher: (signal) => api.GET('/api/v1/admin/servers', { signal }).then(unwrap)
 	}));
 
 	const librariesQuery = createMiruQuery<LibrarySectionResponse[]>(() => {
@@ -185,7 +185,12 @@
 		};
 	});
 
-	const plexStatus = $derived(plexStatusQuery.data);
+	const adminServersStatus = $derived(adminServersQuery.data);
+	const hasConfiguredAdminServer = $derived(
+		adminServersStatus && (typeof adminServersStatus.activeCount === 'number' || Array.isArray(adminServersStatus.servers))
+			? (adminServersStatus.activeCount ?? 0) > 0 || (adminServersStatus.servers ?? []).some((s) => s.configured)
+			: true
+	);
 	const libraries = $derived(librariesQuery.data ?? []);
 	const recentItems = $derived(recentQuery.data ?? []);
 	const hygiene = $derived(authStore.isAdmin ? hygieneQuery.data : null);
@@ -640,7 +645,7 @@
 		}}
 	/>
 
-	{#if authStore.isAdmin && plexStatus?.credentialSource === 'NOT_CONFIGURED' && !serversStore.servers.some((s) => s.configured)}
+	{#if authStore.isAdmin && !hasConfiguredAdminServer && !serversStore.servers.some((s) => s.configured)}
 		<div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-cyan/40 bg-cyan-soft/50 px-4 py-3 text-xs">
 			<div class="flex items-center gap-2.5">
 				<Server class="h-4 w-4 shrink-0 text-cyan-hi" />

@@ -17,10 +17,6 @@ fun Route.jellyfinQuickConnectRoutes(
 ) {
     requireAdmin {
         route("/api/v1/admin/jellyfin") {
-            get("/status") {
-                call.respondEither(jellyfinQuickConnectService.getConnectionStatus())
-            }
-
             leaderOnly(
                 leadershipState = leadershipState,
                 detail = "Jellyfin Quick Connect is temporarily unavailable while this instance is standing by " +
@@ -35,6 +31,7 @@ fun Route.jellyfinQuickConnectRoutes(
                                 .startQuickConnect(
                                     rawBaseUrl = request.baseUrl,
                                     rawExternalUrl = request.externalUrl,
+                                    rawSlug = request.slug,
                                     ownerAccountId = principal.accountId,
                                 ).bind()
                         }

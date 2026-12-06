@@ -576,8 +576,6 @@ class LeaderElectionCoordinatorTest :
                     AppConfig(
                         server = ServerConfig("127.0.0.1", 8080),
                         database = DatabaseConfig.Sqlite(dbPath),
-                        plex = PlexConfig("", ""),
-                        jellyfin = JellyfinConfig("", ""),
                         session = SessionConfig(),
                         auth = authConfig,
                         metrics = MetricsConfig(enabled = false),
@@ -799,8 +797,6 @@ class LeaderElectionCoordinatorTest :
                                 user = "miru",
                                 password = "pw",
                             ),
-                        plex = PlexConfig("", ""),
-                        jellyfin = JellyfinConfig("", ""),
                         session = SessionConfig(),
                         auth = authConfig,
                         leaderElection =

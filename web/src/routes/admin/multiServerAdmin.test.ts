@@ -476,6 +476,65 @@ describe('Admin multi-server management (MRU-62)', () => {
 		});
 	});
 
+	it('renames a UI-managed server from the Edit Server modal, validates blank/control-char names, and refreshes servers', async () => {
+		const plex1 = makeServer({ id: 'srv-1', slug: 'plex-main', name: 'Main Plex' });
+		const harness = setupAdminHarness({ servers: [plex1] });
+
+		const patchSpy = vi.spyOn(api, 'PATCH').mockImplementation((async (
+			url: string,
+			opts?: { body?: { name?: string; slug?: string; externalUrl?: string | null } }
+		) => {
+			if (url === '/api/v1/admin/servers/{id}') {
+				const updated: AdminServerStatusDto = {
+					...plex1,
+					name: opts?.body?.name ?? plex1.name,
+					slug: opts?.body?.slug ?? plex1.slug,
+					externalUrl: opts?.body?.externalUrl ?? plex1.externalUrl
+				};
+				harness.setServers([updated]);
+				return { data: updated, response: new Response(null, { status: 200 }) };
+			}
+			return { data: {}, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		render(AdminPage);
+		await waitFor(() => expect(screen.getByText('Main Plex')).toBeTruthy());
+
+		await fireEvent.click(screen.getByRole('button', { name: 'More actions for Main Plex' }));
+		const menu = await waitFor(() => screen.getByRole('menu'));
+		await fireEvent.click(within(menu).getByRole('menuitem', { name: 'Edit server' }));
+
+		const dialog = await waitFor(() => screen.getByRole('dialog'));
+		const nameInput = within(dialog).getByLabelText(/Server Name/i) as HTMLInputElement;
+		const saveBtn = within(dialog).getByRole('button', { name: 'Save Changes' }) as HTMLButtonElement;
+
+		expect(nameInput.value).toBe('Main Plex');
+
+		// Blank name disables Save Changes
+		await fireEvent.input(nameInput, { target: { value: '   ' } });
+		expect(within(dialog).getByText(/Server name is required/i)).toBeTruthy();
+		expect(saveBtn.disabled).toBe(true);
+
+		// Control character disables Save Changes
+		await fireEvent.input(nameInput, { target: { value: 'Bad\u0007Name' } });
+		expect(within(dialog).getByText(/cannot contain control characters/i)).toBeTruthy();
+		expect(saveBtn.disabled).toBe(true);
+
+		// Valid trimmed name submits PATCH with name and refreshes server list
+		await fireEvent.input(nameInput, { target: { value: '  Living Room Plex  ' } });
+		expect(saveBtn.disabled).toBe(false);
+
+		await fireEvent.click(saveBtn);
+		await waitFor(() => {
+			expect(patchSpy).toHaveBeenCalledWith('/api/v1/admin/servers/{id}', {
+				params: { path: { id: 'srv-1' } },
+				body: { name: 'Living Room Plex', externalUrl: null }
+			});
+			expect(screen.getByText('Living Room Plex')).toBeTruthy();
+			expect(serversStore.servers.find((s) => s.id === 'srv-1')?.name).toBe('Living Room Plex');
+		});
+	});
+
 	it('renders a Target Plex Server selector on the Import tab when multiple Plex servers exist and passes serverId', async () => {
 		const plex1 = makeServer({ id: 'srv-plex-1', slug: 'plex-living', name: 'Media Server' });
 		const plex2 = makeServer({ id: 'srv-plex-2', slug: 'plex-studio', name: 'Media Server' });

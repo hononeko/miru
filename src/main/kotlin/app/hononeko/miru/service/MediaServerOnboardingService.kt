@@ -45,6 +45,7 @@ internal data class PersistServerCommand(
     val serverType: String,
     val machineId: String,
     val serverName: String,
+    val explicitName: String? = null,
     val baseUrl: String,
     val externalUrl: String? = null,
     val explicitSlug: String? = null,
@@ -53,8 +54,8 @@ internal data class PersistServerCommand(
 ) {
     override fun toString(): String =
         "PersistServerCommand(serverType=$serverType, machineId=$machineId, serverName=$serverName, " +
-            "baseUrl=$baseUrl, externalUrl=$externalUrl, explicitSlug=$explicitSlug, plaintextToken=***, " +
-            "clientIdentifier=$clientIdentifier)"
+            "explicitName=$explicitName, baseUrl=$baseUrl, externalUrl=$externalUrl, explicitSlug=$explicitSlug, " +
+            "plaintextToken=***, clientIdentifier=$clientIdentifier)"
 }
 
 internal data class ActivatedMediaServer(
@@ -172,6 +173,13 @@ class MediaServerOnboardingService(
                             recordId = command.machineId,
                         ).bind()
 
+                val resolvedName =
+                    command.explicitName
+                        ?.trim()
+                        ?.takeIf { it.isNotEmpty() }
+                        ?: existing?.name?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: command.serverName
+
                 val nowMs = clock()
                 val savedRecord =
                     mediaServerRepository
@@ -179,7 +187,7 @@ class MediaServerOnboardingService(
                             MediaServerRecord(
                                 id = existing?.id ?: idGenerator(),
                                 slug = explicitSlug.orEmpty(),
-                                name = command.serverName,
+                                name = resolvedName,
                                 serverType = command.serverType,
                                 machineId = command.machineId,
                                 baseUrl = command.baseUrl,
@@ -270,9 +278,8 @@ class MediaServerOnboardingService(
                 )
             }
 
-            val effectiveServerName =
-                validated.nameOverride
-                    ?: identity.friendlyName.trim().takeIf { it.isNotEmpty() }
+            val upstreamServerName =
+                identity.friendlyName.trim().takeIf { it.isNotEmpty() }
                     ?: provider.displayName
 
             val activated =
@@ -280,7 +287,8 @@ class MediaServerOnboardingService(
                     PersistServerCommand(
                         serverType = validated.serverType,
                         machineId = machineId,
-                        serverName = effectiveServerName,
+                        serverName = upstreamServerName,
+                        explicitName = validated.nameOverride,
                         baseUrl = validatedBaseUrl,
                         externalUrl = validated.externalUrl,
                         explicitSlug = validated.slug,

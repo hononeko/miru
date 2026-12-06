@@ -14,12 +14,17 @@ import app.hononeko.miru.persistence.isUniqueConstraintViolation
 import app.hononeko.miru.persistence.model.ExternalUrlUpdate
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.MediaServerSlug
+import app.hononeko.miru.persistence.model.NameUpdate
 import app.hononeko.miru.persistence.model.SlugUpdate
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
 import org.slf4j.LoggerFactory
+
+private const val MAX_SERVER_NAME_LENGTH = 128
+private const val ASCII_SPACE = 0x20
+private const val ASCII_DEL = 0x7F
 
 /**
  * Coordinates disconnecting UI-configured media servers (stopping monitoring, closing active
@@ -179,6 +184,7 @@ class MediaServerManagementService(
         serverId: String,
         externalUrl: ExternalUrlUpdate = ExternalUrlUpdate.Unchanged,
         slug: SlugUpdate = SlugUpdate.Unchanged,
+        name: NameUpdate = NameUpdate.Unchanged,
     ): Either<MiruError, AdminServerStatusDto> =
         either {
             val trimmedId = validateServerId(serverId).bind()
@@ -191,6 +197,11 @@ class MediaServerManagementService(
                 when (slug) {
                     SlugUpdate.Unchanged -> SlugUpdate.Unchanged
                     is SlugUpdate.Set -> SlugUpdate.Set(MediaServerSlug.validate(slug.value).bind())
+                }
+            val validatedName =
+                when (name) {
+                    NameUpdate.Unchanged -> NameUpdate.Unchanged
+                    is NameUpdate.Set -> NameUpdate.Set(validateServerName(name.value).bind())
                 }
 
             val existing =
@@ -212,7 +223,10 @@ class MediaServerManagementService(
                 }
             }
 
-            if (validatedExternalUrl is ExternalUrlUpdate.Unchanged && validatedSlug is SlugUpdate.Unchanged) {
+            if (validatedExternalUrl is ExternalUrlUpdate.Unchanged &&
+                validatedSlug is SlugUpdate.Unchanged &&
+                validatedName is NameUpdate.Unchanged
+            ) {
                 return@either mediaServerStatusService.adminServerStatus(existing.id)
                     ?: raise(MiruError.NotFound(resource = "Media server", id = trimmedId))
             }
@@ -223,6 +237,7 @@ class MediaServerManagementService(
                         id = trimmedId,
                         externalUrl = validatedExternalUrl,
                         slug = validatedSlug,
+                        name = validatedName,
                         updatedAtMs = clock(),
                     ).mapLeft { err ->
                         if (validatedSlug is SlugUpdate.Set && isUniqueConstraintViolation(err.cause)) {
@@ -234,21 +249,26 @@ class MediaServerManagementService(
                     ?: raise(MiruError.NotFound(resource = "Media server", id = trimmedId))
 
             mediaServerRegistry.notifyServerStatusChanged()
-            logServerUpdate(principal, existing.slug, updated, validatedExternalUrl, validatedSlug)
+            logServerUpdate(principal, existing, updated, validatedExternalUrl, validatedSlug, validatedName)
 
             mediaServerStatusService.adminServerStatus(updated.id)
                 ?: raise(MiruError.NotFound(resource = "Media server", id = trimmedId))
         }
 
+    @Suppress("LongParameterList")
     private fun logServerUpdate(
         principal: MiruPrincipal,
-        previousSlug: String,
+        previous: MediaServerRecord,
         updated: MediaServerRecord,
         externalUrl: ExternalUrlUpdate,
         slug: SlugUpdate,
+        name: NameUpdate,
     ) {
+        val urlSet = externalUrl is ExternalUrlUpdate.Set
+        val slugSet = slug is SlugUpdate.Set
+        val nameSet = name is NameUpdate.Set
         when {
-            externalUrl is ExternalUrlUpdate.Set && slug is SlugUpdate.Unchanged ->
+            urlSet && !slugSet && !nameSet ->
                 logger.info(
                     "Admin action=update_external_url admin={} serverId={} serverName={} serverType={} externalUrl={}",
                     principal.username,
@@ -258,33 +278,65 @@ class MediaServerManagementService(
                     externalUrl.value ?: "<cleared>",
                 )
 
-            externalUrl is ExternalUrlUpdate.Unchanged && slug is SlugUpdate.Set ->
+            !urlSet && slugSet && !nameSet ->
                 logger.info(
                     "Admin action=update_slug admin={} serverId={} serverName={} serverType={} previousSlug={} slug={}",
                     principal.username,
                     updated.id,
                     updated.name,
                     updated.serverType.lowercase(),
-                    previousSlug,
+                    previous.slug,
                     slug.value,
                 )
 
-            externalUrl is ExternalUrlUpdate.Set && slug is SlugUpdate.Set ->
+            !urlSet && !slugSet && nameSet ->
                 logger.info(
-                    "Admin action=update_server admin={} serverId={} serverName={} serverType={} " +
+                    "Admin action=update_name admin={} serverId={} previousName={} serverName={} serverType={}",
+                    principal.username,
+                    updated.id,
+                    previous.name,
+                    updated.name,
+                    updated.serverType.lowercase(),
+                )
+
+            urlSet || slugSet || nameSet ->
+                logger.info(
+                    "Admin action=update_server admin={} serverId={} previousName={} serverName={} serverType={} " +
                         "externalUrl={} previousSlug={} slug={}",
                     principal.username,
                     updated.id,
+                    previous.name,
                     updated.name,
                     updated.serverType.lowercase(),
-                    externalUrl.value ?: "<cleared>",
-                    previousSlug,
-                    slug.value,
+                    if (externalUrl is ExternalUrlUpdate.Set) externalUrl.value ?: "<cleared>" else "<unchanged>",
+                    previous.slug,
+                    if (slug is SlugUpdate.Set) slug.value else "<unchanged>",
                 )
 
             else -> Unit
         }
     }
+
+    private fun validateServerName(rawName: String): Either<MiruError.ValidationError, String> =
+        either {
+            val trimmed = rawName.trim()
+            ensure(trimmed.isNotEmpty()) {
+                MiruError.ValidationError(
+                    message = "Invalid server name: must not be empty",
+                    fieldErrors = mapOf("name" to "must not be empty"),
+                )
+            }
+            ensure(trimmed.length <= MAX_SERVER_NAME_LENGTH && !hasControlChars(rawName)) {
+                MiruError.ValidationError(
+                    message = "Invalid server name: must be 1..$MAX_SERVER_NAME_LENGTH characters without control characters",
+                    fieldErrors = mapOf("name" to "must be 1..$MAX_SERVER_NAME_LENGTH characters without control characters"),
+                )
+            }
+            trimmed
+        }
+
+    private fun hasControlChars(value: String): Boolean =
+        value.any { ch -> ch.code < ASCII_SPACE || ch.code == ASCII_DEL }
 
     private fun formatEnvKeyHint(envKey: String?): String =
         if (envKey == null || envKey == "ENV") "" else " (MEDIA_SERVER_${envKey}_*)"

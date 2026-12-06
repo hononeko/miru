@@ -1029,7 +1029,7 @@ export interface paths {
         delete: operations["removeAdminServer"];
         options?: never;
         head?: never;
-        /** Update configurable settings (external URL and/or slug) for a media server (admin only) */
+        /** Update configurable settings (display name, external URL, and/or slug) for a media server (admin only) */
         patch: operations["updateAdminServer"];
         trace?: never;
     };
@@ -3450,6 +3450,8 @@ export interface components {
             encryptionKeyConfigured: boolean;
         };
         UpdateMediaServerRequest: {
+            /** @description Custom display name for the media server (1–128 characters, trimmed, no control characters). */
+            name?: string;
             externalUrl?: string | null;
             /** @description Custom persistent URL-safe slug (lowercase alphanumeric and internal hyphens; reserved segments rejected). */
             slug?: string;
@@ -7380,7 +7382,7 @@ export interface operations {
                     "application/json": components["schemas"]["AdminServerStatusDto"];
                 };
             };
-            /** @description Invalid server ID, external URL, or slug */
+            /** @description Invalid server ID, display name, external URL, or slug */
             400: {
                 headers: {
                     [name: string]: unknown;

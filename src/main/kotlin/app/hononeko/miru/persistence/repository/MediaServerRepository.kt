@@ -9,6 +9,7 @@ import app.hononeko.miru.persistence.exposedReadQuery
 import app.hononeko.miru.persistence.model.ExternalUrlUpdate
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.MediaServerSlug
+import app.hononeko.miru.persistence.model.NameUpdate
 import app.hononeko.miru.persistence.model.SlugUpdate
 import app.hononeko.miru.persistence.table.LibrarySectionsTable
 import app.hononeko.miru.persistence.table.MediaServersTable
@@ -72,6 +73,7 @@ interface MediaServerRepository {
         id: String,
         externalUrl: ExternalUrlUpdate = ExternalUrlUpdate.Unchanged,
         slug: SlugUpdate = SlugUpdate.Unchanged,
+        name: NameUpdate = NameUpdate.Unchanged,
         updatedAtMs: Long = System.currentTimeMillis(),
     ): Either<MiruError.PersistenceError, MediaServerRecord?>
 
@@ -311,9 +313,10 @@ class ExposedMediaServerRepository(
         id: String,
         externalUrl: ExternalUrlUpdate,
         slug: SlugUpdate,
+        name: NameUpdate,
         updatedAtMs: Long,
     ): Either<MiruError.PersistenceError, MediaServerRecord?> {
-        if (externalUrl is ExternalUrlUpdate.Unchanged && slug is SlugUpdate.Unchanged) {
+        if (externalUrl is ExternalUrlUpdate.Unchanged && slug is SlugUpdate.Unchanged && name is NameUpdate.Unchanged) {
             return findById(id)
         }
         return database.exposedQuery("media_server_update_settings") {
@@ -324,6 +327,9 @@ class ExposedMediaServerRepository(
                     }
                     if (slug is SlugUpdate.Set) {
                         it[MediaServersTable.slug] = slug.value.trim().lowercase(Locale.ROOT)
+                    }
+                    if (name is NameUpdate.Set) {
+                        it[MediaServersTable.name] = name.value.trim()
                     }
                     it[MediaServersTable.updatedAtMs] = updatedAtMs
                 }

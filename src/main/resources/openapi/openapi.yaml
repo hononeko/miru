@@ -2964,7 +2964,7 @@ paths:
     patch:
       tags: [Admin, Servers]
       operationId: updateAdminServer
-      summary: Update configurable settings (external URL and/or slug) for a media server (admin only)
+      summary: Update configurable settings (display name, external URL, and/or slug) for a media server (admin only)
       security:
         - CookieAuth: []
         - ApiKeyAuth: []
@@ -2989,7 +2989,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/AdminServerStatusDto'
         '400':
-          description: Invalid server ID, external URL, or slug
+          description: Invalid server ID, display name, external URL, or slug
           content:
             application/problem+json:
               schema:
@@ -9481,6 +9481,11 @@ components:
     UpdateMediaServerRequest:
       type: object
       properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: Custom display name for the media server (1–128 characters, trimmed, no control characters).
         externalUrl:
           type: string
           maxLength: 2048

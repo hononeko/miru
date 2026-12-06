@@ -454,7 +454,7 @@ class MediaServerManualConnectTest :
                 testApplication {
                     h.setupInto(this)
 
-                    // Initial Plex + Jellyfin connections
+                    // Initial Plex + Jellyfin connections (Plex with custom display name)
                     val firstPlex =
                         MiruJson.decodeFromString<ConnectMediaServerResponse>(
                             client.post("/api/v1/admin/servers/connect") {
@@ -468,11 +468,13 @@ class MediaServerManualConnectTest :
                                             token = VALID_PLEX_TOKEN,
                                             externalUrl = "https://plex.example.com",
                                             slug = "plex-primary",
+                                            name = "Living Room Plex",
                                         ),
                                     ),
                                 )
                             }.also { it.status shouldBe HttpStatusCode.OK }.bodyAsText(),
                         )
+                    firstPlex.serverName shouldBe "Living Room Plex"
                     val firstJf =
                         MiruJson.decodeFromString<ConnectMediaServerResponse>(
                             client.post("/api/v1/admin/servers/connect") {
@@ -491,7 +493,8 @@ class MediaServerManualConnectTest :
                             }.also { it.status shouldBe HttpStatusCode.OK }.bodyAsText(),
                         )
 
-                    // Reconnect Plex with rotated token & new baseUrl, omitting slug & externalUrl -> preserves id, slug, externalUrl
+                    // Reconnect Plex with rotated token & new baseUrl, omitting name, slug & externalUrl
+                    // -> preserves custom name, id, slug, externalUrl
                     val reconnected =
                         MiruJson.decodeFromString<ConnectMediaServerResponse>(
                             client.post("/api/v1/admin/servers/connect") {
@@ -509,12 +512,13 @@ class MediaServerManualConnectTest :
                             }.also { it.status shouldBe HttpStatusCode.OK }.bodyAsText(),
                         )
                     reconnected.serverId shouldBe firstPlex.serverId
+                    reconnected.serverName shouldBe "Living Room Plex"
                     reconnected.slug shouldBe "plex-primary"
                     reconnected.baseUrl shouldBe "http://plex-2.lan:32400"
                     reconnected.externalUrl shouldBe "https://plex.example.com"
                     h.serverRepo.findAll().shouldBeRight() shouldHaveSize 2
 
-                    // Reconnect Plex with explicit new slug -> updates slug in place
+                    // Reconnect Plex with explicit new slug and explicit new name -> updates both in place
                     val renamedSlug =
                         MiruJson.decodeFromString<ConnectMediaServerResponse>(
                             client.post("/api/v1/admin/servers/connect") {
@@ -527,12 +531,14 @@ class MediaServerManualConnectTest :
                                             baseUrl = "http://plex-2.lan:32400",
                                             token = "plex-rotated-token-444",
                                             slug = "plex-renamed",
+                                            name = "Theater Plex",
                                         ),
                                     ),
                                 )
                             }.also { it.status shouldBe HttpStatusCode.OK }.bodyAsText(),
                         )
                     renamedSlug.serverId shouldBe firstPlex.serverId
+                    renamedSlug.serverName shouldBe "Theater Plex"
                     renamedSlug.slug shouldBe "plex-renamed"
 
                     // Reconnect Plex attempting to claim Jellyfin's slug -> 409 Conflict

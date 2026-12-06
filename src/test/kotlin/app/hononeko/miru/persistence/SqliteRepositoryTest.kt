@@ -180,7 +180,7 @@ class SqliteRepositoryTest :
             stalePlays shouldNotContain "TEMP B-TREE"
         }
 
-        test("findSectionKeysByRatingKey unions cache, playback history, and active sessions") {
+        test("findSectionKeysByRatingKey prefers live cache per server and falls back to history and active sessions") {
             val db = requireHandle()
             val servers = ExposedMediaServerRepository(db)
             val users = ExposedUserRepository(db)
@@ -277,10 +277,60 @@ class SqliteRepositoryTest :
                     ),
                 ).shouldBeRight()
 
-            val sections = library.findSectionKeysByRatingKey("rk-shared").shouldBeRight()
-            sections shouldContainExactlyInAnyOrder
+            history
+                .insert(
+                    PlaybackHistoryRecord(
+                        id = "hist-rk-archived",
+                        serverId = "srv-rk",
+                        userId = "u-rk",
+                        media =
+                            MediaMetadataRecord(
+                                ratingKey = "rk-archived",
+                                mediaType = "movie",
+                                title = "Archived Movie",
+                                librarySectionKey = "sec-history",
+                                durationMs = 120_000L,
+                            ),
+                        viewOffsetMs = 60_000L,
+                        watchedDurationSec = 60,
+                        completionPercent = 50.0,
+                        isWatched = false,
+                        streamTech = StreamTechRecord(streamDecision = "direct_play"),
+                        player = PlayerRecord(playerName = "Web"),
+                        startedAtMs = 1_000L,
+                        stoppedAtMs = 61_000L,
+                    ),
+                ).shouldBeRight()
+
+            sessions
+                .upsert(
+                    ActiveSessionRecord(
+                        serverId = "srv-rk",
+                        sessionKey = "sess-rk-archived",
+                        userId = "u-rk",
+                        media =
+                            MediaMetadataRecord(
+                                ratingKey = "rk-archived",
+                                mediaType = "movie",
+                                title = "Archived Active Movie",
+                                librarySectionKey = "sec-session",
+                                durationMs = 120_000L,
+                            ),
+                        viewOffsetMs = 10_000L,
+                        state = "playing",
+                        streamTech = StreamTechRecord(streamDecision = "direct_play"),
+                        player = PlayerRecord(playerName = "Web"),
+                        startedAtMs = 2_000L,
+                        lastSeenAtMs = 2_500L,
+                    ),
+                ).shouldBeRight()
+
+            val cachedSections = library.findSectionKeysByRatingKey("rk-shared").shouldBeRight()
+            cachedSections shouldContainExactlyInAnyOrder listOf("srv-rk" to "sec-cache")
+
+            val archivedSections = library.findSectionKeysByRatingKey("rk-archived").shouldBeRight()
+            archivedSections shouldContainExactlyInAnyOrder
                 listOf(
-                    "srv-rk" to "sec-cache",
                     "srv-rk" to "sec-history",
                     "srv-rk" to "sec-session",
                 )

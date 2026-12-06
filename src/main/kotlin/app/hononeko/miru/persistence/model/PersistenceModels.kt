@@ -782,6 +782,9 @@ data class ResolvedLibraryAccess(
         sectionKey: String,
     ): Boolean = serverId in allLibrariesServerIds || (serverId to sectionKey) in allowedSections
 
+    fun hasAnyAccessToServer(serverId: String): Boolean =
+        serverId in allLibrariesServerIds || allowedSections.any { it.first == serverId }
+
     companion object {
         val EMPTY = ResolvedLibraryAccess()
     }

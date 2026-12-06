@@ -102,6 +102,7 @@ class PlexUserSyncService(
                     existingByExternalId.values.any {
                         it.isAdmin && it.externalUserId != LOCAL_PLEX_OWNER_EXTERNAL_ID && !it.isDeactivated
                     }
+            var skippedLocalPlexOwnerFallback = false
             for (mediaUser in roster.users) {
                 val externalId = mediaUser.externalId.trim()
                 if (externalId.isEmpty()) continue
@@ -109,6 +110,7 @@ class PlexUserSyncService(
                 val existing = existingByExternalId[externalId]
                 val isUnresolvedLocalOwner = existing == null && mediaUser.isAdmin && externalId == LOCAL_PLEX_OWNER_EXTERNAL_ID
                 if (isUnresolvedLocalOwner && hasResolvedPlexAdmin) {
+                    skippedLocalPlexOwnerFallback = true
                     logger.warn(
                         "Skipping local Plex owner fallback (externalId={}) during user sync: " +
                             "server {} already has a resolved admin user",
@@ -146,25 +148,39 @@ class PlexUserSyncService(
                 )
             }
             if (roster.complete) {
-                deactivateUsersWithoutAccess(serverId, existingByExternalId.values, listedExternalIds, nowMs).bind()
+                deactivateUsersWithoutAccess(
+                    serverId = serverId,
+                    knownUsers = existingByExternalId.values,
+                    listedExternalIds = listedExternalIds,
+                    nowMs = nowMs,
+                    skippedLocalPlexOwnerFallback = skippedLocalPlexOwnerFallback,
+                ).bind()
             }
             syncedCount
         }
 
     /**
      * Marks users the complete roster no longer lists as deactivated, so they disappear from user lists while their
-     * history stays. Admins are never deactivated: the owner can show up under an older ID, such as the local id "1".
+     * history stays. On Plex, the local owner fallback (`externalUserId == "1"`) and the resolved Plex admin when
+     * the roster falls back to local id `"1"` are exempt; removed Jellyfin admins and stale imported admins are
+     * deactivated normally.
      */
     private suspend fun deactivateUsersWithoutAccess(
         serverId: String,
         knownUsers: Collection<UserRecord>,
         listedExternalIds: Set<String>,
         nowMs: Long,
+        skippedLocalPlexOwnerFallback: Boolean,
     ): Either<MiruError, Unit> =
         either {
+            val isPlexServer = adapter.serverType.equals(PLEX_SERVER_TYPE, ignoreCase = true)
             val lostAccess =
                 knownUsers.filter { user ->
-                    user.externalUserId !in listedExternalIds && !user.isAdmin && !user.isDeactivated
+                    val isExemptPlexOwner =
+                        isPlexServer &&
+                            user.isAdmin &&
+                            (user.externalUserId == LOCAL_PLEX_OWNER_EXTERNAL_ID || skippedLocalPlexOwnerFallback)
+                    user.externalUserId !in listedExternalIds && !isExemptPlexOwner && !user.isDeactivated
                 }
             for (user in lostAccess) {
                 userRepository.upsert(user.copy(deactivatedAtMs = nowMs, updatedAtMs = nowMs)).bind()

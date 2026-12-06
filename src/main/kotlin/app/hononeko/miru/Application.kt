@@ -729,6 +729,7 @@ internal fun createCoreServiceWiring(
             refreshWrappedPatterns = refreshWrappedPatterns,
             refreshPersonalHighlights = refreshPersonalHighlights,
             releaseCheckService = releaseCheckService,
+            onLibrarySynced = { sectionAccessChecker.invalidateCache() },
         ) {
             emailLinker.relinkAll().onLeft { error ->
                 logger.warn("Linking SSO accounts by email after the user sync failed: {}", error.message)
@@ -1182,6 +1183,7 @@ internal fun createSyncServices(
     refreshWrappedPatterns: (suspend () -> Either<MiruError, String>)? = null,
     refreshPersonalHighlights: (suspend () -> Either<MiruError, String>)? = null,
     releaseCheckService: ReleaseCheckService? = null,
+    onLibrarySynced: (suspend () -> Unit)? = null,
     afterUserSync: suspend () -> Unit = {},
 ): SyncServices {
     val webhookEmitter: WebhookEmitter = webhookRail ?: WebhookEmitter.Noop
@@ -1195,6 +1197,7 @@ internal fun createSyncServices(
             scope = libraryCollectorScope,
             webhookEmitter = webhookEmitter,
             enablePeriodicLoop = enablePeriodicLoops,
+            onLibrarySynced = onLibrarySynced,
         )
     val userSyncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("media-user-sync"))
     val plexUserSyncService =
@@ -1219,6 +1222,7 @@ internal fun createSyncServices(
                 scope = libraryCollectorScope,
                 webhookEmitter = webhookEmitter,
                 enablePeriodicLoop = enablePeriodicLoops,
+                onLibrarySynced = onLibrarySynced,
             )
         val userSync =
             PlexUserSyncService(

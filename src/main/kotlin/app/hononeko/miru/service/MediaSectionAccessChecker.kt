@@ -40,6 +40,12 @@ class MediaSectionAccessChecker(
     private val mutex = Mutex()
     private val sectionCache = BoundedSectionCache(maxCacheEntries)
 
+    suspend fun invalidateCache() {
+        mutex.withLock {
+            sectionCache.clear()
+        }
+    }
+
     suspend fun requireAnyLibraryAccess(
         principal: MiruPrincipal,
         ratingKey: String,
@@ -89,6 +95,9 @@ class MediaSectionAccessChecker(
             val access = requireAnyLibraryAccess(principal, ratingKey).bind() ?: return@either
             val repo = libraryRepository ?: raise(forbiddenError(ratingKey))
             val normalizedServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
+            if (normalizedServerId != null && !access.hasAnyAccessToServer(normalizedServerId)) {
+                raise(forbiddenError(ratingKey))
+            }
 
             val dbPairs = repo.findSectionKeysByRatingKey(ratingKey).bind()
             val matchingPairs =
@@ -103,7 +112,16 @@ class MediaSectionAccessChecker(
                 return@either
             }
 
-            val resolvedSectionKey = resolveSectionKeyCached(ratingKey = ratingKey, serverId = normalizedServerId).bind()
+            val resolvedSectionKey =
+                resolveSectionKeyCached(ratingKey = ratingKey, serverId = normalizedServerId).fold(
+                    ifLeft = { error ->
+                        if (error is MiruError.NotFound) {
+                            raise(forbiddenError(ratingKey))
+                        }
+                        raise(error)
+                    },
+                    ifRight = { it },
+                )
             val allowed =
                 isSectionAccessible(
                     access = access,
@@ -146,7 +164,12 @@ class MediaSectionAccessChecker(
                 return@either cached.sectionKey
             }
 
-            val targetAdapter = adapterForServer(serverId) ?: adapter
+            val targetAdapter =
+                if (serverId != null) {
+                    adapterForServer(serverId) ?: return@either null
+                } else {
+                    adapter
+                }
             val fetched = targetAdapter.fetchMediaSectionKey(ratingKey).bind()?.trim()?.takeIf { it.isNotEmpty() }
             mutex.withLock {
                 sectionCache[cacheKey] = CachedSection(sectionKey = fetched, cachedAtMs = clock())

@@ -67,6 +67,7 @@ class LibraryStatsCollector(
     private val snapshotRetentionDays: Int = DEFAULT_SNAPSHOT_RETENTION_DAYS,
     private val compactionInterval: Duration = DEFAULT_COMPACTION_INTERVAL,
     private val enablePeriodicLoop: Boolean = true,
+    private val onLibrarySynced: (suspend () -> Unit)? = null,
 ) : RealtimeLifecycle,
     LibrarySyncTrigger {
     init {
@@ -316,6 +317,7 @@ class LibraryStatsCollector(
                 )
             if (firstError != null) {
                 if (syncedSections > 0) {
+                    onLibrarySynced?.invoke()
                     _syncEvents.tryEmit(summary)
                 }
                 emitSyncFailed(serverId, LibrarySyncMode.FAST, syncedSections, failedSections, firstError, nowMs)
@@ -323,6 +325,7 @@ class LibraryStatsCollector(
             }
 
             syncLibraryAccessBestEffort(serverId)
+            onLibrarySynced?.invoke()
             _syncEvents.tryEmit(summary)
             emitSyncCompleted(serverId, summary)
             summary
@@ -380,6 +383,7 @@ class LibraryStatsCollector(
                 )
             if (firstError != null) {
                 if (syncedSections > 0) {
+                    onLibrarySynced?.invoke()
                     _syncEvents.tryEmit(summary)
                 }
                 emitSyncFailed(serverId, LibrarySyncMode.DEEP, syncedSections, failedSections, firstError, nowMs)
@@ -390,6 +394,7 @@ class LibraryStatsCollector(
             if (sectionKeyFilter == null) {
                 compactOldSnapshotsIfDue()
             }
+            onLibrarySynced?.invoke()
             _syncEvents.tryEmit(summary)
             emitSyncCompleted(serverId, summary)
             summary
@@ -479,12 +484,14 @@ class LibraryStatsCollector(
             val failure = firstError
             if (failure != null) {
                 if (syncedSections > 0) {
+                    onLibrarySynced?.invoke()
                     _syncEvents.tryEmit(summary)
                 }
                 emitSyncFailed(serverId, mode, syncedSections, failedSections, failure, nowMs)
                 raise(failure)
             }
 
+            onLibrarySynced?.invoke()
             _syncEvents.tryEmit(summary)
             emitSyncCompleted(serverId, summary)
             summary

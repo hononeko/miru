@@ -181,9 +181,11 @@ class ArtworkProxyService(
                 .bind()
 
             val targetServers = resolveArtworkTargets(ratingKey = ratingKey, requestedServerId = normalizedServerId).bind()
-            val cachePrefix = normalizedServerId ?: targetServers.singleOrNull()?.first
-            val primaryCacheKey = buildMediaCacheKey(cachePrefix, ratingKey, kind, width, height)
-            cache.get(primaryCacheKey)?.let { return@either it }
+            if (normalizedServerId != null || principal.isAdmin()) {
+                val cachePrefix = normalizedServerId ?: targetServers.singleOrNull()?.first
+                val primaryCacheKey = buildMediaCacheKey(cachePrefix, ratingKey, kind, width, height)
+                cache.get(primaryCacheKey)?.let { return@either it }
+            }
 
             var lastError: MiruError? = null
             for ((resolvedServerId, targetAdapter) in targetServers) {

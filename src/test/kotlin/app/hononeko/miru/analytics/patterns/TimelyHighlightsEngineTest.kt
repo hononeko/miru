@@ -3,8 +3,10 @@ package app.hononeko.miru.analytics.patterns
 import app.hononeko.miru.persistence.model.PersonalPatternPlayRow
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldBeEmpty
+import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.collections.shouldNotBeEmpty
+import io.kotest.matchers.ints.shouldBeGreaterThan
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
@@ -564,5 +566,253 @@ class TimelyHighlightsEngineTest :
                 )
             summerRes.window shouldBe CalendarHighlightWindow.SUMMER
             summerRes.patterns.any { it.kind == "timely_summer_on_the_road" } shouldBe true
+        }
+
+        test("seasonal highlights strictly outrank general highlights across all rotation seeds and rotate when > 3 qualify") {
+            val utc = ZoneId.of("Europe/London")
+            val plays =
+                listOf(
+                    // Prior October ritual (3 years) + last Halloween watch
+                    timelyPlay("rk-h1", "Halloween", "2023-10-28T23:00:00Z", year = 1978),
+                    timelyPlay("rk-h1", "Halloween", "2024-10-29T23:00:00Z", year = 1978),
+                    timelyPlay("rk-h1", "Halloween", "2025-10-31T23:00:00Z", year = 1978),
+                    // Midnight scare + Halloween week peak (3 movies Oct 25-Nov 1, 2025) + Horror genre + director
+                    timelyPlay("rk-h2", "The Thing", "2025-10-26T02:15:00Z", year = 1982),
+                    timelyPlay("rk-h3", "Scream", "2025-10-27T21:00:00Z", year = 1996),
+                    // Recent plays that would also qualify evergreen highlights (watch streak + data streamed)
+                    *(0..6).map { offset ->
+                        val d = LocalDate.of(2026, 10, 15).minusDays(offset.toLong())
+                        timelyPlay("rk-rec-$offset", "Recent Film $offset", "${d}T20:00:00Z", year = 2024, bandwidthKbps = 45_000)
+                    }.toTypedArray(),
+                )
+            val meta =
+                mapOf(
+                    MediaItemKey("srv-1", "rk-h1") to
+                        EnrichedMediaMetadata(genres = listOf("Horror"), directors = listOf("John Carpenter")),
+                    MediaItemKey("srv-1", "rk-h2") to
+                        EnrichedMediaMetadata(genres = listOf("Horror", "Sci-Fi"), directors = listOf("John Carpenter")),
+                    MediaItemKey("srv-1", "rk-h3") to
+                        EnrichedMediaMetadata(genres = listOf("Thriller"), directors = listOf("Wes Craven")),
+                )
+            val ctx =
+                TimelyHighlightsContext(
+                    today = LocalDate.of(2026, 10, 15),
+                    timeZone = utc,
+                    allPlays = plays,
+                    enrichedMetadata = meta,
+                )
+
+            val pool = engine.evaluatePools(ctx)
+            pool.window shouldBe CalendarHighlightWindow.HALLOWEEN
+            pool.seasonalCandidates.size shouldBeGreaterThan 3
+            // Seasonal pool has >= 3 distinct non-conflicting items, so evergreen is not even needed
+            pool.evergreenCandidates.shouldBeEmpty()
+
+            val distinctSets = LinkedHashSet<List<String>>()
+            for (day in 1..60) {
+                val seed = highlightsRotationSeed("account:alice", "2026:halloween", "2026-10-$day")
+                val res = engine.evaluate(ctx, rotationSeed = seed)
+                res.window shouldBe CalendarHighlightWindow.HALLOWEEN
+                res.patterns shouldHaveSize 3
+                res.patterns.all { it.theme == SeasonTheme.HALLOWEEN } shouldBe true
+                val keys = res.patterns.mapNotNull { it.resolvedDedupeKey() }
+                keys.distinct() shouldHaveSize keys.size
+                distinctSets += res.patterns.map { it.id }
+            }
+            distinctSets.size shouldBeGreaterThan 1
+        }
+
+        test("partial seasonal pool (1-2 seasonal) keeps seasonal slots first and rotates evergreen backfill with maxPerFamily = 1") {
+            val today = LocalDate.of(2026, 10, 15)
+            val oldAddedMs = Instant.parse("2022-01-01T00:00:00Z").toEpochMilli()
+            val plays =
+                listOf(
+                    // Exactly 1 seasonal Halloween highlight (last year Oct 31 watch, no ritual/genre/week-peak)
+                    timelyPlay("rk-last-h", "Poltergeist", "2025-10-31T21:00:00Z", year = 1982),
+                    // Prior watch > 2 years ago for Long Time No See (MULTI_YEAR)
+                    timelyPlay("rk-ltns", "Inception", "2023-01-10T20:00:00Z", year = 2010),
+                    // Recent 30d streak (HABITS), Dust Collector & Director Obsession (LIBRARY_ERA),
+                    // and Data Streamed (TELEMETRY)
+                    timelyPlay("rk-ltns", "Inception", "2026-10-15T20:00:00Z", year = 2010, addedAtMs = oldAddedMs, bandwidthKbps = 45_000),
+                    timelyPlay("rk-n2", "Interstellar", "2026-10-14T20:00:00Z", year = 2014, bandwidthKbps = 45_000),
+                    timelyPlay("rk-n3", "Tenet", "2026-10-13T20:00:00Z", year = 2020, bandwidthKbps = 45_000),
+                    timelyPlay("rk-n4", "Dunkirk", "2026-10-12T20:00:00Z", year = 2017, bandwidthKbps = 45_000),
+                    timelyPlay("rk-n5", "Memento", "2026-10-11T02:30:00Z", year = 2000, bandwidthKbps = 45_000),
+                )
+            val meta =
+                mapOf(
+                    MediaItemKey("srv-1", "rk-ltns") to EnrichedMediaMetadata(directors = listOf("Christopher Nolan")),
+                    MediaItemKey("srv-1", "rk-n2") to EnrichedMediaMetadata(directors = listOf("Christopher Nolan")),
+                    MediaItemKey("srv-1", "rk-n3") to EnrichedMediaMetadata(directors = listOf("Christopher Nolan")),
+                )
+            val ctx = TimelyHighlightsContext(today = today, timeZone = nyZone, allPlays = plays, enrichedMetadata = meta)
+            val pool = engine.evaluatePools(ctx)
+            pool.window shouldBe CalendarHighlightWindow.HALLOWEEN
+            pool.seasonalCandidates shouldHaveSize 1
+            pool.evergreenCandidates.size shouldBeGreaterThan 3
+
+            val backfillCombos = LinkedHashSet<List<String>>()
+            for (day in 1..60) {
+                val seed = highlightsRotationSeed("account:alice", "2026:halloween", "day-$day")
+                val res = engine.evaluate(ctx, rotationSeed = seed)
+                res.window shouldBe CalendarHighlightWindow.HALLOWEEN
+                res.patterns shouldHaveSize 3
+                // Slot 0 is ALWAYS the seasonal highlight — never displaced
+                res.patterns.first().kind shouldBe "timely_halloween_last_year"
+                res.patterns.first().theme shouldBe SeasonTheme.HALLOWEEN
+                // Slots 1..2 are evergreen backfill with distinct families and null theme
+                val backfilled = res.patterns.drop(1)
+                backfilled.all { it.theme == null } shouldBe true
+                backfilled.map { it.family }.distinct() shouldHaveSize backfilled.size
+                val keys = res.patterns.mapNotNull { it.resolvedDedupeKey() }
+                keys.distinct() shouldHaveSize keys.size
+                backfillCombos += backfilled.map { it.id }
+            }
+            backfillCombos.size shouldBeGreaterThan 1
+        }
+
+        test("selectStratifiedHighlights enforces weighted preference, determinism, diversity, dedupe, and small-pool stability") {
+            fun candidate(
+                id: String,
+                family: PatternFamily,
+                score: Double,
+                theme: SeasonTheme? = null,
+                dedupeKey: String? = null,
+            ): WrappedPatternCandidate =
+                WrappedPatternCandidate(
+                    id = id,
+                    kind = id,
+                    family = family,
+                    theme = theme,
+                    surpriseScore = score,
+                    headline = id,
+                    subtitle = id,
+                    metricLabel = id,
+                    dedupeKey = dedupeKey,
+                )
+
+            // 1. Pools of 0..3 non-conflicting items return deterministically without shuffling churn
+            val smallThree =
+                listOf(
+                    candidate("b", PatternFamily.HABITS, 80.0),
+                    candidate("a", PatternFamily.MULTI_YEAR, 90.0),
+                    candidate("c", PatternFamily.TELEMETRY, 70.0),
+                )
+            for (bucket in 1..25) {
+                val seed = highlightsRotationSeed("u1", "2026-05:evergreen", "2026-05-$bucket")
+                selectStratifiedHighlights(
+                    seasonalCandidates = emptyList<WrappedPatternCandidate>(),
+                    evergreenCandidates = emptyList(),
+                    maxCards = 3,
+                    rotationSeed = seed,
+                    idOf = { it.id },
+                    familyOf = { it.family.code },
+                    scoreOf = { it.surpriseScore },
+                    dedupeKeyOf = { it.resolvedDedupeKey() },
+                ).shouldBeEmpty()
+
+                val pickedThree =
+                    selectStratifiedHighlights(
+                        seasonalCandidates = emptyList(),
+                        evergreenCandidates = smallThree,
+                        maxCards = 3,
+                        rotationSeed = seed,
+                        idOf = { it.id },
+                        familyOf = { it.family.code },
+                        scoreOf = { it.surpriseScore },
+                        dedupeKeyOf = { it.resolvedDedupeKey() },
+                    )
+                pickedThree.map { it.id } shouldBe listOf("a", "b", "c")
+            }
+
+            // 2. Weighted sampling favors high-scoring candidates while still surfacing lower-scoring ones,
+            //    respecting maxPerFamily = 1 and cross-tier dedupeKey uniqueness
+            val seasonalConflict =
+                listOf(
+                    candidate("s1", PatternFamily.SEASONAL, 92.0, SeasonTheme.FESTIVE, dedupeKey = "movie:elf"),
+                    candidate("s2", PatternFamily.SEASONAL, 84.0, SeasonTheme.FESTIVE, dedupeKey = "movie:elf"),
+                )
+            val evergreenRich =
+                listOf(
+                    candidate("e-dup", PatternFamily.HABITS, 99.0, dedupeKey = "movie:elf"),
+                    candidate("e-high", PatternFamily.HABITS, 95.0, dedupeKey = "movie:a"),
+                    candidate("e-mid", PatternFamily.HABITS, 78.0, dedupeKey = "movie:b"),
+                    candidate("e-low", PatternFamily.HABITS, 50.0, dedupeKey = "movie:c"),
+                    candidate("e-lib-1", PatternFamily.LIBRARY_ERA, 88.0, dedupeKey = "movie:d"),
+                    candidate("e-lib-2", PatternFamily.LIBRARY_ERA, 72.0, dedupeKey = "movie:e"),
+                    candidate("e-my-1", PatternFamily.MULTI_YEAR, 86.0, dedupeKey = "movie:f"),
+                    candidate("e-tel-1", PatternFamily.TELEMETRY, 65.0, dedupeKey = null),
+                )
+
+            val counts = HashMap<String, Int>()
+            val sameSeedFirst =
+                selectStratifiedHighlights(
+                    seasonalCandidates = seasonalConflict,
+                    evergreenCandidates = evergreenRich,
+                    maxCards = 3,
+                    rotationSeed = highlightsRotationSeed("account:bob", "2026:festive", "2026-12-10"),
+                    idOf = { it.id },
+                    familyOf = { it.family.code },
+                    scoreOf = { it.surpriseScore },
+                    dedupeKeyOf = { it.resolvedDedupeKey() },
+                )
+            val sameSeedSecond =
+                selectStratifiedHighlights(
+                    seasonalCandidates = seasonalConflict.reversed(),
+                    evergreenCandidates = evergreenRich.reversed(),
+                    maxCards = 3,
+                    rotationSeed = highlightsRotationSeed("account:bob", "2026:festive", "2026-12-10"),
+                    idOf = { it.id },
+                    familyOf = { it.family.code },
+                    scoreOf = { it.surpriseScore },
+                    dedupeKeyOf = { it.resolvedDedupeKey() },
+                )
+            // Deterministic & input-order independent for the same seed
+            sameSeedSecond.map { it.id } shouldBe sameSeedFirst.map { it.id }
+
+            for (i in 1..300) {
+                val seed = highlightsRotationSeed("account:bob", "2026:festive", "bucket-$i")
+                val chosen =
+                    selectStratifiedHighlights(
+                        seasonalCandidates = seasonalConflict,
+                        evergreenCandidates = evergreenRich,
+                        maxCards = 3,
+                        rotationSeed = seed,
+                        idOf = { it.id },
+                        familyOf = { it.family.code },
+                        scoreOf = { it.surpriseScore },
+                        dedupeKeyOf = { it.resolvedDedupeKey() },
+                    )
+                chosen shouldHaveSize 3
+                // Exactly 1 seasonal (s1 or s2 share dedupeKey "movie:elf"), strictly in slot 0
+                setOf("s1", "s2") shouldContain chosen.first().id
+                // e-dup shares dedupeKey "movie:elf" with seasonal -> MUST NEVER appear
+                chosen.none { it.id == "e-dup" } shouldBe true
+                // Evergreen backfill enforces maxPerFamily = 1
+                val evergreenChosen = chosen.drop(1)
+                evergreenChosen.map { it.family }.distinct() shouldHaveSize evergreenChosen.size
+                // Global dedupeKey uniqueness
+                val keys = chosen.mapNotNull { it.resolvedDedupeKey() }
+                keys.distinct() shouldHaveSize keys.size
+                chosen.forEach { counts[it.id] = (counts[it.id] ?: 0) + 1 }
+            }
+
+            // Score-weighted bias: e-high (95.0) appears more often than e-low (50.0), while e-low still surfaces
+            (counts["e-high"] ?: 0) shouldBeGreaterThan (counts["e-low"] ?: 0)
+            (counts["e-low"] ?: 0) shouldBeGreaterThan 0
+            (counts["s1"] ?: 0) shouldBeGreaterThan (counts["s2"] ?: 0)
+            (counts["s2"] ?: 0) shouldBeGreaterThan 0
+
+            // 3. Non-finite scores & maxCards <= 0 handled cleanly
+            selectStratifiedHighlights(
+                seasonalCandidates = listOf(candidate("nan", PatternFamily.SEASONAL, Double.NaN, SeasonTheme.FESTIVE)),
+                evergreenCandidates = emptyList(),
+                maxCards = 0,
+                rotationSeed = 42L,
+                idOf = { it.id },
+                familyOf = { it.family.code },
+                scoreOf = { it.surpriseScore },
+                dedupeKeyOf = { it.resolvedDedupeKey() },
+            ).shouldBeEmpty()
         }
     })

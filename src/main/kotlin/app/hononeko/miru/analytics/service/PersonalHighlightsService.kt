@@ -9,9 +9,11 @@ import app.hononeko.miru.analytics.patterns.MediaItemKey
 import app.hononeko.miru.analytics.patterns.TimelyHighlightsContext
 import app.hononeko.miru.analytics.patterns.TimelyHighlightsEngine
 import app.hononeko.miru.analytics.patterns.WrappedPatternEngine
+import app.hononeko.miru.analytics.patterns.highlightsRotationSeed
 import app.hononeko.miru.analytics.patterns.inferHemisphere
 import app.hononeko.miru.analytics.patterns.isYearInReviewSeason
 import app.hononeko.miru.analytics.patterns.resolveCalendarHighlightWindow
+import app.hononeko.miru.analytics.patterns.selectStratifiedHighlights
 import app.hononeko.miru.analytics.patterns.snapshotWindowKey
 import app.hononeko.miru.analytics.patterns.yearInReviewSpotlightYear
 import app.hononeko.miru.analytics.persistence.AnalyticsQueryRepository
@@ -42,7 +44,9 @@ internal data class PersonalHighlightsSnapshotPayload(
     val window: String,
     val title: String,
     val theme: String? = null,
-    val patterns: List<StoredWrappedPattern>,
+    val patterns: List<StoredWrappedPattern> = emptyList(),
+    val seasonalCandidates: List<StoredWrappedPattern> = emptyList(),
+    val evergreenCandidates: List<StoredWrappedPattern> = emptyList(),
 )
 
 /**
@@ -100,8 +104,21 @@ class PersonalHighlightsService(
                     forceRefresh = false,
                 ).bind()
 
+            val rotationSeed =
+                highlightsRotationSeed(
+                    viewerScopeKey = scopeKey,
+                    windowKey = activeWindowKey,
+                    rotationBucket = today.toString(),
+                )
+            val selectedPatterns =
+                selectSnapshotPatterns(
+                    payload = payload,
+                    maxCards = engine.maxCards,
+                    rotationSeed = rotationSeed,
+                )
+
             val resolvedPatterns =
-                resolveStoredPatternTargets(payload.patterns, libraryRepository, scopeServerId = null)
+                resolveStoredPatternTargets(selectedPatterns, libraryRepository, scopeServerId = null)
             val availabilityKeys = HashSet<Pair<String?, String>>()
             resolvedPatterns.forEach { resolved ->
                 resolved.pattern.mediaRef?.let { ref ->
@@ -232,7 +249,7 @@ class PersonalHighlightsService(
             val enrichedMetadata = loadEnrichedMetadata(allPlays).bind()
 
             val evaluated =
-                engine.evaluate(
+                engine.evaluatePools(
                     TimelyHighlightsContext(
                         today = today,
                         timeZone = timeZone,
@@ -249,7 +266,8 @@ class PersonalHighlightsService(
                     window = evaluated.window.key,
                     title = evaluated.window.title,
                     theme = evaluated.window.theme?.code,
-                    patterns = evaluated.patterns.map { it.toStored() },
+                    seasonalCandidates = evaluated.seasonalCandidates.map { it.toStored() },
+                    evergreenCandidates = evaluated.evergreenCandidates.map { it.toStored() },
                 )
 
             if (snapshotRepository != null) {
@@ -338,5 +356,28 @@ class PersonalHighlightsService(
     ): Boolean {
         if (snapshot.detectorVersion != CURRENT_HIGHLIGHTS_DETECTOR_VERSION) return false
         return (nowMs - snapshot.computedAtMs) in 0L until HIGHLIGHTS_SNAPSHOT_TTL_MS
+    }
+
+    private fun selectSnapshotPatterns(
+        payload: PersonalHighlightsSnapshotPayload,
+        maxCards: Int,
+        rotationSeed: Long,
+    ): List<StoredWrappedPattern> {
+        val (seasonalPool, evergreenPool) =
+            if (payload.seasonalCandidates.isNotEmpty() || payload.evergreenCandidates.isNotEmpty()) {
+                payload.seasonalCandidates to payload.evergreenCandidates
+            } else {
+                payload.patterns.partition { it.theme != null }
+            }
+        return selectStratifiedHighlights(
+            seasonalCandidates = seasonalPool,
+            evergreenCandidates = evergreenPool,
+            maxCards = maxCards,
+            rotationSeed = rotationSeed,
+            idOf = { it.id },
+            familyOf = { it.family },
+            scoreOf = { it.surpriseScore },
+            dedupeKeyOf = { it.resolvedDedupeKey() },
+        )
     }
 }

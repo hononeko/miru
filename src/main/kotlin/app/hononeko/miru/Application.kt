@@ -13,6 +13,9 @@ import app.hononeko.miru.adapter.plex.PlexMediaServerProvider
 import app.hononeko.miru.adapter.plex.PlexOAuthClient
 import app.hononeko.miru.adapter.plex.createPlexHttpClient
 import app.hononeko.miru.artwork.ArtworkProxyService
+import app.hononeko.miru.artwork.ImageTranscoder
+import app.hononeko.miru.artwork.NativeImageTranscoder
+import app.hononeko.miru.artwork.NoOpImageTranscoder
 import app.hononeko.miru.auth.AccountProfileAutoImporter
 import app.hononeko.miru.auth.Argon2idPasswordHasher
 import app.hononeko.miru.auth.AuthRateLimiter
@@ -720,6 +723,7 @@ internal fun createCoreServiceWiring(
             mediaServerRepository = mediaServerRepository,
             onboardingService = mediaServerOnboardingService,
         )
+    val imageTranscoder = NativeImageTranscoder.tryLoad()
     val artworkProxyService =
         createArtworkProxyService(
             adapterResolver = mediaServerRegistry,
@@ -727,6 +731,7 @@ internal fun createCoreServiceWiring(
             libraryRepository = libraryRepository,
             sectionAccessChecker = sectionAccessChecker,
             authAccountRepository = accountRepository,
+            imageTranscoder = imageTranscoder,
         )
     val activeSessionRepository = ExposedActiveSessionRepository(databaseHandle)
     val liveActiveSessionRepository =
@@ -1080,6 +1085,7 @@ internal fun createArtworkProxyService(
     libraryRepository: LibraryRepository,
     sectionAccessChecker: MediaSectionAccessChecker,
     authAccountRepository: AuthAccountRepository? = null,
+    imageTranscoder: ImageTranscoder = NoOpImageTranscoder,
 ): ArtworkProxyService =
     ArtworkProxyService(
         adapterResolver = adapterResolver,
@@ -1087,6 +1093,7 @@ internal fun createArtworkProxyService(
         libraryRepository = libraryRepository,
         sectionAccessChecker = sectionAccessChecker,
         authAccountRepository = authAccountRepository,
+        imageTranscoder = imageTranscoder,
     )
 
 private fun MiruMetricsService.statsCacheListener(): StatsCacheListener =

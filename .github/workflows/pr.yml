@@ -73,6 +73,11 @@ jobs:
                 image=true
                 multi_arch=true
                 ;;
+              native/*)
+                docs_check=true
+                image=true
+                multi_arch=true
+                ;;
               charts/miru/files/*)
                 helm=true
                 docs_check=true

@@ -104,7 +104,7 @@
 				await api.POST('/api/v1/streams/{sessionId}/terminate', {
 					params: {
 						path: { sessionId: targetSessionId },
-						...(serversStore.hasMultipleServers && stream.serverId
+						...(stream.serverId
 							? { query: { serverId: stream.serverId } }
 							: {})
 					},

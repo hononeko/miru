@@ -393,6 +393,8 @@ interface AnalyticsQueryRepository {
                     bucket.addViewer(viewerKey, watchSec, completed, ratioBp)
                     if (!row.thumbPath.isNullOrBlank()) {
                         bucket.thumbPath = row.thumbPath
+                        bucket.latestThumbServerId = row.serverId
+                        bucket.latestThumbRatingKey = row.ratingKey
                     }
                 } else if (row.mediaType.equals("episode", ignoreCase = true)) {
                     val showTitle = normalizeShowTitle(row.grandparentTitle, row.title)
@@ -447,7 +449,7 @@ interface AnalyticsQueryRepository {
             forEachStatsRow(serverId = serverId, userIds = userIds, fromMs = fromMs, toMs = toMs) { row ->
                 if (row.mediaType.equals("track", ignoreCase = true)) return@forEachStatsRow
                 val isMovie = row.mediaType.equals("movie", ignoreCase = true)
-                val bucketKey = if (isMovie) "movie:${normalizeMovieKey(row.title, row.year)}" else "other:${row.ratingKey}"
+                val bucketKey = if (isMovie) "movie:${normalizeMovieKey(row.title, row.year)}" else "other:${row.serverId}:${row.ratingKey}"
                 val bucket =
                     buckets.getOrPut(bucketKey) {
                         RawRewatchedRollupBucket(row.ratingKey, row.mediaType, row.title, row.grandparentTitle, row.serverId)
@@ -459,6 +461,8 @@ interface AnalyticsQueryRepository {
                 bucket.serverId = row.serverId
                 if (!row.thumbPath.isNullOrBlank()) {
                     bucket.thumbPath = row.thumbPath
+                    bucket.latestThumbServerId = row.serverId
+                    bucket.latestThumbRatingKey = row.ratingKey
                 }
                 val viewerKey = if (isPersonal) "__personal__" else viewerLinks[row.userId] ?: row.userId
                 val ratioBp = watchRatioToBp(row.watchedDurationSec, row.durationMs, row.isWatched)
@@ -488,15 +492,22 @@ interface AnalyticsQueryRepository {
                         }
                     }
                     if (uniqueRewatchers == 0) return@mapNotNull null
+                    val resolvedRatingKey = bucket.latestThumbRatingKey ?: bucket.ratingKey
+                    val resolvedServerId =
+                        if (bucket.latestThumbRatingKey != null) {
+                            bucket.latestThumbServerId ?: bucket.serverId
+                        } else {
+                            bucket.serverId
+                        }
                     RewatchedMediaRollupCandidate(
-                        ratingKey = bucket.ratingKey,
+                        ratingKey = resolvedRatingKey,
                         mediaType = bucket.mediaType,
                         title = bucket.title,
                         grandparentTitle = bucket.grandparentTitle,
                         playCount = totalPlays,
                         watchDurationSec = totalWatchSec,
                         thumbPath = bucket.thumbPath,
-                        serverId = bucket.serverId,
+                        serverId = resolvedServerId,
                         completedPlayCount = totalCompletedE,
                         rewatchCount = totalRewatches,
                         uniqueRewatchers = if (isPersonal) null else uniqueRewatchers,
@@ -1246,6 +1257,8 @@ private class RawMovieRollupBucket(
     var serverId: String,
 ) {
     var thumbPath: String? = null
+    var latestThumbServerId: String? = null
+    var latestThumbRatingKey: String? = null
     var playCount: Long = 0L
     var watchDurationSec: Long = 0L
     var completedPlays: Long = 0L
@@ -1302,6 +1315,8 @@ private class RawRewatchedRollupBucket(
     var serverId: String,
 ) {
     var thumbPath: String? = null
+    var latestThumbServerId: String? = null
+    var latestThumbRatingKey: String? = null
     val viewers = HashMap<String, LongArray>()
 
     fun addViewerPlay(
@@ -1378,13 +1393,20 @@ private fun buildRawOverviewTopMedia(
     val topMovies =
         movies.values
             .map { bucket ->
+                val resolvedRatingKey = bucket.latestThumbRatingKey ?: bucket.ratingKey
+                val resolvedServerId =
+                    if (bucket.latestThumbRatingKey != null) {
+                        bucket.latestThumbServerId ?: bucket.serverId
+                    } else {
+                        bucket.serverId
+                    }
                 TopMediaRollupCandidate(
-                    ratingKey = bucket.ratingKey,
+                    ratingKey = resolvedRatingKey,
                     title = bucket.title,
                     playCount = bucket.playCount,
                     watchDurationSec = bucket.watchDurationSec,
                     thumbPath = bucket.thumbPath,
-                    serverId = bucket.serverId,
+                    serverId = resolvedServerId,
                     completedPlayCount = effectiveCompletions(bucket.completedPlays, bucket.watchRatioBp, watchedThresholdPercent),
                     year = bucket.year,
                 )
@@ -1439,15 +1461,22 @@ private fun buildRawWrappedMovies(
             } else {
                 totalE = effectiveCompletions(bucket.completedPlays, bucket.watchRatioBp, watchedThresholdPercent)
             }
+            val resolvedRatingKey = bucket.latestThumbRatingKey ?: bucket.ratingKey
+            val resolvedServerId =
+                if (bucket.latestThumbRatingKey != null) {
+                    bucket.latestThumbServerId ?: bucket.serverId
+                } else {
+                    bucket.serverId
+                }
             RawRankedTopMedia(
                 candidate =
                     TopMediaRollupCandidate(
-                        ratingKey = bucket.ratingKey,
+                        ratingKey = resolvedRatingKey,
                         title = bucket.title,
                         playCount = bucket.playCount,
                         watchDurationSec = bucket.watchDurationSec,
                         thumbPath = bucket.thumbPath,
-                        serverId = bucket.serverId,
+                        serverId = resolvedServerId,
                         completedPlayCount = totalE,
                         uniqueViewers = if (isServerWide) uniqueCompleted else null,
                         year = bucket.year,

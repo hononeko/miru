@@ -13,6 +13,9 @@
 	const validRatingKey = $derived(
 		rawRatingKey && RATING_KEY_REGEX.test(rawRatingKey) ? rawRatingKey : null
 	);
+	const rawServerId = $derived(
+		page.url.searchParams.get('serverId')?.trim() || page.url.searchParams.get('server_id')?.trim() || ''
+	);
 	const canRedirect = $derived(
 		!authStore.loading &&
 			!(authStore.setupRequired && authStore.localEnabled) &&
@@ -21,7 +24,11 @@
 
 	$effect(() => {
 		if (!canRedirect || !validRatingKey) return;
-		void goto(`/history?media=${encodeURIComponent(validRatingKey)}`, { replaceState: true });
+		const params = new URLSearchParams({ media: validRatingKey });
+		if (rawServerId) {
+			params.set('serverId', rawServerId);
+		}
+		void goto(`/history?${params.toString()}`, { replaceState: true });
 	});
 </script>
 

@@ -125,23 +125,32 @@ class MediaSectionAccessChecker(
                 return@either
             }
 
-            val resolvedSectionKey =
-                resolveSectionKeyCached(ratingKey = ratingKey, serverId = normalizedServerId).fold(
-                    ifLeft = { error ->
-                        if (error is MiruError.NotFound) {
-                            raise(forbiddenError(ratingKey))
-                        }
-                        raise(error)
-                    },
-                    ifRight = { it },
-                )
-            val allowed =
-                isSectionAccessible(
-                    access = access,
-                    sectionKey = resolvedSectionKey,
-                    serverId = normalizedServerId,
-                ).bind()
-            ensure(allowed) { forbiddenError(ratingKey) }
+            if (normalizedServerId != null) {
+                val resolvedSectionKey =
+                    resolveSectionKeyCached(ratingKey = ratingKey, serverId = normalizedServerId).fold(
+                        ifLeft = { error ->
+                            if (error is MiruError.NotFound) {
+                                raise(forbiddenError(ratingKey))
+                            }
+                            raise(error)
+                        },
+                        ifRight = { it },
+                    )
+                val allowed =
+                    isSectionAccessible(
+                        access = access,
+                        sectionKey = resolvedSectionKey,
+                        serverId = normalizedServerId,
+                    ).bind()
+                ensure(allowed) { forbiddenError(ratingKey) }
+                return@either
+            }
+
+            // Unscoped lookup across multiple servers: check each server with its own serverId so a user's
+            // access to section "1" on Server A can never authorize an item in section "1" on forbidden Server B.
+            val allowedAcrossServers =
+                hasAccessibleSectionAcrossActiveServers(ratingKey = ratingKey, access = access).bind()
+            ensure(allowedAcrossServers) { forbiddenError(ratingKey) }
         }
 
     private suspend fun recordKnownSection(
@@ -157,9 +166,61 @@ class MediaSectionAccessChecker(
         }
     }
 
-    private suspend fun resolveSectionKeyCached(
+    internal suspend fun isSectionAccessibleFor(
+        access: ResolvedLibraryAccess,
+        sectionKey: String?,
+        serverId: String?,
+    ): Either<MiruError.PersistenceError, Boolean> =
+        isSectionAccessible(access = access, sectionKey = sectionKey, serverId = serverId)
+
+    private suspend fun hasAccessibleSectionAcrossActiveServers(
+        ratingKey: String,
+        access: ResolvedLibraryAccess,
+    ): Either<MiruError, Boolean> =
+        either {
+            val candidates = adapterResolver.activeServerAdapters()
+            if (candidates.isEmpty()) return@either false
+            var nonNotFoundError: MiruError? = null
+            for ((candidateServerId, candidateAdapter) in candidates) {
+                val normalizedCandidateId = candidateServerId?.trim()?.takeIf { it.isNotEmpty() }
+                if (normalizedCandidateId != null && !access.hasAnyAccessToServer(normalizedCandidateId)) {
+                    continue
+                }
+                val fetched =
+                    resolveSectionKeyForAdapterCached(
+                        ratingKey = ratingKey,
+                        serverId = normalizedCandidateId,
+                        adapter = candidateAdapter,
+                    )
+                when (fetched) {
+                    is Either.Right -> {
+                        val sectionKey = fetched.value
+                        val accessible =
+                            isSectionAccessible(
+                                access = access,
+                                sectionKey = sectionKey,
+                                serverId = normalizedCandidateId,
+                            ).bind()
+                        if (accessible) {
+                            return@either true
+                        }
+                    }
+
+                    is Either.Left -> {
+                        if (fetched.value !is MiruError.NotFound && nonNotFoundError == null) {
+                            nonNotFoundError = fetched.value
+                        }
+                    }
+                }
+            }
+            if (nonNotFoundError != null) raise(nonNotFoundError)
+            false
+        }
+
+    private suspend fun resolveSectionKeyForAdapterCached(
         ratingKey: String,
         serverId: String?,
+        adapter: MediaServerAdapter,
     ): Either<MiruError, String?> =
         either {
             val now = clock()
@@ -176,49 +237,25 @@ class MediaSectionAccessChecker(
             if (cached != null) {
                 return@either cached.sectionKey
             }
-
-            val fetched =
-                if (serverId != null) {
-                    val targetAdapter = adapterResolver.adapterForServer(serverId) ?: return@either null
-                    targetAdapter.fetchMediaSectionKey(ratingKey).bind()?.trim()?.takeIf { it.isNotEmpty() }
-                } else {
-                    resolveSectionKeyAcrossActiveServers(ratingKey).bind()
-                }
+            val fetched = adapter.fetchMediaSectionKey(ratingKey).bind()?.trim()?.takeIf { it.isNotEmpty() }
             mutex.withLock {
                 sectionCache[cacheKey] = CachedSection(sectionKey = fetched, cachedAtMs = clock())
             }
             fetched
         }
 
-    private suspend fun resolveSectionKeyAcrossActiveServers(ratingKey: String): Either<MiruError, String?> =
+    private suspend fun resolveSectionKeyCached(
+        ratingKey: String,
+        serverId: String?,
+    ): Either<MiruError, String?> =
         either {
-            val candidates = adapterResolver.activeServerAdapters()
-            if (candidates.isEmpty()) return@either null
-            var sawRight = false
-            var lastError: MiruError? = null
-            var nonNotFoundError: MiruError? = null
-            for ((_, candidateAdapter) in candidates) {
-                when (val result = candidateAdapter.fetchMediaSectionKey(ratingKey)) {
-                    is Either.Right -> {
-                        sawRight = true
-                        val key = result.value?.trim()?.takeIf { it.isNotEmpty() }
-                        if (key != null) {
-                            return@either key
-                        }
-                    }
-
-                    is Either.Left -> {
-                        lastError = result.value
-                        if (result.value !is MiruError.NotFound && nonNotFoundError == null) {
-                            nonNotFoundError = result.value
-                        }
-                    }
+            val targetAdapter =
+                if (serverId != null) {
+                    adapterResolver.adapterForServer(serverId) ?: return@either null
+                } else {
+                    adapterResolver.activeServerAdapters().singleOrNull()?.second ?: return@either null
                 }
-            }
-            if (sawRight) return@either null
-            if (nonNotFoundError != null) raise(nonNotFoundError)
-            if (lastError != null) raise(lastError)
-            null
+            resolveSectionKeyForAdapterCached(ratingKey = ratingKey, serverId = serverId, adapter = targetAdapter).bind()
         }
 
     private fun sectionCacheKey(

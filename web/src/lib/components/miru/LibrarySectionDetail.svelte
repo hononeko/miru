@@ -406,8 +406,8 @@
 			if (loadMoreAbort !== controller || controller.signal.aborted || staleQuery.dataKey !== expectedKey || !staleReport) {
 				return;
 			}
-			const existingKeys = new Set(staleReport.items.map((item) => item.ratingKey));
-			const appended = page.items.filter((item) => !existingKeys.has(item.ratingKey));
+			const existingKeys = new Set(staleReport.items.map((item) => `${item.serverId ?? ''}:${item.ratingKey}`));
+			const appended = page.items.filter((item) => !existingKeys.has(`${item.serverId ?? ''}:${item.ratingKey}`));
 			staleQuery.setData({
 				...page,
 				items: [...staleReport.items, ...appended]
@@ -460,8 +460,9 @@
 					expectedTotal = batch.totalStaleCount;
 					if (batch.items.length === 0) break;
 					for (const item of batch.items) {
-						if (!seenKeys.has(item.ratingKey)) {
-							seenKeys.add(item.ratingKey);
+						const scopedKey = `${item.serverId ?? ''}:${item.ratingKey}`;
+						if (!seenKeys.has(scopedKey)) {
+							seenKeys.add(scopedKey);
 							allItems.push(item);
 						}
 					}
@@ -929,7 +930,7 @@
 									</tr>
 								</thead>
 								<tbody class="divide-y divide-border text-xs">
-									{#each displayedStaleItems as item (item.ratingKey)}
+									{#each displayedStaleItems as item (`${item.serverId ?? ''}:${item.ratingKey}`)}
 										{@const displayTitle = formatStaleDisplayTitle(item)}
 										{@const server = resolveStaleServerInfo(item, getServerFallback(item.serverId))}
 										{@const isMusicItem = item.mediaType.toLowerCase() === 'track' || isMusicSection}
@@ -1005,7 +1006,7 @@
 					</div>
 				{:else}
 					<div class="grid grid-cols-1 gap-3 md:grid-cols-2">
-						{#each displayedStaleItems as item (item.ratingKey)}
+						{#each displayedStaleItems as item (`${item.serverId ?? ''}:${item.ratingKey}`)}
 							{@const server = resolveStaleServerInfo(item, getServerFallback(item.serverId))}
 							{@const isMusicItem = item.mediaType.toLowerCase() === 'track' || isMusicSection}
 							<button

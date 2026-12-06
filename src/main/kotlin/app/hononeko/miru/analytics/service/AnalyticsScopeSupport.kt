@@ -582,14 +582,7 @@ internal class AnalyticsScopeSupport(
             }.orEmpty()
         if (sections.isEmpty()) return { _, _ -> null }
         val byServerAndKey = sections.associate { (it.serverId to it.sectionKey) to it.title }
-        val uniqueTitleByKey =
-            sections
-                .groupBy { it.sectionKey }
-                .mapNotNull { (key, list) ->
-                    val distinctTitles = list.map { it.title }.distinct()
-                    if (distinctTitles.size == 1) key to distinctTitles.first() else null
-                }.toMap()
-        return { sid, key -> byServerAndKey[sid to key] ?: uniqueTitleByKey[key] }
+        return { sid, key -> byServerAndKey[sid to key] }
     }
 
     fun rollingWindowDay(

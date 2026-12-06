@@ -97,8 +97,8 @@ class DefaultWebhookContextResolver(
         } else {
             WebhookServerPayload(
                 id = serverId,
-                name = resolved?.name ?: current?.name,
-                externalUrl = resolved?.externalUrl ?: current?.externalUrl,
+                name = null,
+                externalUrl = null,
             )
         }
     }

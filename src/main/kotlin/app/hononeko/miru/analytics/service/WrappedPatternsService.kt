@@ -14,6 +14,7 @@ import app.hononeko.miru.analytics.persistence.WrappedSnapshotRecord
 import app.hononeko.miru.analytics.persistence.WrappedSnapshotRepository
 import app.hononeko.miru.analytics.rollup.DEFAULT_WATCHED_THRESHOLD_PERCENT
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.http.buildDirectMediaArtworkUrl
 import app.hononeko.miru.http.buildThumbUrl
 import app.hononeko.miru.persistence.model.DailyUserRollupBucket
 import app.hononeko.miru.persistence.model.PersonalPatternPlayRow
@@ -87,9 +88,10 @@ internal data class StoredWrappedPattern(
             mediaRef =
                 mediaRef?.let { ref ->
                     val normalizedThumbPath = ref.thumbPath?.trim()?.takeIf { it.isNotEmpty() }
-                    val lookupKey = ref.serverId.ifBlank { null } to ref.ratingKey
-                    val directThumbUrl = "/api/v1/media/${ref.ratingKey}/thumb"
-                    val builtThumbUrl = buildThumbUrl(ref.ratingKey, normalizedThumbPath)
+                    val effectiveServerId = ref.serverId.ifBlank { null }
+                    val lookupKey = effectiveServerId to ref.ratingKey
+                    val directThumbUrl = buildDirectMediaArtworkUrl(ref.ratingKey, "thumb", effectiveServerId)
+                    val builtThumbUrl = buildThumbUrl(ref.ratingKey, normalizedThumbPath, effectiveServerId)
                     val thumbPointsElsewhere = builtThumbUrl != null && builtThumbUrl != directThumbUrl
                     val (effectiveThumbUrl, effectiveThumbPath) =
                         when {

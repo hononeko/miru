@@ -529,7 +529,7 @@ class HistoryStatsRoutesTest :
                         item.id shouldBe "hist-2"
                         item.username shouldBe "alice"
                         item.displayName shouldBe "Alice"
-                        item.thumbUrl shouldBe "/api/v1/media/ep-1/thumb"
+                        item.thumbUrl shouldBe "/api/v1/media/ep-1/thumb?serverId=srv-1"
                         item.streamDecision shouldBe "transcode"
                         item.hwTranscode shouldBe true
                     }
@@ -583,7 +583,7 @@ class HistoryStatsRoutesTest :
                     detail.id shouldBe "hist-1"
                     detail.username shouldBe "alice"
                     detail.displayName shouldBe "Alice"
-                    detail.media.thumbUrl shouldBe "/api/v1/media/mov-1/thumb"
+                    detail.media.thumbUrl shouldBe "/api/v1/media/mov-1/thumb?serverId=srv-1"
                     detail.streamTech.videoCodec shouldBe "hevc"
                     detail.streamTech.audioCodec shouldBe "flac"
                     detail.player.ipAddress shouldBe "10.0.0.15"
@@ -644,12 +644,12 @@ class HistoryStatsRoutesTest :
                         movie.title shouldBe "Spirited Away"
                         movie.playCount shouldBe 2L
                         movie.watchDurationSec shouldBe 10_200L
-                        movie.thumbUrl shouldBe "/api/v1/media/mov-1/thumb"
+                        movie.thumbUrl shouldBe "/api/v1/media/mov-1/thumb?serverId=srv-1"
                     }
                     overview30d.topShows.single().let { show ->
                         show.title shouldBe "Frieren"
                         show.playCount shouldBe 1L
-                        show.thumbUrl shouldBe "/api/v1/media/ep-1/thumb"
+                        show.thumbUrl shouldBe "/api/v1/media/ep-1/thumb?serverId=srv-1"
                     }
 
                     val overview90d =
@@ -1176,7 +1176,7 @@ class HistoryStatsRoutesTest :
                         item.title shouldBe "Spirited Away"
                         item.playCount shouldBe 2L
                         item.watchDurationSec shouldBe 14_700L
-                        item.thumbUrl shouldBe "/api/v1/media/mov-1/thumb"
+                        item.thumbUrl shouldBe "/api/v1/media/mov-1/thumb?serverId=srv-1"
                     }
 
                     // 4. Wrapped endpoint
@@ -1273,7 +1273,7 @@ class HistoryStatsRoutesTest :
                     val detail = MiruJson.decodeFromString<HistoryDetailResponse>(detailResp.bodyAsText())
                     detail.username shouldBe "blankuser"
                     detail.displayName.shouldBeNull()
-                    detail.media.thumbUrl shouldBe "/api/v1/media/77000/thumb"
+                    detail.media.thumbUrl shouldBe "/api/v1/media/77000/thumb?serverId=srv-1"
                     detail.streamTech.transcodeVideoCodec shouldBe "h264"
                     detail.streamTech.transcodeAudioCodec shouldBe "aac"
                     detail.streamTech.container shouldBe "mkv"
@@ -3406,7 +3406,7 @@ class HistoryStatsRoutesTest :
                     overviewShow.ratingKey shouldBe "show-mentalist"
                     overviewShow.serverId shouldBe "srv-1"
                     overviewShow.mediaAvailable shouldBe true
-                    overviewShow.thumbUrl shouldBe "/api/v1/media/show-mentalist/thumb"
+                    overviewShow.thumbUrl shouldBe "/api/v1/media/show-mentalist/thumb?serverId=srv-1"
 
                     val dailyShow = overview.playsPerDay.flatMap { it.media }.single()
                     dailyShow.ratingKey shouldBe "show-mentalist"
@@ -3424,7 +3424,7 @@ class HistoryStatsRoutesTest :
                     userTopShow.ratingKey shouldBe "show-mentalist"
                     userTopShow.serverId shouldBe "srv-1"
                     userTopShow.mediaAvailable shouldBe true
-                    userTopShow.thumbUrl shouldBe "/api/v1/media/show-mentalist/thumb"
+                    userTopShow.thumbUrl shouldBe "/api/v1/media/show-mentalist/thumb?serverId=srv-1"
 
                     val wrapped =
                         MiruJson.decodeFromString<WrappedStatsResponse>(
@@ -3437,14 +3437,14 @@ class HistoryStatsRoutesTest :
                     wrappedShow.ratingKey shouldBe "show-mentalist"
                     wrappedShow.serverId shouldBe "srv-1"
                     wrappedShow.mediaAvailable shouldBe true
-                    wrappedShow.thumbUrl shouldBe "/api/v1/media/show-mentalist/thumb"
+                    wrappedShow.thumbUrl shouldBe "/api/v1/media/show-mentalist/thumb?serverId=srv-1"
 
                     val busiestPattern = wrapped.patterns.shouldNotBeNull().single { it.kind == "busiest_single_day" }
                     val patternRef = busiestPattern.mediaRef.shouldNotBeNull()
                     patternRef.ratingKey shouldBe "show-mentalist"
                     patternRef.serverId shouldBe "srv-1"
                     patternRef.mediaAvailable shouldBe true
-                    patternRef.thumbUrl shouldBe "/api/v1/media/show-mentalist/thumb"
+                    patternRef.thumbUrl shouldBe "/api/v1/media/show-mentalist/thumb?serverId=srv-1"
                     patternRef.thumbPath.shouldBeNull()
                 }
             }
@@ -3618,7 +3618,7 @@ class HistoryStatsRoutesTest :
                     val topTrack = wrapped.topTracks.single()
                     topTrack.ratingKey shouldBe "trk-feather-live"
                     topTrack.mediaAvailable shouldBe true
-                    topTrack.thumbUrl shouldBe "/api/v1/media/trk-feather-live/thumb"
+                    topTrack.thumbUrl shouldBe "/api/v1/media/trk-feather-live/thumb?serverId=srv-1"
                     topTrack.playCount shouldBe 2L
                 }
             }

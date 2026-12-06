@@ -472,6 +472,7 @@ data class UserPlaybackBreakdownRow(
     val mediaType: String? = null,
     val videoDecision: String? = null,
     val audioDecision: String? = null,
+    val serverId: String? = null,
 )
 
 data class MediaPlaySummary(

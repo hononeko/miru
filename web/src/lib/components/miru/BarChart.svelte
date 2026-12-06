@@ -6,6 +6,7 @@
 	import { cn } from '$lib/utils';
 
 	export interface BarSegment {
+		id?: string;
 		label: string;
 		value: number;
 		colorClass: string;
@@ -367,10 +368,10 @@
 											style:bottom={`${baselinePct}%`}
 											style:height={`${barHeightPct(point.value)}%`}
 										>
-											{#each activeSegments as seg (seg.label)}
+											{#each activeSegments as seg, segIdx (seg.id ?? `${seg.label}:${segIdx}`)}
 												{@const segPct = point.value > 0 ? (seg.value / point.value) * 100 : 0}
 												{@const isDimmed =
-													highlightSegment !== null && seg.label !== highlightSegment}
+													highlightSegment !== null && (seg.id ?? seg.label) !== highlightSegment && seg.label !== highlightSegment}
 												<div
 													class={cn(
 														'min-h-[2px] w-full transition-opacity duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none',

@@ -1359,12 +1359,6 @@
 		return server.envManaged || server.credentialSource === 'ENV_OVERRIDE';
 	}
 
-	function hasAnotherConfiguredServerOfType(server: AdminServerStatusDto): boolean {
-		return adminServers.some(
-			(other) => other.configured && other.serverType === server.serverType && other.id !== server.id
-		);
-	}
-
 	function openEditExternalUrlSheet(srv: AdminServerStatusDto) {
 		editExternalUrlTarget = srv;
 		editExternalUrlInput = srv.externalUrl ?? '';
@@ -1660,8 +1654,7 @@
 							{@const wsBadge = websocketReadinessBadge(srv)}
 							{@const connBadge = serverConnectionBadge(srv)}
 							{@const envManaged = isEnvManagedServer(srv)}
-							{@const secondaryHistorical = !srv.configured && srv.id !== null && hasAnotherConfiguredServerOfType(srv)}
-							{@const overflowItems = serverOverflowItems(srv, envManaged, secondaryHistorical)}
+							{@const overflowItems = serverOverflowItems(srv, envManaged)}
 							<div class="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
 								<div class="min-w-0 flex-1">
 									<div class="flex flex-wrap items-center gap-1.5">
@@ -1714,7 +1707,7 @@
 									{#if envManaged}
 										<Tag tone="cyan">Env managed</Tag>
 									{/if}
-									{#if srv.serverType === 'plex' && !envManaged && !secondaryHistorical}
+									{#if srv.serverType === 'plex' && !envManaged}
 										<Button
 											variant={srv.configured ? 'outline' : 'secondary'}
 											size="sm"
@@ -1727,7 +1720,7 @@
 											<Link2 class="h-3.5 w-3.5" />
 											{srv.configured ? 'Reconnect Plex' : 'Connect with Plex'}
 										</Button>
-									{:else if srv.serverType === 'jellyfin' && !envManaged && !secondaryHistorical}
+									{:else if srv.serverType === 'jellyfin' && !envManaged}
 										<Button
 											variant={srv.configured ? 'outline' : 'secondary'}
 											size="sm"

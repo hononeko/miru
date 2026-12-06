@@ -1548,7 +1548,13 @@ class ExposedLibraryRepository(
                     result[lookup] = directMatch
                     continue
                 }
-                val episodeMatch = pickBestTarget(episodeGrandparentsByKey[key], pref, normalizedScope)
+                val episodeMatch =
+                    pickBestTarget(
+                        candidates = episodeGrandparentsByKey[key],
+                        preferredServerId = pref,
+                        scopeServerId = normalizedScope,
+                        requirePreferredServer = true,
+                    )
                 if (episodeMatch != null) {
                     result[lookup] = episodeMatch
                     continue
@@ -1749,7 +1755,8 @@ class ExposedLibraryRepository(
         preferredServerId: String?,
     ): ResolvedMediaTarget? {
         if (servers.isNullOrEmpty()) return null
-        if (preferredServerId != null && preferredServerId in servers) {
+        if (preferredServerId != null) {
+            if (preferredServerId !in servers) return null
             return ResolvedMediaTarget(
                 serverId = preferredServerId,
                 ratingKey = ratingKey,
@@ -1768,6 +1775,7 @@ class ExposedLibraryRepository(
         candidates: Map<Pair<String, String>, Boolean>?,
         preferredServerId: String?,
         scopeServerId: String?,
+        requirePreferredServer: Boolean = false,
     ): ResolvedMediaTarget? {
         if (candidates.isNullOrEmpty()) return null
         val sorted =
@@ -1776,6 +1784,9 @@ class ExposedLibraryRepository(
                 .sortedWith(compareBy<ResolvedMediaTarget> { it.serverId }.thenBy { it.ratingKey })
         if (preferredServerId != null) {
             sorted.firstOrNull { it.serverId == preferredServerId }?.let { return it }
+            if (requirePreferredServer) {
+                return null
+            }
             if (scopeServerId != null && preferredServerId != scopeServerId) {
                 return sorted.firstOrNull { it.serverId == scopeServerId }
             }

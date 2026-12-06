@@ -202,7 +202,7 @@ internal fun buildTopMediaDtos(
             title = candidate.title,
             playCount = candidate.playCount,
             watchDurationSec = candidate.watchDurationSec,
-            thumbUrl = buildThumbUrl(candidate.ratingKey, candidate.thumbPath),
+            thumbUrl = buildThumbUrl(candidate.ratingKey, candidate.thumbPath, effectiveServerId),
             mediaAvailable = availability[effectiveServerId to candidate.ratingKey],
             completedPlayCount = candidate.completedPlayCount,
             uniqueViewers = if (includeViewerCounts) candidate.uniqueViewers else null,
@@ -226,7 +226,7 @@ internal fun buildTopTrackDtos(
             album = candidate.album,
             playCount = candidate.playCount,
             listenDurationSec = candidate.listenDurationSec,
-            thumbUrl = buildThumbUrl(candidate.ratingKey, candidate.thumbPath),
+            thumbUrl = buildThumbUrl(candidate.ratingKey, candidate.thumbPath, effectiveServerId),
             mediaAvailable = availability[effectiveServerId to candidate.ratingKey],
             uniqueListeners = if (includeListenerCounts) candidate.uniqueListeners else null,
             serverId = effectiveServerId,
@@ -248,7 +248,7 @@ internal fun buildMostRewatchedDtos(
             grandparentTitle = candidate.grandparentTitle,
             playCount = candidate.playCount,
             watchDurationSec = candidate.watchDurationSec,
-            thumbUrl = buildThumbUrl(candidate.ratingKey, candidate.thumbPath),
+            thumbUrl = buildThumbUrl(candidate.ratingKey, candidate.thumbPath, effectiveServerId),
             mediaAvailable = availability[effectiveServerId to candidate.ratingKey],
             completedPlayCount = candidate.completedPlayCount,
             rewatchCount = candidate.rewatchCount,
@@ -310,15 +310,15 @@ internal fun buildLibraryBreakdownFromRollup(
     metric: AnalyticsMetric,
     sectionTitleResolver: (serverId: String, sectionKey: String) -> String? = { _, _ -> null },
 ): List<LibraryBreakdownDto> {
-    val grouped = LinkedHashMap<Pair<String?, String?>, CountDuration>()
+    val grouped = LinkedHashMap<Triple<String, String?, String?>, CountDuration>()
     for ((keyPair, stats) in libraries) {
         val (serverId, sectionKey) = keyPair
         val title = sectionKey?.let { sectionTitleResolver(serverId, it) }?.trim()?.takeIf { it.isNotEmpty() }
-        grouped.getOrPut(sectionKey to title) { CountDuration() }.add(stats.playCount, stats.watchDurationSec)
+        grouped.getOrPut(Triple(serverId, sectionKey, title)) { CountDuration() }.add(stats.playCount, stats.watchDurationSec)
     }
     return grouped.entries
-        .map { (sectionPair, stats) ->
-            val (librarySectionKey, librarySectionTitle) = sectionPair
+        .map { (sectionTriple, stats) ->
+            val (_, librarySectionKey, librarySectionTitle) = sectionTriple
             val pct =
                 when (metric) {
                     AnalyticsMetric.PLAYS -> computeStatsPercent(stats.playCount, totalPlays)

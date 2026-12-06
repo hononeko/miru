@@ -119,7 +119,7 @@ class TautulliImporterService(
                             },
                         ) { rawRow ->
                             either {
-                                val validated = validateHistoryRow(rawRow, warnings)
+                                val validated = validateHistoryRow(rawRow, serverId, warnings)
                                 if (validated == null) {
                                     malformedRows++
                                 } else {
@@ -349,6 +349,7 @@ class TautulliImporterService(
 
     private fun validateHistoryRow(
         row: TautulliHistoryRow,
+        serverId: String,
         warnings: MutableList<String>,
     ): ValidatedHistoryRow? {
         val ratingKey = row.ratingKey?.trim()?.takeIf { it.isNotEmpty() }
@@ -388,7 +389,7 @@ class TautulliImporterService(
 
         return ValidatedHistoryRow(
             row = row,
-            importKey = "tautulli:$refId",
+            importKey = "tautulli:$serverId:$refId",
             externalUserId = externalUserId,
             ratingKey = ratingKey,
             title = title,
@@ -655,16 +656,56 @@ class TautulliImporterService(
             state.buffer.clear()
             state.batchIndex++
 
+            val serverId = chunk.firstOrNull()?.serverId
+            val scopedKeys = chunk.mapNotNull { it.externalImportKey }.toSet()
+            // Legacy Miru 1.x imports wrote "tautulli:<refId>" without serverId; check those only for the SAME server
+            // so re-importing into an upgraded server remains idempotent while a second Plex server never collides.
+            val legacyKeyByScopedKey =
+                if (serverId != null) {
+                    val prefix = "tautulli:$serverId:"
+                    scopedKeys.mapNotNull { key ->
+                        if (key.startsWith(prefix)) key to "tautulli:${key.removePrefix(prefix)}" else null
+                    }.toMap()
+                } else {
+                    emptyMap()
+                }
+            val existingLegacyOnServer =
+                if (serverId != null && legacyKeyByScopedKey.isNotEmpty()) {
+                    playbackHistoryRepository
+                        .findExistingImportKeysForServer(serverId, legacyKeyByScopedKey.values.toSet())
+                        .bind()
+                } else {
+                    emptySet()
+                }
+
             if (dryRun) {
-                val keys = chunk.mapNotNull { it.externalImportKey }.toSet()
-                val existing = playbackHistoryRepository.findExistingImportKeys(keys).bind()
-                val existingCount = chunk.count { it.externalImportKey in existing }
+                val existingScoped = playbackHistoryRepository.findExistingImportKeys(scopedKeys).bind()
+                val existingCount =
+                    chunk.count { record ->
+                        val key = record.externalImportKey
+                        key != null && (key in existingScoped || legacyKeyByScopedKey[key] in existingLegacyOnServer)
+                    }
                 state.skippedDuplicateCount += existingCount
                 state.importedCount += (chunk.size - existingCount)
             } else {
-                val inserted = playbackHistoryRepository.insertBatchIfAbsentByImportKey(chunk).bind()
+                val filteredChunk =
+                    if (existingLegacyOnServer.isEmpty()) {
+                        chunk
+                    } else {
+                        chunk.filter { record ->
+                            val key = record.externalImportKey
+                            key == null || legacyKeyByScopedKey[key] !in existingLegacyOnServer
+                        }
+                    }
+                val skippedByLegacy = chunk.size - filteredChunk.size
+                val inserted =
+                    if (filteredChunk.isEmpty()) {
+                        0
+                    } else {
+                        playbackHistoryRepository.insertBatchIfAbsentByImportKey(filteredChunk).bind()
+                    }
                 state.importedCount += inserted
-                state.skippedDuplicateCount += (chunk.size - inserted)
+                state.skippedDuplicateCount += skippedByLegacy + (filteredChunk.size - inserted)
                 logger.info(
                     "Imported Tautulli history batch {} (batchSize={}, inserted={}, skipped={})",
                     state.batchIndex,

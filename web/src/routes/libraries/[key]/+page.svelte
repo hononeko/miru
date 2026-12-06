@@ -20,10 +20,8 @@
 	}
 
 	function sameSectionKey(prevKey: string, nextKey: string): boolean {
-		// libraries:section:<serverId>:<sectionKey>
-		const prevIdx = prevKey.lastIndexOf(':');
-		const nextIdx = nextKey.lastIndexOf(':');
-		return prevIdx >= 0 && nextIdx >= 0 && prevKey.slice(prevIdx + 1) === nextKey.slice(nextIdx + 1);
+		// libraries:section:<serverId>:<sectionKey> — only preserve data when BOTH serverId and sectionKey match
+		return prevKey === nextKey;
 	}
 
 	const sectionKey = $derived(page.params.key ?? '');

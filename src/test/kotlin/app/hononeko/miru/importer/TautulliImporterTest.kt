@@ -331,7 +331,7 @@ class TautulliImporterTest :
                 val historyPage = harness.historyRepo.query(HistoryFilter()).shouldBeRight()
                 historyPage.totalCount shouldBe 3L
 
-                val grouped = historyPage.items.first { it.externalImportKey == "tautulli:500" }
+                val grouped = historyPage.items.first { it.externalImportKey == "tautulli:${realReport.serverId}:500" }
                 grouped.startedAtMs shouldBe 1_700_000_000_000L
                 grouped.stoppedAtMs shouldBe 1_700_001_800_000L
                 grouped.pausedDurationSec shouldBe 50
@@ -353,7 +353,7 @@ class TautulliImporterTest :
                 grouped.player.location shouldBe "lan"
                 grouped.media.thumbPath shouldBe "/thumb/ep1-v2"
 
-                val directStream = historyPage.items.first { it.externalImportKey == "tautulli:3" }
+                val directStream = historyPage.items.first { it.externalImportKey == "tautulli:${realReport.serverId}:3" }
                 directStream.streamTech.streamDecision shouldBe "direct_stream"
                 directStream.streamTech.bandwidthKbps shouldBe 6_000
                 directStream.streamTech.container shouldBe "mkv"
@@ -496,7 +496,7 @@ class TautulliImporterTest :
                 report.malformedRows shouldBe 0
 
                 val record = harness.historyRepo.query(HistoryFilter()).shouldBeRight().items.single()
-                record.externalImportKey shouldBe "tautulli:42"
+                record.externalImportKey shouldBe "tautulli:${report.serverId}:42"
                 record.streamTech.streamDecision shouldBe "direct_stream"
                 record.media.title shouldBe "Legacy Movie"
             }
@@ -841,7 +841,7 @@ class TautulliImporterTest :
                         .query(HistoryFilter())
                         .shouldBeRight()
                         .items
-                        .single { it.externalImportKey == "tautulli:2" }
+                        .single { it.externalImportKey == "tautulli:${report.serverId}:2" }
                 bobItem.userId shouldBe bob.id
             }
         }
@@ -885,13 +885,14 @@ class TautulliImporterTest :
                 report.historyImported shouldBe 3
                 report.malformedRows shouldBe 0
 
+                val sid = report.serverId
                 val items = harness.historyRepo.query(HistoryFilter()).shouldBeRight().items.associateBy { it.externalImportKey }
-                items.keys shouldBe setOf("tautulli:4", "tautulli:10", "tautulli:20")
-                items.getValue("tautulli:10").watchedDurationSec shouldBe 800
-                items.getValue("tautulli:10").media.title shouldBe "Title 3"
-                items.getValue("tautulli:20").watchedDurationSec shouldBe 600
-                items.getValue("tautulli:20").media.title shouldBe "Title 5"
-                items.getValue("tautulli:4").watchedDurationSec shouldBe 600
+                items.keys shouldBe setOf("tautulli:$sid:4", "tautulli:$sid:10", "tautulli:$sid:20")
+                items.getValue("tautulli:$sid:10").watchedDurationSec shouldBe 800
+                items.getValue("tautulli:$sid:10").media.title shouldBe "Title 3"
+                items.getValue("tautulli:$sid:20").watchedDurationSec shouldBe 600
+                items.getValue("tautulli:$sid:20").media.title shouldBe "Title 5"
+                items.getValue("tautulli:$sid:4").watchedDurationSec shouldBe 600
             }
         }
 

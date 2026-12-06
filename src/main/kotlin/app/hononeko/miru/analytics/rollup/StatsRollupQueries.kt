@@ -995,14 +995,16 @@ private fun resolveMovieCandidates(
         .mapNotNull { candidate ->
             val meta = metaByKey[candidate.key] ?: return@mapNotNull null
             val (_, parsedYear) = parseMovieKey(candidate.key)
+            val resolvedRatingKey = meta.thumbRatingKey ?: meta.ratingKey
+            val resolvedServerId = if (meta.thumbRatingKey != null) meta.thumbServerId ?: meta.serverId else meta.serverId
             val resolved =
                 TopMediaRollupCandidate(
-                    ratingKey = meta.ratingKey,
+                    ratingKey = resolvedRatingKey,
                     title = meta.title,
                     playCount = candidate.playCount,
                     watchDurationSec = candidate.watchDurationSec,
                     thumbPath = meta.thumbPath,
-                    serverId = meta.serverId,
+                    serverId = resolvedServerId,
                     completedPlayCount = candidate.effectiveCompletions,
                     uniqueViewers = candidate.uniqueViewers,
                     year = meta.year ?: parsedYear,
@@ -1071,21 +1073,23 @@ internal fun queryMostRewatched(
         if (nonMovieKeys.isEmpty()) {
             emptyMap()
         } else {
-            lookupLatestRatingKeyMetadata(jdbc, scope, nonMovieKeys, mediaTypeLower = null, excludeMovie = true)
+            lookupLatestScopedRatingKeyMetadata(jdbc, scope, nonMovieKeys, mediaTypeLower = null, excludeMovie = true)
         }
 
     return selected
         .mapNotNull { candidate ->
             val meta = (if (candidate.isMovie) movieMeta[candidate.key] else nonMovieMeta[candidate.key]) ?: return@mapNotNull null
+            val resolvedRatingKey = meta.thumbRatingKey ?: meta.ratingKey
+            val resolvedServerId = if (meta.thumbRatingKey != null) meta.thumbServerId ?: meta.serverId else meta.serverId
             RewatchedMediaRollupCandidate(
-                ratingKey = meta.ratingKey,
+                ratingKey = resolvedRatingKey,
                 mediaType = meta.mediaType,
                 title = meta.title,
                 grandparentTitle = meta.grandparentTitle,
                 playCount = candidate.playCount,
                 watchDurationSec = candidate.watchDurationSec,
                 thumbPath = meta.thumbPath,
-                serverId = meta.serverId,
+                serverId = resolvedServerId,
                 completedPlayCount = candidate.completedPlayCount,
                 rewatchCount = candidate.rewatchCount,
                 uniqueRewatchers = candidate.uniqueRewatchers,
@@ -1235,30 +1239,34 @@ private fun collectRewatchedNonMovies(
     val stage1Where = "WHERE ${stage1Clauses.joinToString(" AND ")}"
     val stage1Sql =
         if (isPersonal) {
-            "SELECT p.rating_key FROM playback_history p $stage1Where GROUP BY p.rating_key HAVING COUNT(*) >= 2"
+            "SELECT p.server_id, p.rating_key FROM playback_history p $stage1Where GROUP BY p.server_id, p.rating_key HAVING COUNT(*) >= 2"
         } else {
-            "SELECT p.rating_key, COALESCE(amu.account_id, p.user_id) " +
+            "SELECT p.server_id, p.rating_key, COALESCE(amu.account_id, p.user_id) " +
                 "FROM playback_history p " +
                 "LEFT JOIN auth_account_media_users amu ON amu.media_user_id = p.user_id " +
-                "$stage1Where GROUP BY p.rating_key, COALESCE(amu.account_id, p.user_id) HAVING COUNT(*) >= 2"
+                "$stage1Where GROUP BY p.server_id, p.rating_key, COALESCE(amu.account_id, p.user_id) HAVING COUNT(*) >= 2"
         }
 
     val candidatePairs = HashMap<String, MutableSet<String>>()
+    val distinctRatingKeys = LinkedHashSet<String>()
     jdbc.prepareStatement(stage1Sql).use { stmt ->
         bindParams(stmt, stage1Params, startIndex = 1)
         stmt.executeQuery().use { rs ->
             while (rs.next()) {
-                val rk = rs.getString(1)
-                val viewer = if (isPersonal) PERSONAL_VIEWER_KEY else rs.getString(2)
-                candidatePairs.getOrPut(rk) { HashSet() }.add(viewer)
+                val sid = rs.getString(1)
+                val rk = rs.getString(2)
+                val viewer = if (isPersonal) PERSONAL_VIEWER_KEY else rs.getString(3)
+                val scopedKey = encodeServerRatingKey(sid, rk)
+                candidatePairs.getOrPut(scopedKey) { HashSet() }.add(viewer)
+                distinctRatingKeys += rk
             }
         }
     }
     if (candidatePairs.isEmpty()) return emptyList()
 
-    // Stage 2: Full watch_ratio_bp verification for candidate (rating_key, viewer) pairs
+    // Stage 2: Full watch_ratio_bp verification for candidate (server_id, rating_key, viewer) tuples
     val totals = HashMap<String, MutableMap<String, LongArray>>()
-    for (chunk in candidatePairs.keys.chunked(REWATCH_RATING_KEY_CHUNK_SIZE)) {
+    for (chunk in distinctRatingKeys.chunked(REWATCH_RATING_KEY_CHUNK_SIZE)) {
         foldRewatchedNonMovieChunk(jdbc, scope, isPersonal, chunk, candidatePairs, totals)
     }
 
@@ -1285,10 +1293,10 @@ private fun foldRewatchedNonMovieChunk(
     val stage2Where = "WHERE ${stage2Clauses.joinToString(" AND ")}"
     val stage2Sql =
         if (isPersonal) {
-            "SELECT p.rating_key, p.duration_ms, p.watched_duration_sec, p.is_watched " +
+            "SELECT p.server_id, p.rating_key, p.duration_ms, p.watched_duration_sec, p.is_watched " +
                 "FROM playback_history p $stage2Where"
         } else {
-            "SELECT p.rating_key, COALESCE(amu.account_id, p.user_id), p.duration_ms, p.watched_duration_sec, p.is_watched " +
+            "SELECT p.server_id, p.rating_key, COALESCE(amu.account_id, p.user_id), p.duration_ms, p.watched_duration_sec, p.is_watched " +
                 "FROM playback_history p " +
                 "LEFT JOIN auth_account_media_users amu ON amu.media_user_id = p.user_id $stage2Where"
         }
@@ -1296,15 +1304,18 @@ private fun foldRewatchedNonMovieChunk(
         bindParams(stmt, stage2Params, startIndex = 1)
         stmt.executeQuery().use { rs ->
             while (rs.next()) {
-                val rk = rs.getString(1)
-                val viewer = if (isPersonal) PERSONAL_VIEWER_KEY else rs.getString(2)
-                if (viewer !in candidatePairs.getValue(rk)) continue
-                val offset = if (isPersonal) 2 else 3
+                val sid = rs.getString(1)
+                val rk = rs.getString(2)
+                val scopedKey = encodeServerRatingKey(sid, rk)
+                val allowedViewers = candidatePairs[scopedKey] ?: continue
+                val viewer = if (isPersonal) PERSONAL_VIEWER_KEY else rs.getString(3)
+                if (viewer !in allowedViewers) continue
+                val offset = if (isPersonal) 3 else 4
                 val durationMs = rs.getLong(offset)
                 val watchedSec = rs.getInt(offset + 1)
                 val isWatched = rs.getBoolean(offset + 2)
                 addMediaCounts4(
-                    target = totals.getOrPut(rk) { HashMap() },
+                    target = totals.getOrPut(scopedKey) { HashMap() },
                     key = viewer,
                     plays = 1L,
                     watchSec = watchedSec.toLong(),
@@ -1678,15 +1689,32 @@ private fun foldPartialMonthlyMediaByViewerSql(
     }
 }
 
-private fun lookupLatestRatingKeyMetadata(
+private const val SERVER_RATING_KEY_SEPARATOR = '\u0000'
+
+private fun encodeServerRatingKey(
+    serverId: String,
+    ratingKey: String,
+): String = "$serverId$SERVER_RATING_KEY_SEPARATOR$ratingKey"
+
+private fun decodeServerRatingKey(scopedKey: String): Pair<String, String> {
+    val sep = scopedKey.indexOf(SERVER_RATING_KEY_SEPARATOR)
+    return if (sep >= 0) {
+        scopedKey.substring(0, sep) to scopedKey.substring(sep + 1)
+    } else {
+        "" to scopedKey
+    }
+}
+
+private fun lookupLatestScopedRatingKeyMetadata(
     jdbc: Connection,
     scope: StatsQueryScope,
-    ratingKeys: List<String>,
+    scopedKeys: List<String>,
     mediaTypeLower: String?,
     excludeMovie: Boolean = false,
 ): Map<String, LatestPlayMeta> {
-    if (ratingKeys.isEmpty()) return emptyMap()
-    val clauses = mutableListOf("rating_key = ?")
+    if (scopedKeys.isEmpty()) return emptyMap()
+    val decoded = scopedKeys.map { it to decodeServerRatingKey(it) }
+    val clauses = mutableListOf("server_id = ?", "rating_key = ?")
     val baseParams = mutableListOf<Any>()
     if (mediaTypeLower != null) {
         clauses += "LOWER(media_type) = ?"
@@ -1697,36 +1725,38 @@ private fun lookupLatestRatingKeyMetadata(
     appendHistoryScopeClauses(clauses, baseParams, scope)
     val baseWhere = clauses.joinToString(" AND ")
 
-    val result = HashMap<String, LatestPlayMeta>(ratingKeys.size)
+    val result = HashMap<String, LatestPlayMeta>(scopedKeys.size)
     if (isPostgresConnection(jdbc)) {
-        lookupLatestRatingKeysLateralPg(jdbc, ratingKeys, mediaTypeLower, excludeMovie, scope, result)
+        lookupLatestScopedRatingKeysLateralPg(jdbc, decoded, mediaTypeLower, excludeMovie, scope, result)
     } else {
-        lookupLatestRatingKeysPerKey(jdbc, baseWhere, baseParams, ratingKeys, result)
+        lookupLatestScopedRatingKeysPerKey(jdbc, baseWhere, baseParams, decoded, result)
     }
-    fillMissingThumbs(jdbc, baseWhere, baseParams, result.entries.filter { it.value.thumbPath == null }.map { it.key }, result)
+    val missing = decoded.filter { (key, _) -> result[key]?.thumbPath == null && key in result }
+    fillMissingScopedThumbs(jdbc, baseWhere, baseParams, missing, result)
     return result
 }
 
-private fun lookupLatestRatingKeysPerKey(
+private fun lookupLatestScopedRatingKeysPerKey(
     jdbc: Connection,
     baseWhere: String,
     baseParams: List<Any>,
-    ratingKeys: List<String>,
+    decodedKeys: List<Pair<String, Pair<String, String>>>,
     result: MutableMap<String, LatestPlayMeta>,
 ) {
     val latestSql =
         "SELECT server_id, rating_key, media_type, title, grandparent_title, thumb_path " +
             "FROM playback_history WHERE $baseWhere ORDER BY stopped_at_ms DESC, id DESC LIMIT 1"
     jdbc.prepareStatement(latestSql).use { latestStmt ->
-        for (ratingKey in ratingKeys) {
-            latestStmt.setString(1, ratingKey)
-            bindParams(latestStmt, baseParams, startIndex = 2)
+        for ((key, pair) in decodedKeys) {
+            latestStmt.setString(1, pair.first)
+            latestStmt.setString(2, pair.second)
+            bindParams(latestStmt, baseParams, startIndex = 3)
             latestStmt.executeQuery().use { rs ->
                 if (rs.next()) {
                     val sid = rs.getString(1)
                     val rk = rs.getString(2)
                     val thumb = rs.getString(6)?.takeIf { it.isNotBlank() }
-                    result[ratingKey] =
+                    result[key] =
                         LatestPlayMeta(
                             serverId = sid,
                             ratingKey = rk,
@@ -1740,6 +1770,100 @@ private fun lookupLatestRatingKeysPerKey(
                 }
             }
         }
+    }
+}
+
+private fun fillMissingScopedThumbs(
+    jdbc: Connection,
+    baseWhere: String,
+    baseParams: List<Any>,
+    missingKeys: List<Pair<String, Pair<String, String>>>,
+    result: MutableMap<String, LatestPlayMeta>,
+) {
+    if (missingKeys.isEmpty()) return
+    val thumbSql =
+        "SELECT server_id, rating_key, thumb_path " +
+            "FROM playback_history WHERE $baseWhere AND $NON_BLANK_THUMB_SQL ORDER BY stopped_at_ms DESC, id DESC"
+    jdbc.prepareStatement(thumbSql).use { thumbStmt ->
+        for ((key, pair) in missingKeys) {
+            thumbStmt.setString(1, pair.first)
+            thumbStmt.setString(2, pair.second)
+            bindParams(thumbStmt, baseParams, startIndex = 3)
+            val foundThumb = findFirstNonBlankThumb(thumbStmt)
+            if (foundThumb != null) {
+                val existing = result.getValue(key)
+                result[key] =
+                    existing.copy(
+                        thumbServerId = foundThumb.first,
+                        thumbRatingKey = foundThumb.second,
+                        thumbPath = foundThumb.third,
+                    )
+            }
+        }
+    }
+}
+
+@Suppress("LongParameterList")
+private fun lookupLatestScopedRatingKeysLateralPg(
+    jdbc: Connection,
+    decodedKeys: List<Pair<String, Pair<String, String>>>,
+    mediaTypeLower: String?,
+    excludeMovie: Boolean,
+    scope: StatsQueryScope,
+    result: MutableMap<String, LatestPlayMeta>,
+) {
+    val clauses = mutableListOf("p.server_id = k.sid", "p.rating_key = k.rk")
+    val params = mutableListOf<Any>()
+    if (mediaTypeLower != null) {
+        clauses += "LOWER(p.media_type) = ?"
+        params += mediaTypeLower
+    } else if (excludeMovie) {
+        clauses += "LOWER(p.media_type) NOT IN ('movie', 'track')"
+    }
+    appendHistoryScopeClauses(clauses, params, scope, prefix = "p.")
+    val sql =
+        """
+        SELECT k.sid, k.rk, latest.server_id, latest.rating_key, latest.media_type,
+               latest.title, latest.grandparent_title, latest.thumb_path
+        FROM UNNEST(?::text[], ?::text[]) AS k(sid, rk)
+        CROSS JOIN LATERAL (
+            SELECT p.server_id, p.rating_key, p.media_type, p.title, p.grandparent_title, p.thumb_path
+            FROM playback_history p
+            WHERE ${clauses.joinToString(" AND ")}
+            ORDER BY p.stopped_at_ms DESC, p.id DESC
+            LIMIT 1
+        ) latest
+        """.trimIndent()
+    val sidsArr = jdbc.createArrayOf("text", decodedKeys.map { it.second.first }.toTypedArray())
+    val rksArr = jdbc.createArrayOf("text", decodedKeys.map { it.second.second }.toTypedArray())
+    try {
+        jdbc.prepareStatement(sql).use { stmt ->
+            stmt.setArray(1, sidsArr)
+            stmt.setArray(2, rksArr)
+            bindParams(stmt, params, startIndex = 3)
+            stmt.executeQuery().use { rs ->
+                while (rs.next()) {
+                    val key = encodeServerRatingKey(rs.getString(1), rs.getString(2))
+                    val sid = rs.getString(3)
+                    val rk = rs.getString(4)
+                    val thumb = rs.getString(8)?.takeIf { it.isNotBlank() }
+                    result[key] =
+                        LatestPlayMeta(
+                            serverId = sid,
+                            ratingKey = rk,
+                            mediaType = rs.getString(5),
+                            title = rs.getString(6),
+                            grandparentTitle = rs.getString(7),
+                            thumbServerId = if (thumb != null) sid else null,
+                            thumbRatingKey = if (thumb != null) rk else null,
+                            thumbPath = thumb,
+                        )
+                }
+            }
+        }
+    } finally {
+        sidsArr.free()
+        rksArr.free()
     }
 }
 
@@ -1769,66 +1893,6 @@ private fun fillMissingThumbs(
                     )
             }
         }
-    }
-}
-
-@Suppress("LongParameterList")
-private fun lookupLatestRatingKeysLateralPg(
-    jdbc: Connection,
-    ratingKeys: List<String>,
-    mediaTypeLower: String?,
-    excludeMovie: Boolean,
-    scope: StatsQueryScope,
-    result: MutableMap<String, LatestPlayMeta>,
-) {
-    val clauses = mutableListOf("p.rating_key = k.key")
-    val params = mutableListOf<Any>()
-    if (mediaTypeLower != null) {
-        clauses += "LOWER(p.media_type) = ?"
-        params += mediaTypeLower
-    } else if (excludeMovie) {
-        clauses += "LOWER(p.media_type) NOT IN ('movie', 'track')"
-    }
-    appendHistoryScopeClauses(clauses, params, scope, prefix = "p.")
-    val sql =
-        """
-        SELECT k.key, latest.server_id, latest.rating_key, latest.media_type, latest.title, latest.grandparent_title, latest.thumb_path
-        FROM UNNEST(?::text[]) AS k(key)
-        CROSS JOIN LATERAL (
-            SELECT p.server_id, p.rating_key, p.media_type, p.title, p.grandparent_title, p.thumb_path
-            FROM playback_history p
-            WHERE ${clauses.joinToString(" AND ")}
-            ORDER BY p.stopped_at_ms DESC, p.id DESC
-            LIMIT 1
-        ) latest
-        """.trimIndent()
-    val pgArray = jdbc.createArrayOf("text", ratingKeys.toTypedArray())
-    try {
-        jdbc.prepareStatement(sql).use { stmt ->
-            stmt.setArray(1, pgArray)
-            bindParams(stmt, params, startIndex = 2)
-            stmt.executeQuery().use { rs ->
-                while (rs.next()) {
-                    val key = rs.getString(1)
-                    val sid = rs.getString(2)
-                    val rk = rs.getString(3)
-                    val thumb = rs.getString(7)?.takeIf { it.isNotBlank() }
-                    result[key] =
-                        LatestPlayMeta(
-                            serverId = sid,
-                            ratingKey = rk,
-                            mediaType = rs.getString(4),
-                            title = rs.getString(5),
-                            grandparentTitle = rs.getString(6),
-                            thumbServerId = if (thumb != null) sid else null,
-                            thumbRatingKey = if (thumb != null) rk else null,
-                            thumbPath = thumb,
-                        )
-                }
-            }
-        }
-    } finally {
-        pgArray.free()
     }
 }
 

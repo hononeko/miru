@@ -154,7 +154,7 @@
 			if (showStackedUsers && (d.users?.length ?? 0) > 0) {
 				const bucketTotals = new Map<
 					string,
-					{ label: string; value: number; colorClass: string; order: number }
+					{ id: string; label: string; value: number; colorClass: string; order: number }
 				>();
 				for (const u of d.users) {
 					const uVal = metric === 'duration' ? u.watchDurationSec : u.playCount;
@@ -168,12 +168,13 @@
 					if (prev) {
 						prev.value += uVal;
 					} else {
-						bucketTotals.set(key, { label, value: uVal, colorClass, order });
+						bucketTotals.set(key, { id: key, label, value: uVal, colorClass, order });
 					}
 				}
 				segments = Array.from(bucketTotals.values())
 					.sort((a, b) => a.order - b.order)
-					.map(({ label, value: segValue, colorClass }) => ({
+					.map(({ id, label, value: segValue, colorClass }) => ({
+						id,
 						label,
 						value: segValue,
 						colorClass
@@ -398,7 +399,7 @@
 							<div class="flex flex-col gap-1">
 								<span class="font-heading text-xs font-semibold text-fg-muted">Played Media</span>
 								<div class="flex max-h-48 flex-col gap-1 overflow-y-auto">
-									{#each day.media as item (`${item.mediaType}:${item.ratingKey}:${item.grandparentTitle ?? ''}:${item.title}`)}
+									{#each day.media as item, itemIdx (`${item.serverId ?? ''}:${item.mediaType}:${item.ratingKey}:${item.grandparentTitle ?? ''}:${item.title}:${itemIdx}`)}
 										{@const displayTitle = item.mediaType.toLowerCase() === 'track' && item.grandparentTitle
 											? `${item.grandparentTitle} · ${item.title}`
 											: item.title}

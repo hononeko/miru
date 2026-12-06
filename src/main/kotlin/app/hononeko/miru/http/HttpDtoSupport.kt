@@ -1,9 +1,26 @@
 package app.hononeko.miru.http
 
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
+
 private val LIBRARY_ARTWORK_PATH =
     Regex("^/library/metadata/([A-Za-z0-9_-]+)/(thumb|art)(?:/[^/?#]+)?/?(?:\\?.*)?$")
 private val JELLYFIN_ARTWORK_PATH =
     Regex("^/Items/([A-Za-z0-9_-]+)/Images/(Primary|Backdrop)(?:/[^/?#]+)?/?(?:\\?.*)?$")
+
+internal fun buildDirectMediaArtworkUrl(
+    ratingKey: String,
+    kind: String,
+    serverId: String? = null,
+): String {
+    val normalizedServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
+    val base = "/api/v1/media/$ratingKey/$kind"
+    return if (normalizedServerId != null) {
+        "$base?serverId=${URLEncoder.encode(normalizedServerId, StandardCharsets.UTF_8)}"
+    } else {
+        base
+    }
+}
 
 /**
  * Proxy URL for a media item's artwork (`thumb` or `art`). Media servers often point child items
@@ -15,6 +32,7 @@ internal fun buildMediaArtworkUrl(
     ratingKey: String,
     artworkPath: String?,
     kind: String,
+    serverId: String? = null,
 ): String? {
     val path = artworkPath?.trim()?.takeIf { it.isNotEmpty() } ?: return null
     val plexMatch = LIBRARY_ARTWORK_PATH.matchEntire(path)
@@ -30,12 +48,13 @@ internal fun buildMediaArtworkUrl(
                 ratingKey
             }
         }
-    return "/api/v1/media/$targetKey/$kind"
+    return buildDirectMediaArtworkUrl(ratingKey = targetKey, kind = kind, serverId = serverId)
 }
 
 internal fun buildThumbUrl(
     ratingKey: String,
     thumbPath: String?,
-): String? = buildMediaArtworkUrl(ratingKey = ratingKey, artworkPath = thumbPath, kind = "thumb")
+    serverId: String? = null,
+): String? = buildMediaArtworkUrl(ratingKey = ratingKey, artworkPath = thumbPath, kind = "thumb", serverId = serverId)
 
 internal fun String?.normalizedDisplayName(): String? = this?.trim()?.takeIf { it.isNotEmpty() }

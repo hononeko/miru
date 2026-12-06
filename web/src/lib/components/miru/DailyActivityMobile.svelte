@@ -195,10 +195,10 @@
 		return Math.max(8, Math.round((value / maxValue) * 100));
 	}
 
-	function buildSegments(day: DailyPlayStatDto): Array<{ label: string; value: number; colorClass: string }> {
+	function buildSegments(day: DailyPlayStatDto): Array<{ id: string; label: string; value: number; colorClass: string }> {
 		if (!byViewer || legend.length <= 1 || !day.users?.length) return [];
 		const colorOrder = new Map(legend.map((item, i) => [item.id, i]));
-		const bucketTotals = new Map<string, { label: string; value: number; colorClass: string; order: number }>();
+		const bucketTotals = new Map<string, { id: string; label: string; value: number; colorClass: string; order: number }>();
 		for (const u of day.users) {
 			const uVal = metric === 'duration' ? u.watchDurationSec : u.playCount;
 			if (uVal <= 0) continue;
@@ -209,11 +209,11 @@
 			const order = colorOrder.get(key) ?? 99;
 			const prev = bucketTotals.get(key);
 			if (prev) prev.value += uVal;
-			else bucketTotals.set(key, { label, value: uVal, colorClass, order });
+			else bucketTotals.set(key, { id: key, label, value: uVal, colorClass, order });
 		}
 		return Array.from(bucketTotals.values())
 			.sort((a, b) => a.order - b.order)
-			.map(({ label, value, colorClass }) => ({ label, value, colorClass }));
+			.map(({ id, label, value, colorClass }) => ({ id, label, value, colorClass }));
 	}
 </script>
 
@@ -386,10 +386,10 @@
 											style:animation-delay={`${dayIdx * 16}ms`}
 											style:height={`${barHeightPct(val)}%`}
 										>
-											{#each segments as seg (seg.label)}
+											{#each segments as seg, segIdx (seg.id || `${seg.label}:${segIdx}`)}
 												{@const segPct = val > 0 ? (seg.value / val) * 100 : 0}
 												{@const isDimmed =
-													highlightedViewer !== null && seg.label !== highlightedViewer}
+													highlightedViewer !== null && seg.id !== highlightedViewer && seg.label !== highlightedViewer}
 												<div
 													class={cn(
 														'min-h-[2px] w-full transition-opacity duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
@@ -501,7 +501,7 @@
 
 					{#if selectedDay.media.length > 0}
 						<div class="flex max-h-44 flex-col divide-y divide-border/70 overflow-y-auto border-t border-border/70 pt-1">
-							{#each selectedDay.media as item (`${item.mediaType}:${item.ratingKey}:${item.grandparentTitle ?? ''}:${item.title}`)}
+							{#each selectedDay.media as item, itemIdx (`${item.serverId ?? ''}:${item.mediaType}:${item.ratingKey}:${item.grandparentTitle ?? ''}:${item.title}:${itemIdx}`)}
 								{@const displayTitle = item.mediaType.toLowerCase() === 'track' && item.grandparentTitle
 									? `${item.grandparentTitle} · ${item.title}`
 									: item.title}

@@ -133,7 +133,10 @@ test.describe.serial('Admin server disconnect & remove flow (MRU-60 + MRU-64)', 
 
 		// Libraries & Users still preserve Jellyfin items labelled with Disconnected server badge
 		await nav.getByRole('link', { name: 'Libraries' }).click();
-		await expect(page.getByRole('link', { name: /Jellyfin Movies/i })).toContainText('JELLYFIN · Studio Jellyfin · Disconnected');
+		const librarySections = page.getByRole('region', { name: 'Library sections' });
+		await expect(librarySections.getByRole('link', { name: /Jellyfin Movies/i })).toContainText(
+			'JELLYFIN · Studio Jellyfin · Disconnected'
+		);
 
 		await nav.getByRole('link', { name: 'Users' }).click();
 		await expect(page.getByTestId('user-card').filter({ hasText: /diana/i })).toContainText(
@@ -160,7 +163,7 @@ test.describe.serial('Admin server disconnect & remove flow (MRU-60 + MRU-64)', 
 		await expect(page.locator('table tbody tr').filter({ hasText: 'Dulcinea' })).toHaveCount(0);
 
 		await nav.getByRole('link', { name: 'Libraries' }).click();
-		await expect(page.getByRole('link', { name: /Jellyfin Movies/i })).toHaveCount(0);
-		await expect(page.getByRole('link', { name: /Movies/i })).toBeVisible();
+		await expect(librarySections.getByRole('link', { name: /Jellyfin Movies/i })).toHaveCount(0);
+		await expect(librarySections.getByRole('link', { name: /Movies/i })).toBeVisible();
 	});
 });

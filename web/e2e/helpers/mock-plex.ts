@@ -1040,10 +1040,24 @@ export async function startMockPlexServer(options: MockPlexOptions = {}): Promis
 			return;
 		}
 
-		if (
-			pathname === '/photo/:/transcode' ||
-			/^\/library\/metadata\/[^/]+\/(thumb|art)$/.test(pathname)
-		) {
+		if (pathname === '/photo/:/transcode') {
+			const width = Number(url.searchParams.get('width'));
+			const height = Number(url.searchParams.get('height'));
+			const sourceUrl = url.searchParams.get('url');
+			if (!sourceUrl || !Number.isInteger(width) || width <= 0 || !Number.isInteger(height) || height <= 0) {
+				res.writeHead(400, { 'Content-Type': 'text/plain' });
+				res.end('Bad Request: width, height, and url are required');
+				return;
+			}
+			res.writeHead(200, {
+				'Content-Type': 'image/png',
+				'Content-Length': ONE_BY_ONE_PNG.length
+			});
+			res.end(ONE_BY_ONE_PNG);
+			return;
+		}
+
+		if (/^\/library\/metadata\/[^/]+\/(thumb|art)$/.test(pathname)) {
 			res.writeHead(200, {
 				'Content-Type': 'image/png',
 				'Content-Length': ONE_BY_ONE_PNG.length

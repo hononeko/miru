@@ -76,7 +76,7 @@ internal class EmbeddedPlexTestServer(
                 get("/library/sections/{key}/all") { handleSectionItems(call) }
                 get("/library/metadata/{key}") { handleMetadata(call) }
                 get("/library/metadata/{key}/thumb") { handleArtwork(call) }
-                get("/photo/:/transcode") { handleArtwork(call) }
+                get("/photo/:/transcode") { handlePhotoTranscode(call) }
                 webSocket("/:/websockets/notifications") { handleWebSocket(this) }
             }
         }.start(wait = false)
@@ -179,6 +179,20 @@ internal class EmbeddedPlexTestServer(
 
     private suspend fun handleArtwork(call: RoutingCall) {
         if (!checkAuth(call)) return
+        call.respondBytes(TEST_PNG_BYTES, ContentType.Image.PNG)
+    }
+
+    private suspend fun handlePhotoTranscode(call: RoutingCall) {
+        if (!checkAuth(call)) return
+        val width = call.request.queryParameters["width"]?.toIntOrNull()
+        val height = call.request.queryParameters["height"]?.toIntOrNull()
+        val url = call.request.queryParameters["url"]
+        val hasValidWidth = width != null && width > 0
+        val hasValidHeight = height != null && height > 0
+        if (url.isNullOrBlank() || !hasValidWidth || !hasValidHeight) {
+            call.respondText("Bad Request: width, height, and url are required", status = HttpStatusCode.BadRequest)
+            return
+        }
         call.respondBytes(TEST_PNG_BYTES, ContentType.Image.PNG)
     }
 

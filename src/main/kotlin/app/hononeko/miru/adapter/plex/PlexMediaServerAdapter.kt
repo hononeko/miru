@@ -669,14 +669,14 @@ class PlexMediaServerAdapter(
                 onResponse = { response -> readArtwork(response) },
             ) {
                 if (useTranscode) {
-                    if (width != null) {
-                        parameter("width", width)
-                    }
-                    if (height != null) {
-                        parameter("height", height)
-                    }
-                    parameter("minSize", 1)
-                    parameter("upscale", 1)
+                    // Plex's /photo/:/transcode returns HTTP 400 unless both width and height are supplied.
+                    // When only one dimension is requested, bound the unconstrained axis by MAX_ARTWORK_DIMENSION
+                    // with minSize=0 and upscale=0 so Plex fits inside the requested dimension without cropping.
+                    val bothDimensions = width != null && height != null
+                    parameter("width", width ?: MAX_ARTWORK_DIMENSION)
+                    parameter("height", height ?: MAX_ARTWORK_DIMENSION)
+                    parameter("minSize", if (bothDimensions) 1 else 0)
+                    parameter("upscale", if (bothDimensions) 1 else 0)
                     parameter("url", path)
                 }
             }.bind()
